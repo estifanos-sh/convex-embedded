@@ -2124,6 +2124,104 @@ export class Replay {
     });
   }
 
+  /** docs/spec/sync/pages.yaml, Unreturned: a push whose record leaves its transaction every room
+   * from past a call's load to none, carrying a backlog of asks that each patch the row an earlier
+   * push of a sibling replica under its root wrote and a sweep of the rows another session of that
+   * root drew, each room its own root and slots, answers whole, its record judged as alone, and pays only the asks and
+   * sweep its room holds: none at no room, every ask and the whole sweep at the widest. */
+  async asked(): Promise<Failure[]> {
+    return await this.#judged(async () => {
+      await this.#registry.mutation(App.PUSH, {
+        request: { kind: "reset", contract: CURRENT_WIRE_CONTRACT_ID },
+      });
+      const backlog = 32;
+      const asks = (tag: string, room: number, digest: string) =>
+        Array.from({ length: backlog }, (_, at) => ({
+          slot: `${tag}${room.toString(16).padStart(4, "0")}${at.toString(16).padStart(12, "0")}`,
+          digest: digest.repeat(64),
+        }));
+      const [earlier, current] = ["1".repeat(16), "2".repeat(16)];
+      const widest = 2 * LIMITS.callIndexRanges + 3 * backlog + 2;
+      for (let room = widest; room >= 0; room -= 1) {
+        const key = `asked-${room}`;
+        const replicaId = room.toString(16).padStart(32, "a");
+        const pushed = async (request: Record<string, Value>) =>
+          await this.#registry
+            .mutation(App.PUSH, {
+              request: {
+                kind: "push",
+                contract: CURRENT_WIRE_CONTRACT_ID,
+                replicaId,
+                replicaRoot: replicaId,
+                partition: EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY,
+                ...request,
+              },
+            })
+            .then(
+              (answer) => ({ asks: record(valueField(Registry.value(answer), "asks")) }),
+              (error: unknown) => ({ threw: message(error) }),
+            );
+        const seeded = await pushed({
+          replicaId: room.toString(16).padStart(32, "b"),
+          record: {
+            n: "notes:insert",
+            a: { key: `${key}-seed` },
+            c: 0,
+            k: 0,
+            s: "0".repeat(32),
+            t: EPOCH,
+            p: new ArrayBuffer(8),
+          },
+          asks: {
+            written: [...asks(earlier, room, "c"), ...asks(current, room, "c")],
+            released: [],
+          },
+        });
+        if ("threw" in seeded) this.#fail("lost", `the seed push of ${key} threw ${seeded.threw}`);
+        else if (seeded.asks?.written !== 2 * backlog)
+          this.#fail(
+            "lost",
+            `the seed push of ${key} paid ${JSON.stringify(seeded.asks?.written ?? null)} of ${2 * backlog} asks`,
+          );
+        await this.#registry.mutation("notes:insert", { key });
+        const answered = await pushed({
+          record: {
+            n: "notes:spend",
+            a: { key, room },
+            c: 0,
+            k: 0,
+            s: "0".repeat(32),
+            t: EPOCH,
+            p: new ArrayBuffer(8),
+          },
+          asks: { written: asks(current, room, "d"), released: [], sweep: current },
+        });
+        if ("threw" in answered || this.#store.lost !== undefined) {
+          this.#red(
+            "lost",
+            `the push of ${key} with ${backlog} asks lost its transaction (${this.#store.lost ?? ("threw" in answered ? answered.threw.slice(0, 200) : "")})`,
+          );
+          continue;
+        }
+        const written = answered.asks?.written;
+        if (typeof written !== "number" || written > backlog)
+          this.#red(
+            "lost",
+            `the push of ${key} answered ${String(written)} of ${backlog} asks paid`,
+          );
+        if (room === 0 && written !== 0)
+          this.#red("lost", `the push of ${key} paid ${String(written)} asks at no room`);
+        if (room === widest && written !== backlog)
+          this.#red("lost", `the push of ${key} paid ${String(written)} asks at the widest room`);
+        if (room === widest && answered.asks?.swept !== true)
+          this.#red(
+            "lost",
+            `the push of ${key} swept its earlier session only in part at the widest room`,
+          );
+      }
+    });
+  }
+
   /** docs/spec/sync/pages.yaml, Chunked: an open of `padded` over two rows, whose value sits just
    * within Convex's return limit while its answer does not, lands whole from more than one chunk,
    * each within the limit, as a search's and a nested query's do; a nested page whose own value
@@ -3270,7 +3368,10 @@ export class Replay {
 
   /** docs/spec/queries/pagination.yaml, Grown: an open of `repeated`, whose handler returns one
    * 900 KiB row 20 times, past Convex's return limit, refused `limitExceeded` though its answer
-   * carries the row once. */
+   * carries the row once; and docs/spec/sync/pages.yaml, Unreturned: a slot's ask stands for a
+   * handler that reads no identity whoever calls, its run reading none (Caller), an unfiled writer's
+   * ask is paid none, its root's later write and release land from the replica it rotates to,
+   * another root's write takes it over, and its root's retirement deletes it. */
   async repeated(): Promise<Failure[]> {
     return await this.#judged(async () => {
       const key = this.#key();
@@ -3403,6 +3504,183 @@ export class Replay {
         this.#red(
           "refused",
           `outlived, returning while its nested query still reads a row it does not return, answered ${JSON.stringify(unasked, int64s).slice(0, 300)} unasked and ${JSON.stringify(asked, int64s).slice(0, 300)} asked ${withheld}, not 1 withholding the row its run read unless asked its digest`,
+        );
+      const asking = async (
+        replicaId: string,
+        replicaRoot: string,
+        counter: number | undefined,
+        asks: { written: { slot: string; digest: string }[]; released: string[] },
+        extra: { retired?: string[]; asked?: { counter: number; seed: string }[] } = {},
+      ) =>
+        record(
+          valueField(
+            Registry.value(
+              await this.#registry.mutation(App.PUSH, {
+                request: {
+                  kind: "push",
+                  contract: CURRENT_WIRE_CONTRACT_ID,
+                  replicaId,
+                  replicaRoot,
+                  partition: EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY,
+                  ...extra,
+                  ...(counter === undefined
+                    ? {}
+                    : {
+                        record: {
+                          n: "notes:insert",
+                          a: { key: this.#key() },
+                          c: counter,
+                          k: 0,
+                          s: "0".repeat(32),
+                          t: EPOCH + counter,
+                          p: new ArrayBuffer(8),
+                        },
+                      }),
+                  asks,
+                },
+              }),
+            ),
+            "asks",
+          ),
+        );
+      const held = (slot: string) => this.#store.docs("asks").find((doc) => doc.slot === slot);
+      const over = async (slot: string) =>
+        await this.#landed(`${Transport.READS}/notes:outlived`, {
+          [Transport.READ]: { kind: "open", slot },
+          [Transport.ARGS]: { id },
+        });
+      const slot = "3".repeat(32);
+      const signed = "b".repeat(32);
+      await asking(signed, signed, 0, { written: [{ slot, digest: withheld }], released: [] });
+      this.#registry.identity = { tokenIdentifier: "oracle|bob", subject: "bob", issuer: "oracle" };
+      this.#registry.observed = 0;
+      const slotted = await over(slot);
+      const observed = this.#registry.observed;
+      this.#registry.identity = null;
+      if (
+        held(slot)?.digest !== withheld ||
+        valueText(valueField(slotted, "asked") ?? null) !== withheld ||
+        observed !== 0
+      )
+        this.#red(
+          "refused",
+          `outlived, whose handler reads no identity, opened by bob over a slot whose ask a signed-out push wrote with its digest, answered ${JSON.stringify(slotted, int64s).slice(0, 300)} reading the caller's identity ${observed} times, not asked reading it none`,
+        );
+      const [unfiled, root, fresh, other] = ["9", "c", "d", "f"].map((hex) => hex.repeat(32));
+      const [stray, rotated, released, displaced, retired] = ["8", "4", "5", "6", "7"].map((hex) =>
+        hex.repeat(32),
+      );
+      const strayed = await asking(unfiled, unfiled, undefined, {
+        written: [{ slot: stray, digest: withheld }],
+        released: [],
+      });
+      if (strayed?.written !== 0 || held(stray) !== undefined)
+        this.#red(
+          "refused",
+          `a recordless push from a writer no admission row files paid ${JSON.stringify(strayed?.written ?? null)} asks and left ${held(stray) === undefined ? "no" : "a"} row, not none and none`,
+        );
+      await asking(root, root, 0, {
+        written: [{ slot: rotated, digest: "a".repeat(64) }],
+        released: [],
+      });
+      const moved = await asking(fresh, root, 0, {
+        written: [{ slot: rotated, digest: withheld }],
+        released: [],
+      });
+      const rotatedRead = await over(rotated);
+      if (moved?.written !== 1 || valueText(valueField(rotatedRead, "asked") ?? null) !== withheld)
+        this.#red(
+          "refused",
+          `outlived opened over a slot its root's first replica wrote, then wrote again with outlived's digest from the replica it rotated to, answered ${JSON.stringify(rotatedRead, int64s).slice(0, 300)} after a push paying ${JSON.stringify(moved?.written ?? null)}, not asked after one paid`,
+        );
+      await asking(root, root, 1, {
+        written: [{ slot: released, digest: withheld }],
+        released: [],
+      });
+      const first = held(released)?.root;
+      const freed = await asking(fresh, root, 1, { written: [], released: [released] });
+      const releasedRead = await over(released);
+      if (
+        first !== root ||
+        freed?.released !== 1 ||
+        held(released) !== undefined ||
+        valueField(releasedRead, "withheld") !== true
+      )
+        this.#red(
+          "refused",
+          `outlived opened over a slot its root's first replica wrote (${JSON.stringify(first ?? null)}) with outlived's digest and the replica it rotated to released, answered ${JSON.stringify(releasedRead, int64s).slice(0, 300)} after a release paying ${JSON.stringify(freed?.released ?? null)}, not withheld after one paid`,
+        );
+      await asking(root, root, 2, {
+        written: [{ slot: displaced, digest: withheld }],
+        released: [],
+      });
+      const taken = await asking(other, other, 0, {
+        written: [{ slot: displaced, digest: "a".repeat(64) }],
+        released: [],
+      });
+      const displacedRead = await over(displaced);
+      if (taken?.written !== 1 || valueField(displacedRead, "withheld") !== true)
+        this.#red(
+          "refused",
+          `outlived opened over a slot one root wrote with outlived's digest and another root, holding the slot, wrote over, answered ${JSON.stringify(displacedRead, int64s).slice(0, 300)} after the second push paid ${JSON.stringify(taken?.written ?? null)}, not withheld after one paid: the displaced root was told its ask stands`,
+        );
+      await asking(root, root, 3, { written: [{ slot: retired, digest: withheld }], released: [] });
+      const kept = held(retired)?.root;
+      await this.#registry.mutation("replicas:retire", { replica: root });
+      await this.#registry.drain(JOBS);
+      const left = this.#store.docs("asks").filter((doc) => doc.root === root).length;
+      if (kept !== root || left !== 0)
+        this.#red(
+          "refused",
+          `a root whose replica wrote an ask (${JSON.stringify(kept ?? null)}) left ${left} asks rows once that replica retired and its release drained, not none`,
+        );
+      const again = await asking(root, root, 3, {
+        written: [{ slot: retired, digest: withheld }],
+        released: [],
+      });
+      await this.#registry.drain(JOBS);
+      const after = this.#store.docs("asks").filter((doc) => doc.root === root).length;
+      if (again?.written !== 0 || after !== 0)
+        this.#red(
+          "refused",
+          `a retired replica's push retrying its last record paid ${JSON.stringify(again?.written ?? null)} asks and left ${after} rows of its root once its jobs drained, not none and none`,
+        );
+      const [sealer, unpushed, sealedSlot] = ["e", "1", "2"].map((hex) => hex.repeat(32));
+      await asking(sealer, sealer, 0, { written: [], released: [] }, { retired: [unpushed] });
+      const sealedAsk = await asking(
+        unpushed,
+        sealer,
+        undefined,
+        { written: [{ slot: sealedSlot, digest: withheld }], released: [] },
+        { asked: [{ counter: 0, seed: "0".repeat(32) }] },
+      );
+      if (sealedAsk?.written !== 0 || held(sealedSlot) !== undefined)
+        this.#red(
+          "refused",
+          `a push asking a record's answer from a writer another replica sealed before it pushed, its admission row filing no ancestry, paid ${JSON.stringify(sealedAsk?.written ?? null)} asks and left ${held(sealedSlot) === undefined ? "no" : "a"} row, not none and none`,
+        );
+      const [gone, goneSlot] = ["a", "0"].map((hex) => hex.repeat(32));
+      await this.#registry.mutation("replicas:retire", { replica: gone });
+      await this.#registry.drain(JOBS);
+      const told = await asking(
+        gone,
+        gone,
+        undefined,
+        { written: [{ slot: goneSlot, digest: withheld }], released: [] },
+        { asked: [{ counter: 0, seed: "0".repeat(32) }] },
+      );
+      const late = await asking(gone, gone, 0, {
+        written: [{ slot: goneSlot, digest: withheld }],
+        released: [],
+      }).catch((error: unknown) => {
+        if (!String(error).includes("EMBEDDED_INVALID_ARGUMENT")) throw error;
+        return told;
+      });
+      const admitted = this.#store.docs("admissions").some((doc) => doc.root === gone);
+      if (late?.written !== 0 || held(goneSlot) !== undefined || admitted)
+        this.#red(
+          "refused",
+          `a replica retired before its first push, its retirement drained, then asked its first record's answer and pushed it, which ${admitted ? "was admitted" : "was refused"}, paying ${JSON.stringify(late?.written ?? null)} asks and leaving ${held(goneSlot) === undefined ? "no" : "a"} row, not refused paying none and leaving none`,
         );
       const brim = LIMITS.functionResultBytes - DocumentSize.value("");
       for (const [size, expect, drawn] of [

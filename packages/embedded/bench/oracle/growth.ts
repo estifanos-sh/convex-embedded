@@ -2054,6 +2054,7 @@ export class Growth {
    * docs/spec/runtime/limits/transactions.yaml, Query: a page read after its handler's own index
    * ranges reach `PAGE_LIMITS` answered; and Guarded: a run's every crossing of the component
    * refused typed where it cannot start ({@link Replay.spent}); and
+   * docs/spec/sync/pages.yaml, Unreturned: a push's asks never cost its record its transaction ({@link Replay.asked}); and
    * docs/spec/sync/pages.yaml, Chunked: a page whose answer outgrows the return limit while its
    * handler's value fits lands whole from its chunks, one whose value does not refused; and
    * docs/spec/queries/pagination.yaml, Journal: a query no subscription runs pins no end ({@link Replay.journaled}); and
@@ -2084,6 +2085,7 @@ export class Growth {
     );
     const failures = [
       ...(await new Replay(SEED).spent()),
+      ...(await new Replay(SEED).asked()),
       ...(await new Replay(SEED).ended()),
       ...(await new Replay(SEED).skimmed()),
       ...(await new Replay(SEED).journaled()),

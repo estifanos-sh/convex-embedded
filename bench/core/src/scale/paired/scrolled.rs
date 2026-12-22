@@ -194,7 +194,8 @@ fn scrolled(
             };
         }
     }
-    let controls = controlled(&mut world, &space, &kept)?;
+    let held = WATCHES + 2 * (middle + LATER[1]);
+    let controls = controlled(&mut world, &space, &kept, held)?;
     let recovered = recovered(&mut world, &space)?;
     world.socket.close();
     Ok((steps, loaded, controls, recovered))
@@ -202,10 +203,14 @@ fn scrolled(
 
 /// Every page held, a page filled into another space, the middle page's first row retitled, then
 /// the first row two pages on, and every row of the page after it trashed and its first restored.
+/// The restore runs on the deployment alone, so the emptied page's ask rides the device's next push
+/// (docs/spec/sync/pages.yaml, Unreturned); a restore of the page's second row from Alice's other
+/// client, the device writing nothing more, still reaches `held`, the watch of that page.
 fn controlled(
     world: &mut World,
     space: &Value,
     kept: &BTreeMap<u32, Vec<String>>,
+    held: u32,
 ) -> Result<Controls, String> {
     let first = |past: u32| {
         kept.get(&past)
@@ -255,8 +260,48 @@ fn controlled(
             object(&[("id", Value::String(first(emptied)?))]),
         )],
     )?;
-    Ok([unrelated, relevant, beyond, reran(world)? - before])
+    let restored = reran(world)? - before;
+    world.socket.seat(ELSEWHERE);
+    world.socket.sent(
+        true,
+        &serde_json::json!({ "type": "Authenticate", "tokenType": "User", "value": token("alice"), "baseVersion": 0 }),
+    )?;
+    let again = kept
+        .get(&emptied)
+        .and_then(|ids| ids.get(1))
+        .cloned()
+        .ok_or("the emptied page held one row")?;
+    let restoring = world.socket.sent(
+        false,
+        &serde_json::json!({ "type": "Mutation", "requestId": 0, "udfPath": "pages:restore", "args": [{ "id": again }] }),
+    );
+    world.socket.seat(0);
+    if !restoring?
+        .iter()
+        .any(|frame| frame["type"] == "MutationResponse" && frame["success"] == true)
+    {
+        return Err("Alice's other client could not restore a row".to_owned());
+    }
+    world.settle()?;
+    let shown = answered(world, 0, held).ok_or("the emptied page's watch published no page")?;
+    let listed: Vec<_> = match shown.get("page") {
+        Some(Value::Array(rows)) => rows
+            .iter()
+            .filter_map(|row| row.get("_id"))
+            .cloned()
+            .collect(),
+        _ => Vec::new(),
+    };
+    if listed != [Value::String(first(emptied)?), Value::String(again)] {
+        return Err(format!(
+            "a device that wrote nothing after its restore listed {listed:?} on the emptied page, not its restore and Alice's other client's"
+        ));
+    }
+    Ok([unrelated, relevant, beyond, restored])
 }
+
+/// Alice's other client, a session of the socket's own.
+const ELSEWHERE: u32 = 10;
 
 /// A session of the socket's own, apart from every device's.
 const JOURNALED: u32 = 9;
