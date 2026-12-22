@@ -668,7 +668,13 @@ Chunked:
     the clock from its own, and answers them beside its count; every query of a set, chunk 0
     among them, carries the seed and clock of the open's answer that first named more than one
     chunk, and a fresh set keeps them, so only a read that is its open again mints new ones. A
-    device never chooses them, as no caller of plain Convex chooses a query's randomness. Each
+    device never chooses them, as no caller of plain Convex chooses a query's randomness: an open
+    that names more than one chunk answers them beside a seal the deployment's own secret keys over
+    the seed, the clock, the query, its arguments and its request, and the caller only where its run
+    read the caller's identity (Caller), which it answers beside them; a set query runs them only
+    once that seal checks and its run reads the caller exactly where the open's did, and is refused
+    `EMBEDDED_INVALID_ARGUMENT` otherwise. An open of one chunk mints none and reads no identity
+    for them, so it is cached as Caller says. Each
     chunk is a run of the handler, so a change to a page of n > 1 chunks costs n + 1 runs, the
     open's beside its set's, and a change of the count from n to m costs the open's, the old set's
     n and the new set's m once, as a fresh set costs its n once; n is bounded by Convex's limits alone:
@@ -682,6 +688,7 @@ Chunked:
       queries/pagination.Journal,
       queries/pagination.Pass,
       runtime/globals.Drawn,
+      Caller,
       Lean,
       principles.Cost,
       principles.OnePath,

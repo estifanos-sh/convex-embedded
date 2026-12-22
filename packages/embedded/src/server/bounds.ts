@@ -26,6 +26,7 @@ export class Bounds {
   readonly #sessions = new Map<string, Promise<unknown>>();
   #caps: Promise<Seal> | undefined;
   #ring: Promise<Keyring> | undefined;
+  #observed = false;
 
   constructor(
     private readonly ctx: Pick<GenericQueryCtx<GenericDataModel>, "runQuery">,
@@ -57,13 +58,29 @@ export class Bounds {
         sessions.set(session, answer);
       return answer;
     };
-    return { ...ctx, runQuery };
+    const auth: unknown = Reflect.get(ctx, "auth");
+    const getUserIdentity: unknown = Reflect.get(Object(auth), "getUserIdentity");
+    if (typeof getUserIdentity !== "function") return { ...ctx, runQuery };
+    const observing = {
+      ...Object(auth),
+      getUserIdentity: (...asked: unknown[]): unknown => {
+        this.#observed = true;
+        return Reflect.apply(getUserIdentity, auth, asked);
+      },
+    };
+    return { ...ctx, runQuery, auth: observing };
+  }
+
+  /** {@link Caller} */
+  get observed(): boolean {
+    return this.#observed || this.#sessions.size > 0;
   }
 
   /** {@link Caller} */
   async identity(
     ctx: Pick<GenericQueryCtx<GenericDataModel>, "auth" | "runQuery">,
   ): Promise<string | undefined> {
+    this.#observed = true;
     return (await Principal.open(ctx, this.#sessions))?.key;
   }
 

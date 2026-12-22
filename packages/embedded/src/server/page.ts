@@ -107,12 +107,18 @@ export class Page {
     const answer = await withEntropy(clock, EntropyStream.seeded(seed), () =>
       this.#answer(ctx, bounds, name, args, request),
     );
+    const chunk = Chunks.encode(answer, request.chunk ?? 0);
+    if (chunk.chunks === 1) return chunk;
+    const caller = bounds.observed;
+    if (asked !== undefined && asked.caller !== caller)
+      throw hostedError("EMBEDDED_INVALID_ARGUMENT", "A read's seed or clock is not its open's.");
     const drawn = asked ?? {
       seed,
       clock,
-      mac: await Page.#mac(ctx, bounds, name, args, request, { seed, clock }),
+      caller,
+      mac: await Page.#mac(ctx, bounds, name, args, request, { seed, clock, caller }),
     };
-    return Chunks.encode(answer, request.chunk ?? 0, drawn);
+    return { ...chunk, drawn };
   }
 
   /** {@link Chunked}, {@link Pass} */
@@ -123,7 +129,7 @@ export class Page {
     name: string,
     args: Record<string, unknown>,
     { chunk: _chunk, drawn: _drawn, ...open }: Request,
-    { seed, clock }: { seed: string; clock: number },
+    { seed, clock, caller }: { seed: string; clock: number; caller: boolean },
   ): Promise<string> {
     if (!Number.isSafeInteger(clock) || clock < 0)
       throw hostedError("EMBEDDED_INVALID_ARGUMENT", "A read's seed or clock is not its open's.");
@@ -134,7 +140,7 @@ export class Page {
       .text(name)
       .text(canonicalText(Value.convexJson(args)))
       .text(canonicalText(Value.convexJson(open)))
-      .text((await bounds.identity(bounds.observe(ctx))) ?? "")
+      .text(caller ? `1${(await ctx.auth.getUserIdentity())?.tokenIdentifier ?? ""}` : "0")
       .finish();
     return Hex.encode(sealed.subarray(0, Seal.BYTES));
   }

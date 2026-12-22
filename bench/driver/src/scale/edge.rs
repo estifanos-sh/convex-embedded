@@ -311,7 +311,7 @@ impl Deployment {
                 let drawn = match self.drawn.get(&query) {
                     Some(drawn) if !drawn.is_null() => drawn.clone(),
                     _ => {
-                        let minted = serde_json::json!({ "seed": format!("{ts:032x}"), "clock": ts, "mac": format!("{:032x}", ts + 1) });
+                        let minted = serde_json::json!({ "seed": format!("{ts:032x}"), "clock": ts, "caller": false, "mac": format!("{:032x}", ts + 1) });
                         self.minted.push(minted.clone());
                         minted
                     }

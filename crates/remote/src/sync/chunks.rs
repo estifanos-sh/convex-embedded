@@ -17,15 +17,21 @@ use crate::{RemoteError, RemoteResult, codec::Number, fields::Spans};
 pub(crate) struct Drawn {
     seed: String,
     clock: i64,
+    caller: bool,
     mac: String,
 }
 
 impl Drawn {
     fn decode(bytes: &[u8]) -> RemoteResult<Self> {
-        let fields = Spans::exact(bytes, "read chunk drawn", &["seed", "clock", "mac"])?;
+        let fields = Spans::exact(
+            bytes,
+            "read chunk drawn",
+            &["seed", "clock", "caller", "mac"],
+        )?;
         Ok(Self {
             seed: fields.string("seed")?,
             clock: fields.integer("clock")?,
+            caller: fields.boolean("caller")?,
             mac: fields.string("mac")?,
         })
     }
@@ -37,6 +43,7 @@ impl Drawn {
                 "clock".to_owned(),
                 Value::Float64(Number::encode(self.clock)),
             ),
+            ("caller".to_owned(), Value::Boolean(self.caller)),
             ("mac".to_owned(), Value::String(self.mac.clone())),
         ]))
     }
@@ -47,7 +54,7 @@ struct Chunk {
     text: String,
     chunks: usize,
     digest: String,
-    drawn: Drawn,
+    drawn: Option<Drawn>,
 }
 
 impl Chunk {
@@ -72,7 +79,7 @@ impl Chunk {
             text: fields.string("text")?,
             chunks,
             digest: fields.string("digest")?,
-            drawn: Drawn::decode(fields.required("drawn")?)?,
+            drawn: fields.present("drawn").map(Drawn::decode).transpose()?,
         })
     }
 }
@@ -92,7 +99,7 @@ enum Slot {
     Landed {
         chunks: usize,
         digest: String,
-        drawn: Drawn,
+        drawn: Option<Drawn>,
     },
 }
 
@@ -106,7 +113,7 @@ impl Slot {
             failed => Self::Failed(failed),
         }
     }
-    fn named(&self) -> Option<(usize, &str, &Drawn)> {
+    fn named(&self) -> Option<(usize, &str, &Option<Drawn>)> {
         match self {
             Self::Held(chunk) => Some((chunk.chunks, &chunk.digest, &chunk.drawn)),
             Self::Landed {
@@ -131,7 +138,7 @@ enum Says {
     Wait,
     Refused(String),
     Failed(FunctionResult),
-    Agree(usize, String, Drawn),
+    Agree(usize, String, Option<Drawn>),
 }
 
 impl Says {
@@ -246,7 +253,8 @@ pub(crate) struct Chunks {
 }
 
 /// docs/spec/sync/pages.yaml, Chunked
-pub(crate) type Together<'a> = dyn FnMut(QueryId, usize, &Drawn) -> RemoteResult<Vec<QueryId>> + 'a;
+pub(crate) type Together<'a> =
+    dyn FnMut(QueryId, usize, Option<&Drawn>) -> RemoteResult<Vec<QueryId>> + 'a;
 
 impl Chunks {
     /// docs/spec/sync/pages.yaml, Chunked
@@ -262,6 +270,7 @@ impl Chunks {
                 Drawn {
                     seed: "0".repeat(32),
                     clock: 1 << 53,
+                    caller: true,
                     mac: "0".repeat(32),
                 }
                 .value(),
@@ -357,7 +366,7 @@ impl Chunks {
                         }
                         result
                     } else {
-                        match together(read, count, &drawn) {
+                        match together(read, count, drawn.as_ref()) {
                             Ok(queries) => {
                                 dropped = held.phase.queries();
                                 for (at, query) in queries.iter().enumerate() {
@@ -389,6 +398,14 @@ impl Chunks {
             });
         }
         settled
+    }
+
+    /// docs/spec/sync/pages.yaml, Chunked
+    #[cold]
+    #[optimize(size)]
+    #[inline(never)]
+    pub(crate) fn unseeded() -> RemoteError {
+        RemoteError::protocol("a read of more than one chunk names no seed")
     }
 
     /// docs/spec/sync/pages.yaml, Chunked

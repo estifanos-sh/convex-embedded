@@ -357,8 +357,9 @@ impl SyncClient {
         &mut self,
         read: QueryId,
         count: usize,
-        drawn: &super::chunks::Drawn,
+        drawn: Option<&super::chunks::Drawn>,
     ) -> RemoteResult<Vec<QueryId>> {
+        let drawn = drawn.ok_or_else(Chunks::unseeded)?;
         let query = self
             .queries
             .get(&read)

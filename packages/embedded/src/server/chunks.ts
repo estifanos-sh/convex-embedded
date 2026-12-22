@@ -10,7 +10,7 @@ import type { Chunked } from "../../../../docs/spec/sync/pages.yaml";
 
 /** {@link Chunked} */
 export const drawnValidator = () =>
-  v.object({ seed: v.string(), clock: v.number(), mac: v.string() });
+  v.object({ seed: v.string(), clock: v.number(), caller: v.boolean(), mac: v.string() });
 export type Drawn = Infer<ReturnType<typeof drawnValidator>>;
 
 /** {@link Chunked} */
@@ -20,7 +20,7 @@ export const chunkValidator = () =>
     chunk: v.number(),
     chunks: v.number(),
     digest: v.string(),
-    drawn: drawnValidator(),
+    drawn: v.optional(drawnValidator()),
   });
 export type Chunk = Infer<ReturnType<typeof chunkValidator>>;
 
@@ -33,7 +33,7 @@ const SEED = "0".repeat(32);
 /** {@link Chunked} */
 export class Chunks {
   /** {@link Chunked} */
-  static encode(this: void, answer: unknown, chunk: number, drawn: Drawn): Chunk {
+  static encode(this: void, answer: unknown, chunk: number): Chunk {
     const text = JSON.stringify(Value.convexJson(answer));
     const digest = Hex.encode(new Hasher(Domain.CHUNK).fixed(Writer.utf8(text)).finish());
     const room =
@@ -43,7 +43,7 @@ export class Chunks {
         chunk: 2 ** 31,
         chunks: 2 ** 31,
         digest: DIGEST,
-        drawn: { seed: SEED, clock: 2 ** 53, mac: SEED },
+        drawn: { seed: SEED, clock: 2 ** 53, caller: true, mac: SEED },
       });
     const starts = [0];
     let bytes = 0;
@@ -64,7 +64,6 @@ export class Chunks {
       chunk,
       chunks: starts.length,
       digest,
-      drawn,
     };
   }
 }
