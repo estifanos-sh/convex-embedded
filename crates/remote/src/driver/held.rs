@@ -654,12 +654,13 @@ impl Watch {
         held: &mut Held,
         paged: &mut Paged,
         tick: &mut RemoteTick,
+        awake: &dyn Fn(&str) -> bool,
     ) -> RemoteResult<()> {
         let ts = u64::try_from(session.base.version().ts.nanos()).unwrap_or(0);
         if let Some(taken) = self.take(session, held, paged, ts)? {
             super::dispatch::told(tick, taken);
         }
-        self.hold(session, held, paged)?;
+        self.hold(session, held, paged, awake)?;
         self.tell(session, tick)
     }
 
@@ -1138,6 +1139,7 @@ impl Watch {
         session: &mut Session,
         held: &mut Held,
         paged: &mut Paged,
+        awake: &dyn Fn(&str) -> bool,
     ) -> RemoteResult<()> {
         let mut names = self.deferred.clone();
         let mut writers = BTreeSet::from([held.writer]);
@@ -1170,7 +1172,7 @@ impl Watch {
                 for name in stored {
                     let text = name.text();
                     // docs/spec/sync/driver.yaml, Follow; docs/spec/fields/merge.yaml, Holds
-                    if !held.holds(&text) && Self::disclosed(store, name)? {
+                    if !held.holds(&text) && Self::disclosed(store, name, &|_| true)? {
                         held.hold(&text);
                     }
                     let mut next = held.wants(&text);
@@ -1181,7 +1183,7 @@ impl Watch {
                             .asked
                             .get(&name)
                             .is_none_or(|(asker, _)| *asker == held.writer)
-                        && Self::disclosed(store, name)?
+                        && Self::disclosed(store, name, awake)?
                     {
                         next.chunks = held.control(&text);
                     }
@@ -1510,17 +1512,24 @@ impl Watch {
         Ok(members)
     }
 
-    /// docs/spec/sync/driver.yaml, Follow
-    fn disclosed(store: &storage::Step<'_>, name: Name) -> RemoteResult<bool> {
+    /// Whether a page `by` takes lists the row of `name`: a field is followed only while a page a
+    /// client holds lists its row, a dormant page's copy keeping none (docs/spec/sync/driver.yaml,
+    /// Follow; docs/spec/sync/pages.yaml, Closed).
+    fn disclosed(
+        store: &storage::Step<'_>,
+        name: Name,
+        by: &dyn Fn(&str) -> bool,
+    ) -> RemoteResult<bool> {
         let name = name.text();
         let (place, _) = store
             .fields()
             .held(&[], |holds| Ok(holds.places.get(&*name).cloned()))?;
         Ok(match place {
-            Some(place) => !store
+            Some(place) => store
                 .fields()
                 .disclosers(&place.table, &place.row)?
-                .is_empty(),
+                .iter()
+                .any(|page| by(page)),
             None => false,
         })
     }

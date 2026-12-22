@@ -874,6 +874,7 @@ impl PushLane {
         &mut self,
         session: &mut Session,
         paged: &mut super::held::Paged,
+        awake: &dyn Fn(&str) -> bool,
     ) -> RemoteResult<RemoteTick> {
         let mut tick = RemoteTick::default();
         let Some(replica) = ReplicaId::decode(session.store.replica()?) else {
@@ -903,7 +904,7 @@ impl PushLane {
             held.left(std::mem::take(&mut self.left), ts);
         }
         let transitions = self.watch.transitions;
-        let turned = self.watch.turn(session, held, paged, &mut tick);
+        let turned = self.watch.turn(session, held, paged, &mut tick, awake);
         self.keyed |= self.watch.transitions != transitions && held.waited();
         match turned {
             Ok(()) => Ok(tick),

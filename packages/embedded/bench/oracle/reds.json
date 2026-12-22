@@ -4754,5 +4754,41 @@
     "entropy": 263,
     "owner": "trust (T-01a29997-167a-70db-91d4-1a37c9e865b8)",
     "cause": "the oracle held the frames `late` kept back from device 1 while device 0's quiet turn settled the world, which answered device 1's next query set before them; its core met a start version it never reached, closed the socket and refused its waiting invite offline; red on main 6d52a5e1, holds here (docs/spec/sync/keys.yaml, Invited)"
+  },
+  {
+    "side": "planted",
+    "class": "called | device #'s call revisions load",
+    "steps": [
+      {
+        "op": "split",
+        "at": 0,
+        "block": 0
+      },
+      {
+        "op": "close",
+        "at": 0,
+        "page": 0
+      },
+      {
+        "op": "retype",
+        "at": 1,
+        "block": 0
+      },
+      {
+        "op": "remove",
+        "at": 1,
+        "block": 0
+      },
+      {
+        "op": "late",
+        "at": 1
+      },
+      {
+        "op": "quiet"
+      }
+    ],
+    "entropy": 212,
+    "owner": "oracle-triage (T-01a29b36-3a0e-703c-aece-c0f6db6feab8)",
+    "cause": "a held field is followed only while a page a client holds lists its row, a dormant page's copy keeping none (crates/remote/src/driver/held.rs, disclosed; docs/spec/sync/pages.yaml, Closed; docs/spec/fields/feeds.yaml, Renewed): with any discloser counted, Bob's remove of a block whose follow the deployment renewed left Alice following it for the view she closed, her open block list stalled behind it, and her rev:unsaved never loaded"
   }
 ]
