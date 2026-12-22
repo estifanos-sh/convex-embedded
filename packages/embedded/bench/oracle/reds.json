@@ -5063,5 +5063,60 @@
     "entropy": 86,
     "owner": "oracle (T-01a29263-1ba9-7060-acde-0fc6fe676af3)",
     "cause": "seed 86: a replicated mutation made as a provider a host's stop judged offline, while a tab signed in to another account held the store, is laid and waits for its account's next admission; red without the lay, holds here (docs/spec/runtime/kernel.yaml, Admitted, Gated)"
+  },
+  {
+    "side": "planted",
+    "class": "lost | the deployment counts # reactions to a comment of the # made",
+    "steps": [
+      {
+        "op": "page",
+        "at": 0
+      },
+      {
+        "op": "tab",
+        "at": 0,
+        "page": 1,
+        "other": true
+      },
+      {
+        "op": "quiet"
+      },
+      {
+        "op": "stop",
+        "at": 0
+      },
+      {
+        "op": "react",
+        "at": 0,
+        "room": false
+      },
+      {
+        "op": "retire",
+        "at": 0,
+        "late": true
+      },
+      {
+        "op": "start",
+        "at": 0
+      },
+      {
+        "op": "serve",
+        "at": 0
+      },
+      {
+        "op": "serve",
+        "at": 0
+      },
+      {
+        "op": "relaunch",
+        "at": 0
+      },
+      {
+        "op": "quiet"
+      }
+    ],
+    "entropy": 86,
+    "owner": "oracle (T-01a29263-1ba9-7060-acde-0fc6fe676af3)",
+    "cause": "seed 86: a reaction laid as the account a tab's provider named, ready once a start admitted its account and the store's move to that account's partition, is loaded by dispatch already laid while the move's slot read is unanswered; the move's regate re-lays only the blocked, unbound and loading calls, so its frame stays in the partition the store left, and a relaunch before the slot answers recovers only the new partition's outbox; red until the regate re-lays the laid ready calls (docs/spec/runtime/kernel.yaml, Gated, Loaded; docs/spec/storage/outbox.md, Parked)"
   }
 ]

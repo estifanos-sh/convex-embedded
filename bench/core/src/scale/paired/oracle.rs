@@ -539,9 +539,12 @@ pub(super) enum Act {
     },
     /// Device `at`'s second tab closes: its host retires its provider, whose laid calls the core
     /// keeps for a provider naming the account they were made as (docs/spec/runtime/kernel.yaml,
-    /// Gated).
+    /// Gated). `late`, its host answers the slot reads the store's move asks only at the next
+    /// quiet (docs/spec/runtime/kernel.yaml, Slotted).
     Retire {
         at: usize,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        late: bool,
     },
     /// Both online, every turn taken until the world is quiet.
     Quiet,
@@ -4469,7 +4472,7 @@ impl Rooms {
                 });
                 self.tabs[at] = Some((provider, inserted, other));
             }
-            Act::Retire { at } => {
+            Act::Retire { at, late } => {
                 let Some((provider, inserted, other)) = self.tabs[at].take() else {
                     self.untaken(act, "its device has no second tab open");
                     return Ok(());
@@ -4488,6 +4491,9 @@ impl Rooms {
                 }
                 let peer = self.world.peers.get_mut(at).ok_or("no such device")?;
                 peer.tab = None;
+                if late {
+                    peer.unanswered.get_or_insert_with(Vec::new);
+                }
                 peer.driven.drive(vec![CoreInput::Retire { provider }])?;
                 // docs/spec/runtime/kernel.yaml, Gated
                 let excuse = if unnamed {
@@ -6460,7 +6466,9 @@ impl Rooms {
         choices.push((Act::Signout { at }, 1));
         choices.push((Act::Unslot { at }, 1));
         if self.tabs[at].is_some() {
-            choices.push((Act::Retire { at }, 1));
+            choices.push((Act::Retire { at, late: false }, 1));
+            // Offered unweighted: a draw never takes it, so a seed's history stays what it was.
+            choices.push((Act::Retire { at, late: true }, 0));
             choices.push((Act::Resign { at }, 0));
         }
         choices
