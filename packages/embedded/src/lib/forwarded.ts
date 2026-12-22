@@ -14,15 +14,14 @@ export class Forwarded<V> {
   call<B, R, T>(
     callback: (q: B) => R,
     into: (callback: (q: B) => R) => T,
-    stand: (q: B) => object,
-    read: (built: unknown) => readonly [unknown, V] | undefined,
+    read: (built: R) => V | undefined,
   ): { value: V; result: T } {
     const result = into((q) => {
-      const held = read(callback(stand(q) as unknown as B));
-      if (held === undefined) throw hostedError("EMBEDDED_INVALID_ARGUMENT", this.refused);
-      const [inner, value] = held;
+      const built = callback(q);
+      const value = read(built);
+      if (value === undefined) throw hostedError("EMBEDDED_INVALID_ARGUMENT", this.refused);
       this.#value = value;
-      return inner as R;
+      return built;
     });
     if (this.#value === undefined)
       throw hostedError("EMBEDDED_INVARIANT", `${this.built} was never built.`);

@@ -171,6 +171,14 @@ class Scan implements AsyncIterable<Doc> {
       gte: (field: string, value: unknown) => (bounds.push({ field, op: "gte", value }), builder),
       lt: (field: string, value: unknown) => (bounds.push({ field, op: "lt", value }), builder),
       lte: (field: string, value: unknown) => (bounds.push({ field, op: "lte", value }), builder),
+      /** convex-js `IndexRangeBuilderImpl`'s record of the range it built. */
+      get rangeExpressions() {
+        return bounds.map(({ field, op, value }) => ({
+          type: `${op.charAt(0).toUpperCase()}${op.slice(1)}`,
+          fieldPath: field,
+          value: Scan.json(value),
+        }));
+      },
     };
     range?.(builder);
     return this;
@@ -185,11 +193,31 @@ class Scan implements AsyncIterable<Doc> {
     const bounds = this.#bounds;
     const filters = {
       eq: (field: string, value: unknown) => (bounds.push({ field, op: "eq", value }), filters),
+      /** convex-js `SearchFilterBuilderImpl`'s record of the search it built. */
+      get filters() {
+        const search = searched();
+        return [
+          ...(search === undefined
+            ? []
+            : [{ type: "Search", fieldPath: search.field, value: search.query }]),
+          ...bounds.map(({ field, value }) => ({
+            type: "Eq",
+            fieldPath: field,
+            value: Scan.json(value),
+          })),
+        ];
+      },
     };
+    const searched = (): Searched | undefined => this.#search;
     build({
       search: (field: string, query: string) => ((this.#search = { field, query }), filters),
     });
     return this;
+  }
+
+  /** convex-js `convexOrUndefinedToJson`. */
+  static json(this: void, value: unknown): unknown {
+    return value === undefined ? { $undefined: null } : Value.convexJson(value);
   }
 
   /**

@@ -16,6 +16,7 @@ import { ensureReplicatedIndex } from "../schema/define";
 import type { Capture } from "./capture";
 import { Range } from "./range";
 import { Searched } from "./searched";
+import { Forwarded } from "../lib/forwarded";
 import type { Grown, Pass, Single } from "../../../../docs/spec/queries/pagination.yaml";
 import type { Stand } from "../../../../docs/spec/sync/pages.yaml";
 import type { Deployment } from "../../../../docs/spec/mutations/replay.yaml";
@@ -114,7 +115,10 @@ export class ProjectedQuery implements HostedQuery {
     if (this.target.kind !== "initial") this.invalidChain("withSearchIndex", ...args);
     const [index, search] = args;
     const initial = this.target.inner;
-    const searched = Searched.encode(search, (built) => initial.withSearchIndex(index, built));
+    const searched = new Forwarded<JSONValue>(
+      "A search filter",
+      "Search filter callback must return its search filter builder.",
+    ).call(search, (built) => initial.withSearchIndex(index, built), Searched.decode);
     return this.next(
       { kind: "ordered", inner: searched.result },
       { spelled: this.#spell(["withSearchIndex", index, searched.value]) },
@@ -131,13 +135,20 @@ export class ProjectedQuery implements HostedQuery {
 
   filter(predicate: Parameters<HostedQuery["filter"]>[0]): this {
     const target = this.target;
-    const { value: encoded, result } = Filter.encode(predicate, (forwarded) => {
-      if (target.kind === "initial")
-        return { kind: "initial" as const, inner: target.inner.filter(forwarded) };
-      if (target.kind === "indexed")
-        return { kind: "indexed" as const, inner: target.inner.filter(forwarded) };
-      return { kind: "ordered" as const, inner: target.inner.filter(forwarded) };
-    });
+    const { value: encoded, result } = new Forwarded<JSONValue>(
+      "A filter's predicate",
+      "A filter's predicate must return an expression or a value.",
+    ).call(
+      predicate,
+      (forwarded) => {
+        if (target.kind === "initial")
+          return { kind: "initial" as const, inner: target.inner.filter(forwarded) };
+        if (target.kind === "indexed")
+          return { kind: "indexed" as const, inner: target.inner.filter(forwarded) };
+        return { kind: "ordered" as const, inner: target.inner.filter(forwarded) };
+      },
+      Filter.decode,
+    );
     this.target = result;
     const expression = Expression.decode(encoded);
     const test = (row: GenericDocument): boolean => {
