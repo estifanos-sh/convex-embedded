@@ -6531,21 +6531,6 @@
     "bound": "a framed answer past one return whose first run spent more than half the room its transaction had"
   },
   {
-    "side": "replay",
-    "check": "ended spend lost",
-    "owner": "seed-replay (T-01a29208-74ac-72f1-adfb-35f6109292d6)",
-    "cause": "a nested call's guard (Meter.guard, Loads.of) holds back its module's context alone, while the call first reads its module loads before its limits, as the pinned backend charges them: 2 index ranges the transaction's first nested call reads and 1 a module it has not loaded; a room those loads leave short of the context loses the transaction at the context's start, which Convex upgrades (notes:spend; docs/spec/runtime/meta.yaml, Nested; docs/spec/runtime/limits/transactions.yaml, Guarded)",
-    "bound": "a nested call whose first module loads leave less room than its module's context",
-    "keys": [
-      "spent-drop-20",
-      "spent-drop-19",
-      "spent-drop-18",
-      "spent-spent-19",
-      "spent-spent-18",
-      "spent-spent-17"
-    ]
-  },
-  {
     "side": "planted",
     "class": "online | device # shows no page # once the world is quiet",
     "steps": [
