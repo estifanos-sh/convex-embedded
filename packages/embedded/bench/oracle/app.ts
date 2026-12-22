@@ -2910,7 +2910,8 @@ const notes = {
     },
   }),
   /** docs/spec/mutations/nested.yaml, Serial: a patch of `tally` whose field getter throws an
-   * error whose message getter throws too; the run catches the very error its getter threw. */
+   * error whose message getter throws, then a proxy whose prototype read throws; the run catches
+   * the very value each getter threw. */
   misgot: replicated.mutation({
     args: { tally: v.id("tallies") },
     handler: async (ctx, { tally }) => {
@@ -2920,16 +2921,27 @@ const notes = {
           throw new ConvexError({ code: "message read" });
         },
       });
-      const value = {
-        get n(): number {
-          throw thrown;
+      const proxied = new Proxy(
+        {},
+        {
+          getPrototypeOf(): object | null {
+            throw new ConvexError({ code: "prototype read" });
+          },
         },
-      };
-      const caught: unknown = await ctx.db.patch("tallies", tally, value).then(
-        () => undefined,
-        (error: unknown) => error,
       );
-      return caught === thrown;
+      for (const each of [thrown, proxied]) {
+        const value = {
+          get n(): number {
+            throw each;
+          },
+        };
+        const caught: unknown = await ctx.db.patch("tallies", tally, value).then(
+          () => undefined,
+          (error: unknown) => error,
+        );
+        if (caught !== each) return false;
+      }
+      return true;
     },
   }),
   /** docs/spec/fields/sealed.yaml, Rooted: a plain memo on `tally`, then `refailed` run nested
