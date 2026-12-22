@@ -147,6 +147,8 @@ pub(super) struct Settlement {
     /// (docs/spec/runtime/host.yaml, Synced).
     pub(super) step: u32,
     pub(super) synced: u64,
+    /// How many publications the core had made before it (docs/spec/queries/watches.yaml, Landed).
+    pub(super) published: usize,
 }
 
 pub(super) struct Publication {
@@ -494,6 +496,11 @@ impl Driven {
         (self.step, self.taken)
     }
 
+    /// The last call number [`Self::next_call`] handed out.
+    pub(super) const fn last_call(&self) -> u32 {
+        self.call
+    }
+
     pub(super) const fn next_call(&mut self) -> u32 {
         self.call += 1;
         self.call
@@ -558,7 +565,12 @@ impl Driven {
                 match CoreEffect::decode(input)? {
                     CoreEffect::Settle { call, answer } => {
                         if let Some(settles) = settles.as_mut() {
-                            settles.push(Settlement { call, step, synced });
+                            settles.push(Settlement {
+                                call,
+                                step,
+                                synced,
+                                published: published.as_ref().map_or(0, Vec::len),
+                            });
                         }
                         answers.push((call, answer));
                     }

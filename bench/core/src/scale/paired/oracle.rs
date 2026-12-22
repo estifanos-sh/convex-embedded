@@ -600,6 +600,11 @@ pub(super) enum Act {
         at: usize,
         #[serde(default, skip_serializing_if = "Tear::whole")]
         tear: Tear,
+        /// The commit types into this block instead of making a page: a whole frame's success never
+        /// reaches the device while its view of the block shows the text before it
+        /// (docs/spec/storage/end.md, Watches; docs/spec/queries/watches.yaml, Landed).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        block: Option<usize>,
     },
 }
 
@@ -3607,6 +3612,60 @@ impl Rooms {
             .as_ref()
     }
 
+    /// [`Act::Uncut`]'s keystroke into `block`: a whole frame's success never reaches device `at`
+    /// while its view shows the text before it, loading allowed (docs/spec/storage/end.md, Watches; docs/spec/queries/watches.yaml,
+    /// Landed).
+    fn uncut_typed(&mut self, at: usize, tear: Tear, block: usize) -> Result<(), String> {
+        let peer = self.world.peers.get_mut(at).ok_or("no such device")?;
+        let kept = peer.driven.settles.replace(Vec::new());
+        self.act(&Act::Type { at, block })?;
+        let peer = self.world.peers.get_mut(at).ok_or("no such device")?;
+        let call = peer.driven.last_call();
+        let settled = std::mem::replace(&mut peer.driven.settles, kept)
+            .unwrap_or_default()
+            .into_iter()
+            .find(|settled| settled.call == call);
+        if let (Some(settled), Tear::Whole) = (settled, tear)
+            && let Some(page) = self.blocks.get(block).map(|made| made.page)
+            && let Some((key, typed)) = self.typed(at, block)
+            && self
+                .pages
+                .get(page)
+                .and_then(|made| made.views.get(at)?.as_ref())
+                .is_some()
+        {
+            let stale = self.paged(at, page, settled.published).is_some_and(|rows| {
+                rows.iter()
+                    .find_map(|row| keyed(row, &key))
+                    .is_none_or(|row| {
+                        row.get("text").and_then(Value::as_str) != Some(typed.as_str())
+                    })
+            });
+            if stale {
+                self.failed.push((
+                    "landed",
+                    format!(
+                        "device {at}'s keystroke a failed cut held across its reopen answered while its view showed the text before it (docs/spec/storage/end.md, Watches)"
+                    ),
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    /// Device `at` relaunched where an [`Act::Uncut`]'s failed sync left its store ended.
+    fn uncut_end(&mut self, at: usize) -> Result<(), String> {
+        if self
+            .world
+            .peers
+            .get(at)
+            .is_some_and(|peer| peer.driven.ended)
+        {
+            self.act(&Act::Relaunch { at })?;
+        }
+        Ok(())
+    }
+
     /// What device `at`'s view of `page` last answered to `pages:get`.
     fn shown(&self, at: usize, page: usize) -> Option<Value> {
         let view = self.pages.get(page)?.views.get(at)?.as_ref()?;
@@ -4828,25 +4887,23 @@ impl Rooms {
                 }
             }
             Act::Foreground { at } => self.world.foreground(at)?,
-            Act::Uncut { at, tear } => {
+            Act::Uncut { at, tear, block } => {
                 self.world.uncut(at, tear)?;
                 if tear.allowed().is_some() {
                     self.torn = Torn::Armed(at, tear);
                 }
-                self.act(&Act::Page {
-                    at,
-                    into: Placed::Room,
-                })?;
-                self.torn = Torn::Idle;
-                if self
-                    .world
-                    .peers
-                    .get(at)
-                    .is_some_and(|peer| peer.driven.ended)
-                {
-                    self.act(&Act::Relaunch { at })?;
+                if let Some(block) = block {
+                    self.uncut_typed(at, tear, block)?;
+                } else {
+                    self.act(&Act::Page {
+                        at,
+                        into: Placed::Room,
+                    })?;
                 }
+                self.torn = Torn::Idle;
+                self.uncut_end(at)?;
             }
+
             Act::Unflush { at, lost } => {
                 self.unsynced.extend(
                     self.pending
@@ -6201,7 +6258,24 @@ impl Rooms {
         choices.push((Act::Unflush { at, lost: false }, 0));
         choices.push((Act::Unflush { at, lost: true }, 0));
         for tear in [Tear::Whole, Tear::Lost, Tear::Rot, Tear::Unstaged] {
-            choices.push((Act::Uncut { at, tear }, 0));
+            choices.push((
+                Act::Uncut {
+                    at,
+                    tear,
+                    block: None,
+                },
+                0,
+            ));
+        }
+        for block in 0..self.blocks.len() {
+            choices.push((
+                Act::Uncut {
+                    at,
+                    tear: Tear::Whole,
+                    block: Some(block),
+                },
+                0,
+            ));
         }
         choices.push((Act::Expire { at }, 1));
         choices.push((Act::Signout { at }, 1));
