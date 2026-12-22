@@ -27,6 +27,7 @@ const $modules = {
 };
 
 const $reads = new Transports($app, "rev", $modules).reads([
+  "block",
   "blocks",
   "get",
   "list",
@@ -34,4 +35,4 @@ const $reads = new Transports($app, "rev", $modules).reads([
   "unsaved",
 ]);
 
-export const { blocks, get, list, newest, unsaved } = $reads;
+export const { block, blocks, get, list, newest, unsaved } = $reads;

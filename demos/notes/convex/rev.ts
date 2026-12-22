@@ -41,6 +41,25 @@ export const list = replicated.query({
 });
 
 /**
+ * A block's revisions of the page, newest first: each write of it that was refused. A revision of
+ * a block the page holds is the page's, and one of a block gone is where its value names the page:
+ * a refused write of a co-member's block keeps only what it wrote, which may name no page.
+ */
+export const block = replicated.query({
+  args: { id: v.id("pages"), block: v.id("blocks"), paginationOpts: paginationOptsValidator },
+  handler: async (ctx, { id, block, paginationOpts }) => {
+    await reach(ctx, id, "viewer");
+    const held = await ctx.db.get(block);
+    if (held !== null && held.page !== id) throw new ConvexError({ code: "NOT_FOUND", id: block });
+    const listed = await blocked.list(ctx, block, paginationOpts);
+    return {
+      ...listed,
+      page: listed.page.filter((revision) => held !== null || revision.value?.page === id),
+    };
+  },
+});
+
+/**
  * The page's newest revision across its row and its blocks' rows, null when it has none. A block
  * write the deployment refused (one a lock turned away) is kept as a `rejected` revision of the
  * block's row, never the page's; the block's revisions are scoped to its page (`e.scope` in the

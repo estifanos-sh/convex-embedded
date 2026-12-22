@@ -22,6 +22,7 @@ export const { replicated, revisions } = new Module<typeof schema>({
   contexts,
   manifest: {
     rev: {
+      block: "query",
       blocks: "query",
       create: "mutation",
       discarded: "internal mutation",

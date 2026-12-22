@@ -1497,6 +1497,32 @@ struct Block {
     made: Option<Made>,
     /// A line of a paste: held by every check, picked by no act on a block.
     pasted: bool,
+    /// The row its making call returned, as its device names it.
+    row: Option<Value>,
+}
+
+/// What a missing block's device keeps of the refusal of the record that made it.
+enum Maker {
+    /// No refusal of its making record that the device keeps.
+    Unkept,
+    /// The refused insert, its making no split of a block its device lists.
+    Kept,
+    /// The refused insert of a split, kept once `from`, the block it split, holds a `rejected`
+    /// revision under `mutation` too where its device lists it on `page` (its index and its id).
+    Split {
+        at: usize,
+        page: (usize, Value),
+        from: usize,
+        mutation: String,
+    },
+}
+
+/// The refused splits of one source on one device's page: each mutation whose patch of the
+/// source must be kept, and the blocks it made.
+struct Patches {
+    page: Value,
+    source: Value,
+    wanted: BTreeMap<String, Vec<usize>>,
 }
 
 /// Whether a block was removed (docs/spec/mutations/online.yaml, Offline).
@@ -1776,6 +1802,7 @@ impl Rooms {
                 from: None,
                 made: None,
                 pasted: false,
+                row: None,
             });
         }
         let samples = samples(&mut world.socket, &space)?;
@@ -2925,6 +2952,7 @@ impl Rooms {
                     }),
                     from,
                     pasted,
+                    row: Some(value),
                 });
             }
             Then::Marked { block, base, paint } => {
@@ -4034,6 +4062,32 @@ impl Rooms {
         )
     }
 
+    /// The id of each block device `at`'s view of `page` lists, by its key, in one walk of the
+    /// rows it loaded: the first object naming a key, as [`Self::listed`] finds it.
+    fn listed_ids(&self, at: usize, page: usize) -> BTreeMap<String, Value> {
+        fn walk(value: &Value, ids: &mut BTreeMap<String, Value>) {
+            match value {
+                Value::Object(fields) => {
+                    if let (Some(Value::String(key)), Some(id)) =
+                        (fields.get("key"), fields.get("_id"))
+                    {
+                        ids.entry(key.clone()).or_insert_with(|| id.clone());
+                    }
+                    for field in fields.values() {
+                        walk(field, ids);
+                    }
+                }
+                Value::Array(items) => items.iter().for_each(|item| walk(item, ids)),
+                _ => {}
+            }
+        }
+        let mut ids = BTreeMap::new();
+        for row in self.paged(at, page, usize::MAX).unwrap_or_default() {
+            walk(&row, &mut ids);
+        }
+        ids
+    }
+
     /// The block `key` as device `at`'s view of its page lists it.
     fn listed(&self, at: usize, block: usize) -> Option<Object> {
         let made = self.blocks.get(block)?;
@@ -4278,6 +4332,7 @@ impl Rooms {
                         from: None,
                         made: None,
                         pasted: false,
+                        row: None,
                     });
                 }
                 self.view(at, made, false)?;
@@ -7607,17 +7662,105 @@ impl Rooms {
                     })
             })
         };
-        for (block, made) in self.blocks.iter().enumerate() {
-            let held = blocks
+        let missing: Vec<usize> = self
+            .blocks
+            .iter()
+            .enumerate()
+            .filter(|(block, made)| {
+                let held = blocks
+                    .iter()
+                    .any(|row| row["key"].as_str() == Some(&made.key));
+                // docs/spec/sync/auth/partitions.yaml, Unpushed
+                let parted = made
+                    .made
+                    .as_ref()
+                    .is_some_and(|by| !self.own(by.by) || self.ousted(by.by));
+                !held && !parted && !self.gone(*block) && !self.trashed(made.page) && !unsaved(made)
+            })
+            .map(|(block, _)| block)
+            .collect();
+        let records: BTreeSet<(String, String, String)> = if missing.is_empty() {
+            BTreeSet::new()
+        } else {
+            self.world
+                .socket
+                .rejected()?
                 .iter()
-                .any(|row| row["key"].as_str() == Some(&made.key));
-            // docs/spec/sync/auth/partitions.yaml, Unpushed
-            let parted = made
-                .made
-                .as_ref()
-                .is_some_and(|by| !self.own(by.by) || self.ousted(by.by));
-            if !held && !parted && !self.gone(block) && !self.trashed(made.page) && !unsaved(made) {
-                self.failed.push((
+                .flat_map(|record| {
+                    let named = record["mutation"].as_str().zip(record["path"].as_str());
+                    record["inserts"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .filter_map(serde_json::Value::as_str)
+                        .filter_map(move |row| {
+                            named.map(|(mutation, path)| {
+                                (mutation.to_owned(), path.to_owned(), row.to_owned())
+                            })
+                        })
+                })
+                .collect()
+        };
+        let mut lost = Vec::new();
+        // Each split's source is walked once for every refused split of it.
+        let mut sources: BTreeMap<(usize, String, String), Patches> = BTreeMap::new();
+        // Each device's view of a page is read once for the ids of every source it lists.
+        let mut ids: BTreeMap<(usize, usize), BTreeMap<String, Value>> = BTreeMap::new();
+        for block in missing {
+            match self.making(block, &records)? {
+                Maker::Unkept => lost.push(block),
+                Maker::Kept => {}
+                Maker::Split {
+                    at,
+                    page: (index, page),
+                    from,
+                    mutation,
+                } => {
+                    let listed = ids
+                        .entry((at, index))
+                        .or_insert_with(|| self.listed_ids(at, index));
+                    let Some(source) = self
+                        .blocks
+                        .get(from)
+                        .and_then(|from| listed.get(&from.key))
+                        .cloned()
+                    else {
+                        continue;
+                    };
+                    let (Some(named), Some(row)) = (page.as_str(), source.as_str()) else {
+                        lost.push(block);
+                        continue;
+                    };
+                    sources
+                        .entry((at, named.to_owned(), row.to_owned()))
+                        .or_insert_with(|| Patches {
+                            page: page.clone(),
+                            source: source.clone(),
+                            wanted: BTreeMap::new(),
+                        })
+                        .wanted
+                        .entry(mutation)
+                        .or_default()
+                        .push(block);
+                }
+            }
+        }
+        for ((at, ..), mut patches) in sources {
+            let wanted = &mut patches.wanted;
+            self.block_revisions(at, &patches.page, &patches.source, &mut |revision| {
+                if rejected(revision).is_some()
+                    && let Some(mutation) = revision.get("mutationId").and_then(Value::as_str)
+                {
+                    wanted.remove(mutation);
+                }
+                wanted.is_empty()
+            })?;
+            lost.extend(patches.wanted.into_values().flatten());
+        }
+        lost.sort_unstable();
+        for block in lost {
+            let made = &self.blocks[block];
+            self.failed.push((
                     "lost",
                     // The class is the first line; what follows is detail.
                     format!(
@@ -7642,7 +7785,6 @@ impl Rooms {
                         self.world.socket.sent,
                     ),
                 ));
-            }
         }
         for (page, made) in self.pages.iter().enumerate() {
             for at in 0..DEVICES {
@@ -7890,6 +8032,103 @@ impl Rooms {
             }
         }
         Ok(())
+    }
+
+    /// Whether the deployment refused the record that made block `block` and its device keeps that
+    /// refusal (docs/spec/sync/peers.yaml, Waited, Released; mutations/revisions.yaml, Archive): a
+    /// `rejected` revision of the row its call returned whose mutation is a refused record's of the
+    /// call's function that inserted that row, and, for a split whose source its device lists, a
+    /// `rejected` revision of the source under the same mutation, which the caller finds. A split's
+    /// write over a co-member's room block goes once its reconnect's answer switches the row, so the
+    /// deployment can refuse it before the co-member's insert lands.
+    fn making(
+        &mut self,
+        block: usize,
+        records: &BTreeSet<(String, String, String)>,
+    ) -> Result<Maker, String> {
+        let Some(made) = self.blocks.get(block) else {
+            return Ok(Maker::Unkept);
+        };
+        let (Some(by), Some(row)) = (made.made.as_ref(), made.row.clone()) else {
+            return Ok(Maker::Unkept);
+        };
+        let (at, call, page, from) = (by.by, by.call, made.page, made.from);
+        if self.lock(at) != Lock::Open {
+            return Ok(Maker::Unkept);
+        }
+        let Some(id) = self.named(at, page) else {
+            return Ok(Maker::Unkept);
+        };
+        let mut found = None;
+        self.block_revisions(at, &id, &row, &mut |revision| {
+            found = revision
+                .get("mutationId")
+                .and_then(Value::as_str)
+                .zip(revision.get("rowId").and_then(Value::as_str))
+                .filter(|(mutation, row)| {
+                    rejected(revision).is_some()
+                        && revision.get("table").and_then(Value::as_str) == Some("blocks")
+                        && records.contains(&(
+                            (*mutation).to_owned(),
+                            call.to_owned(),
+                            (*row).to_owned(),
+                        ))
+                })
+                .map(|(mutation, _)| mutation.to_owned());
+            found.is_some()
+        })?;
+        let Some(mutation) = found else {
+            return Ok(Maker::Unkept);
+        };
+        Ok(match from {
+            None => Maker::Kept,
+            Some(from) => Maker::Split {
+                at,
+                page: (page, id),
+                from,
+                mutation,
+            },
+        })
+    }
+
+    /// Block `row`'s revisions of page `id` on device `at` (`rev:block`), newest first, each handed
+    /// to `visit` until it answers true or the list is done; a page still loading ends the walk.
+    fn block_revisions(
+        &mut self,
+        at: usize,
+        id: &Value,
+        row: &Value,
+        visit: &mut dyn FnMut(&Value) -> bool,
+    ) -> Result<(), String> {
+        let mut cursor = Value::Null;
+        loop {
+            // One revision a page, so every row holding more than one is read across pages.
+            let opts = object(&[("numItems", Value::Float64(1.0)), ("cursor", cursor)]);
+            let Some(listed) = self.world.loaded(
+                at,
+                CallKind::Query,
+                "rev:block",
+                &object(&[
+                    ("id", id.clone()),
+                    ("block", row.clone()),
+                    ("paginationOpts", opts),
+                ]),
+            )?
+            else {
+                return Ok(());
+            };
+            if let Some(Value::Array(revisions)) = listed.get("page")
+                && revisions.iter().any(&mut *visit)
+            {
+                return Ok(());
+            }
+            match (listed.get("isDone"), listed.get("continueCursor")) {
+                (Some(Value::Boolean(false)), Some(next @ Value::String(_))) => {
+                    cursor = next.clone();
+                }
+                _ => return Ok(()),
+            }
+        }
     }
 
     /// Whether device `at`, open, reads as page `page`'s newest revision the `rejected` revision of

@@ -214,6 +214,13 @@ impl Socket {
         Ok(answer["refused"].as_array().cloned().unwrap_or_default())
     }
 
+    /// Each record a device core pushed that the deployment refused so far, in order: its seat,
+    /// mutation id, function, the ids it minted for the rows it inserted and the refusal's code.
+    pub(super) fn rejected(&mut self) -> Result<Vec<serde_json::Value>, String> {
+        let answer = self.line(r#"{"rejected":true}"#)?;
+        Ok(answer["rejected"].as_array().cloned().unwrap_or_default())
+    }
+
     /// Each application mutation a device core's push ran so far, in order: its seat, function and
     /// the subject it ran as, `null` signed out.
     pub(super) fn applied(&mut self) -> Result<Vec<serde_json::Value>, String> {

@@ -54,7 +54,9 @@
  * tabled}]}`); `{"chains": true}` each writer a retire step ran for while another of its writer
  * waited (`{"frames": [], "chains": [writer]}`); `{"refused": true}` each forward the deployment
  * refused (`{"frames": [], "refused": [{seat, mutation, path, args, code}]}`, {@link
- * Socket.refused}); `{"applied": true}` each application mutation a device core's push ran and
+ * Socket.refused}); `{"rejected": true}` each pushed record the deployment refused
+ * (`{"frames": [], "rejected": [{seat, mutation, path, inserts, code}]}`, {@link
+ * Socket.rejected}); `{"applied": true}` each application mutation a device core's push ran and
  * the subject it ran as (`{"frames": [], "applied": [{seat, path, subject}]}`, {@link
  * Socket.applied}); `{"pulls": true}` each query's runs
  * so far by its request's kind (`{"frames": [], "pulls": {kind: {runs, ranges, most, failed, gets,
@@ -418,6 +420,19 @@ class Socket {
     args: JSONValue;
     code: JSONValue;
   }[] = [];
+  /** Each record a device core's session pushed that the deployment refused, in order: the seat
+   * that sent it, its mutation id (the seed its device laid it under), function, the ids it
+   * minted for the rows it inserted, and the refusal's code. */
+  readonly rejected: {
+    seat: number;
+    mutation: string;
+    path: string;
+    inserts: string[];
+    code: JSONValue;
+  }[] = [];
+  /** Each record a device core's session pushed, by its writer and counter: its mutation id (the
+   * seed its device laid it under), function and the ids it minted for the rows it inserted. */
+  readonly #records = new Map<string, { mutation: string; path: string; inserts: string[] }>();
   /** Each application mutation a device core's committed push ran, in order: the seat that sent
    * it, its function and the subject it ran as, `null` signed out. */
   readonly applied: { seat: number; path: string; subject: string | null }[] = [];
@@ -716,6 +731,7 @@ class Socket {
           },
           String(Reflect.get(Object(request), "replicaId")),
         );
+        this.#answered(request, value);
       }
       response = {
         success: true,
@@ -936,6 +952,41 @@ class Socket {
   fail(path: string | undefined): string[] {
     this.#failing = path;
     return [];
+  }
+
+  /** A push's answers, the asked counters' in order and then its record's: each refused one of a
+   * record its writer pushed is {@link Socket.rejected}. */
+  #answered(request: unknown, value: unknown): void {
+    const writer = String(Reflect.get(Object(request), "replicaId"));
+    const record: unknown = Reflect.get(Object(request), "record");
+    if (record !== undefined)
+      this.#records.set(`${writer} ${String(Reflect.get(Object(record), "c"))}`, {
+        mutation: String(Reflect.get(Object(record), "s")),
+        path: String(Reflect.get(Object(record), "n")),
+        inserts: String(Reflect.get(Object(record), "i") ?? "")
+          .split(",")
+          .filter((id) => id !== ""),
+      });
+    const asked: unknown = Reflect.get(Object(request), "asked");
+    const counters = (Array.isArray(asked) ? asked : []).map((each: unknown) =>
+      Number(Reflect.get(Object(each), "counter")),
+    );
+    if (record !== undefined) counters.push(Number(Reflect.get(Object(record), "c")));
+    const answers: unknown = Reflect.get(Object(value), "answers");
+    for (const [at, answer] of (Array.isArray(answers) ? answers : []).entries()) {
+      const outcome: unknown = Reflect.get(Object(answer), "outcome");
+      const pushed = this.#records.get(`${writer} ${String(counters[at])}`);
+      if ((outcome !== "rejected" && outcome !== "limitExceeded") || pushed === undefined) continue;
+      const error: unknown = Reflect.get(Object(answer), "error");
+      const code: unknown =
+        Reflect.get(Object(Reflect.get(Object(error), "data")), "code") ??
+        Reflect.get(Object(error), "code");
+      this.rejected.push({
+        seat: this.#seat,
+        ...pushed,
+        code: typeof code === "string" ? code : null,
+      });
+    }
   }
 
   /** Whether `args` push a record of `path` that runs its handler: a record, no stub's. */
@@ -1328,6 +1379,10 @@ for await (const line of createInterface({ input: process.stdin })) {
   }
   if (Reflect.get(Object(asked), "refused") === true) {
     process.stdout.write(`${JSON.stringify({ frames: [], refused: socket.refused })}\n`);
+    continue;
+  }
+  if (Reflect.get(Object(asked), "rejected") === true) {
+    process.stdout.write(`${JSON.stringify({ frames: [], rejected: socket.rejected })}\n`);
     continue;
   }
   if (Reflect.get(Object(asked), "pushes") === true) {

@@ -5733,5 +5733,90 @@
     "entropy": 143,
     "owner": "oracle-reds (T-01a29b7a-90d2)",
     "cause": "a second savepoint readied behind one still loading was laid again naming no account, since only a run that parked bound its call's account, so its account's signout did not end it and it ran signed out; every ready call now carries the account it was admitted as (docs/spec/runtime/kernel.yaml, Gated; Principle 10)"
+  },
+  {
+    "side": "planted",
+    "class": "lost | the deployment holds no block oracle-# device # made by blocks:split amid refused",
+    "steps": [
+      {
+        "op": "break",
+        "at": 1,
+        "block": 1
+      },
+      {
+        "op": "gather"
+      },
+      {
+        "op": "break",
+        "at": 0,
+        "block": 2
+      },
+      {
+        "op": "quiet"
+      }
+    ],
+    "entropy": 147,
+    "owner": "sealing (T-01a29208-8234-7692-980d-dcae0bac257d)",
+    "cause": "seed 147: a member splits a block a co-member made offline and showed by the room; at the reconnect its answer switches the row before the co-member's insert lands, so the split goes and the deployment refuses it NOT_FOUND, kept on its device as the block's rejected revision (docs/spec/sync/peers.yaml, Waited, Released); the oracle counted the refused block lost"
+  },
+  {
+    "side": "planted",
+    "class": "lost | the deployment holds no block oracle-# device # made by blocks:split amid refused",
+    "steps": [
+      {
+        "op": "break",
+        "at": 1,
+        "block": 1
+      },
+      {
+        "op": "gather"
+      },
+      {
+        "op": "block",
+        "at": 0,
+        "page": 0
+      },
+      {
+        "op": "block",
+        "at": 0,
+        "page": 0
+      },
+      {
+        "op": "block",
+        "at": 0,
+        "page": 0
+      },
+      {
+        "op": "block",
+        "at": 0,
+        "page": 0
+      },
+      {
+        "op": "break",
+        "at": 0,
+        "block": 2
+      },
+      {
+        "op": "break",
+        "at": 0,
+        "block": 2
+      },
+      {
+        "op": "break",
+        "at": 0,
+        "block": 2
+      },
+      {
+        "op": "break",
+        "at": 0,
+        "block": 2
+      },
+      {
+        "op": "quiet"
+      }
+    ],
+    "entropy": 147,
+    "owner": "sealing (T-01a29208-8234-7692-980d-dcae0bac257d)",
+    "cause": "seed 147, paged: four splits of one co-member's room block beside four blocks its page lists, each split refused NOT_FOUND before the co-member's insert lands; the earlier splits' patches of the source are not its newest revision, and one walk of the source finds all four, its id read from one walk of the listed page, so a check that reads only the source's first revision page misses it and counts the refused block lost (docs/spec/sync/peers.yaml, Waited, Released; mutations/revisions.yaml, Archive)"
   }
 ]
