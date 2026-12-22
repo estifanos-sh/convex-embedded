@@ -22,6 +22,11 @@
 //! (docs/spec/runtime/kernel.yaml, Subscribed; docs/spec/storage/end.md, Watches). A query call
 //! waiting for its first answer as the store ends, whose watch no subscriber shares, is asked again
 //! and answers (docs/spec/runtime/kernel.yaml, Found).
+//!
+//! The remade rows open the same subscribers offline as a client whose provider has no source, then
+//! set its first and come online: the core makes each again as that provider, the two of one list sharing one watch, with
+//! its own arguments and asking the deployment only where it did
+//! (docs/spec/runtime/kernel.yaml, Subscribed).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -31,6 +36,7 @@ use bench_trace::gate;
 use binding::{CallKind, CallRequest, CoreAnswer, CoreInput, Stand};
 use value::Value;
 
+use super::super::device::Publication;
 use super::{Driven, Peer, Socket, World, object, request};
 
 const RUN: &str = "reopened";
@@ -214,7 +220,7 @@ struct Rewatched {
     /// The watches the reopened core opened, in the order it ran them.
     opened: Vec<u32>,
     /// Each subscriber's last answer once the reopened core is quiet.
-    listed: Vec<Vec<String>>,
+    listed: Vec<Option<Vec<String>>>,
     /// The publications naming one subscriber of the shared list and not the other.
     parted: u64,
     /// What the waiting query call answered.
@@ -239,7 +245,53 @@ fn bodies(answer: &CoreAnswer) -> Vec<String> {
         .collect()
 }
 
-fn rewatched(pack: &str, program: &str, dir: &Path) -> Result<Rewatched, String> {
+fn watch(provider: u32, at: u32, run: &str, hosted: bool) -> CoreInput<'static> {
+    CoreInput::Watch {
+        watch: at,
+        provider,
+        request: CallRequest {
+            stand: Stand::Provider { provider },
+            ..request(CallKind::Query, "reads:all", &all(run))
+        },
+        hosted,
+    }
+}
+
+/// The core's watch of each subscriber.
+fn held(driven: &Driven) -> Vec<Option<u32>> {
+    WATCHED.map(|(at, _, _)| driven.core.watch_of(at)).to_vec()
+}
+
+/// Each subscriber's last answer.
+fn listed(published: &[Publication]) -> Vec<Option<Vec<String>>> {
+    WATCHED
+        .iter()
+        .map(|(at, _, _)| {
+            published
+                .iter()
+                .rev()
+                .filter(|publication| publication.subscribers.contains(at))
+                .find_map(|publication| publication.answer.as_ref())
+                .map(bodies)
+        })
+        .collect()
+}
+
+/// The `hosted` subscribers whose answer is their own list, which only the deployment holds: one
+/// not hosted answers an empty list from the store.
+fn own(listed: &[Option<Vec<String>>], hosted: bool) -> u64 {
+    WATCHED
+        .iter()
+        .zip(listed)
+        .filter(|((_, run, asks), listed)| {
+            let whole: &[&str] = if hosted { &[*run] } else { &[] };
+            *asks == hosted && listed.as_ref().is_some_and(|listed| listed == whole)
+        })
+        .count() as u64
+}
+
+/// Alice's device over a deployment holding one row of each run.
+fn listing(pack: &str, program: &str, dir: &Path) -> Result<World, String> {
     let mut world = World::open(program)?;
     let mut alice = Peer::new("alice", 1, Driven::apart(pack, &dir.join("alice"))?);
     alice.boot()?;
@@ -251,25 +303,24 @@ fn rewatched(pack: &str, program: &str, dir: &Path) -> Result<Rewatched, String>
             &serde_json::json!({ "run": run, "n": 1, "body": run }),
         )?;
     }
+    Ok(world)
+}
+
+fn rewatched(pack: &str, program: &str, dir: &Path) -> Result<Rewatched, String> {
+    let mut world = listing(pack, program, dir)?;
     let peer = world.peers.first_mut().ok_or("no device")?;
     let provider = peer.provider;
-    let watch = |watch: u32, run: &str, hosted: bool| CoreInput::Watch {
-        watch,
-        provider,
-        request: request(CallKind::Query, "reads:all", &all(run)),
-        hosted,
-    };
     // A watch closed before the others open, so no watch's id is its place among them.
     peer.driven.drive(vec![
-        watch(CLOSED, "closed", true),
+        watch(provider, CLOSED, "closed", true),
         CoreInput::Unwatch { watch: CLOSED },
     ])?;
     for (subscriber, run, hosted) in WATCHED {
-        peer.driven.drive(vec![watch(subscriber, run, hosted)])?;
+        peer.driven
+            .drive(vec![watch(provider, subscriber, run, hosted)])?;
     }
     world.settle()?;
     let peer = world.peers.first_mut().ok_or("no device")?;
-    let held = |driven: &Driven| WATCHED.map(|(at, _, _)| driven.core.watch_of(at)).to_vec();
     let before = held(&peer.driven);
     let call = peer.driven.next_call();
     peer.driven.drive(vec![CoreInput::Call {
@@ -298,17 +349,7 @@ fn rewatched(pack: &str, program: &str, dir: &Path) -> Result<Rewatched, String>
     let shown = Rewatched {
         held: [before, held(&peer.driven)],
         opened,
-        listed: WATCHED
-            .iter()
-            .map(|(at, _, _)| {
-                published
-                    .iter()
-                    .rev()
-                    .filter(|publication| publication.subscribers.contains(at))
-                    .find_map(|publication| publication.answer.as_ref())
-                    .map_or_default(bodies)
-            })
-            .collect(),
+        listed: listed(&published),
         parted: published
             .iter()
             .filter(|publication| {
@@ -321,27 +362,102 @@ fn rewatched(pack: &str, program: &str, dir: &Path) -> Result<Rewatched, String>
     Ok(shown)
 }
 
+/// The watches the core made as the first source of the subscribers' provider was set, and each
+/// subscriber's last answer after it.
+struct Remade {
+    /// The core's watch of each subscriber before the source, and after it.
+    held: [Vec<Option<u32>>; 2],
+    listed: Vec<Option<Vec<String>>>,
+}
+
+fn remade(pack: &str, program: &str, dir: &Path) -> Result<Remade, String> {
+    let mut world = listing(pack, program, dir)?;
+    let peer = world.peers.first_mut().ok_or("no device")?;
+    // Offline until the source is set, so no list landed before it.
+    peer.online = false;
+    peer.driven
+        .drive(vec![CoreInput::Network { online: false }])?;
+    let arrive = peer.driven.next_call();
+    peer.driven.drive(vec![CoreInput::Arrive {
+        call: arrive,
+        hosted: true,
+    }])?;
+    let Some(CoreAnswer::Provider { provider }) = peer.driven.settled(arrive) else {
+        return Err("arrive numbered no provider".to_owned());
+    };
+    peer.driven.drive(
+        WATCHED
+            .iter()
+            .map(|(at, run, hosted)| watch(provider, *at, run, *hosted))
+            .collect(),
+    )?;
+    world.settle()?;
+    let peer = world.peers.first_mut().ok_or("no device")?;
+    let before = held(&peer.driven);
+    peer.driven.published = Some(Vec::new());
+    let auth = peer.driven.next_call();
+    peer.driven.drive(vec![CoreInput::Auth {
+        call: auth,
+        provider,
+        source: true,
+        fresh: true,
+    }])?;
+    peer.online = true;
+    peer.driven
+        .drive(vec![CoreInput::Network { online: true }])?;
+    world.settle()?;
+    let peer = world.peers.first_mut().ok_or("no device")?;
+    let published = peer.driven.published.take().unwrap_or_default();
+    let shown = Remade {
+        held: [before, held(&peer.driven)],
+        listed: listed(&published),
+    };
+    world.socket.close();
+    Ok(shown)
+}
+
+/// The remade rows, each a count of the watches or subscribers made again as they were.
+fn remaking(shown: &Remade) -> bool {
+    let [before, after] = &shown.held;
+    let made: BTreeSet<u32> = after
+        .iter()
+        .flatten()
+        .filter(|watch| !before.contains(&Some(**watch)))
+        .copied()
+        .collect();
+    rows(
+        "core remade",
+        &[
+            (
+                "watches the core opens for four subscribers of three requests at a first source",
+                if after.first() == after.last() {
+                    made.len() as u64
+                } else {
+                    0
+                },
+                3,
+            ),
+            (
+                "hosted subscribers made again at a first source that answer their own list",
+                own(&shown.listed, true),
+                3,
+            ),
+            (
+                "subscribers not hosted made again at a first source that answer from the store",
+                own(&shown.listed, false),
+                1,
+            ),
+        ],
+    )
+}
+
 /// The rewatched rows, each a count of the subscribers, watches or calls that stand as they did.
 fn rewatching(shown: &Rewatched) -> bool {
     let [before, after] = &shown.held;
     let mut distinct: Vec<u32> = before.iter().flatten().copied().collect();
     distinct.sort_unstable();
     distinct.dedup();
-    let hosted = |hosted: bool| {
-        WATCHED
-            .iter()
-            .zip(&shown.listed)
-            .filter(|((_, run, asks), listed)| {
-                *asks == hosted
-                    && if hosted {
-                        listed.as_slice() == [(*run).to_owned()]
-                    } else {
-                        listed.is_empty()
-                    }
-            })
-            .count() as u64
-    };
-    let rows = [
+    let counts = [
         (
             "subscribers the reopened core holds under the watch they had",
             before
@@ -362,12 +478,12 @@ fn rewatching(shown: &Rewatched) -> bool {
         ),
         (
             "hosted subscribers the reopened core answers their own list from the deployment",
-            hosted(true),
+            own(&shown.listed, true),
             3,
         ),
         (
             "subscribers not hosted the reopened core answers from the emptied store",
-            hosted(false),
+            own(&shown.listed, false),
             1,
         ),
         (
@@ -381,18 +497,23 @@ fn rewatching(shown: &Rewatched) -> bool {
             1,
         ),
     ];
+    rows("core reopen watched", &counts)
+}
+
+/// Prints each `(name, count, bound)` of `item` as a gate the count meets exactly.
+fn rows(item: &str, counts: &[(&str, u64, u64)]) -> bool {
     let mut pass = true;
-    for (name, count, bound) in rows {
+    for (name, count, bound) in counts {
         let stands = count == bound;
         pass &= stands;
         println!(
             "{}",
             gate(
-                "core reopen watched",
+                item,
                 name,
                 "count",
                 (1, 1),
-                (count, count),
+                (*count, *count),
                 &format!("= {bound}"),
                 stands
             )
@@ -449,13 +570,16 @@ pub(in super::super) fn run(args: &[String]) -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    let again = match rewatched(pack, program, &dir.join("rewatched")) {
-        Ok(shown) => rewatching(&shown),
-        Err(error) => {
-            eprintln!("reopened rewatched: {error}");
+    let again = [
+        rewatched(pack, program, &dir.join("rewatched")).map(|shown| rewatching(&shown)),
+        remade(pack, program, &dir.join("remade")).map(|shown| remaking(&shown)),
+    ]
+    .map(|stands| {
+        stands.unwrap_or_else(|error| {
+            eprintln!("reopened watches: {error}");
             false
-        }
-    };
+        })
+    });
     std::fs::remove_dir_all(&dir).ok();
     let [carried, twice, failed, signed, rotted] = shown.as_slice() else {
         return ExitCode::FAILURE;
@@ -470,7 +594,7 @@ pub(in super::super) fn run(args: &[String]) -> ExitCode {
             "rotted": rotted.shown(),
         })
     );
-    let passes = [
+    let forwarded = [
         (
             "forwarded calls at their barrier when their store ends corrupt that answer as their kept forward does",
             carried.answers(TAKEN),
@@ -511,24 +635,8 @@ pub(in super::super) fn run(args: &[String]) -> ExitCode {
             signed.sent as u64,
             0,
         ),
-    ]
-    .map(|(name, count, bound)| {
-        let pass = count == bound;
-        println!(
-            "{}",
-            gate(
-                "core reopen forwarded",
-                name,
-                "calls",
-                (1, 1),
-                (count, count),
-                &format!("= {bound}"),
-                pass
-            )
-        );
-        pass
-    });
-    if again && passes.into_iter().all(|pass| pass) {
+    ];
+    if rows("core reopen forwarded", &forwarded) && again == [true, true] {
         ExitCode::SUCCESS
     } else {
         ExitCode::FAILURE

@@ -24,10 +24,12 @@
 //! closes, and as as many watches each disclose and show one field of it and close: at most twice
 //! as many a field at `10n`.
 //!
-//! The asked row holds, beside a first, `ASKED` watches of `pages:search`, none hosted, each with a query of its own
-//! of `n` and of `10n` bytes: the live bytes the longer arguments add, less the harness's copy of
-//! them, are at most one a byte, for the core holds a watch's request once
-//! (docs/spec/runtime/kernel.yaml, Subscribed; Principle 7).
+//! The asked rows hold, beside a first, `ASKED` watches of `pages:search`, none hosted, each
+//! with a query of its own of `n` and of `10n` bytes: the live bytes the longer arguments add,
+//! less the harness's copy of them, are one a byte, for the core holds a watch's request once
+//! (docs/spec/runtime/kernel.yaml, Subscribed; Principle 7). As many more subscribers of the
+//! first's own request, all of a client whose provider has no source, add none: each keeps
+//! only what it was made as, until that provider's first source makes it again.
 
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -230,20 +232,41 @@ fn scrolled(pack: &str, program: &str, dir: &Path, n: usize) -> Result<Held, Str
     })
 }
 
-/// The live bytes the core holds for `ASKED` watches opened after a first, their queries `size`
-/// bytes each, less the harness's own copy of their arguments, and those arguments' bytes.
-fn asked(pack: &str, program: &str, dir: &Path, size: usize) -> Result<(i64, i64), String> {
-    let mut world = alone(pack, program, "notes", &dir.join(format!("asked-{size}")))?;
+/// The live bytes the core holds for `ASKED` subscribers opened after a first, their queries `size`
+/// bytes each, less the harness's own copy of their arguments, and those arguments' bytes: each of
+/// a query of its own, or `shared`, all of the first's, as a client whose provider has no source.
+fn asked(
+    pack: &str,
+    program: &str,
+    dir: &Path,
+    size: usize,
+    shared: bool,
+) -> Result<(i64, i64), String> {
+    let name = format!("asked-{size}-{shared}");
+    let mut world = alone(pack, program, "notes", &dir.join(name))?;
     let space = seeded(&mut world, 1)?.0;
     warm(&mut world, &space)?;
     let peer = world.peers.first_mut().ok_or("no device")?;
-    let provider = peer.provider;
+    let mut provider = peer.provider;
+    if shared {
+        let arrive = peer.driven.next_call();
+        peer.driven.drive(vec![CoreInput::Arrive {
+            call: arrive,
+            hosted: true,
+        }])?;
+        let Some(CoreAnswer::Provider { provider: arrived }) = peer.driven.settled(arrive) else {
+            return Err("arrive numbered no provider".to_owned());
+        };
+        provider = arrived;
+    }
     peer.driven.published = Some(Vec::new());
     let mut before = HEAP.process().live;
     let mut bytes = 0;
     for at in 0..=ASKED {
         let opts = object(&[("numItems", Value::Float64(PAGE)), ("cursor", Value::Null)]);
-        let query = char::from_digit(at + 10, 36).unwrap_or('a').to_string();
+        let query = char::from_digit(if shared { 10 } else { at + 10 }, 36)
+            .unwrap_or('a')
+            .to_string();
         let mut asked = request(
             CallKind::Query,
             "pages:search",
@@ -343,25 +366,42 @@ fn holding(pack: &str, program: &str, dir: &Path) -> Result<u64, String> {
     Ok(live / u64::from(HOLDING))
 }
 
-/// The asked row: the bytes the core holds for each 100 the arguments grew by.
+/// The asked rows: the bytes the core holds for each 100 the arguments grew by.
 fn once(pack: &str, program: &str, dir: &Path) -> Result<bool, String> {
-    let small = asked(pack, program, dir, QUERIES[0])?;
-    let large = asked(pack, program, dir, QUERIES[1])?;
-    let grown = 100 * (large.0 - small.0) / (large.1 - small.1);
-    let pass = (90..=110).contains(&grown);
-    println!(
-        "{}",
-        gate(
-            "resident",
+    let mut stands = true;
+    for (shared, name, bound, held) in [
+        (
+            false,
             "bytes the core holds for each 100 of a watch's arguments",
-            "bytes",
-            (QUERIES[0] as u64, QUERIES[1] as u64),
-            (grown, grown),
             "one copy, 90 to 110",
-            pass,
-        )
-    );
-    Ok(pass)
+            90..=110,
+        ),
+        (
+            true,
+            "bytes the core holds for each 100 of the arguments a sourceless client's subscribers share",
+            "no copy, -10 to 10",
+            -10..=10,
+        ),
+    ] {
+        let small = asked(pack, program, dir, QUERIES[0], shared)?;
+        let large = asked(pack, program, dir, QUERIES[1], shared)?;
+        let grown = 100 * (large.0 - small.0) / (large.1 - small.1);
+        let pass = held.contains(&grown);
+        stands &= pass;
+        println!(
+            "{}",
+            gate(
+                "resident",
+                name,
+                "bytes",
+                (QUERIES[0] as u64, QUERIES[1] as u64),
+                (grown, grown),
+                bound,
+                pass,
+            )
+        );
+    }
+    Ok(stands)
 }
 
 pub(in crate::scale) fn run(args: &[String]) -> ExitCode {
