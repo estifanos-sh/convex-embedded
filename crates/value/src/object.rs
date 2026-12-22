@@ -27,6 +27,20 @@ impl Object {
         Self { fields }
     }
 
+    /// docs/spec/runtime/value.yaml, Names; docs/engineering/size.yaml, Generics
+    #[inline(never)]
+    fn ordered(mut fields: Vec<(Arc<str>, Value)>) -> Self {
+        fields.sort_by(|left, right| left.0.cmp(&right.0));
+        fields.dedup_by(|later, kept| {
+            let same = later.0 == kept.0;
+            if same {
+                std::mem::swap(later, kept);
+            }
+            same
+        });
+        Self { fields }
+    }
+
     /// docs/spec/runtime/limits/documents.yaml, Measured
     #[must_use]
     pub fn size(&self) -> usize {
@@ -125,21 +139,14 @@ impl Object {
 impl<K: Into<Arc<str>>> FromIterator<(K, Value)> for Object {
     /// docs/spec/runtime/value.yaml, Names
     fn from_iter<I: IntoIterator<Item = (K, Value)>>(iter: I) -> Self {
-        let mut fields: Vec<(Arc<str>, Value)> = iter
+        let fields: Vec<(Arc<str>, Value)> = iter
             .into_iter()
             .map(|(name, value)| (name.into(), value))
             .collect();
-        if !fields.is_sorted_by(|left, right| left.0 < right.0) {
-            fields.sort_by(|left, right| left.0.cmp(&right.0));
-            fields.dedup_by(|later, kept| {
-                let same = later.0 == kept.0;
-                if same {
-                    std::mem::swap(later, kept);
-                }
-                same
-            });
+        if fields.is_sorted_by(|left, right| left.0 < right.0) {
+            return Self { fields };
         }
-        Self { fields }
+        Self::ordered(fields)
     }
 }
 
