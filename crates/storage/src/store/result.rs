@@ -190,19 +190,21 @@ impl Txn<'_> {
         };
         let identity = self.identity_key.read();
         let mut awake = FxHashMap::default();
+        let mut pages = Vec::new();
         self.driver.keys(&mut |keys| {
             for &(table, local_id) in read {
                 // docs/spec/storage/ids.md, First
                 let server = match value::RowId::decode(local_id) {
                     Some(value::RowId::Hosted { .. }) => Cow::Borrowed(local_id),
                     Some(value::RowId::Minted { .. }) | None => {
-                        let Some(head) = keys.projection_read(&identity, table, local_id)? else {
+                        let Some(hosted) = keys.projection_hosted(&identity, table, local_id)?
+                        else {
                             continue;
                         };
-                        Cow::Owned(head.server_document_id)
+                        Cow::Owned(hosted)
                     }
                 };
-                let pages = keys.membership_row_pages(&identity, table, &server)?;
+                keys.membership_row_pages(&identity, table, &server, &mut pages)?;
                 let mut shown = false;
                 for page in &pages {
                     if let Some(&seen) = awake.get(page) {
@@ -233,8 +235,8 @@ impl Txn<'_> {
         let mut named = BTreeSet::new();
         self.driver.keys(&mut |keys| {
             for &(table, local_id) in read {
-                if let Some(head) = keys.projection_read(&identity, table, local_id)? {
-                    named.insert(format!("{table}|{}", head.server_document_id));
+                if let Some(hosted) = keys.projection_hosted(&identity, table, local_id)? {
+                    named.insert(format!("{table}|{hosted}"));
                 }
             }
             Ok(())

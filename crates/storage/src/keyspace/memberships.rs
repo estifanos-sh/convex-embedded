@@ -283,7 +283,8 @@ impl Keys<'_> {
         table: &str,
         server_document_id: &str,
     ) -> Result<Vec<String>, StorageError> {
-        let pages = self.membership_row_pages(identity, table, server_document_id)?;
+        let mut pages = Vec::new();
+        self.membership_row_pages(identity, table, server_document_id, &mut pages)?;
         let mut out = Vec::with_capacity(pages.len());
         for page in pages {
             let key = self.subscription_ordinal_key(identity, page)?;
@@ -321,9 +322,10 @@ impl Keys<'_> {
         identity: &str,
         table: &str,
         server_document_id: &str,
-    ) -> Result<Vec<u64>, StorageError> {
+        pages: &mut Vec<u64>,
+    ) -> Result<(), StorageError> {
         let prefix = self.membership_row_prefix(identity, table, server_document_id)?;
-        let mut pages = Vec::new();
+        pages.clear();
         self.range(
             prefix,
             None,
@@ -333,8 +335,7 @@ impl Keys<'_> {
                 pages.push(fields.ordinal()?);
                 Ok(true)
             },
-        )?;
-        Ok(pages)
+        )
     }
 
     /// docs/spec/sync/pages.yaml, Unreturned

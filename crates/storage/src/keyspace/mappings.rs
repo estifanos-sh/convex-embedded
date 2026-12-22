@@ -471,6 +471,26 @@ impl Keys<'_> {
             .flatten())
     }
 
+    /// docs/spec/sync/pages.yaml, Unreturned
+    pub(crate) fn projection_hosted(
+        &mut self,
+        identity: &str,
+        table: &str,
+        local_document_id: &str,
+    ) -> Result<Option<String>, StorageError> {
+        let key = self.mapping_key(identity, table, local_document_id)?;
+        Ok(self
+            .decoded(key, |bytes| match decode(local_document_id, bytes)? {
+                Found::Mapped(Stored {
+                    mapping,
+                    head: Some(_),
+                    ..
+                }) => mapping.into_convex_id().ok_or_else(unmapped).map(Some),
+                Found::Mapped(_) | Found::Held(_) => Ok(None),
+            })?
+            .flatten())
+    }
+
     pub(crate) fn projection_write(
         &mut self,
         identity: &str,
