@@ -1102,6 +1102,16 @@ export class Growth {
     const handing: [string, (row: GenericDocument) => void, boolean][] = [
       ["an assigned", (row) => Reflect.set(row, "body", "new"), false],
       ["a sealed", (row) => Object.seal(row), true],
+      ["a re-set", (row) => Object.defineProperty(row, "body", { set: () => undefined }), true],
+      [
+        "a redefined",
+        (row) => {
+          const held = Object.getOwnPropertyDescriptor(row, "body");
+          if (held !== undefined) Object.defineProperty(row, "body", held);
+        },
+        true,
+      ],
+      ["a made-writable", (row) => Object.defineProperty(row, "body", { writable: true }), false],
     ];
     for (const [name, act, handed] of handing) {
       const stored = { _id: "notes:1", body: "old" };
