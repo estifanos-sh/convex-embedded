@@ -68,6 +68,9 @@ inductive Answer where
   /-- Its row's backlog does not fold in a fresh call: it waits unsent, and every record after
   it, until the row's settle passes the answer's bound (fields/log.yaml, Hold). -/
   | held
+  /-- An argument its crossing prepared is not the one its run was handed: it goes again prepared
+  first, its counter unspent (fields/log.yaml, Prepared; sync/push.yaml, Resent). -/
+  | stale
 deriving DecidableEq, Repr
 
 /-- What a receipt holds as a settled record's outcome (`settledValidator`). -/
@@ -119,6 +122,10 @@ inductive Event where
   of its own, and their backlog is smaller than the one its last `held` answer named (fields/log.yaml, Hold):
   answered unrun, its counter unspent. A backlog not smaller is `ran .limit`. -/
   | hold
+  /-- Its crossing prepared an argument other than the one its run was handed (fields/log.yaml,
+  Prepared): answered unfiled, its counter unspent, unless it went prepared first, which files it
+  refused (sync/push.yaml, Resent). -/
+  | stale
   /-- Its row's owed key is answered: the row's settle passed the bound, or the row is gone or
   wedged (fields/log.yaml, Owed). -/
   | pass
@@ -145,6 +152,8 @@ inductive Entry where
   | asked
   | stub (r : Refusal)
   | oversize
+  /-- Itself, prepared first (fields/log.yaml, Hold). -/
+  | prepared
 deriving DecidableEq, Repr
 
 /-- On the wire: sent, admitted and running, or answered. -/
@@ -169,6 +178,8 @@ inductive State where
   | ended
   /-- Held unsent, and every record after it, on its row's owed key. -/
   | parked
+  /-- To go again prepared first (sync/push.yaml, Resent). -/
+  | prepared
 deriving DecidableEq, Repr
 
 inductive Effect where
@@ -204,6 +215,10 @@ inductive Effect where
   | asks
   /-- It goes as its stub past the argument bound. -/
   | oversize
+  /-- It goes again prepared first, and every record after it in its call. -/
+  | prepare
+  /-- It goes prepared first. -/
+  | prepares
   | push
   /-- Replication ends with the stub's failure. -/
   | end_
@@ -238,6 +253,7 @@ def admitted : Entry → Admit → State × List Effect
   | e, .behind => (.wire e (.answered .clock), [.clocked])
   | e, .sealed => (.wire e (.answered (.refused .reclaimed)), [.answer (.refused .reclaimed)])
   | .pushed, .next => (.wire .pushed .live, [.admitted])
+  | .prepared, .next => (.wire .prepared .live, [.admitted])
   | .stub r, .next => (.wire (.stub r) (.answered (.refused r.code)), [.refuse r.code])
   | .oversize, .next =>
     (.wire .oversize (.answered (.refused .inadmissible)), [.refuse .inadmissible])
@@ -265,25 +281,30 @@ def delivered (gap : Bool) : Entry → Answer → State × List Effect
   | _, .unbound => (.queued, [.unbind, .resend])
   | _, .taken => (.queued, [.remint, .resend])
   | _, .held => (.parked, [.owe])
+  | _, .stale => (.prepared, [.prepare])
 
 def step : State → Event → State × List Effect
   | .queued, .send => (.wire .pushed .sent, [.push])
   | .queued, .ask => (.wire .asked .sent, [.asks])
   | .stub r, .send | .stub r, .ask => (.wire (.stub r) .sent, [.stubbed])
+  | .prepared, .send | .prepared, .ask => (.wire .prepared .sent, [.prepares])
   | .wire .pushed .sent, .past => (.wire .oversize .sent, [.oversize])
   | .wire entry .sent, .admit a => admitted entry a
   | .wire entry .live, .ran r => (.wire entry (.answered r.answer), [.receipt])
   | .wire entry .live, .hold => (.wire entry (.answered .held), [.answer .held])
+  | .wire .prepared .live, .stale => (.wire .prepared (.answered (.refused .rejected)), [.receipt])
+  | .wire entry .live, .stale => (.wire entry (.answered .stale), [.answer .stale])
   | .wire entry (.answered a), .deliver gap => delivered gap entry a
   | .wire entry (.answered _), .lose => (.wire entry .sent, [])
   | .wire (.stub _) _, .fail => (.ended, [.end_])
   | .wire _ _, .fail => (.stub .rejected, [.stubbed])
   | .wire (.stub r) _, .close => (.stub r, [])
+  | .wire .prepared _, .close => (.prepared, [])
   | .wire _ _, .close => (.queued, [])
   | .parked, .pass => (.queued, [.resend])
   | .queued, .replay | .stub _, .replay | .wire _ _, .replay | .forgotten, .replay
-  | .ended, .replay | .parked, .replay => (.queued, [.replayed])
-  | .queued, .rotate | .stub _, .rotate | .ended, .rotate | .parked, .rotate =>
+  | .ended, .replay | .parked, .replay | .prepared, .replay => (.queued, [.replayed])
+  | .queued, .rotate | .stub _, .rotate | .ended, .rotate | .parked, .rotate | .prepared, .rotate =>
     (.queued, [.renamed])
   | s, _ => (s, [])
 
@@ -309,7 +330,7 @@ theorem settles_by_delivery (s : State) (e : Event) (h : s.final = false)
     ∃ entry a gap, s = .wire entry (.answered a) ∧ e = .deliver gap := by
   cases s with
   | applied _ | refused _ => simp [State.final] at h
-  | queued | stub _ | forgotten | ended | parked =>
+  | queued | stub _ | forgotten | ended | parked | prepared =>
     cases e <;> (try rename_i b; cases b) <;> simp_all [step, State.final]
   | wire entry w =>
     cases w with
@@ -327,6 +348,7 @@ theorem settles_by_delivery (s : State) (e : Event) (h : s.final = false)
       cases e with
       | fail => cases entry <;> simp_all [step, State.final]
       | close => cases entry <;> simp_all [step, State.final]
+      | stale => cases entry <;> simp_all [step, State.final]
       | _ => simp_all [step, State.final]
     | answered a =>
       cases e with
@@ -348,10 +370,11 @@ theorem kept_refused (s : State) (e : Event) (c : Code) (h : s.final = false)
   cases entry <;> exact delivered_refused gap _ a c h'
 
 /-- No answer leaves a record unsettled and unheld: it settles, or waits queued to go again,
-waits on its store's replay, or waits on its row's owed key. -/
+waits on its store's replay, waits on its row's owed key, or goes again prepared first. -/
 theorem delivered_held (gap : Bool) (entry : Entry) (a : Answer) :
     (delivered gap entry a).1.final = true ∨ (delivered gap entry a).1 = .queued ∨
-      (delivered gap entry a).1 = .forgotten ∨ (delivered gap entry a).1 = .parked := by
+      (delivered gap entry a).1 = .forgotten ∨ (delivered gap entry a).1 = .parked ∨
+      (delivered gap entry a).1 = .prepared := by
   cases entry <;> cases a <;> (try rename_i c; cases c) <;> cases gap <;>
     simp [delivered, State.final]
 
@@ -367,6 +390,17 @@ theorem held_waits (gap : Bool) (entry : Entry) :
     step (.wire entry .live) .hold = (.wire entry (.answered .held), [.answer .held]) ∧
       delivered gap entry .held = (.parked, [.owe]) ∧ step .parked .pass = (.queued, [.resend]) :=
   ⟨by cases entry <;> rfl, by cases entry <;> rfl, rfl⟩
+
+/-- A stale record spends no counter and goes again prepared first, and a record that went
+prepared first is never answered stale: its mismatch is filed refused, its counter spent, so the
+stale path ends after one resend (fields/log.yaml, Hold; sync/push.yaml, Resent). -/
+theorem stale_once (gap : Bool) (entry : Entry) :
+    step (.wire .pushed .live) .stale = (.wire .pushed (.answered .stale), [.answer .stale]) ∧
+      delivered gap entry .stale = (.prepared, [.prepare]) ∧
+      step .prepared .send = (.wire .prepared .sent, [.prepares]) ∧
+      step (.wire .prepared .live) .stale =
+        (.wire .prepared (.answered (.refused .rejected)), [.receipt]) :=
+  ⟨rfl, by cases entry <;> rfl, rfl, rfl⟩
 
 /-- A waiting record goes again only on its key's answer, its store's replay or a rotation. -/
 theorem waiting_rests (e : Event) (h : e ≠ .pass) (h' : e ≠ .replay) (h'' : e ≠ .rotate) :

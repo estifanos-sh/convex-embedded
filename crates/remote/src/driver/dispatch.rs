@@ -431,6 +431,10 @@ enum Resent {
         version: i64,
         backlog: u64,
     },
+    /// docs/spec/sync/push.yaml, Resent
+    Prepared {
+        counter: u64,
+    },
     Ended,
 }
 
@@ -441,6 +445,7 @@ impl Resent {
             Self::Stubbed { refusal, .. } => State::Stub(*refusal),
             Self::Parked { .. } => State::Parked,
             Self::Ended => State::Ended,
+            Self::Prepared { .. } => State::Prepared,
             Self::Piped | Self::Alone { .. } => State::Queued,
         }
     }
@@ -463,10 +468,12 @@ impl Resent {
             Self::Stubbed {
                 counter, refusal, ..
             } if *counter == envelope.counter => State::Stub(*refusal),
+            Self::Prepared { counter } if *counter == envelope.counter => State::Prepared,
             Self::Piped
             | Self::Alone { .. }
             | Self::Stubbed { .. }
             | Self::Parked { .. }
+            | Self::Prepared { .. }
             | Self::Ended => State::Queued,
         }
     }
@@ -476,13 +483,14 @@ impl Resent {
         match (self, went) {
             (_, Entry::Asked) => envelope.asked(),
             (Self::Stubbed { failed, .. }, Entry::Stub(_)) => envelope.failed(Json::Value(failed)),
+            (_, Entry::Prepared) => envelope.prepared(),
             (_, Entry::Pushed | Entry::Stub(_) | Entry::Oversize) => envelope.pushed(),
         }
     }
 
     /// docs/spec/sync/push.yaml, Resent
     fn untyped(&mut self, front: &PushEnvelope, entry: Entry, reason: &str) -> bool {
-        let alone = matches!(self, Self::Alone { counter, .. } | Self::Stubbed { counter, .. } if *counter == front.counter);
+        let alone = matches!(self, Self::Alone { counter, .. } | Self::Stubbed { counter, .. } | Self::Prepared { counter } if *counter == front.counter);
         *self = if alone {
             let (_, effects) = State::Wire(entry, Wire::Sent).step(Event::Fail);
             match effects.iter().next() {
@@ -504,7 +512,9 @@ impl Resent {
     /// docs/spec/sync/push.yaml, Resent
     fn answered(&mut self, counter: u64) {
         let through = match self {
-            Self::Alone { counter, .. } | Self::Stubbed { counter, .. } => Some(*counter),
+            Self::Alone { counter, .. }
+            | Self::Stubbed { counter, .. }
+            | Self::Prepared { counter } => Some(*counter),
             Self::Piped | Self::Parked { .. } | Self::Ended => None,
         };
         if through.is_some_and(|through| counter >= through) {
@@ -516,7 +526,7 @@ impl Resent {
     const fn through(&self) -> Option<u64> {
         match self {
             Self::Alone { counter, .. } | Self::Stubbed { counter, .. } => Some(*counter),
-            Self::Piped | Self::Parked { .. } | Self::Ended => None,
+            Self::Piped | Self::Parked { .. } | Self::Prepared { .. } | Self::Ended => None,
         }
     }
 }
@@ -623,7 +633,11 @@ impl PushLane {
                 seq: *version,
                 backlog: *backlog,
             }),
-            Resent::Piped | Resent::Alone { .. } | Resent::Stubbed { .. } | Resent::Ended => None,
+            Resent::Piped
+            | Resent::Alone { .. }
+            | Resent::Stubbed { .. }
+            | Resent::Prepared { .. }
+            | Resent::Ended => None,
         }
     }
 
@@ -633,9 +647,11 @@ impl PushLane {
             Resent::Parked {
                 counter, backlog, ..
             } => Some((*counter, *backlog)),
-            Resent::Piped | Resent::Alone { .. } | Resent::Stubbed { .. } | Resent::Ended => {
-                self.waited
-            }
+            Resent::Piped
+            | Resent::Alone { .. }
+            | Resent::Stubbed { .. }
+            | Resent::Prepared { .. }
+            | Resent::Ended => self.waited,
         };
         waited.filter(|(counter, _)| front.is_none_or(|front| front == *counter))
     }
@@ -1279,6 +1295,11 @@ impl PushLane {
                         break 'answers;
                     }
                     Effect::Forget => return Err(RemoteError::Epoch),
+                    // docs/spec/sync/push.yaml, Resent
+                    Effect::Prepare => {
+                        self.resent = Resent::Prepared { counter: wire };
+                        break 'answers;
+                    }
                     // docs/spec/fields/log.yaml, Hold
                     Effect::Owe => {
                         if let Some(wait) = answer.wait.take() {
@@ -1973,7 +1994,7 @@ impl PushLane {
                 break;
             };
             // docs/spec/sync/keys.yaml, Borne
-            if went == Entry::Pushed {
+            if matches!(went, Entry::Pushed | Entry::Prepared) {
                 envelope.roots = borne.carried(&envelope.inserts);
             }
             let mut unkeyed = false;

@@ -206,6 +206,9 @@ def adv : Resent.State → Resent.Input → Resent.State
   | .Alone, .Untyped => .Stubbed
   | .Stubbed, .Untyped => .Ended
   | .Parked w v, .Untyped => .Parked w v
+  | .Prepared, .Untyped => .Stubbed
+  | .Piped, .Stale | .Alone, .Stale => .Prepared
+  | m, .Stale => m
   | m, .Again => m
   | m, .Busy _ _ => m
   | m, .Folded _ => m
@@ -922,8 +925,37 @@ theorem mode_resent (hs : Step B kind growth s l t) :
     cases e; rw [hm]; exact Resent.Step.Parked_Folded_Piped rfl
   | _ => exact ⟨fun i e => (by cases e), fun _ => rfl⟩
 
-theorem adv_stub (h : adv m i = .Stubbed) (hn : m ≠ .Stubbed) : m = .Alone ∧ i = .Untyped := by
+theorem adv_stub (h : adv m i = .Stubbed) (hn : m ≠ .Stubbed) :
+    (m = .Alone ∨ m = .Prepared) ∧ i = .Untyped := by
   cases m <;> cases i <;> simp_all [adv]
+
+theorem label_stale (hs : Step B kind growth s l t) : l ≠ .device (some .Stale) := by
+  cases hs with
+  | closed _ =>
+    intro e; simp only [Label.device.injEq, Option.some.injEq] at e
+    rcases blame_is s with k | k | k <;> rw [k] at e <;> cases e
+  | _ => intro e; cases e
+
+theorem resent_prepared (h : Resent.Step m i .Prepared) (hm : m ≠ .Prepared) : i = .Stale := by
+  cases h <;> first | rfl | exact absurd rfl hm
+
+theorem step_unprepared (hs : Step B kind growth s l t) (hm : s.mode ≠ .Prepared) :
+    t.mode ≠ .Prepared := by
+  intro ht
+  obtain ⟨hd, hn⟩ := mode_resent B kind growth hs
+  by_cases e : ∃ i, l = .device (some i)
+  · obtain ⟨i, rfl⟩ := e
+    have k := hd i rfl
+    rw [ht] at k
+    exact label_stale B kind growth hs (by rw [resent_prepared k hm])
+  · exact hm (hn (fun i e' => e ⟨i, e'⟩) ▸ ht)
+
+/-- `docs/spec/sync/push.yaml, Resent`: no step of this model answers stale, so its device never
+prepares a record first. -/
+theorem reach_unprepared (h : Reach B kind growth s) : s.mode ≠ .Prepared := by
+  induction h with
+  | init => simp [init]
+  | step _ hs ih => exact step_unprepared B kind growth hs ih
 
 /-- `docs/spec/sync/push.yaml, Resent`: the device stubs a record only after an untyped failure met
 it as the one call of its session, which holds no query: the lone record's own error answer, or a
@@ -943,12 +975,13 @@ theorem stub_isolated (h : Reach B kind growth s) (hs : Step B kind growth s l t
   | answered r o =>
     rw [answered_mode] at ht; cases ht
   | failed r _ hr he hl hf =>
-    obtain ⟨am, _⟩ := adv_stub ht hn
+    have am := (adv_stub ht hn).1.resolve_right (reach_unprepared B kind growth h)
     obtain ⟨l1, l2, l3⟩ := i.lone (Or.inl am)
     rw [alone am] at l1 l2 l3
     exact ⟨am, rfl, Or.inr ⟨r, hr, l3 r hr (by simp [cur, he]), hf⟩, l1, l2, l3⟩
   | closed _ =>
-    obtain ⟨am, ai⟩ := adv_stub ht hn
+    have am := (adv_stub ht hn).1.resolve_right (reach_unprepared B kind growth h)
+    have ai := (adv_stub ht hn).2
     obtain ⟨l1, l2, l3⟩ := i.lone (Or.inl am)
     rw [alone am] at l1 l2 l3
     refine ⟨am, by rw [ai], Or.inl ?_, l1, l2, l3⟩

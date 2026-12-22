@@ -862,11 +862,6 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                   sweep?: string;
                   written: Array<{ digest: string; slot: string }>;
                 };
-                audiences: Array<{
-                  read?: { row: any; rowId: string };
-                  row: string;
-                  table: string;
-                }>;
                 caps?: true;
                 carried?: true;
                 contractId: string;
@@ -996,6 +991,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                     minted: number;
                     mutationTime: number;
                     oversize?: number;
+                    prepared?: true;
                     randomSeed: string;
                     reads?: Array<{ rowId: string; table: string }>;
                     revisionCheckpoints: Array<
@@ -1144,6 +1140,12 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                     table: string;
                   }>;
                   unrun?: {
+                    audiences?: Array<{
+                      message: string;
+                      refuse: Array<"keyed" | "keyless" | "unrooted">;
+                      row: string;
+                      table: string;
+                    }>;
                     error: {
                       code: "EMBEDDED_REJECTED" | "EMBEDDED_INADMISSIBLE";
                       data?: any;
@@ -1162,7 +1164,10 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                 replicaRoot: string;
                 retired?: Array<string>;
                 rows: Array<Array<{ row: any; rowId: string; table: string }>>;
-                step?: string;
+                run?:
+                  | { kind: "ran"; ran: any }
+                  | { kind: "prepare" }
+                  | { kind: "stale" };
                 succeeds?: string;
                 waited?: { counter: number; rows: number };
               }
@@ -1223,7 +1228,8 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                 | "clock"
                 | "unbound"
                 | "taken"
-                | "held";
+                | "held"
+                | "stale";
               readyThrough: number;
               rows: Array<
                 | { at: number; fields: any }

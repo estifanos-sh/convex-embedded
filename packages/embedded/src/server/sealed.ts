@@ -84,6 +84,24 @@ export class SealedArgs {
     }
   }
 
+  /** {@link Rooted} */
+  invalid(
+    authored: Record<string, unknown>,
+    holds: (table: string, id: string) => boolean,
+  ): boolean {
+    return this.#named.some(({ name, inner }) => {
+      const value = authored[name];
+      if (value === undefined || SealedArgs.#envelope(value)) return false;
+      try {
+        validateJson(value, inner, name, { holds });
+        return false;
+      } catch (error) {
+        if (error instanceof EmbeddedError) return true;
+        throw error;
+      }
+    });
+  }
+
   /** {@link Call} */
   envelopes(authored: Record<string, unknown>): ArrayBuffer[] {
     return this.#named.flatMap(({ name }) => {

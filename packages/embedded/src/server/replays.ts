@@ -67,6 +67,9 @@ import { Swaps } from "./swaps";
 import type { Mutation } from "./mutation";
 import { Settles } from "./settles";
 import { Transport } from "./transport";
+import { record as recordOf } from "../lib/record";
+import { Runs } from "./runs";
+import { Unfiled } from "../component/unfiled";
 import type { RoomPush } from "../component/room";
 import { type Entry, type Hosted, type Verdict, Writes } from "./writes";
 import { emptyValue, unnamedValue } from "../sequence/schema";
@@ -137,6 +140,14 @@ export class Replays {
 
   get installation(): Installation {
     return this.mutation.installation;
+  }
+
+  /** docs/spec/fields/sealed.yaml, Rooted */
+  invalid(ctx: Ctx, authored: unknown): boolean {
+    return this.mutation.declaration.sealed.invalid(
+      recordOf(authored) ?? {},
+      (table, id) => ctx.db.normalizeId(table, id) !== null,
+    );
   }
 
   registered(): RegisteredMutation<"internal", Record<string, unknown>, unknown> {
@@ -383,23 +394,40 @@ export class Replays {
   }
 
   /** {@link Rooted} */
-  async #handled(run: Run, pushed: Step["pushed"], step: Step, authored: Record<string, unknown>) {
+  async #handled(
+    ctx: Ctx,
+    run: Run,
+    pushed: Step["pushed"],
+    prepared: Step["prepared"],
+    authored: Record<string, unknown>,
+  ) {
     await this.mutation.declaration.sealed.ensure(run.capture, authored);
     const handed = this.handed(
       authored,
-      step.argued ?? [],
+      prepared?.argued ?? [],
       await Replays.#authored(run.source, pushed.fields),
     );
     validateJson(handed, this.mutation.args, "args", run.capture);
     run.opens.argue(this.mutation.declaration.sealed.envelopes(handed));
-    await new Tagged(pushed.randomSeed).run(async () => {
-      try {
-        await run.handle(this.mutation.handler, handed);
-      } catch (error) {
-        throw await run.evaluated(() => Nest.spelled(error));
-      }
-      await run.settle(false);
-    });
+    try {
+      await new Tagged(pushed.randomSeed).run(async () => {
+        try {
+          await run.handle(this.mutation.handler, handed);
+        } catch (error) {
+          throw await run.evaluated(() => Nest.spelled(error));
+        }
+        await run.settle(false);
+      });
+    } catch (error) {
+      const audiences = run.capture.cross();
+      if (Runs.passes(error)) throw error;
+      const limit = await Runs.limit(new Meter(ctx), error);
+      throw Unfiled.encode({
+        kind: "refused",
+        error: await Runs.refusal(ctx, error, limit),
+        audiences,
+      });
+    }
     const inserts = Inserts.match(
       new Inserts(pushed.inserts).entries(),
       run.capture.ledger.inserts(),
@@ -407,8 +435,7 @@ export class Replays {
     run.capture.lineages.took(inserts.taken);
     await new Swaps(run.capture).apply(pushed.sealed ?? [], run.opens);
     await run.settle();
-    await run.capture.audited();
-    return inserts;
+    return { inserts, handed };
   }
 
   /** {@link Admitted}, {@link Hold}, {@link Rendered}, {@link Born},
@@ -424,10 +451,11 @@ export class Replays {
     const { pushed, identity } = step;
     const contractId = wireContractId(step.contractId);
     const writer = ReplicaName.held(step.replicaId).writer.bytes.slice().buffer;
-    const files = pushed.files.map(({ ordinal, frame }, at) => ({
+    const { prepared } = step;
+    const files = pushed.files.map(({ ordinal, frame, storageId }, at) => ({
       ordinal,
       frame,
-      file: step.files[at] ?? null,
+      file: prepared === undefined ? { claimed: storageId } : (prepared.files[at] ?? null),
     }));
     const run = new Run(
       ctx,
@@ -453,17 +481,10 @@ export class Replays {
       undefined,
       opened,
     );
-    run.capture.rooting(step.roots);
     if (pushed.frames !== undefined || pushed.claims !== undefined) run.capture.watch();
     const heldStep = step.held !== undefined;
     if (heldStep) run.capture.defer();
-    // docs/spec/fields/sealed.yaml, Rooted
-    const inserts = await this.#handled(run, pushed, step, authored).catch(
-      async (error: unknown) => {
-        await run.capture.audited();
-        throw error;
-      },
-    );
+    const { inserts, handed } = await this.#handled(ctx, run, pushed, prepared, authored);
     run.schedules.finish();
     run.uploads.finish();
     const capture = run.capture;
@@ -650,7 +671,18 @@ export class Replays {
     const unspelling = (): Unspelled => (unspelled ??= Replays.#unspelled(minted));
     const bornNow = new Rows<true>();
     for (const { table, id } of inserts.taken) bornNow.set(table, id, true);
-    const expected = new Map(step.expected.map((head) => [head.field, head] as const));
+    // docs/spec/fields/log.yaml, Prepared
+    const argued = new Map<string, string>();
+    for (const { argument } of pushed.held ?? [])
+      if (argument !== undefined && Object.hasOwn(handed, argument))
+        argued.set(argument, digest(handed[argument]));
+    const expected = new Map<string, Expected>(
+      (pushed.held ?? []).flatMap(({ field, argument }) => {
+        const handedDigest = argument === undefined ? undefined : argued.get(argument);
+        return handedDigest === undefined ? [] : [[field, { digest: handedDigest }] as const];
+      }),
+    );
+    for (const head of prepared?.expected ?? []) expected.set(head.field, head);
     const leaves: HeldValue[] = [];
     const carried: { table: string; rowId: string; name: string }[] = [];
     let held: Ran["held"];
@@ -748,6 +780,14 @@ export class Replays {
         return [{ table, rowId: id, row }];
       }),
       owed,
+      argued: [...argued].map(([argument, digest]) => ({ argument, digest })),
+      files: run.files.claims,
+      audiences: capture.cross().map(({ table, row, refuse, message }) => ({
+        table,
+        row,
+        refuse: [...refuse],
+        message,
+      })),
     };
   }
 

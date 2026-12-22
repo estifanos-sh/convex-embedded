@@ -755,11 +755,10 @@ export const compile = internalQuery({
     await compiling(ctx.db, ctx.meta.getSnapshotTs(), writes, false),
 });
 
-/** {@link Snapshot}; docs/spec/fields/sealed.yaml, Rooted; docs/spec/sync/push.yaml, Chained */
+/** {@link Snapshot}; docs/spec/sync/push.yaml, Chained */
 export const snapshot = internalQuery({
   get args() {
     return {
-      audiences: v.array(v.object({ table: v.string(), row: v.string() })),
       signers: v.array(
         v.object({
           room: v.string(),
@@ -773,7 +772,6 @@ export const snapshot = internalQuery({
   },
   get returns() {
     return v.object({
-      roots: v.array(rootedValidator()),
       signers: v.array(
         v.union(
           v.null(),
@@ -786,42 +784,20 @@ export const snapshot = internalQuery({
       at: v.int64(),
     });
   },
-  handler: async (ctx, { audiences, signers }) => {
-    const keyrings = new Keyrings(ctx);
+  handler: async (ctx, { signers }) => {
     const found = new Signers(ctx);
     const meter = new Meter(ctx);
-    const roots: Infer<ReturnType<typeof rootedValidator>>[] = [];
     const keys: ({ key: ArrayBuffer; era: Era } | null)[] = [];
-    const items = [
-      ...audiences.map((audience) => ({ kind: "audience" as const, audience })),
-      ...signers.map((named) => ({ kind: "signer" as const, named })),
-    ];
     // docs/spec/runtime/meta.yaml, Uncharged
     let costliest: Partial<Usage> = {};
-    for (const item of items) {
+    for (const named of signers) {
       const metrics = await meter.metrics();
-      const answered = roots.length + keys.length;
-      const ranges = item.kind === "audience" ? Keyrings.ROOTED : 0;
-      const reserve = {
-        ...costliest,
-        databaseQueries: Math.max(costliest.databaseQueries ?? 0, ranges),
-        documentsRead: Math.max(
-          costliest.documentsRead ?? 0,
-          item.kind === "audience" ? Keyrings.ROOTED : 0,
-        ),
-      };
-      if (answered > 0 && Meter.short(metrics, reserve) !== undefined) break;
-      if (item.kind === "audience")
-        roots.push(await keyrings.rooted(item.audience.table, item.audience.row));
-      else {
-        const signer = await found.find(item.named);
-        keys.push(
-          signer === undefined ? null : { key: signer.key.slice().buffer, era: signer.era },
-        );
-      }
+      if (keys.length > 0 && Meter.short(metrics, costliest) !== undefined) break;
+      const signer = await found.find(named);
+      keys.push(signer === undefined ? null : { key: signer.key.slice().buffer, era: signer.era });
       costliest = Meter.most(costliest, Meter.usage(metrics), await meter.used());
     }
-    return { roots, signers: keys, at: ctx.meta.getSnapshotTs() };
+    return { signers: keys, at: ctx.meta.getSnapshotTs() };
   },
 });
 

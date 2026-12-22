@@ -14,7 +14,8 @@ import { EmbeddedDefinitionError, hostedError, inadmissible } from "../lib/error
 import { Limit } from "../lib/limit";
 import { LIMITS } from "../lib/limits";
 import { DocumentSize } from "../lib/size";
-import { stepCrossing, steppedCrossing } from "./batch";
+import { steppedCrossing, steppingCrossing } from "./batch";
+import { Unfiled } from "../component/unfiled";
 import { Evaluation } from "./evaluation";
 import { Meter } from "../component/meter";
 import { validateJson } from "../client/validate";
@@ -156,8 +157,35 @@ export class Transports<App extends Readonly<Record<string, unknown>>> {
       get args() {
         return { [Transport.FIELD]: v.any() };
       },
-      handler: async (ctx: Ctx, { [Transport.FIELD]: step }: Record<string, unknown>) =>
-        steppedCrossing.encode(await new Runs(ctx, replaying).run(stepCrossing.decode(step))),
+      handler: async (ctx: Ctx, { [Transport.FIELD]: carried }: Record<string, unknown>) => {
+        const { step, crossing } = steppingCrossing.decode(carried);
+        const target = replaying.get(step.functionName);
+        if (target === undefined)
+          throw hostedError("EMBEDDED_INVARIANT", `a push's step names ${step.functionName} unrun`);
+        // docs/spec/fields/sealed.yaml, Rooted
+        if (step.prepared === undefined && target.invalid(ctx, step.args))
+          throw Unfiled.encode({ kind: "prepare" });
+        let ran;
+        // docs/spec/mutations/replay.yaml, Budget
+        try {
+          ran = await new Runs(ctx, replaying).run(step);
+        } catch (error) {
+          if (Unfiled.decode(error) !== undefined || Runs.passes(error)) throw error;
+          const limit = await Runs.limit(new Meter(ctx), error);
+          throw Unfiled.encode({ kind: "refused", error: await Runs.refusal(ctx, error, limit) });
+        }
+        const request = {
+          ...crossing,
+          run: { kind: "ran" as const, ran: steppedCrossing.encode(ran) },
+        };
+        const size = DocumentSize.value([{ request }]);
+        if (size > LIMITS.functionArgumentBytes)
+          throw Unfiled.encode({
+            kind: "refused",
+            error: Runs.limited(Limit.arguments(step.functionName, size)),
+          });
+        return await ctx.runMutation(target.installation.component.fields.push, { request });
+      },
     });
   }
 

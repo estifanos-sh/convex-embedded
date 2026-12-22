@@ -174,7 +174,7 @@ Resent:
     fails untyped again there, the one call of a session nothing else shares, goes as a stub
     (Stubbed), which carries the record's seed, so a counter the deployment already filed answers its receipt, matched by that seed alone (mutations/admission.yaml, Claim) and only a counter never filed is filed
     refused in the deployment's words (Refused): a record that committed is never stubbed, a 1011 from a query or another call refuses no valid write, a record whose failure is deterministic is
-    refused on its second attempt, and none is retried forever. A stub that fails untyped ends replication (Ended; Untyped). A record answered behind the settle (fields/log.yaml, Hold) parks (Parked), holding its row and the control version it was answered at: the device leaves the session, so nothing pipelined after the record is filed first, sends nothing, and on the first version past that one its page watch delivers (Folded) pipelines again from the record, the same counter and seed. A failure while parked blames no record, for none is on the wire. A record answered `stale` (fields/log.yaml, Prepared) is sent again once, as its answer arrives, the same counter and seed, prepared first: a fresh call whose first crossing prepares it from the deployment's head and whose transaction runs its handler once on what it prepared, so it is never answered `stale` again and no wait follows it: its filing crossing that still finds an argument other than the one it prepared, which only a fault can cause, files the record refused `EMBEDDED_INVARIANT` (Refused), so its counter is spent in order and the device keeps it as a `rejected` revision from that receipt, its handler run no third time. Once the record is answered the device pipelines again on its
+    refused on its second attempt, and none is retried forever. A stub that fails untyped ends replication (Ended; Untyped). A record answered behind the settle (fields/log.yaml, Hold) parks (Parked), holding its row and the control version it was answered at: the device leaves the session, so nothing pipelined after the record is filed first, sends nothing, and on the first version past that one its page watch delivers (Folded) pipelines again from the record, the same counter and seed. A failure while parked blames no record, for none is on the wire. A record answered `stale` (fields/log.yaml, Prepared) is sent again once (Prepared), as its answer arrives, the same counter and seed, prepared first: a fresh call whose first crossing prepares it from the deployment's head and whose transaction runs its handler once on what it prepared, so it is never answered `stale` again and no wait follows it: its filing crossing that still finds an argument other than the one it prepared, which only a fault can cause, files the record refused `EMBEDDED_INVARIANT` (Refused), so its counter is spent in order and the device keeps it as a `rejected` revision from that receipt, its handler run no third time; one that fails untyped goes as its stub (Stubbed), as a record sent alone does. Once the record is answered the device pipelines again on its
     session. A close Convex marks as load (1013: a full queue, a conflict past Convex's retries) or
     the network's sends the unanswered calls again as they were, in the same state. An answer a
     socket took with it, a commit's among them, is answered again from the receipt, and what the
@@ -188,17 +188,20 @@ Resent:
       Stubbed: {}
       Parked: { holds: { row: id, version: u32 }, ends: [Folded] }
       Ended: {}
+      Prepared: {}
     inputs:
       {
         Answered: {},
         Untyped: {},
         Again: {},
+        Stale: {},
         Busy: { holds: { row: id, version: u32 } },
         Folded: { holds: { row: id } },
       }
     transitions:
-      Piped: { Answered: Piped, Untyped: Alone, Again: Piped, Busy: Parked }
-      Alone: { Answered: Piped, Untyped: Stubbed, Again: Alone, Busy: Parked }
+      Piped: { Answered: Piped, Untyped: Alone, Again: Piped, Busy: Parked, Stale: Prepared }
+      Alone: { Answered: Piped, Untyped: Stubbed, Again: Alone, Busy: Parked, Stale: Prepared }
+      Prepared: { Answered: Piped, Untyped: Stubbed, Again: Prepared, Busy: Parked }
       Stubbed: { Answered: Piped, Untyped: Ended, Again: Stubbed }
       Parked: { Answered: Piped, Untyped: Parked, Again: Parked, Folded: Piped }
 

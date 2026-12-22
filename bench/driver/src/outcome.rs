@@ -97,6 +97,7 @@ fn answer_json(answer: Answer) -> Json {
         Answer::Unbound => json!("unbound"),
         Answer::Taken => json!("taken"),
         Answer::Held => json!("held"),
+        Answer::Stale => json!("stale"),
     }
 }
 
@@ -115,6 +116,7 @@ fn answer_of(json: &Json) -> Option<Answer> {
         "unbound" => Some(Answer::Unbound),
         "taken" => Some(Answer::Taken),
         "held" => Some(Answer::Held),
+        "stale" => Some(Answer::Stale),
         _ => None,
     }
 }
@@ -125,6 +127,7 @@ fn entry_json(entry: Entry) -> Json {
         Entry::Asked => json!("asked"),
         Entry::Stub(refusal) => json!(["stub", refusal_json(refusal)]),
         Entry::Oversize => json!("oversize"),
+        Entry::Prepared => json!("prepared"),
     }
 }
 
@@ -138,6 +141,7 @@ fn entry_of(json: &Json) -> Option<Entry> {
         "pushed" => Some(Entry::Pushed),
         "asked" => Some(Entry::Asked),
         "oversize" => Some(Entry::Oversize),
+        "prepared" => Some(Entry::Prepared),
         _ => None,
     }
 }
@@ -155,6 +159,7 @@ fn state_json(state: State) -> Json {
         State::Forgotten => json!("forgotten"),
         State::Ended => json!("ended"),
         State::Parked => json!("parked"),
+        State::Prepared => json!("prepared"),
     }
 }
 
@@ -180,6 +185,7 @@ fn held_of(json: &Json) -> Option<Held> {
         "forgotten" => device(State::Forgotten),
         "ended" => device(State::Ended),
         "parked" => device(State::Parked),
+        "prepared" => device(State::Prepared),
         _ => None,
     }
 }
@@ -203,6 +209,8 @@ fn effect_json(effect: Effect) -> Json {
         Effect::Replayed => json!("replay"),
         Effect::Renamed => json!("rename"),
         Effect::Owe => json!("owe"),
+        Effect::Prepare => json!("prepare"),
+        Effect::Prepares => json!("prepares"),
     }
 }
 

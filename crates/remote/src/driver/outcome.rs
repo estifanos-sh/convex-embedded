@@ -27,6 +27,8 @@ pub enum Answer {
     Taken,
     /// docs/spec/fields/log.yaml, Hold
     Held,
+    /// docs/spec/fields/log.yaml, Prepared
+    Stale,
 }
 
 /// docs/spec/mutations/settlement.yaml, Outcomes
@@ -64,6 +66,8 @@ pub enum Entry {
     Asked,
     Stub(Refusal),
     Oversize,
+    /// docs/spec/fields/log.yaml, Hold
+    Prepared,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -83,6 +87,8 @@ pub enum State {
     Ended,
     /// docs/spec/sync/remote.yaml, Stepped
     Parked,
+    /// docs/spec/sync/push.yaml, Resent
+    Prepared,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -105,6 +111,10 @@ pub enum Effect {
     Stubbed,
     Asks,
     Oversize,
+    /// docs/spec/sync/push.yaml, Resent
+    Prepare,
+    /// docs/spec/fields/log.yaml, Hold
+    Prepares,
     Push,
     End,
     Replayed,
@@ -143,7 +153,8 @@ impl State {
             | Self::Refused(_)
             | Self::Forgotten
             | Self::Ended
-            | Self::Parked => None,
+            | Self::Parked
+            | Self::Prepared => None,
         }
     }
 
@@ -161,6 +172,10 @@ impl State {
             (Self::Stub(refusal), Event::Send | Event::Ask) => (
                 Self::Wire(Entry::Stub(refusal), Wire::Sent),
                 Effects::one(Effect::Stubbed),
+            ),
+            (Self::Prepared, Event::Send | Event::Ask) => (
+                Self::Wire(Entry::Prepared, Wire::Sent),
+                Effects::one(Effect::Prepares),
             ),
             (Self::Wire(Entry::Pushed, Wire::Sent), Event::Past) => (
                 Self::Wire(Entry::Oversize, Wire::Sent),
@@ -182,12 +197,14 @@ impl State {
                 | Self::Wire(..)
                 | Self::Forgotten
                 | Self::Ended
-                | Self::Parked,
+                | Self::Parked
+                | Self::Prepared,
                 Event::Replay,
             ) => (Self::Queued, Effects::one(Effect::Replayed)),
-            (Self::Queued | Self::Stub(_) | Self::Ended | Self::Parked, Event::Rotate) => {
-                (Self::Queued, Effects::one(Effect::Renamed))
-            }
+            (
+                Self::Queued | Self::Stub(_) | Self::Ended | Self::Parked | Self::Prepared,
+                Event::Rotate,
+            ) => (Self::Queued, Effects::one(Effect::Renamed)),
             (
                 Self::Queued
                 | Self::Stub(_)
@@ -196,7 +213,8 @@ impl State {
                 | Self::Refused(_)
                 | Self::Forgotten
                 | Self::Ended
-                | Self::Parked,
+                | Self::Parked
+                | Self::Prepared,
                 Event::Send
                 | Event::Ask
                 | Event::Past
@@ -234,5 +252,6 @@ const fn delivered(entry: Entry, answer: Answer, gap: bool) -> (State, Effects) 
         (_, Answer::Unbound, _) => (State::Queued, Effects::two(Effect::Unbind, Effect::Resend)),
         (_, Answer::Taken, _) => (State::Queued, Effects::two(Effect::Remint, Effect::Resend)),
         (_, Answer::Held, _) => (State::Parked, Effects::one(Effect::Owe)),
+        (_, Answer::Stale, _) => (State::Prepared, Effects::one(Effect::Prepare)),
     }
 }

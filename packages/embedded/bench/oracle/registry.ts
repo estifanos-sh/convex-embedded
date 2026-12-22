@@ -208,8 +208,8 @@ export class Registry {
   /** Where set, each function call's arguments and result as Convex's JSON carries them, by
    * name: what crosses between functions (`large`). */
   crossings: Map<string, { calls: number; args: number; result: number }> | undefined;
-  /** Each mutation a run calls and what it answered, where a check reads them. */
-  handing: ((called: string, answered: unknown) => void) | undefined;
+  /** Each mutation a run calls, what it was handed and what it answered, where a check reads them. */
+  handing: ((called: string, given: unknown, answered: unknown) => void) | undefined;
   /** What the last {@link mutation} spent. */
   used: Used | undefined;
   /** Every root operation committed since {@link costs} last took them, its application's calls
@@ -551,15 +551,18 @@ export class Registry {
           const { held: answered, json: answer } = await this.#globals.run(async () => {
             restore = ctx.mark();
             const ran = limits === undefined ? await nested() : await ctx.bound(limits, nested);
-            this.handing?.(called, ran.held);
+            this.handing?.(called, given, ran.held);
             const size = DocumentSize.value([Registry.value(ran.held)]);
             if (size > LIMITS.functionResultBytes) throw new Error(Limit.result(called, size));
             return ran;
           });
           this.#cross(called, json, answer);
           if (job === null && called.startsWith(`${Transport.MODULE}/`)) {
-            const step: unknown = Reflect.get(Object(given), Transport.FIELD);
-            const named: unknown = Reflect.get(Object(step), "functionName");
+            const carried: unknown = Reflect.get(Object(given), Transport.FIELD);
+            const named: unknown = Reflect.get(
+              Object(Reflect.get(Object(carried), "step")),
+              "functionName",
+            );
             this.applied.push({
               path: typeof named === "string" ? named : new Transport(called).target,
               subject: this.identity?.subject ?? null,

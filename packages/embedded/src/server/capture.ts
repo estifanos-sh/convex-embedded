@@ -273,15 +273,6 @@ export class Capture implements HostedReader {
   }
 
   /** {@link Rooted} */
-  async audited(): Promise<void> {
-    const deferred = this.cross();
-    await this.#rooted(deferred);
-    for (const { table, row, refuse, message } of deferred)
-      if (refuse.includes(this.#root(table, row)))
-        throw hostedError("EMBEDDED_INVALID_ARGUMENT", message);
-  }
-
-  /** {@link Rooted} */
   get deferrals(): Deferral[] {
     const deferred = this.deferred;
     return [
@@ -412,17 +403,6 @@ export class Capture implements HostedReader {
     if (root === undefined)
       throw hostedError("EMBEDDED_INVARIANT", `the root of ${table} row ${row} went unread`);
     return root;
-  }
-
-  /** {@link Rooted} */
-  rooting(roots: readonly Root[]): void {
-    for (const root of roots) {
-      this.#roots.set(root.table, root.row, root.rooted);
-      if (root.read === undefined) continue;
-      if (this.#rows.has(root.table, root.read.rowId)) continue;
-      this.#rows.stood(root.table, root.read.rowId, root.read.row);
-      this.lineages.learn(root.table, root.read.rowId);
-    }
   }
 
   /** {@link Rooted} */

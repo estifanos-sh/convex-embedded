@@ -1,15 +1,10 @@
 import { ConvexError, type Infer, v, type Value } from "convex/values";
-import type { FunctionHandle } from "convex/server";
 import { decodeValue } from "../runtime/context/values";
 
 import { Domain } from "../lib/domain";
 import { hostedError } from "../lib/error";
-import { LIMITS } from "../lib/limits";
-import { internal } from "./_generated/api";
-import type { FunctionReturnType } from "convex/server";
 import { hashValue } from "../lib/hash";
 import { EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY } from "../contract/wire";
-import { record as recordOf } from "../lib/record";
 import { Writer } from "../sequence/writer";
 import { ReplicaName } from "./replicaname";
 import { decodeNamed } from "../sequence/room/scope";
@@ -44,7 +39,6 @@ import { Handed } from "./sequenced/handed";
 import { Lineage } from "./sequenced/lineage";
 import { closedRow, logBorn, logPast, logPrior, ORIGIN as ROOT, pastOrder } from "./sequenced/log";
 import { Outcome } from "./outcome";
-import { Meter } from "./meter";
 import { Spent } from "./spent";
 import {
   Admissions,
@@ -60,9 +54,12 @@ import { Tail, tailValidator } from "./sequenced/tail";
 import { View } from "./sequenced/view";
 import { stamp, Author } from "./sequenced/author";
 import { Uploads } from "./uploads";
+import type { Carried } from "./carried";
+import { Unfiled } from "./unfiled";
+import { digest } from "./chunked/version";
 import type { pushedValidator } from "./pushed";
 import { Row } from "../sequence/fold/row";
-import { type HandedRow, type HeldAnswer, type HeldValue, type Root } from "../server/batch";
+import { type Deferral, type HandedRow, type HeldAnswer, type HeldValue } from "../server/batch";
 import {
   type CrossAnswer,
   type CrossingArgs,
@@ -70,18 +67,15 @@ import {
   type Landed,
   type Patch,
   type Pushed as Sent,
-  type Step,
+  preparedCrossing,
   type Stepped,
-  stepCrossing,
   steppedCrossing,
 } from "../server/batch";
 import { Inserts } from "../server/inserts";
 import { Cells } from "../lib/cells";
 import { Rows } from "../lib/rows";
 import { Runs } from "../server/runs";
-import { AudienceReads } from "../server/audiences";
 import { Transport } from "../server/transport";
-import { DocumentSize } from "../lib/size";
 import type {
   Born,
   Collected,
@@ -89,12 +83,7 @@ import type {
   Settled as SettledLaw,
   Snapshot,
 } from "../../../../docs/spec/fields/log.yaml";
-import type {
-  Admitted,
-  Budget,
-  Held,
-  Runs as RunsLaw,
-} from "../../../../docs/spec/mutations/replay.yaml";
+import type { Admitted, Held, Runs as RunsLaw } from "../../../../docs/spec/mutations/replay.yaml";
 import type {
   Bound,
   Claim as ClaimLaw,
@@ -144,8 +133,6 @@ interface Framed {
   readonly at: (table: string, rowId: string) => ArrayBuffer | undefined;
   readonly arrives: (table: string, rowId: string) => boolean;
 }
-
-type Snapped = FunctionReturnType<typeof internal.fields.snapshot>;
 
 /** {@link Ranked}, {@link SupersededLaw}, {@link Audience} */
 const framing = async (
@@ -426,10 +413,6 @@ const hosting = async (
 };
 
 type Ran = Stepped;
-/** {@link RunsLaw} */
-type Run =
-  | { readonly kind: "ran"; readonly ran: Ran }
-  | { readonly kind: "refused"; readonly error: Refused };
 type Answer = CrossAnswer["answers"][number];
 type Entry = NonNullable<CrossingArgs["record"]>;
 /** {@link Admitted} {@link Resend} {@link Born} */
@@ -450,7 +433,6 @@ interface Unflushed {
 /** {@link Hold}, {@link Admitted}, {@link Held}, {@link RunsLaw}, {@link Line}, {@link Sealed}, {@link Resend}, {@link Reasked} */
 export class Cross {
   readonly #spent = new Spent();
-  readonly #meter: Meter;
   readonly #writer: ArrayBuffer;
   /** {@link Ranked} */
   readonly #room: Rooms;
@@ -482,8 +464,6 @@ export class Cross {
   readonly #bornRows = new Rows<Stepped["born"][number]>();
   readonly #spelled = new Map<string, string>();
   readonly #removed = new Cells();
-  /** {@link Rooted} */
-  #roots: Root[] = [];
   /** docs/spec/sync/pages.yaml, Unreturned */
   #named: Doc<"admissions"> | null | undefined;
 
@@ -493,7 +473,6 @@ export class Cross {
   ) {
     this.#writer = ReplicaName.held(args.replicaId).writer.bytes.slice().buffer;
     for (const row of Paged.decode(args.rows)) this.#snapped.set(row.table, row.rowId, row);
-    this.#meter = new Meter(ctx);
     this.#room = new Rooms(ctx);
     for (const [table, rowId, { row }] of this.#snapped.entries()) {
       const { units, room } = Embedded.decode(row);
@@ -583,7 +562,6 @@ export class Cross {
         root: args.replicaRoot,
         retired: args.retired ?? [],
       });
-    await this.#snapshot();
     return await this.#finish(record === undefined ? undefined : await this.#record(record));
   }
 
@@ -644,6 +622,9 @@ export class Cross {
 
   /** {@link RunsLaw} */
   async #record({ pushed, unrun, resent, stood }: Entry): Promise<Unflushed | undefined> {
+    const filed = this.#through !== undefined && pushed.counter <= this.#through;
+    if ((this.#reclaimed !== undefined || filed) && this.args.run?.kind === "ran")
+      throw Unfiled.encode({ kind: "again" });
     if (this.#reclaimed !== undefined) {
       this.#answer({
         outcome: Outcome.told({ kind: "after" }),
@@ -652,12 +633,16 @@ export class Cross {
       });
       return undefined;
     }
-    if (this.#through !== undefined && pushed.counter <= this.#through) {
+    if (filed) {
       await this.#resent(pushed, resent ?? [], stood ?? []);
       return undefined;
     }
     if (unrun !== undefined) {
-      await this.#refuse(pushed, unrun.error, unrun.gone);
+      await this.#refuse(
+        pushed,
+        (await this.#audited(unrun.audiences ?? [])) ?? unrun.error,
+        unrun.gone,
+      );
       return undefined;
     }
     let prepared: readonly Prepared[] = [];
@@ -681,13 +666,11 @@ export class Cross {
       }
       prepared = preparation.held;
     }
-    const stepped = await this.#step(pushed, prepared);
-    if (stepped.kind === "refused") {
+    const ran = await this.#step(pushed, prepared);
+    if (ran === undefined) {
       if (heads !== undefined && (pushed.held ?? []).length > 0) await heads.unrun(pushed);
-      await this.#refuse(pushed, stepped.error, []);
       return undefined;
     }
-    const { ran } = stepped;
     this.#learn(ran, pushed);
     if (heads !== undefined && ran.held !== undefined)
       heads.left(ran.held.left, (id) => this.#minted.get(id));
@@ -709,125 +692,95 @@ export class Cross {
   /** {@link Respelled} */
   readonly #hosted = (id: string): string | undefined => this.#spelled.get(id);
 
-  /** {@link Hold} */
-  async #step(pushed: Sent, prepared: readonly Prepared[]): Promise<Run> {
-    const { args, ctx } = this;
-    const handle = args.step;
-    if (handle === undefined)
-      throw hostedError("EMBEDDED_INVARIANT", `a push names ${pushed.functionName} unstepped`);
-    const { args: authored, ...rest } = pushed;
-    const moved = await this.#moved(pushed);
-    // docs/spec/fields/log.yaml, Snapshot, Hold
-    const named = new Rows<true>();
-    for (const { table, rowId } of pushed.fields) named.set(table, rowId, true);
-    const bare: Step = {
-      replicaId: args.replicaId,
-      replicaRoot: args.replicaRoot,
-      ...(args.identity === undefined ? {} : { identity: args.identity }),
-      contractId: args.contractId,
-      epoch: args.epoch,
-      acked: args.acked,
-      ...(moved === undefined ? {} : { moved }),
-      ...(args.carried === true ? { carried: true as const } : {}),
-      seq: pushed.counter + 1,
-      pushed: rest,
-      functionName: pushed.functionName,
-      args: authored,
-      rows: [...named.entries()].flatMap(([table, rowId]) => {
-        const row = this.#snapped.get(table, rowId);
-        return row === undefined ? [] : [row];
-      }),
-      ...(args.held === undefined
-        ? {}
-        : { held: { writer: args.held.writer, forget: [], whole: args.held.whole } }),
-      argued: prepared.flatMap(({ argument, expected }) =>
-        argument === undefined ? [] : [{ argument, value: expected ?? null }],
-      ),
-      expected: (pushed.held ?? []).flatMap(({ field }, index) => {
-        const head = prepared[index];
-        return head === undefined
-          ? []
-          : [
-              {
-                field,
-                digest: head.digest,
-                ...(head.unminted === undefined ? {} : { unminted: head.unminted }),
-                ...(head.spelled === undefined ? {} : { spelled: head.spelled }),
-              },
-            ];
-      }),
-      files: await this.#files(pushed),
-      roots: new AudienceReads(this.#roots).bare,
-    };
-    // docs/spec/fields/sealed.yaml, Rooted
-    const request: Step = {
-      ...bare,
-      roots: new AudienceReads(this.#roots).within(
-        DocumentSize.value([{ [Transport.FIELD]: stepCrossing.encode(bare) }]),
-      ),
-    };
-    const stepping = this.#spent.now();
-    let answered: unknown;
-    try {
-      answered = await ctx.runMutation(
-        Cross.#handle(handle),
-        { [Transport.FIELD]: stepCrossing.encode(request) },
-        { transactionLimits: await this.#meter.residual(Meter.SETTLE) },
-      );
-    } catch (error) {
-      return await this.#failed(error);
+  /** {@link Hold}, docs/spec/sync/push.yaml, Resent */
+  async #step(pushed: Sent, prepared: readonly Prepared[]): Promise<Ran | undefined> {
+    const { run } = this.args;
+    await this.#moved(pushed);
+    switch (run?.kind) {
+      case "ran": {
+        const ran = steppedCrossing.decode(run.ran);
+        await this.#check(pushed, prepared, ran);
+        return ran;
+      }
+      case "prepare": {
+        const step = decodeValue(
+          preparedCrossing.encode({
+            argued: prepared.flatMap(({ argument, expected }) =>
+              argument === undefined ? [] : [{ argument, value: expected ?? null }],
+            ),
+            expected: (pushed.held ?? []).flatMap(({ field }, index) => {
+              const head = prepared[index];
+              return head === undefined
+                ? []
+                : [
+                    {
+                      field,
+                      digest: head.digest,
+                      ...(head.unminted === undefined ? {} : { unminted: head.unminted }),
+                      ...(head.spelled === undefined ? {} : { spelled: head.spelled }),
+                    },
+                  ];
+            }),
+            files: await this.#files(pushed),
+          }),
+        );
+        if (step === undefined)
+          throw hostedError("EMBEDDED_INVARIANT", "a prepared record's step is no value");
+        throw Unfiled.encode({ kind: "prepared", step });
+      }
+      case "stale":
+        this.#answer({ outcome: "stale", readyThrough: this.#through ?? -1, rows: [] });
+        return undefined;
+      case undefined:
+        throw hostedError("EMBEDDED_INVARIANT", `a push crossed for ${pushed.functionName} unrun`);
     }
-    this.#spent.add("step", stepping);
-    return { kind: "ran", ran: steppedCrossing.decode(answered) };
   }
 
-  /** {@link Rooted}, {@link Snapshot} */
-  async #snapshot(): Promise<void> {
-    const { ctx, args } = this;
-    const audiences = args.audiences.map(({ table, row }) => ({ table, row }));
-    const rooted: Snapped["roots"] = [];
-    let older = false;
-    // docs/spec/runtime/meta.yaml, Uncharged
-    while (!older && rooted.length < audiences.length) {
-      const asked = Math.min(
-        audiences.length - rooted.length,
-        Math.floor(LIMITS.indexRanges / Keyrings.ROOTED),
+  /** {@link Hold}, {@link Rooted}, docs/spec/fields/log.yaml, Prepared; docs/spec/files/storage.yaml, Replayed */
+  async #check(pushed: Sent, prepared: readonly Prepared[], ran: Ran): Promise<void> {
+    const handed = new Map(ran.argued.map(({ argument, digest }) => [argument, digest]));
+    const files = await this.#files(pushed, ran.files);
+    const stale =
+      prepared.some(
+        ({ argument, expected }) =>
+          argument !== undefined && handed.get(argument) !== digest(expected ?? null),
+      ) ||
+      ran.files.some(
+        ({ sha256, size }, at) => files[at]?.sha256 !== sha256 || files[at]?.size !== size,
       );
-      const read = await ctx.runQuery(
-        internal.fields.snapshot,
-        { audiences: audiences.slice(rooted.length, rooted.length + asked), signers: [] },
-        { useStaleSnapshot: true },
-      );
-      older = read.at < ctx.meta.getSnapshotTs();
-      if (!older && read.roots.length === 0)
-        throw hostedError("EMBEDDED_INVARIANT", "a push's snapshot answered nothing it asked");
-      rooted.push(...read.roots);
-    }
-    const keyrings = new Keyrings(ctx);
-    const roots: Root[] = [];
-    for (const [at, { table, row, read: was }] of args.audiences.entries()) {
-      const root = older ? await keyrings.rooted(table, row) : rooted[at];
-      if (root === undefined)
-        throw hostedError("EMBEDDED_INVARIANT", "a push's snapshot answered no root of a row");
-      roots.push({ table, row, rooted: root, ...(was === undefined ? {} : { read: was }) });
-    }
-    this.#roots = roots;
+    if (stale && pushed.prepared === true)
+      throw Unfiled.encode({
+        kind: "refused",
+        error: await Runs.refusal(
+          this.ctx,
+          hostedError("EMBEDDED_INVARIANT", "a record prepared first went stale"),
+          undefined,
+        ),
+      });
+    if (stale) throw Unfiled.encode({ kind: "stale" });
+    const error = await this.#audited(ran.audiences);
+    if (error !== undefined) throw Unfiled.encode({ kind: "refused", error });
   }
 
-  /** {@link Hold}, {@link RunsLaw}, {@link Budget} */
-  async #failed(error: unknown): Promise<Run> {
-    if (Cross.#passes(error)) throw error;
-    const limit = await Runs.limit(this.#meter, error);
-    return { kind: "refused", error: await Runs.refusal(this.ctx, error, limit) };
+  /** {@link Rooted} */
+  async #audited(audiences: readonly Deferral["root"][]): Promise<Refused | undefined> {
+    const keyrings = new Keyrings(this.ctx);
+    for (const { table, row, refuse, message } of audiences)
+      if (refuse.includes(await keyrings.rooted(table, row)))
+        return await Runs.refusal(
+          this.ctx,
+          hostedError("EMBEDDED_INVALID_ARGUMENT", message),
+          undefined,
+        );
+    return undefined;
   }
 
-  static #passes(this: void, error: unknown): boolean {
-    const data = error instanceof ConvexError ? recordOf(error.data) : undefined;
-    return data?.[Transport.REKEY] === true || Unpushed.decode(error) !== undefined;
-  }
-
-  async #files(pushed: Sent): Promise<Step["files"]> {
-    if (pushed.files.length === 0) return [];
+  /** {@link Files} */
+  async #files(
+    pushed: Sent,
+    stored: readonly { storageId: string }[] = pushed.files,
+  ): Promise<(Carried | null)[]> {
+    if (stored.length === 0) return [];
     await new Stamp(this.ctx.db).ensure();
     return await Uploads.carried(
       this.ctx.db,
@@ -835,7 +788,7 @@ export class Cross {
         ...(this.args.identity === undefined ? {} : { identity: this.args.identity }),
         replicaId: ReplicaName.held(this.args.replicaId).id,
       },
-      pushed.files.map(({ storageId }) => storageId),
+      stored.map(({ storageId }) => storageId),
     );
   }
 
@@ -1187,6 +1140,8 @@ export class Cross {
 
   /** {@link Hold}, {@link Born} */
   async #finish(pending: Unflushed | undefined): Promise<CrossAnswer> {
+    if (this.args.run?.kind === "ran" && pending === undefined)
+      throw Unfiled.encode({ kind: "again" });
     const folded = await this.#flush(pending);
     await new Collect(this.ctx).start(
       new Pass(this.ctx),
@@ -1248,15 +1203,5 @@ export class Cross {
 
   static #unbound(this: void): Answer {
     return { outcome: Outcome.told({ kind: "unbound" }), readyThrough: -1, rows: [] };
-  }
-
-  static #handle(this: void, handle: string): FunctionHandle<"mutation"> {
-    if (!Cross.#handed(handle))
-      throw hostedError("EMBEDDED_INVARIANT", "a push's step names no function handle");
-    return handle;
-  }
-
-  static #handed(this: void, handle: string): handle is FunctionHandle<"mutation"> {
-    return handle.startsWith("function://") && handle.length > "function://".length;
   }
 }

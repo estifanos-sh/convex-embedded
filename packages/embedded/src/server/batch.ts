@@ -238,6 +238,8 @@ export const pushedValidator = () =>
     sealed: v.optional(v.array(sealedImageValidator())),
     /** {@link Borne} */
     roots: v.optional(v.array(appendedValidator())),
+    /** docs/spec/sync/push.yaml, Resent */
+    prepared: v.optional(v.literal(true)),
   });
 export type Pushed = Infer<ReturnType<typeof pushedValidator>>;
 
@@ -251,7 +253,8 @@ export type Pushed = Infer<ReturnType<typeof pushedValidator>>;
  * held fields of those rows that hold a record of its device no fold folded, {@link Paged}, `r` its
  * revision checkpoints, `o` and `x` a stub's size and failure, `y` its room frames, `z` its claims of foreign room records, `j` the
  * sealed values its device sealed at the run's commit ({@link Image}) and `g` the roots of the
- * audience rows it inserted ({@link Borne}). A list it holds nothing in is absent.
+ * audience rows it inserted ({@link Borne}), and `v` that it goes prepared first (docs/spec/sync/push.yaml,
+ * Resent). A list it holds nothing in is absent.
  */
 export const sentValidator = () => {
   const pushed = pushedValidator().fields;
@@ -287,6 +290,7 @@ export const sentValidator = () => {
     z: pushed.claims,
     j: pushed.sealed,
     g: pushed.roots,
+    v: pushed.prepared,
   });
 };
 export type SentRecord = Infer<ReturnType<typeof sentValidator>>;
@@ -333,6 +337,7 @@ export function decodeSent(sent: SentRecord): Pushed {
     ...(sent.z === undefined ? {} : { claims: sent.z }),
     ...(sent.j === undefined ? {} : { sealed: sent.j }),
     ...(sent.g === undefined ? {} : { roots: sent.g }),
+    ...(sent.v === undefined ? {} : { prepared: sent.v }),
   };
 }
 
@@ -613,9 +618,6 @@ export const replayValidator = () =>
     seq: v.number(),
     pushed: pushedValidator().omit("args"),
     held: v.optional(carriedCallValidator()),
-    /** The record's declared arguments as its call hands them again, `render(S + ops)`, once
-     * `fields.push` found them otherwise (`component/chunked/unpushed.ts`). */
-    argued: v.optional(v.array(v.object({ argument: v.string(), value: v.any() }))),
     /** {@link CarriedLaw}: the record was pushed by another device than its author's. */
     carried: v.optional(v.literal(true)),
   });
@@ -653,8 +655,6 @@ export const handedRowValidator = () =>
 export type HandedRow = Infer<ReturnType<typeof handedRowValidator>>;
 
 /** {@link Rooted} */
-const audienceReadValidator = () => v.object({ rowId: v.string(), row: v.any() });
-export type AudienceRead = Infer<ReturnType<typeof audienceReadValidator>>;
 
 /** {@link Rooted} */
 export const rootValidator = () =>
@@ -662,20 +662,14 @@ export const rootValidator = () =>
     table: v.string(),
     row: v.string(),
     rooted: v.union(v.literal("keyed"), v.literal("keyless"), v.literal("unrooted")),
-    read: v.optional(audienceReadValidator()),
   });
 export type Root = Infer<ReturnType<typeof rootValidator>>;
 
-/** {@link Hold} */
-export const stepValidator = () =>
+/** docs/spec/sync/push.yaml, Resent */
+export const preparedValidator = () =>
   v.object({
-    ...replayValidator().fields,
-    functionName: v.string(),
-    args: v.any(),
-    rows: v.array(handedRowValidator()),
-    /** The fold's digests of what each held field's record is expected to leave, by the field,
-     * so a run that left it answers its digest and the value crosses no call
-     * (docs/spec/fields/lineage.yaml, Respelled). */
+    argued: v.array(v.object({ argument: v.string(), value: v.any() })),
+    /** docs/spec/fields/lineage.yaml, Respelled */
     expected: v.array(
       v.object({
         field: v.string(),
@@ -686,7 +680,19 @@ export const stepValidator = () =>
     ),
     /** {@link Files} */
     files: v.array(v.union(carriedValidator(), v.null())),
-    roots: v.array(rootValidator()),
+  });
+/** docs/spec/sync/push.yaml, Resent */
+export const preparedCrossing = new Crossed(preparedValidator);
+
+/** {@link Hold} */
+export const stepValidator = () =>
+  v.object({
+    ...replayValidator().fields,
+    functionName: v.string(),
+    args: v.any(),
+    rows: v.array(handedRowValidator()),
+    /** docs/spec/sync/push.yaml, Resent */
+    prepared: v.optional(preparedValidator()),
   });
 export type Step = Infer<ReturnType<typeof stepValidator>>;
 /** {@link Hold} */
@@ -735,6 +741,12 @@ export const steppedValidator = () =>
     owed: v.array(owedValidator()),
     /** docs/spec/fields/log.yaml, Prepared */
     born: v.array(bornValidator()),
+    /** docs/spec/fields/log.yaml, Prepared */
+    argued: v.array(v.object({ argument: v.string(), digest: v.string() })),
+    /** {@link Files} */
+    files: v.array(claimValidator()),
+    /** {@link Rooted} */
+    audiences: v.array(deferralValidator().fields.root),
   });
 export type Stepped = Infer<ReturnType<typeof steppedValidator>>;
 /** {@link Hold} */
@@ -761,25 +773,30 @@ export const crossingValidator = () =>
           v.object({
             error: errorValidator(),
             gone: v.array(droppedValidator()),
+            /** {@link Rooted} */
+            audiences: v.optional(v.array(deferralValidator().fields.root)),
           }),
         ),
       }),
     ),
-    step: v.optional(v.string()),
+    /** {@link Hold}, docs/spec/sync/push.yaml, Resent */
+    run: v.optional(
+      v.union(
+        v.object({ kind: v.literal("ran"), ran: v.any() }),
+        v.object({ kind: v.literal("prepare") }),
+        v.object({ kind: v.literal("stale") }),
+      ),
+    ),
     places: pagedValidator(placeValidator()),
     rows: pagedValidator(handedRowValidator()),
-    /** {@link Rooted} */
-    audiences: v.array(
-      v.object({
-        table: v.string(),
-        row: v.string(),
-        read: v.optional(audienceReadValidator()),
-      }),
-    ),
     /** {@link Reasked} */
     caps: v.optional(v.literal(true)),
   });
 export type CrossingArgs = Infer<ReturnType<typeof crossingValidator>>;
+/** {@link Hold} */
+export const steppingCrossing = new Crossed(() =>
+  v.object({ step: stepValidator(), crossing: crossingValidator() }),
+);
 
 /** {@link Hold} */
 export const finalValidator = () =>
@@ -816,6 +833,8 @@ export const crossAnswerValidator = () =>
     ),
   });
 export type CrossAnswer = Infer<ReturnType<typeof crossAnswerValidator>>;
+/** {@link Unbound} */
+export const crossAnswerCrossing = new Crossed(crossAnswerValidator);
 
 /**
  * How far a joined run has gone: the order its rows and values were first written in, and how many
@@ -839,11 +858,16 @@ export type Counters = Infer<ReturnType<typeof countersValidator>>;
  * A file a device's run stored, by its ordinal among the files the run stored: what the replica's
  * upload bound, or `null` where none did.
  */
+/** {@link Files} */
+export const claimValidator = () =>
+  v.object({ ordinal: v.number(), storageId: v.string(), sha256: v.string(), size: v.number() });
+export type Claim = Infer<ReturnType<typeof claimValidator>>;
+
 export const filedValidator = () =>
   v.object({
     ordinal: v.number(),
     frame: frameValidator(),
-    file: v.union(carriedValidator(), v.null()),
+    file: v.union(carriedValidator(), v.null(), v.object({ claimed: v.string() })),
   });
 export type Filed = Infer<ReturnType<typeof filedValidator>>;
 

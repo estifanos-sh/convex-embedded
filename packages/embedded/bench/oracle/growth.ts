@@ -1233,14 +1233,13 @@ export class Growth {
     return { pairs: 0, failed: 1 };
   }
 
-  /** docs/spec/sync/keys.yaml, Borne, Hosted; docs/spec/sync/reset.md, Kept ({@link Replay.rooted});
-   * docs/spec/runtime/meta.yaml, Uncharged ({@link Replay.audiences}). */
+  /** docs/spec/sync/keys.yaml, Borne, Hosted; docs/spec/sync/reset.md, Kept ({@link Replay.rooted}). */
   static async rooted(
     this: void,
     _found: (red: Red) => void,
     print: (line: string) => void,
   ): Promise<{ pairs: number; failed: number }> {
-    const failure = (await new Replay(SEED).rooted()) ?? (await new Replay(SEED).audiences());
+    const failure = await new Replay(SEED).rooted();
     if (failure === undefined) return { pairs: 0, failed: 0 };
     print(
       `growth: RED deployment rooted: ${failure.check}: ${failure.message}; replay: sweep rooted`,

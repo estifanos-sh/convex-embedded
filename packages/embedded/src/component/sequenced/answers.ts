@@ -139,6 +139,7 @@ export const answerValidator = () =>
       v.literal("unbound"),
       v.literal("taken"),
       v.literal("held"),
+      v.literal("stale"),
     ),
     readyThrough: v.number(),
     at: v.optional(v.int64()),

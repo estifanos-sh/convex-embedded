@@ -144,6 +144,7 @@ import type * as standings from "../standings.js";
 import type * as status from "../status.js";
 import type * as steps from "../steps.js";
 import type * as time from "../time.js";
+import type * as unfiled from "../unfiled.js";
 import type * as unitrow from "../unitrow.js";
 import type * as uploads from "../uploads.js";
 import type * as viewed from "../viewed.js";
@@ -292,6 +293,7 @@ const fullApi: ApiFromModules<{
   status: typeof status;
   steps: typeof steps;
   time: typeof time;
+  unfiled: typeof unfiled;
   unitrow: typeof unitrow;
   uploads: typeof uploads;
   viewed: typeof viewed;

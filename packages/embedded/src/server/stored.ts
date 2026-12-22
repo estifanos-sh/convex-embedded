@@ -1,8 +1,7 @@
 import type { GenericDataModel, GenericMutationCtx } from "convex/server";
 import type { GenericId } from "convex/values";
 
-import type { Carried } from "../component/carried";
-import type { Filed } from "./batch";
+import type { Claim, Filed } from "./batch";
 import { Frames } from "./frames";
 import { base64 } from "../lib/base64";
 import { Hasher, Hex } from "../lib/digest";
@@ -15,8 +14,10 @@ type Ctx = GenericMutationCtx<GenericDataModel>;
 /** {@link Replayed} */
 export class Stored {
   #next = 0;
-  readonly #carried: ReadonlyMap<number, Carried | null>;
+  readonly #carried: ReadonlyMap<number, Filed["file"]>;
   readonly #frames: Frames<Filed>;
+  /** docs/spec/files/storage.yaml, Replayed */
+  readonly claims: Claim[] = [];
 
   constructor(
     private readonly ctx: Ctx,
@@ -42,9 +43,10 @@ export class Stored {
     const ordinal = this.#next++;
     const carried = this.#carried.get(ordinal);
     if (carried === undefined) return await this.ctx.storage.store(blob, options);
-    const id =
-      carried === null ? null : this.ctx.db.system.normalizeId("_storage", carried.storageId);
-    if (carried === null || id === null) {
+    const storageId =
+      carried === null ? null : "claimed" in carried ? carried.claimed : carried.storageId;
+    const id = storageId === null ? null : this.ctx.db.system.normalizeId("_storage", storageId);
+    if (carried === null || storageId === null || id === null) {
       throw hostedError(
         "EMBEDDED_INVALID_ARGUMENT",
         `File ${ordinal} this mutation stored is not one its replica uploaded.`,
@@ -52,9 +54,14 @@ export class Stored {
     }
     const bytes = new Uint8Array(await blob.arrayBuffer());
     const digest = new Hasher(Domain.FILE).fixed(bytes).finish();
-    const same = bytes.byteLength === carried.size && Hex.encode(digest) === carried.sha256;
     const expected = options?.sha256 === undefined || options.sha256 === base64(digest);
-    if (!same || !expected) return await this.ctx.storage.store(blob, options);
+    if (!expected) return await this.ctx.storage.store(blob, options);
+    if ("claimed" in carried) {
+      this.claims.push({ ordinal, storageId, sha256: Hex.encode(digest), size: bytes.byteLength });
+      return id;
+    }
+    const same = bytes.byteLength === carried.size && Hex.encode(digest) === carried.sha256;
+    if (!same) return await this.ctx.storage.store(blob, options);
     return id;
   }
 }

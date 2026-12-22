@@ -38,8 +38,11 @@ Replayed:
     carried at ordinal k if the replica's upload bound it with equal sha256 and size, else (or where
     none is carried, a file the device's run deleted again among them) Convex's `store` runs;
     a carried file no upload bound throws `EMBEDDED_INVALID_ARGUMENT` in the replay, settling the
-    record `EMBEDDED_REJECTED` (files/upload.yaml, Named).
-  from: [Stored, files/upload.Order, files/upload.Named]
+    record `EMBEDDED_REJECTED` (files/upload.yaml, Named). The run reads no upload: it answers the
+    `store` with the carried file, and its crossing answers the record `stale` where the replica's
+    upload did not bind that file with the stored blob's sha256 and size, so the record's
+    prepared-first run answers as this rule states (fields/log.yaml, Hold).
+  from: [Stored, files/upload.Order, files/upload.Named, fields/log.Hold]
 
 Delete:
   rule: >-

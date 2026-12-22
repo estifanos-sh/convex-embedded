@@ -8,12 +8,14 @@ inductive State where
   | Stubbed
   | Parked (row : Nat) (version : Nat)
   | Ended
+  | Prepared
   deriving DecidableEq, Repr
 
 inductive Input where
   | Answered
   | Untyped
   | Again
+  | Stale
   | Busy (row : Nat) (version : Nat)
   | Folded (row : Nat)
   deriving DecidableEq, Repr
@@ -27,6 +29,8 @@ inductive Step : State → Input → State → Prop where
       Step .Piped .Again .Piped
   | Piped_Busy_Parked {i_row : Nat} {i_version : Nat} {t_row : Nat} {t_version : Nat} :
       Step .Piped (.Busy i_row i_version) (.Parked t_row t_version)
+  | Piped_Stale_Prepared :
+      Step .Piped .Stale .Prepared
   | Alone_Answered_Piped :
       Step .Alone .Answered .Piped
   | Alone_Untyped_Stubbed :
@@ -35,6 +39,16 @@ inductive Step : State → Input → State → Prop where
       Step .Alone .Again .Alone
   | Alone_Busy_Parked {i_row : Nat} {i_version : Nat} {t_row : Nat} {t_version : Nat} :
       Step .Alone (.Busy i_row i_version) (.Parked t_row t_version)
+  | Alone_Stale_Prepared :
+      Step .Alone .Stale .Prepared
+  | Prepared_Answered_Piped :
+      Step .Prepared .Answered .Piped
+  | Prepared_Untyped_Stubbed :
+      Step .Prepared .Untyped .Stubbed
+  | Prepared_Again_Prepared :
+      Step .Prepared .Again .Prepared
+  | Prepared_Busy_Parked {i_row : Nat} {i_version : Nat} {t_row : Nat} {t_version : Nat} :
+      Step .Prepared (.Busy i_row i_version) (.Parked t_row t_version)
   | Stubbed_Answered_Piped :
       Step .Stubbed .Answered .Piped
   | Stubbed_Untyped_Ended :

@@ -1,8 +1,10 @@
 import type { GenericDataModel, GenericMutationCtx } from "convex/server";
+import { ConvexError } from "convex/values";
 import { Loaded } from "../component/loaded";
 
 import { Meter, type Opened } from "../component/meter";
 import type { Refused } from "../component/sequenced/answers";
+import { Unpushed } from "../component/chunked/unpushed";
 import { WIRE_REASON_CHARS } from "../contract/generated";
 import { builtData, hostedError, redacted } from "../lib/error";
 import { record as recordOf } from "../lib/record";
@@ -39,6 +41,12 @@ export class Runs {
     );
     const authored = recordOf(step.args) ?? {};
     return await target.replay(guarded, step.functionName, authored, step, opened);
+  }
+
+  /** {@link RunsLaw} */
+  static passes(this: void, error: unknown): boolean {
+    const data = error instanceof ConvexError ? recordOf(error.data) : undefined;
+    return data?.[Transport.REKEY] === true || Unpushed.decode(error) !== undefined;
   }
 
   static async limit(this: void, meter: Meter, error: unknown): Promise<string | undefined> {

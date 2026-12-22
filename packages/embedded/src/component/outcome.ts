@@ -42,7 +42,8 @@ export type Answer =
   | "clock"
   | "unbound"
   | "taken"
-  | "held";
+  | "held"
+  | "stale";
 
 export interface Receipted {
   readonly outcome: Settled;
@@ -72,7 +73,16 @@ export type Ran =
 /** {@link Hold}, {@link Owed} */
 export type Event<R extends Receipted = Receipted> =
   | {
-      readonly kind: "send" | "ask" | "past" | "lose" | "replay" | "rotate" | "hold" | "pass";
+      readonly kind:
+        | "send"
+        | "ask"
+        | "past"
+        | "lose"
+        | "replay"
+        | "rotate"
+        | "hold"
+        | "stale"
+        | "pass";
     }
   | { readonly kind: "admit"; readonly admit: Admit<R> }
   | { readonly kind: "ran"; readonly ran: Ran }
@@ -84,6 +94,7 @@ export type Entry =
   | { readonly kind: "pushed" }
   | { readonly kind: "asked" }
   | { readonly kind: "oversize" }
+  | { readonly kind: "prepared" }
   | { readonly kind: "stub"; readonly refusal: Refusal };
 
 export type Wire =
@@ -92,7 +103,7 @@ export type Wire =
 
 /** {@link Hold} */
 export type State =
-  | { readonly kind: "queued" | "forgotten" | "ended" | "parked" }
+  | { readonly kind: "queued" | "forgotten" | "ended" | "parked" | "prepared" }
   | { readonly kind: "stub"; readonly refusal: Refusal }
   | { readonly kind: "wire"; readonly entry: Entry; readonly wire: Wire }
   | { readonly kind: "applied"; readonly verdict: Verdict }
@@ -122,6 +133,8 @@ export type Effect<R extends Receipted = Receipted> =
         | "stub"
         | "ask"
         | "oversize"
+        | "prepare"
+        | "prepares"
         | "push"
         | "halve"
         | "end"
@@ -231,6 +244,17 @@ export class Outcome {
           default:
             return this.#rest(event);
         }
+      case "prepared":
+        switch (event.kind) {
+          case "send":
+          case "ask":
+            return Outcome.#to(
+              { kind: "wire", entry: { kind: "prepared" }, wire: { kind: "sent" } },
+              "prepares",
+            );
+          default:
+            return this.#rest(event);
+        }
       case "wire":
         return this.#wire(state.entry, state.wire, event);
       case "forgotten":
@@ -307,6 +331,17 @@ export class Outcome {
               state: { kind: "wire", entry, wire: { kind: "answered", answer: "held" } },
               effects: [{ kind: "answer", answer: "held" }],
             };
+          // docs/spec/sync/push.yaml, Resent
+          case "stale":
+            return entry.kind === "prepared"
+              ? Outcome.#to(
+                  { kind: "wire", entry, wire: { kind: "answered", answer: "rejected" } },
+                  "receipt",
+                )
+              : {
+                  state: { kind: "wire", entry, wire: { kind: "answered", answer: "stale" } },
+                  effects: [{ kind: "answer", answer: "stale" }],
+                };
           default:
             return this.#same();
         }
@@ -341,6 +376,8 @@ export class Outcome {
     switch (entry.kind) {
       case "stub":
         return { state: { kind: "stub", refusal: entry.refusal }, effects: [] };
+      case "prepared":
+        return { state: { kind: "prepared" }, effects: [] };
       default:
         return alone ? { state: QUEUED, effects: [] } : Outcome.#to(QUEUED, "halve");
     }
@@ -392,6 +429,7 @@ export class Outcome {
       case "next":
         switch (entry.kind) {
           case "pushed":
+          case "prepared":
             return {
               state: { kind: "wire", entry, wire: { kind: "live" } },
               effect: { kind: "admitted" },
@@ -481,6 +519,8 @@ export class Outcome {
         return { state: QUEUED, effects: [{ kind: "remint" }, { kind: "resend" }] };
       case "held":
         return { state: { kind: "parked" }, effects: [{ kind: "owe" }] };
+      case "stale":
+        return Outcome.#to({ kind: "prepared" }, "prepare");
       default:
         return Outcome.#never(answer);
     }

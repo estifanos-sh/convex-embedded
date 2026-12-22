@@ -494,6 +494,19 @@ impl PushEnvelope {
         ))
     }
 
+    /// docs/spec/fields/log.yaml, Hold; docs/spec/sync/push.yaml, Resent
+    pub(crate) fn prepared(&self) -> Json<'_> {
+        let Json::Object(mut entry) = self.pushed() else {
+            return self.pushed();
+        };
+        let at = entry
+            .iter()
+            .position(|(key, _)| *key > "v")
+            .unwrap_or(entry.len());
+        entry.insert(at, ("v", Json::Owned(Value::Boolean(true))));
+        Json::Object(entry)
+    }
+
     /// docs/spec/sync/push.yaml, Untyped, Refused
     pub(crate) fn failed<'a>(&'a self, failed: Json<'a>) -> Json<'a> {
         self.stub(("x", failed))
@@ -1195,6 +1208,14 @@ impl Wait {
     }
 }
 
+/// docs/spec/sync/push.yaml, Refused
+struct Failure {
+    code: String,
+    reason: Option<String>,
+    refusal: Option<String>,
+    data: Option<Value>,
+}
+
 impl RecordAnswer {
     /// docs/spec/sync/push.yaml, Batch; docs/spec/mutations/admission.yaml, Asked; docs/spec/fields/log.yaml, Hold
     pub(crate) fn decode_push<'a>(
@@ -1291,26 +1312,7 @@ impl RecordAnswer {
             ));
         }
         let clock = wire.optional_count("clock")?;
-        let error = wire
-            .present("error")
-            .map(|error| {
-                let error = Spans::exact(
-                    error,
-                    "record refusal",
-                    &["code", "reason", "refusal", "data"],
-                )?;
-                let data = error
-                    .present("data")
-                    .map(|data| Value::decode(data).map_err(|_| error.invalid("data", "a value")))
-                    .transpose()?;
-                Ok::<_, RemoteError>((
-                    error.string("code")?,
-                    error.present_string("reason")?,
-                    error.present_string("refusal")?,
-                    data,
-                ))
-            })
-            .transpose()?;
+        let error = wire.present("error").map(Self::error).transpose()?;
         let authoritative = each(wire.paged("rows")?, |row| {
             AuthoritativeChange::decode(shared, row)
         })?;
@@ -1351,7 +1353,16 @@ impl RecordAnswer {
             ("reclaimed", None) => Answer::Refused(RejectionCode::Reclaimed),
             ("taken", None) => Answer::Taken,
             ("held", None) if answer.wait.is_some() => Answer::Held,
-            (outcome @ ("rejected" | "limitExceeded"), Some((code, reason, refusal, data))) => {
+            ("stale", None) => Answer::Stale,
+            (
+                outcome @ ("rejected" | "limitExceeded"),
+                Some(Failure {
+                    code,
+                    reason,
+                    refusal,
+                    data,
+                }),
+            ) => {
                 answer.reason = reason.map(|reason| reason.chars().take(PUSH_REASON_MAX).collect());
                 answer.refused(outcome, &code, refusal.as_deref(), data)?
             }
@@ -1372,6 +1383,25 @@ impl RecordAnswer {
     }
 
     /// docs/spec/errors/redaction.yaml, Settlement; docs/spec/errors/codes.yaml, Inadmissible
+    /// docs/spec/sync/push.yaml, Refused
+    fn error(error: &[u8]) -> RemoteResult<Failure> {
+        let error = Spans::exact(
+            error,
+            "record refusal",
+            &["code", "reason", "refusal", "data"],
+        )?;
+        let data = error
+            .present("data")
+            .map(|data| Value::decode(data).map_err(|_| error.invalid("data", "a value")))
+            .transpose()?;
+        Ok(Failure {
+            code: error.string("code")?,
+            reason: error.present_string("reason")?,
+            refusal: error.present_string("refusal")?,
+            data,
+        })
+    }
+
     fn refused(
         &mut self,
         outcome: &str,
