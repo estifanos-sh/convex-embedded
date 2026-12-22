@@ -473,6 +473,11 @@ impl Core {
         self.replication.config.options().is_some()
     }
 
+    /// docs/spec/runtime/kernel.yaml, Admitted
+    pub(crate) const fn halted(&self) -> bool {
+        matches!(self.replication.config, Config::Stopped { .. })
+    }
+
     /// docs/spec/runtime/kernel.yaml, Supervised
     pub(crate) fn startable(&mut self, now: Time) -> bool {
         let wanted = self.wanted();

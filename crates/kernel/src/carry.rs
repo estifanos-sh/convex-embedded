@@ -153,11 +153,12 @@ impl Core {
         let before = self.calls.moves();
         let refused = (self.phase != Phase::Open).then(|| failed(&self.refused().into()));
         let mut bound = None;
-        // docs/spec/runtime/kernel.yaml, Gated; docs/spec/storage/outbox.md, Parked
+        // docs/spec/runtime/kernel.yaml, Gated, Admitted; docs/spec/storage/outbox.md, Parked
         if refused.is_none()
             && let CoreInput::Call { call, request } = &input
             && request.kind == binding::CallKind::Mutation
-            && self.calls.gates(&request.stand)
+            && (self.calls.gates(&request.stand)
+                || (self.halted() && self.calls.refuses(&request.stand)))
             && let Some(provider) = crate::provider_of(&request.stand)
         {
             let call = CallId::Made(*call);

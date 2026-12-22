@@ -1971,6 +1971,12 @@ impl Rooms {
         then: Then,
     ) -> Result<Option<Value>, String> {
         self.calls += 1;
+        // Made as its device's provider while a tab signed in to another account holds the
+        // store, a replicated mutation waits for its device's account
+        // (docs/spec/runtime/kernel.yaml, Gated, Admitted).
+        let waits = (self.ousted(at) && laid(name))
+            .then(|| self.user(at))
+            .flatten();
         self.world.foreground(at)?;
         let peer = self.world.peers.get_mut(at).ok_or("no such device")?;
         let call = peer.driven.next_call();
@@ -2026,6 +2032,9 @@ impl Rooms {
         };
         if unread && token.is_empty() {
             excuse = Excuse::Ended;
+        }
+        if let (Some(user), Excuse::None) = (waits, &excuse) {
+            excuse = Excuse::Closed(user);
         }
         if let Some(answer) = peer.driven.settled(call) {
             return self.answered((at, call), name, answer, excuse, then);
@@ -3824,6 +3833,16 @@ impl Rooms {
     /// that account is admitted again (docs/spec/runtime/kernel.yaml, Admitted).
     fn ousted(&self, at: usize) -> bool {
         matches!(self.tabs[at], Some((.., true)))
+    }
+
+    /// The reactions to or visits of `id` still waiting for a provider naming their account
+    /// (docs/spec/runtime/kernel.yaml, Gated).
+    fn waiting(&self, id: &str) -> u32 {
+        let waits = self.pending.iter().filter(|(.., excuse, then)| {
+            matches!(excuse, Excuse::Account | Excuse::Closed(_))
+                && matches!(then, Then::Reacted { comment: of } | Then::Visited { page: of } if of == id)
+        });
+        u32::try_from(waits.count()).unwrap_or(u32::MAX)
     }
 
     /// Whether device `at`'s view of `page` shows the page.
@@ -7087,11 +7106,9 @@ impl Rooms {
                 continue;
             };
             let held = row["reactions"].as_i64().unwrap_or_default() - before;
-            let unrun = row["_id"]
-                .as_str()
-                .and_then(|id| self.unrun.get(id))
-                .copied()
-                .unwrap_or_default();
+            let unrun = row["_id"].as_str().map_or(0, |id| {
+                self.unrun.get(id).copied().unwrap_or_default() + self.waiting(id)
+            });
             if held > i64::from(made) || held < i64::from(made) - i64::from(unrun) {
                 self.failed.push((
                     if held > i64::from(made) {
@@ -7117,7 +7134,7 @@ impl Rooms {
                 .filter(|row| row["name"].as_str() == Some(hosted.as_str()))
                 .filter_map(|row| row["value"].as_f64())
                 .fold(0.0, |sum, value| sum + value);
-            let unrun = self.unrun.get(id).copied().unwrap_or_default();
+            let unrun = self.unrun.get(id).copied().unwrap_or_default() + self.waiting(id);
             let fewest = f64::from(made) - f64::from(unrun);
             if held > f64::from(made) + 0.5 || held < fewest - 0.5 {
                 self.failed.push((
