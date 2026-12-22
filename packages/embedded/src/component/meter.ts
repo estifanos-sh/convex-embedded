@@ -94,6 +94,7 @@ export class Meter {
     held: Admit,
     contexts: { readonly context: number; readonly fields: number; readonly push: number },
     minted: readonly string[],
+    roots: number,
   ): Partial<Usage> {
     const stamped = held.epoch ? 0 : 1;
     const ancestry = held.answered ? 0 : 1;
@@ -121,7 +122,7 @@ export class Meter {
         functionsScheduled: 1,
         scheduledFunctionArgsBytes: LIMITS.stepArgumentBytes,
       },
-      Meter.file(held, contexts.fields),
+      Meter.plus(Meter.file(held, contexts.fields), Meter.roots(roots)),
     );
   }
 
@@ -142,6 +143,16 @@ export class Meter {
   /** {@link Guarded} */
   static #reserved(this: void, context: number): number {
     return context === 0 ? LIMITS.callIndexRanges : context;
+  }
+
+  /** {@link Replay}; docs/spec/sync/keys.yaml, Borne, Paged */
+  static roots(this: void, roots: number): Partial<Usage> {
+    const ranges = roots * LIMITS.rootIndexRanges;
+    return {
+      databaseQueries: ranges,
+      documentsRead: ranges,
+      bytesRead: ranges * Math.floor(LIMITS.bytesRead / LIMITS.indexRanges),
+    };
   }
 
   /** {@link Settle} */

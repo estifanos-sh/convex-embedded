@@ -40,6 +40,7 @@ impl Limits {
     pub const SETTLE_INDEX_RANGES: usize = 6;
     pub const STALE_INDEX_RANGES: usize = 3;
     pub const CALL_INDEX_RANGES: usize = 17;
+    pub const ROOT_INDEX_RANGES: usize = 10;
     pub const PAGE_DOCUMENTS_READ: usize = 3;
     pub const PAGE_BYTES_READ: usize = 809;
     pub const PAGE_INDEX_RANGES: usize = 25;

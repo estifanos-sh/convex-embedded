@@ -13,7 +13,8 @@ const $reads = new Transports($app, "vaults").reads([
   "history",
   "holds",
   "link",
+  "named",
   "paid",
 ]);
 
-export const { called, files, history, holds, link, paid } = $reads;
+export const { called, files, history, holds, link, named, paid } = $reads;

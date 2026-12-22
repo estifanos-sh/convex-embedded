@@ -241,6 +241,13 @@ enum Opened {
     Unloaded,
 }
 
+/// docs/spec/sync/keys.yaml, Borne
+pub(crate) struct Sitting {
+    pub(crate) membership: (String, String),
+    pub(crate) audience: (String, String),
+    pub(crate) user: String,
+}
+
 #[derive(Default)]
 #[expect(
     clippy::struct_excessive_bools,
@@ -2247,6 +2254,37 @@ impl Sealer {
     /// docs/spec/sync/sealer.yaml, Declared
     pub(crate) fn membership(&self, table: &str) -> bool {
         self.readers.contains_key(table)
+    }
+
+    /// docs/spec/sync/keys.yaml, Borne
+    pub(crate) fn sitting(&self, (table, row): (&str, &str), value: &[u8]) -> Option<Sitting> {
+        let readers = self.readers.get(table)?;
+        let doc = Value::decode(value).ok()?;
+        let audience = doc.get(&readers.audience).and_then(Value::as_str)?;
+        let user = doc.get(&readers.field).and_then(Value::as_str)?;
+        Some(Sitting {
+            membership: (table.to_owned(), row.to_owned()),
+            audience: (readers.table.clone(), audience.to_owned()),
+            user: user.to_owned(),
+        })
+    }
+
+    /// docs/spec/sync/keys.yaml, Borne; docs/spec/runtime/limits/transactions.yaml, Replay
+    pub(crate) fn borne_by(
+        &self,
+        store: &storage::Step<'_>,
+        (born, seats): (&[&(String, String)], &[Sitting]),
+        inserted: &dyn Fn(&(String, String)) -> bool,
+    ) -> Result<usize, storage::StorageError> {
+        let Some(keys) = self.held.keys() else {
+            return Ok(0);
+        };
+        let rows: Vec<(String, String)> = born
+            .iter()
+            .filter(|(table, _)| self.audience(table))
+            .map(|&row| row.clone())
+            .collect();
+        keys.borne_by(store, (&rows, seats), inserted)
     }
 
     /// docs/spec/sync/sealer.yaml, Declared

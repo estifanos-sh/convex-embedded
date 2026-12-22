@@ -36,6 +36,7 @@ export const LIMITS = {
   settleIndexRanges: 6,
   staleIndexRanges: 3,
   callIndexRanges: 17,
+  rootIndexRanges: 10,
   pageDocumentsRead: 3,
   pageBytesRead: 809,
   pageIndexRanges: 25,

@@ -509,6 +509,8 @@ impl Hold {
 type Seats = FxHashMap<String, FxHashMap<String, (usize, bool)>>;
 
 type Rows = FxHashMap<String, FxHashSet<String>>;
+/// docs/spec/fields/log.yaml, Born
+pub(crate) type Born = FxHashSet<(String, String)>;
 
 /// docs/spec/runtime/dispatch.yaml, Foreseen
 #[derive(Default)]
@@ -562,7 +564,9 @@ struct Replay {
     /// docs/spec/runtime/dispatch.yaml, Foreseen
     prefixes: FxHashSet<u64>,
     /// docs/spec/fields/log.yaml, Born
-    born: FxHashSet<(String, String)>,
+    born: Born,
+    /// docs/spec/sync/keys.yaml, Borne
+    sittings: Vec<crate::sealer::Sitting>,
     /// docs/spec/fields/log.yaml, Hold
     fenced: FxHashSet<(String, String)>,
     /// docs/spec/fields/log.yaml, Snapshot
@@ -874,6 +878,33 @@ impl Meter {
             self.check(metric)?;
         }
         Ok(())
+    }
+
+    /// docs/spec/sync/keys.yaml, Borne
+    pub(crate) fn born(&self) -> Option<(&Born, &[crate::sealer::Sitting])> {
+        self.mode
+            .replay()
+            .map(|replay| (&replay.born, replay.sittings.as_slice()))
+    }
+
+    /// docs/spec/sync/keys.yaml, Borne
+    pub(crate) fn seated(&mut self, seat: crate::sealer::Sitting) {
+        if let Some(replay) = self.mode.replay_mut() {
+            replay.sittings.push(seat);
+        }
+    }
+
+    /// docs/spec/runtime/limits/transactions.yaml, Replay; docs/spec/sync/keys.yaml, Borne
+    pub(crate) fn rooted(&mut self, roots: usize) -> Result<(), StorageError> {
+        let ranges = roots * Limits::ROOT_INDEX_RANGES;
+        self.predict(&[
+            (Metric::DatabaseQueries, ranges),
+            (Metric::DocumentsRead, ranges),
+            (
+                Metric::BytesRead,
+                ranges * (Limits::BYTES_READ / Limits::INDEX_RANGES),
+            ),
+        ])
     }
 
     /// docs/spec/fields/lineage.yaml, Filed; docs/spec/sync/push.yaml, Answered

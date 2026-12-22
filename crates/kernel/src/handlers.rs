@@ -1922,6 +1922,15 @@ impl Handlers {
                 };
             }
         };
+        let borne = state.meter.born().map_or(Ok(0), |(born, seats)| {
+            let rows: Vec<_> = born.iter().collect();
+            cx.sealer
+                .borne_by(cx.store, (&rows, seats), &|row| born.contains(row))
+        });
+        if let Err(error) = borne.and_then(|roots| state.meter.rooted(roots)) {
+            failure(cx);
+            return Ran::threw(authored(error), state.members);
+        }
         let now_ms = cx.now.now_ms();
         let (pushed, mut carried) = state.pushed();
         if let Some(carried) = carried.as_mut() {

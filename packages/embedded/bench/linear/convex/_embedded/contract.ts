@@ -387,11 +387,8 @@ const entries = {
     bulk: { kind: "mutation", placement: "replicated", visibility: "public" },
     bump: { kind: "mutation", placement: "replicated", visibility: "public" },
     claim: { kind: "mutation", placement: "replicated", visibility: "public" },
-    counted: { kind: "query", placement: "replicated", visibility: "public" },
-    counting: { kind: "query", placement: "replicated", visibility: "public" },
     edit: { kind: "mutation", placement: "replicated", visibility: "public" },
     exists: { kind: "query", placement: "replicated", visibility: "public" },
-    flagged: { kind: "query", placement: "replicated", visibility: "public" },
     gated: { kind: "query", placement: "replicated", visibility: "public" },
     heavy: { kind: "query", placement: "replicated", visibility: "public" },
     insert: { kind: "mutation", placement: "replicated", visibility: "public" },
@@ -588,6 +585,7 @@ const entries = {
     holds: { kind: "query", placement: "replicated", visibility: "public" },
     later: { kind: "mutation", placement: "replicated", visibility: "public" },
     link: { kind: "query", placement: "replicated", visibility: "public" },
+    named: { kind: "query", placement: "replicated", visibility: "public" },
     nine: {
       kind: "mutation",
       placement: "replicated",
@@ -604,6 +602,7 @@ const entries = {
         v8: "vaults",
       },
     },
+    open: { kind: "mutation", placement: "replicated", visibility: "public" },
     padded: {
       kind: "mutation",
       placement: "replicated",
@@ -619,6 +618,13 @@ const entries = {
       audiences: { vault: "vaults" },
     },
     retry: { kind: "mutation", placement: "replicated", visibility: "public" },
+    rooted: { kind: "mutation", placement: "replicated", visibility: "public" },
+    seat: {
+      kind: "mutation",
+      placement: "replicated",
+      visibility: "public",
+      audiences: { vault: "vaults" },
+    },
     second: { kind: "mutation", placement: "replicated", visibility: "public" },
     serial: { kind: "mutation", placement: "replicated", visibility: "public" },
     spoilPages: { kind: "mutation", placement: "replicated", visibility: "internal" },
@@ -664,7 +670,7 @@ const entries = {
 
 export const embeddedManifest = /* @__PURE__ */ stampManifest(entries, analysis, contexts);
 
-export const moduleGraphHash = "866fbddda6190d125401c0a694a20319c5da1b6e0f7bae2e8ac6a1011d9c2f64";
+export const moduleGraphHash = "676a6cbbb3cbcba2d73cf00dfdfbf149dcd5286810c882a2bd5f8d064f11c09f";
 
 export const schemaHash = "3b2a4f2126acbc3a041f786ba1af4f5362c1cf0a4e9989a391e0f60b50b5d02a";
 

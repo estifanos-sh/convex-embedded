@@ -1,10 +1,10 @@
 import { getAuthUserId } from "@convex-dev/auth/server";
 import { makeFunctionReference } from "convex/server";
-import { ConvexError, v } from "convex/values";
+import { ConvexError, type GenericId, type Infer, v } from "convex/values";
 
 import { e } from "@estifanos-sh/convex-embedded/values";
 
-import { type QueryCtx, replicated, revisions } from "./_embedded/vaults";
+import { type MutationCtx, type QueryCtx, replicated, revisions } from "./_embedded/vaults";
 import { attachment, pay as sealedPay } from "./schema";
 
 /** Removes `user` from `vault`, which only a member may. */
@@ -37,6 +37,57 @@ export const create = replicated.mutation({
     return { vault, secret };
   },
 });
+
+/**
+ * A sealed vault no device roots: the `borne` check's run no device made, whose member's device
+ * carries its root with her membership's insert (docs/spec/sync/keys.yaml, Borne).
+ */
+export const open = replicated.mutation({
+  args: { run: v.string() },
+  handler: async (ctx, { run }) => await ctx.db.insert("vaults", { run, kind: "sealed" }),
+});
+
+/** The `borne` check's run: the caller seated `seats` times in `vault`, a secret sealed to it where
+ * `pay` is given, then `count` index ranges spent (docs/spec/runtime/limits/transactions.yaml,
+ * Replay). */
+export const seat = replicated.mutation({
+  args: { vault: v.id("vaults"), seats: v.number(), count: v.number(), pay: v.optional(sealedPay) },
+  handler: async (ctx, { vault, seats, count, pay }) => await seated(ctx, vault, seats, count, pay),
+});
+
+/** {@link seat} in a vault the call inserts, whose root its insert carries
+ * (docs/spec/sync/keys.yaml, Borne). */
+export const rooted = replicated.mutation({
+  args: { seats: v.number(), count: v.number(), pay: v.optional(sealedPay) },
+  handler: async (ctx, { seats, count, pay }) =>
+    await seated(
+      ctx,
+      await ctx.db.insert("vaults", { run: "borne", kind: "sealed" }),
+      seats,
+      count,
+      pay,
+    ),
+});
+
+async function seated(
+  ctx: MutationCtx,
+  vault: GenericId<"vaults">,
+  seats: number,
+  count: number,
+  pay: Infer<typeof sealedPay> | undefined,
+): Promise<GenericId<"vaults">> {
+  const caller = await getAuthUserId(ctx);
+  if (caller === null) throw new ConvexError({ code: "SIGNED_OUT" });
+  for (let at = 0; at < seats; at += 1)
+    await ctx.db.insert("vaultMembers", { vault, user: caller });
+  if (pay !== undefined) await ctx.db.insert("secrets", { vault, n: 0, pay });
+  for (let at = 0; at < count; at += 1)
+    await ctx.db
+      .query("vaults")
+      .withIndex("by_run", (q) => q.eq("run", `spend${at}`))
+      .first();
+  return vault;
+}
 
 /**
  * `secret`'s `n` set to 1 by a call whose plain `pad` comes near Convex's argument limit, its pay
@@ -232,6 +283,13 @@ export const stamps = replicated.mutation({
 });
 
 /** Whether the reader's store holds `n` in `vault`'s `marks` or `pages`, and a `run` starting with `run` where named: a call's write. */
+/** The `borne` check's watch of a vault its caller seats herself in, which her device holds while
+ * the watch stands (docs/spec/runtime/dispatch.yaml, Located). */
+export const named = replicated.query({
+  args: { vault: v.id("vaults") },
+  handler: async (ctx, { vault }) => await ctx.db.get("vaults", vault),
+});
+
 export const holds = replicated.query({
   args: { vault: v.id("vaults"), n: v.number(), run: v.optional(v.string()) },
   handler: async (ctx, { vault, n, run }) => {

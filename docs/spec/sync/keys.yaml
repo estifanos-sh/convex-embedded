@@ -1095,7 +1095,9 @@ Paged:
     staging, the staging's rewrite and the generation's entry, 9; and a `Key`'s call besides the
     head's rewrite, the log's tip, the staging's three, the row's keyrings three times and a
     successor's first the keyring it succeeds, its `Succeeds` entry, that log at the prefix, the
-    signer's account seat, its account and that keyring's rewrite, 19. Each call carries at most
+    signer's account seat, its account and that keyring's rewrite, 19; a root's own call, which
+    rides its carrier's replay (Borne), its head, its owner's log, the row's keyrings twice, the
+    signer's seat, its member's standing and its head's rewrite, 7. Each call carries at most
     `(indexRanges - own) / 4` rows, what Convex's 4,096 index ranges leave past its own, so a page
     reads within them whatever else its transaction read, as each is a transaction of its own
     (Borne): 1,022 `Add`s, 1,021 wraps or `Remove`s, and a `Key` with 1,018 more. A generation's

@@ -37,6 +37,7 @@ extension Wire {
     static let settleIndexRanges: Int = 6
     static let staleIndexRanges: Int = 3
     static let callIndexRanges: Int = 17
+    static let rootIndexRanges: Int = 10
     static let pageDocumentsRead: Int = 3
     static let pageBytesRead: Int = 809
     static let pageIndexRanges: Int = 25

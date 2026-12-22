@@ -1,5 +1,6 @@
 //! docs/spec/sync/keys.yaml, Rooted, Recovery
 
+use std::collections::BTreeSet;
 use std::ops::Bound;
 
 use storage::StorageError;
@@ -455,12 +456,18 @@ impl Keys {
             let unfiled = value::Minted::decode(&name.1).is_some()
                 && crate::sealer::hosted(store, &name.0, &name.1)?.is_none();
             // docs/spec/sync/keys.yaml, Borne
-            if !each.removed && each.user == self.user {
-                if unfiled_row(store, &each.table, &each.row)? {
-                    born.insert(name.clone(), (each.table.clone(), each.row.clone()));
-                } else if unfiled_row(store, &each.members, &each.member)? {
-                    born.entry(name.clone())
-                        .or_insert_with(|| (each.members.clone(), each.member.clone()));
+            if !each.removed
+                && each.user == self.user
+                && let Some(carrier) = Self::carrier(
+                    store,
+                    (&each.table, &each.row),
+                    (&each.members, &each.member),
+                )?
+            {
+                if carrier.0 == each.table {
+                    born.insert(name.clone(), carrier);
+                } else {
+                    born.entry(name.clone()).or_insert(carrier);
                 }
             }
             let audience = self
@@ -628,17 +635,85 @@ impl Keys {
                 crate::sealer::named(store, &each.table, &each.row)?
                     .unwrap_or_else(|| each.row.clone()),
             );
-            let signed = self.rooting(&name)
-                || self.audiences.get(&name).is_some_and(|audience| {
-                    audience.found == Found::Refused
-                        || audience.ring.log.is_some()
-                        || !audience.ring.entries.is_empty()
-                });
-            if !signed {
+            if !self.root_signed(&name) {
                 return Ok(Some(Barred::From(each.push)));
             }
         }
         Ok(None)
+    }
+
+    /// docs/spec/sync/keys.yaml, Borne
+    fn root_signed(&self, name: &(String, String)) -> bool {
+        self.rooting(name)
+            || self.audiences.get(name).is_some_and(|audience| {
+                audience.found == Found::Refused
+                    || audience.ring.log.is_some()
+                    || !audience.ring.entries.is_empty()
+            })
+    }
+
+    /// docs/spec/sync/keys.yaml, Borne
+    fn carrier(
+        store: &storage::Step<'_>,
+        (table, row): (&str, &str),
+        (members, member): (&str, &str),
+    ) -> Result<Option<(String, String)>, StorageError> {
+        Ok(if unfiled_row(store, table, row)? {
+            Some((table.to_owned(), row.to_owned()))
+        } else if unfiled_row(store, members, member)? {
+            Some((members.to_owned(), member.to_owned()))
+        } else {
+            None
+        })
+    }
+
+    /// docs/spec/sync/keys.yaml, Borne; docs/spec/runtime/limits/transactions.yaml, Replay
+    pub(crate) fn borne_by(
+        &self,
+        store: &storage::Step<'_>,
+        (rows, seated): (&[(String, String)], &[crate::sealer::Sitting]),
+        inserted: &dyn Fn(&(String, String)) -> bool,
+    ) -> Result<usize, StorageError> {
+        if !self.signs() {
+            return Ok(0);
+        }
+        let mut audiences: BTreeSet<(String, String)> = rows
+            .iter()
+            .filter(|name| {
+                self.audiences
+                    .get(*name)
+                    .and_then(|audience| audience.root())
+                    .and_then(|root| self.borne.get(&root))
+                    == Some(*name)
+            })
+            .cloned()
+            .collect();
+        for seat in seated {
+            if seat.user != self.user {
+                continue;
+            }
+            let (audience, membership) = (&seat.audience, &seat.membership);
+            let Some(carrier) = Self::carrier(
+                store,
+                (&audience.0, &audience.1),
+                (&membership.0, &membership.1),
+            )?
+            else {
+                continue;
+            };
+            if !inserted(&carrier) {
+                continue;
+            }
+            let name = (
+                audience.0.clone(),
+                crate::sealer::named(store, &audience.0, &audience.1)?
+                    .unwrap_or_else(|| audience.1.clone()),
+            );
+            if carrier.0 == audience.0 || !self.root_signed(&name) {
+                audiences.insert(name);
+            }
+        }
+        Ok(audiences.len())
     }
 
     /// docs/spec/fields/sealed.yaml, Audience; docs/spec/storage/outbox.md, Hidden

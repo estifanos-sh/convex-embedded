@@ -1406,12 +1406,19 @@ impl<'a, 'e> Session<'a, 'e> {
             _ => false,
         };
         let audience = self.env.sealer.audience(&def.name);
+        let seat = match write {
+            RunWrite::Insert { id, .. } => self.env.sealer.sitting((&def.name, id), value),
+            _ => None,
+        };
         let meter = &mut self.state.meter;
         match write {
             RunWrite::Insert { id, .. } => {
                 meter
                     .inserted(&def.name, id, written.written, named)
                     .map_err(authored)?;
+                if let Some(seat) = seat {
+                    meter.seated(seat);
+                }
                 meter.merged(&def.name, id, written.written, &written.merged, false)
             }
             RunWrite::Delete { id, .. } => {

@@ -100,7 +100,9 @@ Undercounted:
     transaction of a row and of unfolded log rows its device never held (fields/log.yaml, Hold), a
     lookup of more minted ids than a push starts a record naming (Started), a context a deployment
     bundled other than its build counted (Guarded), the stamp of a state whose contract rotated
-    while every table a reset clears stood empty, which a push naming the state's epoch reaches) the
+    while every table a reset clears stood empty, which a push naming the state's epoch reaches, a
+    root its run did not carry that its push carries, bound to its insert by a later record or
+    after the run while its device's keys were not loaded (sync/keys.yaml, Borne)) the
     replay refuses on its record's receipt and archives, never lost (sync/push.yaml, Refused).
   from: [Predicted, sync/push.Refused, principles.NoLoss]
 
@@ -149,7 +151,15 @@ Replay:
     device's prediction (Predicted), the one rule both ports hold
     (`crates/kernel/src/handlers/meter.rs`, `replays`; `packages/embedded/src/component/meter.ts`,
     `Meter.replays`): a run whose spend with it passes a Convex limit is judged refused
-    `limitExceeded` without crossing. So a record crossing a limit, its handler's throw, the user
+    `limitExceeded` without crossing. The prediction counts what each root the push carries reads
+    in the crossing (sync/keys.yaml, Borne): `rootIndexRanges` (10) index ranges, a root's own call
+    (sync/keys.yaml, Paged), the read of its row's keyrings that admits it, of its head that finds
+    it unfiled, and of its account log's entry at its anchor's length where the anchor is older
+    than the log (sync/keys.yaml, Anchored), as many documents, and the bytes one index range's
+    share of Convex's reads holds (`bytesRead / indexRanges`) for each: the deployment for each
+    root the push carries, the device for each audience whose root an insert of its run carries
+    (an audience row it inserted and roots, or the caller's membership it inserted of a row no root
+    of the device names), once an audience however many of its memberships the run inserted. So a record crossing a limit, its handler's throw, the user
     timeout or memory exhausted settles refused, archived `rejected`, never retried
     (mutations/replay.yaml, Run). The
     handler's call holds back the one read of each row the push writes after it, its held rows'

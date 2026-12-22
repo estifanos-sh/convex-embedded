@@ -115,6 +115,7 @@ export class Runs {
         push: loads.context(WIRE_SURFACE.endpoints.push),
       },
       [...minted.values()],
+      step.pushed.roots?.length ?? 0,
     );
   }
 
