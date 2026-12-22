@@ -76,6 +76,8 @@ export const nestedAnswerValidator = () =>
     value: v.any(),
     paging: v.optional(paginatedValidator()),
     minted: v.optional(v.array(mintedValidator())),
+    /** docs/spec/sync/pages.yaml, Caller */
+    caller: v.optional(v.literal(true)),
   });
 
 /** {@link NestedLimits} */
@@ -217,10 +219,11 @@ export class Nest {
         throw hostedError("EMBEDDED_INVARIANT", `${name}'s chunk ${at} named another answer.`);
       text += next.text;
     }
-    const { value, read, rows, paging, minted } = Crossed.decode(
+    const { value, read, rows, paging, minted, caller } = Crossed.decode(
       nestedAnswerValidator(),
       Value.convex(Value.parse(text)),
     );
+    this.capture.bounds.absorb(caller === true);
     this.capture.watched(read ?? []);
     if (paging !== undefined) this.capture.carry(paging);
     this.capture.add(rows ?? []);
@@ -338,6 +341,7 @@ export class Nest {
         ? {}
         : { tape: Crossed.encode(tapeValidator(), tape) }),
       ...(past === undefined ? {} : { past }),
+      ...(capture?.bounds.observed === true ? { caller: true } : {}),
     };
     if ("built" in spelled)
       return new ConvexError(Value.check({ ...carried, built: spelled.built }));
@@ -371,6 +375,7 @@ export class Nest {
     if (!(error instanceof ConvexError)) return error;
     const data = record(error.data);
     if (data?.[Nest.TOKEN] !== token) return error;
+    capture.bounds.absorb(data.caller === true);
     capture.watched(Crossed.decode(v.array(cellValidator()), data.read ?? []));
     if (data.built !== undefined) return vouched(new ConvexError(Value.check(data.built)));
     if (data.data === undefined) return new ApplicationError(error.message);

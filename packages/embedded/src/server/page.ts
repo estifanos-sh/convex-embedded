@@ -164,7 +164,7 @@ export class Page {
     if (missing !== undefined) return Page.refused(missing);
     try {
       const { answered, refused } = await invokeQueryCapture(
-        bounds.observe(ctx),
+        ctx,
         this.installation.component,
         name,
         args,
@@ -174,7 +174,7 @@ export class Page {
         },
         this.queries,
         new Evaluation(EntropyStream.seeded(seed), clock, upTo),
-        await bounds.ring(),
+        bounds,
       );
       if (refused !== undefined) return Page.refused(refused);
       if (answered === undefined)

@@ -24,7 +24,7 @@ import type { Bases } from "./bases";
 import type { Added, Gone } from "../../../../docs/spec/sync/keys.yaml";
 import type { Installation } from "./installation";
 import type { Minted, Paginated, QueryRow } from "./query";
-import { Bounds, type Keyring } from "./bounds";
+import { Bounds } from "./bounds";
 import { Ledger } from "./ledger";
 import type { Change, Digests } from "./digests";
 import type { Deferral, Root } from "./batch";
@@ -53,7 +53,7 @@ import type {
   Snapshot,
 } from "../../../../docs/spec/fields/log.yaml";
 import type { Absent, Accessors, Capability } from "../../../../docs/spec/fields/disclosure.yaml";
-import type { Nested, Unreturned } from "../../../../docs/spec/sync/pages.yaml";
+import type { Caller, Nested, Unreturned } from "../../../../docs/spec/sync/pages.yaml";
 import type { Readings } from "./readings";
 import type { Ranked, Superseded as SupersededLaw } from "../../../../docs/spec/sync/peers.yaml";
 import type { Rooted, Stated } from "../../../../docs/spec/fields/sealed.yaml";
@@ -144,7 +144,8 @@ export class Capture implements HostedReader {
   }>();
   readonly lineages: Lineages;
   readonly reads: Reads | undefined;
-  bounds: Bounds;
+  /** {@link Caller} */
+  readonly bounds: Bounds;
   minted: Minted[] = [];
   /** {@link Single}, {@link Page}, {@link Grown} */
   paging: Paginated | undefined;
@@ -155,7 +156,7 @@ export class Capture implements HostedReader {
     protected readonly installation: Installation,
     protected readonly source: Bases | undefined,
     paging = false,
-    keys?: Keyring,
+    bounds?: Bounds,
     readonly views?: Views,
     /** {@link Nested} */
     readonly readings?: Readings,
@@ -163,7 +164,7 @@ export class Capture implements HostedReader {
     this.real = ctx.db;
     this.ask = ctx;
     this.meter = new Meter(ctx);
-    this.bounds = new Bounds(ctx, installation.component.rows.span, keys);
+    this.bounds = bounds ?? new Bounds(ctx, installation.component.rows.span);
     this.lineages = new Lineages(ctx, installation, {
       get: async (table, id) => await this.row(table, id),
     });

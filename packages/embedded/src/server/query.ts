@@ -34,7 +34,7 @@ import type { Readings } from "./readings";
 import { called as given, limited, staled } from "../runtime/context/values";
 import { answeredValidator, type Answered, type Ask } from "./answer";
 import type { QueryTransport } from "./queried";
-import { type Keyring } from "./bounds";
+import { Bounds } from "./bounds";
 import { Capture } from "./capture";
 import { Declared } from "./declared";
 import type { Draw, Evaluation } from "./evaluation";
@@ -232,20 +232,25 @@ export class QueryRun {
     stack: string[],
     evaluation?: Evaluation,
     readings?: Readings,
+    bounds?: Bounds,
   ): Promise<Ran> {
-    return this.#run(ctx, authored, { transport, stack }, false, evaluation, readings);
+    return this.#run(ctx, authored, { transport, stack }, false, evaluation, readings, bounds);
   }
 
+  /** {@link Caller} */
   async #run(
-    ctx: GenericQueryCtx<GenericDataModel>,
+    called: GenericQueryCtx<GenericDataModel>,
     authored: Record<string, unknown>,
     carried: { transport: QueryTransport; stack: string[] } | undefined,
     watched: boolean,
     evaluation: Evaluation | undefined,
     readings: Readings | undefined,
+    given?: Bounds,
   ): Promise<Ran> {
     const transport = carried?.transport;
     const { installation } = this;
+    const bounds = given ?? new Bounds(called, installation.component.rows.span, transport?.keys);
+    const ctx = bounds.observe(called);
     const meter = new Meter(ctx);
     const from = transport?.page === true ? await meter.used() : undefined;
     const capture = new Capture(
@@ -253,7 +258,7 @@ export class QueryRun {
       installation,
       undefined,
       transport !== undefined,
-      transport?.keys,
+      bounds,
       undefined,
       readings,
     );
@@ -424,7 +429,7 @@ export async function invokeQueryCapture(
   ask: Ask,
   queries: Queries,
   evaluation: Evaluation,
-  keys?: Keyring,
+  bounds: Bounds,
 ): Promise<{
   answered?: Answered;
   continueCursor: string | null;
@@ -436,7 +441,7 @@ export async function invokeQueryCapture(
     stack: [],
     page: true,
     ask,
-    ...(keys === undefined ? {} : { keys }),
+    keys: await bounds.ring(),
   };
   const inline = queries.find(functionName);
   if (inline === undefined)
@@ -444,7 +449,7 @@ export async function invokeQueryCapture(
       "EMBEDDED_INVARIANT",
       `${functionName} is placed but its read's module holds no such query.`,
     );
-  const result = await inline.inline(ctx, transport, record(args) ?? {}, evaluation);
+  const result = await inline.inline(ctx, transport, record(args) ?? {}, evaluation, bounds);
   if (result.embeddedResult === "ineligible") {
     throw ineligibleQuery(`${result.reason}.`);
   }

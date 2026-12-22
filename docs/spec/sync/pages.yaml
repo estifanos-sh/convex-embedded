@@ -134,8 +134,10 @@ Caller:
   rule: >-
     A page's run reads the caller's identity only where its handler does or it renders a field,
     whose capability seals the identity (fields/disclosure.yaml, Capability), so a run that does
-    neither answers every caller Convex would answer alike, and Convex caches it so: a watch of a
-    page that renders no field is one run for every caller watching its span, and
+    neither answers every caller Convex would answer alike, and Convex caches it so; a query it
+    calls, at any depth, that reads the identity has its run read it, whether that call answers or
+    throws and whatever its caller takes of it, so a nested answer and a throw each say whether they
+    did: a watch of a page that renders no field is one run for every caller watching its span, and
     one rendering a field is one run a caller. A plain call of a replicated query (a Convex
     client's, or any function's `runQuery`) answers its handler's value alone, which holds no
     capability, so it renders unsealed, reading no secret.
@@ -724,13 +726,14 @@ Chunked:
     its capabilities at and `ctx.meta.getSnapshotTs()` answers, in it and in every query it calls, and a fresh set
     its slots ask keeps them, so only a read that is its open again runs at new ones. A
     device never chooses them, as no caller of plain Convex chooses a query's randomness: an open
-    that names more than one chunk answers them beside a seal the deployment's own secret keys over the seed, the clock, the snapshot, the
-    query, its arguments, its request and its text's digest, and the caller only where its run
-    read the caller's identity (Caller), which it answers beside them; a set query answers only where that seal checks over the digest of the
-    text its own run spells, so only over the rows the open's run read, whatever commit touched
-    no row it reads, and its run reads the
-    caller exactly where the open's did, and is refused `EMBEDDED_INVALID_ARGUMENT` otherwise. An open of one chunk mints none and reads no identity
-    for them, so it is cached as Caller says. Each
+    that names more than one chunk answers them beside a seal the deployment's own secret keys over
+    the seed, the clock, the snapshot, the query, its arguments, its request and its text's digest,
+    and the caller only where its run or a call beneath it read the caller's identity (Caller),
+    which it answers beside them; a set query answers only where that seal checks over the digest of
+    the text its own run spells, so only over the rows the open's run read, whatever commit touched
+    no row it reads, and its run reads the caller exactly where the open's did, and is refused
+    `EMBEDDED_INVALID_ARGUMENT` otherwise. An open of one chunk mints none and reads no identity for
+    them, so it is cached as Caller says. Each
     chunk is a run of the handler, so a change to a page costs 1 + n + m runs: the open's, those of
     the n queries of the set held, which the device discards, and those of the m of the fresh set, n
     or m being 0 for an answer of one chunk, which has no set. A page's chunk count is bounded by

@@ -54,6 +54,7 @@
     "packages/embedded/bench/walker.config.ts",
     "packages/embedded/bench/oracle/sweep.ts",
     "packages/embedded/bench/oracle/oracle.config.ts",
+    "packages/embedded/bench/oracle/uninstalled.ts",
     "packages/embedded/bench/relayed.config.ts",
     "packages/embedded/bench/relayed/page.ts",
     "packages/embedded/bench/relayed/worker.ts",

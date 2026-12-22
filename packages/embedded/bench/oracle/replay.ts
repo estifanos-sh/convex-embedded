@@ -78,7 +78,7 @@ import {
   TASKS,
   ending,
   optioned,
-  Raising,
+  Raiser,
   unreadable,
 } from "./app";
 import type { RoomClaim } from "../../src/component/room";
@@ -2255,7 +2255,7 @@ export class Replay {
       await device.run(async (ctx) => {
         const { runQuery, runMutation } = Called.surface(ctx);
         for (const run of [runQuery, runMutation]) {
-          const raising = new Raising("databaseQueries");
+          const raising = new Raiser("databaseQueries");
           const raised = {
             get s() {
               raising.raise();

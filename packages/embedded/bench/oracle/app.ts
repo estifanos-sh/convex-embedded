@@ -452,8 +452,8 @@ const brimmed = makeFunctionReference<"query", Record<string, Value>, string>("n
 const zeros = makeFunctionReference<"query", Record<string, never>, unknown>("notes:zeros");
 const taken = makeFunctionReference<"query", { s: string; size?: number }, unknown>("notes:taken");
 const draw = makeFunctionReference<"query", Record<string, never>, string>("notes:draw");
-const drawing = makeFunctionReference<"query", Record<string, never>, Drawing[]>("notes:drawing");
-const drawingOver = makeFunctionReference<"query", Record<string, never>, Drawing[]>(
+const drawing = makeFunctionReference<"query", Record<string, never>, Draw[]>("notes:drawing");
+const drawingOver = makeFunctionReference<"query", Record<string, never>, Draw[]>(
   "notes:drawingOver",
 );
 const drawingThrown = makeFunctionReference<"query", Record<string, never>, null>(
@@ -522,7 +522,7 @@ const shapeValidator = v.union(v.literal("literal"), v.literal("instance"), v.li
 /** docs/spec/mutations/nested.yaml, Serial: a call's options and the getter of an argument of its
  * that raises the limits they were read with to `raised` and then hands them others: a call takes
  * its limits by reference, then its arguments, then the limits' fields. */
-export class Raising {
+export class Raiser {
   readonly options: {
     transactionLimits: Partial<Record<"databaseQueries" | "documentsWritten", number>>;
   };
@@ -571,13 +571,13 @@ export const unreadable: readonly { readonly transactionLimits: { databaseQuerie
 
 /** docs/spec/runtime/globals.yaml, Drawn: what a run draws, the clock it reads and the snapshot it
  * names. */
-interface Drawing {
+interface Draw {
   readonly drew: string;
   readonly clock: number;
   readonly at: bigint;
 }
 class Draws {
-  static of(this: void, ctx: { meta: { getSnapshotTs(): bigint } }): Drawing {
+  static of(this: void, ctx: { meta: { getSnapshotTs(): bigint } }): Draw {
     return {
       drew: `${Math.random()} ${crypto.randomUUID()}`,
       clock: Date.now(),
@@ -1228,7 +1228,7 @@ const notes = {
       const options = (["literal", "instance", "hidden"] as const).map((shape) =>
         optioned(shape, { transactionLimits: limits }),
       );
-      const raising = new Raising("databaseQueries");
+      const raising = new Raiser("databaseQueries");
       const raised = {
         get s() {
           raising.raise();
@@ -1302,7 +1302,7 @@ const notes = {
           return true;
         },
       };
-      const raising = new Raising("documentsWritten");
+      const raising = new Raiser("documentsWritten");
       const raised = {
         id,
         get label() {

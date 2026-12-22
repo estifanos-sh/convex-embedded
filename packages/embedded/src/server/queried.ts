@@ -9,7 +9,7 @@ import { LIMITS } from "../lib/limits";
 import { Limit } from "../lib/limit";
 import { DocumentSize } from "../lib/size";
 import { Answer, askValidator, type Answered } from "./answer";
-import { keysValidator } from "./bounds";
+import { type Bounds, keysValidator } from "./bounds";
 import type { Evaluation } from "./evaluation";
 import { componentIdentity, type QueryRun, type Ran, type transportResultValidator } from "./query";
 import { Transport } from "./transport";
@@ -44,6 +44,7 @@ export class Queried {
     transport: QueryTransport,
     authored: Record<string, unknown>,
     evaluation: Evaluation,
+    bounds: Bounds,
   ): Promise<QueryTransportResult> {
     const { meta } = called;
     const getTransactionMetrics = async () =>
@@ -53,6 +54,7 @@ export class Queried {
       transport,
       authored,
       evaluation,
+      bounds,
     );
   }
 
@@ -61,6 +63,7 @@ export class Queried {
     transport: QueryTransport,
     authored: Record<string, unknown>,
     evaluation: Evaluation,
+    bounds: Bounds,
   ): Promise<
     { ran: Ran; ctx: GenericQueryCtx<GenericDataModel>; name: string } | "foreign" | "cycle"
   > {
@@ -71,7 +74,7 @@ export class Queried {
     if (componentIdentity(installation.component) !== transport.installation) return "foreign";
     const stack = [...transport.stack, name];
     return {
-      ran: await this.run.carried(ctx, authored, transport, stack, evaluation),
+      ran: await this.run.carried(ctx, authored, transport, stack, evaluation, undefined, bounds),
       ctx,
       name,
     };
@@ -82,9 +85,10 @@ export class Queried {
     transport: QueryTransport,
     authored: Record<string, unknown>,
     evaluation: Evaluation,
+    bounds: Bounds,
   ): Promise<QueryTransportResult> {
     const { installation } = this.run;
-    const held = await this.#ran(called, transport, authored, evaluation);
+    const held = await this.#ran(called, transport, authored, evaluation, bounds);
     if (typeof held === "string") return { embeddedResult: "ineligible", reason: held };
     const { ctx, name } = held;
     let { ran } = held;

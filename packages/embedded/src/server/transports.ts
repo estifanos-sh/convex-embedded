@@ -258,6 +258,7 @@ export class Transports<App extends Readonly<Record<string, unknown>>> {
             ...(rows.length === 0 ? {} : { rows }),
             ...(paging === undefined ? {} : { paging }),
             ...(minted.length === 0 ? {} : { minted }),
+            ...(ran.capture.bounds.observed ? { caller: true as const } : {}),
           });
           const reserve =
             DocumentSize.value({ tape: Crossed.encode(tapeValidator(), readings.tape), past: 0 }) -

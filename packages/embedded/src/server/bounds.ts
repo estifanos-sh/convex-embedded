@@ -72,6 +72,11 @@ export class Bounds {
   }
 
   /** {@link Caller} */
+  absorb(observed: boolean): void {
+    this.#observed ||= observed;
+  }
+
+  /** {@link Caller} */
   get observed(): boolean {
     return this.#observed || this.#sessions.size > 0;
   }
