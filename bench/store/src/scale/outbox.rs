@@ -1345,33 +1345,50 @@ fn moves(n: usize) -> Result<bool, String> {
     ) & renamed(n)?)
 }
 
-/// docs/spec/storage/outbox.md, Base, Named
+/// docs/spec/storage/outbox.md, Base, Named, Compact
 fn renamed(n: usize) -> Result<bool, String> {
+    use crate::probe::Beside;
     let fail = |error: storage::StorageError| error.to_string();
-    let between = crate::probe::renamed_base(false).map_err(fail)?;
-    let tail = crate::probe::renamed_base(true).map_err(fail)?;
-    Ok(super::none(
-        "F22",
-        "outbox a renamed call's compaction: calls reading their row's older base",
-        "calls",
-        n as u64,
-        between,
-        between,
-    ) & super::none(
-        "F22",
-        "outbox a renamed call laid while a compaction runs: calls reading their row's older base",
-        "calls",
-        n as u64,
-        tail,
-        tail,
-    ) & super::one(
-        "F22",
-        "outbox calls settled in one frame: places held for a call of their id",
-        "places",
-        n as u64,
-        crate::probe::vacated(n).map_err(fail)?,
-        crate::probe::vacated(10 * n).map_err(fail)?,
-    ))
+    let mut pass = true;
+    for (beside, name) in [
+        (
+            Beside::After,
+            "outbox a renamed call's compaction: calls reading their row's older base",
+        ),
+        (
+            Beside::Amid(2),
+            "outbox a renamed call laid while a compaction copies calls: calls reading their row's older base",
+        ),
+        (
+            Beside::Tail,
+            "outbox a renamed call laid while a compaction runs: calls reading their row's older base",
+        ),
+    ] {
+        let wrong = crate::probe::renamed_base(beside).map_err(fail)?;
+        pass &= super::none("F22", name, "calls", n as u64, wrong, wrong);
+    }
+    for (beside, name) in [
+        (
+            Beside::Amid(2),
+            "outbox calls settled while a compaction copies calls: calls reading no base",
+        ),
+        (
+            Beside::Tail,
+            "outbox calls settled while a compaction runs: calls reading no base",
+        ),
+    ] {
+        let wrong = crate::probe::unbased(beside).map_err(fail)?;
+        pass &= super::none("F22", name, "calls", n as u64, wrong, wrong);
+    }
+    Ok(pass
+        & super::one(
+            "F22",
+            "outbox calls settled in one frame: places held for a call of their id",
+            "places",
+            n as u64,
+            crate::probe::vacated(n).map_err(fail)?,
+            crate::probe::vacated(10 * n).map_err(fail)?,
+        ))
 }
 
 fn pins(n: usize) -> Result<bool, String> {

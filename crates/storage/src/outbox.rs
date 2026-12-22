@@ -2383,6 +2383,22 @@ pub struct Rows {
     records: FxHashMap<(u64, usize), usize>,
     /// docs/spec/storage/outbox.md, Named
     vacated: Option<(String, usize)>,
+    /// docs/spec/storage/outbox.md, Compact
+    saved: Option<Saved>,
+}
+
+/// The calls below `below` a compaction began with that settled before it copied them, by place.
+/// docs/spec/storage/outbox.md, Compact
+struct Saved {
+    below: usize,
+    calls: FxHashMap<usize, Call>,
+}
+
+/// A base as a compaction began with it. docs/spec/storage/outbox.md, Compact
+#[derive(Clone, Copy)]
+struct Began {
+    counted: bool,
+    newest: bool,
 }
 
 impl Rows {
@@ -2712,31 +2728,35 @@ impl Index {
             self.calls -= 1;
             self.called -= call.spot.weight;
             self.dead += call.spot.weight;
-            for base in call.stands.into_iter().flatten() {
+            for &base in call.stands.iter().flatten() {
                 if let Some(stood) = held.stood.get_mut(base) {
                     stood.uses -= 1;
                 }
                 held.weigh(base, &mut self.called, &mut self.dead);
             }
             // docs/spec/storage/outbox.md, Base
-            let Some(part) = held.parts.get_mut(&call.identity) else {
-                continue;
-            };
-            part.calls -= 1;
-            if part.calls > 0 {
-                continue;
-            }
-            for base in std::mem::take(&mut part.bases) {
-                let Some(stood) = held.stood.get_mut(base) else {
-                    continue;
-                };
-                if stood.newest {
-                    stood.newest = false;
-                    if held.keys.get(&stood.row) == Some(&base) {
-                        held.keys.remove(&stood.row);
+            if let Some(part) = held.parts.get_mut(&call.identity) {
+                part.calls -= 1;
+                if part.calls == 0 {
+                    for base in std::mem::take(&mut part.bases) {
+                        let Some(stood) = held.stood.get_mut(base) else {
+                            continue;
+                        };
+                        if stood.newest {
+                            stood.newest = false;
+                            if held.keys.get(&stood.row) == Some(&base) {
+                                held.keys.remove(&stood.row);
+                            }
+                        }
+                        held.weigh(base, &mut self.called, &mut self.dead);
                     }
                 }
-                held.weigh(base, &mut self.called, &mut self.dead);
+            }
+            // docs/spec/storage/outbox.md, Compact
+            if let Some(saved) = &mut held.saved
+                && index < saved.below
+            {
+                saved.calls.insert(index, call);
             }
         }
     }
@@ -3505,6 +3525,8 @@ pub struct Region {
     laid: Vec<bool>,
     /// docs/spec/storage/outbox.md, Base
     newest: FxHashMap<Row, usize>,
+    /// docs/spec/storage/outbox.md, Compact
+    began: Vec<Began>,
     calls: usize,
     stood: usize,
     from: u64,
@@ -4511,9 +4533,14 @@ impl Outbox {
         Ok(self.rows()?.vacated.iter().count())
     }
 
-    /// docs/spec/storage/outbox.md, Compact
+    /// docs/spec/storage/outbox.md, Compact: a compaction with `frames` appended once its copy
+    /// reaches call `calls`, or, with none, once it has laid its bases.
     #[cfg(feature = "counters")]
-    pub fn compact_around(&mut self, frames: &[Frame]) -> Result<(), StorageError> {
+    pub fn compact_amid(
+        &mut self,
+        calls: Option<usize>,
+        frames: &[Frame],
+    ) -> Result<(), StorageError> {
         if let Compaction::Region(region) = std::mem::take(&mut self.compaction) {
             self.forget(&region);
         }
@@ -4524,14 +4551,12 @@ impl Outbox {
         loop {
             match std::mem::take(&mut self.compaction) {
                 Compaction::Region(region)
-                    if !matches!(
-                        region.next,
-                        Next::Renames(_)
-                            | Next::Items(_)
-                            | Next::Kept
-                            | Next::Zeros
-                            | Next::Tail(_)
-                    ) =>
+                    if match (&region.next, calls) {
+                        (Next::Calls(at), Some(stop)) => *at < stop,
+                        (Next::Store | Next::Batches(_), _)
+                        | (Next::Calls(_) | Next::Bases(_) | Next::Newest(_), None) => true,
+                        _ => false,
+                    } =>
                 {
                     self.region_share(region, 1)?;
                 }
@@ -4959,11 +4984,21 @@ impl Outbox {
         let shelved = self.filled[kept.file];
         let rekept = rekept || moved.is_some() || !items.is_empty();
         let held = matches!(self.index.rows, Looked::Held(_));
-        let (calls, stood) = self
-            .index
-            .rows
-            .rows()
-            .map_or_default(|rows| (rows.calls.len(), rows.stood.len()));
+        let (calls, stood, began) = self.index.rows.rows_mut().map_or_default(|rows| {
+            rows.saved = Some(Saved {
+                below: rows.calls.len(),
+                calls: FxHashMap::default(),
+            });
+            let began = rows
+                .stood
+                .iter()
+                .map(|stood| Began {
+                    counted: stood.counted,
+                    newest: stood.counted && stood.newest,
+                })
+                .collect();
+            (rows.calls.len(), rows.stood.len(), began)
+        });
         let mut index = Index::sized(calls, stood);
         index.floor = self.index.floor;
         let slots = (calls + 2 * stood + unbound.len()) as u64 * RECORD as u64;
@@ -4984,6 +5019,7 @@ impl Outbox {
             sum: Some(lsm::Accumulator::new()),
             laid: vec![false; stood],
             newest: FxHashMap::default(),
+            began,
             calls,
             stood,
             from: self.end,
@@ -5107,7 +5143,8 @@ impl Outbox {
                 region.next = match held.calls.get(at).filter(|_| at < region.calls) {
                     Some(entry) => {
                         spent += RECORD as u64;
-                        if let Some(call) = entry {
+                        let saved = held.saved.as_ref().and_then(|saved| saved.calls.get(&at));
+                        if let Some(call) = saved.or(entry.as_ref()) {
                             spent += self.region_call(region, writer, held, &here, call)?;
                         }
                         Next::Calls(at + 1)
@@ -5273,13 +5310,13 @@ impl Outbox {
         here: &(Arc<dyn lsm::File>, Seal),
         base: usize,
     ) -> Result<u64, StorageError> {
-        let Some(stood) = held.stood.get(base).filter(|_| base < region.stood) else {
+        let Some(began) = region.began.get(base).copied() else {
             region.next = Next::Newest(0);
             return Ok(0);
         };
         region.next = Next::Bases(base + 1);
         let mut spent = RECORD as u64;
-        if stood.counted && !region.laid[base] {
+        if began.counted && !region.laid[base] {
             spent += self.region_base(region, writer, held, here, base)?;
         }
         Ok(spent)
@@ -5294,13 +5331,14 @@ impl Outbox {
         here: &(Arc<dyn lsm::File>, Seal),
         base: usize,
     ) -> Result<u64, StorageError> {
-        let Some(stood) = held.stood.get(base).filter(|_| base < region.stood) else {
+        let (Some(began), Some(stood)) = (region.began.get(base).copied(), held.stood.get(base))
+        else {
             region.next = Next::Renames(0);
             return Ok(0);
         };
         region.next = Next::Newest(base + 1);
         let mut spent = RECORD as u64;
-        if stood.counted && stood.newest && region.newest.get(&stood.row) != Some(&base) {
+        if began.newest && region.newest.get(&stood.row) != Some(&base) {
             spent += self.region_base(region, writer, held, here, base)?;
         }
         Ok(spent)
@@ -5425,6 +5463,9 @@ impl Outbox {
     }
 
     fn forget(&mut self, region: &Region) {
+        if let Some(rows) = self.index.rows.rows_mut() {
+            rows.saved = None;
+        }
         if !region.held {
             self.index.rows = Looked::Unread;
         }

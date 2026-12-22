@@ -338,7 +338,7 @@ keeps beside no call. A base lives while a live call stands on it, or while it i
 row's newest and its partition holds a live call, since the store's next write of the row stands on
 it until its partition's queue empties, which holds a live call while it holds a push (Invariant):
 it outlives every call that stands on it. A compaction lays a call's base before it wherever the base its row last laid is another, and
-after the calls lays again each row's newest base it did not lay last, so each call stands where it
+after the calls lays again each row's newest base as it began, where it did not lay it last, so each call stands where it
 lies on the base it stood on and the row's newest stays newest, as a call laid again in its place
 (Named) can stand on a newer base than a call after it. A base rot took (Rot) takes the image of each call standing on it, which reads as no image.
 A partition that holds no live call holds no queued push, so the store keeps none of its bases and
@@ -500,8 +500,9 @@ shares, one before each append once it is due and one each idle wake that finds 
 called (storage/maintenance.md, Called), never whole inside one: its work (the read below,
 when the rows are not held, and the live bytes it copies) is spread over the live bytes appended
 while it runs, as a sort's over the memtable's room (storage/segments.md, Sorted), each share at
-least one frame, and the frames appended to the current file after it began are copied after the
-reserves, so the region's header, written last, names every frame the current file held when it
+least one frame; it copies the calls and bases as they stood when it began, a call settled before
+its share reached it copied as it stood, and the frames appended to the current file after it
+began are copied after the reserves and applied once over that copy, so the region's header, written last, names every frame the current file held when it
 was written and the bytes laid are those a whole compaction lays, but for the items of those
 frames, which stay records until the next compaction moves them (Kept); a share is the append's work, so
 no append pays for the others' dead bytes, and the file grows by at most the live bytes again

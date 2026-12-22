@@ -865,81 +865,158 @@ pub fn rebased(n: usize) -> Result<u64, StorageError> {
     Ok(wrong)
 }
 
+/// When a probe's frames land beside a compaction.
+#[derive(Clone, Copy)]
+pub enum Beside {
+    /// After it.
+    After,
+    /// Once its copy reaches call `n`.
+    Amid(usize),
+    /// Once it has laid its bases, so the frames are its tail.
+    Tail,
+}
+
+impl Beside {
+    fn compact(self, outbox: &mut Outbox, frames: &[Frame]) -> Result<(), StorageError> {
+        outbox.rows()?;
+        outbox.sync()?;
+        match self {
+            Self::After => {
+                outbox.compact()?;
+                outbox.probe(frames).map(drop)
+            }
+            Self::Amid(calls) => outbox.compact_amid(Some(calls), frames),
+            Self::Tail => outbox.compact_amid(None, frames),
+        }
+    }
+}
+
+fn row_fields(set: &[(&str, f64)]) -> Value {
+    let mut fields = Object::new();
+    for (name, value) in set {
+        fields.insert(*name, Value::Float64(*value));
+    }
+    Value::Object(fields)
+}
+
+/// A call `id` patching row `k0` with `set`.
+fn row_patched(id: &str, set: &[(&str, f64)]) -> Frame {
+    Frame::patched(
+        id.to_owned(),
+        "probe".to_owned(),
+        "notes:save",
+        &Value::Object(Object::new()),
+        &[],
+        &[Cow::Owned(Image::Value {
+            table: "notes".to_owned(),
+            row_id: "k0".to_owned(),
+            value: row_fields(set),
+            collaborative: Vec::new(),
+            creation_time: 1.0,
+        })],
+        &[Some(Patch {
+            key: "k0".to_owned(),
+            unset: Vec::new(),
+        })],
+        &[],
+        &storage::outbox::Allocated::default(),
+        &storage::Outcome::Run(crate::probe::CLAIM),
+    )
+}
+
+fn row_based(set: &[(&str, f64)]) -> Frame {
+    Frame::based("probe", "notes", "k0", &row_fields(set))
+}
+
+/// Whether call `id` of `outbox` reads row `k0` whole as `want`.
+fn row_reads(outbox: &mut Outbox, id: &str, want: &[(&str, f64)]) -> Result<bool, StorageError> {
+    let carried = outbox
+        .read(id)?
+        .ok_or_else(|| unreadable("the probe's call is gone"))?;
+    let want = row_fields(want);
+    Ok(carried.images.iter().any(|image| match image {
+        Image::Value { value, .. } => *value == want,
+        Image::Deleted { .. } => false,
+    }))
+}
+
+/// docs/spec/storage/outbox.md, Base, Compact: A, two calls of another partition and B, A and
+/// B patching row `k0` on one base; the compaction copies A, then, `beside` it, A settles, C patches `k0` on that base
+/// B keeps live and B settles: whether C reads its row whole once the outbox opens again.
+pub fn unbased(beside: Beside) -> Result<u64, StorageError> {
+    let memory = lsm::MemoryIo::new();
+    let files = || probed(&memory, "unbased", &|file| file);
+    let mut outbox = Outbox::open(files()?, keyed())?;
+    let plain = |id: &str| {
+        Frame::call(
+            id.to_owned(),
+            "other".to_owned(),
+            "probe:write",
+            &Value::Object(Object::new()),
+            &[],
+            &[],
+            None,
+            crate::probe::CLAIM,
+        )
+    };
+    outbox.probe(&[
+        row_based(&[("x", 0.0), ("y", 0.0)]),
+        row_patched("a", &[("x", 1.0)]),
+    ])?;
+    outbox.probe(&[plain("f0"), plain("f1")])?;
+    outbox.probe(&[row_patched("b", &[("x", 2.0)])])?;
+    beside.compact(
+        &mut outbox,
+        &[
+            Frame::Settled("a".to_owned()),
+            row_patched("c", &[("y", 3.0)]),
+            Frame::Settled("b".to_owned()),
+        ],
+    )?;
+    outbox.sync()?;
+    drop(outbox);
+    let mut outbox = Outbox::open(files()?, keyed())?;
+    Ok(u64::from(!row_reads(
+        &mut outbox,
+        "c",
+        &[("x", 0.0), ("y", 3.0)],
+    )?))
+}
+
 /// docs/spec/storage/outbox.md, Base, Named: X lays row `k0` with `x` 0, A and B patch it on
-/// that base, X settles, A is laid again on a base of `x` 1 and B, after a compaction, again
+/// that base, X settles, A is laid again on a base of `x` 1 and B, `beside` a compaction, again
 /// with `y` alone, as the store's queue holds `x` 1: whether B, then A, read back with `x` 1 once
-/// the outbox opens again. `tail` lays B's again while the compaction runs.
-pub fn renamed_base(tail: bool) -> Result<u64, StorageError> {
+/// the outbox opens again.
+pub fn renamed_base(beside: Beside) -> Result<u64, StorageError> {
     let memory = lsm::MemoryIo::new();
     let files = || probed(&memory, "renamed_base", &|file| file);
     let mut outbox = Outbox::open(files()?, keyed())?;
-    let fields = |set: &[(&str, f64)]| {
-        let mut fields = Object::new();
-        for (name, value) in set {
-            fields.insert(*name, Value::Float64(*value));
-        }
-        Value::Object(fields)
-    };
-    let patched = |id: &str, set: &[(&str, f64)]| {
-        Frame::patched(
-            id.to_owned(),
-            "probe".to_owned(),
-            "notes:save",
-            &Value::Object(Object::new()),
-            &[],
-            &[Cow::Owned(Image::Value {
-                table: "notes".to_owned(),
-                row_id: "k0".to_owned(),
-                value: fields(set),
-                collaborative: Vec::new(),
-                creation_time: 1.0,
-            })],
-            &[Some(Patch {
-                key: "k0".to_owned(),
-                unset: Vec::new(),
-            })],
-            &[],
-            &storage::Outcome::Run(crate::probe::CLAIM),
-        )
-    };
-    let based = |set: &[(&str, f64)]| Frame::based("probe", "notes", "k0", &fields(set));
     outbox.probe(&[
-        based(&[("x", 0.0), ("y", 0.0)]),
-        patched("x", &[("x", 0.0)]),
+        row_based(&[("x", 0.0), ("y", 0.0)]),
+        row_patched("x", &[("x", 0.0)]),
     ])?;
-    outbox.probe(&[patched("a", &[("x", 1.0)])])?;
-    outbox.probe(&[patched("b", &[("x", 1.0), ("y", 1.0)])])?;
+    outbox.probe(&[row_patched("a", &[("x", 1.0)])])?;
+    outbox.probe(&[row_patched("b", &[("x", 1.0), ("y", 1.0)])])?;
     outbox.probe(&[Frame::Settled("x".to_owned())])?;
     outbox.probe(&[
         Frame::Settled("a".to_owned()),
-        based(&[("x", 1.0), ("y", 0.0)]),
-        patched("a", &[("x", 1.0)]),
+        row_based(&[("x", 1.0), ("y", 0.0)]),
+        row_patched("a", &[("x", 1.0)]),
     ])?;
-    let again = [Frame::Settled("b".to_owned()), patched("b", &[("y", 1.0)])];
-    outbox.rows()?;
-    outbox.sync()?;
-    if tail {
-        outbox.compact_around(&again)?;
-    } else {
-        outbox.compact()?;
-        outbox.probe(&again)?;
-    }
+    let again = [
+        Frame::Settled("b".to_owned()),
+        row_patched("b", &[("y", 1.0)]),
+    ];
+    beside.compact(&mut outbox, &again)?;
     outbox.sync()?;
     drop(outbox);
     let mut outbox = Outbox::open(files()?, keyed())?;
     let mut wrong = 0;
-    for id in ["b", "a"] {
-        let carried = outbox
-            .read(id)?
-            .ok_or_else(|| unreadable("the probe's call is gone"))?;
-        let held = carried.images.iter().any(|image| match image {
-            Image::Value {
-                value: Value::Object(fields),
-                ..
-            } => fields.get("x") == Some(&Value::Float64(1.0)),
-            _ => false,
-        });
-        wrong += u64::from(!held);
+    for (id, want) in [
+        ("b", [("x", 1.0), ("y", 1.0)]),
+        ("a", [("x", 1.0), ("y", 0.0)]),
+    ] {
+        wrong += u64::from(!row_reads(&mut outbox, id, &want)?);
     }
     Ok(wrong)
 }
