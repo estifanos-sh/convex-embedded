@@ -322,9 +322,11 @@ Rooted:
     does not hand as a row its records name, in order while the call's arguments still fit Convex's
     limit beside it, which the run's own read of that row takes as read in its transaction, never
     reading it again; a crossing whose arguments pass the limit without them is refused
-    `limitExceeded` before anything is written: a run
-    asks only for a row it was not handed, and the push reads its roots again past each root it
-    appends (principles.Cost; mutations/replay.yaml, Admitted). The outermost transaction checks that row again as it commits, a row a nested call
+    `limitExceeded` before anything is written. A record's run keeps its checks as a hosted run
+    does and reads them as it ends, or before its own error when it throws first: those of rows it
+    was handed from what it holds, the rest in one component call that reads no contract, its
+    push's call having read it; and the push reads its roots again past each root it appends
+    (principles.Cost; mutations/replay.yaml, Admitted). The outermost transaction checks that row again as it commits, a row a nested call
     admitted included, and is refused
     `EMBEDDED_INVALID_ARGUMENT` unless the row still stands, its field still states keyless, and no
     root names its lineage keyed. Every write naming a sealed field or its audience field, an

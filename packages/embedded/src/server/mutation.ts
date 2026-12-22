@@ -119,7 +119,6 @@ export class Mutation {
   ): Promise<{ result: unknown; capture: Recorder }> {
     const { component } = this.installation;
     const run = new Run(ctx, this.installation, undefined);
-    run.capture.deferRoots();
     run.capture.place();
     try {
       await this.declaration.sealed.ensure(run.capture, authored);

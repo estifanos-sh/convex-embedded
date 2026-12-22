@@ -177,7 +177,7 @@ export class Recorder extends Capture implements HostedWriter {
       const staged = current === null ? undefined : this.ledger.staged(table, rowId, sealed.field);
       const held = named ? value[sealed.field] : (staged ?? current?.[sealed.field]);
       if (held === undefined || held === null || held instanceof ArrayBuffer) {
-        this.deferred?.fields.get(table, rowId)?.delete(sealed.field);
+        this.deferred.fields.get(table, rowId)?.delete(sealed.field);
         continue;
       }
       const row = moved ? value[sealed.audience] : current?.[sealed.audience];

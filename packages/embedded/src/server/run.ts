@@ -571,7 +571,7 @@ export class Run {
       read,
     } = joined;
     this.capture.admit(admitted ?? []);
-    await this.capture.defers(roots ?? []);
+    this.capture.defers(roots ?? []);
     this.capture.watched(read ?? []);
     this.capture.lineages.hand(named, []);
     this.capture.clearMaterialized([...rows, ...fields]);

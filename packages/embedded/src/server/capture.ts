@@ -133,15 +133,12 @@ export class Capture implements HostedReader {
   /** {@link Rooted} */
   readonly #admitted = new Map<GenericId<string>, string>();
   /** {@link Rooted} */
-  protected deferred:
-    | { readonly fields: Rows<Map<string, Deferred>>; readonly rows: Rows<Deferred> }
-    | undefined;
+  protected readonly deferred = {
+    fields: new Rows<Map<string, Deferred>>(),
+    rows: new Rows<Deferred>(),
+  };
   /** {@link Rooted} */
-  readonly #roots = new Rows<{
-    table: string;
-    row: string;
-    rooted: Root["rooted"] | Promise<Root["rooted"]>;
-  }>();
+  readonly #roots = new Rows<Root["rooted"]>();
   readonly lineages: Lineages;
   readonly reads: Reads | undefined;
   /** {@link Caller} */
@@ -235,8 +232,7 @@ export class Capture implements HostedReader {
     if (
       id !== null &&
       this.installation.placements.keyed[table] !== undefined &&
-      !this.ledger.inserted(id) &&
-      this.deferred !== undefined
+      !this.ledger.inserted(id)
     ) {
       const deferred = {
         table,
@@ -259,21 +255,25 @@ export class Capture implements HostedReader {
   }
 
   /** {@link Rooted} */
-  deferRoots(): void {
-    this.deferred = { fields: new Rows(), rows: new Rows() };
+  cross(): Deferred[] {
+    const deferred = this.deferrals.map(({ root }) => root);
+    this.deferred.fields.clear();
+    this.deferred.rows.clear();
+    return deferred;
   }
 
   /** {@link Rooted} */
-  cross(): Deferred[] {
-    const deferred = this.deferrals.map(({ root }) => root);
-    this.deferred = undefined;
-    return deferred;
+  async audited(): Promise<void> {
+    const deferred = this.cross();
+    await this.#rooted(deferred);
+    for (const { table, row, refuse, message } of deferred)
+      if (refuse.includes(this.#root(table, row)))
+        throw hostedError("EMBEDDED_INVALID_ARGUMENT", message);
   }
 
   /** {@link Rooted} */
   get deferrals(): Deferral[] {
     const deferred = this.deferred;
-    if (deferred === undefined) return [];
     return [
       ...[...deferred.fields.entries()].flatMap(([table, rowId, held]) =>
         [...held].map(([field, root]) => ({ table, rowId, field, root })),
@@ -283,15 +283,10 @@ export class Capture implements HostedReader {
   }
 
   /** {@link Rooted} */
-  async defers(deferrals: readonly Deferral[]): Promise<void> {
-    for (const { table, rowId, field, root } of deferrals) {
-      const deferred = this.deferred;
-      if (deferred === undefined) {
-        if (root.refuse.includes(await this.#rooting(root.table, root.row)))
-          throw hostedError("EMBEDDED_INVALID_ARGUMENT", root.message);
-      } else if (field === undefined) deferred.rows.set(table, rowId, root);
-      else Capture.#defer(deferred, table, rowId, field, root);
-    }
+  defers(deferrals: readonly Deferral[]): void {
+    for (const { table, rowId, field, root } of deferrals)
+      if (field === undefined) this.deferred.rows.set(table, rowId, root);
+      else Capture.#defer(this.deferred, table, rowId, field, root);
   }
 
   /** {@link Rooted} */
@@ -310,34 +305,56 @@ export class Capture implements HostedReader {
 
   /** {@link Rooted} */
   protected undefer(table: string, rowId: string): void {
-    this.deferred?.fields.delete(table, rowId);
+    this.deferred.fields.delete(table, rowId);
   }
 
   /** {@link Rooted} */
   async keyless(table: string, id: GenericId<string>): Promise<boolean> {
     if (this.installation.placements.keyed[table] === undefined) return false;
-    if (!this.ledger.inserted(id))
-      return (await this.#rooting(table, await this.lineages.lineage(table, id))) === "keyless";
+    if (!this.ledger.inserted(id)) {
+      const row = await this.lineages.lineage(table, id);
+      await this.#rooted([{ table, row }]);
+      return this.#root(table, row) === "keyless";
+    }
     const admitted = await this.stated(table, id, this.inserted.get(id));
     if (admitted) this.#admitted.set(id, table);
     return admitted;
   }
 
   /** {@link Rooted} */
-  async #rooting(table: string, row: string): Promise<Root["rooted"]> {
-    const held = this.#roots.get(table, row);
-    if (held !== undefined) return await held.rooted;
-    const asked = this.ask.runQuery(this.installation.component.rows.rooted, { table, row });
-    this.#roots.set(table, row, { table, row, rooted: asked });
-    const rooted = await asked;
-    this.#roots.set(table, row, { table, row, rooted });
-    return rooted;
+  async #rooted(rows: readonly { table: string; row: string }[]): Promise<void> {
+    const asked = Rows.distinct(
+      rows.flatMap(({ table, row }) =>
+        this.#roots.has(table, row) ? [] : [{ table, rowId: row }],
+      ),
+    );
+    if (asked.length === 0) return;
+    const rooted = await this.ask.runQuery(this.installation.component.rows.rooted, {
+      rows: asked.map(({ table, rowId }) => ({ table, row: rowId })),
+    });
+    for (const [at, { table, rowId }] of asked.entries()) {
+      const root = rooted[at];
+      if (root === undefined)
+        throw hostedError(
+          "EMBEDDED_INVARIANT",
+          "rows:rooted answered fewer roots than it was asked",
+        );
+      this.#roots.set(table, rowId, root);
+    }
+  }
+
+  /** {@link Rooted} */
+  #root(table: string, row: string): Root["rooted"] {
+    const root = this.#roots.get(table, row);
+    if (root === undefined)
+      throw hostedError("EMBEDDED_INVARIANT", `the root of ${table} row ${row} went unread`);
+    return root;
   }
 
   /** {@link Rooted} */
   rooting(roots: readonly Root[]): void {
     for (const root of roots) {
-      this.#roots.set(root.table, root.row, root);
+      this.#roots.set(root.table, root.row, root.rooted);
       if (root.read === undefined) continue;
       if (this.#rows.has(root.table, root.read.rowId)) continue;
       this.#rows.stood(root.table, root.read.rowId, root.read.row);
@@ -372,15 +389,7 @@ export class Capture implements HostedReader {
       const lineage = await this.lineages.lineage(table, id);
       const message = `${table} row ${id} held plain values as keyless, and this transaction commits it keyed or deleted: only a keyless audience's sealed field is plain.`;
       if (!(await this.stated(table, id))) throw hostedError("EMBEDDED_INVALID_ARGUMENT", message);
-      if (this.deferred !== undefined)
-        this.deferred.rows.set(table, id, {
-          table,
-          row: lineage,
-          refuse: ["keyed"],
-          message,
-        });
-      else if ((await this.#rooting(table, lineage)) === "keyed")
-        throw hostedError("EMBEDDED_INVALID_ARGUMENT", message);
+      this.deferred.rows.set(table, id, { table, row: lineage, refuse: ["keyed"], message });
     }
   }
 

@@ -1,5 +1,6 @@
 import { Rows as Keyed } from "../lib/rows";
 import { ConvexError, type Infer, type ObjectType, v, type Value } from "convex/values";
+import { rootedValidator } from "./roots";
 
 import { Domain } from "../lib/domain";
 import { EmbeddedInvariantError, hostedError } from "../lib/error";
@@ -747,9 +748,6 @@ export const compile = internalQuery({
   handler: async (ctx, { writes }) =>
     await compiling(ctx.db, ctx.meta.getSnapshotTs(), writes, false),
 });
-
-const rootedValidator = () =>
-  v.union(v.literal("keyed"), v.literal("keyless"), v.literal("unrooted"));
 
 /** {@link Snapshot}; docs/spec/fields/sealed.yaml, Rooted; docs/spec/sync/push.yaml, Chained */
 export const snapshot = internalQuery({

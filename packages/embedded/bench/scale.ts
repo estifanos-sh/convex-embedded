@@ -270,7 +270,10 @@ export const rooted = query({
       typeof held === "object" && held !== null && "lineage" in held && typeof held.lineage === "string"
         ? held.lineage
         : row;
-    return await ctx.runQuery(components.embedded.rows.rooted, { table, row: lineage });
+    const [rooted] = await ctx.runQuery(components.embedded.rows.rooted, {
+      rows: [{ table, row: lineage }],
+    });
+    return rooted;
   },
 });
 
@@ -280,7 +283,8 @@ export const entered = query({
     row: v.string(),
   },
   handler: async (ctx, { entry, row }) => {
-    if (entry === "rooted") await ctx.runQuery(components.embedded.rows.rooted, { table: "spaces", row });
+    if (entry === "rooted")
+      await ctx.runQuery(components.embedded.rows.rooted, { rows: [{ table: "spaces", row }] });
     if (entry === "lineages")
       await ctx.runQuery(components.embedded.rows.lineages, { rows: [{ table: "spaces", id: row }] });
     if (entry === "named")
@@ -2235,7 +2239,7 @@ const PRICED = 17;
  * initialization reads and one a module `rows` reaches, itself among them, and the entry's own
  * reads. An entry that loads the runtime's chunk spends about 9 more and is red.
  */
-const ENTERED = { rooted: 12, lineages: 10, named: 9 };
+const ENTERED = { rooted: 11, lineages: 10, named: 9 };
 
 /** Each entry a read crosses, called once alone in a transaction, red past {@link ENTERED}. */
 const enteredRanges = async (size: number, space: string): Promise<void> => {

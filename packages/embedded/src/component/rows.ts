@@ -1,11 +1,11 @@
-import { v } from "convex/values";
+import { type GenericValidator, type Infer, v } from "convex/values";
 
 import { stateRefused } from "../contract/wire";
 import { Secret } from "./sequenced/secret";
 import { Contract } from "./contract";
-import { Roots } from "./roots";
+import { Roots, rootedValidator } from "./roots";
 import { Lineage, lineagedValidator } from "./sequenced/lineage";
-import { query } from "./server";
+import { query, type QueryCtx } from "./server";
 import type { Priced, Sealed } from "../../../../docs/spec/sync/pages.yaml";
 import type { Rooted } from "../../../../docs/spec/fields/sealed.yaml";
 import type { Carried } from "../../../../docs/spec/fields/lineage.yaml";
@@ -48,38 +48,39 @@ export const page = query({
   },
 });
 
+/** {@link Priced} */
+const listed = <Row extends GenericValidator, Answer extends GenericValidator>(
+  row: () => Row,
+  answer: () => Answer,
+  answered: (db: QueryCtx["db"], rows: Infer<Row>[]) => Promise<Infer<Answer>[]>,
+) =>
+  query({
+    get args() {
+      return { rows: v.array(row()) };
+    },
+    get returns() {
+      return v.array(answer());
+    },
+    handler: async (ctx, { rows }) => await answered(ctx.db, rows),
+  });
+
 /** {@link Carried}, {@link Priced} */
-export const lineages = query({
-  get args() {
-    return { rows: v.array(v.object({ table: v.string(), id: v.string() })) };
-  },
-  get returns() {
-    return v.array(v.string());
-  },
-  handler: async (ctx, { rows }) => await new Lineage(ctx.db).of(rows),
-});
+export const lineages = listed(
+  () => v.object({ table: v.string(), id: v.string() }),
+  () => v.string(),
+  async (db, rows) => await new Lineage(db).of(rows),
+);
 
 /** {@link Priced} */
-export const named = query({
-  get args() {
-    return { rows: v.array(lineagedValidator()) };
-  },
-  get returns() {
-    return v.array(v.union(v.string(), v.null()));
-  },
-  handler: async (ctx, { rows }) => await new Lineage(ctx.db).hosted(rows),
-});
+export const named = listed(
+  lineagedValidator,
+  () => v.union(v.string(), v.null()),
+  async (db, rows) => await new Lineage(db).hosted(rows),
+);
 
 /** {@link Rooted}, {@link Priced} */
-export const rooted = query({
-  get args() {
-    return { table: v.string(), row: v.string() };
-  },
-  get returns() {
-    return v.union(v.literal("keyed"), v.literal("keyless"), v.literal("unrooted"));
-  },
-  handler: async (ctx, { table, row }) => {
-    if ((await (await Contract.open(ctx.db)).stance()) !== "current") throw stateRefused();
-    return await new Roots(ctx.db).rooted(table, row);
-  },
-});
+export const rooted = listed(
+  () => v.object({ table: v.string(), row: v.string() }),
+  rootedValidator,
+  async (db, rows) => await new Roots(db).of(rows),
+);

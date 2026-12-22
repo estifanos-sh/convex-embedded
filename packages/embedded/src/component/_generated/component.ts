@@ -2587,8 +2587,8 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
       rooted: FunctionReference<
         "query",
         "internal",
-        { row: string; table: string },
-        "keyed" | "keyless" | "unrooted",
+        { rows: Array<{ row: string; table: string }> },
+        Array<"keyed" | "keyless" | "unrooted">,
         Name
       >;
       span: FunctionReference<

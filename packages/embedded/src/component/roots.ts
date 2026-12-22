@@ -1,15 +1,29 @@
+import { type Infer, v } from "convex/values";
+
 import type { Doc, QueryCtx } from "./server";
 import type { Rooted } from "../../../../docs/spec/fields/sealed.yaml";
 import type { Priced } from "../../../../docs/spec/sync/pages.yaml";
 
 type Head = Doc<"keyrings">;
 
+/** {@link Rooted} */
+export const rootedValidator = () =>
+  v.union(v.literal("keyed"), v.literal("keyless"), v.literal("unrooted"));
+type Rootedness = Infer<ReturnType<typeof rootedValidator>>;
+
 /** {@link Rooted}, {@link Priced} */
 export class Roots {
   constructor(private readonly db: QueryCtx["db"]) {}
 
   /** {@link Rooted} */
-  async rooted(table: string, row: string): Promise<"keyed" | "keyless" | "unrooted"> {
+  async of(audiences: readonly { table: string; row: string }[]): Promise<Rootedness[]> {
+    const rooted: Rootedness[] = [];
+    for (const { table, row } of audiences) rooted.push(await this.rooted(table, row));
+    return rooted;
+  }
+
+  /** {@link Rooted} */
+  async rooted(table: string, row: string): Promise<Rootedness> {
     let rooted: "keyless" | "unrooted" = "unrooted";
     for (const [low, high] of [
       ["keyed", "keyless"],

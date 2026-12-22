@@ -83,7 +83,7 @@ import type { Unnamed } from "../../../../docs/spec/fields/hosted.yaml";
 import type { Respelled } from "../../../../docs/spec/fields/lineage.yaml";
 import type { Versioned } from "../../../../docs/spec/fields/merge.yaml";
 import type { Added, Borne, Invited } from "../../../../docs/spec/sync/keys.yaml";
-import type { Audience } from "../../../../docs/spec/fields/sealed.yaml";
+import type { Audience, Rooted } from "../../../../docs/spec/fields/sealed.yaml";
 import type {
   Ranked,
   Scope,
@@ -278,7 +278,6 @@ export class Replays {
   ): Promise<Joined> {
     const metered = await Nest.metered(ctx, join.budget);
     const run = new Run(metered, this.mutation.installation, undefined, join, opened);
-    run.capture.deferRoots();
     if (join.watched === true) run.capture.watch();
     try {
       const joined = await this.#joined(metered, run, authored);
@@ -367,6 +366,35 @@ export class Replays {
     return out;
   }
 
+  /** {@link Rooted} */
+  async #handled(run: Run, pushed: Step["pushed"], step: Step, authored: Record<string, unknown>) {
+    await this.mutation.declaration.sealed.ensure(run.capture, authored);
+    const handed = this.handed(
+      authored,
+      step.argued ?? [],
+      await Replays.#authored(run.source, pushed.fields),
+    );
+    validateJson(handed, this.mutation.args, "args", run.capture);
+    run.opens.argue(this.mutation.declaration.sealed.envelopes(handed));
+    await new Tagged(pushed.randomSeed).run(async () => {
+      try {
+        await run.handle(this.mutation.handler, handed);
+      } catch (error) {
+        throw await run.evaluated(() => Nest.spelled(error));
+      }
+      await run.settle(false);
+    });
+    const inserts = Inserts.match(
+      new Inserts(pushed.inserts).entries(),
+      run.capture.ledger.inserts(),
+    );
+    run.capture.lineages.took(inserts.taken);
+    await new Swaps(run.capture).apply(pushed.sealed ?? [], run.opens);
+    await run.settle();
+    await run.capture.audited();
+    return inserts;
+  }
+
   /** {@link Admitted}, {@link Hold}, {@link Rendered}, {@link Born},
    * {@link Unnamed} */
   async replay(
@@ -413,29 +441,13 @@ export class Replays {
     if (pushed.frames !== undefined || pushed.claims !== undefined) run.capture.watch();
     const heldStep = step.held !== undefined;
     if (heldStep) run.capture.defer();
-    await this.mutation.declaration.sealed.ensure(run.capture, authored);
-    const handed = this.handed(
-      authored,
-      step.argued ?? [],
-      await Replays.#authored(run.source, pushed.fields),
+    // docs/spec/fields/sealed.yaml, Rooted
+    const inserts = await this.#handled(run, pushed, step, authored).catch(
+      async (error: unknown) => {
+        await run.capture.audited();
+        throw error;
+      },
     );
-    validateJson(handed, this.mutation.args, "args", run.capture);
-    run.opens.argue(this.mutation.declaration.sealed.envelopes(handed));
-    await new Tagged(pushed.randomSeed).run(async () => {
-      try {
-        await run.handle(this.mutation.handler, handed);
-      } catch (error) {
-        throw await run.evaluated(() => Nest.spelled(error));
-      }
-      await run.settle(false);
-    });
-    const inserts = Inserts.match(
-      new Inserts(pushed.inserts).entries(),
-      run.capture.ledger.inserts(),
-    );
-    run.capture.lineages.took(inserts.taken);
-    await new Swaps(run.capture).apply(pushed.sealed ?? [], run.opens);
-    await run.settle();
     run.schedules.finish();
     run.uploads.finish();
     const capture = run.capture;
