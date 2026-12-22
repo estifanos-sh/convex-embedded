@@ -24,6 +24,7 @@ enum Lodged {
         present: bool,
         inserted: bool,
         moved: bool,
+        rowed: bool,
     },
     Unlanded,
 }
@@ -125,7 +126,7 @@ impl Txn<'_> {
             .and_then(|projection| projection.standing.rowed);
         let landing = if layered || rowed.is_some() {
             self.room_row(
-                (room, table, id),
+                (table, id),
                 own,
                 &plain,
                 (layered, projection.as_ref()),
@@ -136,12 +137,15 @@ impl Txn<'_> {
                 present: self.doc_has(table, id)?,
                 inserted: false,
                 moved: false,
+                rowed: rowed.is_some(),
             }
         };
+        self.room_linked((room, table, id), cells, &landing, projection.as_ref())?;
         let Lodged::Rowed {
             present,
             inserted,
             moved,
+            ..
         } = landing
         else {
             let mut rendered = Rendered::default();
@@ -196,9 +200,27 @@ impl Txn<'_> {
         Ok(rendered)
     }
 
-    fn room_row(
+    /// docs/spec/sync/peers.yaml, Released; docs/spec/storage/layout.md, `RoomKeys`
+    fn room_linked(
         &self,
         (room, table, id): (&str, &str, &str),
+        cells: &[(String, Shown)],
+        landing: &Lodged,
+        projection: Option<&Projection>,
+    ) -> Result<(), StorageError> {
+        let stands = matches!(landing, Lodged::Rowed { rowed: true, .. })
+            || cells
+                .iter()
+                .any(|(_, shown)| !matches!(shown, Shown::Landed))
+            || projection.is_some_and(|projection| !projection.units.is_empty());
+        let identity = self.identity_key.read();
+        self.driver
+            .keys(&mut |keys| keys.room_rowed(&identity, room, (table, id), stands))
+    }
+
+    fn room_row(
+        &self,
+        (table, id): (&str, &str),
         own: &Shown,
         plain: &[(&str, &Shown)],
         (layered, projection): (bool, Option<&Projection>),
@@ -239,9 +261,6 @@ impl Txn<'_> {
             }
             // docs/spec/sync/peers.yaml, Placed
             (None, None, None) if held.is_none() && before.rowed.is_none() => {
-                let identity = self.identity_key.read();
-                self.driver
-                    .keys(&mut |keys| keys.room_rowed(&identity, room, (table, id), layered))?;
                 return Ok(Lodged::Unlanded);
             }
             (None, None, None) => Base::Absent,
@@ -279,12 +298,6 @@ impl Txn<'_> {
         } else {
             self.origin_standing_write((table, id), projection, standing)?;
         }
-        if standing.rowed.is_some() || before.rowed.is_some() || !layered {
-            let identity = self.identity_key.read();
-            self.driver.keys(&mut |keys| {
-                keys.room_rowed(&identity, room, (table, id), standing.rowed.is_some())
-            })?;
-        }
         if !layered && !self.row_has_pending_edit(table, id)? {
             self.origin_base_forget(table, id)?;
         }
@@ -292,6 +305,7 @@ impl Txn<'_> {
             present,
             inserted,
             moved,
+            rowed: standing.rowed.is_some(),
         })
     }
 

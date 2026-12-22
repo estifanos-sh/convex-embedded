@@ -174,15 +174,23 @@ impl Keys<'_> {
         (table, row): (&str, &str),
         rowed: bool,
     ) -> Result<(), StorageError> {
+        let ordinal = if rowed {
+            Some(self.ordinal(Kind::Room, room)?)
+        } else {
+            self.name(Kind::Room, room)?
+        };
+        let Some(ordinal) = ordinal else {
+            return Ok(());
+        };
         let key = self
             .scoped(Table::RoomRowed, identity)?
             .text(table)
             .text(row)
-            .ordinal(self.ordinal(Kind::Room, room)?);
-        if rowed {
-            self.write(key, Vec::new());
-        } else {
-            self.delete(key);
+            .ordinal(ordinal);
+        match (rowed, self.read(&key)?.is_some()) {
+            (true, false) => self.write(key, Vec::new()),
+            (false, true) => self.delete(key),
+            (true, true) | (false, false) => {}
         }
         Ok(())
     }

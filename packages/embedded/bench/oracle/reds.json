@@ -6638,12 +6638,5 @@
     "gate": "runtime:returnsLongDeep",
     "owner": "long-return (T-01a29e68-36cd-76c3-a7b0-162f833e14dc)",
     "cause": "the value encoder (crates/runtime/src/walk.rs, object) refuses a value nested past Convex's 64 levels as it writes it, before the core names the function, so the refusal reads `a value nested deeper than Convex admits`, where Convex's reads `Function ... return value invalid: Value is too nested`"
-  },
-  {
-    "side": "scale",
-    "harness": "core rooms down",
-    "gate": "P7 rooms: a row a room let go of lands in no room it moved through",
-    "owner": "homes (T-01a29998-b77a-7530-a9e1-783a41e62e75)",
-    "cause": "a room's render that places a plain write on a row with no document writes the row's RoomRowed link (crates/storage/src/store/overlay.rs, room_row, Unlanded), and the render that lets that write go takes room_show's branch that never reaches room_row, so the link stays; an unseat clears the room's frames and units without its links (crates/storage/src/store/order.rs, clear): a row moved through 30 rooms still lands in 30, through 300 in 300, so successive moves cost N^2"
   }
 ]
