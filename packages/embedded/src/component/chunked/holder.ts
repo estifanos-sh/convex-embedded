@@ -6,7 +6,7 @@ import { Paged } from "../../server/paged";
 import type { Room } from "../room";
 import { Folder, type Roomed, type Taken } from "./fold";
 import { ensureKind, kindValidator } from "./kind";
-import { Patched } from "./patched";
+import { framedValidator, Patched } from "./patched";
 import type { Store } from "./store";
 import { pairValidator, versionValidator } from "./version";
 import type { Hold } from "../../../../../docs/spec/fields/log.yaml";
@@ -49,14 +49,7 @@ export const heldFieldValidator = () =>
     viewed: v.optional(v.number()),
     moved: v.optional(v.literal(true)),
     left: v.optional(v.string()),
-    framed: v.optional(
-      v.object({
-        row: v.string(),
-        base: v.number(),
-        stored: v.number(),
-        absent: v.optional(v.literal(true)),
-      }),
-    ),
+    framed: v.optional(framedValidator()),
     logged: v.number(),
   });
 export type HeldField = Infer<ReturnType<typeof heldFieldValidator>>;

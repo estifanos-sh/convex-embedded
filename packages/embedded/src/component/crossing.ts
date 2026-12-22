@@ -74,6 +74,8 @@ import {
 } from "../server/batch";
 import { Crossed } from "../server/crossed";
 import { Inserts } from "../server/inserts";
+import { Cells } from "../server/cells";
+import { Rows } from "../server/rows";
 import { Runs } from "../server/runs";
 import { AudienceReads } from "../server/audiences";
 import { Transport } from "../server/transport";
@@ -159,17 +161,15 @@ const framing = async (
     pushed.frames ?? [],
     signer,
   );
-  const rooms = new Map<string, string>();
+  const rooms = new Rows<string>();
   for (const { table, rowId, room: named } of pushed.units ?? [])
-    if (named !== undefined) rooms.set(`${table}\u0000${rowId}`, named);
-  const arrived = new Set(
-    (pushed.frames ?? []).flatMap(({ room: framed, arrivals }) =>
-      (arrivals ?? []).map(({ table, rowId }) => `${framed}\u0000${table}\u0000${rowId}`),
-    ),
-  );
+    if (named !== undefined) rooms.set(table, rowId, named);
+  const arrived = new Cells();
+  for (const { room: framed, arrivals } of pushed.frames ?? [])
+    for (const { table, rowId } of arrivals ?? []) arrived.add(table, rowId, framed);
   const accounted = frames.find(({ room: framed }) => decodeNamed(framed).kind === "account");
   const framedAt = (table: string, rowId: string) => {
-    const named = rooms.get(`${table}\u0000${rowId}`);
+    const named = rooms.get(table, rowId);
     return named === undefined
       ? (accounted ?? (frames.length === 1 ? frames[0] : undefined))
       : frames.find((each) => each.room === named);
@@ -180,7 +180,7 @@ const framing = async (
   };
   const arrives = (table: string, rowId: string): boolean => {
     const frame = framedAt(table, rowId);
-    return frame !== undefined && arrived.has(`${frame.room}\u0000${table}\u0000${rowId}`);
+    return frame !== undefined && arrived.has(table, rowId, frame.room);
   };
   if (frames.length > 0)
     await room.supersede(
@@ -204,12 +204,13 @@ const roomed = async (room: Rooms, record: Pushed, { at, arrives }: Framed): Pro
   }
   for (const { table, rowId, units, placed } of pushed.units ?? [])
     room.holds(table, rowId, units ?? [], placed);
-  const rows = new Set((pushed.units ?? []).map(({ table, rowId }) => `${table}\u0000${rowId}`));
+  const rows = new Rows<true>();
+  for (const { table, rowId } of pushed.units ?? []) rows.set(table, rowId, true);
   const units = [
     ...(pushed.units ?? []).filter(({ cells }) => cells.length > 0),
     ...(record.rendering
       ? record.fields.flatMap(({ owner, refused }) =>
-          refused === true || !rows.has(`${owner.table}\u0000${owner.rowId}`)
+          refused === true || !rows.has(owner.table, owner.rowId)
             ? []
             : [{ ...owner, unit: owner.name, cells: [owner.name] }],
         )
@@ -250,7 +251,8 @@ const ensureDeferred = ({
 }: Pick<Infer<ReturnType<typeof pushedValidator>>, "effects" | "fields" | "beyond">): void => {
   if ((effects?.revisions.length ?? 0) > 0 || fields.some(({ compile }) => compile !== undefined))
     throw hostedError("EMBEDDED_INVARIANT", "a deferred record writes at head or names a revision");
-  const rows = new Set(fields.map(({ owner }) => `${owner.table}\u0000${owner.rowId}`));
+  const rows = new Rows<true>();
+  for (const { owner } of fields) rows.set(owner.table, owner.rowId, true);
   if (
     rows.size > 1 ||
     (rows.size === 1 &&
@@ -441,9 +443,6 @@ interface Unflushed {
   readonly verdicts: readonly HeldAnswer[];
 }
 
-const key = ({ table, rowId }: { table: string; rowId: string }): string =>
-  `${table}\u0000${rowId}`;
-
 /** {@link Hold}, {@link Admitted}, {@link Held}, {@link RunsLaw}, {@link Line}, {@link Sealed}, {@link Resend}, {@link Reasked} */
 export class Cross {
   readonly #spent = new Spent();
@@ -459,26 +458,26 @@ export class Cross {
   #admitted: Admitted = { kind: "unread" };
   #reclaimed: number | undefined;
   /** {@link Snapshot} */
-  readonly #snapped: ReadonlyMap<string, HandedRow>;
+  readonly #snapped = new Rows<HandedRow>();
   readonly #minted = new Map<string, string>();
   /** {@link Born} */
-  readonly #inserted = new Set<string>();
+  readonly #inserted = new Rows<true>();
   /** {@link Born} */
   readonly #born = new Map<string, Kind>();
   readonly #landed: Landed[] = [];
   readonly #bare = new Map<string, Landed>();
   /** {@link Hold} */
-  readonly #owed = new Map<string, Owed>();
+  readonly #owed = new Rows<Owed>();
   readonly #rendered: Render[] = [];
   #heads: Heads | undefined;
   /** {@link Hold} */
-  readonly #left = new Map<string, HeldValue>();
-  readonly #gone = new Map<string, { table: string; rowId: string }>();
+  readonly #left = new Rows<Map<string, HeldValue>>();
+  readonly #gone = new Rows<{ table: string; rowId: string }>();
   /** {@link Collected} */
-  readonly #dropped = new Map<string, Dropped>();
-  readonly #bornRows = new Map<string, Stepped["born"][number]>();
+  readonly #dropped = new Rows<Dropped>();
+  readonly #bornRows = new Rows<Stepped["born"][number]>();
   readonly #spelled = new Map<string, string>();
-  readonly #removed = new Set<string>();
+  readonly #removed = new Cells();
   /** {@link Rooted} */
   #roots: Root[] = [];
 
@@ -487,10 +486,10 @@ export class Cross {
     private readonly args: CrossingArgs,
   ) {
     this.#writer = ReplicaName.held(args.replicaId).writer.bytes.slice().buffer;
-    this.#snapped = new Map(Paged.decode(args.rows).map((row) => [key(row), row]));
+    for (const row of Paged.decode(args.rows)) this.#snapped.set(row.table, row.rowId, row);
     this.#meter = new Meter(ctx);
     this.#room = new Rooms(ctx);
-    for (const { table, rowId, row } of this.#snapped.values()) {
+    for (const [table, rowId, { row }] of this.#snapped.entries()) {
       const { units, room } = Embedded.decode(row);
       this.#room.holds(table, rowId, units, room);
     }
@@ -517,7 +516,7 @@ export class Cross {
       (this.#through === undefined || record.pushed.counter > this.#through)
     )
       for (const { table, localId } of Inserts.decode(record.pushed.inserts))
-        this.#inserted.add(key({ table, rowId: localId }));
+        this.#inserted.set(table, localId, true);
     const { held } = args;
     if (held !== undefined && record !== undefined)
       this.#heads = new Heads(
@@ -683,7 +682,7 @@ export class Cross {
       await heads.hosted(ran.held.hosted, pushed.counter, (id) => this.#minted.get(id));
     if (heads !== undefined && ran.held !== undefined && ran.push.rendering)
       for (const { field, table, rowId, name, left } of ran.held.held) {
-        if (left.kind === "removed" || this.#bornRows.has(key({ table, rowId }))) continue;
+        if (left.kind === "removed" || this.#bornRows.has(table, rowId)) continue;
         const value = await heads.shown(field, this.#hosted);
         this.#rendered.push({ table, rowId, field: name, value });
       }
@@ -702,7 +701,8 @@ export class Cross {
     const { args: authored, ...rest } = pushed;
     const moved = await this.#moved(pushed);
     // docs/spec/fields/log.yaml, Snapshot, Hold
-    const named = new Set(pushed.fields.map(({ table, rowId }) => key({ table, rowId })));
+    const named = new Rows<true>();
+    for (const { table, rowId } of pushed.fields) named.set(table, rowId, true);
     const bare: Step = {
       replicaId: args.replicaId,
       replicaRoot: args.replicaRoot,
@@ -716,8 +716,8 @@ export class Cross {
       pushed: rest,
       functionName: pushed.functionName,
       args: authored,
-      rows: [...named].flatMap((at) => {
-        const row = this.#snapped.get(at);
+      rows: [...named.entries()].flatMap(([table, rowId]) => {
+        const row = this.#snapped.get(table, rowId);
         return row === undefined ? [] : [row];
       }),
       ...(args.held === undefined
@@ -808,20 +808,23 @@ export class Cross {
       ran.push.effects?.inserts ?? "",
     )) {
       this.#minted.set(id, localId);
-      if (this.#inserted.has(key({ table, rowId: localId })))
-        this.#inserted.add(key({ table, rowId: id }));
+      if (this.#inserted.has(table, localId)) this.#inserted.set(table, id, true);
     }
-    for (const row of ran.dropped) this.#dropped.set(key(row), row);
-    for (const owed of ran.owed) this.#owed.set(key({ table: owed.table, rowId: owed.id }), owed);
-    for (const row of ran.born) this.#bornRows.set(key(row), row);
+    for (const row of ran.dropped) this.#dropped.set(row.table, row.rowId, row);
+    for (const owed of ran.owed) this.#owed.set(owed.table, owed.id, owed);
+    for (const row of ran.born) this.#bornRows.set(row.table, row.rowId, row);
     const { held } = ran;
     if (held === undefined) return;
-    for (const leaving of held.left)
-      this.#left.set(`${key(leaving)}\u0000${leaving.name}`, leaving);
-    for (const row of held.gone) this.#gone.set(key(row), row);
+    for (const leaving of held.left) {
+      const names = this.#left.get(leaving.table, leaving.rowId);
+      if (names === undefined)
+        this.#left.set(leaving.table, leaving.rowId, new Map([[leaving.name, leaving]]));
+      else names.set(leaving.name, leaving);
+    }
+    for (const row of held.gone) this.#gone.set(row.table, row.rowId, row);
     for (const { id, lineage } of held.spelled) this.#spelled.set(lineage, id);
     for (const { table, rowId, name, left } of held.held)
-      if (left.kind === "removed") this.#removed.add(`${key({ table, rowId })}\u0000${name}`);
+      if (left.kind === "removed") this.#removed.add(table, rowId, name);
   }
 
   /** {@link SettledLaw}, {@link Hold} */
@@ -1074,7 +1077,7 @@ export class Cross {
     held?: readonly HeldAnswer[],
   ): Promise<void> {
     const { ctx } = this;
-    for (const row of gone) this.#dropped.set(key(row), row);
+    for (const row of gone) this.#dropped.set(row.table, row.rowId, row);
     const replicas = await this.#admissions.next(await this.#claimed(pushed));
     const told = replicas.answer();
     if (told !== undefined) {
@@ -1097,14 +1100,15 @@ export class Cross {
 
   /** {@link Hold} */
   async #wait(pushed: Sent): Promise<void> {
-    const rows = new Map<string, { table: string; rowId: string }>();
-    for (const { table, rowId } of pushed.held ?? [])
-      if (!this.#inserted.has(key({ table, rowId })))
-        rows.set(key({ table, rowId }), { table, rowId });
+    const rows = Rows.distinct(
+      (pushed.held ?? []).flatMap(({ table, rowId }) =>
+        this.#inserted.has(table, rowId) ? [] : [{ table, rowId }],
+      ),
+    );
     let wait: NonNullable<Answer["wait"]> | undefined;
     let backlog = 0;
     const controls = new Controls(this.ctx.db);
-    for (const { table, rowId } of rows.values()) {
+    for (const { table, rowId } of rows) {
       const control = await controls.row(table, rowId);
       const through = control === null ? ROOT : Controls.through(control);
       const newest = await this.ctx.db
@@ -1148,9 +1152,12 @@ export class Cross {
   /** {@link Hold}, {@link Born} */
   async #finish(pending: Unflushed | undefined): Promise<CrossAnswer> {
     const folded = await this.#flush(pending);
-    await new Collect(this.ctx).start(new Pass(this.ctx), [...this.#dropped.values()]);
+    await new Collect(this.ctx).start(
+      new Pass(this.ctx),
+      [...this.#dropped.entries()].map(([, , row]) => row),
+    );
     if (this.#born.size > 0) await this.#birth();
-    const owed = [...this.#owed.values()];
+    const owed = [...this.#owed.entries()].map(([, , row]) => row);
     const landed = [...this.#bare.values(), ...this.#landed];
     const caps =
       this.args.caps === true &&
@@ -1171,10 +1178,12 @@ export class Cross {
         rendered: this.#rendered,
         entered: folded?.entered ?? [],
         woken: folded?.woken ?? [],
-        removed: [...this.#removed],
-        left: [...this.#left.values()],
-        gone: [...this.#gone.values()],
-        born: [...this.#bornRows.values()],
+        removed: [...this.#removed.entries()].flatMap(([table, id, names]) =>
+          [...names].map((name) => ({ table, id, name })),
+        ),
+        left: [...this.#left.entries()].flatMap(([, , names]) => [...names.values()]),
+        gone: [...this.#gone.entries()].map(([, , row]) => row),
+        born: [...this.#bornRows.entries()].map(([, , row]) => row),
         units: this.#room.written,
       },
     };

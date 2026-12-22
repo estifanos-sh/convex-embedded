@@ -265,7 +265,7 @@ export class Carried {
       ...(typeof room === "string" ? { room } : {}),
       ...(row === null ? { gone: true as const } : {}),
       framed: {
-        row: key,
+        row: { table, id: rowId },
         base: at.base,
         stored: at.stored,
         ...(stood ? {} : { absent: true as const }),

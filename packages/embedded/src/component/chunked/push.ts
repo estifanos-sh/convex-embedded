@@ -14,6 +14,7 @@ import type { Kept } from "./applied";
 import type { Further } from "./further";
 import type { Doc } from "../server";
 import { Folds as Chunked } from "./folds";
+import { Rows } from "../../server/rows";
 import { Head } from "./head";
 import { Judged } from "../sequenced/judged";
 import { type Admitted, Log, type Entry, type Logged as Admission } from "./log";
@@ -176,7 +177,7 @@ export class Push {
     private readonly call: HeldCall,
     private readonly places: readonly Place[],
     held: readonly HeldField[],
-    private readonly born: ReadonlySet<string> = new Set(),
+    private readonly born: Rows<true> = new Rows(),
   ) {
     const own = writerTie(call.writer);
     for (const entry of held) {
@@ -228,7 +229,7 @@ export class Push {
 
   /** {@link Born} */
   #born(place: Place): boolean {
-    return this.born.has(`${place.table}\u0000${place.rowId}`);
+    return this.born.has(place.table, place.rowId);
   }
 
   /** {@link Born} */

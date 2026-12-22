@@ -785,7 +785,7 @@ export const finalValidator = () =>
     owed: v.array(owedValidator()),
     entered: pagedValidator(enteredValidator()),
     woken: pagedValidator(rowValidator()),
-    removed: v.array(v.string()),
+    removed: v.array(v.object({ table: v.string(), id: v.string(), name: v.string() })),
     left: v.array(heldValueValidator()),
     gone: v.array(rowValidator()),
     born: v.array(bornValidator()),

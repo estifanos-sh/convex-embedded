@@ -3,11 +3,13 @@ import { type Infer, type Value, v } from "convex/values";
 import type { Room } from "../room";
 import { Matched } from "../../server/matched";
 import { Respelled as Names } from "../../server/respelled";
+import type { Rows } from "../../server/rows";
 import type { MutationCtx } from "../server";
 import type { Admissions, Viewed } from "../sequenced/admissions";
 import type { HeldAnswer } from "../sequenced/answers";
 import { ensureKind, kindValidator } from "./kind";
 import { type Prepared, type Preparation, Push } from "./push";
+import { framedValidator } from "./patched";
 import { Stale } from "./stale";
 import { digest, versionValidator } from "./version";
 import {
@@ -71,12 +73,7 @@ export const placeValidator = () =>
       present: v.boolean(),
       room: v.optional(v.string()),
       gone: v.optional(v.literal(true)),
-      framed: v.object({
-        row: v.string(),
-        base: v.number(),
-        stored: v.number(),
-        absent: v.optional(v.literal(true)),
-      }),
+      framed: framedValidator(),
     }),
   });
 export type Place = Infer<ReturnType<typeof placeValidator>>;
@@ -120,7 +117,7 @@ export class Heads {
     private readonly call: HeldCall & { identity?: string },
     places: readonly Place[],
     held: readonly HeldField[],
-    private readonly born: ReadonlySet<string>,
+    private readonly born: Rows<true>,
     room: Room,
   ) {
     for (const { table, rowId, name, kind, field, row } of places) {
@@ -190,8 +187,7 @@ export class Heads {
       if (row === undefined) continue;
       row.present =
         entry.left.kind === "removed" ? false : entry.left.kind === "wrote" || row.present;
-      if (entry.left.kind !== "removed" || !this.born.has(`${entry.table}\u0000${entry.rowId}`))
-        continue;
+      if (entry.left.kind !== "removed" || !this.born.has(entry.table, entry.rowId)) continue;
       const kind = this.#kinds.get(`${entry.table}\u0000${entry.name}`);
       if (kind === undefined)
         throw hostedError("EMBEDDED_INVARIANT", `${entry.table}.${entry.name} is held`);
@@ -245,7 +241,7 @@ export class Heads {
   /** {@link Born} */
   left(leaving: readonly HeldValue[], local: (id: string) => string | undefined): void {
     for (const { table, rowId, name, value } of leaving) {
-      if (!this.born.has(`${table}\u0000${rowId}`)) continue;
+      if (!this.born.has(table, rowId)) continue;
       const field = this.#at.get(`${table}\u0000${local(rowId) ?? rowId}\u0000${name}`);
       const row = field === undefined ? undefined : this.#rows.get(field);
       if (row === undefined) continue;

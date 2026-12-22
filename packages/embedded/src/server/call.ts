@@ -51,6 +51,7 @@ import { Lineages } from "./lineage";
 import { Paged } from "./paged";
 import { Principal } from "./principal";
 import { ensureReplicated } from "./query";
+import { Cells } from "./cells";
 import { Rows } from "./rows";
 import { Runs } from "./runs";
 import { Same } from "./same";
@@ -348,7 +349,7 @@ export class Call {
       ...(typeof room === "string" ? { room } : {}),
       ...(row === null ? { gone: true as const } : {}),
       framed: {
-        row: Call.#wire({ table, rowId }),
+        row: { table, id: rowId },
         base: at.base,
         stored: at.stored,
         ...(stood ? {} : { absent: true as const }),
@@ -392,13 +393,9 @@ export class Call {
   static #fielded(
     this: void,
     fields: readonly { table: string; rowId: string; name: string }[],
-  ): Rows<Set<string>> {
-    const out = new Rows<Set<string>>();
-    for (const { table, rowId, name } of fields) {
-      const names = out.get(table, rowId);
-      if (names === undefined) out.set(table, rowId, new Set([name]));
-      else names.add(name);
-    }
+  ): Cells {
+    const out = new Cells();
+    for (const { table, rowId, name } of fields) out.add(table, rowId, name);
     return out;
   }
 
@@ -418,7 +415,9 @@ export class Call {
     }
     const gone = new Rows<true>();
     for (const { table, rowId } of final.gone) gone.set(table, rowId, true);
-    const removed = new Set(final.removed);
+    const removed = Call.#fielded(
+      final.removed.map(({ table, id, name }) => ({ table, rowId: id, name })),
+    );
     const left = Call.#fielded(final.left);
     const patches = new Rows<{
       patch: Record<string, Value | undefined>;
@@ -441,10 +440,10 @@ export class Call {
     )) {
       const patch = held(table, rowId);
       patch.versions[name] = version;
-      const shown = present || left.get(table, rowId)?.has(name) === true;
+      const shown = present || left.has(table, rowId, name);
       if (value !== undefined && (shown || !equalValues(value, emptyValue(kind) ?? null)))
         patch.patch[name] = value;
-      else if (value === undefined && removed.has(Call.#wire({ table, rowId }, name))) {
+      else if (value === undefined && removed.has(table, rowId, name)) {
         const before = this.#rows.get(table, rowId);
         if (!born.has(table, rowId) && before !== undefined && before !== null)
           patch.patch[name] = before[name];
@@ -680,14 +679,5 @@ export class Call {
       throw hostedError("EMBEDDED_INVALID_ARGUMENT", "a push's held members repeat a writer");
     if (members.some((member) => ReplicaWriter.decode(member) === undefined))
       throw hostedError("EMBEDDED_INVALID_ARGUMENT", "a push's held member is no replica's writer");
-  }
-
-  /** {@link Hold} */
-  static #wire(
-    this: void,
-    { table, rowId }: { table: string; rowId: string },
-    name?: string,
-  ): string {
-    return name === undefined ? `${table}\u0000${rowId}` : `${table}\u0000${rowId}\u0000${name}`;
   }
 }

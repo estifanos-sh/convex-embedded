@@ -17,6 +17,7 @@ import { Unpushed } from "../../src/component/chunked/unpushed";
 import { Room } from "../../src/component/room";
 import type { HeldAnswer } from "../../src/component/sequenced/answers";
 import { Paged } from "../../src/server/paged";
+import { Rows } from "../../src/server/rows";
 import {
   type HeadsAnswer,
   type HeadsArgs,
@@ -102,6 +103,8 @@ export class Deployment {
               wrote: Paged.decode(sent.wrote),
               held: Paged.decode(sent.held),
             };
+      const born = new Rows<true>();
+      for (const { table, rowId } of Paged.decode(heads.born)) born.set(table, rowId, true);
       const holds = new Heads(
         ctx,
         {
@@ -113,7 +116,7 @@ export class Deployment {
         },
         Paged.decode(heads.places),
         record?.held ?? [],
-        new Set(Paged.decode(heads.born).map(({ table, rowId }) => `${table}\u0000${rowId}`)),
+        born,
         new Room(ctx),
       );
       const spelled = new Map(

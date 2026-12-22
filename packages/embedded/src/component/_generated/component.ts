@@ -885,7 +885,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                       framed: {
                         absent?: true;
                         base: number;
-                        row: string;
+                        row: { id: string; table: string };
                         stored: number;
                       };
                       gone?: true;
@@ -1321,7 +1321,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                 table: string;
                 unset: Array<string>;
               }>;
-              removed: Array<string>;
+              removed: Array<{ id: string; name: string; table: string }>;
               rendered: Array<{
                 field: string;
                 rowId: string;

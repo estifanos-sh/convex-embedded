@@ -26,6 +26,10 @@ export class Rows<V> {
     this.#entries.push([table, rowId, value]);
   }
 
+  get size(): number {
+    return this.#entries.length;
+  }
+
   entries(): IterableIterator<[table: string, rowId: string, value: V]> {
     return this.#entries.values();
   }
