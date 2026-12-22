@@ -1295,6 +1295,7 @@ export class Growth {
       (await new Replay(SEED).exhausted()) ??
       (await new Replay(SEED).cut()) ??
       (await new Replay(SEED).overflown()) ??
+      (await new Replay(SEED).aliased()) ??
       (await new Replay(SEED).retried()) ??
       (await new Replay(SEED).repeated());
     if (failure === undefined) return { pairs: 0, failed: 0 };

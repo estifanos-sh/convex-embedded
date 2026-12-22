@@ -117,7 +117,7 @@ export class Registry {
   last: string | undefined;
   job: string | undefined;
   /** Each nested mutation's calls and the bytes of the arguments handed them, by name. */
-  readonly handed = new Map<string, { calls: number; bytes: number }>();
+  readonly handed = new Map<string, { calls: number; bytes: number; given?: unknown }>();
   /** The nested calls every function made so far, queries and mutations, each a function
    * execution of its own on Convex. */
   calls = 0;
@@ -395,6 +395,7 @@ export class Registry {
         const handed = this.handed.get(called) ?? { calls: 0, bytes: 0 };
         handed.calls += 1;
         handed.bytes += JSON.stringify(convexToJson(Registry.value(given))).length;
+        handed.given = given;
         this.handed.set(called, handed);
         const limits = options?.transactionLimits;
         const restore = ctx.mark();

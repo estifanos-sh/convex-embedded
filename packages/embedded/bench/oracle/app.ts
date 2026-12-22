@@ -221,6 +221,10 @@ const schema = defineEmbeddedSchema({
     pin: v.optional(v.string()),
     ref: v.optional(v.string()),
     under: v.optional(v.string()),
+    /** docs/spec/fields/lineage.yaml, Inline: a parent named as a parent and, through a union
+     * with a string, as a block, so one id is walked under two tables. */
+    up: v.optional(v.id("parents")),
+    alias: v.optional(v.union(v.id("blocks"), v.string())),
   }).index("by_key", ["key"]),
   /** docs/spec/sync/keys.yaml, Borne: an audience row, keyless while `kind` is shared. */
   rooms: replicatedTable({
@@ -286,6 +290,7 @@ const NAMES = [
   "put",
   "blind",
   "parent",
+  "aliased",
   "rank",
   "child",
   "mirror",
@@ -343,6 +348,9 @@ const QUERIES: ReadonlySet<string> = new Set([
   "paged",
   "skimmed",
 ]);
+const childed = makeFunctionReference<"mutation", { parent: string; key: string }, null>(
+  "notes:child",
+);
 const echoedRef = makeFunctionReference<"query", Record<string, unknown>, unknown>("notes:echoed");
 const echoedBare = makeFunctionReference<"query", Record<string, never>, unknown>("notes:echoed");
 const plainBare = makeFunctionReference<"query", Record<string, never>, unknown>("plain:echoed");
@@ -1147,6 +1155,17 @@ const notes = {
   parent: replicated.mutation({
     args: { key: v.string() },
     handler: async (ctx, { key }) => await ctx.db.insert("parents", { key, n: 0 }),
+  }),
+  /** docs/spec/fields/lineage.yaml, Inline: `parent` written as a parent and as a block, then
+   * handed to a nested `child`, whose handed pairs keep the parent's. */
+  aliased: replicated.mutation({
+    args: { parent: v.id("parents"), key: v.string() },
+    handler: async (ctx, { parent, key }) => {
+      await ctx.db.patch("parents", parent, { up: parent });
+      await ctx.db.patch("parents", parent, { alias: parent });
+      await ctx.runMutation(childed, { parent, key });
+      return null;
+    },
   }),
   seat: replicated.mutation({
     args: { room: v.id("rooms"), user: v.string() },

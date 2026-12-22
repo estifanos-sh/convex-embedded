@@ -57,6 +57,8 @@ import { Push } from "../../src/component/chunked/push";
 import { Packed } from "../../src/server/packed";
 import { Paged } from "../../src/server/paged";
 import { Transport } from "../../src/server/transport";
+import { Crossed } from "../../src/server/crossed";
+import { mutationTransportValidator } from "../../src/server/batch";
 import { Nested } from "../walker/nested";
 import {
   App,
@@ -1786,6 +1788,35 @@ export class Replay {
    * Convex counts only the reads it journaled; `caught`, which catches a nested query's throw
    * after that query read its page and then paginates, is refused as a catch in one handler is;
    * `leafed`, a mutation paginating twice, answers both pages. */
+  /** docs/spec/fields/lineage.yaml, Inline: `aliased` walks one parent's id as a parent and,
+   * through a union with a string, as a block; the nested `child` it calls is handed the
+   * parent's pair beside the block's. */
+  async aliased(): Promise<Failure | undefined> {
+    return await this.#quiet(async () => {
+      try {
+        await this.#guard(async () => {
+          const parent = Registry.value(
+            await this.#registry.mutation("notes:parent", { key: this.#key() }),
+          );
+          await this.#registry.mutation("notes:aliased", { parent, key: this.#key() });
+          const given = record(this.#registry.handed.get(`${Transport.MODULE}/notes:child`)?.given);
+          const crossed = Crossed.decode(mutationTransportValidator(), given?.[Transport.FIELD]);
+          const named = "join" in crossed ? crossed.join.named : [];
+          const tables = named.filter(({ id }) => id === parent).map(({ table }) => table);
+          if (!tables.includes(App.PARENTS) || !tables.includes(App.BLOCKS))
+            this.#fail(
+              "refused",
+              `a parent's id walked as a parent and a block handed its nested call the pairs of ${JSON.stringify(tables)}, not both tables`,
+            );
+        });
+        return undefined;
+      } catch (error) {
+        if (error instanceof Stop) return error.failure;
+        throw error;
+      }
+    });
+  }
+
   async retried(): Promise<Failure | undefined> {
     return await this.#quiet(async () => {
       try {
