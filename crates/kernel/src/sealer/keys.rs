@@ -38,6 +38,7 @@ pub(crate) use acts::{Listed, Moved, Read, Status, Unverified, Wanted};
 #[cfg(feature = "counters")]
 pub use bench::Bench;
 pub use invites::Share;
+pub(crate) use owed::kept_calls;
 pub(crate) use roots::{Barred, unfiled_row};
 
 const APPEND: &str = "_embedded/keyrings:append";

@@ -401,14 +401,7 @@ impl Keys {
             owed,
             staged,
         } = kept;
-        let calls: Option<Vec<Object>> = staged
-            .iter()
-            .chain([&append])
-            .map(|call| match Value::decode(call) {
-                Ok(Value::Object(call)) => Some(call),
-                _ => None,
-            })
-            .collect();
+        let calls = kept_calls(&staged, &append);
         let decoded: Vec<Entry> = entries
             .iter()
             .map_while(|entry| seal::read(&entry.bytes, Entry::decode).ok())
@@ -594,4 +587,17 @@ impl Keys {
             });
         }
     }
+}
+
+/// docs/spec/sync/keys.yaml, Ordered
+pub(crate) fn kept_calls(staged: &[Vec<u8>], append: &[u8]) -> Option<Vec<Object>> {
+    staged
+        .iter()
+        .map(Vec::as_slice)
+        .chain([append])
+        .map(|call| match Value::decode(call) {
+            Ok(Value::Object(call)) => Some(call),
+            _ => None,
+        })
+        .collect()
 }

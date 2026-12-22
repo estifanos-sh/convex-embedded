@@ -7,7 +7,7 @@ use seal::layout::{Entry, Name, Op};
 use storage::{KeyringProposed, KeyringUnsent, KeyringsHeld, StorageError};
 use value::{Digest, Hex, Object, Value};
 
-use super::keys::unfiled_row;
+use super::keys::{kept_calls, unfiled_row};
 use super::queue::Queue;
 
 /// docs/spec/sync/sealer.yaml, Turn
@@ -137,14 +137,7 @@ impl Unsent {
         else {
             return Ok(None);
         };
-        let calls: Option<Vec<Object>> = staged
-            .iter()
-            .chain([&append])
-            .map(|call| match Value::decode(call) {
-                Ok(Value::Object(call)) => Some(call),
-                _ => None,
-            })
-            .collect();
+        let calls = kept_calls(&staged, &append);
         let Some(calls) = calls else {
             return Ok(None);
         };
