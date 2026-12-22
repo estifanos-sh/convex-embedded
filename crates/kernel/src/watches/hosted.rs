@@ -126,6 +126,8 @@ struct Kept {
     digest: Digest,
     /// docs/spec/runtime/dispatch.yaml, Readback
     held: ResultParts,
+    /// docs/spec/sync/pages.yaml, Sealed
+    split: Option<String>,
     reading: Option<Readback>,
     /// docs/spec/runtime/dispatch.yaml, Readback
     turn: Option<u64>,
@@ -662,6 +664,7 @@ impl Watches {
             return;
         }
         self.settled(lens, broken);
+        self.recopied(&results, broken);
         let mut again = BTreeSet::new();
         let online = self.online();
         for key in results.iter().chain(&refused) {
@@ -710,6 +713,48 @@ impl Watches {
             self.again(watch);
         }
     }
+
+    /// docs/spec/sync/pages.yaml, Sealed
+    fn recopied(&mut self, results: &BTreeSet<String>, broken: &mut crate::broken::Broken) {
+        let landed: Vec<(&str, Watch)> = results
+            .iter()
+            .flat_map(|key| {
+                self.hosts
+                    .scope
+                    .holders(key)
+                    .map(move |watch| (key.as_str(), watch))
+            })
+            .collect();
+        if landed.is_empty() {
+            return;
+        }
+        let _recopied = self.stepped(
+            broken,
+            crate::broken::Asked::Nobody,
+            |budgets| &mut budgets.landed,
+            |watches, step| {
+                for (key, watch) in &landed {
+                    if let Some(entry) = watches.watched.get_mut(watch)
+                        && entry
+                            .view
+                            .retained
+                            .as_ref()
+                            .is_none_or(|kept| kept.held.key() == *key)
+                    {
+                        let split = |view: &View| {
+                            view.retained.as_ref().and_then(|kept| kept.split.clone())
+                        };
+                        let before = split(&entry.view);
+                        retained(step, &mut entry.view, key)?;
+                        if split(&entry.view) != before {
+                            entry.kept = None;
+                        }
+                    }
+                }
+                Ok(())
+            },
+        );
+    }
 }
 
 /// docs/spec/runtime/dispatch.yaml, Formed
@@ -746,37 +791,6 @@ fn sealed_boundary(sealed: String) -> Value {
 
 fn keyed(ended: &str) -> bool {
     storage::json::object(ended).is_ok_and(|body| body.contains_key("k"))
-}
-
-/// docs/spec/runtime/dispatch.yaml, Pinned; docs/spec/sync/pages.yaml, Stand
-fn ended_at(ended: &str, read: &Paged, run: Option<cursor::Position>) -> Option<Cursor> {
-    let body = storage::json::object(ended).ok()?;
-    let Value::String(sealed) = storage::json::value(body.get("e")?.get()).ok()? else {
-        return None;
-    };
-    let Some(key) = body.get("k") else {
-        let start = read.key.split_once('\0').map_or_default(|(_, start)| start);
-        let position = match run {
-            Some(run) => Some(run),
-            None if start.is_empty() => None,
-            None => Cursor::decode(start)?.position,
-        };
-        return Some(Cursor::sealed(&read.scope, position, sealed));
-    };
-    let key = storage::json::array(key.get()).ok()?;
-    if read.equal.len() + key.len() != read.fields.len() {
-        return None;
-    }
-    let mut values = read.equal.clone();
-    for entry in key {
-        let entry = storage::json::array(entry.get()).ok()?;
-        values.push(match entry.first() {
-            None => ColValue::Undefined,
-            Some(value) => ColValue::of(Some(&storage::json::value(value.get()).ok()?)),
-        });
-    }
-    let position = read.fields.iter().cloned().zip(values).collect();
-    Some(Cursor::sealed(&read.scope, Some(position), sealed))
 }
 
 /// docs/spec/sync/pages.yaml, Stand
@@ -833,7 +847,7 @@ fn ends_at(fields: &Spliced<'_>, read: &Paged, end: &Cursor) -> bool {
     fields
         .field("continueCursor")
         .and_then(Value::as_str)
-        .and_then(|ended| ended_at(ended, read, ran(read)))
+        .and_then(|ended| read.ended_at(ended, ran(read)))
         .is_some_and(|at| same(&at, end, "_creationTime"))
 }
 
@@ -1024,9 +1038,16 @@ fn retained(store: &storage::Step<'_>, view: &mut View, key: &str) -> Result<boo
             return Ok(false);
         }
     };
+    let split = held
+        .decode()?
+        .skeleton
+        .get("splitCursor")
+        .and_then(Value::as_str)
+        .map(str::to_owned);
     view.retained = Some(Kept {
         digest: since.digest,
         held,
+        split,
         reading: None,
         turn: None,
     });

@@ -6,6 +6,9 @@ use std::sync::Arc;
 
 use binding::Scalar;
 use storage::{Bound, ColValue};
+use value::Value;
+
+use super::cursor::{Cursor, Position};
 
 use super::meter::{End, Interval};
 
@@ -253,6 +256,58 @@ pub(crate) struct Paged {
     pub(crate) scope: String,
     /// docs/spec/runtime/dispatch.yaml, Tracked, Pinned
     pub(crate) window: Option<(usize, bool)>,
+}
+
+impl Paged {
+    /// docs/spec/runtime/dispatch.yaml, Pinned; docs/spec/sync/pages.yaml, Stand
+    pub(crate) fn ended_at(&self, ended: &str, run: Option<Position>) -> Option<Cursor> {
+        let (sealed, key) = opened(ended)?;
+        if key.is_some() {
+            return self.stood(key, sealed);
+        }
+        let start = self.key.split_once('\0').map_or_default(|(_, start)| start);
+        let position = match run {
+            Some(run) => Some(run),
+            None if start.is_empty() => None,
+            None => Cursor::decode(start)?.position,
+        };
+        Some(Cursor::sealed(&self.scope, position, sealed))
+    }
+
+    /// docs/spec/sync/pages.yaml, Stand
+    pub(crate) fn split_at(&self, split: &str) -> Option<Cursor> {
+        let (sealed, key) = opened(split)?;
+        self.stood(key, sealed)
+    }
+
+    fn stood(&self, key: Option<&storage::json::Raw>, sealed: String) -> Option<Cursor> {
+        let Some(key) = key else {
+            return Some(Cursor::sealed(&self.scope, None, sealed));
+        };
+        let key = storage::json::array(key.get()).ok()?;
+        if self.equal.len() + key.len() != self.fields.len() {
+            return None;
+        }
+        let mut values = self.equal.clone();
+        for entry in key {
+            let entry = storage::json::array(entry.get()).ok()?;
+            values.push(match entry.first() {
+                None => ColValue::Undefined,
+                Some(value) => ColValue::of(Some(&storage::json::value(value.get()).ok()?)),
+            });
+        }
+        let position = self.fields.iter().cloned().zip(values).collect();
+        Some(Cursor::sealed(&self.scope, Some(position), sealed))
+    }
+}
+
+/// docs/spec/sync/pages.yaml, Stand
+fn opened(ended: &str) -> Option<(String, Option<&storage::json::Raw>)> {
+    let body = storage::json::object(ended).ok()?;
+    let Value::String(sealed) = storage::json::value(body.get("e")?.get()).ok()? else {
+        return None;
+    };
+    Some((sealed, body.get("k").copied()))
 }
 
 /// docs/spec/runtime/dispatch.yaml, Tracked

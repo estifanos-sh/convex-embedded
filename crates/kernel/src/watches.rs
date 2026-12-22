@@ -48,6 +48,7 @@ struct Budgets {
     settled: Owed<()>,
     bound: Owed<()>,
     formed: Owed<()>,
+    landed: Owed<()>,
 }
 
 impl Default for Budgets {
@@ -58,6 +59,7 @@ impl Default for Budgets {
             settled: Owed::Fresh(()),
             bound: Owed::Fresh(()),
             formed: Owed::Fresh(()),
+            landed: Owed::Fresh(()),
         }
     }
 }

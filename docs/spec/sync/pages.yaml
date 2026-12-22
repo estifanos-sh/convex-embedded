@@ -152,11 +152,12 @@ Stand:
     device then holds, else none, so a stand names nothing the answer does not. The device
     positions the cursor at its stand; without one, where its own run of the page ended, the
     place a device cursor of the page holds, else at the page's start; a page answering another
-    page's copy, where that copy's rows end (queries/pagination.yaml, Taken). It compares two
-    deployment cursors by their text, and sends one back as the cursor or end it names; a
-    page whose cursor has no place and starts at a deployment cursor holds no row of the read on the
-    device, so its run there answers no row up to it, and its watch answers the copy it holds,
-    never that run's empty page. A withheld row is not one the answer carries,
+    page's copy, where that copy's rows end (queries/pagination.yaml, Taken); a `splitCursor`
+    without one has no place. It compares two deployment cursors by their text, and sends one
+    back as the cursor or end it names; a page whose end, or whose start once it has an end, has
+    no place holds no row of the read on the device, so its run there answers no row, and its
+    watch answers the copy it holds, never that run's empty page, and offline keeps the
+    deployment's last answer (queries/watches.yaml, Holds). A withheld row is not one the answer carries,
     so no stand names it (Unreturned), and a page ending on one takes its stand from the row before;
     the device's cursor of that page names the withheld rows it ends on past its stand (an item's
     own `_id`, whatever rows its fields carry, else that of the one field of it holding a row), and stands at the last of them the
@@ -180,6 +181,7 @@ Stand:
       Sealed,
       Unreturned,
       queries/watches.Upgraded,
+      queries/watches.Holds,
       queries/pagination.Split,
       principles.Authorization,
       principles.Deterministic,

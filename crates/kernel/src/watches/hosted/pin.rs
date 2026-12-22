@@ -13,8 +13,7 @@ use storage::StorageError;
 use value::Value;
 
 use super::{
-    Cover, Kept, Lens, Run, at, ended_at, ends_at, last, past, provisional, ran, same, seam,
-    withheld,
+    Cover, Kept, Lens, Run, at, ends_at, last, past, provisional, ran, same, seam, withheld,
 };
 
 impl Watches {
@@ -133,7 +132,7 @@ impl Watches {
         // docs/spec/queries/pagination.yaml, Cursors
         if let Some(Value::String(split)) = fields.field("splitCursor") {
             let inside = asked.is_none_or(|end| ends_at(fields, read, end));
-            let split = ended_at(split, read, None).filter(|_| inside);
+            let split = read.split_at(split).filter(|_| inside);
             if split.is_none()
                 && fields.field("pageStatus").and_then(Value::as_str) == Some("SplitRequired")
             {
@@ -171,7 +170,7 @@ impl Watches {
         let mut at = fields
             .field("continueCursor")
             .and_then(Value::as_str)
-            .and_then(|ended| ended_at(ended, read, run))?;
+            .and_then(|ended| read.ended_at(ended, run))?;
         if !read.pinned {
             at.past = past;
             fields.set("continueCursor", Value::String(at.encode()));
@@ -345,6 +344,7 @@ impl Watches {
             starts: BTreeMap::new(),
             from: Vec::new(),
             bounds: Vec::new(),
+            split: view.retained.as_ref().and_then(|kept| kept.split.clone()),
         };
         let cursor = view.cursor.as_ref().ok().and_then(Option::as_deref);
         let start = view.chained().zip(self.hosts.pinned(view.seam.as_ref()));

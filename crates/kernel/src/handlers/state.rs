@@ -370,6 +370,8 @@ pub(crate) struct Pins {
     /// docs/spec/sync/pages.yaml, Stand
     pub(crate) from: Vec<String>,
     pub(crate) bounds: Vec<String>,
+    /// docs/spec/sync/pages.yaml, Sealed
+    pub(crate) split: Option<String>,
 }
 
 #[expect(

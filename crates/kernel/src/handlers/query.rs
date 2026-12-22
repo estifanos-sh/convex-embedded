@@ -1029,12 +1029,10 @@ impl Session<'_, '_> {
             ));
         }
         // docs/spec/sync/pages.yaml, Stand
-        if let Some(continue_cursor) = answer
-            .end
-            .as_ref()
-            .filter(|end| end.is_start())
-            .and(answer.end_cursor.as_ref())
-        {
+        let unplaced = answer.end.as_ref().is_some_and(|end| {
+            end.is_start() || answer.start.as_ref().is_some_and(Cursor::is_start)
+        });
+        if let Some(continue_cursor) = answer.end_cursor.as_ref().filter(|_| unplaced) {
             paged(self, continue_cursor, false, None);
             return Ok(page_answer(
                 &Buffer::default(),
@@ -1157,7 +1155,16 @@ impl Session<'_, '_> {
             returned,
         );
         paged(self, &continue_cursor, done, Some(window));
-        let split = entries(middle).map(|position| Cursor::at(&scope, position).encode());
+        // docs/spec/sync/pages.yaml, Sealed
+        let split = if self.state.device {
+            entries(middle).map(|position| Cursor::at(&scope, position).encode())
+        } else {
+            pins.split
+                .as_deref()
+                .zip(self.state.tracker.pages.last())
+                .and_then(|(split, read)| read.split_at(split))
+                .map(|at| at.encode())
+        };
         #[cfg(feature = "counters")]
         let _answer = storage::Phase::enter("page answer");
         Ok(page_answer(
