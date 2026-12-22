@@ -29,6 +29,10 @@ export default defineConfig({
           ),
         ),
       })),
+      {
+        find: "./installed",
+        replacement: fileURLToPath(new URL("./uninstalled.ts", import.meta.url)),
+      },
     ),
   },
   ssr: { noExternal: true },

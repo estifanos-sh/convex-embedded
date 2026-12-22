@@ -2056,13 +2056,13 @@ export class Growth {
   }
 
   /** What a nested call hands the function it calls: every input a run again reads
-   * ({@link Replay.drawn}). */
+   * ({@link Replay.drawn}), as the call took it ({@link Replay.copied}). */
   static async nested(
     this: void,
     _found: (red: Red) => void,
     print: (line: string) => void,
   ): Promise<{ pairs: number; failed: number }> {
-    const failures = [...(await new Replay(SEED).drawn())];
+    const failures = [...(await new Replay(SEED).drawn()), ...(await new Replay(SEED).copied())];
     for (const failure of failures)
       print(
         `growth: RED deployment nested: ${failure.check}: ${failure.message}; replay: sweep nested`,

@@ -273,6 +273,9 @@ const NAMES = [
   "drawings",
   "drew",
   "drewLate",
+  "copied",
+  "copies",
+  "copiesPaged",
   "draw",
   "brims",
   "zeros",
@@ -395,6 +398,7 @@ const QUERIES: ReadonlySet<string> = new Set([
   "drawingOver",
   "drawingThrown",
   "drawings",
+  "copied",
   "draw",
   "brims",
   "zeros",
@@ -459,7 +463,7 @@ const deep = makeFunctionReference<"query", Record<string, Value>, unknown>("not
 const fallen = makeFunctionReference<"query", Record<string, never>, null>("notes:fallen");
 const wide = makeFunctionReference<"query", Record<string, never>, unknown>("notes:wide");
 const nothing = makeFunctionReference<"query", Record<string, never>, number>("notes:nothing");
-const several = makeFunctionReference<"query", Record<string, never>, number>("notes:several");
+const several = makeFunctionReference<"query", { s?: string }, number>("notes:several");
 const idle = makeFunctionReference<"mutation", Record<string, never>, number>("notes:idle");
 const thrown = makeFunctionReference<"query", Record<string, Value>, unknown>("notes:thrown");
 const stamp = makeFunctionReference<"mutation", { key: string }, null>("notes:stamp");
@@ -486,6 +490,70 @@ type Lazy = "getter" | "symbol" | "sliced";
 const lazyValidator = v.optional(
   v.union(v.literal("getter"), v.literal("symbol"), v.literal("sliced")),
 );
+
+/** docs/spec/mutations/nested.yaml, Serial: options Convex reads by name, as a literal, with a
+ * prototype of their own, or under names no enumeration shows. */
+export const optioned = <Options extends object>(
+  shape: "literal" | "instance" | "hidden",
+  options: Options,
+): Options => {
+  if (shape === "literal") return options;
+  if (shape === "instance") return Object.setPrototypeOf(options, { shaped: true });
+  for (const key of Reflect.ownKeys(options))
+    Object.defineProperty(options, key, { enumerable: false });
+  return options;
+};
+const shapeValidator = v.union(v.literal("literal"), v.literal("instance"), v.literal("hidden"));
+
+/** docs/spec/mutations/nested.yaml, Serial: a call's options and the getter of an argument of its
+ * that raises the limits they were read with to `raised` and then hands them others: a call takes
+ * its limits by reference, then its arguments, then the limits' fields. */
+export class Raising {
+  readonly options: {
+    transactionLimits: Partial<Record<"databaseQueries" | "documentsWritten", number>>;
+  };
+  constructor(private readonly key: "databaseQueries" | "documentsWritten") {
+    this.options = { transactionLimits: { [key]: 0 } };
+  }
+  raise(): void {
+    this.options.transactionLimits[this.key] = 9;
+    this.options.transactionLimits = { [this.key]: 0 };
+  }
+}
+
+/** docs/spec/mutations/nested.yaml, Serial: how `call` ended: a throw its caller's own `try` around
+ * the call catches, or its promise's. */
+export const ending = async (
+  call: () => Promise<unknown>,
+): Promise<"answered" | "rejected" | "threw"> => {
+  let made: Promise<unknown>;
+  try {
+    made = call();
+  } catch {
+    return "threw";
+  }
+  return await made.then(
+    () => "answered",
+    () => "rejected",
+  );
+};
+
+/** docs/spec/mutations/nested.yaml, Serial: options whose limits throw as they are read, and ones
+ * whose limit does: convex-js reads the first as it is called and the second in its promise. */
+export const unreadable: readonly { readonly transactionLimits: { databaseQueries?: number } }[] = [
+  {
+    get transactionLimits(): never {
+      throw new ConvexError("limits");
+    },
+  },
+  {
+    transactionLimits: {
+      get databaseQueries(): never {
+        throw new ConvexError("limit");
+      },
+    },
+  },
+];
 
 /** docs/spec/runtime/globals.yaml, Drawn: what a run draws, the clock it reads and the snapshot it
  * names. */
@@ -990,7 +1058,7 @@ const notes = {
   nothing: replicated.query({ args: {}, handler: async () => await Promise.resolve(0) }),
   /** docs/spec/sync/pages.yaml, Nested: three index ranges. */
   several: replicated.query({
-    args: {},
+    args: { s: v.optional(v.string()) },
     handler: async (ctx) => {
       let found = 0;
       for (let at = 0; at < 3; at += 1)
@@ -1125,6 +1193,154 @@ const notes = {
       if (plain === true) throw Draws.plain();
       if (thrown) throw Draws.thrown();
       return Draws.late();
+    },
+  }),
+  /** docs/spec/mutations/nested.yaml, Serial: how often a nested query read its argument, and what
+   * two started beside it answered whose argument and whose limits changed after the calls, what
+   * one answered whose argument raised its limits, how a stale one ended and what it read, and how
+   * each of `unreadable` ended. */
+  copied: replicated.query({
+    args: {},
+    handler: async (ctx) => {
+      let ran = 0;
+      const read = {
+        get s() {
+          ran += 1;
+          return "s";
+        },
+      };
+      const changed = { s: "s" };
+      const limits = { databaseQueries: 9 };
+      const options = (["literal", "instance", "hidden"] as const).map((shape) =>
+        optioned(shape, { transactionLimits: limits }),
+      );
+      const raising = new Raising("databaseQueries");
+      const raised = {
+        get s() {
+          raising.raise();
+          return "s";
+        },
+      };
+      let touched = 0;
+      const touching = {
+        get s() {
+          touched += 1;
+          return "s";
+        },
+      };
+      const stale = {
+        useStaleSnapshot: true,
+        get transactionLimits() {
+          touched += 1;
+          return {};
+        },
+      };
+      const refused = await ending(() => ctx.runQuery(taken, touching, stale));
+      const threw = [];
+      for (const each of unreadable)
+        threw.push(await ending(() => ctx.runQuery(taken, { s: "s" }, each)));
+      const calls = [
+        ctx.runQuery(taken, read),
+        ctx.runQuery(taken, changed),
+        ctx.runQuery(several, raised, raising.options).then(
+          () => "raised",
+          () => "refused",
+        ),
+        ...options.map(
+          async (each) =>
+            await ctx.runQuery(several, {}, each).then(
+              () => "answered",
+              () => "refused",
+            ),
+        ),
+      ];
+      changed.s = "changed";
+      limits.databaseQueries = 1;
+      for (const each of options) each.transactionLimits = { databaseQueries: 1 };
+      const answered = await Promise.all(calls);
+      return { ran, answered, stale: [refused, touched], threw };
+    },
+  }),
+  /** docs/spec/mutations/nested.yaml, Serial: how often a nested mutation read its argument, the
+   * rows a page asked beside it holds, and how often the calls read a query's stale option, which
+   * a mutation's never do, what one answered whose argument raised its limits, and how each of
+   * `unreadable` ended; the row's label is then the one a nested mutation and a
+   * scheduled one were each called with, though each argument and option changed after its call. */
+  copies: replicated.mutation({
+    args: { id: v.id("notes") },
+    handler: async (ctx, { id }) => {
+      let ran = 0;
+      const read = {
+        id,
+        get label() {
+          ran += 1;
+          return "read";
+        },
+      };
+      const changed = { id, label: "called" };
+      const later = { id, label: "scheduled" };
+      const asked = { numItems: 1, cursor: null };
+      let stale = 0;
+      const options = {
+        transactionLimits: { databaseQueries: 9 },
+        get useStaleSnapshot() {
+          stale += 1;
+          return true;
+        },
+      };
+      const raising = new Raising("documentsWritten");
+      const raised = {
+        id,
+        get label() {
+          raising.raise();
+          return "raised";
+        },
+      };
+      const threw = [];
+      for (const each of unreadable)
+        threw.push(await ending(() => ctx.runMutation(labelled, { id, label: "threw" }, each)));
+      const raise = ctx.runMutation(labelled, raised, raising.options).then(
+        () => "raised",
+        () => "refused",
+      );
+      const calls = [
+        ctx.runMutation(labelled, read),
+        ctx.runMutation(labelled, changed, options),
+        ctx.scheduler.runAfter(0, labelled, later),
+      ];
+      const paged = ctx.db
+        .query("notes")
+        .paginate(asked)
+        .then(
+          ({ page }) => page.length,
+          () => 0,
+        );
+      changed.label = "changed";
+      later.label = "changed";
+      asked.numItems = 0;
+      await Promise.all(calls);
+      return [ran, await paged, stale, await raise, ...threw];
+    },
+  }),
+  /** docs/spec/mutations/nested.yaml, Serial: how many rows a page asked behind a nested call
+   * holds, of the notes or of the two jobs it schedules, whose options, of `shape`, asked for one
+   * and changed after the call. */
+  copiesPaged: replicated.mutation({
+    args: { id: v.id("notes"), system: v.boolean(), shape: shapeValidator },
+    handler: async (ctx, { id, system, shape }) => {
+      const label = { id, label: "paged" };
+      const asked = optioned(shape, { numItems: 1, cursor: null });
+      const calls = [
+        ctx.runMutation(labelled, label),
+        ctx.scheduler.runAfter(0, labelled, label),
+        ctx.scheduler.runAfter(0, labelled, label),
+      ];
+      const paged = system
+        ? ctx.db.system.query("_scheduled_functions").paginate(asked)
+        : ctx.db.query("notes").paginate(asked);
+      asked.numItems = 2;
+      await Promise.all(calls);
+      return (await paged).page.length;
     },
   }),
   /** docs/spec/sync/pages.yaml, Nested: a `Math.random` draw. */

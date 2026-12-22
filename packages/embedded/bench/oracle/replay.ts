@@ -59,6 +59,8 @@ import { fieldValue } from "../../src/schema/field";
 import { Packed } from "../../src/server/packed";
 import { Paged } from "../../src/server/paged";
 import { Transport } from "../../src/server/transport";
+import { Op as Asked } from "../../src/runtime/context/port";
+import { Blob } from "../../src/runtime/globals/blobs/blob";
 import { Crossed } from "../../src/server/crossed";
 import { mutationTransportValidator } from "../../src/server/batch";
 import { Nested } from "../walker/nested";
@@ -74,8 +76,13 @@ import {
   column,
   typed,
   TASKS,
+  ending,
+  optioned,
+  Raising,
+  unreadable,
 } from "./app";
 import type { RoomClaim } from "../../src/component/room";
+import { Called } from "./called";
 import { Registry } from "./registry";
 import reds from "./reds.json";
 import type { Applies } from "./applies";
@@ -2139,6 +2146,183 @@ export class Replay {
         this.#red(
           "refused",
           `a pushed drewLate's Error, whose message is a limit's at any clock but its device's, is refused ${code}, not EMBEDDED_REJECTED`,
+        );
+    });
+  }
+
+  /** docs/spec/mutations/nested.yaml, Serial: a call takes its arguments and options once, as it is
+   * made: `copied` and `copies` on the deployment, and a run of the device's `ctx`. */
+  async copied(): Promise<Failure[]> {
+    return await this.#judged(async () => {
+      const key = this.#key();
+      await this.#registry.mutation("notes:insert", { key });
+      await this.#registry.mutation(App.PUSH, {
+        request: { kind: "reset", contract: CURRENT_WIRE_CONTRACT_ID },
+      });
+      const expect = {
+        ran: 1,
+        answered: [1, 1, "raised", "answered", "answered", "answered"],
+        stale: ["threw", 0],
+        threw: ["threw", "rejected"],
+      };
+      const page = await this.#landed(`${Transport.READS}/notes:copied`, {
+        [Transport.READ]: { kind: "open" },
+        [Transport.ARGS]: {},
+      });
+      for (const [where, answered] of [
+        ["hosted", Registry.value(await this.#registry.query("notes:copied", {}))],
+        ["in a page", valueField(page, "result") ?? null],
+      ] as const)
+        if (!equalValues(answered, expect))
+          this.#red(
+            "refused",
+            `copied ${where}, its nested calls' arguments and limits changed after the calls, answered ${JSON.stringify(answered, int64s)}, where plain Convex answers ${JSON.stringify(expect)}`,
+          );
+      const { _id: id } = this.#row(key);
+      const ran = Registry.value(await this.#registry.mutation("notes:copies", { id }));
+      const called = this.#row(key).label;
+      await this.#registry.drain(JOBS);
+      const scheduled = this.#row(key).label;
+      if (
+        !equalValues(ran, [1, 1, 0, "raised", "threw", "rejected"]) ||
+        called !== "called" ||
+        scheduled !== "scheduled"
+      )
+        this.#red(
+          "refused",
+          `copies read its argument, paged, read a mutation's stale option, raised its limits and threw from them ${JSON.stringify(ran)} and labelled its row ${JSON.stringify([called, scheduled])}, where plain Convex reads it once, pages one row, reads no such option, takes the limits its argument raised, throws as it reads them, rejects as it copies them and labels it ["called","scheduled"]`,
+        );
+      await this.#registry.mutation("notes:insert", { key: this.#key() });
+      for (const system of [false, true])
+        for (const shape of ["literal", "instance", "hidden"]) {
+          const paged = await this.#registry
+            .mutation("notes:copiesPaged", { id, system, shape })
+            .then(Registry.value, (error: unknown) => String(error));
+          await this.#registry.drain(JOBS);
+          if (paged !== 1)
+            this.#red(
+              "refused",
+              `copiesPaged's ${system ? "system " : ""}page, asked for one row by ${shape} options behind a nested call, held ${JSON.stringify(paged)}, not the one Convex reads as it is called`,
+            );
+        }
+      const device = new Called();
+      await device.run(async (ctx) => {
+        const { db, runQuery, scheduler, storage } = Called.surface(ctx);
+        const refused = await runQuery("notes:taken", { s: new Map() }).then(
+          () => false,
+          () => true,
+        );
+        if (!refused || device.drawn !== 0)
+          this.#red(
+            "refused",
+            `the device's nested call of a Map, which Convex refuses before the call, ${refused ? "refused" : "answered"} and drew ${device.drawn} seeds`,
+          );
+        const changed = { s: "called" };
+        const options = optioned("instance", { transactionLimits: { databaseQueries: 9 } });
+        const stored = optioned("hidden", { sha256: "called" });
+        const calls = [
+          runQuery("notes:taken", changed, options),
+          db.insert("notes", changed),
+          scheduler.runAfter(0, "notes:taken", changed),
+          storage.store(new Blob(["stored"]), stored),
+        ];
+        changed.s = "changed";
+        stored.sha256 = "changed";
+        options.transactionLimits.databaseQueries = 1;
+        options.transactionLimits = { databaseQueries: 1 };
+        await Promise.all(calls);
+      });
+      const taken = [
+        ...device.handed(Asked.nest, "args").slice(-1),
+        ...device.handed(Asked.nest, "transactionLimits").slice(-1),
+        ...device.handed(Asked.insert, "value"),
+        ...device.handed(Asked.schedule, "args"),
+        ...device.handed(Asked.fileStore, "sha256"),
+      ];
+      const own = [
+        { s: "called" },
+        { databaseQueries: 9 },
+        { s: "called" },
+        { s: "called" },
+        "called",
+      ];
+      if (JSON.stringify(taken) !== JSON.stringify(own))
+        this.#red(
+          "refused",
+          `the device's queued calls, whose arguments changed after them, took ${JSON.stringify(taken)}, not ${JSON.stringify(own)}`,
+        );
+      await device.run(async (ctx) => {
+        const { runQuery, runMutation } = Called.surface(ctx);
+        for (const run of [runQuery, runMutation]) {
+          const raising = new Raising("databaseQueries");
+          const raised = {
+            get s() {
+              raising.raise();
+              return "s";
+            },
+          };
+          await run("notes:taken", raised, raising.options);
+        }
+      });
+      const raised = device.handed(Asked.nest, "transactionLimits").slice(-2);
+      if (
+        JSON.stringify(raised) !== JSON.stringify([{ databaseQueries: 9 }, { databaseQueries: 9 }])
+      )
+        this.#red(
+          "refused",
+          `the device's nested query and mutation, whose argument raised the limits they were called with to 9, took ${JSON.stringify(raised)}`,
+        );
+      const threw: string[] = [];
+      await device.run(async (ctx) => {
+        const { runQuery, runMutation } = Called.surface(ctx);
+        for (const run of [runQuery, runMutation])
+          for (const each of unreadable)
+            threw.push(await ending(() => run("notes:taken", {}, each)));
+      });
+      if (threw.join() !== "threw,rejected,threw,rejected")
+        this.#red(
+          "refused",
+          `the device's nested query and mutation, whose limits then whose limit throws, ended ${threw.join()}, where Convex throws the first and rejects the second`,
+        );
+      let read = 0;
+      let touched = 0;
+      const options = {
+        get useStaleSnapshot() {
+          read += 1;
+          return 1;
+        },
+        get transactionLimits() {
+          touched += 1;
+          return {};
+        },
+      };
+      const touching = {
+        get s() {
+          touched += 1;
+          return "s";
+        },
+      };
+      await device.run(
+        async (ctx) => await Called.surface(ctx).runMutation("notes:taken", {}, options),
+      );
+      const stale = device.handed(Asked.nest, "useStaleSnapshot").at(-1);
+      if (read !== 0 || stale !== false)
+        this.#red(
+          "refused",
+          `the device's nested mutation read a stale option, a query's alone, ${read} times and was called with it ${JSON.stringify(stale)}`,
+        );
+      read = 0;
+      touched = 0;
+      const said = await device
+        .run(
+          async (ctx) => await Called.surface(ctx).runQuery("notes:taken", touching, options),
+          "query",
+        )
+        .then(() => "answered", String);
+      if (read !== 1 || touched !== 0 || !said.includes("only supported in mutations"))
+        this.#red(
+          "refused",
+          `the device's query, whose nested call asked a stale snapshot, read that option ${read} times, its limits and argument ${touched} times, and was told ${JSON.stringify(said)}, where Convex reads the option once, nothing after it, and refuses it`,
         );
     });
   }
