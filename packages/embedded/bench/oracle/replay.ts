@@ -1378,6 +1378,7 @@ export class Replay {
       try {
         await this.#guard(async () => {
           const key = this.#key();
+          const room = LIMITS.bytesWritten - STEPPED;
           this.#counter += 1;
           const ids = Array.from({ length: STEPPED_ROWS }, (_, at) => {
             const bits = new Uint8Array(16);
@@ -1390,7 +1391,7 @@ export class Replay {
             {
               ...this.#sent(
                 "heavy",
-                { key, room: LIMITS.bytesWritten - STEPPED, value: 0 },
+                { key, room, value: 0 },
                 this.#counter,
                 key,
                 false,
@@ -1401,10 +1402,20 @@ export class Replay {
               minted: ids.length,
             },
           ]);
-          const written = this.#store
-            .docs(this.#store.scoped(App.PARENTS))
-            .filter((doc) => doc.key === key).length;
-          if (written === 0) this.#fail("refused", `heavy ${key} applied, no row written`);
+          const plain = `${key}-plain`;
+          await this.#registry.mutation("notes:heavy", { key: plain, room, value: 0 });
+          const pins = (of: string): number[] =>
+            this.#store
+              .docs(this.#store.scoped(App.PARENTS))
+              .filter((doc) => doc.key === of)
+              .map((doc) => valueText(Registry.value(doc.pin ?? null)).length);
+          const [pushed, control] = [pins(key), pins(plain)];
+          const bytes = (each: number[]) => each.reduce((sum, pin) => sum + pin, 0);
+          if (pushed.length !== control.length || Math.abs(bytes(pushed) - bytes(control)) > MARGIN)
+            this.#fail(
+              "refused",
+              `heavy ${key} wrote ${pushed.length} rows of ${bytes(pushed)} bytes, plain Convex's run ${control.length} of ${bytes(control)}`,
+            );
         });
         return undefined;
       } catch (error) {
