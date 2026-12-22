@@ -136,7 +136,7 @@ fn named(open: &Open) -> BTreeMap<&str, u64> {
 }
 
 /// A world of one device, Alice's, signed in and settled, the socket keeping every frame it heard.
-fn alone(pack: &str, program: &str, dir: &Path) -> Result<World, String> {
+pub(super) fn alone(pack: &str, program: &str, dir: &Path) -> Result<World, String> {
     let mut world = World {
         socket: Socket::serving(program, "notes", 0)?,
         peers: Vec::new(),
@@ -293,7 +293,10 @@ fn retitle(world: &mut World, space: &Value, titles: &[(String, String)]) -> Res
 }
 
 /// A shared space of `n` top-level pages the deployment seeded: its id and its pages' rows.
-fn seeded(world: &mut World, n: usize) -> Result<(Value, Vec<serde_json::Value>), String> {
+pub(super) fn seeded(
+    world: &mut World,
+    n: usize,
+) -> Result<(Value, Vec<serde_json::Value>), String> {
     world.call(
         0,
         CallKind::Mutation,

@@ -34,6 +34,7 @@ pub(super) mod parked;
 pub(super) mod recovered;
 pub(super) mod reopened;
 pub(super) mod restored;
+pub(super) mod scrolled;
 pub(super) mod spaced;
 pub(super) mod stored;
 
