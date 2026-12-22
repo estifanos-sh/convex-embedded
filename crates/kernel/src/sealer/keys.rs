@@ -1232,8 +1232,7 @@ pub(crate) struct Keys {
     healing: BTreeMap<(String, String), (Digest, Digest)>,
     /// docs/spec/sync/keys.yaml, Recovery
     confirmed: Option<Digest>,
-    /// docs/spec/sync/keys.yaml, Hosted: the audiences whose find stands unrooted, the only ones
-    /// a retired row's audience can be.
+    /// docs/spec/sync/keys.yaml, Hosted
     unrooted_rows: BTreeSet<(String, String)>,
 }
 

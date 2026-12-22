@@ -2062,7 +2062,7 @@ impl Rooms {
         } else {
             self.excused(at, excuse, &then)
         };
-        let failure = match answer {
+        let (failure, threw) = match answer {
             CoreAnswer::Returned { value } => {
                 if let Expect::Refuses { rule, .. } = &expect {
                     self.failed.push((
@@ -2079,9 +2079,16 @@ impl Rooms {
             }
             CoreAnswer::Threw { failure } => (failure, true),
             CoreAnswer::Failed { failure } => (failure, false),
+            // A forwarded call its store's move left answers `left` and stays in the outbox, which
+            // its partition's next session sends (docs/spec/sync/auth/switch.yaml, PartitionedLane).
+            CoreAnswer::Left => {
+                if let Then::Reacted { comment: id } | Then::Visited { page: id } = then {
+                    *self.unrun.entry(id).or_default() += 1;
+                }
+                return Ok(None);
+            }
             _ => return Ok(None),
         };
-        let (failure, threw) = failure;
         let thrown = match &failure.data {
             Some(Value::Object(data)) => match data.get("code") {
                 Some(Value::String(code)) => Some(code.as_str()),
@@ -2432,7 +2439,7 @@ impl Rooms {
         peer.driven.drive(vec![CoreInput::Watch {
             watch,
             provider,
-            request: request(CallKind::Query, name, args),
+            request: stood(provider, request(CallKind::Query, name, args)),
             hosted: true,
         }])?;
         Ok(watch)
@@ -2463,19 +2470,22 @@ impl Rooms {
         peer.driven.drive(vec![CoreInput::Watch {
             watch,
             provider,
-            request: request(
-                CallKind::Query,
-                "comments:list",
-                &object(&[
-                    ("page", id),
-                    (
-                        "paginationOpts",
-                        object(&[
-                            ("numItems", Value::Float64(COMMENTS)),
-                            ("cursor", Value::Null),
-                        ]),
-                    ),
-                ]),
+            request: stood(
+                provider,
+                request(
+                    CallKind::Query,
+                    "comments:list",
+                    &object(&[
+                        ("page", id),
+                        (
+                            "paginationOpts",
+                            object(&[
+                                ("numItems", Value::Float64(COMMENTS)),
+                                ("cursor", Value::Null),
+                            ]),
+                        ),
+                    ]),
+                ),
             ),
             hosted: true,
         }])?;
@@ -2848,10 +2858,13 @@ impl Rooms {
                 peer.driven.drive(vec![CoreInput::Watch {
                     watch,
                     provider,
-                    request: request(
-                        CallKind::Query,
-                        "invites:get",
-                        &object(&[("token", token.clone())]),
+                    request: stood(
+                        provider,
+                        request(
+                            CallKind::Query,
+                            "invites:get",
+                            &object(&[("token", token.clone())]),
+                        ),
                     ),
                     hosted: true,
                 }])?;
@@ -2868,20 +2881,26 @@ impl Rooms {
                     CoreInput::Watch {
                         watch,
                         provider,
-                        request: request(
-                            CallKind::Query,
-                            "spaces:get",
-                            &object(&[("id", value.clone())]),
+                        request: stood(
+                            provider,
+                            request(
+                                CallKind::Query,
+                                "spaces:get",
+                                &object(&[("id", value.clone())]),
+                            ),
                         ),
                         hosted: true,
                     },
                     CoreInput::Watch {
                         watch: watch + 1,
                         provider,
-                        request: request(
-                            CallKind::Query,
-                            "members:list",
-                            &super::paginated(&[("space", value.clone())]),
+                        request: stood(
+                            provider,
+                            request(
+                                CallKind::Query,
+                                "members:list",
+                                &super::paginated(&[("space", value.clone())]),
+                            ),
                         ),
                         hosted: true,
                     },
@@ -2954,25 +2973,37 @@ impl Rooms {
             CoreInput::Watch {
                 watch: get,
                 provider,
-                request: request(CallKind::Query, "pages:get", &object(&[("id", id.clone())])),
+                request: stood(
+                    provider,
+                    request(CallKind::Query, "pages:get", &object(&[("id", id.clone())])),
+                ),
                 hosted: true,
             },
             CoreInput::Watch {
                 watch: blocks,
                 provider,
-                request: blocked(&id, &Value::Null, (&Value::Null, &Value::Null), rows),
+                request: stood(
+                    provider,
+                    blocked(&id, &Value::Null, (&Value::Null, &Value::Null), rows),
+                ),
                 hosted: true,
             },
             CoreInput::Watch {
                 watch: blocks + 1,
                 provider,
-                request: request(CallKind::Query, "spaces:get", &object(&[("id", space)])),
+                request: stood(
+                    provider,
+                    request(CallKind::Query, "spaces:get", &object(&[("id", space)])),
+                ),
                 hosted: true,
             },
             CoreInput::Watch {
                 watch: blocks + 2,
                 provider,
-                request: request(CallKind::Query, "rev:newest", &object(&[("id", id)])),
+                request: stood(
+                    provider,
+                    request(CallKind::Query, "rev:newest", &object(&[("id", id)])),
+                ),
                 hosted: true,
             },
         ])?;
@@ -3046,16 +3077,22 @@ impl Rooms {
             CoreInput::Watch {
                 watch,
                 provider,
-                request: request(CallKind::Query, "members:refused", &object(&at_space)),
+                request: stood(
+                    provider,
+                    request(CallKind::Query, "members:refused", &object(&at_space)),
+                ),
                 hosted: true,
             },
             CoreInput::Watch {
                 watch: watch + 1,
                 provider,
-                request: request(
-                    CallKind::Query,
-                    "members:list",
-                    &super::paginated(&at_space),
+                request: stood(
+                    provider,
+                    request(
+                        CallKind::Query,
+                        "members:list",
+                        &super::paginated(&at_space),
+                    ),
                 ),
                 hosted: true,
             },
@@ -3100,10 +3137,13 @@ impl Rooms {
             inputs.push(CoreInput::Watch {
                 watch,
                 provider,
-                request: request(
-                    CallKind::Query,
-                    "pages:trashed",
-                    &super::paginated(&[("space", space)]),
+                request: stood(
+                    provider,
+                    request(
+                        CallKind::Query,
+                        "pages:trashed",
+                        &super::paginated(&[("space", space)]),
+                    ),
                 ),
                 hosted: true,
             });
@@ -3130,10 +3170,13 @@ impl Rooms {
         inputs.push(CoreInput::Watch {
             watch,
             provider,
-            request: request(
-                CallKind::Query,
-                "pages:search",
-                &super::paginated(&[("space", space), ("query", Value::String(query.clone()))]),
+            request: stood(
+                provider,
+                request(
+                    CallKind::Query,
+                    "pages:search",
+                    &super::paginated(&[("space", space), ("query", Value::String(query.clone()))]),
+                ),
             ),
             hosted: true,
         });
@@ -3250,10 +3293,13 @@ impl Rooms {
         peer.driven.drive(vec![CoreInput::Watch {
             watch,
             provider,
-            request: request(
-                CallKind::Query,
-                "members:list",
-                &super::paginated(&[("space", space.clone())]),
+            request: stood(
+                provider,
+                request(
+                    CallKind::Query,
+                    "members:list",
+                    &super::paginated(&[("space", space.clone())]),
+                ),
             ),
             hosted: true,
         }])?;
@@ -3452,7 +3498,10 @@ impl Rooms {
                     peer.driven.drive(vec![CoreInput::Watch {
                         watch,
                         provider,
-                        request: blocked(&id, &parent, (&cursor, &Value::Null), rows),
+                        request: stood(
+                            provider,
+                            blocked(&id, &parent, (&cursor, &Value::Null), rows),
+                        ),
                         hosted: true,
                     }])?;
                     let Some(view) = self.pages[page].views[at].as_mut() else {
@@ -3532,7 +3581,10 @@ impl Rooms {
                 inputs.push(CoreInput::Watch {
                     watch: half,
                     provider: peer.provider,
-                    request: blocked(&id, &parent, (&bounds.0, &bounds.1), Some(rows)),
+                    request: stood(
+                        peer.provider,
+                        blocked(&id, &parent, (&bounds.0, &bounds.1), Some(rows)),
+                    ),
                     hosted: true,
                 });
                 view.bounds.insert(half, bounds);
@@ -3717,6 +3769,13 @@ impl Rooms {
     }
 
     /// Whether device `at`'s view of `page` shows the page.
+    /// Whether device `at`'s store stands in the account its second tab signed in to, another
+    /// than its device's: its own views are made as its device's provider, so they load until
+    /// that account is admitted again (docs/spec/runtime/kernel.yaml, Admitted).
+    fn ousted(&self, at: usize) -> bool {
+        matches!(self.tabs[at], Some((.., true)))
+    }
+
     fn shows(&self, at: usize, page: usize) -> bool {
         matches!(
             self.shown(at, page),
@@ -5717,7 +5776,7 @@ impl Rooms {
         let refused = self.world.socket.refused()?;
         let pages = self.world.socket.rows("pages")?;
         for at in 0..DEVICES {
-            if self.lock(at) != Lock::Open {
+            if self.lock(at) != Lock::Open || self.ousted(at) {
                 continue;
             }
             let seat = u64::from(self.world.peers.get(at).ok_or("no such device")?.session);
@@ -7012,7 +7071,10 @@ impl Rooms {
                 .iter()
                 .any(|row| row["key"].as_str() == Some(&made.key));
             // docs/spec/sync/auth/partitions.yaml, Unpushed
-            let parted = made.made.as_ref().is_some_and(|by| !self.own(by.by));
+            let parted = made
+                .made
+                .as_ref()
+                .is_some_and(|by| !self.own(by.by) || self.ousted(by.by));
             if !held && !parted && !self.gone(block) && !self.trashed(made.page) && !unsaved(made) {
                 self.failed.push((
                     "lost",
@@ -7058,6 +7120,7 @@ impl Rooms {
                     || parted.contains(&page)
                     || foreign
                     || self.removed[at].as_ref() == Some(&made.space)
+                    || self.ousted(at)
                 {
                     continue;
                 }
@@ -7327,7 +7390,7 @@ impl Rooms {
                     continue;
                 };
                 let made = &self.pages[page];
-                if made.bin != Bin::Out || made.space != self.space {
+                if made.bin != Bin::Out || made.space != self.space || self.ousted(at) {
                     continue;
                 }
                 let id = made.id.clone();
@@ -8313,4 +8376,13 @@ fn backup(path: &Path, restore: bool) -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+/// `request` made as `provider`, as a host makes a watch of its client's
+/// (docs/spec/runtime/kernel.yaml, Subscribed; docs/spec/queries/watches.yaml, Fan).
+fn stood(provider: u32, request: CallRequest) -> CallRequest {
+    CallRequest {
+        stand: Stand::Provider { provider },
+        ..request
+    }
 }
