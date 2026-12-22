@@ -29,6 +29,7 @@ import { EntropyStream, withEntropy } from "../../src/lib/entropy";
 import { EmbeddedInvariantError } from "../../src/lib/error";
 import { Limit } from "../../src/lib/limit";
 import { LIMITS } from "../../src/lib/limits";
+import { ROWS } from "./appending";
 import { Minted } from "../../src/lib/minted";
 import { Partition } from "../../src/lib/partition";
 import { record } from "../../src/lib/record";
@@ -1484,12 +1485,25 @@ export class Replay {
               `a resend carrying the root of ${crowded} beside its \`Add\`s and its \`Key\` rooted it: ${besides}`,
             );
           const alone = await send(crowding, [{ entries: [rootEntry] }]);
+          // crates/kernel/src/sealer/keys/owed.rs, `cut` and `paged`: the device's page sizes.
+          const adds = chained.slice(1);
+          const keyed = wraps.length - Math.min(wraps.length, ROWS.key - 1);
+          const calls: Record<string, unknown>[] = [];
+          for (let at = 0; at < adds.length; at += ROWS.add)
+            calls.push({ root, entries: adds.slice(at, at + ROWS.add), wraps: [], senders: [] });
+          for (let at = 0; at < keyed; at += ROWS.wrap)
+            calls.push({
+              root,
+              entries: [],
+              wraps: wraps.slice(at, Math.min(keyed, at + ROWS.wrap)),
+              senders: [],
+              stage,
+            });
+          calls.push({ root, entries: [keyEntry], wraps: wraps.slice(keyed), senders: [], stage });
+          if (calls.length !== 4)
+            this.#fail("threw", `the device cuts ${crowded}'s trailing calls into ${calls.length}`);
           const trailed: string[] = [];
-          for (const call of [
-            { root, entries: chained.slice(1), wraps: [], senders: [] },
-            { root, entries: [], wraps, senders: [], stage },
-            { root, entries: [keyEntry], wraps: [], senders: [], stage },
-          ])
+          for (const call of calls)
             trailed.push(
               await this.#registry.mutation(App.APPEND, call).then(
                 () => "appended",
