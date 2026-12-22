@@ -93,6 +93,10 @@
 //!   images carried and no call left waiting (`Parked`). Alone as `parked`.
 //! - F69: `n` and `10n` calls each scheduling a job its device then canceled or ran, then emptied:
 //!   no job replayed in another state than it ended in (`Replay`). Alone as `scheduled`.
+//! - F70: `n` and `10n` queued calls, then a call waiting at its barrier behind them, then a
+//!   rotation, then emptied; and a parked call, then `n` and `10n` calls, then its run, then
+//!   emptied: no queued call replayed behind the waiting or parked one (`Named`, `Parked`). Alone
+//!   as `placed`; red, not yet in the full run.
 //! - `corrupt`: a store found corrupt serves again after one emptied open, and one whose outbox
 //!   is of another format opens emptied with nothing replayed (`Frozen`; `corrupt.rs`).
 //! - `packed` (F51): `n` and `10n` batches of growing size, from empty to past a block's bound,
@@ -106,12 +110,12 @@ use super::store::{
     cut_held as probe_cut_held, cut_sent as probe_cut_sent, doubled as probe_doubled,
     doubled_full as probe_doubled_full, elsewhere as probe_elsewhere, emptied as probe_emptied,
     expired as probe_expired, expired_rot as probe_expired_rot, faulted as probe_faulted,
-    filed as probe_filed, foreign as probe_foreign, parked as probe_parked,
-    reforwarded as probe_reforwarded, relocated as probe_relocated, retyping as probe_retyping,
-    revived as probe_revived, rotted as probe_rotted, scheduled as probe_scheduled,
-    stranded as probe_stranded, uncarried as probe_uncarried, unheaded as probe_unheaded,
-    unkept as probe_unkept, unpaid as probe_unpaid, unwritten as probe_unwritten,
-    wiped as probe_wiped,
+    filed as probe_filed, foreign as probe_foreign, overtaken as probe_overtaken,
+    parked as probe_parked, reforwarded as probe_reforwarded, relocated as probe_relocated,
+    retyping as probe_retyping, revived as probe_revived, rotated as probe_rotated,
+    rotted as probe_rotted, scheduled as probe_scheduled, stranded as probe_stranded,
+    uncarried as probe_uncarried, unheaded as probe_unheaded, unkept as probe_unkept,
+    unpaid as probe_unpaid, unwritten as probe_unwritten, wiped as probe_wiped,
 };
 
 /// docs/spec/sync/pages.yaml, Rejected
@@ -1733,6 +1737,27 @@ fn scheduled(n: usize) -> Result<bool, String> {
     Ok(pass)
 }
 
+/// docs/spec/storage/outbox.md, Named, Parked
+fn placed(n: usize) -> Result<bool, String> {
+    let dir = std::env::temp_dir().join("device-harness");
+    let fail = |error: storage::StorageError| error.to_string();
+    Ok(super::none(
+        "F70",
+        "outbox calls rotated to a fresh writer, replayed behind a call waiting at their barrier",
+        "calls",
+        n as u64,
+        probe_rotated(&dir, n).map_err(fail)?,
+        probe_rotated(&dir, 10 * n).map_err(fail)?,
+    ) & super::none(
+        "F70",
+        "outbox a parked call run after calls made since, then emptied: calls replayed behind it",
+        "calls",
+        n as u64,
+        probe_overtaken(&dir, n).map_err(fail)?,
+        probe_overtaken(&dir, 10 * n).map_err(fail)?,
+    ))
+}
+
 fn uncarried(n: usize) -> Result<bool, String> {
     let dir = std::env::temp_dir().join("device-harness");
     let fail = |error: storage::StorageError| error.to_string();
@@ -2330,6 +2355,7 @@ pub fn run(args: &[String]) -> ExitCode {
         Some("elsewhere") => Some(elsewhere(10)),
         Some("parked") => Some(parked(10)),
         Some("scheduled") => Some(scheduled(10)),
+        Some("placed") => Some(placed(10)),
         Some("doubled") => Some(doubled(1)),
         Some("relocated") => Some(relocated(10)),
         Some("faulted") => Some(faulted(3)),

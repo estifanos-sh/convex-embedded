@@ -130,6 +130,74 @@ pub fn scheduled(dir: &Path, n: usize, ended: Ended) -> Result<u64, StorageError
     Ok(other)
 }
 
+/// docs/spec/storage/outbox.md, Named, Parked: a call waits parked, `n` mutations commit after it,
+/// then it runs; the store emptied. The queued calls its replay puts after the parked one, which
+/// ran after them.
+pub fn overtaken(dir: &Path, n: usize) -> Result<u64, StorageError> {
+    let (path, store, _) = unanswered(dir, &format!("scale-overtaken-{n}"), 0)?;
+    let args = Value::Object(Object::new());
+    store.outbox().wait(
+        "parked",
+        ("notes:put", &args),
+        &storage::Outcome::Parked(None),
+    )?;
+    for at in 0..n {
+        put(&store, &format!("held{at}"), at)?;
+    }
+    super::notes::pushed(&store, "parked", n, false, true)?;
+    store.close()?;
+    drop(store);
+    let store = reopen(&path, true)?;
+    store.migration().prepare(&notes())?;
+    let replays = store.outbox().carry(&[])?.replays;
+    store.close()?;
+    let at = replays
+        .iter()
+        .position(|call| call.id == "parked")
+        .unwrap_or(replays.len());
+    Ok(replays[at..]
+        .iter()
+        .filter(|call| call.id.starts_with("held"))
+        .count() as u64)
+}
+
+/// docs/spec/storage/outbox.md, Named: `n` queued mutations, then one the
+/// deployment decides waiting at its barrier behind them, then a rotation to a fresh writer; the
+/// store emptied. The queued calls its replay puts after the waiting one, past its barrier.
+pub fn rotated(dir: &Path, n: usize) -> Result<u64, StorageError> {
+    let (path, store, _) = unanswered(dir, &format!("scale-rotated-{n}"), n)?;
+    let args = Value::Object(Object::new());
+    let barrier = store.remote().envelope().span()?.1;
+    store.outbox().forward(
+        ("forwarded", None),
+        ("notes:put", &args),
+        &storage::Forward {
+            replica: storage::Replica {
+                id: [7; 16],
+                key: None,
+            },
+            receipt: None,
+        },
+        storage::Forwarded { barrier },
+    )?;
+    store.replica().rotate(None)?;
+    store.close()?;
+    drop(store);
+    let store = reopen(&path, true)?;
+    store.migration().prepare(&notes())?;
+    let replays = store.outbox().carry(&[])?.replays;
+    let at = replays
+        .iter()
+        .position(|call| call.id == "forwarded")
+        .unwrap_or(replays.len());
+    let behind = replays[at..]
+        .iter()
+        .filter(|call| call.id.starts_with("held"))
+        .count() as u64;
+    store.close()?;
+    Ok(behind)
+}
+
 /// docs/spec/mutations/scheduler.yaml, Retention, Ended: `n` queued mutations each scheduling one
 /// job its device then cancels; a week passes and the jobs expire; each call settles, `applied`
 /// or refused, or waits; the store emptied. The settlements that failed, and the jobs the emptying brought
