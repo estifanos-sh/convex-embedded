@@ -331,31 +331,7 @@ impl Bench {
         root: [u8; 32],
         verified: bool,
     ) -> Result<(), String> {
-        let name = (audience.0.to_owned(), audience.1.to_owned());
-        self.keys.users.insert(user.to_owned(), Some(vec![root]));
-        self.keys.pin();
-        let member = self
-            .keys
-            .member(user, verified)
-            .ok_or("a member account held")?;
-        let id = self
-            .keys
-            .audiences
-            .get(&name)
-            .and_then(|held| held.ring.log.as_ref())
-            .and_then(Log::key)
-            .map(|(id, _)| *id)
-            .ok_or("an audience held")?;
-        self.keys
-            .join(
-                &mut self.entropy,
-                &name,
-                (member, false),
-                (Some(&id), Vec::new()),
-                None,
-            )
-            .map_err(|error| error.to_string())?;
-        Ok(())
+        self.joined(audience, user, root, (verified, false))
     }
 
     /// docs/spec/sync/keys.yaml, Sealer
@@ -365,13 +341,25 @@ impl Bench {
         user: &str,
         root: [u8; 32],
     ) -> Result<(), String> {
+        self.joined(audience, user, root, (true, true))
+    }
+
+    /// docs/spec/sync/keys.yaml, Sealer
+    fn joined(
+        &mut self,
+        audience: (&str, &str),
+        user: &str,
+        root: [u8; 32],
+        (verified, sealer): (bool, bool),
+    ) -> Result<(), String> {
         let name = (audience.0.to_owned(), audience.1.to_owned());
         self.keys.users.insert(user.to_owned(), Some(vec![root]));
         self.keys.pin();
-        let member = self
-            .keys
-            .member(user, true)
-            .ok_or("a sealer account this account pinned")?;
+        let member = self.keys.member(user, verified).ok_or(if sealer {
+            "a sealer account this account pinned"
+        } else {
+            "a member account held"
+        })?;
         let id = self
             .keys
             .audiences
@@ -384,7 +372,7 @@ impl Bench {
             .join(
                 &mut self.entropy,
                 &name,
-                (member, true),
+                (member, sealer),
                 (Some(&id), Vec::new()),
                 None,
             )

@@ -51,28 +51,12 @@ impl Bench {
         let mut outbox = Outbox::default();
         outbox.sealer = Sealer::new(Some(schema));
         let log = logs.pop().unwrap_or_default();
-        let tables = outbox.sealer.tables(&audience.0);
-        let rule = outbox.sealer.rule(
-            &audience,
-            Box::new(|_: &remote::link::room::Resolve<'_>, _: &str, id: &str| {
-                Ok(Some(id.to_owned()))
-            }),
+        let seated = seat(
+            &outbox.sealer,
+            (audience, root, me, members),
+            (Vec::new(), log, Vec::new()),
+            (logs, read),
         );
-        let seated = Seated {
-            scope: Scope::Audience { audience },
-            root,
-            me,
-            members,
-            users: BTreeMap::new(),
-            withheld: Vec::new(),
-            removed: Vec::new(),
-            log,
-            before: logs,
-            read,
-            deleted: Vec::new(),
-            tables,
-            rule,
-        };
         let moved = crate::broken::stepped(store, |step| {
             rooms.stand((store, step), vec![seated], Some((key, secret)), false)
         })?;
@@ -134,28 +118,12 @@ impl Bench {
         (key, secret): (&[u8; 32], &[u8; 32]),
         (removed, log, withheld): (Vec<Digest>, Vec<(Digest, Era)>, Vec<u32>),
     ) -> Result<(), StorageError> {
-        let tables = self.outbox.sealer.tables(&audience.0);
-        let rule = self.outbox.sealer.rule(
-            &audience,
-            Box::new(|_: &remote::link::room::Resolve<'_>, _: &str, id: &str| {
-                Ok(Some(id.to_owned()))
-            }),
+        let seated = seat(
+            &self.outbox.sealer,
+            (audience, root, me, members),
+            (removed, log, withheld),
+            (Vec::new(), false),
         );
-        let seated = Seated {
-            scope: Scope::Audience { audience },
-            root,
-            me,
-            members,
-            users: BTreeMap::new(),
-            withheld,
-            removed,
-            log,
-            before: Vec::new(),
-            read: false,
-            deleted: Vec::new(),
-            tables,
-            rule,
-        };
         let moved = crate::broken::stepped(store, |step| {
             self.rooms.stand(
                 (store, step),
@@ -563,4 +531,34 @@ fn undecoded(refusal: &value::Refusal) -> StorageError {
 #[inline(never)]
 fn rolled() -> StorageError {
     StorageError::Invariant("a commit rolled back as the bench asked".to_owned())
+}
+
+/// docs/spec/sync/peers.yaml, Room
+#[cfg(feature = "counters")]
+fn seat(
+    sealer: &Sealer,
+    (audience, root, me, members): ((String, String), Digest, Author, Vec<Member>),
+    (removed, log, withheld): (Vec<Digest>, Vec<(Digest, Era)>, Vec<u32>),
+    (before, read): (Vec<Vec<(Digest, Era)>>, bool),
+) -> Seated {
+    let tables = sealer.tables(&audience.0);
+    let rule = sealer.rule(
+        &audience,
+        Box::new(|_: &remote::link::room::Resolve<'_>, _: &str, id: &str| Ok(Some(id.to_owned()))),
+    );
+    Seated {
+        scope: Scope::Audience { audience },
+        root,
+        me,
+        members,
+        users: BTreeMap::new(),
+        withheld,
+        removed,
+        log,
+        before,
+        read,
+        deleted: Vec::new(),
+        tables,
+        rule,
+    }
 }
