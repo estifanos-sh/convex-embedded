@@ -1,3 +1,4 @@
+import { paged } from "../runtime/context/values";
 import type { Serial } from "../../../../docs/spec/mutations/nested.yaml";
 import type { Hold } from "../../../../docs/spec/fields/log.yaml";
 
@@ -45,13 +46,18 @@ export class Turn {
         const held: unknown = Reflect.get(target, key, target);
         if (typeof held !== "function") return held;
         return (...args: unknown[]) => {
-          if (READS.has(key))
-            return this.after(async () => await Reflect.apply(held, target, args));
+          if (READS.has(key)) return this.#read(key, held, target, args);
           const next: unknown = Reflect.apply(held, target, args);
           return typeof next === "object" && next !== null ? this.through(next) : next;
         };
       },
     });
+  }
+
+  /** {@link Serial} */
+  async #read(key: PropertyKey, read: Function, target: object, args: unknown[]): Promise<unknown> {
+    const taken = key === "paginate" ? args.map(paged) : args;
+    return await this.after(async () => await Reflect.apply(read, target, taken));
   }
 
   /** {@link Serial} */

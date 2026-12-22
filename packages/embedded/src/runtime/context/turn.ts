@@ -1,3 +1,4 @@
+import { Value } from "../../client/value";
 import type { Handouts } from "./handouts";
 import type { Port } from "./port";
 import type { Serial } from "../../../../../docs/spec/mutations/nested.yaml";
@@ -32,11 +33,11 @@ export class Turn implements Port {
   }
 
   read(op: number, argument: unknown): Promise<unknown> {
-    return this.after(() => this.port.read(op, argument));
+    return this.after(argument, (taken) => this.port.read(op, taken));
   }
 
   write(op: number, argument: unknown): Promise<unknown> {
-    return this.after(() => this.port.write(op, argument));
+    return this.after(argument, (taken) => this.port.write(op, taken));
   }
 
   sync(op: number, argument: unknown): unknown {
@@ -44,7 +45,7 @@ export class Turn implements Port {
   }
 
   effect(op: number, argument: unknown): Promise<unknown> {
-    return this.after(() => this.port.effect(op, argument));
+    return this.after(argument, (taken) => this.port.effect(op, taken));
   }
 
   private readonly settled = (): undefined => {
@@ -52,7 +53,10 @@ export class Turn implements Port {
     return undefined;
   };
 
-  private after<T>(work: () => Promise<T>): Promise<T> {
-    return this.queued === 0 ? work() : this.queue(work);
+  /** {@link Serial} */
+  private after<T>(argument: unknown, work: (taken: unknown) => Promise<T>): Promise<T> {
+    if (this.queued === 0) return work(argument);
+    const taken = Value.clone(argument);
+    return this.queue(() => work(taken));
   }
 }

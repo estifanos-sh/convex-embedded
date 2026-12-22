@@ -1,5 +1,10 @@
+import type { PaginationOptions } from "convex/server";
 import { convexToJson, type Value } from "convex/values";
-import type { Checked } from "../../../../../docs/spec/runtime/shim.yaml";
+import { Value as Values } from "../../client/value";
+import { record } from "../../lib/record";
+import type { Serial } from "../../../../../docs/spec/mutations/nested.yaml";
+import type { Stale } from "../../../../../docs/spec/runtime/meta.yaml";
+import type { Checked, Surfaced } from "../../../../../docs/spec/runtime/shim.yaml";
 
 /** {@link Checked} */
 interface Walk {
@@ -25,6 +30,56 @@ export function checked<T>(value: unknown, write: () => T): T {
   } catch (error) {
     throw refusal(value) ?? error;
   }
+}
+
+/** {@link Surfaced} */
+export function argsOf(args: unknown): Record<string, unknown> {
+  if (args === undefined) return {};
+  const fields = record(args);
+  if (
+    fields === undefined ||
+    (Object.getPrototypeOf(args) !== Object.prototype && Object.getPrototypeOf(args) !== null)
+  ) {
+    throw new Error(
+      `The arguments to a Convex function must be an object. Received: ${String(args)}`,
+    );
+  }
+  return fields;
+}
+
+/** {@link Serial} */
+export function called(args: unknown): Record<string, unknown> {
+  const taken = Values.clone(argsOf(args));
+  VALUES.check(taken);
+  return taken;
+}
+
+/** {@link Stale} */
+export function staled(
+  kind: "query" | "mutation",
+  options: { readonly useStaleSnapshot?: boolean } | undefined,
+): boolean {
+  const stale = Boolean(options?.useStaleSnapshot);
+  if (stale && kind === "query")
+    throw new Error("`useStaleSnapshot` is only supported in mutations, not queries.");
+  return stale;
+}
+
+/** {@link Serial} */
+export function limited<Limits extends object>(
+  limits: Limits | undefined,
+): { transactionLimits?: Limits } {
+  return limits ? { transactionLimits: { ...limits } } : {};
+}
+
+/** {@link Serial} */
+export function paged(options: PaginationOptions): PaginationOptions;
+export function paged(options: unknown): unknown;
+export function paged(options: unknown): unknown {
+  const fields = record(options);
+  if (fields === undefined) return options;
+  const { numItems, cursor, endCursor, maximumRowsRead, maximumBytesRead } = fields;
+  return { numItems, cursor, endCursor, maximumRowsRead, maximumBytesRead };
 }
 
 /** {@link Checked} */

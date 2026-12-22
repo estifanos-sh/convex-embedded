@@ -400,7 +400,7 @@ export class Run {
             ),
           ),
       },
-      runQuery: queryCall(this.#evaluation, (reference, args, options, drawn) => {
+      runQuery: queryCall("mutation", this.#evaluation, (reference, args, options, drawn) => {
         if (installedPath(reference) !== undefined)
           return this.#embedded(reference, () => ctx.runQuery(reference, args, options));
         const reads =
@@ -421,25 +421,40 @@ export class Run {
         return this.#nested(reference, args, options?.transactionLimits);
       }),
       scheduler: {
-        runAfter: (delay, reference, ...args) =>
-          this.schedules.noted(turn.after(() => ctx.scheduler.runAfter(delay, reference, ...args))),
-        runAt: (at, reference, ...args) =>
-          this.schedules.noted(turn.after(() => ctx.scheduler.runAt(at, reference, ...args))),
+        runAfter: async (delay, reference, ...args) => {
+          const taken = Value.clone(args);
+          return await this.schedules.noted(
+            turn.after(() => ctx.scheduler.runAfter(delay, reference, ...taken)),
+          );
+        },
+        runAt: async (at, reference, ...args) => {
+          const when = at instanceof Date ? at.getTime() : at;
+          const taken = Value.clone(args);
+          return await this.schedules.noted(
+            turn.after(() => ctx.scheduler.runAt(when, reference, ...taken)),
+          );
+        },
         cancel: (id) => {
           this.#removed += 1;
           return turn.after(() => ctx.scheduler.cancel(id));
         },
       },
-      open: (inputs: unknown, compute?: unknown) =>
-        turn.after(() => this.opens.open(inputs, compute)),
+      open: async (inputs: unknown, compute?: unknown) => {
+        const taken = Value.clone(inputs);
+        return await turn.after(() => this.opens.open(taken, compute));
+      },
       storage: {
         generateUploadUrl: () =>
           this.uploads.noted(turn.after(() => ctx.storage.generateUploadUrl())),
         getUrl: (id: GenericId<"_storage">) => turn.after(() => ctx.storage.getUrl(id)),
         getMetadata: (id: GenericId<"_storage">) => turn.after(() => ctx.storage.getMetadata(id)),
         get: (id: GenericId<"_storage">) => turn.after(() => ctx.storage.get(id)),
-        store: (blob: Blob, options?: { sha256?: string }) =>
-          turn.after(() => this.files.store(blob, options)),
+        store: async (blob: Blob, options?: { sha256?: string }) => {
+          const sha256 = options?.sha256;
+          return await turn.after(() =>
+            this.files.store(blob, sha256 === undefined ? undefined : { sha256 }),
+          );
+        },
         delete: (id: GenericId<"_storage">) => {
           this.#removed += 1;
           return turn.after(async () => {

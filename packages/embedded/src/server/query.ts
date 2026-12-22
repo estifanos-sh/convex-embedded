@@ -31,6 +31,7 @@ import {
 
 import { Value } from "../client/value";
 import type { Readings } from "./readings";
+import { called as given, limited, staled } from "../runtime/context/values";
 import { answeredValidator, type Answered, type Ask } from "./answer";
 import type { QueryTransport } from "./queried";
 import { type Keyring } from "./bounds";
@@ -272,6 +273,7 @@ export class QueryRun {
         getMetadata: (id: GenericId<"_storage">) => turn.after(() => ctx.storage.getMetadata(id)),
       },
       runQuery: queryCall(
+        "query",
         evaluation,
         replicatedRunQuery(
           installation,
@@ -353,8 +355,9 @@ type Reference<Kind extends "query" | "mutation"> = FunctionReference<Kind, "pub
 
 type Called = { transactionLimits?: TransactionLimits | undefined; useStaleSnapshot?: boolean };
 
-/** {@link Random} */
+/** {@link Random}, {@link Serial} */
 export function queryCall<DataModel extends GenericDataModel>(
+  kind: "query" | "mutation",
   evaluation: Evaluation | undefined,
   call: (
     reference: Reference<"query">,
@@ -363,20 +366,32 @@ export function queryCall<DataModel extends GenericDataModel>(
     drawn: Draw | undefined,
   ) => Promise<unknown>,
 ): GenericQueryCtx<DataModel>["runQuery"] {
+  const sent = async (
+    reference: Reference<"query">,
+    args: Record<string, unknown> | undefined,
+    limits: Called["transactionLimits"],
+    stale: boolean,
+  ) => {
+    const taken = given(args);
+    return await call(
+      reference,
+      taken,
+      { ...(stale ? { useStaleSnapshot: true } : {}), ...limited(limits) },
+      applicationName(reference) === undefined ? undefined : evaluation?.draw(),
+    );
+  };
   const called = (
     reference: Reference<"query">,
     args?: Record<string, unknown>,
     options?: Called,
-  ) =>
-    call(
-      reference,
-      args ?? {},
-      options,
-      applicationName(reference) === undefined ? undefined : evaluation?.draw(),
-    );
+  ) => {
+    const stale = staled(kind, options);
+    return sent(reference, args, options?.transactionLimits, stale);
+  };
   return called as GenericQueryCtx<DataModel>["runQuery"];
 }
 
+/** {@link Serial} */
 export function mutationCall<DataModel extends GenericDataModel>(
   call: (
     reference: Reference<"mutation">,
@@ -384,11 +399,19 @@ export function mutationCall<DataModel extends GenericDataModel>(
     options?: { transactionLimits?: Limits | undefined },
   ) => Promise<unknown>,
 ): GenericMutationCtx<DataModel>["runMutation"] {
+  const sent = async (
+    reference: Reference<"mutation">,
+    args: Record<string, unknown> | undefined,
+    limits: Limits | undefined,
+  ) => {
+    const taken = given(args);
+    return await call(reference, taken, limited(limits));
+  };
   const called = (
     reference: Reference<"mutation">,
     args?: Record<string, unknown>,
     options?: { transactionLimits?: Limits | undefined },
-  ) => call(reference, args ?? {}, options);
+  ) => sent(reference, args, options?.transactionLimits);
   return called as GenericMutationCtx<DataModel>["runMutation"];
 }
 
@@ -549,7 +572,7 @@ export function replicatedRunQuery(
     options: Called,
     drawn: Draw | undefined,
   ) => Promise<unknown>,
-): Parameters<typeof queryCall>[1] {
+): Parameters<typeof queryCall>[2] {
   return async (reference, args, options = {}, drawn) => {
     const component = componentPath(reference);
     if (component !== undefined) {

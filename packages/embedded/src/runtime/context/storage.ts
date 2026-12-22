@@ -87,7 +87,8 @@ export class StorageWriter extends Storage {
         "store() expects a Blob. If you are trying to store a Request, `await request.blob()` will give you the correct input.",
       );
     }
-    return { bytes: await blob.arrayBuffer(), contentType: blob.type, sha256: options?.sha256 };
+    const sha256 = options?.sha256;
+    return { bytes: await blob.arrayBuffer(), contentType: blob.type, sha256 };
   }
 
   /** {@link Fetched} */

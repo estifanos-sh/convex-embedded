@@ -1,5 +1,5 @@
 import { required } from "./expression";
-import { checked } from "./values";
+import { called } from "./values";
 import { Effect, Op, type Port } from "./port";
 import type { Checked, Surfaced } from "../../../../../docs/spec/runtime/shim.yaml";
 
@@ -27,9 +27,12 @@ export class Scheduler {
     if (typeof delayMs !== "number") throw new Error("`delayMs` must be a number");
     if (!Number.isFinite(delayMs)) throw new Error("`delayMs` must be a finite number");
     if (delayMs < 0) throw new Error("`delayMs` must be non-negative");
-    const parsed = argsOf(args);
-    const job = { ...address(reference), ts: (Date.now() + delayMs) / 1000, args: parsed };
-    return await this.schedule(job);
+    const given = called(args);
+    return await this.schedule({
+      ...address(reference),
+      ts: (Date.now() + delayMs) / 1000,
+      args: given,
+    });
   }
 
   async runAt(when: unknown, reference: unknown, args?: unknown): Promise<unknown> {
@@ -37,7 +40,8 @@ export class Scheduler {
     if (when instanceof Date) ts = when.valueOf() / 1000;
     else if (typeof when === "number") ts = when / 1000;
     else throw new Error("The invoke time must a Date or a timestamp");
-    return await this.schedule({ ...address(reference), ts, args: argsOf(args) });
+    const given = called(args);
+    return await this.schedule({ ...address(reference), ts, args: given });
   }
 
   async cancel(id: unknown): Promise<void> {
@@ -48,9 +52,9 @@ export class Scheduler {
 
   /** {@link Checked} */
   private async schedule(job: { ts: number; args: unknown }): Promise<unknown> {
-    return await checked(job.args, () =>
-      this.action ? this.port.effect(Effect.schedule, job) : this.port.write(Op.schedule, job),
-    );
+    return await (this.action
+      ? this.port.effect(Effect.schedule, job)
+      : this.port.write(Op.schedule, job));
   }
 }
 
@@ -71,20 +75,4 @@ export function address(reference: unknown): Record<string, unknown> {
     if (path !== undefined && path !== null) return { reference: path };
   }
   throw new Error(`${String(reference)} is not a functionReference`);
-}
-
-/** {@link Surfaced} */
-export function argsOf(args: unknown): unknown {
-  if (args === undefined) return {};
-  if (
-    typeof args !== "object" ||
-    args === null ||
-    Array.isArray(args) ||
-    (Object.getPrototypeOf(args) !== Object.prototype && Object.getPrototypeOf(args) !== null)
-  ) {
-    throw new Error(
-      `The arguments to a Convex function must be an object. Received: ${String(args)}`,
-    );
-  }
-  return args;
 }

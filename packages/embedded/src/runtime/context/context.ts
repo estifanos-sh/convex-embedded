@@ -5,10 +5,10 @@ import { Database, Writer } from "./database";
 import { required, VectorFilterBuilder } from "./expression";
 import type { Handouts } from "./handouts";
 import { Effect, Op, type Port } from "./port";
-import { address, argsOf, Scheduler } from "./scheduler";
+import { address, Scheduler } from "./scheduler";
 import { ActionStorage, Storage, StorageWriter } from "./storage";
 import { Turn } from "./turn";
-import { decodeValue } from "./values";
+import { argsOf, called, decodeValue, limited, staled } from "./values";
 import type { Random, Serial } from "../../../../../docs/spec/mutations/nested.yaml";
 import type { Principal } from "../../../../../docs/spec/sync/auth/partitions.yaml";
 import type { Nested, Surfaced } from "../../../../../docs/spec/runtime/shim.yaml";
@@ -20,7 +20,7 @@ type Visibility = "public" | "internal";
 
 /** {@link Nested} */
 interface NestedOptions {
-  transactionLimits?: unknown;
+  transactionLimits?: object;
   useStaleSnapshot?: boolean;
 }
 
@@ -112,20 +112,17 @@ export class Context {
       };
     }
     const turn = new Turn(this.port, depth, handouts);
-    const runQuery: Call = (reference, args, options) =>
-      this.nested(turn, "query", reference, args, options);
+    const runQuery: Call = (reference, args, options) => {
+      const stale = staled(kind, options);
+      return this.nested(turn, "query", reference, args, options?.transactionLimits, stale);
+    };
     if (kind === "query") {
       return {
         db: new Database(turn, false).surface(),
         auth,
         storage: new Storage(turn).surface(),
         meta: meta(turn, kind, visibility),
-        runQuery: (reference: unknown, args?: unknown, options?: NestedOptions) => {
-          if (options?.useStaleSnapshot === true) {
-            throw new Error("`useStaleSnapshot` is only supported in mutations, not queries.");
-          }
-          return runQuery(reference, args, options);
-        },
+        runQuery,
       };
     }
     const surface = {
@@ -136,7 +133,7 @@ export class Context {
       meta: meta(turn, kind, visibility),
       runQuery,
       runMutation: (reference: unknown, args?: unknown, options?: NestedOptions) =>
-        this.nested(turn, "mutation", reference, args, options),
+        this.nested(turn, "mutation", reference, args, options?.transactionLimits, false),
     };
     return Object.defineProperty(surface, "open", {
       value: async (inputs: unknown, compute: unknown) => await open(turn, inputs, compute),
@@ -150,13 +147,16 @@ export class Context {
     kind: Kind,
     reference: unknown,
     args: unknown,
-    options: NestedOptions | undefined,
+    limits: object | undefined,
+    stale: boolean,
   ): Promise<unknown> {
     let where: Record<string, unknown>;
-    let checked: unknown;
+    let given: Record<string, unknown>;
+    let options: NestedOptions;
     try {
+      given = called(args);
       where = address(reference);
-      checked = argsOf(args);
+      options = { useStaleSnapshot: stale, ...limited(limits) };
     } catch (error) {
       return Promise.reject(error);
     }
@@ -164,7 +164,7 @@ export class Context {
       "name" in where ? new DataView(this.random.bytes(4)).getUint32(0, true) : undefined;
     const depth = turn.depth + 1;
     return turn.queue(
-      async () => await this.begun(kind, where, checked, options, seed, depth, turn.handouts),
+      async () => await this.begun(kind, where, given, options, seed, depth, turn.handouts),
     );
   }
 
@@ -173,7 +173,7 @@ export class Context {
     kind: Kind,
     where: Record<string, unknown>,
     args: unknown,
-    options: NestedOptions | undefined,
+    options: NestedOptions,
     seed: number | undefined,
     depth: number,
     handouts: Handouts | undefined,
@@ -191,7 +191,7 @@ export class Context {
     kind: Kind,
     where: Record<string, unknown>,
     args: unknown,
-    options: NestedOptions | undefined,
+    options: NestedOptions,
     depth: number,
     handouts: Handouts | undefined,
   ): Promise<unknown> {
@@ -199,8 +199,8 @@ export class Context {
       kind,
       ...where,
       args,
-      useStaleSnapshot: options?.useStaleSnapshot === true,
-      ...(options?.transactionLimits === undefined
+      useStaleSnapshot: options.useStaleSnapshot === true,
+      ...(options.transactionLimits === undefined
         ? {}
         : { transactionLimits: options.transactionLimits }),
     });
@@ -236,7 +236,7 @@ export class Context {
       "query",
       { reference: `${EMBEDDED}/get` },
       restore,
-      undefined,
+      {},
       depth,
       handouts,
     );
@@ -244,14 +244,7 @@ export class Context {
     const rowId: unknown = Reflect.get(Object(restore), "rowId");
     const retain = this.port.sync(Op.revision, { step: "held", table, rowId, held });
     if (retain !== null)
-      await this.call(
-        "mutation",
-        { reference: `${EMBEDDED}/retain` },
-        retain,
-        undefined,
-        depth,
-        handouts,
-      );
+      await this.call("mutation", { reference: `${EMBEDDED}/retain` }, retain, {}, depth, handouts);
   }
 }
 

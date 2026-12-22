@@ -11,6 +11,7 @@ import { errorMessage, hostedError } from "../lib/error";
 import { Expression } from "./expression";
 
 import { Filter } from "../client/filter";
+import { paged } from "../runtime/context/values";
 import type { JSONValue } from "convex/values";
 import { ensureReplicatedIndex } from "../schema/define";
 import type { Capture } from "./capture";
@@ -146,7 +147,8 @@ export class ProjectedQuery implements HostedQuery {
   }
 
   /** {@link Single}, {@link Pass} */
-  async paginate(options: PaginationOptions): Promise<PaginationResult<GenericDocument>> {
+  async paginate(asked: PaginationOptions): Promise<PaginationResult<GenericDocument>> {
+    const options = paged(asked);
     const { index, range } = this.source;
     const page = await this.capture.turn.after(
       async () => await this.capture.paginated(() => this.target.inner.paginate(options)),
