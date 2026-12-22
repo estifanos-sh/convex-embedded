@@ -4710,5 +4710,49 @@
     "entropy": 0,
     "owner": "durable-calls (T-01a29381-9a89-7236-a7cd-1d2092d50a42)",
     "cause": "a tab retired while its call, laid naming its account, waited for its function to load and no provider named that account; the provider that named it next did not take the call, so that provider's signout passed it by and the call ran after the sign-in again, where the signout of the provider naming its account ends it signedOut (docs/spec/runtime/kernel.yaml, Gated)"
+  },
+  {
+    "side": "planted",
+    "class": "written | device # _embedded/keys:invite: EMBEDDED_UNHELD the device's keys is not held on this device; its state has not been loaded",
+    "steps": [
+      {
+        "op": "invite",
+        "at": 1,
+        "sealed": false
+      },
+      {
+        "op": "late",
+        "at": 1
+      },
+      {
+        "op": "hold",
+        "at": 2,
+        "held": true
+      }
+    ],
+    "entropy": 263,
+    "owner": "trust (T-01a29997-167a-70db-91d4-1a37c9e865b8)",
+    "cause": "the oracle held the frames `late` kept back from device 1 while another device's upload hold settled the world, which answered device 1's next query set before them; its core met a start version it never reached, closed the socket and refused its waiting invite offline; red on main 6d52a5e1, holds here (docs/spec/sync/keys.yaml, Invited)"
+  },
+  {
+    "side": "planted",
+    "class": "written | device # _embedded/keys:invite: EMBEDDED_UNHELD the device's keys is not held on this device; its state has not been loaded",
+    "steps": [
+      {
+        "op": "invite",
+        "at": 1,
+        "sealed": false
+      },
+      {
+        "op": "late",
+        "at": 1
+      },
+      {
+        "op": "quiet"
+      }
+    ],
+    "entropy": 263,
+    "owner": "trust (T-01a29997-167a-70db-91d4-1a37c9e865b8)",
+    "cause": "the oracle held the frames `late` kept back from device 1 while device 0's quiet turn settled the world, which answered device 1's next query set before them; its core met a start version it never reached, closed the socket and refused its waiting invite offline; red on main 6d52a5e1, holds here (docs/spec/sync/keys.yaml, Invited)"
   }
 ]
