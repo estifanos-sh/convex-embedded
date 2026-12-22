@@ -3785,7 +3785,6 @@ impl Rooms {
         Some(levels)
     }
 
-    /// Whether device `at`'s view of `page` shows the page.
     /// Whether device `at`'s store stands in the account its second tab signed in to, another
     /// than its device's: its own views are made as its device's provider, so they load until
     /// that account is admitted again (docs/spec/runtime/kernel.yaml, Admitted).
@@ -3793,6 +3792,7 @@ impl Rooms {
         matches!(self.tabs[at], Some((.., true)))
     }
 
+    /// Whether device `at`'s view of `page` shows the page.
     fn shows(&self, at: usize, page: usize) -> bool {
         matches!(
             self.shown(at, page),
@@ -6779,13 +6779,14 @@ impl Rooms {
             }
         }
         // A call that never settles is a write lost to its caller (Principle 5), but one made as
-        // another account's tab may wait for a provider naming that account
+        // another account's tab may wait for a provider naming that account, and one made as its
+        // device's while such a tab holds the store waits for its own account's admission
         // (docs/spec/runtime/kernel.yaml, Gated).
-        for (at, _, name, ..) in self
-            .pending
-            .iter()
-            .filter(|pending| !matches!(pending.3, Excuse::Account | Excuse::Closed(_)))
-        {
+        let ousted: [bool; DEVICES] = std::array::from_fn(|at| self.ousted(at));
+        for (at, _, name, ..) in self.pending.iter().filter(|pending| {
+            !matches!(pending.3, Excuse::Account | Excuse::Closed(_))
+                && !ousted.get(pending.0).copied().unwrap_or(false)
+        }) {
             self.failed.push((
                 "settled",
                 format!("device {at} {name} never settled once the world is quiet"),
