@@ -721,8 +721,7 @@ export type HeldValue = Infer<ReturnType<typeof heldValueValidator>>;
 /** {@link Hold} */
 export const steppedValidator = () =>
   v.object({
-    /** {@link Hold}: its envelope rebuilt by the crossing from the record it holds, respelled by
-     * `hosted`, so its arguments cross once. */
+    /** {@link Hold} */
     push: v.object({
       ...loggingValidator().omit("envelope").fields,
       hosted: v.array(v.object({ lineage: v.string(), id: v.string() })),
@@ -775,7 +774,7 @@ export const steppedCrossing = new Crossed(steppedValidator);
 /** docs/spec/fields/merge.yaml, Cut */
 export type HostedRow = NonNullable<NonNullable<Stepped["held"]>["hosted"]>[number];
 
-/** {@link Hold}: a record as its push resolved it once, before its run. */
+/** {@link Hold} */
 export const crossedValidator = () =>
   v.object({
     pushed: pushedValidator(),
@@ -787,7 +786,7 @@ export const crossedValidator = () =>
     unrun: v.optional(v.object({ error: errorValidator(), gone: v.array(droppedValidator()) })),
   });
 
-/** {@link Hold}: a run that threw, which its crossing judges. */
+/** {@link Hold} */
 export const thrownValidator = () =>
   v.object({
     error: errorValidator(),
@@ -800,8 +799,7 @@ export const thrownValidator = () =>
   });
 export type Thrown = Infer<ReturnType<typeof thrownValidator>>;
 
-/** {@link Hold}: what a crossing inside a record's nested call judged of the run it will not file
- * as ran, which the push files outside it. */
+/** {@link Hold} */
 export const judgmentValidator = () =>
   v.union(
     v.object({ kind: v.literal("stale") }),
@@ -893,7 +891,7 @@ export const countersValidator = () =>
   });
 export type Counters = Infer<ReturnType<typeof countersValidator>>;
 
-/** docs/spec/fields/log.yaml, Prepared: a run's digest of each held argument it was handed. */
+/** docs/spec/fields/log.yaml, Prepared */
 export const arguedValidator = () =>
   v.array(v.object({ argument: v.string(), digest: v.string() }));
 

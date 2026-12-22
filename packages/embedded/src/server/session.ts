@@ -20,7 +20,7 @@ import type { Hold } from "../../../../docs/spec/fields/log.yaml";
 export const GET_SESSION: FunctionReference<"query", "internal"> =
   componentsGeneric().auth.public.getSession;
 
-/** {@link Hold}: the caller's session as a push read it once. */
+/** {@link Hold} */
 export const sessionValidator = () => v.object({ session: v.string(), answer: v.any() });
 export type Read = Infer<ReturnType<typeof sessionValidator>>;
 
@@ -44,7 +44,7 @@ export class Session {
       : undefined;
   }
 
-  /** {@link Hold}: the caller's session, read once, where its identity names one. */
+  /** {@link Hold} */
   static async open(
     this: void,
     ctx: Pick<GenericQueryCtx<GenericDataModel>, "auth" | "runQuery">,
@@ -58,8 +58,7 @@ export class Session {
     );
   }
 
-  /** {@link Hold}: `ctx` with every read of this session answered by a copy of it of its own,
-   * as Convex answers each read. */
+  /** {@link Hold} */
   served<Ctx extends Pick<GenericQueryCtx<GenericDataModel>, "runQuery">>(ctx: Ctx): Ctx {
     const { read } = this;
     if (read === undefined) return ctx;

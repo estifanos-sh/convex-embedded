@@ -4,10 +4,9 @@ import type { HeldAnswer, Refused } from "./sequenced/answers";
 import type { Claim, Deferral, Judgment, Thrown } from "../server/batch";
 import { record } from "../lib/record";
 import { decodeValue } from "../runtime/context/values";
-import type { Hold } from "../../../../docs/spec/fields/log.yaml";
-import type { Resent } from "../../../../docs/spec/sync/push.yaml";
+import type { Hold, Prepared } from "../../../../docs/spec/fields/log.yaml";
 
-/** {@link Hold}, {@link Resent} */
+/** {@link Hold}, {@link Prepared} */
 export type Unfile =
   | { readonly kind: "prepared"; readonly step: Value }
   | { readonly kind: "thrown"; readonly thrown: Thrown }
@@ -136,8 +135,6 @@ export class Unfiled {
     }
   }
 
-  /** `null` where `input` is no list of held fields' refusals, the only verdicts a judgment
-   * carries. */
   static #held(this: void, input: unknown): HeldAnswer[] | null | undefined {
     if (input === undefined) return undefined;
     if (!Array.isArray(input)) return null;

@@ -24,7 +24,7 @@ export class Loads {
     return { databaseQueries: this.reads[Meter.module(reference)] ?? LIMITS.callIndexRanges };
   }
 
-  /** {@link Guarded}: the context reads the build counted for `module`, 0 where it counted none. */
+  /** {@link Guarded} */
   context(module: string): number {
     return this.reads[module] ?? 0;
   }

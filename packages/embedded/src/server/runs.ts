@@ -33,8 +33,7 @@ export class Runs {
     private readonly replaying: ReadonlyMap<string, Replays>,
   ) {}
 
-  /** {@link Hold}: the step of the record its crossing carries, run on what that crossing
-   * prepared where it was prepared first. */
+  /** {@link Hold} */
   static step(this: void, crossing: CrossingArgs, prepared: Step["prepared"]): Step {
     const pushed = crossing.record?.pushed;
     if (pushed === undefined)
@@ -103,7 +102,7 @@ export class Runs {
     }
   }
 
-  /** {@link Replay}: what the push spends past `step`'s run, as the device's meter predicts it. */
+  /** {@link Replay} */
   static #reserve(this: void, step: Step, installation: Installation): Partial<Usage> {
     const { loads, component } = installation;
     const minted = new Map<string, string>();
@@ -119,7 +118,7 @@ export class Runs {
     );
   }
 
-  /** {@link Replay}: each distinct minted id `value` names, as a key or a string, by its table. */
+  /** {@link Replay} */
   static #minted(this: void, value: unknown, out: Map<string, string>): void {
     if (typeof value === "string") {
       const table = Minted.owner(value);
@@ -135,8 +134,7 @@ export class Runs {
     }
   }
 
-  /** {@link Replay}: a run whose spend with the push's spend past it passes a Convex limit is
-   * refused `limitExceeded`, judged before the crossing after it, which it would carry past. */
+  /** {@link Replay} */
   static async #held(
     this: void,
     ctx: Ctx,

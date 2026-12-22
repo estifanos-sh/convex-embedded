@@ -393,7 +393,7 @@ export class Replays {
     return out;
   }
 
-  /** docs/spec/fields/log.yaml, Prepared: the digest of each held argument the run was handed. */
+  /** docs/spec/fields/log.yaml, Prepared */
   static #argued(this: void, pushed: Step["pushed"], handed: Record<string, unknown>) {
     const argued = new Map<string, string>();
     for (const { argument } of pushed.held ?? [])
@@ -986,8 +986,7 @@ export class Replays {
     return new Map(merges.map((verdict, at) => [verdict, cuts[at] ?? []]));
   }
 
-  /** {@link Hold}: what the record did beyond its collaborative fields that its push's effects
-   * do not carry, which the component's check of a deferred record reads; none where it did none. */
+  /** {@link Hold} */
   static #beyond(this: void, capture: Recorder, run: Run): Beyond | undefined {
     let plain = 0;
     let deleted = 0;

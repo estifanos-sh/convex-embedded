@@ -189,8 +189,7 @@ export class Call {
     }
   }
 
-  /** {@link Hold}: a routed push's Call inside its record's transport, on the session and record
-   * the push resolved. */
+  /** {@link Hold} */
   static async routed(
     ctx: Ctx,
     carried: unknown,
@@ -219,8 +218,7 @@ export class Call {
     return principal;
   }
 
-  /** {@link Hold}: the push on `record`, resolved before its run; `ran`, its run's or the
-   * judgment its transport threw. */
+  /** {@link Hold} */
   async run(record: Crossed | undefined, ran?: Ran): Promise<PushAnswer> {
     const { ctx, request } = this;
     await this.#principal();

@@ -39,7 +39,6 @@ export class Stored {
     this.#next = count;
   }
 
-  /** The claims of a nested call it joined, whose files it stored. */
   absorb(claims: readonly Claim[]): void {
     this.claims.push(...claims);
   }

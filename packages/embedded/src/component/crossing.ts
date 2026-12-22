@@ -753,8 +753,7 @@ export class Cross {
     }
   }
 
-  /** docs/spec/fields/log.yaml, Prepared; docs/spec/files/storage.yaml, Replayed: whether the run
-   * was handed an argument or stored a file other than the one its crossing prepares. */
+  /** docs/spec/fields/log.yaml, Prepared; docs/spec/files/storage.yaml, Replayed */
   async #stale(
     pushed: Sent,
     prepared: readonly Prepared[],
@@ -780,9 +779,7 @@ export class Cross {
     if (judged !== undefined) await this.#judge(pushed, judged);
   }
 
-  /** {@link Hold}, {@link Rooted}, docs/spec/fields/log.yaml, Prepared: `stale` where the run was
-   * handed an argument or stored a file other than the one its crossing prepares, a prepared-first
-   * record's refused for it, else its audit's refusal. */
+  /** {@link Hold}, {@link Rooted}; docs/spec/fields/log.yaml, Prepared */
   async #judged(
     pushed: Sent,
     prepared: readonly Prepared[],
@@ -805,8 +802,7 @@ export class Cross {
     return error === undefined ? undefined : { kind: "refused", error };
   }
 
-  /** {@link Hold}: inside a record's nested call, `judgment` thrown for its push to file outside
-   * it; outside, filed. */
+  /** {@link Hold} */
   async #judge(pushed: Sent, judgment: Judgment): Promise<void> {
     if (this.#inside) throw Unfiled.encode({ kind: "judged", judgment });
     switch (judgment.kind) {
@@ -829,7 +825,7 @@ export class Cross {
     }
   }
 
-  /** {@link Hold}: whether this crossing runs inside a record's nested call. */
+  /** {@link Hold} */
   get #inside(): boolean {
     const kind = this.args.run?.kind;
     return kind === "ran" || kind === "thrown";

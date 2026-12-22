@@ -242,8 +242,7 @@ export class Lineages {
     return record(new Mentions(args).respell(hosted)) ?? args;
   }
 
-  /** {@link ClaimLaw} {@link Behind}: the hosted id of each lineage `envelope` names that this
-   * run knows. */
+  /** {@link ClaimLaw}, {@link Behind} */
   async claims(envelope: Envelope): Promise<Map<string, string>> {
     const minted = [...claimedMints(envelope)].map(([lineage, table]) => ({ table, lineage }));
     const unseen = minted.filter(

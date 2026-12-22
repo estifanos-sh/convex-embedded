@@ -28,6 +28,7 @@ import type {
   Started as Begun,
 } from "../../../../docs/spec/fields/log.yaml";
 import type {
+  Component,
   Convex,
   Guarded,
   Line,
@@ -77,11 +78,9 @@ export interface Opened {
 /** {@link Line} */
 export const WARNING = 0.8;
 
-/** {@link Replay}: what a push's admit depends on, as its device holds it. */
+/** {@link Replay} */
 export interface Admit {
-  /** It names the deployment's epoch, so it stamps none. */
   readonly epoch: boolean;
-  /** Its replica holds an answer, so its admission files no ancestry. */
   readonly answered: boolean;
 }
 
@@ -89,9 +88,7 @@ export interface Admit {
 export class Meter {
   static readonly UNREAD: Read = { databaseQueries: 0, documentsRead: 0, bytesRead: 0 };
 
-  /** {@link Replay}: what a push spends past its record's run, the device's meter's prediction of
-   * it (crates/kernel/src/handlers/meter.rs, `replays`), which the deployment holds a run to before
-   * the crossing after it. `minted` holds each distinct minted id its arguments name, by table. */
+  /** {@link Replay} */
   static replays(
     this: void,
     held: Admit,
@@ -128,10 +125,7 @@ export class Meter {
     );
   }
 
-  /** {@link Replay}: the crossing a push makes outside its record's nested call to file what that
-   * call judged (docs/spec/fields/log.yaml, Hold): the `fields` module's load, the admission it
-   * reads (its stamp, the replica's admission row and bind, the receipt) and its settle, past one
-   * read the nested call's transaction counted past its cap. */
+  /** {@link Replay}, {@link Component}; docs/spec/fields/log.yaml, Hold */
   static file(this: void, held: Admit, fields: number): Partial<Usage> {
     return {
       documentsRead: LIMITS.replayDocumentsRead + LIMITS.settleDocumentsRead + 1,
@@ -140,12 +134,12 @@ export class Meter {
     };
   }
 
-  /** {@link Replay}: a push's admit, its stamp where it names no epoch. */
+  /** {@link Replay} */
   static #admit(this: void, held: Admit): number {
     return LIMITS.startIndexRanges + (held.epoch ? 0 : LIMITS.stampIndexRanges);
   }
 
-  /** {@link Guarded}: a call's load, its module's counted context or a call's where none. */
+  /** {@link Guarded} */
   static #reserved(this: void, context: number): number {
     return context === 0 ? LIMITS.callIndexRanges : context;
   }
