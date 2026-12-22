@@ -1716,6 +1716,7 @@ const pass =
   "ranges" in removes &&
   "queries" in removes &&
   stated("wrap", ROWS.wrap, removes.queries) &&
+  stated("wrap", ROWS.wrap, removes.ranges) &&
   removes.read <= REMOVES.read &&
   "spent" in borne &&
   borne.spent.every(({ kind, rows, ranges }) => stated(kind, rows, ranges)) &&
