@@ -43,6 +43,7 @@ import type { GenericId } from "convex/values";
 import type { EmbeddedComponent } from "../../src/server/define";
 import { Mutation } from "../../src/server/mutation";
 import { Views } from "../../src/server/views";
+import { Lent } from "../../src/server/lent";
 import { UnitRow } from "../../src/component/unitrow";
 import { Reference } from "../../src/sequence/room/reference";
 import { Hex } from "../../src/lib/hex";
@@ -927,8 +928,11 @@ export class Growth {
     _found: (red: Red) => void,
     print: (line: string) => void,
   ): Promise<{ pairs: number; failed: number }> {
+    const isolated = Growth.#isolated();
+    for (const line of isolated)
+      print(`growth: RED deployment absorbed: ${line}; replay: sweep absorbed`);
     const { failure, counted } = await new Replay(SEED).absorbed([3000, 4000]);
-    let failed = failure === undefined ? 0 : 1;
+    let failed = isolated.length + (failure === undefined ? 0 : 1);
     if (failure !== undefined)
       print(
         `growth: RED deployment absorbed: ${failure.check}: ${failure.message}; replay: sweep absorbed`,
@@ -943,6 +947,98 @@ export class Growth {
       );
     }
     return { pairs: 0, failed };
+  }
+
+  /** docs/spec/mutations/replay.yaml, Owned: what a handler does to a lent row, through every way
+   * it can reach a field, changes no stored value, and a viewed field it never held reads as its
+   * view. */
+  static #isolated(this: void): string[] {
+    const kind: Shape = { kind: "map", fields: [["a", { kind: "rich" }]] };
+    const kinds = new Map([["notes", new Map([["props", kind]])]]);
+    const view = JSON.stringify(
+      new Views({ kinds }).read("notes", { _id: "notes:1" }, "props", kind),
+    );
+    const cases: [string, (row: Record<string, unknown>) => void][] = [
+      [
+        "a sealed row's edit",
+        (row) => {
+          Object.seal(row);
+          Reflect.set(Object(row["details"]), "n", 2);
+        },
+      ],
+      [
+        "a frozen row's edit",
+        (row) => {
+          Object.freeze(row);
+          Reflect.set(Object(row["details"]), "n", 2);
+        },
+      ],
+      [
+        "an edit after a descriptor-only change",
+        (row) => {
+          Object.defineProperty(row, "details", { enumerable: false });
+          Reflect.set(Object(row["details"]), "n", 2);
+        },
+      ],
+      [
+        "a getter reading this",
+        (row) => {
+          Object.defineProperty(row, "g", {
+            get(this: Record<string, unknown>) {
+              return this["details"];
+            },
+          });
+          Reflect.set(Object(row["g"]), "n", 2);
+        },
+      ],
+      [
+        "a setter writing through this",
+        (row) => {
+          Object.defineProperty(row, "s", {
+            set(this: Record<string, unknown>, n: unknown) {
+              Reflect.set(Object(this["details"]), "n", n);
+            },
+          });
+          row["s"] = 2;
+        },
+      ],
+      [
+        "a descriptor's value edited",
+        (row) => {
+          Reflect.set(Object(Object.getOwnPropertyDescriptor(row, "details")?.value), "n", 2);
+        },
+      ],
+      [
+        "a spread's edit",
+        (row) => {
+          Reflect.set(Object({ ...row }["details"]), "n", 2);
+        },
+      ],
+      [
+        "an entry's edit",
+        (row) => {
+          for (const [field, value] of Object.entries(row))
+            if (field === "details") Reflect.set(Object(value), "n", 2);
+        },
+      ],
+    ];
+    const failures: string[] = [];
+    for (const [name, act] of cases) {
+      const stored = { _id: "notes:1", details: { n: 1 } };
+      const viewing = new Map([["props", kind]]);
+      const row = new Lent(new Views({ kinds }), "notes", stored, viewing, stored).row;
+      try {
+        act(row);
+      } catch (error) {
+        failures.push(`${name} threw ${error instanceof Error ? error.message : String(error)}`);
+        continue;
+      }
+      if (stored.details.n !== 1)
+        failures.push(`${name} changed the stored row to ${stored.details.n}`);
+      const props = JSON.stringify(row["props"]);
+      if (props !== view) failures.push(`${name} left the viewed field ${props}, not ${view}`);
+    }
+    return failures;
   }
 
   /** {@link Bundled}: the bytes each hosted function's module loads, reported. */
