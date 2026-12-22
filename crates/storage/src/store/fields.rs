@@ -2020,6 +2020,32 @@ impl Txn<'_> {
         self.fields_released(place)
     }
 
+    /// docs/spec/sync/pages.yaml, Paired; docs/spec/fields/feeds.yaml, Renewed, Reasked;
+    /// docs/spec/fields/log.yaml, Unlanded
+    pub(super) fn fields_read_grant(
+        &self,
+        table: &str,
+        row: &str,
+        field: &str,
+    ) -> Result<Option<(String, i64)>, StorageError> {
+        let identity = self.fields_identity();
+        let place = Place {
+            identity: &identity,
+            table,
+            row,
+            field,
+        };
+        let kept = self
+            .driver
+            .keys(&mut |keys| keys.field_kept_read(place))?
+            .map(|kept| kept.grant)
+            .filter(|grant| !grant.cap.is_empty());
+        match kept {
+            Some(grant) => Ok(Some((grant.cap, grant.up_to))),
+            None => self.fields_grant(table, row, field),
+        }
+    }
+
     pub(super) fn fields_grant(
         &self,
         table: &str,

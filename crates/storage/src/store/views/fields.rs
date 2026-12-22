@@ -289,6 +289,17 @@ impl Fields<'_> {
         self.store.read(|txn| txn.fields_grant(table, row, field))
     }
 
+    /// docs/spec/fields/feeds.yaml, Renewed, Reasked
+    pub fn read_grant(
+        &self,
+        table: &str,
+        row: &str,
+        field: &str,
+    ) -> Result<Option<(String, i64)>, StorageError> {
+        self.store
+            .read(|txn| txn.fields_read_grant(table, row, field))
+    }
+
     /// docs/spec/fields/log.yaml, Born
     pub fn born(
         &self,

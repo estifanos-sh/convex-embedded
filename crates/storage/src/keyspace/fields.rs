@@ -887,6 +887,17 @@ impl Keys<'_> {
         Ok(())
     }
 
+    /// docs/spec/sync/pages.yaml, Paired
+    pub(crate) fn field_kept_read(&self, place: Place<'_>) -> Result<Option<Kept>, StorageError> {
+        let key = self.place(Table::FieldKept, place)?;
+        self.read(key)?
+            .map(|bytes| {
+                Kept::decode(&bytes)
+                    .map_err(|refusal| StorageError::unread("a kept grant", &refusal))
+            })
+            .transpose()
+    }
+
     pub(crate) fn field_kept_delete(&mut self, place: Place<'_>) -> Result<(), StorageError> {
         let key = self.place(Table::FieldKept, place)?;
         self.delete(key);

@@ -1493,7 +1493,7 @@ impl Watch {
             .unwrap_or_else(|| place.row.clone());
         let grant = store
             .fields()
-            .grant(&place.table, &place.row, &place.name)?;
+            .read_grant(&place.table, &place.row, &place.name)?;
         Ok(Some((place, row, grant, unwritten, origin)))
     }
 
