@@ -707,7 +707,7 @@ impl Txn<'_> {
             None
         } else if self.room_rowed(table, local_id)? {
             let image = self.room_archive(
-                mutation_id,
+                settling.written(self)?,
                 (table, local_id),
                 accepted_row.as_ref(),
                 (settling.images(self)?.get(table, local_id), &settling.left),
@@ -746,17 +746,13 @@ impl Txn<'_> {
     /// docs/spec/mutations/revisions.yaml, Archive; docs/spec/sync/pages.yaml, Applied
     pub(in super::super) fn room_archive(
         &self,
-        mutation_id: &str,
+        written: &super::super::revision::Written,
         (table, local_id): (&str, &str),
         accepted: Option<&value::Value>,
         (own, left): (Option<&Image>, &super::super::revision::Left),
     ) -> Result<Image, StorageError> {
-        let written = self.queued_written(mutation_id)?.unwrap_or_default();
-        let rows = written.rows();
-        let deleted = written.images.iter().any(|image| {
-            matches!(image, Image::Deleted { table: at, row_id } if at == table && row_id == local_id)
-        });
-        let wrote = rows.get(&(table, local_id));
+        let wrote = written.get(table, local_id);
+        let deleted = matches!(wrote, Some(super::super::revision::Wrote::Deleted));
         // docs/spec/mutations/revisions.yaml, Archive
         let removed = match accepted {
             Some(_) => None,
@@ -780,8 +776,8 @@ impl Txn<'_> {
             _ => 0.0,
         };
         row.remove("_id");
-        if let Some((set, unset)) = wrote {
-            for field in *unset {
+        if let Some(super::super::revision::Wrote::Set { set, unset }) = wrote {
+            for field in unset {
                 row.remove(field);
             }
             for (field, value) in set.iter().filter(|(field, _)| !field.starts_with('_')) {

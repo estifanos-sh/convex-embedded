@@ -3669,6 +3669,7 @@ impl Txn<'_> {
             mutation_id: &deferred.mutation_id,
             time: deferred.time,
             left: &super::revision::Left::default(),
+            written: &super::revision::Written::new(self.queued_written(&deferred.mutation_id)?),
             whole,
             refused: match archived {
                 super::held::Archived::Refused(rejection, data) => {

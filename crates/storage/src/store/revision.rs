@@ -18,6 +18,7 @@ pub(super) struct Archive<'a> {
     pub(super) mutation_id: &'a str,
     pub(super) time: f64,
     pub(super) left: &'a Left,
+    pub(super) written: &'a Written,
     pub(super) refused: Option<Refused<'a>>,
     /// docs/spec/mutations/revisions.yaml, Kept
     pub(super) whole: bool,
@@ -66,12 +67,62 @@ impl Left {
     }
 }
 
+/// docs/spec/mutations/revisions.yaml, Archive
+pub(super) enum Wrote {
+    Deleted,
+    Set {
+        set: value::Object,
+        unset: Vec<String>,
+    },
+}
+
+#[derive(Default)]
+pub(super) struct Written(FxHashMap<(String, String), Wrote>);
+
+impl Written {
+    pub(super) fn new(written: Option<crate::types::Writes>) -> Self {
+        let mut rows = FxHashMap::default();
+        let Some(written) = written else {
+            return Self(rows);
+        };
+        let mut unset = written.unset.into_iter().peekable();
+        for (at, image) in written.images.into_iter().enumerate() {
+            let fields = unset
+                .next_if(|unset| usize::try_from(unset.image) == Ok(at))
+                .map_or_else(Vec::new, |unset| unset.fields);
+            match image {
+                Image::Deleted { table, row_id } => {
+                    rows.insert((table, row_id), Wrote::Deleted);
+                }
+                Image::Value {
+                    table,
+                    row_id,
+                    value: value::Value::Object(set),
+                    ..
+                } => {
+                    let row = (table, row_id);
+                    if !matches!(rows.get(&row), Some(Wrote::Deleted)) {
+                        rows.insert(row, Wrote::Set { set, unset: fields });
+                    }
+                }
+                Image::Value { .. } => {}
+            }
+        }
+        Self(rows)
+    }
+
+    pub(super) fn get(&self, table: &str, row: &str) -> Option<&Wrote> {
+        self.0.get(&(table.to_owned(), row.to_owned()))
+    }
+}
+
 pub(super) struct Subject<'a> {
     pub(super) mutation_id: &'a str,
     pub(super) envelope: Option<&'a PushView<'a>>,
     record: Option<&'a [u8]>,
     whole: &'a OnceCell<Push>,
     images: OnceCell<Images<'a>>,
+    written: OnceCell<Written>,
     pub(super) left: Left,
 }
 
@@ -87,6 +138,7 @@ impl<'a> Subject<'a> {
             record: queued.map(|(record, _)| record),
             whole,
             images: OnceCell::new(),
+            written: OnceCell::new(),
             left: Left::default(),
         }
     }
@@ -113,7 +165,15 @@ impl<'a> Subject<'a> {
         Ok(self.images.get_or_init(|| images))
     }
 
-    fn archive(&self) -> Result<Archive<'_>, StorageError> {
+    pub(super) fn written(&self, txn: &Txn<'_>) -> Result<&Written, StorageError> {
+        if let Some(written) = self.written.get() {
+            return Ok(written);
+        }
+        let written = Written::new(txn.queued_written(self.mutation_id)?);
+        Ok(self.written.get_or_init(|| written))
+    }
+
+    fn archive(&self, txn: &Txn<'_>) -> Result<Archive<'_>, StorageError> {
         let envelope = self.envelope.ok_or_else(|| {
             StorageError::Invariant("rejected push envelope is missing".to_owned())
         })?;
@@ -121,6 +181,7 @@ impl<'a> Subject<'a> {
             mutation_id: self.mutation_id,
             time: envelope.mutation_time,
             left: &self.left,
+            written: self.written(txn)?,
             refused: None,
             whole: false,
         })
@@ -192,7 +253,7 @@ impl Txn<'_> {
         }
         let archive = Archive {
             refused,
-            ..settling.archive()?
+            ..settling.archive(self)?
         };
         self.rev_list_indexed(&archive, settling.images(self)?, retained, now_ms)
     }
@@ -622,7 +683,7 @@ impl Txn<'_> {
         let roomed = if !archive.whole && self.room_rowed(table, local_id)? {
             let accepted = self.origin_accepted_row(table, local_id)?;
             Some(self.room_archive(
-                mutation_id,
+                archive.written,
                 (table, local_id),
                 accepted.as_ref(),
                 (images.get(table, local_id), archive.left),
@@ -867,7 +928,9 @@ pub(super) fn archive_collaborative(
 /// docs/spec/mutations/revisions.yaml, Named
 fn archive_left(fields: &mut value::Object, named: &[String], left: &[(&str, &value::Value)]) {
     for field in named {
-        if let Some((_, image)) = left.iter().find(|(at, _)| at == field) {
+        if let Ok(at) = left.binary_search_by(|(at, _)| (*at).cmp(field.as_str()))
+            && let Some((_, image)) = left.get(at)
+        {
             put_path(fields, field, Some((*image).clone()));
         }
     }

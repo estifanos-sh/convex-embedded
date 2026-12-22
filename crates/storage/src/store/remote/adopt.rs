@@ -143,7 +143,7 @@ impl Txn<'_> {
         let roomed = if self.room_rowed(table, local_id)? {
             let accepted = self.origin_accepted_row(table, local_id)?;
             Some(self.room_archive(
-                mutation_id,
+                settling.written(self)?,
                 (table, local_id),
                 accepted.as_ref(),
                 (settling.images(self)?.get(table, local_id), &settling.left),
