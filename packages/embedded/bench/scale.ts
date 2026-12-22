@@ -1663,6 +1663,18 @@ const paragraph = (at: number): string =>
 /** Blocks one `samples:appended` transaction writes. */
 const APPENDED = 500;
 
+/** The answer of the internal mutation `path`, called with the deployment's admin key. */
+const internal = async (path: string, args: object) =>
+  record(
+    await (
+      await fetch(`${backend.url}/api/mutation`, {
+        method: "POST",
+        headers: { "content-type": "application/json", authorization: `Convex ${backend.key}` },
+        body: JSON.stringify({ path, args, format: "json" }),
+      })
+    ).json(),
+  );
+
 /** `count` paragraphs keyed `<prefix><from>` on, through the internal `samples:appended`. */
 const appended = async (args: {
   page: string;
@@ -1672,12 +1684,7 @@ const appended = async (args: {
   text: string;
   under?: string;
 }): Promise<void> => {
-  const answer = await fetch(`${backend.url}/api/mutation`, {
-    method: "POST",
-    headers: { "content-type": "application/json", authorization: `Convex ${backend.key}` },
-    body: JSON.stringify({ path: "samples:appended", args, format: "json" }),
-  });
-  const body = record(await answer.json());
+  const body = await internal("samples:appended", args);
   if (body?.status !== "success") throw new Error(`samples:appended: ${JSON.stringify(body)}`);
 };
 
@@ -2925,18 +2932,22 @@ const absorbAxis = async (size: number): Promise<void> => {
     return { kept, taken };
   };
   const [demo, plain] = [await seeded("Absorb"), await seeded("Plain absorb")];
+  const over = await internal("samples:oversized", { key: demo.kept });
+  const refusal = record(over?.errorData);
+  report({
+    axis: "absorb",
+    size,
+    operation: "a hosted patch past 1 MiB answers limitExceeded in Convex's text",
+    counted: { refused: over?.status === "error" ? 1 : 0 },
+    ...(refusal?.code === "EMBEDDED_INADMISSIBLE" &&
+    refusal.refusal === "limitExceeded" &&
+    text(refusal.message)?.startsWith("Value is too large (") === true
+      ? {}
+      : { red: `answered ${JSON.stringify(over).slice(0, 300)}` }),
+  });
   const away = await space(owner, `Round trip ${size}`);
   const before = JSON.stringify(await hosted.query("plain:placed", { key: demo.kept }));
-  const answer = await fetch(`${backend.url}/api/mutation`, {
-    method: "POST",
-    headers: { "content-type": "application/json", authorization: `Convex ${backend.key}` },
-    body: JSON.stringify({
-      path: "samples:roundTrip",
-      args: { key: demo.kept, into: away },
-      format: "json",
-    }),
-  });
-  const moved = record(await answer.json());
+  const moved = await internal("samples:roundTrip", { key: demo.kept, into: away });
   const after = JSON.stringify(await hosted.query("plain:placed", { key: demo.kept }));
   report({
     axis: "absorb",

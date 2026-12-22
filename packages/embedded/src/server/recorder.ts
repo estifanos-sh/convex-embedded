@@ -6,7 +6,7 @@ import type {
   PaginationResult,
 } from "convex/server";
 
-import { hostedError } from "../lib/error";
+import { hostedError, limited } from "../lib/error";
 import { ensureReplicatedTable } from "../schema/define";
 import { fieldValue } from "../schema/field";
 import { EMBEDDED, Embedded } from "../schema/embedded";
@@ -15,10 +15,8 @@ import { root } from "../schema/disclosure";
 import { DocumentSize } from "../lib/size";
 import { decodeValue } from "../runtime/context/values";
 import { Pointer } from "../lib/pointer";
-import { TableNumber } from "../lib/table";
 import { Lineage } from "../component/sequenced/lineage";
 import { Field } from "../component/chunked/field";
-import { LIMITS } from "../lib/limits";
 import { Value } from "../client/value";
 import { emptyValue } from "../sequence/schema";
 import { equalValues } from "../sequence/values";
@@ -47,7 +45,6 @@ import type { Inline } from "../../../../docs/spec/fields/lineage.yaml";
 import type { Single } from "../../../../docs/spec/queries/pagination.yaml";
 import type { Seated } from "../../../../docs/spec/mutations/nested.yaml";
 import type { Owned } from "../../../../docs/spec/mutations/replay.yaml";
-import type { Shortest } from "../../../../docs/spec/runtime/limits/documents.yaml";
 
 type Address<V> =
   | [id: GenericId<string>, value: V]
@@ -128,15 +125,6 @@ export class Recorder extends Capture implements HostedWriter {
     return this.writes.vars;
   }
 
-  /** {@link Shortest} */
-  private idLength(table: string, shortest: number): number {
-    const longest = shortest - LIMITS.shortestId + LIMITS.longestId;
-    if (DocumentSize.refusal(shortest) !== undefined || DocumentSize.refusal(longest) === undefined)
-      return LIMITS.shortestId;
-    const number = this.lineages.number(table);
-    return number === undefined ? LIMITS.shortestId : new TableNumber(number).length;
-  }
-
   async insert<T extends string>(table: T, handed: GenericDocument): Promise<GenericId<T>> {
     if (this.hosted.has(table))
       return await this.turn.after(() => this.writes.insert(table, handed));
@@ -155,8 +143,11 @@ export class Recorder extends Capture implements HostedWriter {
       new Embedded({}, undefined, undefined, lineage, await this.lineages.refs(table, value)).value,
     );
     const written = filed === undefined ? value : { ...value, [EMBEDDED]: filed };
-    bounded(written, (shortest) => this.idLength(table, shortest));
-    const id = await this.turn.after(() => this.writes.insert(table, written));
+    const id = await this.turn.after(() =>
+      this.writes.insert(table, written).catch((error: unknown) => {
+        throw limited(error);
+      }),
+    );
     await this.#plain(table, value, null, id);
     if (lineage !== undefined) this.lineages.filed(table, id, lineage);
     this.inserted.set(id, written);
@@ -274,15 +265,17 @@ export class Recorder extends Capture implements HostedWriter {
       plain[EMBEDDED] = placed;
       patched[EMBEDDED] = placed;
     }
-    const fresh = new Set([
-      ...Object.keys(plain),
-      ...(this.heads.get(memberKey(table, id))?.keys() ?? []),
-    ]);
-    bounded(
-      this.headed(table, id, patched, (field) => Object.hasOwn(plain, root(field))),
-      id.length,
-      new Set(Object.keys(current ?? {}).filter((field) => !fresh.has(field))),
-    );
+    if (this.#owed !== undefined) {
+      const fresh = new Set([
+        ...Object.keys(plain),
+        ...(this.heads.get(memberKey(table, id))?.keys() ?? []),
+      ]);
+      bounded(
+        this.headed(table, id, patched, (field) => Object.hasOwn(plain, root(field))),
+        id.length,
+        new Set(Object.keys(current ?? {}).filter((field) => !fresh.has(field))),
+      );
+    }
     this.move(table, current, patched);
     await this.#write(table, id, plain, patched);
     this.wrote(table, id, current === null ? undefined : patched);
@@ -385,17 +378,10 @@ export class Recorder extends Capture implements HostedWriter {
       this.ledger.track(table, id, true, true);
     const placed = this.placement(table, id, next, filed ?? embedded);
     if (placed !== undefined) next[EMBEDDED] = placed;
-    bounded(
-      this.headed(
-        table,
-        id,
-        next,
-        (field) => presence.has(field) || !Object.hasOwn(next, root(field)),
-      ),
-      id.length,
-    );
     this.move(table, current, next);
-    await this.writes.replace(table, id, next);
+    await this.writes.replace(table, id, next).catch((error: unknown) => {
+      throw limited(error);
+    });
     this.wrote(
       table,
       id,
@@ -502,7 +488,7 @@ export class Recorder extends Capture implements HostedWriter {
         assignField(stored, EMBEDDED, decodeValue(filed.value) ?? DELETE_FIELD);
         tops.add(EMBEDDED);
       }
-      bounded(stored, id.length);
+      if (this.#owed !== undefined) bounded(stored, id.length);
       await this.#write(
         table,
         id,
@@ -634,7 +620,10 @@ export class Recorder extends Capture implements HostedWriter {
     plain: PatchValue<GenericDocument>,
     patched: GenericDocument,
   ): Promise<void> {
-    if (this.#owed === undefined) return await this.writes.patch(id, plain);
+    if (this.#owed === undefined)
+      return await this.writes.patch(id, plain).catch((error: unknown) => {
+        throw limited(error);
+      });
     const key = memberKey(table, id);
     const held = this.#owed.get(key);
     this.#owed.set(key, {

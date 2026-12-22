@@ -11,10 +11,11 @@ const $transports = new Transports($app, "samples").register([
   "appended",
   "filled",
   "lock",
+  "oversized",
   "roundTrip",
   "workspace",
 ]);
 
-export const { appended, filled, lock, roundTrip, workspace } = $transports;
+export const { appended, filled, lock, oversized, roundTrip, workspace } = $transports;
 
 export const embeddedRun = new Transports($app, "samples").runs();

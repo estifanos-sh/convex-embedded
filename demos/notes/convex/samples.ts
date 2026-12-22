@@ -481,6 +481,13 @@ export const lock = replicated.internalMutation({
  * harness's bulk seed of a long page or of one block's children, `count` sized by its caller to
  * stay inside Convex's per-transaction write limits.
  */
+/** The block keyed `key`, or `null`. */
+const keyed = (ctx: MutationCtx, key: string) =>
+  ctx.db
+    .query("blocks")
+    .withIndex("by_key", (q) => q.eq("key", key))
+    .unique();
+
 /**
  * The block keyed `key` moved to the space `into` and back in one run, the way a run that undoes
  * its own move writes: the block ends where it started, with the room placement it started with
@@ -490,13 +497,26 @@ export const roundTrip = replicated.internalMutation({
   args: { key: v.string(), into: v.id("spaces") },
   returns: v.null(),
   handler: async (ctx, { key, into }) => {
-    const block = await ctx.db
-      .query("blocks")
-      .withIndex("by_key", (q) => q.eq("key", key))
-      .unique();
+    const block = await keyed(ctx, key);
     if (block === null) return null;
     await ctx.db.patch(block._id, { space: into });
     await ctx.db.patch(block._id, { space: block.space });
+    return null;
+  },
+});
+
+/**
+ * The block keyed `key` given an order past Convex's 1 MiB document bound, which Convex refuses at
+ * the patch and the run answers `EMBEDDED_INADMISSIBLE` `limitExceeded` in Convex's text
+ * (docs/spec/runtime/limits/documents.yaml, Document).
+ */
+export const oversized = replicated.internalMutation({
+  args: { key: v.string() },
+  returns: v.null(),
+  handler: async (ctx, { key }) => {
+    const block = await keyed(ctx, key);
+    if (block === null) return null;
+    await ctx.db.patch(block._id, { order: "x".repeat(1_100_000) });
     return null;
   },
 });

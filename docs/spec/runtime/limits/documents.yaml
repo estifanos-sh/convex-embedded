@@ -7,7 +7,10 @@ Document:
     with `_`; 16 levels of nesting (any other value, arguments in their one array or a return, 64);
     and keys of at most 1,024 non-control ASCII characters with no leading `$`. A device write or
     hosted replicated mutation past a bound, a key over 1,024 characters among them, is
-    `EMBEDDED_INADMISSIBLE` `limitExceeded` in Convex's text, named `Error`, and writes nothing; a
+    `EMBEDDED_INADMISSIBLE` `limitExceeded` in Convex's text, named `Error`, and writes nothing: on
+    the deployment the bound is Convex's own check at the write that crosses it, its refusal answered
+    in that form there, and a write a run holds until its end is measured as it is held, for Convex
+    sees only the held writes' last state (principles.Convex); a
     key of another form (a leading `$` or `_`, a control or non-ASCII character) is
     `EMBEDDED_INVALID_ARGUMENT`. A record of a collaborative field holds at most 268,435,455
     characters (2^28 − 1), the offset a held field's index packs; a write whose record holds more is
@@ -27,13 +30,6 @@ Learned:
     no handshake; an older snapshot's row never replaces it and a reference never counts, so a
     recreated table measures right from its first new row.
   from: [Document]
-
-Shortest:
-  rule: >-
-    Before a table's first answered row, and for a device table, the shortest id is used, which
-    never refuses what the deployment accepts; a hosted insert reads its table's first row only
-    when the bound depends on it.
-  from: [Learned, principles.Convex]
 
 Bounds:
   rule: >-
