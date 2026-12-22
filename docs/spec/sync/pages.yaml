@@ -147,9 +147,14 @@ Rewritten:
 
 Caller:
   rule: >-
-    A page's run is shared across callers, as Convex caches it, only if neither its handler nor any
-    query it calls, at any depth, observed the caller's identity and no capability binds it
-    (fields/disclosure.yaml, Capability: a rendered field's capability seals the identity). An
+    A page's run is shared across callers as Convex's query cache shares a run: for reads of one
+    function, arguments and journal, and of one identity only where the run observed it. So a read
+    carries nothing of its device that the page's own arguments lack until it holds something to
+    carry (its scope, sync/peers.yaml, Scope; the rows it knows, Known; its withheld digest and
+    slot, Unreturned),
+    and a run observes the identity only if its handler or any query it calls, at any depth, read
+    it or a capability binds it (fields/disclosure.yaml, Capability: a rendered field's capability
+    seals the identity). An
     observation in a call that then threw counts though its caller caught the throw,
     so a nested answer and a nested throw each say whether they observed it: a watch of a page that
     observes none and renders no field is one run for every caller watching its span, and any other
@@ -293,8 +298,11 @@ Unreturned:
     and its result's part answers one bit of them. The page's read names the digest, under the
     domain `remote/unreturned`, of the sorted set of the `table|id` texts of the hosted rows the
     device's latest run that read such a row read and did not return (`withheld`), absent until one
-    did, and a fresh slot the device draws for each subscription of the read (`slot`). Each change
-    of it rides the device's next push, which records it as the slot's ask (`asks`, keyed by slot,
+    did, and, once the device holds that digest, a fresh slot it draws for each subscription of the
+    read (`slot`): a read that withheld nothing carries no slot, so equal reads share one run
+    (Caller), and the first digest the device holds for a read subscribes each of the read's
+    watches again, once, with its slot. Each change of it rides the device's next push, which
+    records it as the slot's ask (`asks`, keyed by slot,
     holding its writer's root, the caller's token and digest) in the push's own transaction. A
     writer's root is the one its admission row names, which every rotation of its replica keeps,
     and for a writer that has admitted no record, the root its push names, where the last writer
@@ -307,8 +315,8 @@ Unreturned:
     none where its crossing refused its binding, found its writer retired or ended before admitting
     a record, or found its root's last writer filed under another identity or none, so that write's
     one rerun answers it; the read takes its slot's ask over its argument where its handler read no
-    identity (Caller) or the ask's token is the caller's, and a change never subscribes the read
-    again. A push carries the asks the
+    identity (Caller) or the ask's token is the caller's, and a later change never subscribes the
+    read again. A push carries the asks the
     argument room its records leave holds, and the deployment writes as many of them as its call's
     transaction has room for, in order, and answers how many; the rest ride a later push. A slot is
     its holder's to write: each write lands over whatever its row held, another root's included,

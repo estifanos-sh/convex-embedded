@@ -1211,7 +1211,7 @@ impl RemoteDriver {
         let linked = self.session.linked();
         let mut tick = RemoteTick::default();
         let mut next = Next::Turn;
-        let taken = self.take(event, &mut tick, &mut next);
+        let taken = self.take(names, event, &mut tick, &mut next);
         if linked && !self.session.linked() {
             self.downloads.abandon(&mut self.session);
         }
@@ -1424,6 +1424,7 @@ impl RemoteDriver {
 
     fn take(
         &mut self,
+        names: &mut dyn Namer,
         event: Event<'_>,
         tick: &mut RemoteTick,
         next: &mut Next,
@@ -1432,10 +1433,7 @@ impl RemoteDriver {
             Event::Input(input) => input,
             Event::Due(cause) => return self.fire(cause, tick),
             Event::Listed => return Ok(()),
-            Event::Asked(asked) => {
-                self.rows.unreturned(&mut self.session, asked);
-                return Ok(());
-            }
+            Event::Asked(asked) => return self.rows.unreturned(&mut self.session, names, asked),
             Event::Keyed(key) => {
                 return self
                     .session
