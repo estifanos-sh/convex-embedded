@@ -1612,6 +1612,16 @@
     "owner": "engine-rekey (T-01a291cd-debc-75cf-8d45-9fa9e3ef3f85): 0, 2, 0 reads at history 100, 1000, 10000, a step across the store's flush bound, at SLACK"
   },
   {
+    "side": "device",
+    "kind": "text",
+    "axis": "records",
+    "op": "refuse",
+    "counter": "file reads",
+    "most": 2,
+    "owner": "twin-growth-2 (T-01a29b7a-81fd-7070-83c1-f10d7685d297)",
+    "note": "planted: the push's arm and the write's commit read the blocks of keys a fold moved to a segment at 1000 records and left in the memtable at 100; twin tails reds text sync file reads from 0 the same way"
+  },
+  {
     "side": "planted",
     "class": "online | device # shows no page # once the world is quiet",
     "steps": [
