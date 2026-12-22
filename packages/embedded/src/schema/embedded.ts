@@ -206,8 +206,11 @@ export class Embedded {
     const input = new Reader(all);
     const units: Unit[] = [];
     let named = new Uint8Array(0);
+    const read = new Set<string>();
     for (let left = input.count(); left > 0; left -= 1) {
       const unit = input.name();
+      if (read.has(unit)) input.refuse("a unit name not read before");
+      read.add(unit);
       const marks = input.bytes();
       const sources = input.bytes();
       const kept = new Reader(sources).count();
