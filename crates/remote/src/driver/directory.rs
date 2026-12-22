@@ -3,13 +3,13 @@
 use crate::store::Access::Partition;
 use std::collections::BTreeMap;
 
-use storage::{Member, WIRE_ENDPOINT_PUSH};
+use storage::{Member, WIRE_ENDPOINT_PULL, WIRE_ENDPOINT_PUSH};
 use value::Hex;
 
 use crate::codec::Object;
 use crate::sync::{FunctionResult, SubscriberId, Value};
 use crate::tick::RemoteTick;
-use crate::{RemoteResult, protocol};
+use crate::{RemoteError, RemoteResult, protocol};
 
 use super::ops::Waiter;
 use super::session::{Session, function_result_error};
@@ -97,7 +97,11 @@ impl Directory {
         std::mem::replace(&mut self.moved, false)
     }
 
-    pub(crate) fn turn(&mut self, session: &mut Session) -> RemoteResult<()> {
+    pub(crate) fn turn(
+        &mut self,
+        session: &mut Session,
+        tick: &mut RemoteTick,
+    ) -> RemoteResult<()> {
         self.housed(session)?;
         let Some(listing) = &self.listing else {
             if let Some(watch) = self.watch.take() {
@@ -106,7 +110,7 @@ impl Directory {
             return Ok(());
         };
         let Some(watch) = &mut self.watch else {
-            self.watch = Some(Watch::asked(session, None)?);
+            self.watch = Some(Watch::asked(session, Reach::Fresh)?);
             return session.need();
         };
         let stamp = session.base.latest_results().stamp(&watch.id);
@@ -114,38 +118,59 @@ impl Directory {
             return Ok(());
         }
         watch.taken = stamp;
-        let Some(answer) = Answer::decode(session.base.latest_results().get(&watch.id)) else {
+        let answer = match session.base.latest_results().get(&watch.id) {
+            None => return Ok(()),
+            Some(result @ FunctionResult::Value(_)) => Answer::decode(Some(result)),
+            Some(failed) => {
+                tick.notice(function_result_error(WIRE_ENDPOINT_PULL, failed).cause());
+                return Ok(());
+            }
+        };
+        let Some(answer) = answer else {
+            tick.notice(RemoteError::protocol("a directory answer the device cannot read").cause());
             return Ok(());
         };
         self.moved |= session.store.step(Partition, |store| {
             Ok(store.book().relayed(&answer.relays)?)
         })?;
-        let Some(principal) = answer.principal else {
+        let Some(Named {
+            principal,
+            through,
+            done,
+        }) = answer.named.clone()
+        else {
             return Ok(());
         };
-        let reached = watch
-            .after
-            .as_ref()
-            .map(|(principal, _)| principal.as_str());
-        if reached.is_some_and(|reached| reached != principal) {
+        if watch
+            .reach
+            .principal()
+            .is_some_and(|reached| reached != principal)
+        {
             // docs/spec/sync/peers.yaml, Members
             session.base.unsubscribe(watch.id);
-            self.watch = Some(Watch::asked(session, None)?);
+            self.watch = Some(Watch::asked(session, Reach::Fresh)?);
             return session.need();
         }
-        self.moved |= session.store.step(Partition, |store| {
-            Ok(match reached {
-                None => store.book().members(&principal, &answer.members)?,
-                Some(_) => store
-                    .book()
-                    .moved(&principal, &answer.members, &answer.gone)?,
-            })
-        })?;
-        if let Some(through) = answer.through
-            && watch.after.as_ref().map(|(_, after)| *after) != Some(through)
-        {
+        let asked = watch.reach.through();
+        let empty = answer.members.is_empty() && answer.gone.is_empty();
+        if (!done && empty) || (!empty && asked.is_some_and(|asked| through <= asked)) {
+            // docs/spec/sync/peers.yaml, Members
+            tick.notice(RemoteError::protocol("a directory page that reaches no change").cause());
+            return Ok(());
+        }
+        let (reach, moved) = std::mem::replace(&mut watch.reach, Reach::Fresh).fold(
+            session,
+            &principal,
+            (through, done),
+            &answer,
+        )?;
+        self.moved |= moved;
+        let synced = done && matches!(reach, Reach::Synced { .. });
+        if asked == Some(through) {
+            watch.reach = reach;
+        } else {
             session.base.unsubscribe(watch.id);
-            self.watch = Some(Watch::asked(session, Some((principal.clone(), through)))?);
+            self.watch = Some(Watch::asked(session, reach)?);
             session.need()?;
         }
         self.home = answer.relays.first().cloned();
@@ -156,7 +181,8 @@ impl Directory {
         let listed = session.store.step(Partition, |store| {
             Ok(store.book().member(&principal, &listing.key)?)
         })?;
-        if listed.is_some_and(|member| member.relay.as_ref() == home)
+        if !synced
+            || listed.is_some_and(|member| member.relay.as_ref() == home)
             || !matches!(self.publish, Publish::Idle)
             || principal != listing.principal
         {
@@ -325,30 +351,128 @@ struct Watch {
     id: SubscriberId,
     /// docs/spec/sync/remote.yaml, Listed
     taken: Option<u64>,
-    after: Option<(String, i64)>,
+    reach: Reach,
+}
+
+/// docs/spec/sync/peers.yaml, Members
+enum Reach {
+    Fresh,
+    Syncing {
+        principal: String,
+        through: i64,
+        members: BTreeMap<[u8; 32], Member>,
+    },
+    Synced {
+        principal: String,
+        through: i64,
+    },
+}
+
+impl Reach {
+    fn principal(&self) -> Option<&str> {
+        match self {
+            Self::Fresh => None,
+            Self::Syncing { principal, .. } | Self::Synced { principal, .. } => Some(principal),
+        }
+    }
+
+    /// docs/spec/sync/peers.yaml, Members
+    fn fold(
+        self,
+        session: &mut Session,
+        principal: &str,
+        (through, done): (i64, bool),
+        answer: &Answer,
+    ) -> RemoteResult<(Self, bool)> {
+        let mut moved = false;
+        let reach = match self {
+            Reach::Fresh if done => {
+                moved |= session.store.step(Partition, |store| {
+                    Ok(store.book().members(principal, &answer.members)?)
+                })?;
+                Reach::Synced {
+                    principal: principal.to_owned(),
+                    through,
+                }
+            }
+            Reach::Fresh => Reach::Syncing {
+                principal: principal.to_owned(),
+                through,
+                members: answer.members.iter().cloned().collect(),
+            },
+            Reach::Syncing { mut members, .. } => {
+                members.extend(answer.members.iter().cloned());
+                for key in &answer.gone {
+                    members.remove(key);
+                }
+                if done {
+                    let members: Vec<_> = members.into_iter().collect();
+                    moved |= session.store.step(Partition, |store| {
+                        Ok(store.book().members(principal, &members)?)
+                    })?;
+                    Reach::Synced {
+                        principal: principal.to_owned(),
+                        through,
+                    }
+                } else {
+                    Reach::Syncing {
+                        principal: principal.to_owned(),
+                        through,
+                        members,
+                    }
+                }
+            }
+            Reach::Synced { .. } => {
+                moved |= session.store.step(Partition, |store| {
+                    Ok(store
+                        .book()
+                        .moved(principal, &answer.members, &answer.gone)?)
+                })?;
+                Reach::Synced {
+                    principal: principal.to_owned(),
+                    through,
+                }
+            }
+        };
+        Ok((reach, moved))
+    }
+
+    const fn through(&self) -> Option<i64> {
+        match self {
+            Self::Fresh => None,
+            Self::Syncing { through, .. } | Self::Synced { through, .. } => Some(*through),
+        }
+    }
 }
 
 impl Watch {
-    fn asked(session: &mut Session, after: Option<(String, i64)>) -> RemoteResult<Self> {
+    fn asked(session: &mut Session, reach: Reach) -> RemoteResult<Self> {
         let mut ask = Object::default().text("kind", "directory");
-        if let Some((_, through)) = &after {
-            ask = ask.value("after", Value::Int64(*through));
+        if let Some(through) = reach.through() {
+            ask = ask.value("after", Value::Int64(through));
         }
         let id = session.pull(ask.request())?;
         Ok(Self {
             id,
             taken: None,
-            after,
+            reach,
         })
     }
 }
 
 /// docs/spec/sync/peers.yaml, Members
+#[derive(Clone)]
+struct Named {
+    principal: String,
+    through: i64,
+    done: bool,
+}
+
+/// docs/spec/sync/peers.yaml, Members
 struct Answer {
-    principal: Option<String>,
+    named: Option<Named>,
     members: Vec<([u8; 32], Member)>,
     gone: Vec<[u8; 32]>,
-    through: Option<i64>,
     relays: Vec<String>,
 }
 
@@ -359,11 +483,6 @@ impl Answer {
         };
         let Ok(Value::Object(answer)) = answer.value() else {
             return None;
-        };
-        let principal = match answer.get("principal")? {
-            Value::String(principal) => Some(principal.clone()),
-            Value::Null => None,
-            _ => return None,
         };
         let Value::Array(rows) = answer.get("directory")? else {
             return None;
@@ -390,10 +509,17 @@ impl Answer {
                 .collect::<Option<Vec<_>>>()?,
             Some(_) => return None,
         };
-        let through = match answer.get("through") {
-            None => None,
-            Some(Value::Int64(through)) => Some(*through),
-            Some(_) => return None,
+        let named = match answer.get("principal")? {
+            Value::String(principal) => match (answer.get("through")?, answer.get("done")?) {
+                (Value::Int64(through), Value::Boolean(done)) => Some(Named {
+                    principal: principal.clone(),
+                    through: *through,
+                    done: *done,
+                }),
+                _ => return None,
+            },
+            Value::Null if answer.get("through").is_none() && answer.get("done").is_none() => None,
+            _ => return None,
         };
         let Value::Array(relays) = answer.get("relays")? else {
             return None;
@@ -406,10 +532,9 @@ impl Answer {
             })
             .collect::<Option<Vec<_>>>()?;
         Some(Self {
-            principal,
+            named,
             members,
             gone,
-            through,
             relays,
         })
     }

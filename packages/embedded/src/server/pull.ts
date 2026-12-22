@@ -20,6 +20,7 @@ import { Lineage } from "../component/sequenced/lineage";
 import { cursorValidator, tailsValidator } from "../component/sequenced/answers";
 import { LOG_FIELD } from "../component/sequenced/log";
 import { LIMITS } from "../lib/limits";
+import { DocumentSize } from "../lib/size";
 import type { CapabilityRefused, Tail } from "../../../../docs/spec/fields/feeds.yaml";
 import { homeValidator, listedValidator } from "../component/listed";
 import type { Follow } from "../../../../docs/spec/fields/log.yaml";
@@ -196,6 +197,7 @@ const pullReturnsValidator = () =>
       directory: v.array(listedValidator()),
       gone: v.optional(v.array(v.string())),
       through: v.optional(v.int64()),
+      done: v.optional(v.boolean()),
       relays: v.array(v.string()),
     }),
     /** {@link Homes} */
@@ -350,11 +352,16 @@ export class Pull {
           "CONVEX_EMBEDDED_RELAYS lists a relay that is no http or https URL.",
         );
       if (principal === undefined) return { principal: null, directory: [], relays };
-      const { rows, gone, through } = await ctx.runQuery(component.directory.read, {
+      // docs/spec/sync/peers.yaml, Members
+      const room =
+        LIMITS.functionResultBytes -
+        DocumentSize.value({ principal, directory: [], gone: [], through: 0n, done: true, relays });
+      const { rows, gone, through, done } = await ctx.runQuery(component.directory.read, {
         principal,
+        room,
         ...(args.after === undefined ? {} : { after: args.after }),
       });
-      return { principal, directory: rows, gone, through, relays };
+      return { principal, directory: rows, gone, through, done, relays };
     }
     if (args.kind === "homes") {
       /** {@link PrincipalRule} */

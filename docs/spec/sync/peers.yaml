@@ -223,9 +223,14 @@ Members:
     principal's row takes the principal's next change, one past the highest its rows and
     tombstones hold, and a deleted row leaves its key's tombstone at that change, one a key,
     which a later row of the key deletes. A device reads its own principal's rows, through
-    `embedded:pull`, while its endpoint is open, from the change its last answer reached: a
-    session's first answer holds every row, each later one only the rows and tombstones past it,
-    so a member joining costs each other device one read of what changed. The book keeps them for
+    `embedded:pull`, while its endpoint is open, from the change its last answer reached, each
+    answer the rows and tombstones in change order that fit within one Convex array and the
+    read's remaining read and return limits, its reach the last it holds: a session's completed initial sync holds every row, its first page the rows alone and
+    the page completing it the newest tombstone's change too, and each later answer only the rows
+    and tombstones past its reach, so a member joining costs each other device one read of what
+    changed. An answer the device cannot read, one naming a principal without its reach and whether
+    it completes the sync, and an unfinished one holding nothing are each a typed failure, never a
+    reach. The book keeps them for
     when the deployment is out of reach; of another principal's rows it reads only the home
     relays of its rooms' co-members (Homes). The device's wanted set is derived from them and
     from the rooms it holds (Room): the members of its account scope, the principal the store

@@ -2405,7 +2405,7 @@ impl RemoteDriver {
         let mismatched = self.mismatched();
         self.keyrings.closed(self.session.socket());
         if !mismatched && !self.authenticating() {
-            self.directory.turn(&mut self.session)?;
+            self.directory.turn(&mut self.session, tick)?;
             self.keyrings.turn(&mut self.session)?;
             self.carries.turn(&mut self.session)?;
         }

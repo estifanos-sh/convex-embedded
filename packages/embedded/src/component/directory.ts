@@ -109,23 +109,23 @@ export const write = mutation({
 /** {@link Members} */
 export const read = query({
   get args() {
-    return { principal: v.string(), after: v.optional(v.int64()) };
+    return { principal: v.string(), after: v.optional(v.int64()), room: v.number() };
   },
   get returns() {
     return v.object({
       rows: v.array(listedValidator()),
       gone: v.array(v.string()),
       through: v.int64(),
+      done: v.boolean(),
     });
   },
-  handler: async (ctx, { principal, after }) => {
-    const { rows, gone, through } = await new Changes(ctx).since(principal, after);
+  handler: async (ctx, { principal, after, room }) => {
+    const { rows, gone, through, done } = await new Changes(ctx).since(principal, after, room);
     return {
-      rows: rows.map(({ key, index, relay }) =>
-        relay === undefined ? { key, index } : { key, index, relay },
-      ),
+      rows: rows.map(Changes.listed),
       gone: gone.map(({ key }) => key),
       through,
+      done,
     };
   },
 });
