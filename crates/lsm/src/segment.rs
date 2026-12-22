@@ -59,6 +59,14 @@ pub(crate) struct Segment {
     pub(crate) hidden: u64,
 }
 
+/// docs/spec/storage/lsm.yaml, Built
+#[derive(Default)]
+pub(crate) struct Scratch {
+    out: Vec<u8>,
+    blocks: Closed<Ended>,
+    parts: Closed<Placed>,
+}
+
 /// docs/spec/storage/lsm.yaml, Built; docs/spec/storage/segments.md, Partitions
 pub(crate) struct Builder {
     id: u64,
@@ -120,18 +128,30 @@ impl Builder {
         id: u64,
         filtered: fn(&[u8]) -> bool,
         cipher: &Arc<Cipher>,
+        scratch: Scratch,
     ) -> Result<Self, Error> {
         let file = io.open(&Segment::name(base, id))?;
         file.truncate(0)?;
+        let Scratch {
+            mut out,
+            mut blocks,
+            mut parts,
+        } = scratch;
+        out.clear();
         #[cfg(feature = "counters")]
-        crate::counted::RESERVED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        if out.capacity() < WRITE + BLOCK + HEADER + TAG {
+            crate::counted::RESERVED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        }
+        out.reserve(WRITE + BLOCK + HEADER + TAG);
+        blocks.clear();
+        parts.clear();
         Ok(Self {
             id,
             file,
             at: 0,
-            out: Vec::with_capacity(WRITE + BLOCK + HEADER + TAG),
-            blocks: Closed::default(),
-            parts: Closed::default(),
+            out,
+            blocks,
+            parts,
             count: 0,
             start: 0,
             before: 0,
@@ -437,12 +457,12 @@ pub(crate) struct Sealed {
 
 impl Sealed {
     /// docs/spec/storage/lsm.yaml, Built
-    pub(crate) fn finish(self, cache: &Arc<Cache>) -> Segment {
+    pub(crate) fn finish(self, cache: &Arc<Cache>) -> (Segment, Scratch) {
         let Self {
             builder: this,
             table,
         } = self;
-        Segment {
+        let segment = Segment {
             id: this.id,
             work: table.work,
             values: table.values,
@@ -452,7 +472,13 @@ impl Sealed {
             salt: this.salt,
             table,
             cache: Arc::clone(cache),
-        }
+        };
+        let scratch = Scratch {
+            out: this.out,
+            blocks: this.blocks,
+            parts: this.parts,
+        };
+        (segment, scratch)
     }
 }
 

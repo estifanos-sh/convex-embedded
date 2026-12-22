@@ -130,6 +130,8 @@ pub struct Engine {
     planned: AtomicU64,
     beside: AtomicU64,
     published: AtomicU64,
+    /// docs/spec/storage/lsm.yaml, Built
+    built: Mutex<segment::Scratch>,
 }
 
 /// docs/spec/storage/reads.md, Counts
@@ -459,6 +461,7 @@ impl Engine {
             planned: AtomicU64::new(0),
             beside: AtomicU64::new(0),
             published: AtomicU64::new(0),
+            built: Mutex::new(segment::Scratch::default()),
             operations: AtomicU64::new(0),
             io,
         })

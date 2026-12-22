@@ -9,8 +9,8 @@ use crate::range::Ranges;
 use crate::segment::{Builder, Lane, Near, Segment};
 use crate::version::{Buffers, Mem, Version};
 use std::ops::{Bound, ControlFlow};
-use std::sync::Arc;
 use std::sync::atomic::Ordering;
+use std::sync::{Arc, PoisonError};
 
 use super::{Admit, Carried, Clear, Engine, Job, Resume, Run, Slice, State, Target, Work};
 
@@ -114,12 +114,15 @@ impl Engine {
                 ranges.extend(segment.ranges());
             }
         }
+        let scratch =
+            std::mem::take(&mut *self.built.lock().unwrap_or_else(PoisonError::into_inner));
         let builder = match Builder::open(
             self.io.as_ref(),
             &self.name,
             id,
             self.options.filtered,
             &self.cipher,
+            scratch,
         ) {
             Ok(builder) => builder,
             Err(error) => {
@@ -356,7 +359,8 @@ impl Engine {
         let (sealed, written) = builder.seal(&ranges, &mut |builder| {
             self.carry((builder, &mut carried), &run)
         })?;
-        let segment = sealed.finish(&self.cache);
+        let (segment, scratch) = sealed.finish(&self.cache);
+        *self.built.lock().unwrap_or_else(PoisonError::into_inner) = scratch;
         drop(run);
         self.wrote()?;
         Ok((written, segment, members))
