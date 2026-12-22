@@ -156,7 +156,7 @@ export const transportResultValidator = () =>
       data: v.optional(v.string()),
       /** docs/spec/errors/codes.yaml, Forged */
       embedded: v.optional(v.literal(true)),
-      paged: v.optional(v.literal(true)),
+      paged: v.optional(paginatedValidator()),
     }),
     v.object({
       embeddedResult: v.literal("ineligible"),
@@ -288,8 +288,8 @@ export class QueryRun {
               }
               if (nested.embeddedResult === "answered")
                 throw hostedError("EMBEDDED_INVARIANT", "A nested query answered a page's read.");
-              if (nested.embeddedResult === "refused") throw nestedRefusal(nested);
               if (nested.paged !== undefined) capture.carry(nested.paged);
+              if (nested.embeddedResult === "refused") throw nestedRefusal(nested);
               capture.add(nested.rows);
               capture.minted.push(...(nested.minted ?? []));
               return nested.result;

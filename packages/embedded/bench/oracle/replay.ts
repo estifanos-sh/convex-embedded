@@ -1811,7 +1811,9 @@ export class Replay {
               [Transport.ARGS]: args,
             }),
           );
-          if (!valueText(valueField(caught, "refused") ?? "").includes("multiple paginated queries"))
+          if (
+            !valueText(valueField(caught, "refused") ?? "").includes("multiple paginated queries")
+          )
             this.#fail(
               "refused",
               `caught's page after catching a nested query's throw past its read page answered ${JSON.stringify(caught, int64s).slice(0, 300)}, not multiple paginated queries`,

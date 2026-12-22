@@ -120,7 +120,7 @@ export class Queried {
         message: disclosed.message,
         ...kept,
         ...(embedded || kept.embedded === true ? { embedded: true as const } : {}),
-        ...(ran.capture?.paging === undefined ? {} : { paged: true as const }),
+        ...(ran.capture?.paging === undefined ? {} : { paged: ran.capture.paging }),
       };
     }
     const { capture } = ran;
