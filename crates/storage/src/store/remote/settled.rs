@@ -147,6 +147,7 @@ impl Txn<'_> {
         // docs/spec/sync/pages.yaml, Release, Dropped
         self.remote_listed(member)?;
         if self.row_has_pending_edit(&member.table, &local_id)? {
+            self.origin_removed_keep(&member.table, &local_id, false)?;
             self.origin_base_dropped(&member.table, &local_id)?;
             return Ok(false);
         }
@@ -169,7 +170,7 @@ impl Txn<'_> {
         if member.server_document_id != local_id {
             self.origin_units_drop(&member.table, &member.server_document_id)?;
         }
-        self.fields_row_gone(&member.table, &local_id)?;
+        self.fields_row_left(&member.table, &local_id)?;
         projection.committed.push(commit);
         Ok(true)
     }

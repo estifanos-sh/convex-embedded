@@ -717,6 +717,12 @@ impl RemoteDoc<'_> {
         })
     }
 
+    /// docs/spec/fields/log.yaml, Collected
+    pub fn deleted(&self, table: &str, local_document_id: &str) -> Result<bool, StorageError> {
+        self.store
+            .read(|txn| txn.origin_deleted(table, local_document_id))
+    }
+
     pub fn base(
         &self,
         table: &str,

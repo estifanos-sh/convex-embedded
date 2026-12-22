@@ -967,6 +967,7 @@ impl Keys<'_> {
             Table::FieldDeferred,
             Table::FieldBases,
             Table::FieldKept,
+            Table::FieldAsks,
         ] {
             let prefix = id_field(
                 self.table_named(self.scoped(space, identity)?, table)?,

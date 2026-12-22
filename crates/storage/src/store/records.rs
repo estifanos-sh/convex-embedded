@@ -335,6 +335,12 @@ fn origin(kind: OriginKind) -> Vec<Origin> {
             }])
             .collect(),
         OriginKind::QueuedBase => vec![Origin::QueuedBase(value())],
+        OriginKind::RemovedBase => BRANCHES
+            .map(|full| Origin::Removed {
+                landed: full.then(value),
+                deleted: full,
+            })
+            .to_vec(),
         OriginKind::PushAuthor => vec![Origin::PushAuthor("runner:worker".to_owned())],
         OriginKind::PushFrames => vec![
             Origin::PushFrames(Vec::new()),

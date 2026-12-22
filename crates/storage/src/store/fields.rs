@@ -3639,21 +3639,28 @@ impl Txn<'_> {
         flipped: &mut Vec<RetainedRevision>,
     ) -> Result<Option<CommitResult>, StorageError> {
         let (table, id, field) = place;
-        let Some(doc) = self.doc_before(table, id)? else {
-            return Ok(None);
-        };
-        let creation_time = match doc.get("_creationTime") {
-            Some(Value::Float64(time)) => *time,
-            _ => 0.0,
-        };
+        let doc = self.doc_before(table, id)?;
         let kept = if self.rev_refused_held(&deferred.mutation_id, table, id)? {
             self.rev_refused_value(&deferred.mutation_id, table, id)?
         } else {
             None
         };
-        let mut object = match kept {
-            Some(Value::Object(kept)) => kept,
-            _ => Object::clone(&doc),
+        // docs/spec/mutations/revisions.yaml, Archive
+        let whole = matches!(kept, Some(Value::Object(_)));
+        let (mut object, created) = match (kept, &doc) {
+            (Some(Value::Object(kept)), _) => (kept, doc.as_ref()),
+            (_, Some(doc)) => (Object::clone(doc), Some(doc)),
+            _ => return Ok(None),
+        };
+        let creation_time = match created.and_then(|doc| doc.get("_creationTime")) {
+            Some(Value::Float64(time)) => *time,
+            _ => match self.origin_removed(table, id)? {
+                Some((Some(Value::Object(landed)), _)) => match landed.get("_creationTime") {
+                    Some(Value::Float64(time)) => *time,
+                    _ => 0.0,
+                },
+                _ => 0.0,
+            },
         };
         object.remove("_id");
         object.remove("_creationTime");
@@ -3674,6 +3681,7 @@ impl Txn<'_> {
             mutation_id: &deferred.mutation_id,
             time: deferred.time,
             left: &[],
+            whole,
             refused: match archived {
                 super::held::Archived::Refused(rejection, data) => {
                     Some(super::revision::Refused::of(*rejection, data.as_deref()))
@@ -4511,6 +4519,34 @@ impl Txn<'_> {
             })?;
         }
         if standing {
+            return Ok(());
+        }
+        self.fields_row_gone(table, row)
+    }
+
+    /// docs/spec/fields/log.yaml, Collected;
+    /// docs/spec/mutations/revisions.yaml, Named
+    pub(super) fn fields_rows_deleted(
+        &self,
+        projections: &[crate::types::AuthoritativeRow],
+    ) -> Result<(), StorageError> {
+        for projection in projections
+            .iter()
+            .filter(|projection| projection.row.is_none())
+        {
+            if let Some(local) = &projection.local_document_id
+                && !self.row_has_pending_edit(&projection.table, local)?
+            {
+                self.fields_row_gone(&projection.table, local)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// docs/spec/fields/log.yaml, Collected;
+    /// docs/spec/mutations/revisions.yaml, Named
+    pub(super) fn fields_row_settled(&self, table: &str, row: &str) -> Result<(), StorageError> {
+        if self.row_has_pending_edit(table, row)? || !self.origin_deleted(table, row)? {
             return Ok(());
         }
         self.fields_row_gone(table, row)

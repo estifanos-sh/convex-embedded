@@ -19,6 +19,8 @@ pub(super) struct Archive<'a> {
     pub(super) time: f64,
     pub(super) left: &'a [((String, String, String), value::Value)],
     pub(super) refused: Option<Refused<'a>>,
+    /// docs/spec/mutations/revisions.yaml, Kept
+    pub(super) whole: bool,
 }
 
 pub(super) struct Images<'a>(FxHashMap<(&'a str, &'a str), &'a Image>);
@@ -94,6 +96,7 @@ impl<'a> Subject<'a> {
             time: envelope.mutation_time,
             left: &self.left,
             refused: None,
+            whole: false,
         })
     }
 }
@@ -590,9 +593,14 @@ impl Txn<'_> {
         if let Some(refused) = archive.refused {
             refused.write(&mut row);
         }
-        let roomed = if self.room_rowed(table, local_id)? {
+        let roomed = if !archive.whole && self.room_rowed(table, local_id)? {
             let accepted = self.origin_accepted_row(table, local_id)?;
-            Some(self.room_archive(mutation_id, (table, local_id), accepted.as_ref())?)
+            Some(self.room_archive(
+                mutation_id,
+                (table, local_id),
+                accepted.as_ref(),
+                (images.get(table, local_id), archive.left),
+            )?)
         } else {
             None
         };

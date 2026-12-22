@@ -120,7 +120,11 @@ impl Txn<'_> {
         row: Option<&value::Shared>,
     ) -> Result<(), StorageError> {
         let (standing, units) = self.origin_room(&head.table, &head.local_document_id)?;
-        if self.row_has_pending_edit(&head.table, &head.local_document_id)? || standing.stands() {
+        let pending = self.row_has_pending_edit(&head.table, &head.local_document_id)?;
+        if pending && row.is_none() {
+            self.origin_removed_keep(&head.table, &head.local_document_id, true)?;
+        }
+        if pending || standing.stands() {
             let id = value::Value::String(head.server_document_id.clone()).encode();
             let row = row
                 .map(|row| row.patched(&mut [("_id", Some(&id))]))
@@ -134,6 +138,59 @@ impl Txn<'_> {
         } else {
             self.origin_base_forget(&head.table, &head.local_document_id)
         }
+    }
+
+    /// docs/spec/mutations/revisions.yaml, Archive;
+    /// docs/spec/sync/pages.yaml, Dropped
+    pub(super) fn origin_removed_keep(
+        &self,
+        table: &str,
+        local_id: &str,
+        deleted: bool,
+    ) -> Result<(), StorageError> {
+        let (landed, was) = match self.origin_removed(table, local_id)? {
+            Some((landed, was)) => (landed, was),
+            None => (self.origin_accepted_row(table, local_id)?, false),
+        };
+        self.origin_record_put(
+            &origin_key(&[table.as_bytes(), local_id.as_bytes()]),
+            &Origin::Removed {
+                landed,
+                deleted: was || deleted,
+            },
+        )
+    }
+
+    /// docs/spec/mutations/revisions.yaml, Archive
+    pub(super) fn origin_removed(
+        &self,
+        table: &str,
+        local_id: &str,
+    ) -> Result<Option<(Option<Value>, bool)>, StorageError> {
+        let identity = self.identity_key.read();
+        let record = self.driver.keys(&mut |keys| {
+            keys.origin_read(
+                keys.generation,
+                &identity,
+                OriginKind::RemovedBase as i64,
+                &origin_key(&[table.as_bytes(), local_id.as_bytes()]),
+            )
+        })?;
+        drop(identity);
+        match record
+            .map(|record| Origin::decode(record.kind, &record.payload))
+            .transpose()?
+        {
+            Some(Origin::Removed { landed, deleted }) => Ok(Some((landed, deleted))),
+            _ => Ok(None),
+        }
+    }
+
+    /// docs/spec/fields/log.yaml, Collected
+    pub(super) fn origin_deleted(&self, table: &str, local_id: &str) -> Result<bool, StorageError> {
+        Ok(self
+            .origin_removed(table, local_id)?
+            .is_some_and(|(_, deleted)| deleted))
     }
 
     /// docs/spec/sync/peers.yaml, Released
@@ -794,6 +851,7 @@ impl Txn<'_> {
             if keys.remote_pending(&identity)? == 0 {
                 let generation = keys.generation;
                 keys.origin_clear(generation, &identity, OriginKind::QueuedBase as i64)?;
+                keys.origin_clear(generation, &identity, OriginKind::RemovedBase as i64)?;
                 keys.origin_delete(
                     generation,
                     &identity,

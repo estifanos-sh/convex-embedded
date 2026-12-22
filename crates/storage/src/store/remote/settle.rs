@@ -222,15 +222,7 @@ impl Txn<'_> {
             .collect::<FxHashSet<_>>();
         let mut projection =
             self.remote_settle_applied(projections, &born, settlement.expected_commit_seq)?;
-        // docs/spec/fields/log.yaml, Collected
-        for projection in projections
-            .iter()
-            .filter(|projection| projection.row.is_none())
-        {
-            if let Some(local) = &projection.local_document_id {
-                self.fields_row_gone(&projection.table, local)?;
-            }
-        }
+        self.fields_rows_deleted(projections)?;
         dropped_rows.append(&mut projection.committed);
         projection.committed = dropped_rows;
         projection.committed.extend(self.remote_settle_uncarried(
@@ -602,6 +594,9 @@ impl Txn<'_> {
         }
         self.held_stood(targets)?;
         committed.extend(self.rev_list_retained(settling, refused, &reroots, settlement.now_ms)?);
+        for target in targets {
+            self.fields_row_settled(target.table, &target.local_document_id)?;
+        }
         let authoritative = self.remote_settle_applied(
             projections,
             &FxHashSet::default(),
@@ -702,7 +697,12 @@ impl Txn<'_> {
         let reroot = if !retain {
             None
         } else if self.room_rowed(table, local_id)? {
-            let image = self.room_archive(mutation_id, (table, local_id), accepted_row.as_ref())?;
+            let image = self.room_archive(
+                mutation_id,
+                (table, local_id),
+                accepted_row.as_ref(),
+                (settling.images(self)?.get(table, local_id), &settling.left),
+            )?;
             self.archive_row_image(mutation_id, Some(&image), table, local_id, now_ms)?
         } else {
             self.materialize_dirty_head_for_row(table, local_id)?;
@@ -740,6 +740,10 @@ impl Txn<'_> {
         mutation_id: &str,
         (table, local_id): (&str, &str),
         accepted: Option<&value::Value>,
+        (own, left): (
+            Option<&Image>,
+            &[(crate::keyspace::fields::FieldPlace, value::Value)],
+        ),
     ) -> Result<Image, StorageError> {
         let written = self.queued_written(mutation_id)?.unwrap_or_default();
         let rows = written.rows();
@@ -747,6 +751,14 @@ impl Txn<'_> {
             matches!(image, Image::Deleted { table: at, row_id } if at == table && row_id == local_id)
         });
         let wrote = rows.get(&(table, local_id));
+        // docs/spec/mutations/revisions.yaml, Archive
+        let removed = match accepted {
+            Some(_) => None,
+            None => self
+                .origin_removed(table, local_id)?
+                .and_then(|(landed, _)| landed),
+        };
+        let accepted = accepted.or(removed.as_ref());
         if deleted || (wrote.is_none() && accepted.is_none()) {
             return Ok(Image::Deleted {
                 table: table.to_owned(),
@@ -770,11 +782,34 @@ impl Txn<'_> {
                 row.insert(field, value.clone());
             }
         }
+        // docs/spec/mutations/revisions.yaml, Named;
+        // docs/spec/mutations/revisions.yaml, Shown
+        let mut collaborative = Vec::new();
+        for def in &self.store().def(table)?.merge_fields {
+            if removed.is_some() {
+                row.remove(def.field.as_str());
+            }
+            if let Some(Image::Value {
+                value: value::Value::Object(own),
+                ..
+            }) = own
+                && let Some(image) = own.get(def.field.as_str())
+            {
+                row.insert(def.field.as_str(), image.clone());
+                collaborative.push(def.field.clone());
+            }
+        }
+        for ((at, row_id, field), image) in left {
+            if at == table && row_id == local_id {
+                row.insert(field.as_str(), image.clone());
+                collaborative.push(field.clone());
+            }
+        }
         Ok(Image::Value {
             table: table.to_owned(),
             row_id: local_id.to_owned(),
             value: value::Value::Object(row),
-            collaborative: Vec::new(),
+            collaborative,
             creation_time,
         })
     }

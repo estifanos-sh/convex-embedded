@@ -134,6 +134,7 @@ impl Txn<'_> {
                 self.materialize_push_envelope(generation, record, &envelope)
             }
             Origin::QueuedBase(_)
+            | Origin::Removed { .. }
             | Origin::QueuedRuntimes(_)
             | Origin::PushAuthor(_)
             | Origin::PushReads(_)
