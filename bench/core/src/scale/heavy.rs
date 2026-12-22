@@ -76,14 +76,22 @@ pub(super) struct Socket {
 pub(super) enum Cut {
     /// It carries every frame.
     Whole,
-    /// It dies after the first push `severs` names, which the deployment runs once another
-    /// client's mutation `first` names, if any, committed.
-    Armed {
-        severs: Severs,
-        first: Option<(&'static str, serde_json::Value)>,
-    },
+    /// It dies at the first push `severs` names, as `dies` says.
+    Armed { severs: Severs, dies: Dies },
     /// It died: the core hears nothing from it on.
     Died,
+}
+
+/// How a [`Cut`] socket dies at the push it names.
+#[derive(Clone, PartialEq)]
+pub(super) enum Dies {
+    /// After the deployment runs it, once another client's mutation `first` names, if any,
+    /// committed.
+    Ran {
+        first: Option<(&'static str, serde_json::Value)>,
+    },
+    /// Before it reaches the deployment.
+    Unsent,
 }
 
 impl Socket {
@@ -464,7 +472,7 @@ impl Socket {
     pub(super) fn severed(&mut self, driven: &mut Driven, severs: Severs) -> Result<bool, String> {
         self.cut = Cut::Armed {
             severs,
-            first: None,
+            dies: Dies::Ran { first: None },
         };
         self.answer(driven)?;
         let cut = self.cut == Cut::Died;
@@ -580,14 +588,17 @@ impl Socket {
                 if let Cut::Armed { severs, .. } = &self.cut
                     && self.severs(&effect, *severs)
                 {
-                    if let Cut::Armed {
-                        first: Some((path, args)),
-                        ..
-                    } = std::mem::replace(&mut self.cut, Cut::Died)
-                    {
-                        self.write(path, &args)?;
+                    if let Cut::Armed { dies, .. } = std::mem::replace(&mut self.cut, Cut::Died) {
+                        match dies {
+                            Dies::Ran { first } => {
+                                if let Some((path, args)) = first {
+                                    self.write(path, &args)?;
+                                }
+                                self.reply(effect, &|_| false, None, &mut Vec::new())?;
+                            }
+                            Dies::Unsent => {}
+                        }
                     }
-                    self.reply(effect, &|_| false, None, &mut Vec::new())?;
                     return Ok(round);
                 }
                 let late = late.as_mut().map(|(late, kept)| (*late, &mut **kept));

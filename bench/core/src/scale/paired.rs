@@ -16,7 +16,7 @@ use value::{Object, Value};
 
 use super::device::{Driven, request};
 use super::driver::base64;
-use super::heavy::{Cut, Severs, Socket};
+use super::heavy::{Cut, Dies, Severs, Socket};
 
 pub(super) mod answers;
 pub(super) mod audiences;

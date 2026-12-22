@@ -763,10 +763,10 @@ impl Called {
         Ok((id, identity))
     }
 
-    /// docs/spec/storage/outbox.md, Coded, Images
-    fn stands(body: &[u8]) -> Result<Vec<(String, String)>, StorageError> {
+    /// docs/spec/storage/outbox.md, Coded, Images, Named
+    fn stands(body: &[u8]) -> Result<(Vec<(String, String)>, Stance), StorageError> {
         let mut input = value::Reader::new(body);
-        let mut read = || -> Result<Vec<(String, String)>, value::Refusal> {
+        let mut read = || -> Result<(Vec<(String, String)>, Stance), value::Refusal> {
             for _ in 0..3 {
                 input.text()?;
             }
@@ -794,7 +794,12 @@ impl Called {
                     }
                 }
             }
-            Ok(stands)
+            sealed_read(&mut input)?;
+            let stance = match input.tag(8)? {
+                4..=7 => Stance::Parked,
+                _ => Stance::Named,
+            };
+            Ok((stands, stance))
         };
         read().map_err(|_| uncoded())
     }
@@ -2337,6 +2342,14 @@ struct Call {
     identity: String,
     spot: Spot,
     stands: Vec<Option<usize>>,
+    stance: Stance,
+}
+
+/// docs/spec/storage/outbox.md, Named, Parked
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Stance {
+    Named,
+    Parked,
 }
 
 /// docs/spec/storage/outbox.md, Base
@@ -2368,6 +2381,8 @@ pub struct Rows {
     items: FxHashMap<Row, Spot>,
     /// docs/spec/storage/outbox.md, Kept
     records: FxHashMap<(u64, usize), usize>,
+    /// docs/spec/storage/outbox.md, Named
+    vacated: FxHashMap<String, usize>,
 }
 
 impl Rows {
@@ -2567,17 +2582,23 @@ impl Index {
         body: &[u8],
         spot: Spot,
     ) -> Result<(), StorageError> {
-        let stands = if self.rows.rows().is_some() {
+        let (stands, stance) = if self.rows.rows().is_some() {
             Called::stands(body)?
         } else {
-            Vec::new()
+            (Vec::new(), Stance::Parked)
         };
-        self.take_call(id, identity, &stands, spot);
+        self.take_call(id, identity, (&stands, stance), spot);
         Ok(())
     }
 
-    /// docs/spec/storage/outbox.md, Coded
-    fn take_call(&mut self, id: &str, identity: &str, stands: &[(String, String)], spot: Spot) {
+    /// docs/spec/storage/outbox.md, Coded, Named
+    fn take_call(
+        &mut self,
+        id: &str,
+        identity: &str,
+        (stands, stance): (&[(String, String)], Stance),
+        spot: Spot,
+    ) {
         let Some(held) = self.rows.rows_mut() else {
             self.called += spot.weight;
             self.calls += 1;
@@ -2614,13 +2635,24 @@ impl Index {
         }
         self.called += spot.weight;
         self.calls += 1;
-        held.at.insert(id.to_owned(), held.calls.len());
-        held.calls.push(Some(Call {
+        let call = Some(Call {
             id: id.to_owned(),
             identity: identity.to_owned(),
             spot,
             stands: stood,
-        }));
+            stance,
+        });
+        let vacated = held.vacated.remove(id).filter(|_| stance == Stance::Named);
+        drop(std::mem::take(&mut held.vacated));
+        if let Some((at, entry)) =
+            vacated.and_then(|at| held.calls.get_mut(at).map(|entry| (at, entry)))
+        {
+            *entry = call;
+            held.at.insert(id.to_owned(), at);
+        } else {
+            held.at.insert(id.to_owned(), held.calls.len());
+            held.calls.push(call);
+        }
     }
 
     /// docs/spec/storage/outbox.md, Base
@@ -2666,13 +2698,16 @@ impl Index {
             return;
         };
         for id in ids {
-            let Some(call) = held
+            let Some((index, call)) = held
                 .at
                 .remove(id)
-                .and_then(|index| held.calls[index].take())
+                .and_then(|index| held.calls[index].take().map(|call| (index, call)))
             else {
                 continue;
             };
+            if call.stance == Stance::Named {
+                held.vacated.insert(call.id.clone(), index);
+            }
             self.calls -= 1;
             self.called -= call.spot.weight;
             self.dead += call.spot.weight;

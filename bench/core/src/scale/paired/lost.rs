@@ -23,6 +23,10 @@
 //! - `core lost reforwarded`: the same of a call the deployment decides, forwarded offline over
 //!   a row the deployment removed before it ran: the second forward names the writer the first ran
 //!   under, and the deployment refuses none of it.
+//! - `core lost reordered`: a call its device ran offline under a writer the deployment never
+//!   admitted, then a call the deployment decides that reads its row, forwarded offline, the store
+//!   emptied twice before either was sent: the call replays before the forward, which the
+//!   deployment refuses over the call's row (docs/spec/storage/outbox.md, Reconcile, Barrier).
 //! - `core lost unnamed`: a call its device ran, whose replay asks the name its replica was
 //!   admitted under of a deployment that fails every such pull: the device's replication ends
 //!   `EMBEDDED_REPLICATION`, and nothing replays under a name the deployment never gave.
@@ -35,7 +39,7 @@ use bench_trace::gate;
 use binding::{CallKind, CallRequest, CoreInput, Stand};
 use value::Value;
 
-use super::{Cut, Driven, Peer, Severs, Socket, World, object, request};
+use super::{Cut, Dies, Driven, Peer, Severs, Socket, World, object, request};
 
 const RUN: &str = "lost";
 
@@ -212,13 +216,13 @@ fn emptied(world: &mut World) -> Result<(), String> {
 }
 
 /// Alice's device runs each of `calls` offline, the app relaunches online over an emptied store
-/// and the deployment runs the first push `severs` names, once `first` committed, while the device
-/// hears nothing of it; then the store empties again and settles. The pushes the deployment ran since the first
+/// and its socket dies at the first push `severs` names as `dies` says, the device hearing nothing
+/// of it; then the store empties again and settles. The pushes the deployment ran since the first
 /// relaunch.
 fn renaming(
     world: &mut World,
     calls: &[(&str, Value)],
-    (severs, first): (Severs, Option<(&'static str, serde_json::Value)>),
+    (severs, dies): (Severs, Dies),
 ) -> Result<Vec<serde_json::Value>, String> {
     world.network(0, false)?;
     for (name, args) in calls {
@@ -236,7 +240,7 @@ fn renaming(
         }])?;
     }
     let before = world.socket.pushes()?.len();
-    world.socket.cut = Cut::Armed { severs, first };
+    world.socket.cut = Cut::Armed { severs, dies };
     emptied(world)?;
     world.settle()?;
     let cut = world.socket.cut == Cut::Died;
@@ -290,7 +294,7 @@ fn renamed(pack: &str, program: &str, dir: &Path) -> Result<Counted, String> {
     let replayed = renaming(
         &mut world,
         &[("attachments:attach", attach)],
-        (Severs::Carried, None),
+        (Severs::Carried, Dies::Ran { first: None }),
     )?;
     let rows = world
         .socket
@@ -325,7 +329,9 @@ fn reforwarded(pack: &str, program: &str, dir: &Path) -> Result<Counted, String>
         ],
         (
             Severs::Forward,
-            Some(("reads:remove", serde_json::json!({ "run": RUN, "n": 0.0 }))),
+            Dies::Ran {
+                first: Some(("reads:remove", serde_json::json!({ "run": RUN, "n": 0.0 }))),
+            },
         ),
     )?;
     let refused = world
@@ -354,6 +360,38 @@ fn reforwarded(pack: &str, program: &str, dir: &Path) -> Result<Counted, String>
             "rows",
             u64::from(bodies == ["second"]),
             1,
+        ),
+    ])
+}
+
+/// `core lost reordered`
+fn reordered(pack: &str, program: &str, dir: &Path) -> Result<Counted, String> {
+    let mut world = world(program)?;
+    alice(&mut world, pack, dir)?;
+    renaming(
+        &mut world,
+        &[
+            ("reads:claim", claim("first", false)),
+            ("reads:claim", claim("second", true)),
+        ],
+        (Severs::Carried, Dies::Unsent),
+    )?;
+    let bodies: Vec<String> = world
+        .socket
+        .rows("reads")?
+        .iter()
+        .filter(|row| row["run"] == RUN)
+        .filter_map(|row| row["body"].as_str().map(str::to_owned))
+        .collect();
+    world.socket.close();
+    let stood = |body: &str| bodies.iter().filter(|each| *each == body).count() as u64;
+    Ok(vec![
+        ("rows the call stands as", "rows", stood("first"), 1),
+        (
+            "rows the forward stands as, which reads the call's row",
+            "rows",
+            stood("second"),
+            0,
         ),
     ])
 }
@@ -406,12 +444,13 @@ pub(in super::super) fn run(args: &[String]) -> ExitCode {
         || std::env::temp_dir().join("device-harness").join("lost"),
         PathBuf::from,
     );
-    let cases: [Case; 6] = [
+    let cases: [Case; 7] = [
         ("core lost answer", answer),
         ("core lost forward", forward),
         ("core lost relaunched", relaunched),
         ("core lost renamed", renamed),
         ("core lost reforwarded", reforwarded),
+        ("core lost reordered", reordered),
         ("core lost unnamed", unnamed),
     ];
     let mut pass = true;

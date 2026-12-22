@@ -842,7 +842,11 @@ id reads it there: a claim replays under exactly that name, and a forward names 
 deployment answers both from the receipt it filed (Twice). An id the deployment never admitted
 had nothing land under it, so no receipt waits: its claimed call replays under its claim (Replay)
 and a forward under the store's own replica, and the forward's frame takes that name in the step
-that sends it, so a store emptied again sends it under the name it ran under. The carry asks once the identity's holder stands,
+that sends it, so a store emptied again sends it under the name it ran under. That frame settles
+the call and lays it again under its id, and a call so laid whose outcome still names a writer or
+replica keeps its place among the calls, in the index an append builds, an open scans and a
+compaction copies, so it replays and reaches its barrier before every call made after it
+(Reconcile); a waiting call that runs goes after them (Parked). The carry asks once the identity's holder stands,
 which a wait for a name never holds back (runtime/kernel.yaml, Supervised). An answer the deployment
 fails, or one naming no admission for each id it was asked, ends replication
 `EMBEDDED_REPLICATION`, for no call can replay under a name the store cannot learn.
