@@ -1113,36 +1113,15 @@ type Placed<'a> = dyn Fn(&Run, i64) -> Option<(Run, i64)> + 'a;
 
 /// docs/spec/mutations/admission.yaml, Reminted
 fn renamed(op: &mut Op, key: &Placed, ids: &FxHashMap<ItemId, ItemId>) {
-    let id = |id: &mut ItemId| {
+    if let Op::Ahead(inner) = op {
+        return renamed(inner, key, ids);
+    }
+    expected(op, &mut |id| {
         if let Some(to) = ids.get(id) {
             *id = *to;
         }
-    };
-    match op {
-        Op::Drop { id: item }
-        | Op::Set { id: item, .. }
-        | Op::Move { id: item, .. }
-        | Op::Keyed {
-            item: Some(item), ..
-        } => id(item),
-        Op::Hang {
-            id: item, parent, ..
-        } => {
-            id(item);
-            if let Some(parent) = parent {
-                id(parent);
-            }
-        }
-        Op::Nest {
-            parent: Some(parent),
-            ..
-        } => id(parent),
-        Op::Ahead(inner) => {
-            renamed(inner, key, ids);
-            return;
-        }
-        _ => {}
-    }
+        false
+    });
     let (Op::Delete { spans } | Op::Mark { spans, .. }) = op else {
         return;
     };
