@@ -2369,6 +2369,59 @@ const devicesAxis = async (size: number): Promise<void> => {
       for (const ended of await Promise.all(shown)) latencies.push(ended - began);
     }
   });
+  // A device's own create and retitle, from its call to the deployment's answer shown on every
+  // peer holding the list: `owner`, which holds the space's key, writes while the `size` devices
+  // hold it. Each peer's core spans in the window, summed, say what one change costs a device.
+  await owner.hold("pages", "pages:list", {
+    space: id,
+    paginationOpts: { numItems: PAGE, cursor: null },
+  });
+  await Promise.all(devices.map((one) => one.ask("counters")));
+  const peered = async (
+    write: (at: number, needle: string) => Promise<unknown>,
+    named: string,
+  ): Promise<{ ms: number[]; spans: Record<string, Record<string, number>> }> => {
+    const ms: number[] = [];
+    await timed(`devices ${size} device ${named}`, async () => {
+      for (let at = 0; at < SAMPLES; at++) {
+        const needle = `Peer ${named} ${size}-${at}`;
+        const shown = devices.map((one) =>
+          one.until("pages", needle).then(() => performance.now()),
+        );
+        const began = performance.now();
+        await write(at, needle);
+        for (const ended of await Promise.all(shown)) ms.push(ended - began);
+      }
+      await owner.ask("idle");
+    });
+    const spans: Record<string, Record<string, number>> = {};
+    for (const each of await Promise.all(
+      devices.map((one) => one.ask<Record<string, Record<string, number>>>("counters")),
+    ))
+      for (const [name, total] of Object.entries(each)) {
+        const summed = (spans[name] ??= {});
+        for (const [key, value] of Object.entries(total))
+          summed[key] = (summed[key] ?? 0) + value / (SAMPLES * size);
+      }
+    return { ms, spans };
+  };
+  const created = await peered(
+    (_, title) => owner.mutate("pages:create", { space: id, parent: null, after: null, title }),
+    "create",
+  );
+  const edited = await peered(
+    (at, title) =>
+      owner.mutate("pages:editTitle", {
+        space: id,
+        id: seeded.ids[(at + 1) % seeded.ids.length] ?? "",
+        title,
+      }),
+    "edit",
+  );
+  writeFileSync(
+    join(OUT, `devices-${size}-spans.json`),
+    JSON.stringify({ create: created.spans, edit: edited.spans }, null, 2),
+  );
   // docs/spec/sync/pages.yaml, Pinned: a device whose socket drops subscribes its page again with the
   // journal Convex handed it, so a page edited past its end meanwhile moves in above and the end
   // stays, as Convex's own client's page does.
@@ -2450,13 +2503,17 @@ const devicesAxis = async (size: number): Promise<void> => {
     await shown(`"page"`);
     plains.push({ client, shown });
   }
+  // The control's writer is its first client: Convex Auth keeps 100 sessions a user, so at 50
+  // devices the plain sign-ins evict the oldest, `hosted`'s among them.
+  const plainWriter = plains[0]?.client;
+  if (plainWriter === undefined) throw new Error("no plain client");
   const plainLatencies: number[] = [];
   await timed(`devices ${size} plain`, async () => {
     for (let at = 0; at < SAMPLES; at++) {
       const needle = `Plain ${size}-${at}`;
       const shown = plains.map((one) => one.shown(needle).then(() => performance.now()));
       const began = performance.now();
-      await hosted.mutation("pages:editTitle", {
+      await plainWriter.mutation(makeFunctionReference<"mutation">("pages:editTitle"), {
         space: id,
         id: seeded.ids[at % seeded.ids.length] ?? "",
         title: needle,
@@ -2471,6 +2528,77 @@ const devicesAxis = async (size: number): Promise<void> => {
     operation: "remote change shown on every client (plain Convex control)",
     ms: plain,
   });
+  // The control for a device's own writes: the same writer creates and retitles, as `owner` does.
+  const plainPeered = async (
+    write: (at: number, needle: string) => Promise<unknown>,
+    named: string,
+  ): Promise<number[]> => {
+    const ms: number[] = [];
+    await timed(`devices ${size} plain ${named}`, async () => {
+      for (let at = 0; at < SAMPLES; at++) {
+        const needle = `Plain ${named} ${size}-${at}`;
+        const shown = plains.map((one) => one.shown(needle).then(() => performance.now()));
+        const began = performance.now();
+        await write(at, needle);
+        for (const ended of await Promise.all(shown)) ms.push(ended - began);
+      }
+    });
+    return ms;
+  };
+  const plainCreated = await plainPeered(
+    (_, title) =>
+      plainWriter.mutation(makeFunctionReference<"mutation">("pages:create"), {
+        space: id,
+        parent: null,
+        after: null,
+        title,
+      }),
+    "create",
+  );
+  const plainEdited = await plainPeered(
+    (at, title) =>
+      plainWriter.mutation(makeFunctionReference<"mutation">("pages:editTitle"), {
+        space: id,
+        id: seeded.ids[(at + 2) % seeded.ids.length] ?? "",
+        title,
+      }),
+    "edit",
+  );
+  for (const [named, mine, theirs] of [
+    ["create", created.ms, plainCreated],
+    ["edit", edited.ms, plainEdited],
+  ] as const) {
+    const control = spread(theirs);
+    report(
+      {
+        axis: "devices",
+        size,
+        operation: `plain: ${named} shown on every peer client, counted a client (control)`,
+        ms: control,
+      },
+      `devices ${size} plain ${named}`,
+      SAMPLES * size,
+    );
+    const ours = spread(mine);
+    const late = (["p50", "p99"] as const).filter((at) => ours[at] > 2 * control[at]);
+    report(
+      {
+        axis: "devices",
+        size,
+        operation: `device ${named} shown on every peer device, counted a device`,
+        ms: ours,
+        ...(late.length === 0
+          ? {}
+          : {
+              red: late
+                .map((at) => `${at} ${ours[at]} ms, past twice plain Convex's ${control[at]} ms`)
+                .join("; "),
+            }),
+      },
+      `devices ${size} device ${named}`,
+      SAMPLES * size,
+    );
+  }
   // Each device pulls the change it is shown, so the work a change grows with the devices by
   // construction; counted a device a change, it is judged on a unit that does not. Its time is
   // judged beside plain Convex's clients at the same size: red past twice theirs.
