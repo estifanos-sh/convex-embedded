@@ -333,10 +333,16 @@ Rooted:
     stands for the value the write left last: a later write of the field, or the row's replace or
     delete, takes it back, a nested call's included, which hands what it took back beside its
     checks, so the run it joined drops those before it takes the nested call's own. A plain sealed
-    argument is refused before its handler runs unless its audience row states itself keyless,
-    which also decides the error an invalid one is refused with, so no handler holds a keyed
-    audience's plaintext: its roots are read before the handler runs, by the crossing that prepares
-    the record first (fields/log.yaml, Hold). A row the deployment's own code inserts stays unrooted, keyed,
+    argument is refused unless its audience row states itself keyless, and its roots are checked as
+    a write's are, in the run's one component call, a hosted run's and a record's alike: a handler
+    that saw it holds only what its own caller sent (principles.Authorization). The refusal takes
+    back all the transaction did but the handler's log lines: where the audience turned keyed after
+    the device last read its root, those lines can carry the plaintext the device sent into the
+    deployment's retained logs, and the device's next read of the root keeps it from sending a
+    plain value for that audience again.
+    An invalid one is refused with the error its roots decide, so a record carrying one is prepared
+    first, its roots read before its handler runs by the crossing that prepares it
+    (fields/log.yaml, Hold). A row the deployment's own code inserts stays unrooted, keyed,
     until a member's device
     roots it with the push inserting that member's membership (sync/keys.yaml, Borne), and code the
     deployment holds, a seed or a server function, writes plain values to it only in the
