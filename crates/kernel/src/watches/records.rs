@@ -471,7 +471,11 @@ impl Records {
             .for_each(share);
         reads.unnamed.iter_mut().for_each(share);
         reads.paired.iter_mut().for_each(share);
-        reads.shown.iter_mut().for_each(|row| share(&mut row.id));
+        reads
+            .shown
+            .iter_mut()
+            .flat_map(|rows| rows.ids.iter_mut())
+            .for_each(share);
         reads
             .points
             .iter_mut()

@@ -56,8 +56,9 @@ impl ReadSet {
     }
 
     pub(crate) fn join(&mut self, copied: Copied) {
+        type Grouped = BTreeMap<(Arc<str>, BTreeSet<String>), Vec<Arc<str>>>;
+        let mut shown = Grouped::new();
         let mut tables: BTreeMap<String, Arc<str>> = BTreeMap::new();
-        let mut sets: BTreeMap<BTreeSet<String>, Arc<[String]>> = BTreeMap::new();
         let mut joined: BTreeMap<String, Vec<Arc<str>>> = BTreeMap::new();
         for ((table, id), fields) in copied.rows {
             joined
@@ -67,13 +68,6 @@ impl ReadSet {
             if fields.is_empty() {
                 continue;
             }
-            let fields = if let Some(shared) = sets.get(&fields) {
-                Arc::clone(shared)
-            } else {
-                let shared: Arc<[String]> = fields.iter().cloned().collect();
-                sets.insert(fields, Arc::clone(&shared));
-                shared
-            };
             let table = if let Some(shared) = tables.get(&table) {
                 Arc::clone(shared)
             } else {
@@ -81,8 +75,16 @@ impl ReadSet {
                 tables.insert(table, Arc::clone(&shared));
                 shared
             };
-            self.shown.push(ReadShown { table, id, fields });
+            shown.entry((table, fields)).or_default().push(id);
         }
+        self.shown = shown
+            .into_iter()
+            .map(|((table, fields), ids)| ReadShown {
+                table,
+                fields: fields.into_iter().collect(),
+                ids: ids.into_boxed_slice(),
+            })
+            .collect();
         for (table, mut ids) in joined {
             if let Some(held) = self.docs.remove(&table) {
                 ids.extend(held);
@@ -114,12 +116,20 @@ impl Copied {
     }
 }
 
+/// docs/spec/queries/watches.yaml, Copied; docs/spec/runtime/dispatch.yaml, Tracked
 #[derive(Clone, PartialEq)]
 pub(crate) struct ReadShown {
     pub(crate) table: Arc<str>,
-    pub(crate) id: Arc<str>,
-    /// docs/spec/queries/watches.yaml, Copied
-    pub(crate) fields: Arc<[String]>,
+    pub(crate) fields: Box<[String]>,
+    pub(crate) ids: Box<[Arc<str>]>,
+}
+
+impl ReadShown {
+    pub(crate) fn order(&self, other: &Self) -> Ordering {
+        self.table
+            .cmp(&other.table)
+            .then_with(|| self.fields.cmp(&other.fields))
+    }
 }
 
 /// docs/spec/runtime/dispatch.yaml, Ends

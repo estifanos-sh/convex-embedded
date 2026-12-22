@@ -183,32 +183,17 @@ impl Readers {
             self.delete_whole(reader, old);
             self.add_whole(reader, new);
         }
-        let mut olds = old.docs.iter().peekable();
-        let mut news = new.docs.iter().peekable();
-        loop {
-            let order = match (olds.peek(), news.peek()) {
-                (None, None) => break,
-                (Some(_), None) => Ordering::Less,
-                (None, Some(_)) => Ordering::Greater,
-                (Some(left), Some(right)) => left.0.cmp(right.0),
-            };
-            match order {
-                Ordering::Less => {
-                    if let Some((table, ids)) = olds.next() {
-                        let named = self.fielded(old, table);
-                        self.delete_rows(reader, ids.iter(), &named);
-                    }
+        for side in sides(&old.docs, &new.docs, |left, right| left.0.cmp(right.0)) {
+            match side {
+                Side::Gone((table, ids)) => {
+                    let named = self.fielded(old, table);
+                    self.delete_rows(reader, ids.iter(), &named);
                 }
-                Ordering::Greater => {
-                    if let Some((table, ids)) = news.next() {
-                        let named = self.fielded(new, table);
-                        self.add_rows(reader, ids.iter(), &named);
-                    }
+                Side::Came((table, ids)) => {
+                    let named = self.fielded(new, table);
+                    self.add_rows(reader, ids.iter(), &named);
                 }
-                Ordering::Equal => {
-                    let (Some((table, left)), Some((_, right))) = (olds.next(), news.next()) else {
-                        break;
-                    };
+                Side::Both((table, left), (_, right)) => {
                     let (was, now) = (self.fielded(old, table), self.fielded(new, table));
                     if left != right {
                         let (gone, came) = differ(left, right);
@@ -242,12 +227,14 @@ impl Readers {
             Role::Paired,
         );
         if copy && old.shown != new.shown {
-            let (gone, came) = differ_by(&old.shown, &new.shown, |a, b| {
-                a.table.cmp(&b.table).then_with(|| a.id.cmp(&b.id))
-            });
+            let (gone, came) = differ_shown(&old.shown, &new.shown);
             #[cfg(feature = "counters")]
             {
-                self.shown_refiled += (gone.len() + came.len()) as u64;
+                self.shown_refiled += gone
+                    .iter()
+                    .chain(&came)
+                    .map(|shown| shown.ids.len() as u64)
+                    .sum::<u64>();
             }
             self.delete_shown(reader, &gone);
             self.add_shown(reader, &came);
@@ -256,36 +243,21 @@ impl Readers {
 
     /// docs/spec/runtime/dispatch.yaml, Readers
     fn refile_points(&mut self, reader: Reader, old: &ReadSet, new: &ReadSet) {
-        let mut olds = old.points.iter().peekable();
-        let mut news = new.points.iter().peekable();
         let mut shapes = Shapes::new();
-        loop {
-            let order = match (olds.peek(), news.peek()) {
-                (None, None) => break,
-                (Some(_), None) => Ordering::Less,
-                (None, Some(_)) => Ordering::Greater,
-                (Some(left), Some(right)) => left.order(right),
-            };
-            match order {
-                Ordering::Less => {
-                    if let Some(point) = olds.next() {
-                        for value in &point.values {
-                            self.delete_point(reader, point, value);
-                        }
+        for side in sides(&old.points, &new.points, |left, right| left.order(right)) {
+            match side {
+                Side::Gone(point) => {
+                    for value in &point.values {
+                        self.delete_point(reader, point, value);
                     }
                 }
-                Ordering::Greater => {
-                    if let Some(point) = news.next() {
-                        for value in &point.values {
-                            self.add_point(reader, point, value, &mut shapes);
-                        }
+                Side::Came(point) => {
+                    for value in &point.values {
+                        self.add_point(reader, point, value, &mut shapes);
                     }
                 }
-                Ordering::Equal => {
-                    let (Some(was), Some(now)) = (olds.next(), news.next()) else {
-                        break;
-                    };
-                    let (gone, came) = differ_by(&was.values, &now.values, Ord::cmp);
+                Side::Both(was, now) => {
+                    let (gone, came) = differ(&was.values, &now.values);
                     for value in &gone {
                         self.delete_point(reader, was, value);
                     }
@@ -324,26 +296,30 @@ impl Readers {
         self.shown_refiled
     }
 
-    fn add_shown(&mut self, reader: Reader, rows: &[ReadShown]) {
-        for row in rows {
-            let mut numbers: Vec<u32> = row.fields.iter().map(|field| self.field(field)).collect();
+    fn add_shown(&mut self, reader: Reader, shown: &[ReadShown]) {
+        for rows in shown {
+            let mut numbers: Vec<u32> = rows.fields.iter().map(|field| self.field(field)).collect();
             numbers.sort_unstable();
             numbers.dedup();
-            self.records
-                .with(&row.id, |held| held.file(&numbers, Role::Shown, reader));
+            for id in &rows.ids {
+                self.records
+                    .with(id, |held| held.file(&numbers, Role::Shown, reader));
+            }
         }
     }
 
-    fn delete_shown(&mut self, reader: Reader, rows: &[ReadShown]) {
-        for row in rows {
-            let numbers: Vec<u32> = row
+    fn delete_shown(&mut self, reader: Reader, shown: &[ReadShown]) {
+        for rows in shown {
+            let numbers: Vec<u32> = rows
                 .fields
                 .iter()
                 .filter_map(|field| self.field_numbers.get(field).copied())
                 .collect();
-            self.records.held(&row.id, |held| {
-                held.unfile(&numbers, Role::Shown, reader);
-            });
+            for id in &rows.ids {
+                self.records.held(id, |held| {
+                    held.unfile(&numbers, Role::Shown, reader);
+                });
+            }
         }
     }
 
@@ -773,42 +749,80 @@ fn differ<T: Ord + Clone>(old: &[T], new: &[T]) -> (Vec<T>, Vec<T>) {
 }
 
 /// docs/spec/runtime/dispatch.yaml, Readers
+enum Side<T> {
+    Gone(T),
+    Came(T),
+    Both(T, T),
+}
+
+/// docs/spec/runtime/dispatch.yaml, Readers
+fn sides<T>(
+    old: impl IntoIterator<Item = T>,
+    new: impl IntoIterator<Item = T>,
+    order: impl Fn(&T, &T) -> Ordering,
+) -> impl Iterator<Item = Side<T>> {
+    let (mut olds, mut news) = (old.into_iter().peekable(), new.into_iter().peekable());
+    std::iter::from_fn(move || {
+        let order = match (olds.peek(), news.peek()) {
+            (None, None) => return None,
+            (Some(_), None) => Ordering::Less,
+            (None, Some(_)) => Ordering::Greater,
+            (Some(left), Some(right)) => order(left, right),
+        };
+        match order {
+            Ordering::Less => olds.next().map(Side::Gone),
+            Ordering::Greater => news.next().map(Side::Came),
+            Ordering::Equal => olds
+                .next()
+                .zip(news.next())
+                .map(|(was, now)| Side::Both(was, now)),
+        }
+    })
+}
+
+/// docs/spec/runtime/dispatch.yaml, Readers
+fn differ_shown(old: &[ReadShown], new: &[ReadShown]) -> (Vec<ReadShown>, Vec<ReadShown>) {
+    let (mut gone, mut came) = (Vec::new(), Vec::new());
+    let part = |rows: &ReadShown, ids: Vec<Arc<str>>| ReadShown {
+        table: Arc::clone(&rows.table),
+        fields: rows.fields.clone(),
+        ids: ids.into_boxed_slice(),
+    };
+    for side in sides(old, new, |left, right| left.order(right)) {
+        match side {
+            Side::Gone(was) => gone.push(was.clone()),
+            Side::Came(now) => came.push(now.clone()),
+            Side::Both(was, now) => {
+                let (left, right) = differ(&was.ids, &now.ids);
+                if !left.is_empty() {
+                    gone.push(part(was, left));
+                }
+                if !right.is_empty() {
+                    came.push(part(now, right));
+                }
+            }
+        }
+    }
+    (gone, came)
+}
+
+/// docs/spec/runtime/dispatch.yaml, Readers
 fn differ_by<T: Clone + PartialEq>(
     old: &[T],
     new: &[T],
     order: impl Fn(&T, &T) -> Ordering,
 ) -> (Vec<T>, Vec<T>) {
     let (mut gone, mut came) = (Vec::new(), Vec::new());
-    let (mut left, mut right) = (old.iter().peekable(), new.iter().peekable());
-    loop {
-        match (left.peek(), right.peek()) {
-            (None, None) => break,
-            (Some(a), None) => {
-                gone.push((*a).clone());
-                left.next();
+    for side in sides(old, new, |left, right| order(left, right)) {
+        match side {
+            Side::Gone(was) => gone.push(was.clone()),
+            Side::Came(now) => came.push(now.clone()),
+            Side::Both(was, now) => {
+                if was != now {
+                    gone.push(was.clone());
+                    came.push(now.clone());
+                }
             }
-            (None, Some(b)) => {
-                came.push((*b).clone());
-                right.next();
-            }
-            (Some(a), Some(b)) => match order(a, b) {
-                Ordering::Less => {
-                    gone.push((*a).clone());
-                    left.next();
-                }
-                Ordering::Greater => {
-                    came.push((*b).clone());
-                    right.next();
-                }
-                Ordering::Equal => {
-                    if a != b {
-                        gone.push((*a).clone());
-                        came.push((*b).clone());
-                    }
-                    left.next();
-                    right.next();
-                }
-            },
         }
     }
     (gone, came)
@@ -1061,8 +1075,8 @@ impl Fields {
             }],
             shown: vec![ReadShown {
                 table: Arc::from("notes"),
-                id: Arc::from("held"),
-                fields: Arc::from([format!("s{at}")]),
+                fields: Box::from([format!("s{at}")]),
+                ids: Box::from([Arc::from("held")]),
             }],
             ..ReadSet::empty()
         };
