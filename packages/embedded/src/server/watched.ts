@@ -23,7 +23,7 @@ export class Watched {
     const read = (key: string | symbol) => {
       if (typeof key === "string" && key !== "then") this.field(table, rowId, key);
     };
-    return new Proxy(row, {
+    const watched: GenericDocument = new Proxy(row, {
       get: (target, key, receiver): unknown => {
         if (key === PLAIN) {
           this.field(table, rowId, "");
@@ -44,7 +44,20 @@ export class Watched {
         this.field(table, rowId, "");
         return Reflect.ownKeys(target);
       },
-      set: (target, key, value) => Reflect.set(target, key, value),
+      set: (target, key, value, receiver) =>
+        receiver === watched && !Watched.#accessed(target, key)
+          ? Reflect.set(target, key, value)
+          : Reflect.set(target, key, value, receiver),
     });
+    return watched;
+  }
+
+  /** {@link SupersededLaw} */
+  static #accessed(this: void, row: object, key: string | symbol): boolean {
+    for (let at: object | null = row; at !== null; at = Reflect.getPrototypeOf(at)) {
+      const held = Reflect.getOwnPropertyDescriptor(at, key);
+      if (held !== undefined) return held.get !== undefined || held.set !== undefined;
+    }
+    return false;
   }
 }
