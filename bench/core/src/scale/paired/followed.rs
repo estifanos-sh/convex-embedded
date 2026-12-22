@@ -27,9 +27,9 @@
 //! at 300 and 1000 rows, writes every title as it stands in one turn: once every row holds a write
 //! the device opens the page again and its first follow asks every row's title whole in one
 //! query, in bounded steps, Convex's 4,096 index ranges a run, each run crossing into the
-//! component once. Gated: every row is held at the deployment's version, asked by the first follow
-//! or landed by the answer of a push sent before it, each follow letting its read go once its
-//! answer agrees with its page, no run fails, each run crosses once, and the first follow's index
+//! component once. Gated: every row is held at the deployment's version, answered by a follow or
+//! landed by the answer of a push sent before the first, each follow letting its read go once its
+//! answer agrees with its page, the first follow runs, no run fails, each run crosses once, and the first follow's index
 //! ranges and point reads a row at 1000 rows are within 2x of those at 300.
 //! The per-write part, at 300, 1000 and 3000 rows, writes 100 titles spread across the page, each
 //! changed, so each written row follows on its own, then retitles 20 of its rows, each landed
@@ -276,8 +276,8 @@ struct Stepped {
     most: u64,
     /// The follow runs that failed, over both phases.
     failed: u64,
-    /// The rows held at the deployment's version over the frames of the turn's writes: asked by the
-    /// first follow, or landed by the answer of a push sent before it; each follow lets its read go
+    /// The rows held at the deployment's version over the frames of the turn's writes: answered by a
+    /// follow, or landed by the answer of a push sent before the first; each follow lets its read go
     /// once its answer agrees with its page, so none stays open once the writes settle
     /// (sync/driver.yaml, Follow).
     named: u64,
@@ -579,41 +579,84 @@ fn settles(pack: &str, program: &str, dir: &Path) -> Result<bool, String> {
     Ok(pass)
 }
 
-/// The `follow` reads the core added over `heard`, the bytes of their requests, and the rows the
-/// first follow found held: those the reads asked and those a push sent before the first of them
-/// named, whose answer lands the row (sync/driver.yaml, Follow), each once.
+/// The `follow` reads the core added over `heard`, the bytes of their requests, and the rows found
+/// held, each once: those a read's answer returned, matched to its request's rows in order, neither
+/// unreached nor refused, and those a push sent before the first read landed by its answer, which
+/// lets the row's follow go (sync/driver.yaml, Follow).
 fn asked(heard: &[String]) -> [u64; 3] {
-    let mut asked = [0, 0];
+    let (mut reads, mut bytes) = (0, 0);
+    let mut follows: BTreeMap<u64, Vec<String>> = BTreeMap::new();
+    let mut pushed: BTreeMap<u64, Vec<String>> = BTreeMap::new();
     let mut rows: BTreeSet<String> = BTreeSet::new();
     for text in heard {
         let Ok(frame) = serde_json::from_str::<serde_json::Value>(text) else {
             continue;
         };
         let request = &frame["args"][0]["request"];
-        if asked[0] == 0 && frame["type"] == "Mutation" && request["kind"] == "push" {
-            rows.extend(
+        if reads == 0
+            && frame["type"] == "Mutation"
+            && request["kind"] == "push"
+            && let Some(id) = frame["requestId"].as_u64()
+        {
+            pushed.insert(
+                id,
                 std::iter::once(&request["record"])
                     .chain(request["records"].as_array().into_iter().flatten())
-                    .filter_map(|record| record["q"].as_str()?.split_once(','))
-                    .map(|(_, id)| id.to_owned()),
+                    .filter_map(|record| Some(record["q"].as_str()?.split_once(',')?.1.to_owned()))
+                    .collect(),
             );
         }
+        if frame["type"] == "MutationResponse"
+            && frame["success"] == true
+            && let Some(written) = frame["requestId"].as_u64().and_then(|id| pushed.get(&id))
+        {
+            for (row, answer) in written
+                .iter()
+                .zip(frame["result"]["answers"].as_array().into_iter().flatten())
+            {
+                if answer["outcome"] != "rejected" {
+                    rows.insert(row.clone());
+                }
+            }
+        }
         for change in frame["modifications"].as_array().into_iter().flatten() {
+            let Some(query) = change["queryId"].as_u64() else {
+                continue;
+            };
             let request = &change["args"][0]["request"];
-            if change["type"] == "Add" && request["kind"] == "follow" {
-                asked[0] += 1;
-                asked[1] += u64::try_from(request.to_string().len()).unwrap_or(u64::MAX);
-                rows.extend(
-                    request["rows"]
-                        .as_array()
-                        .into_iter()
-                        .flatten()
-                        .filter_map(|row| row["rowId"].as_str().map(str::to_owned)),
-                );
+            match change["type"].as_str() {
+                Some("Add") if request["kind"] == "follow" => {
+                    reads += 1;
+                    bytes += u64::try_from(request.to_string().len()).unwrap_or(u64::MAX);
+                    follows.insert(
+                        query,
+                        request["rows"]
+                            .as_array()
+                            .into_iter()
+                            .flatten()
+                            .filter_map(|row| row["rowId"].as_str().map(str::to_owned))
+                            .collect(),
+                    );
+                }
+                Some("QueryUpdated") => {
+                    let Some(asked) = follows.get(&query) else {
+                        continue;
+                    };
+                    for (row, answer) in asked
+                        .iter()
+                        .zip(change["value"]["follow"].as_array().into_iter().flatten())
+                    {
+                        if answer.as_array().is_some_and(|fields| {
+                            fields.iter().all(|field| field["kind"] != "refused")
+                        }) {
+                            rows.insert(row.clone());
+                        }
+                    }
+                }
+                _ => {}
             }
         }
     }
-    let [reads, bytes] = asked;
     [reads, bytes, u64::try_from(rows.len()).unwrap_or(u64::MAX)]
 }
 
@@ -1137,6 +1180,7 @@ pub(in crate::scale) fn run(args: &[String]) -> ExitCode {
             many.failed == 0
                 && many.named == many.rows
                 && many.rows > 0
+                && many.runs > 0
                 && many.runs == many.crossings
                 && many.spent * few.rows <= 2 * few.spent * many.rows
         })
