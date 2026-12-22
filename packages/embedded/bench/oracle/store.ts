@@ -407,6 +407,7 @@ class Scan implements AsyncIterable<Doc> {
         .filter((doc) => after === undefined || this.#past(doc, after));
     }
     let done = false;
+    this.txn.versions.open += 1;
     try {
       for (const doc of held) {
         if (stop !== undefined && this.#past(doc, stop)) break;
@@ -424,6 +425,7 @@ class Scan implements AsyncIterable<Doc> {
       if (scanned?.cut === true) return;
       done = true;
     } finally {
+      this.txn.versions.open -= 1;
       this.txn.versions.counted.examined += walked.looked;
       if (done) read.until = undefined;
     }
@@ -1105,6 +1107,8 @@ export class Versions implements HostedIds {
    * documents a `get` reads, the documents they read, and the documents the ranges looked at to
    * find them (docs/spec/principles.yaml, Cost). */
   readonly counted = { ranges: 0, gets: 0, read: 0, examined: 0 };
+  /** The index ranges begun and not ended, by their reader reaching the end or returning them. */
+  open = 0;
   /** The values commits looked at to resolve `db.vars.commitTs` in what they wrote. */
   readonly stamping = { values: 0 };
   /** The short code of the error that lost the running or last mutation's transaction, as

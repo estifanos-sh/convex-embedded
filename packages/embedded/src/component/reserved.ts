@@ -123,10 +123,14 @@ class Ordered<TI extends GenericTableInfo, Q extends OrderedQuery<TI>> implement
 
   async *[Symbol.asyncIterator](): AsyncIterator<DocumentByInfo<TI>> {
     const stream = this.inner[Symbol.asyncIterator]();
-    for (;;) {
-      const step = await this.reserved.read(1, () => stream.next());
-      if (step.done === true) return;
-      yield step.value;
+    try {
+      for (;;) {
+        const step = await this.reserved.read(1, () => stream.next());
+        if (step.done === true) return;
+        yield step.value;
+      }
+    } finally {
+      await stream.return?.();
     }
   }
 }

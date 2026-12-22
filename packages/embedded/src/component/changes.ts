@@ -73,6 +73,9 @@ export class Changes {
     } catch (error) {
       Reserved.spent(error);
       return kept;
+    } finally {
+      await rows.close();
+      await gone?.close();
     }
     return { ...kept, done: true };
   }

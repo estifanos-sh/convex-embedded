@@ -17,4 +17,8 @@ export class Peeked<T> {
   take(): void {
     this.#next = { kind: "unread" };
   }
+
+  async close(): Promise<void> {
+    await this.stream.return?.();
+  }
 }
