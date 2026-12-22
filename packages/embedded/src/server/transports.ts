@@ -14,7 +14,7 @@ import { EmbeddedDefinitionError, hostedError, inadmissible } from "../lib/error
 import { Limit } from "../lib/limit";
 import { LIMITS } from "../lib/limits";
 import { DocumentSize } from "../lib/size";
-import { steppedCrossing, steppingCrossing } from "./batch";
+import { crossAnswerCrossing, steppedCrossing, steppingCrossing } from "./batch";
 import { Unfiled } from "../component/unfiled";
 import { Evaluation } from "./evaluation";
 import { Meter } from "../component/meter";
@@ -184,7 +184,9 @@ export class Transports<App extends Readonly<Record<string, unknown>>> {
             kind: "refused",
             error: Runs.limited(Limit.arguments(step.functionName, size)),
           });
-        return await ctx.runMutation(target.installation.component.fields.push, { request });
+        return crossAnswerCrossing.encode(
+          await ctx.runMutation(target.installation.component.fields.push, { request }),
+        );
       },
     });
   }
