@@ -221,6 +221,14 @@ Split:
     Online).
   from: [Grown, Journal, queries/watches.Online, principles.Convex, principles.Events]
 
+Halved:
+  rule: >-
+    A replicated function's page run in a watch the deployment serves that took another
+    `splitCursor` than the copy its key holds when it answers (a kept run, a late holder's first
+    run, or a pinned own-write run) publishes nothing and runs again, so every answer it publishes
+    names its copy's split as that copy last landed (sync/pages.yaml, Sealed).
+  from: [Split, sync/pages.Sealed, queries/watches.Kept, principles.Events]
+
 Grown:
   rule: >-
     A page's read reads and returns within Convex's own limits, as Convex's `paginate` bounds them:

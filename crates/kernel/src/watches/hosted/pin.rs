@@ -354,7 +354,7 @@ impl Watches {
             starts: BTreeMap::new(),
             from: Vec::new(),
             bounds: Vec::new(),
-            split: view.retained.as_ref().and_then(|kept| kept.split.clone()),
+            split: self.split(watch),
         };
         let cursor = view.cursor.as_ref().ok().and_then(Option::as_deref);
         let start = view.chained().zip(self.hosts.pinned(view.seam.as_ref()));
@@ -390,6 +390,17 @@ impl Watches {
             self.closed(seam, &mut pins.bounds);
         }
         Some(pins)
+    }
+
+    /// docs/spec/queries/pagination.yaml, Halved
+    pub(in super::super) fn split(&self, watch: Watch) -> Option<String> {
+        let view = &self.watched.get(&watch)?.view;
+        let key = view.held_key()?;
+        view.retained
+            .as_ref()
+            .filter(|kept| kept.held.key() == key)?
+            .split
+            .clone()
     }
 
     pub(super) fn closed(&self, seam: &str, out: &mut Vec<String>) {

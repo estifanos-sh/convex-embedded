@@ -405,6 +405,15 @@ impl Watches {
             if let Some(key) = key.as_deref().filter(|_| !reads.waiting) {
                 withheld = self.unreturned(step, (watch, reads), (key, lens), (own, archived))?;
             }
+            // docs/spec/queries/pagination.yaml, Halved
+            if let Some(key) = key.as_deref().filter(|key| self.current(key)) {
+                self.recopy(step, watch, key)?;
+            }
+            let took = self.watched.get(&watch).map(|entry| entry.split.clone());
+            if took.is_some_and(|took| took != self.split(watch)) {
+                self.again(watch);
+                return Ok(Ok(Served::Kept));
+            }
             local = (own || archived) && !withheld && !reads.unpinned() && !self.hides(&reads.set);
         }
         // docs/spec/queries/watches.yaml, Named

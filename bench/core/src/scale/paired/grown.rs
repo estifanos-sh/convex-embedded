@@ -13,7 +13,14 @@
 //! fill, every page it holds answered, none splitting, together they list the list's first 64
 //! rows and every filled one, in order and once each, and none lists more than twice its 64, so a
 //! page's reads stay the page's and never the list's. The bench lists are held so again offline,
-//! after their device writes a row of them, and once the device is back.
+//! after their device writes a row of them, and once the device is back. The notes list is held
+//! once more with a fill every [`EVERY`] turns of the device and the deployment whether or not the
+//! halves the hook opened answered, as the web demo's fill writes every 0.64 s, gated on each split
+//! the hook opens completing by the next fill (queries/pagination.yaml, Halved). A second holder of
+//! a done page whose copy already landed, opened once the first answered, is gated on answering the
+//! copy's `splitCursor` as the first holder does, and so is a late holder of the page pinned at the
+//! first answer's end, once that pinned page's copy landed, opened in the turn the device edits a
+//! row it lists, so its first run reads that pending write (Halved).
 
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -32,6 +39,15 @@ const PAGE: u32 = 64;
 const RUN: &str = "grown";
 /// A row of the bench lists whose `n` this divides is `hidden`, which `watch:shown` drops.
 const HIDDEN: i64 = 3;
+/// The turns of the device and the deployment between two fills that land while the hook splits.
+const EVERY: usize = 3;
+
+/// How the fills land: each once the hook settled after the last, or every [`EVERY`] turns.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Writes {
+    Settled,
+    Continuous,
+}
 
 /// The list the hook holds: one notes space's `pages:list`, or the bench application's
 /// `watch:shown` of [`RUN`] when `filtered`, else its `watch:paged`.
@@ -68,8 +84,8 @@ impl Listed {
 struct Held {
     watch: u32,
     cursor: Value,
-    /// The halves' watches and the split cursor between them.
-    halves: Option<([u32; 2], Value)>,
+    /// The halves' watches, the split cursor between them and the fill after which they opened.
+    halves: Option<([u32; 2], Value, usize)>,
 }
 
 /// The last answer the core published to `watch`, decoded.
@@ -98,6 +114,8 @@ struct List {
     /// The rows of the widest page that answered past twice its 64 or asked for a split, and named
     /// no `splitCursor` to split it at.
     unsplit: usize,
+    /// The fills landed so far.
+    fill: usize,
 }
 
 impl List {
@@ -129,14 +147,15 @@ impl List {
     }
 
     /// One round of the hook over every held page: a page whose halves both answered gives way to
-    /// them, and a page whose answer asks for a split opens its halves. Whether anything changed.
-    fn settle(&mut self, world: &mut World, listed: &Listed) -> Result<bool, String> {
+    /// them, and a page whose answer asks for a split opens its halves, the world then settled
+    /// where `quiet`. Whether anything changed.
+    fn settle(&mut self, world: &mut World, listed: &Listed, quiet: bool) -> Result<bool, String> {
         let provider = world.peers.first().ok_or("no device")?.provider;
         let mut inputs = Vec::new();
         let mut pages = Vec::new();
         let mut changed = false;
         for page in std::mem::take(&mut self.pages) {
-            if let Some(([first, second], split)) = &page.halves {
+            if let Some(([first, second], split, _)) = &page.halves {
                 if answer(world, *first).is_some() && answer(world, *second).is_some() {
                     inputs.push(CoreInput::Unwatch { watch: page.watch });
                     pages.push(Held {
@@ -185,7 +204,7 @@ impl List {
             self.splits += 1;
             changed = true;
             pages.push(Held {
-                halves: Some(([first, second], split.clone())),
+                halves: Some(([first, second], split.clone(), self.fill)),
                 ..page
             });
         }
@@ -197,7 +216,9 @@ impl List {
                 .ok_or("no device")?
                 .driven
                 .drive(inputs)?;
-            world.settle()?;
+            if quiet {
+                world.settle()?;
+            }
         }
         Ok(changed)
     }
@@ -299,7 +320,7 @@ impl Grown {
             if answered.is_none() {
                 unanswered += 1;
             }
-            if let Some(([first, second], _)) = &page.halves {
+            if let Some(([first, second], _, _)) = &page.halves {
                 halves.push([
                     answer(world, *first).is_some(),
                     answer(world, *second).is_some(),
@@ -326,8 +347,15 @@ impl Grown {
     }
 }
 
-/// The list `pages:list` when `watched` is none, else the bench list, filtered or not.
-fn grown(pack: &str, program: &str, dir: &Path, watched: Option<bool>) -> Result<Grown, String> {
+/// The list `pages:list` when `watched` is none, else the bench list, filtered or not, its fills
+/// landing as `writes` names.
+fn grown(
+    pack: &str,
+    program: &str,
+    dir: &Path,
+    watched: Option<bool>,
+    writes: Writes,
+) -> Result<Grown, String> {
     let (mut world, source) = if let Some(filtered) = watched {
         let mut world = alone(
             pack,
@@ -338,7 +366,11 @@ fn grown(pack: &str, program: &str, dir: &Path, watched: Option<bool>) -> Result
         written(&mut world, 0, SEEDED)?;
         (world, Listed::Watched { filtered })
     } else {
-        let mut world = alone(pack, program, "notes", &dir.join("grown"))?;
+        let name = match writes {
+            Writes::Settled => "grown",
+            Writes::Continuous => "grown-continuous",
+        };
+        let mut world = alone(pack, program, "notes", &dir.join(name))?;
         let (space, _) = seeded(&mut world, SEEDED)?;
         (world, Listed::Pages { space })
     };
@@ -368,8 +400,9 @@ fn grown(pack: &str, program: &str, dir: &Path, watched: Option<bool>) -> Result
         faults: Vec::new(),
         splits: 0,
     };
+    let mut resting = vec![false; world.peers.len()];
     for fill in 0..FILLS {
-        let expected = match &source {
+        match &source {
             Listed::Pages { space } => {
                 let Value::String(id) = space else {
                     return Err("a space id is a string".to_owned());
@@ -378,50 +411,94 @@ fn grown(pack: &str, program: &str, dir: &Path, watched: Option<bool>) -> Result
                     "samples:filled",
                     &serde_json::json!({ "space": id, "from": SEEDED + fill * FILL, "count": FILL }),
                 )?;
-                world.settle()?;
-                while list.settle(&mut world, &source)? {}
-                listed(&mut world, id, PAGE as usize + FILL * (fill + 1))?
             }
-            Listed::Watched { filtered } => {
-                written(&mut world, filled(fill)?, FILL)?;
-                world.settle()?;
-                while list.settle(&mut world, &source)? {}
-                shown(&mut world, *filtered)?
+            Listed::Watched { .. } => written(&mut world, filled(fill)?, FILL)?,
+        }
+        list.fill = fill;
+        if writes == Writes::Continuous {
+            for _ in 0..EVERY {
+                world.round(&mut resting)?;
+                list.settle(&mut world, &source, false)?;
             }
-        };
+            for page in &list.pages {
+                if let Some(&(_, _, opened)) =
+                    page.halves.as_ref().filter(|(_, _, opened)| *opened < fill)
+                {
+                    grown.faults.push(format!(
+                        "after fill {fill} the split the hook opened after fill {opened} had not completed"
+                    ));
+                }
+            }
+            continue;
+        }
+        world.settle()?;
+        while list.settle(&mut world, &source, true)? {}
+        let expected = expected(&mut world, &source, fill + 1)?;
         grown.held(&world, &list, &expected, &format!("after fill {fill}"));
     }
+    if writes == Writes::Continuous && grown.faults.is_empty() {
+        world.settle()?;
+        while list.settle(&mut world, &source, true)? {}
+        let expected = expected(&mut world, &source, FILLS)?;
+        grown.held(&world, &list, &expected, "once the fills stopped");
+    }
     if let Listed::Watched { filtered } = source {
-        // A shown row of the middle fill, which a page past a split holds.
-        let from = filled(FILLS / 2)?;
-        let n = (from..from + HIDDEN)
-            .find(|n| n.rem_euclid(HIDDEN) != 0)
-            .and_then(|n| i32::try_from(n).ok())
-            .ok_or("a fill holds a shown row")?;
-        world.network(0, false)?;
-        world.loaded(
-            0,
-            CallKind::Mutation,
-            "watch:bump",
-            &object(&[
-                ("run", Value::String(RUN.to_owned())),
-                ("n", Value::Float64(f64::from(n))),
-                ("body", Value::String("offline".to_owned())),
-            ]),
-        )?;
-        while list.settle(&mut world, &source)? {}
-        let expected = shown(&mut world, filtered)?;
-        grown.held(&world, &list, &expected, "offline after its write");
-        world.network(0, true)?;
-        while list.settle(&mut world, &source)? {}
-        let expected = shown(&mut world, filtered)?;
-        grown.held(&world, &list, &expected, "back online");
+        offline(&mut world, &mut list, filtered, &mut grown)?;
     }
     grown.read = world.socket.kinds()?["open"]["read"].as_u64().unwrap_or(0);
     grown.held = list.pages.len();
     grown.splits = list.splits;
     world.socket.close();
     Ok(grown)
+}
+
+/// The bench list [`grown`] held, held again offline after its device writes a shown row of the
+/// middle fill, which a page past a split holds, and once the device is back.
+fn offline(
+    world: &mut World,
+    list: &mut List,
+    filtered: bool,
+    grown: &mut Grown,
+) -> Result<(), String> {
+    let source = Listed::Watched { filtered };
+    // A shown row of the middle fill, which a page past a split holds.
+    let from = filled(FILLS / 2)?;
+    let n = (from..from + HIDDEN)
+        .find(|n| n.rem_euclid(HIDDEN) != 0)
+        .and_then(|n| i32::try_from(n).ok())
+        .ok_or("a fill holds a shown row")?;
+    world.network(0, false)?;
+    world.loaded(
+        0,
+        CallKind::Mutation,
+        "watch:bump",
+        &object(&[
+            ("run", Value::String(RUN.to_owned())),
+            ("n", Value::Float64(f64::from(n))),
+            ("body", Value::String("offline".to_owned())),
+        ]),
+    )?;
+    while list.settle(world, &source, true)? {}
+    let expected = shown(world, filtered)?;
+    grown.held(world, list, &expected, "offline after its write");
+    world.network(0, true)?;
+    while list.settle(world, &source, true)? {}
+    let expected = shown(world, filtered)?;
+    grown.held(world, list, &expected, "back online");
+    Ok(())
+}
+
+/// The ids the hook lists of `source` once `fills` fills landed.
+fn expected(world: &mut World, source: &Listed, fills: usize) -> Result<Vec<String>, String> {
+    match source {
+        Listed::Pages { space } => {
+            let Value::String(id) = space else {
+                return Err("a space id is a string".to_owned());
+            };
+            listed(world, id, PAGE as usize + FILL * fills)
+        }
+        Listed::Watched { filtered } => shown(world, *filtered),
+    }
 }
 
 /// The ids of `answer`'s page, in order.
@@ -649,9 +726,186 @@ fn own(world: &mut World) -> Result<Option<String>, String> {
     )))
 }
 
+/// A done page of the whole space held once, then a second time once its copy landed, then a
+/// pinned at the first answer's end, held late beside a pending edit of its first row: the
+/// `splitCursor` the first and the second answer, and each the third published.
+#[expect(
+    clippy::too_many_lines,
+    reason = "one scenario: three holders of one page and the pending edit beside the last"
+)]
+fn late(pack: &str, program: &str, dir: &Path) -> Result<(Value, Value, Vec<Value>), String> {
+    let mut world = alone(pack, program, "notes", &dir.join("grown-late"))?;
+    let (space, _) = seeded(&mut world, SEEDED)?;
+    world.peers.first_mut().ok_or("no device")?.driven.published = Some(Vec::new());
+    let provider = world.peers.first().ok_or("no device")?.provider;
+    let opts = object(&[
+        ("numItems", Value::Float64(2_000.0)),
+        ("cursor", Value::Null),
+    ]);
+    // The late holder asks through no provider, so the kernel opens it a watch apart from the
+    // first's that holds the same hosted subscription, as a second tab's does.
+    let split = |watch: u32, provider: u32, world: &mut World| -> Result<Value, String> {
+        world
+            .peers
+            .first_mut()
+            .ok_or("no device")?
+            .driven
+            .drive(vec![CoreInput::Watch {
+                watch,
+                provider,
+                request: request(
+                    CallKind::Query,
+                    "pages:list",
+                    &object(&[("space", space.clone()), ("paginationOpts", opts.clone())]),
+                ),
+                hosted: true,
+            }])?;
+        world.settle()?;
+        let answered = answer(world, watch).ok_or("a holder never answered")?;
+        if answered.get("isDone") != Some(&Value::Boolean(true)) {
+            return Err("the page of the whole space answered not done".to_owned());
+        }
+        Ok(answered.get("splitCursor").cloned().unwrap_or(Value::Null))
+    };
+    let first = split(1000, provider, &mut world)?;
+    let second = split(1001, 0, &mut world)?;
+    let answered = answer(&world, 1000).ok_or("the first holder never answered")?;
+    let (Some(end @ Value::String(_)), Some(Value::Array(rows))) =
+        (answered.get("continueCursor"), answered.get("page"))
+    else {
+        return Err("the first holder answered no end or no page".to_owned());
+    };
+    let row = rows
+        .first()
+        .and_then(|row| row.get("_id"))
+        .cloned()
+        .ok_or("the first holder listed no row")?;
+    let pinned_at = |watch: u32, provider: u32| CoreInput::Watch {
+        watch,
+        provider,
+        request: request(
+            CallKind::Query,
+            "pages:list",
+            &object(&[
+                ("space", space.clone()),
+                (
+                    "paginationOpts",
+                    object(&[
+                        ("numItems", Value::Float64(2_000.0)),
+                        ("cursor", Value::Null),
+                        ("endCursor", end.clone()),
+                    ]),
+                ),
+            ]),
+        ),
+        hosted: true,
+    };
+    // The pinned page's copy lands for a first holder, so the late one's key is current when it opens.
+    world
+        .peers
+        .first_mut()
+        .ok_or("no device")?
+        .driven
+        .drive(vec![pinned_at(1002, provider)])?;
+    world.settle()?;
+    let peer = world.peers.first_mut().ok_or("no device")?;
+    let call = peer.driven.next_call();
+    let from = peer.driven.published.as_ref().map_or(0, Vec::len);
+    peer.driven.drive(vec![
+        CoreInput::Call {
+            call,
+            request: request(
+                CallKind::Mutation,
+                "pages:editTitle",
+                &object(&[
+                    ("space", space.clone()),
+                    ("id", row),
+                    ("title", Value::String("Edited".to_owned())),
+                ]),
+            ),
+        },
+        pinned_at(1003, 0),
+    ])?;
+    world.settle()?;
+    let pinned = world
+        .peers
+        .first()
+        .and_then(|peer| peer.driven.published.as_ref())
+        .into_iter()
+        .flatten()
+        .skip(from)
+        .filter(|publication| publication.subscribers.contains(&1003))
+        .filter_map(|publication| match &publication.answer {
+            Some(CoreAnswer::Returned { value }) => Value::decode(value).ok(),
+            _ => None,
+        })
+        .map(|value| value.get("splitCursor").cloned().unwrap_or(Value::Null))
+        .collect();
+    world.socket.close();
+    Ok((first, second, pinned))
+}
+
+/// Holds [`late`]'s three holders and reports them: whether each answered a `splitCursor`.
+fn reported(pack: &str, program: &str, dir: &Path) -> bool {
+    match late(pack, program, dir) {
+        Ok((first, second, pinned))
+            if matches!(first, Value::String(_))
+                && first == second
+                && !pinned.is_empty()
+                && pinned.iter().all(|split| matches!(split, Value::String(_))) =>
+        {
+            println!(
+                "grown late: the second holder answered the copy's splitCursor, and the pinned holder over a pending edit each of its {} answers",
+                pinned.len()
+            );
+            true
+        }
+        Ok((_, _, pinned))
+            if pinned
+                .iter()
+                .any(|split| !matches!(split, Value::String(_))) =>
+        {
+            eprintln!(
+                "RED grown late: the pinned holder over a pending edit published {} of {} answers with no splitCursor",
+                pinned
+                    .iter()
+                    .filter(|split| !matches!(split, Value::String(_)))
+                    .count(),
+                pinned.len()
+            );
+            false
+        }
+        Ok((first, second, _)) => {
+            eprintln!(
+                "RED grown late: the first holder answered splitCursor {}, the late second {}",
+                matches!(first, Value::String(_)),
+                if first == second {
+                    "the same"
+                } else if matches!(second, Value::String(_)) {
+                    "another"
+                } else {
+                    "none"
+                }
+            );
+            false
+        }
+        Err(error) => {
+            eprintln!("RED grown late: {error}");
+            false
+        }
+    }
+}
+
 /// Holds one list, as [`grown`] names it, and reports it: whether it held.
-fn report(name: &str, pack: &str, program: &str, dir: &Path, watched: Option<bool>) -> bool {
-    let outcome = grown(pack, program, dir, watched);
+fn report(
+    name: &str,
+    pack: &str,
+    program: &str,
+    dir: &Path,
+    watched: Option<bool>,
+    writes: Writes,
+) -> bool {
+    let outcome = grown(pack, program, dir, watched, writes);
     let grown = match outcome {
         Ok(grown) => grown,
         Err(error) => {
@@ -692,9 +946,32 @@ pub(in crate::scale) fn run(args: &[String]) -> ExitCode {
             PathBuf::from,
         )
         .join(format!("grown-{}", std::process::id()));
-    let notes = report("grown", notes, program, &dir, None);
-    let paged = report("grown paged", bench, program, &dir, Some(false));
-    let shown = report("grown filtered", bench, program, &dir, Some(true));
+    let settled = report("grown", notes, program, &dir, None, Writes::Settled);
+    let continuous = report(
+        "grown continuous",
+        notes,
+        program,
+        &dir,
+        None,
+        Writes::Continuous,
+    );
+    let late = reported(notes, program, &dir);
+    let paged = report(
+        "grown paged",
+        bench,
+        program,
+        &dir,
+        Some(false),
+        Writes::Settled,
+    );
+    let shown = report(
+        "grown filtered",
+        bench,
+        program,
+        &dir,
+        Some(true),
+        Writes::Settled,
+    );
     let placed = match placed(bench, program, &dir) {
         Ok(faults) if faults.is_empty() => {
             println!("grown placed: held");
@@ -712,7 +989,7 @@ pub(in crate::scale) fn run(args: &[String]) -> ExitCode {
         }
     };
     std::fs::remove_dir_all(&dir).ok();
-    if notes && paged && shown && placed {
+    if settled && continuous && late && paged && shown && placed {
         ExitCode::SUCCESS
     } else {
         ExitCode::FAILURE

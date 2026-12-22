@@ -755,20 +755,24 @@ impl Watches {
             |budgets| &mut budgets.landed,
             |watches, step| {
                 for (key, watch) in &landed {
-                    if let Some(entry) = watches.watched.get_mut(watch) {
-                        let split = |view: &View| {
-                            view.retained.as_ref().and_then(|kept| kept.split.clone())
-                        };
-                        let before = split(&entry.view);
-                        retained(step, &mut entry.view, key)?;
-                        if split(&entry.view) != before {
-                            entry.kept = None;
-                        }
-                    }
+                    watches.recopy(step, *watch, key)?;
                 }
                 Ok(())
             },
         );
+    }
+
+    /// docs/spec/sync/pages.yaml, Sealed
+    fn recopy(
+        &mut self,
+        step: &storage::Step<'_>,
+        watch: Watch,
+        key: &str,
+    ) -> Result<(), StorageError> {
+        let Some(entry) = self.watched.get_mut(&watch) else {
+            return Ok(());
+        };
+        retained(step, &mut entry.view, key).map(drop)
     }
 }
 

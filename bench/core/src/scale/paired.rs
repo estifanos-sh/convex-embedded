@@ -520,40 +520,45 @@ impl World {
     fn settle_within(&mut self, rounds: usize) -> Result<(), String> {
         let mut resting = vec![false; self.peers.len()];
         for _ in 0..rounds {
-            let mut busy = false;
-            for at in 0..self.peers.len() {
-                busy |= self.serve(at)?;
-            }
-            for at in 0..self.peers.len() {
-                let Some(peer) = self.peers.get_mut(at) else {
-                    continue;
-                };
-                if !peer.online || peer.socket.is_none() || peer.app == App::Background {
-                    continue;
-                }
-                self.socket.seat(peer.session);
-                self.socket.moved(&mut peer.driven)?;
-                busy |= !peer.driven.wire.is_empty()
-                    || peer.driven.others.as_ref().is_some_and(|others| {
-                        others.iter().any(|effect| {
-                            matches!(
-                                effect,
-                                CoreEffect::Listen { .. }
-                                    | CoreEffect::Unlisten
-                                    | CoreEffect::Dial { .. }
-                                    | CoreEffect::Channel { .. }
-                                    | CoreEffect::Transmit { .. }
-                                    | CoreEffect::Unlink { .. }
-                                    | CoreEffect::Share { .. }
-                            )
-                        })
-                    });
-            }
-            if !busy && !self.reconnect(&mut resting)? {
+            if !self.round(&mut resting)? {
                 return Ok(());
             }
         }
         Err(format!("the world never quieted in {rounds} rounds"))
+    }
+
+    /// One turn of every device, as [`Self::settle`] takes it: whether any asked anything.
+    fn round(&mut self, resting: &mut [bool]) -> Result<bool, String> {
+        let mut busy = false;
+        for at in 0..self.peers.len() {
+            busy |= self.serve(at)?;
+        }
+        for at in 0..self.peers.len() {
+            let Some(peer) = self.peers.get_mut(at) else {
+                continue;
+            };
+            if !peer.online || peer.socket.is_none() || peer.app == App::Background {
+                continue;
+            }
+            self.socket.seat(peer.session);
+            self.socket.moved(&mut peer.driven)?;
+            busy |= !peer.driven.wire.is_empty()
+                || peer.driven.others.as_ref().is_some_and(|others| {
+                    others.iter().any(|effect| {
+                        matches!(
+                            effect,
+                            CoreEffect::Listen { .. }
+                                | CoreEffect::Unlisten
+                                | CoreEffect::Dial { .. }
+                                | CoreEffect::Channel { .. }
+                                | CoreEffect::Transmit { .. }
+                                | CoreEffect::Unlink { .. }
+                                | CoreEffect::Share { .. }
+                        )
+                    })
+                });
+        }
+        Ok(busy || self.reconnect(resting)?)
     }
 
     /// The token of the account `held` names that the deployment takes: [`token`] of it where

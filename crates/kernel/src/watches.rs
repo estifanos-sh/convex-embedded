@@ -39,6 +39,8 @@ struct Watched {
     reads: ReadSet,
     view: View,
     kept: Option<Kept>,
+    /// docs/spec/queries/pagination.yaml, Halved
+    split: Option<String>,
 }
 
 /// docs/spec/runtime/kernel.yaml, Broken; docs/spec/storage/lifecycle.yaml, Owed
@@ -189,6 +191,7 @@ impl Watches {
                 reads: ReadSet::empty(),
                 view,
                 kept: None,
+                split: None,
             }),
         );
         self.reopened(watch);
@@ -333,6 +336,7 @@ impl Watches {
             };
             entry.run = entry.run.wrapping_add(1);
             entry.kept = None;
+            entry.split.clone_from(&pins.split);
             self.runs += 1;
             #[cfg(feature = "counters")]
             {
