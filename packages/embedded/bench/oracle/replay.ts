@@ -100,6 +100,9 @@ const STEPPED_ROWS = 32;
 const ENDED = 6;
 /** The most job runs one settle takes before it is no settle. */
 const JOBS = 400;
+/** One audience row past the 4,096 index ranges a query holds at two a row (docs/spec/runtime/
+ * meta.yaml, Uncharged; LIMITS.indexRanges). */
+const AUDIENCES = 2049;
 /** {@link Replay.hosted}'s keystrokes. */
 const HOSTED = 4;
 /** The rows one `fill` call of {@link Replay.absorbed} inserts. */
@@ -809,6 +812,45 @@ export class Replay {
    * and a lookup of the hosted id answers the lineage its keyring seats the member under; a head
    * another contract left under its `Named`'s hosted id is served only once a reset filed it again
    * under its root's lineage, past a reaped head whose log the reaper already took. */
+  /** docs/spec/fields/sealed.yaml, Rooted; docs/spec/runtime/meta.yaml, Uncharged: a crossing
+   * naming {@link AUDIENCES} audience rows no root names reads all their roots on its stale snapshot,
+   * each query within what its own meter holds, and answers. */
+  async audiences(): Promise<Failure | undefined> {
+    return await this.#quiet(async () => {
+      try {
+        await this.#guard(async () => {
+          const reset = { request: { kind: "reset", contract: CURRENT_WIRE_CONTRACT_ID } };
+          await this.#registry.mutation(App.PUSH, reset);
+          await this.#registry.drain(JOBS);
+          const request = {
+            epoch: null,
+            replicaId: REPLICA,
+            replicaRoot: REPLICA,
+            partition: EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY,
+            acked: 0,
+            contractId: CURRENT_WIRE_CONTRACT_ID,
+            places: Paged.encode([]),
+            rows: Paged.encode([]),
+            audiences: Array.from({ length: AUDIENCES }, (_, at) => ({
+              table: App.ROOMS,
+              row: `${App.ROOMS}|audience-${at}`,
+            })),
+          };
+          const thrown = await this.#registry.mutation("fields:push", { request }).then(
+            () => undefined,
+            (error: unknown) => (error instanceof Error ? error.message : String(error)),
+          );
+          if (thrown !== undefined)
+            this.#fail("threw", `a crossing naming ${AUDIENCES} audience rows threw ${thrown}`);
+        });
+        return undefined;
+      } catch (error) {
+        if (error instanceof Stop) return error.failure;
+        throw error;
+      }
+    });
+  }
+
   async rooted(): Promise<Failure | undefined> {
     return await this.#quiet(async () => {
       try {
