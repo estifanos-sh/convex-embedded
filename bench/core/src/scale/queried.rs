@@ -5,12 +5,15 @@
 //! (docs/spec/fields/feeds.yaml, Renewed), and let go when its answer agrees with its page; a
 //! follow whose row has a push queued waits for that push's answer before it asks
 //! (docs/spec/sync/driver.yaml, Follow), so a reconnect's frames do not grow with the queue
-//! (principles.Cost).
+//! (principles.Cost). Gated with them: the reconnect's queue drains, and so does a row's that
+//! follows its landed `body` and a `plain` the deployment wrote whole, whose queue holds a `plain`
+//! write naming a character the device has not landed before `body` keystrokes: that write, and
+//! every push behind it, waits on the follow the row then still asks (fields/log.yaml, Unlanded).
 
 use std::path::Path;
 use std::process::ExitCode;
 
-use binding::{CallKind, CoreAnswer, CoreInput};
+use binding::{CallKind, CoreAnswer, CoreEffect, CoreInput};
 use value::{Object, Value};
 
 use super::answered::held;
@@ -34,6 +37,27 @@ fn keystroke(id: &str) -> Value {
     Value::Object(object)
 }
 
+fn plain(id: &str) -> Value {
+    let mut object = Object::new();
+    object.insert("id", Value::String(id.to_owned()));
+    object.insert("pos", Value::Float64(1.0));
+    object.insert("remove", Value::Float64(0.0));
+    object.insert("text", Value::String("p".to_owned()));
+    object.insert("plain", Value::Boolean(true));
+    Value::Object(object)
+}
+
+/// Whether the last status the device reported since `heard` was emptied queues nothing.
+fn drained(driven: &mut Driven) -> bool {
+    let mut queued = None;
+    for effect in driven.heard.take().into_iter().flatten() {
+        if let CoreEffect::Status { status } = effect {
+            queued = Some(status.queued);
+        }
+    }
+    queued == Some(false)
+}
+
 /// The `ModifyQuerySet` frames the device sent since `heard` was last emptied.
 pub(super) fn modified(socket: &mut Socket) -> u64 {
     let sent = socket
@@ -47,11 +71,11 @@ pub(super) fn modified(socket: &mut Socket) -> u64 {
 }
 
 /// The query-set frames `KEYSTROKES` online keystrokes into a held note sent, then those one
-/// reconnect with `QUEUED` queued sent.
-fn counted(pack: &str, program: &str, dir: &Path) -> Result<(u64, u64), String> {
+/// reconnect with `QUEUED` queued sent, and whether it drained the queue.
+fn counted(pack: &str, program: &str, dir: &Path) -> Result<(u64, u64, bool), String> {
     let mut socket = Socket::open(program)?;
     let mut driven = Driven::opened(pack, dir, true, &|_| Ok(()))?;
-    let ran = (|| -> Result<(u64, u64), String> {
+    let ran = (|| -> Result<(u64, u64, bool), String> {
         let id = held(&mut driven, &mut socket)?;
         driven.call(CallKind::Mutation, "notes:edit", &keystroke(&id))?;
         socket.answer(&mut driven)?;
@@ -74,9 +98,42 @@ fn counted(pack: &str, program: &str, dir: &Path) -> Result<(u64, u64), String> 
             driven.call(CallKind::Mutation, "notes:edit", &keystroke(&id))?;
         }
         modified(&mut socket);
+        driven.heard = Some(Vec::new());
         driven.drive(vec![CoreInput::Network { online: true }])?;
         socket.answer(&mut driven)?;
-        Ok((typed, modified(&mut socket)))
+        Ok((typed, modified(&mut socket), drained(&mut driven)))
+    })();
+    socket.close();
+    std::fs::remove_dir_all(dir).ok();
+    ran
+}
+
+/// Whether a reconnect drains a held note's queue of one `plain` write into the text the deployment
+/// wrote whole, a log the device has not landed, then `QUEUED` keystrokes into its landed `body`,
+/// whose follow an unanswered keystroke keeps standing across the offline.
+fn mixed(pack: &str, program: &str, dir: &Path) -> Result<bool, String> {
+    let mut socket = Socket::open(program)?;
+    let mut driven = Driven::opened(pack, dir, true, &|_| Ok(()))?;
+    let ran = (|| -> Result<bool, String> {
+        let id = held(&mut driven, &mut socket)?;
+        driven.call(CallKind::Mutation, "notes:edit", &keystroke(&id))?;
+        socket.answer(&mut driven)?;
+        socket.write("notes:set", &serde_json::json!({ "id": id, "plain": "ab" }))?;
+        socket.answer(&mut driven)?;
+        let call = driven.next_call();
+        driven.drive(vec![CoreInput::Call {
+            call,
+            request: request(CallKind::Mutation, "notes:edit", &keystroke(&id)),
+        }])?;
+        driven.drive(vec![CoreInput::Network { online: false }])?;
+        driven.call(CallKind::Mutation, "notes:edit", &plain(&id))?;
+        for _ in 0..QUEUED {
+            driven.call(CallKind::Mutation, "notes:edit", &keystroke(&id))?;
+        }
+        driven.heard = Some(Vec::new());
+        driven.drive(vec![CoreInput::Network { online: true }])?;
+        socket.answer(&mut driven)?;
+        Ok(drained(&mut driven))
     })();
     socket.close();
     std::fs::remove_dir_all(dir).ok();
@@ -92,14 +149,16 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
         || std::env::temp_dir().join("device-harness/queried"),
         std::path::PathBuf::from,
     );
-    let (typed, reconnect) = match counted(pack, program, &dir) {
-        Ok(counted) => counted,
+    let ran = counted(pack, program, &dir)
+        .and_then(|counted| Ok((counted, mixed(pack, program, &dir.with_extension("mixed"))?)));
+    let ((typed, reconnect, emptied), mixed) = match ran {
+        Ok(ran) => ran,
         Err(error) => {
             eprintln!("queried: {error}");
             return ExitCode::FAILURE;
         }
     };
-    let pass = typed <= KEYSTROKE * KEYSTROKES && reconnect <= RECONNECT;
+    let pass = typed <= KEYSTROKE * KEYSTROKES && reconnect <= RECONNECT && emptied && mixed;
     println!(
         "queried {}",
         serde_json::json!({
@@ -107,12 +166,14 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
             "frames": typed,
             "queued": QUEUED,
             "frames a reconnect": reconnect,
+            "drained": emptied,
+            "mixed drained": mixed,
         })
     );
     println!(
         "gate {}",
         serde_json::json!({
-            "gate": "a held row's online keystroke changes the query set three times, a reconnect with 19 queued four (sync/driver.yaml, Follow; principles.Cost)",
+            "gate": "a held row's online keystroke changes the query set three times, a reconnect with 19 queued four and drains them, as it does behind an unlanded field's write (sync/driver.yaml, Follow; fields/log.yaml, Unlanded; principles.Cost)",
             "pass": pass,
         })
     );

@@ -1644,11 +1644,6 @@ impl Watch {
             return Ok(None);
         }
         // docs/spec/sync/driver.yaml, Follow
-        if let Some(Follow::Queued { .. }) = self.follows.get(&row).map(|followed| &followed.follow)
-        {
-            return Ok(None);
-        }
-        // docs/spec/sync/driver.yaml, Follow
         if let Some(Follow::Current { versions: held, .. }) =
             self.follows.get(&row).map(|followed| &followed.follow)
             && held.len() == versions.len()
@@ -1682,16 +1677,6 @@ impl Watch {
             return Ok(None);
         }
         self.unread(session, &row);
-        // docs/spec/sync/driver.yaml, Follow; docs/spec/fields/log.yaml, Unlanded
-        if let Some(push) = self.queued(session, &row)?
-            && versions
-                .iter()
-                .any(|(name, asking)| *name == push.0 && asking.version.is_some())
-            && let Some(followed) = self.follows.get_mut(&row)
-        {
-            followed.follow = Follow::Queued { push };
-            return Ok(None);
-        }
         if versions.is_empty() {
             // docs/spec/sync/driver.yaml, Follow
             if self.undisclosed(session, &row, placements)? {
@@ -1699,6 +1684,14 @@ impl Watch {
             } else if let Some(followed) = self.follows.get_mut(&row) {
                 followed.follow = Follow::Unasked;
             }
+            return Ok(None);
+        }
+        // docs/spec/sync/driver.yaml, Follow; docs/spec/fields/log.yaml, Unlanded
+        if versions.iter().all(|(_, asking)| asking.version.is_some())
+            && let Some(push) = self.queued(session, &row)?
+            && let Some(followed) = self.follows.get_mut(&row)
+        {
+            followed.follow = Follow::Queued { push };
             return Ok(None);
         }
         let (placements, page) = session.store.step(Partition, |store| {
@@ -1818,7 +1811,7 @@ impl Watch {
             .filter_map(|name| {
                 let row = self.rows.get(name)?;
                 match &self.follows.get(row)?.follow {
-                    Follow::Queued { push, .. } if push.0 == *name => {
+                    Follow::Queued { push } if push.0 == *name => {
                         Some((std::sync::Arc::clone(row), push.0, push.1))
                     }
                     _ => None,

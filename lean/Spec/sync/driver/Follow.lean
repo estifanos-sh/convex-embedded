@@ -128,6 +128,10 @@ inductive Step : State → Input → State → Prop where
       Step (.Queued s_push) (.Pushed i_push) (.Ungranted t_row)
   | Queued_Pushed_Queued {s_push : Nat} {i_push : Nat} {t_push : Nat} (h : s_push = i_push) :
       Step (.Queued s_push) (.Pushed i_push) (.Queued t_push)
+  | Queued_Returned_Asked {s_push : Nat} {t_query : Nat} :
+      Step (.Queued s_push) .Returned (.Asked t_query)
+  | Queued_Returned_Ungranted {s_push : Nat} {t_row : Nat} :
+      Step (.Queued s_push) .Returned (.Ungranted t_row)
   | Queued_Returned_Queued {s_push : Nat} {t_push : Nat} :
       Step (.Queued s_push) .Returned (.Queued t_push)
   | Queued_Left_Unasked {s_push : Nat} :

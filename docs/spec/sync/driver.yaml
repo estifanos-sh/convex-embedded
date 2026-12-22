@@ -335,11 +335,13 @@ Follow:
     leaves the query's other rows answered, until the query answers or a held query returns the row
     again; renewed under that query once it answered a field of the row `renew` (fields/feeds.yaml,
     Renewed), until the query answers or a held query returns the row again; queued, under no
-    query, where the row would ask while a push of the device's own for one of its fields whose log
-    it landed stands unanswered, holding the newest such push until its answer lands (`Pushed`),
-    then asking, so a row renewed or returned behind a queue of its own pushes asks once after the
-    last of them, never once a push (principles.Cost), and a field whose log it has not landed asks,
-    for its records wait on that landing (fields/log.yaml, Unlanded); ungranted while a field of the row holds no capability, asked
+    query, where the row would ask while the device holds a version of every field it follows and a
+    push of its own for one of them stands unanswered, holding the newest such push until its
+    answer lands (`Pushed`) or the row returns (`Returned`), then asking or queued again, so a row
+    renewed or returned behind a queue of its own pushes asks once after the last of them, never
+    once a push (principles.Cost); a row following a field the device holds no version of asks, for
+    that field's records, and every later push of the row's behind them, wait on the landing its
+    answer brings (fields/log.yaml, Unlanded); ungranted while a field of the row holds no capability, asked
     under no query and waiting on its row until a page carrying the row hands one or the device
     goes offline; unheld once offline refused it (fields/feeds.yaml, Reasked), until a page
     carrying the row hands a capability. The row leaves (`Left`) once no held page discloses it
@@ -436,7 +438,8 @@ Follow:
           Returned: [Asked, Unheld, Queued],
           Left: Unasked,
         }
-      Queued: { Pushed: [Asked, Ungranted, Queued], Returned: Queued, Left: Unasked }
+      Queued:
+        { Pushed: [Asked, Ungranted, Queued], Returned: [Asked, Ungranted, Queued], Left: Unasked }
 
 Url:
   rule: >-
