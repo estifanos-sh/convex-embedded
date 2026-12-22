@@ -1187,6 +1187,8 @@ pub(crate) struct Keys {
     label: String,
     /// docs/spec/sync/keys.yaml, Linked
     shows: Option<Digest>,
+    /// docs/spec/sync/keys.yaml, Linked
+    shown: std::cell::RefCell<Option<relinks::Shown>>,
     /// docs/spec/sync/sealer.yaml, Restated
     act: Tracked<Option<acts::Act>>,
     /// docs/spec/sync/keys.yaml, Recovery
@@ -1265,11 +1267,22 @@ pub(crate) struct Keys {
 pub(crate) struct Tracked<T> {
     value: T,
     owed: bool,
+    /// docs/spec/sync/keys.yaml, Linked
+    moved: u64,
 }
 
 impl<T> Tracked<T> {
     const fn new(value: T) -> Self {
-        Self { value, owed: true }
+        Self {
+            value,
+            owed: true,
+            moved: 0,
+        }
+    }
+
+    /// docs/spec/sync/keys.yaml, Linked
+    const fn moved(&self) -> u64 {
+        self.moved
     }
 
     const fn owe(&mut self) {
@@ -1317,6 +1330,7 @@ where
 impl<T> std::ops::DerefMut for Tracked<T> {
     fn deref_mut(&mut self) -> &mut T {
         self.owed = true;
+        self.moved = self.moved.wrapping_add(1);
         &mut self.value
     }
 }
@@ -1603,6 +1617,7 @@ impl Keys {
             unkept: KeyringsHeld::default(),
             label: String::new(),
             shows: None,
+            shown: std::cell::RefCell::new(None),
             act: Tracked::new(None),
             slotted: None,
             labels: BTreeMap::new(),

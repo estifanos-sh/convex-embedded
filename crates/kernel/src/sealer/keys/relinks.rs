@@ -7,9 +7,34 @@ use super::{
     marked, text,
 };
 
+/// docs/spec/sync/keys.yaml, Linked
+pub(crate) struct Shown {
+    moved: (u64, u64),
+    code: Option<Code>,
+}
+
 impl Keys {
     /// docs/spec/sync/keys.yaml, Linked
     pub(super) fn shown(&self) -> Option<Code> {
+        let moved = (self.account.moved(), self.holdings.moved());
+        if let Some(held) = self
+            .shown
+            .borrow()
+            .as_ref()
+            .filter(|held| held.moved == moved)
+        {
+            return held.code.clone();
+        }
+        let code = self.opened_link();
+        *self.shown.borrow_mut() = Some(Shown {
+            moved,
+            code: code.clone(),
+        });
+        code
+    }
+
+    /// docs/spec/sync/keys.yaml, Linked
+    fn opened_link(&self) -> Option<Code> {
         let account = self.account.as_ref()?;
         let (newest, _) = &account.opened;
         let log = self.holdings.accounts.get(&account.root)?;
