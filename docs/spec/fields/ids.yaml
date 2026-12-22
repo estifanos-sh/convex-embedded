@@ -16,8 +16,8 @@ Owner:
     `H(author, lp("commit") ‖ lp(replicaId))`, which its frames carry, so a member checks a frame's
     writer against the key that signed it while the replica id stays the device's alone
     (sync/peers.yaml, Checked). One with no key yet writes as `0x03 ‖ H(author, lp(replicaId))`,
-    frames nothing, and rotates once its key arrives or another replaces it (sync/reclaim.yaml,
-    Rotate). Neither names a deployment, so a store authors before it learns one. The deployment
+    frames nothing, and gives way to a fresh writer under its key once the key arrives or another
+    replaces it (sync/reclaim.yaml, Keyed). Neither names a deployment, so a store authors before it learns one. The deployment
     derives a pushed writer from the key the push names and never asks whose key it is: a writer
     derived from another device's key under a replica id that device never sent is none of that
     device's writers, and a frame's writer is checked against the key that signed it, so naming

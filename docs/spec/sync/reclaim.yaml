@@ -18,8 +18,7 @@ Settled:
 
 Rotate:
   rule: >-
-    Once nothing at or below the reclaimed counter is unanswered, or no call is unanswered once the
-    device's key arrives or another replaces it (fields/ids.yaml, Owner), the store rotates in one
+    Once nothing at or below the reclaimed counter is unanswered, the store rotates in one
     transaction: a fresh writer under the kept root and that key, every unresolved record moved to it with its
     clocks and the ids it minted (fields/ids.yaml, Prefix), and each row it moves naming the retired writer's
     settled rows that field holds under the retired writer, at most the row a Reclaimed record stood
@@ -84,6 +83,22 @@ Rotate:
       fields/merge.Unsettled,
       fields/merge.Ready,
     ]
+
+Keyed:
+  rule: >-
+    The device's key arriving, or another replacing it, takes a fresh writer under that key in the
+    transaction that takes it, as an open takes one (Fresh): the replica names the writer it retires
+    with the commit sequence of its last queued record, so every commit after the key is the fresh
+    writer's, its ids minted under the fresh writer's prefix (fields/ids.yaml, Prefix), and a commit
+    is pushed under the writer the replica names for it (Owners). The retired writer's records go
+    first, as they stand, and none moves: a key never rotates, so no push states a move from a
+    writer the deployment never admitted (sync/peers.Moved). A retired writer that holds no queued
+    record past the writer retired before it is sealed in that transaction, and no call names it,
+    for every record of it is answered (Sealed); one that holds a queued record is named once its
+    records drain, as an open's retired writer is. A copy of the store taken after the key
+    holds its records under the fresh writer and the same ids, so the deployment's receipt answers
+    whichever pushes one second (mutations/admission.yaml, Resend).
+  from: [Fresh, Owners, Sealed, sync/peers.Moved, principles.NoLoss, principles.OnePath]
 
 Reclaimed:
   rule: >-

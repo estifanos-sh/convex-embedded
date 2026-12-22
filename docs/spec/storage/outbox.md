@@ -93,14 +93,15 @@ to find it, and that commit queues its push under the id and, in the same transa
 waiting call before it lays any base, then lays the run's call whole under the same id, its
 inserts, images and receipt (Call), so an emptying carries the run and never runs it again; a run that throws or is
 refused settles the call, and one the deployment decides lays it forwarded in the transaction that
-settles it. An open puts every waiting call of its partition back, ahead of the calls made since,
-to wait as it waited, its receipt key claimed as a running call's (runtime/tabs.yaml, Receipt) so
+settles it. An open puts every waiting call of its partition back, parked and gated alike in the
+order the outbox holds them, ahead of the calls made since, to wait as it waited, its receipt key claimed as a running call's (runtime/tabs.yaml, Receipt) so
 its client's replay joins it; a close answers its caller and keeps it, and with no caller left its
 answer goes where a relaunched forwarded call's does (mutations/online.yaml, Offline). A
 mutation its token provider's admission binds (runtime/kernel.yaml, Gated) is laid the same way,
 marked gated with the account it is bound to, or none while its provider's token is unread, before
 it waits; the read that names the account, never renamed after, and the turn the store moves
-partition lay it again under the same mutation id, the move in the partition entered, so an open
+partition lay it again under the same mutation id in the place it held, the move in the partition
+entered, for a call keeps its place among the calls until it first runs (Named), so an open
 finds every gated call where the store stands, naming its account; an emptying puts each back with
 its account under the same mutation id. An open ends each that names no account `signedOut`, its
 binding lost with the process (runtime/kernel.yaml, Gated), and puts each other back unbound, to
