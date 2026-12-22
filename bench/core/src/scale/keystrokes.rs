@@ -68,6 +68,8 @@ struct Typed {
     publishes: u64,
     published: u64,
     micros: u128,
+    /// The live log's folds the keystrokes made, no hide among them (docs/spec/storage/maintenance.md, Called).
+    folded: u64,
     /// The key buffers the store keeps once the keystrokes end, and the bytes they hold.
     spared: (u64, u64),
     /// The reads, writes and scans of the keystrokes, by the keyspace each lies in.
@@ -174,6 +176,7 @@ fn typed(
     driven.published = Some(Vec::new());
     let operations = driven.core.store_operations();
     let runs = driven.core.watch_runs();
+    let folded = driven.core.store_idled();
     phases::clear();
     let started = Instant::now();
     let (usage, typed) = HEAP.measure(|| {
@@ -188,6 +191,7 @@ fn typed(
     let published = driven.published.take().unwrap_or_default();
     let operations = driven.core.store_operations() - operations;
     let runs = driven.core.watch_runs() - runs;
+    let folded = driven.core.store_idled() - folded;
     let keyspaces = keystroked(&mut driven, &mut keystroke, keystrokes)?;
     if let Some(socket) = deployment {
         socket.close();
@@ -205,6 +209,7 @@ fn typed(
             .map(|publication| publication.bytes.unwrap_or(0))
             .sum(),
         micros,
+        folded,
         spared: driven.core.store_spared(),
     })
 }
@@ -1133,6 +1138,15 @@ fn gates(pack: &str, program: &str, dir: &Path) -> Result<bool, String> {
         report(label, n, &small, keystrokes);
         report(label, 10 * n, &large, keystrokes);
         pass &= floors(name, n, keystrokes, &unwatched, &small, &large);
+        // docs/spec/storage/maintenance.md, Called
+        pass &= super::none(
+            "B3",
+            &format!("live log folds {keystrokes} keystrokes make with no hide, {name}"),
+            "folds",
+            u64::from(n),
+            small.folded,
+            large.folded,
+        );
         for (what, unit, small, large) in [
             ("watch runs", "runs", small.runs, large.runs),
             ("allocations", "allocations", small.blocks, large.blocks),
