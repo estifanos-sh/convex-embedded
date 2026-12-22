@@ -776,37 +776,36 @@ impl<'a, 'e> Session<'a, 'e> {
         let mut id = String::new();
         let mut read = || -> Result<rustc_hash::FxHashSet<Arc<str>>, value::Refusal> {
             let mut ids = rustc_hash::FxHashSet::default();
-            let mut input = Reader::new(args);
-            if input.byte()? != Tag::OBJECT {
+            let Some((_, field)) = value::Entries::new(args)?.find(|(name, _)| *name == "ids")
+            else {
+                return Ok(ids);
+            };
+            let mut items = Reader::new(field);
+            if items.byte()? != Tag::ARRAY {
                 return Ok(ids);
             }
-            for _ in 0..input.count()? {
-                let name = input.text()?;
-                let field = Value::span(&mut input)?;
-                if name != "ids" {
-                    continue;
-                }
-                ids.clear();
-                let mut items = Reader::new(field);
-                if items.byte()? != Tag::ARRAY {
-                    continue;
-                }
-                for _ in 0..items.count()? {
-                    let mut item = Reader::new(Value::span(&mut items)?);
-                    id.clear();
-                    match item.byte()? {
-                        Tag::ID => value::Minted::read(&mut item)?.push(&mut id),
-                        Tag::STRING => id.push_str(item.text()?),
-                        _ => continue,
+            for _ in 0..items.count()? {
+                id.clear();
+                match items.clone().byte()? {
+                    Tag::ID => {
+                        items.byte()?;
+                        value::Minted::read(&mut items)?.push(&mut id);
                     }
-                    let held = held.get_or_insert_with(|| tracker.held());
-                    ids.insert(
-                        held.get(id.as_str())
-                            .map_or_else(|| Arc::from(id.as_str()), |shared| Arc::clone(shared)),
-                    );
+                    Tag::STRING => {
+                        items.byte()?;
+                        id.push_str(items.text()?);
+                    }
+                    _ => {
+                        Value::skip(&mut items)?;
+                        continue;
+                    }
                 }
+                let held = held.get_or_insert_with(|| tracker.held());
+                ids.insert(
+                    held.get(id.as_str())
+                        .map_or_else(|| Arc::from(id.as_str()), |shared| Arc::clone(shared)),
+                );
             }
-            input.finish()?;
             Ok(ids)
         };
         let ids = read().unwrap_or_default();
