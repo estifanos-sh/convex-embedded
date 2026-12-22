@@ -54,7 +54,7 @@ import type { Framed, Seated, Serial } from "../../../../docs/spec/mutations/nes
 import type { Made } from "../../../../docs/spec/mutations/revisions.yaml";
 import type { Opened as OpenedLaw } from "../../../../docs/spec/fields/sealed.yaml";
 import type { Carried } from "../../../../docs/spec/mutations/admission.yaml";
-import type { Members, Nested } from "../../../../docs/spec/runtime/meta.yaml";
+import type { Members, Nested, Uncharged } from "../../../../docs/spec/runtime/meta.yaml";
 import type { Guarded, Replay } from "../../../../docs/spec/runtime/limits/transactions.yaml";
 import type { Forged } from "../../../../docs/spec/errors/codes.yaml";
 
@@ -362,10 +362,10 @@ export class Run {
     this.opened.count = counters.contexts;
   }
 
-  /** {@link Forged} */
-  #embedded<T>(reference: unknown, call: () => Promise<T>): Promise<T> {
+  /** {@link Forged}, {@link Uncharged} */
+  #embedded<T>(reference: unknown, call: () => Promise<T>, stale = false): Promise<T> {
     return this.capture.turn.queue(async () => {
-      await this.#guard(reference);
+      if (!stale) await this.#guard(reference);
       return await call().catch((error: unknown) => {
         throw vouched(error);
       });
@@ -401,14 +401,14 @@ export class Run {
           ),
       },
       runQuery: queryCall("mutation", this.#evaluation, (reference, args, options, drawn) => {
+        const stale = options?.useStaleSnapshot === true;
         if (installedPath(reference) !== undefined)
-          return this.#embedded(reference, () => ctx.runQuery(reference, args, options));
-        const reads =
-          applicationName(reference) !== undefined && options?.useStaleSnapshot !== true;
+          return this.#embedded(reference, () => ctx.runQuery(reference, args, options), stale);
+        const reads = applicationName(reference) !== undefined && !stale;
         return this.capture.turn.queue(async () => {
           if (reads) await this.#seat();
           if (reads) this.#joined = true;
-          await this.#guard(reference);
+          if (!stale) await this.#guard(reference);
           return await queries(reference, args, options, drawn);
         });
       }),

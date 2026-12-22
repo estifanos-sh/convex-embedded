@@ -174,7 +174,8 @@ Metered:
     refused before they count. A replicated function's meter holds Convex's limits, a local
     function's none past what its nested calls' `transactionLimits` ask
     (runtime/limits/local.yaml, Metered); a query run on a stale snapshot starts its own meter, the
-    limits and scheduled functions carried over (convex-backend `clone_for_snapshot_query`)
+    limits, scheduled functions and files read carried over (convex-backend
+    `clone_for_snapshot_query`)
     (runtime/meta.yaml, Uncharged), and a replicated query's reads past its paginated read are held
     to what the deployment's run of its page may read (runtime/limits/transactions.yaml, Query).
     `ctx.meta.getTransactionMetrics` reports each metric's use and what is left, unbounded where no

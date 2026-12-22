@@ -179,6 +179,14 @@ export class Meter {
     };
   }
 
+  /** {@link Uncharged} */
+  static readonly #CARRIED: ReadonlySet<Metric> = new Set<Metric>([
+    "functionsScheduled",
+    "scheduledFunctionArgsBytes",
+    "filesRead",
+    "fileReadBytes",
+  ]);
+
   /** {@link Line} */
   constructor(
     private readonly ctx: { meta: QueryMeta },
@@ -278,6 +286,17 @@ export class Meter {
       documentsRead: spend("documentsRead"),
       bytesRead: spend("bytesRead"),
     };
+  }
+
+  /** {@link Uncharged} */
+  static uncharged(this: void, metrics: TransactionMetrics): TransactionMetrics {
+    const out = { ...metrics };
+    for (const metric of Limit.METRICS) {
+      if (Meter.#CARRIED.has(metric)) continue;
+      const { used, remaining } = metrics[metric];
+      out[metric] = { used: 0, remaining: used + remaining };
+    }
+    return out;
   }
 
   /** {@link Nested} */

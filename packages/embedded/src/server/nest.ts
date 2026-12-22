@@ -37,7 +37,7 @@ import { mintedValidator, paginatedValidator, trackedRowValidator } from "./quer
 import type { Superseded as SupersededLaw } from "../../../../docs/spec/sync/peers.yaml";
 import type { Forged } from "../../../../docs/spec/errors/codes.yaml";
 import type { Nested } from "../../../../docs/spec/sync/pages.yaml";
-import type { Nested as NestedLimits } from "../../../../docs/spec/runtime/meta.yaml";
+import type { Nested as NestedLimits, Uncharged } from "../../../../docs/spec/runtime/meta.yaml";
 
 /** {@link SupersededLaw} */
 export const nestedQueryValidator = () =>
@@ -50,11 +50,12 @@ export const nestedQueryValidator = () =>
     framed: v.optional(framedValidator()),
   });
 
-/** {@link Nested} */
+/** {@link Nested}, {@link Uncharged} */
 export const framedValidator = () =>
   v.object({
     chunk: v.number(),
     spare: v.number(),
+    stale: v.optional(v.literal(true)),
     seen: sampleValidator(),
     tape: v.optional(tapeValidator()),
   });
@@ -80,7 +81,10 @@ export const nestedAnswerValidator = () =>
 /** {@link NestedLimits} */
 export const budgetValidator = () => v.record(v.string(), v.number());
 
-type Called = { transactionLimits?: TransactionLimits | undefined };
+type Called = {
+  transactionLimits?: TransactionLimits | undefined;
+  useStaleSnapshot?: boolean;
+};
 
 /** {@link Nested} */
 type Asked = {
@@ -137,7 +141,9 @@ export class Nest {
       ...options,
       transactionLimits: handed === undefined ? {} : Nest.widened(handed, this.loads.of(target)),
     };
-    const metrics = framed ? await this.ctx.meta.getTransactionMetrics() : undefined;
+    const stale = options.useStaleSnapshot === true;
+    const standing = framed ? await this.ctx.meta.getTransactionMetrics() : undefined;
+    const metrics = stale && standing !== undefined ? Meter.uncharged(standing) : standing;
     const seen =
       metrics === undefined
         ? undefined
@@ -155,7 +161,15 @@ export class Nest {
         ...(drawn === undefined ? {} : { drawn }),
         ...(seen === undefined
           ? {}
-          : { framed: { chunk, spare, seen, ...(tape === undefined ? {} : { tape }) } }),
+          : {
+              framed: {
+                chunk,
+                spare,
+                seen,
+                ...(stale ? { stale } : {}),
+                ...(tape === undefined ? {} : { tape }),
+              },
+            }),
         ...(this.capture.watching ? { watched: true as const } : {}),
         ...(transport === undefined ? {} : { transport }),
         ...(handed === undefined ? {} : { budget: handed }),

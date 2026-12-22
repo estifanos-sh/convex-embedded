@@ -35,40 +35,43 @@ Nested:
     spends its caller's one only where it returns (queries/pagination.yaml, Single), and its value
     is held to Convex's return limit by its own Convex size, to its array length and nesting, and to
     its `returns`, `undefined` as `null`; a page's call hands its caller its rows, its paginate and
-    the ids it minted beside the cells its run read, and a call that watches its reads
-    (Superseded) hands those cells; any other call hands nothing, so its value crosses back itself,
-    exactly as plain Convex's, at Convex's return limit whole. A call that hands something answers
-    in Chunked's chunks of the text of its value and all it hands, so its framing never refuses a
-    value Convex carries, however many rows, cells or ids it hands: each later chunk is the call
-    run again at the seed its caller drew for it, its caller's clock and the snapshot its page names
-    (runtime/globals.yaml, Drawn; Chunked), thrown as its
-    token's `ConvexError`, so its `paginate` and journal go as a throw's do and its text is the
-    first run's, a chunk naming another digest refused `EMBEDDED_INVARIANT`, and its caller takes
-    what it hands once the last chunk lands. Each such call's `getTransactionMetrics` counts from
-    what its caller's counted as it called, sent beside each of its calls, so neither its module's
-    load nor its transport is spend of its own and its `remaining` stays within the room its caller
-    had; chunk 0's run records every count its handler, its transport and each call beneath it
-    take, in order, as numbers alone, each count the mask of what moved since the one before and
-    those moves, and answers them beside chunk 0 or in its throw, and each run again answers
-    those counts in that order and hands each call beneath it its own, since Convex counts a read
-    of an interval its transaction read before as none, a run again asking a count or making a
+    the ids it minted beside the cells its run read, and a call that watches its reads (Superseded)
+    hands those cells; any other call hands nothing, so its value crosses back itself, exactly as
+    plain Convex's, at Convex's return limit whole. A call that hands something answers in Chunked's
+    chunks of the text of its value and all it hands, so its framing never refuses a value Convex
+    carries, however many rows, cells or ids it hands: each later chunk is the call run again at the
+    seed its caller drew for it, its caller's clock and the snapshot its page names
+    (runtime/globals.yaml, Drawn; Chunked), thrown as its token's `ConvexError`, so its `paginate`
+    and journal go as a throw's do and its text is the first run's, a chunk naming another digest
+    refused `EMBEDDED_INVARIANT`, and its caller takes what it hands once the last chunk lands. Each
+    such call's `getTransactionMetrics` counts from what its caller's counted as it called (a stale
+    call's from none, runtime/meta.yaml, Uncharged), sent beside each of its calls, so neither its
+    module's load nor its transport is spend of its own and its `remaining` stays within the room
+    its caller had; chunk 0's run records every count its handler, its transport and each call
+    beneath it take, in order, as numbers alone, each count the mask of what moved since the one
+    before and those moves, and answers them beside chunk 0 or in its throw, and each run again
+    answers those counts in that order and hands each call beneath it its own, since Convex counts a
+    read of an interval its transaction read before as none, a run again asking a count or making a
     call its first run did not refused `EMBEDDED_INVARIANT`, and counts past chunk 0's return
-    refused `limitExceeded`, as is chunk 0's run, carrying its cells, before any run again whose own call would cross its counts past the argument room its caller sent beside it, or where a call beneath it would cross its counts past Convex's argument limit. A run again is refused `limitExceeded` by chunk 0's run, carrying the
-    cells its run read, where the room its caller had lacks what that run spent once for each
-    run, since Convex charges a run's reads again and holds each to its own `transactionLimits`
-    (backend-probed). Each call's arguments beside its token and the
-    fields above are held
-    to Convex's argument limit before it starts. Those two, a run again without room and arguments
-    within the limit whose call fields carry them past it (`bench/oracle/reds.json`, side
-    `replay`), and a run whose counts pass chunk 0's return or a call beneath it its arguments, are
-    the only calls Convex carries that are refused. A value or arguments past a bound
-    are refused `EMBEDDED_INADMISSIBLE` `limitExceeded`, typed, catchable and, for a value, carrying
-    the cells its run read, and a call already on the stack `EMBEDDED_DEFINITION`.
+    refused `limitExceeded`, as is chunk 0's run, carrying its cells, before any run again whose own
+    call would cross its counts past the argument room its caller sent beside it, or where a call
+    beneath it would cross its counts past Convex's argument limit. A run again is refused
+    `limitExceeded` by chunk 0's run, carrying the cells its run read, where the room its caller had
+    lacks what that run spent once for each run, or once in all for a stale call, since Convex
+    charges a run's reads again, a stale one's to its own transaction, and holds each to its own
+    `transactionLimits` (backend-probed). Each call's arguments beside its token and the fields
+    above are held to Convex's argument limit before it starts. Those two, a run again without room
+    and arguments within the limit whose call fields carry them past it (`bench/oracle/reds.json`,
+    side `replay`), and a run whose counts pass chunk 0's return or a call beneath it its arguments,
+    are the only calls Convex carries that are refused. A value or arguments past a bound are
+    refused `EMBEDDED_INADMISSIBLE` `limitExceeded`, typed, catchable and, for a value, carrying the
+    cells its run read, and a call already on the stack `EMBEDDED_DEFINITION`.
   from:
     [
       Transport,
       runtime/client.Validated,
       runtime/meta.Nested,
+      runtime/meta.Uncharged,
       runtime/globals.Drawn,
       mutations/nested.Serial,
       queries/pagination.Single,

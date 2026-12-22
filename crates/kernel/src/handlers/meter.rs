@@ -1817,6 +1817,8 @@ impl Meter {
         for metric in [
             Metric::FunctionsScheduled,
             Metric::ScheduledFunctionArgsBytes,
+            Metric::FilesRead,
+            Metric::FileReadBytes,
         ] {
             meter.used[metric.at()] = self.used[metric.at()];
         }

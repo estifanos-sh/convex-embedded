@@ -202,7 +202,7 @@ export class Transports<App extends Readonly<Record<string, unknown>>> {
           nestedQueryValidator(),
           crossed,
         );
-        const { chunk, seen, tape, spare } = framed ?? {};
+        const { chunk, seen, tape, spare, stale } = framed ?? {};
         const evaluation = Evaluation.decode(drawn);
         const readings = new Readings(seen, tape);
         const base = Nest.anchored(ctx, seen, start, readings);
@@ -284,7 +284,7 @@ export class Transports<App extends Readonly<Record<string, unknown>>> {
               Nest.usage(seen.used),
               Nest.usage(seen.remaining),
               Meter.usage(Nest.anchor(seen, start, await ctx.meta.getTransactionMetrics())),
-              part.chunks,
+              stale === true ? 1 : part.chunks,
             );
         } catch (error) {
           throw Nest.thrown(error, token, ran.capture);
