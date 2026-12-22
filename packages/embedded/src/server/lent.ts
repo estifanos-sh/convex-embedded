@@ -7,10 +7,12 @@ import { PLAIN } from "./clones";
 import type { Views } from "./views";
 import type { Owned } from "../../../../docs/spec/mutations/replay.yaml";
 import type { Hosted } from "../../../../docs/spec/fields/log.yaml";
+import type { Unreturned } from "../../../../docs/spec/sync/pages.yaml";
 
 /** {@link Owned}, {@link Hosted} */
 export class Lent implements ProxyHandler<GenericDocument> {
   readonly #own = new Set<string>();
+  readonly #written = new Set<string>();
 
   /** {@link Owned} */
   readonly row: GenericDocument;
@@ -21,6 +23,7 @@ export class Lent implements ProxyHandler<GenericDocument> {
     private readonly stored: GenericDocument,
     private readonly viewing: ReadonlyMap<string, Kind>,
     lent: GenericDocument,
+    private readonly noted?: (field: string) => void,
   ) {
     const copy: GenericDocument = {};
     for (const field of Object.keys(lent))
@@ -33,10 +36,10 @@ export class Lent implements ProxyHandler<GenericDocument> {
 
   get(target: GenericDocument, key: string | symbol, receiver: unknown): unknown {
     if (key === PLAIN) {
-      for (const field of Object.keys(target)) this.#take(target, field);
+      for (const field of Object.keys(target)) this.#read(target, field);
       return target;
     }
-    if (typeof key === "string") this.#take(target, key);
+    if (typeof key === "string") this.#read(target, key);
     return Reflect.get(target, key, receiver);
   }
 
@@ -44,7 +47,7 @@ export class Lent implements ProxyHandler<GenericDocument> {
     target: GenericDocument,
     key: string | symbol,
   ): PropertyDescriptor | undefined {
-    if (typeof key === "string") this.#take(target, key);
+    if (typeof key === "string") this.#read(target, key);
     return Reflect.getOwnPropertyDescriptor(target, key);
   }
 
@@ -55,8 +58,23 @@ export class Lent implements ProxyHandler<GenericDocument> {
   ): boolean {
     if (typeof key === "string") this.#take(target, key);
     const defined = Reflect.defineProperty(target, key, descriptor);
-    if (defined && typeof key === "string") this.#own.add(key);
+    if (defined && typeof key === "string") {
+      this.#own.add(key);
+      if ("value" in descriptor || "get" in descriptor || "set" in descriptor)
+        this.#written.add(key);
+    }
     return defined;
+  }
+
+  /** {@link Unreturned} */
+  handed(field: string): boolean {
+    return !this.#written.has(field);
+  }
+
+  #read(target: GenericDocument, field: string): void {
+    this.#take(target, field);
+    if (this.noted !== undefined && Object.hasOwn(target, field) && !this.#written.has(field))
+      this.noted(field);
   }
 
   /** {@link Owned}, {@link Hosted} */

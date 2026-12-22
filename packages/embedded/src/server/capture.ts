@@ -160,7 +160,7 @@ export class Capture implements HostedReader {
   /** {@link Unreturned} */
   readonly #objects = new WeakMap<
     object,
-    { readonly key: string; readonly accessors: Map<string, unknown> }
+    { readonly key: string; readonly tops: ReadonlySet<string>; readonly lent: Lent }
   >();
   #sealed = false;
   readonly #rows = new Cached();
@@ -829,7 +829,9 @@ export class Capture implements HostedReader {
   ): Promise<GenericDocument[]> {
     const declared = this.installation.mergeFields.get(table);
     if (declared === undefined && this.reads === undefined)
-      return values.map((value) => Capture.bare(queried ? value : Value.clone(value)));
+      return values.map((value) =>
+        queried ? Capture.bare(value) : new Lent(undefined, table, value, new Map(), value).row,
+      );
     const out: GenericDocument[] = [];
     const mergeFields = declared === undefined ? [] : [...declared.keys()];
     for (const value of values) {
@@ -860,7 +862,7 @@ export class Capture implements HostedReader {
       Object.assign(captured, Embedded.inline(embedded));
       this.#members.set(rowId, captured);
       /** {@link Owned} */
-      out.push(this.#tracked(rowId, declared, Value.clone(fields)));
+      out.push(this.#lent(table, rowId, declared, fields));
     }
     return out;
   }
@@ -1140,37 +1142,20 @@ export class Capture implements HostedReader {
   }
 
   /** {@link Accessors} */
-  #tracked(
+  #lent(
+    table: string,
     key: string,
     declared: ReadonlyMap<string, unknown> | undefined,
-    row: GenericDocument,
+    fields: GenericDocument,
   ): GenericDocument {
-    if (declared === undefined || this.#sealed) return row;
-    const accessors = new Map<string, unknown>();
-    this.#objects.set(row, { key, accessors });
-    for (const top of new Set([...declared.keys()].map(root))) {
-      if (!Object.hasOwn(row, top)) continue;
-      const held = row[top];
-      const get = () => {
-        this.#note(key, top);
-        return held;
-      };
-      accessors.set(top, get);
-      Object.defineProperty(row, top, {
-        enumerable: true,
-        configurable: true,
-        get,
-        set: (value: GenericDocument[string]) => {
-          Object.defineProperty(row, top, {
-            value,
-            writable: true,
-            enumerable: true,
-            configurable: true,
-          });
-        },
-      });
-    }
-    return row;
+    if (declared === undefined || this.#sealed)
+      return new Lent(undefined, table, fields, new Map(), fields).row;
+    const tops = new Set([...declared.keys()].map(root));
+    const lent = new Lent(undefined, table, fields, new Map(), fields, (top) => {
+      if (tops.has(top)) this.#note(key, top);
+    });
+    this.#objects.set(lent.row, { key, tops, lent });
+    return lent.row;
   }
 
   #note(key: string, top: string): void {
@@ -1180,9 +1165,14 @@ export class Capture implements HostedReader {
   /** {@link Wrote} */
   answer(result: unknown): unknown {
     this.#sealed = true;
-    return this.#returned.wrote(result, (row, top) => {
+    return this.#returned.wrote(result, (row) => {
       const tracked = this.#objects.get(row);
-      return tracked && { name: tracked.key, get: tracked.accessors.get(top) };
+      return (
+        tracked && {
+          name: tracked.key,
+          handed: (top: string) => tracked.tops.has(top) && tracked.lent.handed(top),
+        }
+      );
     });
   }
 

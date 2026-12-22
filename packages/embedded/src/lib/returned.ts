@@ -27,10 +27,7 @@ export class Returned {
   /** {@link Wrote} */
   wrote(
     result: unknown,
-    handed: (
-      row: object,
-      key: string,
-    ) => { readonly name: string; readonly get: unknown } | undefined,
+    handed: (row: object) => { readonly name: string; handed(key: string): boolean } | undefined,
   ): unknown {
     if (result instanceof ArrayBuffer) return new Uint8Array(result).slice().buffer;
     if (Array.isArray(result)) {
@@ -39,15 +36,12 @@ export class Returned {
     }
     if (!Returned.#plain(result)) return result;
     const fields: [string, unknown][] = [];
+    const original = handed(result);
     for (const key of Reflect.ownKeys(result)) {
       if (typeof key !== "string") continue;
       const descriptor = Reflect.getOwnPropertyDescriptor(result, key);
       if (descriptor?.enumerable !== true) continue;
-      if (descriptor.get !== undefined) {
-        const original = handed(result, key);
-        if (original !== undefined && original.get === descriptor.get)
-          this.read(original.name, key);
-      }
+      if (original?.handed(key) === true) this.read(original.name, key);
       fields.push([key, Reflect.get(result, key)]);
     }
     fields.sort(([one], [other]) => (one === other ? 0 : one < other ? -1 : 1));

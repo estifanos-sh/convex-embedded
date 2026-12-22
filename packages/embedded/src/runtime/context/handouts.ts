@@ -83,9 +83,18 @@ export class Handouts {
   ): { readonly value: unknown; readonly ids: string[] } {
     const returned = new Returned();
     const rows = new Map<object, string>(this.#rows.map(({ row, name }) => [row, name]));
-    const value = returned.wrote(result, (row, root) => {
+    const value = returned.wrote(result, (row) => {
       const name = rows.get(row);
-      return name === undefined ? undefined : { name, get: this.#accessors.get(row)?.get(root) };
+      const accessors = this.#accessors.get(row);
+      return name === undefined
+        ? undefined
+        : {
+            name,
+            handed: (root: string) => {
+              const get = accessors?.get(root);
+              return get !== undefined && Reflect.getOwnPropertyDescriptor(row, root)?.get === get;
+            },
+          };
     });
     const handed = new Map<string, Held>();
     for (const held of this.#rows) {
