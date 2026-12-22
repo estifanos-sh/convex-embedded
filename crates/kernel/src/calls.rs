@@ -914,6 +914,11 @@ impl Calls {
     pub(crate) fn gated(
         &self,
     ) -> impl Iterator<Item = (CallId, &CallRequest, Option<(String, String)>)> {
+        let ready = self
+            .ready
+            .iter()
+            .filter(|ready| ready.account.is_some())
+            .map(|ready| (ready.call, &ready.request, ready.account.as_ref()));
         self.blocked
             .by_provider
             .values()
@@ -923,13 +928,15 @@ impl Calls {
                     .iter()
                     .filter(|waiting| waiting.account.is_some()),
             )
-            .filter(|waiting| waiting.request.kind == CallKind::Mutation)
-            .map(|waiting| {
-                let account = match &waiting.account {
+            .map(|waiting| (waiting.call, &waiting.request, waiting.account.as_ref()))
+            .chain(ready)
+            .filter(|(_, request, _)| request.kind == CallKind::Mutation)
+            .map(|(call, request, account)| {
+                let account = match account {
                     Some(Account::Named(subject)) => Some(subject.record()),
                     Some(Account::Unread { .. }) | None => None,
                 };
-                (waiting.call, &waiting.request, account)
+                (call, request, account)
             })
     }
 
@@ -938,6 +945,7 @@ impl Calls {
         self.blocked.remove(call);
         self.unbound.retain(|waiting| waiting.call != call);
         self.loading.retain(|waiting| waiting.call != call);
+        self.ready.retain(|ready| ready.call != call);
     }
 
     /// docs/spec/runtime/kernel.yaml, Loaded
