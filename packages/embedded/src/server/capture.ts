@@ -43,6 +43,7 @@ import { Veiled } from "./veiled";
 import { Turn } from "./turn";
 import { Cached } from "./cached";
 import type { Views } from "./views";
+import { Lent } from "./lent";
 import type {
   Born,
   Collected,
@@ -913,8 +914,7 @@ export class Capture implements HostedReader {
     if (queried && (entry === undefined || entry.kind === "stood")) this.#rows.read(key, stored);
     else if (queried) this.#rows.stamped(key, stored);
     this.#read.add(key);
-    const handed = Value.clone(Capture.bare(row));
-    this.#view(handed, table, stored, viewing);
+    const handed = new Lent(this.views, table, stored, viewing, row).row;
     return this.installation.roomed(table) ? this.#watch(table, rowId, handed, met) : handed;
   }
 

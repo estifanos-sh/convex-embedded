@@ -27,7 +27,7 @@ export class Watched {
       get: (target, key, receiver): unknown => {
         if (key === PLAIN) {
           this.field(table, rowId, "");
-          return target;
+          return Reflect.get(target, PLAIN) ?? target;
         }
         read(key);
         return Reflect.get(target, key, receiver);
