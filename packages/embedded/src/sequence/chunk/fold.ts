@@ -45,6 +45,8 @@ import { Seg, textSeg } from "./seg";
 import { diffTree, renderTree } from "./tree";
 import { Counts } from "./counts";
 import { Valued } from "./valued";
+import { Hold } from "./hold";
+import { Unordered } from "./order";
 import type { Values as MarkValues } from "./values";
 import type { Cycle, Framed, Retracted } from "../../../../../docs/spec/fields/conflicts.yaml";
 import type { Born, Holds, Last } from "../../../../../docs/spec/fields/merge.yaml";
@@ -268,13 +270,11 @@ export class Fold {
   /** {@link Paged} */
   static readonly RUNS = 256;
 
-  readonly #held = new Map<Inc, Chunk>();
-  #touched: Inc[] = [];
+  readonly #held = new Hold<Chunk>([]);
   readonly #translated = new Set<Inc>();
   #reads = 0;
   #walked = 0;
-  readonly #ids = new Map<Inc, Ids>();
-  #shelved: Inc[] = [];
+  readonly #ids = new Hold<Ids>([]);
   readonly #changed = new Set<Inc>();
   #documents = 0;
   readonly #parts: [number, number, number] = [0, 0, 0];
@@ -283,17 +283,12 @@ export class Fold {
   #cycles = 0;
   #climbed = 0;
   readonly #owned = new Set<string>();
-  readonly #slots = new Map<Inc, Slots>();
-  #filed: Inc[] = [];
+  readonly #slots = new Hold<Slots>([]);
   readonly #restocked = new Set<Inc>();
   readonly #keyeds: Keyeds;
   /** {@link Holds} */
   readonly #declared: Keyeds | undefined;
-  readonly #seen = new Map<Inc, Chunk>();
-  readonly #seenIds = new Map<Inc, Ids>();
-  readonly #seenSlots = new Map<Inc, Slots>();
-  readonly #heldValues = new Map<Inc, MarkValues>();
-  readonly #seenValues = new Map<Inc, MarkValues>();
+  readonly #values = new Hold<MarkValues, Unordered>(new Unordered());
   #named = new Counts();
   #kept = 0;
   #met = 0;
@@ -325,14 +320,8 @@ export class Fold {
     let held = this.#held.get(inc);
     if (held === undefined) {
       this.router.rank(inc);
-      held = this.#seen.get(inc);
-      if (held === undefined) {
-        held = this.reader.read(inc);
-        this.#reads += 1;
-      } else this.#seen.delete(inc);
+      held = this.#held.take(inc, () => this.#counted(this.reader.read(inc)));
       if (this.content === "marks") this.#named.count(held, -1);
-      this.#held.set(inc, held);
-      this.#touched.push(inc);
     }
     const journal = this.#journal;
     if (journal !== undefined && !journal.chunks.has(inc)) journal.chunks.set(inc, held.clone());
@@ -340,17 +329,14 @@ export class Fold {
   }
 
   holds(inc: Inc): boolean {
-    return this.#held.has(inc);
+    return this.#held.holds(inc);
   }
 
   placed(id: ItemId): { readonly key: Span; readonly node: Node | undefined } | undefined {
     const number = this.index.find(id);
-    let ids = this.#ids.get(number) ?? this.#seenIds.get(number);
-    if (ids === undefined) {
-      ids = this.reader.ids?.(number) ?? unindexed();
-      this.#reads += 1;
-      this.#seenIds.set(number, ids);
-    }
+    const ids = this.#ids.peek(number, () =>
+      this.#counted(this.reader.ids?.(number) ?? unindexed()),
+    );
     const entry = ids.get(id);
     if (entry === undefined) return undefined;
     const pieces = this.maps.current(
@@ -365,51 +351,28 @@ export class Fold {
 
   /** {@link Depth} */
   view(): View {
-    const chunks = this.router.entries.map((entry) => {
-      const held = this.#held.get(entry.inc) ?? this.#seen.get(entry.inc);
-      if (held !== undefined) return held;
-      const read = this.reader.read(entry.inc);
-      this.#reads += 1;
-      this.#seen.set(entry.inc, read);
-      return read;
-    });
+    const chunks = this.router.entries.map(({ inc }) =>
+      this.#held.peek(inc, () => this.#counted(this.reader.read(inc))),
+    );
     const indexed = this.content === "list" || this.content === "tree";
-    const ids = (indexed ? this.index.shelves : []).map((shelf) => {
-      const held = this.#ids.get(shelf.number) ?? this.#seenIds.get(shelf.number);
-      if (held !== undefined) return held;
-      const read = this.reader.ids?.(shelf.number) ?? unindexed();
-      this.#reads += 1;
-      this.#seenIds.set(shelf.number, read);
-      return read;
-    });
-    const slots = (this.content === "keyed" ? this.directory.shelves : []).map((shelf) => {
-      const held = this.#slots.get(shelf.number) ?? this.#seenSlots.get(shelf.number);
-      if (held !== undefined) return held;
-      const read = this.reader.slots?.(shelf.number) ?? unindexed();
-      this.#reads += 1;
-      this.#seenSlots.set(shelf.number, read);
-      return read;
-    });
-    const values = (this.content === "marks" ? this.valued.shelves : []).map((shelf) => {
-      const held = this.#heldValues.get(shelf.number) ?? this.#seenValues.get(shelf.number);
-      if (held !== undefined) return held;
-      const read = this.reader.values?.(shelf.number) ?? unindexed();
-      this.#reads += 1;
-      this.#seenValues.set(shelf.number, read);
-      return read;
-    });
+    const ids = (indexed ? this.index.shelves : []).map(({ number }) =>
+      this.#ids.peek(number, () => this.#counted(this.reader.ids?.(number) ?? unindexed())),
+    );
+    const slots = (this.content === "keyed" ? this.directory.shelves : []).map(({ number }) =>
+      this.#slots.peek(number, () => this.#counted(this.reader.slots?.(number) ?? unindexed())),
+    );
+    const values = (this.content === "marks" ? this.valued.shelves : []).map(({ number }) =>
+      this.#values.peek(number, () => this.#counted(this.reader.values?.(number) ?? unindexed())),
+    );
     return { router: this.router, maps: this.maps, chunks, ids, slots, values };
   }
 
   /** {@link Held} */
   named(id: number): Value {
     const number = this.valued.find(id) ?? unindexed();
-    let values = this.#heldValues.get(number) ?? this.#seenValues.get(number);
-    if (values === undefined) {
-      values = this.reader.values?.(number) ?? unindexed();
-      this.#reads += 1;
-      this.#seenValues.set(number, values);
-    }
+    const values = this.#values.peek(number, () =>
+      this.#counted(this.reader.values?.(number) ?? unindexed()),
+    );
     return Valued.lookup([values], id);
   }
 
@@ -425,16 +388,9 @@ export class Fold {
   /** {@link Held} */
   #give(value: Value): number {
     const number = this.valued.shelves[this.valued.shelves.length - 1]?.number ?? unindexed();
-    let values = this.#heldValues.get(number);
-    if (values === undefined) {
-      values = this.#seenValues.get(number);
-      this.#seenValues.delete(number);
-      if (values === undefined) {
-        values = this.reader.values?.(number) ?? unindexed();
-        this.#reads += 1;
-      }
-      this.#heldValues.set(number, values);
-    }
+    const values = this.#values.take(number, () =>
+      this.#counted(this.reader.values?.(number) ?? unindexed()),
+    );
     const id = this.valued.give(values.last);
     values.entries.push({ id, refs: 0, value });
     this.#named.given.add(id);
@@ -476,9 +432,9 @@ export class Fold {
       slots: new Map(),
       changed: [],
       restocked: [],
-      touched: this.#touched.length,
-      shelved: this.#shelved.length,
-      filed: this.#filed.length,
+      touched: this.#held.order.length,
+      shelved: this.#ids.order.length,
+      filed: this.#slots.order.length,
       counts: this.#counts,
       kept: this.#kept,
       met: this.#met,
@@ -509,6 +465,11 @@ export class Fold {
     this.#revert(last);
   }
 
+  #counted<V>(read: V): V {
+    this.#reads += 1;
+    return read;
+  }
+
   get #counts(): readonly number[] {
     return [this.#walked, this.#documents, ...this.#parts, this.#cycles, this.#climbed];
   }
@@ -532,18 +493,9 @@ export class Fold {
     for (const number of journal.restocked) this.#restocked.delete(number);
     this.#kept = journal.kept;
     this.#met = journal.met;
-    for (const inc of this.#touched.splice(journal.touched)) {
-      this.#seen.set(inc, this.#held.get(inc) ?? unread());
-      this.#held.delete(inc);
-    }
-    for (const number of this.#shelved.splice(journal.shelved)) {
-      this.#seenIds.set(number, this.#ids.get(number) ?? unread());
-      this.#ids.delete(number);
-    }
-    for (const number of this.#filed.splice(journal.filed)) {
-      this.#seenSlots.set(number, this.#slots.get(number) ?? unread());
-      this.#slots.delete(number);
-    }
+    this.#held.unwind(journal.touched);
+    this.#ids.unwind(journal.shelved);
+    this.#slots.unwind(journal.filed);
     const [walked, documents, ids, chunks, maps, cycles, climbed] = journal.counts;
     this.#walked = walked ?? 0;
     this.#documents = documents ?? 0;
@@ -719,16 +671,9 @@ export class Fold {
 
   #slotted(number: Inc, docs: Set<Doc>): Slots {
     docs.add(`s${number}`);
-    let slots = this.#slots.get(number);
-    if (slots === undefined) {
-      slots = this.#seenSlots.get(number);
-      if (slots === undefined) {
-        slots = this.reader.slots?.(number) ?? unindexed();
-        this.#reads += 1;
-      } else this.#seenSlots.delete(number);
-      this.#slots.set(number, slots);
-      this.#filed.push(number);
-    }
+    const slots = this.#slots.take(number, () =>
+      this.#counted(this.reader.slots?.(number) ?? unindexed()),
+    );
     const journal = this.#journal;
     if (journal !== undefined && !journal.slots.has(number))
       journal.slots.set(number, slots.clone());
@@ -741,15 +686,15 @@ export class Fold {
     version: number,
     encoded: Map<Inc, Uint8Array>,
   ): [Slots[], number] {
-    const queue = this.#filed.filter((number) => this.#restocked.has(number));
-    this.#filed = [];
+    const queue = this.#slots.order.filter((number) => this.#restocked.has(number));
+    this.#slots.order = [];
     const out: Slots[] = [];
     let splits = 0;
     const seats = new Seats<Uint8Array>();
     for (let number = queue.pop(); number !== undefined; number = queue.pop()) {
       const slots = this.#slots.get(number);
       if (slots === undefined) continue;
-      this.#slots.delete(number);
+      this.#slots.remove(number);
       const bytes = slots.entries.length >= 2 ? slots.encode() : undefined;
       if (bytes !== undefined && bytes.length > bound.bytes) {
         const half = slots.entries.splice(Math.floor(slots.entries.length / 2));
@@ -761,8 +706,8 @@ export class Fold {
         seats.split(number, { number: next.inc, first, version, entries: 0 });
         splits += 1;
         queue.push(number, next.inc);
-        this.#slots.set(next.inc, new Slots(next.inc, half));
-        this.#slots.set(number, slots);
+        this.#slots.insert(next.inc, new Slots(next.inc, half));
+        this.#slots.insert(number, slots);
         continue;
       }
       const shelf = seats.shelf(this.directory, number);
@@ -821,16 +766,9 @@ export class Fold {
   #shelf(id: ItemId, docs: Set<Doc>): Ids {
     const number = this.index.find(id);
     docs.add(`i${number}`);
-    let ids = this.#ids.get(number);
-    if (ids === undefined) {
-      ids = this.#seenIds.get(number);
-      if (ids === undefined) {
-        ids = this.reader.ids?.(number) ?? unindexed();
-        this.#reads += 1;
-      } else this.#seenIds.delete(number);
-      this.#ids.set(number, ids);
-      this.#shelved.push(number);
-    }
+    const ids = this.#ids.take(number, () =>
+      this.#counted(this.reader.ids?.(number) ?? unindexed()),
+    );
     const journal = this.#journal;
     if (journal !== undefined && !journal.ids.has(number)) journal.ids.set(number, ids.clone());
     return ids;
@@ -1248,8 +1186,8 @@ export class Fold {
 
   finish(bound: Bound, next: Next, version: number): Folded {
     this.#last = undefined;
-    const queue = this.#touched;
-    this.#touched = [];
+    const queue = this.#held.order;
+    this.#held.order = [];
     const chunks: Chunk[] = [];
     const maps: KeyMap[] = [];
     let byLevels = 0;
@@ -1258,7 +1196,7 @@ export class Fold {
     for (let inc = queue.pop(); inc !== undefined; inc = queue.pop()) {
       const chunk = this.#held.get(inc);
       if (chunk === undefined) continue;
-      this.#held.delete(inc);
+      this.#held.remove(inc);
       const bytes = chunk.encode();
       const chars = chunk.text.chars;
       const [runs, deep] = chunk.runs;
@@ -1290,16 +1228,16 @@ export class Fold {
       maps.push(map);
       for (const each of made) {
         queue.push(each.inc);
-        this.#held.set(each.inc, each);
+        this.#held.insert(each.inc, each);
       }
     }
     const seated = this.router.seat(seats);
     this.#rekeyed(maps);
-    const shelved = this.#shelved.filter((number) => this.#changed.has(number));
-    this.#shelved = [];
+    const shelved = this.#ids.order.filter((number) => this.#changed.has(number));
+    this.#ids.order = [];
     const [ids, shelvedSplits] = Fold.shelve(
       this.index,
-      this.#ids,
+      this.#ids.held,
       shelved,
       bound,
       next,
@@ -1311,9 +1249,9 @@ export class Fold {
     if (this.content === "marks") for (const chunk of chunks) this.#named.count(chunk, 1);
     const counts = this.#named;
     this.#named = new Counts();
-    const values = [...this.#heldValues.values()].sort((a, b) => a.number - b.number);
-    this.#heldValues.clear();
-    this.#seenValues.clear();
+    const values = [...this.#values.held.values()].sort((a, b) => a.number - b.number);
+    this.#values.held.clear();
+    this.#values.seen.clear();
     return {
       router: this.router,
       chunks,
@@ -1346,7 +1284,7 @@ export class Fold {
     const maps = new KeyMaps();
     for (const map of made) maps.insert(map);
     const replaced = new Set(made.map((map) => map.inc));
-    for (const number of this.#shelved) {
+    for (const number of this.#ids.order) {
       const ids = this.#ids.get(number);
       if (ids === undefined) continue;
       ids.entries.forEach((entry, at) => {

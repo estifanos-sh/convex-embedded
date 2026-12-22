@@ -43,7 +43,7 @@ impl Fold<'_> {
                         let (part, after) = from.split_at(cut);
                         from = after;
                         self.held(&piece.run)?;
-                        let chunk = self.held.get_mut(&inc_of(&piece.run)?);
+                        let chunk = self.held.get_mut(inc_of(&piece.run)?);
                         let seg = Seg::new(piece.run, piece.off, part.to_owned());
                         if let Some(chunk) = chunk {
                             let ahead = chunk.ahead.chars();
@@ -60,7 +60,7 @@ impl Fold<'_> {
                     self.current(span, names, pieces)?;
                     for piece in pieces.drain(..) {
                         self.held(&piece.run)?;
-                        if let Some(chunk) = self.held.get_mut(&inc_of(&piece.run)?) {
+                        if let Some(chunk) = self.held.get_mut(inc_of(&piece.run)?) {
                             self.walked += chunk.strike(&self.router, &piece)?;
                         }
                     }
@@ -81,7 +81,7 @@ impl Fold<'_> {
                 };
                 for piece in pieces.drain(..) {
                     self.held(&piece.run)?;
-                    if let Some(chunk) = self.held.get_mut(&inc_of(&piece.run)?) {
+                    if let Some(chunk) = self.held.get_mut(inc_of(&piece.run)?) {
                         self.walked += chunk.paint(&self.router, &piece, key, id)?;
                     }
                 }
@@ -97,7 +97,7 @@ impl Fold<'_> {
                     self.current(span, names, pieces)?;
                     for piece in pieces.drain(..) {
                         self.held(&piece.run)?;
-                        let Some(chunk) = self.held.get_mut(&inc_of(&piece.run)?) else {
+                        let Some(chunk) = self.held.get_mut(inc_of(&piece.run)?) else {
                             continue;
                         };
                         if writer.is_none() || author(&piece.run) != writer {
@@ -228,7 +228,7 @@ impl Fold<'_> {
         self.trace(Doc::Item(*id));
         let ids = self
             .ids
-            .get_mut(&number)
+            .get_mut(number)
             .ok_or_else(|| Error::mismatch("an index chunk the fold read"))?;
         Ok(ids)
     }
@@ -237,19 +237,8 @@ impl Fold<'_> {
         let number = self.index.find(id)?;
         docs.insert(Doc::Ids(number));
         self.trace(Doc::Entry(*id));
-        if !self.ids.contains_key(&number) {
-            let ids = if let Some(ids) = self.seen_ids.remove(&number) {
-                ids
-            } else {
-                self.reads += 1;
-                self.reader.ids(number)?
-            };
-            self.ids.insert(number, ids);
-            self.shelved.push(number);
-        }
         self.ids
-            .get_mut(&number)
-            .ok_or_else(|| Error::mismatch("an index chunk the fold read"))
+            .take(number, &mut self.reads, &mut || self.reader.ids(number))
     }
 
     pub(super) fn locate(
@@ -301,9 +290,9 @@ impl Fold<'_> {
             let into = inc_of(&to.run)?;
             docs.insert(Doc::Chunk(into));
             self.load(into)?;
-            let held = self.held.get(&into).ok_or_else(unread)?;
+            let held = self.held.get(into).ok_or_else(unread)?;
             if held.text.held(&self.router, &to)?.pieces.is_empty() {
-                let from = self.held.get_mut(&inc_of(&key.run)?).ok_or_else(unread)?;
+                let from = self.held.get_mut(inc_of(&key.run)?).ok_or_else(unread)?;
                 if let Some(item) = from.take(&self.router, &key)? {
                     let keys = Seg {
                         run: Run::clone(&to.run),
@@ -311,7 +300,7 @@ impl Fold<'_> {
                         len: 1,
                         text: Chars::default(),
                     };
-                    let chunk = self.held.get_mut(&into).ok_or_else(unread)?;
+                    let chunk = self.held.get_mut(into).ok_or_else(unread)?;
                     chunk.put(&self.router, keys, std::iter::once(item))?;
                     let ids = self.entry(id, docs)?;
                     let node = ids.get(id).and_then(|placed| placed.node.clone());

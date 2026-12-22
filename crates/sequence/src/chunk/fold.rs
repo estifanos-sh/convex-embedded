@@ -22,10 +22,12 @@ use super::text::{Chars, Seg, Span, Text, count};
 use super::tree;
 use super::values::{Counts, Valued, Values};
 use crate::schema::Kind;
+use hold::Hold;
 
 mod keyed;
 mod nodes;
 
+mod hold;
 mod load;
 mod put;
 mod step;
@@ -488,20 +490,14 @@ impl Folded {
 
 #[derive(Debug, Default)]
 pub struct Scratch {
-    held: Chosen<Inc, Chunk>,
-    touched: Vec<Inc>,
+    held: Hold<Chunk>,
     translated: ChosenSet<Inc>,
-    ids: Chosen<Inc, Ids>,
-    shelved: Vec<Inc>,
+    ids: Hold<Ids>,
     changed: ChosenSet<Inc>,
     owned: ChosenSet<ItemId>,
     path: Vec<ItemId>,
-    slots: Chosen<Inc, Slots>,
-    filed: Vec<Inc>,
+    slots: Hold<Slots>,
     restocked: ChosenSet<Inc>,
-    seen: Chosen<Inc, Chunk>,
-    seen_ids: Chosen<Inc, Ids>,
-    seen_slots: Chosen<Inc, Slots>,
     trace: ChosenSet<Doc>,
     docs: Touched,
     read: ChosenSet<Inc>,
@@ -521,14 +517,12 @@ pub struct Fold<'a> {
     router: Router,
     maps: &'a Maps,
     reader: &'a mut dyn Chunks,
-    held: Chosen<Inc, Chunk>,
-    touched: Vec<Inc>,
+    held: Hold<Chunk>,
     translated: ChosenSet<Inc>,
     reads: usize,
     walked: usize,
     index: Index,
-    ids: Chosen<Inc, Ids>,
-    shelved: Vec<Inc>,
+    ids: Hold<Ids>,
     changed: ChosenSet<Inc>,
     documents: usize,
     parts: [usize; 3],
@@ -538,15 +532,10 @@ pub struct Fold<'a> {
     path: Vec<ItemId>,
     kind: &'a Kind,
     directory: Directory,
-    slots: Chosen<Inc, Slots>,
-    filed: Vec<Inc>,
+    slots: Hold<Slots>,
     restocked: ChosenSet<Inc>,
-    seen: Chosen<Inc, Chunk>,
-    seen_ids: Chosen<Inc, Ids>,
-    seen_slots: Chosen<Inc, Slots>,
     valued: Valued,
-    held_values: Chosen<Inc, Values>,
-    seen_values: Chosen<Inc, Values>,
+    values: Hold<Values, ()>,
     counts: Counts,
     trace: ChosenSet<Doc>,
     tracing: bool,
@@ -579,14 +568,12 @@ impl<'a> Fold<'a> {
             router,
             maps,
             reader,
-            held: Chosen::default(),
-            touched: Vec::new(),
+            held: Hold::default(),
             translated: ChosenSet::default(),
             reads: 0,
             walked: 0,
             index: Index::default(),
-            ids: Chosen::default(),
-            shelved: Vec::new(),
+            ids: Hold::default(),
             changed: ChosenSet::default(),
             documents: 0,
             parts: [0; 3],
@@ -596,15 +583,10 @@ impl<'a> Fold<'a> {
             path: Vec::new(),
             kind: &CELL,
             directory: Directory::default(),
-            slots: Chosen::default(),
-            filed: Vec::new(),
+            slots: Hold::default(),
             restocked: ChosenSet::default(),
-            seen: Chosen::default(),
-            seen_ids: Chosen::default(),
-            seen_slots: Chosen::default(),
             valued: Valued::default(),
-            held_values: Chosen::default(),
-            seen_values: Chosen::default(),
+            values: Hold::default(),
             counts: Counts::default(),
             trace: ChosenSet::default(),
             tracing: false,
@@ -628,19 +610,13 @@ impl<'a> Fold<'a> {
     pub fn reusing(mut self, scratch: Scratch) -> Self {
         let Scratch {
             held,
-            touched,
             translated,
             ids,
-            shelved,
             changed,
             owned,
             path,
             slots,
-            filed,
             restocked,
-            seen,
-            seen_ids,
-            seen_slots,
             trace,
             docs,
             read,
@@ -653,19 +629,13 @@ impl<'a> Fold<'a> {
             filled,
         } = scratch;
         self.held = held;
-        self.touched = touched;
         self.translated = translated;
         self.ids = ids;
-        self.shelved = shelved;
         self.changed = changed;
         self.owned = owned;
         self.path = path;
         self.slots = slots;
-        self.filed = filed;
         self.restocked = restocked;
-        self.seen = seen;
-        self.seen_ids = seen_ids;
-        self.seen_slots = seen_slots;
         self.trace = trace;
         self.docs = docs;
         self.read = read;
@@ -765,8 +735,8 @@ impl Fold<'_> {
             maps.insert(map.clone());
         }
         let replaced: ChosenSet<Inc> = made.iter().map(|map| map.inc).collect();
-        for number in &self.shelved {
-            let Some(ids) = self.ids.get_mut(number) else {
+        for number in &self.ids.order {
+            let Some(ids) = self.ids.held.get_mut(number) else {
                 continue;
             };
             for at in 0..ids.entries.len() {

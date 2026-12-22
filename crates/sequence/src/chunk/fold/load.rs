@@ -12,39 +12,28 @@ impl Fold<'_> {
     /// docs/spec/runtime/limits/fields.yaml, Depth
     pub fn view(&mut self) -> Result<Seen<'_>, Error> {
         for entry in self.router.entries() {
-            if !self.held.contains_key(&entry.inc) && !self.seen.contains_key(&entry.inc) {
-                self.reads += 1;
-                self.seen.insert(entry.inc, self.reader.read(entry.inc)?);
-            }
+            let inc = entry.inc;
+            self.held
+                .peek(inc, &mut self.reads, &mut || self.reader.read(inc))?;
         }
         let indexed = matches!(self.content, Content::List | Content::Tree);
         let shelves = indexed.then_some(self.index.shelves());
         for shelf in shelves.iter().flat_map(|shelves| shelves.iter()) {
-            if !self.ids.contains_key(&shelf.number) && !self.seen_ids.contains_key(&shelf.number) {
-                self.reads += 1;
-                self.seen_ids
-                    .insert(shelf.number, self.reader.ids(shelf.number)?);
-            }
+            let number = shelf.number;
+            self.ids
+                .peek(number, &mut self.reads, &mut || self.reader.ids(number))?;
         }
         let filed = (self.content == Content::Keyed).then_some(self.directory.shelves());
         for shelf in filed.iter().flat_map(|filed| filed.iter()) {
-            if !self.slots.contains_key(&shelf.number)
-                && !self.seen_slots.contains_key(&shelf.number)
-            {
-                self.reads += 1;
-                self.seen_slots
-                    .insert(shelf.number, self.reader.slots(shelf.number)?);
-            }
+            let number = shelf.number;
+            self.slots
+                .peek(number, &mut self.reads, &mut || self.reader.slots(number))?;
         }
         let valued = (self.content == Content::Marks).then_some(&self.valued.shelves);
         for shelf in valued.iter().flat_map(|valued| valued.iter()) {
-            if !self.held_values.contains_key(&shelf.number)
-                && !self.seen_values.contains_key(&shelf.number)
-            {
-                self.reads += 1;
-                self.seen_values
-                    .insert(shelf.number, self.reader.values(shelf.number)?);
-            }
+            let number = shelf.number;
+            self.values
+                .peek(number, &mut self.reads, &mut || self.reader.values(number))?;
         }
         let unseen = || Error::mismatch("a chunk the fold's view read");
         Ok(Seen {
@@ -54,42 +43,22 @@ impl Fold<'_> {
                 .router
                 .entries()
                 .iter()
-                .map(|entry| {
-                    self.held
-                        .get(&entry.inc)
-                        .or_else(|| self.seen.get(&entry.inc))
-                        .ok_or_else(unseen)
-                })
+                .map(|entry| self.held.known(entry.inc).ok_or_else(unseen))
                 .collect::<Result<_, _>>()?,
             ids: shelves
                 .iter()
                 .flat_map(|shelves| shelves.iter())
-                .map(|shelf| {
-                    self.ids
-                        .get(&shelf.number)
-                        .or_else(|| self.seen_ids.get(&shelf.number))
-                        .ok_or_else(unseen)
-                })
+                .map(|shelf| self.ids.known(shelf.number).ok_or_else(unseen))
                 .collect::<Result<_, _>>()?,
             slots: filed
                 .iter()
                 .flat_map(|filed| filed.iter())
-                .map(|shelf| {
-                    self.slots
-                        .get(&shelf.number)
-                        .or_else(|| self.seen_slots.get(&shelf.number))
-                        .ok_or_else(unseen)
-                })
+                .map(|shelf| self.slots.known(shelf.number).ok_or_else(unseen))
                 .collect::<Result<_, _>>()?,
             values: valued
                 .iter()
                 .flat_map(|valued| valued.iter())
-                .map(|shelf| {
-                    self.held_values
-                        .get(&shelf.number)
-                        .or_else(|| self.seen_values.get(&shelf.number))
-                        .ok_or_else(unseen)
-                })
+                .map(|shelf| self.values.known(shelf.number).ok_or_else(unseen))
                 .collect::<Result<_, _>>()?,
         })
     }
@@ -97,7 +66,7 @@ impl Fold<'_> {
     pub fn chunk(&mut self, inc: Inc) -> Result<&mut Chunk, Error> {
         self.load(inc)?;
         self.held
-            .get_mut(&inc)
+            .get_mut(inc)
             .ok_or_else(|| Error::mismatch("a chunk the fold read"))
     }
 
@@ -112,7 +81,7 @@ impl Fold<'_> {
             self.held(&piece.run)?;
             let chunk = self
                 .held
-                .get(&inc_of(&piece.run)?)
+                .get(inc_of(&piece.run)?)
                 .ok_or_else(|| Error::mismatch("a chunk the fold read"))?;
             for id in chunk.touching(&self.router, piece, key)? {
                 if self.named(id)?.same(value) {
@@ -128,14 +97,9 @@ impl Fold<'_> {
             .valued
             .find(id)
             .ok_or_else(|| Error::mismatch("a rich text's value chunk"))?;
-        if !self.held_values.contains_key(&number) && !self.seen_values.contains_key(&number) {
-            self.reads += 1;
-            self.seen_values.insert(number, self.reader.values(number)?);
-        }
-        self.held_values
-            .get(&number)
-            .or_else(|| self.seen_values.get(&number))
-            .and_then(|values| values.get(id))
+        self.values
+            .peek(number, &mut self.reads, &mut || self.reader.values(number))?
+            .get(id)
             .ok_or_else(|| Error::mismatch("a mark's value the field's values hold"))
     }
 
@@ -147,19 +111,9 @@ impl Fold<'_> {
             .last()
             .map(|shelf| shelf.number)
             .ok_or_else(|| Error::mismatch("a rich text's value chunk"))?;
-        if !self.held_values.contains_key(&number) {
-            let values = if let Some(values) = self.seen_values.remove(&number) {
-                values
-            } else {
-                self.reads += 1;
-                self.reader.values(number)?
-            };
-            self.held_values.insert(number, values);
-        }
         let values = self
-            .held_values
-            .get_mut(&number)
-            .ok_or_else(|| Error::mismatch("a rich text's value chunk"))?;
+            .values
+            .take(number, &mut self.reads, &mut || self.reader.values(number))?;
         let id = self.valued.give(values.last());
         values.entries.push(Entry {
             id,
@@ -173,19 +127,14 @@ impl Fold<'_> {
 
     pub(super) fn load(&mut self, inc: Inc) -> Result<(), Error> {
         self.trace(Doc::Chunk(inc));
-        if !self.held.contains_key(&inc) {
+        if !self.held.holds(inc) {
             self.router.rank(inc)?;
-            let chunk = if let Some(chunk) = self.seen.remove(&inc) {
-                chunk
-            } else {
-                self.reads += 1;
-                self.reader.read(inc)?
-            };
+            let chunk = self
+                .held
+                .take(inc, &mut self.reads, &mut || self.reader.read(inc))?;
             if self.content == Content::Marks {
-                self.counts.count(&chunk, -1);
+                self.counts.count(chunk, -1);
             }
-            self.held.insert(inc, chunk);
-            self.touched.push(inc);
         }
         Ok(())
     }
@@ -194,7 +143,7 @@ impl Fold<'_> {
         let inc = inc_of(run)?;
         self.load(inc)?;
         self.held
-            .get_mut(&inc)
+            .get_mut(inc)
             .ok_or_else(|| Error::mismatch("a chunk the fold read"))
     }
 

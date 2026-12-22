@@ -177,7 +177,7 @@ impl Fold<'_> {
             return Ok(());
         }
         if let Some(key) = self.locate(id, docs)? {
-            let chunk = self.held.get_mut(&inc_of(&key.run)?).ok_or_else(unread)?;
+            let chunk = self.held.get_mut(inc_of(&key.run)?).ok_or_else(unread)?;
             chunk.take(&self.router, &key)?;
             self.entry(id, docs)?.remove(id);
         }

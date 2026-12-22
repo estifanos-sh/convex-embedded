@@ -176,17 +176,8 @@ impl Fold<'_> {
     fn load_slots(&mut self, number: Inc, docs: &mut Touched) -> Result<&mut Slots, Error> {
         docs.insert(Doc::Slots(number));
         self.trace(Doc::Slots(number));
-        if !self.slots.contains_key(&number) {
-            let slots = if let Some(slots) = self.seen_slots.remove(&number) {
-                slots
-            } else {
-                self.reads += 1;
-                self.reader.slots(number)?
-            };
-            self.slots.insert(number, slots);
-            self.filed.push(number);
-        }
-        self.slots.get_mut(&number).ok_or_else(unfiled)
+        self.slots
+            .take(number, &mut self.reads, &mut || self.reader.slots(number))
     }
 
     pub(super) fn restock(
@@ -196,11 +187,11 @@ impl Fold<'_> {
         splits: &mut usize,
         out: &mut Vec<Slots>,
     ) -> Result<(), Error> {
-        let mut queue = std::mem::take(&mut self.filed);
+        let mut queue = std::mem::take(&mut self.slots.order);
         queue.retain(|number| self.restocked.contains(number));
         let mut seats = Seats::default();
         while let Some(number) = queue.pop() {
-            let Some(mut slots) = self.slots.remove(&number) else {
+            let Some(mut slots) = self.slots.remove(number) else {
                 continue;
             };
             if slots.entries.len() >= 2
@@ -241,7 +232,7 @@ impl Fold<'_> {
             out.push(slots);
         }
         self.directory.seat(seats)?;
-        self.filed = queue;
+        self.slots.order = queue;
         Ok(())
     }
 }

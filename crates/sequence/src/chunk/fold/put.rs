@@ -104,7 +104,7 @@ impl Fold<'_> {
         let mut seated = std::mem::take(&mut self.seated);
         let mut any = false;
         while let Some(keys) = rest.take() {
-            let chunk = self.held.get_mut(&inc).ok_or_else(unread)?;
+            let chunk = self.held.get_mut(inc).ok_or_else(unread)?;
             let cut = chunk.text.cut(&self.router, &keys)?;
             let keys = if cut < keys.len {
                 rest = Some(keys.part(cut, keys.len));
@@ -159,7 +159,7 @@ impl Fold<'_> {
         self.load(into)?;
         let free = self
             .held
-            .get(&into)
+            .get(into)
             .ok_or_else(unread)?
             .text
             .held(&self.router, &key)?
@@ -189,7 +189,7 @@ impl Fold<'_> {
             Op::Drop { id } => {
                 let id = id.resolved(names)?;
                 if let Some(key) = self.locate(&id, &mut docs)? {
-                    let chunk = self.held.get_mut(&inc_of(&key.run)?).ok_or_else(unread)?;
+                    let chunk = self.held.get_mut(inc_of(&key.run)?).ok_or_else(unread)?;
                     chunk.take(&self.router, &key)?;
                     self.entry(&id, &mut docs)?.remove(&id);
                 }
@@ -211,7 +211,7 @@ impl Fold<'_> {
                 Op::Drop { id } => {
                     let id = id.resolved(names)?;
                     if let Some(key) = self.locate(&id, &mut docs)? {
-                        let chunk = self.held.get_mut(&inc_of(&key.run)?).ok_or_else(unread)?;
+                        let chunk = self.held.get_mut(inc_of(&key.run)?).ok_or_else(unread)?;
                         chunk.take(&self.router, &key)?;
                         self.entry(&id, &mut docs)?.remove(&id);
                     } else {
@@ -263,7 +263,7 @@ impl Fold<'_> {
             if let Some(rank) = rank.filter(|rank| rank.moves(floor.as_ref())) {
                 self.entry(id, docs)?.assign(*id, key, rank);
             }
-            let chunk = self.held.get_mut(&inc_of(&at.run)?).ok_or_else(unread)?;
+            let chunk = self.held.get_mut(inc_of(&at.run)?).ok_or_else(unread)?;
             chunk
                 .item(&self.router, &at, |item| {
                     let Value::Object(object) = &mut item.value else {
@@ -293,7 +293,7 @@ impl Fold<'_> {
         };
         let plan = plan(self.item_kind()?, path, edit)?;
         let rank = self.rank.map(|rank| rank.at(self.op));
-        let chunk = self.held.get_mut(&inc_of(&at.run)?).ok_or_else(unread)?;
+        let chunk = self.held.get_mut(inc_of(&at.run)?).ok_or_else(unread)?;
         chunk
             .item(&self.router, &at, |item| apply(item.slots(), plan, rank))?
             .transpose()?;
@@ -325,16 +325,16 @@ impl Fold<'_> {
     }
 
     pub fn finish_under(mut self, split: &mut Split<'_>, version: u32) -> Result<Folded, Error> {
-        let mut queue = std::mem::take(&mut self.touched);
+        let mut queue = std::mem::take(&mut self.held.order);
         let (mut chunks, mut maps, mut ids, mut slots) = std::mem::take(&mut self.out);
         let (by_levels, seated) =
             self.rekeys(&mut queue, &mut chunks, &mut maps, split, version)?;
         self.rekeyed(&maps)?;
-        let mut shelved = std::mem::take(&mut self.shelved);
+        let mut shelved = std::mem::take(&mut self.ids.order);
         shelved.retain(|number| self.changed.contains(number));
         let mut splits = shelve(
             &mut self.index,
-            &mut self.ids,
+            &mut self.ids.held,
             &mut shelved,
             &mut ids,
             split,
@@ -346,22 +346,24 @@ impl Fold<'_> {
                 self.counts.count(chunk, 1);
             }
         }
-        let mut values: Vec<Values> = self.held_values.drain().map(|(_, values)| values).collect();
+        let mut values: Vec<Values> = self.values.held.drain().map(|(_, values)| values).collect();
         values.sort_unstable_by_key(|values| values.number);
-        for (_, chunk) in self.seen.drain() {
+        for (_, chunk) in self.held.seen.drain() {
             self.reader.unchanged(Unchanged::Chunk(chunk));
         }
-        for (_, ids) in self.ids.drain().chain(self.seen_ids.drain()) {
+        for (_, ids) in self.ids.held.drain().chain(self.ids.seen.drain()) {
             self.reader.unchanged(Unchanged::Ids(ids));
         }
-        for (_, slots) in self.slots.drain().chain(self.seen_slots.drain()) {
+        for (_, slots) in self.slots.held.drain().chain(self.slots.seen.drain()) {
             self.reader.unchanged(Unchanged::Slots(slots));
         }
-        for (_, values) in self.seen_values.drain() {
+        for (_, values) in self.values.seen.drain() {
             self.reader.unchanged(Unchanged::Values(values));
         }
         let translated = self.translated.len();
-        self.held.clear();
+        self.held.held.clear();
+        self.held.order = queue;
+        self.ids.order = shelved;
         self.translated.clear();
         self.changed.clear();
         self.owned.clear();
@@ -372,19 +374,13 @@ impl Fold<'_> {
         self.pieces.clear();
         let scratch = Scratch {
             held: self.held,
-            touched: queue,
             translated: self.translated,
             ids: self.ids,
-            shelved,
             changed: self.changed,
             owned: self.owned,
             path: self.path,
             slots: self.slots,
-            filed: self.filed,
             restocked: self.restocked,
-            seen: self.seen,
-            seen_ids: self.seen_ids,
-            seen_slots: self.seen_slots,
             trace: self.trace,
             docs: self.docs,
             read: self.read,
@@ -434,7 +430,7 @@ impl Fold<'_> {
         let mut by_levels = 0;
         let mut seats = Chosen::default();
         while let Some(inc) = queue.pop() {
-            let Some(chunk) = self.held.remove(&inc) else {
+            let Some(chunk) = self.held.remove(inc) else {
                 continue;
             };
             let chars = chunk.text.chars();
