@@ -852,7 +852,8 @@ class Socket {
   static #refusals(this: void, value: unknown): string[] {
     const answers: unknown = Reflect.get(Object(value), "answers");
     return (Array.isArray(answers) ? answers : []).flatMap((answer: unknown) => {
-      if (Reflect.get(Object(answer), "outcome") !== "rejected") return [];
+      const outcome: unknown = Reflect.get(Object(answer), "outcome");
+      if (outcome !== "rejected" && outcome !== "limitExceeded") return [];
       const error: unknown = Reflect.get(Object(answer), "error");
       const refusal: unknown =
         Reflect.get(Object(Reflect.get(Object(error), "data")), "refusal") ??
