@@ -1780,7 +1780,8 @@ export class Replay {
   /** docs/spec/queries/pagination.yaml, Single: `retried`, whose handler catches a paginate the
    * SDK refuses for its count and then paginates, answers its page hosted and as an open, as
    * Convex counts only the reads it journaled; `caught`, which catches a nested query's throw
-   * after that query read its page and then paginates, is refused as a catch in one handler is. */
+   * after that query read its page and then paginates, is refused as a catch in one handler is;
+   * `leafed`, a mutation paginating twice, answers both pages. */
   async retried(): Promise<Failure | undefined> {
     return await this.#quiet(async () => {
       try {
@@ -1804,6 +1805,12 @@ export class Replay {
             this.#fail(
               "refused",
               `retried's page after a refused paginate answered ${JSON.stringify(hosted, int64s).slice(0, 200)} hosted, ${JSON.stringify(open, int64s).slice(0, 200)} as an open, not its row`,
+            );
+          const leafed = Registry.value(await this.#registry.mutation("notes:leafed", {}));
+          if (leafed !== 2)
+            this.#fail(
+              "refused",
+              `leafed's two pages in one mutation answered ${JSON.stringify(leafed, int64s).slice(0, 200)}, not 2 rows`,
             );
           const caught = Registry.value(
             await this.#registry.query(`${Transport.READS}/notes:caught`, {

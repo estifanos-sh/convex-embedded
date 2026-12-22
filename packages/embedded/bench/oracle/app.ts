@@ -247,6 +247,7 @@ const NAMES = [
   "paged",
   "echo",
   "insert",
+  "leafed",
   "born",
   "edit",
   "write",
@@ -578,6 +579,15 @@ const notes = {
       await ctx.db.insert("notes", { key, ...FIRST });
       if (fail === true) throw new ConvexError("oracle: the insert is refused");
       return null;
+    },
+  }),
+  /** docs/spec/queries/pagination.yaml, Single: a mutation's own reads are any number. */
+  leafed: replicated.mutation({
+    args: {},
+    handler: async (ctx) => {
+      const first = await ctx.db.query("notes").paginate({ numItems: 1, cursor: null });
+      const second = await ctx.db.query("notes").paginate({ numItems: 1, cursor: null });
+      return first.page.length + second.page.length;
     },
   }),
   born: replicated.mutation({
