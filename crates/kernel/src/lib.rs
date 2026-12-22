@@ -102,6 +102,9 @@ pub static FIELDED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64:
 /// docs/spec/runtime/dispatch.yaml, Readers
 #[cfg(feature = "counters")]
 pub static HELD: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+/// docs/spec/runtime/dispatch.yaml, Served
+#[cfg(feature = "counters")]
+pub static DECODED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 use crate::watches::Watches;
 
 mod carry;

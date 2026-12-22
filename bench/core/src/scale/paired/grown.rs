@@ -33,6 +33,11 @@
 //! on naming it as it is filed once it lands; a call naming two cursors, on asking the
 //! deployment for nothing; and a page released and held again in one step, on changing no query
 //! set, but once where its end pin moved (runtime/dispatch.yaml, Localized, Formed, Scoped).
+//!
+//! A page of a function of the device alone is gated on answering the pair its own read scanned
+//! whether or not its handler returned it, in a watch the deployment could serve and in one it
+//! could not (queries/pagination.yaml, Split); and a run answering a page's landed copy, on
+//! decoding its value once (runtime/dispatch.yaml, Served).
 
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -1092,6 +1097,148 @@ fn repinned(pack: &str, program: &str, dir: &Path) -> Result<Vec<String>, String
     )])
 }
 
+/// Pages of 10 of a device-only table's 40 rows and of 2, uncut and past three quarters of a read
+/// limit, cut by one and under none, each by a handler that returns its read's whole answer and by
+/// one that leaves `pageStatus` and `splitCursor` out, in a watch of a hosted subscriber and of one
+/// that is not: a fault where a page's first answer names another pair than its read scanned, a
+/// field the handler left out absent where the pair names none
+/// (docs/spec/queries/pagination.yaml, Split; docs/spec/runtime/client.yaml, Scanned).
+fn omitted(pack: &str, program: &str, dir: &Path) -> Result<Vec<String>, String> {
+    let mut world = alone(pack, program, "bench", &dir.join("omitted"))?;
+    driven(&mut world)?.published = Some(Vec::new());
+    world.loaded(
+        0,
+        CallKind::Mutation,
+        "local/shapes:insert",
+        &object(&[
+            ("run", Value::String(RUN.to_owned())),
+            ("from", Value::Float64(0.0)),
+            ("count", Value::Float64(40.0)),
+            ("bytes", Value::Float64(16.0)),
+        ]),
+    )?;
+    let mut faults = Vec::new();
+    let mut watch = 6500;
+    for (items, limit, status, splits) in [
+        (10, Some(12.0), Some("SplitRecommended"), true),
+        (10, Some(5.0), Some("SplitRequired"), true),
+        (10, None, None, true),
+        (2, None, None, false),
+    ] {
+        for hosted in [true, false] {
+            for name in ["local/shapes:page", "local/shapes:omitted"] {
+                watch += 1;
+                let mut opts = paging(items, Value::Null, watch).to_vec();
+                opts.extend(limit.map(|limit| ("maximumRowsRead", Value::Float64(limit))));
+                let provider = world.peers.first().ok_or("no device")?.provider;
+                let from = published(&world);
+                driven(&mut world)?.drive(vec![CoreInput::Watch {
+                    watch,
+                    provider,
+                    request: request(
+                        CallKind::Query,
+                        name,
+                        &object(&[
+                            ("run", Value::String(RUN.to_owned())),
+                            ("paginationOpts", object(&opts)),
+                        ]),
+                    ),
+                    hosted,
+                }])?;
+                world.settle()?;
+                let first = first(&world, from, watch)
+                    .ok_or_else(|| format!("{name} of {items} answered nothing"))?;
+                let field = |name: &str| match first.get(name) {
+                    Some(Value::String(text)) => Ok(Some(text.as_str())),
+                    Some(Value::Null) => Err("null"),
+                    Some(_) => Err("neither a string nor null"),
+                    None => Err("absent"),
+                };
+                let none = if name == "local/shapes:page" {
+                    "null"
+                } else {
+                    "absent"
+                };
+                let (marked, split) = (field("pageStatus"), field("splitCursor"));
+                if marked != status.ok_or(none).map(Some)
+                    || if splits {
+                        split.is_err()
+                    } else {
+                        split != Err(none)
+                    }
+                {
+                    faults.push(format!(
+                        "{name}'s page of {items} under a read limit of {limit:?}, hosted {hosted}, answered pageStatus {marked:?} and splitCursor {split:?}, where its read scanned {status:?} and {} middle row",
+                        if splits { "a" } else { "no" }
+                    ));
+                }
+            }
+        }
+    }
+    world.socket.close();
+    Ok(faults)
+}
+
+/// The answers the device published so far.
+fn published(world: &World) -> usize {
+    world
+        .peers
+        .first()
+        .and_then(|peer| peer.driven.published.as_ref())
+        .map_or(0, Vec::len)
+}
+
+/// `watch`'s first answer past the `from` published.
+fn first(world: &World, from: usize, watch: u32) -> Option<Value> {
+    world
+        .peers
+        .first()?
+        .driven
+        .published
+        .as_ref()?
+        .iter()
+        .skip(from)
+        .filter(|publication| publication.subscribers.contains(&watch))
+        .find_map(|publication| match &publication.answer {
+            Some(CoreAnswer::Returned { value }) => Value::decode(value).ok(),
+            _ => None,
+        })
+}
+
+/// A done page of two rows, whose copy names no split, landed for one holder and opened by a second,
+/// so its first run answers beside the copy: a fault unless it answers, its
+/// value decoded no more than once a run (docs/spec/runtime/dispatch.yaml, Served).
+fn decoded(pack: &str, program: &str, dir: &Path) -> Result<Vec<String>, String> {
+    let mut world = alone(pack, program, "bench", &dir.join("decoded"))?;
+    driven(&mut world)?.published = Some(Vec::new());
+    world.socket.write(
+        "watch:seed",
+        &serde_json::json!({ "run": RUN, "count": 2, "bytes": 16, "from": 0 }),
+    )?;
+    world.settle()?;
+    let whole = Listed::Watched { filtered: false };
+    opened(&mut world, 6600, &whole, &paging(100, Value::Null, 1))?;
+    let count = |world: &mut World| -> Result<(u64, u64), String> {
+        Ok((
+            kernel::DECODED.load(std::sync::atomic::Ordering::Relaxed),
+            driven(world)?.core.watch_runs(),
+        ))
+    };
+    let before = count(&mut world)?;
+    opened(&mut world, 6601, &whole, &paging(100, Value::Null, 2))?;
+    let after = count(&mut world)?;
+    let listed = numbers(&world, 6601);
+    world.socket.close();
+    let (decodes, runs) = (after.0 - before.0, after.1 - before.1);
+    if listed.as_deref() == Some(&[0, 1]) && decodes > 0 && decodes <= runs {
+        return Ok(Vec::new());
+    }
+    Ok(vec![format!(
+        "a second holder of a landed page listed {} and decoded its runs' values {decodes} times over {runs} runs, where it lists rows 0 to 2 and decodes a run's value once",
+        serde_json::json!(listed)
+    )])
+}
+
 /// The page [`placed`] opens at the shown list's split with no `endCursor`, as an application
 /// may, offline before any copy of it: a fault when it lists the list's first row, which the half
 /// before it lists, offline or once its copy lands.
@@ -1766,6 +1913,8 @@ pub(in crate::scale) fn run(args: &[String]) -> ExitCode {
         ("beside", beside),
         ("reformed", reformed),
         ("repinned", repinned),
+        ("omitted", omitted),
+        ("decoded", decoded),
     ] {
         let faults = scenario(bench, program, &dir).unwrap_or_else(|error| vec![error]);
         if faults.is_empty() {

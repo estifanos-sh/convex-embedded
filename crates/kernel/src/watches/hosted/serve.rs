@@ -220,6 +220,8 @@ impl Watches {
         ) else {
             return bytes;
         };
+        #[cfg(feature = "counters")]
+        crate::DECODED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let Ok(Value::Object(mut answer)) = Value::decode(&bytes) else {
             return bytes;
         };
@@ -428,6 +430,8 @@ impl Watches {
         let value = if let Some(value) = value {
             value
         } else {
+            #[cfg(feature = "counters")]
+            crate::DECODED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             decoded = Value::decode(bytes).map_err(|_| {
                 StorageError::Invariant("a query returned bytes that are not a value".to_owned())
             })?;

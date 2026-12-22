@@ -1568,6 +1568,8 @@ impl Handlers {
         };
         let mut decoded = None;
         if let Some(validator) = returns {
+            #[cfg(feature = "counters")]
+            crate::DECODED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             let Ok(value) = Value::decode(bytes) else {
                 return Err(invariant());
             };

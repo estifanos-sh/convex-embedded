@@ -60,3 +60,15 @@ export const page = local.query({
       .withIndex("by_run", (q) => q.eq("run", run))
       .paginate(paginationOpts),
 });
+
+/** `page` but its `pageStatus` and `splitCursor`, left out as Convex lets a handler return. */
+export const omitted = local.query({
+  args: { run: v.string(), paginationOpts: paginationOptsValidator },
+  handler: async (ctx, { run, paginationOpts }) => {
+    const { page, isDone, continueCursor } = await ctx.db
+      .query("shapeLocal")
+      .withIndex("by_run", (q) => q.eq("run", run))
+      .paginate(paginationOpts);
+    return { page, isDone, continueCursor };
+  },
+});
