@@ -823,10 +823,16 @@ impl Txn<'_> {
             self.schedule_complete_held(completion)?;
         }
         for cancel in &written.cancels {
-            if options.source == CommitSource::Device {
-                self.schedule_cancel_local(&cancel.job_id, cancel.now_ms)?;
+            let canceled = if options.source == CommitSource::Device {
+                self.schedule_cancel_local(&cancel.job_id, cancel.now_ms)?
             } else {
-                self.schedule_cancel(&cancel.job_id, cancel.now_ms)?;
+                self.schedule_cancel(&cancel.job_id, cancel.now_ms)?
+            };
+            // docs/spec/mutations/scheduler.yaml, Ended
+            if let (Some(job), Some(push)) = (canceled, &options.push)
+                && job.call.as_deref() == Some(push.mutation_id.as_str())
+            {
+                self.schedule_ended(&job)?;
             }
         }
         for storage_id in &written.file_deletes {

@@ -926,10 +926,22 @@ impl Txn<'_> {
         let pairs = std::mem::take(&mut rows.pairs);
         let jobs = std::mem::take(&mut rows.jobs);
         rows.bytes = 0;
+        let now = self.store().clock.lock().reading.now_ms();
         self.atomic(|| {
             self.id_keep(&pairs)?;
+            // docs/spec/mutations/scheduler.yaml, Retention, Ended
             for job in &jobs {
-                self.schedule_write(job)?;
+                if job
+                    .updated_time
+                    .saturating_add(crate::types::SCHEDULED_JOB_RETENTION_MS)
+                    <= now
+                {
+                    let identity = self.identity_key.read();
+                    self.driver
+                        .keys(&mut |keys| keys.schedule_delete(&identity, &job.job_id))?;
+                } else {
+                    self.schedule_write(job)?;
+                }
             }
             for (mut batch, source) in [
                 (device, CommitSource::Device),

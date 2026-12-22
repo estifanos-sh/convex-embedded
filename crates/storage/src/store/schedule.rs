@@ -28,6 +28,11 @@ impl Txn<'_> {
         if !job.state.finished() || !self.driver.outbox_read(&mut |outbox| outbox.holds(call))? {
             return Ok(());
         }
+        self.schedule_ended(job)
+    }
+
+    /// docs/spec/storage/outbox.md, Kept; docs/spec/mutations/scheduler.yaml, Ended
+    pub(super) fn schedule_ended(&self, job: &ScheduledJob) -> Result<(), StorageError> {
         let items = std::collections::BTreeMap::from([(
             (SCHEDULED_FUNCTIONS, job.job_id.as_str()),
             Carry::Job(job.kept().encode()),
@@ -44,7 +49,7 @@ impl Txn<'_> {
         for id in jobs {
             if self
                 .schedule_read(id)?
-                .is_some_and(|job| job.state.finished())
+                .is_none_or(|job| job.state.finished())
             {
                 items.insert((SCHEDULED_FUNCTIONS, id), Carry::Gone);
             }
@@ -174,11 +179,9 @@ impl Txn<'_> {
                 ));
             }
 
-            let current = self.schedule_read(job_id)?;
-            let Some(current) = current else {
-                return Err(StorageError::Unsatisfiable(
-                    "remote schedule completion references an unknown local job".to_owned(),
-                ));
+            // docs/spec/mutations/scheduler.yaml, Retention
+            let Some(current) = self.schedule_read(job_id)? else {
+                continue;
             };
             match &current.state {
                 ScheduledState::Pending | ScheduledState::InProgress { .. } => {
