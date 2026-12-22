@@ -11,7 +11,7 @@ import { pathToFileURL } from "node:url";
 import { ConvexError } from "convex/values";
 
 import { Declaration, RECORDS, VIEWED, WRITTEN } from "./declaration.ts";
-import { canonical, constant, mask } from "./digests.ts";
+import { Digests, canonical, constant, mask } from "./digests.ts";
 import { Kotlin } from "./kotlin.ts";
 import { Rust } from "./rust.ts";
 import { CRATES, bin, surfaceKey, type Surfaces } from "./surfaces.ts";
@@ -298,21 +298,34 @@ export class Contract {
   }
 
   /** The canonical text the `name` identity digests, of this contract's surfaces or of `surfaces`. */
-  declared(name: (typeof NAMES)[number], surfaces: Surfaces = this.surfaces): string {
+  declared(
+    name: (typeof NAMES)[number],
+    surfaces: Surfaces = this.surfaces,
+    data: Declaration["data"] = this.declaration.data,
+  ): string {
     const compiled = canonical({
       rust: Object.fromEntries(
         CRATES[name].map((crate) => [crate[0], surfaces.rust[surfaceKey(crate)]]),
       ),
       typescript: surfaces.typescript[name],
     });
-    const data = this.declaration.data;
+    // `link` scopes a domain to the link lane and is no part of any lane's bytes
+    // (docs/spec/sync/upgrade.yaml, Lanes).
+    const digest = Object.entries(Digests.decode(data.digest)?.domains ?? {}).map(
+      ([domain, { link, ...entry }]) => [domain, entry, link] as const,
+    );
+    const domains = Object.fromEntries(digest.map(([domain, entry]) => [domain, entry]));
     let declared: Record<string, unknown> = {};
     if (name === "wire") {
-      declared = { surface: data.surface, limits: data.limits, digest: data.digest };
+      declared = { surface: data.surface, limits: data.limits, digest: domains };
     } else if (name === "link") {
-      declared = { digest: data.digest };
+      declared = {
+        digest: Object.fromEntries(
+          digest.filter(([, , link]) => link).map(([domain, entry]) => [domain, entry]),
+        ),
+      };
     } else if (name === "host" || name === "storage") {
-      declared = { binding: data.binding, limits: data.limits, digest: data.digest };
+      declared = { binding: data.binding, limits: data.limits, digest: domains };
       if (name === "storage") declared.files = data.files;
       for (const record of Object.keys(RECORDS)) declared[record] = data[record];
     }
@@ -330,9 +343,11 @@ export class Contract {
    * Each lane's identity, derived alone, so an added kind or field rotates only its own lane
    * (docs/spec/sync/upgrade.yaml, Lanes, Extended).
    */
-  identities(surfaces: Surfaces): Ids {
+  identities(surfaces: Surfaces, data: Declaration["data"] = this.declaration.data): Ids {
     const hash = (name: (typeof NAMES)[number]): string =>
-      `sha256:${createHash("sha256").update(this.declared(name, surfaces)).digest("hex")}`;
+      `sha256:${createHash("sha256")
+        .update(this.declared(name, surfaces, data))
+        .digest("hex")}`;
     return {
       wire: hash("wire"),
       link: hash("link"),
@@ -396,6 +411,29 @@ export class Contract {
     }
   }
 
+  /**
+   * Fail when a hash domain moves a lane its bytes do not carry: each domain's path is moved in
+   * turn, and exactly `wire`, `storage` and `host`, and `link` for a domain a peer link carries, rotate
+   * (docs/spec/sync/contracts.yaml, Domains; docs/spec/sync/upgrade.yaml, Lanes).
+   */
+  scoped(): void {
+    const data = this.declaration.data;
+    const ids = this.ids;
+    for (const [name, entry] of Object.entries(this.declaration.digests.domains)) {
+      const digest = { ...data.digest, [name]: { ...entry, path: `${entry.path}-moved` } };
+      const moved = this.identities(this.surfaces, { ...data, digest });
+      const carried = new Set<string>(
+        entry.link ? ["wire", "link", "storage", "host"] : ["wire", "storage", "host"],
+      );
+      const wrong = NAMES.filter((lane) => (moved[lane] !== ids[lane]) !== carried.has(lane));
+      if (wrong.length > 0) {
+        throw new Error(
+          `moving the ${name} hash domain moves the ${wrong.join(", ")} identity wrongly: a domain rotates wire, storage and host, and link exactly when \`link\` says a peer link carries it (packages/embedded/src/contract/digest.ts)`,
+        );
+      }
+    }
+  }
+
   outputs(root: string): Record<string, string> {
     const ids = this.ids;
     const quoted: Ids = {
@@ -437,6 +475,7 @@ export class Contract {
 
   verify(root: string, target: string): void {
     this.described();
+    this.scoped();
     const expected = this.declaration.digests.fixtures.split("\n").filter(Boolean).toSorted();
     const env = { ...process.env, CARGO_TARGET_DIR: target };
     const sides: Array<[string, string]> = [

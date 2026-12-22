@@ -4,9 +4,11 @@
 // rather than to one another.
 import { createHash, createHmac } from "node:crypto";
 
-interface Entry {
+export interface Entry {
   path: string;
   hash: "sha256" | "content" | "hmac";
+  /** Whether a peer link's bytes carry the domain (docs/spec/sync/contracts.yaml, Domains). */
+  link: boolean;
   about: string;
 }
 
@@ -44,7 +46,8 @@ export class Digests {
         !/^[a-z][A-Za-z0-9]*$/.test(name) ||
         typeof entry !== "object" ||
         entry === null ||
-        Object.keys(entry).toSorted().join() !== "about,hash,path" ||
+        Object.keys(entry).toSorted().join() !== "about,hash,link,path" ||
+        typeof entry.link !== "boolean" ||
         typeof entry.path !== "string" ||
         !/^[a-z][a-z0-9-]*(\/[a-z][a-z0-9-]*)*$/.test(entry.path) ||
         paths.has(entry.path) ||
