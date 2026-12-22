@@ -1,5 +1,5 @@
 import { makeFunctionReference } from "convex/server";
-import { v, type GenericId } from "convex/values";
+import { ConvexError, v, type GenericId } from "convex/values";
 
 import { local } from "../convex/_embedded/local";
 
@@ -124,6 +124,59 @@ export const assigned = local.query({
       .query("issues")
       .withIndex("by_assignee", (q) => q.eq("assignee", assignee))
       .take(limit),
+});
+
+/** A write of `strays`, a table no schema names, which no local function reaches. */
+export const strayWrite = local.mutation({
+  args: {},
+  handler: async (ctx) => {
+    const insert: unknown = Reflect.get(ctx.db, "insert");
+    if (typeof insert !== "function") return null;
+    const id: unknown = await Reflect.apply(insert, ctx.db, ["strays", {}]);
+    return typeof id === "string" ? id : null;
+  },
+});
+
+/** A vector search of `strays`, refused as every local reach of it is. */
+export const straySearch = local.action({
+  args: {},
+  handler: async (ctx) => {
+    const search: unknown = Reflect.get(ctx, "vectorSearch");
+    if (typeof search !== "function") return null;
+    const found: unknown = await Reflect.apply(search, ctx, ["strays", "by_x", { vector: [1] }]);
+    return Array.isArray(found) ? found.length : null;
+  },
+});
+
+/** A mutation that refuses its caller. */
+export const refuse = local.mutation({
+  args: {},
+  handler: () => {
+    throw new ConvexError("taken");
+  },
+});
+
+const refusing = makeFunctionReference<"mutation", Record<string, never>, null>(
+  "local/linear:refuse",
+);
+const reaching = makeFunctionReference<"mutation", { name: string; id: string }, null>(
+  "reads:reach",
+);
+
+/** What an action caught of each mutation it called that refused: one of the application's, one
+ * that reached a device-only table. */
+export const crossed = local.action({
+  args: {},
+  handler: async (ctx) => {
+    const told = (error: unknown) =>
+      error instanceof ConvexError
+        ? { said: String(error), data: error.data }
+        : { plain: String(error) };
+    return JSON.stringify([
+      await ctx.runMutation(refusing, {}).catch(told),
+      await ctx.runMutation(reaching, { name: "query", id: "" }).catch(told),
+    ]);
+  },
 });
 
 /** An action asleep for `ms`, which the scale gates start in numbers and leave sleeping. */

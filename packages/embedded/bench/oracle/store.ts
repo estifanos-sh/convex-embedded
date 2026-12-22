@@ -921,15 +921,12 @@ class Txn {
   /** The table an id names: an application table by the number it spells, else its prefix. */
   #owner(id: string): string {
     const number = TableNumber.decode(id);
-    const named =
-      number === undefined
-        ? undefined
-        : [...this.versions.numbers].find(([, held]) => held === number)?.[0];
+    const named = number === undefined ? undefined : this.versions.owner(number);
     return named ?? id.split(":")[0] ?? "";
   }
 
   #id(table: string, id: string): string | null {
-    const number = this.versions.numbers.get(table);
+    const number = this.versions.numbered(table);
     if (number !== undefined) return TableNumber.decode(id) === number ? id : null;
     return id.startsWith(`${table}:`) ? id : null;
   }
@@ -961,7 +958,7 @@ class Txn {
     normalizeId: (table: string, id: string) => this.#id(table, id),
     insert: async (table: string, value: Record<string, unknown>) => {
       const created = this.versions.create();
-      const number = this.versions.numbers.get(table);
+      const number = this.versions.number(table);
       const bits = new Uint8Array(16);
       new DataView(bits.buffer).setUint32(12, created);
       const _id =
@@ -1047,8 +1044,8 @@ class Txn {
   };
 
   /** {@link db} as the application's functions reach it: its tables are the root component's,
-   * which the component's own tables of the same name never meet ({@link Versions.scoped}). */
-  readonly app: Txn["db"] = this.#view((table) => this.versions.scoped(table));
+   * which the component's own tables of the same name never meet ({@link Versions.rooted}). */
+  readonly app: Txn["db"] = this.#view((table) => this.versions.rooted(table));
 
   /** {@link db} as the functions of the component installed at `mount` reach it: its tables are
    * keyed by its path, as Convex keys a component's tables, so no other component's meet them. */
@@ -1204,31 +1201,66 @@ export class Versions implements HostedIds {
     indexes: ReadonlyMap<string, ReadonlyMap<string, string[]>> = new Map(),
     mounted: ReadonlyMap<string, ReadonlyMap<string, string[]>> = new Map(),
   ) {
-    this.numbers = new Map([
-      ...[...numbers].map(([table, number]) => [ROOT + table, number] as const),
-      // Convex's file table, a system table its uploads number as an application's table is.
-      ["_storage", Versions.STORAGE],
-    ]);
+    this.#named = new Set(numbers.keys());
+    // Convex's file table, a system table its uploads number as an application's table is.
+    this.#file("_storage", Versions.STORAGE);
+    for (const [table, number] of numbers) this.#file(ROOT + table, number);
     this.indexes = new Map([
       ...[...indexes].map(([table, held]) => [ROOT + table, held] as const),
       ...mounted,
     ]);
   }
 
+  /** The tables the application's schema names, none for a harness's own application. */
+  readonly #named: ReadonlySet<string>;
   /** Each application table's number, which its inserts' ids spell as Convex's do, by its key. */
-  readonly numbers: ReadonlyMap<string, number>;
+  readonly #numbers = new Map<string, number>();
+  /** Each number's table key. */
+  readonly #owners = new Map<number, string>();
+  /** The number the next table no schema names takes. */
+  #next = 0;
   /** `_storage`'s number, below every application table's (from 10,001). */
   static readonly STORAGE = 10_000;
   /** Each application table's indexes, by name, with the fields each orders by, by its key. */
   private readonly indexes: ReadonlyMap<string, ReadonlyMap<string, string[]>>;
 
-  /** The key of the application's table `table`: Convex keys a table by its component path and
-   * name, so the root's and the component's tables of one name are two (an app's `invites` and
-   * the keyring's). The component's tables, which every harness reads by name, keep their name;
-   * a table the application numbers takes the root's path, and any other (a harness's own
-   * application, which numbers none) keeps its name. */
+  /** The key of the table the application's functions name `table`: Convex keys a table by its
+   * component path and name, so the root's and the component's tables of one name are two (an
+   * app's `invites` and the keyring's), whether a schema names the root's or not. A harness's own
+   * application, which numbers none, keeps its names. */
+  rooted(table: string): string {
+    return this.#named.size === 0 || table.startsWith("_") ? table : ROOT + table;
+  }
+
+  /** The key of the table a harness names `table`: one of the component's keeps its name unless the
+   * application's schema names it too, a mounted component's is its path, and any other is the
+   * application's ({@link rooted}). */
   scoped(table: string): string {
-    return this.numbers.has(ROOT + table) ? ROOT + table : table;
+    const component = DECLARED.has(table) && !this.#named.has(table);
+    return component || table.includes(ROOT) ? table : this.rooted(table);
+  }
+
+  #file(key: string, number: number): void {
+    this.#numbers.set(key, number);
+    this.#owners.set(number, key);
+    this.#next = Math.max(this.#next, number + 1);
+  }
+
+  /** The number the table keyed `key` spells its ids by, if it has one. */
+  numbered(key: string): number | undefined {
+    return this.#numbers.get(key);
+  }
+
+  /** The key of the table `number` is. */
+  owner(number: number): string | undefined {
+    return this.#owners.get(number);
+  }
+
+  /** The number an insert's id spells: a table no schema names takes the next one at its first
+   * insert, which creates it, as Convex's does. */
+  number(key: string): number | undefined {
+    if (!this.#numbers.has(key) && key.startsWith(ROOT)) this.#file(key, this.#next);
+    return this.#numbers.get(key);
   }
 
   /** A table key's name, as Convex's metrics and the application's validator name it. */
@@ -1294,7 +1326,7 @@ export class Versions implements HostedIds {
   /** Whether `id` names a row of `table`: an application table's by the number it spells, any
    * other's by its prefix. */
   holds(table: string, id: string): boolean {
-    const number = this.numbers.get(table);
+    const number = this.numbered(table);
     return number === undefined ? id.startsWith(`${table}:`) : TableNumber.decode(id) === number;
   }
 

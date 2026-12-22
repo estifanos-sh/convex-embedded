@@ -704,6 +704,84 @@ export class Growth {
     return { failed: red ? 1 : 0 };
   }
 
+  /** docs/spec/principles.yaml, Cost: a run that inserts, normalizes, gets and queries a row of each
+   * of `n` declared tables: the table names it looks at to place each, flat from `n` to `10n`. */
+  static async placed(this: void, print: (line: string) => void): Promise<{ failed: number }> {
+    const component: EmbeddedComponent = Reflect.get(Object(componentsGeneric()), "embedded");
+    const looks = async (n: number): Promise<number> => {
+      const names = Array.from({ length: n }, (_, at) => `t${at}`);
+      const computed = new Computed(
+        defineEmbeddedSchema(
+          Object.fromEntries(names.map((name) => [name, replicatedTable({ n: v.number() })])),
+        ),
+      );
+      let looked = 0;
+      const counted = (tables: string[]): string[] =>
+        new Proxy(tables, {
+          get: (held, key): unknown => {
+            if (typeof key === "string" && /^\d+$/.test(key)) looked += 1;
+            return Reflect.get(held, key);
+          },
+        });
+      const placements = {
+        ...computed.placements,
+        replicatedTables: counted(computed.placements.replicatedTables),
+        localTables: counted(computed.placements.localTables),
+      };
+      const installation = new Installation({
+        component,
+        schema: {
+          placements,
+          placed: placements,
+          names: computed.names,
+          table: (name) => computed.table(name),
+          merged: (name) => computed.merged(name),
+        },
+      });
+      const store = new Versions(undefined, new Map(names.map((name, at) => [name, 10_001 + at])));
+      let held = 0;
+      await store.write(async (ctx) => {
+        const run: Run = Reflect.construct(Run, [ctx, installation, undefined]);
+        for (const name of names) {
+          const id = await run.capture.insert(name, { n: 1 });
+          const row = await run.capture.get(name, id);
+          const first = await run.capture.query(name).first();
+          if (run.capture.normalizeId(name, id) === id && row?.["n"] === 1 && first?._id === id)
+            held += 1;
+        }
+      });
+      if (held !== n) throw new TypeError(`placed ${held} of ${n} tables' rows`);
+      return looked / n;
+    };
+    const [small, big] = [await looks(30), await looks(300)];
+    const red = big > 2 * Math.max(small, 1);
+    print(
+      `growth: ${red ? "RED deployment" : "deployment"} a run reaching each of its declared tables, table names looked at a table 30 -> 300: ${small.toFixed(1)} -> ${big.toFixed(1)}`,
+    );
+    return { failed: red ? 1 : 0 };
+  }
+
+  /** docs/spec/mutations/replay.yaml, Deployment: a table no schema names, which its first insert
+   * creates, holds what the application wrote though the component names a table alike, and its ids
+   * name it alone; the component's holds nothing of it. */
+  static async unnamed(this: void, print: (line: string) => void): Promise<{ failed: number }> {
+    const store = new Versions(undefined, new Map([["notes", 10_001]]));
+    const held = await store
+      .write(async (ctx) => {
+        await ctx.app.insert("strays", {});
+        const id = await ctx.app.insert("invites", { body: "x" });
+        await ctx.app.patch(id, { body: "y" });
+        const [row, other] = [await ctx.app.get(id), ctx.app.normalizeId("strays", id)];
+        return `${String(row?.["body"])}, ${String(other)}, ${(await ctx.db.query("invites").collect()).length}`;
+      })
+      .catch(String);
+    const red = held !== "y, null, 0";
+    print(
+      `growth: ${red ? "RED deployment" : "deployment"} an application's table no schema names, named as the component's invites: its row's body, its id as another table's and the component's rows ${held}, want y, null, 0`,
+    );
+    return { failed: red ? 1 : 0 };
+  }
+
   /** docs/spec/principles.yaml, Cost: an index a read built, then two rows inserted with
    * `db.vars.commitTs` in the field it orders by and one without, committed: both directions of the index read
    * the row where its resolved stamp stands, as a scan of the whole table does. */
@@ -2932,6 +3010,8 @@ export class Growth {
       reds += tallied.failed;
       reds += (await Growth.refiled(print)).failed;
       reds += (await Growth.stamping(print)).failed;
+      reds += (await Growth.unnamed(print)).failed;
+      reds += (await Growth.placed(print)).failed;
     }
     if (kinds.length === KINDS.length && axes.length === AXES.length) {
       const units = await Growth.units(report);

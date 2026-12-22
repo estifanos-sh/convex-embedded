@@ -1,3 +1,4 @@
+import { makeFunctionReference } from "convex/server";
 import { ConvexError, v } from "convex/values";
 
 import { replicated } from "./_embedded/reads";
@@ -67,6 +68,133 @@ export const claim = replicated.mutation({
     if (held === null) return await ctx.db.insert("reads", { run, n, body });
     if (refuse) throw new ConvexError("taken");
     return null;
+  },
+});
+
+/** What `ctx.db[name]` answers `args`: the data model types no table its schema leaves out. */
+const untyped = async (db: object, name: string, args: unknown[]): Promise<unknown> => {
+  const call: unknown = Reflect.get(db, name);
+  if (typeof call !== "function") throw new ConvexError(`no ${name}`);
+  return await Reflect.apply(call, db, args);
+};
+
+/** Writes two rows to `strays`, a table no schema names, patches and replaces one and deletes the
+ * other, each by its id alone, and answers the one left, or `refused` whatever refused it, which a
+ * device's run must not commit as its answer. */
+export const stray = replicated.mutation({
+  args: { run: v.string(), body: v.string() },
+  handler: async (ctx, { run, body }) => {
+    try {
+      const id = await untyped(ctx.db, "insert", ["strays", { run, body: "" }]);
+      await untyped(ctx.db, "patch", [id, { patched: true }]);
+      await untyped(ctx.db, "replace", [id, { run, body }]);
+      const other = await untyped(ctx.db, "insert", ["strays", { run, body: "deleted" }]);
+      await untyped(ctx.db, "delete", [other]);
+      const row = await untyped(ctx.db, "get", [id]);
+      return typeof row === "object" && row !== null ? Reflect.get(row, "body") : null;
+    } catch {
+      return "refused";
+    }
+  },
+});
+
+/** Row `n` of `run`, its body whether `id` is one of `strays`, which only the deployment tells. */
+export const strayed = replicated.mutation({
+  args: { run: v.string(), n: v.number(), id: v.string() },
+  handler: async (ctx, { run, n, id }) => {
+    const named = await untyped(ctx.db, "normalizeId", ["strays", id]);
+    return await ctx.db.insert("reads", { run, n, body: named === null ? "foreign" : "named" });
+  },
+});
+
+/** The reaches of `finds`, a device-only table, that its refusals are caught from. */
+const REACHES = ["normalizeId", "get", "query", "insert"];
+
+const reached = async (db: object, name: string, id: string): Promise<null> => {
+  const args = name === "query" ? [] : [name === "insert" ? { title: "" } : id];
+  const answer = await untyped(db, name, ["finds", ...args]);
+  if (name === "query" && typeof answer === "object" && answer !== null)
+    await untyped(answer, "first", []);
+  return null;
+};
+
+/** One reach of `finds`, by its name, whose refusal its caller catches. */
+export const reach = replicated.mutation({
+  args: { name: v.string(), id: v.string() },
+  handler: async (ctx, { name, id }) => await reached(ctx.db, name, id),
+});
+
+const reaching = makeFunctionReference<"mutation", { name: string; id: string }, null>(
+  "reads:reach",
+);
+
+/** Row `n` of `run`, its body what the refusal of each reach of `finds` was to the handler that
+ * caught it, reached there and by a nested call, and that body. */
+export const caught = replicated.mutation({
+  args: { run: v.string(), n: v.number(), id: v.string() },
+  handler: async (ctx, { run, n, id }) => {
+    const told = (error: unknown) =>
+      error instanceof ConvexError
+        ? { said: String(error), data: error.data }
+        : { plain: String(error) };
+    const caught: unknown[] = [];
+    for (const name of REACHES) {
+      caught.push(await reached(ctx.db, name, id).catch(told));
+      caught.push(await ctx.runMutation(reaching, { name, id }).catch(told));
+    }
+    const body = JSON.stringify(caught);
+    await ctx.db.insert("reads", { run, n, body });
+    return body;
+  },
+});
+
+/** What each call Convex refuses with a plain `Error` was to the handler that caught it. */
+export const misused = replicated.mutation({
+  args: { run: v.string() },
+  handler: async (ctx, { run }) => {
+    const row = { run, n: -1, body: "" };
+    const gone = await ctx.db.insert("reads", row);
+    await ctx.db.delete(gone);
+    const misuses: readonly (readonly [string, unknown[]])[] = [
+      ["get", [""]],
+      ["patch", [gone, { body: "" }]],
+      ["replace", [gone, row]],
+      ["delete", [gone]],
+      ["insert", ["reads", { ...row, _id: gone }]],
+      ["insert", ["reads", { ...row, _creationTime: 1 }]],
+      ["insert", ["reads", { run }]],
+      ["insert", ["_storage", {}]],
+      ["query", ["_storage"]],
+    ];
+    const told: unknown[] = [];
+    for (const [name, args] of misuses)
+      told.push(
+        await untyped(ctx.db, name, args).then(
+          () => "returned",
+          (error: unknown) =>
+            typeof error === "object" && error !== null && "data" in error
+              ? { data: error.data }
+              : { plain: String(error) },
+        ),
+      );
+    return JSON.stringify(told);
+  },
+});
+
+/** Whether `id` is one of `strays`, which a device refuses as the deployment does. */
+export const straying = replicated.query({
+  args: { id: v.string() },
+  handler: async (ctx, { id }) =>
+    (await untyped(ctx.db, "normalizeId", ["strays", id])) === null ? "foreign" : "named",
+});
+
+/** A read of `strays`, which a device refuses as the deployment does. */
+export const strays = replicated.query({
+  args: {},
+  handler: async (ctx) => {
+    const range = await untyped(ctx.db, "query", ["strays"]);
+    if (typeof range !== "object" || range === null) return null;
+    return (await untyped(range, "first", [])) === null ? null : "read";
   },
 });
 

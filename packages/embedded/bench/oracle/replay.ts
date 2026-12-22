@@ -1277,7 +1277,7 @@ export class Replay {
           const lineage = Minted.text(App.PARENTS, new Uint8Array(16).fill(7));
           const hosted = await this.#store.write(
             async (ctx) =>
-              await ctx.app.insert(this.#store.scoped(App.PARENTS), {
+              await ctx.app.insert(App.PARENTS, {
                 key: "rooted",
                 n: 0,
                 embedded: { lineage },
