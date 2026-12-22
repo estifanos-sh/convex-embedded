@@ -1,22 +1,38 @@
 /**
- * `sweep bundled`: what a hosted function of the notes demo loads (docs/spec/runtime/limits/
- * transactions.yaml, Overhead; principles.Cost). `demos/notes/convex/pages.ts`, whose module a
- * hosted `pages:editTitle` evaluates whole, bundled as the Convex CLI bundles a function module
+ * `sweep bundled`: what each hosted function of the notes demo loads (docs/spec/runtime/limits/
+ * transactions.yaml, Overhead; principles.Cost). Each module of `demos/notes/convex` registering
+ * a replicated function, which a hosted call of any of them evaluates whole (`pages.ts` for
+ * `pages:editTitle`), bundled as the Convex CLI bundles a function module
  * (convex `bundler/debugBundle.ts`, `innerEsbuild`) with the package's exports built from `src`
  * ({@link EXPORTS}). Its bytes are reported, never gated (AGENTS.md, Principle 8), whole and by
  * the package's directories; the sweep runs from the package's directory, as `bench/run.ts` runs it.
  */
 import { build, type Plugin } from "esbuild";
-import { dirname, resolve } from "node:path";
+import { readdirSync, readFileSync } from "node:fs";
+import { dirname, join, resolve } from "node:path";
 
 import { EXPORTS } from "./exports";
 
 const PACKAGE = "@estifanos-sh/convex-embedded";
-const MODULE = "../../demos/notes/convex/pages.ts";
+const DEMO = "../../demos/notes/convex";
 
 export class Bundled {
-  /** The module's bytes, whole and by where each input lives, largest first. */
-  static async measure(this: void): Promise<{ bytes: number; by: [string, number][] }> {
+  /** The demo's modules that register a replicated function, by file name. */
+  static modules(this: void): string[] {
+    return readdirSync(resolve(DEMO))
+      .filter(
+        (name) =>
+          name.endsWith(".ts") &&
+          /\breplicated\.\w+\(/.test(readFileSync(resolve(DEMO, name), "utf8")),
+      )
+      .sort();
+  }
+
+  /** `module`'s bytes, whole and by where each input lives, largest first. */
+  static async measure(
+    this: void,
+    module: string,
+  ): Promise<{ bytes: number; by: [string, number][] }> {
     const exported = new Map(EXPORTS);
     const sources: Plugin = {
       name: "sources",
@@ -31,7 +47,7 @@ export class Bundled {
       },
     };
     const { metafile } = await build({
-      entryPoints: [resolve(MODULE)],
+      entryPoints: [resolve(join(DEMO, module))],
       bundle: true,
       platform: "browser",
       format: "esm",
