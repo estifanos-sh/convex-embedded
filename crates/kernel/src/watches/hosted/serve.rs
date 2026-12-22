@@ -207,7 +207,50 @@ impl Watches {
         }
         match served.cache {
             Some(cache) => Shown::Value(cache.bytes),
-            None => Shown::Value(bytes),
+            None => Shown::Value(self.statused(watch, reads, bytes)),
+        }
+    }
+
+    /// docs/spec/queries/pagination.yaml, Split
+    fn statused(&self, watch: Watch, reads: &Reads, bytes: Vec<u8>) -> Vec<u8> {
+        let (true, [read], Some(entry)) = (
+            self.hosts.scoped.contains(&watch),
+            reads.pages.as_slice(),
+            self.watched.get(&watch),
+        ) else {
+            return bytes;
+        };
+        let Ok(Value::Object(mut answer)) = Value::decode(&bytes) else {
+            return bytes;
+        };
+        let continued = matches!(
+            answer.get("continueCursor"),
+            Some(Value::String(at)) if *at == read.continue_cursor
+        );
+        if !continued {
+            return bytes;
+        }
+        let status = if read.cut {
+            Some("SplitRequired".to_owned())
+        } else {
+            entry.split.status.clone()
+        };
+        let mut paired = false;
+        for (field, value) in [("pageStatus", status), ("splitCursor", read.split.clone())] {
+            let value = value.map_or(Value::Null, Value::String);
+            let kept = match answer.get(field) {
+                Some(answered) => *answered == value,
+                None => value == Value::Null,
+            };
+            if !kept {
+                answer.insert(field, value);
+                paired = true;
+            }
+        }
+        if paired {
+            Value::Object(answer).encode()
+        } else {
+            bytes
         }
     }
 

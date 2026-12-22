@@ -15,7 +15,7 @@ use crate::few::Few;
 use crate::handlers::cursor::{self, Answer, Cursor, Place};
 use crate::handlers::registry::Registry;
 use crate::handlers::tracker::{Copied, Paged};
-use crate::handlers::{Done, End, ReadSet, Reads};
+use crate::handlers::{Done, End, ReadSet, Reads, Split};
 use crate::outbox::Outbox;
 
 use super::Watches;
@@ -129,8 +129,8 @@ struct Kept {
     digest: Digest,
     /// docs/spec/runtime/dispatch.yaml, Readback
     held: ResultParts,
-    /// docs/spec/sync/pages.yaml, Sealed
-    split: Option<String>,
+    /// docs/spec/queries/pagination.yaml, Split
+    split: Split,
     reading: Option<Readback>,
     /// docs/spec/runtime/dispatch.yaml, Readback
     turn: Option<u64>,
@@ -1099,12 +1099,18 @@ fn retained(store: &storage::Step<'_>, view: &mut View, key: &str) -> Result<boo
             return Ok(false);
         }
     };
-    let split = held
-        .decode()?
-        .skeleton
-        .get("splitCursor")
-        .and_then(Value::as_str)
-        .map(str::to_owned);
+    let decoded = held.decode()?;
+    let text = |field: &str| {
+        decoded
+            .skeleton
+            .get(field)
+            .and_then(Value::as_str)
+            .map(str::to_owned)
+    };
+    let split = Split {
+        status: text("pageStatus"),
+        cursor: text("splitCursor"),
+    };
     view.retained = Some(Kept {
         digest: since.digest,
         held,

@@ -18,7 +18,7 @@ use storage::{EmbeddedStore, Owed, RowKey, StorageError};
 use value::Value;
 
 use crate::broken::{Asked, Broken};
-use crate::handlers::{Done, Pins, ReadSet, Reads};
+use crate::handlers::{Done, Pins, ReadSet, Reads, Split};
 use crate::outbox::Outbox;
 
 use self::hosted::{Answered, Hosts, View};
@@ -40,7 +40,7 @@ struct Watched {
     view: View,
     kept: Option<Kept>,
     /// docs/spec/queries/pagination.yaml, Halved
-    split: Option<String>,
+    split: Split,
 }
 
 /// docs/spec/runtime/kernel.yaml, Broken; docs/spec/storage/lifecycle.yaml, Owed
@@ -197,7 +197,7 @@ impl Watches {
                 reads: ReadSet::empty(),
                 view,
                 kept: None,
-                split: None,
+                split: Split::default(),
             }),
         );
         self.reopened(watch);

@@ -5,7 +5,7 @@ Paginated:
     `usePaginatedQuery` runs unchanged: each page watches the query at `{ numItems, cursor, id }`, the
     first at `cursor: null`, each later at the `continueCursor` the page before answered, `id` keeping
     one pagination session's pages from another's; a page is `undefined` while it loads, with
-    `splitCursor` and `pageStatus` as the device's run sets them.
+    `splitCursor` and `pageStatus` as Split names them.
   from: [principles.Convex]
 
 Journal:
@@ -210,8 +210,14 @@ Single:
 
 Split:
   rule: >-
-    A page answers `pageStatus` and `splitCursor` as Convex's `paginate` does, and Convex's own
-    `usePaginatedQuery` (convex-js `use_paginated_query.ts`) decides what follows, unchanged: it
+    A handler's `paginate` answers what it scanned (runtime/client.yaml, Scanned), and a watch of a
+    page answers `pageStatus` and `splitCursor` as one pair, as Convex's `paginate` answers both
+    from one read, each written on the answer whether or not its handler returned it, save that a
+    field the handler left out stays out where the pair names none: a device-only page its own
+    run's; a replicated page its copy's as that copy last landed, none before one lands, as
+    Convex's client keeps a page's server answer under an optimistic update, save that a run of it
+    the device's read limits cut is `SplitRequired`; and
+    Convex's own `usePaginatedQuery` (convex-js `use_paginated_query.ts`) decides what follows, unchanged: it
     splits a page that names a `splitCursor` and is marked `SplitRecommended` or `SplitRequired`,
     or that holds more than twice `initialNumItems`, into two pages at `{ numItems, cursor,
     endCursor }`, keeping it until both halves answer; it shows the rows before a `SplitRequired`
@@ -219,14 +225,23 @@ Split:
     carries its `endCursor` as the pinned end, so the deployment's copy runs to it as the device's
     run does, and a half answers as any page does, once its own copy lands (queries/watches.yaml,
     Online).
-  from: [Grown, Journal, queries/watches.Online, principles.Convex, principles.Events]
+  from:
+    [
+      Grown,
+      Journal,
+      queries/watches.Online,
+      runtime/client.Scanned,
+      principles.Convex,
+      principles.Events,
+    ]
 
 Halved:
   rule: >-
     A replicated function's page run in a watch the deployment serves that took another
-    `splitCursor` than the copy its key holds when it answers (a kept run, a late holder's first
-    run, or a pinned own-write run) publishes nothing and runs again, so every answer it publishes
-    names its copy's split as that copy last landed (sync/pages.yaml, Sealed).
+    `pageStatus` or `splitCursor` than the copy its key holds when it answers (a kept run, a late
+    holder's first run, or a pinned own-write run) publishes nothing and runs again, so every
+    answer it publishes names its copy's pair as that copy last landed (Split; sync/pages.yaml,
+    Sealed).
   from: [Split, sync/pages.Sealed, queries/watches.Kept, principles.Events]
 
 Grown:

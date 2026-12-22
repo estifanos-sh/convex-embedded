@@ -10,6 +10,7 @@ export const experimental_reuseContext = true;
 const $reads = new Transports($app, "watch").reads([
   "body",
   "boxed",
+  "flagged",
   "gated",
   "get",
   "heads",
@@ -26,6 +27,7 @@ const $reads = new Transports($app, "watch").reads([
   "saves",
   "shown",
   "signed",
+  "statused",
   "window",
   "wrapped",
 ]);
@@ -33,6 +35,7 @@ const $reads = new Transports($app, "watch").reads([
 export const {
   body,
   boxed,
+  flagged,
   gated,
   get,
   heads,
@@ -49,6 +52,7 @@ export const {
   saves,
   shown,
   signed,
+  statused,
   window,
   wrapped,
 } = $reads;

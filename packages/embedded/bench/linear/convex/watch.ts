@@ -384,3 +384,47 @@ export const idPaged = replicated.query({
     return { ...page, page: page.page.map((row) => row._id) };
   },
 });
+
+/** The `pageStatus` a mutation's own `paginate` of `run` answers, as its handler branches on it. */
+export const scanned = replicated.mutation({
+  args: { run: v.string(), paginationOpts: paginationOptsValidator },
+  handler: async (ctx, { run, paginationOpts }) => {
+    const { pageStatus } = await ctx.db
+      .query("watch")
+      .withIndex("by_run", (q) => q.eq("run", run))
+      .paginate(paginationOpts);
+    return pageStatus ?? null;
+  },
+});
+
+/** `paged`'s page naming a `pageStatus` of its own, beside the one its `paginate` answered. */
+export const statused = replicated.query({
+  args: { run: v.string(), paginationOpts: paginationOptsValidator },
+  handler: async (ctx, { run, paginationOpts }) => {
+    const result = await ctx.db
+      .query("watch")
+      .withIndex("by_run", (q) => q.eq("run", run))
+      .paginate(paginationOpts);
+    return { ...result, pageStatus: "statused", scanned: result.pageStatus ?? null };
+  },
+});
+
+/** `paged`'s page marked `SplitRequired` once a row of it is `flagged`, else none; with `omit`,
+ * its `pageStatus` and `splitCursor` left out, as Convex lets a handler return. */
+export const flagged = replicated.query({
+  args: {
+    run: v.string(),
+    paginationOpts: paginationOptsValidator,
+    omit: v.optional(v.boolean()),
+  },
+  handler: async (ctx, { run, paginationOpts, omit }) => {
+    const result = await ctx.db
+      .query("watch")
+      .withIndex("by_run", (q) => q.eq("run", run))
+      .paginate(paginationOpts);
+    if (omit === true)
+      return { page: result.page, isDone: result.isDone, continueCursor: result.continueCursor };
+    const flagged = result.page.some((row) => row.body === "flagged");
+    return { ...result, pageStatus: flagged ? ("SplitRequired" as const) : null };
+  },
+});

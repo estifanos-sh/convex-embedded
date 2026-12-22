@@ -407,8 +407,15 @@ pub(crate) struct Pins {
     /// docs/spec/sync/pages.yaml, Stand
     pub(crate) from: Vec<Arc<str>>,
     pub(crate) bounds: Vec<Arc<str>>,
-    /// docs/spec/sync/pages.yaml, Sealed
-    pub(crate) split: Option<String>,
+    /// docs/spec/queries/pagination.yaml, Split
+    pub(crate) split: Split,
+}
+
+/// docs/spec/queries/pagination.yaml, Split
+#[derive(Default, Clone, PartialEq, Eq)]
+pub(crate) struct Split {
+    pub(crate) status: Option<String>,
+    pub(crate) cursor: Option<String>,
 }
 
 #[expect(

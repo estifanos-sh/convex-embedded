@@ -629,6 +629,7 @@ const entries = {
     boxed: { kind: "query", placement: "replicated", visibility: "public" },
     bump: { kind: "mutation", placement: "replicated", visibility: "public" },
     drop: { kind: "mutation", placement: "replicated", visibility: "public" },
+    flagged: { kind: "query", placement: "replicated", visibility: "public" },
     gated: { kind: "query", placement: "replicated", visibility: "public" },
     get: { kind: "query", placement: "replicated", visibility: "public" },
     heads: { kind: "query", placement: "replicated", visibility: "public" },
@@ -645,9 +646,11 @@ const entries = {
     reversed: { kind: "query", placement: "replicated", visibility: "public" },
     save: { kind: "mutation", placement: "replicated", visibility: "public" },
     saves: { kind: "query", placement: "replicated", visibility: "public" },
+    scanned: { kind: "mutation", placement: "replicated", visibility: "public" },
     seed: { kind: "mutation", placement: "replicated", visibility: "public" },
     shown: { kind: "query", placement: "replicated", visibility: "public" },
     signed: { kind: "query", placement: "replicated", visibility: "public" },
+    statused: { kind: "query", placement: "replicated", visibility: "public" },
     unpad: { kind: "mutation", placement: "replicated", visibility: "public" },
     window: { kind: "query", placement: "replicated", visibility: "public" },
     wrapped: { kind: "query", placement: "replicated", visibility: "public" },
@@ -656,7 +659,7 @@ const entries = {
 
 export const embeddedManifest = /* @__PURE__ */ stampManifest(entries, analysis, contexts);
 
-export const moduleGraphHash = "485737e1480231498ec28dd06f24c4d73e0677161f4a72b06afe843b6cba2a22";
+export const moduleGraphHash = "adb98f617a027298cfbc426a94949587a5d2538b1a85c6b8eed217e5648477be";
 
 export const schemaHash = "badaedd8f0ae80355451b8d6d672f35014079c61b5b5917d650e473ee2805842";
 

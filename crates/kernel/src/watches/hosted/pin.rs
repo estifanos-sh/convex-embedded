@@ -6,7 +6,7 @@ use super::super::scope::Watch;
 use crate::handlers::cursor::{self, Cursor, Place};
 use crate::handlers::registry::{self};
 use crate::handlers::tracker::Paged;
-use crate::handlers::{End, Ends, Opened, Pins, Reads};
+use crate::handlers::{End, Ends, Opened, Pins, Reads, Split};
 use crate::outbox::Outbox;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -370,14 +370,14 @@ impl Watches {
     }
 
     /// docs/spec/queries/pagination.yaml, Halved
-    pub(in super::super) fn split(&self, watch: Watch) -> Option<String> {
-        let view = &self.watched.get(&watch)?.view;
-        let key = view.held_key()?;
+    pub(in super::super) fn split(&self, watch: Watch) -> Split {
+        let Some(view) = self.watched.get(&watch).map(|entry| &entry.view) else {
+            return Split::default();
+        };
         view.retained
             .as_ref()
-            .filter(|kept| kept.held.key() == key)?
-            .split
-            .clone()
+            .filter(|kept| view.held_key() == Some(kept.held.key()))
+            .map_or_default(|kept| kept.split.clone())
     }
 
     pub(super) fn closed(&self, seam: &Digest, out: &mut Vec<Arc<str>>) {

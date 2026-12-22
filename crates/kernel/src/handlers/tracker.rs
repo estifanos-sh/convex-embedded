@@ -321,6 +321,10 @@ pub(crate) struct Paged {
     pub(crate) scope: String,
     /// docs/spec/runtime/dispatch.yaml, Tracked, Pinned
     pub(crate) window: Option<(usize, bool)>,
+    /// docs/spec/runtime/client.yaml, Scanned
+    pub(crate) cut: bool,
+    /// docs/spec/queries/pagination.yaml, Split
+    pub(crate) split: Option<String>,
 }
 
 impl Paged {

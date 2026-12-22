@@ -639,6 +639,10 @@ fn placed(pack: &str, program: &str, dir: &Path) -> Result<Vec<String>, String> 
     world.settle()?;
     faults.extend(halved(&mut world)?);
     faults.extend(own(&mut world)?);
+    faults.extend(required(&mut world)?);
+    faults.extend(statused(&mut world)?);
+    faults.extend(flagged(&mut world)?);
+    faults.extend(scanned(&mut world)?);
     world.socket.close();
     Ok(faults)
 }
@@ -999,6 +1003,328 @@ fn late(pack: &str, program: &str, dir: &Path) -> Result<(Value, Value, Vec<Valu
         .collect();
     world.socket.close();
     Ok((first, second, pinned))
+}
+
+/// A `watch:paged` page of 64 whose read limit of 50 rows ends it first: Convex's `paginate`
+/// answers it `SplitRequired` with a `splitCursor` from the one read, so the hook splits it and
+/// lists none of its rows meanwhile (convex-js `use_paginated_query.ts`). A fault when its copy, or
+/// an answer the device runs over the copy and a pending edit of one of its rows, names another
+/// `pageStatus` or no `splitCursor` while the device is offline.
+fn required(world: &mut World) -> Result<Option<String>, String> {
+    let paged = Listed::Watched { filtered: false };
+    opened(
+        world,
+        4000,
+        &paged,
+        &[
+            ("numItems", Value::Float64(f64::from(PAGE))),
+            ("cursor", Value::Null),
+            ("maximumRowsRead", Value::Float64(50.0)),
+        ],
+    )?;
+    let landed = answer(world, 4000).ok_or("the page its read limit ends answered nothing")?;
+    let from = world
+        .peers
+        .first()
+        .and_then(|peer| peer.driven.published.as_ref())
+        .map_or(0, Vec::len);
+    // Offline, a write to one of its rows runs the page again on the device over its copy.
+    world.network(0, false)?;
+    world.loaded(
+        0,
+        CallKind::Mutation,
+        "watch:bump",
+        &object(&[
+            ("run", Value::String(RUN.to_owned())),
+            ("n", Value::Float64(10.0)),
+            ("body", Value::String("required".to_owned())),
+        ]),
+    )?;
+    world.settle()?;
+    let answers: Vec<Value> = world
+        .peers
+        .first()
+        .and_then(|peer| peer.driven.published.as_ref())
+        .into_iter()
+        .flatten()
+        .skip(from)
+        .filter(|publication| publication.subscribers.contains(&4000))
+        .filter_map(|publication| match &publication.answer {
+            Some(CoreAnswer::Returned { value }) => Value::decode(value).ok(),
+            _ => None,
+        })
+        .collect();
+    let named = |answer: &Value, field: &str| match answer.get(field) {
+        Some(Value::String(text)) => Some(text.clone()),
+        _ => None,
+    };
+    let wrong: Vec<(Option<String>, bool)> = answers
+        .iter()
+        .map(|answer| {
+            (
+                named(answer, "pageStatus"),
+                named(answer, "splitCursor").is_some(),
+            )
+        })
+        .filter(|(status, split)| status.as_deref() != Some("SplitRequired") || !split)
+        .collect();
+    world.network(0, true)?;
+    world.settle()?;
+    let copied = (
+        named(&landed, "pageStatus"),
+        named(&landed, "splitCursor").is_some(),
+    );
+    if copied == (Some("SplitRequired".to_owned()), true) && !answers.is_empty() && wrong.is_empty()
+    {
+        return Ok(None);
+    }
+    Ok(Some(format!(
+        "the page of 64 its read limit of 50 ends landed {copied:?} (pageStatus, splitCursor named), and offline over its edited row published {} answers, {} of them {wrong:?}, where Convex answers SplitRequired with a splitCursor",
+        answers.len(),
+        wrong.len()
+    )))
+}
+
+/// `name`'s page of [`RUN`] under `opts`, watched as `watch` once its copy landed, then run again
+/// offline over row `n` edited to `body`: the copy, and each answer the device published offline.
+fn rerun(
+    world: &mut World,
+    (watch, name): (u32, &str),
+    opts: Value,
+    (n, body): (f64, &str),
+) -> Result<(Value, Vec<Value>), String> {
+    let provider = world.peers.first().ok_or("no device")?.provider;
+    let input = CoreInput::Watch {
+        watch,
+        provider,
+        request: request(
+            CallKind::Query,
+            name,
+            &object(&[
+                ("run", Value::String(RUN.to_owned())),
+                ("paginationOpts", opts),
+            ]),
+        ),
+        hosted: true,
+    };
+    world
+        .peers
+        .first_mut()
+        .ok_or("no device")?
+        .driven
+        .drive(vec![input])?;
+    world.settle()?;
+    let copy = answer(world, watch).ok_or_else(|| format!("{name} answered nothing"))?;
+    let from = world
+        .peers
+        .first()
+        .and_then(|peer| peer.driven.published.as_ref())
+        .map_or(0, Vec::len);
+    world.network(0, false)?;
+    world.loaded(
+        0,
+        CallKind::Mutation,
+        "watch:bump",
+        &object(&[
+            ("run", Value::String(RUN.to_owned())),
+            ("n", Value::Float64(n)),
+            ("body", Value::String(body.to_owned())),
+        ]),
+    )?;
+    world.settle()?;
+    let answers = world
+        .peers
+        .first()
+        .and_then(|peer| peer.driven.published.as_ref())
+        .into_iter()
+        .flatten()
+        .skip(from)
+        .filter(|publication| publication.subscribers.contains(&watch))
+        .filter_map(|publication| match &publication.answer {
+            Some(CoreAnswer::Returned { value }) => Value::decode(value).ok(),
+            _ => None,
+        })
+        .collect();
+    world.network(0, true)?;
+    world.settle()?;
+    Ok((copy, answers))
+}
+
+/// `watch:statused`, a page whose handler names a `pageStatus` of its own beside the one its read
+/// limit of 50 answers its `paginate`, run again offline over an edit of one of its rows: a fault
+/// when an answer offline names another `pageStatus` than its handler's, or hands its handler that
+/// one as its `paginate`'s (queries/pagination.yaml, Split; runtime/client.yaml, Scanned).
+fn statused(world: &mut World) -> Result<Option<String>, String> {
+    let opts = object(&[
+        ("numItems", Value::Float64(f64::from(PAGE))),
+        ("cursor", Value::Null),
+        ("maximumRowsRead", Value::Float64(50.0)),
+    ]);
+    let (_, answers) = rerun(world, (4001, "watch:statused"), opts, (11.0, "statused"))?;
+    let answers: Vec<(Option<Value>, Option<Value>)> = answers
+        .iter()
+        .map(|answer| {
+            (
+                answer.get("pageStatus").cloned(),
+                answer.get("scanned").cloned(),
+            )
+        })
+        .collect();
+    let own = Some(Value::String("statused".to_owned()));
+    if !answers.is_empty()
+        && answers
+            .iter()
+            .all(|(status, scanned)| *status == own && *scanned != own)
+    {
+        return Ok(None);
+    }
+    Ok(Some(format!(
+        "offline over its edited row the page whose handler names pageStatus \"statused\" published (pageStatus, its paginate's) {answers:?}, where it keeps its own and its paginate answers what it scanned"
+    )))
+}
+
+/// `watch:flagged`, a page of 64 whose handler marks it `SplitRequired` once a row of it is
+/// `flagged`, its copy marked none, run again offline over its row flagged: no read limit cut the
+/// device's run, so a fault when an answer offline names another `pageStatus` than its copy's
+/// (queries/pagination.yaml, Split).
+fn flagged(world: &mut World) -> Result<Option<String>, String> {
+    let opts = object(&[
+        ("numItems", Value::Float64(f64::from(PAGE))),
+        ("cursor", Value::Null),
+    ]);
+    let (copy, answers) = rerun(world, (4003, "watch:flagged"), opts, (13.0, "flagged"))?;
+    let status = |answer: &Value| answer.get("pageStatus").cloned().unwrap_or(Value::Null);
+    let statuses: Vec<Value> = answers.iter().map(status).collect();
+    if status(&copy) != Value::Null
+        || statuses.is_empty()
+        || statuses.iter().any(|status| *status != Value::Null)
+    {
+        return Ok(Some(format!(
+            "the page whose handler marks a flagged row SplitRequired landed {:?} and offline over its row flagged published {statuses:?}, where no read limit cut it and it answers its copy's",
+            status(&copy)
+        )));
+    }
+    // Offline, a page of the list its handler returns without `pageStatus` or `splitCursor`, which
+    // no copy answers and the device's read limit of 50 cuts: Convex's `paginate` answers that read
+    // `SplitRequired` (runtime/client.yaml, Scanned). Its run again, pinned at the end the cut
+    // answered, reads its whole range uncut, so only the first answer is the cut's.
+    let omitted = request(
+        CallKind::Query,
+        "watch:flagged",
+        &object(&[
+            ("run", Value::String(RUN.to_owned())),
+            ("omit", Value::Boolean(true)),
+            (
+                "paginationOpts",
+                object(&[
+                    ("numItems", Value::Float64(f64::from(PAGE))),
+                    ("cursor", Value::Null),
+                    ("maximumRowsRead", Value::Float64(50.0)),
+                ]),
+            ),
+        ]),
+    );
+    let provider = world.peers.first().ok_or("no device")?.provider;
+    world.network(0, false)?;
+    let from = world
+        .peers
+        .first()
+        .and_then(|peer| peer.driven.published.as_ref())
+        .map_or(0, Vec::len);
+    world
+        .peers
+        .first_mut()
+        .ok_or("no device")?
+        .driven
+        .drive(vec![CoreInput::Watch {
+            watch: 4004,
+            provider,
+            request: omitted,
+            hosted: true,
+        }])?;
+    world.settle()?;
+    let cut = world
+        .peers
+        .first()
+        .and_then(|peer| peer.driven.published.as_ref())
+        .into_iter()
+        .flatten()
+        .skip(from)
+        .find(|publication| publication.subscribers.contains(&4004))
+        .and_then(|publication| match &publication.answer {
+            Some(CoreAnswer::Returned { value }) => Value::decode(value).ok(),
+            _ => None,
+        })
+        .map(|page| status(&page));
+    world.network(0, true)?;
+    world.settle()?;
+    if cut == Some(Value::String("SplitRequired".to_owned())) {
+        return Ok(None);
+    }
+    Ok(Some(format!(
+        "offline, the page its handler returns without pageStatus, which its read limit of 50 cuts, first published pageStatus {cut:?}, where Convex answers SplitRequired"
+    )))
+}
+
+/// `watch:scanned`, a mutation's `paginate` of 64 over the 4 rows of its run under a read limit of
+/// 5: Convex's `queryPage` reads all 4 uncut, past three quarters of the limit, so it answers
+/// `SplitRecommended` (runtime/client.yaml, Scanned); a fault when the device's run answers
+/// another, online or offline.
+fn scanned(world: &mut World) -> Result<Option<String>, String> {
+    let run = "scanned";
+    world.socket.write(
+        "watch:seed",
+        &serde_json::json!({ "run": run, "count": 4, "bytes": 16, "from": 0 }),
+    )?;
+    world.settle()?;
+    let opts = || {
+        object(&[
+            ("numItems", Value::Float64(f64::from(PAGE))),
+            ("cursor", Value::Null),
+            ("maximumRowsRead", Value::Float64(5.0)),
+        ])
+    };
+    let provider = world.peers.first().ok_or("no device")?.provider;
+    let held = request(
+        CallKind::Query,
+        "watch:paged",
+        &object(&[
+            ("run", Value::String(run.to_owned())),
+            ("paginationOpts", opts()),
+        ]),
+    );
+    world
+        .peers
+        .first_mut()
+        .ok_or("no device")?
+        .driven
+        .drive(vec![CoreInput::Watch {
+            watch: 4002,
+            provider,
+            request: held,
+            hosted: true,
+        }])?;
+    world.settle()?;
+    let args = object(&[
+        ("run", Value::String(run.to_owned())),
+        ("paginationOpts", opts()),
+    ]);
+    let online = world.loaded(0, CallKind::Mutation, "watch:scanned", &args)?;
+    world.network(0, false)?;
+    let offline = world.loaded(0, CallKind::Mutation, "watch:scanned", &args)?;
+    world.network(0, true)?;
+    world.settle()?;
+    let recommended = Some(Value::String("SplitRecommended".to_owned()));
+    if online == recommended
+        && offline
+            .as_ref()
+            .is_none_or(|status| Some(status) == recommended.as_ref())
+    {
+        return Ok(None);
+    }
+    Ok(Some(format!(
+        "the mutation's uncut paginate of 4 rows under a read limit of 5 answered {online:?} online and {offline:?} offline, where Convex answers SplitRecommended"
+    )))
 }
 
 /// Holds [`late`]'s three holders and reports them: whether each answered a `splitCursor`.
