@@ -9,14 +9,19 @@
 //! documents read. Gated (Principle 8): at every size the mean step of the last ten costs no more
 //! than twice the mean of the first ten, and at 10n a step's mean costs no more than twice its
 //! mean at n: a step's cost is the page it loads, never the pages loaded before it or the space.
+//! With every page held, a page filled into another space reruns none of them, and a retitle of
+//! the middle page's first row, which moves it to the top, reruns that page and the first, each
+//! list's: four.
 
+use std::os::unix::fs::DirBuilderExt;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use binding::{CallKind, CoreAnswer, CoreInput};
 use value::Value;
 
-use super::followed::{alone, seeded};
+use super::followed::{alone, retitle, seeded};
+use super::spaced::id;
 use super::{World, object, request};
 
 const SIZES: [usize; 2] = [10_000, 100_000];
@@ -38,6 +43,10 @@ const COUNTS: [&str; 6] = [
 ];
 
 type Step = [u64; 6];
+
+/// The held pages' reruns a write cost: one outside the space's range, and a retitle of the middle
+/// page's first row, which moves it to the first page.
+type Controls = [u64; 2];
 
 /// The deployment's pull counts so far, summed over every kind.
 fn pulled(world: &mut World) -> Result<[u64; 4], String> {
@@ -84,19 +93,27 @@ fn answered(world: &World, from: usize, watch: u32) -> Option<Value> {
         })
 }
 
-/// Each step's counts over a space of `n` pages, and the rows both lists loaded.
+/// The deployment's runs of the held pages so far.
+fn reran(world: &mut World) -> Result<u64, String> {
+    Ok(world.socket.kinds()?["open"]["runs"].as_u64().unwrap_or(0))
+}
+
+/// Each step's counts over a space of `n` pages, the rows both lists loaded, and the controls'
+/// reruns once every page is held.
 fn scrolled(
     pack: &str,
     program: &str,
     dir: &Path,
     n: usize,
-) -> Result<(Vec<Step>, [u64; 2]), String> {
+) -> Result<(Vec<Step>, [u64; 2], Controls), String> {
     let mut world = alone(pack, program, &dir.join(format!("scrolled-{n}")))?;
     let (space, _) = seeded(&mut world, n)?;
     world.peers.first_mut().ok_or("no device")?.driven.published = Some(Vec::new());
     let mut cursors = [Some(Value::Null), Some(Value::Null)];
     let mut loaded = [0; 2];
     let mut steps = Vec::new();
+    let middle = u32::try_from(n / 128).map_err(|_| "a step fits u32")?;
+    let mut moved = None;
     for step in 0u32.. {
         if cursors.iter().all(Option::is_none) {
             break;
@@ -143,6 +160,12 @@ fn scrolled(
                 (page.get("page"), loaded.get_mut(at as usize))
             {
                 *count += u64::try_from(rows.len()).unwrap_or(u64::MAX);
+                if at == 0 && step == middle {
+                    moved = rows.first().and_then(|row| match row.get("_id") {
+                        Some(Value::String(id)) => Some(id.clone()),
+                        _ => None,
+                    });
+                }
             }
             *cursor = match page.get("isDone") {
                 Some(Value::Boolean(true)) => None,
@@ -154,8 +177,36 @@ fn scrolled(
             };
         }
     }
+    let controls = controlled(&mut world, &space, moved.ok_or("no middle page")?)?;
     world.socket.close();
-    Ok((steps, loaded))
+    Ok((steps, loaded, controls))
+}
+
+/// Every page held, a page filled into another space, then the middle page's first row retitled.
+fn controlled(world: &mut World, space: &Value, moved: String) -> Result<Controls, String> {
+    world.call(
+        0,
+        CallKind::Mutation,
+        "spaces:create",
+        &object(&[
+            ("kind", Value::String("shared".to_owned())),
+            ("name", Value::String("Apart".to_owned())),
+        ]),
+    )?;
+    let Value::String(apart) = id(&mut world.socket, "spaces", 1)? else {
+        return Err("a space id is a string".to_owned());
+    };
+    world.settle()?;
+    let before = reran(world)?;
+    world.socket.write(
+        "samples:filled",
+        &serde_json::json!({ "space": apart, "from": 0, "count": 1 }),
+    )?;
+    world.settle()?;
+    let unrelated = reran(world)? - before;
+    let before = reran(world)?;
+    retitle(world, space, &[(moved, "Moved".to_owned())])?;
+    Ok([unrelated, reran(world)? - before])
 }
 
 #[expect(
@@ -201,10 +252,18 @@ pub(in crate::scale) fn run(args: &[String]) -> ExitCode {
         eprintln!("usage: bench-core scale scrolled <notes pack> <socket.mjs> [dir]");
         return ExitCode::FAILURE;
     };
-    let dir = args.get(2).map_or_else(
-        || std::env::temp_dir().join("device-harness/scrolled"),
+    let parent = args.get(2).map_or_else(
+        || std::env::temp_dir().join("device-harness"),
         PathBuf::from,
     );
+    // A child of its own, so a cleanup removes only what this run made.
+    let dir = parent.join(format!("scrolled-{}", std::process::id()));
+    let made = std::fs::create_dir_all(&parent)
+        .and_then(|()| std::fs::DirBuilder::new().mode(0o700).create(&dir));
+    if let Err(error) = made {
+        eprintln!("RED scrolled: {}: {error}", dir.display());
+        return ExitCode::FAILURE;
+    }
     let outcome = SIZES
         .iter()
         .map(|n| scrolled(pack, program, &dir, *n).map(|scrolled| (*n, scrolled)))
@@ -219,7 +278,7 @@ pub(in crate::scale) fn run(args: &[String]) -> ExitCode {
     };
     let mut red = Vec::new();
     let mut whole = Vec::new();
-    for (n, (steps, loaded)) in &sizes {
+    for (n, (steps, loaded, [unrelated, relevant])) in &sizes {
         let first = mean(steps.get(..ENDS.min(steps.len())).unwrap_or_default());
         let last = mean(
             steps
@@ -229,7 +288,7 @@ pub(in crate::scale) fn run(args: &[String]) -> ExitCode {
         let all = mean(steps);
         println!(
             "scrolled {}",
-            serde_json::json!({ "pages": n, "steps": steps.len(), "rows loaded": loaded, "first steps": shown(&first), "last steps": shown(&last), "every step": shown(&all) })
+            serde_json::json!({ "pages": n, "steps": steps.len(), "rows loaded": loaded, "first steps": shown(&first), "last steps": shown(&last), "every step": shown(&all), "reruns of a write outside the space": unrelated, "reruns of a retitle moving the middle page's first row": relevant })
         );
         if loaded
             .iter()
@@ -241,6 +300,13 @@ pub(in crate::scale) fn run(args: &[String]) -> ExitCode {
         if !grew.is_empty() {
             red.push(format!(
                 "{n} pages: a last step costs more than twice a first in {grew:?}"
+            ));
+        }
+        // The first page and the moved row's page, each list's: Convex reruns a page only where a
+        // write lands between its start and end cursors (docs/spec/queries/pagination.yaml).
+        if *unrelated != 0 || *relevant != 4 {
+            red.push(format!(
+                "{n} pages: a write outside the space reran {unrelated} held pages and a retitle {relevant}, where none and 4 are Convex's"
             ));
         }
         whole.push((n, all));

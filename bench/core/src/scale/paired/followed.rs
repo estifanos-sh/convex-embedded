@@ -267,7 +267,11 @@ struct Stepped {
 }
 
 /// `titles` written in one turn, each `(page, title)` through `pages:editTitle`.
-fn retitle(world: &mut World, space: &Value, titles: &[(String, String)]) -> Result<(), String> {
+pub(super) fn retitle(
+    world: &mut World,
+    space: &Value,
+    titles: &[(String, String)],
+) -> Result<(), String> {
     let peer = world.peers.first_mut().ok_or("no device")?;
     let provider = peer.provider;
     let edits = titles
