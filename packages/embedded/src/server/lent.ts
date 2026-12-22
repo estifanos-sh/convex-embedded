@@ -48,14 +48,6 @@ export class Lent implements ProxyHandler<GenericDocument> {
     return Reflect.getOwnPropertyDescriptor(target, key);
   }
 
-  set(target: GenericDocument, key: string | symbol, value: unknown, receiver: unknown): boolean {
-    if (typeof key === "string" && Reflect.getOwnPropertyDescriptor(target, key)?.set !== undefined)
-      return Reflect.set(target, key, value, receiver);
-    const set = Reflect.set(target, key, value);
-    if (set && typeof key === "string") this.#own.add(key);
-    return set;
-  }
-
   defineProperty(
     target: GenericDocument,
     key: string | symbol,
