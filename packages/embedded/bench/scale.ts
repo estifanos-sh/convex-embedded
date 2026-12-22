@@ -2945,6 +2945,27 @@ const absorbAxis = async (size: number): Promise<void> => {
       ? {}
       : { red: `answered ${JSON.stringify(over).slice(0, 300)}` }),
   });
+  const typed = {
+    long: "limitExceeded",
+    dollar: "EMBEDDED_INVALID_ARGUMENT",
+    ascii: "EMBEDDED_INVALID_ARGUMENT",
+    array: "limitExceeded",
+    nested: "limitExceeded",
+  } as const;
+  const untyped: string[] = [];
+  for (const [kind, expected] of Object.entries(typed)) {
+    const answer = await internal("samples:malformed", { key: demo.kept, kind });
+    const data = record(answer?.errorData);
+    if ((data?.refusal ?? data?.code) !== expected)
+      untyped.push(`${kind}: ${JSON.stringify(answer).slice(0, 240)}`);
+  }
+  report({
+    axis: "absorb",
+    size,
+    operation: "a handler-built value past Convex's value rules answers its typed code",
+    counted: { untyped: untyped.length },
+    ...(untyped.length === 0 ? {} : { red: untyped.join("; ") }),
+  });
   const away = await space(owner, `Round trip ${size}`);
   const before = JSON.stringify(await hosted.query("plain:placed", { key: demo.kept }));
   const moved = await internal("samples:roundTrip", { key: demo.kept, into: away });

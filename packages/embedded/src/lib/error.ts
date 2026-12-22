@@ -443,22 +443,30 @@ export function replicaRefused(): ConvexError<{
   );
 }
 
-/** {@link Hosted} {@link Inadmissible} */
 /** {@link Document} */
 const LIMITED = [
   "Value is too large (",
   "Object has too many fields (",
   "Document is too nested (",
+  "Value is too nested (",
+  "Array length is too long (",
+  "exceeds maximum field name length",
 ];
 
 /** {@link Document} */
+const MALFORMED = ["starts with a '$', which is reserved.", "has invalid character"];
+
+/** {@link Document} */
 export function limited(error: unknown): unknown {
-  const message = error instanceof Error ? error.message : undefined;
-  return message !== undefined && LIMITED.some((text) => message.startsWith(text))
-    ? inadmissible("limitExceeded", message)
-    : error;
+  if (!(error instanceof Error)) return error;
+  const { message } = error;
+  if (LIMITED.some((text) => message.includes(text))) return inadmissible("limitExceeded", message);
+  if (MALFORMED.some((text) => message.includes(text)))
+    return hostedError("EMBEDDED_INVALID_ARGUMENT", message);
+  return error;
 }
 
+/** {@link Hosted} {@link Inadmissible} */
 export function inadmissible(
   refusal: AdmissionCode,
 ): ConvexError<{ code: "EMBEDDED_INADMISSIBLE"; refusal: AdmissionCode }>;

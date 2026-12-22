@@ -26,6 +26,7 @@ export const { replicated, revisions } = new Module<typeof schema>({
       appended: "internal mutation",
       filled: "internal mutation",
       lock: "internal mutation",
+      malformed: "internal mutation",
       oversized: "internal mutation",
       roundTrip: "internal mutation",
       workspace: "internal mutation",

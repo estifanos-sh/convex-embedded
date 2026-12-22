@@ -1,5 +1,5 @@
 import type { Opener } from "@estifanos-sh/convex-embedded/server";
-import { type GenericId, v } from "convex/values";
+import { type GenericId, v, type Value } from "convex/values";
 
 import { internal } from "./_generated/api";
 import { replicated, revisions, type MutationCtx } from "./_embedded/samples";
@@ -517,6 +517,42 @@ export const oversized = replicated.internalMutation({
     const block = await keyed(ctx, key);
     if (block === null) return null;
     await ctx.db.patch(block._id, { order: "x".repeat(1_100_000) });
+    return null;
+  },
+});
+
+/**
+ * The block keyed `key` given a field a handler built past one of Convex's value rules, which Convex
+ * refuses at the patch and the run answers in its typed code (docs/spec/runtime/limits/documents.yaml,
+ * Document): a field name past 1,024 characters, an array past 8,192 items or a value nested past
+ * its bound `limitExceeded`, a name starting with `$` or holding a non-ASCII character
+ * `EMBEDDED_INVALID_ARGUMENT`.
+ */
+export const malformed = replicated.internalMutation({
+  args: {
+    key: v.string(),
+    kind: v.union(
+      v.literal("long"),
+      v.literal("dollar"),
+      v.literal("ascii"),
+      v.literal("array"),
+      v.literal("nested"),
+    ),
+  },
+  returns: v.null(),
+  handler: async (ctx, { key, kind }) => {
+    const block = await keyed(ctx, key);
+    if (block === null) return null;
+    let nested: Value = 0;
+    for (let depth = 0; depth < 70; depth += 1) nested = { n: nested };
+    const fields: Record<string, Value> = {
+      long: { ["k".repeat(1025)]: 1 },
+      dollar: { $bad: 1 },
+      ascii: { "\u00e9": 1 },
+      array: { a: Array.from({ length: 8193 }, () => 0) },
+      nested: { n: nested },
+    }[kind];
+    await ctx.db.patch(block._id, fields);
     return null;
   },
 });
