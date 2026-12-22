@@ -15,7 +15,9 @@
 //! returns (docs/spec/mutations/settlement.yaml, Local), and every host resumes its caller on the
 //! reply that carries that settle; and the page's own queries, opened at once as the app opens them, answer from the
 //! device, since each reads the device's pending write (docs/spec/queries/watches.yaml,
-//! `OwnWrites`). Reported, not gated: `members:list`, whose range no answer has disclosed, and the
+//! `OwnWrites`). Gated once the deployment answered: each press's push reads no keyring or entry
+//! in its transaction and its writer's `mints` pages only by its write of its share, since it reads
+//! them on its stale snapshot (docs/spec/fields/log.yaml, Snapshot). Reported, not gated: `members:list`, whose range no answer has disclosed, and the
 //! view opened once the deployment answered the push, which loads until its copy lands
 //! (docs/spec/queries/watches.yaml, Online, `OwnWrites`).
 
@@ -35,6 +37,9 @@ const SPACE: u32 = 42;
 const LIST: u32 = 43;
 const RECENT: u32 = 44;
 const PINS: u32 = 45;
+/// The gate of each press's push's reads in its transaction (docs/spec/fields/log.yaml, Snapshot).
+const PUSHED: &str = "pushed: a press's push reads no keyring or entry, and its mints pages only \
+                      by its shares' writes, in its transaction";
 /// The first of a press's view watches, each press's ten past the last's.
 const VIEW: u32 = 50;
 
@@ -196,7 +201,8 @@ fn world(
     Ok((world, at, space))
 }
 
-/// Each press on `device` in a space of `kind`, judged before the deployment answers it.
+/// Each press on `device` in a space of `kind`, judged before the deployment answers it, and the
+/// reads each press's push made in its transaction past its stale snapshot.
 #[expect(
     clippy::too_many_lines,
     reason = "one scenario: each press's call and its view judged"
@@ -207,7 +213,7 @@ fn pressed(
     dir: &Path,
     kind: &str,
     device: Device,
-) -> Result<Vec<String>, String> {
+) -> Result<(Vec<String>, Vec<String>), String> {
     let label = format!("{kind} {}", device.name());
     let (mut world, at, space) = world(
         pack,
@@ -217,6 +223,7 @@ fn pressed(
         device,
     )?;
     let mut failures = Vec::new();
+    let before = world.socket.pushes()?.len();
     for (index, opened) in [Opened::AtOnce, Opened::Answered].into_iter().enumerate() {
         let press = index + 1;
         world.settle()?;
@@ -336,7 +343,39 @@ fn pressed(
             ));
         }
     }
-    Ok(failures)
+    world.settle()?;
+    let mut past = Vec::new();
+    let counted = |tabled: &serde_json::Value, table: &str| tabled[table].as_u64().unwrap_or(0);
+    for (press, push) in world
+        .socket
+        .pushes()?
+        .iter()
+        .skip(before)
+        .filter(|push| counted(&push["tabled"]["written"], "pages") > 0)
+        .enumerate()
+    {
+        let read = &push["tabled"]["read"];
+        let (keyrings, entries, mints) = (
+            counted(read, "keyrings"),
+            counted(read, "entries"),
+            counted(read, "mints"),
+        );
+        let shares = counted(&push["tabled"]["written"], "mints");
+        println!(
+            "created {label} push {}: read keyrings {keyrings}, entries {entries}, mints {mints} \
+             in its transaction, writing {shares} mints page share(s)",
+            press + 1
+        );
+        if keyrings + entries > 0 || mints > shares {
+            past.push(format!(
+                "{label} push {}: read keyrings {keyrings}, entries {entries} and mints {mints} in \
+                 its transaction where its stale snapshot holds them and only its {shares} mints \
+                 page share(s) read their page (docs/spec/fields/log.yaml, Snapshot)",
+                press + 1
+            ));
+        }
+    }
+    Ok((failures, past))
 }
 
 pub(in crate::scale) fn run(args: &[String]) -> ExitCode {
@@ -349,15 +388,24 @@ pub(in crate::scale) fn run(args: &[String]) -> ExitCode {
         PathBuf::from,
     );
     let mut failures = Vec::new();
+    let mut read = Vec::new();
     for device in [Device::First, Device::Second] {
         for kind in ["shared", "private"] {
             match pressed(pack, program, &dir, kind, device) {
-                Ok(mut found) => failures.append(&mut found),
+                Ok((mut found, mut past)) => {
+                    failures.append(&mut found);
+                    read.append(&mut past);
+                }
                 Err(error) => failures.push(format!("{kind} {}: {error}", device.name())),
             }
         }
     }
     std::fs::remove_dir_all(&dir).ok();
+    println!(
+        "gate {}",
+        serde_json::json!({ "gate": PUSHED, "pass": read.is_empty() })
+    );
+    failures.append(&mut read);
     for failure in &failures {
         eprintln!("RED {failure}");
     }

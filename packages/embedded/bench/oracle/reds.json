@@ -1651,6 +1651,13 @@
   },
   {
     "side": "scale",
+    "harness": "core created page",
+    "gate": "pushed: a press's push reads no keyring or entry, and its mints pages only by its shares' writes, in its transaction",
+    "owner": "stale-reads (T-01a29b7a-81fd-7070-83c1-f10d7685d297)",
+    "cause": "each pages:create push reads its audience's roots in its transaction (crossing.ts #rooting, Keyrings.rooted: 1 keyring), its writer's mints pages before appending its share (insertions.ts #read: 1 a table, beside the patch's own read), and, on a signer its admission does not hold, its device's room key (room.ts #device: 2 keyrings, 3 entries), where its push reads every one on its stale snapshot (docs/spec/fields/log.yaml, Snapshot; sync/push.yaml, Chained)"
+  },
+  {
+    "side": "scale",
     "harness": "enterprise scale",
     "gate": "web grow: the held list's pulls beside plain Convex's list",
     "owner": "held-split (T-01a291c9-fad6-7731-b26b-fd0bb6953449)",
