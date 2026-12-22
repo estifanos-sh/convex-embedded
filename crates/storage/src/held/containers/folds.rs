@@ -282,7 +282,7 @@ impl Containers {
             let mut view = std::mem::take(&mut self.view);
             let mut records: Vec<&Draft> =
                 again.iter().filter_map(|dot| self.pending(*dot)).collect();
-            records.sort_by_key(|record| (record.rank(), record.dot()));
+            records.sort_by_key(Draft::ordered);
             let count = records.len() as u64;
             traced.empty();
             let folded = self.fold_into(
@@ -476,7 +476,7 @@ impl Containers {
         let added = std::mem::take(&mut self.added);
         let mut over = was.clone();
         let mut records: Vec<&Draft> = landed.iter().map(|record| &**record).collect();
-        records.sort_by_key(|record| record.rank());
+        records.sort_by_key(Draft::ranked);
         let mut traced = Traces::default();
         if !records.is_empty() {
             let absent = absent(&added);

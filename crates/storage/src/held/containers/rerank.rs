@@ -359,7 +359,7 @@ impl Containers {
             .iter()
             .filter_map(|dot| self.pending(*dot))
             .collect();
-        order.sort_by_key(|record| (record.rank(), record.dot()));
+        order.sort_by_key(Draft::ordered);
         let count = order.len() as u64;
         let folded = self.fold_into(&Layer::new(), &Layer::new(), &mut view, &order, &mut traced);
         drop(order);

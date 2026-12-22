@@ -23,12 +23,12 @@ pub(super) fn undone(
     touched: &[Inc],
 ) -> Result<Vec<Op>, StorageError> {
     let mut olds: Vec<&Chunk> = was.chunks.values().collect();
-    olds.sort_by_key(|chunk| chunk.inc);
+    olds.sort_by_key(inc);
     let mut news: Vec<&Chunk> = touched
         .iter()
         .filter_map(|inc| now.chunks.get(inc))
         .collect();
-    news.sort_by_key(|chunk| chunk.inc);
+    news.sort_by_key(inc);
     match content {
         Content::Text | Content::Marks => chars(content, &olds, &news, was),
         Content::List | Content::Tree => {
@@ -37,6 +37,15 @@ pub(super) fn undone(
         }
         Content::Keyed => Ok(Vec::new()),
     }
+}
+
+/// docs/engineering/size.yaml, Generics
+#[expect(
+    clippy::trivially_copy_pass_by_ref,
+    reason = "docs/engineering/size.yaml, Generics"
+)]
+const fn inc(chunk: &&Chunk) -> Inc {
+    chunk.inc
 }
 
 fn spans(chunk: &Chunk) -> Vec<Span> {

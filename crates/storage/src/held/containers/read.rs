@@ -346,7 +346,7 @@ impl Containers {
             .chain(pending())
             .filter(|record| seen(record) && self.edits_in(record, &base.window))
             .collect();
-        records.sort_by_key(|record| record.rank());
+        records.sort_by_key(Draft::ranked);
         base.folded = records.len() as u64;
         let last = records.last().map(|record| record.rank());
         records.insert(0, &undone);

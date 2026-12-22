@@ -1631,6 +1631,24 @@ impl Draft {
         (u64::MAX, ALONE, 0, self.counter)
     }
 
+    /// docs/spec/sync/peers.yaml, Ranked; docs/engineering/size.yaml, Generics
+    #[expect(
+        clippy::trivially_copy_pass_by_ref,
+        reason = "docs/engineering/size.yaml, Generics"
+    )]
+    pub(super) fn ranked(record: &&Self) -> Rank {
+        record.rank()
+    }
+
+    /// docs/spec/sync/peers.yaml, Ranked; docs/engineering/size.yaml, Generics
+    #[expect(
+        clippy::trivially_copy_pass_by_ref,
+        reason = "docs/engineering/size.yaml, Generics"
+    )]
+    pub(super) fn ordered(record: &&Self) -> (Rank, Dot) {
+        (record.rank(), record.dot())
+    }
+
     /// docs/spec/fields/conflicts.yaml, Framed; docs/spec/sync/peers.yaml, Ranked
     pub(super) fn framing(&self) -> Option<Framed> {
         self.room
