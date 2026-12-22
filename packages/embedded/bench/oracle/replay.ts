@@ -1732,6 +1732,18 @@ export class Replay {
               "refused",
               `padded drawing Math.random and crypto answered ${JSON.stringify(drawnChunks ?? null)} chunks of ${drawnPage.length} rows, not their two rows whole from more than one chunk of one evaluation`,
             );
+          this.#registry.observed = 0;
+          const single = Registry.value(
+            await this.#registry.query(`${Transport.READS}/notes:count`, {
+              [Transport.READ]: { kind: "open" },
+              [Transport.ARGS]: {},
+            }),
+          );
+          if (valueField(single, "chunks") !== 1 || this.#registry.observed !== 0)
+            this.#fail(
+              "refused",
+              `count's one-chunk public open, which renders no field, answered ${JSON.stringify(valueField(single, "chunks") ?? null)} chunks reading the caller's identity ${this.#registry.observed} times, not one chunk reading it none`,
+            );
           const minted = record(
             valueField(Registry.value(await this.#registry.query(drawnPath, drawnArgs)), "drawn"),
           );

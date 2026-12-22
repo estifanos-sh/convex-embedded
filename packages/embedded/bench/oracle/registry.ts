@@ -167,6 +167,8 @@ export class Registry {
   /** The caller's identity every function run from here on reads, `null` signed out; a scheduled
    * job reads none, as Convex runs it with no auth. */
   identity: UserIdentity | null = null;
+  /** How many times a run read the caller's identity (docs/spec/sync/pages.yaml, Caller). */
+  observed = 0;
 
   /** `contexts`: the index ranges each module's reused context adds to a call, as the build counts
    * them into a pack (`src/bundler/contexts.ts`); a module it counted none for adds a call's load
@@ -313,7 +315,12 @@ export class Registry {
           scheduledFunctionId: job,
         }),
       },
-      auth: { getUserIdentity: async () => (job === null ? this.identity : null) },
+      auth: {
+        getUserIdentity: async () => {
+          this.observed += 1;
+          return job === null ? this.identity : null;
+        },
+      },
       storage: {
         getUrl: async (id: string) =>
           (await ctx.db.system.get("_storage", id)) === null ? null : `${Registry.FILES}/${id}`,
