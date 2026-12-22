@@ -352,7 +352,8 @@ Transited:
     nothing moved; each member's or retired writer's admission a markers read answered is cached,
     and a status answer of a writer whose admission moved is answered again. A markers read names
     whether its writer is the current one or a member or retired one (sync/reclaim.yaml, Ahead), so
-    a rotation asks the retired writer's again.
+    a rotation asks the retired writer's again. A turn reads each held field's place, hosted row and
+    grant once, and a step needing only its place reads that alone.
   from: [fields/merge.Holds, fields/merge.Behind, sync/reclaim.Ahead, principles.Cost]
 
 Uploaded:
