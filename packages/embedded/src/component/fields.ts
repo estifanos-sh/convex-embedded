@@ -107,7 +107,7 @@ import type {
 import type { Capability } from "../../../../docs/spec/fields/disclosure.yaml";
 import type { Compared } from "../../../../docs/spec/fields/cost.yaml";
 import type { CapabilityRefused, Tail as TailLaw } from "../../../../docs/spec/fields/feeds.yaml";
-import type { Carried, Unhosted } from "../../../../docs/spec/fields/lineage.yaml";
+import type { Unhosted } from "../../../../docs/spec/fields/lineage.yaml";
 import type { Calls, Runs } from "../../../../docs/spec/mutations/replay.yaml";
 import type { Patch } from "../../../../docs/spec/mutations/revisions.yaml";
 import type { Folded } from "../../../../docs/spec/sync/reset.md";
@@ -1948,17 +1948,6 @@ export const tails = query({
   },
 });
 
-/** {@link Carried} */
-export const lineages = query({
-  get args() {
-    return { rows: v.array(v.object({ table: v.string(), id: v.string() })) };
-  },
-  get returns() {
-    return v.array(v.string());
-  },
-  handler: async (ctx, { rows }) => await new Lineage(ctx.db).of(rows),
-});
-
 /** {@link Calls}; {@link Compared}: the render leaves the row unmoved where the values are equal. */
 /** {@link Unhosted}: each of `rows`' lineage, where the row's value is `held` rendered when its digest is `digest`. */
 const unhosting = async (
@@ -2020,17 +2009,6 @@ const proving = async (
     ? { ...handed, opened, seeding: async () => value }
     : undefined;
 };
-
-export const named = query({
-  get args() {
-    const rows = v.array(v.object({ table: v.string(), lineage: v.string() }));
-    return { rows, held: v.optional(rows) };
-  },
-  get returns() {
-    return v.array(v.union(v.string(), v.null()));
-  },
-  handler: async (ctx, { rows, held }) => await new Lineage(ctx.db).hosted(rows, held),
-});
 
 /**
  * {@link SpentLaw}: the rows whose writer's record the deployment decided with no row of it logged,

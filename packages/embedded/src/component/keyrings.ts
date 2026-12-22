@@ -14,7 +14,6 @@ import { Reserved } from "./reserved";
 import { Reaper } from "./reaper";
 import { Stamp } from "./stamp";
 import { internalMutation, mutation, query } from "./server";
-import type { Rooted } from "../../../../docs/spec/fields/sealed.yaml";
 import type { Appended, Invited, Retained } from "../../../../docs/spec/sync/keys.yaml";
 
 export const experimental_reuseContext = true;
@@ -61,17 +60,6 @@ export const find = query({
   },
   handler: async (ctx, { principal, name, user }) =>
     (await Keyrings.open(ctx)).find(principal, name, user),
-});
-
-/** {@link Rooted} */
-export const rooted = query({
-  get args() {
-    return { table: v.string(), row: v.string() };
-  },
-  get returns() {
-    return v.union(v.literal("keyed"), v.literal("keyless"), v.literal("unrooted"));
-  },
-  handler: async (ctx, { table, row }) => await (await Keyrings.open(ctx)).rooted(table, row),
 });
 
 /** {@link Invited} */

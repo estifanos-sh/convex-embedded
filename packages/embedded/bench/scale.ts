@@ -269,7 +269,7 @@ export const rooted = query({
       typeof held === "object" && held !== null && "lineage" in held && typeof held.lineage === "string"
         ? held.lineage
         : row;
-    return await ctx.runQuery(components.embedded.keyrings.rooted, { table, row: lineage });
+    return await ctx.runQuery(components.embedded.rows.rooted, { table, row: lineage });
   },
 });
 

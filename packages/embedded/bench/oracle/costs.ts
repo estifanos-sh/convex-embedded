@@ -87,7 +87,7 @@ const ROWS = 2;
 const ASKED: ReadonlySet<string> = new Set([
   "fields:view",
   "fields:walk",
-  "fields:named",
+  "rows:named",
   "chunks:unfolded",
 ]);
 

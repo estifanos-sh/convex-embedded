@@ -366,7 +366,7 @@ export class Lineages {
     const found =
       pending.length === 0
         ? []
-        : await this.ctx.runQuery(this.installation.component.fields.lineages, {
+        : await this.ctx.runQuery(this.installation.component.rows.lineages, {
             rows: pending.map(({ table: owner, id }) => ({ table: owner, id })),
           });
     pending.forEach(({ table: owner, id }, index) => {
@@ -733,7 +733,7 @@ export class Lineages {
   async #look(rows: readonly { table: string; lineage: string }[]): Promise<void> {
     const { pending, held } = this.#split(rows, (lineage) => this.#inserts(lineage));
     if (pending.length > 0) {
-      const found = await this.ctx.runQuery(this.installation.component.fields.named, {
+      const found = await this.ctx.runQuery(this.installation.component.rows.named, {
         rows: pending,
         held,
       });

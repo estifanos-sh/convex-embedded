@@ -8,7 +8,7 @@ import type { Begin, Folded, Minted } from "../../../../../docs/spec/sync/reset.
 /** Each row's lineage id, which names its fields: a device's insert keeps the id it minted. */
 export const lineages = queryGeneric({
   args: { rows: v.array(v.object({ table: v.string(), id: v.string() })) },
-  handler: (ctx, args) => ctx.runQuery(components.embedded.fields.lineages, args),
+  handler: (ctx, args) => ctx.runQuery(components.embedded.rows.lineages, args),
 });
 
 /** The component tables that still hold `field`: its control document is the last its pass deletes. */

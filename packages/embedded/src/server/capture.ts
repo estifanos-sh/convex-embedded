@@ -317,7 +317,7 @@ export class Capture implements HostedReader {
   async #rooting(table: string, row: string): Promise<Root["rooted"]> {
     const held = this.#roots.get(table, row);
     if (held !== undefined) return await held.rooted;
-    const asked = this.ask.runQuery(this.installation.component.keyrings.rooted, { table, row });
+    const asked = this.ask.runQuery(this.installation.component.rows.rooted, { table, row });
     this.#roots.set(table, row, { table, row, rooted: asked });
     const rooted = await asked;
     this.#roots.set(table, row, { table, row, rooted });

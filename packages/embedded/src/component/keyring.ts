@@ -11,6 +11,7 @@ import { Named, type Seat } from "./named";
 import { Reaper } from "./reaper";
 import { Lineage } from "./sequenced/lineage";
 import { type Signed, Staged } from "./staged";
+import { Roots } from "./roots";
 import { Stamp } from "./stamp";
 import {
   type Anchor,
@@ -1179,37 +1180,16 @@ export class Keyrings {
 
   /** {@link Rooted} */
   async rooted(table: string, row: string): Promise<"keyed" | "keyless" | "unrooted"> {
-    let rooted: "keyless" | "unrooted" = "unrooted";
-    for (const [low, high] of [
-      ["keyed", "keyless"],
-      ["staged", "succeeded"],
-    ] as const) {
-      const head = await this.#status(table, row, low, high);
-      if (head === null) continue;
-      if (head.status.kind !== "keyless") return "keyed";
-      rooted = "keyless";
-    }
-    return rooted;
+    return await new Roots(this.ctx.db).rooted(table, row);
   }
 
   /** {@link Succeeded}, {@link Hosted} */
   async #newest(table: string, row: string): Promise<Head | null> {
     // docs/spec/fields/sealed.yaml, Audience
-    return (await this.#status(table, row, "keyed")) ?? (await this.#status(table, row, "keyless"));
-  }
-
-  async #status(
-    table: string,
-    row: string,
-    low: Head["status"]["kind"],
-    high = low,
-  ): Promise<Head | null> {
-    return await this.ctx.db
-      .query("keyrings")
-      .withIndex("by_table_and_row_and_status", (q) =>
-        q.eq("table", table).eq("row", row).gte("status.kind", low).lte("status.kind", high),
-      )
-      .first();
+    return (
+      (await new Roots(this.ctx.db).status(table, row, "keyed")) ??
+      (await new Roots(this.ctx.db).status(table, row, "keyless"))
+    );
   }
 
   /** {@link Succeeded} */

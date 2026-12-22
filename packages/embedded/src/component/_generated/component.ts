@@ -815,23 +815,6 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
           },
         Name
       >;
-      lineages: FunctionReference<
-        "query",
-        "internal",
-        { rows: Array<{ id: string; table: string }> },
-        Array<string>,
-        Name
-      >;
-      named: FunctionReference<
-        "query",
-        "internal",
-        {
-          held?: Array<{ lineage: string; table: string }>;
-          rows: Array<{ lineage: string; table: string }>;
-        },
-        Array<string | null>,
-        Name
-      >;
       owed: FunctionReference<
         "query",
         "internal",
@@ -2112,13 +2095,6 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         >,
         Name
       >;
-      rooted: FunctionReference<
-        "query",
-        "internal",
-        { row: string; table: string },
-        "keyed" | "keyless" | "unrooted",
-        Name
-      >;
     };
     protocol: {
       bind: FunctionReference<
@@ -2587,11 +2563,35 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
       >;
     };
     rows: {
+      lineages: FunctionReference<
+        "query",
+        "internal",
+        { rows: Array<{ id: string; table: string }> },
+        Array<string>,
+        Name
+      >;
+      named: FunctionReference<
+        "query",
+        "internal",
+        {
+          held?: Array<{ lineage: string; table: string }>;
+          rows: Array<{ lineage: string; table: string }>;
+        },
+        Array<string | null>,
+        Name
+      >;
       page: FunctionReference<
         "query",
         "internal",
         {},
         { caps: ArrayBuffer },
+        Name
+      >;
+      rooted: FunctionReference<
+        "query",
+        "internal",
+        { row: string; table: string },
+        "keyed" | "keyless" | "unrooted",
         Name
       >;
       span: FunctionReference<

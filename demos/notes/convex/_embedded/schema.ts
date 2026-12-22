@@ -56,7 +56,7 @@ export const contexts: Readonly<Record<string, number>> = {
   "_reference/childComponent/embedded/protocol": 8,
   "_reference/childComponent/embedded/replicas": 14,
   "_reference/childComponent/embedded/rev": 7,
-  "_reference/childComponent/embedded/rows": 14,
+  "_reference/childComponent/embedded/rows": 5,
   "_reference/childComponent/embedded/steps": 10,
   "embedded:push": 14,
 };
