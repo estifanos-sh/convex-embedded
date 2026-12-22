@@ -1967,15 +1967,19 @@ impl PushLane {
 
 /// docs/spec/storage/ids.md, Behind
 pub(super) fn bind(store: &storage::Step<'_>, envelope: &mut PushEnvelope) -> RemoteResult<bool> {
+    let mut ids = Resolved {
+        store,
+        resolved: HashMap::new(),
+    };
     envelope.local_images = envelope
         .written
         .iter()
-        .map(|(table, row_id)| Ok((table.clone(), filed(store, table, row_id)?)))
+        .map(|(table, row_id)| Ok((table.clone(), ids.filed(table, row_id)?)))
         .collect::<RemoteResult<_>>()?;
     if names_upload(store, envelope)? {
         return Ok(false);
     }
-    bind_ids(store, &mut envelope.args)?;
+    ids.bind(&mut envelope.args)?;
     let sip = value::Sip::new(&envelope.mutation_id);
     let places: HashMap<&str, usize> = envelope
         .inserts
@@ -1985,38 +1989,39 @@ pub(super) fn bind(store: &storage::Step<'_>, envelope: &mut PushEnvelope) -> Re
         .collect();
     for row in &mut envelope.rows {
         if let Some(value) = &mut row.value {
-            bind_ids(store, value)?;
+            ids.bind(value)?;
         }
         let place = places.get(row.row_id.as_str()).copied();
-        let key =
-            hosted_id_of(store, &row.table, &row.row_id)?.unwrap_or_else(|| row.row_id.clone());
+        let key = ids
+            .hosted(&row.table, &row.row_id)?
+            .unwrap_or_else(|| row.row_id.clone());
         row.bind(key, place, &sip);
     }
     for row in &mut envelope.fields {
-        if let Some(hosted) = hosted_id_of(store, &row.table, &row.row_id)? {
+        if let Some(hosted) = ids.hosted(&row.table, &row.row_id)? {
             row.row_id = hosted;
         }
         if let Some(expected) = &mut row.expected {
-            bind_ids(store, expected)?;
+            ids.bind(expected)?;
         }
     }
     for (table, row_id) in &mut envelope.reads {
-        if let Some(hosted) = hosted_id_of(store, table, row_id)? {
+        if let Some(hosted) = ids.hosted(table, row_id)? {
             *row_id = hosted;
         }
     }
     for (table, row_id, _) in &mut envelope.unfolded {
-        if let Some(hosted) = hosted_id_of(store, table, row_id)? {
+        if let Some(hosted) = ids.hosted(table, row_id)? {
             *row_id = hosted;
         }
     }
     for image in &mut envelope.sealed {
-        if let Some(hosted) = hosted_id_of(store, &image.table, &image.row)? {
+        if let Some(hosted) = ids.hosted(&image.table, &image.row)? {
             image.row = hosted;
         }
     }
     for file in &mut envelope.files {
-        if let Some(hosted) = named(store, &file.storage_id)?.and_then(Locus::hosted) {
+        if let Some(hosted) = ids.named(&file.storage_id)?.and_then(Locus::hosted) {
             file.storage_id = hosted;
         }
     }
@@ -2035,9 +2040,9 @@ pub(super) fn bind(store: &storage::Step<'_>, envelope: &mut PushEnvelope) -> Re
     }
     for checkpoint in &mut envelope.revision_checkpoints {
         if let Some(revision) = &mut checkpoint.revision {
-            bind_ids(store, revision)?;
+            ids.bind(revision)?;
         }
-        if let Some(hosted) = hosted_id_of(store, &checkpoint.table, &checkpoint.row_id)? {
+        if let Some(hosted) = ids.hosted(&checkpoint.table, &checkpoint.row_id)? {
             checkpoint.row_id = hosted;
         } else if checkpoint.revision.is_none() {
             checkpoint.insert = inserted
@@ -2047,7 +2052,7 @@ pub(super) fn bind(store: &storage::Step<'_>, envelope: &mut PushEnvelope) -> Re
     }
     let mut written = Vec::with_capacity(envelope.written.len());
     for (table, mut row_id) in envelope.written.drain(..) {
-        match named(store, &row_id)? {
+        match ids.named(&row_id)? {
             Some(Locus::Minted { hosted: None, .. }) => continue,
             Some(filing) => {
                 if let Some(hosted) = filing.hosted() {
@@ -2062,36 +2067,80 @@ pub(super) fn bind(store: &storage::Step<'_>, envelope: &mut PushEnvelope) -> Re
     Ok(true)
 }
 
-/// docs/spec/sync/remote.yaml, Batched
-fn bind_ids(store: &storage::Step<'_>, value: &mut value::Value) -> RemoteResult<()> {
-    match value {
-        value::Value::String(text) => {
-            if let Some(hosted) = named(store, text)?.and_then(Locus::hosted) {
-                *text = hosted;
-            }
+/// docs/spec/storage/ids.md, Behind
+struct Resolved<'s, 'b> {
+    store: &'s storage::Step<'b>,
+    resolved: HashMap<(String, String), Locus<'static>>,
+}
+
+impl Resolved<'_, '_> {
+    /// docs/spec/storage/ids.md, Behind
+    fn resolve(&mut self, table: &str, text: &str) -> RemoteResult<Option<Locus<'static>>> {
+        let Some(id) = minted(text) else {
+            return Ok(None);
+        };
+        let key = (table.to_owned(), text.to_owned());
+        if let Some(locus) = self.resolved.get(&key) {
+            return Ok(Some(locus.clone()));
         }
-        value::Value::Array(items) => {
-            for item in items {
-                bind_ids(store, item)?;
-            }
-        }
-        value::Value::Object(fields) => {
-            let mut renamed = Vec::new();
-            for (key, field) in fields.iter_mut() {
-                bind_ids(store, field)?;
-                if let Some(hosted) = named(store, key)?.and_then(Locus::hosted) {
-                    renamed.push((key.to_owned(), hosted));
-                }
-            }
-            for (from, to) in renamed {
-                if let Some(held) = fields.remove(&from) {
-                    fields.insert(to, held);
-                }
-            }
-        }
-        _ => {}
+        #[cfg(feature = "counters")]
+        crate::RESOLVED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let locus = self.store.id().resolve(table, id)?.into_owned();
+        self.resolved.insert(key, locus.clone());
+        Ok(Some(locus))
     }
-    Ok(())
+
+    /// docs/spec/sync/remote.yaml, Batched
+    fn filed(&mut self, table: &str, row_id: &str) -> RemoteResult<String> {
+        Ok(self
+            .resolve(table, row_id)?
+            .map_or_else(|| row_id.to_owned(), Locus::into_id))
+    }
+
+    /// docs/spec/sync/remote.yaml, Batched
+    fn named(&mut self, text: &str) -> RemoteResult<Option<Locus<'static>>> {
+        match minted(text) {
+            Some(id) => self.resolve(id.table().unwrap_or_default(), text),
+            None => Ok(None),
+        }
+    }
+
+    /// docs/spec/sync/remote.yaml, Batched
+    fn hosted(&mut self, table: &str, text: &str) -> RemoteResult<Option<String>> {
+        Ok(self.resolve(table, text)?.and_then(Locus::hosted))
+    }
+
+    /// docs/spec/sync/remote.yaml, Batched
+    fn bind(&mut self, value: &mut value::Value) -> RemoteResult<()> {
+        match value {
+            value::Value::String(text) => {
+                if let Some(hosted) = self.named(text)?.and_then(Locus::hosted) {
+                    *text = hosted;
+                }
+            }
+            value::Value::Array(items) => {
+                for item in items {
+                    self.bind(item)?;
+                }
+            }
+            value::Value::Object(fields) => {
+                let mut renamed = Vec::new();
+                for (key, field) in fields.iter_mut() {
+                    self.bind(field)?;
+                    if let Some(hosted) = self.named(key)?.and_then(Locus::hosted) {
+                        renamed.push((key.to_owned(), hosted));
+                    }
+                }
+                for (from, to) in renamed {
+                    if let Some(held) = fields.remove(&from) {
+                        fields.insert(to, held);
+                    }
+                }
+            }
+            _ => {}
+        }
+        Ok(())
+    }
 }
 
 /// docs/spec/sync/remote.yaml, Batched
