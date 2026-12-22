@@ -61,6 +61,7 @@ import { Passkey, type Tokens } from "./scale/passkey.ts";
 import { Functions, type Window } from "./runner/functions.ts";
 import { PAGE } from "../../../demos/notes/lib/workspace.ts";
 import { FIRST, MUTATIONS, PAGED, SCROLL, Web } from "./scale/web.ts";
+import { WIRE_SURFACE } from "../src/contract/generated.ts";
 import { record, text } from "../src/lib/record.ts";
 import { Split } from "./scale/split.ts";
 
@@ -142,15 +143,20 @@ const gates = (measured: readonly Row[]): object[] => {
       });
     }
   }
-  // Robel: a write or a rerun crosses into the Embedded component once; above one is a bug.
+  // Robel: a write or a rerun crosses into the Embedded component once, a call back into the
+  // application counted as a crossing, and reads the caller's session no more than plain's run;
+  // above is a bug (docs/spec/fields/log.yaml, Hold).
   const above = measured.filter(
-    (row) => row.axis === "crossings" && (row.counted?.embeddedMost ?? 0) > 1,
+    (row) =>
+      row.axis === "crossings" &&
+      ((row.counted?.embeddedMost ?? 0) > 1 || (row.counted?.sessionsPerRun ?? 0) > 1),
   );
   lines.push({
     gate: "one Embedded crossing a run",
     pass: above.length === 0,
     above: above.map(
-      (row) => `${row.operation} at ${row.size}: ${row.counted?.embeddedCallsPerRun} a run`,
+      (row) =>
+        `${row.operation} at ${row.size}: ${row.counted?.embeddedCallsPerRun} crossings and ${row.counted?.sessionsPerRun} session reads a run`,
     ),
   });
   // Each operation's red rows are one verdict gate, so `bench/oracle/reds.json` can list one alone.
@@ -1064,17 +1070,21 @@ const stampedSizes: number[] = [];
 /** The lines that end the syscall a start line began: a component call, an application call, an op. */
 const ENDS = new Set(["embedded-bench-call", "embedded-bench-run", "embedded-bench-op"]);
 
-/** Each stamped line of an event: its first message, the rest, and its time in ms. */
+/**
+ * Each stamped line of an event: its first message, the rest, its time in ms, and whether a
+ * record's run logged it under its tag (a push's call back into the application).
+ */
 const stamps = (event: Record<string, unknown>) =>
   (Array.isArray(event.logLines) ? event.logLines : []).flatMap((line: unknown) => {
     const held = record(line);
     const messages = (Array.isArray(held?.messages) ? held.messages : []).map((each: unknown) =>
       String(each).replaceAll("'", ""),
     );
-    const [mark, ...rest] = messages;
+    const tagged = messages[0]?.startsWith(WIRE_SURFACE.recordTag) === true;
+    const [mark, ...rest] = tagged ? messages.slice(1) : messages;
     const stamp = Number(held?.timestamp);
     return mark?.startsWith("embedded-bench-") === true && Number.isFinite(stamp)
-      ? [{ mark, rest, at: stamp > 1e12 ? stamp : stamp * 1000 }]
+      ? [{ mark, rest, tagged, at: stamp > 1e12 ? stamp : stamp * 1000 }]
       : [];
   });
 
@@ -1089,7 +1099,7 @@ const split = (event: Record<string, unknown>): Record<string, number> => {
   const add = (label: string, ms: number) => (out[label] = (out[label] ?? 0) + Math.max(0, ms));
   let free = start;
   let open: { label: string; at: number } | undefined;
-  for (const { mark, rest, at } of stamps(event)) {
+  for (const { mark, rest, at } of stamps(event).filter(({ tagged }) => !tagged)) {
     if (mark === "embedded-bench-start") {
       const target = rest[0] ?? "";
       const label = target.startsWith("1.0/")
@@ -1319,6 +1329,28 @@ const pushedCountRows = (events: readonly Record<string, unknown>[]): void => {
   }
 };
 
+/**
+ * The calls an Embedded component makes back into the application within a run: each component
+ * call of the run inside which the application's own syscalls started, told by the stamped start
+ * lines (Convex logs a callback's lines in its caller's run). The push's one crossing makes none
+ * (docs/spec/fields/log.yaml, Hold).
+ */
+const called = (event: Record<string, unknown>): number => {
+  const open: { embedded: boolean; back: boolean }[] = [];
+  let back = 0;
+  for (const { mark, rest } of stamps(event)) {
+    if (mark === "embedded-bench-start") {
+      const inside = open.at(-1);
+      if (inside?.embedded === true && !inside.back) {
+        inside.back = true;
+        back += 1;
+      }
+      open.push({ embedded: (rest[0] ?? "").includes("Component/embedded/"), back: false });
+    } else if (ENDS.has(mark)) open.pop();
+  }
+  return back;
+};
+
 const stampedRows = (events: readonly Record<string, unknown>[]): void => {
   for (const size of stampedSizes) {
     const window = windows.find((one) => one.name === `pages ${size} stamped`);
@@ -1347,7 +1379,12 @@ const stampedRows = (events: readonly Record<string, unknown>[]): void => {
       const per = (counts: number[]) =>
         Math.round((counts.reduce((a, b) => a + b, 0) / runs.length) * 10) / 10;
       const embedded = targets.map(
-        (each) => each.filter((target) => target.includes("Component/embedded/")).length,
+        (each, at) =>
+          each.filter((target) => target.includes("Component/embedded/")).length +
+          called(runs[at] ?? {}),
+      );
+      const sessions = targets.map(
+        (each) => each.filter((target) => target.includes("auth/public/getSession")).length,
       );
       report({
         axis: "crossings",
@@ -1358,6 +1395,7 @@ const stampedRows = (events: readonly Record<string, unknown>[]): void => {
           componentCallsPerRun: per(targets.map((each) => each.length)),
           embeddedCallsPerRun: per(embedded),
           embeddedMost: Math.max(...embedded),
+          sessionsPerRun: per(sessions),
         },
       });
     }
