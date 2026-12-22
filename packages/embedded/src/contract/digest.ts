@@ -147,7 +147,7 @@ export const DIGEST_DECLARATION = {
   plain: {
     path: "plain",
     hash: "sha256",
-    link: false,
+    link: true,
     about: "A row's plain fields, without its system fields.",
   },
   revision: {

@@ -311,13 +311,15 @@ export class Contract {
     });
     // `link` scopes a domain to the link lane and is no part of any lane's bytes
     // (docs/spec/sync/upgrade.yaml, Lanes).
-    const digest = Object.entries(Digests.decode(data.digest)?.domains ?? {}).map(
+    const domains = Digests.decode(data.digest)?.domains;
+    if (domains === undefined) throw new Error("not a valid digest declaration");
+    const digest = Object.entries(domains).map(
       ([domain, { link, ...entry }]) => [domain, entry, link] as const,
     );
-    const domains = Object.fromEntries(digest.map(([domain, entry]) => [domain, entry]));
+    const unflagged = Object.fromEntries(digest.map(([domain, entry]) => [domain, entry]));
     let declared: Record<string, unknown> = {};
     if (name === "wire") {
-      declared = { surface: data.surface, limits: data.limits, digest: domains };
+      declared = { surface: data.surface, limits: data.limits, digest: unflagged };
     } else if (name === "link") {
       declared = {
         digest: Object.fromEntries(
@@ -325,7 +327,7 @@ export class Contract {
         ),
       };
     } else if (name === "host" || name === "storage") {
-      declared = { binding: data.binding, limits: data.limits, digest: domains };
+      declared = { binding: data.binding, limits: data.limits, digest: unflagged };
       if (name === "storage") declared.files = data.files;
       for (const record of Object.keys(RECORDS)) declared[record] = data[record];
     }
