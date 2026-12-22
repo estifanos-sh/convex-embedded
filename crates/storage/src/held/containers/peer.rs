@@ -154,6 +154,27 @@ impl Containers {
         self.fresh()
     }
 
+    /// docs/spec/sync/peers.yaml, Ranked
+    fn fold_ranked(&mut self, ranked: &[(Rank, Dot)]) -> Result<u64, StorageError> {
+        let mut view = std::mem::take(&mut self.view);
+        let mut traced = self.traces.take().unwrap_or_default();
+        traced.empty();
+        let order: Vec<&Draft> = ranked
+            .iter()
+            .filter_map(|(_, dot)| self.pending(*dot))
+            .collect();
+        let count = order.len() as u64;
+        let folded = self.fold_into(&Layer::new(), &Layer::new(), &mut view, &order, &mut traced);
+        drop(order);
+        self.view = view;
+        self.refold.mark(folded.is_err());
+        folded?;
+        self.folds.records += count;
+        self.note(&traced);
+        self.recycle(traced);
+        Ok(count)
+    }
+
     /// docs/spec/fields/held.yaml, Reranked
     fn burst(&mut self, counters: &[i64], room: super::Roomed) -> Result<bool, StorageError> {
         if counters.len() < 2 || !self.quiet() || self.refold.stale() {
@@ -198,23 +219,8 @@ impl Containers {
         for &(_, dot) in &burst {
             self.unnote(dot);
         }
-        let mut view = std::mem::take(&mut self.view);
-        let mut traced = self.traces.take().unwrap_or_default();
-        traced.empty();
-        let order: Vec<&Draft> = burst
-            .iter()
-            .filter_map(|(_, dot)| self.pending(*dot))
-            .collect();
-        let count = order.len() as u64;
-        let folded = self.fold_into(&Layer::new(), &Layer::new(), &mut view, &order, &mut traced);
-        drop(order);
-        self.view = view;
-        self.refold.mark(folded.is_err());
-        folded?;
-        self.folds.records += count;
+        let count = self.fold_ranked(&burst)?;
         self.folds.reframed += count;
-        self.note(&traced);
-        self.recycle(traced);
         Ok(true)
     }
 
@@ -562,23 +568,8 @@ impl Containers {
         for &(_, other) in &above {
             self.unnote(other);
         }
-        let mut view = std::mem::take(&mut self.view);
-        let mut traced = self.traces.take().unwrap_or_default();
-        traced.empty();
-        let order: Vec<&Draft> = above
-            .iter()
-            .filter_map(|(_, other)| self.pending(*other))
-            .collect();
-        let count = order.len() as u64;
-        let folded = self.fold_into(&Layer::new(), &Layer::new(), &mut view, &order, &mut traced);
-        drop(order);
-        self.view = view;
-        self.refold.mark(folded.is_err());
-        folded?;
-        self.folds.records += count;
+        let count = self.fold_ranked(&above)?;
         self.folds.repainted += count;
-        self.note(&traced);
-        self.recycle(traced);
         Ok(true)
     }
 

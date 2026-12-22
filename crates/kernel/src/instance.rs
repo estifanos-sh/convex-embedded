@@ -7,7 +7,7 @@ use value::Time;
 
 #[cfg(unix)]
 use super::operations;
-use super::{ClientState, Core, IDLE, Phase, Phased, Step, dispatch, failed, indeterminate, stage};
+use super::{ClientState, Core, IDLE, Phase, Phased, Step, dispatch, failed, indeterminate};
 use crate::calls::CallId;
 use crate::journal::{Asker, Replayed};
 
@@ -205,15 +205,7 @@ impl Core {
         *self = fresh;
 
         for (provider, hosted) in providers {
-            let mut stage = stage(
-                (&self.store, &mut self.broken),
-                &mut self.client,
-                &mut self.calls,
-                &mut self.outbox,
-                &mut self.watches,
-                &self.tally,
-            );
-            self.identity.enter(provider, hosted, &mut stage);
+            self.judged(|identity, stage| identity.enter(provider, hosted, stage));
             self.journal.arrived(provider, hosted);
         }
         for provider in unclaimed {

@@ -8,7 +8,7 @@ use crate::scope::{Attachment, Claim};
 use binding::{CoreAnswer, CoreInput, Failure};
 use value::Time;
 
-use super::{Core, Phase, Phased, Stored, done, failed, provider_of, scope, signed, stage};
+use super::{Core, Phase, Phased, Stored, done, failed, provider_of, scope, signed};
 
 impl Core {
     /// docs/spec/runtime/kernel.yaml, Admitted, Released
@@ -19,15 +19,7 @@ impl Core {
     }
 
     pub(super) fn number(&mut self, hosted: bool) -> u32 {
-        let mut stage = stage(
-            (&self.store, &mut self.broken),
-            &mut self.client,
-            &mut self.calls,
-            &mut self.outbox,
-            &mut self.watches,
-            &self.tally,
-        );
-        let provider = self.identity.arrive(hosted, &mut stage);
+        let provider = self.judged(|identity, stage| identity.arrive(hosted, stage));
         self.journal.arrived(provider, hosted);
         provider
     }
@@ -252,17 +244,8 @@ impl Core {
         generation: Option<u32>,
     ) {
         let first = self.identity.made_as(provider) == 0;
-        let mut stage = stage(
-            (&self.store, &mut self.broken),
-            &mut self.client,
-            &mut self.calls,
-            &mut self.outbox,
-            &mut self.watches,
-            &self.tally,
-        );
-        if let Some(generation) = self
-            .identity
-            .set(provider, source, fresh, generation, &mut stage)
+        if let Some(generation) =
+            self.judged(|identity, stage| identity.set(provider, source, fresh, generation, stage))
         {
             self.journal.set(provider, source, fresh, generation);
             // docs/spec/runtime/kernel.yaml, Subscribed

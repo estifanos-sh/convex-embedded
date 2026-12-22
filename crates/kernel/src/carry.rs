@@ -100,17 +100,7 @@ impl Core {
         }
         self.decide(
             |owing| &mut owing.admit,
-            |core, step| {
-                let mut stage = stage(
-                    (&core.store, &mut core.broken),
-                    &mut core.client,
-                    &mut core.calls,
-                    &mut core.outbox,
-                    &mut core.watches,
-                    &core.tally,
-                );
-                core.identity.settle(step, &mut stage)
-            },
+            |core, step| core.judged(|identity, stage| identity.settle(step, stage)),
         );
     }
 
@@ -120,10 +110,10 @@ impl Core {
     }
 
     /// docs/spec/runtime/kernel.yaml, Admitted
-    pub(super) fn judged(
+    pub(super) fn judged<T>(
         &mut self,
-        judge: impl FnOnce(&mut crate::identity::Identity, &mut crate::identity::Stage<'_>),
-    ) {
+        judge: impl FnOnce(&mut crate::identity::Identity, &mut crate::identity::Stage<'_>) -> T,
+    ) -> T {
         let mut stage = stage(
             (&self.store, &mut self.broken),
             &mut self.client,
@@ -132,7 +122,7 @@ impl Core {
             &mut self.watches,
             &self.tally,
         );
-        judge(&mut self.identity, &mut stage);
+        judge(&mut self.identity, &mut stage)
     }
 
     /// docs/spec/runtime/kernel.yaml, Driven
@@ -501,25 +491,18 @@ impl Core {
     pub(super) fn admit(&mut self, step: &storage::Step<'_>) -> Result<(), StorageError> {
         let installed = self.handlers.is_some();
         let before = self.calls.moves();
-        let mut stage = stage(
-            (&self.store, &mut self.broken),
-            &mut self.client,
-            &mut self.calls,
-            &mut self.outbox,
-            &mut self.watches,
-            &self.tally,
-        );
-        let admitted = self
-            .identity
-            .sync(false, step, &mut stage)
-            .and_then(|()| {
-                if installed {
-                    self.identity.progress(step, &mut stage)
-                } else {
-                    Ok(())
-                }
-            })
-            .and_then(|()| self.identity.settle(step, &mut stage));
+        let admitted = self.judged(|identity, stage| {
+            identity
+                .sync(false, step, stage)
+                .and_then(|()| {
+                    if installed {
+                        identity.progress(step, stage)
+                    } else {
+                        Ok(())
+                    }
+                })
+                .and_then(|()| identity.settle(step, stage))
+        });
         self.entered(before);
         admitted
     }
