@@ -255,12 +255,15 @@ of a generation keeps (a queued push's envelope, the accepted row a pending writ
 which a migration carries from its source generation's records.
 
 - a queued push's records: `[Origin][generation][identity][push][mutation id][kind]` → flags and
-  payload;
+  payload, among them the rooms the push framed;
+- a queued push's frames in one room: `[Origin][generation][identity][frames][room][mutation id]`
+  → flags and that room's frames;
 - every other record: `[Origin][generation][identity][kind][record key]` → flags and payload;
 
 A push's records follow its mutation id in the key, so a queue walk reads all of one push's records
-as one range; every other record's kind follows its identity, so the records of one such kind are
-one range per identity.
+as one range, and the frames of each room they name by a point read; a push's frames follow their
+room, so a room's restore reads only its own frames as one range; every other record's kind follows
+its identity, so the records of one such kind are one range per identity.
 
 ## RefsKeys
 
