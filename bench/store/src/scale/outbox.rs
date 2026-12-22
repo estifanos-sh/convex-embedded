@@ -113,10 +113,10 @@ use super::store::{
     filed as probe_filed, foreign as probe_foreign, overtaken as probe_overtaken,
     parked as probe_parked, reforwarded as probe_reforwarded, regated as probe_regated,
     relocated as probe_relocated, retyping as probe_retyping, revived as probe_revived,
-    rotated as probe_rotated, rotted as probe_rotted, scheduled as probe_scheduled,
-    stranded as probe_stranded, uncarried as probe_uncarried, unheaded as probe_unheaded,
-    unkept as probe_unkept, unpaid as probe_unpaid, unwritten as probe_unwritten,
-    wiped as probe_wiped,
+    rotated as probe_rotated, rotted as probe_rotted, runtimes as probe_runtimes,
+    scheduled as probe_scheduled, stranded as probe_stranded, uncarried as probe_uncarried,
+    unheaded as probe_unheaded, unkept as probe_unkept, unpaid as probe_unpaid,
+    unwritten as probe_unwritten, wiped as probe_wiped,
 };
 
 /// docs/spec/sync/pages.yaml, Rejected
@@ -1805,6 +1805,13 @@ fn placed(n: usize) -> Result<bool, String> {
         n as u64,
         probe_regated(&dir, n).map_err(fail)?,
         probe_regated(&dir, 10 * n).map_err(fail)?,
+    ) & super::none(
+        "F71",
+        "outbox pushes queued under a runtime, rotated to another, drained, then queued again: pushes under a runtime other than their commit's",
+        "pushes",
+        n as u64,
+        probe_runtimes(&dir, n).map_err(fail)?,
+        probe_runtimes(&dir, 10 * n).map_err(fail)?,
     ))
 }
 

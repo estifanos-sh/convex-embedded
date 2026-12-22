@@ -12,7 +12,7 @@ use value::Object;
 use super::{DRAFTS, NOTES, keeper, keeping, note, notes, number, settle, stage};
 
 pub fn put(store: &EmbeddedStore, mutation: &str, at: usize) -> Result<i64, StorageError> {
-    put_effects(store, mutation, at, RunEffects::default())
+    put_effects(store, mutation, at, (RunEffects::default(), "0"))
 }
 
 /// [`put`], its run's effects `effects`.
@@ -20,7 +20,7 @@ fn put_effects(
     store: &EmbeddedStore,
     mutation: &str,
     at: usize,
-    effects: RunEffects,
+    (effects, schema): (RunEffects, &str),
 ) -> Result<i64, StorageError> {
     store.run().start(RunStart {
         device: false,
@@ -30,7 +30,7 @@ fn put_effects(
             mutation_id: mutation.to_owned(),
             function: "notes:put".to_owned(),
             id_paths: Vec::new(),
-            schema_hash: "0".repeat(64),
+            schema_hash: schema.repeat(64),
             module_graph_hash: "0".repeat(64),
             handed: None,
             declared: Vec::new(),
@@ -94,7 +94,7 @@ pub fn scheduled(dir: &Path, n: usize, ended: Ended) -> Result<u64, StorageError
             },
             ..RunEffects::default()
         };
-        put_effects(&store, &format!("scheduling{at}"), at, effects)?;
+        put_effects(&store, &format!("scheduling{at}"), at, (effects, "0"))?;
     }
     for at in 0..n {
         match ended {
@@ -185,6 +185,49 @@ pub fn regated(dir: &Path, n: usize) -> Result<u64, StorageError> {
         .count() as u64)
 }
 
+/// docs/spec/storage/outbox.md, Base: `n` queued mutations under one runtime, `n` more under a
+/// second, all applied so the queue drains, then one under each, second first. The pushes whose
+/// runtime or place in the runtimes record differs from the record the commits wrote, a push that
+/// cannot be read counted.
+pub fn runtimes(dir: &Path, n: usize) -> Result<u64, StorageError> {
+    let (_, store, mut seqs) = unanswered(dir, &format!("scale-runtimes-{n}"), n)?;
+    let mut expected: Vec<(String, &str, u32)> =
+        (0..n).map(|at| (format!("held{at}"), "0", 0)).collect();
+    for at in n..2 * n {
+        let mutation = format!("held{at}");
+        seqs.push(put_effects(
+            &store,
+            &mutation,
+            at,
+            (RunEffects::default(), "1"),
+        )?);
+        expected.push((mutation, "1", 1));
+    }
+    let mut wrong = 0;
+    for (at, seq) in seqs.iter().enumerate() {
+        let (mutation, schema, runtime_at) = &expected[at];
+        wrong += u64::from(!runs(&store, mutation, schema, *runtime_at));
+        applied(&store, mutation, *seq)?;
+    }
+    for (at, (schema, runtime_at)) in [("1", 0), ("0", 1)].into_iter().enumerate() {
+        let mutation = format!("drained{at}");
+        put_effects(&store, &mutation, at, (RunEffects::default(), schema))?;
+        wrong += u64::from(!runs(&store, &mutation, schema, runtime_at));
+    }
+    store.close()?;
+    Ok(wrong)
+}
+
+/// Whether the queued push `mutation` reads back under runtime `schema`, at `runtime_at` in the
+/// runtimes record (docs/spec/storage/outbox.md, Base).
+fn runs(store: &EmbeddedStore, mutation: &str, schema: &str, runtime_at: u32) -> bool {
+    store.remote().envelope().push(mutation).is_ok_and(|push| {
+        push.is_some_and(|push| {
+            push.runtime.schema_hash == schema.repeat(64) && push.runtime_at == runtime_at
+        })
+    })
+}
+
 /// docs/spec/storage/outbox.md, Named: `n` queued mutations, then one the
 /// deployment decides waiting at its barrier behind them, then a rotation to a fresh writer; the
 /// store emptied. The places its replay differs from the queued calls, then the waiting one.
@@ -246,7 +289,12 @@ pub fn expired(dir: &Path, n: usize, applied: Option<bool>) -> Result<u64, Stora
             )],
             ..RunEffects::default()
         };
-        seqs.push(put_effects(&store, &format!("expiring{at}"), at, effects)?);
+        seqs.push(put_effects(
+            &store,
+            &format!("expiring{at}"),
+            at,
+            (effects, "0"),
+        )?);
     }
     for at in 0..n {
         store.schedule().cancel(&job(at), 2, false)?;
@@ -353,7 +401,7 @@ pub fn expired_rot(dir: &Path, n: usize) -> Result<u64, StorageError> {
             )],
             ..RunEffects::default()
         };
-        put_effects(&store, &format!("expiring{at}"), at, effects)?;
+        put_effects(&store, &format!("expiring{at}"), at, (effects, "0"))?;
     }
     let now = crate::fixture::inputs::Inputs::open(&path)?.now.now_ms();
     for at in 0..n {
