@@ -39,6 +39,27 @@ const COMPONENT = new Set([
     .map((file) => `component/${file.slice(0, -".ts".length).split(sep).join("/")}`),
 ]);
 
+/**
+ * The component's modules a builder registers a function in that `COMPONENT` misses: `server.ts`
+ * exports its builders as its only values, so a module importing a value from it registers one.
+ */
+const unshipped = readdirSync(component, { recursive: true, encoding: "utf8" }).filter(
+  (file) =>
+    file.endsWith(".ts") &&
+    !COMPONENT.has(`component/${file.slice(0, -".ts".length).split(sep).join("/")}`) &&
+    [
+      ...readFileSync(new URL(file, component), "utf8").matchAll(
+        /^import \{([^}]*)\} from "(?:\.\.?\/)+server";/gm,
+      ),
+    ].some(([, names = ""]) =>
+      names.split(",").some((name) => name.trim() !== "" && !name.trim().startsWith("type ")),
+    ),
+);
+if (unshipped.length > 0)
+  throw new TypeError(
+    `component modules a builder registers functions in are not shipped: ${unshipped.join(", ")}`,
+  );
+
 const entry = {
   bundler: "src/bundler.ts",
   "browser-embedded": "src/browser/embedded.ts",
