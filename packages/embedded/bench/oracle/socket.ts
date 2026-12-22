@@ -934,6 +934,17 @@ class Socket {
     return [];
   }
 
+  /** Moves every admission to another identity, as one whose replica ids collided with or were
+   * forged by another account would read (docs/spec/storage/outbox.md, Named). */
+  async foreign(): Promise<string[]> {
+    const admissions = this.#store.docs("admissions");
+    await this.#store.write(async (ctx) => {
+      for (const { _id } of admissions)
+        await ctx.db.patch("admissions", _id, { identity: "ik_foreign" });
+    });
+    return [];
+  }
+
   /** Fails every later mutation of `path` untyped, and every pushed record of it but its stub,
    * which runs no handler, or every pull of that kind, or none once `path` is absent. */
   fail(path: string | undefined): string[] {
@@ -1293,6 +1304,10 @@ for await (const line of createInterface({ input: process.stdin })) {
   }
   if (Reflect.get(Object(asked), "restore") === true) {
     process.stdout.write(`${JSON.stringify({ frames: await socket.restore() })}\n`);
+    continue;
+  }
+  if (Reflect.get(Object(asked), "foreign") === true) {
+    process.stdout.write(`${JSON.stringify({ frames: await socket.foreign() })}\n`);
     continue;
   }
   if (Reflect.get(Object(asked), "rotate") === true) {

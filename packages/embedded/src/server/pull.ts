@@ -211,7 +211,13 @@ const pullReturnsValidator = () =>
     v.object({ unlogged: v.array(v.number()) }),
     /** {@link Named} */
     v.object({
-      admitted: v.array(v.union(v.null(), v.object({ key: v.union(v.null(), v.string()) }))),
+      admitted: v.array(
+        v.union(
+          v.null(),
+          v.object({ key: v.union(v.null(), v.string()) }),
+          v.object({ other: v.literal(true) }),
+        ),
+      ),
     }),
     /** {@link Tail} */
     v.object({ tails: tailsValidator() }),

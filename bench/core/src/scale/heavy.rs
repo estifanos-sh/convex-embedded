@@ -445,6 +445,11 @@ impl Socket {
             .map(drop)
     }
 
+    /// Moves every admission to another identity.
+    pub(super) fn foreign(&mut self) -> Result<(), String> {
+        self.exchange(r#"{"foreign":true}"#).map(drop)
+    }
+
     /// Moves the stamp's contract to one no device holds, so the next round trip begins a reset.
     pub(super) fn rotate(&mut self) -> Result<(), String> {
         self.exchange(r#"{"rotate":true}"#).map(drop)

@@ -2165,7 +2165,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         "query",
         "internal",
         { identity?: string; replicas: Array<string> },
-        Array<null | { key: null | string }>,
+        Array<null | { key: null | string } | { other: true }>,
         Name
       >;
     };

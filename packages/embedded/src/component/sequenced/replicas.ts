@@ -567,14 +567,20 @@ export class Replicas {
     db: QueryCtx["db"],
     identity: string | undefined,
     replicas: readonly string[],
-  ): Promise<Array<{ key: string | null } | null>> {
-    const out: Array<{ key: string | null } | null> = [];
+  ): Promise<Array<{ key: string | null } | { other: true } | null>> {
+    const out: Array<{ key: string | null } | { other: true } | null> = [];
     for (const replica of replicas) {
       const row = await db
         .query("admissions")
         .withIndex("by_replica", (q) => q.eq("replica", replica))
         .first();
-      out.push(row === null || row.identity !== identity ? null : { key: row.key ?? null });
+      out.push(
+        row === null
+          ? null
+          : row.identity !== identity
+            ? { other: true }
+            : { key: row.key ?? null },
+      );
     }
     return out;
   }

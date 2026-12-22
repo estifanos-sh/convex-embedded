@@ -669,7 +669,11 @@ impl Txn<'_> {
         // docs/spec/storage/outbox.md, Claim, Reconcile
         let (writer, counter, first) = match claim {
             Some(claim) => (
-                self.replica_keyed(claim.writer)?.writer(),
+                crate::Replica {
+                    id: claim.writer,
+                    key: claim.key,
+                }
+                .writer(),
                 claim.counter,
                 u64::try_from(claim.clock).map_err(|_| unclaimed())?,
             ),

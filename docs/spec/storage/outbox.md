@@ -64,8 +64,9 @@ its claim (Claim). A call the deployment decides is one of no inserts and no ima
 ## Claim
 
 A call its device ran keeps the record its commit minted for it as the deployment files it: the
-replica's root, the writer, the counter, and the clock and count of the ids it minted, its seed
-being its mutation id (sync/push.yaml, Sent).
+replica's root, the writer and the key it derives under (fields/ids.yaml, Owner), the counter, and
+the clock and count of the ids it minted, its seed being its mutation id (sync/push.yaml, Sent), so
+a store emptied replays it under the writer its ids were minted under.
 Its commit lays them in the call, for the record's writer and counter are fixed when it is minted
 (sync/reclaim.yaml, Fresh), and a rotation that moves the record to a fresh writer (sync/reclaim.yaml,
 Rotate) settles the call and lays it again whole, its images as their values and its claim the
@@ -116,7 +117,7 @@ store leaves them.
 
 ## Version
 
-This version writes and reads format 20 alone (the formats of betas before it are not read: Frozen): big-endian
+This version writes and reads format 21 alone (the formats of betas before it are not read: Frozen): big-endian
 integers, checksums the low 32 bits of XXH64 seed 0. A file of calls is an 88-byte header at byte 0,
 the same header again at byte 16384, zeros between, then frames from byte 16472; a kept file is
 frames alone, read through the kept index of a file of calls (Shelved). The copy is what orders the
@@ -126,7 +127,7 @@ the flash or of a 16 KiB kernel's cache holds both.
 | Bytes | Header field                                                                                                          |
 | ----- | --------------------------------------------------------------------------------------------------------------------- |
 | 0–7   | `CEOUTBOX`                                                                                                            |
-| 8     | the format, `0x14`                                                                                                    |
+| 8     | the format, `0x15`                                                                                                    |
 | 9     | `0x01` when the other file of calls is left (Left), `0x00` otherwise                                                  |
 | 10    | `0x01` when the outbox was shut (closed with its last sync landed), `0x00` otherwise                                  |
 | 11    | zero                                                                                                                  |
@@ -141,11 +142,11 @@ the flash or of a 16 KiB kernel's cache holds both.
 
 Each payload is sealed (Frame), so no two lays of one epoch mix and the region's checksum confirms
 no guess of a payload without the key. A header copy is valid when its magic and the checksum of
-its bytes 0–31 hold, and holds when it is valid and its byte 8 is `0x14` and its tag holds. A file
-of calls is of another format when a copy of its header is valid and its byte 8 is not `0x14`,
+its bytes 0–31 hold, and holds when it is valid and its byte 8 is `0x15` and its tag holds. A file
+of calls is of another format when a copy of its header is valid and its byte 8 is not `0x15`,
 whatever the other copy holds: copies that disagree on the format are never read as the one either
 names, and this version reads none of such a file (Frozen).
-This section, Frame, Records and Items are format 20's whole layout. The kept file a header names,
+This section, Frame, Records and Items are format 21's whole layout. The kept file a header names,
 a kept index's counts of the items a copy and the moves since it laid and of the partitions cleared
 since, a `cleared` item, and a chunk sealed apart from an item (Kept, Compact) are not laid out yet:
 no version writes them, and each is laid out here, as a new format, once the code writing it lands.
@@ -211,7 +212,8 @@ so a replay hands the deployment the envelopes its device sealed and never the r
 upload URLs it minted, then its scheduled jobs, a count, then each one's id, its kind (`0` for a
 mutation, `1` for an action), its function's path, its arguments as a value, and its due and creation
 times, each a zigzag varint; then its outcome, one tag: `0` for a call its device ran, or `1` for one whose receipt it keeps,
-each followed by its claim (Claim), the root's 16 bytes, the writer's 16 bytes, the counter, and
+each followed by its claim (Claim), the root's 16 bytes, the writer's 16 bytes, its key as an
+option of 32 bytes, the counter, and
 the clock and the minted count, each a zigzag varint, and
 `1` then by the receipt's client, its mutation id and its result as a value (Call), for a call the deployment decides `2` with the 16
 bytes of its replica, or `3` with them and its receipt's mutation id and client (Forwarded), and
@@ -811,8 +813,8 @@ across the gap its writer's settled counters leave (mutations/admission.yaml, Re
 would have read the one the store lost (runtime/tabs.yaml, Suspended); a call the deployment answered
 before the store was emptied is not live, and its receipt went with the store.
 
-A carry whose calls claim or forward under a replica id the store neither writes under, retired
-nor holds the deployment's name of waits for that name before it replays any call (Named), and
+A carry whose calls forward under a replica id the store neither writes under, retired nor holds
+the deployment's name of waits for that name before it replays any call (Named), and
 no later call or hosted send passes it: a store emptied offline runs no mutation until it first
 reaches the deployment, and that answer ends the wait.
 
@@ -836,22 +838,23 @@ placed against the complete queue.
 ## Named
 
 A replica's id alone does not give its writer, which derives under its device's key
-(fields/ids.yaml, Owner), and an emptied store no longer holds the key its calls ran under. So the
-deployment records on each admission the replica id and key it admitted, and a carry asks it, by
-`embedded:pull`'s `admitted`, the name each unheld id was admitted under within the caller's
-identity. The store files each answer on its replica record, durably, and every frame naming that
-id reads it there: a claim replays under exactly that name, and a forward names it, so the
-deployment answers both from the receipt it filed (Twice). An id the deployment never admitted
-had nothing land under it, so no receipt waits: its claimed call replays under its claim (Replay)
-and a forward under the store's own replica, and the forward's frame takes that name in the step
-that sends it, so a store emptied again sends it under the name it ran under. That frame settles
+(fields/ids.yaml, Owner), and an emptied store no longer holds the key its calls ran under. A
+claim carries its key (Claim); a forward names only its replica. So the deployment records on each
+admission the replica id and key it admitted, and a carry asks it, by `embedded:pull`'s
+`admitted`, the name each unheld forwarded id was admitted under within the caller's identity. The
+store files each answer on its replica record, durably, and every forward naming that id reads it
+there, so the deployment answers it from the receipt it filed (Twice). An id the deployment never
+admitted had nothing land under it, so no receipt waits: its forward goes under the store's own
+replica, and the forward's frame takes that name in the step that sends it, so a store emptied
+again sends it under the name it ran under. That frame settles
 the call and lays it again under its id, and a call so laid whose outcome still names a writer or
 replica keeps its place among the calls, in the index an append builds, an open scans and a
 compaction copies, so it replays and reaches its barrier before every call made after it
 (Reconcile); a waiting call that runs goes after them (Parked). The carry asks once the identity's holder stands,
 which a wait for a name never holds back (runtime/kernel.yaml, Supervised). An answer the deployment
-fails, or one naming no admission for each id it was asked, ends replication
-`EMBEDDED_REPLICATION`, for no call can replay under a name the store cannot learn.
+fails, one naming no admission for each id it was asked, or one naming an id another identity was
+admitted under, which is never named again (principles.yaml, Authorization), ends replication
+`EMBEDDED_REPLICATION`, for no call can go under a name the store cannot learn.
 
 ## Replay
 

@@ -30,7 +30,7 @@ use crate::push::Image;
 use crate::types::SealedImage;
 
 /// docs/spec/storage/outbox.md, Version
-const VERSION: u8 = 20;
+const VERSION: u8 = 21;
 /// docs/spec/storage/outbox.md, Records
 const SETTLED: u8 = 3;
 const SETTLED_TEXT: usize = "{\"settled\":[]}".len();
@@ -6312,6 +6312,8 @@ pub enum Outcome {
 pub struct Claim {
     pub root: [u8; 16],
     pub writer: [u8; 16],
+    /// docs/spec/fields/ids.yaml, Owner
+    pub key: Option<[u8; 32]>,
     pub counter: u64,
     /// docs/spec/mutations/admission.yaml, Clock
     pub clock: i64,
@@ -6432,6 +6434,7 @@ impl Claim {
     fn write(&self, out: &mut value::Writer) {
         out.raw(&self.root);
         out.raw(&self.writer);
+        out.option(self.key.as_ref(), &mut |out, key| out.raw(key));
         out.u64(self.counter);
         out.i64(self.clock);
         out.i64(self.minted);
@@ -6441,6 +6444,7 @@ impl Claim {
         Ok(Self {
             root: input.array()?,
             writer: input.array()?,
+            key: input.option(&mut |input| input.array())?,
             counter: input.u64()?,
             clock: input.i64()?,
             minted: input.i64()?,

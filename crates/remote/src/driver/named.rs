@@ -74,17 +74,18 @@ impl Names {
         let FunctionResult::Value(answer) = result else {
             return Err(function_result_error(ADMITTED, result));
         };
-        let named: Option<Vec<Admitted>> = Spans::open(answer.bytes(), "admitted answer")
+        let named: Option<Vec<Option<Admitted>>> = Spans::open(answer.bytes(), "admitted answer")
             .ok()
             .and_then(|spans| spans.array("admitted").ok())
             .and_then(|each| {
                 each.map(|each| match Value::decode(each).ok()? {
-                    Value::Null => Some(Admitted::Never),
+                    Value::Null => Some(Some(Admitted::Never)),
+                    Value::Object(admitted) if admitted.get("other").is_some() => Some(None),
                     Value::Object(admitted) => match admitted.get("key")? {
-                        Value::Null => Some(Admitted::Under(None)),
+                        Value::Null => Some(Some(Admitted::Under(None))),
                         Value::String(key) => value::Hex::decode(key)
                             .and_then(|key| <[u8; 32]>::try_from(key).ok())
-                            .map(|key| Admitted::Under(Some(key))),
+                            .map(|key| Some(Admitted::Under(Some(key)))),
                         _ => None,
                     },
                     _ => None,
@@ -93,7 +94,14 @@ impl Names {
             });
         match named {
             Some(named) if named.len() == asked.len() => {
-                Ok(Some(asked.iter().copied().zip(named).collect()))
+                let named: Option<Vec<Admitted>> = named.into_iter().collect();
+                named
+                    .map(|named| Some(asked.iter().copied().zip(named).collect()))
+                    .ok_or_else(|| {
+                        RemoteError::protocol(
+                            "an admitted answer names a replica another identity was admitted under",
+                        )
+                    })
             }
             _ => Err(RemoteError::protocol(
                 "an admitted answer names no admission for each replica it was asked",

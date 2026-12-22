@@ -58,7 +58,13 @@ export const admitted = query({
     return { identity: v.optional(v.string()), replicas: v.array(v.string()) };
   },
   get returns() {
-    return v.array(v.union(v.null(), v.object({ key: v.union(v.null(), v.string()) })));
+    return v.array(
+      v.union(
+        v.null(),
+        v.object({ key: v.union(v.null(), v.string()) }),
+        v.object({ other: v.literal(true) }),
+      ),
+    );
   },
   handler: async (ctx, { identity, replicas }) =>
     await Replicas.admitted(ctx.db, identity, replicas),

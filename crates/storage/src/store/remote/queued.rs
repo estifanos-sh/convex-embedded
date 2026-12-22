@@ -191,9 +191,11 @@ impl Txn<'_> {
     ) -> Result<crate::outbox::Frame, StorageError> {
         let args = self.hosted_value(&push.args)?;
         let replica = self.replica_record()?;
+        let writer = replica.writer_of(push.commit_seq);
         let claim = crate::outbox::Claim {
             root: replica.root,
-            writer: replica.writer_of(push.commit_seq).id,
+            writer: writer.id,
+            key: writer.key,
             counter: push.counter,
             clock: push.clock,
             minted: push.minted,
@@ -213,11 +215,12 @@ impl Txn<'_> {
             ),
             crate::types::CommitMutation::None => crate::outbox::Outcome::Run(claim),
         };
-        let minted: super::super::FxHashSet<(&str, &str)> = push
+        let inserts: Vec<(&str, &str)> = push
             .inserts
             .iter()
             .map(|insert| (insert.table.as_str(), insert.local_id.as_str()))
             .collect();
+        let minted: super::super::FxHashSet<(&str, &str)> = inserts.iter().copied().collect();
         let mut images = Vec::with_capacity(push.after_images.len());
         let mut patches = Vec::new();
         let mut placed: super::super::FxHashMap<(&str, &str), usize> =
@@ -272,11 +275,6 @@ impl Txn<'_> {
             images.push(std::borrow::Cow::Owned(image));
         }
         let sealed = laid(sealed, &placed);
-        let inserts: Vec<(&str, &str)> = push
-            .inserts
-            .iter()
-            .map(|insert| (insert.table.as_str(), insert.local_id.as_str()))
-            .collect();
         Ok(crate::outbox::Frame::patched(
             push.mutation_id.clone(),
             self.identity_key.read().as_ref().to_owned(),

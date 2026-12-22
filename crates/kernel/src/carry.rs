@@ -791,11 +791,11 @@ fn named(requeued: &Requeued) -> Vec<[u8; 16]> {
         .iter()
         .chain(requeued.waiting.iter().map(|(call, _, _)| call))
         .filter_map(|call| match &call.outcome {
-            storage::Outcome::Run(claim) | storage::Outcome::Answered(_, claim) => {
-                Some(claim.writer)
-            }
             storage::Outcome::Forwarded(forward) => Some(forward.replica),
-            storage::Outcome::Parked(_) | storage::Outcome::Gated { .. } => None,
+            storage::Outcome::Run(_)
+            | storage::Outcome::Answered(..)
+            | storage::Outcome::Parked(_)
+            | storage::Outcome::Gated { .. } => None,
         })
         .collect()
 }

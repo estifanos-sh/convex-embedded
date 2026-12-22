@@ -553,7 +553,8 @@ impl EmbeddedStore {
                 &crate::outbox::Allocated::default(),
                 &crate::outbox::Outcome::Run(crate::outbox::Claim {
                     root: txn.replica_root()?,
-                    writer: txn.replica_id()?,
+                    writer: txn.replica_own()?.id,
+                    key: txn.replica_own()?.key,
                     counter: 0,
                     clock: 1,
                     minted: 0,

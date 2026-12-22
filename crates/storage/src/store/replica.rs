@@ -271,6 +271,7 @@ impl Txn<'_> {
                     let claim = crate::outbox::Claim {
                         root: replica.root,
                         writer: id,
+                        key,
                         counter: push.counter,
                         clock: push.clock,
                         minted: push.minted,
@@ -328,20 +329,13 @@ impl Txn<'_> {
             Some(last) if last.id == claim.writer => last.through = commit_seq,
             _ => {
                 let fields = self.fields_replica()?;
-                let key = Self::replica_held(&replica, claim.writer).map_or_else(
-                    || match Self::replica_admission(&replica, claim.writer) {
-                        Some(Admitted::Under(key)) => key,
-                        Some(Admitted::Never) | None => None,
-                    },
-                    |held| held.key,
-                );
                 replica.retired.push(Retired {
                     id: claim.writer,
                     through: commit_seq,
                     sealed: false,
                     draw: fields.draw,
                     from: fields.base - fields.drawn,
-                    key,
+                    key: claim.key,
                 });
             }
         }
