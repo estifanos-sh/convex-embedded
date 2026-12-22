@@ -2363,6 +2363,44 @@ export class Replay {
     });
   }
 
+  /** docs/spec/sync/pages.yaml, Caller, Chunked: an open of `knowing`, whose nested calls alone read
+   * the caller's identity, says so and seals it: its set answers that caller and no other. */
+  async knowing(): Promise<Failure[]> {
+    return await this.#judged(async () => {
+      await this.#registry.mutation(App.PUSH, {
+        request: { kind: "reset", contract: CURRENT_WIRE_CONTRACT_ID },
+      });
+      const path = `${Transport.READS}/notes:knowing`;
+      const as = (subject: string) => {
+        this.#registry.identity = {
+          tokenIdentifier: `oracle|${subject}`,
+          subject,
+          issuer: "oracle",
+        };
+      };
+      for (const over of [false, true])
+        for (const thrown of [false, true]) {
+          as("alice");
+          const args = {
+            [Transport.READ]: { kind: "open" },
+            [Transport.ARGS]: { thrown, over, size: LIMITS.functionResultBytes / 2 },
+          };
+          const open = Registry.value(await this.#registry.query(path, args));
+          const drawn = valueField(open, "drawn") ?? null;
+          const own = await this.#chunk(path, args, drawn);
+          as("bob");
+          const other = await this.#chunk(path, args, drawn);
+          const answered = [valueField(drawn, "caller"), own, other];
+          const expect = [true, "answered", "EMBEDDED_INVALID_ARGUMENT"];
+          if (JSON.stringify(answered) !== JSON.stringify(expect))
+            this.#red(
+              "refused",
+              `knowing's open, its nested call ${over ? "two deep" : "one deep"} reading the caller's identity and ${thrown ? "throwing" : "answering nothing"}, sealed its caller, answered its own chunk 1 and another caller's as ${JSON.stringify(answered)}, not ${JSON.stringify(expect)}`,
+            );
+        }
+    });
+  }
+
   /** docs/spec/sync/pages.yaml, Chunked: the chunks of an open of `padded` over `rows` rows, padded
    * so its value sits just within Convex's return limit, or why it did not land whole. */
   async chunked(rows: number): Promise<number | Failure> {

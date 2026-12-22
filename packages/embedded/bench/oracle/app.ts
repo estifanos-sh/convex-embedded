@@ -279,6 +279,9 @@ const NAMES = [
   "gauged",
   "staler",
   "staled",
+  "known",
+  "knownOver",
+  "knowing",
   "draw",
   "brims",
   "zeros",
@@ -403,6 +406,9 @@ const QUERIES: ReadonlySet<string> = new Set([
   "drawings",
   "copied",
   "gauged",
+  "known",
+  "knownOver",
+  "knowing",
   "draw",
   "brims",
   "zeros",
@@ -470,6 +476,8 @@ const nothing = makeFunctionReference<"query", Record<string, never>, number>("n
 const several = makeFunctionReference<"query", { s?: string }, number>("notes:several");
 const gauged = makeFunctionReference<"query", { id: string }, number[]>("notes:gauged");
 const staler = makeFunctionReference<"mutation", { id: string }, number[]>("notes:staler");
+const known = makeFunctionReference<"query", { thrown: boolean }, null>("notes:known");
+const knownOver = makeFunctionReference<"query", { thrown: boolean }, null>("notes:knownOver");
 const idle = makeFunctionReference<"mutation", Record<string, never>, number>("notes:idle");
 const thrown = makeFunctionReference<"query", Record<string, Value>, unknown>("notes:thrown");
 const stamp = makeFunctionReference<"mutation", { key: string }, null>("notes:stamp");
@@ -1399,6 +1407,30 @@ const notes = {
         label: JSON.stringify([used + remaining, own, spent, chunked]),
       });
       return null;
+    },
+  }),
+  /** docs/spec/sync/pages.yaml, Caller: reads the caller's identity and answers nothing of it, or
+   * throws. */
+  known: replicated.query({
+    args: { thrown: v.boolean() },
+    handler: async (ctx, { thrown }) => {
+      await ctx.auth.getUserIdentity();
+      if (thrown) throw new ConvexError("known");
+      return null;
+    },
+  }),
+  /** docs/spec/sync/pages.yaml, Caller: `known`, called. */
+  knownOver: replicated.query({
+    args: { thrown: v.boolean() },
+    handler: async (ctx, args) => await ctx.runQuery(known, args),
+  }),
+  /** docs/spec/sync/pages.yaml, Caller, Chunked: `size` quotes, past a `known` or, `over` it, a
+   * `knownOver` whose answer it drops and whose throw it catches. */
+  knowing: replicated.query({
+    args: { thrown: v.boolean(), over: v.boolean(), size: v.number() },
+    handler: async (ctx, { thrown, over, size }) => {
+      await ctx.runQuery(over ? knownOver : known, { thrown }).catch(() => null);
+      return '"'.repeat(size);
     },
   }),
   /** docs/spec/sync/pages.yaml, Nested: a `Math.random` draw. */
