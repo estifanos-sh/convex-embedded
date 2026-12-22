@@ -7,7 +7,8 @@ import type { Kind } from "../sequence/schema";
 import { HeldKind } from "./held";
 import { Veiled } from "./veiled";
 import type { Installation } from "./installation";
-import { entryOf, valueOf } from "./settles";
+import { Embedded } from "../schema/embedded";
+import { valueOf } from "./settles";
 import type { Hosted } from "../../../../docs/spec/fields/log.yaml";
 
 /** {@link Hosted} */
@@ -27,8 +28,9 @@ export class Views {
       this.#held.set(table, held);
     }
     const out = new Map<string, Kind>();
+    const embedded = Embedded.decode(row);
     for (const { name, kind } of held)
-      if (Veiled.decode(row[name]) === undefined && entryOf(row, name) === undefined)
+      if (Veiled.decode(row[name]) === undefined && embedded.version(name) === undefined)
         out.set(name, kind);
     return out;
   }

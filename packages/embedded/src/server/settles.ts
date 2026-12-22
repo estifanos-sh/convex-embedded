@@ -110,11 +110,7 @@ export class Settles {
 
 /** {@link Versioned} */
 export function entryOf(row: GenericDocument | null, name: string): Version | undefined {
-  const entry: unknown = Embedded.decode(row).versions[name];
-  if (typeof entry !== "object" || entry === null) return undefined;
-  const counter: unknown = Reflect.get(entry, "counter");
-  const nonce: unknown = Reflect.get(entry, "nonce");
-  return typeof counter === "number" && typeof nonce === "string" ? { counter, nonce } : undefined;
+  return Embedded.decode(row).version(name);
 }
 
 export function valueOf(row: GenericDocument | null, name: string, kind: Kind): Value {

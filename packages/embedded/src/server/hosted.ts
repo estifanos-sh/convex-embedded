@@ -210,6 +210,7 @@ export class ProjectedQuery implements HostedQuery {
 
   async *[Symbol.asyncIterator](): AsyncIterator<GenericDocument> {
     const rows = this.target.inner[Symbol.asyncIterator]();
+    const met = this.#met;
     let open = true;
     try {
       for (;;) {
@@ -217,7 +218,7 @@ export class ProjectedQuery implements HostedQuery {
         const step = await this.capture.turn.after(() => rows.next());
         if (step.done === true) return;
         open = true;
-        const projected = await this.capture.project(this.table, step.value, this.#met);
+        const projected = await this.capture.project(this.table, step.value, met);
         if (projected !== null) yield projected;
       }
     } finally {

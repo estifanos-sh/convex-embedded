@@ -1,6 +1,6 @@
 import { type Infer, v, type Value as ConvexValue } from "convex/values";
 
-import { versionValidator } from "../component/chunked/version";
+import { type Version, versionValidator } from "../component/chunked/version";
 import { Reader } from "../lib/reader";
 import { record } from "../lib/record";
 import { decodeValue } from "../runtime/context/values";
@@ -90,6 +90,16 @@ export class Embedded {
       typeof lineage === "string" ? lineage : undefined,
       refs,
     );
+  }
+
+  version(name: string): Version | undefined {
+    const entry: unknown = this.versions[name];
+    if (typeof entry !== "object" || entry === null) return undefined;
+    const counter: unknown = Reflect.get(entry, "counter");
+    const nonce: unknown = Reflect.get(entry, "nonce");
+    return typeof counter === "number" && typeof nonce === "string"
+      ? { counter, nonce }
+      : undefined;
   }
 
   /** {@link Ranked} */
