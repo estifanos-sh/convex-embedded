@@ -113,7 +113,6 @@ impl Core {
         let refused = (!self.is_open()).then(|| crate::failed(&self.refused().into()));
         let (served, waiters) = self.calls.serve(
             refused.as_ref(),
-            &self.identity.named(),
             (&self.store, &mut self.broken),
             &mut self.outbox,
         );
