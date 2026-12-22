@@ -278,11 +278,33 @@ Unreturned:
     and its result's part answers one bit of them. The page's read names the digest, under the
     domain `remote/unreturned`, of the sorted set of the `table|id` texts of the hosted rows the
     device's latest run that read such a row read and did not return (`withheld`), absent until one
-    did, and asks again with each change of it; the part answers nothing when the run withheld no
+    did, and a fresh slot the device draws for each subscription of the read (`slot`). Each change
+    of it rides the device's next push, which records it as the slot's ask (`asks`, keyed by slot,
+    holding the root of the admission row its writer is filed under, which every rotation of its
+    replica keeps, the caller's token and digest) in the push's own transaction, and pays none where
+    its crossing filed no such row, refused its binding, or found the row retired or admitting no
+    record, whose writer no ancestry files, so that write's
+    one rerun answers it; the read takes its slot's ask over its argument where its handler read no
+    identity (Caller) or the ask's token is the caller's, and a change never subscribes the read
+    again. A push carries the asks the
+    argument room its records leave holds, and the deployment writes as many of them as its call's
+    transaction has room for, in order, and answers how many; the rest ride a later push. A slot is
+    its holder's to write: each write lands over whatever its row held, another root's included,
+    and a push is told an ask paid only for a write that landed, so a root a later holder displaced
+    reads that holder's ask, never its own. A slot a push carried or paid is released when the last watch
+    standing on it ends, its session's close among them, whether or not that push answered, and a
+    later push deletes its root's row; every slot a session draws starts with that session's own
+    prefix, and its pushes delete, in the room left, its root's rows of any other prefix until none
+    is left, so a root's rows are its live watches' and the retirement of any of its writers deletes
+    the rest. Until that push answers, the page answers `withheld` against the ask it holds, so the
+    device shows the deployment's live answers and runs nothing over the page (queries/watches.yaml,
+    Holds): after a write the device could not run (mutations/online.yaml, Deployment) or another
+    client's write changes the set, the device's next write onto that page renders only once its
+    push answers, one round trip later. The part answers nothing when the run withheld no
     row, `withheld` when the digest of the set it withheld is not the one asked, and otherwise the
     digest asked (`asked`). That bit is the one disclosure a withheld row makes: it answers whether
     the digest asked, which a device may guess, names exactly the set the run withheld, each guess
-    costing a subscription of the read, and a change to the withheld rows reaches the device only
+    costing a push, and a change to the withheld rows reaches the device only
     where it flips the bit. The deployment
     keeps what the run read in Convex's subscription of the read, which runs it again when such a
     row changes.
@@ -687,10 +709,11 @@ Priced:
     entry's static imports reach, itself among them, and the three its initialization reads
     (runtime/bundler.yaml, Counted), so 4 for an entry importing nothing, then the entry's one read
     of the stamp's row, which answers both the stamp it refuses another contract by and the keys
-    it hands (Sealed). The crossed entry imports only what it reads, so an import that grows its
+    it hands (Sealed), and for a read naming a slot, the one read of that slot's ask in the same
+    entry (Unreturned). The crossed entry imports only what it reads, so an import that grows its
     graph is a cost the read shows, and the scale bench holds a page's read to its handler's run
     beside that price.
-  from: [Reduced, Sealed, runtime/bundler.Counted, principles.Cost]
+  from: [Reduced, Sealed, Unreturned, runtime/bundler.Counted, principles.Cost]
   source:
     - name: Convex module loading
       what: >-

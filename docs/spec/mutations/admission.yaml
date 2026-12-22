@@ -235,7 +235,7 @@ Retired:
     so Convex commits a writer's acknowledgements one after another, each past the one before; a
     carried push names no `acked` and drops none, so the receipts it filed wait for its author's
     own `acked`. A writer sealed (sync/reclaim.yaml, Sealed), which no push of it follows, is acknowledged through its last admitted counter, and its receipt pages go by a collection pass, bounded a step as Collected's are (fields/log.yaml, Collected). A writer has one pass at a time: its admission row holds its collection, `idle` or `collecting`, a settle or a seal starts a pass only from `idle`, each step collects through the `acked` the row holds as the step reads it, and the step that finds nothing left sets it `idle` again, so settles that commit together start no second chain. `replicas:retire` is one fact: a retired row of the
-    replica's writer and of the key its directory row named, which replaces that row, so neither the
+    replica's writer and of the key its directory row named, which replaces that row, and its writer's admission row ending `retired` as a seal ends it `sealed`, a writer with none given one that names no root and admitted no record, so neither the
     replica nor that key lists again, under any replica, and no member wants its device again
     (sync/peers.yaml, Members); no reset clears it, as none clears the directory, and its own pushes
     stay its own. What its writer leaves goes after that fact in metered steps (sync/retention.yaml,
