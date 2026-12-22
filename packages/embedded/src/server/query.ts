@@ -143,7 +143,6 @@ export const transportResultValidator = () =>
     v.object({
       embeddedResult: v.literal("answered"),
       answered: v.optional(answeredValidator()),
-      bytes: v.optional(v.number()),
       continueCursor: v.union(v.string(), v.null()),
       isDone: v.boolean(),
       paged: v.optional(v.literal(true)),
@@ -161,16 +160,8 @@ export const transportResultValidator = () =>
     }),
   );
 
-/** docs/spec/queries/pagination.yaml, Single, Grown */
-export const paginatedValidator = () =>
-  v.object({
-    source: v.string(),
-    ids: v.array(v.string()),
-    cursor: v.string(),
-    done: v.boolean(),
-    split: v.union(v.string(), v.null()),
-    usage: v.record(v.string(), v.number()),
-  });
+/** docs/spec/queries/pagination.yaml, Single */
+export const paginatedValidator = () => v.object({ usage: v.record(v.string(), v.number()) });
 export type Paginated = Infer<ReturnType<typeof paginatedValidator>>;
 
 export function replicatedQuery<Visibility extends FunctionVisibility, Ctx>(
@@ -383,7 +374,6 @@ export async function invokeQueryCapture(
   continueCursor: string | null;
   isDone: boolean;
   refused?: Refused;
-  bytes?: number;
 }> {
   const transport: QueryTransport = {
     installation: componentIdentity(component),

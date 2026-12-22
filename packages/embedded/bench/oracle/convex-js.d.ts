@@ -8,15 +8,6 @@ declare module "convex-js/index_range" {
   export const IndexRangeBuilderImpl: { readonly new: () => Built };
 }
 
-declare module "convex-js/search_filter" {
-  interface Built {
-    search(field: string, query: string): Built;
-    eq(field: string, value: unknown): Built;
-    export(): unknown;
-  }
-  export const SearchFilterBuilderImpl: { readonly new: () => Built };
-}
-
 declare module "convex-js/filter" {
   interface Built {
     readonly _isExpression: undefined;

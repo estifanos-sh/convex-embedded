@@ -1,5 +1,6 @@
 //! docs/spec/sync/link.yaml, Driven, Chains
 
+mod chunks;
 mod client;
 mod inbound;
 #[cfg(feature = "counters")]

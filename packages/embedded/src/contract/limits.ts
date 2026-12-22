@@ -38,6 +38,8 @@ export const LIMITS_DECLARATION = {
   functionArgumentBytes: 16_777_216,
   // docs/spec/runtime/limits/transactions.yaml, Results
   functionResultBytes: 16_777_216,
+  // docs/spec/sync/pages.yaml, Chunked
+  runtimeMemoryBytes: 67_108_864,
   // docs/spec/runtime/limits/transactions.yaml, Declared
   searchResults: 1024,
   searchFilters: 8,

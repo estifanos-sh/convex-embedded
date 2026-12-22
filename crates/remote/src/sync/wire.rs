@@ -103,6 +103,10 @@ impl SerializedArgs {
         self.0.len()
     }
 
+    pub(crate) fn text(&self) -> &str {
+        &self.0
+    }
+
     pub(crate) fn write(&self, out: &mut String) {
         out.push_str(&self.0);
     }

@@ -153,7 +153,7 @@ export class Queried {
     if (typeof held === "string") return { embeddedResult: "ineligible", reason: held };
     const { ctx, name } = held;
     let { ran } = held;
-    let answered: { answered: Answered; bytes: number } | undefined;
+    let answered: Answered | undefined;
     if (ran.kind === "returned" && transport.ask !== undefined) {
       try {
         const rows = ran.capture.read(ran.value);
@@ -164,7 +164,6 @@ export class Queried {
           returned,
           ran.capture.minted,
           transport.ask,
-          ran.capture.paging,
         );
       } catch (thrown) {
         ran = {
@@ -188,7 +187,7 @@ export class Queried {
     const result = record(ran.value);
     return {
       embeddedResult: "answered",
-      ...(answered === undefined ? {} : answered),
+      ...(answered === undefined ? {} : { answered }),
       continueCursor: typeof result?.continueCursor === "string" ? result.continueCursor : null,
       isDone: result?.isDone !== false,
       ...(ran.capture.paging === undefined ? {} : { paged: true as const }),

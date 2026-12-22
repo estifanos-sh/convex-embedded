@@ -1,0 +1,49 @@
+import { v, type Infer } from "convex/values";
+
+import { Value } from "../client/value";
+import { Hasher, Hex } from "../lib/digest";
+import { Domain } from "../lib/domain";
+import { LIMITS } from "../lib/limits";
+import { DocumentSize } from "../lib/size";
+import { Writer } from "../lib/writer";
+import type { Chunked } from "../../../../docs/spec/sync/pages.yaml";
+
+/** {@link Chunked} */
+export const chunkValidator = () =>
+  v.object({ text: v.string(), chunk: v.number(), chunks: v.number(), digest: v.string() });
+export type Chunk = Infer<ReturnType<typeof chunkValidator>>;
+
+/** {@link Chunked} */
+const DIGEST = "0".repeat(64);
+
+/** {@link Chunked} */
+export class Chunks {
+  /** {@link Chunked} */
+  static encode(this: void, answer: unknown, chunk: number): Chunk {
+    const text = JSON.stringify(Value.convexJson(answer));
+    const digest = Hex.encode(new Hasher(Domain.CHUNK).fixed(Writer.utf8(text)).finish());
+    const room =
+      LIMITS.functionResultBytes -
+      DocumentSize.value({ text: "", chunk: 2 ** 31, chunks: 2 ** 31, digest: DIGEST });
+    const starts = [0];
+    let bytes = 0;
+    for (let at = 0; at < text.length;) {
+      const point = text.codePointAt(at) ?? 0;
+      const width = point < 0x80 ? 1 : point < 0x800 ? 2 : point < 0x10000 ? 3 : 4;
+      const units = point < 0x10000 ? 1 : 2;
+      if (bytes + width > room) {
+        starts.push(at);
+        bytes = 0;
+      }
+      bytes += width;
+      at += units;
+    }
+    const from = starts[chunk];
+    return {
+      text: from === undefined ? "" : text.slice(from, starts[chunk + 1] ?? text.length),
+      chunk,
+      chunks: starts.length,
+      digest,
+    };
+  }
+}

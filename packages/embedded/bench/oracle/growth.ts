@@ -67,6 +67,8 @@ export const AXES: readonly (readonly [Axis, number])[] = [
  * worth of ids at `s`. */
 const ANSWERED = 8;
 const ORDER = 200;
+/** {@link Growth.chunked}: the rows of the smaller page, past every format bound at `10x`. */
+const CHUNKED = 100;
 /** {@link Growth.units}'s roomed rows one mutation writes, at `s`. */
 const ROOMED = 100;
 /** {@link Growth.carried}'s rows, and fields of a row, one record names, at `s`. */
@@ -1058,8 +1060,8 @@ export class Growth {
    * docs/spec/runtime/limits/transactions.yaml, Query: a page read after its handler's own index
    * ranges reach `PAGE_LIMITS` answered; and Guarded: a run's every crossing of the component
    * refused typed where it cannot start ({@link Replay.spent}); and
-   * docs/spec/queries/pagination.yaml, Grown: a page whose rows outgrow the return limit while its
-   * handler's value fits split, one that returns them refused. */
+   * docs/spec/sync/pages.yaml, Chunked: a page whose answer outgrows the return limit while its
+   * handler's value fits lands whole from its chunks, one whose value does not refused. */
   static async ended(
     this: void,
     _found: (red: Red) => void,
@@ -1071,7 +1073,7 @@ export class Growth {
       return { pairs: 0, failed: 1 };
     }
     print(
-      `growth: deployment builders: convex-js's range ${builders.bounds} bounds, search ${builders.filters} filters, filter ${builders.tree} terms decoded as built`,
+      `growth: deployment builders: convex-js's range ${builders.bounds} bounds, filter ${builders.tree} terms decoded as built`,
     );
     const failure =
       (await new Replay(SEED).spent()) ??
@@ -1085,6 +1087,46 @@ export class Growth {
       `growth: RED deployment ended: ${failure.check}: ${failure.message}; replay: sweep ended`,
     );
     return { pairs: 0, failed: 1 };
+  }
+
+  /** docs/spec/sync/pages.yaml, Chunked: a page whose value sits just within Convex's return
+   * limit crosses in as many chunks at {@link CHUNKED} rows as at `10x`: its chunk count is fixed
+   * by Convex's limits, never by its rows. */
+  static async chunked(
+    this: void,
+    found: (red: Red) => void,
+    print: (line: string) => void,
+  ): Promise<{ pairs: number; failed: number }> {
+    const counts: number[] = [];
+    for (const rows of [CHUNKED, 10 * CHUNKED]) {
+      const chunks = await new Replay(SEED).chunked(rows);
+      if (typeof chunks !== "number") {
+        print(
+          `growth: RED deployment page chunks: at ${rows} rows ${chunks.check}: ${chunks.message}; replay: sweep chunked`,
+        );
+        return { pairs: 0, failed: 1 };
+      }
+      counts.push(chunks);
+    }
+    const [small = 0, big = 0] = counts;
+    const judged = new Judged([[small, 1]], [[big, 1]]);
+    print(
+      `growth: deployment page chunks ${CHUNKED} -> ${10 * CHUNKED} rows: ${small} -> ${big} chunks (${judged.growth.toFixed(2)}x)`,
+    );
+    if (judged.growth > 1)
+      found({
+        side: "deployment",
+        kind: "list",
+        axis: "rows",
+        op: "open",
+        counter: "chunks",
+        small: judged.small,
+        big: judged.big,
+        growth: judged.growth,
+        units: judged.units,
+        seed: SEED,
+      });
+    return { pairs: 1, failed: 0 };
   }
 
   /** docs/spec/queries/pagination.yaml, Asked: a held page keeps its end while rows past it are
@@ -1247,6 +1289,8 @@ export class Growth {
       // `failed` counts a replay that failed its checks; a red row is `report`'s, never counted twice.
       const answered = await Growth.answered(report, print);
       reds += answered.failed;
+      const chunked = await Growth.chunked(report, print);
+      reds += chunked.failed;
       const judged = await Growth.judged(report, print);
       reds += judged.failed;
       const labels = await Growth.labels(report, print);

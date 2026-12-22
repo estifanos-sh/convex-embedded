@@ -20,7 +20,7 @@ export default defineConfig({
       replacement: source(path),
     })).concat(
       // convex-js's own builders, which its exports leave out (`bench/oracle/builders.ts`).
-      ["index_range", "search_filter", "filter"].map((builder) => ({
+      ["index_range", "filter"].map((builder) => ({
         find: `convex-js/${builder}`,
         replacement: fileURLToPath(
           new URL(

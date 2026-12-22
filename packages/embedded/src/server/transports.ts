@@ -12,7 +12,8 @@ import { EmbeddedDefinitionError } from "../lib/error";
 import { steppedValidator, stepValidator } from "./batch";
 import { Crossed } from "./crossed";
 import { Mutation } from "./mutation";
-import { Page, readAnsweredValidator, readRequestValidator } from "./page";
+import { chunkValidator } from "./chunks";
+import { Page, readRequestValidator } from "./page";
 import { Queries } from "./queries";
 import { QueryRun } from "./query";
 import { Replays } from "./replays";
@@ -102,7 +103,7 @@ export class Transports<App extends Readonly<Record<string, unknown>>> {
         return run.within(Transport.READ, readRequestValidator());
       },
       get returns() {
-        return readAnsweredValidator();
+        return chunkValidator();
       },
       handler: async (
         ctx,

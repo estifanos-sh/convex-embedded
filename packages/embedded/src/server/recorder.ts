@@ -99,7 +99,6 @@ export class Recorder extends Capture implements HostedWriter {
 
   /** {@link Single} */
   override async paginated(
-    _source: string,
     read: () => Promise<PaginationResult<GenericDocument>>,
   ): Promise<PaginationResult<GenericDocument>> {
     return await read();

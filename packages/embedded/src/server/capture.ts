@@ -626,21 +626,13 @@ export class Capture implements HostedReader {
   }
 
   async paginated(
-    source: string,
     read: () => Promise<PaginationResult<GenericDocument>>,
   ): Promise<PaginationResult<GenericDocument>> {
     this.#single();
     const page = await read();
     let bytesRead = 0;
     for (const row of page.page) bytesRead += DocumentSize.value(row);
-    this.carry({
-      source,
-      ids: page.page.flatMap(({ _id }) => (typeof _id === "string" ? [_id] : [])),
-      cursor: page.continueCursor,
-      done: page.isDone,
-      split: page.splitCursor ?? null,
-      usage: { documentsRead: page.page.length, bytesRead, databaseQueries: 1 },
-    });
+    this.carry({ usage: { documentsRead: page.page.length, bytesRead, databaseQueries: 1 } });
     return page;
   }
 

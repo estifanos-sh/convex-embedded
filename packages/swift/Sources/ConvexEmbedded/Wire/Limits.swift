@@ -23,6 +23,7 @@ extension Wire {
     static let fileReadBytes: Int = 16777216
     static let functionArgumentBytes: Int = 16777216
     static let functionResultBytes: Int = 16777216
+    static let runtimeMemoryBytes: Int = 67108864
     static let searchResults: Int = 1024
     static let searchFilters: Int = 8
     static let vectorResults: Int = 256

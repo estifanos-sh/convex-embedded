@@ -8,8 +8,10 @@ import type {
 
 import { Value } from "../client/value";
 import { unbase64 } from "../lib/base64";
-import { Hasher, Hex } from "../lib/digest";
+import { Hex } from "../lib/digest";
 import { Domain } from "../lib/domain";
+import { inadmissible } from "../lib/error";
+import { Limit } from "../lib/limit";
 import { hashValue } from "../lib/hash";
 import { record } from "../lib/record";
 import { DocumentSize } from "../lib/size";
@@ -20,11 +22,9 @@ import { Embedded, inlineFields } from "../schema/embedded";
 import { fieldValue } from "../schema/field";
 import { pointerPart } from "../schema/id";
 import { memberKey } from "./capture";
-import { pagedValidator } from "./paged";
 import type { Installation } from "./installation";
 import { Position } from "./position";
-import { Sized } from "./sized";
-import type { Minted, Paginated, QueryRow } from "./query";
+import type { Minted, QueryRow } from "./query";
 import type { Tail } from "../../../../docs/spec/fields/feeds.yaml";
 import type { Ranked, Scope } from "../../../../docs/spec/sync/peers.yaml";
 import type {
@@ -77,8 +77,8 @@ const pageChangeValidator = () =>
 /** {@link Lean} */
 export const pageRowsValidator = () =>
   v.object({
-    changes: pagedValidator(pageChangeValidator()),
-    files: pagedValidator(pageFileValidator()),
+    changes: v.array(pageChangeValidator()),
+    files: v.array(pageFileValidator()),
   });
 
 export const resultPartValidator = () =>
@@ -101,20 +101,17 @@ export const resultPartValidator = () =>
     resultItems: v.optional(v.number()),
     /** {@link Unreturned} */
     withheld: v.optional(v.literal(true)),
-    /** {@link Grown} */
-    splitRows: v.optional(v.number()),
-    splitPrefixes: v.optional(v.array(v.string())),
-    splitWithin: v.optional(v.literal(true)),
     resultHash: v.string(),
   });
+
+/** {@link Scope} */
+const scopedValidator = () => v.object({ table: v.string(), rowId: v.string() });
 
 /** {@link Reduced} */
 export const askValidator = () =>
   v.object({
     /** {@link Scope} */
-    scoped: v.optional(v.array(v.object({ table: v.string(), rowId: v.string() }))),
-    /** {@link Grown} */
-    prefix: v.optional(v.string()),
+    scoped: v.optional(v.array(scopedValidator())),
   });
 export type Ask = Infer<ReturnType<typeof askValidator>>;
 
@@ -182,94 +179,28 @@ export class Answer {
     returned: ReadonlySet<QueryRow>,
     minted: readonly Minted[],
     ask: Ask,
-    paged: Paginated | undefined,
-    split?: { rows: number; prefixes: string[] },
-  ): Promise<{ answered: Answered; bytes: number }> {
+  ): Promise<Answered> {
     const crossed = refusal(value);
     if (crossed !== undefined) throw crossed;
     /** {@link Grown} */
     const own = DocumentSize.value(value);
-    if (own > LIMITS.functionResultBytes) return await new Sized(this.ctx.meta).refuse(own);
+    if (own > LIMITS.functionResultBytes) {
+      const { name } = await this.ctx.meta.getFunctionMetadata();
+      throw inadmissible("limitExceeded", Limit.result(name, own));
+    }
     const rows = ran.filter((row) => returned.has(row));
     const stored = new Map<string, StoredFile | null>();
     const sent: Sent[] = [];
     const scoped = new Set((ask.scoped ?? []).map(({ table, rowId }) => memberKey(table, rowId)));
     const part = resultPart(value, rows, rows.length !== ran.length, minted);
-    /** {@link Grown} */
-    const read =
-      paged !== undefined && record(value)?.continueCursor === paged.cursor ? paged : undefined;
-    const sized = new Sized(this.ctx.meta);
-    sized.set("resultHash", part.resultHash);
-    sized.set("part", {
-      ...Answer.#part(value, rows, part),
-      ...(split === undefined ? {} : { splitRows: split.rows, splitPrefixes: split.prefixes }),
-      ...(ask.prefix !== undefined &&
-      read !== undefined &&
-      !read.done &&
-      Answer.prefixes(read)[0] === ask.prefix
-        ? { splitWithin: true }
-        : {}),
-    });
-    const send = async (held: Sent) => {
-      sized.add("changes", Answer.#change(held));
-      sent.push(held);
-    };
     for (const row of rows)
-      await send({ row, files: await this.#stored(row, stored), units: this.#units(row, scoped) });
-    await this.#files(sent, stored, sized);
-    if (!sized.over) return { answered: sized.answered, bytes: sized.bytes };
-    /** {@link Grown} */
-    const page = record(value);
-    if (typeof page?.continueCursor !== "string") return await sized.refuse();
-    const splitCursor =
-      typeof page.splitCursor === "string" && page.splitCursor === read?.split
-        ? page.splitCursor
-        : null;
-    if (splitCursor === null && (read === undefined || read.ids.length < 2))
-      return await sized.refuse();
-    return await this.read(
-      {
-        page: [],
-        isDone: false,
-        continueCursor: page.continueCursor,
-        splitCursor,
-        pageStatus: "SplitRequired",
-      },
-      [],
-      new Set(),
-      minted,
-      ask,
-      paged,
-      splitCursor === null && read !== undefined
-        ? {
-            rows: read.ids.length,
-            prefixes: Answer.prefixes(read, Answer.halves(read.ids.length)),
-          }
-        : undefined,
-    );
-  }
-
-  /** {@link Grown} */
-  static halves(this: void, rows: number): number[] {
-    const counts: number[] = [];
-    for (let count = Math.max(1, Math.floor(rows / 2)); count >= 1; count = Math.floor(count / 2))
-      counts.push(count);
-    return counts;
-  }
-
-  /** {@link Grown} */
-  static prefixes(
-    this: void,
-    { source, ids }: { source: string; ids: readonly string[] },
-    counts = [ids.length],
-  ): string[] {
-    const hasher = new Hasher(Domain.SPLIT_PREFIX).text(source);
-    const at = new Map<number, string>();
-    ids.forEach((id, index) => {
-      hasher.text(id);
-      if (counts.includes(index + 1)) at.set(index + 1, Hex.encode(hasher.copy().finish()));
-    });
-    return counts.map((count) => at.get(count) ?? "");
+      sent.push({ row, files: await this.#stored(row, stored), units: this.#units(row, scoped) });
+    return {
+      changes: sent.map((held) => Answer.#change(held)),
+      files: await this.#files(sent, stored),
+      part: Answer.#part(value, rows, part),
+      resultHash: part.resultHash,
+    };
   }
 
   /** {@link Ranked}, {@link Scope} */
@@ -347,9 +278,8 @@ export class Answer {
   async #files(
     sent: readonly Sent[],
     stored: ReadonlyMap<string, StoredFile | null>,
-    sized: Sized,
-  ): Promise<void> {
-    if (stored.size === 0) return;
+  ): Promise<Answered["files"]> {
+    if (stored.size === 0) return [];
     const ids = [...new Set(sent.flatMap((row) => row.files))].sort();
     const hosted = ids.flatMap((id) => {
       const held = stored.get(id) ?? null;
@@ -362,10 +292,11 @@ export class Answer {
             storageIds: hosted,
           }),
     );
+    const files: Answered["files"] = [];
     for (const id of ids) {
       const held = stored.get(id) ?? null;
       const url = held === null ? null : await this.ctx.storage.getUrl(held.storageId);
-      sized.add("files", {
+      files.push({
         storageId: id,
         file:
           held === null || url === null
@@ -382,6 +313,7 @@ export class Answer {
               },
       });
     }
+    return files;
   }
 
   /** {@link Digest} */

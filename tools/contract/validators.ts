@@ -23,6 +23,10 @@ interface Read {
   readAnsweredValidator: () => { json: unknown };
 }
 
+interface Chunks {
+  chunkValidator: () => { json: unknown };
+}
+
 const load = async <T>(path: string): Promise<T> =>
   (
     await runnerImport<T>(resolve(packageRoot, path), {
@@ -35,6 +39,7 @@ const load = async <T>(path: string): Promise<T> =>
 const { defineEmbedded } = await load<Server>("src/server.ts");
 const { defineEmbeddedSchema } = await load<Schema>("src/schema.ts");
 const { readRequestValidator, readAnsweredValidator } = await load<Read>("src/server/page.ts");
+const { chunkValidator } = await load<Chunks>("src/server/chunks.ts");
 
 // The endpoints' validators do not depend on the component or the application's tables.
 const embedded = defineEmbedded({ component: {}, modules: {}, schema: defineEmbeddedSchema({}) });
@@ -57,5 +62,7 @@ for (const endpoint of endpoints) {
 // docs/spec/sync/pages.yaml, Transport: every query's read takes and answers these beside its own
 // arguments, so the wire digests them as an endpoint's.
 validators.readArgs = JSON.stringify(readRequestValidator().json);
-validators.readReturns = JSON.stringify(readAnsweredValidator().json);
+validators.readReturns = JSON.stringify(chunkValidator().json);
+// docs/spec/sync/pages.yaml, Chunked: the answer its chunks spell.
+validators.readAnswer = JSON.stringify(readAnsweredValidator().json);
 process.stdout.write(JSON.stringify(validators));

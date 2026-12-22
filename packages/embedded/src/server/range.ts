@@ -4,7 +4,6 @@ import type { JSONValue } from "convex/values";
 import { Value } from "../client/value";
 import { Forwarded } from "../lib/forwarded";
 import { record } from "../lib/record";
-import type { Grown } from "../../../../docs/spec/queries/pagination.yaml";
 import type { Convex } from "../../../../docs/spec/principles.yaml";
 
 type Callback = (q: IndexRangeBuilder<GenericDocument, string[]>) => IndexRange;
@@ -46,10 +45,5 @@ export class Range {
 
   get equal(): JSONValue[] {
     return this.bounds.flatMap(({ type, value }) => (type === "Eq" ? [value] : []));
-  }
-
-  /** {@link Grown} */
-  get spelled(): JSONValue {
-    return this.bounds.map(({ type, fieldPath, value }) => [type, fieldPath, value]);
   }
 }

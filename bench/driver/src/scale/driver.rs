@@ -592,6 +592,33 @@ pub fn request(add: &serde_json::Value) -> serde_json::Value {
     request
 }
 
+/// `answer`, a page answer, as a read answers it: in one chunk, its lists whole and its result
+/// as Convex JSON text (docs/spec/sync/pages.yaml, Chunked).
+#[must_use]
+pub fn chunked(answer: &str) -> String {
+    let text = texted(answer);
+    let digest = value::Hex::encode(&value::Domain::CHUNK.hash(text.as_bytes()));
+    serde_json::json!({ "text": text, "chunk": 0, "chunks": 1, "digest": digest }).to_string()
+}
+
+/// `answer`, a page answer, as a read's chunks spell it: its lists whole and its result as Convex
+/// JSON text (docs/spec/sync/pages.yaml, Chunked).
+#[must_use]
+pub fn texted(answer: &str) -> String {
+    let Ok(mut page) = serde_json::from_str::<serde_json::Value>(answer) else {
+        return answer.to_owned();
+    };
+    for name in ["changes", "files"] {
+        if page.get(name).is_some() {
+            page[name] = serde_json::Value::Array(items(&page, name));
+        }
+    }
+    if let Some(result) = page.get("result").map(serde_json::Value::to_string) {
+        page["result"] = result.into();
+    }
+    page.to_string()
+}
+
 pub fn timestamp(ts: u64) -> String {
     base64(&ts.to_le_bytes())
 }
@@ -676,9 +703,6 @@ fn merged(page: &mut serde_json::Value, changed: &serde_json::Value) {
             "resultKeys",
             "resultItems",
             "withheld",
-            "splitRows",
-            "splitPrefixes",
-            "splitWithin",
             "resultHash",
         ] {
             match changed.get(name) {
@@ -1069,6 +1093,11 @@ impl Deployment {
             .map(|(query, value)| {
                 let spanned = self.spanning(*query, value);
                 let value = self.lineaged(&spanned);
+                let value = if self.reads.contains_key(query) {
+                    chunked(&value)
+                } else {
+                    value
+                };
                 format!(
                     r#"{{"type":"QueryUpdated","queryId":{query},"value":{value},"logLines":{lines}}}"#
                 )
@@ -1582,7 +1611,7 @@ fn changed(dir: &Path, n: usize) -> Result<Changed, String> {
         &mut page,
         &serde_json::from_str(&template).map_err(|error| error.to_string())?,
     );
-    let span = page.to_string();
+    let span = texted(&page.to_string());
     let probe = format!(
         r#"{{"type":"Transition","startVersion":{{"querySet":0,"identity":0,"ts":"{at}"}},"endVersion":{{"querySet":0,"identity":0,"ts":"{at}"}},"modifications":[{{"type":"QueryUpdated","queryId":{query},"value":{span},"logLines":[]}}]}}"#,
         at = timestamp(0)
@@ -3028,14 +3057,17 @@ fn answer(n: usize) -> Result<(u64, u64), String> {
     let mut page = Object::new();
     page.insert(
         "changes",
-        Value::Array(vec![Value::Array(
+        Value::Array(
             (0..n)
                 .map(|at| row(at, Some(Value::Object(body.clone()))))
                 .collect(),
-        )]),
+        ),
     );
     page.insert("files", Value::Array(Vec::new()));
-    page.insert("result", Value::Object(result));
+    page.insert(
+        "result",
+        Value::String(storage::json::text(&Value::Object(result))),
+    );
     page.insert("resultHash", Value::String("h".into()));
     let end = StateVersion {
         query_set: 1,

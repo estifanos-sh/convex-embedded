@@ -26,6 +26,7 @@ internal object Limits {
   const val fileReadBytes: Long = 16777216L
   const val functionArgumentBytes: Long = 16777216L
   const val functionResultBytes: Long = 16777216L
+  const val runtimeMemoryBytes: Long = 67108864L
   const val searchResults: Long = 1024L
   const val searchFilters: Long = 8L
   const val vectorResults: Long = 256L

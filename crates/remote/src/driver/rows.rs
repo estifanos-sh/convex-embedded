@@ -463,7 +463,6 @@ impl HeldPage {
             function: self.function().to_owned(),
             args: self.args().clone(),
             scoped: Vec::new(),
-            prefix: None,
         }
         .seam()
     }
@@ -642,59 +641,6 @@ struct Ask {
 #[derive(Default)]
 struct Read {
     answers: Vec<PageAnswer>,
-}
-
-/// docs/spec/queries/pagination.yaml, Grown
-struct Oversized {
-    page_id: String,
-    page: pull::PullPage,
-    rows: u64,
-    prefixes: Vec<String>,
-    held: HeldPage,
-    split: bool,
-    since: Since,
-}
-
-/// docs/spec/queries/pagination.yaml, Grown
-enum Probed {
-    Within(String),
-    Past,
-    Uncut,
-}
-
-/// docs/spec/queries/pagination.yaml, Grown
-struct Halved {
-    oversized: Oversized,
-    count: u64,
-    subscriber: SubscriberId,
-}
-
-impl Oversized {
-    /// docs/spec/queries/pagination.yaml, Grown
-    fn prefix(&self, count: u64) -> Option<String> {
-        let mut at = (self.rows / 2).max(1);
-        for prefix in &self.prefixes {
-            if at == count {
-                return Some(prefix.clone());
-            }
-            at /= 2;
-        }
-        None
-    }
-}
-
-/// docs/spec/queries/pagination.yaml, Grown
-#[derive(Clone, Copy)]
-enum Since {
-    Watched {
-        subscriber: SubscriberId,
-        stamp: u64,
-    },
-    Opened {
-        subscriber: SubscriberId,
-        stamp: u64,
-    },
-    Scoped,
 }
 
 /// docs/spec/sync/remote.yaml, Positioned
@@ -912,10 +858,6 @@ pub(crate) struct RowsLane {
     opened: BTreeMap<QueryId, (String, String)>,
     /// docs/spec/sync/hosted.yaml, Printed
     rereads: BTreeMap<QueryId, Arc<str>>,
-    /// docs/spec/queries/pagination.yaml, Grown
-    parked: BTreeMap<u64, Halved>,
-    probing: BTreeSet<(Key, u64)>,
-    halved: u64,
     reprinted: BTreeMap<Arc<str>, Vec<String>>,
     /// docs/spec/sync/hosted.yaml, Printed
     printed: BTreeSet<Arc<str>>,
@@ -980,7 +922,7 @@ impl RowsLane {
                 match PageAnswer::decode(value.shared(), page_id.to_owned(), held.opened()) {
                     Ok(answer @ PageAnswer::Rows { .. }) => held.holds(&answer),
                     Ok(PageAnswer::Refused { .. } | PageAnswer::Withheld { .. }) => held.owed,
-                    Ok(PageAnswer::Split { .. }) | Err(_) => false,
+                    Err(_) => false,
                 }
             }
             _ => false,
@@ -1530,9 +1472,6 @@ impl RowsLane {
         session: &mut Session,
         pulls: &mut PullLane,
     ) -> RemoteResult<()> {
-        for key in left {
-            self.unprobe(session, key);
-        }
         let scope = &mut pulls.scope;
         self.scoped = true;
         self.unread.append(&mut scope.unread());
@@ -2181,7 +2120,6 @@ impl RowsLane {
     pub(crate) fn owing(&self, session: &Session) -> usize {
         usize::from(self.asking.is_some())
             + self.ahead.len()
-            + self.parked.len()
             + self.backlog.len()
             + self.pass.owed()
             + self.owed_reset.len()
@@ -2214,10 +2152,6 @@ impl RowsLane {
     pub(crate) fn clear(&mut self, session: &mut Session) {
         for watch in std::mem::take(&mut self.watches).into_values() {
             session.base.unsubscribe(watch.subscriber_id);
-        }
-        self.probing.clear();
-        for parked in std::mem::take(&mut self.parked).into_values() {
-            Self::drop_probe(session, &parked);
         }
         self.tails.clear(session);
         self.retails.clear();
@@ -2690,7 +2624,6 @@ impl RowsLane {
             function: held.function().to_owned(),
             args: held.args().to_owned(),
             scoped: Vec::new(),
-            prefix: None,
         };
         (held, open, pin)
     }
@@ -2762,7 +2695,6 @@ impl RowsLane {
             function,
             args,
             scoped,
-            prefix: None,
         };
         self.request(session, &request, Then::Rerun { page_id })?;
         Ok(Some(work))
@@ -2868,10 +2800,9 @@ impl RowsLane {
             });
             return self.read_refused(session, pulls, result, then, standing);
         };
-        let probes = self.halved;
         let tick = self.read(session, pulls, then, read);
         if let Some(subscriber) = subscriber {
-            self.stand(session, subscriber, probes);
+            self.stand(session, subscriber);
         }
         tick
     }
@@ -2890,20 +2821,8 @@ impl RowsLane {
     }
 
     /// docs/spec/sync/pages.yaml, Watch; docs/spec/fields/feeds.yaml, Tail
-    fn stand(&mut self, session: &mut Session, subscriber: SubscriberId, probes: u64) {
+    fn stand(&mut self, session: &mut Session, subscriber: SubscriberId) {
         let stamp = session.base.latest_results().stamp(&subscriber);
-        // docs/spec/queries/pagination.yaml, Grown
-        for halved in self
-            .parked
-            .range_mut((Bound::Excluded(probes), Bound::Unbounded))
-            .map(|(_, halved)| halved)
-        {
-            if let (Since::Scoped, Some(stamp)) = (halved.oversized.since, stamp)
-                && let Some(subscriber) = session.base.share(subscriber)
-            {
-                halved.oversized.since = Since::Opened { subscriber, stamp };
-            }
-        }
         for page_id in std::mem::take(&mut self.standing) {
             let page_id = self.page_key(&page_id);
             let (Some(stamp), Some(page)) = (stamp, self.pages.get(&page_id)) else {
@@ -3046,7 +2965,6 @@ impl RowsLane {
                     self.mark(&scope, Mark::Withheld, false);
                     self.released(subscriber.query());
                     self.owed = true;
-                    let probes = self.halved;
                     if let Some(FunctionResult::Value(value)) = session.base.lift(subscriber) {
                         let then = Then::Open {
                             open: Box::new(held),
@@ -3055,7 +2973,7 @@ impl RowsLane {
                         let read = self.prepare(session, &then, value.shared())?;
                         tick.merge(self.read(session, pulls, then, read)?);
                     }
-                    self.stand(session, subscriber, probes);
+                    self.stand(session, subscriber);
                 }
                 Some(result) => {
                     let (refused, code, refusal, data) = read_failure(result)?;
@@ -3735,7 +3653,6 @@ impl RowsLane {
             function: page.function().to_owned(),
             args: page.args().clone(),
             scoped: Self::projected(session, &page.prints)?,
-            prefix: None,
         };
         let (path, args) = open.read()?;
         let subscriber_id = session.page_read(path, args, journal)?;
@@ -3879,7 +3796,7 @@ impl RowsLane {
         let mut desync = None;
         let mut answer = None;
         let event = match fetched {
-            Ok(rows @ (PageAnswer::Rows { .. } | PageAnswer::Split { .. })) => {
+            Ok(rows @ PageAnswer::Rows { .. }) => {
                 let event = self.rows_named(page_id, &rows);
                 answer = Some(Box::new(rows));
                 event
@@ -4422,15 +4339,6 @@ impl RowsLane {
                     ))
                 }
                 PageAnswer::Withheld { .. } => None,
-                PageAnswer::Split {
-                    page_id,
-                    page,
-                    rows,
-                    prefixes,
-                } => {
-                    self.split(session, (page_id, page, rows, prefixes), held, !printed)?;
-                    continue;
-                }
             };
             if let Some((page_id, page, kept, part, removed)) = page {
                 let scope = held.scope.clone();
@@ -4465,281 +4373,6 @@ impl RowsLane {
             )?;
         }
         Ok(tick)
-    }
-
-    /// docs/spec/queries/pagination.yaml, Grown
-    fn split(
-        &mut self,
-        session: &mut Session,
-        (page_id, page, rows, prefixes): (String, pull::PullPage, u64, Vec<String>),
-        held: HeldPage,
-        split: bool,
-    ) -> RemoteResult<()> {
-        let since = self.since(session, &page_id);
-        let oversized = Oversized {
-            page_id,
-            page,
-            rows,
-            prefixes,
-            held,
-            split,
-            since,
-        };
-        self.halve(session, oversized, (rows / 2).max(1))
-    }
-
-    /// docs/spec/queries/pagination.yaml, Grown
-    fn since(&self, session: &Session, page_id: &str) -> Since {
-        self.watches
-            .get(&*self.page_key(page_id))
-            .and_then(|watch| {
-                let stamp = session.base.latest_results().stamp(&watch.subscriber_id)?;
-                Some(Since::Watched {
-                    subscriber: watch.subscriber_id,
-                    stamp,
-                })
-            })
-            .unwrap_or(Since::Scoped)
-    }
-
-    /// docs/spec/queries/pagination.yaml, Grown
-    fn current(&self, session: &Session, oversized: &Oversized) -> bool {
-        let stamped = |subscriber: &SubscriberId, stamp: u64| {
-            session.base.latest_results().stamp(subscriber) == Some(stamp)
-        };
-        match &oversized.since {
-            Since::Watched { subscriber, stamp } => {
-                self.watches
-                    .get(&*self.page_key(&oversized.page_id))
-                    .is_some_and(|watch| watch.subscriber_id == *subscriber)
-                    && stamped(subscriber, *stamp)
-            }
-            Since::Opened { subscriber, stamp } => stamped(subscriber, *stamp),
-            Since::Scoped => self.standings.contains_key(&oversized.held.scope),
-        }
-    }
-
-    /// docs/spec/queries/pagination.yaml, Grown
-    fn unprobe(&mut self, session: &mut Session, key: &Key) {
-        let opens: Vec<u64> = self
-            .probing
-            .range((key.clone(), 0)..=(key.clone(), u64::MAX))
-            .map(|(_, open)| *open)
-            .collect();
-        for open in opens {
-            self.probing.remove(&(key.clone(), open));
-            if let Some(halved) = self.parked.remove(&open) {
-                Self::drop_probe(session, &halved);
-            }
-        }
-    }
-
-    fn drop_probe(session: &mut Session, halved: &Halved) {
-        session.ops.forget(halved.subscriber);
-        session.base.unsubscribe(halved.subscriber);
-        Self::unbind(session, halved.oversized.since);
-    }
-
-    fn unbind(session: &mut Session, since: Since) {
-        if let Since::Opened { subscriber, .. } = since {
-            session.base.unsubscribe(subscriber);
-        }
-    }
-
-    /// docs/spec/queries/pagination.yaml, Grown
-    fn halve(
-        &mut self,
-        session: &mut Session,
-        oversized: Oversized,
-        count: u64,
-    ) -> RemoteResult<()> {
-        let mut args = oversized.held.args().to_owned();
-        if let Value::Object(args) = &mut args
-            && let Some(Value::Object(opts)) = args.get(PAGINATION)
-        {
-            let mut opts = opts.clone();
-            opts.insert(
-                "numItems",
-                Value::Float64(f64::from(u32::try_from(count).unwrap_or(u32::MAX))),
-            );
-            opts.remove("endCursor");
-            args.insert(PAGINATION, Value::Object(opts));
-        }
-        let request = Open {
-            function: oversized.held.function().to_owned(),
-            args,
-            scoped: Vec::new(),
-            prefix: oversized.prefix(count),
-        };
-        let (path, args) = request.read()?;
-        self.halved += 1;
-        let waiter = Waiter::Halve { open: self.halved };
-        let subscriber =
-            session.query_args(waiter, path.into_udf_path(), SyncClient::serialize(args))?;
-        self.probing
-            .insert((oversized.held.scope.clone(), self.halved));
-        self.parked.insert(
-            self.halved,
-            Halved {
-                oversized,
-                count,
-                subscriber,
-            },
-        );
-        Ok(())
-    }
-
-    /// docs/spec/queries/pagination.yaml, Grown
-    pub(crate) fn halved(
-        &mut self,
-        session: &mut Session,
-        pulls: &mut PullLane,
-        result: &FunctionResult,
-        open: u64,
-    ) -> RemoteResult<RemoteTick> {
-        let Some(Halved {
-            mut oversized,
-            count,
-            subscriber,
-        }) = self.parked.remove(&open)
-        else {
-            session.ops.stale = session.ops.stale.saturating_add(1);
-            return Ok(RemoteTick::default());
-        };
-        self.probing.remove(&(oversized.held.scope.clone(), open));
-        session.base.unsubscribe(subscriber);
-        if !self.current(session, &oversized) {
-            session.ops.stale = session.ops.stale.saturating_add(1);
-            return match oversized.since {
-                Since::Opened { subscriber, .. } => {
-                    self.reopened(session, pulls, oversized.held, subscriber)
-                }
-                since => {
-                    Self::unbind(session, since);
-                    Ok(RemoteTick::default())
-                }
-            };
-        }
-        match Self::cut(result) {
-            Probed::Within(at) => {
-                if let Some(Value::Object(result)) = oversized
-                    .page
-                    .result
-                    .as_mut()
-                    .map(|result| &mut result.skeleton)
-                {
-                    result.insert("splitCursor", Value::String(at));
-                }
-                self.whole(session, pulls, oversized)
-            }
-            Probed::Past if count >= 2 => {
-                self.halve(session, oversized, count / 2)?;
-                Ok(RemoteTick::default())
-            }
-            Probed::Past | Probed::Uncut => self.whole(session, pulls, oversized),
-        }
-    }
-
-    /// docs/spec/queries/pagination.yaml, Grown
-    fn cut(result: &FunctionResult) -> Probed {
-        let FunctionResult::Value(value) = result else {
-            return Probed::Uncut;
-        };
-        let Ok(read) = PageAnswer::decode(value.shared(), String::new(), Value::Null) else {
-            return Probed::Uncut;
-        };
-        let Ok(within) =
-            crate::fields::Spans::open(value.shared().bytes(), "a split read's answer")
-                .and_then(|fields| fields.optional_boolean("splitWithin"))
-        else {
-            return Probed::Uncut;
-        };
-        match read {
-            PageAnswer::Split { .. } => Probed::Past,
-            PageAnswer::Rows { page, .. } => match (Self::continued(&page), within) {
-                (Some((cursor, false)), Some(true)) => Probed::Within(cursor),
-                (Some(_), None) | (Some((_, true)), Some(true)) => Probed::Past,
-                (None, _) | (Some(_), Some(false)) => Probed::Uncut,
-            },
-            PageAnswer::Refused { .. } | PageAnswer::Withheld { .. } => Probed::Uncut,
-        }
-    }
-
-    /// docs/spec/queries/pagination.yaml, Grown
-    fn whole(
-        &mut self,
-        session: &mut Session,
-        pulls: &mut PullLane,
-        mut oversized: Oversized,
-    ) -> RemoteResult<RemoteTick> {
-        let answer = PageAnswer::Rows {
-            page_id: oversized.page_id.clone(),
-            page: std::mem::replace(&mut oversized.page, Self::empty(None)),
-        };
-        self.finish(session, pulls, oversized, answer)
-    }
-
-    /// docs/spec/queries/pagination.yaml, Grown
-    fn reopened(
-        &mut self,
-        session: &mut Session,
-        pulls: &mut PullLane,
-        held: HeldPage,
-        subscriber: SubscriberId,
-    ) -> RemoteResult<RemoteTick> {
-        let probes = self.halved;
-        let stamp = session.base.latest_results().stamp(&subscriber);
-        let then = Then::Open {
-            open: Box::new(held),
-            own: false,
-        };
-        match session.base.lift(subscriber) {
-            Some(FunctionResult::Value(value)) => {
-                let read = self.prepare(session, &then, value.shared())?;
-                let tick = self.read(session, pulls, then, read);
-                self.stand(session, subscriber, probes);
-                tick
-            }
-            Some(result) => {
-                let standing = Some((subscriber, stamp.unwrap_or_default()));
-                self.read_refused(session, pulls, &result, then, standing)
-            }
-            None => {
-                session.base.unsubscribe(subscriber);
-                Ok(RemoteTick::default())
-            }
-        }
-    }
-
-    /// docs/spec/queries/pagination.yaml, Grown
-    fn continued(page: &pull::PullPage) -> Option<(String, bool)> {
-        let Some(Value::Object(result)) = page.result.as_ref().map(|result| &result.skeleton)
-        else {
-            return None;
-        };
-        match (result.get("continueCursor"), result.get("isDone")) {
-            (Some(Value::String(cursor)), Some(Value::Boolean(done))) => {
-                Some((cursor.clone(), *done))
-            }
-            _ => None,
-        }
-    }
-
-    fn finish(
-        &mut self,
-        session: &mut Session,
-        pulls: &mut PullLane,
-        oversized: Oversized,
-        answer: PageAnswer,
-    ) -> RemoteResult<RemoteTick> {
-        Self::unbind(session, oversized.since);
-        let Oversized { held, split, .. } = oversized;
-        self.apply(
-            session,
-            pulls,
-            vec![(answer, held)],
-            split.then(BTreeMap::new),
-        )
     }
 
     /// docs/spec/sync/remote.yaml, Refusals

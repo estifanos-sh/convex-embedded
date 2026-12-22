@@ -669,19 +669,16 @@ const notes = {
     args: { paginationOpts: paginationOptsValidator, pad: v.number() },
     handler: async (ctx, args) => await ctx.runQuery(padded, args),
   }),
-  /** docs/spec/queries/pagination.yaml, Grown: a page of `notes` beside `pad` characters a row it
+  /** docs/spec/sync/pages.yaml, Chunked: a page of `notes` beside `pad` characters a row it
    * returns, so its value can sit just within Convex's return limit while its answer does not. */
   padded: replicated.query({
     args: {
       paginationOpts: paginationOptsValidator,
       pad: v.number(),
-      split: v.optional(v.string()),
-      shift: v.optional(v.object({ below: v.number(), after: v.number() })),
-      swap: v.optional(v.object({ below: v.number(), key: v.string() })),
       twice: v.optional(v.array(v.string())),
       search: v.optional(v.string()),
     },
-    handler: async (ctx, { paginationOpts, pad, split, shift, swap, twice, search }) => {
+    handler: async (ctx, { paginationOpts, pad, twice, search }) => {
       const notes = ctx.db.query("notes");
       let asked = 0;
       const read = await (
@@ -689,17 +686,9 @@ const notes = {
           ? notes.withSearchIndex("search_key", (q) => q.search("key", search))
           : twice !== undefined
             ? notes.withIndex("by_key", (q) => q.gte("key", twice[asked++] ?? ""))
-            : swap !== undefined && paginationOpts.numItems < swap.below
-              ? notes.withIndex("by_key", (q) => q.gte("key", swap.key))
-              : shift === undefined || paginationOpts.numItems >= shift.below
-                ? notes
-                : notes.withIndex("by_creation_time", (q) => q.gt("_creationTime", shift.after))
+            : notes
       ).paginate(paginationOpts);
-      return {
-        ...read,
-        ...(split === undefined ? {} : { splitCursor: split }),
-        pad: "x".repeat(pad * read.page.length),
-      };
+      return { ...read, pad: "x".repeat(pad * read.page.length) };
     },
   }),
   /** docs/spec/runtime/limits/transactions.yaml, Query: the handler's own index ranges at

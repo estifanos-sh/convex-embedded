@@ -20,7 +20,9 @@ import { digest } from "../../src/component/chunked/version";
 import { Lineage } from "../../src/component/sequenced/lineage";
 import { CURRENT_WIRE_CONTRACT_ID } from "../../src/contract/generated";
 import { EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY } from "../../src/contract/wire";
-import { Hex } from "../../src/lib/digest";
+import { Value as Values } from "../../src/client/value";
+import { Hasher, Hex } from "../../src/lib/digest";
+import { Domain } from "../../src/lib/domain";
 import { EntropyStream, withEntropy } from "../../src/lib/entropy";
 import { EmbeddedInvariantError } from "../../src/lib/error";
 import { Limit } from "../../src/lib/limit";
@@ -1493,12 +1495,10 @@ export class Replay {
             request: { kind: "reset", contract: CURRENT_WIRE_CONTRACT_ID },
           });
           const open = async (paginationOpts: Record<string, Value>) =>
-            Registry.value(
-              await this.#registry.query(`${Transport.READS}/notes:listed`, {
-                [Transport.READ]: { kind: "open" },
-                [Transport.ARGS]: { paginationOpts, fail: false },
-              }),
-            );
+            await this.#landed(`${Transport.READS}/notes:listed`, {
+              [Transport.READ]: { kind: "open" },
+              [Transport.ARGS]: { paginationOpts, fail: false },
+            });
           const rows = (answer: Value): number =>
             valueItems(valueField(valueField(answer, "result") ?? null, "page") ?? []).length;
           // docs/spec/sync/pages.yaml, Stand: the device sends back the deployment cursor it names.
@@ -1561,12 +1561,10 @@ export class Replay {
           });
           const open = async (paginationOpts: Record<string, Value>): Promise<Value> => {
             reads += 1;
-            const answer = Registry.value(
-              await this.#registry.query(`${Transport.READS}/notes:listed`, {
-                [Transport.READ]: { kind: "open" },
-                [Transport.ARGS]: { paginationOpts, fail: false },
-              }),
-            );
+            const answer = await this.#landed(`${Transport.READS}/notes:listed`, {
+              [Transport.READ]: { kind: "open" },
+              [Transport.ARGS]: { paginationOpts, fail: false },
+            });
             if (valueField(answer, "refused") !== undefined)
               this.#fail("refused", `the held page answered ${valueText(answer)}`);
             return answer;
@@ -1663,12 +1661,10 @@ export class Replay {
     });
   }
 
-  /** docs/spec/queries/pagination.yaml, Grown: an open of `padded` over two rows, whose value sits
-   * just within Convex's return limit while its answer does not, answered `SplitRequired` with no
-   * cursor of a second page but its rows and its last, the device's read at half the count,
-   * naming that last row, ended within the page and named the split, a read of the whole count did
-   * not, and each half answered its one row; a `splitCursor` its `paginate` did not mint is
-   * probed, a range callback runs once, and a search is split as an index read is. */
+  /** docs/spec/sync/pages.yaml, Chunked: an open of `padded` over two rows, whose value sits just
+   * within Convex's return limit while its answer does not, lands whole from more than one chunk,
+   * each within the limit, as a search's and a nested query's do; a nested page whose own value
+   * Convex refuses is refused; a range callback runs once. */
   async overflown(): Promise<Failure | undefined> {
     return await this.#quiet(async () => {
       try {
@@ -1684,39 +1680,42 @@ export class Replay {
           await this.#registry.mutation(App.PUSH, {
             request: { kind: "reset", contract: CURRENT_WIRE_CONTRACT_ID },
           });
-          const answered = async (
-            opts: Record<string, Value>,
-            read: Record<string, Value> = {},
-            args: Record<string, Value> = {},
-          ) =>
-            Registry.value(
-              await this.#registry.query(`${Transport.READS}/notes:padded`, {
-                [Transport.READ]: { kind: "open", ...read },
-                [Transport.ARGS]: { pad, ...args, paginationOpts: { ...paginationOpts, ...opts } },
-              }),
-            );
-          const open = async (opts: Record<string, Value>) =>
-            valueField(await answered(opts), "result") ?? null;
-          const sealed = (cursor: Value | undefined): string => {
-            const text = cursor === undefined ? "" : valueText(cursor);
-            const e: unknown = record(JSON.parse(text || "null"))?.e;
-            return typeof e === "string" ? e : text;
-          };
-          for (const [opts, rows] of [
-            [{ numItems: 1 }, 1],
-            [{}, 2],
+          const opened = (args: Record<string, Value>, padding = pad) => ({
+            [Transport.READ]: { kind: "open" },
+            [Transport.ARGS]: { pad: padding, paginationOpts, ...args },
+          });
+          for (const [name, args] of [
+            ["padded", {}],
+            ["padded", { search: keys[0] ?? "" }],
+            ["wrapped", {}],
           ] as const) {
-            const own = await answered(opts, {}, { split: "own", pad: (pad * 2) / rows });
-            const result = valueField(own, "result") ?? null;
+            const path = `${Transport.READS}/notes:${name}`;
+            const chunks = valueField(
+              Registry.value(await this.#registry.query(path, opened(args))),
+              "chunks",
+            );
+            const whole = await this.#landed(path, opened(args));
+            const result = valueField(whole, "result") ?? null;
             if (
-              valueText(valueField(result, "splitCursor") ?? null) === "own" ||
-              (rows === 2 && valueField(own, "splitRows") !== 2)
+              typeof chunks !== "number" ||
+              chunks < 2 ||
+              valueItems(valueField(result, "page")).length !== 2 ||
+              valueText(valueField(result, "pageStatus") ?? null) === "SplitRequired"
             )
               this.#fail(
                 "refused",
-                `padded's ${rows} rows past the return limit beside a splitCursor its paginate did not mint answered ${JSON.stringify(own, int64s).slice(0, 300)}, not probed`,
+                `${name} ${JSON.stringify(args)}'s two rows within the return limit, their answer past it, answered ${JSON.stringify(chunks ?? null)} chunks of ${JSON.stringify(whole, int64s).slice(0, 300)}, not their two rows whole from more than one chunk`,
               );
           }
+          const past = await this.#landed(
+            `${Transport.READS}/notes:wrapped`,
+            opened({}, Math.floor((LIMITS.functionResultBytes + 1024 - bare) / 2)),
+          );
+          if (valueField(past, "refused") === undefined)
+            this.#fail(
+              "refused",
+              `wrapped's nested page whose own value is past Convex's return limit, which Convex refuses, answered ${JSON.stringify(past, int64s).slice(0, 300)}, not refused`,
+            );
           const twice = Registry.value(
             await this.#registry.query("notes:padded", {
               paginationOpts: { numItems: 1, cursor: null },
@@ -1730,109 +1729,51 @@ export class Replay {
               "refused",
               `padded's range callback, its bound the next of ${JSON.stringify([keys[0], keys[2]])} each call, read from ${JSON.stringify(first)}, not ${String(keys[0])}: it ran more than once`,
             );
-          const searched = await answered({}, {}, { search: keys[0] ?? "" });
-          const [found] = valueItems(valueField(searched, "splitPrefixes") ?? null);
-          const within =
-            found === undefined
-              ? undefined
-              : await answered(
-                  { numItems: 1 },
-                  { prefix: valueText(found) },
-                  { search: keys[0] ?? "" },
-                );
-          if (
-            valueField(searched, "splitRows") !== 2 ||
-            within === undefined ||
-            valueField(within, "splitWithin") !== true
-          )
-            this.#fail(
-              "refused",
-              `padded's search of two rows within the return limit, their answer past it, answered ${JSON.stringify(searched, int64s).slice(0, 300)}, then ${JSON.stringify(within ?? null, int64s).slice(0, 200)}, not SplitRequired with its two rows, its probe within`,
-            );
-          const placed = await answered({});
-          const past = Registry.value(
-            await this.#registry.query(`${Transport.READS}/notes:wrapped`, {
-              [Transport.READ]: { kind: "open" },
-              [Transport.ARGS]: {
-                pad: Math.floor((LIMITS.functionResultBytes + 1024 - bare) / 2),
-                paginationOpts,
-              },
-            }),
-          );
-          if (valueField(past, "refused") === undefined)
-            this.#fail(
-              "refused",
-              `wrapped's nested page whose own value is past Convex's return limit, which Convex refuses, answered ${JSON.stringify(past, int64s).slice(0, 300)}, not refused`,
-            );
-          const nested = Registry.value(
-            await this.#registry.query(`${Transport.READS}/notes:wrapped`, {
-              [Transport.READ]: { kind: "open" },
-              [Transport.ARGS]: { pad, paginationOpts },
-            }),
-          );
-          if (
-            valueField(nested, "splitRows") !== 2 ||
-            valueText(valueField(valueField(nested, "result") ?? null, "pageStatus")) !==
-              "SplitRequired"
-          )
-            this.#fail(
-              "refused",
-              `wrapped's nested page of two rows within the return limit, their answer past it, answered ${JSON.stringify(nested, int64s).slice(0, 300)}, not SplitRequired with its two rows as padded's own`,
-            );
-          const whole = valueField(placed, "result") ?? null;
-          const [prefix] = valueItems(valueField(placed, "splitPrefixes") ?? null);
-          if (
-            valueText(valueField(whole, "pageStatus")) !== "SplitRequired" ||
-            valueField(whole, "splitCursor") !== null ||
-            valueField(placed, "splitRows") !== 2 ||
-            typeof prefix !== "string"
-          )
-            this.#fail(
-              "refused",
-              `padded's two rows within the return limit, their answer past it, answered ${JSON.stringify(placed, int64s).slice(0, 300)}, not SplitRequired without a cursor but its two rows and their prefix`,
-            );
-          const probe = { prefix: valueText(prefix ?? null) };
-          const half = await answered({ numItems: 1 }, probe);
-          const over = await answered({ numItems: 2 }, probe);
-          const after = valueField(
-            valueItems(valueField(await plain(0), "page"))[1] ?? null,
-            "_creationTime",
-          );
-          const shift = { below: 2, after: typeof after === "number" ? after : 0 };
-          const shifted = await answered({ numItems: 1 }, probe, { shift });
-          const swapped = await answered({ numItems: 1 }, probe, {
-            swap: { below: 2, key: keys[0] ?? "" },
-          });
-          if (valueField(swapped, "splitWithin") !== undefined)
-            this.#fail(
-              "refused",
-              `padded's read of its first row by another index, its cursor that index's, answered ${JSON.stringify(swapped, int64s).slice(0, 300)}, not without splitWithin`,
-            );
-          if (
-            valueField(half, "splitWithin") !== true ||
-            valueField(over, "splitWithin") !== undefined ||
-            valueField(shifted, "splitWithin") !== undefined
-          )
-            this.#fail(
-              "refused",
-              `padded's read of its first row answered ${JSON.stringify(half, int64s).slice(0, 200)}, of two ${JSON.stringify(over, int64s).slice(0, 200)}, of the row past its end under a filter its count changes ${JSON.stringify(shifted, int64s).slice(0, 200)}, not splitWithin, none and none`,
-            );
-          const split = sealed(valueField(await open({ numItems: 1 }), "continueCursor"));
-          const end = sealed(valueField(whole, "continueCursor"));
-          for (const [cursor, endCursor] of [
-            [null, split],
-            [split, end],
-          ]) {
-            const half = await open({ cursor, endCursor });
-            const rows = valueItems(valueField(half, "page")).length;
-            if (rows !== 1)
-              this.#fail(
-                "refused",
-                `padded's half from ${String(cursor)} answered ${rows} rows, not 1: ${JSON.stringify(half, int64s).slice(0, 300)}`,
-              );
-          }
         });
         return undefined;
+      } catch (error) {
+        if (error instanceof Stop) return error.failure;
+        throw error;
+      }
+    });
+  }
+
+  /** docs/spec/sync/pages.yaml, Chunked: the chunks of an open of `padded` over `rows` rows, padded
+   * so its value sits just within Convex's return limit, or why it did not land whole. */
+  async chunked(rows: number): Promise<number | Failure> {
+    return await this.#quiet(async () => {
+      let chunks = 0;
+      try {
+        await this.#guard(async () => {
+          for (let at = 0; at < rows; at += 1)
+            await this.#registry.mutation("notes:insert", { key: this.#key() });
+          const paginationOpts = { numItems: rows, cursor: null };
+          const bare = DocumentSize.value(
+            Registry.value(await this.#registry.query("notes:padded", { paginationOpts, pad: 0 })),
+          );
+          const pad = Math.floor((LIMITS.functionResultBytes - 1024 - bare) / rows);
+          await this.#registry.mutation(App.PUSH, {
+            request: { kind: "reset", contract: CURRENT_WIRE_CONTRACT_ID },
+          });
+          const path = `${Transport.READS}/notes:padded`;
+          const args = {
+            [Transport.READ]: { kind: "open" },
+            [Transport.ARGS]: { paginationOpts, pad },
+          };
+          const counted = valueField(
+            Registry.value(await this.#registry.query(path, args)),
+            "chunks",
+          );
+          const whole = await this.#landed(path, args);
+          const page = valueItems(valueField(valueField(whole, "result") ?? null, "page"));
+          if (typeof counted !== "number" || page.length !== rows)
+            this.#fail(
+              "refused",
+              `padded's ${rows} rows answered ${JSON.stringify(counted ?? null)} chunks of ${page.length} rows, not their rows whole`,
+            );
+          chunks = counted;
+        });
+        return chunks;
       } catch (error) {
         if (error instanceof Stop) return error.failure;
         throw error;
@@ -1855,12 +1796,10 @@ export class Replay {
           await this.#registry.mutation(App.PUSH, {
             request: { kind: "reset", contract: CURRENT_WIRE_CONTRACT_ID },
           });
-          const open = Registry.value(
-            await this.#registry.query(`${Transport.READS}/notes:retried`, {
-              [Transport.READ]: { kind: "open" },
-              [Transport.ARGS]: args,
-            }),
-          );
+          const open = await this.#landed(`${Transport.READS}/notes:retried`, {
+            [Transport.READ]: { kind: "open" },
+            [Transport.ARGS]: args,
+          });
           if (
             valueItems(valueField(hosted, "page")).length !== 1 ||
             valueField(open, "refused") !== undefined
@@ -1875,12 +1814,10 @@ export class Replay {
               "refused",
               `leafed's two pages in one mutation answered ${JSON.stringify(leafed, int64s).slice(0, 200)}, not 2 rows`,
             );
-          const caught = Registry.value(
-            await this.#registry.query(`${Transport.READS}/notes:caught`, {
-              [Transport.READ]: { kind: "open" },
-              [Transport.ARGS]: args,
-            }),
-          );
+          const caught = await this.#landed(`${Transport.READS}/notes:caught`, {
+            [Transport.READ]: { kind: "open" },
+            [Transport.ARGS]: args,
+          });
           if (
             !valueText(valueField(caught, "refused") ?? "").includes("multiple paginated queries")
           )
@@ -1923,23 +1860,19 @@ export class Replay {
           const hosted = Registry.value(
             await this.#registry.query("notes:bulked", { id, pad: near }),
           );
-          const bulked = Registry.value(
-            await this.#registry.query(`${Transport.READS}/notes:bulked`, {
-              [Transport.READ]: { kind: "open" },
-              [Transport.ARGS]: { id, pad: near },
-            }),
-          );
+          const bulked = await this.#landed(`${Transport.READS}/notes:bulked`, {
+            [Transport.READ]: { kind: "open" },
+            [Transport.ARGS]: { id, pad: near },
+          });
           if (hosted !== near || valueField(bulked, "refused") !== undefined)
             this.#fail(
               "refused",
               `bulked's nested value 8 bytes within Convex's return limit answered ${JSON.stringify(hosted)} hosted, ${JSON.stringify(bulked, int64s).slice(0, 300)} as an open, not ${near} both`,
             );
-          const shadows = Registry.value(
-            await this.#registry.query(`${Transport.READS}/notes:shadows`, {
-              [Transport.READ]: { kind: "open" },
-              [Transport.ARGS]: { id },
-            }),
-          );
+          const shadows = await this.#landed(`${Transport.READS}/notes:shadows`, {
+            [Transport.READ]: { kind: "open" },
+            [Transport.ARGS]: { id },
+          });
           const stored = valueItems(valueField(shadows, "changes") ?? [])
             .flatMap((changes) => (Array.isArray(changes) ? changes : [changes]))
             .find((change) => valueField(change, "rowId") === id);
@@ -1948,24 +1881,20 @@ export class Replay {
               "refused",
               `shadows' nested [edited row, row] stored the edited copy as its row: ${JSON.stringify(stored, int64s).slice(0, 300)}`,
             );
-          const deeper = Registry.value(
-            await this.#registry.query(`${Transport.READS}/notes:deeper`, {
-              [Transport.READ]: { kind: "open" },
-              [Transport.ARGS]: { depth: LIMITS.valueNesting },
-            }),
-          );
+          const deeper = await this.#landed(`${Transport.READS}/notes:deeper`, {
+            [Transport.READ]: { kind: "open" },
+            [Transport.ARGS]: { depth: LIMITS.valueNesting },
+          });
           if (valueField(deeper, "refused") !== undefined)
             this.#fail(
               "refused",
               `deeper's nested value ${LIMITS.valueNesting} deep, which Convex carries, answered ${JSON.stringify(deeper, int64s).slice(0, 300)}`,
             );
           const opened = async (name: string) =>
-            Registry.value(
-              await this.#registry.query(`${Transport.READS}/notes:${name}`, {
-                [Transport.READ]: { kind: "open" },
-                [Transport.ARGS]: {},
-              }),
-            );
+            await this.#landed(`${Transport.READS}/notes:${name}`, {
+              [Transport.READ]: { kind: "open" },
+              [Transport.ARGS]: {},
+            });
           const fell = await opened("fell");
           if (valueField(fell, "result") !== true)
             this.#fail(
@@ -1999,12 +1928,10 @@ export class Replay {
               "refused",
               `metered's metrics read after its nested query began, which reads three index ranges, answered ${JSON.stringify(metered, int64s).slice(0, 300)}, not the three spent`,
             );
-          const outlived = Registry.value(
-            await this.#registry.query(`${Transport.READS}/notes:outlived`, {
-              [Transport.READ]: { kind: "open" },
-              [Transport.ARGS]: { id },
-            }),
-          );
+          const outlived = await this.#landed(`${Transport.READS}/notes:outlived`, {
+            [Transport.READ]: { kind: "open" },
+            [Transport.ARGS]: { id },
+          });
           if (valueField(outlived, "result") !== 1 || valueField(outlived, "withheld") !== true)
             this.#fail(
               "refused",
@@ -2020,12 +1947,10 @@ export class Replay {
           await this.#registry.mutation(App.PUSH, {
             request: { kind: "reset", contract: CURRENT_WIRE_CONTRACT_ID },
           });
-          const answer = Registry.value(
-            await this.#registry.query(`${Transport.READS}/notes:repeated`, {
-              [Transport.READ]: { kind: "open" },
-              [Transport.ARGS]: { id, times: 20 },
-            }),
-          );
+          const answer = await this.#landed(`${Transport.READS}/notes:repeated`, {
+            [Transport.READ]: { kind: "open" },
+            [Transport.ARGS]: { id, times: 20 },
+          });
           if (valueText(valueField(answer, "refusal")) !== "limitExceeded")
             this.#fail(
               "refused",
@@ -2051,12 +1976,10 @@ export class Replay {
             request: { kind: "reset", contract: CURRENT_WIRE_CONTRACT_ID },
           });
           const open = async (sibling: boolean) => {
-            const answer = Registry.value(
-              await this.#registry.query(`${Transport.READS}/notes:skimmed`, {
-                [Transport.READ]: { kind: "open" },
-                [Transport.ARGS]: { paginationOpts: { numItems: 1, cursor: null }, sibling },
-              }),
-            );
+            const answer = await this.#landed(`${Transport.READS}/notes:skimmed`, {
+              [Transport.READ]: { kind: "open" },
+              [Transport.ARGS]: { paginationOpts: { numItems: 1, cursor: null }, sibling },
+            });
             return answer;
           };
           const within = await open(false);
@@ -2092,12 +2015,10 @@ export class Replay {
           await this.#registry.mutation(App.PUSH, {
             request: { kind: "reset", contract: CURRENT_WIRE_CONTRACT_ID },
           });
-          const answer = Registry.value(
-            await this.#registry.query(`${Transport.READS}/notes:listed`, {
-              [Transport.READ]: { kind: "open" },
-              [Transport.ARGS]: { paginationOpts: { numItems: 1, cursor: null }, fail: true },
-            }),
-          );
+          const answer = await this.#landed(`${Transport.READS}/notes:listed`, {
+            [Transport.READ]: { kind: "open" },
+            [Transport.ARGS]: { paginationOpts: { numItems: 1, cursor: null }, fail: true },
+          });
           const page = answer;
           const code = valueField(page, "code");
           const data = valueText(valueField(page, "data"));
@@ -2244,17 +2165,58 @@ export class Replay {
   }
 
   /** What `name` answers `args`, or the text of its refusal. */
+  /** docs/spec/sync/pages.yaml, Chunked: a read's answer as the device lands it, each later chunk
+   * read at its index, every chunk naming one digest and the text they spell digesting to it. */
+  async #landed(name: string, args: Record<string, unknown>): Promise<Value> {
+    const request = record(args[Transport.READ]) ?? {};
+    const chunk = async (at: number) =>
+      Registry.value(
+        await this.#registry.query(
+          name,
+          at === 0 ? args : { ...args, [Transport.READ]: { ...request, chunk: at } },
+        ),
+      );
+    const first = await chunk(0);
+    if (DocumentSize.value(first) > LIMITS.functionResultBytes)
+      this.#fail("refused", `${name}'s chunk 0 is past Convex's return limit`);
+    const digest = valueField(first, "digest");
+    const chunks = valueField(first, "chunks");
+    let text = valueText(valueField(first, "text") ?? null);
+    for (let at = 1; typeof chunks === "number" && at < chunks; at += 1) {
+      const later = await chunk(at);
+      if (
+        valueField(later, "digest") !== digest ||
+        valueField(later, "chunks") !== chunks ||
+        DocumentSize.value(later) > LIMITS.functionResultBytes
+      )
+        this.#fail(
+          "refused",
+          `${name}'s chunk ${at} named another answer than its chunk 0, or was past the return limit`,
+        );
+      text += valueText(valueField(later, "text") ?? null);
+    }
+    if (Hex.encode(new Hasher(Domain.CHUNK).fixed(Bytes.utf8(text)).finish()) !== digest)
+      this.#fail("refused", `${name}'s chunks spell a text their digest does not name`);
+    const answer = Values.decodeJson(JSON.parse(text));
+    if (answer !== null && typeof answer === "object" && !Array.isArray(answer)) {
+      const { result } = answer;
+      if (typeof result === "string") answer.result = Values.decodeJson(JSON.parse(result));
+    }
+    return Values.convex(answer);
+  }
+
   async #answer(
     name: string,
     args: Record<string, unknown>,
     kind: "query" | "mutation" = "query",
   ): Promise<string> {
     try {
-      const answered =
-        kind === "query"
-          ? await this.#registry.query(name, args)
-          : await this.#registry.mutation(name, args);
-      return JSON.stringify(Registry.value(answered), int64s);
+      const answered = name.startsWith(`${Transport.READS}/`)
+        ? await this.#landed(name, args)
+        : kind === "query"
+          ? Registry.value(await this.#registry.query(name, args))
+          : Registry.value(await this.#registry.mutation(name, args));
+      return JSON.stringify(answered, int64s);
     } catch (error) {
       return error instanceof Error ? error.message : String(error);
     }
@@ -2287,12 +2249,10 @@ export class Replay {
           const id = this.#ids.get(key);
           if (id === undefined) this.#fail("threw", "the insert answered no hosted id");
           const disclose = async (): Promise<Map<string, { cap: string; upTo: bigint }>> => {
-            const page = Registry.value(
-              await this.#registry.query(`${Transport.READS}/notes:listed`, {
-                [Transport.READ]: { kind: "open" },
-                [Transport.ARGS]: { paginationOpts: { numItems: 1, cursor: null }, fail: false },
-              }),
-            );
+            const page = await this.#landed(`${Transport.READS}/notes:listed`, {
+              [Transport.READ]: { kind: "open" },
+              [Transport.ARGS]: { paginationOpts: { numItems: 1, cursor: null }, fail: false },
+            });
             const caps = new Map<string, { cap: string; upTo: bigint }>();
             for (const changes of valueItems(valueField(page, "changes") ?? []))
               for (const change of valueItems(changes))

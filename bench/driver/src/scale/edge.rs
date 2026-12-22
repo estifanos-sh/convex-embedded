@@ -4,13 +4,16 @@
 //! Each line counts the edge's crossings ([`remote::sync::CROSSINGS`]: frame bytes in, copies
 //! of the value and their bytes, transcodes) and the allocations and bytes allocated.
 
+use std::collections::BTreeMap;
 use std::process::ExitCode;
 
 use remote::page::PageAnswer;
-use remote::sync::{CROSSINGS, Crossed, ServerMessage, SyncClient, UdfPath};
+use remote::sync::{
+    CROSSINGS, Crossed, FunctionResult, Returned, ServerMessage, SubscriberId, SyncClient, UdfPath,
+};
 use value::{Object, Value};
 
-use super::driver::timestamp;
+use super::driver::{chunked, timestamp};
 use crate::HEAP;
 
 /// A body of about 200 B, two of its escapes JSON's, so 5 rows are a ~1.8 KB answer and 3,400 a ~1.1 MB one.
@@ -70,7 +73,9 @@ fn hosted(n: usize) -> Result<(), String> {
 
 fn held(n: usize) -> Result<(), String> {
     let mut client = SyncClient::new();
-    let path: UdfPath = "embedded:pull".parse().map_err(|_| "a function path")?;
+    let path: UdfPath = "_embedded/read/notes:list"
+        .parse()
+        .map_err(|_| "a function path")?;
     let subscriber = client.subscribe(path, Object::new());
     let changes = (0..n)
         .map(|at| {
@@ -88,13 +93,13 @@ fn held(n: usize) -> Result<(), String> {
     let value = format!(
         r#"{{"changes":[[{changes}]],"files":[],"result":{{"page":[{result}],"isDone":true,"continueCursor":"c"}},"resultRows":[{rows}],"resultHash":"h"}}"#
     );
-    let text = frame(subscriber.query(), &value);
+    let text = frame(subscriber.query(), &chunked(&value));
     CROSSINGS.take();
     let (usage, taken) = HEAP.measure(|| -> Result<(), String> {
         let message = ServerMessage::decode(&text).map_err(|error| error.to_string())?;
         client.receive_message(message)?;
         match client.lift(subscriber) {
-            Some(remote::sync::FunctionResult::Value(value)) => {
+            Some(FunctionResult::Value(value)) => {
                 PageAnswer::decode(value.shared(), "page".to_owned(), Value::Null)
                     .map(drop)
                     .map_err(|error| error.to_string())
@@ -131,8 +136,7 @@ const SPELLED: &[&str] = &[
 
 fn parity() -> Result<(), String> {
     for text in SPELLED {
-        let read =
-            remote::sync::Returned::read(text).map_err(|error| format!("{text}: {error}"))?;
+        let read = Returned::read(text).map_err(|error| format!("{text}: {error}"))?;
         let tree = storage::json::value(text).map_err(|error| format!("{text}: {error}"))?;
         if read.bytes() != tree.encode().as_slice() {
             return Err(format!(
@@ -147,7 +151,7 @@ fn parity() -> Result<(), String> {
     ];
     if let Some(text) = refused
         .into_iter()
-        .find(|text| remote::sync::Returned::read(text).is_ok())
+        .find(|text| Returned::read(text).is_ok())
     {
         return Err(format!("{text} is read, not refused"));
     }
@@ -158,8 +162,460 @@ fn parity() -> Result<(), String> {
     Ok(())
 }
 
+/// A deployment answering one read's chunk queries as Convex runs them: a query runs at the
+/// snapshot of the transition that first answers it and again only when the data changes, and
+/// its text names that snapshot as a read's caps do (docs/spec/sync/pages.yaml, Chunked).
+struct Deployment {
+    client: SyncClient,
+    subscriber: SubscriberId,
+    /// The queries the client holds, by id, with the chunk index each asks.
+    queries: BTreeMap<u64, usize>,
+    fresh: Vec<u64>,
+    /// The client's newest query set version.
+    set: u64,
+    /// The last transition's end: its query set version and snapshot.
+    last: (u64, u64),
+    /// The width of the text's rows.
+    rows: usize,
+    /// Whether a set's chunks each name another digest.
+    disagree: bool,
+    /// The chunk indexes whose runs fail, the open's aside.
+    failing: Vec<usize>,
+    /// The chunk index the device cannot read.
+    malformed: Option<usize>,
+    /// The snapshot whose text's digest every chunk names, in place of its own.
+    digest_of: Option<u64>,
+    /// The chunk count a chunk index names in place of the text's.
+    counts: BTreeMap<usize, usize>,
+    /// The last result sent for each query, which Convex sends again only once it changes.
+    sent: BTreeMap<u64, String>,
+}
+
+impl Deployment {
+    fn open() -> Result<Self, String> {
+        let mut client = SyncClient::new();
+        let path: UdfPath = "_embedded/read/notes:list"
+            .parse()
+            .map_err(|_| "a function path")?;
+        let mut args = Object::new();
+        args.insert("embeddedRead".to_owned(), Value::Object(Object::new()));
+        let subscriber = client.subscribe(path, args);
+        let mut deployment = Self {
+            client,
+            subscriber,
+            queries: BTreeMap::new(),
+            fresh: Vec::new(),
+            set: 0,
+            last: (0, 0),
+            rows: 64,
+            disagree: false,
+            failing: Vec::new(),
+            malformed: None,
+            digest_of: None,
+            counts: BTreeMap::new(),
+            sent: BTreeMap::new(),
+        };
+        deployment.drain()?;
+        Ok(deployment)
+    }
+
+    fn drain(&mut self) -> Result<(), String> {
+        while let Some(message) = self.client.pop_next_message() {
+            let message: serde_json::Value =
+                serde_json::from_str(&message.encode()).map_err(|error| error.to_string())?;
+            if let Some(version) = message["newVersion"].as_u64() {
+                self.set = version;
+            }
+            for modification in message["modifications"].as_array().into_iter().flatten() {
+                let Some(query) = modification["queryId"].as_u64() else {
+                    continue;
+                };
+                if modification["type"] == "Add" {
+                    let chunk = &modification["args"][0]["embeddedRead"]["chunk"];
+                    let at = match chunk.as_u64() {
+                        Some(at) => usize::try_from(at).map_err(|error| error.to_string())?,
+                        None if chunk.is_null() => 0,
+                        None => return Err(format!("a chunk index spelled {chunk}")),
+                    };
+                    self.queries.insert(query, at);
+                    self.fresh.push(query);
+                } else {
+                    self.queries.remove(&query);
+                    self.sent.remove(&query);
+                    self.fresh.retain(|fresh| *fresh != query);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// The text at `snapshot` in `count` chunks, at transition `ts`: every query the client holds
+    /// rerun when the data `changed`, else only the queries not yet run, in descending index order
+    /// when `reversed`; a rerun query is sent only when its result changed, as Convex's
+    /// `SyncState::complete_fetch` sends it.
+    fn transition(
+        &mut self,
+        ts: u64,
+        snapshot: u64,
+        count: usize,
+        changed: bool,
+        reversed: bool,
+    ) -> Result<(), String> {
+        let text = self.text(snapshot);
+        let named = self.text(self.digest_of.unwrap_or(snapshot));
+        let digest = value::Hex::encode(&value::Domain::CHUNK.hash(named.as_bytes()));
+        let mut run: Vec<(u64, usize)> = if changed {
+            self.queries
+                .iter()
+                .map(|(query, at)| (*query, *at))
+                .collect()
+        } else {
+            self.fresh
+                .iter()
+                .filter_map(|query| self.queries.get(query).map(|at| (*query, *at)))
+                .collect()
+        };
+        run.sort_by_key(|(_, at)| *at);
+        if reversed {
+            run.reverse();
+        }
+        self.fresh.clear();
+        let piece = text.len().div_ceil(count);
+        let mut modifications = Vec::new();
+        for (query, at) in run {
+            let failing = self.failing.contains(&at) && query != u64::from(self.subscriber.query());
+            let value = if failing {
+                r#""errorMessage":"failed""#.to_owned()
+            } else if self.malformed == Some(at) {
+                format!(r#""value":{{"text":"","chunk":{at}}}"#)
+            } else {
+                let from = (at * piece).min(text.len());
+                let digest = if self.disagree {
+                    format!("{at:0>64}")
+                } else {
+                    digest.clone()
+                };
+                let chunk = serde_json::json!({
+                    "text": &text[from..((at + 1) * piece).min(text.len())],
+                    "chunk": at,
+                    "chunks": self.counts.get(&at).copied().unwrap_or(count),
+                    "digest": digest,
+                });
+                format!(r#""value":{chunk}"#)
+            };
+            if self.sent.get(&query) == Some(&value) {
+                continue;
+            }
+            let kind = if failing {
+                "QueryFailed"
+            } else {
+                "QueryUpdated"
+            };
+            modifications.push(format!(
+                r#"{{"type":"{kind}","queryId":{query},{value},"logLines":[]}}"#
+            ));
+            self.sent.insert(query, value);
+        }
+        let modifications = modifications.join(",");
+        let frame = format!(
+            r#"{{"type":"Transition","startVersion":{{"querySet":{from_set},"identity":0,"ts":"{from}"}},"endVersion":{{"querySet":{to_set},"identity":0,"ts":"{to}"}},"modifications":[{modifications}]}}"#,
+            from_set = self.last.0,
+            from = timestamp(self.last.1),
+            to_set = self.set,
+            to = timestamp(ts),
+        );
+        let message = ServerMessage::decode(&frame).map_err(|error| error.to_string())?;
+        self.client.receive_message(message)?;
+        self.last = (self.set, ts);
+        self.drain()
+    }
+
+    fn text(&self, snapshot: u64) -> String {
+        format!(
+            r#"{{"snapshot":{snapshot},"rows":"{}"}}"#,
+            "r".repeat(self.rows)
+        )
+    }
+
+    /// Whether the read's answer is refused `EMBEDDED_INVARIANT`.
+    fn invariant(&mut self) -> bool {
+        matches!(
+            self.client.lift(self.subscriber),
+            Some(FunctionResult::ConvexError(error))
+                if error.data.get("code").and_then(|code| code.as_str()) == Some("EMBEDDED_INVARIANT")
+        )
+    }
+
+    /// Whether the read's answer is the whole text at `snapshot`.
+    fn landed(&mut self, snapshot: u64) -> Result<bool, String> {
+        let expected = Returned::read(&self.text(snapshot)).map_err(|error| error.to_string())?;
+        Ok(matches!(
+            self.client.lift(self.subscriber),
+            Some(FunctionResult::Value(value)) if value.bytes() == expected.bytes()
+        ))
+    }
+}
+
+/// docs/spec/sync/pages.yaml, Chunked: a set's later chunks, run at a later snapshot, land.
+fn grown() -> Result<(), String> {
+    let mut grown = Deployment::open()?;
+    grown.transition(1, 1, 2, false, false)?;
+    grown.transition(2, 2, 2, false, false)?;
+    if grown.landed(2)? {
+        Ok(())
+    } else {
+        Err("a read's later chunks, run at a later snapshot, never land".to_owned())
+    }
+}
+
+/// docs/spec/sync/pages.yaml, Chunked: a shrink is taken whatever order its chunks arrive in.
+fn shrunk() -> Result<(), String> {
+    let mut shrunk = Deployment::open()?;
+    shrunk.transition(1, 1, 2, false, false)?;
+    shrunk.transition(2, 2, 2, true, false)?;
+    shrunk.transition(3, 3, 1, true, true)?;
+    let landed = shrunk.landed(3)?;
+    if landed && shrunk.queries.len() == 1 {
+        Ok(())
+    } else {
+        Err(format!(
+            "a read shrunk to one chunk, its index 1 first, {}lands and holds {} queries",
+            if landed { "" } else { "never " },
+            shrunk.queries.len()
+        ))
+    }
+}
+
+/// docs/spec/sync/pages.yaml, Chunked: a count past Convex's limits refuses the read.
+fn past() -> Result<(), String> {
+    let mut past = Deployment::open()?;
+    past.transition(1, 1, 1_000, false, false)
+        .map_err(|error| format!("a read naming 1,000 chunks restarts the socket: {error}"))?;
+    if past.invariant() && past.queries.len() == 1 {
+        Ok(())
+    } else {
+        Err(format!(
+            "a read naming 1,000 chunks is not refused EMBEDDED_INVARIANT and holds {} queries",
+            past.queries.len()
+        ))
+    }
+}
+
+/// docs/spec/sync/pages.yaml, Chunked: a whole set naming two digests refuses the read, and its
+/// next agreeing set lands.
+fn disagreed() -> Result<(), String> {
+    let mut disagreed = Deployment::open()?;
+    disagreed.transition(1, 1, 2, false, false)?;
+    disagreed.disagree = true;
+    disagreed
+        .transition(2, 2, 2, false, false)
+        .map_err(|error| {
+            format!("a whole set of chunks naming two digests restarts the socket: {error}")
+        })?;
+    if !disagreed.invariant() {
+        return Err(
+            "a whole set of chunks naming two digests is not refused EMBEDDED_INVARIANT".to_owned(),
+        );
+    }
+    disagreed.disagree = false;
+    disagreed.transition(3, 3, 2, true, false)?;
+    if disagreed.landed(3)? {
+        Ok(())
+    } else {
+        Err("a read refused for disagreeing chunks never lands its next agreeing set".to_owned())
+    }
+}
+
+/// docs/spec/sync/pages.yaml, Chunked: a set naming two counts refuses the read.
+fn conflicted() -> Result<(), String> {
+    let mut conflicted = Deployment::open()?;
+    conflicted.transition(1, 1, 2, false, false)?;
+    conflicted.counts.insert(1, 3);
+    conflicted.transition(2, 2, 2, false, false)?;
+    if conflicted.invariant() {
+        Ok(())
+    } else {
+        Err("a set of chunks naming counts 2 and 3 is not refused EMBEDDED_INVARIANT".to_owned())
+    }
+}
+
+/// docs/spec/sync/pages.yaml, Chunked: a joined read keeps no text.
+fn consumed() -> Result<(), String> {
+    let mut consumed = Deployment::open()?;
+    consumed.rows = 1_000_000;
+    let (usage, landed) = HEAP.measure(|| -> Result<bool, String> {
+        consumed.transition(1, 1, 1, false, false)?;
+        consumed.sent.clear();
+        consumed.landed(1)
+    });
+    if landed? && usage.live < 100_000 {
+        Ok(())
+    } else {
+        Err(format!(
+            "a landed and lifted one-chunk read of 1 MB keeps {} bytes live",
+            usage.live
+        ))
+    }
+}
+
+/// docs/spec/sync/pages.yaml, Chunked: a failed chunk answers the read's failure, and its
+/// recovery to the value it had, the joined chunk beside it never sent again, lands.
+fn failed() -> Result<(), String> {
+    let mut failed = Deployment::open()?;
+    failed.transition(1, 1, 2, false, false)?;
+    failed.transition(2, 2, 2, true, false)?;
+    if !failed.landed(2)? {
+        return Err("a set run at one snapshot never lands".to_owned());
+    }
+    failed.failing = vec![1];
+    failed.transition(3, 2, 2, true, false)?;
+    match failed.client.lift(failed.subscriber) {
+        Some(FunctionResult::Value(_)) => {
+            return Err(
+                "a read whose chunk 1 failed answers its last whole over the failure".to_owned(),
+            );
+        }
+        Some(_) => {}
+        None => return Err("a read whose chunk 1 failed answers nothing".to_owned()),
+    }
+    failed.failing.clear();
+    failed.transition(4, 2, 2, true, false)?;
+    failed.transition(5, 2, 2, false, false)?;
+    if failed.landed(2)? {
+        Ok(())
+    } else {
+        Err("a read whose failed chunk recovered beside a joined chunk never lands".to_owned())
+    }
+}
+
+/// docs/spec/sync/pages.yaml, Chunked: a failed chunk recovers as its sibling turns unreadable,
+/// and the sibling read again lands the set, the recovered chunk never sent again.
+fn unreadable() -> Result<(), String> {
+    let mut unreadable = Deployment::open()?;
+    unreadable.transition(1, 1, 2, false, false)?;
+    unreadable.transition(2, 2, 2, true, false)?;
+    unreadable.failing = vec![1];
+    unreadable.transition(3, 2, 2, true, false)?;
+    unreadable.failing.clear();
+    unreadable.malformed = Some(0);
+    unreadable.transition(4, 2, 2, true, false)?;
+    if !unreadable.invariant() {
+        return Err("a set with an unreadable chunk is not refused EMBEDDED_INVARIANT".to_owned());
+    }
+    unreadable.malformed = None;
+    unreadable.transition(5, 2, 2, true, false)?;
+    unreadable.transition(6, 2, 2, false, false)?;
+    if unreadable.landed(2)? {
+        Ok(())
+    } else {
+        Err("a set whose unreadable chunk is read again never lands".to_owned())
+    }
+}
+
+/// docs/spec/sync/pages.yaml, Chunked: a set whose chunks fail shrinks to one chunk, its later
+/// chunk answering first while the open answers unchanged, and lands once its first chunk does.
+fn singleton() -> Result<(), String> {
+    let mut singleton = Deployment::open()?;
+    singleton.transition(1, 1, 2, false, false)?;
+    singleton.transition(2, 2, 2, true, false)?;
+    singleton.failing = vec![0, 1];
+    singleton.transition(3, 3, 1, true, false)?;
+    singleton.failing = vec![0];
+    singleton.transition(4, 3, 1, true, false)?;
+    singleton.failing.clear();
+    singleton.transition(5, 3, 1, true, false)?;
+    singleton.transition(6, 3, 1, false, false)?;
+    let landed = singleton.landed(3)?;
+    if landed && singleton.queries.len() == 1 {
+        Ok(())
+    } else {
+        Err(format!(
+            "a failed set shrunk to one chunk {}lands and holds {} queries",
+            if landed { "" } else { "never " },
+            singleton.queries.len()
+        ))
+    }
+}
+
+/// docs/spec/sync/pages.yaml, Chunked: a landed text that changes under the digest it named
+/// refuses the read, alone or in a set Convex sends only the changed chunk of.
+fn respelled() -> Result<(), String> {
+    let mut alone = Deployment::open()?;
+    alone.transition(1, 1, 1, false, false)?;
+    if !alone.landed(1)? {
+        return Err("a one-chunk read never lands".to_owned());
+    }
+    alone.digest_of = Some(1);
+    alone.transition(2, 2, 1, true, false)?;
+    if !alone.invariant() {
+        return Err(
+            "a landed chunk whose text changes under its digest is not refused EMBEDDED_INVARIANT"
+                .to_owned(),
+        );
+    }
+    let mut set = Deployment::open()?;
+    set.transition(1, 1, 2, false, false)?;
+    set.transition(2, 2, 2, true, false)?;
+    set.digest_of = Some(2);
+    set.transition(3, 3, 2, true, false)?;
+    set.transition(4, 3, 2, false, false)?;
+    if set.invariant() {
+        Ok(())
+    } else {
+        Err(
+            "a landed set whose chunk 0 changes under its digest is not refused EMBEDDED_INVARIANT"
+                .to_owned(),
+        )
+    }
+}
+
+/// docs/spec/sync/pages.yaml, Chunked: chunks naming two counts refuse the read beside a failure.
+fn disordered() -> Result<(), String> {
+    let mut disordered = Deployment::open()?;
+    disordered.transition(1, 1, 3, false, false)?;
+    disordered.transition(2, 2, 3, true, false)?;
+    disordered.counts.insert(1, 2);
+    disordered.failing = vec![2];
+    disordered.transition(3, 3, 3, true, false)?;
+    if disordered.invariant() {
+        Ok(())
+    } else {
+        Err(
+            "chunks naming two counts beside a failed chunk are not refused EMBEDDED_INVARIANT"
+                .to_owned(),
+        )
+    }
+}
+
+/// docs/spec/sync/pages.yaml, Chunked
+fn chunks() -> Result<(), String> {
+    let red = [
+        grown(),
+        shrunk(),
+        past(),
+        disagreed(),
+        conflicted(),
+        consumed(),
+        failed(),
+        unreadable(),
+        singleton(),
+        respelled(),
+        disordered(),
+    ]
+    .into_iter()
+    .filter_map(Result::err)
+    .collect::<Vec<_>>();
+    if !red.is_empty() {
+        return Err(red.join("; "));
+    }
+    println!(
+        "edge: a read's chunks land at one snapshot, shrink in any order, refuse the read EMBEDDED_INVARIANT past the bound, at two digests or two counts without a restart, are let go once joined, answer a failed chunk's failure and land its recovery, an unreadable sibling's and a failed shrink's, refuse a text changed under its digest and two counts beside a failure"
+    );
+    Ok(())
+}
+
 pub fn run() -> ExitCode {
-    let ran = parity().and_then(|()| {
+    let ran = parity().and_then(|()| chunks()).and_then(|()| {
         [5, 3_400]
             .into_iter()
             .try_for_each(|n| hosted(n).and_then(|()| held(n)))

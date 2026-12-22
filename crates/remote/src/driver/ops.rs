@@ -26,8 +26,6 @@ pub(crate) enum Waiter {
     Open { open: u64 },
     /// docs/spec/fields/log.yaml, Seeded
     Seed { open: u32 },
-    /// docs/spec/queries/pagination.yaml, Grown
-    Halve { open: u64 },
     /// docs/spec/sync/remote.yaml, Tabled
     Upload,
     /// docs/spec/sync/remote.yaml, Tabled
@@ -388,11 +386,6 @@ impl Operations {
         } else {
             self.queries.insert(subscriber, waiter);
         }
-    }
-
-    /// docs/spec/sync/remote.yaml, Tabled
-    pub(crate) fn forget(&mut self, subscriber: SubscriberId) {
-        self.queries.remove(&subscriber);
     }
 
     pub(crate) fn mutation(&mut self, request: SessionRequestSeqNumber, waiter: Waiter) {

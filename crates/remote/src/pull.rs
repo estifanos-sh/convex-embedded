@@ -494,11 +494,10 @@ impl PullPage {
         seam: Option<Value>,
     ) -> RemoteResult<Self> {
         let changes = fields
-            .pages("changes")?
-            .into_iter()
+            .array("changes")?
             .map(|item| Spans::open(item, "pull change"))
             .collect::<RemoteResult<Vec<_>>>()?;
-        let files = fields.pages("files")?;
+        let files = fields.array("files")?.collect::<Vec<_>>();
         let hashes = hashes(&changes, &files)?;
         let changes = changes
             .into_iter()
@@ -517,10 +516,8 @@ impl PullPage {
                 id: change.row.id.as_str().into(),
             })
             .collect::<Vec<_>>();
-        let Some(skeleton) = fields.present("result") else {
-            return Err(RemoteError::protocol("an open's page carries no result"));
-        };
-        let skeleton = Value::decode(skeleton).map_err(|_| fields.invalid("result", "a value"))?;
+        let skeleton = storage::json::value(&fields.string("result")?)
+            .map_err(|_| fields.invalid("result", "a value's Convex JSON text"))?;
         let keys = keys(fields.present("resultKeys"))?;
         let rows = match fields.present("resultRows") {
             Some(rows) => {
