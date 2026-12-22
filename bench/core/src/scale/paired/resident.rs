@@ -4,12 +4,14 @@
 //! pages, every page held, as `usePaginatedQuery` holds every page it loaded
 //! (docs/spec/queries/pagination.yaml, Paginated).
 //!
-//! The device's live heap after the scroll, less what it held before it and less the answers the
-//! harness keeps as a host does, is divided by the rows the lists hold. Plain Convex's client
-//! keeps each loaded page's answer and nothing else, so its cost of a held row is that page's
-//! answer bytes divided by its rows. Two rows (Principle 7, a live value keeps one
-//! representation): a held row costs no more at `10n` than twice what it costs at `n`, and no
-//! more than `PLAIN` times what plain's client keeps for it.
+//! The device's live heap after the scroll, less what it held before it, less the answers the
+//! harness keeps as a host does and less what the store's block cache grew by, which its budget
+//! bounds whatever the rows (docs/spec/storage/lsm.yaml, Bounded) and which is reported apart, is
+//! divided by the rows the lists hold. Plain Convex's client keeps each loaded page's answer and
+//! nothing else, so its cost of a held row is that page's answer bytes divided by its rows. Two
+//! rows (Principle 7, a live value keeps one representation): a held row costs no more at `10n`
+//! than twice what it costs at `n`, and no more than `PLAIN` times what plain's client keeps for
+//! it.
 //!
 //! Two more rows count the point shapes the watches' read index touches
 //! (docs/spec/runtime/dispatch.yaml, Readers), at `SCANS` and `10 * SCANS` scans of one equality:
@@ -28,7 +30,7 @@ use binding::{CallKind, CoreAnswer, CoreInput};
 use value::Value;
 
 use super::followed::{alone, seeded};
-use super::{object, request};
+use super::{World, object, request};
 
 const SIZES: [usize; 2] = [500, 5_000];
 const PAGE: f64 = 64.0;
@@ -44,6 +46,9 @@ const FIELDS: u32 = 100;
 /// and the rows the lists hold.
 struct Held {
     live: u64,
+    /// The bytes the store's block cache grew by, bounded by its budget whatever the rows
+    /// (docs/spec/storage/lsm.yaml, Bounded), kept out of `live`.
+    cached: u64,
     answers: u64,
     rows: u64,
     /// The bytes and rows of `pages:list`'s pages alone: a row's own encoded size.
@@ -62,6 +67,13 @@ fn scrolled(pack: &str, program: &str, dir: &Path, n: usize) -> Result<Held, Str
     world.socket.heard = None;
     let space = seeded(&mut world, n)?.0;
     let before = HEAP.process().live;
+    let cached = |world: &World| {
+        world
+            .peers
+            .first()
+            .map_or(0, |peer| peer.driven.core.store_memory()[1])
+    };
+    let cache = cached(&world);
     let mut cursors = [Some(Value::Null), Some(Value::Null)];
     let mut answers = 0;
     let mut rows = 0;
@@ -139,12 +151,15 @@ fn scrolled(pack: &str, program: &str, dir: &Path, n: usize) -> Result<Held, Str
     }
     // The harness keeps each watch's last answer as a host does; that is plain's share, not the
     // device's.
+    let cached = cached(&world).saturating_sub(cache);
     let live = u64::try_from(HEAP.process().live - before)
         .unwrap_or_default()
-        .saturating_sub(answers);
+        .saturating_sub(answers)
+        .saturating_sub(cached);
     world.socket.close();
     Ok(Held {
         live,
+        cached,
         answers,
         rows,
         listed,
@@ -184,6 +199,7 @@ pub(in crate::scale) fn run(args: &[String]) -> ExitCode {
                 "pages": n,
                 "rows held": held.rows,
                 "device bytes a row": Held::per_row(held.live, held.rows),
+                "block cache bytes": held.cached,
                 "plain bytes a row": Held::per_row(held.answers, held.rows),
                 "a row's encoded bytes": Held::per_row(held.listed.0, held.listed.1),
             })
