@@ -22,10 +22,12 @@ pub(crate) enum OriginKind {
     PushSealed = 22,
     /// docs/spec/mutations/online.yaml, Offline
     PushForwarded = 23,
+    /// docs/spec/mutations/scheduler.yaml, Allocated
+    PushAllocated = 24,
 }
 
 impl OriginKind {
-    pub(crate) const ALL: [Self; 11] = [
+    pub(crate) const ALL: [Self; 12] = [
         Self::PushEnvelope,
         Self::CandidatePolicy,
         Self::RemoteProjection,
@@ -37,6 +39,7 @@ impl OriginKind {
         Self::PushWritten,
         Self::PushSealed,
         Self::PushForwarded,
+        Self::PushAllocated,
     ];
 
     pub(crate) fn decode(value: i64) -> Result<Self, StorageError> {
@@ -52,6 +55,7 @@ impl OriginKind {
             21 => Ok(Self::PushWritten),
             22 => Ok(Self::PushSealed),
             23 => Ok(Self::PushForwarded),
+            24 => Ok(Self::PushAllocated),
             _ => Err(StorageError::corrupt(
                 "an origin record",
                 format!("unknown kind {value}"),
@@ -214,6 +218,7 @@ fn origin_structural_encoding(kind: OriginKind) -> &'static str {
         OriginKind::PushWritten => "push-written-record",
         OriginKind::PushSealed => "push-sealed-record",
         OriginKind::PushForwarded => "push-forwarded-barrier-record",
+        OriginKind::PushAllocated => "push-allocated-record",
     }
 }
 

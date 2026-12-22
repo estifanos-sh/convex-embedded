@@ -372,6 +372,10 @@ fn origin(kind: OriginKind) -> Vec<Origin> {
             Origin::PushForwarded(crate::types::Forwarded { barrier: 7 }),
             Origin::PushForwarded(crate::types::Forwarded { barrier: 9 }),
         ],
+        OriginKind::PushAllocated => vec![
+            Origin::PushAllocated(Vec::new()),
+            Origin::PushAllocated(jobs()),
+        ],
         OriginKind::PushSealed => vec![
             Origin::PushSealed(Vec::new()),
             Origin::PushSealed(vec![crate::types::SealedImage {

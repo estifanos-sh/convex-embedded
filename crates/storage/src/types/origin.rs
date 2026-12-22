@@ -123,6 +123,8 @@ pub(crate) enum Origin {
     PushSealed(Vec<super::SealedImage>),
     /// docs/spec/mutations/online.yaml, Offline
     PushForwarded(super::Forwarded),
+    /// docs/spec/mutations/scheduler.yaml, Allocated
+    PushAllocated(Vec<super::ScheduledJob>),
 }
 
 impl Origin {
@@ -139,6 +141,7 @@ impl Origin {
             Self::PushWritten(_) => OriginKind::PushWritten,
             Self::PushSealed(_) => OriginKind::PushSealed,
             Self::PushForwarded(_) => OriginKind::PushForwarded,
+            Self::PushAllocated(_) => OriginKind::PushAllocated,
         }
     }
 
@@ -172,6 +175,11 @@ impl Origin {
             Self::PushAuthor(worker) => record.text(worker),
             Self::PushForwarded(forwarded) => record.int(forwarded.barrier),
             Self::PushWritten(written) => record.bytes(&written.encode()),
+            Self::PushAllocated(jobs) => {
+                jobs.iter().fold(record.count(jobs.len()), |record, job| {
+                    record.text(&job.job_id).value(&job.kept())
+                })
+            }
             Self::PushSealed(sealed) => {
                 sealed
                     .iter()
@@ -336,6 +344,7 @@ impl Origin {
                 Self::PushWritten(super::Writes::decode(values.bytes()?).map_err(|_| unwritten())?)
             }
             OriginKind::PushSealed => Self::PushSealed(sealed_images(&mut values)?),
+            OriginKind::PushAllocated => Self::PushAllocated(allocated_jobs(&mut values)?),
             OriginKind::PushForwarded => {
                 let barrier = values.int()?;
                 Self::PushForwarded(super::Forwarded { barrier })
@@ -489,6 +498,21 @@ fn unframed() -> StorageError {
 }
 
 /// docs/spec/fields/sealed.yaml, Image
+/// docs/spec/mutations/scheduler.yaml, Allocated
+fn allocated_jobs(values: &mut Values<'_>) -> Result<Vec<super::ScheduledJob>, StorageError> {
+    let count = values.count()?;
+    let mut jobs = Vec::with_capacity(count.min(values.remaining()));
+    for _ in 0..count {
+        let job_id = values.text()?;
+        let kept = values.value()?;
+        jobs.push(
+            super::ScheduledJob::decode(job_id, &kept)
+                .ok_or_else(|| StorageError::corrupt("an allocated job", String::new()))?,
+        );
+    }
+    Ok(jobs)
+}
+
 fn sealed_images(values: &mut Values<'_>) -> Result<Vec<super::SealedImage>, StorageError> {
     let count = values.count()?;
     let mut sealed = Vec::with_capacity(count.min(values.remaining()));

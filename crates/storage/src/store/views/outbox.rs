@@ -842,7 +842,9 @@ impl Txn<'_> {
         self.driver
             .outbox_read(&mut |outbox| outbox.rename(items.identity(), &mut value));
         let held = self.schedule_read(&key.1)?;
-        let Some(job) = crate::types::ScheduledJob::decode(key.1, &value) else {
+        let Some(job) =
+            crate::types::ScheduledJob::decode(key.1, &value).filter(|job| job.state.finished())
+        else {
             return Ok(0);
         };
         if !held.is_none_or(|held| held.state == crate::types::ScheduledState::Pending) {

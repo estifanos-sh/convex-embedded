@@ -78,7 +78,7 @@ impl ScheduledJob {
             Some(value::Value::Int64(int)) => Some(*int),
             _ => None,
         };
-        let state = ScheduledState::decode(&text("state")?).filter(ScheduledState::finished)?;
+        let state = ScheduledState::decode(&text("state")?)?;
         Some(Self {
             job_id,
             kind: ScheduledFunctionKind::decode(&text("kind")?)?,

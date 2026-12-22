@@ -72,6 +72,18 @@ impl Txn<'_> {
         let bases = self.queued_hold(&mut record)?;
         #[cfg(feature = "counters")]
         drop(hold);
+        // docs/spec/mutations/scheduler.yaml, Allocated
+        if !record.local_schedules.is_empty() {
+            let jobs = record
+                .local_schedules
+                .iter()
+                .map(|job| self.schedule_read(job)?.ok_or_else(unscheduled))
+                .collect::<Result<_, StorageError>>()?;
+            self.origin_record_put(
+                mutation_id.as_bytes(),
+                &crate::types::Origin::PushAllocated(jobs),
+            )?;
+        }
         #[cfg(feature = "counters")]
         let images = crate::Phase::enter("images");
         for (at, base) in bases {
@@ -283,11 +295,10 @@ impl Txn<'_> {
     fn allocated(&self, push: &Push) -> Result<crate::outbox::Allocated, StorageError> {
         Ok(crate::outbox::Allocated {
             uploads: push.uploads,
-            schedules: push
-                .local_schedules
-                .iter()
-                .map(|job| {
-                    let mut job = self.schedule_read(job)?.ok_or_else(unscheduled)?;
+            schedules: self
+                .queued_allocated(push)?
+                .into_iter()
+                .map(|mut job| {
                     job.args = self.hosted_value(&job.args)?.into_owned();
                     Ok(job)
                 })
@@ -549,22 +560,48 @@ impl Txn<'_> {
         &self,
         mutation_id: &str,
     ) -> Result<Vec<crate::types::SealedImage>, StorageError> {
-        let identity = self.identity_key.read();
-        let record = self.driver.keys(&mut |keys| {
-            keys.origin_read(
-                keys.generation,
-                &identity,
-                OriginKind::PushSealed as i64,
-                mutation_id.as_bytes(),
-            )
-        })?;
-        match record
-            .map(|record| crate::types::Origin::decode(record.kind, &record.payload))
-            .transpose()?
-        {
+        match self.queued_origin(OriginKind::PushSealed, mutation_id)? {
             Some(crate::types::Origin::PushSealed(sealed)) => Ok(sealed),
             _ => Ok(Vec::new()),
         }
+    }
+
+    /// docs/spec/mutations/scheduler.yaml, Allocated
+    fn queued_allocated(
+        &self,
+        push: &Push,
+    ) -> Result<Vec<crate::types::ScheduledJob>, StorageError> {
+        if push.local_schedules.is_empty() {
+            return Ok(Vec::new());
+        }
+        match self.queued_origin(OriginKind::PushAllocated, &push.mutation_id)? {
+            Some(crate::types::Origin::PushAllocated(jobs))
+                if jobs.len() == push.local_schedules.len() =>
+            {
+                Ok(jobs)
+            }
+            _ => Err(unscheduled()),
+        }
+    }
+
+    /// docs/spec/storage/layout.md, `OriginPayloads`
+    fn queued_origin(
+        &self,
+        kind: OriginKind,
+        mutation_id: &str,
+    ) -> Result<Option<crate::types::Origin>, StorageError> {
+        let identity = self.identity_key.read();
+        self.driver
+            .keys(&mut |keys| {
+                keys.origin_read(
+                    keys.generation,
+                    &identity,
+                    kind as i64,
+                    mutation_id.as_bytes(),
+                )
+            })?
+            .map(|record| crate::types::Origin::decode(record.kind, &record.payload))
+            .transpose()
     }
 
     /// docs/spec/sync/peers.yaml, Effects
@@ -572,19 +609,7 @@ impl Txn<'_> {
         &self,
         mutation_id: &str,
     ) -> Result<Option<crate::types::Writes>, StorageError> {
-        let identity = self.identity_key.read();
-        let record = self.driver.keys(&mut |keys| {
-            keys.origin_read(
-                keys.generation,
-                &identity,
-                OriginKind::PushWritten as i64,
-                mutation_id.as_bytes(),
-            )
-        })?;
-        match record
-            .map(|record| crate::types::Origin::decode(record.kind, &record.payload))
-            .transpose()?
-        {
+        match self.queued_origin(OriginKind::PushWritten, mutation_id)? {
             Some(crate::types::Origin::PushWritten(written)) => Ok(Some(written)),
             _ => Ok(None),
         }
