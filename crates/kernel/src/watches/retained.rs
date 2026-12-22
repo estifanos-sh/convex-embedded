@@ -39,12 +39,8 @@ pub(super) struct Readback {
     /// docs/spec/runtime/dispatch.yaml, Readback
     deleted: BTreeSet<String>,
     unmapped: usize,
-    /// docs/spec/queries/watches.yaml, Unreturned
-    edited: BTreeSet<String>,
     /// docs/spec/runtime/dispatch.yaml, Readback
     fresh: bool,
-    /// docs/spec/queries/watches.yaml, Unreturned
-    unpaged: bool,
 }
 
 fn named(entry: &ResultEntry, place: u32) -> (&str, &str) {
@@ -75,19 +71,8 @@ impl Readback {
             hosted: Vec::new(),
             deleted: BTreeSet::new(),
             unmapped: 0,
-            edited: BTreeSet::new(),
             fresh: true,
-            unpaged: true,
         };
-        if entry.withheld {
-            reading.edited = store
-                .remote()
-                .doc()
-                .withheld(&entry.key)?
-                .into_iter()
-                .map(|row| row.document_id)
-                .collect();
-        }
         for at in 0..reading.places.len() {
             let place = reading.places[at];
             let (table, id) = named(entry, place);
@@ -163,11 +148,8 @@ impl Readback {
         &mut self,
         entry: &ResultEntry,
         store: &storage::Step<'_>,
-        (moved, withheld): (&[RowKey], &[String]),
+        moved: &[RowKey],
     ) -> Result<(), StorageError> {
-        if entry.withheld {
-            self.edited.extend(withheld.iter().cloned());
-        }
         let mut reached = Vec::new();
         for row in moved {
             reached.extend_from_slice(self.mapping(&row.document_id));
@@ -210,27 +192,8 @@ impl Readback {
     }
 
     /// docs/spec/queries/watches.yaml, Unreturned
-    pub(super) const fn unpaged(&self) -> bool {
-        self.unpaged
-    }
-
-    /// docs/spec/queries/watches.yaml, Unreturned
-    pub(super) const fn paged(&mut self) {
-        self.unpaged = false;
-    }
-
-    /// docs/spec/queries/watches.yaml, Unreturned
-    pub(super) fn moved(&mut self, store: &storage::Step<'_>) -> Result<bool, StorageError> {
-        let mut held = Vec::new();
-        for id in &self.edited {
-            if hold(store, id)? == Hold::Free {
-                held.push(id.clone());
-            }
-        }
-        for id in held {
-            self.edited.remove(&id);
-        }
-        Ok(!self.edited.is_empty() || !self.deleted.is_empty())
+    pub(super) fn moved(&self) -> bool {
+        !self.deleted.is_empty()
     }
 
     /// docs/spec/runtime/dispatch.yaml, Readback

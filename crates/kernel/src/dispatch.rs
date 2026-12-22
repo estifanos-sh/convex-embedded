@@ -18,7 +18,7 @@ use crate::handlers::{
 };
 use crate::outbox::On;
 use crate::schedule::Outcome;
-use crate::watches::{Lens, Watches, Withheld};
+use crate::watches::Lens;
 use storage::{Owed, StorageError};
 
 /// docs/spec/runtime/kernel.yaml, Dispatched
@@ -739,13 +739,12 @@ impl Core {
     /// docs/spec/runtime/kernel.yaml, Recorded; docs/spec/storage/lifecycle.yaml, Stepped
     pub(crate) fn land(&mut self, now: Time) {
         while let Some(Tail { settles, commit }) = self.landings.pop_front() {
-            let mut lent = (&self.watches, &self.outbox.sealer);
-            match self.broken.step(
-                &self.store,
-                commit,
-                &mut lent,
-                |commit, (watches, sealer), step| read(step, (watches, sealer), commit),
-            ) {
+            let mut lent = &self.outbox.sealer;
+            match self
+                .broken
+                .step(&self.store, commit, &mut lent, |commit, sealer, step| {
+                    read(step, sealer, commit)
+                }) {
                 Took::Landed(commit, read) => self.landed(now, settles, commit, read),
                 Took::Owed(commit) | Took::Refused { owed: commit, .. } => {
                     self.landings.push_front(Tail { settles, commit });
@@ -767,9 +766,7 @@ impl Core {
         self.recover();
         while let Some(Tail { settles, commit }) = self.landings.pop_front() {
             let commit = commit.into_input();
-            let at = self
-                .watches
-                .delivered(&commit.change, None, &mut self.outbox);
+            let at = self.watches.delivered(&commit.change, &mut self.outbox);
             let Some((call, answer)) = settles else {
                 continue;
             };
@@ -812,9 +809,7 @@ impl Core {
             self.schedule.stale();
         }
         self.replication.owe();
-        let at = self
-            .watches
-            .delivered(&commit.change, Some(&read.withheld), &mut self.outbox);
+        let at = self.watches.delivered(&commit.change, &mut self.outbox);
         let Some((call, answer)) = settles else {
             return;
         };
@@ -974,8 +969,7 @@ impl Core {
                     .map(|job| system_row("_scheduled_jobs", job))
                     .collect(),
             };
-            self.watches
-                .commit(&change, &mut self.outbox, &mut self.broken);
+            self.watches.commit(&change, &mut self.outbox);
         }
     }
 
@@ -1060,7 +1054,6 @@ pub(crate) struct Read {
     images: Vec<Option<Value>>,
     /// docs/spec/sync/keys.yaml, Ordered
     seq: Option<i64>,
-    withheld: Withheld,
     /// docs/spec/sync/keys.yaml, Added; docs/spec/sync/sealer.yaml, Owes
     hosts: crate::sealer::Hosts,
 }
@@ -1068,7 +1061,7 @@ pub(crate) struct Read {
 /// docs/spec/runtime/kernel.yaml, Recorded; docs/spec/sync/peers.yaml, Ranked; docs/spec/sync/keys.yaml, Ordered
 fn read(
     store: &storage::Step<'_>,
-    (watches, sealer): (&Watches, &crate::sealer::Sealer),
+    sealer: &crate::sealer::Sealer,
     commit: &Commit,
 ) -> Result<Read, StorageError> {
     let ranked = &commit.rendered.rows;
@@ -1080,22 +1073,8 @@ fn read(
         Some(mutation) if sealer.binds() => store.remote().envelope().seq(mutation)?,
         _ => None,
     };
-    let rows = commit
-        .change
-        .rows
-        .iter()
-        .map(|row| (row.table.as_str(), row.id.as_str()));
-    let ranks = ranked
-        .iter()
-        .map(|(table, id)| (table.as_str(), id.as_str()));
-    let withheld = watches.withheld(store, rows.chain(ranks))?;
     let hosts = sealer.hosts(store, &commit.change.rows, &commit.removed, &commit.moved)?;
-    Ok(Read {
-        images,
-        seq,
-        withheld,
-        hosts,
-    })
+    Ok(Read { images, seq, hosts })
 }
 
 /// docs/spec/runtime/kernel.yaml, Recorded; docs/spec/queries/watches.yaml, Rerun; docs/spec/sync/peers.yaml, Ranked

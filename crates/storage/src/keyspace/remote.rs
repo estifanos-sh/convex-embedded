@@ -753,8 +753,6 @@ impl Keys<'_> {
         dropped: &mut Vec<(String, [u8; 8])>,
     ) -> Result<(), StorageError> {
         let row = self.print_row_key(identity, table, id)?;
-        // docs/spec/sync/pages.yaml, Fingerprint
-        let withheld = crate::types::Fingerprint::withheld(table, id).print;
         let mut named = Vec::new();
         self.range(
             &row,
@@ -764,7 +762,7 @@ impl Keys<'_> {
             &mut |mut fields, value| {
                 let print: [u8; 8] = value.try_into().map_err(|_| print_corrupt())?;
                 let subscription = fields.packed()?;
-                if print != withheld && drops(&subscription) {
+                if drops(&subscription) {
                     named.push((subscription, print));
                 }
                 Ok(true)

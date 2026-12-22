@@ -41,7 +41,8 @@ Watch:
     as its own open with its own Convex arguments (Owed), and a field's tail is its own read under
     the field's capability, never a page's (fields/feeds.yaml, Tail). Each answer is the run's
     whole result at its snapshot, as a Convex query's is (Stateless): every row in page order,
-    whole as an open's (Lean), a withheld row as Withholds says. The device names each
+    whole as an open's (Lean), its withheld rows named by no more than its result's verdict
+    (Unreturned). The device names each
     row's fingerprint and lands the answer against its store, writing only the rows whose
     fingerprints differ (Unchanged). An answer lands once its transition is past the device's own pushes' fence: Convex
     holds every result of a transition valid at the version it reaches and transitions only
@@ -162,21 +163,9 @@ Fingerprint:
     hash, its fields' manifests without their capability, its room units and its files' digests
     (`null` for one the deployment holds no longer), so a unit that changes changes its row; an
     answer carries manifests, units and files exactly with their row, each
-    file once, whole, or `null` once the deployment holds none. A withheld row's fingerprint is the
-    two 32-bit lanes of cyrb53 over its `table|id` text's UTF-16 units, the second lane first, so
-    it tells nothing of its body (Unreturned) and costs no digest. It needs no cryptographic hash:
-    it names a row whose `table|id` the device is sent anyway, Convex mints the id and the schema
-    names the table, so no device, user or app chooses it and its 64 bits collide at random, about
-    n²/2⁶⁵ among a page's n rows; a member fingerprint stays a digest, so a writer steering a body
-    onto a withheld fingerprint pays a 64-bit preimage as before. A collision costs only the
-    device's write of a withheld member, which carries no body (Unchanged).
+    file once, whole, or `null` once the deployment holds none. A withheld row has none, for no
+    answer names it (Unreturned).
   from: [Watch, principles.Deterministic, principles.Cost]
-  source:
-    - name: cyrb53
-      what: >-
-        two 32-bit multiplicative lanes over a string's UTF-16 units, each mixed into the other
-        at the end (bryc, public domain)
-      url: https://github.com/bryc/code/blob/master/jshash/experimental/cyrb53.js
 
 Lean:
   rule: >-
@@ -184,9 +173,7 @@ Lean:
     table, id, body without `_id` (which its id names), files, its fields' manifests, each
     naming its `fieldRef` only where the row's table, id and field do not, and its room units
     where its table names a room or the read's scope names the row (sync/peers.yaml, Ranked),
-    so a page holds no second structure a row; or a withheld
-    row's table and id as one text, `table|id`, its first `|` ending the table, whose name, a Convex
-    identifier, holds none (Unreturned); the device names
+    so a page holds no second structure a row; the device names
     each change's plain hash (its body but `_creationTime`, under the `plain` domain) and
     fingerprint from what the change and its files carry, so no hash goes down
     (sync/contracts.yaml, Hasher); an open's or re-run's answer names its members only where its
@@ -223,10 +210,12 @@ Unreturned:
     what the run was handed. No value or text is matched and no object's identity used: a projection, a
     derived value, a redacted stub and a row with a key deleted are not returned, and a row one of
     whose fields the result does not hold is not whole. The test runs once, over the top-level
-    run's joined rows. Every other row is withheld: its change names its table and id alone, no
-    body, lineage, manifest, capability or file, a member of its page that writes no row to the
-    store, whose part of the result says it holds one. An open's or re-run's answer names every
-    withheld member, so a whole write replaces the list.
+    run's joined rows. Every other row is withheld: the answer carries nothing of it, neither its
+    table nor its id, no change, fingerprint, member, body, lineage, manifest, capability or file,
+    and its result's part says only that the run read a row it did not return (`withheld`). The
+    deployment keeps what the run read in Convex's subscription of the read, which runs it again
+    when such a row changes, so a boolean or a count discloses its value and nothing of the rows
+    behind it.
   from: [Fingerprint, principles.Authorization, principles.Convex]
   source:
     - name: Convex sync protocol
@@ -234,15 +223,6 @@ Unreturned:
         a query's subscriber receives its function's return value and nothing of the documents its
         read set covers (`StateModification::QueryUpdated`)
       url: https://github.com/get-convex/convex-backend/blob/main/crates/sync_types/src/types.rs
-
-Withholds:
-  rule: >-
-    A withheld row goes in an answer as its `table|id` alone, in page order with the rows the
-    answer returns: it says only that the row is a member, for its fingerprint changes only with
-    its table and id (Fingerprint), and Convex's subscription of the run's read ranges, not the
-    fingerprint, runs the watch again when a row it read changes. So a page holds its withheld
-    members at the cost of their ids and discloses nothing of their bodies (Unreturned).
-  from: [Watch, Fingerprint, Unreturned, principles.Cost]
 
 Unchanged:
   rule: >-
@@ -419,8 +399,8 @@ Release:
     inserted it (until deleted, removed by a held query that listed it, or the partition resets),
     and leaves only by a release, never because a page dropped it. Each hold ends on its own event:
     a held query's removal ends the insert's hold even while a write is pending, which alone keeps
-    the row until it settles. A page's withheld member holds
-    no row (Unreturned) and leaves with its page, and a page whose run is refused holds none, as its
+    the row until it settles. A row a page's run read and did not return
+    is no member of it (Unreturned), and a page whose run is refused holds none, as its
     query lists none while it fails (Subscribed): each row it held stays only while another held
     query lists it or its birth holds it.
   from: [Held, principles.Deterministic]
@@ -610,11 +590,11 @@ Cost:
     A watch costs what the page returns, within a log factor, once for every device holding the
     same read, and a change costs one run of each watch whose read it touched, as it costs plain
     Convex one rerun of each such query (Watch). An answer carries the rows it returns once, the
-    part (the result with each returned row cut out, Projected), each withheld row's `table|id`
-    and 8 bytes a row of fingerprint; a result object holding a row with keys beyond the row's
+    part (the result with each returned row cut out, Projected), and 8 bytes a returned row of
+    fingerprint; a result object holding a row with keys beyond the row's
     leaves only those keys in the part, so a join costs its result once. A run counts its answer's
     bytes as it builds it (fingerprints and part, each row after its files' documents, the members,
-    the withheld sum, the followed fields and each file entry), and the first part that would carry it past Convex's `functionResultBytes` (16 MiB) is
+    the followed fields and each file entry), and the first part that would carry it past Convex's `functionResultBytes` (16 MiB) is
     refused `EMBEDDED_INADMISSIBLE` `limitExceeded` in Convex's words, so no oversized answer leaves
     it. An open writes nothing on the deployment, so a page that never changes costs only its read.
   from: [Stateless, Watch, principles.Cost, principles.Events, Applied, errors/codes.Inadmissible]
@@ -643,9 +623,9 @@ Reduced:
     The read runs the handler itself, in its own transaction (Transport), so a run's rows, reads and
     answer cross no call and are serialized once, in the read's return. A page is no subscription
     of its query itself: a query declaring `returns` would refuse the read's answer. A run reduces where it ran
-    to what the read's answer is built from: every row's fingerprint in page order, every row it
-    returns, each with its room units and the fields the read seals a capability for, and the part,
-    an open's or re-run's every withheld row, as one text of its table and id, and its members too.
+    to what the read's answer is built from: every returned row's fingerprint in page order, every
+    row it returns, each with its room units and the fields the read seals a capability for, the
+    part, and an open's or re-run's members too.
     An open names no fingerprint and answers none, so its runs hash no row. So each row is hashed
     at most once and tested for disclosure once, where it was read, and the read seals each
     capability as it builds the answer, a keyed seal begun once a row over its identity and row

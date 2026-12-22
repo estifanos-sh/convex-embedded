@@ -1079,7 +1079,6 @@ fn delivered_store(
 ) -> Result<EmbeddedStore, StorageError> {
     let store = blank(dir, name)?;
     store.remote().page().write(RemotePageWrite {
-        withheld: Vec::new(),
         subscription: "members".to_owned(),
         members: Membership::Whole(
             rows.iter()

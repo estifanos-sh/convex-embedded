@@ -19,12 +19,10 @@ impl Results<'_> {
     /// docs/spec/queries/watches.yaml, Upgraded
     pub fn withheld(
         &self,
-        result: Option<&str>,
         rows: &[(&str, &str)],
         live: Option<&dyn Fn(&str) -> bool>,
     ) -> Result<bool, StorageError> {
-        self.store
-            .read(|txn| txn.result_withheld(result, rows, live))
+        self.store.read(|txn| txn.result_withheld(rows, live))
     }
 
     pub fn latest(&self, prefix: &str, except: &str) -> Result<Option<String>, StorageError> {

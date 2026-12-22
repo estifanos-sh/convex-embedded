@@ -459,9 +459,8 @@ impl Watches {
             return Ok((false, false));
         };
         let view = &mut entry.view;
-        let Inbox { moved, withheld } = std::mem::take(&mut view.inbox);
+        let Inbox { moved } = std::mem::take(&mut view.inbox);
         let moved: Vec<_> = moved.into_iter().collect();
-        let withheld: Vec<_> = withheld.into_iter().collect();
         view.edits.refresh(lens.partition(), &moved);
         if let Some(Kept {
             entry,
@@ -471,7 +470,7 @@ impl Watches {
         {
             #[cfg(feature = "counters")]
             let _touching = storage::Phase::enter("watch readback");
-            reading.touch(entry, step, (&moved, &withheld))?;
+            reading.touch(entry, step, &moved)?;
         }
         let (held, archived) = view.edits.read(step, &reads.set.docs)?;
         // docs/spec/runtime/dispatch.yaml, Served; docs/spec/queries/watches.yaml, OwnWrites

@@ -26,9 +26,6 @@ impl Txn<'_> {
                 ));
             }
         }
-        for member in &pull.withheld {
-            self.store().replicated_def(&member.table)?;
-        }
         if let Membership::Changed { .. } = &pull.members {
             let removed = std::mem::take(&mut members);
             for projection in &pull.projections {
@@ -158,9 +155,6 @@ impl Txn<'_> {
         let mut projection = self.remote_doc_page_write(fresh, Delivered::Page)?;
         projection.unprinted = unprinted;
         self.origin_units_land(&pull.landed)?;
-        if let Some(at) = pull.read_at {
-            self.hosted_members_note(&pull.withheld, at)?;
-        }
 
         let PartsDisclosure {
             replacing,
@@ -179,11 +173,7 @@ impl Txn<'_> {
             unlisted,
         } = self.membership_snapshot_write(
             &pull.subscription,
-            (!pull.kept).then_some((
-                &pull.members,
-                pull.holdings.as_slice(),
-                pull.withheld.as_slice(),
-            )),
+            (!pull.kept).then_some((&pull.members, pull.holdings.as_slice())),
             (pull.stands, pull.read_at),
             &disclosure,
             &mut projection,

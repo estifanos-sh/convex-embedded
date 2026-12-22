@@ -208,12 +208,14 @@ each collaborative field of it, a capability: the deployment's keyed seal of the
 the field and the page run's snapshot. A field's feed and snapshot answer only a caller showing a
 capability minted for it, and answer only rows at or below that snapshot, so losing access stops
 what a device can read at the last page it was given. A row the run read and did not return whole is
-withheld: its table and id go down, and nothing of its fields. An optional field no write has
+withheld: nothing of it goes down, not even its table or id, and the answer says only that the run
+read such a row. An optional field no write has
 started is absent, as Convex holds an optional field no write set: no page discloses it, and every
-read, online or offline, answers the row without it. A query that read a withheld row, or a field
-the device holds only as a manifest, loads while connected and is refused `EMBEDDED_UNHELD`
-offline. A mutation naming a withheld row commits nothing on the device: the deployment runs it,
-once it is reached where the device is offline. One reading a field not yet landed commits nothing
+read, online or offline, answers the row without it. A query whose result withheld a row shows the
+deployment's answer, online and offline. A query that read by id a row the device does not hold,
+or a field it holds only as a manifest, loads while connected and is refused `EMBEDDED_UNHELD` offline. A mutation writing a row
+the device does not hold commits nothing on the device: the deployment runs it, once it is reached
+where the device is offline. One reading a field not yet landed commits nothing
 and runs again once it lands while connected; offline it waits for the deployment the same way.
 
 The deployment keeps a field's log above its floor, the frontier every writer's latest row covers.

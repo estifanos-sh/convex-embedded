@@ -373,9 +373,7 @@ impl Core {
             }
             CoreInput::Commit { call, change } => {
                 self.replication.owe();
-                let at = self
-                    .watches
-                    .commit(&change, &mut self.outbox, &mut self.broken);
+                let at = self.watches.commit(&change, &mut self.outbox);
                 self.outbox.settle_at(
                     (&self.store, &mut self.broken),
                     CallId::Made(call),

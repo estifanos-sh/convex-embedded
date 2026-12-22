@@ -26,7 +26,7 @@ Thrown:
   rule: >-
     A page refused `EMBEDDED_UNHELD` offline (queries/watches.yaml, Unreturned) makes
     `usePaginatedQuery` throw for the whole list, as Convex's hook throws any page's error: one
-    page whose copy, holding a withheld member the store lacks, cannot be read back as the
+    page whose copy, holding a withheld member, cannot be read back as the
     deployment sent it takes the list down offline until the deployment's copy lands.
   from: [Paginated, queries/watches.Unreturned, principles.Convex]
 

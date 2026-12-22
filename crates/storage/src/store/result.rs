@@ -186,7 +186,6 @@ impl Txn<'_> {
     /// docs/spec/queries/watches.yaml, Upgraded
     pub(crate) fn result_withheld(
         &self,
-        key: Option<&str>,
         read: &[(&str, &str)],
         live: Option<&dyn Fn(&str) -> bool>,
     ) -> Result<bool, StorageError> {
@@ -201,24 +200,6 @@ impl Txn<'_> {
                     && keys.membership_row_held(&identity, table, server, None)?
                 {
                     return Ok(true);
-                }
-            }
-            let Some(key) = key else {
-                return Ok(false);
-            };
-            for subscription in keys.result_withheld(&identity, key)? {
-                let Some(page) = keys.membership_page(&identity, &subscription)? else {
-                    return Ok(true);
-                };
-                for member in keys.withheld(&identity, page)? {
-                    if !keys.membership_row_held(
-                        &identity,
-                        &member.table,
-                        &member.server_document_id,
-                        live,
-                    )? {
-                        return Ok(true);
-                    }
                 }
             }
             Ok(false)

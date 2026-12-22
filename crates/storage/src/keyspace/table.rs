@@ -78,8 +78,6 @@ pub(crate) enum Table {
     FieldDeferred = 105,
     RemoteHeldPrints = 103,
     ResultsLive = 104,
-    Withheld = 106,
-    WithheldByRow = 107,
     FieldKept = 108,
     RefsByHolder = 109,
     FieldOwed = 110,
@@ -110,7 +108,7 @@ impl Table {
         Self::FileHolds,
     ];
 
-    pub(crate) const GENERATION: [Self; 65] = [
+    pub(crate) const GENERATION: [Self; 63] = [
         Self::Meta,
         Self::Mutations,
         Self::Revs,
@@ -119,8 +117,6 @@ impl Table {
         Self::DirtyHeadsByCommit,
         Self::Memberships,
         Self::MembershipsByRow,
-        Self::Withheld,
-        Self::WithheldByRow,
         Self::Subscriptions,
         Self::Results,
         Self::Replicas,
@@ -179,7 +175,7 @@ impl Table {
     ];
 
     /// docs/spec/storage/migration.md, Carried
-    pub(crate) const CARRIED: [Self; 47] = [
+    pub(crate) const CARRIED: [Self; 45] = [
         Self::FieldMeta,
         Self::FieldWindow,
         Self::FieldBases,
@@ -210,8 +206,6 @@ impl Table {
         Self::FilesByCreated,
         Self::Memberships,
         Self::MembershipsByRow,
-        Self::Withheld,
-        Self::WithheldByRow,
         Self::Subscriptions,
         Self::Results,
         Self::ResultsByMember,

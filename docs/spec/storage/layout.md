@@ -223,10 +223,8 @@ the subscription, packed, names back: a subscription is a 32-byte digest, which 
 membership would otherwise repeat. A schema change carries the names back and not the page
 records, so the candidate writes a record holding the ordinal alone for each
 (`Keys::subscription_carried`). A page's part of its query's result holds no copy of these:
-its members are its page's membership. A row a page read and does not return is held apart, by
-table and id alone (docs/spec/sync/pages.yaml, Unreturned):
-`[Withheld][identity][page][table][server id]` → empty and
-`[WithheldByRow][identity][table][server id][page]` → empty.
+its members are its page's membership. A row a page read and does not return is held nowhere,
+for no answer names it (docs/spec/sync/pages.yaml, Unreturned).
 
 ## Keyspaces
 

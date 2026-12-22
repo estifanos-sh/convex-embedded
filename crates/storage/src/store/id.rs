@@ -4,8 +4,7 @@ use crate::types::{LocalDocumentId, Locus};
 use std::collections::hash_map::Entry;
 
 use super::{
-    AuthoritativeRow, EmbeddedStore, FxHashMap, FxHashSet, IdMap, IdMappingContent, Ident,
-    StorageError, Txn,
+    AuthoritativeRow, EmbeddedStore, FxHashMap, IdMap, IdMappingContent, Ident, StorageError, Txn,
 };
 
 impl EmbeddedStore {
@@ -86,24 +85,6 @@ impl Txn<'_> {
         for (table, (number, at)) in newest {
             Ident::decode(table)?;
             self.hosted_number_note(table, number, at)?;
-        }
-        Ok(())
-    }
-
-    /// docs/spec/queries/watches.yaml, Unreturned
-    pub(super) fn hosted_members_note(
-        &self,
-        members: &[crate::types::RemoteMember],
-        at: i64,
-    ) -> Result<(), StorageError> {
-        let mut noted = FxHashSet::default();
-        for member in members {
-            if !noted.insert(member.table.as_str()) {
-                continue;
-            }
-            if let Some(hosted) = value::Hosted::decode(&member.server_document_id) {
-                self.hosted_number_note(&member.table, hosted.table, at)?;
-            }
         }
         Ok(())
     }

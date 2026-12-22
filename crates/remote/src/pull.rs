@@ -27,8 +27,6 @@ pub struct PullChange {
     pub files: Vec<String>,
     /// docs/spec/fields/log.yaml, Feed
     pub caps: Vec<(String, String, i64)>,
-    /// docs/spec/sync/pages.yaml, Unreturned
-    pub withheld: bool,
     /// docs/spec/fields/merge.yaml, Versioned
     pub entries: Option<Value>,
     /// docs/spec/fields/lineage.yaml, Inline
@@ -37,55 +35,14 @@ pub struct PullChange {
     pub units: Option<Vec<u8>>,
 }
 
-/// docs/spec/sync/pages.yaml, Unreturned
-enum Change<'a> {
-    Row(Spans<'a>),
-    Withheld { table: String, id: String },
-}
-
-impl<'a> Change<'a> {
-    fn decode(item: &'a [u8]) -> RemoteResult<Self> {
-        if item.first() != Some(&Tag::STRING) {
-            return Ok(Self::Row(Spans::open(item, "pull change")?));
-        }
-        let mut table = text(item, "a withheld row must be a string")?;
-        let Some(at) = table.find('|') else {
-            return Err(RemoteError::protocol("a withheld row names no table"));
-        };
-        let id = table.split_off(at + 1);
-        table.truncate(at);
-        Ok(Self::Withheld { table, id })
-    }
-}
-
 impl PullChange {
     /// docs/spec/sync/pages.yaml, Lean
     fn decode(
-        change: Change<'_>,
+        wire: &Spans<'_>,
         answer: &Shared,
-        (plain, fingerprint): (Option<value::Digest>, storage::Fingerprint),
+        (plain, fingerprint): (value::Digest, storage::Fingerprint),
     ) -> RemoteResult<Self> {
-        let plain_hash = plain.map_or_else(String::new, |plain| Hex::encode(&plain));
-        let wire = match change {
-            Change::Withheld { table, id } => {
-                return Ok(Self {
-                    row: Pulled {
-                        table,
-                        id,
-                        row: None,
-                    },
-                    plain_hash,
-                    fingerprint,
-                    files: Vec::new(),
-                    caps: Vec::new(),
-                    withheld: true,
-                    entries: None,
-                    lineage: None,
-                    units: None,
-                });
-            }
-            Change::Row(wire) => wire,
-        };
+        let plain_hash = Hex::encode(&plain);
         let table = wire.string("table")?;
         let row_id = wire.string("rowId")?;
         let fields = wire.required("fields")?;
@@ -116,7 +73,6 @@ impl PullChange {
             fingerprint,
             files: strings(wire.optional_array("files")?, "a row's files")?,
             caps,
-            withheld: false,
             entries,
             lineage: wire.optional_string("lineage")?,
             units: wire
@@ -203,25 +159,20 @@ pub fn fingerprints(changes: &[u8], files: &[u8]) -> RemoteResult<Vec<storage::F
 pub fn hashed(changes: &[u8], files: &[u8]) -> RemoteResult<Vec<(String, storage::Fingerprint)>> {
     let changes = Items::decode(changes)
         .ok_or_else(|| RemoteError::protocol("a page's changes must be an array"))?
-        .map(Change::decode)
+        .map(|item| Spans::open(item, "pull change"))
         .collect::<RemoteResult<Vec<_>>>()?;
     let files: Vec<&[u8]> = Items::decode(files).into_iter().flatten().collect();
     Ok(hashes(&changes, &files)?
         .into_iter()
-        .map(|(plain, fingerprint)| {
-            (
-                plain.map_or_else(String::new, |plain| Hex::encode(&plain)),
-                fingerprint,
-            )
-        })
+        .map(|(plain, fingerprint)| (Hex::encode(&plain), fingerprint))
         .collect())
 }
 
 /// docs/spec/sync/pages.yaml, Lean, Fingerprint
 fn hashes(
-    changes: &[Change<'_>],
+    changes: &[Spans<'_>],
     files: &[&[u8]],
-) -> RemoteResult<Vec<(Option<value::Digest>, storage::Fingerprint)>> {
+) -> RemoteResult<Vec<(value::Digest, storage::Fingerprint)>> {
     let mut held = BTreeMap::new();
     for &file in files {
         let file = Spans::open(file, "page file")?;
@@ -239,12 +190,6 @@ fn hashes(
     changes
         .iter()
         .map(|change| {
-            let change = match change {
-                Change::Withheld { table, id } => {
-                    return Ok((None, storage::Fingerprint::withheld(table, id)));
-                }
-                Change::Row(change) => change,
-            };
             let (Some(table), Some(row_id)) = (
                 change.present("table").filter(|table| spells_text(table)),
                 change.present("rowId").filter(|row_id| spells_text(row_id)),
@@ -270,7 +215,7 @@ fn hashes(
                 &named,
                 change.present("units"),
             );
-            Ok((Some(plain), fingerprint))
+            Ok((plain, fingerprint))
         })
         .collect()
 }
@@ -538,14 +483,14 @@ impl PullPage {
         let changes = fields
             .pages("changes")?
             .into_iter()
-            .map(Change::decode)
+            .map(|item| Spans::open(item, "pull change"))
             .collect::<RemoteResult<Vec<_>>>()?;
         let files = fields.pages("files")?;
         let hashes = hashes(&changes, &files)?;
         let changes = changes
             .into_iter()
             .zip(hashes)
-            .map(|(change, hashed)| PullChange::decode(change, answer, hashed))
+            .map(|(change, hashed)| PullChange::decode(&change, answer, hashed))
             .collect::<RemoteResult<Vec<_>>>()?;
         let files = files
             .into_iter()

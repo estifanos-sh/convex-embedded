@@ -80,12 +80,7 @@ impl Keys<'_> {
         page: u64,
     ) -> Result<(), StorageError> {
         let prefix = self.scoped(Table::Memberships, identity)?.ordinal(page);
-        let withheld = self.scoped(Table::Withheld, identity)?.ordinal(page);
         if self.held(prefix)? {
-            self.done(withheld.into());
-            return Ok(());
-        }
-        if self.held(withheld)? {
             return Ok(());
         }
         self.page_lead_write(identity, subscription, &mut |lead| lead.ordinal = None)?;
@@ -229,117 +224,6 @@ impl Keys<'_> {
             },
         )?;
         Ok(left)
-    }
-
-    fn withheld_keys(
-        &self,
-        identity: &str,
-        page: u64,
-        member: &RemoteMember,
-    ) -> Result<(Vec<u8>, Vec<u8>), StorageError> {
-        let key = self.scoped(Table::Withheld, identity)?.ordinal(page);
-        let key = self.table_named(key, &member.table)?;
-        let row = self
-            .tabled(Table::WithheldByRow, identity, &member.table)?
-            .packed(&member.server_document_id)
-            .ordinal(page);
-        Ok((
-            key.packed(&member.server_document_id).into_bytes(),
-            row.into_bytes(),
-        ))
-    }
-
-    pub(crate) fn withheld_write(
-        &mut self,
-        identity: &str,
-        page: u64,
-        member: &RemoteMember,
-    ) -> Result<(), StorageError> {
-        let (key, row) = self.withheld_keys(identity, page, member)?;
-        self.write(key, Vec::new());
-        self.write(row, Vec::new());
-        Ok(())
-    }
-
-    pub(crate) fn withheld_delete(
-        &mut self,
-        identity: &str,
-        page: u64,
-        member: &RemoteMember,
-    ) -> Result<(), StorageError> {
-        let (key, row) = self.withheld_keys(identity, page, member)?;
-        self.delete(key);
-        self.delete(row);
-        Ok(())
-    }
-
-    pub(crate) fn withheld_holds(
-        &self,
-        identity: &str,
-        page: u64,
-        member: &RemoteMember,
-    ) -> Result<bool, StorageError> {
-        let (key, _) = self.withheld_keys(identity, page, member)?;
-        self.read_with(&key, &mut |_| {})
-    }
-
-    pub(crate) fn withheld(
-        &mut self,
-        identity: &str,
-        page: u64,
-    ) -> Result<Vec<RemoteMember>, StorageError> {
-        let mut out = Vec::new();
-        let prefix = self.scoped(Table::Withheld, identity)?.ordinal(page);
-        let keys = &*self;
-        self.range(
-            prefix,
-            None,
-            lsm::Order::Asc,
-            usize::MAX,
-            &mut |mut fields, _| {
-                out.push(RemoteMember {
-                    table: keys.table_of(&mut fields)?,
-                    server_document_id: fields.packed()?,
-                });
-                Ok(true)
-            },
-        )?;
-        Ok(out)
-    }
-
-    pub(crate) fn withheld_pages(
-        &mut self,
-        identity: &str,
-        table: &str,
-        server_document_id: &str,
-    ) -> Result<Vec<u64>, StorageError> {
-        let prefix = self
-            .tabled(Table::WithheldByRow, identity, table)?
-            .packed(server_document_id);
-        let mut pages = Vec::new();
-        self.range(
-            prefix,
-            None,
-            lsm::Order::Asc,
-            usize::MAX,
-            &mut |mut fields, _| {
-                pages.push(fields.ordinal()?);
-                Ok(true)
-            },
-        )?;
-        Ok(pages)
-    }
-
-    pub(crate) fn withheld_row_held(
-        &mut self,
-        identity: &str,
-        table: &str,
-        server_document_id: &str,
-    ) -> Result<bool, StorageError> {
-        let prefix = self
-            .tabled(Table::WithheldByRow, identity, table)?
-            .packed(server_document_id);
-        self.held(&prefix)
     }
 
     pub(crate) fn memberships(

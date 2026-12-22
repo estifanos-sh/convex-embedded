@@ -556,8 +556,7 @@ impl Core {
             tables: vec![sealer::KEYS.to_owned()],
             rows: Vec::new(),
         };
-        self.watches
-            .commit(&change, &mut self.outbox, &mut self.broken);
+        self.watches.commit(&change, &mut self.outbox);
         self.calls.landed();
         rooting || self.watches.owing() || self.calls.owed()
     }

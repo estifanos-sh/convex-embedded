@@ -1,7 +1,7 @@
 //! docs/spec/sync/remote.yaml, Scoped, Staged
 
 use crate::store::Access::Partition;
-use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::collections::{BTreeMap, VecDeque};
 use std::sync::Arc;
 
 use storage::AuthoritativeRow;
@@ -170,23 +170,11 @@ impl PullLane {
                 })
                 .collect()
         };
-        let withheld: Vec<storage::RemoteMember> = page
-            .changes
-            .iter()
-            .filter(|change| change.withheld)
-            .map(|change| storage::RemoteMember {
-                table: change.row.table.clone(),
-                server_document_id: change.row.id.clone(),
-            })
-            .collect();
         // docs/spec/sync/pages.yaml, Unchanged
         let members = if let Some((over, members)) = removed {
             storage::Membership::Changed { over, members }
         } else {
-            let hidden = withheld.iter().collect::<BTreeSet<_>>();
-            let mut whole: Vec<storage::RemoteMember> = rows(&page.members);
-            whole.retain(|member| !hidden.contains(member));
-            storage::Membership::Whole(whole)
+            storage::Membership::Whole(rows(&page.members))
         };
         let pulled_at = session.clock.now_ms();
         // docs/spec/sync/remote.yaml, Staged
@@ -204,9 +192,6 @@ impl PullLane {
         let mut holdings = Vec::with_capacity(page.changes.len());
         let mut projections = Vec::with_capacity(page.changes.len());
         for change in page.changes {
-            if change.withheld {
-                continue;
-            }
             holdings.push(storage::PageRow {
                 member: storage::RemoteMember {
                     table: change.row.table.clone(),
@@ -229,7 +214,6 @@ impl PullLane {
         let write = storage::RemotePageWrite {
             subscription: subscription.to_owned(),
             members,
-            withheld,
             projections,
             holdings,
             files: page.files,

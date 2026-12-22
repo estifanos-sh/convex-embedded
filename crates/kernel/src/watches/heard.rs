@@ -13,21 +13,17 @@ use super::scope::Watch;
 #[derive(Default)]
 pub(super) struct Filed {
     results: Vec<Arc<str>>,
-    pages: Vec<u64>,
 }
 
 #[derive(Default)]
 pub(super) struct Inbox {
     pub(super) moved: BTreeSet<RowKey>,
-    pub(super) withheld: BTreeSet<String>,
 }
 
 #[derive(Default)]
 pub(super) struct Heard {
     edits: FxHashMap<Arc<str>, BTreeSet<Watch>>,
     results: FxHashMap<Arc<str>, BTreeSet<Watch>>,
-    pages: FxHashMap<u64, BTreeSet<Watch>>,
-    unread: BTreeSet<Watch>,
 }
 
 impl Heard {
@@ -47,22 +43,6 @@ impl Heard {
         filed.results = ids;
     }
 
-    pub(super) fn pages(&mut self, watch: Watch, filed: &mut Filed, mut pages: Vec<u64>) {
-        self.unread.remove(&watch);
-        pages.sort_unstable();
-        pages.dedup();
-        refile(&mut self.pages, watch, &filed.pages, &pages);
-        filed.pages = pages;
-    }
-
-    pub(super) fn unread(&mut self, watch: Watch) {
-        self.unread.insert(watch);
-    }
-
-    pub(super) fn unread_watches(&self) -> impl Iterator<Item = Watch> + '_ {
-        self.unread.iter().copied()
-    }
-
     pub(super) fn unfile<'a>(
         &mut self,
         watch: Watch,
@@ -73,7 +53,6 @@ impl Heard {
             leave(&mut self.edits, id, watch);
         }
         self.results(watch, filed, Vec::new());
-        self.pages(watch, filed, Vec::new());
     }
 
     pub(super) fn row(&self, id: &str) -> impl Iterator<Item = Watch> + use<'_> {
@@ -83,18 +62,6 @@ impl Heard {
             .chain(self.results.get(id))
             .flatten()
             .copied()
-    }
-
-    pub(super) fn page(&self, page: u64) -> impl Iterator<Item = Watch> + '_ {
-        self.pages.get(&page).into_iter().flatten().copied()
-    }
-
-    pub(super) fn withholds(&self) -> bool {
-        !self.pages.is_empty() || !self.unread.is_empty()
-    }
-
-    pub(super) fn holders(&self) -> impl Iterator<Item = Watch> + '_ {
-        self.pages.values().flatten().chain(&self.unread).copied()
     }
 }
 

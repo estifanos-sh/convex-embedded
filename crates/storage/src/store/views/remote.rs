@@ -8,7 +8,7 @@ use crate::store::{
     AuthoritativeApplyResult, EmbeddedStore, Ident, Queued, RemoteHeldPage, RemoteMember,
     RemotePageAttempt, RemotePageAttemptResolution, RemotePageReceipt, RemotePageWrite,
     RemotePageWriteResult, RemoteSettlementOutcome, RemoteSettlementWrite,
-    RemoteSettlementWriteResult, RemoteWork, RowHead, RowKey, StorageError, Txn, Written,
+    RemoteSettlementWriteResult, RemoteWork, RowHead, StorageError, Txn, Written,
 };
 use crate::types::{
     Attempt, HeldWritten, Membership, Origin, OriginKind, PageRow, RemoteHeldWrite, RemoteVerdicts,
@@ -75,7 +75,7 @@ impl Subscription<'_> {
                 let mut projection = AuthoritativeApplyResult::default();
                 let membered = txn.membership_snapshot_write(
                     subscription,
-                    Some((&Membership::Whole(Vec::new()), &[], &[])),
+                    Some((&Membership::Whole(Vec::new()), &[])),
                     (false, None),
                     &ResultDisclosure::default(),
                     &mut projection,
@@ -688,67 +688,10 @@ impl RemoteDoc<'_> {
         })
     }
 
-    /// docs/spec/queries/watches.yaml, Unreturned
-    pub fn withheld(&self, key: &str) -> Result<Vec<RowKey>, StorageError> {
-        self.store.read(|txn| {
-            let mut withheld = Vec::new();
-            for member in txn.result_withheld_members(key)? {
-                let Some(document_id) =
-                    txn.local_id_for_server(&member.table, &member.server_document_id)?
-                else {
-                    continue;
-                };
-                if txn.row_has_pending_edit(&member.table, &document_id)? {
-                    withheld.push(RowKey {
-                        table: member.table,
-                        document_id,
-                    });
-                }
-            }
-            Ok(withheld)
-        })
-    }
-
-    /// docs/spec/queries/watches.yaml, Unreturned
-    pub fn pages(&self, key: &str) -> Result<Vec<u64>, StorageError> {
-        self.store.read(|txn| txn.result_withholding(key))
-    }
-
-    /// docs/spec/queries/watches.yaml, Unreturned
-    pub fn withholding(
-        &self,
-        table: &str,
-        local_document_id: &str,
-    ) -> Result<Vec<u64>, StorageError> {
-        self.store
-            .read(|txn| txn.row_withholding(table, local_document_id))
-    }
-
-    pub fn named(&self, table: &str, hosted_id: &str) -> Result<bool, StorageError> {
-        self.store.read(|txn| {
-            let identity = txn.identity_key.read();
-            txn.driver
-                .keys(&mut |keys| keys.withheld_row_held(&identity, table, hosted_id))
-        })
-    }
-
     /// docs/spec/queries/watches.yaml, Named; docs/spec/fields/disclosure.yaml, Withheld
     pub fn unstored(&self, table: &str, local_document_id: &str) -> Result<bool, StorageError> {
-        self.store.read(|txn| {
-            if txn.room_withheld(table, local_document_id)? {
-                return Ok(true);
-            }
-            let held = txn.id_read(table, local_document_id)?;
-            let Some(convex_id) = held.as_ref().and_then(|held| held.mapping.hosted()) else {
-                return Ok(false);
-            };
-            let identity = txn.identity_key.read();
-            let held = txn.driver.keys(&mut |keys| {
-                Ok(keys.withheld_row_held(&identity, table, convex_id)?
-                    && !keys.membership_row_held(&identity, table, convex_id, None)?)
-            })?;
-            Ok(held && !txn.row_has_pending_edit(table, local_document_id)?)
-        })
+        self.store
+            .read(|txn| txn.room_withheld(table, local_document_id))
     }
 
     /// docs/spec/queries/watches.yaml, Unreturned

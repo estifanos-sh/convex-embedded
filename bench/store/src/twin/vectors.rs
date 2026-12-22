@@ -429,7 +429,6 @@ fn landed(store: &EmbeddedStore, rows: &[(usize, Row)]) -> Result<(), StorageErr
         })
         .collect();
     store.remote().page().write(RemotePageWrite {
-        withheld: Vec::new(),
         subscription: "s".to_owned(),
         members: Membership::Whole(
             projections

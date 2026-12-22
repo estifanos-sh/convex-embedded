@@ -41,7 +41,7 @@ impl Watches {
         } else {
             Vec::new()
         };
-        let unreturned = !read.is_empty() && step.result().withheld(None, &read, live)?;
+        let unreturned = !read.is_empty() && step.result().withheld(&read, live)?;
         let kept = match self.watched.get_mut(&watch) {
             Some(entry) if self.hosts.scope.landed(key) || !online => {
                 if kept(step, &mut entry.view, key, spans)? {
@@ -53,7 +53,7 @@ impl Watches {
             _ => None,
         };
         let withheld = match kept {
-            Some(kept) => unreturned || step.result().withheld(Some(&kept.entry.key), &[], live)?,
+            Some(kept) => unreturned || kept.entry.withheld,
             None => unreturned,
         };
         let copied = kept.is_some();
@@ -80,7 +80,7 @@ impl Watches {
             Some(reading) => reading,
             None => kept.reading.insert(Readback::new(&kept.entry, step)?),
         };
-        if own || reading.moved(step)? {
+        if own || reading.moved() {
             return Err(StorageError::Unheld(entry.request.name.clone()));
         }
         Ok(true)

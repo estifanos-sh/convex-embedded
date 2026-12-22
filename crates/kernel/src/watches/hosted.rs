@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use binding::WatchChange;
 use remote::{QueryRefusal, RemoteCursor, RemoteTick, TickEvent};
-use storage::{ColValue, EmbeddedStore, ResultEntry, StorageError};
+use storage::{ColValue, ResultEntry, StorageError};
 use value::{Digest, Object, Value};
 
 use crate::client::Client;
@@ -252,40 +252,18 @@ impl View {
     }
 
     /// docs/spec/queries/watches.yaml, Unreturned
-    pub(super) fn hear(
-        &mut self,
-        watch: Watch,
-        heard: &mut Heard,
-        store: &EmbeddedStore,
-        (broken, slot): (&mut crate::broken::Broken, &mut storage::Owed<()>),
-    ) {
+    pub(super) fn hear(&mut self, watch: Watch, heard: &mut Heard) {
         heard.edits(watch, self.edits.filed());
-        let Some((entry, reading)) = self
+        let Some(reading) = self
             .retained
             .as_mut()
-            .and_then(|kept| Some((&kept.entry, kept.reading.as_mut()?)))
+            .and_then(|kept| kept.reading.as_mut())
         else {
             heard.results(watch, &mut self.heard, Vec::new());
-            heard.pages(watch, &mut self.heard, Vec::new());
             return;
         };
         if let Some(ids) = reading.heard() {
             heard.results(watch, &mut self.heard, ids);
-        }
-        if !entry.withheld {
-            heard.pages(watch, &mut self.heard, Vec::new());
-            return;
-        }
-        if !reading.unpaged() {
-            return;
-        }
-        let pages = broken.read(store, slot, |step| step.remote().doc().pages(&entry.key));
-        match pages {
-            Some(pages) => {
-                reading.paged();
-                heard.pages(watch, &mut self.heard, pages);
-            }
-            None => heard.unread(watch),
         }
     }
 

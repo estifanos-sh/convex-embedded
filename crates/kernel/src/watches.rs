@@ -25,9 +25,6 @@ use self::hosted::{Answered, Hosts, View};
 use self::readers::{Reader, Readers};
 use self::scope::Watch;
 
-/// docs/spec/runtime/kernel.yaml, Watched
-pub(crate) type Withheld = BTreeMap<(String, String), Vec<u64>>;
-
 pub(crate) use self::hosted::{Lens, Reach, Uploaded};
 #[cfg(feature = "counters")]
 pub use self::readers::Refiled;
@@ -46,9 +43,7 @@ struct Watched {
 
 /// docs/spec/runtime/kernel.yaml, Broken; docs/spec/storage/lifecycle.yaml, Owed
 struct Budgets {
-    withheld: Owed<()>,
     image: Owed<()>,
-    heard: Owed<()>,
     whole: Owed<()>,
     settled: Owed<()>,
     bound: Owed<()>,
@@ -58,9 +53,7 @@ struct Budgets {
 impl Default for Budgets {
     fn default() -> Self {
         Self {
-            withheld: Owed::Fresh(()),
             image: Owed::Fresh(()),
-            heard: Owed::Fresh(()),
             whole: Owed::Fresh(()),
             settled: Owed::Fresh(()),
             bound: Owed::Fresh(()),
@@ -454,12 +447,7 @@ impl Watches {
         }
         #[cfg(feature = "counters")]
         let hearing = storage::Phase::enter("watch heard");
-        entry.view.hear(
-            watch,
-            &mut self.heard,
-            &self.store,
-            (broken, &mut self.budgets.heard),
-        );
+        entry.view.hear(watch, &mut self.heard);
         #[cfg(feature = "counters")]
         drop(hearing);
         let holds = awaits && self.holds(watch, &shown);
@@ -476,58 +464,8 @@ impl Watches {
     }
 
     /// docs/spec/runtime/kernel.yaml, Watched
-    pub(crate) fn commit(
-        &mut self,
-        change: &WatchChange,
-        outbox: &mut Outbox,
-        broken: &mut Broken,
-    ) -> u64 {
-        let rows = change
-            .rows
-            .iter()
-            .map(|row| (row.table.as_str(), row.id.as_str()));
-        let read = self.withholding(broken, rows);
-        self.delivered(change, read.as_ref(), outbox)
-    }
-
-    /// docs/spec/runtime/kernel.yaml, Watched, Recorded
-    pub(crate) fn withheld<'a>(
-        &self,
-        store: &storage::Step<'_>,
-        rows: impl Iterator<Item = (&'a str, &'a str)>,
-    ) -> Result<Withheld, StorageError> {
-        Self::withheld_by(rows, &self.heard, store)
-    }
-
-    /// docs/spec/runtime/kernel.yaml, Watched, Broken
-    fn withholding<'a>(
-        &mut self,
-        broken: &mut Broken,
-        rows: impl Iterator<Item = (&'a str, &'a str)>,
-    ) -> Option<Withheld> {
-        if !self.heard.withholds() {
-            return Some(Withheld::new());
-        }
-        let heard = &self.heard;
-        broken.read(&self.store, &mut self.budgets.withheld, |step| {
-            Self::withheld_by(rows, heard, step)
-        })
-    }
-
-    fn withheld_by<'a>(
-        rows: impl Iterator<Item = (&'a str, &'a str)>,
-        heard: &Heard,
-        store: &storage::Step<'_>,
-    ) -> Result<Withheld, StorageError> {
-        let mut withheld = Withheld::new();
-        if !heard.withholds() {
-            return Ok(withheld);
-        }
-        for (table, id) in rows {
-            let pages = store.remote().doc().withholding(table, id)?;
-            withheld.insert((table.to_owned(), id.to_owned()), pages);
-        }
-        Ok(withheld)
+    pub(crate) fn commit(&mut self, change: &WatchChange, outbox: &mut Outbox) -> u64 {
+        self.delivered(change, outbox)
     }
 
     /// docs/spec/runtime/kernel.yaml, Broken; docs/spec/storage/lifecycle.yaml, Owed
@@ -546,12 +484,7 @@ impl Watches {
     }
 
     /// docs/spec/runtime/kernel.yaml, Watched
-    pub(crate) fn delivered(
-        &mut self,
-        change: &WatchChange,
-        withheld: Option<&Withheld>,
-        outbox: &mut Outbox,
-    ) -> u64 {
+    pub(crate) fn delivered(&mut self, change: &WatchChange, outbox: &mut Outbox) -> u64 {
         if change.tables.is_empty() && change.rows.is_empty() {
             return self.version;
         }
@@ -563,7 +496,6 @@ impl Watches {
                 .rows
                 .iter()
                 .map(|row| (row.table.as_str(), row.id.as_str())),
-            withheld,
         );
         self.reach(change, outbox)
     }
@@ -585,7 +517,7 @@ impl Watches {
         for (table, id) in rows {
             self.moved(&mut change, table, id, broken);
         }
-        self.commit(&change, outbox, broken);
+        self.commit(&change, outbox);
     }
 
     /// docs/spec/runtime/kernel.yaml, Watched
@@ -595,8 +527,8 @@ impl Watches {
         outbox: &mut Outbox,
         broken: &mut Broken,
     ) -> Uploaded {
-        self.deliver(
-            tick.events.iter().flat_map(|event| match event {
+        self.reached(tick.events.iter().flat_map(|event| {
+            match event {
                 TickEvent::Revision(revision, _) => {
                     vec![(revision.table.as_str(), revision.local_document_id.as_str())]
                 }
@@ -611,12 +543,11 @@ impl Watches {
                     })
                     .collect(),
                 _ => Vec::new(),
-            }),
-            broken,
-        );
+            }
+        }));
         let uploaded = self.turned(tick);
         self.followed(tick, outbox);
-        self.kept(tick, outbox, broken);
+        self.kept(tick, outbox);
         self.named(&tick.named, outbox);
         self.paired_in(tick, outbox);
         if self.watched.is_empty() {
@@ -696,7 +627,7 @@ impl Watches {
     }
 
     /// docs/spec/queries/watches.yaml, `OwnWrites`
-    fn kept(&mut self, tick: &RemoteTick, outbox: &mut Outbox, broken: &mut Broken) {
+    fn kept(&mut self, tick: &RemoteTick, outbox: &mut Outbox) {
         let rows: Vec<&RowKey> = tick
             .events
             .iter()
@@ -712,10 +643,9 @@ impl Watches {
         {
             self.kept_rows += rows.len() as u64;
         }
-        let mut hit = self.deliver(
+        let mut hit = self.reached(
             rows.iter()
                 .map(|row| (row.table.as_str(), row.document_id.as_str())),
-            broken,
         );
         hit.retain(|watch| self.waits(*watch));
         let tables: BTreeSet<&str> = rows.iter().map(|row| row.table.as_str()).collect();
@@ -928,21 +858,7 @@ impl Watches {
     }
 
     /// docs/spec/runtime/kernel.yaml, Watched; docs/spec/queries/watches.yaml, Unreturned
-    fn deliver<'a>(
-        &mut self,
-        rows: impl Iterator<Item = (&'a str, &'a str)> + Clone,
-        broken: &mut Broken,
-    ) -> BTreeSet<Reader> {
-        let read = self.withholding(broken, rows.clone());
-        self.reached(rows, read.as_ref())
-    }
-
-    /// docs/spec/runtime/kernel.yaml, Watched; docs/spec/queries/watches.yaml, Unreturned
-    fn reached<'a>(
-        &mut self,
-        rows: impl Iterator<Item = (&'a str, &'a str)>,
-        read: Option<&Withheld>,
-    ) -> BTreeSet<Reader> {
+    fn reached<'a>(&mut self, rows: impl Iterator<Item = (&'a str, &'a str)>) -> BTreeSet<Reader> {
         let Self { heard, watched, .. } = self;
         let mut reached = BTreeSet::new();
         for (table, id) in rows {
@@ -954,25 +870,6 @@ impl Watches {
                         document_id: id.to_owned(),
                     });
                 }
-            }
-            if !heard.withholds() {
-                continue;
-            }
-            let mut hide = |watch: Watch| {
-                if let Some(entry) = watched.get_mut(&watch) {
-                    reached.insert(watch);
-                    entry.view.inbox.withheld.insert(id.to_owned());
-                }
-            };
-            match read.and_then(|read| read.get(&(table.to_owned(), id.to_owned()))) {
-                Some(pages) => {
-                    pages
-                        .iter()
-                        .flat_map(|page| heard.page(*page))
-                        .for_each(&mut hide);
-                    heard.unread_watches().for_each(&mut hide);
-                }
-                None => heard.holders().for_each(hide),
             }
         }
         reached

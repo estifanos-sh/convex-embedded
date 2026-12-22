@@ -196,15 +196,6 @@ impl ResultEntry {
         Values::new(bytes).flag()
     }
 
-    pub(crate) fn withheld_page(bytes: &[u8]) -> Result<Option<String>, StorageError> {
-        let mut values = Values::new(bytes);
-        values.flag()?;
-        if !values.flag()? {
-            return Ok(None);
-        }
-        values.text().map(Some)
-    }
-
     /// docs/spec/storage/layout.md, Parts
     pub(crate) fn unheld(&self, held: &[bool]) -> FxHashSet<RemoteMember> {
         self.rows
@@ -462,28 +453,6 @@ impl Fingerprint {
         }
     }
 
-    /// docs/spec/sync/pages.yaml, Fingerprint
-    #[must_use]
-    pub fn withheld(table: &str, id: &str) -> Self {
-        let mut first = 0xdead_beef_u32;
-        let mut second = 0x41c6_ce57_u32;
-        for unit in table
-            .encode_utf16()
-            .chain([u16::from(b'|')])
-            .chain(id.encode_utf16())
-        {
-            first = (first ^ u32::from(unit)).wrapping_mul(0x9e37_79b1);
-            second = (second ^ u32::from(unit)).wrapping_mul(0x5f35_6495);
-        }
-        first = (first ^ (first >> 16)).wrapping_mul(0x85eb_ca6b);
-        first ^= (second ^ (second >> 13)).wrapping_mul(0xc2b2_ae35);
-        second = (second ^ (second >> 16)).wrapping_mul(0x85eb_ca6b);
-        second ^= (first ^ (first >> 13)).wrapping_mul(0xc2b2_ae35);
-        Self {
-            print: ((u64::from(second) << 32) | u64::from(first)).to_be_bytes(),
-        }
-    }
-
     fn spelled(member: &mut value::Hasher, text: &[u8]) {
         Self::count(member, text.len());
         member.fixed(text);
@@ -503,8 +472,6 @@ impl Fingerprint {
 pub struct RemotePageWrite {
     pub subscription: String,
     pub members: Membership,
-    /// docs/spec/sync/pages.yaml, Unreturned
-    pub withheld: Vec<RemoteMember>,
     pub projections: Vec<AuthoritativeRow>,
     pub holdings: Vec<PageRow>,
     pub files: Vec<super::RemoteFile>,

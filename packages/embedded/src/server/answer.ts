@@ -24,7 +24,6 @@ import { pagedValidator } from "./paged";
 import type { Installation } from "./installation";
 import { Position } from "./position";
 import { Sized } from "./sized";
-import { WithheldRow } from "./withheld";
 import type { Minted, QueryRow } from "./query";
 import type { Tail } from "../../../../docs/spec/fields/feeds.yaml";
 import type { Ranked, Scope } from "../../../../docs/spec/sync/peers.yaml";
@@ -35,7 +34,6 @@ import type {
   Reduced,
   Stand,
   Unreturned,
-  Withholds,
 } from "../../../../docs/spec/sync/pages.yaml";
 import type { Digest } from "../../../../docs/spec/files/storage.yaml";
 import type { Rows, Union } from "../../../../docs/spec/files/hosted.yaml";
@@ -69,15 +67,12 @@ const changedFields = () => ({
   units: v.optional(v.bytes()),
 });
 
-/** {@link Lean}, {@link Unreturned} */
+/** {@link Lean} */
 const pageChangeValidator = () =>
-  v.union(
-    v.object({
-      ...changedFields(),
-      caps: v.optional(v.array(v.object({ field: v.string(), cap: v.string(), upTo: v.int64() }))),
-    }),
-    v.string(),
-  );
+  v.object({
+    ...changedFields(),
+    caps: v.optional(v.array(v.object({ field: v.string(), cap: v.string(), upTo: v.int64() }))),
+  });
 
 /** {@link Lean} */
 export const pageRowsValidator = () =>
@@ -127,13 +122,10 @@ export type Ask = Infer<ReturnType<typeof askValidator>>;
 export const answeredValidator = () =>
   v.object({
     changes: v.array(
-      v.union(
-        v.object({
-          ...changedFields(),
-          merged: v.optional(v.array(v.object({ field: v.string(), digest: v.string() }))),
-        }),
-        v.string(),
-      ),
+      v.object({
+        ...changedFields(),
+        merged: v.optional(v.array(v.object({ field: v.string(), digest: v.string() }))),
+      }),
     ),
     files: v.array(pageFileValidator()),
     part: v.optional(resultPartValidator()),
@@ -183,9 +175,10 @@ export class Answer {
     return returned;
   }
 
+  /** {@link Unreturned} */
   async read(
     value: unknown,
-    rows: readonly QueryRow[],
+    ran: readonly QueryRow[],
     returned: ReadonlySet<QueryRow>,
     minted: readonly Minted[],
     ask: Ask,
@@ -197,11 +190,11 @@ export class Answer {
     /** {@link Grown} */
     const own = DocumentSize.value(value);
     if (own > LIMITS.functionResultBytes) return await new Sized(this.ctx.meta).refuse(own);
+    const rows = ran.filter((row) => returned.has(row));
     const stored = new Map<string, StoredFile | null>();
     const sent: Sent[] = [];
-    const none: string[] = [];
     const scoped = new Set((ask.scoped ?? []).map(({ table, rowId }) => memberKey(table, rowId)));
-    const part = resultPart(value, rows, returned, minted);
+    const part = resultPart(value, rows, rows.length !== ran.length, minted);
     /** {@link Grown} */
     const read =
       paged !== undefined && record(value)?.continueCursor === paged.cursor ? paged : undefined;
@@ -221,16 +214,8 @@ export class Answer {
       sized.add("changes", Answer.#change(held));
       sent.push(held);
     };
-    for (const row of rows) {
-      if (!returned.has(row))
-        await send({ row, files: none, text: WithheldRow.encode(row.table, row.rowId) });
-      else
-        await send({
-          row,
-          files: await this.#stored(row, stored),
-          units: this.#units(row, scoped),
-        });
-    }
+    for (const row of rows)
+      await send({ row, files: await this.#stored(row, stored), units: this.#units(row, scoped) });
     await this.#files(sent, stored, sized);
     if (!sized.over) return { answered: sized.answered, bytes: sized.bytes };
     /** {@link Grown} */
@@ -256,7 +241,10 @@ export class Answer {
       ask,
       paged,
       splitCursor === null && read !== undefined
-        ? { rows: read.ids.length, prefixes: Answer.prefixes(read, Answer.halves(read.ids.length)) }
+        ? {
+            rows: read.ids.length,
+            prefixes: Answer.prefixes(read, Answer.halves(read.ids.length)),
+          }
         : undefined,
     );
   }
@@ -292,8 +280,7 @@ export class Answer {
       : Embedded.encode(units);
   }
 
-  static #change(this: void, { row, files, text, units }: Sent): Answered["changes"][number] {
-    if (text !== undefined) return text;
+  static #change(this: void, { row, files, units }: Sent): Answered["changes"][number] {
     const { table, rowId } = row;
     const { _id: _named, ...body } = record(row.fields) ?? {};
     return {
@@ -314,8 +301,6 @@ export class Answer {
       ...(units === undefined ? {} : { units }),
     };
   }
-
-  /** {@link Withholds} */
 
   /** {@link Union} */
   async #stored(row: QueryRow, stored: Map<string, StoredFile | null>): Promise<string[]> {
@@ -414,7 +399,7 @@ export class Answer {
 
 type Part = ReturnType<typeof resultPart>;
 
-type Sent = { row: QueryRow; files: string[]; text?: string; units?: ArrayBuffer };
+type Sent = { row: QueryRow; files: string[]; units?: ArrayBuffer };
 
 function objects(value: unknown, visit: (held: Record<string, unknown>) => void): void {
   if (Array.isArray(value)) {
@@ -433,19 +418,19 @@ function whole(held: Record<string, unknown>, row: Record<string, unknown>): boo
   );
 }
 
+/** {@link Unreturned} */
 function resultPart(
   authored: unknown,
-  rows: readonly QueryRow[],
-  returned: ReadonlySet<QueryRow>,
+  held: readonly QueryRow[],
+  withheld: boolean,
   minted: readonly Minted[],
 ) {
-  const held = rows.filter((row) => returned.has(row));
   const matched = matchResult(authored, held);
   const part = {
     ...(minted.length === 0
       ? matched
       : { ...matched, result: stood(matched.result, held, minted) }),
-    ...(held.length === rows.length ? {} : { withheld: true as const }),
+    ...(withheld ? { withheld: true as const } : {}),
   };
   return { ...part, resultHash: hashValue(Domain.SKELETON, part) };
 }
@@ -483,7 +468,7 @@ type ResultRow = { path: string; table: string; rowId: string; keys?: string[] }
 /** {@link Projected} */
 function matchResult(
   authored: unknown,
-  rows: QueryRow[],
+  rows: readonly QueryRow[],
 ): { result: unknown; resultRows: ResultRow[] } {
   const byId = new Map<string, QueryRow>();
   for (const row of rows) {

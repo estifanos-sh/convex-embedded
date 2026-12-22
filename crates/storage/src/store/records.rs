@@ -938,10 +938,6 @@ fn write(keys: &mut Keys<'_>, table: Table) -> Result<(), StorageError> {
                 keys.membership_write(IDENTITY, page, &member(id))?;
             }
         }
-        Table::Withheld => {
-            let page = keys.membership_enter(IDENTITY, "subscription")?;
-            keys.withheld_write(IDENTITY, page, &member("hosted"))?;
-        }
         Table::Results => {
             let entry = result();
             keys.result_write(
@@ -1214,7 +1210,6 @@ fn write(keys: &mut Keys<'_>, table: Table) -> Result<(), StorageError> {
         | Table::DirtyHeadsByCommit
         | Table::DirtyRevisionsBySeq
         | Table::MembershipsByRow
-        | Table::WithheldByRow
         | Table::RefsByHolder
         | Table::RemoteSettledRows
         | Table::RemoteSettledTables

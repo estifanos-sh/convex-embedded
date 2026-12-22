@@ -732,16 +732,7 @@ impl<'a, 'e> Session<'a, 'e> {
                     self.state.tracker.paired(id);
                 }
                 self.state.tracker.read_point(false, None);
-                if self
-                    .env
-                    .store
-                    .remote()
-                    .doc()
-                    .named(&def.name, id)
-                    .map_err(authored)?
-                {
-                    self.withhold(&def.name, id)?;
-                }
+                self.unnamed(&def.name, id)?;
                 return Ok(Located::Answered(vec![Tag::NULL]));
             };
             local
@@ -1413,16 +1404,9 @@ impl<'a, 'e> Session<'a, 'e> {
         }
     }
 
-    /// docs/spec/runtime/dispatch.yaml, Located
+    /// docs/spec/runtime/dispatch.yaml, Located; docs/spec/queries/watches.yaml, Named
     fn unnamed(&mut self, table: &str, id: &str) -> Result<(), Fault> {
-        if self
-            .env
-            .store
-            .remote()
-            .doc()
-            .named(table, id)
-            .map_err(authored)?
-        {
+        if matches!(value::RowId::decode(id), Some(value::RowId::Hosted { .. })) {
             self.withhold(table, id)?;
         }
         Ok(())

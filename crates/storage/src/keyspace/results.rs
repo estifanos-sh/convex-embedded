@@ -109,18 +109,6 @@ impl Keys<'_> {
         Ok(parts)
     }
 
-    pub(crate) fn result_withheld(
-        &mut self,
-        identity: &str,
-        key: &str,
-    ) -> Result<Vec<String>, StorageError> {
-        let mut pages = Vec::new();
-        for (_, bytes) in self.result_parts(identity, key)? {
-            pages.extend(ResultEntry::withheld_page(&bytes)?);
-        }
-        Ok(pages)
-    }
-
     fn result_decode(
         key: &str,
         parts: Vec<(String, Vec<u8>)>,
