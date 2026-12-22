@@ -172,7 +172,6 @@ impl File<'_> {
             let FileStoreInput {
                 storage_id,
                 content_type,
-                source,
                 sha256: _,
                 created_time,
                 updated_time,
@@ -182,7 +181,7 @@ impl File<'_> {
                 sha256: value::Hex::encode(&sha256),
                 size,
                 content_type,
-                source,
+                url: None,
                 created_time,
                 updated_time,
                 sealed: false,

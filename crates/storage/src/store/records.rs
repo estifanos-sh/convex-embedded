@@ -226,7 +226,7 @@ fn file(full: bool) -> FileMetadata {
         sha256: "digest".to_owned(),
         size: 3,
         content_type: text(full, "text/plain"),
-        source: text(full, "hosted"),
+        url: text(full, "https://deployment.invalid/files/1"),
         created_time: 1,
         updated_time: 2,
         sealed: full,

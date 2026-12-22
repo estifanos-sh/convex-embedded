@@ -313,6 +313,10 @@ impl Txn<'_> {
                     });
                 }
                 if let Some(hosted) = self.lineage_read(minted, text)? {
+                    // docs/spec/storage/ids.md, Files
+                    if minted == "_storage" {
+                        return Ok(Locus::Hosted(hosted));
+                    }
                     return Ok(Locus::Minted {
                         id: std::borrow::Cow::Borrowed(text),
                         hosted: Some(hosted),

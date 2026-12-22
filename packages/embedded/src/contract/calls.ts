@@ -177,7 +177,7 @@ export const BINDING_DECLARATION = {
         sha256: "str",
         size: "i64",
         contentType: "str?",
-        source: "str?",
+        url: "str?",
         createdTime: "i64",
         updatedTime: "i64",
       },
@@ -187,7 +187,6 @@ export const BINDING_DECLARATION = {
       fields: {
         storageId: "str",
         contentType: "str?",
-        source: "str?",
         sha256: "str?",
         createdTime: "i64",
         updatedTime: "i64",

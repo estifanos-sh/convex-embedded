@@ -122,7 +122,7 @@ type OpenAnswer = Infer<ReturnType<typeof openAnswerValidator>>;
 const uploadAnswerValidator = () =>
   v.union(
     v.object({ uploadUrl: v.string() }),
-    v.object({ storageId: v.string() }),
+    v.object({ storageId: v.string(), url: v.union(v.string(), v.null()) }),
     v.object({ unbound: v.literal(true) }),
   );
 type UploadAnswer = Infer<ReturnType<typeof uploadAnswerValidator>>;
@@ -316,15 +316,16 @@ export class Push {
       });
       return bound === null
         ? { uploadUrl: await ctx.storage.generateUploadUrl() }
-        : { storageId: bound };
+        : await Push.bound(ctx, bound);
     }
     const storageId = ctx.db.system.normalizeId("_storage", request.storageId);
     const stored = storageId === null ? null : await ctx.db.system.get("_storage", storageId);
     if (stored === null) {
       throw hostedError("EMBEDDED_INVALID_ARGUMENT", `File ${request.storageId} not found.`);
     }
-    return {
-      storageId: await ctx.runMutation(component.protocol.bind, {
+    return await Push.bound(
+      ctx,
+      await ctx.runMutation(component.protocol.bind, {
         request: {
           ...key,
           storageId: stored._id,
@@ -335,7 +336,13 @@ export class Push {
         },
         epoch: request.epoch,
       }),
-    };
+    );
+  }
+
+  /** {@link Bind} */
+  private static async bound(ctx: Ctx, storageId: string): Promise<UploadAnswer> {
+    const id = ctx.db.system.normalizeId("_storage", storageId);
+    return { storageId, url: id === null ? null : await ctx.storage.getUrl(id) };
   }
 
   /** {@link Seeded} */

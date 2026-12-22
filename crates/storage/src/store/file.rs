@@ -6,7 +6,7 @@ use super::{
 /// docs/spec/fields/sealed.yaml, File
 pub const SEALED: &str = "application/octet-stream";
 /// docs/spec/storage/outbox.md, Items; docs/spec/fields/sealed.yaml, Stated
-pub(crate) const SEALED_SOURCE: &str = "sealed";
+pub(crate) const SEALED_URL: &str = "sealed";
 
 impl Txn<'_> {
     #[inline(never)]
@@ -168,8 +168,18 @@ impl Txn<'_> {
                 RemoteFileState::Hosted(file)
                     if held.as_ref().is_some_and(|held| held.sha256 == file.sha256) =>
                 {
+                    // docs/spec/fields/sealed.yaml, Served
+                    let named = held
+                        .filter(|held| held.url.as_deref() != Some(file.url.as_str()))
+                        .map(|held| FileMetadata {
+                            url: Some(file.url.clone()),
+                            ..held
+                        });
                     self.driver.keys(&mut |keys| {
                         keys.download_delete(&identity, &local)?;
+                        if let Some(named) = &named {
+                            keys.file_write(&identity, named)?;
+                        }
                         Ok(())
                     })?;
                 }
@@ -342,7 +352,7 @@ impl Txn<'_> {
             size,
             content_type,
             created_time,
-            url: _,
+            url,
             sealed,
         } = &download.file;
         let metadata = FileMetadata {
@@ -350,7 +360,7 @@ impl Txn<'_> {
             sha256: sha256.clone(),
             size: *size,
             content_type: content_type.clone(),
-            source: None,
+            url: Some(url.clone()),
             created_time: *created_time,
             updated_time: now,
             sealed: *sealed,

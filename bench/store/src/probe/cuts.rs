@@ -253,7 +253,7 @@ impl Play {
             let filed = Filed {
                 id: &id,
                 content_type: None,
-                source: None,
+                url: None,
                 created: 0,
                 size: FILE as u64,
             };

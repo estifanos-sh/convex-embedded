@@ -762,7 +762,6 @@ impl Driven {
             input: binding::FileStoreInput {
                 storage_id: storage_id.clone(),
                 content_type: Some(content_type.to_owned()),
-                source: Some("generateUploadUrl".to_owned()),
                 sha256: None,
                 created_time: time,
                 updated_time: time,

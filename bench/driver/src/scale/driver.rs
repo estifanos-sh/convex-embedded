@@ -1946,7 +1946,6 @@ fn uploaded(dir: &Path) -> Result<usize, String> {
                 }
                 .text(),
                 content_type: None,
-                source: Some("generateUploadUrl".to_owned()),
                 sha256: None,
                 created_time: 1,
                 updated_time: 1,

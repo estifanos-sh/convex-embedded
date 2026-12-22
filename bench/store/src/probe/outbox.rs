@@ -1093,7 +1093,7 @@ fn kept_chunks(
     let filed = Filed {
         id,
         content_type: None,
-        source: None,
+        url: None,
         created: 0,
         size: (chunks * size) as u64,
     };

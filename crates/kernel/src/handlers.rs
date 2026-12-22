@@ -63,7 +63,7 @@ mod state;
 pub(crate) mod tracker;
 mod vector;
 
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, VecDeque};
 
 use binding::{Failure, RemoteOptions, WatchChange, WatchedDoc};
 use runtime::{Kind, Now, Run, RunId};
@@ -204,9 +204,39 @@ pub(crate) struct Reads {
     /// docs/spec/queries/watches.yaml, Unreturned
     pub(crate) unreturned: bool,
     /// docs/spec/fields/sealed.yaml, Served
-    pub(crate) opened: bool,
+    pub(crate) opened: Opened,
     pub(crate) foreign: bool,
     pub(crate) misses: Vec<String>,
+}
+
+/// docs/spec/fields/sealed.yaml, Served
+#[derive(Clone, Default, PartialEq, Eq)]
+pub(crate) enum Opened {
+    #[default]
+    Unopened,
+    Named(BTreeMap<String, String>),
+    Unnamed,
+    Refused,
+}
+
+impl Opened {
+    /// docs/spec/fields/sealed.yaml, Served
+    pub(crate) fn open(&mut self, hosted: Option<&str>, device: &Value) {
+        let Value::String(device) = device else {
+            return;
+        };
+        match (std::mem::take(self), hosted) {
+            (Self::Refused, _) => *self = Self::Refused,
+            (Self::Unnamed, _) | (_, None) => *self = Self::Unnamed,
+            (Self::Unopened, Some(hosted)) => {
+                *self = Self::Named(BTreeMap::from([(hosted.to_owned(), device.clone())]));
+            }
+            (Self::Named(mut named), Some(hosted)) => {
+                named.insert(hosted.to_owned(), device.clone());
+                *self = Self::Named(named);
+            }
+        }
+    }
 }
 
 impl Reads {
@@ -217,7 +247,7 @@ impl Reads {
             waiting: false,
             unreached: false,
             unreturned: false,
-            opened: false,
+            opened: Opened::Unopened,
             foreign: false,
             misses: Vec::new(),
         }
@@ -800,7 +830,7 @@ fn sized(size: usize) -> String {
 fn reads_of(state: &mut State, unreached: bool) -> Reads {
     let tracker = std::mem::take(&mut state.tracker);
     let (waiting, foreign, unreturned) = (tracker.waiting, tracker.foreign, tracker.unreturned);
-    let opened = tracker.opened;
+    let opened = tracker.opened.clone();
     let (set, pages, misses) = tracker.wire();
     Reads {
         set,
@@ -2780,7 +2810,6 @@ impl Handlers {
             storage::FileStoreInput {
                 storage_id,
                 content_type,
-                source: None,
                 sha256: text(argument, "sha256").map(str::to_owned),
                 created_time: now,
                 updated_time: now,

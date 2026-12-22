@@ -1802,18 +1802,25 @@ impl<'a, 'e> Session<'a, 'e> {
                 return Err(pending_file(storage_id));
             }
             Err(Unread::Refused(failure)) => {
-                self.state.tracker.opened = true;
+                self.state.tracker.opened = super::Opened::Refused;
                 return Err(Box::new(failure));
             }
         };
-        self.state.tracker.opened |= opening.is_some();
-        Ok(match self.env.urls.directory() {
+        let sealed = opening.is_some();
+        let url = match self.env.urls.directory() {
             Some(directory) => exported(self.env.store, directory, &metadata, opening)?,
             None => Value::String(format!(
                 "http://convex-embedded.local/__convex_embedded/file/{}",
                 metadata.storage_id
             )),
-        })
+        };
+        if sealed {
+            self.state
+                .tracker
+                .opened
+                .open(metadata.url.as_deref(), &url);
+        }
+        Ok(url)
     }
 
     #[inline(never)]
@@ -1909,7 +1916,7 @@ impl<'a, 'e> Session<'a, 'e> {
             content_type: text(argument, "contentType")
                 .filter(|held| !held.is_empty())
                 .map(str::to_owned),
-            source: None,
+            url: None,
             created_time: now,
             updated_time: now,
             sealed: false,

@@ -18,7 +18,7 @@ fn file_encode(file: &FileMetadata) -> Vec<u8> {
         .text(&file.sha256)
         .int(file.size)
         .opt_text(file.content_type.as_deref())
-        .opt_text(file.source.as_deref())
+        .opt_text(file.url.as_deref())
         .int(file.created_time)
         .int(file.updated_time)
         .flag(file.sealed)
@@ -32,7 +32,7 @@ fn file_decode(storage_id: String, bytes: &[u8]) -> Result<FileMetadata, Storage
         sha256: values.text()?,
         size: values.int()?,
         content_type: values.opt_text()?,
-        source: values.opt_text()?,
+        url: values.opt_text()?,
         created_time: values.int()?,
         updated_time: values.int()?,
         sealed: values.flag()?,

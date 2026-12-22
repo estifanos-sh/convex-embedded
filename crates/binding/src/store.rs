@@ -390,7 +390,7 @@ impl From<storage::FileMetadata> for FileMetadata {
             sha256: metadata.sha256,
             size: metadata.size,
             content_type: metadata.content_type,
-            source: metadata.source,
+            url: metadata.url,
             created_time: metadata.created_time,
             updated_time: metadata.updated_time,
         }
@@ -402,7 +402,6 @@ impl From<FileStoreInput> for storage::FileStoreInput {
         Self {
             storage_id: input.storage_id,
             content_type: input.content_type,
-            source: input.source,
             sha256: input.sha256,
             created_time: input.created_time,
             updated_time: input.updated_time,

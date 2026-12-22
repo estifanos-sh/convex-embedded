@@ -1247,7 +1247,7 @@ pub enum Keep {
     File {
         id: String,
         content_type: Option<String>,
-        source: Option<String>,
+        url: Option<String>,
         created: i64,
         size: u64,
     },
@@ -1344,9 +1344,9 @@ impl Keep {
             });
         }
         if let Some(id) = field("file") {
-            let shape = || unreadable("a kept file's meta is not [type, source, created]");
+            let shape = || unreadable("a kept file's meta is not [type, url, created]");
             let parts = json::array(required("meta")?)?;
-            let [content_type, source, created] = parts.as_slice() else {
+            let [content_type, url, created] = parts.as_slice() else {
                 return Err(shape());
             };
             let text = |raw: &json::Raw| match json::read(raw.get())? {
@@ -1360,7 +1360,7 @@ impl Keep {
             return Ok(Self::File {
                 id: string(id)?,
                 content_type: text(content_type)?,
-                source: text(source)?,
+                url: text(url)?,
                 created: created.as_i64().ok_or_else(shape)?,
                 size: number(required("size")?)?,
             });
@@ -1464,7 +1464,7 @@ pub fn row_payload(
 pub struct Filed<'a> {
     pub id: &'a str,
     pub content_type: Option<&'a str>,
-    pub source: Option<&'a str>,
+    pub url: Option<&'a str>,
     pub created: i64,
     pub size: u64,
 }
@@ -1478,7 +1478,7 @@ impl Filed<'_> {
         out.push_str(",\"meta\":[");
         optional(self.content_type, out);
         out.push(',');
-        optional(self.source, out);
+        optional(self.url, out);
         out.push(',');
         out.push_str(&self.created.to_string());
         out.push_str("],\"size\":");

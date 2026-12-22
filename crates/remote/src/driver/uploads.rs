@@ -230,8 +230,8 @@ impl Uploads {
                     Err(error) => Err(error),
                 };
                 match reserved {
-                    Ok(Some(Reservation::Bound(storage_id))) => {
-                        self.complete(session, &mut tick, &upload, storage_id, "reserved")?;
+                    Ok(Some(Reservation::Bound { storage_id, url })) => {
+                        self.complete(session, &mut tick, &upload, (storage_id, url), "reserved")?;
                     }
                     Ok(Some(Reservation::Unbound)) => {
                         self.unbind(session, &upload, pass)?;
@@ -391,7 +391,7 @@ impl Uploads {
         while let Some(claimed) = self.claim(session)? {
             match claimed {
                 Claimed::Mapped(upload, storage_id) => {
-                    self.complete(session, tick, &upload, storage_id, "mapped")?;
+                    self.complete(session, tick, &upload, (storage_id, None), "mapped")?;
                 }
                 Claimed::Unsendable(reason) => tick.diagnostic(reason),
                 Claimed::Posted(upload, receipt) => {
@@ -641,7 +641,7 @@ impl Uploads {
         session: &Session,
         tick: &mut RemoteTick,
         upload: &PendingUpload,
-        storage_id: String,
+        (storage_id, url): (String, Option<String>),
         what: &str,
     ) -> RemoteResult<()> {
         let local_storage_id = upload.local_storage_id.clone();
@@ -649,7 +649,7 @@ impl Uploads {
         let completed = session.store.step(Partition, move |store| {
             Ok(store
                 .upload()
-                .complete(&local_storage_id, &storage_id, now_ms)?)
+                .complete(&local_storage_id, &storage_id, url.as_deref(), now_ms)?)
         })?;
         self.claimed.remove(&upload.local_storage_id);
         self.struck.remove(&upload.local_storage_id);
@@ -687,8 +687,8 @@ impl Uploads {
     ) -> RemoteResult<Bind> {
         match Self::classify(result)? {
             Answer::Value(bound) => match Reservation::decode(&bound)? {
-                Reservation::Bound(storage_id) => {
-                    self.complete(session, tick, upload, storage_id, "posted")?;
+                Reservation::Bound { storage_id, url } => {
+                    self.complete(session, tick, upload, (storage_id, url), "posted")?;
                     Ok(Bind::Ended)
                 }
                 Reservation::Unbound => Ok(Bind::Unbound),

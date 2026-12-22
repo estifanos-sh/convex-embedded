@@ -61,7 +61,9 @@ Bind:
     addresses by the digest it reserved and checks each chunk as it reads it, so hashing again at
     the claim would only read the file twice. Neither deletes anything. A rejected binding, like a
     refused reservation, which reserving again would repeat, drops the upload, its replays settling
-    `EMBEDDED_REJECTED`, archived.
+    `EMBEDDED_REJECTED`, archived. An answer binding a file, a reservation's of a digest already
+    bound or `uploaded`'s, names its `storageId` and the URL Convex's `getUrl` answers for it,
+    which the device keeps as the file's `url` as the upload completes (fields/sealed.yaml, Served).
   from: [Reserve, principles.NoLoss, principles.Typed]
 
 Answer:

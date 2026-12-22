@@ -28,7 +28,6 @@ export class Uploads {
     await store.file.write(stage.op, {
       storageId,
       ...(contentType ? { contentType } : {}),
-      source: "generateUploadUrl",
       createdTime: now,
       updatedTime: now,
     });

@@ -131,10 +131,25 @@ Served:
     chunk at a time as the URL is read, so a URL costs the chunks it reads and `last`; a file with
     a chunk that does not authenticate under the key that opened its `last`, or whose header names
     no generation of its keyring, is refused `EMBEDDED_SEALED` `forged`, and one whose key the
-    device does not hold, or that no held record of its handle opens, is Unkeyed's. The deployment's copy of a query names its URL of the envelope, so a
-    watch whose run read a sealed file's URL answers that run, its URL or its refusal, once the
-    copy has landed, online as offline.
-  from: [File, Blind, Unkeyed, files/reads.Local, files/reads.Uninstalled, principles.Deterministic]
+    device does not hold, or that no held record of its handle opens, is Unkeyed's. The deployment's
+    copy of a query names its URL of the envelope, which the device holds as the file's `url` from
+    the answer that bound its upload (files/upload.yaml, Bind) or the download that installed it: a
+    watch whose run read sealed files' URLs answers the copy, once landed, with each string that is
+    exactly such a held URL replaced by the device's own for that file, online as offline. A run
+    that opened a file whose deployment URL the device does not hold keeps the deployment's last
+    answer until its next lands (queries/watches.yaml, Unreturned), and a run whose opening was
+    refused answers its refusal.
+  from:
+    [
+      File,
+      Blind,
+      Unkeyed,
+      files/reads.Local,
+      files/reads.Uninstalled,
+      files/upload.Bind,
+      queries/watches.Unreturned,
+      principles.Deterministic,
+    ]
 
 Frozen:
   rule: >-

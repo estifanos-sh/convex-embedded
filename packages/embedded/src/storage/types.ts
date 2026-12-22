@@ -188,7 +188,7 @@ export interface FileMetadata {
   sha256: string;
   size: number;
   contentType?: string;
-  source?: string;
+  url?: string;
   createdTime: number;
   updatedTime: number;
 }
@@ -197,7 +197,6 @@ export interface FileMetadata {
 export interface FileStoreInput {
   storageId: string;
   contentType?: string;
-  source?: string;
   sha256?: string;
   createdTime: number;
   updatedTime: number;

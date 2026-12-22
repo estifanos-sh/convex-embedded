@@ -178,7 +178,6 @@ pub(super) fn keeper(
             FileStoreInput {
                 storage_id: crate::fixture::minted("_storage", at),
                 content_type: Some("text/plain".to_owned()),
-                source: None,
                 sha256: None,
                 created_time: time,
                 updated_time: time,
@@ -403,7 +402,6 @@ pub fn filed(dir: &Path, size: usize) -> Result<(Carry, Carry, bool), StorageErr
         FileStoreInput {
             storage_id: id.clone(),
             content_type: Some("text/plain".to_owned()),
-            source: None,
             sha256: None,
             created_time: 0,
             updated_time: 0,

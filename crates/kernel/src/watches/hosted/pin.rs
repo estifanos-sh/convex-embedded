@@ -6,7 +6,7 @@ use super::super::scope::Watch;
 use crate::handlers::cursor::{self, Cursor};
 use crate::handlers::registry::{self};
 use crate::handlers::tracker::Paged;
-use crate::handlers::{Ends, Pins, Reads};
+use crate::handlers::{Ends, Opened, Pins, Reads};
 use crate::outbox::Outbox;
 use std::collections::{BTreeMap, BTreeSet};
 use storage::StorageError;
@@ -28,6 +28,12 @@ impl Watches {
         run: Option<&Value>,
         lens: &Lens<'_>,
     ) -> Result<Option<Cache>, StorageError> {
+        // docs/spec/fields/sealed.yaml, Served
+        let urls = match &reads.opened {
+            Opened::Unnamed | Opened::Refused => return Ok(None),
+            Opened::Named(urls) => urls.clone(),
+            Opened::Unopened => BTreeMap::new(),
+        };
         let reading = match &mut kept.reading {
             Some(reading) => reading,
             None => kept.reading.insert(Readback::new(&kept.entry, step)?),
@@ -59,6 +65,7 @@ impl Watches {
             // docs/spec/runtime/dispatch.yaml, Localized
             Ok(None) => Ok(None),
             Ok(Some(mut spliced)) => {
+                spliced.localize(urls);
                 entry.view.unresolved = None;
                 entry.view.copied = retained.copied;
                 let ended = self.end(watch, reads, &mut spliced, kept.turn.is_some(), past);

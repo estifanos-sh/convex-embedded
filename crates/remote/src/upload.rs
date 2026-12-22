@@ -113,7 +113,11 @@ impl Upload<'_> {
 /// docs/spec/files/upload.yaml, Reserve, Answer, Partitioned
 pub(crate) enum Reservation {
     Url(String),
-    Bound(String),
+    /// docs/spec/files/upload.yaml, Bind
+    Bound {
+        storage_id: String,
+        url: Option<String>,
+    },
     /// docs/spec/files/upload.yaml, Partitioned
     Unbound,
 }
@@ -123,18 +127,21 @@ impl Reservation {
         let fields = Spans::exact(
             value.bytes(),
             "upload reservation",
-            &["uploadUrl", "storageId", "unbound"],
+            &["uploadUrl", "storageId", "url", "unbound"],
         )?;
         match (
             fields.present_string("uploadUrl")?,
             fields.present_string("storageId")?,
             fields.optional_boolean("unbound")?,
         ) {
-            (Some(url), None, None) => Ok(Self::Url(url)),
-            (None, Some(storage_id), None) => Ok(Self::Bound(storage_id)),
+            (Some(url), None, None) if fields.present("url").is_none() => Ok(Self::Url(url)),
+            (None, Some(storage_id), None) => Ok(Self::Bound {
+                storage_id,
+                url: fields.optional_string("url")?,
+            }),
             (None, None, Some(true)) => Ok(Self::Unbound),
             _ => Err(RemoteError::protocol(
-                "upload reservation must answer one of uploadUrl, storageId or unbound",
+                "upload reservation must answer one of uploadUrl, storageId with its url, or unbound",
             )),
         }
     }

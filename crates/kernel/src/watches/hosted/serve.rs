@@ -3,7 +3,7 @@
 use super::super::Watches;
 use super::super::retained::{Edits, Readback};
 use super::super::scope::Watch;
-use crate::handlers::Reads;
+use crate::handlers::{Opened, Reads};
 use crate::outbox::Outbox;
 use storage::StorageError;
 use value::Value;
@@ -181,7 +181,7 @@ impl Watches {
             entry.view.cover = Cover::Covered;
         }
         entry.view.healing = untouched(reads);
-        if online && (!landed || (scoped && unheld(&answer) && !reads.opened)) {
+        if online && (!landed || (scoped && unheld(&answer) && reads.opened != Opened::Refused)) {
             return Shown::Unloaded;
         }
         Shown::Error(answer)
@@ -196,7 +196,7 @@ impl Watches {
         scoped: bool,
         lens: &Lens<'_>,
     ) -> Result<Result<Landed, binding::CoreAnswer>, StorageError> {
-        if !scoped || reads.opened {
+        if !scoped || reads.opened == Opened::Refused {
             return Ok(Ok(Landed::Run(true)));
         }
         let Some(key) = self.scoping(step, watch, lens) else {
@@ -298,15 +298,6 @@ impl Watches {
             return Ok(Served::Run(Run {
                 pins: spans.is_some(),
                 ..Run::new(false)
-            }));
-        }
-        // docs/spec/fields/sealed.yaml, Served
-        if reads.opened {
-            return Ok(Served::Run(Run {
-                cache: None,
-                complete: true,
-                local: true,
-                pins: true,
             }));
         }
         let Some(mut kept) = entry.view.retained.take() else {

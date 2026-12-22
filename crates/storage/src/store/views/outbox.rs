@@ -690,7 +690,7 @@ impl Txn<'_> {
                 Keep::File {
                     id,
                     content_type,
-                    source,
+                    url,
                     created,
                     size,
                 } => {
@@ -704,13 +704,13 @@ impl Txn<'_> {
                             end: false,
                         });
                     }
-                    let sealed = source.as_deref() == Some(crate::store::file::SEALED_SOURCE);
+                    let sealed = url.as_deref() == Some(crate::store::file::SEALED_URL);
                     let metadata = FileMetadata {
                         storage_id: id,
                         sha256: String::new(),
                         size: 0,
                         content_type,
-                        source: if sealed { None } else { source },
+                        url: if sealed { None } else { url },
                         created_time: created,
                         updated_time: created,
                         sealed,
@@ -775,10 +775,10 @@ impl Txn<'_> {
                 let filed = Filed {
                     id: &id,
                     content_type: metadata.content_type.as_deref(),
-                    source: if metadata.sealed {
-                        Some(crate::store::file::SEALED_SOURCE)
+                    url: if metadata.sealed {
+                        Some(crate::store::file::SEALED_URL)
                     } else {
-                        metadata.source.as_deref()
+                        metadata.url.as_deref()
                     },
                     created: metadata.created_time,
                     size: body.size,

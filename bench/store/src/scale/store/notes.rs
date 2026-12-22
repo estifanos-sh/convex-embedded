@@ -133,7 +133,6 @@ pub(super) fn upload(store: &EmbeddedStore, at: usize) -> Result<(), StorageErro
         FileStoreInput {
             storage_id: crate::fixture::minted("_storage", at),
             content_type: None,
-            source: None,
             sha256: None,
             created_time: time,
             updated_time: time,
