@@ -4,7 +4,10 @@
  * account's log and an audience's, at `n` of 100 and 1,000 and one past Convex's 32,000
  * documents a query reads. A frame's era counts the log's `Remove`s before its anchor (Ranked), so
  * a lookup that reads them one by one grows with the log and fails past Convex's read limit; it
- * reads what the anchor names, the same count at every length (AGENTS.md, Principle 7).
+ * reads what the anchor names, the same count at every length (AGENTS.md, Principle 7). A
+ * position a staged run joined to the log is read beside `n` stagings of other generations there
+ * the reaper has not yet deleted (docs/spec/sync/keys.yaml, Staged, Retained): a lookup reads the
+ * joined run's row alone, within the same index ranges and documents at every `n`.
  */
 import { Hasher, Hex } from "../../src/lib/digest";
 import { Domain } from "../../src/lib/domain";
@@ -22,7 +25,7 @@ const ACCOUNT: Member = { kind: "account", key: new Uint8Array(32).fill(2) };
 const ROOM = "spaces:signers";
 
 /** {@link Ranked}: what one lookup read over a log of `removals`, or the failure it met. */
-type Looked = { readonly read: number } | { readonly failed: string };
+type Looked = { readonly read: number; readonly ranges: number } | { readonly failed: string };
 
 /** {@link Ranked} */
 class Log {
@@ -49,6 +52,9 @@ class Log {
   }
 }
 
+/** The anchor a lookup names, the tip of its log there, and the era's `Remove`s it states. */
+type Anchored = { readonly anchor: number; readonly tip: string; readonly removals: number };
+
 /** {@link Ranked} */
 class Lookup {
   /** An account's log: its device's `Root`, then `removals` `Remove`s. */
@@ -62,7 +68,7 @@ class Lookup {
     await store.write(async (ctx) => {
       await Lookup.#seed(ctx, { root: room, user: "u" }, log, () => ({}));
     });
-    return await Lookup.#find(store, room, log);
+    return await Lookup.#find(store, room, Lookup.#whole(log));
   }
 
   /** An audience's log: its account's `Root`, then `removals` `Remove`s, its account's log
@@ -85,7 +91,89 @@ class Lookup {
         at === 0 ? {} : { member: Hex.encode(DEVICE.key), removed: true },
       );
     });
-    return await Lookup.#find(store, ROOM, log);
+    return await Lookup.#find(store, ROOM, Lookup.#whole(log));
+  }
+
+  /** An audience's log whose one `Remove` a staged run joined to the log with its `Key`, beside
+   * `competitors` stagings of other generations at its position the reaper has not yet deleted
+   * (docs/spec/sync/keys.yaml, Staged, Retained), a lookup anchored past that `Remove`. */
+  static async staged(this: void, competitors: number): Promise<Looked> {
+    const store = new Versions();
+    store.unlimited = true;
+    const account = new Log();
+    account.append({ op: "root", name: { kind: "account", user: "u" }, member: DEVICE });
+    const log = new Log();
+    log.append({
+      op: "root",
+      name: { kind: "row", table: "spaces", row: ROOM, keyed: true },
+      member: ACCOUNT,
+    });
+    log.append({ op: "remove", member: DEVICE });
+    const anchored = { anchor: 2, tip: log.tip, removals: 1 };
+    const generation = new Uint8Array(32).fill(3);
+    log.append({
+      op: "key",
+      id: generation,
+      recipient: { suite: 1, key: new Uint8Array(32) },
+      members: new Uint8Array(0),
+    });
+    const [root, remove, key] = log.entries;
+    if (root === undefined || remove === undefined || key === undefined)
+      return { failed: "no log" };
+    const member = Hex.encode(DEVICE.key);
+    const staged = Hex.encode(generation);
+    await store.write(async (ctx) => {
+      await Lookup.#seed(ctx, { root: Hex.encode(ACCOUNT.key), user: "u" }, account, () => ({}));
+      const keyring = await ctx.db.insert("keyrings", {
+        root: "audience",
+        table: "spaces",
+        row: ROOM,
+        head: log.tip,
+        length: 3,
+        generations: 1,
+        removals: 1,
+        status: { kind: "keyed", key: staged },
+      });
+      const row = { keyring, generations: 0, member, removed: true as const };
+      await ctx.db.insert("entries", {
+        keyring,
+        at: 0,
+        bytes: root.slice().buffer,
+        generations: 0,
+        removals: 0,
+      });
+      for (let at = 0; at < competitors; at++)
+        await ctx.db.insert("entries", {
+          ...row,
+          at: 1,
+          bytes: remove.slice().buffer,
+          removals: 1,
+          staged: `competitor ${at}`,
+          run: 1,
+        });
+      await ctx.db.insert("entries", {
+        ...row,
+        at: 1,
+        bytes: remove.slice().buffer,
+        removals: 1,
+        staged,
+        run: 1,
+      });
+      await ctx.db.insert("entries", {
+        keyring,
+        at: 2,
+        bytes: key.slice().buffer,
+        generations: 1,
+        removals: 1,
+        key: staged,
+        run: 1,
+      });
+    });
+    return await Lookup.#find(store, ROOM, anchored);
+  }
+
+  static #whole(this: void, log: Log): Anchored {
+    return { anchor: log.entries.length, tip: log.tip, removals: log.entries.length - 1 };
   }
 
   static async #seed(
@@ -114,22 +202,30 @@ class Lookup {
       });
   }
 
-  static async #find(this: void, store: Versions, room: string, log: Log): Promise<Looked> {
-    const before = store.counted.read;
+  static async #find(
+    this: void,
+    store: Versions,
+    room: string,
+    { anchor, tip, removals }: Anchored,
+  ): Promise<Looked> {
+    const before = { ...store.counted };
     return await store.read(store.now, async (ctx) => {
       try {
         const signers: Signers = Reflect.construct(Signers, [ctx]);
         const found = await signers.find({
           room,
-          anchor: log.entries.length,
-          log: log.tip,
+          anchor,
+          log: tip,
           account: 1,
           device: 1,
         });
         if (found === undefined) return { failed: "no signer found" };
-        if (found.era.removals !== log.entries.length - 1)
-          return { failed: `era ${found.era.removals} removals, not ${log.entries.length - 1}` };
-        return { read: store.counted.read - before };
+        if (found.era.removals !== removals)
+          return { failed: `era ${found.era.removals} removals, not ${removals}` };
+        return {
+          read: store.counted.read - before.read,
+          ranges: store.counted.ranges - before.ranges,
+        };
       } catch (error) {
         return { failed: error instanceof Error ? error.message : String(error) };
       }
@@ -141,13 +237,20 @@ const rows: { log: string; small: Looked; big: Looked; past: Looked }[] = [];
 for (const [log, look] of [
   ["account", Lookup.account],
   ["audience", Lookup.audience],
+  ["staged", Lookup.staged],
 ] as const)
   rows.push({ log, small: await look(SMALL), big: await look(10 * SMALL), past: await look(PAST) });
 const growth = (row: (typeof rows)[number]): number =>
-  "read" in row.small && "read" in row.big ? row.big.read / row.small.read : Infinity;
+  "read" in row.small && "read" in row.big
+    ? Math.max(row.big.read / row.small.read, row.big.ranges / row.small.ranges)
+    : Infinity;
 const worst = Math.max(...rows.map(growth));
 const pass =
-  worst <= 2 && rows.every(({ past }) => "read" in past && past.read <= LIMITS.documentsRead);
+  worst <= 2 &&
+  rows.every(
+    ({ past }) =>
+      "read" in past && past.read <= LIMITS.documentsRead && past.ranges <= LIMITS.indexRanges,
+  );
 process.stdout.write(
   `${JSON.stringify({
     item: "P7",
