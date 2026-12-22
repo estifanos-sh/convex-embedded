@@ -2948,6 +2948,7 @@ const absorbAxis = async (size: number): Promise<void> => {
   const typed = {
     long: "limitExceeded",
     dollar: "EMBEDDED_INVALID_ARGUMENT",
+    posed: "EMBEDDED_INVALID_ARGUMENT",
     ascii: "EMBEDDED_INVALID_ARGUMENT",
     array: "limitExceeded",
     nested: "limitExceeded",

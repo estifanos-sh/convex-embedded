@@ -444,26 +444,24 @@ export function replicaRefused(): ConvexError<{
 }
 
 /** {@link Document} */
-const LIMITED = [
-  "Value is too large (",
-  "Object has too many fields (",
-  "Document is too nested (",
-  "Value is too nested (",
-  "Array length is too long (",
-  "exceeds maximum field name length",
-];
-
-/** {@link Document} */
-const MALFORMED = ["starts with a '$', which is reserved.", "has invalid character"];
+const LIMITED =
+  /^(?:Invalid argument `value` for `db\.(?:insert|patch|replace)`: )?(?:Value is too large|Object has too many fields|Document is too nested|Value is too nested|Array length is too long) \(/;
 
 /** {@link Document} */
 export function limited(error: unknown): unknown {
   if (!(error instanceof Error)) return error;
   const { message } = error;
-  if (LIMITED.some((text) => message.includes(text))) return inadmissible("limitExceeded", message);
-  if (MALFORMED.some((text) => message.includes(text)))
-    return hostedError("EMBEDDED_INVALID_ARGUMENT", message);
-  return error;
+  if (message.startsWith("Field name ")) {
+    if (message.endsWith(" exceeds maximum field name length 1024."))
+      return inadmissible("limitExceeded", message);
+    if (
+      message.endsWith(" starts with a '$', which is reserved.") ||
+      message.endsWith(": Field names can only contain non-control ASCII characters")
+    )
+      return hostedError("EMBEDDED_INVALID_ARGUMENT", message);
+    return error;
+  }
+  return LIMITED.test(message) ? inadmissible("limitExceeded", message) : error;
 }
 
 /** {@link Hosted} {@link Inadmissible} */

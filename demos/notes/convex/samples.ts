@@ -525,7 +525,7 @@ export const oversized = replicated.internalMutation({
  * The block keyed `key` given a field a handler built past one of Convex's value rules, which Convex
  * refuses at the patch and the run answers in its typed code (docs/spec/runtime/limits/documents.yaml,
  * Document): a field name past 1,024 characters, an array past 8,192 items or a value nested past
- * its bound `limitExceeded`, a name starting with `$` or holding a non-ASCII character
+ * its bound `limitExceeded`, a name starting with `$`, even one spelling a bound's text, or holding a non-ASCII character
  * `EMBEDDED_INVALID_ARGUMENT`.
  */
 export const malformed = replicated.internalMutation({
@@ -534,6 +534,7 @@ export const malformed = replicated.internalMutation({
     kind: v.union(
       v.literal("long"),
       v.literal("dollar"),
+      v.literal("posed"),
       v.literal("ascii"),
       v.literal("array"),
       v.literal("nested"),
@@ -548,6 +549,7 @@ export const malformed = replicated.internalMutation({
     const fields: Record<string, Value> = {
       long: { ["k".repeat(1025)]: 1 },
       dollar: { $bad: 1 },
+      posed: { "$Value is too large (": 1 },
       ascii: { "\u00e9": 1 },
       array: { a: Array.from({ length: 8193 }, () => 0) },
       nested: { n: nested },
