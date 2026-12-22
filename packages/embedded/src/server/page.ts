@@ -168,10 +168,7 @@ export class Page {
         this.installation.component,
         name,
         args,
-        {
-          ...(request.scoped === undefined ? {} : { scoped: request.scoped }),
-          ...(request.withheld === undefined ? {} : { withheld: request.withheld }),
-        },
+        request,
         this.queries,
         new Evaluation(EntropyStream.seeded(seed), clock, upTo),
         bounds,

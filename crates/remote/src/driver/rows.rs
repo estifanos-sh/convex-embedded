@@ -505,6 +505,7 @@ impl HeldPage {
             args: self.args().clone(),
             scoped: Vec::new(),
             withheld: None,
+            known: Vec::new(),
         }
         .seam()
     }
@@ -569,6 +570,18 @@ impl HeldPage {
             .map(Box::from);
     }
 
+    /// docs/spec/sync/pages.yaml, Known
+    fn lacks(&self, names: &dyn Namer, page: &pull::PullPage) -> bool {
+        page.members
+            .iter()
+            .filter(|member| member.sent == pull::Sent::Alone)
+            .any(|member| {
+                !self
+                    .prints
+                    .names(names, member.print, &member.table, &member.id)
+            })
+    }
+
     /// docs/spec/sync/remote.yaml, Opened
     fn take(
         &mut self,
@@ -580,10 +593,9 @@ impl HeldPage {
         }
         let prints = Prints::name(
             names,
-            page.changes
+            page.members
                 .iter()
-                .zip(&page.members)
-                .map(|(change, member)| (change.fingerprint.print, &*member.table, &member.id)),
+                .map(|member| (member.print, &*member.table, &member.id)),
         );
         std::mem::replace(&mut self.prints, prints).release(names);
         self.owed = false;
@@ -656,9 +668,9 @@ impl HeldPage {
     /// docs/spec/sync/peers.yaml, Ranked
     fn holds(&self, answer: &PageAnswer) -> bool {
         matches!(answer, PageAnswer::Rows { page, .. }
-        if page.changes.len() == self.prints.len()
+        if page.members.len() == self.prints.len()
             && page.result.as_ref().and_then(|result| result.hash.as_deref()) == self.part.as_deref()
-            && page.changes.iter().all(|change| self.prints.holds(change.fingerprint.print)))
+            && page.members.iter().all(|member| self.prints.holds(member.print)))
     }
 
     /// docs/spec/sync/remote.yaml, Positioned
@@ -2722,6 +2734,7 @@ impl RowsLane {
             args: held.args().to_owned(),
             scoped: Vec::new(),
             withheld: None,
+            known: Vec::new(),
         };
         (held, open, pin)
     }
@@ -2788,11 +2801,12 @@ impl RowsLane {
         let Some(held) = self.pages.get(&page_id) else {
             return Err(RemoteError::protocol("a re-run page names no query"));
         };
-        let (function, args, prints, withheld) = (
+        let (function, args, prints, withheld, known) = (
             held.function().to_owned(),
             held.args().clone(),
             held.prints.spell(names)?,
             self.unreturned.get(&held.scope).copied(),
+            held.printed(names),
         );
         let scoped = Self::projected(session, &prints)?;
         let request = Open {
@@ -2800,6 +2814,7 @@ impl RowsLane {
             args,
             scoped,
             withheld,
+            known,
         };
         self.request(session, &request, Then::Rerun { page_id })?;
         Ok(Some(work))
@@ -3798,6 +3813,7 @@ impl RowsLane {
             args: page.args().clone(),
             scoped: Self::projected(session, &page.prints.spell(names)?)?,
             withheld: self.unreturned.get(&page.scope).copied(),
+            known: page.printed(names),
         };
         let (path, args) = open.read()?;
         let subscriber_id = session.page_read(path, args, journal)?;
@@ -3928,13 +3944,21 @@ impl RowsLane {
         let (pages::State::Fetched, Some(latest)) = (state, fresh) else {
             return Ok(());
         };
-        self.take_up(session, page_id, (subscriber_id, latest), answers, settled)
+        self.take_up(
+            session,
+            names,
+            page_id,
+            (subscriber_id, latest),
+            answers,
+            settled,
+        )
     }
 
     /// docs/spec/sync/pages.yaml, Watch
     fn take_up(
         &mut self,
         session: &mut Session,
+        names: &dyn Namer,
         page_id: &Arc<str>,
         (subscriber_id, latest): (SubscriberId, u64),
         answers: &mut Answers,
@@ -3947,7 +3971,7 @@ impl RowsLane {
         let mut answer = None;
         let event = match fetched {
             Ok(rows @ PageAnswer::Rows { .. }) => {
-                let event = self.rows_named(page_id, &rows);
+                let event = self.rows_named(names, page_id, &rows);
                 answer = Some(Box::new(rows));
                 event
             }
@@ -4020,13 +4044,17 @@ impl RowsLane {
     }
 
     /// docs/spec/queries/watches.yaml, `StoreRefused`; docs/spec/sync/pages.yaml, Watch
-    fn rows_named(&self, page_id: &str, answer: &PageAnswer) -> Event {
+    fn rows_named(&self, held_names: &dyn Namer, page_id: &str, answer: &PageAnswer) -> Event {
         let names = if self.refusing.contains_key(page_id) {
             if self.refused(page_id, answer) {
                 Names::Refused
             } else {
                 Names::Refusal
             }
+        } else if self.pages.get(page_id).is_some_and(
+            |held| matches!(answer, PageAnswer::Rows { page, .. } if held.lacks(held_names, page)),
+        ) {
+            Names::Unheld
         } else if self
             .pages
             .get(page_id)
@@ -4228,9 +4256,9 @@ impl RowsLane {
             return false;
         };
         let mut prints = page
-            .changes
+            .members
             .iter()
-            .map(|change| change.fingerprint.print)
+            .map(|member| member.print)
             .collect::<Vec<_>>();
         prints.sort_unstable();
         let hash = page.result.as_ref().and_then(|result| result.hash.as_ref());
@@ -4459,6 +4487,25 @@ impl RowsLane {
         Ok(())
     }
 
+    /// docs/spec/sync/pages.yaml, Known
+    fn alone(&self, names: &dyn Namer, page_id: &str, page: &pull::PullPage) -> RemoteResult<()> {
+        let lacks = self.pages.get(page_id).map_or_else(
+            || {
+                page.members
+                    .iter()
+                    .any(|member| member.sent == pull::Sent::Alone)
+            },
+            |held| held.lacks(names, page),
+        );
+        if lacks {
+            Err(RemoteError::protocol(
+                "a page answered a row as its member alone that the page does not hold",
+            ))
+        } else {
+            Ok(())
+        }
+    }
+
     /// docs/spec/sync/pages.yaml, Untaken
     fn apply(
         &mut self,
@@ -4482,6 +4529,7 @@ impl RowsLane {
                     if held.primary() {
                         self.mark(&held.scope, Mark::Refused, false);
                     }
+                    self.alone(names, &page_id, &page)?;
                     let part = held.take(names, &mut page);
                     // docs/spec/sync/pages.yaml, Unchanged
                     let removed = self

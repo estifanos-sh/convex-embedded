@@ -72,29 +72,23 @@ class Derived {
 
   /** {@link Filed} */
   get named(): ReadonlySet<string> {
-    if (this.#named !== undefined) return this.#named;
-    const named = new Set<string>();
-    for (const table of this.tableNames) {
-      const fields = this.mergeFields.get(table);
-      if (fields === undefined) continue;
-      const walk = this.walks.get(table);
-      for (const field of fields.keys())
-        for (const owner of walk?.tables(field) ?? []) named.add(owner);
-    }
-    this.#named = named;
-    return named;
+    this.#named ??= new Set(
+      this.tableNames.flatMap((table) => {
+        const fields = this.mergeFields.get(table);
+        if (fields === undefined) return [];
+        const walk = this.walks.get(table);
+        return [...fields.keys()].flatMap((field) => [...(walk?.tables(field) ?? [])]);
+      }),
+    );
+    return this.#named;
   }
 
   /** {@link Projected} */
   get audienced(): ReadonlySet<string> {
-    if (this.#audienced !== undefined) return this.#audienced;
-    const audienced = new Set<string>();
-    for (const table of this.tableNames) {
-      const readers = this.memberships.get(table);
-      if (readers !== undefined) audienced.add(readers.table);
-    }
-    this.#audienced = audienced;
-    return audienced;
+    this.#audienced ??= new Set(
+      this.tableNames.flatMap((table) => this.memberships.get(table)?.table ?? []),
+    );
+    return this.#audienced;
   }
 
   get tableNames(): string[] {

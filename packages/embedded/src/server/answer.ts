@@ -13,6 +13,7 @@ import { Domain } from "../lib/domain";
 import { inadmissible } from "../lib/error";
 import { Limit } from "../lib/limit";
 import { hashValue } from "../lib/hash";
+import { Prints } from "../lib/prints";
 import { record } from "../lib/record";
 import { DocumentSize } from "../lib/size";
 import { LIMITS } from "../lib/limits";
@@ -30,6 +31,7 @@ import type { Capability } from "../../../../docs/spec/fields/disclosure.yaml";
 import type { Ranked, Scope } from "../../../../docs/spec/sync/peers.yaml";
 import type {
   Fingerprint,
+  Known,
   Lean,
   Projected,
   Reduced,
@@ -68,12 +70,23 @@ const changedFields = () => ({
   units: v.optional(v.bytes()),
 });
 
-/** {@link Lean}, {@link Capability} */
+/** {@link Capability} */
+const mergedFields = () => ({
+  merged: v.optional(v.array(v.object({ field: v.string(), digest: v.string() }))),
+});
+
+/** {@link Known} */
+const knownValidator = () => v.object({ table: v.string(), rowId: v.string(), print: v.bytes() });
+
+/** {@link Lean}, {@link Capability}, {@link Known} */
 const pageChangeValidator = () =>
-  v.object({
-    ...changedFields(),
-    caps: v.optional(v.array(v.object({ field: v.string(), tag: v.string() }))),
-  });
+  v.union(
+    v.object({
+      ...changedFields(),
+      caps: v.optional(v.array(v.object({ field: v.string(), tag: v.string() }))),
+    }),
+    knownValidator(),
+  );
 
 /** {@link Lean}, {@link Capability} */
 export const pageRowsValidator = () =>
@@ -118,6 +131,8 @@ export const askValidator = () =>
     scoped: v.optional(v.array(scopedValidator())),
     /** {@link Unreturned} */
     withheld: v.optional(v.string()),
+    /** {@link Known} */
+    known: v.optional(v.bytes()),
   });
 export type Ask = Infer<ReturnType<typeof askValidator>>;
 
@@ -125,10 +140,10 @@ export type Ask = Infer<ReturnType<typeof askValidator>>;
 export const answeredValidator = () =>
   v.object({
     changes: v.array(
-      v.object({
-        ...changedFields(),
-        merged: v.optional(v.array(v.object({ field: v.string(), digest: v.string() }))),
-      }),
+      v.union(
+        v.object({ ...changedFields(), ...mergedFields() }),
+        v.object({ ...knownValidator().fields, ...mergedFields() }),
+      ),
     ),
     files: v.array(pageFileValidator()),
     part: v.optional(resultPartValidator()),
@@ -174,12 +189,58 @@ export class Answer {
     const part = resultPart(value, rows, unreturned(ran, returned, ask.withheld), minted);
     for (const row of rows)
       sent.push({ row, files: await this.#stored(row, stored), units: this.#units(row, scoped) });
+    const known = Answer.#known(ask.known);
+    const prints = new Prints();
+    const changes = sent.map((held) => Answer.#change(held));
+    const files = await this.#files(sent, stored);
+    const sha = new Map(files.map(({ storageId, file }) => [storageId, file?.sha256 ?? null]));
+    const answered =
+      known.size === 0
+        ? changes
+        : changes.map((change, at) => {
+            const held = sent[at];
+            if (held === undefined || "print" in change || held.row.merged.length > 0)
+              return change;
+            const print = prints.member(
+              change.table,
+              change.rowId,
+              prints.plain(Answer.#plain(change)),
+              [],
+              held.files.map((id): [string, string | null] => [id, sha.get(id) ?? null]),
+              held.units,
+            );
+            return known.has(Hex.encode(print))
+              ? { table: change.table, rowId: change.rowId, print: Answer.#buffer(print) }
+              : change;
+          });
+    const whole = new Set(
+      answered.flatMap((change, at) => ("print" in change ? [] : (sent[at]?.files ?? []))),
+    );
     return {
-      changes: sent.map((held) => Answer.#change(held)),
-      files: await this.#files(sent, stored),
+      changes: answered,
+      files: known.size === 0 ? files : files.filter(({ storageId }) => whole.has(storageId)),
       part: Answer.#part(value, rows, part),
       resultHash: part.resultHash,
     };
+  }
+
+  /** {@link Known} */
+  static #known(this: void, known: ArrayBuffer | undefined): Set<string> {
+    const bytes = new Uint8Array(known ?? new ArrayBuffer(0));
+    const held = new Set<string>();
+    for (let at = 0; at + 8 <= bytes.length; at += 8)
+      held.add(Hex.encode(bytes.subarray(at, at + 8)));
+    return held;
+  }
+
+  /** {@link Known}, {@link Fingerprint} */
+  static #plain(this: void, change: Extract<Answered["changes"][number], { fields: unknown }>) {
+    const fields = record(change.fields) ?? {};
+    return change.embedded === undefined ? fields : { ...fields, embedded: change.embedded };
+  }
+
+  static #buffer(this: void, bytes: Uint8Array): ArrayBuffer {
+    return new Uint8Array(bytes).buffer;
   }
 
   /** {@link Ranked}, {@link Scope} */

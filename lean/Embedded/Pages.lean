@@ -41,11 +41,13 @@ deriving DecidableEq, Repr
 
 /-- What a fetched answer names against the page, in the order the device compares
 (watches.yaml, StoreRefused; Owed; Watch): the rows and part the store refused of the page; other
-rows than those, the store having refused the page; what the page holds (for a refusal: a
-refusal the page holds owed, reported again only for another reason); or anything else. -/
+rows than those, the store having refused the page; a row as its member alone that the page does
+not hold, by its fingerprint, table and id (Known); what the page holds (for a refusal: a refusal
+the page holds owed, reported again only for another reason); or anything else. -/
 inductive Names where
   | refused
   | refusal
+  | unheld
   | held
   | other
 deriving DecidableEq, Repr
@@ -126,13 +128,15 @@ deriving DecidableEq, Repr
 
 /-- docs/spec/sync/pages.yaml, Watch, Owed; docs/spec/queries/watches.yaml, StoreRefused: an
 answer that changes nothing the page holds is held; a refused page's answer naming its refused rows
-stands, any other reads it again. -/
+stands, any other reads it again; an answer naming a member alone the page no longer holds reads it
+again (Known). -/
 def taken : Answer → Names → State × List Effect
   | .refused, .held => (.watched, [.unrefuse, .report, .held, .settle])
   | .refused, _ => (.staged, [.unrefuse, .take])
   | .rows, .refused => (.watched, [.took, .stands, .settle])
   | .rows, .refusal => (.rerun, [.unrefuse, .lapse, .rerun, .settle])
   | .rows, .held => (.watched, [.held, .settle])
+  | .rows, .unheld => (.rerun, [.lapse, .rerun, .settle])
   | .rows, .other => (.staged, [.take])
 
 /-- docs/spec/sync/pages.yaml, Watch, Applied. -/

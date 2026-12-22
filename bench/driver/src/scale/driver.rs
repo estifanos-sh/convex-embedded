@@ -1584,6 +1584,80 @@ fn watch_answer(id: &str, n: usize, changed: usize, hash: &str, whole: bool) -> 
     format!(r#"{{"pageId":"{id}","removed":[],"changes":[[{puts}]],"files":[]{part}}}"#)
 }
 
+/// A transition updating query `query` to `value`, as the deployment frames one.
+fn probe(query: u64, value: &str) -> String {
+    format!(
+        r#"{{"type":"Transition","startVersion":{{"querySet":0,"identity":0,"ts":"{at}"}},"endVersion":{{"querySet":0,"identity":0,"ts":"{at}"}},"modifications":[{{"type":"QueryUpdated","queryId":{query},"value":{value},"logLines":[]}}]}}"#,
+        at = timestamp(0)
+    )
+}
+
+/// The page answers transition `probe` carries, each read as page `id`'s, where all decode.
+fn answers(probe: &str, id: &str) -> Option<Vec<PageAnswer>> {
+    let Ok(ServerMessage::Transition { modifications, .. }) = ServerMessage::decode(probe) else {
+        return None;
+    };
+    modifications
+        .into_iter()
+        .map(|modification| match modification {
+            StateModification::QueryUpdated { value, .. } => {
+                PageAnswer::decode(value.shared(), id.to_owned(), Value::Null).ok()
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+/// The page reads the device asks once a watch of its one-row page answers that row as its
+/// member alone, under the print the page holds but another row's id (docs/spec/sync/pages.yaml,
+/// Known): read again, never held.
+fn forged(dir: &Path) -> Result<usize, String> {
+    let mut deployment = watching(dir, "forged", 1, None)?;
+    let (query, id) = deployment
+        .watching
+        .first()
+        .cloned()
+        .ok_or("no page is watched")?;
+    let query_set = deployment.version.0;
+    deployment.transition(
+        query_set,
+        &[(query, Deployment::page(Some(&id), 1, "n", "x"))],
+    );
+    deployment.drain()?;
+    let mut page = deployment
+        .pages
+        .get(&id)
+        .cloned()
+        .ok_or("the deployment holds no page")?;
+    let members = answers(&probe(query, &texted(&page.to_string())), &id)
+        .into_iter()
+        .flatten()
+        .find_map(|answer| match answer {
+            PageAnswer::Rows { page, .. } => Some(page.members),
+            _ => None,
+        })
+        .ok_or("the held page names no row")?;
+    let changes = members
+        .iter()
+        .enumerate()
+        .map(|(at, member)| {
+            serde_json::json!({
+                "table": &*member.table,
+                "rowId": if at == 0 { "r9" } else { &*member.id },
+                "print": { "$bytes": base64(&member.print) },
+            })
+        })
+        .collect::<Vec<_>>();
+    if let Some(fields) = page.as_object_mut() {
+        fields.remove("pageId");
+    }
+    page["changes"] = serde_json::json!([changes]);
+    let before = deployment.answered.len();
+    deployment.transition(query_set, &[(query, page.to_string())]);
+    deployment.drain()?;
+    Ok(deployment.answered.len() - before)
+}
+
 fn changed(dir: &Path, n: usize) -> Result<Changed, String> {
     bench_trace::phased();
     let name = format!("rows-{n}");
@@ -1614,24 +1688,8 @@ fn changed(dir: &Path, n: usize) -> Result<Changed, String> {
         &serde_json::from_str(&template).map_err(|error| error.to_string())?,
     );
     let span = texted(&page.to_string());
-    let probe = format!(
-        r#"{{"type":"Transition","startVersion":{{"querySet":0,"identity":0,"ts":"{at}"}},"endVersion":{{"querySet":0,"identity":0,"ts":"{at}"}},"modifications":[{{"type":"QueryUpdated","queryId":{query},"value":{span},"logLines":[]}}]}}"#,
-        at = timestamp(0)
-    );
-    let (decoded, read) = HEAP.measure(|| {
-        let Ok(ServerMessage::Transition { modifications, .. }) = ServerMessage::decode(&probe)
-        else {
-            return false;
-        };
-        modifications
-            .into_iter()
-            .all(|modification| match modification {
-                StateModification::QueryUpdated { value, .. } => {
-                    PageAnswer::decode(value.shared(), id.clone(), Value::Null).is_ok()
-                }
-                _ => false,
-            })
-    });
+    let probe = probe(query, &span);
+    let (decoded, read) = HEAP.measure(|| answers(&probe, &id).is_some());
     if !read {
         return Err("the changed page's answer does not decode".to_owned());
     }
@@ -4476,6 +4534,16 @@ fn named(dir: &Path) -> Result<bool, String> {
         as_i64(retired_m),
         "0",
         retired == 0 && retired_m == 0,
+    );
+    let forged = forged(dir)?;
+    held &= report(
+        "names: a lone member under a held print and another row's id",
+        "page reads it asks",
+        1,
+        as_i64(forged),
+        as_i64(forged),
+        ">= 1",
+        forged >= 1,
     );
     held &= report(
         "names: prints dropped unreleased or released twice",

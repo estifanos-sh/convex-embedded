@@ -98,6 +98,17 @@ impl Prints {
             .is_some_and(|held| held.name.is_some())
     }
 
+    /// docs/spec/sync/pages.yaml, Known
+    pub(crate) fn names(&self, names: &dyn Namer, print: [u8; 8], table: &str, id: &str) -> bool {
+        self.find(print)
+            .and_then(|at| self.0.get(at))
+            .and_then(|held| held.name)
+            .is_some_and(|name| {
+                names.table(name).is_some_and(|held| **held == *table)
+                    && names.id(name).is_some_and(|held| **held == *id)
+            })
+    }
+
     pub(crate) fn len(&self) -> usize {
         self.named().count()
     }

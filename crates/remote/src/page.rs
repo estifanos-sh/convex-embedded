@@ -17,6 +17,8 @@ pub struct Open {
     pub scoped: Vec<storage::RemotePrint>,
     /// docs/spec/sync/pages.yaml, Unreturned
     pub withheld: Option<value::Digest>,
+    /// docs/spec/sync/pages.yaml, Known
+    pub known: Vec<u8>,
 }
 
 impl Open {
@@ -41,6 +43,9 @@ impl Open {
         }
         if let Some(digest) = &self.withheld {
             open = open.text("withheld", &::value::Hex::encode(digest));
+        }
+        if !self.known.is_empty() {
+            open = open.value("known", Value::Bytes(self.known.clone()));
         }
         open.read("functionName")
     }

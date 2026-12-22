@@ -318,6 +318,26 @@ fn named(values: Items<'_>) -> RemoteResult<Vec<storage::RemoteIdMap>> {
 pub struct PullMember {
     pub table: std::sync::Arc<str>,
     pub id: std::sync::Arc<str>,
+    /// docs/spec/sync/pages.yaml, Fingerprint, Known
+    pub print: [u8; 8],
+    pub sent: Sent,
+}
+
+/// docs/spec/sync/pages.yaml, Known
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Sent {
+    Whole,
+    Alone,
+}
+
+impl PullMember {
+    /// docs/spec/sync/pages.yaml, Known
+    fn alone(item: &Spans<'_>) -> RemoteResult<(String, String, [u8; 8])> {
+        item.only(&["table", "rowId", "print"])?;
+        let print = <[u8; 8]>::try_from(item.bytes("print")?)
+            .map_err(|_| item.invalid("print", "a fingerprint's 8 bytes"))?;
+        Ok((item.string("table")?, item.string("rowId")?, print))
+    }
 }
 
 /// docs/spec/sync/pages.yaml, Projected, Lean
@@ -514,9 +534,21 @@ impl PullPage {
         answer: &Shared,
         seam: Option<Value>,
     ) -> RemoteResult<Self> {
-        let changes = fields
+        let items = fields
             .array("changes")?
             .map(|item| Spans::open(item, "pull change"))
+            .collect::<RemoteResult<Vec<_>>>()?;
+        // docs/spec/sync/pages.yaml, Known
+        let placed = items
+            .iter()
+            .map(|item| item.present("print").is_some())
+            .collect::<Vec<_>>();
+        let (alone, changes): (Vec<_>, Vec<_>) = items
+            .into_iter()
+            .partition(|item| item.present("print").is_some());
+        let alone = alone
+            .iter()
+            .map(PullMember::alone)
             .collect::<RemoteResult<Vec<_>>>()?;
         let files = fields.array("files")?.collect::<Vec<_>>();
         let up_to = fields
@@ -534,13 +566,33 @@ impl PullPage {
             .map(PullFile::decode)
             .collect::<RemoteResult<Vec<_>>>()?;
         let mut tables = Names::default();
-        let members = changes
+        let (mut whole, mut alone) = (changes.iter(), alone.iter());
+        let members = placed
             .iter()
-            .map(|change| PullMember {
-                table: tables.name(0, &change.row.table),
-                id: change.row.id.as_str().into(),
+            .map(|&lone| {
+                let (table, id, print, sent) = if lone {
+                    alone.next().map(|(table, id, print)| {
+                        (table.as_str(), id.as_str(), *print, Sent::Alone)
+                    })
+                } else {
+                    whole.next().map(|change| {
+                        (
+                            change.row.table.as_str(),
+                            change.row.id.as_str(),
+                            change.fingerprint.print,
+                            Sent::Whole,
+                        )
+                    })
+                }
+                .ok_or_else(|| RemoteError::protocol("a page's members outrun its changes"))?;
+                Ok(PullMember {
+                    table: tables.name(0, table),
+                    id: id.into(),
+                    print,
+                    sent,
+                })
             })
-            .collect::<Vec<_>>();
+            .collect::<RemoteResult<Vec<_>>>()?;
         let skeleton = storage::json::value(&fields.string("result")?)
             .map_err(|_| fields.invalid("result", "a value's Convex JSON text"))?;
         let keys = keys(fields.present("resultKeys"))?;

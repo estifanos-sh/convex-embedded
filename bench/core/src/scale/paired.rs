@@ -29,6 +29,7 @@ pub(super) mod downed;
 pub(super) mod followed;
 pub(super) mod grown;
 pub(super) mod keyed;
+pub(super) mod known;
 pub(super) mod laid;
 pub(super) mod left;
 pub(super) mod looked;
@@ -494,8 +495,13 @@ impl World {
 
     /// A world of no device over the deployment `program` plays.
     fn open(program: &str) -> Result<Self, String> {
-        Ok(Self {
-            socket: Socket::open(program)?,
+        Ok(Self::on(Socket::open(program)?))
+    }
+
+    /// A world of no device over the deployment `socket` plays.
+    fn on(socket: Socket) -> Self {
+        Self {
+            socket,
             peers: Vec::new(),
             links: BTreeMap::new(),
             dialers: BTreeSet::new(),
@@ -507,7 +513,7 @@ impl World {
             keyed: (0, 0),
             sent: BTreeMap::new(),
             late: None,
-        })
+        }
     }
 
     /// Every device's turn until none asks anything: its socket answered while online, its host

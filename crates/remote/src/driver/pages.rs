@@ -26,6 +26,8 @@ pub enum Names {
     Refused,
     /// docs/spec/sync/remote.yaml, Stepped
     Refusal,
+    /// docs/spec/sync/pages.yaml, Known
+    Unheld,
     /// docs/spec/sync/remote.yaml, Stepped
     Held,
     Other,
@@ -194,7 +196,7 @@ fn taken(answer: Answer, names: Names) -> (State, Effects) {
                 Effect::Settle,
             ]),
         ),
-        (Answer::Refused, Names::Refused | Names::Refusal | Names::Other) => {
+        (Answer::Refused, Names::Refused | Names::Refusal | Names::Unheld | Names::Other) => {
             (State::Staged, Effects::of([Effect::Unrefuse, Effect::Take]))
         }
         (Answer::Rows, Names::Refused) => (
@@ -213,6 +215,10 @@ fn taken(answer: Answer, names: Names) -> (State, Effects) {
         (Answer::Rows, Names::Held) => {
             (State::Watched, Effects::of([Effect::Held, Effect::Settle]))
         }
+        (Answer::Rows, Names::Unheld) => (
+            State::Rerun,
+            Effects::of([Effect::Lapse, Effect::Rerun, Effect::Settle]),
+        ),
         (Answer::Rows, Names::Other) => (State::Staged, Effects::of([Effect::Take])),
     }
 }
