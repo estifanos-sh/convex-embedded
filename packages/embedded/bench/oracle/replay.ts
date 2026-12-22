@@ -172,6 +172,7 @@ interface Sent {
     | "jot"
     | "strict"
     | "filing"
+    | "weighty"
     | "span"
     | "twain"
     | "press"
@@ -4227,6 +4228,30 @@ export class Replay {
             this.#fail(
               "refused",
               `filing, whose nested call stored a file no upload of its replica bound, answered ${filedAnswer}, where its own run's store of it answers stale`,
+            );
+          // docs/spec/runtime/limits/transactions.yaml, Replay: a record whose argument fits
+          // Convex's limit runs, its transport handed that argument once.
+          const weighty = {
+            ...this.#sent(
+              "weighty",
+              { pad: Array.from({ length: 9 }, () => "w".repeat(1 << 20)) },
+              0,
+              this.#key(),
+              false,
+              [],
+              undefined,
+              () => {},
+            ),
+            asked: true as const,
+          };
+          const weighed = await this.#push([weighty], "e6".repeat(16)).then(
+            () => this.#answers.get(weighty.counter) ?? "none",
+            (error: unknown) => (error instanceof Error ? error.message : String(error)),
+          );
+          if (weighed !== "none")
+            this.#fail(
+              "refused",
+              `weighty, its 9 MiB argument within Convex's 16 MiB, answered ${weighed.slice(0, 200)}, where plain Convex runs it`,
             );
           const answered = this.#answers.get(strict.counter) ?? "none";
           if (answered !== "stale")

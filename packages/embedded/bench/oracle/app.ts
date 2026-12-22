@@ -325,6 +325,7 @@ const NAMES = [
   "edit",
   "write",
   "nested",
+  "weighty",
   "filed",
   "filing",
   "stamp",
@@ -2460,6 +2461,12 @@ const notes = {
       await ctx.db.patch("notes", id, values);
       return null;
     },
+  }),
+  /** docs/spec/runtime/limits/transactions.yaml, Replay: a write whose argument nears Convex's
+   * argument limit. */
+  weighty: replicated.mutation({
+    args: { pad: v.array(v.string()) },
+    handler: async () => null,
   }),
   /** docs/spec/files/storage.yaml, Replayed: a file a nested call stores. */
   filed: replicated.mutation({
