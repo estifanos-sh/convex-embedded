@@ -764,45 +764,23 @@ impl Called {
     }
 
     /// docs/spec/storage/outbox.md, Coded, Images, Named
-    fn stands(body: &[u8]) -> Result<(Vec<(String, String)>, Stance), StorageError> {
-        let mut input = value::Reader::new(body);
-        let mut read = || -> Result<(Vec<(String, String)>, Stance), value::Refusal> {
-            for _ in 0..3 {
-                input.text()?;
-            }
-            Value::skip(&mut input)?;
-            for _ in 0..input.count()? {
-                input.text()?;
-                input.id()?;
-            }
-            let mut stands = Vec::new();
-            for _ in 0..input.count()? {
-                let kind = input.tag(3)?;
-                let table = input.text()?;
-                input.id()?;
-                if kind == 0 {
-                    continue;
+    fn stands(&self) -> (Vec<(String, String)>, Stance) {
+        let stands = self
+            .images
+            .iter()
+            .zip(&self.patches)
+            .filter_map(|(image, patch)| match (image, patch) {
+                (Image::Value { table, .. }, Some(patch)) => {
+                    Some((table.clone(), patch.key.clone()))
                 }
-                input.f64()?;
-                if kind == 2 {
-                    stands.push((table.to_owned(), input.id()?));
-                }
-                Value::skip(&mut input)?;
-                if kind == 2 {
-                    for _ in 0..input.count()? {
-                        input.text()?;
-                    }
-                }
-            }
-            sealed_read(&mut input)?;
-            Allocated::read(&mut input)?;
-            let stance = match input.tag(8)? {
-                4..=7 => Stance::Parked,
-                _ => Stance::Named,
-            };
-            Ok((stands, stance))
+                _ => None,
+            })
+            .collect();
+        let stance = match self.outcome {
+            Outcome::Parked(_) | Outcome::Gated { .. } => Stance::Parked,
+            _ => Stance::Named,
         };
-        read().map_err(|_| uncoded())
+        (stands, stance)
     }
 
     fn decode(body: &[u8]) -> Result<Self, StorageError> {
@@ -2643,7 +2621,7 @@ impl Index {
         spot: Spot,
     ) -> Result<(), StorageError> {
         let (stands, stance) = if self.rows.rows().is_some() {
-            Called::stands(body)?
+            Called::decode(body)?.stands()
         } else {
             (Vec::new(), Stance::Parked)
         };
