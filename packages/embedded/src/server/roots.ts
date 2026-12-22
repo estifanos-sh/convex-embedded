@@ -45,9 +45,11 @@ export class Roots {
     }: { calls: readonly { entries: readonly ArrayBuffer[] }[]; inserted: readonly Inserted[] },
   ): Promise<Stood[]> {
     const seats = new Map<string, string[]>();
+    const born = new Map<string, string>();
     for (const { table, id } of inserted) {
+      const normalized = reader.id(table, id);
+      if (normalized !== null) born.set(`${table}\u0000${normalized}`, id);
       const readers = installation.memberships.get(table);
-      const normalized = readers === undefined ? null : reader.id(table, id);
       if (readers === undefined || normalized === null) continue;
       const seat = await reader.get(table, normalized);
       const audience = seat?.[readers.audience];
@@ -70,6 +72,7 @@ export class Roots {
       const found = id === null ? null : await reader.get(table, id);
       const placed = installation.placements.keyed[table];
       const stated = found?.[placed?.field ?? ""];
+      const own = id === null ? undefined : born.get(`${table}\u0000${id}`);
       stood.set(key, {
         table,
         row,
@@ -79,6 +82,7 @@ export class Roots {
         stands: found !== null,
         keyless: placed !== undefined && stated !== undefined && stated !== placed.keyed,
         seats: id === null ? [] : (seats.get(`${table}\u0000${id}`) ?? []),
+        born: own === undefined ? [] : [own],
       });
     }
     return [...stood.values()];

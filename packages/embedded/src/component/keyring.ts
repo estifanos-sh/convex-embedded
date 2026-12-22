@@ -1123,8 +1123,8 @@ export class Keyrings {
         throw refused(DENIED);
       // docs/spec/sync/keys.yaml, Borne; docs/spec/fields/sealed.yaml, Looked
       if (
-        (!name.keyed && !borne) ||
         call.unlineaged === true ||
+        (!borne && (!name.keyed || (await this.rooted(name.table, name.row)) === "unrooted")) ||
         (!name.keyed && (await this.rooted(name.table, name.row)) !== "unrooted")
       )
         throw refused(DENIED);

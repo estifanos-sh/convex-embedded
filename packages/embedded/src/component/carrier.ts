@@ -13,6 +13,7 @@ export const stoodValidator = () =>
     stands: v.boolean(),
     keyless: v.boolean(),
     seats: v.array(v.string()),
+    born: v.array(v.string()),
   });
 export type Stood = Infer<ReturnType<typeof stoodValidator>>;
 
@@ -70,6 +71,7 @@ export class Carrier {
       if (stood === undefined || !stood.lineaged || !stood.stands) return denied;
       if (!keyed && (!stood.keyless || !stood.seats.some((seat) => inserted.has(seat))))
         return denied;
+      if (keyed && !stood.born.some((id) => inserted.has(id))) return denied;
       if ((await keyrings.rooted(table, row)) !== "unrooted") return denied;
     }
     return { kind: "rooted", calls: this.calls };
