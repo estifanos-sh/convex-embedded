@@ -11,13 +11,7 @@ import type {
 
 import { ensureReplicatedTable } from "../schema/define";
 import { fieldValue } from "../schema/field";
-import {
-  EMBEDDED,
-  Embedded,
-  type Placement,
-  type Unit,
-  type Written as Placed,
-} from "../schema/embedded";
+import { EMBEDDED, Embedded, type Placement, type Written as Placed } from "../schema/embedded";
 import { root } from "../schema/disclosure";
 import { ProjectedQuery } from "./hosted";
 import { DocumentSize } from "../lib/size";
@@ -37,6 +31,8 @@ import { Folds } from "./folds";
 import { digest } from "../component/chunked/version";
 import { Meter } from "../component/meter";
 import { UnitRow } from "../component/unitrow";
+import { Hex } from "../lib/hex";
+import { compare } from "../lib/compare";
 import { LIMITS } from "../lib/limits";
 import { Value } from "../client/value";
 import { type Kind } from "../sequence/schema";
@@ -142,15 +138,9 @@ export class Capture implements HostedReader {
   /** {@link Written} */
   protected readonly replaced = new Set<string>();
   /** {@link Ranked} */
-  readonly #cells = new Map<
-    string,
-    {
-      cells: Set<string>;
-      held: ArrayBuffer | undefined;
-      found: readonly Unit[];
-      room: ArrayBuffer | undefined;
-    }
-  >();
+  readonly #cells = new Map<string, { cells: Set<string>; stored: Embedded }>();
+  /** {@link Ranked} */
+  readonly #placements = new Map<string, { unit: Placement; units: ArrayBuffer }>();
   /** {@link Ranked} */
   #placing = false;
   /** {@link Ranked} */
@@ -947,8 +937,8 @@ export class Capture implements HostedReader {
     return [...this.#cells.keys()].flatMap((key) => {
       const { table, rowId } = memberOf(key);
       if (!this.ledger.inserted(rowId)) return [];
-      const unit = this.#unit(table, rowId, this.left(table, rowId));
-      return unit === undefined ? [] : [{ table, rowId, ...unit }];
+      const placed = this.#unit(table, rowId, this.left(table, rowId));
+      return placed === undefined ? [] : [{ table, rowId, ...placed.unit }];
     });
   }
 
@@ -959,19 +949,23 @@ export class Capture implements HostedReader {
     row: GenericDocument,
     embedded: Embedded,
   ): ConvexValue | undefined {
-    const unit = this.#unit(table, id, row);
-    if (unit === undefined) return undefined;
-    const cell = this.#cells.get(memberKey(table, id));
+    const placed = this.#unit(table, id, row);
+    if (placed === undefined) return undefined;
+    const { unit, units } = placed;
     return decodeValue(
-      embedded.placing(
-        [unit],
-        cell !== undefined && embedded.held === cell.held ? cell.found : embedded.units,
+      (this.#cells.get(memberKey(table, id))?.stored.held === embedded.held
+        ? embedded.housed(units, unit.room ?? embedded.room)
+        : embedded.placing([unit])
       ).value ?? {},
     );
   }
 
   /** {@link Ranked} */
-  #unit(table: string, rowId: string, row: GenericDocument | undefined): Placement | undefined {
+  #unit(
+    table: string,
+    rowId: string,
+    row: GenericDocument | undefined,
+  ): { unit: Placement; units: ArrayBuffer } | undefined {
     const written = this.#cells.get(memberKey(table, rowId));
     if (
       !this.#placing ||
@@ -982,20 +976,34 @@ export class Capture implements HostedReader {
     )
       return undefined;
     const room = this.installation.room(table, rowId, row);
-    let digest = typeof room === "string" ? this.#rooms.get(room) : undefined;
-    if (typeof room === "string" && digest === undefined)
-      this.#rooms.set(room, (digest = UnitRow.room(room)));
-    return new UnitRow({
-      table,
-      rowId,
-      unit: "",
-      ...(digest === undefined ? {} : { room: digest }),
-    }).unit(
-      written.found.find(({ unit }) => unit === "") ?? null,
-      written.room,
-      [{}],
-      [...written.cells],
-    );
+    const { stored } = written;
+    const key = [
+      stored.held === undefined ? "" : Hex.encode(stored.held),
+      stored.room === undefined ? "" : Hex.encode(stored.room),
+      typeof room === "string" ? room : "",
+      ...[...written.cells].sort(compare),
+    ].join("\u0000");
+    let placed = this.#placements.get(key);
+    if (placed === undefined) {
+      let digest = typeof room === "string" ? this.#rooms.get(room) : undefined;
+      if (typeof room === "string" && digest === undefined)
+        this.#rooms.set(room, (digest = UnitRow.room(room)));
+      const unit = new UnitRow({
+        unit: "",
+        ...(digest === undefined ? {} : { room: digest }),
+      }).unit(
+        stored.units.find(({ unit }) => unit === "") ?? null,
+        stored.room,
+        [{}],
+        [...written.cells],
+      );
+      const units = stored.placing([unit]).held;
+      if (units === undefined)
+        throw hostedError("EMBEDDED_INVARIANT", "a placed unit encodes no units");
+      placed = { unit, units };
+      this.#placements.set(key, placed);
+    }
+    return placed;
   }
 
   /** {@link Ranked} */
@@ -1033,13 +1041,7 @@ export class Capture implements HostedReader {
     const key = memberKey(table, id);
     let written = this.#cells.get(key);
     if (written === undefined) {
-      const embedded = Embedded.decode(current);
-      written = {
-        cells: new Set<string>(),
-        held: embedded.held,
-        found: embedded.units,
-        room: embedded.room,
-      };
+      written = { cells: new Set<string>(), stored: Embedded.decode(current) };
       this.#cells.set(key, written);
     }
     for (const field of fields) if (!field.startsWith("_")) written.cells.add(field);

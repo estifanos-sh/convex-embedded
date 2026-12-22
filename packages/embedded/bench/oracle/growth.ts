@@ -35,6 +35,8 @@ import { Mutation } from "../../src/server/mutation";
 import { Views } from "../../src/server/views";
 import { UnitRow } from "../../src/component/unitrow";
 import { Reference } from "../../src/sequence/room/reference";
+import { Hex } from "../../src/lib/hex";
+import { Reader } from "../../src/lib/reader";
 import { Writer } from "../../src/lib/writer";
 import { valueObject } from "../../src/sequence/values";
 import {
@@ -794,7 +796,8 @@ export class Growth {
    * arrival's where a write moves it, and none where a write names another room than its epoch's
    * with no arrival, as a move no frame made (a plain Convex write of its audience field); and a
    * unit's stored bytes decode to the unit they were written from (runtime/schema.yaml, Versioned),
-   * and each of the deployment's own writes names a source apart from every earlier one. */
+   * and each of the deployment's own writes names a source apart from every earlier one, and apart
+   * from its write of the same cells in a row whose sources reach another era. */
   static moved(
     this: void,
     _found: (red: Red) => void,
@@ -819,7 +822,7 @@ export class Growth {
       [...Writer.encode((out) => reference.encode(out))].join(",");
     const epoch = ({ unit }: Placement): string =>
       unit.epoch === undefined ? "none" : [...new Uint8Array(unit.epoch)].join(",");
-    const row = { table: "blocks", rowId: "blocks:1", unit: "" };
+    const row = { unit: "" };
     const failures: string[] = [];
     try {
       const arrivedA = arrival(3, 7);
@@ -876,6 +879,41 @@ export class Growth {
           failures.push(`the deployment's write of ${cells.join(",")} named an earlier source`);
         sources.add(source);
       }
+      const newer = new Reference(
+        { account: 1, device: 1 },
+        5,
+        new Uint8Array(32).fill(9),
+        { successions: 1, removals: 0 },
+        1n,
+      );
+      const shared = new UnitRow(row).unit(null, undefined, [{}], ["x"]);
+      const ahead = new UnitRow(row).unit(
+        shared.unit,
+        shared.room,
+        [
+          {
+            writer: "02".repeat(16),
+            counter: 5,
+            frame: { scope: { kind: "audience", audience: a }, reference: newer, arrives: false },
+          },
+        ],
+        ["y"],
+      );
+      const digestOf = ({ unit }: Placement): string => {
+        const at = unit.cells.find(({ cell }) => cell === "x")?.source;
+        return at === undefined
+          ? "none"
+          : Hex.encode(
+              Reference.decode(new Reader(new Uint8Array(unit.sources, 1 + at * 60, 60))).digest,
+            );
+      };
+      const [behind, after] = [shared, ahead].map((held) =>
+        digestOf(new UnitRow(row).unit(held.unit, held.room, [{}], ["x"])),
+      );
+      if (behind === after)
+        failures.push(
+          `the deployment's write of x named one digest in rows whose eras differ (${after})`,
+        );
       if (three !== undefined) {
         const placed = new Embedded({}, undefined, undefined, undefined, {}).placing([three]);
         const [stored] = Embedded.decode({ [EMBEDDED]: placed.value }).units;

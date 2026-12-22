@@ -424,8 +424,6 @@ export class Room {
       table,
       rowId,
       ...new UnitRow({
-        table,
-        rowId,
         unit,
         ...(room === undefined ? {} : { room: UnitRow.room(room) }),
       }).unit(held, was, records, cells),

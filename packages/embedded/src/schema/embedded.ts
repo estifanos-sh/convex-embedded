@@ -140,13 +140,15 @@ export class Embedded {
     const named = new Map(held.map((unit) => [unit.unit, unit]));
     for (const { unit } of written) named.set(unit.unit, unit);
     const units = [...named.values()];
-    return new Embedded(
-      this.versions,
+    return this.housed(
       units.length === 0 ? undefined : Embedded.encode(units),
       written.find(({ room }) => room !== undefined)?.room ?? this.room,
-      this.lineage,
-      this.refs,
     );
+  }
+
+  /** {@link Ranked} */
+  housed(units: ArrayBuffer | undefined, room: ArrayBuffer | undefined): Embedded {
+    return new Embedded(this.versions, units, room, this.lineage, this.refs);
   }
 
   /** {@link Ranked} */
