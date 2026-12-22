@@ -95,6 +95,8 @@ const BASE: Readonly<Record<Exclude<Axis, "items">, number>> = {
   writers: 2,
 };
 export const KINDS: readonly Kind[] = ["text", "list", "tree", "map", "object"];
+/** The sources a unit holds in the sourced row ({@link Growth.sourced}). */
+const SOURCED = 100;
 /** Probe rounds: each probed kind's median is over this many operations. */
 const ROUNDS = 6;
 const SEED = 1;
@@ -962,6 +964,69 @@ export class Growth {
     return { pairs: 0, failed: failures.length };
   }
 
+  /** docs/spec/sync/peers.yaml, Ranked; docs/spec/principles.yaml, Cost: a unit's render keeps each
+   * distinct source once, finding a source it kept by the source itself, so a unit of
+   * {@link SOURCED} sources and one of `10x` compare as many byte arrays a source: the byte arrays
+   * its render compares (`Uint8Array.prototype.every`, counted while it runs) are judged a source. */
+  static sourced(
+    this: void,
+    found: (red: Red) => void,
+    print: (line: string) => void,
+  ): { pairs: number; failed: number } {
+    const compared = (count: number): number => {
+      const held: Unit = {
+        unit: "u",
+        marks: new ArrayBuffer(0),
+        sources: Writer.encode((out) => {
+          out.count(count);
+          for (let at = 0; at < count; at++)
+            new Reference(
+              { account: 1, device: 1 },
+              at,
+              new Uint8Array(32).map((_, byte) => (at >> (8 * (byte % 4))) & 0xff),
+              { successions: 0, removals: 0 },
+              1n,
+            ).encode(out);
+        }).slice().buffer,
+        cells: Array.from({ length: count }, (_, at) => ({ cell: `c${at}`, source: at })),
+      };
+      let calls = 0;
+      Object.defineProperty(Uint8Array.prototype, "every", {
+        configurable: true,
+        value(this: Uint8Array, predicate: (byte: number, at: number) => unknown): boolean {
+          calls += 1;
+          for (let at = 0; at < this.length; at++) if (!predicate(this[at] ?? 0, at)) return false;
+          return true;
+        },
+      });
+      try {
+        new UnitRow({ unit: "u" }).unit(held, undefined, [{}], ["x"]);
+      } finally {
+        Reflect.deleteProperty(Uint8Array.prototype, "every");
+      }
+      return calls;
+    };
+    const [small, big] = [compared(SOURCED), compared(10 * SOURCED)];
+    const judged = new Judged([[small, SOURCED]], [[big, 10 * SOURCED]]);
+    print(
+      `growth: deployment sourced ${SOURCED} -> ${10 * SOURCED} sources a unit: ${small} -> ${big} byte arrays compared (${judged.growth.toFixed(2)}x a source)`,
+    );
+    if (judged.red)
+      found({
+        side: "deployment",
+        kind: "sourced",
+        axis: "sources",
+        op: "render",
+        counter: "compared",
+        small: judged.small,
+        big: judged.big,
+        growth: judged.growth,
+        units: judged.units,
+        seed: SEED,
+      });
+    return { pairs: 1, failed: 0 };
+  }
+
   static viewed(
     this: void,
     _found: (red: Red) => void,
@@ -1301,6 +1366,8 @@ export class Growth {
       reds += viewed.failed;
       const moved = Growth.moved(report, print);
       reds += moved.failed;
+      const sourced = Growth.sourced(report, print);
+      reds += sourced.failed;
       const kept = await Growth.kept(report, print);
       reds += kept.failed;
       const rooted = await Growth.rooted(report, print);
