@@ -91,8 +91,9 @@ fn minted_refused(dir: &Path) -> Result<u64, String> {
 }
 
 /// The debts a seal to one of `n` rootless audiences visits to learn whether a root of it is
-/// carried, each audience owed this device's membership and none carried.
-fn visited(dir: &Path, n: u64) -> Result<u64, String> {
+/// carried, and the rows it resolves, each audience owed this device's membership and none
+/// carried.
+fn visited(dir: &Path, n: u64) -> Result<(u64, u64), String> {
     let mut entropy = Entropy::new([99; 32]);
     let alice = Account::new(&mut entropy, "alice").map_err(fail)?;
     let mut held = KeyringsHeld::default();
@@ -114,9 +115,9 @@ fn visited(dir: &Path, n: u64) -> Result<u64, String> {
         .filter(|error| error == "loading")
         .ok_or("a first seal that did not wait on its find")?;
     device.answer(unrooted(&device));
-    let before = device.carrying();
+    let before = (device.carrying(), device.resolving());
     drop(device.seal_stored(&store, (TABLE, row), FIELD, &Value::Null.encode()));
-    Ok(device.carrying() - before)
+    Ok((device.carrying() - before.0, device.resolving() - before.1))
 }
 
 pub(super) fn run(lines: &mut Vec<String>) -> Result<bool, String> {
@@ -147,16 +148,23 @@ pub(super) fn run(lines: &mut Vec<String>) -> Result<bool, String> {
         "= 0",
         refused == 0,
     ));
-    let counts = (visited(&dir, SIZES.0)?, visited(&dir, SIZES.1)?);
-    let flat = counts.1 <= 2 * counts.0.max(1);
-    lines.push(super::super::gate(
-        "sealer: a seal to one of n rootless audiences owed this device's membership",
-        "visited",
-        "debts",
-        SIZES,
-        counts,
-        "<= 2x",
-        flat,
-    ));
+    let (small, large) = (visited(&dir, SIZES.0)?, visited(&dir, SIZES.1)?);
+    let mut flat = true;
+    for (gate, unit, counts) in [
+        ("visited", "debts", (small.0, large.0)),
+        ("resolved", "rows", (small.1, large.1)),
+    ] {
+        let holds = counts.1 <= 2 * counts.0.max(1);
+        flat &= holds;
+        lines.push(super::super::gate(
+            "sealer: a seal to one of n rootless audiences owed this device's membership",
+            gate,
+            unit,
+            SIZES,
+            counts,
+            "<= 2x",
+            holds,
+        ));
+    }
     Ok(sent == 0 && unrefused == 0 && refused == 0 && flat)
 }

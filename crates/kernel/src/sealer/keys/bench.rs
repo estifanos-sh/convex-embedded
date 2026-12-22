@@ -782,6 +782,12 @@ impl Bench {
         self.keys.carrying.get()
     }
 
+    /// docs/spec/sync/keys.yaml, Trusted; docs/spec/sync/sealer.yaml, Counted
+    #[must_use]
+    pub fn resolving(&self) -> u64 {
+        self.keys.resolving.get()
+    }
+
     /// docs/spec/sync/keys.yaml, Added
     #[must_use]
     pub fn withheld(&self) -> Option<u64> {

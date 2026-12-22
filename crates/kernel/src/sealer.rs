@@ -3380,6 +3380,8 @@ pub(crate) fn resolved(
 ) -> Result<BTreeMap<String, String>, StorageError> {
     let mut resolved = BTreeMap::new();
     for (table, row) in keys.owed_rows(table) {
+        #[cfg(feature = "counters")]
+        keys.resolving();
         if let Some(hosted) = hosted(store, table, row)? {
             resolved.insert(row.to_owned(), hosted);
         }

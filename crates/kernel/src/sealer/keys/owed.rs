@@ -105,6 +105,13 @@ impl Keys {
     }
 
     /// docs/spec/sync/keys.yaml, Trusted
+    /// docs/spec/sync/keys.yaml, Trusted; docs/spec/sync/sealer.yaml, Counted
+    #[cfg(feature = "counters")]
+    pub(crate) fn resolving(&self) {
+        self.resolving.set(self.resolving.get() + 1);
+    }
+
+    /// docs/spec/sync/keys.yaml, Trusted
     pub(crate) fn owed_rows<'a>(
         &'a self,
         table: &'a str,
