@@ -14,7 +14,7 @@
  * due: the deployment's clock moves only at {@link Registry.elapse}.
  */
 import { type GenericDocument, getFunctionAddress, type UserIdentity } from "convex/server";
-import { ConvexError, convexToJson, jsonToConvex, type Value } from "convex/values";
+import { ConvexError, convexToJson, jsonToConvex, type JSONValue, type Value } from "convex/values";
 
 import * as chunks from "../../src/component/chunks";
 import * as contracts from "../../src/component/contracts";
@@ -151,16 +151,17 @@ const nesting = (value: Value): number => {
 
 /** A value as it crosses a function call: Convex's JSON and back, `undefined` as `null`, within
  * `ConvexValue`'s bounds (convex-backend `value/src/size.rs`, `check_nesting`). */
-const crossed = (value: unknown): unknown => {
-  if (value === undefined) return null;
-  const held = jsonToConvex(convexToJson(Registry.value(value)));
+const crossing = (value: unknown): { held: unknown; json: JSONValue } => {
+  const json = value === undefined ? null : convexToJson(Registry.value(value));
+  const held = jsonToConvex(json);
   const deep = nesting(held);
   if (deep > LIMITS.valueNesting)
     throw new ApplicationError(
       `Value is too nested (nested ${deep} levels deep > maximum nesting ${LIMITS.valueNesting})`,
     );
-  return held;
+  return { held, json };
 };
+const crossed = (value: unknown): unknown => crossing(value).held;
 
 export class Registry {
   /** Where the deployment's files read and its uploads post: a host the World answers itself. */
@@ -458,15 +459,15 @@ export class Registry {
           const { name: called, run } = this.#handler(reference);
           this.calls += 1;
           this.called.set(called, (this.called.get(called) ?? 0) + 1);
-          const given = crossed(args ?? {});
+          const { held: given, json } = crossing(args ?? {});
           const limits = Registry.#limits(asked);
           const sized = DocumentSize.value([Registry.value(given)]);
           if (sized > LIMITS.functionArgumentBytes) throw new Error(Limit.arguments(called, sized));
           this.#crossing(name, called);
-          const nested = async (): Promise<unknown> => {
+          const nested = async (): Promise<{ held: unknown; json: JSONValue }> => {
             this.#start(ctx, called);
             return await this.#within(called, async () =>
-              crossed(await run(this.ctx(ctx, called, false, job), given)),
+              crossing(await run(this.ctx(ctx, called, false, job), given)),
             );
           };
           // A stale query runs in a transaction of its own, which its context's reads and the call's
@@ -474,15 +475,15 @@ export class Registry {
           // docs/spec/runtime/meta.yaml, Nested, Uncharged).
           const end = await calls.turn();
           const reading = ctx.used.documentsRead;
-          let answered: unknown;
+          let answered: { held: unknown; json: JSONValue };
           try {
             ctx.validate(name, called);
             answered = await this.#globals.run(async () =>
               stale
                 ? await this.store.read(ctx.version, async (read) => {
-                    const body = async (): Promise<unknown> => {
+                    const body = async (): Promise<{ held: unknown; json: JSONValue }> => {
                       this.#start(read, called);
-                      return crossed(await run(this.ctx(read, called, false, job), given));
+                      return crossing(await run(this.ctx(read, called, false, job), given));
                     };
                     return limits === undefined ? await body() : await read.bound(limits, body);
                   })
@@ -494,10 +495,10 @@ export class Registry {
             end();
             this.#read(called, ctx.used.documentsRead - reading);
           }
-          const size = DocumentSize.value(Registry.value(answered));
+          const size = DocumentSize.value(Registry.value(answered.held));
           if (size > LIMITS.functionResultBytes) throw new Error(Limit.result(called, size));
-          this.#cross(stale ? `${called} (stale)` : called, given, answered);
-          return answered;
+          this.#cross(stale ? `${called} (stale)` : called, json, answered.json);
+          return answered.held;
         },
       ),
       runMutation: Registry.#asking("unread", async (reference, args, asked) => {
@@ -505,21 +506,22 @@ export class Registry {
         const { name: called, run } = this.#handler(reference);
         this.calls += 1;
         this.called.set(called, (this.called.get(called) ?? 0) + 1);
-        const given = crossed(args ?? {});
+        const { held: given, json } = crossing(args ?? {});
         const limits = Registry.#limits(asked);
         const sized = DocumentSize.value([Registry.value(given)]);
         if (sized > LIMITS.functionArgumentBytes) throw new Error(Limit.arguments(called, sized));
         const handed = this.handed.get(called) ?? { calls: 0, bytes: 0 };
+        const bytes = JSON.stringify(json).length;
         handed.calls += 1;
-        handed.bytes += JSON.stringify(convexToJson(Registry.value(given))).length;
+        handed.bytes += bytes;
         handed.given = given;
         this.handed.set(called, handed);
         let restore: (() => void) | undefined;
         this.#crossing(name, called);
-        const nested = async (): Promise<unknown> => {
+        const nested = async (): Promise<{ held: unknown; json: JSONValue }> => {
           this.#start(ctx, called);
           return await this.#within(called, async () =>
-            crossed(await run(this.ctx(ctx, called, true, job), given)),
+            crossing(await run(this.ctx(ctx, called, true, job), given)),
           );
         };
         const end = await calls.turn();
@@ -527,15 +529,15 @@ export class Registry {
         const writing = ctx.used.documentsWritten;
         try {
           ctx.validate(name, called);
-          const answered = await this.#globals.run(async () => {
+          const { held: answered, json: answer } = await this.#globals.run(async () => {
             restore = ctx.mark();
             const ran = limits === undefined ? await nested() : await ctx.bound(limits, nested);
-            this.handing?.(called, ran);
-            const size = DocumentSize.value([Registry.value(ran)]);
+            this.handing?.(called, ran.held);
+            const size = DocumentSize.value([Registry.value(ran.held)]);
             if (size > LIMITS.functionResultBytes) throw new Error(Limit.result(called, size));
             return ran;
           });
-          this.#cross(called, given, answered);
+          this.#cross(called, json, answer);
           if (job === null && called.startsWith(`${Transport.MODULE}/`)) {
             const step: unknown = Reflect.get(Object(given), Transport.FIELD);
             const named: unknown = Reflect.get(Object(step), "functionName");
@@ -546,9 +548,7 @@ export class Registry {
           }
           if (this.component(name) && !this.component(called)) {
             this.stepped.calls += 1;
-            this.stepped.bytes +=
-              JSON.stringify(convexToJson(Registry.value(given))).length +
-              JSON.stringify(convexToJson(Registry.value(answered))).length;
+            this.stepped.bytes += bytes + JSON.stringify(answer).length;
             this.stepped.read += ctx.used.documentsRead - reading;
             this.stepped.written += ctx.used.documentsWritten - writing;
           }
@@ -624,13 +624,13 @@ export class Registry {
     ctx.load(this.contexts[counted] ?? LIMITS.callIndexRanges);
   }
 
-  #cross(name: string, args: unknown, result: unknown): void {
+  #cross(name: string, args: JSONValue, result: JSONValue): void {
     const crossings = this.crossings;
     if (crossings === undefined) return;
     const held = crossings.get(name) ?? { calls: 0, args: 0, result: 0 };
     held.calls += 1;
-    held.args += JSON.stringify(convexToJson(Registry.value(args))).length;
-    held.result += JSON.stringify(convexToJson(Registry.value(result))).length;
+    held.args += JSON.stringify(args).length;
+    held.result += JSON.stringify(result).length;
     crossings.set(name, held);
   }
 
