@@ -96,6 +96,13 @@ struct Ticket {
     account: Option<Account>,
 }
 
+impl Ticket {
+    /// docs/engineering/size.yaml, Generics
+    const fn arrival(&self) -> Arrival {
+        self.arrival
+    }
+}
+
 /// docs/spec/runtime/kernel.yaml, Gated
 #[derive(Default)]
 struct Blocked {
@@ -475,9 +482,9 @@ impl Calls {
                 account: ready.account,
             }))
             .collect();
-        calls.sort_unstable_by_key(|waiting| waiting.arrival);
+        calls.sort_unstable_by_key(Ticket::arrival);
         let mut deferred: Vec<Ticket> = std::mem::take(&mut self.deferred).into_values().collect();
-        deferred.sort_unstable_by_key(|waiting| waiting.arrival);
+        deferred.sort_unstable_by_key(Ticket::arrival);
         let mut waiters = Vec::new();
         Carried {
             calls: calls
@@ -619,7 +626,7 @@ impl Calls {
         if recalled.is_empty() {
             return;
         }
-        recalled.sort_unstable_by_key(|waiting| waiting.arrival);
+        recalled.sort_unstable_by_key(Ticket::arrival);
         let back: BTreeSet<CallId> = recalled.iter().map(|waiting| waiting.call).collect();
         self.waited
             .retain(|(call, wait)| *wait != Wait::Deployment || !back.contains(call));

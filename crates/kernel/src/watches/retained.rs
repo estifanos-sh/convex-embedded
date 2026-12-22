@@ -43,6 +43,9 @@ pub(super) struct Readback {
     fresh: bool,
 }
 
+/// docs/engineering/size.yaml, Generics
+type Order<'a> = &'a mut dyn FnMut(&u32, &u32) -> std::cmp::Ordering;
+
 fn named(entry: &ResultEntry, place: u32) -> (&str, &str) {
     entry
         .rows
@@ -58,11 +61,12 @@ impl Readback {
         let count = u32::try_from(entry.rows.len())
             .map_err(|_| invariant("a retained result holds more rows than a place names"))?;
         let mut places: Vec<u32> = (0..count).collect();
-        places.sort_by(|left, right| {
+        let order: Order<'_> = &mut |left, right| {
             named(entry, *left)
                 .cmp(&named(entry, *right))
                 .then(left.cmp(right))
-        });
+        };
+        places.sort_by(order);
         places.dedup_by(|later, first| named(entry, *later) == named(entry, *first));
         let mut reading = Self {
             covered: false,
@@ -100,7 +104,8 @@ impl Readback {
             .copied()
             .filter(|place| self.id(*place).is_some())
             .collect();
-        hosted.sort_by(|left, right| self.id(*left).cmp(&self.id(*right)));
+        let order: Order<'_> = &mut |left, right| self.id(*left).cmp(&self.id(*right));
+        hosted.sort_by(order);
         self.hosted = hosted;
     }
 
