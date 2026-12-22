@@ -1,6 +1,7 @@
 import { ConvexError, type Infer, v } from "convex/values";
 
 import { EmbeddedInvariantError, hostedError } from "../lib/error";
+import { Reserved } from "./reserved";
 import type { Usage } from "../lib/limit";
 import { internalQuery, mutation, type MutationCtx, query, type QueryCtx } from "./server";
 import { Answers, type Chunks } from "./chunked/answer";
@@ -204,8 +205,9 @@ export const view = internalQuery({
   },
   handler: async (ctx, { writer, whole, fields: pages }) => {
     const fields = Paged.decode(pages);
+    const db = new Reserved(ctx.db, new Meter(ctx));
     const check = new Check(
-      new ConvexReads(ctx, new Map(fields.map(({ field, rowId }) => [field, rowId]))),
+      new ConvexReads({ ...ctx, db }, new Map(fields.map(({ field, rowId }) => [field, rowId]))),
     );
     const written = await check.writer(writer);
     const row = await Stamp.row(ctx.db);
@@ -217,14 +219,14 @@ export const view = internalQuery({
             status: row.status,
             ...(row.secret === undefined ? {} : { secret: row.secret }),
           };
-    const meter = new Meter(ctx);
     const snaps: Snap[] = [];
-    let costliest: Partial<Usage> = {};
     for (const asked of fields) {
-      const metrics = await meter.metrics();
-      if (snaps.length > 0 && Meter.short(metrics, costliest) !== undefined) break;
-      snaps.push(await check.field({ ...asked, kind: ensureKind(asked.kind), writer, whole }));
-      costliest = Meter.most(costliest, Meter.usage(metrics), await meter.used());
+      const snap = await check
+        .field({ ...asked, kind: ensureKind(asked.kind), writer, whole })
+        .catch(Reserved.spent);
+      if (snap === undefined) break;
+      snaps.push(snap);
+      db.passed();
     }
     return { snaps: Paged.encode(snaps), writer: written, stood, at: ctx.meta.getSnapshotTs() };
   },
@@ -386,27 +388,27 @@ export const drafted = internalQuery({
   },
   handler: async (ctx, { fields: pages, room }) => {
     const fields = Paged.decode(pages);
-    const frames = new Frames(ctx.db);
-    const meter = new Meter(ctx);
+    const db = new Reserved(ctx.db, new Meter(ctx));
+    const frames = new Frames(db);
     const answers: HeldFolds["answers"][number][] = [];
     const taken: HeldFolds["taken"][number][] = [];
     const writes: Draft["writes"] = [];
     const flips: Draft["flips"][number][] = [];
     const reserve = { bytesWritten: 0, documentsWritten: 0 };
     const written = { documents: 0, bytes: 0 };
-    let costliest: Partial<Usage> = {};
     let full = false;
     for (let at = 0; at < fields.length;) {
       const rowId = fields[at]?.rowId;
       let end = at;
       while (end < fields.length && fields[end]?.rowId === rowId) end += 1;
-      const metrics = await meter.metrics();
-      if (at > 0 && Meter.short(metrics, costliest) !== undefined) break;
       const draft = new Draft(
-        ctx,
+        { ...ctx, db },
         new Map(fields.slice(at, end).map(({ field, rowId }) => [field, rowId])),
       );
-      const row = await new Holder(draft, frames).run(Paged.encode(fields.slice(at, end)));
+      const row = await new Holder(draft, frames)
+        .run(Paged.encode(fields.slice(at, end)))
+        .catch(Reserved.spent);
+      if (row === undefined) break;
       if (
         written.documents + draft.written.documents + row.reserve.documentsWritten >
           room.documentsWritten ||
@@ -423,7 +425,7 @@ export const drafted = internalQuery({
       flips.push(...draft.flips);
       reserve.bytesWritten += row.reserve.bytesWritten;
       reserve.documentsWritten += row.reserve.documentsWritten;
-      costliest = Meter.most(costliest, Meter.usage(metrics), await meter.used());
+      db.passed();
       at = end;
     }
     return {
@@ -662,8 +664,10 @@ export const follow = query({
   },
   handler: async (ctx, args) => {
     const capabilities = await Capabilities.open(ctx.db);
+    const meter = new Meter(ctx);
+    const db = new Reserved(ctx.db, meter);
     const reads = new ConvexReads(
-      ctx,
+      { ...ctx, db },
       new Map(
         args.rows.flatMap(({ owner, fields }) =>
           fields.map(({ field }) => [field, owner.rowId] as const),
@@ -671,38 +675,42 @@ export const follow = query({
       ),
     );
     const answers = new Answers(reads);
-    const meter = new Meter(ctx);
     const rows = [];
     let costliest: Partial<Usage> = {};
     for (const row of args.rows) {
       const metrics = await meter.metrics();
-      if (rows.length > 0 && Meter.short(metrics, costliest) !== undefined) break;
       const out = [];
-      for (const asked of row.fields) {
-        const owner = { ...row.owner, name: asked.name };
-        const bound = await capabilities.bound(reads, args.identity, owner, asked);
-        if (bound.kind !== "read") {
-          out.push(bound);
-          continue;
-        }
-        out.push(
-          wired(
-            await answers.chunks(
-              asked.field,
-              ensureKind(asked.kind),
-              asked.value,
-              asked.entry,
-              asked.version,
-              args.writer,
-              [],
-              undefined,
-              asked.members,
+      try {
+        for (const asked of row.fields) {
+          const owner = { ...row.owner, name: asked.name };
+          const bound = await capabilities.bound(reads, args.identity, owner, asked);
+          if (bound.kind !== "read") {
+            out.push(bound);
+            continue;
+          }
+          out.push(
+            wired(
+              await answers.chunks(
+                asked.field,
+                ensureKind(asked.kind),
+                asked.value,
+                asked.entry,
+                asked.version,
+                args.writer,
+                [],
+                undefined,
+                asked.members,
+              ),
             ),
-          ),
-        );
+          );
+        }
+      } catch (error) {
+        Reserved.spent(error);
+        break;
       }
       rows.push(out);
       costliest = Meter.most(costliest, Meter.usage(metrics), await meter.used());
+      db.passed();
     }
     return {
       rows,

@@ -9,8 +9,8 @@ import {
   keyringAnswerValidator,
   keyringReadValidator,
 } from "./keyring";
-import type { Usage } from "../lib/limit";
 import { Meter } from "./meter";
+import { Reserved } from "./reserved";
 import { Reaper } from "./reaper";
 import { Stamp } from "./stamp";
 import { internalMutation, mutation, query } from "./server";
@@ -88,7 +88,7 @@ export const join = mutation({
   },
 });
 
-/** docs/spec/sync/remote.yaml, Keyrings */
+/** docs/spec/sync/remote.yaml, Keyrings; docs/spec/runtime/limits/transactions.yaml, Reserved */
 export const reads = query({
   get args() {
     return {
@@ -101,20 +101,20 @@ export const reads = query({
     return v.array(keyringAnswerValidator());
   },
   handler: async (ctx, { principal, key, reads }) => {
-    const keyrings = await Keyrings.open(ctx);
-    const meter = new Meter(ctx);
+    const db = new Reserved(ctx.db, new Meter(ctx));
+    const keyrings = await Keyrings.open({ ...ctx, db });
     const answers: Infer<ReturnType<typeof keyringAnswerValidator>>[] = [];
-    let most: Partial<Usage> = {};
     for (const { key: named, read } of reads) {
-      const metrics = await meter.metrics();
-      if (answers.length > 0 && Meter.short(metrics, Meter.times(most, 2)) !== undefined) break;
       try {
         answers.push({ key: named, value: await keyrings.read({ principal, key }, read) });
       } catch (error) {
-        if (!(error instanceof ConvexError)) throw error;
+        if (!(error instanceof ConvexError)) {
+          Reserved.spent(error);
+          break;
+        }
         answers.push({ key: named, refused: { message: error.message, data: error.data } });
       }
-      most = Meter.most(most, Meter.usage(metrics), await meter.used());
+      db.passed();
     }
     return answers;
   },

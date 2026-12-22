@@ -488,6 +488,19 @@ export class EmbeddedInvariantError extends EmbeddedError {
   }
 }
 
+/** docs/spec/runtime/limits/transactions.yaml, Reserved */
+export class ReserveSpentError extends Error {
+  constructor() {
+    super("the transaction holds no room for one more document");
+    this.name = "ReserveSpentError";
+  }
+}
+
+/** docs/spec/runtime/limits/transactions.yaml, Reserved */
+export function spent(): ReserveSpentError {
+  return new ReserveSpentError();
+}
+
 /** {@link Definition} */
 export class EmbeddedDefinitionError extends EmbeddedError {
   constructor(message: string, options?: ErrorOptions) {

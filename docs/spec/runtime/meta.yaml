@@ -42,8 +42,8 @@ Uncharged:
     A stale read's own meter holds Convex's limits of its own, counted from none (convex-backend
     `clone_for_snapshot_query`), so a deployment's stale read of what a call names, its rows or its
     held fields' `S`, reads in each query only what that query's meter holds: a row one index range
-    and one document, a field's `S` while the room left holds one more as costly as the costliest
-    before it, the first always; it answers what it read, and the call reads on from the first it
+    and one document, a field's `S` the first always and each next as far as its reads fit
+    (runtime/limits/transactions.yaml, Reserved); it answers what it read, and the call reads on from the first it
     left unread, so no stale read crosses a limit however many rows or fields a call names, and
     the reads stand on the oldest snapshot any of them answered.
   from: [Stale, principles.Convex, principles.OnePath]

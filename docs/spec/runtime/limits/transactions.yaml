@@ -476,3 +476,13 @@ Ranged:
     one-`paginate` rule, in `d7402d6a5` and `8449d41da`; a range takes none once a step that reads
     and writes a whole document may no longer start.
   from: [Convex, Line, principles.Cost]
+
+Reserved:
+  rule: >-
+    A component query that answers in parts (a directory page's rows and tombstones, a batch's
+    keyring reads, a check's fields, a fold's rows, a follow's rows) reads each document past its
+    first part only while what the transaction has left holds one more index range, one more
+    document and one more as large as a document may be; the part that finds no room is dropped
+    whole and the answer ends before it, so no part past the first crosses a Convex limit, whatever
+    the parts before it cost.
+  from: [Convex, principles.Cost, principles.OnePath]
