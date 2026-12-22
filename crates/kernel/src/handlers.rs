@@ -1397,15 +1397,10 @@ impl Handlers {
     }
 
     /// docs/spec/runtime/kernel.yaml, Awaited
-    fn execute(
-        &mut self,
-        cx: &mut Context<'_>,
-        state: &mut State,
-        name: &str,
-        kind: Kind,
-        args: &[u8],
-        (seed, time): ([u8; 16], f64),
-    ) -> Result<Vec<Requested>, Fault> {
+    fn opened<'a>(
+        &'a mut self,
+        cx: &'a mut Context<'_>,
+    ) -> Result<(&'a mut runtime::Engine, Env<'a>), Fault> {
         let Self {
             script,
             registry,
@@ -1416,7 +1411,7 @@ impl Handlers {
         } = self;
         names.keep();
         let engine = script.open(Now::from(cx.now))?;
-        let mut env = Env {
+        let env = Env {
             store: cx.store,
             registry,
             ids,
@@ -1427,6 +1422,21 @@ impl Handlers {
             sealing: cx.sealing,
             names,
         };
+        Ok((engine, env))
+    }
+
+    /// docs/spec/runtime/kernel.yaml, Awaited
+    fn execute(
+        &mut self,
+        cx: &mut Context<'_>,
+        state: &mut State,
+        name: &str,
+        kind: Kind,
+        args: &[u8],
+        (seed, time): ([u8; 16], f64),
+    ) -> Result<Vec<Requested>, Fault> {
+        let mono_ms = cx.now.mono_ms();
+        let (engine, mut env) = self.opened(cx)?;
         let mut session = Session::new(&mut env, state);
         let run = Run {
             id: session_run(&session),
@@ -1436,7 +1446,7 @@ impl Handlers {
             seed,
             now: Now {
                 wall_ms: time,
-                mono_ms: cx.now.mono_ms(),
+                mono_ms,
             },
             bounded: session.state.meter.limited(),
         };
@@ -2313,28 +2323,8 @@ impl Handlers {
         effect: runtime::Effect,
         answer: &Result<Value, Rejected>,
     ) -> Result<Vec<Requested>, Fault> {
-        let Self {
-            script,
-            registry,
-            ids,
-            entropy,
-            names,
-            ..
-        } = self;
-        names.keep();
         let now = Now::from(cx.now);
-        let engine = script.open(now)?;
-        let mut env = Env {
-            store: cx.store,
-            registry,
-            ids,
-            urls: cx.urls,
-            entropy,
-            now: cx.now,
-            sealer: cx.sealer,
-            sealing: cx.sealing,
-            names,
-        };
+        let (engine, mut env) = self.opened(cx)?;
         let mut session = Session::new(&mut env, state);
         let completed = match answer {
             Ok(value) => {

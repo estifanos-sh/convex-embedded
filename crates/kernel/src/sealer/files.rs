@@ -155,6 +155,9 @@ fn forged_chunk() -> StorageError {
     StorageError::Unsatisfiable("a sealed file's chunk does not authenticate".to_owned())
 }
 
+/// docs/spec/fields/sealed.yaml, Served
+type Enveloped = (Envelope, Vec<u8>, (u32, [u8; HANDLE]));
+
 /// docs/spec/sync/sealer.yaml, Streamed; docs/spec/fields/sealed.yaml, Suited
 fn header(bytes: &[u8], metadata: &FileMetadata) -> Result<Option<(u32, [u8; HANDLE])>, Unread> {
     match seal::sealed_under(bytes) {
@@ -408,10 +411,7 @@ impl Sealer {
         if !metadata.sealed || !self.filing() {
             return Ok(None);
         }
-        let Some((mut envelope, prefix)) = self.envelope(store, metadata)? else {
-            return Ok(None);
-        };
-        let Some((at, handle)) = header(&prefix, metadata)? else {
+        let Some((mut envelope, prefix, (at, handle))) = self.envelope(store, metadata)? else {
             return Ok(None);
         };
         let audiences = self.audiences(store, metadata, (at, handle))?;
@@ -438,10 +438,7 @@ impl Sealer {
         if !metadata.sealed {
             return Ok(None);
         }
-        let Some((mut envelope, prefix)) = self.envelope(store, metadata)? else {
-            return Ok(None);
-        };
-        let Some((at, handle)) = header(&prefix, metadata)? else {
+        let Some((mut envelope, prefix, (at, handle))) = self.envelope(store, metadata)? else {
             return Ok(None);
         };
         let audiences = vec![(
@@ -460,7 +457,7 @@ impl Sealer {
         &self,
         store: &storage::Step<'_>,
         metadata: &FileMetadata,
-    ) -> Result<Option<(Envelope, Vec<u8>)>, Unread> {
+    ) -> Result<Option<Enveloped>, Unread> {
         let Some(body) = store
             .file()
             .body(&metadata.sha256)
@@ -482,7 +479,7 @@ impl Sealer {
         {
             return Ok(None);
         }
-        Ok(Some((envelope, prefix)))
+        Ok(header(&prefix, metadata)?.map(|found| (envelope, prefix, found)))
     }
 
     /// docs/spec/fields/sealed.yaml, Served

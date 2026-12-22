@@ -145,11 +145,31 @@ export class Source {
   readonly file: string;
   readonly text: string;
   readonly language: Language | undefined;
+  readonly #starts: number[] = [0];
 
   constructor(file: string, text: string) {
     this.file = file;
     this.text = text;
     this.language = LANGUAGES[extname(file)];
+    for (let at = text.indexOf("\n"); at !== -1; at = text.indexOf("\n", at + 1))
+      this.#starts.push(at + 1);
+  }
+
+  /** The line, counted from 0, that holds `offset`. */
+  line(offset: number): number {
+    let low = 0;
+    let high = this.#starts.length;
+    while (high - low > 1) {
+      const middle = (low + high) >>> 1;
+      if ((this.#starts[middle] ?? 0) <= offset) low = middle;
+      else high = middle;
+    }
+    return low;
+  }
+
+  /** `offset`'s column, counted from 0, in its line. */
+  column(offset: number): number {
+    return offset - (this.#starts[this.line(offset)] ?? 0);
   }
 
   /** The area its prose is counted under (`crates/lsm`), or `undefined` outside the governed code. */
@@ -169,20 +189,6 @@ export class Source {
   get comments(): Comment[] {
     const ranges = this.ranges();
     const lines = this.text.split("\n");
-    const starts = [0];
-    for (let at = this.text.indexOf("\n"); at !== -1; at = this.text.indexOf("\n", at + 1)) {
-      starts.push(at + 1);
-    }
-    const line = (offset: number): number => {
-      let low = 0;
-      let high = starts.length;
-      while (high - low > 1) {
-        const middle = (low + high) >>> 1;
-        if ((starts[middle] ?? 0) <= offset) low = middle;
-        else high = middle;
-      }
-      return low;
-    };
     const found: Comment[] = [];
     let run: { first: number; last: number; opener: string; parts: string[] } | undefined;
     const close = (): void => {
@@ -191,9 +197,9 @@ export class Source {
       run = undefined;
     };
     for (const [start, end] of ranges) {
-      const at = line(start);
+      const at = this.line(start);
       const text = this.text.slice(start, end);
-      const own = this.text.slice(starts[at] ?? 0, start).trim() === "";
+      const own = this.text.slice(this.#starts[at] ?? 0, start).trim() === "";
       const opener = text.startsWith("/*") ? "" : (/^\/\/[/!]?/.exec(text)?.[0] ?? "//");
       if (
         opener !== "" &&
@@ -211,7 +217,7 @@ export class Source {
         run = { first: at, last: at, opener, parts: [text] };
         continue;
       }
-      found.push(this.comment(lines, at, line(end - 1), text, own));
+      found.push(this.comment(lines, at, this.line(end - 1), text, own));
     }
     close();
     return found;

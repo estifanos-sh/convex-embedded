@@ -167,35 +167,24 @@ impl Keys<'_> {
     fn dirty_indexed(
         &mut self,
         identity: &str,
-        committed_at: Option<i64>,
-        updated_commit_seq: i64,
-        table: &str,
-        document_id: &str,
+        (committed_at, updated_commit_seq): (Option<i64>, i64),
+        (table, document_id): (&str, &str),
+        indexed: bool,
     ) -> Result<(), StorageError> {
         if let Some(key) = self.dirty_commit_key(identity, committed_at, table, document_id)? {
             let queue = self.committed(identity)?;
-            self.queue_write(&queue, key, &|record| record)?;
+            if indexed {
+                self.queue_write(&queue, key, &|record| record)?;
+            } else {
+                self.queue_delete(&queue, key)?;
+            }
         }
         if let Some(key) = self.dirty_seq_key(identity, updated_commit_seq, table, document_id)? {
-            self.write(key, Vec::new());
-        }
-        Ok(())
-    }
-
-    fn dirty_unindex(
-        &mut self,
-        identity: &str,
-        committed_at: Option<i64>,
-        updated_commit_seq: i64,
-        table: &str,
-        document_id: &str,
-    ) -> Result<(), StorageError> {
-        if let Some(key) = self.dirty_commit_key(identity, committed_at, table, document_id)? {
-            let queue = self.committed(identity)?;
-            self.queue_delete(&queue, key)?;
-        }
-        if let Some(key) = self.dirty_seq_key(identity, updated_commit_seq, table, document_id)? {
-            self.delete(key);
+            if indexed {
+                self.write(key, Vec::new());
+            } else {
+                self.delete(key);
+            }
         }
         Ok(())
     }
@@ -293,14 +282,24 @@ impl Keys<'_> {
                 let moved = held_at != committed_at
                     || (table == REVISIONS && updated_commit_seq != commit_seq);
                 if moved {
-                    self.dirty_unindex(identity, held_at, updated_commit_seq, table, document_id)?;
+                    self.dirty_indexed(
+                        identity,
+                        (held_at, updated_commit_seq),
+                        (table, document_id),
+                        false,
+                    )?;
                 }
                 (stamps, kept, moved)
             }
             None => ((commit_seq, now_ms), None, true),
         };
         if moved {
-            self.dirty_indexed(identity, committed_at, commit_seq, table, document_id)?;
+            self.dirty_indexed(
+                identity,
+                (committed_at, commit_seq),
+                (table, document_id),
+                true,
+            )?;
         }
         let key = self.dirty_key(identity, table, document_id)?;
         if let Some(kept) = kept {
@@ -337,7 +336,7 @@ impl Keys<'_> {
         commit_seq: i64,
         now_ms: i64,
     ) -> Result<(), StorageError> {
-        self.dirty_indexed(identity, None, commit_seq, table, document_id)?;
+        self.dirty_indexed(identity, (None, commit_seq), (table, document_id), true)?;
         let key = self.dirty_key(identity, table, document_id)?;
         self.write_record(key, &|record| {
             record
@@ -363,7 +362,12 @@ impl Keys<'_> {
         if let Some((committed_at, updated)) = self.decoded(key, |bytes| {
             Ok((Dirty::committed(bytes)?, Dirty::updated(bytes)?))
         })? {
-            self.dirty_unindex(identity, committed_at, updated, table, document_id)?;
+            self.dirty_indexed(
+                identity,
+                (committed_at, updated),
+                (table, document_id),
+                false,
+            )?;
             let key = self.dirty_key(identity, table, document_id)?.into_bytes();
             self.delete(key);
         }

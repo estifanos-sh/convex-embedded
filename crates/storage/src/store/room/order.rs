@@ -41,6 +41,26 @@ pub struct Epoch {
     pub digest: [u8; 32],
 }
 
+impl Epoch {
+    pub fn encode(&self, out: &mut value::Writer) {
+        out.u32(self.author.account);
+        out.u32(self.author.device);
+        out.u32(self.turn);
+        out.raw(&self.digest);
+    }
+
+    pub fn read(input: &mut value::Reader<'_>) -> Result<Self, value::Refusal> {
+        Ok(Self {
+            author: Author {
+                account: input.u32()?,
+                device: input.u32()?,
+            },
+            turn: input.u32()?,
+            digest: input.array()?,
+        })
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum RowKey {
     Packed { length: u8, bytes: [u8; ROW] },

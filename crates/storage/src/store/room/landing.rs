@@ -2,7 +2,7 @@
 
 use std::collections::BTreeSet;
 
-use sequence::room::{Author, Marks, Reference};
+use sequence::room::{Marks, Reference};
 use value::Value;
 
 use crate::room::{CellKey, Epoch, Motion, Order};
@@ -218,12 +218,7 @@ impl UnitLanded {
             });
         });
         out.list(&self.minted, &mut |out, minted| out.str(minted));
-        out.option(self.epoch.as_ref(), &mut |out, epoch| {
-            out.u32(epoch.author.account);
-            out.u32(epoch.author.device);
-            out.u32(epoch.turn);
-            out.raw(&epoch.digest);
-        });
+        out.option(self.epoch.as_ref(), &mut |out, epoch| epoch.encode(out));
         out.finish()
     }
 
@@ -238,16 +233,7 @@ impl UnitLanded {
             ))
         })?;
         let minted = input.list(&mut value::Reader::str)?;
-        let epoch = input.option(&mut |input| {
-            Ok(Epoch {
-                author: Author {
-                    account: input.u32()?,
-                    device: input.u32()?,
-                },
-                turn: input.u32()?,
-                digest: input.array()?,
-            })
-        })?;
+        let epoch = input.option(&mut Epoch::read)?;
         input.finish()?;
         Ok(Self {
             ts,

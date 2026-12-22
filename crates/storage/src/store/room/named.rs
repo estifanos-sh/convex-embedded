@@ -2,7 +2,7 @@
 
 use std::collections::BTreeSet;
 
-use sequence::room::{Author, Header};
+use sequence::room::Header;
 use value::{Reader, Refusal, Value, Writer};
 
 use crate::room::{Effect, Epoch, Facts, Motion, Write};
@@ -36,12 +36,7 @@ impl Named {
                 out.i64(amount);
             }
         }
-        out.option(self.epoch.as_ref(), &mut |out, epoch| {
-            out.u32(epoch.author.account);
-            out.u32(epoch.author.device);
-            out.u32(epoch.turn);
-            out.raw(&epoch.digest);
-        });
+        out.option(self.epoch.as_ref(), &mut |out, epoch| epoch.encode(out));
         match self.motion {
             Motion::Stay => out.byte(0),
             Motion::Depart => out.byte(1),
@@ -66,16 +61,7 @@ impl Named {
             1 => Effect::Sum(input.i64()?),
             _ => return Err(input.refusal_at(input.at(), "a room write's effect")),
         };
-        let epoch = input.option(&mut |input| {
-            Ok(Epoch {
-                author: Author {
-                    account: input.u32()?,
-                    device: input.u32()?,
-                },
-                turn: input.u32()?,
-                digest: input.array()?,
-            })
-        })?;
+        let epoch = input.option(&mut Epoch::read)?;
         let motion = match input.byte()? {
             0 => Motion::Stay,
             1 => Motion::Depart,

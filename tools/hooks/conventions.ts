@@ -127,29 +127,16 @@ const bin = (name: string): string => join(ROOT, "node_modules/.bin", name);
 
 const parsed = (file: string, source: string): Match[] => {
   const { program } = parseSync(file, source);
-  const starts = [0];
-  for (let at = source.indexOf("\n"); at !== -1; at = source.indexOf("\n", at + 1)) {
-    starts.push(at + 1);
-  }
-  const line = (offset: number): number => {
-    let low = 0;
-    let high = starts.length;
-    while (high - low > 1) {
-      const middle = (low + high) >>> 1;
-      if ((starts[middle] ?? 0) <= offset) low = middle;
-      else high = middle;
-    }
-    return low + 1;
-  };
+  const lines = new Source(file, source);
   const found = (rule: string, start: number, end: number): Match => ({
     rule,
     file,
     text: source.slice(start, end),
     message: "",
     note: "",
-    line: line(start),
-    column: start - (starts[line(start) - 1] ?? 0) + 1,
-    end: line(end),
+    line: lines.line(start) + 1,
+    column: lines.column(start) + 1,
+    end: lines.line(end) + 1,
   });
   const nodes: Match[] = [];
   const inner = new Set<unknown>();

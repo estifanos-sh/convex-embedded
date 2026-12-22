@@ -6,6 +6,7 @@ import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { extname } from "node:path";
 import { parseSync } from "vite-plus";
+import { Source } from "./comments.ts";
 
 export interface Variant {
   readonly name: string;
@@ -159,19 +160,7 @@ export class Declarations {
   }
 
   private script(file: string, text: string): void {
-    const starts = [0];
-    for (let at = text.indexOf("\n"); at !== -1; at = text.indexOf("\n", at + 1))
-      starts.push(at + 1);
-    const line = (offset: number): number => {
-      let low = 0;
-      let high = starts.length;
-      while (high - low > 1) {
-        const middle = (low + high) >>> 1;
-        if ((starts[middle] ?? 0) <= offset) low = middle;
-        else high = middle;
-      }
-      return low;
-    };
+    const source = new Source(file, text);
     const aliases = new Map<string, Variant[] | undefined>();
     const classes: Array<{ node: unknown; start: number; end: number }> = [];
     for (const statement of parseSync(file, text).program.body) {
@@ -185,8 +174,8 @@ export class Declarations {
           file,
           name: exported.id.name,
           language: "typescript",
-          line: line(statement.start),
-          end: line(statement.end),
+          line: source.line(statement.start),
+          end: source.line(statement.end),
           variants,
         });
       } else if (exported.type === "ClassDeclaration" && exported.id !== null) {
@@ -202,8 +191,8 @@ export class Declarations {
         file,
         name,
         language: "typescript",
-        line: line(start),
-        end: line(end),
+        line: source.line(start),
+        end: source.line(end),
         variants: undefined,
       });
       const members: unknown = Reflect.get(Object(node.body), "body");
@@ -218,8 +207,8 @@ export class Declarations {
           file,
           name: `${name}.state`,
           language: "typescript",
-          line: line(member.start),
-          end: line(member.end),
+          line: source.line(member.start),
+          end: source.line(member.end),
           variants,
         });
       }

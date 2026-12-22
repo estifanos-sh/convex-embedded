@@ -457,8 +457,8 @@ impl Keys {
         moved
     }
 
-    /// docs/spec/sync/keys.yaml, Invited, Ordered
-    pub(super) fn invite_resent(&mut self, lapsed: u64, sent: u64) {
+    /// docs/spec/sync/keys.yaml, Invited
+    fn invites_held(&mut self) -> impl Iterator<Item = &mut Minted> {
         let acting = match self.act.as_mut() {
             Some(Act::Invite {
                 minted: Some((held, _)),
@@ -466,10 +466,14 @@ impl Keys {
             }) => Some(held),
             _ => None,
         };
-        let held = acting
+        acting
             .into_iter()
-            .chain(self.resumed.values_mut().map(|(_, held)| held));
-        for held in held {
+            .chain(self.resumed.values_mut().map(|(_, held)| held))
+    }
+
+    /// docs/spec/sync/keys.yaml, Invited, Ordered
+    pub(super) fn invite_resent(&mut self, lapsed: u64, sent: u64) {
+        for held in self.invites_held() {
             if let Append::Sent { id, .. } = &mut held.append
                 && *id == lapsed
             {
@@ -492,17 +496,7 @@ impl Keys {
                 };
             }
         }
-        let acting = match self.act.as_mut() {
-            Some(Act::Invite {
-                minted: Some((held, _)),
-                ..
-            }) => Some(held),
-            _ => None,
-        };
-        let held = acting
-            .into_iter()
-            .chain(self.resumed.values_mut().map(|(_, held)| held));
-        for held in held {
+        for held in self.invites_held() {
             if let Append::Sent { id: sent, tip } = held.append
                 && sent == id
             {
