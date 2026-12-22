@@ -4,7 +4,7 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use sequence::Writer;
 use sequence::chunk::codec::Chunk;
 use sequence::chunk::fold::{Chunks, Content, Fold, Folded};
-use sequence::chunk::key::Inc;
+use sequence::chunk::key::{Inc, Tie};
 use sequence::chunk::map::{Map, Maps};
 use sequence::chunk::op::{Landed, Op};
 use sequence::chunk::router::Router;
@@ -72,23 +72,31 @@ impl Chars {
         }
         let owners = &self.owners.retired;
         unnamed.retain(|_, at| owners.get(*at).is_some_and(|owner| owner.index.is_none()));
+        let mut ties: FxHashMap<Tie, u32> = FxHashMap::default();
+        for Answered { records, .. } in folds {
+            for record in *records {
+                if self.owners.writer == Some(record.writer) {
+                    if self.own.is_none() {
+                        ties.entry(self.tie).or_insert(record.index);
+                    }
+                } else if let Some(at) = unnamed.remove(&record.writer)
+                    && let Some(tie) = self.named_at(at, record.index)
+                {
+                    ties.entry(tie).or_insert(record.index);
+                    retired.insert(record.index);
+                }
+            }
+            if let (None, Some(index)) = (self.own, own) {
+                ties.entry(self.tie).or_insert(index);
+            }
+        }
+        self.resolve(&ties)?;
         for Answered {
             records,
             entries,
             version,
         } in folds
         {
-            for record in *records {
-                if self.owners.writer == Some(record.writer) {
-                    self.named_as(record.writer, record.index)?;
-                } else if let Some(at) = unnamed.remove(&record.writer) {
-                    self.named_at(at, record.index)?;
-                    retired.insert(record.index);
-                }
-            }
-            if let (None, Some(index)) = (self.own, own) {
-                self.resolve(self.tie, index)?;
-            }
             let mut router = self.view.router.clone();
             for (inc, chars) in *entries {
                 if router.holds(*inc) {

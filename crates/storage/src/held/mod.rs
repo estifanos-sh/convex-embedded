@@ -24,7 +24,7 @@ mod view;
 use std::collections::BTreeMap;
 use std::rc::Rc;
 
-use rustc_hash::FxHashSet;
+use rustc_hash::{FxHashMap, FxHashSet};
 use sequence::Writer;
 use sequence::chunk::ChosenSet;
 use sequence::chunk::codec::Chunk;
@@ -40,6 +40,7 @@ pub(crate) fn framed(rows: &[u8], own: Tie) -> Result<(), value::Refusal> {
     session::Rows::default().framed(rows, own).map(drop)
 }
 
+#[cfg(feature = "counters")]
 pub use call::Controls;
 pub use call::{Sweep, sized};
 pub use containers::{Container, Containers, Docs, Draft, Folds, Head, Roomed, Unkeyed, Written};
@@ -49,8 +50,9 @@ pub use field::{Field, Local, Recorded, Rendition, Texts, digest};
 pub use flush::{
     Doc, Flush, Stored, Tip, Unsaved, laid, mapped, relaid, shape, unlaid, unmapped, unshape,
 };
-#[cfg(feature = "counters")]
 pub use follow::Answered;
+#[cfg(feature = "counters")]
+pub use owners::OWNED;
 pub use owners::{Owners, Retired};
 pub use record::{
     Anchor, Answer, Delete, Dot, Insert, Mutation, Pair, Phase, Place, Pushed, Record, Stage,
@@ -63,8 +65,6 @@ pub use session::{Member, Members, ROOMED, reindexed};
 pub use view::{Cell, Count, Handle, Keyed, Piece, State, View};
 #[cfg(feature = "counters")]
 pub use view::{LOOKED, WALKED, WROTE};
-#[cfg(feature = "counters")]
-pub use owners::OWNED;
 
 /// docs/spec/fields/log.yaml, Unrendered
 pub const SHOWN: u32 = u32::MAX;
@@ -363,7 +363,7 @@ impl Chars {
         own: Option<u32>,
     ) -> Result<(), StorageError> {
         if let (None, Some(index)) = (self.own, own) {
-            self.resolve(self.tie, index)?;
+            self.resolve(&FxHashMap::from_iter([(self.tie, index)]))?;
         }
         owners::owned(self.owners.retired.len());
         let retired: FxHashSet<u32> = self
@@ -392,7 +392,7 @@ impl Chars {
     pub fn named_as(&mut self, writer: Writer, index: u32) -> Result<(), StorageError> {
         if self.owners.writer == Some(writer) {
             if self.own.is_none() {
-                self.resolve(self.tie, index)?;
+                self.resolve(&FxHashMap::from_iter([(self.tie, index)]))?;
             }
             return Ok(());
         }
@@ -402,24 +402,21 @@ impl Chars {
             .iter()
             .position(|retired| retired.writer == writer);
         owners::owned(at.map_or(self.owners.retired.len(), |at| at + 1));
-        let Some(at) = at else {
-            return Ok(());
-        };
-        self.named_at(at, index)
+        match at.and_then(|at| self.named_at(at, index)) {
+            Some(tie) => self.resolve(&FxHashMap::from_iter([(tie, index)])),
+            None => Ok(()),
+        }
     }
 
     /// docs/spec/sync/peers.yaml, Indexed
-    fn named_at(&mut self, at: usize, index: u32) -> Result<(), StorageError> {
-        let Some(retired) = self.owners.retired.get_mut(at) else {
-            return Ok(());
-        };
+    fn named_at(&mut self, at: usize, index: u32) -> Option<Tie> {
+        let retired = self.owners.retired.get_mut(at)?;
         if retired.index.is_some() {
-            return Ok(());
+            return None;
         }
         retired.index = Some(index);
-        let tie = retired.writer.tie();
         self.unsaved.owned();
-        self.resolve(tie, index)
+        Some(retired.writer.tie())
     }
 
     /// docs/spec/sync/reclaim.yaml, Owners
@@ -974,26 +971,33 @@ impl Chars {
     }
 
     /// docs/spec/sync/peers.yaml, Indexed
-    fn resolve(&mut self, tie: Tie, own: u32) -> Result<(), StorageError> {
-        let named = |element: &El| {
+    fn resolve(&mut self, ties: &FxHashMap<Tie, u32>) -> Result<(), StorageError> {
+        if ties.is_empty() {
+            return Ok(());
+        }
+        let index = |element: &El| {
             element
                 .author()
-                .is_some_and(|author| author.who() == Who::OWN)
-                && element.tie() == Some(tie)
+                .filter(|author| author.who() == Who::OWN)
+                .and_then(|_| element.tie())
+                .and_then(|tie| ties.get(&tie).copied())
         };
+        let named = |element: &El| index(element).is_some();
         let rename = |run: &Run| -> Run {
             run.iter()
-                .map(|element| match element.part() {
-                    Part::At(position, author, at) if named(element) => {
+                .map(|element| match (element.part(), index(element)) {
+                    (Part::At(position, author, at), Some(own)) => {
                         El::at(position, Author::new(Who::Index(own), author.minter()), at)
                     }
                     _ => element.clone(),
                 })
                 .collect()
         };
+        owners::owned(self.records.len());
         let pieces: Vec<(Handle, u32, Run, i64)> = self
             .view
             .pieces()
+            .inspect(|_| owners::owned(1))
             .filter_map(|piece| match self.view.key(piece) {
                 Some((run, off)) if run.iter().any(named) => {
                     Some((piece.first, piece.len, Run::clone(run), off))
@@ -1049,8 +1053,8 @@ impl Chars {
                 }
             }
         }
-        if tie == self.tie {
-            self.own = Some(own);
+        if let Some(own) = ties.get(&self.tie) {
+            self.own = Some(*own);
         }
         Ok(())
     }

@@ -2507,16 +2507,21 @@ fn ahead(model: &mut Model) -> bool {
     held
 }
 
-/// `bench-store twin retired`: a held text's follow of `n` records from `n` other writers while
-/// the device holds `n` retired writers it has not named, at `n` 100 and 1000: the retired writers
-/// the follow reads a record stay within 2x, for a delivery reads each retired writer once
-/// (docs/spec/fields/log.yaml, Follow; docs/spec/sync/peers.yaml, Indexed; principles.Cost).
+/// `bench-store twin retired`: a held text's follow of `2n` records, one from each of the `n`
+/// retired writers the device has not named, each of whom wrote one character it holds, and one
+/// from each of `n` other writers, at `n` 100 and 1000: the retired writers, pieces and records the
+/// naming reads a record stay within 2x, for a delivery reads each retired writer once and renames
+/// every piece and record in one pass (docs/spec/fields/log.yaml, Follow; docs/spec/sync/peers.yaml,
+/// Indexed; principles.Cost).
 fn retired() -> bool {
     let mut read = Vec::new();
     for n in [100_u64, 1000] {
         match followed_retired(n) {
             Ok(count) => {
-                println!("retired: n {n}: {count} retired writers read over {n} records");
+                println!(
+                    "retired: n {n}: {count} retired writers, pieces and records read over {} records",
+                    2 * n
+                );
                 read.push((n, count));
             }
             Err(error) => {
@@ -2560,10 +2565,15 @@ fn followed_retired(n: u64) -> Out<u64> {
     if unnamed != n {
         return Err(format!("{unnamed} retired writers unnamed, not {n}"));
     }
-    let records = (0..n)
+    let records = (0..2 * n)
         .map(|at| {
+            let writer = if at % 2 == 0 {
+                format!("twin retired {}", at / 2)
+            } else {
+                format!("twin other {at}")
+            };
             Ok(Landed {
-                writer: Writer::replica(&format!("twin other {at}")),
+                writer: Writer::replica(&writer),
                 index: u32::try_from(n + 1 + at).map_err(|error| error.to_string())?,
                 counter: i64::try_from(at + 1).map_err(|error| error.to_string())?,
                 edits: Vec::new(),
@@ -2586,6 +2596,12 @@ fn followed_retired(n: u64) -> Out<u64> {
         )
         .map_err(held)?;
     let read = storage::held::OWNED.load(std::sync::atomic::Ordering::Relaxed) - before;
+    let named = field.owners().unnamed_writers().count();
+    if named != 0 {
+        return Err(format!(
+            "{named} retired writers left unnamed by their records"
+        ));
+    }
     Ok(read)
 }
 
