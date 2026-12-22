@@ -117,6 +117,9 @@ struct Session {
     /// event that could key it, and the sends no such event preceded (docs/spec/fields/log.yaml,
     /// Unlanded).
     keyless: [u64; 4],
+    /// The queue walks of the drain and the most Origin reads one made (docs/spec/storage/layout.md,
+    /// `OriginLog`).
+    walked: (u64, u64),
     /// The stacks the deployment captured for its reads in the drain, which no check here names.
     sited: u64,
     /// The validators the deployment's functions built in the drain.
@@ -225,6 +228,7 @@ fn session(
     let operations = peer.driven.core.store_operations();
     let idled = peer.driven.core.store_idled();
     remote::PLACED.with_borrow_mut(|placed| placed.1 = 0);
+    let _unwalked = storage::Walked::take();
     let keyless = remote::KEYLESS.with_borrow(|keyless| {
         [
             keyless.entered,
@@ -256,6 +260,7 @@ fn session(
     let operations = peer.driven.core.store_operations() - operations;
     let idled = peer.driven.core.store_idled() - idled;
     let replaced = remote::PLACED.with_borrow(|placed| placed.1);
+    let walked = storage::Walked::take();
     let keyless = remote::KEYLESS.with_borrow(|after| {
         [
             after.entered - keyless[0],
@@ -317,6 +322,7 @@ fn session(
         idled,
         replaced,
         keyless,
+        walked,
         sited,
         built,
         pushes: pushed.len(),
@@ -340,6 +346,7 @@ fn report(kind: &str, session: &Session) {
         idled,
         replaced: _,
         keyless,
+        walked,
         pushes,
         phases,
         drained,
@@ -390,6 +397,10 @@ fn report(kind: &str, session: &Session) {
         keyless[3],
     );
     println!(
+        "  walks: {} queue walks, the most Origin reads one made {}",
+        walked.0, walked.1
+    );
+    println!(
         "  reconnect: {:.1} allocations, {:.0} bytes, {:.2} store operations, {:.1} deployment documents examined a write; {built} validators built; {sited} read stacks captured; {idled} idle folds; {pushes} pushes; drained in {} ms, plain Convex {}",
         per(work[0], writes),
         per(work[1], writes),
@@ -405,6 +416,25 @@ fn report(kind: &str, session: &Session) {
 
 /// The gates over a session of `kind` at `n` writes, `small`, and at `10n`, `large`, each failure
 /// pushed onto `red`.
+/// Gates the Origin reads one queue walk makes (docs/spec/storage/layout.md, `OriginLog`).
+fn walked(kind: &str, small: &Session, large: &Session, red: &mut Vec<String>) {
+    let pass = small.walked.1 <= 2 && large.walked.1 <= 2;
+    println!(
+        "gate {}",
+        serde_json::json!({
+            "gate": format!("outboxed {kind}: Origin reads a queue walk makes, a push's records and the runtimes"),
+            "n": small.writes, "m": large.writes, "at": small.walked.1, "atM": large.walked.1,
+            "bound": "<= 2", "pass": pass,
+        })
+    );
+    if !pass {
+        red.push(format!(
+            "{kind}: a queue walk read {} Origin records at {} writes",
+            large.walked.1, large.writes
+        ));
+    }
+}
+
 fn paired(kind: &str, small: &Session, large: &Session, red: &mut Vec<String>) {
     for (at, counter) in [
         "allocations",
@@ -432,6 +462,7 @@ fn paired(kind: &str, small: &Session, large: &Session, red: &mut Vec<String>) {
             ));
         }
     }
+    walked(kind, small, large, red);
     let counts = [
         (
             "read stacks the deployment captured in a drain no check names",

@@ -614,20 +614,24 @@ impl Txn<'_> {
         let Some(mutation_id) = self.push_after(from)? else {
             return Ok(None);
         };
+        #[cfg(feature = "counters")]
+        crate::Walked::enter();
         let reads = self.queued_reads(&mutation_id)?;
         let unfolded = self.held_unfolded(&reads)?;
         let frames = self.queued_frames(&mutation_id)?;
         let sealed = self.queued_sealed(&mutation_id)?;
-        push(self, &mutation_id)?
-            .map(|push| crate::types::QueuedPush {
-                push,
-                reads,
-                unfolded,
-                frames,
-                sealed,
-            })
-            .ok_or_else(missing_envelope)
-            .map(Some)
+        let push = push(self, &mutation_id)?;
+        #[cfg(feature = "counters")]
+        crate::Walked::leave();
+        push.map(|push| crate::types::QueuedPush {
+            push,
+            reads,
+            unfolded,
+            frames,
+            sealed,
+        })
+        .ok_or_else(missing_envelope)
+        .map(Some)
     }
 }
 

@@ -193,6 +193,8 @@ impl Keys<'_> {
         kind: i64,
         record_key: &[u8],
     ) -> Result<Option<OriginRecord>, StorageError> {
+        #[cfg(feature = "counters")]
+        crate::Walked::read();
         let key = self.origin_key(generation, identity, kind, record_key)?;
         self.decoded(key, |bytes| {
             record_decode(identity.to_owned(), kind, record_key.to_vec(), bytes)
@@ -247,6 +249,8 @@ impl Keys<'_> {
         (identity, kind, record_key): (&str, i64, &[u8]),
         decode: &mut dyn FnMut(&[u8]) -> Result<T, StorageError>,
     ) -> Result<Option<T>, StorageError> {
+        #[cfg(feature = "counters")]
+        crate::Walked::read();
         let key = self.origin_key(generation, identity, kind, record_key)?;
         let payload = |bytes: &[u8], decode: &mut dyn FnMut(&[u8]) -> Result<T, StorageError>| {
             let mut values = Values::new(bytes);
@@ -298,6 +302,8 @@ impl Keys<'_> {
         record_key: &[u8],
         visit: &mut dyn FnMut(&[u8]) -> Result<(), StorageError>,
     ) -> Result<bool, StorageError> {
+        #[cfg(feature = "counters")]
+        crate::Walked::read();
         let key = self.origin_key(self.generation, identity, kind, record_key);
         let mut visited = Ok(false);
         self.read_with(key?, &mut |bytes| {

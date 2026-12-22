@@ -92,6 +92,55 @@ pub static VECTORED: [std::sync::atomic::AtomicU64; 2] = [
 #[cfg(feature = "counters")]
 pub static DECODED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 #[cfg(feature = "counters")]
+thread_local! {
+    /// docs/spec/storage/layout.md, `OriginLog`
+    pub static WALKED: std::cell::RefCell<Walked> = const {
+        std::cell::RefCell::new(Walked { walks: 0, most: 0, open: None })
+    };
+}
+
+/// docs/spec/storage/layout.md, `OriginLog`
+#[cfg(feature = "counters")]
+pub struct Walked {
+    pub walks: u64,
+    pub most: u64,
+    open: Option<u64>,
+}
+
+#[cfg(feature = "counters")]
+impl Walked {
+    pub(crate) fn read() {
+        WALKED.with_borrow_mut(|walked| {
+            if let Some(reads) = walked.open.as_mut() {
+                *reads += 1;
+            }
+        });
+    }
+
+    pub(crate) fn enter() {
+        WALKED.with_borrow_mut(|walked| walked.open = Some(0));
+    }
+
+    pub(crate) fn leave() {
+        WALKED.with_borrow_mut(|walked| {
+            if let Some(reads) = walked.open.take() {
+                walked.walks += 1;
+                walked.most = walked.most.max(reads);
+            }
+        });
+    }
+
+    #[must_use]
+    pub fn take() -> (u64, u64) {
+        WALKED.with_borrow_mut(|walked| {
+            let taken = (walked.walks, walked.most);
+            walked.walks = 0;
+            walked.most = 0;
+            taken
+        })
+    }
+}
+#[cfg(feature = "counters")]
 pub static COMMITS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 /// docs/spec/search/cost.yaml, Write
 #[cfg(feature = "counters")]
