@@ -41,8 +41,19 @@ const PINS: u32 = 45;
 /// The gate of each press's push's reads in its transaction (docs/spec/fields/log.yaml, Snapshot).
 const PUSHED: &str =
     "pushed: a press's push reads no keyring, entry or mints row in its transaction";
+/// The gate of each press's push's receipts (docs/spec/mutations/admission.yaml, Resend, Retired).
+const RECEIPTED: &str = "receipted: a press's push reads and writes no receipts row, its receipt held \
+                         on its writer's admission row";
 /// The first of a press's view watches, each press's ten past the last's.
 const VIEW: u32 = 50;
+
+/// What one device's presses found: its failures, its pushes' reads past the stale snapshot, and
+/// its pushes' receipts rows.
+struct Pressed {
+    failures: Vec<String>,
+    past: Vec<String>,
+    paged: Vec<String>,
+}
 
 /// When a press's page opens: at once, as the app opens it, or once the deployment answered the
 /// push, as the telemetry shows a page opening up to 2 s after its press.
@@ -214,7 +225,7 @@ fn pressed(
     dir: &Path,
     kind: &str,
     device: Device,
-) -> Result<(Vec<String>, Vec<String>), String> {
+) -> Result<Pressed, String> {
     let label = format!("{kind} {}", device.name());
     let (mut world, at, space) = world(
         pack,
@@ -346,6 +357,7 @@ fn pressed(
     }
     world.settle()?;
     let mut past = Vec::new();
+    let mut paged = Vec::new();
     let counted = |tabled: &serde_json::Value, table: &str| tabled[table].as_u64().unwrap_or(0);
     for (press, push) in world
         .socket
@@ -362,6 +374,22 @@ fn pressed(
             counted(read, "mints"),
         );
         let shares = counted(&push["tabled"]["written"], "mints");
+        let (receipts, filed) = (
+            counted(read, "receipts"),
+            counted(&push["tabled"]["written"], "receipts"),
+        );
+        println!(
+            "created {label} push {}: read receipts {receipts}, wrote receipts {filed}",
+            press + 1
+        );
+        if receipts + filed > 0 {
+            paged.push(format!(
+                "{label} push {}: read {receipts} and wrote {filed} receipts rows where its \
+                 acknowledged receipt and its own live on its writer's admission row \
+                 (docs/spec/mutations/admission.yaml, Resend, Retired)",
+                press + 1
+            ));
+        }
         println!(
             "created {label} push {}: read keyrings {keyrings}, entries {entries}, mints {mints} \
              in its transaction, writing {shares} mints row(s)",
@@ -377,7 +405,11 @@ fn pressed(
             ));
         }
     }
-    Ok((failures, past))
+    Ok(Pressed {
+        failures,
+        past,
+        paged,
+    })
 }
 
 pub(in crate::scale) fn run(args: &[String]) -> ExitCode {
@@ -391,12 +423,18 @@ pub(in crate::scale) fn run(args: &[String]) -> ExitCode {
     );
     let mut failures = Vec::new();
     let mut read = Vec::new();
+    let mut receipted = Vec::new();
     for device in [Device::First, Device::Second] {
         for kind in ["shared", "private"] {
             match pressed(pack, program, &dir, kind, device) {
-                Ok((mut found, mut past)) => {
+                Ok(Pressed {
+                    failures: mut found,
+                    mut past,
+                    mut paged,
+                }) => {
                     failures.append(&mut found);
                     read.append(&mut past);
+                    receipted.append(&mut paged);
                 }
                 Err(error) => failures.push(format!("{kind} {}: {error}", device.name())),
             }
@@ -407,7 +445,12 @@ pub(in crate::scale) fn run(args: &[String]) -> ExitCode {
         "gate {}",
         serde_json::json!({ "gate": PUSHED, "pass": read.is_empty() })
     );
+    println!(
+        "gate {}",
+        serde_json::json!({ "gate": RECEIPTED, "pass": receipted.is_empty() })
+    );
     failures.append(&mut read);
+    failures.append(&mut receipted);
     for failure in &failures {
         eprintln!("RED {failure}");
     }
