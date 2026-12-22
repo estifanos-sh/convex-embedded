@@ -13,6 +13,15 @@ pub struct Now {
     pub mono_ms: f64,
 }
 
+impl From<value::Time> for Now {
+    fn from(time: value::Time) -> Self {
+        Self {
+            wall_ms: time.wall_ms(),
+            mono_ms: time.mono_ms(),
+        }
+    }
+}
+
 /// docs/spec/runtime/engine.yaml, Clock, Port
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Kind {

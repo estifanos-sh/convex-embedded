@@ -3,7 +3,6 @@
 use crate::Error;
 use crate::cipher::Cipher;
 use crate::maintenance::Stage;
-use crate::manifest::Manifest;
 use crate::merge::{Member, Merge};
 use crate::range::Ranges;
 use crate::segment::{Builder, Lane, Near, Segment};
@@ -214,14 +213,7 @@ impl Engine {
             .ok_or_else(|| Error::corrupt("merge", "its run left the manifest"))?;
         let run = at..at + members.len();
         ids.splice(run.clone(), std::iter::once(segment.id));
-        let next = Manifest {
-            version: state.manifest.version + 1,
-            store: state.manifest.store,
-            generation: state.manifest.generation,
-            first: state.manifest.first,
-            frozen: state.manifest.frozen,
-            segments: ids,
-        };
+        let next = state.manifest.segmented(ids);
         state.slots.publish(&next, cipher)?;
         state.manifest = next;
         let mut segments = state.segments.to_vec();
@@ -245,14 +237,7 @@ impl Engine {
             .position(|id| *id == members[0].id)
             .ok_or_else(|| Error::corrupt("clear", "its run left the manifest"))?;
         ids.insert(at, segment.id);
-        let next = Manifest {
-            version: state.manifest.version + 1,
-            store: state.manifest.store,
-            generation: state.manifest.generation,
-            first: state.manifest.first,
-            frozen: state.manifest.frozen,
-            segments: ids,
-        };
+        let next = state.manifest.segmented(ids);
         state.slots.publish(&next, cipher)?;
         state.manifest = next;
         let mut segments = state.segments.to_vec();

@@ -1732,14 +1732,7 @@ impl Keys {
     /// docs/spec/sync/keys.yaml, Split
     fn repart(&mut self, held: Vec<KeyringSplit>) {
         for KeyringSplit { root, apart } in held {
-            let ring = match self.roots.get(&root) {
-                Some(name) => self
-                    .audiences
-                    .get_mut(name)
-                    .and_then(|audience| audience.chained(&root))
-                    .map(|audience| &mut audience.ring),
-                None => self.rings.get_mut(&root),
-            };
+            let ring = self.proposing(&root);
             match ring.filter(|ring| ring.active() && !ring.entries.is_empty()) {
                 Some(ring) => {
                     ring.condition = Condition::Split {

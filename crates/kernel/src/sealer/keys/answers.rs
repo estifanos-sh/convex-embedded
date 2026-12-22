@@ -212,7 +212,7 @@ impl Keys {
     }
 
     /// docs/spec/sync/keys.yaml, Ordered
-    fn proposing(&mut self, root: &Digest) -> Option<&mut Ring> {
+    pub(super) fn proposing(&mut self, root: &Digest) -> Option<&mut Ring> {
         match self.roots.get(root) {
             Some(name) => self
                 .audiences

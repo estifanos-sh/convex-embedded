@@ -15,8 +15,8 @@ use crate::keyspace::fields::{FieldPlace, Place};
 use crate::push::HeldRow;
 use crate::store::codec::push_seq;
 use crate::types::{
-    CommitChanges, CommitOptions, CommitResult, CommitSource, DeleteIn, FieldWrite, MergeFieldDef,
-    OriginKind, Rejection, RetainedRevision, RowKey, WriteBatch,
+    CommitResult, DeleteIn, FieldWrite, MergeFieldDef, OriginKind, Rejection, RetainedRevision,
+    RowKey, WriteBatch,
 };
 
 /// docs/spec/sync/peers.yaml, Ranked
@@ -967,17 +967,7 @@ impl Txn<'_> {
             else {
                 continue;
             };
-            committed.push(self.commit(
-                &mut WriteBatch {
-                    doc_writes: vec![write],
-                    ..WriteBatch::default()
-                },
-                &CommitOptions {
-                    source: CommitSource::Remote,
-                    changes: CommitChanges::Rows,
-                    ..CommitOptions::default()
-                },
-            )?);
+            committed.push(self.commit_rendered(write)?);
         }
         self.held_filed(names, &before, &filed, &rendered)?;
         self.store().held.lock().put_out(answered.keys());

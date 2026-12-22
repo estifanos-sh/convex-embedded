@@ -21,8 +21,7 @@ use crate::fields::{
 use crate::keyspace::Keys;
 use crate::keyspace::fields::{FieldPlace, Place};
 use crate::types::{
-    CommitChanges, CommitOptions, CommitResult, CommitSource, FieldWrite, RemoteMember,
-    RetainedRevision, RowKey, SettledRows, WriteBatch,
+    CommitResult, FieldWrite, RemoteMember, RetainedRevision, RowKey, SettledRows, WriteBatch,
 };
 
 #[derive(Default)]
@@ -4109,17 +4108,7 @@ impl Txn<'_> {
         let Some(write) = patched else {
             return Ok(committed);
         };
-        committed.push(self.commit(
-            &mut WriteBatch {
-                doc_writes: vec![write],
-                ..WriteBatch::default()
-            },
-            &CommitOptions {
-                source: CommitSource::Remote,
-                changes: CommitChanges::Rows,
-                ..CommitOptions::default()
-            },
-        )?);
+        committed.push(self.commit_rendered(write)?);
         Ok(committed)
     }
 

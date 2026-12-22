@@ -230,6 +230,22 @@ impl Directory {
     }
 
     /// docs/spec/sync/remote.yaml, Listed
+    fn keyed(row: &Value) -> Option<(&value::Object, [u8; 32], Option<String>)> {
+        let Value::Object(row) = row else {
+            return None;
+        };
+        let Value::String(key) = row.get("key")? else {
+            return None;
+        };
+        let relay = match row.get("relay") {
+            None => None,
+            Some(Value::String(relay)) => Some(relay.clone()),
+            Some(_) => return None,
+        };
+        Some((row, Hex::array::<32>(key)?, relay))
+    }
+
+    /// docs/spec/sync/remote.yaml, Listed
     fn homes(result: Option<&FunctionResult>) -> Option<Vec<([u8; 32], Option<String>)>> {
         let Some(FunctionResult::Value(answer)) = result else {
             return None;
@@ -241,20 +257,7 @@ impl Directory {
             return None;
         };
         rows.iter()
-            .map(|row| {
-                let Value::Object(row) = row else {
-                    return None;
-                };
-                let Value::String(key) = row.get("key")? else {
-                    return None;
-                };
-                let relay = match row.get("relay") {
-                    None => None,
-                    Some(Value::String(relay)) => Some(relay.clone()),
-                    Some(_) => return None,
-                };
-                Some((Hex::array::<32>(key)?, relay))
-            })
+            .map(|row| Self::keyed(row).map(|(_, key, relay)| (key, relay)))
             .collect()
     }
 
@@ -300,22 +303,12 @@ impl Directory {
         let members = rows
             .iter()
             .map(|row| {
-                let Value::Object(row) = row else {
-                    return None;
-                };
-                let Value::String(key) = row.get("key")? else {
-                    return None;
-                };
-                let relay = match row.get("relay") {
-                    None => None,
-                    Some(Value::String(relay)) => Some(relay.clone()),
-                    Some(_) => return None,
-                };
+                let (row, key, relay) = Self::keyed(row)?;
                 let Value::Int64(index) = row.get("index")? else {
                     return None;
                 };
                 let index = u32::try_from(*index).ok()?;
-                Some((Hex::array::<32>(key)?, Member { relay, index }))
+                Some((key, Member { relay, index }))
             })
             .collect::<Option<Vec<_>>>()?;
         let Value::Array(relays) = answer.get("relays")? else {

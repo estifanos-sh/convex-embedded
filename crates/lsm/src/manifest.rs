@@ -101,6 +101,15 @@ impl Slots {
 }
 
 impl Manifest {
+    /// docs/spec/storage/lsm.yaml, Manifest; docs/spec/storage/segments.md, Clear
+    pub(crate) fn segmented(&self, segments: Vec<u64>) -> Self {
+        Self {
+            version: self.version + 1,
+            segments,
+            ..*self
+        }
+    }
+
     fn data(slot: u64, length: [u8; 4]) -> Data {
         Data::new(Kind::Manifest, &[0; 16], &[&slot.to_le_bytes(), &length])
     }

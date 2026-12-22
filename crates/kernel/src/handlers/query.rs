@@ -1463,6 +1463,17 @@ impl Session<'_, '_> {
     }
 
     /// docs/spec/runtime/dispatch.yaml, Systems
+    fn system_taken(stream: &Stream, written: Written, read: &mut SystemRead) -> bool {
+        if Self::system_beyond(stream, &written.document) {
+            return true;
+        }
+        if Self::system_admits(stream, &written.document) {
+            read.ahead.push_back(written);
+        }
+        false
+    }
+
+    /// docs/spec/runtime/dispatch.yaml, Systems
     fn system_beyond(stream: &Stream, document: &Object) -> bool {
         let (_, Some((edge, inclusive))) = ends(stream) else {
             return false;
@@ -1544,12 +1555,9 @@ impl Session<'_, '_> {
                         let Some(written) = Written::decode(file_row(&file)) else {
                             continue;
                         };
-                        if Self::system_beyond(stream, &written.document) {
+                        if Self::system_taken(stream, written, read) {
                             beyond = true;
                             break;
-                        }
-                        if Self::system_admits(stream, &written.document) {
-                            read.ahead.push_back(written);
                         }
                     }
                 }
@@ -1560,12 +1568,9 @@ impl Session<'_, '_> {
                         let Some(written) = Written::decode(self.job_row(&job)) else {
                             continue;
                         };
-                        if Self::system_beyond(stream, &written.document) {
+                        if Self::system_taken(stream, written, read) {
                             beyond = true;
                             break;
-                        }
-                        if Self::system_admits(stream, &written.document) {
-                            read.ahead.push_back(written);
                         }
                     }
                 }

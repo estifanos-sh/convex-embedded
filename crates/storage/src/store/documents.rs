@@ -791,6 +791,24 @@ impl Txn<'_> {
         })
     }
 
+    /// docs/spec/fields/log.yaml, Render
+    pub(super) fn commit_rendered(
+        &self,
+        write: DocWrite<'_>,
+    ) -> Result<CommitResult, StorageError> {
+        self.commit(
+            &mut WriteBatch {
+                doc_writes: vec![write],
+                ..WriteBatch::default()
+            },
+            &CommitOptions {
+                source: CommitSource::Remote,
+                changes: CommitChanges::Rows,
+                ..CommitOptions::default()
+            },
+        )
+    }
+
     pub(super) fn commit(
         &self,
         batch: &mut WriteBatch,

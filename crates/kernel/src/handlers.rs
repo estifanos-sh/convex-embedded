@@ -651,10 +651,7 @@ pub(crate) fn trial(
     }
     #[cfg(feature = "counters")]
     let _phase = storage::Phase::enter("engine trial");
-    let now = Now {
-        wall_ms: now.wall_ms(),
-        mono_ms: now.mono_ms(),
-    };
+    let now = Now::from(now);
     runtime::Engine::open(pack, now, [0; 16]).map_err(|error| definition(&error.to_string()))?;
     Ok(Some(digest))
 }
@@ -1418,10 +1415,7 @@ impl Handlers {
             ..
         } = self;
         names.keep();
-        let engine = script.open(Now {
-            wall_ms: cx.now.wall_ms(),
-            mono_ms: cx.now.mono_ms(),
-        })?;
+        let engine = script.open(Now::from(cx.now))?;
         let mut env = Env {
             store: cx.store,
             registry,
@@ -2328,10 +2322,7 @@ impl Handlers {
             ..
         } = self;
         names.keep();
-        let now = Now {
-            wall_ms: cx.now.wall_ms(),
-            mono_ms: cx.now.mono_ms(),
-        };
+        let now = Now::from(cx.now);
         let engine = script.open(now)?;
         let mut env = Env {
             store: cx.store,
