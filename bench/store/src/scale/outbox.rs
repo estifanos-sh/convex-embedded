@@ -1425,6 +1425,27 @@ fn renamed(n: usize) -> Result<bool, String> {
         wrong,
         wrong,
     );
+    let (bases, bases_m) = (100 * n, 1_000 * n);
+    let ((laid, opened), (laid_m, opened_m)) = (
+        crate::probe::named(bases).map_err(fail)?,
+        crate::probe::named(bases_m).map_err(fail)?,
+    );
+    let name = "outbox a frame of bases before the one call they stand under";
+    pass &= super::flat(
+        "F22",
+        &format!("{name}: records looked at a base to name it as it is laid"),
+        "records",
+        bases as u64,
+        laid / bases as u64,
+        laid_m / bases_m as u64,
+    ) & super::flat(
+        "F22",
+        &format!("{name}: records looked at a base to name it as the outbox opens"),
+        "records",
+        bases as u64,
+        opened / bases as u64,
+        opened_m / bases_m as u64,
+    );
     let (live, read) = crate::probe::backlogged(100 * n).map_err(fail)?;
     let (live_m, read_m) = crate::probe::backlogged(1_000 * n).map_err(fail)?;
     let name = "outbox a compaction's start over a backlog of dead bases";

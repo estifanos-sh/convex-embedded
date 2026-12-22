@@ -30,7 +30,7 @@ use crate::push::Image;
 use crate::types::SealedImage;
 
 /// docs/spec/storage/outbox.md, Version
-const VERSION: u8 = 22;
+const VERSION: u8 = 23;
 /// docs/spec/storage/outbox.md, Records
 const SETTLED: u8 = 3;
 const SETTLED_TEXT: usize = "{\"settled\":[]}".len();
@@ -266,7 +266,13 @@ pub enum Frame {
         pairs: Vec<(String, String)>,
     },
     /// docs/spec/storage/outbox.md, Base
-    Based(Vec<u8>),
+    Based {
+        identity: String,
+        /// Where its partition starts in its body, the base's own once the frame's next call is
+        /// of another partition or there is none.
+        named: usize,
+        body: Vec<u8>,
+    },
     /// docs/spec/storage/outbox.md, Kept
     Item(Vec<u8>),
 }
@@ -355,14 +361,14 @@ impl Frame {
     pub(crate) const fn joined(&self) -> usize {
         match self {
             Self::Bound { pairs, .. } => pairs.len(),
-            Self::Settled(_) | Self::Call { .. } | Self::Based(_) | Self::Item(_) => 0,
+            Self::Settled(_) | Self::Call { .. } | Self::Based { .. } | Self::Item(_) => 0,
         }
     }
 
     pub(crate) fn unjoin(&mut self, joined: usize) {
         match self {
             Self::Bound { pairs, .. } => pairs.truncate(joined),
-            Self::Settled(_) | Self::Call { .. } | Self::Based(_) | Self::Item(_) => {}
+            Self::Settled(_) | Self::Call { .. } | Self::Based { .. } | Self::Item(_) => {}
         }
     }
 
@@ -436,24 +442,58 @@ impl Frame {
 
     /// docs/spec/storage/outbox.md, Base
     pub fn based(identity: &str, table: &str, key: &str, value: &Value) -> Self {
-        Self::Based(based(identity, table, key, value))
+        let (body, named) = based(identity, table, key, value);
+        Self::Based {
+            identity: identity.to_owned(),
+            named,
+            body,
+        }
     }
 }
 
 /// docs/spec/storage/outbox.md, Base
-fn based(identity: &str, table: &str, key: &str, value: &Value) -> Vec<u8> {
+fn based(identity: &str, table: &str, key: &str, value: &Value) -> (Vec<u8>, usize) {
     let write = |out: &mut value::Writer| {
-        out.str(identity);
         out.str(table);
         out.id(key);
         value.write(out);
     };
     let mut measured = value::Writer::measure();
     write(&mut measured);
+    let named = measured.size();
+    measured.u64(1);
+    measured.str(identity);
     let mut out = value::Writer::with_capacity(measured.size());
     write(&mut out);
-    out.finish()
+    out.u64(1);
+    out.str(identity);
+    (out.finish(), named)
 }
+
+/// docs/spec/storage/outbox.md, Base: the partition a base names after its fields, `None` where it
+/// is the partition of the call after it in its frame.
+fn partition<'a>(input: &mut value::Reader<'a>) -> Result<Option<&'a str>, value::Refusal> {
+    Ok(match input.tag(2)? {
+        0 => None,
+        _ => Some(input.text()?),
+    })
+}
+
+/// docs/spec/storage/outbox.md, Base: a base named by the call after it in its frame.
+const UNNAMED: [u8; 1] = [0];
+
+/// docs/spec/storage/outbox.md, Base
+#[cfg(feature = "counters")]
+pub static NAMING: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// docs/spec/storage/outbox.md, Base
+#[cfg(feature = "counters")]
+fn naming() {
+    NAMING.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+}
+
+#[cfg(not(feature = "counters"))]
+const fn naming() {}
 
 /// docs/spec/storage/outbox.md, Base
 struct Based {
@@ -465,31 +505,38 @@ struct Based {
 
 impl Based {
     /// docs/spec/storage/outbox.md, Base
-    fn head(body: &[u8]) -> Result<(&str, &str, String), StorageError> {
+    fn head(body: &[u8]) -> Result<(Option<&str>, &str, String), StorageError> {
         let mut input = value::Reader::new(body);
-        let identity = input.text().map_err(|_| unbased())?;
-        let table = input.text().map_err(|_| unbased())?;
-        let key = input.id().map_err(|_| unbased())?;
-        Ok((identity, table, key))
+        let mut read = || -> Result<_, value::Refusal> {
+            let table = input.text()?;
+            let key = input.id()?;
+            Value::skip(&mut input)?;
+            let identity = partition(&mut input)?;
+            input.finish()?;
+            Ok((identity, table, key))
+        };
+        read().map_err(|_| unbased())
     }
 
-    fn decode(body: &[u8]) -> Result<Self, StorageError> {
+    /// The base `body` lays, of `identity`'s partition wherever it names none.
+    fn decode(body: &[u8], identity: &str) -> Result<Self, StorageError> {
         let mut input = value::Reader::new(body);
         let mut read = || -> Result<Self, value::Refusal> {
-            let base = Self {
-                identity: input.str()?,
-                table: input.str()?,
-                key: input.id()?,
-                value: Value::read(&mut input)?,
-            };
+            let (table, key, value) = (input.str()?, input.id()?, Value::read(&mut input)?);
+            let identity = partition(&mut input)?.unwrap_or(identity).to_owned();
             input.finish()?;
-            Ok(base)
+            Ok(Self {
+                identity,
+                table,
+                key,
+                value,
+            })
         };
         read().map_err(|_| unbased())
     }
 
     fn body(&self) -> Vec<u8> {
-        based(&self.identity, &self.table, &self.key, &self.value)
+        based(&self.identity, &self.table, &self.key, &self.value).0
     }
 }
 
@@ -498,6 +545,44 @@ impl Based {
 #[inline(never)]
 fn unbased() -> StorageError {
     unreadable("a coded base is not its partition, table, key and fields")
+}
+
+/// docs/spec/storage/outbox.md, Coded: a mutation id its device minted, 32 lowercase hex digits,
+/// as its 16 bytes.
+fn minted(id: &str) -> Option<[u8; 16]> {
+    let digit = |byte: u8| match byte {
+        b'0'..=b'9' => Some(byte - b'0'),
+        b'a'..=b'f' => Some(byte - b'a' + 10),
+        _ => None,
+    };
+    let (pairs, []) = id.as_bytes().as_chunks::<2>() else {
+        return None;
+    };
+    let pairs: &[[u8; 2]; 16] = pairs.try_into().ok()?;
+    let mut bytes = [0; 16];
+    for (byte, &[high, low]) in bytes.iter_mut().zip(pairs) {
+        *byte = (digit(high)? << 4) | digit(low)?;
+    }
+    Some(bytes)
+}
+
+/// docs/spec/storage/outbox.md, Coded
+fn id_write(out: &mut value::Writer, id: &str) {
+    if let Some(bytes) = minted(id) {
+        out.u64(1);
+        out.raw(&bytes);
+    } else {
+        out.u64(0);
+        out.str(id);
+    }
+}
+
+/// docs/spec/storage/outbox.md, Coded
+fn id_read(input: &mut value::Reader<'_>) -> Result<String, value::Refusal> {
+    Ok(match input.tag(2)? {
+        0 => input.str()?,
+        _ => value::Hex::encode(&input.array::<16>()?),
+    })
 }
 
 /// docs/spec/storage/outbox.md, Coded, Args
@@ -511,7 +596,7 @@ fn coded(
     (allocated, outcome): (&Allocated, &Outcome),
 ) -> Vec<u8> {
     let write = |out: &mut value::Writer| {
-        out.str(id);
+        id_write(out, id);
         out.str(identity);
         out.str(path);
         args.write(out);
@@ -759,9 +844,9 @@ struct Called {
 
 impl Called {
     /// docs/spec/storage/outbox.md, Coded
-    fn head(body: &[u8]) -> Result<(&str, &str), StorageError> {
+    fn head(body: &[u8]) -> Result<(String, &str), StorageError> {
         let mut input = value::Reader::new(body);
-        let id = input.text().map_err(|_| uncoded())?;
+        let id = id_read(&mut input).map_err(|_| uncoded())?;
         let identity = input.text().map_err(|_| uncoded())?;
         Ok((id, identity))
     }
@@ -791,7 +876,7 @@ impl Called {
     }
 
     fn read(input: &mut value::Reader<'_>) -> Result<Self, value::Refusal> {
-        let (id, identity, path) = (input.str()?, input.str()?, input.str()?);
+        let (id, identity, path) = (id_read(input)?, input.str()?, input.str()?);
         let args = Value::read(input)?;
         let inserts = (0..input.count()?)
             .map(|_| Ok((input.str()?, input.id()?)))
@@ -980,7 +1065,7 @@ enum Record<'a> {
     Plain(Plain<'a>),
     /// docs/spec/storage/outbox.md, Coded
     Coded {
-        id: &'a str,
+        id: String,
         identity: &'a str,
         body: &'a [u8],
     },
@@ -1002,7 +1087,8 @@ enum Record<'a> {
 
 /// docs/spec/storage/outbox.md, Records, Incompatible
 fn records(payload: &[u8]) -> Result<Vec<(Record<'_>, usize, usize)>, StorageError> {
-    let mut out = Vec::new();
+    let mut out: Vec<(Record<'_>, usize, usize)> = Vec::new();
+    let mut unnamed: Vec<usize> = Vec::new();
     let mut at = 0;
     while at < payload.len() {
         let Some(&[kind, a, b, c, d]) = payload.get(at..at + RECORD) else {
@@ -1024,12 +1110,28 @@ fn records(payload: &[u8]) -> Result<Vec<(Record<'_>, usize, usize)>, StorageErr
             }
             CODED => {
                 let (id, identity) = Called::head(body)?;
+                // docs/spec/storage/outbox.md, Base
+                for base in std::mem::take(&mut unnamed) {
+                    naming();
+                    if let Some((
+                        Record::Based {
+                            identity: named, ..
+                        },
+                        ..,
+                    )) = out.get_mut(base)
+                    {
+                        *named = identity;
+                    }
+                }
                 Record::Coded { id, identity, body }
             }
             BASED => {
                 let (identity, table, key) = Based::head(body)?;
+                if identity.is_none() {
+                    unnamed.push(out.len());
+                }
                 Record::Based {
-                    identity,
+                    identity: identity.unwrap_or_default(),
                     table,
                     key,
                 }
@@ -1056,6 +1158,9 @@ fn records(payload: &[u8]) -> Result<Vec<(Record<'_>, usize, usize)>, StorageErr
             _ => return Err(unreadable("a record of a kind this version does not hold")),
         };
         out.push((record, from, size));
+    }
+    if !unnamed.is_empty() {
+        return Err(unbased());
     }
     Ok(out)
 }
@@ -2554,7 +2659,7 @@ impl Index {
                 self.take(plain, spot);
                 Ok(())
             }
-            Record::Coded { id, identity, body } => self.take_coded(id, identity, body, spot),
+            Record::Coded { id, identity, body } => self.take_coded(&id, identity, body, spot),
             Record::Based {
                 identity,
                 table,
@@ -2591,8 +2696,8 @@ impl Index {
     fn taken(&mut self, taken: Taken<'_>, spot: Spot) -> Result<(), StorageError> {
         match taken {
             Taken::Call { id, identity, body } => self.take_coded(id, identity, body, spot),
-            Taken::Based(body) => {
-                let (identity, table, key) = Based::head(body)?;
+            Taken::Based(identity, body) => {
+                let (_, table, key) = Based::head(body)?;
                 self.take_based((identity.to_owned(), table.to_owned(), key), spot);
                 Ok(())
             }
@@ -2970,7 +3075,7 @@ fn entered(
 fn know(known: &mut FxHashSet<String>, record: &Record<'_>) {
     match record {
         Record::Coded { id, .. } => {
-            known.insert((*id).to_owned());
+            known.insert(id.clone());
         }
         Record::Plain(Plain::Settled(ids)) => {
             known.extend(ids.iter().cloned());
@@ -4184,9 +4289,11 @@ impl Outbox {
     ) -> Result<(Row, Vec<u8>), StorageError> {
         let stood = rows.stood.get(base).ok_or_else(unbased)?;
         let mut body = Self::read_at(source, stood.spot)?;
-        if let Some(bound) = bound.get(&stood.row.0) {
-            let mut based = Based::decode(&body)?;
-            if renamed(&mut based.value, bound) {
+        let bound = bound.get(&stood.row.0);
+        let unnamed = Based::head(&body)?.0.is_none();
+        if unnamed || bound.is_some() {
+            let mut based = Based::decode(&body, &stood.row.0)?;
+            if bound.is_some_and(|bound| renamed(&mut based.value, bound)) || unnamed {
                 body = based.body();
             }
         }
@@ -4209,7 +4316,7 @@ impl Outbox {
         else {
             return Ok(None);
         };
-        match Based::decode(&Self::read_at(source, stood.spot)?)?.value {
+        match Based::decode(&Self::read_at(source, stood.spot)?, &stood.row.0)?.value {
             Value::Object(fields) => Ok(Some(fields)),
             _ => Err(unbased()),
         }
@@ -4901,7 +5008,7 @@ impl Outbox {
         records: Vec<(usize, usize, Taken<'a>)>,
     ) -> Result<Staged<'a>, StorageError> {
         let mut staged = Staged::new(frames.len() + 2, pieces, records);
-        let mut at = 0;
+        let (mut at, mut call) = (0, 0);
         while let Some(frame) = frames.get(at) {
             at += 1;
             match frame {
@@ -4909,9 +5016,30 @@ impl Outbox {
                     staged.begin(CODED, Taken::Call { id, identity, body })?;
                     staged.piece(Piece::Bytes(body));
                 }
-                Frame::Based(body) => {
-                    staged.begin(BASED, Taken::Based(body))?;
-                    staged.piece(Piece::Bytes(body));
+                Frame::Based {
+                    identity,
+                    named,
+                    body,
+                } => {
+                    while frames
+                        .get(call)
+                        .is_some_and(|frame| call < at || !matches!(frame, Frame::Call { .. }))
+                    {
+                        naming();
+                        call += 1;
+                    }
+                    let next = match frames.get(call) {
+                        Some(Frame::Call { identity, .. }) => Some(identity),
+                        _ => None,
+                    };
+                    if next == Some(identity) {
+                        staged.begin(BASED, Taken::Based(identity, body))?;
+                        staged.piece(Piece::Bytes(&body[..*named]));
+                        staged.piece(Piece::Bytes(&UNNAMED));
+                    } else {
+                        staged.begin(BASED, Taken::Based(identity, body))?;
+                        staged.piece(Piece::Bytes(body));
+                    }
                 }
                 Frame::Item(body) => {
                     staged.begin(ITEM, Taken::Item(body))?;
@@ -6530,7 +6658,7 @@ impl Anatomy {
             left = rest;
         };
         let parts = &mut self.parts;
-        input.str()?;
+        id_read(&mut input)?;
         took(parts, "id", &input);
         input.str()?;
         took(parts, "identity", &input);
@@ -6834,7 +6962,7 @@ enum Taken<'a> {
         identity: &'a str,
         body: &'a [u8],
     },
-    Based(&'a [u8]),
+    Based(&'a str, &'a [u8]),
     Settled(&'a [Frame]),
     Bound(&'a str, &'a [(String, String)]),
     Store([u8; 16]),

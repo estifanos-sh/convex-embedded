@@ -117,7 +117,7 @@ store leaves them.
 
 ## Version
 
-This version writes and reads format 22 alone (the formats of betas before it are not read: Frozen): big-endian
+This version writes and reads format 23 alone (the formats of betas before it are not read: Frozen): big-endian
 integers, checksums the low 32 bits of XXH64 seed 0. A file of calls is an 88-byte header at byte 0,
 the same header again at byte 16384, zeros between, then frames from byte 16472; a kept file is
 frames alone, read through the kept index of a file of calls (Shelved). The copy is what orders the
@@ -127,7 +127,7 @@ the flash or of a 16 KiB kernel's cache holds both.
 | Bytes | Header field                                                                                                          |
 | ----- | --------------------------------------------------------------------------------------------------------------------- |
 | 0–7   | `CEOUTBOX`                                                                                                            |
-| 8     | the format, `0x16`                                                                                                    |
+| 8     | the format, `0x17`                                                                                                    |
 | 9     | `0x01` when the other file of calls is left (Left), `0x00` otherwise                                                  |
 | 10    | `0x01` when the outbox was shut (closed with its last sync landed), `0x00` otherwise                                  |
 | 11    | zero                                                                                                                  |
@@ -142,11 +142,11 @@ the flash or of a 16 KiB kernel's cache holds both.
 
 Each payload is sealed (Frame), so no two lays of one epoch mix and the region's checksum confirms
 no guess of a payload without the key. A header copy is valid when its magic and the checksum of
-its bytes 0–31 hold, and holds when it is valid and its byte 8 is `0x16` and its tag holds. A file
-of calls is of another format when a copy of its header is valid and its byte 8 is not `0x16`,
+its bytes 0–31 hold, and holds when it is valid and its byte 8 is `0x17` and its tag holds. A file
+of calls is of another format when a copy of its header is valid and its byte 8 is not `0x17`,
 whatever the other copy holds: copies that disagree on the format are never read as the one either
 names, and this version reads none of such a file (Frozen).
-This section, Frame, Records and Items are format 22's whole layout. The kept file a header names,
+This section, Frame, Records and Items are format 23's whole layout. The kept file a header names,
 a kept index's counts of the items a copy and the moves since it laid and of the partitions cleared
 since, a `cleared` item, and a chunk sealed apart from an item (Kept, Compact) are not laid out yet:
 no version writes them, and each is laid out here, as a new format, once the code writing it lands.
@@ -196,8 +196,9 @@ does not know it passes it over, as it passes the store it cannot read (Recovery
 This version writes each call as a record of kind `0x07`, laid once from the bytes its commit coded
 and never as JSON text: in the value codec's primitives (`crates/value`: a count or length an
 unsigned LEB128 varint, a float its eight little-endian bytes, a row's id the codec's id, a value its
-canonical encoding), the mutation's id, its partition and the function's path, each a length and
-UTF-8 bytes; the arguments, a value; the inserts, a count, then each table's name and the row's id;
+canonical encoding), the mutation's id, `1` and its 16 bytes for one its device minted (32
+lowercase hex digits) or `0` and a length and UTF-8 bytes for any other, then its partition and the
+function's path, each a length and UTF-8 bytes; the arguments, a value; the inserts, a count, then each table's name and the row's id;
 the images (Images), a count, then each one `0` with its table and row for a delete, `1` with its
 table, its row, its creation time as a float and its plain fields as a value, or `2` with its table,
 its row, its creation time, the row's key (the id the store holds the row by, as the codec's id),
@@ -334,8 +335,10 @@ id for a delete, laid as Coded states, so a commit reads none of the outbox and 
 ## Base
 
 A base is the whole row an image sets and removes against. It is a record of kind
-`0x08`: its partition, the row's table and its key, each a length and UTF-8 bytes or the codec's
-id, and its plain fields as a value, each id they name written as `ARGS` names one. It rides the
+`0x08`: the row's table and its key, a length and UTF-8 bytes and the codec's id, its plain fields
+as a value, each id they name written as `ARGS` names one, then `0` where its partition is that of
+the next call in its frame, or `1` and its partition, a length and UTF-8 bytes, so a frame names a
+partition once and no record reads one past its own frame (Rot). It rides the
 frame of the first call whose commit queued the row since its partition's queue was last empty,
 before that call, and the store's queue keeps the same row as its own base, so a commit reads none
 of the outbox; a call the outbox already holds, queued again (Reconcile), lays the bases its commit

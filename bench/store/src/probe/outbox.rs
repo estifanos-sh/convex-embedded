@@ -1071,6 +1071,41 @@ pub fn backlogged(n: usize) -> Result<(u64, u64), StorageError> {
     Ok((counted, outbox.tally().begun - before))
 }
 
+/// docs/spec/storage/outbox.md, Base: one frame stages `n` bases before the one call they stand
+/// under, as a push over `n` rows does: records looked at to name its bases as it is laid, then
+/// as the outbox opens again.
+pub fn named(n: usize) -> Result<(u64, u64), StorageError> {
+    use std::sync::atomic::Ordering::Relaxed;
+    let memory = lsm::MemoryIo::new();
+    let files = || probed(&memory, "named", &|file| file);
+    let mut outbox = Outbox::open(files()?, keyed())?;
+    let mut frames: Vec<Frame> = (0..n)
+        .map(|at| {
+            let row = format!("r{at:08}");
+            Frame::based("probe", "notes", &row, &row_fields(&[("x", 0.0)]))
+        })
+        .collect();
+    frames.push(Frame::call(
+        "named".to_owned(),
+        "probe".to_owned(),
+        "probe:write",
+        &Value::Object(Object::new()),
+        &[],
+        &[],
+        None,
+        crate::probe::CLAIM,
+    ));
+    let before = storage::outbox::NAMING.load(Relaxed);
+    outbox.probe(&frames)?;
+    outbox.sync()?;
+    let laid = storage::outbox::NAMING.load(Relaxed) - before;
+    drop(outbox);
+    let before = storage::outbox::NAMING.load(Relaxed);
+    let mut outbox = Outbox::open(files()?, keyed())?;
+    outbox.rows()?;
+    Ok((laid, storage::outbox::NAMING.load(Relaxed) - before))
+}
+
 /// docs/spec/storage/outbox.md, Base, Named: X lays row `k0` with `x` 0, A and B patch it on
 /// that base, X settles, A is laid again on a base of `x` 1 and B, `beside` a compaction, again
 /// with `y` alone, as the store's queue holds `x` 1: whether B, then A, read back with `x` 1 once
