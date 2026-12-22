@@ -773,7 +773,9 @@ impl Calls {
         (store, broken): (&EmbeddedStore, &mut Broken),
         outbox: &mut Outbox,
     ) {
-        if !cleared {
+        if cleared {
+            self.end_unread(provider, (store, &mut *broken), outbox);
+        } else {
             for waiting in self.loading.iter_mut().filter(|waiting| {
                 crate::provider_of(&waiting.request.stand) == Some(provider)
                     && matches!(waiting.account, Some(Account::Named(_)))
@@ -790,22 +792,16 @@ impl Calls {
                 }
                 continue;
             }
-            match self.blocked.account(call) {
-                Some(Account::Unread { .. }) => {
-                    self.end(call, (store, &mut *broken), outbox);
-                }
-                Some(Account::Named(subject)) => {
-                    let subject = subject.clone();
-                    self.left(
-                        call,
-                        provider,
-                        &subject,
-                        live,
-                        (store, &mut *broken),
-                        outbox,
-                    );
-                }
-                None => {}
+            if let Some(Account::Named(subject)) = self.blocked.account(call) {
+                let subject = subject.clone();
+                self.left(
+                    call,
+                    provider,
+                    &subject,
+                    live,
+                    (store, &mut *broken),
+                    outbox,
+                );
             }
         }
     }
@@ -987,6 +983,7 @@ impl Calls {
         (store, broken): (&EmbeddedStore, &mut Broken),
         outbox: &mut Outbox,
     ) {
+        self.end_unread(provider, (store, &mut *broken), outbox);
         self.gates.remove(&provider);
         self.changes = self.changes.wrapping_add(1);
         for waiting in self.blocked.take(provider) {
