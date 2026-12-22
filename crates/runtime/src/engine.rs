@@ -1728,8 +1728,8 @@ pub(crate) fn refused(ctx: *mut JSContext, rejected: &Rejected<'_>) -> JSValue {
         let state = state(ctx);
         state.builder.build(ctx, data, state.placeholder).ok()
     });
-    // docs/spec/errors/codes.yaml, Typed
-    let data = match rejected.code {
+    // docs/spec/errors/codes.yaml, Typed; docs/spec/errors/names.yaml, Convex
+    let data = match rejected.code.filter(|_| rejected.name != Some("Error")) {
         Some(code) => {
             // SAFETY: docs/spec/runtime/engine.yaml, Freed
             let data = unsafe { sys::JS_NewObject(ctx) };

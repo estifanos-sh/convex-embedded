@@ -54,13 +54,13 @@ Forged:
 
 Rethrown:
   rule: >-
-    convex-js rethrows a failed syscall as `new Error(e.message)`, or, since the engine's refusal
-    carries its data, as a `ConvexError` of that message and data, which QuickJS builds holding the
-    very string it was given. So an error whose own message is the very string the engine built
-    for a port's refusal in that run is that refusal's rethrow, and its failure carries the
-    refusal's code; the application sees exactly Convex's error, and no global changes. Only the
-    engine holds that string's identity, so no application forges it; a refusal with an empty
-    message has none.
+    convex-js rethrows a failed syscall as `new Error(e.message)`, or, where the engine's refusal
+    carries data, as a `ConvexError` of that message and data, either of which QuickJS builds
+    holding the very string it was given. So an error whose own message is the very string the
+    engine built for a port's refusal in that run is that refusal's rethrow, and its failure
+    carries the refusal's code; the application sees exactly Convex's error, and no global changes.
+    Only the engine holds that string's identity, so no application forges it; a refusal with an
+    empty message has none.
   from: [Forged, principles.Typed, principles.Convex]
 
 Bridged:
