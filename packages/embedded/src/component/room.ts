@@ -565,7 +565,7 @@ export class Room {
       { audiences: [], signers: [named] },
       { useStaleSnapshot: true },
     );
-    if (stale.at < ctx.meta.getSnapshotTs()) return await new Signers(ctx.db).find(named);
+    if (stale.at < ctx.meta.getSnapshotTs()) return await new Signers(ctx).find(named);
     const [found] = stale.signers;
     return found === undefined || found === null
       ? undefined

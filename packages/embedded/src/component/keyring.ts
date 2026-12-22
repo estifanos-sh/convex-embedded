@@ -301,7 +301,7 @@ export class Keyrings {
     const audience = head.user === undefined;
     const named = new Named(ctx, head._id, rooting);
     const staged = new Staged(ctx, head, named);
-    let { length, generations } = head;
+    let { length, generations, removals } = head;
     let key = Keyrings.key(head);
     let reappended = head.reappended ?? 0;
     let members = head.members ?? 0;
@@ -312,6 +312,7 @@ export class Keyrings {
         : undefined;
     if (run !== undefined) {
       length += run.count;
+      removals += run.count;
       members -= run.count - (run.sealers ?? 0);
       tip = run.tip;
     }
@@ -477,12 +478,14 @@ export class Keyrings {
       if (generation !== undefined) known.fresh.add(generation);
       if (generation !== undefined && key !== undefined) superseded.add(key);
       if (generation !== undefined) generations += 1;
+      if (op.op === "remove") removals += 1;
       const committed = run !== undefined && generation === run.key ? { run: run.run } : {};
       await ctx.db.insert("entries", {
         keyring: head._id,
         at: length,
         bytes,
         generations,
+        removals,
         ...fields,
         ...(generation === undefined ? {} : { key: generation, ...committed }),
       });
@@ -537,6 +540,7 @@ export class Keyrings {
         head: tip,
         length,
         generations,
+        removals,
         ...(key === undefined
           ? {}
           : {
@@ -1252,6 +1256,7 @@ export class Keyrings {
       head: ZERO,
       length: 0,
       generations: 0,
+      removals: 0,
       // docs/spec/fields/sealed.yaml, Audience
       status: name.kind === "row" && !name.keyed ? { kind: "keyless" } : { kind: "staged" },
     });

@@ -567,6 +567,8 @@ export default defineSchema({
     head: v.string(),
     length: v.number(),
     generations: v.number(),
+    /** docs/spec/sync/peers.yaml, Ranked */
+    removals: v.number(),
     status: v.union(
       v.object({ kind: v.literal("staged") }),
       v.object({ kind: v.literal("keyless") }),
@@ -593,6 +595,8 @@ export default defineSchema({
     at: v.number(),
     bytes: v.bytes(),
     generations: v.number(),
+    /** docs/spec/sync/peers.yaml, Ranked */
+    removals: v.number(),
     member: v.optional(v.string()),
     removed: v.optional(v.literal(true)),
     sealer: v.optional(v.literal(true)),

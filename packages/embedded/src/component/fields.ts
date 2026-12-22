@@ -784,7 +784,7 @@ export const snapshot = internalQuery({
   },
   handler: async (ctx, { audiences, signers }) => {
     const keyrings = new Keyrings(ctx);
-    const found = new Signers(ctx.db);
+    const found = new Signers(ctx);
     const meter = new Meter(ctx);
     const roots: Infer<ReturnType<typeof rootedValidator>>[] = [];
     const keys: ({ key: ArrayBuffer; era: Era } | null)[] = [];

@@ -100,6 +100,7 @@ class Lookup {
       head: log.tip,
       length: log.entries.length,
       generations: 0,
+      removals: log.entries.length - 1,
       status: { kind: "keyless" },
     });
     for (const [at, bytes] of log.entries.entries())
@@ -108,6 +109,7 @@ class Lookup {
         at,
         bytes: bytes.slice().buffer,
         generations: 0,
+        removals: at,
         ...fields(at),
       });
   }
@@ -116,7 +118,7 @@ class Lookup {
     const before = store.counted.read;
     return await store.read(store.now, async (ctx) => {
       try {
-        const signers: Signers = Reflect.construct(Signers, [ctx.db]);
+        const signers: Signers = Reflect.construct(Signers, [ctx]);
         const found = await signers.find({
           room,
           anchor: log.entries.length,
