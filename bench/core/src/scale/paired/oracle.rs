@@ -1608,11 +1608,10 @@ enum Maker {
     },
 }
 
-/// The refused splits of one source on one device's page: the source's key and lineage, each
-/// mutation whose patch of the source must be kept, and the blocks it made.
+/// The refused splits of one source on one device's page: the source's lineage, each mutation
+/// whose patch of the source must be kept, and the blocks it made.
 struct Patches {
     page: Value,
-    key: String,
     row: String,
     wanted: BTreeMap<String, Vec<usize>>,
 }
@@ -7833,13 +7832,12 @@ impl Rooms {
                     mutation,
                 } => {
                     let source = self.blocks.get(from).and_then(|from| {
-                        let row = lineages.get(from.key.as_str()).map(|row| (*row).to_owned());
-                        Some((
-                            from.key.clone(),
-                            row.or_else(|| from.row.as_ref()?.as_str().map(str::to_owned))?,
-                        ))
+                        lineages
+                            .get(from.key.as_str())
+                            .map(|row| (*row).to_owned())
+                            .or_else(|| from.row.as_ref()?.as_str().map(str::to_owned))
                     });
-                    let (Some(named), Some((key, row))) = (page.as_str(), source) else {
+                    let (Some(named), Some(row)) = (page.as_str(), source) else {
                         lost.push(block);
                         continue;
                     };
@@ -7847,7 +7845,6 @@ impl Rooms {
                         .entry((at, named.to_owned(), row.clone()))
                         .or_insert_with(|| Patches {
                             page: page.clone(),
-                            key,
                             row,
                             wanted: BTreeMap::new(),
                         })
@@ -7859,16 +7856,11 @@ impl Rooms {
             }
         }
         for ((at, ..), mut patches) in sources {
-            let Patches {
-                page,
-                key,
-                row,
-                wanted,
-            } = &mut patches;
+            let Patches { page, row, wanted } = &mut patches;
             let source = Value::String(row.clone());
             self.block_revisions(at, page, &source, &mut |revision| {
                 if let Some(mutation) = revision.get("mutationId").and_then(Value::as_str)
-                    && archived(revision, row, key)
+                    && patched(revision, row)
                 {
                     wanted.remove(mutation);
                 }
@@ -9358,6 +9350,15 @@ fn archived(revision: &Value, row: &str, key: &str) -> bool {
             .and_then(|value| value.get("key"))
             .and_then(Value::as_str)
             == Some(key)
+}
+
+/// Whether `revision` is the `rejected` revision of block `row` a split's patch of it left: on a
+/// co-member's room block with no landed copy it holds only what the split wrote, never the value
+/// the co-member's write rendered (docs/spec/mutations/revisions.yaml, Archive).
+fn patched(revision: &Value, row: &str) -> bool {
+    rejected(revision).is_some()
+        && revision.get("table").and_then(Value::as_str) == Some("blocks")
+        && revision.get("rowId").and_then(Value::as_str) == Some(row)
 }
 
 /// A revision's refusal code, where it is the `rejected` revision of a write the deployment
