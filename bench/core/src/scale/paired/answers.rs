@@ -9,7 +9,6 @@
 //! held in the row's reserved field, and so reads no document more (docs/spec/runtime/schema.yaml,
 //! Versioned; docs/spec/sync/peers.yaml, Scope, Ranked; principles.Cost; owner ruling 12-10).
 
-use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
@@ -17,7 +16,7 @@ use bench_trace::{flat, one, within};
 use binding::{CallKind, CoreInput};
 use value::Value;
 
-use super::{Driven, Peer, Socket, World, object, request};
+use super::{World, object, request};
 
 const N: u64 = 2;
 const UNTOUCHED: (&str, u32) = ("untouched", 21);
@@ -89,24 +88,8 @@ fn watched(world: &mut World, (run, watch): (&str, u32), held: bool) -> Result<(
 /// Each sheet's answers at `n` and `10n` renames, the untouched's, then the framed's, and the fold
 /// units the framed sheet's row holds in its reserved field, the untouched holding none.
 fn measured(pack: &str, program: &str, dir: &Path) -> Result<([[Answered; 2]; 2], u64), String> {
-    let mut world = World {
-        socket: Socket::open(program)?,
-        peers: Vec::new(),
-        links: BTreeMap::new(),
-        dialers: BTreeSet::new(),
-        next: 1,
-        dials: 0,
-        dialed: BTreeMap::new(),
-        unlinked: 0,
-        transmitted: 0,
-        keyed: (0, 0),
-        sent: BTreeMap::new(),
-        late: None,
-    };
-    let mut alice = Peer::new("alice", 1, Driven::apart(pack, &dir.join("alice"))?);
-    alice.boot()?;
-    world.peers.push(alice);
-    world.settle()?;
+    let mut world = World::open(program)?;
+    world.alice(pack, dir)?;
     for (run, _) in [UNTOUCHED, FRAMED] {
         world.socket.write(
             "structured:create",

@@ -33,7 +33,7 @@
 //! deployment hands Bob a keystroke by the request's kind, gated on the held field's landings
 //! (`chunks`, `status`, `markers`, `follow`) flat at 10x the text (principles.Cost).
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
@@ -466,20 +466,7 @@ pub(super) fn space(
     dir: &Path,
     entropy: u64,
 ) -> Result<(World, Value, [Value; 2]), String> {
-    let mut world = World {
-        socket: Socket::serving(program, "notes", entropy)?,
-        peers: Vec::new(),
-        links: BTreeMap::new(),
-        dialers: BTreeSet::new(),
-        next: 1,
-        dials: 0,
-        dialed: BTreeMap::new(),
-        unlinked: 0,
-        transmitted: 0,
-        keyed: (0, 0),
-        sent: BTreeMap::new(),
-        late: None,
-    };
+    let mut world = World::on(Socket::serving(program, "notes", entropy)?);
     for (user, session) in [("alice", 1), ("bob", 2)] {
         let mut peer = Peer::new(user, session, Driven::apart(pack, &dir.join(user))?);
         peer.token = token(user);
@@ -1493,20 +1480,7 @@ fn drafted(world: &mut World, space: &Value, page: &Value) -> (bool, serde_json:
 )]
 fn cut(pack: &str, program: &str, dir: &Path) -> Result<(bool, bool, bool), String> {
     let dir = dir.join("cut");
-    let mut world = World {
-        socket: Socket::serving(program, "notes", 0)?,
-        peers: Vec::new(),
-        links: BTreeMap::new(),
-        dialers: BTreeSet::new(),
-        next: 1,
-        dials: 0,
-        dialed: BTreeMap::new(),
-        unlinked: 0,
-        transmitted: 0,
-        keyed: (0, 0),
-        sent: BTreeMap::new(),
-        late: None,
-    };
+    let mut world = World::on(Socket::serving(program, "notes", 0)?);
     for (name, session) in [("first", 1), ("second", 3)] {
         let mut peer = Peer::new("alice", session, Driven::apart(pack, &dir.join(name))?);
         peer.token = token("alice");

@@ -7,15 +7,13 @@
 //! online, sends it, and the deployment refuses it as taken (docs/spec/mutations/online.yaml,
 //! Offline; docs/spec/storage/outbox.md, Forwarded).
 
-use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-use bench_trace::gate;
 use binding::{CallKind, CallRequest, CoreAnswer, CoreInput, Stand};
 use value::Value;
 
-use super::{Driven, Peer, Socket, World, object, request};
+use super::{Socket, World, object, request};
 
 const RUN: &str = "closed";
 
@@ -48,24 +46,8 @@ fn claim(body: &str, refuse: bool) -> Value {
 }
 
 fn measured(pack: &str, program: &str, dir: &Path) -> Result<Closed, String> {
-    let mut world = World {
-        socket: Socket::open(program)?,
-        peers: Vec::new(),
-        links: BTreeMap::new(),
-        dialers: BTreeSet::new(),
-        next: 1,
-        dials: 0,
-        dialed: BTreeMap::new(),
-        unlinked: 0,
-        transmitted: 0,
-        keyed: (0, 0),
-        sent: BTreeMap::new(),
-        late: None,
-    };
-    let mut alice = Peer::new("alice", 1, Driven::apart(pack, &dir.join("alice"))?);
-    alice.boot()?;
-    world.peers.push(alice);
-    world.settle()?;
+    let mut world = World::open(program)?;
+    world.alice(pack, dir)?;
     let peer = world.peers.first_mut().ok_or("no device")?;
     peer.online = false;
     peer.driven
@@ -164,20 +146,7 @@ pub(in super::super) fn run(args: &[String]) -> ExitCode {
         ),
     ]
     .map(|(name, count, bound)| {
-        let pass = count == bound;
-        println!(
-            "{}",
-            gate(
-                "core close forwarded",
-                name,
-                "calls",
-                (1, 1),
-                (count, count),
-                &format!("= {bound}"),
-                pass
-            )
-        );
-        pass
+        bench_trace::exact("core close forwarded", name, "calls", count, bound)
     });
     if passes.into_iter().all(|pass| pass) {
         ExitCode::SUCCESS

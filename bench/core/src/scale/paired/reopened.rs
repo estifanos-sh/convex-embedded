@@ -28,7 +28,7 @@
 //! its own arguments and asking the deployment only where it did
 //! (docs/spec/runtime/kernel.yaml, Subscribed).
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
@@ -37,7 +37,7 @@ use binding::{CallKind, CallRequest, CoreAnswer, CoreInput, Stand};
 use value::Value;
 
 use super::super::device::Publication;
-use super::{Driven, Peer, Socket, World, object, request};
+use super::{Driven, Socket, World, object, request};
 
 const RUN: &str = "reopened";
 
@@ -107,24 +107,8 @@ fn claim(body: &str, refuse: bool) -> Value {
 }
 
 fn measured(pack: &str, program: &str, dir: &Path, case: Case) -> Result<Reopened, String> {
-    let mut world = World {
-        socket: Socket::open(program)?,
-        peers: Vec::new(),
-        links: BTreeMap::new(),
-        dialers: BTreeSet::new(),
-        next: 1,
-        dials: 0,
-        dialed: BTreeMap::new(),
-        unlinked: 0,
-        transmitted: 0,
-        keyed: (0, 0),
-        sent: BTreeMap::new(),
-        late: None,
-    };
-    let mut alice = Peer::new("alice", 1, Driven::apart(pack, &dir.join("alice"))?);
-    alice.boot()?;
-    world.peers.push(alice);
-    world.settle()?;
+    let mut world = World::open(program)?;
+    world.alice(pack, dir)?;
     let peer = world.peers.first_mut().ok_or("no device")?;
     let signed_in = std::mem::take(&mut peer.token);
     let provider = peer.provider;
@@ -293,10 +277,7 @@ fn own(listed: &[Option<Vec<String>>], hosted: bool) -> u64 {
 /// Alice's device over a deployment holding one row of each run.
 fn listing(pack: &str, program: &str, dir: &Path) -> Result<World, String> {
     let mut world = World::open(program)?;
-    let mut alice = Peer::new("alice", 1, Driven::apart(pack, &dir.join("alice"))?);
-    alice.boot()?;
-    world.peers.push(alice);
-    world.settle()?;
+    world.alice(pack, dir)?;
     for run in ["shared", "apart", "last", "called"] {
         world.socket.write(
             "reads:insert",

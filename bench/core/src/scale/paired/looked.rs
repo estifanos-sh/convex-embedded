@@ -7,15 +7,13 @@
 //! plain Convex would run it, never refused before it is sent (docs/spec/fields/sealed.yaml,
 //! Looked).
 
-use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-use bench_trace::gate;
 use binding::CallKind;
 use value::Value;
 
-use super::{Driven, Peer, Socket, World, object};
+use super::{World, object};
 
 const RUN: &str = "looked";
 /// More rows than `bytesRead` / `documentBytes` whole documents, each a small one.
@@ -32,25 +30,9 @@ struct Looked {
 }
 
 fn measured(pack: &str, program: &str, dir: &Path) -> Result<Looked, String> {
-    let mut world = World {
-        socket: Socket::open(program)?,
-        peers: Vec::new(),
-        links: BTreeMap::new(),
-        dialers: BTreeSet::new(),
-        next: 1,
-        dials: 0,
-        dialed: BTreeMap::new(),
-        unlinked: 0,
-        transmitted: 0,
-        keyed: (0, 0),
-        sent: BTreeMap::new(),
-        late: None,
-    };
+    let mut world = World::open(program)?;
     world.socket.heard = Some(Vec::new());
-    let mut alice = Peer::new("alice", 1, Driven::apart(pack, &dir.join("alice"))?);
-    alice.boot()?;
-    world.peers.push(alice);
-    world.settle()?;
+    world.alice(pack, dir)?;
     let pay = object(&[
         ("owner", Value::String("alice".to_owned())),
         ("salary", Value::Float64(1.0)),
@@ -149,20 +131,7 @@ pub(in super::super) fn run(args: &[String]) -> ExitCode {
         ("lookup runs that failed", "runs", looked.failed, 0),
     ]
     .map(|(name, unit, count, bound)| {
-        let pass = count == bound;
-        println!(
-            "{}",
-            gate(
-                "core looked",
-                name,
-                unit,
-                (1, 1),
-                (count, count),
-                &format!("= {bound}"),
-                pass
-            )
-        );
-        pass
+        bench_trace::exact("core looked", name, unit, count, bound)
     });
     if passes.into_iter().all(|pass| pass) {
         ExitCode::SUCCESS

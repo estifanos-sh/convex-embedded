@@ -27,7 +27,7 @@
 //! Succeeded: as Rehomed, but the row lands at the first relay and its success arrives late; the
 //! device writes its row again at the moved relay (Listed).
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
@@ -41,20 +41,7 @@ const DEVICES: u64 = 5;
 const SPACES: u32 = 41;
 
 pub(super) fn world(program: &str) -> Result<World, String> {
-    Ok(World {
-        socket: Socket::serving(program, "notes", 0)?,
-        peers: Vec::new(),
-        links: BTreeMap::new(),
-        dialers: BTreeSet::new(),
-        next: 1,
-        dials: 0,
-        dialed: BTreeMap::new(),
-        unlinked: 0,
-        transmitted: 0,
-        keyed: (0, 0),
-        sent: BTreeMap::new(),
-        late: None,
-    })
+    Ok(World::on(Socket::serving(program, "notes", 0)?))
 }
 
 /// Alice's device `at` signs in and, once it settles, holds her space list.

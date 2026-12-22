@@ -21,7 +21,7 @@
 //! offline device steps its clock to each wake its core asks, and a wake expires every job due by
 //! then.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
@@ -64,20 +64,7 @@ struct Removed {
 
 /// [`Downed`] of Alice's world holding `rooms` spaces.
 fn downed(pack: &str, program: &str, dir: &Path, rooms: u64) -> Result<Downed, String> {
-    let mut world = World {
-        socket: Socket::serving(program, "notes", 0)?,
-        peers: Vec::new(),
-        links: BTreeMap::new(),
-        dialers: BTreeSet::new(),
-        next: 1,
-        dials: 0,
-        dialed: BTreeMap::new(),
-        unlinked: 0,
-        transmitted: 0,
-        keyed: (0, 0),
-        sent: BTreeMap::new(),
-        late: None,
-    };
+    let mut world = World::on(Socket::serving(program, "notes", 0)?);
     let mut alice = Peer::new(
         "alice",
         1,

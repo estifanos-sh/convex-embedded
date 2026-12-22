@@ -93,10 +93,7 @@ fn measured(
     roused: bool,
 ) -> Result<Listed, String> {
     let mut world = World::open(program)?;
-    let mut alice = Peer::new("alice", 1, Driven::apart(pack, &dir.join("alice"))?);
-    alice.boot()?;
-    world.peers.push(alice);
-    world.settle()?;
+    world.alice(pack, dir)?;
     let run = || Value::String("dormant".to_owned());
     let stale = world.socket.write(
         "reads:insert",
@@ -230,10 +227,7 @@ struct Unlinked {
 /// `OwnWrites`).
 fn unlinked(pack: &str, program: &str, dir: &Path) -> Result<Unlinked, String> {
     let mut world = World::open(program)?;
-    let mut alice = Peer::new("alice", 1, Driven::apart(pack, &dir.join("alice"))?);
-    alice.boot()?;
-    world.peers.push(alice);
-    world.settle()?;
+    world.alice(pack, dir)?;
     let upload = world.call(
         0,
         CallKind::Mutation,

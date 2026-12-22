@@ -528,6 +528,14 @@ impl World {
         }
     }
 
+    /// Alice's device, booted on this world and settled.
+    fn alice(&mut self, pack: &str, dir: &Path) -> Result<(), String> {
+        let mut alice = Peer::new("alice", 1, Driven::apart(pack, &dir.join("alice"))?);
+        alice.boot()?;
+        self.peers.push(alice);
+        self.settle()
+    }
+
     /// Every device's turn until none asks anything: its socket answered while online, its host
     /// effects performed, each other online device handed the commits that moved its queries.
     fn settle(&mut self) -> Result<(), String> {

@@ -28,7 +28,6 @@
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-use bench_trace::gate;
 use binding::{CallKind, CoreAnswer, CoreEffect, CoreInput};
 use value::Value;
 
@@ -537,20 +536,7 @@ pub(in super::super) fn run(args: &[String]) -> ExitCode {
         &malformed,
     ])
     .map(|(name, count, bound)| {
-        let pass = count == bound;
-        println!(
-            "{}",
-            gate(
-                "core laid arguments",
-                name,
-                "calls",
-                (1, 1),
-                (count, count),
-                &format!("= {bound}"),
-                pass
-            )
-        );
-        pass
+        bench_trace::exact("core laid arguments", name, "calls", count, bound)
     });
     if passes.into_iter().all(|pass| pass) {
         ExitCode::SUCCESS

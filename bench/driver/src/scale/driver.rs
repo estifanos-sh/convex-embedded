@@ -273,49 +273,7 @@ fn scope(dir: &Path, n: usize) -> Result<usize, String> {
         value::Entropy::new(entropy.read()),
         Operations::default(),
     )?;
-    let hold = (0..n)
-        .map(|at| RemoteSubscription {
-            pull_fn: "notes:list".into(),
-            pull_args: Value::Object(
-                std::iter::once((
-                    "n".to_owned(),
-                    Value::Float64(f64::from(u32::try_from(at).unwrap_or(0))),
-                ))
-                .collect(),
-            ),
-            result_cache_key: format!("notes:list:{at}").into(),
-            cursor: None,
-            end: None,
-        })
-        .map(Arc::new)
-        .collect();
-    driver.input(
-        value::Time::ZERO,
-        Input::Call {
-            call: 1,
-            command: Command::Scope(RemoteScope {
-                hold,
-                leave: Vec::new(),
-            }),
-        },
-    );
-    driver.input(
-        value::Time::ZERO,
-        Input::Call {
-            call: 2,
-            command: Command::Pull {
-                local_progress: false,
-            },
-        },
-    );
-    let socket = connected(&driver.effects()).ok_or("the driver asked for no socket")?;
-    driver.input(
-        value::Time::ZERO,
-        Input::Connected {
-            socket,
-            result: Ok(()),
-        },
-    );
+    joined(&mut driver, n)?;
     driver.effects();
     Ok(driver.outstanding())
 }
@@ -2759,6 +2717,12 @@ pub fn carrying(
 ) -> Result<Deployment, String> {
     let reader = Arc::clone(&store);
     let mut driver = open(store, value::Entropy::new(entropy.read()), operations)?;
+    let socket = joined(&mut driver, n)?;
+    Ok(Deployment::new(driver, reader, socket))
+}
+
+/// `n` list queries scoped and pulled on `driver`, and the socket it asked for connected.
+fn joined(driver: &mut Driven, n: usize) -> Result<u32, String> {
     let hold = (0..n)
         .map(|at| RemoteSubscription {
             pull_fn: "notes:list".into(),
@@ -2802,7 +2766,7 @@ pub fn carrying(
             result: Ok(()),
         },
     );
-    Ok(Deployment::new(driver, reader, socket))
+    Ok(socket)
 }
 
 fn owners(dir: &Path, n: usize) -> Result<(usize, i64, usize), String> {

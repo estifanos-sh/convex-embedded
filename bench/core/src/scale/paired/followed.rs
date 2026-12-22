@@ -165,20 +165,7 @@ pub(super) fn alone(
     application: &str,
     dir: &Path,
 ) -> Result<World, String> {
-    let mut world = World {
-        socket: Socket::serving(program, application, 0)?,
-        peers: Vec::new(),
-        links: BTreeMap::new(),
-        dialers: BTreeSet::new(),
-        next: 1,
-        dials: 0,
-        dialed: BTreeMap::new(),
-        unlinked: 0,
-        transmitted: 0,
-        keyed: (0, 0),
-        sent: BTreeMap::new(),
-        late: None,
-    };
+    let mut world = World::on(Socket::serving(program, application, 0)?);
     world.socket.heard = Some(Vec::new());
     let mut alice = Peer::new("alice", 1, Driven::apart(pack, &dir.join("alice"))?);
     alice.token = token("alice");

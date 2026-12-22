@@ -24,7 +24,6 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-use bench_trace::gate;
 use binding::CallKind;
 use value::Value;
 
@@ -46,20 +45,7 @@ enum After {
 /// whether the store writes under a keyed writer once the world is quiet, and the keyless writers
 /// that pushed a call.
 fn measured(pack: &str, program: &str, dir: &Path, after: After) -> Result<Measured, String> {
-    let mut world = World {
-        socket: Socket::open(program)?,
-        peers: Vec::new(),
-        links: BTreeMap::new(),
-        dialers: BTreeSet::new(),
-        next: 1,
-        dials: 0,
-        dialed: BTreeMap::new(),
-        unlinked: 0,
-        transmitted: 0,
-        keyed: (0, 0),
-        sent: BTreeMap::new(),
-        late: None,
-    };
+    let mut world = World::open(program)?;
     let mut alice = Peer::new("alice", 1, Driven::apart(pack, &dir.join("alice"))?);
     alice.keychain = Keychain::Refused;
     alice.boot()?;
@@ -329,19 +315,7 @@ pub(in super::super) fn run(args: &[String]) -> ExitCode {
         pass = gates
             .into_iter()
             .fold(pass, |pass, (name, unit, count, bound)| {
-                let held = count == bound;
-                println!(
-                    "{}",
-                    gate(
-                        item,
-                        name,
-                        unit,
-                        (1, 1),
-                        (count, count),
-                        &format!("= {bound}"),
-                        held
-                    )
-                );
+                let held = bench_trace::exact(item, name, unit, count, bound);
                 pass && held
             });
     }

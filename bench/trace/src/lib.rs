@@ -137,6 +137,24 @@ pub fn one(item: impl Display, name: &str, unit: &str, n: u64, small: u64, large
     pass
 }
 
+/// A gate held to exactly `bound`, counted once; prints its line.
+pub fn exact(item: impl Display, name: &str, unit: &str, count: u64, bound: u64) -> bool {
+    let pass = count == bound;
+    println!(
+        "{}",
+        gate(
+            item,
+            name,
+            unit,
+            (1, 1),
+            (count, count),
+            &format!("= {bound}"),
+            pass
+        )
+    );
+    pass
+}
+
 /// A gate linear when its count at `10n` is at most twenty times its count at `n`, for a path its
 /// law costs by the value it is handed: a quadratic takes a hundred times. Prints its line.
 pub fn linear(item: impl Display, name: &str, unit: &str, n: u64, small: u64, large: u64) -> bool {

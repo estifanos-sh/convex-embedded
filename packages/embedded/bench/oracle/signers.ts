@@ -357,44 +357,7 @@ class Lookup {
       });
       return id;
     });
-    const wrap = Writer.encode((out) =>
-      writeWrap(out, { suite: 2, enc: new Uint8Array(32), sealed: new Uint8Array(48) }),
-    ).slice().buffer;
-    const key = Hex.encode(new Uint8Array(32).fill(4));
-    store.unlimited = false;
-    const before = { ...store.counted };
-    try {
-      await store.write(async (ctx) => {
-        const head = await ctx.db.get("keyrings", keyring);
-        if (head === null) throw new Error("no keyring");
-        const named: Named = Reflect.construct(Named, [ctx, head, false]);
-        const staged: Staged = Reflect.construct(Staged, [
-          ctx,
-          head,
-          named,
-          Reflect.construct(Standings, [ctx]),
-        ]);
-        await staged.stage(
-          key,
-          Hex.encode(DEVICE.key),
-          Hex.encode(ACCOUNT.key),
-          members.map((member) => ({
-            key,
-            kind: "device" as const,
-            member,
-            recipient: new ArrayBuffer(32),
-            bytes: wrap,
-          })),
-          [],
-        );
-      });
-    } catch (error) {
-      return { failed: error instanceof Error ? error.message : String(error) };
-    }
-    return {
-      read: store.counted.read - before.read,
-      ranges: store.counted.ranges - before.ranges,
-    };
+    return await Lookup.#page(store, keyring, members, 4);
   }
 
   /** One audience: its root naming the reader's account and `appended` adds of others, the
@@ -1474,11 +1437,12 @@ class Lookup {
     store: Versions,
     keyring: string,
     members: readonly string[],
+    fill = 0xfe,
   ): Promise<Looked> {
     const wrap = Writer.encode((out) =>
       writeWrap(out, { suite: 2, enc: new Uint8Array(32), sealed: new Uint8Array(48) }),
     ).slice().buffer;
-    const key = Hex.encode(new Uint8Array(32).fill(0xfe));
+    const key = Hex.encode(new Uint8Array(32).fill(fill));
     store.unlimited = false;
     const before = { ...store.counted };
     try {

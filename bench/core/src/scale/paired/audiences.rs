@@ -29,7 +29,7 @@ use bench_trace::{flat, gate, one};
 use binding::CallKind;
 use value::Value;
 
-use super::{Driven, Peer, Socket, World, object};
+use super::{World, object};
 
 const RUN: &str = "audiences";
 const ITEM: &str = "core audience rows";
@@ -57,24 +57,8 @@ const PAD: usize = 15 * 1024 * 1024 + 512 * 1024;
 
 /// The deployment with Alice booted on it, and the pay her calls seal.
 fn opened(pack: &str, program: &str, dir: &Path) -> Result<(World, Value), String> {
-    let mut world = World {
-        socket: Socket::open(program)?,
-        peers: Vec::new(),
-        links: BTreeMap::new(),
-        dialers: BTreeSet::new(),
-        next: 1,
-        dials: 0,
-        dialed: BTreeMap::new(),
-        unlinked: 0,
-        transmitted: 0,
-        keyed: (0, 0),
-        sent: BTreeMap::new(),
-        late: None,
-    };
-    let mut alice = Peer::new("alice", 1, Driven::apart(pack, &dir.join("alice"))?);
-    alice.boot()?;
-    world.peers.push(alice);
-    world.settle()?;
+    let mut world = World::open(program)?;
+    world.alice(pack, dir)?;
     let pay = object(&[
         ("owner", Value::String("alice".to_owned())),
         ("salary", Value::Float64(1.0)),
@@ -542,20 +526,7 @@ fn gated(at: (&str, u64, u64)) -> bool {
 
 /// One gate of `unit`: what it names came to `count`, against `bound`.
 fn counted(unit: &str, (name, count, bound): (&str, u64, u64)) -> bool {
-    let pass = count == bound;
-    println!(
-        "{}",
-        gate(
-            ITEM,
-            name,
-            unit,
-            (1, 1),
-            (count, count),
-            &format!("= {bound}"),
-            pass
-        )
-    );
-    pass
+    bench_trace::exact(ITEM, name, unit, count, bound)
 }
 
 fn edged(at: (&str, &str, &Path)) -> Result<[bool; 7], String> {

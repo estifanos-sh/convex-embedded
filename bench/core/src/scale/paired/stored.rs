@@ -6,7 +6,6 @@
 //! push names (docs/spec/files/storage.yaml, Replayed; docs/spec/sync/push.yaml, Sent): the
 //! deployment holds the row, naming the file.
 
-use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
@@ -14,30 +13,14 @@ use bench_trace::gate;
 use binding::CallKind;
 use value::Value;
 
-use super::{Driven, Peer, Socket, World, object};
+use super::{World, object};
 
 const RUN: &str = "stored";
 
 /// The deployment's rows of the run that name a file, once the device's push settled.
 fn measured(pack: &str, program: &str, dir: &Path) -> Result<usize, String> {
-    let mut world = World {
-        socket: Socket::open(program)?,
-        peers: Vec::new(),
-        links: BTreeMap::new(),
-        dialers: BTreeSet::new(),
-        next: 1,
-        dials: 0,
-        dialed: BTreeMap::new(),
-        unlinked: 0,
-        transmitted: 0,
-        keyed: (0, 0),
-        sent: BTreeMap::new(),
-        late: None,
-    };
-    let mut alice = Peer::new("alice", 1, Driven::apart(pack, &dir.join("alice"))?);
-    alice.boot()?;
-    world.peers.push(alice);
-    world.settle()?;
+    let mut world = World::open(program)?;
+    world.alice(pack, dir)?;
     world.call(
         0,
         CallKind::Mutation,

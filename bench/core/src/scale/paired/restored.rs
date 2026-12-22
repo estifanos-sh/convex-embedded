@@ -10,11 +10,10 @@
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-use bench_trace::gate;
 use binding::CallKind;
 use value::Value;
 
-use super::{Driven, Peer, World, object};
+use super::{World, object};
 
 const RUN: &str = "restored";
 
@@ -40,10 +39,7 @@ fn create(world: &mut World, name: &str) -> Result<Option<Value>, String> {
 
 fn measured(pack: &str, program: &str, dir: &Path) -> Result<Restored, String> {
     let mut world = World::open(program)?;
-    let mut alice = Peer::new("alice", 1, Driven::apart(pack, &dir.join("alice"))?);
-    alice.boot()?;
-    world.peers.push(alice);
-    world.settle()?;
+    world.alice(pack, dir)?;
     create(&mut world, "a")?;
     world.socket.snapshot()?;
     create(&mut world, "b")?;
@@ -101,20 +97,7 @@ pub(in super::super) fn run(args: &[String]) -> ExitCode {
         ),
     ]
     .map(|(name, unit, count, bound)| {
-        let pass = count == bound;
-        println!(
-            "{}",
-            gate(
-                "core restored replay",
-                name,
-                unit,
-                (1, 1),
-                (count, count),
-                &format!("= {bound}"),
-                pass
-            )
-        );
-        pass
+        bench_trace::exact("core restored replay", name, unit, count, bound)
     });
     if passes.into_iter().all(|pass| pass) {
         ExitCode::SUCCESS

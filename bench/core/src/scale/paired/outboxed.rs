@@ -17,7 +17,6 @@
 //! whose host syncs in the core's turn answers idle owing no maintenance a wake would pay
 //! (docs/spec/storage/maintenance.md, Unit).
 
-use std::collections::BTreeMap;
 use std::path::Path;
 use std::process::ExitCode;
 use std::time::Instant;
@@ -145,20 +144,7 @@ fn args_bytes(args: &Value) -> u64 {
 }
 
 fn world(program: &str) -> Result<World, String> {
-    Ok(World {
-        socket: Socket::serving(program, "notes", 0)?,
-        peers: Vec::new(),
-        links: BTreeMap::new(),
-        dialers: std::collections::BTreeSet::new(),
-        next: 1,
-        dials: 0,
-        dialed: BTreeMap::new(),
-        unlinked: 0,
-        transmitted: 0,
-        keyed: (0, 0),
-        sent: BTreeMap::new(),
-        late: None,
-    })
+    Ok(World::on(Socket::serving(program, "notes", 0)?))
 }
 
 fn create(space: &Value, at: usize) -> Value {

@@ -10,7 +10,6 @@
 //! offline and its reopened store fails, and the reopen after it fails too: the claim answers
 //! `EMBEDDED_COMMIT_INDETERMINATE`.
 
-use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
@@ -18,7 +17,7 @@ use bench_trace::gate;
 use binding::{CallKind, CallRequest, CoreAnswer, CoreInput, Stand};
 use value::Value;
 
-use super::{Driven, Peer, Socket, World, object, request};
+use super::{Driven, Peer, World, object, request};
 
 /// What one device's claim answered.
 struct Recovered {
@@ -53,20 +52,7 @@ fn measured(
     dir: &Path,
     end: Option<kernel::Reend>,
 ) -> Result<Recovered, String> {
-    let mut world = World {
-        socket: Socket::open(program)?,
-        peers: Vec::new(),
-        links: BTreeMap::new(),
-        dialers: BTreeSet::new(),
-        next: 1,
-        dials: 0,
-        dialed: BTreeMap::new(),
-        unlinked: 0,
-        transmitted: 0,
-        keyed: (0, 0),
-        sent: BTreeMap::new(),
-        late: None,
-    };
+    let mut world = World::open(program)?;
     let mut alice = Peer::new("alice", 1, Driven::apart(pack, dir)?);
     alice.boot()?;
     world.peers.push(alice);

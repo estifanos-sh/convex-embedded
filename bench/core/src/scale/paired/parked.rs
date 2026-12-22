@@ -20,15 +20,13 @@
 //! calls as his provider wait behind the pay and a second provider's token names him too, that
 //! token visits none of them, at `n` and `10n` alike (docs/spec/runtime/kernel.yaml, Gated, Loaded).
 
-use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-use bench_trace::gate;
 use binding::{CallKind, CallRequest, CoreAnswer, CoreEffect, CoreInput, Stand};
 use value::Value;
 
-use super::{Driven, Peer, Socket, World, object, request, token};
+use super::{Driven, Peer, World, object, request, token};
 
 const RUN: &str = "parked";
 const LATER: &str = "parked-later";
@@ -350,20 +348,7 @@ pub(super) fn gated(
 
 /// The bench deployment in process with Alice's and Bob's devices booted and settled.
 pub(super) fn booted(pack: &str, program: &str, dir: &Path) -> Result<World, String> {
-    let mut world = World {
-        socket: Socket::open(program)?,
-        peers: Vec::new(),
-        links: BTreeMap::new(),
-        dialers: BTreeSet::new(),
-        next: 1,
-        dials: 0,
-        dialed: BTreeMap::new(),
-        unlinked: 0,
-        transmitted: 0,
-        keyed: (0, 0),
-        sent: BTreeMap::new(),
-        late: None,
-    };
+    let mut world = World::open(program)?;
     for (user, name) in [(1, "alice"), (2, "bob")] {
         let mut peer = Peer::new(name, user, Driven::apart(pack, &dir.join(name))?);
         peer.token = token(name);
@@ -701,20 +686,7 @@ pub(in super::super) fn run(args: &[String]) -> ExitCode {
         &replaced,
     )
     .map(|(name, count, bound)| {
-        let pass = count == bound;
-        println!(
-            "{}",
-            gate(
-                "core parked action",
-                name,
-                "calls",
-                (1, 1),
-                (count, count),
-                &format!("= {bound}"),
-                pass
-            )
-        );
-        pass
+        bench_trace::exact("core parked action", name, "calls", count, bound)
     });
     let n = 100;
     let visited = [n, 10 * n].map(|total| {

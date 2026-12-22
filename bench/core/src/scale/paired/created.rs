@@ -22,7 +22,7 @@
 //! view opened once the deployment answered the push, which loads until its copy lands
 //! (docs/spec/queries/watches.yaml, Online, `OwnWrites`).
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
@@ -125,20 +125,7 @@ fn world(
     kind: &str,
     device: Device,
 ) -> Result<(World, usize, Value), String> {
-    let mut world = World {
-        socket: Socket::serving(program, "notes", 0)?,
-        peers: Vec::new(),
-        links: BTreeMap::new(),
-        dialers: BTreeSet::new(),
-        next: 1,
-        dials: 0,
-        dialed: BTreeMap::new(),
-        unlinked: 0,
-        transmitted: 0,
-        keyed: (0, 0),
-        sent: BTreeMap::new(),
-        late: None,
-    };
+    let mut world = World::on(Socket::serving(program, "notes", 0)?);
     let mut alice = Peer::new("alice", 1, Driven::apart(pack, &dir.join("first"))?);
     alice.token = token("alice");
     alice.boot()?;

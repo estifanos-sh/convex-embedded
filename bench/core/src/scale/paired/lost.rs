@@ -30,15 +30,13 @@
 //!   emptied twice before either was sent: the call replays before the forward, which the
 //!   deployment refuses over the call's row (docs/spec/storage/outbox.md, Reconcile).
 
-use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-use bench_trace::gate;
 use binding::{CallKind, CallRequest, CoreInput, Stand};
 use value::Value;
 
-use super::{Cut, Dies, Driven, Peer, Severs, Socket, World, object, request};
+use super::{Cut, Dies, Severs, World, object, request};
 
 const RUN: &str = "lost";
 const TITLE: &str = "a title written offline";
@@ -50,23 +48,6 @@ type Case = (
     &'static str,
     fn(&str, &str, &Path) -> Result<Counted, String>,
 );
-
-fn world(program: &str) -> Result<World, String> {
-    Ok(World {
-        socket: Socket::open(program)?,
-        peers: Vec::new(),
-        links: BTreeMap::new(),
-        dialers: BTreeSet::new(),
-        next: 1,
-        dials: 0,
-        dialed: BTreeMap::new(),
-        unlinked: 0,
-        transmitted: 0,
-        keyed: (0, 0),
-        sent: BTreeMap::new(),
-        late: None,
-    })
-}
 
 /// Alice's device calls `name` with `args`, the deployment runs it and the device hears nothing;
 /// the app relaunches over a store its layout cannot read and settles. The pushes the deployment
@@ -99,17 +80,10 @@ fn severed(world: &mut World, name: &str, args: &Value) -> Result<Vec<serde_json
     Ok(pushes.get(before..).unwrap_or_default().to_vec())
 }
 
-fn alice(world: &mut World, pack: &str, dir: &Path) -> Result<(), String> {
-    let mut alice = Peer::new("alice", 1, Driven::apart(pack, &dir.join("alice"))?);
-    alice.boot()?;
-    world.peers.push(alice);
-    world.settle()
-}
-
 /// `core lost answer`
 fn answer(pack: &str, program: &str, dir: &Path) -> Result<Counted, String> {
-    let mut world = world(program)?;
-    alice(&mut world, pack, dir)?;
+    let mut world = World::open(program)?;
+    world.alice(pack, dir)?;
     let replayed = severed(
         &mut world,
         "attachments:attach",
@@ -162,13 +136,19 @@ fn claim(body: &str, refuse: bool) -> Value {
 
 /// `core lost forward`
 fn forward(pack: &str, program: &str, dir: &Path) -> Result<Counted, String> {
-    let mut world = world(program)?;
-    alice(&mut world, pack, dir)?;
+    let mut world = World::open(program)?;
+    world.alice(pack, dir)?;
     world.call(0, CallKind::Mutation, "reads:claim", &claim("first", false))?;
     world
         .socket
         .write("reads:remove", &serde_json::json!({ "run": RUN, "n": 0.0 }))?;
     severed(&mut world, "reads:claim", &claim("second", true))?;
+    claimed(world)
+}
+
+/// The forwards of `reads:claim` the deployment refused, and whether the run's rows stand as the
+/// second claim alone; closes the socket.
+fn claimed(mut world: World) -> Result<Counted, String> {
     let refused = world
         .socket
         .refused()?
@@ -249,8 +229,8 @@ fn renaming(
 
 /// `core lost relaunched`
 fn relaunched(pack: &str, program: &str, dir: &Path) -> Result<Counted, String> {
-    let mut world = world(program)?;
-    alice(&mut world, pack, dir)?;
+    let mut world = World::open(program)?;
+    world.alice(pack, dir)?;
     world.network(0, false)?;
     for (name, args) in [
         (
@@ -299,8 +279,8 @@ fn relaunched(pack: &str, program: &str, dir: &Path) -> Result<Counted, String> 
 
 /// `core lost renamed`
 fn renamed(pack: &str, program: &str, dir: &Path) -> Result<Counted, String> {
-    let mut world = world(program)?;
-    alice(&mut world, pack, dir)?;
+    let mut world = World::open(program)?;
+    world.alice(pack, dir)?;
     let attach = object(&[
         ("run", Value::String(RUN.to_owned())),
         ("n", Value::Float64(0.0)),
@@ -342,8 +322,8 @@ fn renamed(pack: &str, program: &str, dir: &Path) -> Result<Counted, String> {
 
 /// `core lost reforwarded`
 fn reforwarded(pack: &str, program: &str, dir: &Path) -> Result<Counted, String> {
-    let mut world = world(program)?;
-    alice(&mut world, pack, dir)?;
+    let mut world = World::open(program)?;
+    world.alice(pack, dir)?;
     renaming(
         &mut world,
         &[
@@ -357,40 +337,13 @@ fn reforwarded(pack: &str, program: &str, dir: &Path) -> Result<Counted, String>
             },
         ),
     )?;
-    let refused = world
-        .socket
-        .refused()?
-        .iter()
-        .filter(|forward| forward["path"] == "reads:claim")
-        .count() as u64;
-    let bodies: Vec<String> = world
-        .socket
-        .rows("reads")?
-        .iter()
-        .filter(|row| row["run"] == RUN)
-        .filter_map(|row| row["body"].as_str().map(str::to_owned))
-        .collect();
-    world.socket.close();
-    Ok(vec![
-        (
-            "forwards the deployment refused of a call it applied",
-            "calls",
-            refused,
-            0,
-        ),
-        (
-            "rows the forwarded call stands as",
-            "rows",
-            u64::from(bodies == ["second"]),
-            1,
-        ),
-    ])
+    claimed(world)
 }
 
 /// `core lost reordered`
 fn reordered(pack: &str, program: &str, dir: &Path) -> Result<Counted, String> {
-    let mut world = world(program)?;
-    alice(&mut world, pack, dir)?;
+    let mut world = World::open(program)?;
+    world.alice(pack, dir)?;
     renaming(
         &mut world,
         &[
@@ -450,19 +403,7 @@ pub(in super::super) fn run(args: &[String]) -> ExitCode {
             }
         };
         for (name, unit, count, bound) in counted {
-            let held = count == bound;
-            println!(
-                "{}",
-                gate(
-                    item,
-                    name,
-                    unit,
-                    (1, 1),
-                    (count, count),
-                    &format!("= {bound}"),
-                    held
-                )
-            );
+            let held = bench_trace::exact(item, name, unit, count, bound);
             pass &= held;
         }
     }

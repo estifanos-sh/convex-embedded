@@ -12,11 +12,10 @@
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-use bench_trace::gate;
 use binding::CallKind;
 use value::Value;
 
-use super::{Driven, Peer, World, object};
+use super::{Peer, World, object};
 
 /// What the world showed once the copy replayed.
 struct Copied {
@@ -89,10 +88,7 @@ fn backup(db: &Path, to: &Path) -> Result<(), String> {
 
 fn measured(pack: &str, program: &str, dir: &Path) -> Result<Copied, String> {
     let mut world = World::open(program)?;
-    let mut alice = Peer::new("alice", 1, Driven::apart(pack, &dir.join("alice"))?);
-    alice.boot()?;
-    world.peers.push(alice);
-    world.settle()?;
+    world.alice(pack, dir)?;
     let note = world.call(0, CallKind::Mutation, "notes:create", &object(&[]))?;
     world.socket.snapshot()?;
     world.network(0, false)?;
@@ -181,20 +177,7 @@ pub(in super::super) fn run(args: &[String]) -> ExitCode {
         ),
     ]
     .map(|(name, unit, count, bound)| {
-        let pass = count == bound;
-        println!(
-            "{}",
-            gate(
-                "core copied replay",
-                name,
-                unit,
-                (1, 1),
-                (count, count),
-                &format!("= {bound}"),
-                pass
-            )
-        );
-        pass
+        bench_trace::exact("core copied replay", name, unit, count, bound)
     });
     if passes.into_iter().all(|pass| pass) {
         ExitCode::SUCCESS

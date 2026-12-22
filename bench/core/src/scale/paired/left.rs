@@ -12,11 +12,9 @@
 //! `left`, never waiting for a provider that can no longer come (docs/spec/runtime/kernel.yaml,
 //! Gated).
 
-use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-use bench_trace::gate;
 use binding::{CallKind, CallRequest, CoreAnswer, CoreInput, Stand};
 use value::Value;
 
@@ -53,24 +51,8 @@ fn claim(body: Value, refuse: bool) -> Value {
 }
 
 fn measured(pack: &str, program: &str, dir: &Path) -> Result<Left, String> {
-    let mut world = World {
-        socket: Socket::open(program)?,
-        peers: Vec::new(),
-        links: BTreeMap::new(),
-        dialers: BTreeSet::new(),
-        next: 1,
-        dials: 0,
-        dialed: BTreeMap::new(),
-        unlinked: 0,
-        transmitted: 0,
-        keyed: (0, 0),
-        sent: BTreeMap::new(),
-        late: None,
-    };
-    let mut alice = Peer::new("alice", 1, Driven::apart(pack, &dir.join("alice"))?);
-    alice.boot()?;
-    world.peers.push(alice);
-    world.settle()?;
+    let mut world = World::open(program)?;
+    world.alice(pack, dir)?;
     world.call(
         0,
         CallKind::Mutation,
@@ -150,20 +132,7 @@ fn batched(
     (name, args): (&str, &Value),
     signed: bool,
 ) -> Result<Option<String>, String> {
-    let mut world = World {
-        socket: Socket::open(program)?,
-        peers: Vec::new(),
-        links: BTreeMap::new(),
-        dialers: BTreeSet::new(),
-        next: 1,
-        dials: 0,
-        dialed: BTreeMap::new(),
-        unlinked: 0,
-        transmitted: 0,
-        keyed: (0, 0),
-        sent: BTreeMap::new(),
-        late: None,
-    };
+    let mut world = World::open(program)?;
     let mut alice = Peer::new("alice", 1, Driven::apart(pack, &dir.join(name))?);
     alice.boot()?;
     world.peers.push(alice);
@@ -281,20 +250,7 @@ pub(in super::super) fn run(args: &[String]) -> ExitCode {
         ),
     ]
     .map(|(name, unit, count, bound)| {
-        let pass = count == bound;
-        println!(
-            "{}",
-            gate(
-                "core partition left",
-                name,
-                unit,
-                (1, 1),
-                (count, count),
-                &format!("= {bound}"),
-                pass
-            )
-        );
-        pass
+        bench_trace::exact("core partition left", name, unit, count, bound)
     });
     if passes.into_iter().all(|pass| pass) {
         ExitCode::SUCCESS
