@@ -73,6 +73,8 @@ export type Read = (
       readonly index: string;
       readonly bounds: readonly Bound[];
       readonly desc: boolean;
+      /** The key the scan started past, exclusive: a cursor's. */
+      readonly from?: Key;
       until?: Doc;
     }
 ) & { readonly by?: string; readonly site?: Site; readonly rewrite?: true };
@@ -156,6 +158,8 @@ class Scan implements AsyncIterable<Doc> {
   #desc = false;
   /** The row a page resumes past (`paginate`). */
   #after: Key | undefined;
+  /** The row a reactive page ends at (`paginate`'s end cursor): the scan reads nothing past it. */
+  #stop: Key | undefined;
   #search: Searched | undefined;
   /** Each row a search ranked, by id, with its score. */
   readonly #scores = new Map<string, number>();
@@ -329,6 +333,7 @@ class Scan implements AsyncIterable<Doc> {
       index: search === undefined ? this.#index : "by_creation_time",
       bounds: search === undefined ? [...this.#bounds] : [],
       desc: this.#desc,
+      ...(search === undefined && this.#after !== undefined ? { from: this.#after } : {}),
       by: this.txn.versions.by,
       site: Versions.site(),
     };
@@ -346,9 +351,11 @@ class Scan implements AsyncIterable<Doc> {
       held = ranked.map(({ doc }) => doc);
     }
     if (after !== undefined) held = held.filter((doc) => this.#past(doc, after));
+    const stop = this.#stop;
     let done = false;
     try {
       for (const doc of held) {
+        if (stop !== undefined && this.#past(doc, stop)) break;
         if (search === undefined) read.until = doc;
         this.txn.versions.meter("read", 1);
         this.txn.versions.counted.read += 1;
@@ -460,24 +467,23 @@ class Scan implements AsyncIterable<Doc> {
     const ended = Scan.encode({ kind: "end" });
     if (start.kind === "end") return { page: [], isDone: true, continueCursor: ended };
     this.#after = start.kind === "after" ? start.key : undefined;
+    // As Convex's `queryPage`: the scan stops at the page's last row and reads nothing past it, so
+    // the page's read range ends at its continue cursor.
+    this.#stop = end?.kind === "after" ? end.key : undefined;
+    if (end === undefined && options.numItems <= 0)
+      return { page: [], isDone: false, continueCursor: Scan.encode(start) };
     const page: Doc[] = [];
     for await (const doc of this) {
-      const beyond =
-        end === undefined
-          ? page.length >= options.numItems
-          : end.kind === "after" && this.#past(doc, end.key);
-      if (beyond) {
-        const last = page.at(-1);
+      page.push(doc);
+      if (end === undefined && page.length >= options.numItems)
         return {
           page,
           isDone: false,
-          continueCursor:
-            options.endCursor ??
-            Scan.encode(last === undefined ? start : { kind: "after", key: this.#key(last) }),
+          continueCursor: Scan.encode({ kind: "after", key: this.#key(doc) }),
         };
-      }
-      page.push(doc);
     }
+    if (this.#stop !== undefined && options.endCursor)
+      return { page, isDone: false, continueCursor: options.endCursor };
     return { page, isDone: true, continueCursor: options.endCursor ?? ended };
   }
 
@@ -789,8 +795,12 @@ class Txn {
     system: {
       normalizeId: (table: string, id: string) => this.#id(table, id),
       query: (table: string) => new Scan(this, table),
-      get: async (table: string, id?: string) =>
-        this.table(id === undefined ? this.#owner(table) : table).get(id ?? table) ?? null,
+      get: async (table: string, id?: string) => {
+        const name = id === undefined ? this.#owner(table) : table;
+        const key = id ?? table;
+        this.reads.push({ table: name, id: key, by: this.versions.by, site: Versions.site() });
+        return this.table(name).get(key) ?? null;
+      },
     },
     vars: { commitTs: commitTsPlaceholder },
   };
@@ -1118,9 +1128,12 @@ export class Versions implements HostedIds {
     if (base === undefined) throw new EmbeddedInvariantError("oracle store: no version");
     const at = Math.max(0, Math.min(version, this.now));
     const txn = new Txn(base, this, false, at);
-    const out = await body(this.#ctx(txn, at));
-    this.queried = txn.reads;
-    return out;
+    try {
+      return await body(this.#ctx(txn, at));
+    } finally {
+      // A run that throws keeps its reads: Convex holds its subscription on them.
+      this.queried = txn.reads;
+    }
   }
 
   /** The function running now, which a read or a write names. */
@@ -1290,6 +1303,7 @@ export class Versions implements HostedIds {
           (doc) =>
             doc !== undefined &&
             Scan.within(doc, read.bounds) &&
+            (read.from === undefined || Scan.past(fields, doc, read.from, read.desc)) &&
             (read.until === undefined || Scan.compare(fields, doc, read.until, read.desc) <= 0),
         );
       }),

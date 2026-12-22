@@ -565,6 +565,7 @@ class Socket {
     let diverged = false;
     let failed = false;
     if (kind === "lookup") this.#store.unread = this.#unlooked;
+    this.#store.queried = [];
     try {
       const value = convexToJson(
         Registry.value(await this.#registry.query(query.udfPath, query.args)),
@@ -579,7 +580,7 @@ class Socket {
       const data: unknown = Reflect.get(Object(error), "data");
       failed = true;
       query.value = `error:${String(error)}`;
-      query.read = undefined;
+      query.read = { reads: this.#store.queried, at };
       return {
         type: "QueryFailed",
         errorMessage: error instanceof Error ? error.message : String(error),
@@ -618,9 +619,10 @@ class Socket {
     }
   }
 
-  /** Whether a commit since `query`'s last run wrote into what it read, or that run failed: as
-   * Convex's sync worker, a transition reruns only such a subscription. A run no commit since
-   * touched holds at the newest version, so the next check reads only the commits after it. */
+  /** Whether a commit since `query`'s last run, answered or failed, wrote into what it read, or it
+   * never ran: as Convex's sync worker, a transition reruns only such a subscription, and an
+   * identity change reruns every one. A run no commit since touched holds at the newest version,
+   * so the next check reads only the commits after it. */
   #invalidated(query: Subscribed): boolean {
     if (query.read === undefined) return true;
     if (this.#store.overlap(query.read.reads, this.#store.since(query.read.at)).length > 0)
