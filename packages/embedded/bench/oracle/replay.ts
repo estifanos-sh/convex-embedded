@@ -2335,14 +2335,15 @@ export class Replay {
    * read at its index, every chunk naming one digest and the text they spell digesting to it. */
   async #landed(name: string, args: Record<string, unknown>): Promise<Value> {
     const request = record(args[Transport.READ]) ?? {};
+    const first = Registry.value(await this.#registry.query(name, args));
+    const drawn = valueField(first, "drawn");
     const chunk = async (at: number) =>
       Registry.value(
-        await this.#registry.query(
-          name,
-          at === 0 ? args : { ...args, [Transport.READ]: { ...request, chunk: at } },
-        ),
+        await this.#registry.query(name, {
+          ...args,
+          [Transport.READ]: { ...request, chunk: at, drawn },
+        }),
       );
-    const first = await chunk(0);
     if (DocumentSize.value(first) > LIMITS.functionResultBytes)
       this.#fail("refused", `${name}'s chunk 0 is past Convex's return limit`);
     const digest = valueField(first, "digest");

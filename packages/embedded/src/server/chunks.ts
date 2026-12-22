@@ -9,22 +9,41 @@ import { Writer } from "../lib/writer";
 import type { Chunked } from "../../../../docs/spec/sync/pages.yaml";
 
 /** {@link Chunked} */
+export const drawnValidator = () => v.object({ seed: v.string(), clock: v.number() });
+export type Drawn = Infer<ReturnType<typeof drawnValidator>>;
+
+/** {@link Chunked} */
 export const chunkValidator = () =>
-  v.object({ text: v.string(), chunk: v.number(), chunks: v.number(), digest: v.string() });
+  v.object({
+    text: v.string(),
+    chunk: v.number(),
+    chunks: v.number(),
+    digest: v.string(),
+    drawn: drawnValidator(),
+  });
 export type Chunk = Infer<ReturnType<typeof chunkValidator>>;
 
 /** {@link Chunked} */
 const DIGEST = "0".repeat(64);
 
 /** {@link Chunked} */
+const SEED = "0".repeat(32);
+
+/** {@link Chunked} */
 export class Chunks {
   /** {@link Chunked} */
-  static encode(this: void, answer: unknown, chunk: number): Chunk {
+  static encode(this: void, answer: unknown, chunk: number, drawn: Drawn): Chunk {
     const text = JSON.stringify(Value.convexJson(answer));
     const digest = Hex.encode(new Hasher(Domain.CHUNK).fixed(Writer.utf8(text)).finish());
     const room =
       LIMITS.functionResultBytes -
-      DocumentSize.value({ text: "", chunk: 2 ** 31, chunks: 2 ** 31, digest: DIGEST });
+      DocumentSize.value({
+        text: "",
+        chunk: 2 ** 31,
+        chunks: 2 ** 31,
+        digest: DIGEST,
+        drawn: { seed: SEED, clock: 2 ** 53 },
+      });
     const starts = [0];
     let bytes = 0;
     for (let at = 0; at < text.length;) {
@@ -44,6 +63,7 @@ export class Chunks {
       chunk,
       chunks: starts.length,
       digest,
+      drawn,
     };
   }
 }

@@ -9,7 +9,10 @@ import { invokeQueryCapture, type Refused, unplaced } from "./query";
 import { Bounds } from "./bounds";
 import type { Queries } from "./queries";
 import { Value } from "../client/value";
-import { type Chunk, Chunks } from "./chunks";
+import { type Chunk, Chunks, drawnValidator } from "./chunks";
+import { EntropyStream, withEntropy } from "../lib/entropy";
+import { Hex } from "../lib/digest";
+import { getWallTime } from "../lib/time";
 import type { Disclose } from "../../../../docs/spec/fields/feeds.yaml";
 import type {
   Caller,
@@ -22,7 +25,7 @@ import type {
   Watch,
   Withheld,
 } from "../../../../docs/spec/sync/pages.yaml";
-import type { Single } from "../../../../docs/spec/queries/pagination.yaml";
+import type { Pass, Single } from "../../../../docs/spec/queries/pagination.yaml";
 import type { Refused as Reset } from "../../../../docs/spec/sync/reset.md";
 import type { Scope } from "../../../../docs/spec/sync/peers.yaml";
 import type { Unplaced } from "../../../../docs/spec/queries/watches.yaml";
@@ -34,6 +37,8 @@ export const readRequestValidator = () =>
     ...askValidator().fields,
     /** {@link Chunked} */
     chunk: v.optional(v.number()),
+    /** {@link Chunked}, {@link Pass} */
+    drawn: v.optional(drawnValidator()),
   });
 
 const refusedValidator = () =>
@@ -61,6 +66,9 @@ export const readAnsweredValidator = () =>
     }),
   );
 
+/** {@link Pass} */
+const SEED_BYTES = 16;
+
 type Reader = GenericQueryCtx<GenericDataModel>;
 type Request = Infer<ReturnType<typeof readRequestValidator>>;
 type Read = Infer<ReturnType<typeof readAnsweredValidator>>;
@@ -73,14 +81,29 @@ export class Page {
     private readonly queries: Queries,
   ) {}
 
-  /** {@link TransportLaw}, {@link Reset}, {@link Chunked} */
+  /** {@link TransportLaw}, {@link Reset}, {@link Chunked}, {@link Pass} */
   async serve(
     ctx: Reader,
     name: string,
     args: Record<string, unknown>,
     request: Request,
   ): Promise<Chunk> {
-    return Chunks.encode(await this.#answer(ctx, name, args, request), request.chunk ?? 0);
+    const asked = request.drawn;
+    if (
+      asked !== undefined &&
+      (Hex.decode(asked.seed)?.length !== SEED_BYTES ||
+        !Number.isSafeInteger(asked.clock) ||
+        asked.clock < 0)
+    )
+      throw hostedError("EMBEDDED_INVALID_ARGUMENT", "A read's seed or clock is not an open's.");
+    const drawn = asked ?? {
+      seed: Hex.encode(globalThis.crypto.getRandomValues(new Uint8Array(SEED_BYTES))),
+      clock: Math.trunc(getWallTime()),
+    };
+    const answer = await withEntropy(drawn.clock, EntropyStream.seeded(drawn.seed), () =>
+      this.#answer(ctx, name, args, request),
+    );
+    return Chunks.encode(answer, request.chunk ?? 0, drawn);
   }
 
   async #answer(

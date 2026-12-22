@@ -12,11 +12,39 @@ use super::{
 };
 use crate::{RemoteError, RemoteResult, codec::Number, fields::Spans};
 
+/// docs/spec/sync/pages.yaml, Chunked; docs/spec/queries/pagination.yaml, Pass
+#[derive(Clone, PartialEq, Eq)]
+pub(crate) struct Drawn {
+    seed: String,
+    clock: i64,
+}
+
+impl Drawn {
+    fn decode(bytes: &[u8]) -> RemoteResult<Self> {
+        let fields = Spans::exact(bytes, "read chunk drawn", &["seed", "clock"])?;
+        Ok(Self {
+            seed: fields.string("seed")?,
+            clock: fields.integer("clock")?,
+        })
+    }
+
+    fn value(&self) -> Value {
+        Value::Object(::value::Object::from([
+            ("seed".to_owned(), Value::String(self.seed.clone())),
+            (
+                "clock".to_owned(),
+                Value::Float64(Number::encode(self.clock)),
+            ),
+        ]))
+    }
+}
+
 /// docs/spec/sync/pages.yaml, Chunked
 struct Chunk {
     text: String,
     chunks: usize,
     digest: String,
+    drawn: Drawn,
 }
 
 impl Chunk {
@@ -25,7 +53,7 @@ impl Chunk {
         let fields = Spans::exact(
             answer.bytes(),
             "read chunk",
-            &["text", "chunk", "chunks", "digest"],
+            &["text", "chunk", "chunks", "digest", "drawn"],
         )?;
         let count = |name| {
             usize::try_from(fields.count(name)?).map_err(|_| fields.invalid(name, "a count"))
@@ -41,6 +69,7 @@ impl Chunk {
             text: fields.string("text")?,
             chunks,
             digest: fields.string("digest")?,
+            drawn: Drawn::decode(fields.required("drawn")?)?,
         })
     }
 }
@@ -57,7 +86,11 @@ enum Slot {
     Failed(FunctionResult),
     Bad(String),
     Held(Chunk),
-    Landed { chunks: usize, digest: String },
+    Landed {
+        chunks: usize,
+        digest: String,
+        drawn: Drawn,
+    },
 }
 
 impl Slot {
@@ -70,10 +103,14 @@ impl Slot {
             failed => Self::Failed(failed),
         }
     }
-    fn named(&self) -> Option<(usize, &str)> {
+    fn named(&self) -> Option<(usize, &str, &Drawn)> {
         match self {
-            Self::Held(chunk) => Some((chunk.chunks, &chunk.digest)),
-            Self::Landed { chunks, digest } => Some((*chunks, digest)),
+            Self::Held(chunk) => Some((chunk.chunks, &chunk.digest, &chunk.drawn)),
+            Self::Landed {
+                chunks,
+                digest,
+                drawn,
+            } => Some((*chunks, digest, drawn)),
             Self::Asked | Self::Failed(_) | Self::Bad(_) => None,
         }
     }
@@ -82,6 +119,7 @@ impl Slot {
             *self = Self::Landed {
                 chunks: chunk.chunks,
                 digest: std::mem::take(&mut chunk.digest),
+                drawn: chunk.drawn.clone(),
             };
         }
     }
@@ -90,7 +128,7 @@ enum Says {
     Wait,
     Refused(String),
     Failed(FunctionResult),
-    Agree(usize, String),
+    Agree(usize, String, Drawn),
 }
 
 impl Says {
@@ -106,7 +144,7 @@ impl Says {
             Some(first) if named.all(|other| other == first) => Some(first),
             Some(_) => {
                 return Self::Refused(
-                    "a read's chunks name more than one count or digest".to_owned(),
+                    "a read's chunks name more than one count, digest, seed or clock".to_owned(),
                 );
             }
             None => None,
@@ -115,7 +153,7 @@ impl Says {
             return Self::Failed(failed.clone());
         }
         match agreed {
-            Some((count, digest)) => Self::Agree(count, digest.to_owned()),
+            Some((count, digest, drawn)) => Self::Agree(count, digest.to_owned(), drawn.clone()),
             None => Self::Refused("a read holds no chunk".to_owned()),
         }
     }
@@ -149,6 +187,7 @@ impl Phase {
         }
     }
 
+    /// docs/spec/sync/pages.yaml, Chunked
     /// docs/spec/sync/pages.yaml, Chunked
     fn joined(&self, count: usize, digest: &str) -> RemoteResult<Returned> {
         let mut text = String::new();
@@ -204,7 +243,7 @@ pub(crate) struct Chunks {
 }
 
 /// docs/spec/sync/pages.yaml, Chunked
-pub(crate) type Together<'a> = dyn FnMut(QueryId, usize) -> RemoteResult<Vec<QueryId>> + 'a;
+pub(crate) type Together<'a> = dyn FnMut(QueryId, usize, &Drawn) -> RemoteResult<Vec<QueryId>> + 'a;
 
 impl Chunks {
     /// docs/spec/sync/pages.yaml, Chunked
@@ -215,6 +254,14 @@ impl Chunks {
             ("chunk".to_owned(), Value::Float64(f64::from(u32::MAX))),
             ("chunks".to_owned(), Value::Float64(f64::from(u32::MAX))),
             ("digest".to_owned(), Value::String("0".repeat(64))),
+            (
+                "drawn".to_owned(),
+                Drawn {
+                    seed: "0".repeat(32),
+                    clock: 1 << 53,
+                }
+                .value(),
+            ),
         ]));
         (2 * Limits::RUNTIME_MEMORY_BYTES).div_ceil(Limits::FUNCTION_RESULT_BYTES - empty.size())
     }
@@ -265,7 +312,7 @@ impl Chunks {
                     held.shown = Shown::Failed;
                     Some(failed)
                 }
-                Says::Agree(count, digest) => {
+                Says::Agree(count, digest, drawn) => {
                     let count_held = count == held.phase.count();
                     let all = held.phase.slots().all(|slot| matches!(slot, Slot::Held(_)));
                     let kept = held
@@ -294,7 +341,11 @@ impl Chunks {
                         };
                         if count == 1 {
                             dropped = held.phase.queries();
-                            held.phase = Phase::Own(Slot::Landed { chunks: 1, digest });
+                            held.phase = Phase::Own(Slot::Landed {
+                                chunks: 1,
+                                digest,
+                                drawn,
+                            });
                         } else if let Phase::Set(set) = &mut held.phase {
                             for (_, slot) in set {
                                 slot.let_go();
@@ -302,7 +353,7 @@ impl Chunks {
                         }
                         result
                     } else {
-                        match together(read, count) {
+                        match together(read, count, &drawn) {
                             Ok(queries) => {
                                 dropped = held.phase.queries();
                                 for (at, query) in queries.iter().enumerate() {
@@ -368,7 +419,11 @@ impl Chunks {
     }
 
     /// docs/spec/sync/pages.yaml, Chunked
-    pub(crate) fn args(args: &SerializedArgs, at: usize) -> RemoteResult<::value::Object> {
+    pub(crate) fn args(
+        args: &SerializedArgs,
+        at: usize,
+        drawn: &Drawn,
+    ) -> RemoteResult<::value::Object> {
         let at = i64::try_from(at).map_err(|_| RemoteError::protocol("a chunk index past i64"))?;
         let Ok(Value::Array(mut array)) = storage::json::value(args.text()) else {
             return Err(RemoteError::protocol("a read's arguments are no array"));
@@ -380,6 +435,7 @@ impl Chunks {
             return Err(RemoteError::protocol("a read names no request"));
         };
         request.insert("chunk".to_owned(), Value::Float64(Number::encode(at)));
+        request.insert("drawn".to_owned(), drawn.value());
         Ok(args)
     }
 }

@@ -333,7 +333,7 @@ impl SyncClient {
     /// docs/spec/sync/pages.yaml, Chunked
     fn settled(&mut self) {
         let mut chunks = std::mem::take(&mut self.chunks);
-        let settled = chunks.settle(&mut |read, count| self.together(read, count));
+        let settled = chunks.settle(&mut |read, count, drawn| self.together(read, count, drawn));
         self.chunks = chunks;
         for Settled {
             read,
@@ -353,7 +353,12 @@ impl SyncClient {
     }
 
     /// docs/spec/sync/pages.yaml, Chunked
-    fn together(&mut self, read: QueryId, count: usize) -> RemoteResult<Vec<QueryId>> {
+    fn together(
+        &mut self,
+        read: QueryId,
+        count: usize,
+        drawn: &super::chunks::Drawn,
+    ) -> RemoteResult<Vec<QueryId>> {
         let query = self
             .queries
             .get(&read)
@@ -365,7 +370,7 @@ impl SyncClient {
         );
         (0..count)
             .map(|at| {
-                let chunk = Self::serialize(Chunks::args(&args, at)?);
+                let chunk = Self::serialize(Chunks::args(&args, at, drawn)?);
                 Ok(self.add(path.clone(), chunk, journal.clone()))
             })
             .collect()

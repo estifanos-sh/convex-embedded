@@ -189,6 +189,9 @@ struct Deployment {
     counts: BTreeMap<usize, usize>,
     /// The last result sent for each query, which Convex sends again only once it changes.
     sent: BTreeMap<u64, String>,
+    /// The seed and clock each query asked, and those the open's runs minted.
+    drawn: BTreeMap<u64, serde_json::Value>,
+    minted: Vec<serde_json::Value>,
 }
 
 impl Deployment {
@@ -214,6 +217,8 @@ impl Deployment {
             digest_of: None,
             counts: BTreeMap::new(),
             sent: BTreeMap::new(),
+            drawn: BTreeMap::new(),
+            minted: Vec::new(),
         };
         deployment.drain()?;
         Ok(deployment)
@@ -237,10 +242,18 @@ impl Deployment {
                         None if chunk.is_null() => 0,
                         None => return Err(format!("a chunk index spelled {chunk}")),
                     };
+                    let drawn = &modification["args"][0]["embeddedRead"]["drawn"];
+                    if !chunk.is_null() && !self.minted.contains(drawn) {
+                        return Err(format!(
+                            "chunk {at} asked the seed and clock {drawn}, which no open of the read minted"
+                        ));
+                    }
+                    self.drawn.insert(query, drawn.clone());
                     self.queries.insert(query, at);
                     self.fresh.push(query);
                 } else {
                     self.queries.remove(&query);
+                    self.drawn.remove(&query);
                     self.sent.remove(&query);
                     self.fresh.retain(|fresh| *fresh != query);
                 }
@@ -295,11 +308,21 @@ impl Deployment {
                 } else {
                     digest.clone()
                 };
+                let drawn = match self.drawn.get(&query) {
+                    Some(drawn) if !drawn.is_null() => drawn.clone(),
+                    _ => {
+                        let minted =
+                            serde_json::json!({ "seed": format!("{ts:032x}"), "clock": ts });
+                        self.minted.push(minted.clone());
+                        minted
+                    }
+                };
                 let chunk = serde_json::json!({
                     "text": &text[from..((at + 1) * piece).min(text.len())],
                     "chunk": at,
                     "chunks": self.counts.get(&at).copied().unwrap_or(count),
                     "digest": digest,
+                    "drawn": drawn,
                 });
                 format!(r#""value":{chunk}"#)
             };

@@ -132,11 +132,15 @@ export class Bases {
     this.#snapped = new Map(handed.map(({ table, rowId, row }) => [key(table, rowId), row]));
     for (const held of fields) {
       const at = key(held.table, held.rowId);
-      this.#fields.set(at, [...(this.#fields.get(at) ?? []), held]);
+      const grouped = this.#fields.get(at);
+      if (grouped === undefined) this.#fields.set(at, [held]);
+      else grouped.push(held);
     }
     for (const beside of Bases.beside(installation, fields)) {
       const at = key(beside.table, beside.rowId);
-      this.#beside.set(at, [...(this.#beside.get(at) ?? []), beside]);
+      const grouped = this.#beside.get(at);
+      if (grouped === undefined) this.#beside.set(at, [beside]);
+      else grouped.push(beside);
     }
   }
 
