@@ -178,7 +178,7 @@ fn url(answer: &CoreAnswer) -> Option<String> {
 /// the list's answers once the deployment moved the row only the dormant page keeps, and the URL
 /// its last answer names (docs/spec/fields/sealed.yaml, Served).
 fn opened(pack: &str, program: &str, dir: &Path) -> Result<(Listed, Option<String>), String> {
-    let (world, _) = filed(pack, program, dir, true)?;
+    let world = filed(pack, program, dir)?;
     let answers: Vec<&CoreAnswer> = world
         .peers
         .first()
@@ -198,19 +198,9 @@ fn opened(pack: &str, program: &str, dir: &Path) -> Result<(Listed, Option<Strin
     Ok((listed, named))
 }
 
-/// As [`opened`], over a file a plain row names; Alice deletes the file offline: whether the list's
-/// answer then still names its URL, which her own delete ends (docs/spec/queries/watches.yaml,
-/// `OwnWrites`; docs/spec/files/storage.yaml, Delete).
-fn unlinked(pack: &str, program: &str, dir: &Path) -> Result<u64, String> {
-    let (mut world, file) = filed(pack, program, dir, false)?;
-    world.network(0, false)?;
-    world.loaded(
-        0,
-        CallKind::Mutation,
-        "vaults:unlink",
-        &object(&[("id", file)]),
-    )?;
-    let named = world
+/// Whether the list's last answer names a URL.
+fn linked(world: &World) -> bool {
+    world
         .peers
         .first()
         .and_then(|peer| peer.driven.published.as_ref())
@@ -219,15 +209,94 @@ fn unlinked(pack: &str, program: &str, dir: &Path) -> Result<u64, String> {
         .filter(|publication| publication.subscribers.contains(&LIST))
         .filter_map(|publication| publication.answer.as_ref())
         .next_back()
-        .and_then(url);
-    world.network(0, true)?;
-    world.socket.close();
-    Ok(u64::from(named.is_some()))
+        .and_then(|answer| match answer {
+            CoreAnswer::Returned { value } => Value::decode(value).ok(),
+            _ => None,
+        })
+        .is_some_and(|value| value.as_str().is_some())
 }
 
-/// A world where Alice uploaded a file, filed `sealed` in a vault, and lists its URL with a run
-/// whose row only a dormant page keeps, once quiet: the world and the file.
-fn filed(pack: &str, program: &str, dir: &Path, sealed: bool) -> Result<(World, Value), String> {
+/// What `unlinked` counted: the reads of her own upload offline that answered nothing, and the
+/// answers that still named its URL after her own delete.
+struct Unlinked {
+    unread: u64,
+    named: u64,
+}
+
+/// Alice uploads a file, names it in a row, which binds the upload, and watches its URL; she goes
+/// offline, reads the file's metadata and URL and
+/// deletes it: the store holds her upload under either id, so each answers (docs/spec/storage/ids.md,
+/// Files), and once she deleted it the watch names no URL (docs/spec/queries/watches.yaml,
+/// `OwnWrites`).
+fn unlinked(pack: &str, program: &str, dir: &Path) -> Result<Unlinked, String> {
+    let mut world = World::open(program)?;
+    let mut alice = Peer::new("alice", 1, Driven::apart(pack, &dir.join("alice"))?);
+    alice.boot()?;
+    world.peers.push(alice);
+    world.settle()?;
+    let upload = world.call(
+        0,
+        CallKind::Mutation,
+        "vaults:generateUploadUrl",
+        &object(&[]),
+    )?;
+    let upload = upload.as_str().ok_or("no upload URL")?.to_owned();
+    let peer = world.peers.first_mut().ok_or("no device")?;
+    let file = Value::String(peer.driven.uploaded(&upload, b"a file", "text/plain")?);
+    world.call(
+        0,
+        CallKind::Mutation,
+        "vaults:attach",
+        &object(&[
+            ("run", Value::String("unlinked".to_owned())),
+            ("n", Value::Float64(0.0)),
+            ("file", file.clone()),
+        ]),
+    )?;
+    watched(
+        &mut world,
+        vec![(LIST, "vaults:link", object(&[("id", file.clone())]))],
+    )?;
+    world.settle()?;
+    world.network(0, false)?;
+    let stat = world
+        .loaded(
+            0,
+            CallKind::Mutation,
+            "vaults:stat",
+            &object(&[("id", file.clone())]),
+        )
+        .ok()
+        .flatten();
+    let read = |field: &str| {
+        stat.as_ref()
+            .and_then(|stat| stat.get(field))
+            .is_some_and(|value| !matches!(value, Value::Null))
+    };
+    let deleted = world
+        .loaded(
+            0,
+            CallKind::Mutation,
+            "vaults:unlink",
+            &object(&[("id", file)]),
+        )
+        .is_ok_and(|answer| answer.is_some());
+    let unread = [read("metadata"), read("url"), deleted]
+        .into_iter()
+        .filter(|answered| !answered)
+        .count() as u64;
+    let named = linked(&world);
+    world.network(0, true)?;
+    world.socket.close();
+    Ok(Unlinked {
+        unread,
+        named: u64::from(named),
+    })
+}
+
+/// A world where Alice filed a sealed file in a vault and lists its URL with a run whose row only a
+/// dormant page keeps, once quiet.
+fn filed(pack: &str, program: &str, dir: &Path) -> Result<World, String> {
     let mut world = World::open(program)?;
     let mut alice = Peer::new("alice", 1, Driven::apart(pack, &dir.join("alice"))?);
     alice.token = token("alice");
@@ -263,16 +332,15 @@ fn filed(pack: &str, program: &str, dir: &Path, sealed: bool) -> Result<(World, 
     let upload = upload.as_str().ok_or("no upload URL")?.to_owned();
     let peer = world.peers.first_mut().ok_or("no device")?;
     let file = Value::String(peer.driven.uploaded(&upload, b"a file", "text/plain")?);
-    let (named, owner) = if sealed {
-        ("vaults:file", ("vault", vault.clone()))
-    } else {
-        ("vaults:attach", ("run", run()))
-    };
     world.call(
         0,
         CallKind::Mutation,
-        named,
-        &object(&[owner, ("n", Value::Float64(0.0)), ("file", file.clone())]),
+        "vaults:file",
+        &object(&[
+            ("vault", vault.clone()),
+            ("n", Value::Float64(0.0)),
+            ("file", file),
+        ]),
     )?;
     let stale = world.socket.write(
         "reads:insert",
@@ -286,19 +354,11 @@ fn filed(pack: &str, program: &str, dir: &Path, sealed: bool) -> Result<(World, 
         .as_str()
         .ok_or("the insert returned no id")?
         .to_owned();
-    let listing = if sealed {
-        (
-            LIST,
-            "vaults:files",
-            object(&[("vault", vault), ("run", run())]),
-        )
-    } else {
-        (
-            LIST,
-            "vaults:linked",
-            object(&[("id", file.clone()), ("run", run())]),
-        )
-    };
+    let listing = (
+        LIST,
+        "vaults:files",
+        object(&[("vault", vault), ("run", run())]),
+    );
     let viewing = (VIEW, "reads:row", object(&[("id", Value::String(stale))]));
     watched(&mut world, vec![listing, viewing])?;
     world.settle()?;
@@ -307,41 +367,49 @@ fn filed(pack: &str, program: &str, dir: &Path, sealed: bool) -> Result<(World, 
         .drive(vec![CoreInput::Unwatch { watch: VIEW }])?;
     world.settle()?;
     shifted(&mut world, 1, 50)?;
-    Ok((world, file))
+    Ok(world)
 }
 
 /// The gates of the list `name` answered `listed`, whose deployment's answer is the one row 2
 /// bodied `body`: whether each passed.
 fn gated(name: &str, listed: &Listed, body: &str) -> Vec<bool> {
     let whole = listed.last.as_deref() == Some(&[(2.0, body.to_owned())][..]);
-    [
-        (
-            "answers listing a row only a dormant page holds",
-            listed.stale,
-        ),
-        (
-            "lists whose last answer is not the deployment's",
-            u64::from(!whole),
-        ),
-    ]
-    .into_iter()
-    .map(|(gated, count)| {
-        let pass = count == 0;
-        println!(
-            "{}",
-            gate(
-                format!("core dormant {name}"),
-                gated,
-                "answers",
-                (1, 1),
-                (count, count),
-                "= 0",
-                pass
-            )
-        );
-        pass
-    })
-    .collect()
+    counted(
+        name,
+        &[
+            (
+                "answers listing a row only a dormant page holds",
+                listed.stale,
+            ),
+            (
+                "lists whose last answer is not the deployment's",
+                u64::from(!whole),
+            ),
+        ],
+    )
+}
+
+/// Each gate of the case `name`, a count that must be 0, printed: whether each passed.
+fn counted(name: &str, gates: &[(&str, u64)]) -> Vec<bool> {
+    gates
+        .iter()
+        .map(|&(gated, count)| {
+            let pass = count == 0;
+            println!(
+                "{}",
+                gate(
+                    format!("core dormant {name}"),
+                    gated,
+                    "answers",
+                    (1, 1),
+                    (count, count),
+                    "= 0",
+                    pass
+                )
+            );
+            pass
+        })
+        .collect()
 }
 
 pub(in super::super) fn run(args: &[String]) -> ExitCode {
@@ -390,11 +458,21 @@ pub(in super::super) fn run(args: &[String]) -> ExitCode {
         serde_json::json!({ "row": "opened", "stale": listed.stale, "last": listed.last, "url": named })
     );
     passes.extend(gated("opened", &listed, "y"));
+    let local = named
+        .as_deref()
+        .is_some_and(|url| url.contains("/__convex_embedded/file/"));
+    passes.extend(counted(
+        "opened",
+        &[(
+            "sealed URLs the answer names that are not the device's",
+            u64::from(!local),
+        )],
+    ));
     let at = dir.join("unlinked");
     let measured = unlinked(pack, program, &at);
     std::fs::remove_dir_all(&at).ok();
-    let named = match measured {
-        Ok(named) => named,
+    let Unlinked { unread, named } = match measured {
+        Ok(unlinked) => unlinked,
         Err(error) => {
             eprintln!("dormant unlinked: {error}");
             return ExitCode::FAILURE;
@@ -402,22 +480,18 @@ pub(in super::super) fn run(args: &[String]) -> ExitCode {
     };
     println!(
         "dormant {}",
-        serde_json::json!({ "row": "unlinked", "named": named })
+        serde_json::json!({ "row": "unlinked", "unread": unread, "named": named })
     );
-    let pass = named == 0;
-    println!(
-        "{}",
-        gate(
-            "core dormant unlinked",
-            "lists naming the URL of a file the device deleted",
-            "answers",
-            (1, 1),
-            (named, named),
-            "= 0",
-            pass
-        )
-    );
-    passes.push(pass);
+    passes.extend(counted(
+        "unlinked",
+        &[
+            (
+                "reads offline of the device's own upload that answered nothing",
+                unread,
+            ),
+            ("lists naming the URL of a file the device deleted", named),
+        ],
+    ));
     if passes.into_iter().all(|pass| pass) {
         ExitCode::SUCCESS
     } else {

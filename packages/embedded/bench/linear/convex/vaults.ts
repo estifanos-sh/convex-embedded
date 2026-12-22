@@ -94,29 +94,25 @@ export const file = replicated.mutation({
     await ctx.db.insert("sealedFiles", { vault, n, file }),
 });
 
-/**
- * The URL of the stored file `id` beside the rows of `run` below `n` 10, as {@link files} reads,
- * and `run`'s attachments, whose page holds the files they name.
- */
-export const linked = replicated.query({
-  args: { id: v.id("_storage"), run: v.string() },
-  handler: async (ctx, { id, run }) => {
-    const rows = await ctx.db
-      .query("reads")
-      .withIndex("by_run", (q) => q.eq("run", run).lt("n", 10))
-      .collect();
-    const named = await ctx.db
-      .query("attachments")
-      .withIndex("by_run", (q) => q.eq("run", run))
-      .collect();
-    return { url: await ctx.storage.getUrl(id), rows, named };
-  },
+/** The URL of the stored file `id`, read as a query watches it. */
+export const link = replicated.query({
+  args: { id: v.id("_storage") },
+  handler: async (ctx, { id }) => await ctx.storage.getUrl(id),
 });
 
-/** Row `n` of `run`'s attachments, naming the stored file `file`. */
+/** Row `n` of `run`'s attachments, naming the stored file `file`, which binds its upload. */
 export const attach = replicated.mutation({
   args: { run: v.string(), n: v.number(), file: v.id("_storage") },
   handler: async (ctx, { run, n, file }) => await ctx.db.insert("attachments", { run, n, file }),
+});
+
+/** What `getMetadata` and `getUrl` answer of the stored file `id`, as a mutation reads them. */
+export const stat = replicated.mutation({
+  args: { id: v.id("_storage") },
+  handler: async (ctx, { id }) => ({
+    metadata: await ctx.storage.getMetadata(id),
+    url: await ctx.storage.getUrl(id),
+  }),
 });
 
 /** The stored file `id` deleted (docs/spec/files/storage.yaml, Delete). */

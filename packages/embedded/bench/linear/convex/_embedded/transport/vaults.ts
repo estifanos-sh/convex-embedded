@@ -15,10 +15,11 @@ const $transports = new Transports($app, "vaults").register([
   "files",
   "generateUploadUrl",
   "history",
-  "linked",
+  "link",
   "paid",
   "remove",
   "repay",
+  "stat",
   "unlink",
 ]);
 
@@ -30,10 +31,11 @@ export const {
   files,
   generateUploadUrl,
   history,
-  linked,
+  link,
   paid,
   remove,
   repay,
+  stat,
   unlink,
 } = $transports;
 
