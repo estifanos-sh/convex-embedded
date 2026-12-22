@@ -469,7 +469,8 @@ fn hidden(pack: &str, program: &str, dir: &Path) -> Result<Option<usize>, String
 }
 
 /// docs/spec/queries/watches.yaml, Unreturned: the edit holds a watch of `reads:thrown` keeps once
-/// it has rerun offline over `n` inserts, each a newer row it reads and then throws over.
+/// it has rerun offline over `n` inserts, each a newer row it reads and then throws over; a watch
+/// that reran fewer than `n` times fails the row.
 fn thrown(pack: &str, program: &str, dir: &Path, n: u32) -> Result<u64, String> {
     let mut socket = Socket::open(program)?;
     let mut driven = Driven::opened(pack, &dir.join(format!("thrown-{n}")), true, &|_| Ok(()))?;
@@ -487,6 +488,7 @@ fn thrown(pack: &str, program: &str, dir: &Path, n: u32) -> Result<u64, String> 
     socket.answer(&mut driven)?;
     driven.drive(vec![CoreInput::Network { online: false }])?;
     socket.answer(&mut driven)?;
+    let runs = driven.core.watch_runs();
     for at in 0..n {
         driven.call(
             CallKind::Mutation,
@@ -497,6 +499,10 @@ fn thrown(pack: &str, program: &str, dir: &Path, n: u32) -> Result<u64, String> 
                 ("body", Value::String(BODY.to_owned())),
             ]),
         )?;
+    }
+    let reran = driven.core.watch_runs() - runs;
+    if reran < u64::from(n) {
+        return Err(format!("reads:thrown reran {reran} times over {n} inserts"));
     }
     Ok(driven.core.watch_held())
 }
