@@ -130,6 +130,23 @@ impl Directory {
             tick.notice(RemoteError::protocol("a directory answer the device cannot read").cause());
             return Ok(());
         };
+        let asked = watch.reach.through();
+        if let Some(Named { principal, .. }) = &answer.named
+            && watch
+                .reach
+                .principal()
+                .is_some_and(|reached| reached != principal)
+        {
+            // docs/spec/sync/peers.yaml, Members
+            session.base.unsubscribe(watch.id);
+            self.watch = Some(Watch::asked(session, Reach::Fresh)?);
+            return session.need();
+        }
+        if !answer.reaches(asked) {
+            // docs/spec/sync/peers.yaml, Members
+            tick.notice(RemoteError::protocol("a directory page that reaches no change").cause());
+            return Ok(());
+        }
         self.moved |= session.store.step(Partition, |store| {
             Ok(store.book().relayed(&answer.relays)?)
         })?;
@@ -141,23 +158,6 @@ impl Directory {
         else {
             return Ok(());
         };
-        if watch
-            .reach
-            .principal()
-            .is_some_and(|reached| reached != principal)
-        {
-            // docs/spec/sync/peers.yaml, Members
-            session.base.unsubscribe(watch.id);
-            self.watch = Some(Watch::asked(session, Reach::Fresh)?);
-            return session.need();
-        }
-        let asked = watch.reach.through();
-        let empty = answer.members.is_empty() && answer.gone.is_empty();
-        if (!done && empty) || (!empty && asked.is_some_and(|asked| through <= asked)) {
-            // docs/spec/sync/peers.yaml, Members
-            tick.notice(RemoteError::protocol("a directory page that reaches no change").cause());
-            return Ok(());
-        }
         let (reach, moved) = std::mem::replace(&mut watch.reach, Reach::Fresh).fold(
             session,
             &principal,
@@ -178,14 +178,13 @@ impl Directory {
         if matches!(&self.publish, Publish::Refused { home: refused } if refused.as_ref() != home) {
             self.publish = Publish::Idle;
         }
+        if !synced || !matches!(self.publish, Publish::Idle) || principal != listing.principal {
+            return Ok(());
+        }
         let listed = session.store.step(Partition, |store| {
             Ok(store.book().member(&principal, &listing.key)?)
         })?;
-        if !synced
-            || listed.is_some_and(|member| member.relay.as_ref() == home)
-            || !matches!(self.publish, Publish::Idle)
-            || principal != listing.principal
-        {
+        if listed.is_some_and(|member| member.relay.as_ref() == home) {
             return Ok(());
         }
         let mut row = Object::default()
@@ -483,6 +482,18 @@ struct Answer {
 }
 
 impl Answer {
+    /// docs/spec/sync/peers.yaml, Members
+    fn reaches(&self, asked: Option<i64>) -> bool {
+        let Some(Named { through, done, .. }) = self.named else {
+            return true;
+        };
+        if self.members.is_empty() && self.gone.is_empty() {
+            done && asked.is_none_or(|asked| through == asked)
+        } else {
+            asked.is_none_or(|asked| through > asked)
+        }
+    }
+
     fn decode(result: Option<&FunctionResult>) -> Option<Self> {
         let (answer, rows) = Directory::opened(result, "directory")?;
         let members = rows

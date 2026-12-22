@@ -229,8 +229,9 @@ Members:
     the page completing it the newest tombstone's change too, and each later answer only the rows
     and tombstones past its reach, so a member joining costs each other device one read of what
     changed. An answer the device cannot read, one naming a principal without its reach and whether
-    it completes the sync, and an unfinished one holding nothing are each a typed failure, never a
-    reach. The book keeps them for
+    it completes the sync, an unfinished one holding nothing, a completed one holding nothing past
+    the change it was asked from and one holding rows no later than that change are each a typed
+    failure that writes nothing, its relays included, never a reach. The book keeps them for
     when the deployment is out of reach; of another principal's rows it reads only the home
     relays of its rooms' co-members (Homes). The device's wanted set is derived from them and
     from the rooms it holds (Room): the members of its account scope, the principal the store
