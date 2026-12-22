@@ -683,6 +683,15 @@ impl Field {
         }
     }
 
+    /// docs/spec/sync/reclaim.yaml, Ahead
+    pub fn past(&mut self, counter: i64) {
+        let held = match self {
+            Self::Text(chars) => &mut chars.counter,
+            Self::Kinds(containers) => &mut containers.counter,
+        };
+        *held = (*held).max(counter);
+    }
+
     pub fn recorded(&self) -> Box<dyn Iterator<Item = Recorded<'_>> + '_> {
         match self {
             Self::Text(chars) => Box::new(chars.records.iter().map(|(counter, record)| Recorded {

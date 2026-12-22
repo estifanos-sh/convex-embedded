@@ -44,8 +44,9 @@ type Statuses = Vec<(Writer, remote::held::Admission)>;
 const NAME: &str = "body";
 
 /// The mutations every device ran before its first record of the field, none touching it: a
-/// record's push, which a status and a chunk answer admit through and the driver's front names,
-/// is its counter past them, as held counter 1 is mutation 9 (docs/spec/sync/reclaim.yaml, Wait).
+/// record's push, which a status admits through and the driver's front names, is its counter past
+/// them, as held counter 1 is mutation 9, until a push that carries no record of the field
+/// (`unrelated`) counts past it (docs/spec/sync/reclaim.yaml, Wait).
 pub(super) const SKEW: i64 = 8;
 
 /// The dictionary index of a device's first fresh writer, past every device's and outside
@@ -165,6 +166,9 @@ enum Fate {
 #[derive(Clone)]
 struct Kept {
     counter: i64,
+    /// The push that carries it, its writer's pushes counted past those that carry no record of
+    /// the field.
+    push: i64,
     /// Drawn fresh at its write, as a record's seed is at its mint: no cut takes it back.
     seed: u64,
     intent: Intent,
@@ -222,6 +226,11 @@ struct Device {
     /// docs/spec/sync/reclaim.yaml, Wait: the answer its driver holds back, the deployment's
     /// version and page it read and the re-seed it names, the model's state then in slot `df`.
     held_back: Option<(u32, Page, Told)>,
+    /// Its writer's next push.
+    pushes: i64,
+    /// docs/spec/sync/reclaim.yaml, Ahead: the newest record of its writer a chunk answer it
+    /// landed as any writer's names folded, which its next record mints past.
+    copied: i64,
 }
 
 /// A call the deployment committed, its answer held on the wire: what the device lands, and what
@@ -395,6 +404,8 @@ impl Device {
             flight: None,
             seeded: None,
             held_back: None,
+            pushes: SKEW + 1,
+            copied: 0,
         };
         device.persist()?;
         Ok(device)
@@ -411,19 +422,19 @@ impl Device {
             .map(|kept| kept.counter + 1)
             .max()
             .unwrap_or(1);
-        let front = self
+        let (front, push) = self
             .records
             .iter()
             .filter(|kept| kept.fate == Fate::Unsent)
-            .map(|kept| kept.counter)
+            .map(|kept| (kept.counter, kept.push))
             .min()
-            .unwrap_or(next);
+            .unwrap_or((next, self.pushes));
         let writer = self
             .fields
             .get(NAME)
             .and_then(|field| field.writer_of(front))
             .unwrap_or(self.writer);
-        (writer, u64::try_from(front + SKEW).unwrap_or_default())
+        (writer, u64::try_from(push).unwrap_or_default())
     }
 
     /// The index the twin's dictionary gives `writer`, one of this device's.
@@ -1022,6 +1033,7 @@ impl<'a> System<'a> {
             Step::Sync { d } => self.sync(d),
             Step::Reopen { d } => self.reopen(d, true),
             Step::Idle { d } => self.guard(self.devices.get(d).map_or(Ok(()), Device::idle)),
+            Step::Unrelated { d } => self.unrelated(d),
             Step::Ranked { d } => self.ranked(d),
         }
     }
@@ -1123,7 +1135,7 @@ impl<'a> System<'a> {
         let (next, intent) = self.tokens.write(kind, &view, (pick, at), By::Device);
         let device = self.device(d)?;
         let probe = growth::Probe::now(device.store.as_ref());
-        let push = device.records.last().map_or(1, |kept| kept.counter + 1) + SKEW;
+        let (push, copied) = (device.pushes, device.copied);
         let wrote: Out<Option<i64>> = (|| {
             let field = device.field()?;
             let version = field.sequence();
@@ -1134,8 +1146,13 @@ impl<'a> System<'a> {
             let counter = field
                 .write(&next, version, (0, mutation), &mut || Ok(true))
                 .map_err(|error| format!("its write: {error}"))?;
-            if counter.is_some_and(|counter| counter + SKEW != push) {
-                return Err(format!("its write took {counter:?}, not push {push}"));
+            // docs/spec/sync/reclaim.yaml, Ahead
+            if let Some(counter) = counter
+                && counter <= copied
+            {
+                return Err(format!(
+                    "write minted #{counter}, at or below the copy's #{copied} it landed"
+                ));
             }
             device.persist()?;
             Ok(counter)
@@ -1151,8 +1168,10 @@ impl<'a> System<'a> {
         self.seeds += 1;
         let device = self.device(d)?;
         device.queue.push(counter);
+        device.pushes = push + 1;
         device.records.push(Kept {
             counter,
+            push,
             seed,
             intent: intent.clone(),
             judge,
@@ -1180,6 +1199,19 @@ impl<'a> System<'a> {
             .flatten()
             .and_then(|control| u32::try_from(control.counter).ok());
         let chunks = self.deployment.chunks(device.writer, device.index, since)?;
+        let copied = match &chunks {
+            Chunks::Started {
+                writer,
+                folded: Some(folded),
+                ..
+            } if *writer == device.writer
+                && device.flight.is_none()
+                && device.records.iter().all(|kept| kept.fate != Fate::Unsent) =>
+            {
+                Some(*folded)
+            }
+            _ => None,
+        };
         let taken = self.deployment.folded;
         let rows = if page.row.is_none() {
             vec![(NAME.to_owned(), page.digest, self.deployment.value.clone())]
@@ -1241,6 +1273,9 @@ impl<'a> System<'a> {
         let page = self.deployment.page();
         if self.stand(d, (version, page, landing), "main", true)? {
             self.say(format!("d{} holds its chunk answer back", d + 1));
+        } else if let Some(copied) = copied {
+            let device = self.devices.get_mut(d).ok_or("no device")?;
+            device.copied = device.copied.max(copied);
         }
         Ok(())
     }
@@ -1281,6 +1316,24 @@ impl<'a> System<'a> {
         }
         device.at = version;
         self.model.send(&format!("copy {slot} at{d}"))
+    }
+
+    /// The device's push of a mutation that writes no record of the field, once its queue is sent:
+    /// the deployment runs it at the writer's next push.
+    fn unrelated(&mut self, d: usize) -> Result<(), Failure> {
+        self.push(d, false)?;
+        let seed = self.seeds;
+        let device = self.device(d)?;
+        if !device.online || !device.queue.is_empty() {
+            return Ok(());
+        }
+        let (tie, push) = (device.writer.tie(), device.pushes);
+        device.pushes += 1;
+        self.seeds += 1;
+        let unrelated = self.deployment.unrelated(tie, push, seed);
+        self.guard(unrelated)?;
+        self.say(format!("d{} pushed {push}, no record of the field", d + 1));
+        Ok(())
     }
 
     fn sync(&mut self, d: usize) -> Result<(), Failure> {
@@ -1552,6 +1605,12 @@ impl<'a> System<'a> {
             .map(|kept| (kept.counter, kept.seed))
             .collect();
         let seed = |counter: i64| seeds.get(&counter).copied().unwrap_or(u64::MAX);
+        let pushes: BTreeMap<i64, i64> = device
+            .records
+            .iter()
+            .map(|kept| (kept.counter, kept.push))
+            .collect();
+        let push = |counter: i64| pushes.get(&counter).copied().unwrap_or(counter + SKEW);
         let (tokens, count) = (&mut self.tokens, &mut self.renamed);
         let mut more: BTreeMap<i64, Intent> = BTreeMap::new();
         let mut draw = |counter: i64, expected: &Value| {
@@ -1580,7 +1639,7 @@ impl<'a> System<'a> {
             .retain(|marker| !call.forget.contains(&marker.id));
         let Called::Ran(mut verdicts) =
             self.deployment
-                .push(whom, sent, (&judge, &handler, &seed), &mut draw)?
+                .push(whom, sent, (&judge, &handler, &seed, &push), &mut draw)?
         else {
             return Ok(Flight::Rekeyed);
         };
@@ -1600,7 +1659,7 @@ impl<'a> System<'a> {
         if lost {
             verdicts = self
                 .deployment
-                .push(whom, sent, (&judge, &handler, &seed), &mut draw)?
+                .push(whom, sent, (&judge, &handler, &seed, &push), &mut draw)?
                 .ran()?;
         }
         let taken = self.deployment.taken.take();
@@ -1904,6 +1963,18 @@ impl<'a> System<'a> {
             }
         }
         device.queue.retain(|counter| !unkeyed.contains(counter));
+        // The fresh writer's pushes count from its records, as its first carries the first moved.
+        for kept in &mut device.records {
+            if released.contains(&kept.counter) {
+                kept.push = kept.counter + SKEW;
+            }
+        }
+        device.pushes = device
+            .records
+            .iter()
+            .map(|kept| kept.push + 1)
+            .fold(SKEW + 1, i64::max);
+        device.copied = 0;
         device.persist()?;
         device.fence()?;
         self.deployment.name(index, fresh.tie());
@@ -2153,13 +2224,21 @@ fn judged(
 }
 
 /// `bench-store twin copies`: two copies of one store closed clean, so one writer
-/// (docs/spec/sync/reclaim.yaml, Copies), in a field of each kind. Each writes its record 1 apart,
-/// with its own seed; the first pushes and the deployment folds it, then the second syncs while its
-/// own record 1 stands unsent. The chunk answer names that folded push (Ahead), so it waits on the
-/// second's record until its push is answered `taken` and the store rotates, and both writes stand
-/// once all settle (Wait, Taken). Landed at once as the second's own, the copy's record takes the
-/// ids of its record 1, and a list loses its item; waiting on every unanswered record, keys
-/// included, each device's first push waits on an answer that waits on it.
+/// (docs/spec/sync/reclaim.yaml, Copies), in a field of each kind, in two orders.
+///
+/// `unsent`: each writes its record 1 apart, with its own seed; the first pushes and the
+/// deployment folds it, then the second syncs while its own record 1 stands unsent. The chunk
+/// answer names that folded record (Ahead), so it waits on the second's record until its push is
+/// answered `taken` and the store rotates, and both writes stand once all settle (Wait, Taken).
+/// Landed at once as the second's own, the copy's record takes the ids of its record 1, and a list
+/// loses its item; waiting on every unanswered record, keys included, each device's first push
+/// waits on an answer that waits on it.
+///
+/// `synced`: the first writes, pushes a mutation that writes no field, and writes again, so its
+/// pushes run past its records; the second syncs before it writes, landing the copy's records as
+/// any writer's, then writes and pushes, pushes no field and writes again. Its next record mints
+/// past the copy's (Ahead), its push meets the copy's receipt and is answered `taken`, and every
+/// write stands.
 fn copies(model: &mut Model) -> bool {
     let write = |d: usize, at: f64| Step::Write {
         d,
@@ -2167,45 +2246,71 @@ fn copies(model: &mut Model) -> bool {
         at,
         run: 0.1,
     };
-    let mut held = true;
-    for kind in growth::KINDS {
-        let history = History {
-            kind,
-            size: 20,
-            devices: 2,
-            steps: vec![
+    let push = |d: usize| Step::Push { d, stale: 0 };
+    let tapes = [
+        (
+            "unsent",
+            vec![
                 write(0, 0.1),
                 write(1, 0.9),
-                Step::Push { d: 0, stale: 0 },
+                push(0),
                 Step::Settle,
                 Step::Sync { d: 1 },
-                Step::Push { d: 1, stale: 0 },
+                push(1),
                 Step::Settle,
             ],
-            unstarted: false,
-            named: false,
-            keys: values::KEYS.len(),
-            born: false,
-            writers: Writers::Copied,
-        };
-        let mut system = System::new(&history, kind.schema(), model, true);
-        let Some(failure) = system.run().failure else {
+        ),
+        (
+            "synced",
+            vec![
+                write(0, 0.1),
+                Step::Unrelated { d: 0 },
+                write(0, 0.3),
+                push(0),
+                Step::Settle,
+                Step::Sync { d: 1 },
+                write(1, 0.9),
+                push(1),
+                Step::Unrelated { d: 1 },
+                write(1, 0.7),
+                push(1),
+                Step::Settle,
+            ],
+        ),
+    ];
+    let mut held = true;
+    for kind in growth::KINDS {
+        for (order, steps) in &tapes {
+            let history = History {
+                kind,
+                size: 20,
+                devices: 2,
+                steps: steps.clone(),
+                unstarted: false,
+                named: false,
+                keys: values::KEYS.len(),
+                born: false,
+                writers: Writers::Copied,
+            };
+            let mut system = System::new(&history, kind.schema(), model, true);
+            let Some(failure) = system.run().failure else {
+                println!(
+                    "copies: {} {order}: two copies of one store wrote under one writer, and every write stands",
+                    kind.name()
+                );
+                continue;
+            };
+            held = false;
             println!(
-                "copies: {}: two copies of one store each wrote record 1, and both stand",
-                kind.name()
+                "copies: RED {} {order}: {} at step {}: {}",
+                kind.name(),
+                failure.check,
+                failure.step,
+                failure.message
             );
-            continue;
-        };
-        held = false;
-        println!(
-            "copies: RED {}: {} at step {}: {}",
-            kind.name(),
-            failure.check,
-            failure.step,
-            failure.message
-        );
-        for line in system.log.iter().flatten() {
-            println!("{line}");
+            for line in system.log.iter().flatten() {
+                println!("{line}");
+            }
         }
     }
     held

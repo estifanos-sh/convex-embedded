@@ -31,7 +31,6 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use std::rc::Rc;
 
-use super::SKEW;
 use remote::held::{Chunks, Code, Delivery, Kept, Page, Pair, Shape, Verdict, Version};
 use sequence::chunk::codec::Chunk;
 use sequence::chunk::fold::{self as folds, Bound, Content, Edited, Fold, View};
@@ -101,7 +100,7 @@ pub(super) struct Deployment {
     /// The writers a fold gave their index, which a chunk answer names.
     named: BTreeSet<u32>,
     /// Each record's verdict and seed, by its writer's tie and counter: the component keys
-    /// receipts by replica, whichever index the field gave it.
+    /// receipts by replica, whichever index the field gave it, and by push.
     receipts: BTreeMap<(Tie, i64), (Verdict, u64, Vec<Edited>)>,
     /// The receipt of the call that inserted the row with the field bare: its writer's tie, its
     /// records' counters and its answer, unstarted with the index the judge gave the pusher,
@@ -364,6 +363,21 @@ impl Deployment {
     /// The dictionary gives `index` to the writer of tie `tie`.
     pub(super) fn name(&mut self, index: u32, tie: Tie) {
         self.ties.insert(index, tie);
+    }
+
+    /// A push of the writer of tie `tie` that carries no record of the field, run and answered
+    /// applied: its receipt holds its seed, so a copy's push at that counter is answered `taken`
+    /// (docs/spec/sync/reclaim.yaml, Copies, Taken). The twin answers no such push `taken`: one
+    /// meeting another seed's receipt is refused.
+    pub(super) fn unrelated(&mut self, tie: Tie, push: i64, seed: u64) -> Out<()> {
+        if self.receipts.contains_key(&(tie, push)) {
+            return Err(format!("push {push} carrying no record meets a receipt"));
+        }
+        self.receipts
+            .insert((tie, push), (Verdict::Applied, seed, Vec::new()));
+        let written = self.written.entry(tie).or_default();
+        *written = (*written).max(push);
+        Ok(())
     }
 
     /// The push through which the writer of tie `tie` is decided, whichever index logged it.
@@ -791,7 +805,7 @@ impl Deployment {
         &mut self,
         (index, tie): (u32, Tie),
         (records, pairs): (&[Pushed], &[(String, Pair)]),
-        (judge, handler, seed): Judges<'_>,
+        (judge, handler, seed, push): Judges<'_>,
         more: &mut dyn FnMut(i64, &Value) -> Value,
     ) -> Out<Called> {
         self.taken = None;
@@ -804,7 +818,7 @@ impl Deployment {
         if replaced
             && records
                 .iter()
-                .any(|(_, counter, _)| !self.receipts.contains_key(&(tie, *counter)))
+                .any(|(_, counter, _)| !self.receipts.contains_key(&(tie, push(*counter))))
         {
             return Ok(Called::Rekeyed);
         }
@@ -817,7 +831,7 @@ impl Deployment {
             pair.control.is_none() && pair.seed.is_some_and(|seed| Some(seed) != first)
         });
         let logs = records.iter().any(|(_, counter, _)| {
-            !self.receipts.contains_key(&(tie, *counter)) && judge(*counter) != Judge::Refused
+            !self.receipts.contains_key(&(tie, push(*counter))) && judge(*counter) != Judge::Refused
         });
         if !moved || logs {
             self.start()?;
@@ -835,7 +849,7 @@ impl Deployment {
                 verdicts.push(Verdict::NotRun);
                 continue;
             }
-            if let Some((verdict, held, rows)) = self.receipts.get(&(tie, *counter)) {
+            if let Some((verdict, held, rows)) = self.receipts.get(&(tie, push(*counter))) {
                 if *held != seed(*counter) {
                     self.taken = Some(*counter);
                     verdicts.push(Verdict::NotRun);
@@ -865,11 +879,11 @@ impl Deployment {
             }
             logged = true;
             let rank = None;
-            let push = *counter + SKEW;
+            let pushed = push(*counter);
             let newest = self.newest.entry(index).or_default();
             *newest = (*newest).max(*counter);
             let written = self.written.entry(tie).or_default();
-            *written = (*written).max(push);
+            *written = (*written).max(pushed);
             if moved {
                 self.unkeyed.insert((index, *counter));
                 self.moved += 1;
@@ -944,7 +958,7 @@ impl Deployment {
                     verdict.clone()
                 };
                 self.receipts
-                    .entry((tie, *counter))
+                    .entry((tie, push(*counter)))
                     .or_insert_with(|| (judged, seed(*counter), edits.clone()));
             }
         }
@@ -1099,11 +1113,12 @@ fn named(writer: u32, edited: &Edited) -> Out<Vec<String>> {
 }
 
 /// What a call's records are judged by, by counter: whether a handler threw or its fold refuses
-/// it, what it wrote, the record's seed.
+/// it, what it wrote, the record's seed, the push that carries it.
 pub(super) type Judges<'a> = (
     &'a dyn Fn(i64) -> Judge,
     &'a dyn Fn(i64) -> Ran,
     &'a dyn Fn(i64) -> u64,
+    &'a dyn Fn(i64) -> i64,
 );
 
 /// One record's ops folded at its rank (`component/chunked/fold.ts`, `#rank`), admitted first

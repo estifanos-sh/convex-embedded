@@ -523,8 +523,8 @@ impl Roomed {
 enum Admits {
     /// docs/spec/sync/reclaim.yaml, Wait
     Own,
-    /// docs/spec/sync/reclaim.yaml, Wait
-    Any,
+    /// docs/spec/sync/reclaim.yaml, Ahead
+    Any { folded: i64 },
     /// docs/spec/sync/reclaim.yaml, Wait
     Wait,
 }
@@ -1436,14 +1436,13 @@ impl Held {
         let answered = self.fields.get(name).map(|holding| &holding.pending);
         let unanswered = held
             .recorded()
-            .filter(|record| {
+            .find(|record| {
                 answered.is_none_or(|answered| !answered.contains_key(&Dot::own(record.counter)))
             })
-            .map(|record| record.counter)
-            .min();
+            .map(|record| record.counter);
         match unanswered {
             Some(oldest) if *folded >= oldest => Admits::Wait,
-            None if *folded > held.counter() => Admits::Any,
+            None if *folded > held.counter() => Admits::Any { folded: *folded },
             _ => Admits::Own,
         }
     }
@@ -1480,6 +1479,9 @@ impl Held {
         }
         if self.deferred.get(name).is_some_and(|(_, read)| *read <= ts) {
             self.deferred.remove(name);
+        }
+        if let Admits::Any { folded } = admits {
+            field(fields, name)?.past(folded);
         }
         statused(holding, field(fields, name)?, (at, ts))?;
         let unkeyed = landing(holding, field(fields, name)?, chunks, current, (ts, at))?;

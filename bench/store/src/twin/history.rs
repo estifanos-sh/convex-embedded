@@ -84,6 +84,11 @@ pub(super) enum Step {
     Idle {
         d: usize,
     },
+    /// The device's push carrying no record of the field, after its queue (docs/spec/sync/push.yaml,
+    /// Serial): the twin's own, as its `copies` arm.
+    Unrelated {
+        d: usize,
+    },
 }
 
 impl Step {
@@ -115,6 +120,7 @@ impl Step {
             Self::Reopen { d } => format!("reopen d{}", d + 1),
             Self::Idle { d } => format!("idle d{}", d + 1),
             Self::Ranked { d } => format!("ranked d{}", d + 1),
+            Self::Unrelated { d } => format!("unrelated d{}", d + 1),
         }
     }
 }

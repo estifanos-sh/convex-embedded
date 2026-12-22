@@ -154,39 +154,41 @@ Ahead:
     any writer's, the replica's counter and clock move past it so a write made meanwhile authors no
     second row at that counter, and the replica is reclaimed through it, so it rotates once nothing
     at or below is unanswered, with no push refused. A held field's chunk answer names the newest
-    push of the asking writer the field folded, its own fact, which the deployment's fold writes
-    beside the writer's index in the field only when it moves; at or past the oldest push the
-    device holds no answer for, it is the copy's through that push, and the store is reclaimed
-    through it, its counter moving past it and no clock, for a held field names its records by
-    counter. A copy ahead in a field the device reads no answer of is told by the push it takes the
-    counter of, answered `reclaimed` (Refused). The current writer's markers read answers its
+    record of the asking writer the field folded, a counter of the field's own records and no push,
+    which the deployment's fold writes beside the writer's index in the field only when it moves.
+    Past the field's counter, with no record of the field unanswered, those records are the copy's:
+    the answer lands as any writer's and the field's counter moves past it, so the field's next
+    record mints past the copy's; the store's counter, clock and writer stay, for a field's record
+    names no push. The store rotates only on a push's answer: the copy's pushes took the counters
+    past the copy, so the device's first push meets one of them, answered `taken`, `acked` or
+    `reclaimed` (Taken, Reclaimed, Refused). The current writer's markers read answers its
     markers alone, so its own push runs no read again; a member's or a retired writer's names the
     push that writer's admission is decided through and the least clock its next record may mint
     from, both absent where the deployment admitted none of its pushes, and whether the deployment
     sealed it (Sealed).
-  from: [Rotate, Wait, principles.NoLoss]
+  from: [Rotate, Wait, Taken, Reclaimed, Refused, Copies, principles.NoLoss]
 
 Wait:
   rule: >-
     Until its record is answered the device cannot tell it from the copy's, so a feed page naming it
     waits and a snapshot naming it is not opened; pushes go on meanwhile. A held field's chunk
-    answer of the replica's writer whose folded push (Ahead) is at or past the newest push the
-    device holds an answer for waits likewise while the field holds a record unanswered, whose ids
-    a copy's rows under that writer would take, and lands once the field's records are answered,
-    the device holds an answer through that push, or the store rotated, as the device's own once it
-    rotated, for no record of that writer is unanswered then; with none unanswered it lands as any
-    writer's, taking no index for the replica (sync/peers.yaml, Indexed). Each wait ends on its own
-    records' answers. A record whose push is at or below that folded push goes as it stands, keyed
-    on no answer (fields/log.yaml, Unlanded): the deployment answers that push from its receipt,
-    refuses it `reclaimed` or answers it `taken`, never running its rows (mutations/admission.yaml,
-    Resend), and while an answer waits the queue's first push is at or below it, so the queue goes
-    on and every such wait ends within the pushes up to that folded push. A chunk answer, asked as
+    answer of the replica's writer waits likewise while the field's oldest unanswered record stands
+    at or below the record it names folded (Ahead), whose ids a copy's records under that writer
+    would take, and lands once the records through it are answered or the store rotated, as the
+    device's own once it rotated, for no record of that writer is unanswered then; with none
+    unanswered it lands as any writer's, taking no index for the replica (sync/peers.yaml,
+    Indexed). Each wait ends on its own records' answers. A record at or below that folded record
+    goes as it stands, keyed on no answer (fields/log.yaml, Unlanded): the copy's pushes took the
+    counters past the copy, so the deployment answers its push from a receipt, refuses it
+    `reclaimed` or answers it `taken`, never running its rows (mutations/admission.yaml, Resend),
+    and while an answer waits the queue's first push carries such a record, so the queue goes on
+    and every such wait ends within the pushes carrying them. A chunk answer, asked as
     any writer and a push's answer among them, waits likewise while the field holds a record of a
     writer the store retired (Owners) that a status of that writer showed admitted and whose answer
     has not landed: the answer holds that record's row beside the record, and lands once its answer
     did; such a record goes as it stands meanwhile. A chunk read is asked as its writer, so a
     rotation asks it again.
-  from: [Settled, Owners, sync/push.Serial, fields/log.Unlanded, mutations/admission.Resend]
+  from: [Settled, Owners, Copies, sync/push.Serial, fields/log.Unlanded, mutations/admission.Resend]
 
 Taken:
   rule: >-
