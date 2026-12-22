@@ -27,8 +27,10 @@
 //! at 300 and 1000 rows, writes every title as it stands in one turn: once every row holds a write
 //! the device opens the page again and its first follow asks every row's title whole in one
 //! query, in bounded steps, Convex's 4,096 index ranges a run, each run crossing into the
-//! component once. Gated: every row is followed, no run fails, each run crosses once, and the
-//! first follow's index ranges and point reads a row at 1000 rows are within 2x of those at 300.
+//! component once. Gated: every row is held at the deployment's version, asked by the first follow
+//! or landed by the answer of a push sent before it, each follow letting its read go once its
+//! answer agrees with its page, no run fails, each run crosses once, and the first follow's index
+//! ranges and point reads a row at 1000 rows are within 2x of those at 300.
 //! The per-write part, at 300, 1000 and 3000 rows, writes 100 titles spread across the page, each
 //! changed, so each written row follows on its own, then retitles 20 of its rows, each landed
 //! retitle asking its page's rows again as Convex reruns the page's query. Gated: no follow run
@@ -274,7 +276,10 @@ struct Stepped {
     most: u64,
     /// The follow runs that failed, over both phases.
     failed: u64,
-    /// The rows the open follows name once the first follow settled.
+    /// The rows held at the deployment's version over the frames of the turn's writes: asked by the
+    /// first follow, or landed by the answer of a push sent before it; each follow lets its read go
+    /// once its answer agrees with its page, so none stays open once the writes settle
+    /// (sync/driver.yaml, Follow).
     named: u64,
     /// The index ranges and point reads the follow spent over [`RETITLED`] retitles, the documents
     /// it read over them and those the page's own query (its `open` reads) read,
@@ -411,11 +416,20 @@ fn stepped(
             .map(|(id, title)| (id.clone(), format!("{title} edited")))
             .collect()
     };
+    let before = world.socket.heard.as_ref().map_or(0, Vec::len);
     retitle(&mut world, &space, &written)?;
     let followed = world.socket.pulls("follow")?;
     let listed = world.socket.pulls("open")?;
-    let named = named(&open(world.socket.heard.as_deref().unwrap_or_default()).0).len();
     let heard = world.socket.heard.as_ref().map_or(0, Vec::len);
+    let [_, _, named] = asked(
+        world
+            .socket
+            .heard
+            .as_deref()
+            .unwrap_or_default()
+            .get(before..)
+            .unwrap_or_default(),
+    );
     let moved: Vec<(String, String)> = titles
         .iter()
         .take(RETITLED)
@@ -430,7 +444,7 @@ fn stepped(
             .unwrap_or(0)
             .saturating_sub(from[key].as_u64().unwrap_or(0))
     };
-    let [_, bytes] = asked(
+    let [_, bytes, _] = asked(
         world
             .socket
             .heard
@@ -449,7 +463,7 @@ fn stepped(
         spent: spent(&first, &followed, "ranges") + spent(&first, &followed, "gets"),
         most: followed["most"].as_u64().unwrap_or(0),
         failed: spent(&first, &after, "failed"),
-        named: u64::try_from(named).unwrap_or(u64::MAX),
+        named,
         reran: spent(&followed, &after, "ranges") + spent(&followed, &after, "gets"),
         read: spent(&followed, &after, "read"),
         paged: spent(&listed, &relisted, "read"),
@@ -565,22 +579,42 @@ fn settles(pack: &str, program: &str, dir: &Path) -> Result<bool, String> {
     Ok(pass)
 }
 
-/// The `follow` reads the core added over `heard` and the bytes of their requests.
-fn asked(heard: &[String]) -> [u64; 2] {
+/// The `follow` reads the core added over `heard`, the bytes of their requests, and the rows the
+/// first follow found held: those the reads asked and those a push sent before the first of them
+/// named, whose answer lands the row (sync/driver.yaml, Follow), each once.
+fn asked(heard: &[String]) -> [u64; 3] {
     let mut asked = [0, 0];
+    let mut rows: BTreeSet<String> = BTreeSet::new();
     for text in heard {
         let Ok(frame) = serde_json::from_str::<serde_json::Value>(text) else {
             continue;
         };
+        let request = &frame["args"][0]["request"];
+        if asked[0] == 0 && frame["type"] == "Mutation" && request["kind"] == "push" {
+            rows.extend(
+                std::iter::once(&request["record"])
+                    .chain(request["records"].as_array().into_iter().flatten())
+                    .filter_map(|record| record["q"].as_str()?.split_once(','))
+                    .map(|(_, id)| id.to_owned()),
+            );
+        }
         for change in frame["modifications"].as_array().into_iter().flatten() {
             let request = &change["args"][0]["request"];
             if change["type"] == "Add" && request["kind"] == "follow" {
                 asked[0] += 1;
                 asked[1] += u64::try_from(request.to_string().len()).unwrap_or(u64::MAX);
+                rows.extend(
+                    request["rows"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .filter_map(|row| row["rowId"].as_str().map(str::to_owned)),
+                );
             }
         }
     }
-    asked
+    let [reads, bytes] = asked;
+    [reads, bytes, u64::try_from(rows.len()).unwrap_or(u64::MAX)]
 }
 
 /// Bob's follow reads over his edits of a shared page's two blocks, typed in one turn and the
