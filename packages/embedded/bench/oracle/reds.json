@@ -6638,5 +6638,12 @@
     "gate": "runtime:returnsLongDeep",
     "owner": "long-return (T-01a29e68-36cd-76c3-a7b0-162f833e14dc)",
     "cause": "the value encoder (crates/runtime/src/walk.rs, object) refuses a value nested past Convex's 64 levels as it writes it, before the core names the function, so the refusal reads `a value nested deeper than Convex admits`, where Convex's reads `Function ... return value invalid: Value is too nested`"
+  },
+  {
+    "side": "scale",
+    "harness": "core rooms down",
+    "gate": "P7 rooms: a space's landing visits only the rooms its rows name",
+    "owner": "homes (T-01a29998-b77a-7530-a9e1-783a41e62e75)",
+    "cause": "one more spaces:create lands its rows through Rooms::landed one row at a time, each row tried against every held room's rule and every room drafted (crates/kernel/src/rooms/placed.rs, landed; rooms/mod.rs, event): 896 rooms visited at 30 rooms, 8,456 at 300 (9.4x), so N rows in N rooms cost N^2; an unchanged answer's landing (rift/returned ba9ecc8c) adds the same per row of its page"
   }
 ]

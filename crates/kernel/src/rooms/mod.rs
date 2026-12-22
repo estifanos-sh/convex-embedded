@@ -30,6 +30,8 @@ pub(crate) use self::account::Approval;
 #[cfg(feature = "counters")]
 pub use self::bench::Bench;
 #[cfg(feature = "counters")]
+pub use self::placed::LANDED;
+#[cfg(feature = "counters")]
 pub use self::report::REPORTS;
 
 /// docs/spec/sync/peers.yaml, Room

@@ -5,6 +5,10 @@ use super::{
     Stream, Value, Writer, filed, frames, units,
 };
 
+/// docs/spec/runtime/dispatch.yaml, Harness; docs/spec/sync/peers.yaml, Released
+#[cfg(feature = "counters")]
+pub static LANDED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
 impl Rooms {
     /// docs/spec/sync/peers.yaml, Ranked, Superseded
     pub(crate) fn committed(
@@ -239,6 +243,13 @@ impl Rooms {
         let resolve =
             once(|table: &str, id: value::RowId<'_>| Ok(store.id().resolve(table, id)?.filed()));
         let mut claiming = BTreeSet::new();
+        #[cfg(feature = "counters")]
+        LANDED.fetch_add(
+            u64::try_from(self.held.len())
+                .unwrap_or(u64::MAX)
+                .saturating_mul(2),
+            std::sync::atomic::Ordering::Relaxed,
+        );
         for (scope, room) in &self.held {
             if (room.stream.rule())(&resolve, table, row, image.as_ref())? {
                 claiming.insert(scope.clone());

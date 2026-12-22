@@ -6,7 +6,9 @@
 //! Gated: the allocations the link-down's turns make and the segment blocks they fetch grow at
 //! most linearly as her rooms grow tenfold, for a departure touches only the rows of the rooms it
 //! departs, each found by its room (docs/spec/sync/peers.yaml, Released, Departed;
-//! principles.Cost), so no cost moves out of memory into reads.
+//! principles.Cost), so no cost moves out of memory into reads. And the rooms one more space's
+//! landing visits, each room a landed row is tried against or drafted for, stay flat: a row lands
+//! in the rooms its own scope names (Released, Scope), so her other rooms see none of it.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -21,8 +23,9 @@ use super::{Driven, Peer, Socket, World, object, paginated, request, token};
 const ROOMS: u64 = 30;
 const SPACES: u32 = 41;
 
-/// The allocations and segment blocks fetched of Alice's link-down holding `rooms` spaces.
-fn downed(pack: &str, program: &str, dir: &Path, rooms: u64) -> Result<(u64, u64), String> {
+/// The allocations and segment blocks fetched of Alice's link-down holding `rooms` spaces, and the
+/// rooms one more space's landing visits before it.
+fn downed(pack: &str, program: &str, dir: &Path, rooms: u64) -> Result<(u64, u64, u64), String> {
     let mut world = World {
         socket: Socket::serving(program, "notes", 0)?,
         peers: Vec::new(),
@@ -67,11 +70,23 @@ fn downed(pack: &str, program: &str, dir: &Path, rooms: u64) -> Result<(u64, u64
         )?;
     }
     world.settle()?;
+    let visited = kernel::LANDED.load(std::sync::atomic::Ordering::Relaxed);
+    world.call(
+        0,
+        CallKind::Mutation,
+        "spaces:create",
+        &object(&[
+            ("kind", Value::String("private".to_owned())),
+            ("name", Value::String(format!("Team {rooms}"))),
+        ]),
+    )?;
+    world.settle()?;
+    let visited = kernel::LANDED.load(std::sync::atomic::Ordering::Relaxed) - visited;
     let fetched = storage::FILES.read()[2].fetched;
     let (usage, downed) = HEAP.measure(|| world.network(0, false));
     downed?;
     let fetched = storage::FILES.read()[2].fetched - fetched;
-    Ok((usage.blocks, fetched))
+    Ok((usage.blocks, fetched, visited))
 }
 
 pub(in crate::scale) fn run(args: &[String]) -> ExitCode {
@@ -110,7 +125,15 @@ pub(in crate::scale) fn run(args: &[String]) -> ExitCode {
         small.1,
         large.1,
     );
-    if allocations && blocks {
+    let visited = bench_trace::flat(
+        "P7",
+        "rooms: a space's landing visits only the rooms its rows name",
+        "rooms one more space's landing visits",
+        ROOMS,
+        small.2,
+        large.2,
+    );
+    if allocations && blocks && visited {
         ExitCode::SUCCESS
     } else {
         ExitCode::FAILURE
