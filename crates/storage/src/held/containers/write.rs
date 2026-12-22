@@ -21,6 +21,9 @@ use std::collections::VecDeque;
 use value::Value;
 
 use super::rekey::{Rekey, Theirs};
+
+/// docs/spec/fields/log.yaml, Unlanded
+type Seeded = (Option<super::Origin>, Vec<(Vec<String>, super::Head)>);
 use super::send::ids;
 use super::{Containers, Docs, Draft, Head, Landed, Layer, Retired, Seed, Traces, undeclared};
 use crate::held::align::Snakes;
@@ -375,14 +378,10 @@ impl Containers {
     }
 
     /// docs/spec/fields/log.yaml, Unlanded
-    pub fn rebirth(
-        &mut self,
-        value: &Value,
-        (own, bare): (Option<u32>, Option<(u32, u32)>),
-    ) -> Result<(), StorageError> {
+    fn reseeded(&self, value: &Value) -> Result<Option<Seeded>, StorageError> {
         let first = Self::seed(self.kind.clone(), value)?;
         if first.raw.is_some() {
-            return Ok(());
+            return Ok(None);
         }
         let origin = first.origin;
         let addresses: Vec<Vec<String>> = first
@@ -391,7 +390,18 @@ impl Containers {
             .map(|held| held.address.clone())
             .collect();
         let maps = vec![Vec::new(); addresses.len()];
-        let heads = first.answered(addresses, maps)?;
+        Ok(Some((origin, first.answered(addresses, maps)?)))
+    }
+
+    /// docs/spec/fields/log.yaml, Unlanded
+    pub fn rebirth(
+        &mut self,
+        value: &Value,
+        (own, bare): (Option<u32>, Option<(u32, u32)>),
+    ) -> Result<(), StorageError> {
+        let Some((origin, heads)) = self.reseeded(value)? else {
+            return Ok(());
+        };
         self.stand();
         self.replace(heads, own, true)?;
         if let Some(bare) = bare {
@@ -407,18 +417,9 @@ impl Containers {
         value: &Value,
         (own, bare): (Option<u32>, Option<(u32, u32)>),
     ) -> Result<Vec<Unkeyed>, StorageError> {
-        let first = Self::seed(self.kind.clone(), value)?;
-        if first.raw.is_some() {
+        let Some((origin, heads)) = self.reseeded(value)? else {
             return Ok(Vec::new());
-        }
-        let origin = first.origin;
-        let addresses: Vec<Vec<String>> = first
-            .containers
-            .values()
-            .map(|held| held.address.clone())
-            .collect();
-        let maps = vec![Vec::new(); addresses.len()];
-        let heads = first.answered(addresses, maps)?;
+        };
         let held = self.own_index();
         self.stand();
         let unkeyed = self.rekeyed(heads, own, (false, bare), None, &|_| held)?;

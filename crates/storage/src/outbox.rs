@@ -5998,12 +5998,7 @@ impl Outbox {
         table: &str,
         rows: &[(String, Object)],
     ) -> Result<(), StorageError> {
-        let file = self.index.kept.file;
-        let mut writer = Writer::new(
-            self.shelves[file].as_ref(),
-            self.filled[file],
-            self.sealing(Place::Kept(Self::kept(file))),
-        );
+        let (file, mut writer) = self.kept_writer();
         let from = writer.end();
         for (id, value) in rows {
             writer.plain(&mut |out| {
@@ -6013,8 +6008,9 @@ impl Outbox {
             })?;
         }
         writer.flush()?;
-        self.filled[file] = writer.end();
-        self.stashed(identity, from, writer.end() - from);
+        let end = writer.end();
+        self.filled[file] = end;
+        self.stashed(identity, from, end - from);
         Ok(())
     }
 
@@ -6024,20 +6020,27 @@ impl Outbox {
         identity: &str,
         pairs: &[(String, String, String)],
     ) -> Result<(), StorageError> {
-        let file = self.index.kept.file;
-        let mut writer = Writer::new(
-            self.shelves[file].as_ref(),
-            self.filled[file],
-            self.sealing(Place::Kept(Self::kept(file))),
-        );
+        let (file, mut writer) = self.kept_writer();
         let from = writer.end();
         for (table, id, to) in pairs {
             writer.plain(&mut |out| pair_payload(identity, table, id, to, out))?;
         }
         writer.flush()?;
-        self.filled[file] = writer.end();
-        self.stashed(identity, from, writer.end() - from);
+        let end = writer.end();
+        self.filled[file] = end;
+        self.stashed(identity, from, end - from);
         Ok(())
+    }
+
+    /// docs/spec/storage/outbox.md, Kept
+    fn kept_writer(&self) -> (usize, Writer<'_>) {
+        let file = self.index.kept.file;
+        let writer = Writer::new(
+            self.shelves[file].as_ref(),
+            self.filled[file],
+            self.sealing(Place::Kept(Self::kept(file))),
+        );
+        (file, writer)
     }
 
     /// docs/spec/storage/outbox.md, Items, Kept
@@ -6047,12 +6050,7 @@ impl Outbox {
         file: &Filed<'_>,
         chunks: &mut dyn FnMut(&mut Vec<u8>) -> Result<bool, StorageError>,
     ) -> Result<(), StorageError> {
-        let into = self.index.kept.file;
-        let mut writer = Writer::new(
-            self.shelves[into].as_ref(),
-            self.filled[into],
-            self.sealing(Place::Kept(Self::kept(into))),
-        );
+        let (into, mut writer) = self.kept_writer();
         let (from, _) = writer.plain(&mut |out| file.payload(identity, out))?;
         let mut chunk = std::mem::take(&mut writer.pieces.buffer);
         let mut size = 0;
@@ -6090,8 +6088,9 @@ impl Outbox {
                 "its bytes are not its size".to_owned(),
             ));
         }
-        self.filled[into] = writer.end();
-        self.stashed(identity, from, writer.end() - from);
+        let end = writer.end();
+        self.filled[into] = end;
+        self.stashed(identity, from, end - from);
         Ok(())
     }
 

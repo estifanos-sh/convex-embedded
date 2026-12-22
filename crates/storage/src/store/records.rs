@@ -946,7 +946,7 @@ fn write(keys: &mut Keys<'_>, table: Table) -> Result<(), StorageError> {
             let page = keys.membership_enter(IDENTITY, "subscription")?;
             for full in BRANCHES {
                 let id = if full { "hosted" } else { "other" };
-                keys.membership_write(IDENTITY, page, &member(id))?;
+                keys.membership_write(IDENTITY, page, &member(id), true)?;
             }
         }
         Table::Results => {

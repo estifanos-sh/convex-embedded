@@ -2216,8 +2216,9 @@ export class Replay {
       const now = valueField(whole, "clock");
       const caught = valueField(whole, "thrown") ?? null;
       if (
+        typeof now !== "number" ||
         valueField(caught, "clock") !== now ||
-        valueField(caught, "said") !== `Uncaught ConvexError: ${String(now)}`
+        valueField(caught, "said") !== `Uncaught ConvexError: ${now}`
       )
         this.#red(
           "refused",

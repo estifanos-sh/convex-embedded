@@ -207,12 +207,7 @@ impl Keys<'_> {
         local: bool,
     ) -> Result<Option<i64>, StorageError> {
         let queue = self.schedule_state(identity, ScheduledState::PENDING, local)?;
-        let mut next = None;
-        self.queue_range(&queue, None, lsm::Order::Asc, 1, &mut |mut fields, _| {
-            next = Some(fields.int()?);
-            Ok(false)
-        })?;
-        Ok(next)
+        self.schedule_first(&queue)
     }
 
     pub(crate) fn schedule_expiring(
@@ -220,8 +215,12 @@ impl Keys<'_> {
         identity: &str,
     ) -> Result<Option<i64>, StorageError> {
         let queue = self.schedule_expiry(identity)?;
+        self.schedule_first(&queue)
+    }
+
+    fn schedule_first(&mut self, queue: &Queue) -> Result<Option<i64>, StorageError> {
         let mut next = None;
-        self.queue_range(&queue, None, lsm::Order::Asc, 1, &mut |mut fields, _| {
+        self.queue_range(queue, None, lsm::Order::Asc, 1, &mut |mut fields, _| {
             next = Some(fields.int()?);
             Ok(false)
         })?;

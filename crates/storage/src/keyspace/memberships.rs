@@ -117,32 +117,17 @@ impl Keys<'_> {
         identity: &str,
         page: u64,
         member: &RemoteMember,
+        held: bool,
     ) -> Result<(), StorageError> {
-        let key = self
-            .membership_row(identity, page, &member.table, &member.server_document_id)?
-            .into_bytes();
-        self.write(key, Vec::new());
-        let row = self
-            .membership_row_key(identity, page, member)?
-            .into_bytes();
-        self.write(row, Vec::new());
-        Ok(())
-    }
-
-    pub(crate) fn membership_delete(
-        &mut self,
-        identity: &str,
-        page: u64,
-        member: &RemoteMember,
-    ) -> Result<(), StorageError> {
-        let key = self
-            .membership_row(identity, page, &member.table, &member.server_document_id)?
-            .into_bytes();
-        self.delete(key);
-        let row = self
-            .membership_row_key(identity, page, member)?
-            .into_bytes();
-        self.delete(row);
+        let key = self.membership_row(identity, page, &member.table, &member.server_document_id)?;
+        let row = self.membership_row_key(identity, page, member)?;
+        for key in [key, row] {
+            if held {
+                self.write(key.into_bytes(), Vec::new());
+            } else {
+                self.delete(key.into_bytes());
+            }
+        }
         Ok(())
     }
 

@@ -192,6 +192,16 @@ pub(super) struct Sealable {
 
 impl Sealer {
     /// docs/spec/fields/sealed.yaml, Attached
+    fn file_unanswered(&self, id: &str) -> Unsealed {
+        Unsealed {
+            failure: Box::new(unheld(&format!(
+                "file {id}'s audience keys are not answered yet"
+            ))),
+            loading: self.stance.online(),
+        }
+    }
+
+    /// docs/spec/fields/sealed.yaml, Attached
     pub(super) fn attach(
         &mut self,
         store: &storage::Step<'_>,
@@ -239,12 +249,7 @@ impl Sealer {
                     ),
                 )
                 .into()),
-                Err(Unread::Unloaded) => Err(Unsealed {
-                    failure: Box::new(unheld(&format!(
-                        "file {id}'s audience keys are not answered yet"
-                    ))),
-                    loading: self.stance.online(),
-                }),
+                Err(Unread::Unloaded) => Err(self.file_unanswered(id)),
             };
         }
         if unnamed {
@@ -263,12 +268,7 @@ impl Sealer {
                 ),
             )
             .into()),
-            Err(Unread::Unloaded) => Err(Unsealed {
-                failure: Box::new(unheld(&format!(
-                    "file {id}'s audience keys are not answered yet"
-                ))),
-                loading: self.stance.online(),
-            }),
+            Err(Unread::Unloaded) => Err(self.file_unanswered(id)),
         }
     }
 
