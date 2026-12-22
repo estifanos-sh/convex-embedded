@@ -2680,14 +2680,31 @@ const scrolling = async (
   who: string,
   scrollers: readonly (readonly [string, string])[],
 ): Promise<void> => {
-  const pages = Math.min(5, Math.ceil(rows / PAGE) - 1);
-  const paged = await page.eval<{ ms: number[]; rows: number }>(PAGED(SCROLLER, ROWS, pages));
+  // A batch of pages an eval, each within agent-browser's command timeout.
+  const ms: number[] = [];
+  const mounted: number[] = [];
+  let loaded = 0;
+  for (let left = Math.ceil(rows / PAGE) - 1; left > 0; left -= 20) {
+    const batch = await page.eval<{ ms: number[]; mounted: number[]; rows: number }>(
+      PAGED(SCROLLER, ROWS, Math.min(20, left)),
+    );
+    ms.push(...batch.ms);
+    mounted.push(...batch.mounted);
+    loaded = batch.rows;
+  }
+  const ends = Math.min(10, ms.length);
   report({
     axis: "web",
     size,
     operation: `${who}scroll to the list's end: next ${PAGE} rows rendered`,
-    ms: spread(paged.ms),
-    counted: { pages: paged.ms.length, rows: paged.rows },
+    ms: spread(ms),
+    counted: {
+      pages: ms.length,
+      rows: loaded,
+      firstStepsMs: spread(ms.slice(0, ends)).p50,
+      lastStepsMs: spread(ms.slice(-ends)).p50,
+      mountedRowsPerOp: Math.max(0, ...mounted),
+    },
   });
   for (const [what, scroller] of scrollers) {
     const scrolled = await page.eval<{

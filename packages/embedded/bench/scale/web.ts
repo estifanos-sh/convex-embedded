@@ -215,7 +215,8 @@ export const SCROLL = (scroller: string, step: number): string => `new Promise((
  * Scrolls the element `scroller` to its end `pages` times, each time waiting until the count
  * `rows` grows, as the list reads its next page once its end scrolls into view
  * (`demos/notes/web/src/ui.tsx`, `More`): each page's time from the end shown to its rows rendered,
- * and the rows rendered at the last.
+ * the rows mounted in `scroller` once it rendered (`demos/notes/web/src/rows.tsx`), and the rows
+ * loaded at the last.
  */
 export const PAGED = (
   scroller: string,
@@ -224,14 +225,16 @@ export const PAGED = (
 ): string => `new Promise((resolve) => {
   const el = ${scroller};
   const ms = [];
+  const mounted = [];
   const next = () => {
     const before = ${rows};
-    if (ms.length >= ${pages}) return resolve({ ms, rows: before });
+    if (ms.length >= ${pages}) return resolve({ ms, mounted, rows: before });
     el.scrollTop = el.scrollHeight;
     const began = performance.now();
     const check = () => {
       if (${rows} > before) {
         ms.push(performance.now() - began);
+        mounted.push(el.querySelectorAll("[data-row]").length);
         requestAnimationFrame(next);
       } else requestAnimationFrame(check);
     };
