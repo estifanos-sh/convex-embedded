@@ -139,7 +139,7 @@ const WALKED: &str = "chars walked";
 )]
 const SPLITS: f64 = 2.0 * (storage::held::BOUND.chars / 2) as f64;
 
-const COUNTERS: [&str; 16] = [
+const COUNTERS: [&str; 17] = [
     "allocations",
     "allocated",
     "engine ops",
@@ -156,6 +156,7 @@ const COUNTERS: [&str; 16] = [
     "rows compared",
     SEGMENT,
     SPANNED,
+    REFETCHED,
 ];
 /// The reads of segment files, the rest of an operation's reads being "file reads": judged against
 /// [`SPANNED`], the units its keys reach (docs/spec/principles.yaml, Cost).
@@ -164,6 +165,9 @@ const SEGMENT: &str = "segment reads";
 /// (`lsm::counted::SPANS`; docs/spec/storage/lsm.yaml, Counted), each counted once an operation: the bound of its
 /// [`SEGMENT`] reads, reported, never judged by its growth.
 const SPANNED: &str = "blocks spanned";
+/// The blocks a maintenance step's held reads fetched from their file again
+/// (`lsm::counted::SPANS`; docs/spec/storage/segments.md, Admission): any is red.
+const REFETCHED: &str = "blocks refetched";
 
 type Spent = [u64; COUNTERS.len()];
 
@@ -207,6 +211,7 @@ pub(super) struct Probe {
     files: [u64; 5],
     walked: [u64; 2],
     spanned: u64,
+    refetched: u64,
     began: Instant,
 }
 
@@ -248,11 +253,12 @@ impl Probe {
             files: Self::files(),
             walked: walked(),
             spanned: Self::spanned(),
+            refetched: lsm::counted::SPANS.refetched(),
             began: Instant::now(),
         }
     }
 
-    fn since(&self, store: Option<&EmbeddedStore>) -> [(usize, u64); 13] {
+    fn since(&self, store: Option<&EmbeddedStore>) -> [(usize, u64); 14] {
         let wall = u64::try_from(self.began.elapsed().as_nanos()).unwrap_or(u64::MAX);
         let heap = bench_trace::HEAP.thread();
         let engine = Self::engine(store);
@@ -271,6 +277,12 @@ impl Probe {
             (12, walked()[1].saturating_sub(self.walked[1])),
             (14, files[4].saturating_sub(self.files[4])),
             (15, Self::spanned().saturating_sub(self.spanned)),
+            (
+                16,
+                lsm::counted::SPANS
+                    .refetched()
+                    .saturating_sub(self.refetched),
+            ),
         ]
     }
 
@@ -1032,6 +1044,25 @@ fn full() -> bool {
     full
 }
 
+/// Answers whether a round fetched a block its step's hold already read ([`REFETCHED`]),
+/// printing the rounds that did.
+fn refetched(kind: &str, op: &str, at: &[Sample]) -> bool {
+    let Some(index) = COUNTERS.iter().position(|counter| *counter == REFETCHED) else {
+        return false;
+    };
+    let counts = at
+        .iter()
+        .skip(1)
+        .map(|sample| sample.counts.get(index).copied().unwrap_or(0));
+    let (over, most) = counts.fold((0, 0), |(over, most), count| {
+        (over + usize::from(count > 0), most.max(count))
+    });
+    if over > 0 {
+        println!("tails: RED {kind} {op} {REFETCHED}: {over} rounds, most {most}");
+    }
+    over > 0
+}
+
 /// The axis a listed tail's row names in bench/oracle/reds.json.
 const TAILS: &str = "tails";
 
@@ -1125,6 +1156,7 @@ pub(super) fn tails(model: &mut Model, kind: Option<&str>, rounds: usize) -> boo
         for (op, at) in &samples {
             reds += usize::from(bounded(kind.name(), op, at));
             reds += usize::from(spans(&mut baseline, kind.name(), op, at));
+            reds += usize::from(refetched(kind.name(), op, at));
             for (index, counter) in COUNTERS.iter().enumerate() {
                 let mut units: Vec<(f64, usize)> = at
                     .iter()

@@ -418,6 +418,8 @@ pub(crate) const PARTITION: u64 = 1 << 32;
 pub(crate) const FILTER: u64 = 2 << 32;
 /// docs/spec/storage/lsm.yaml, Counted
 pub(crate) const TABLE: u64 = 3 << 32;
+/// docs/spec/storage/segments.md, Admission
+const FETCH: u64 = 1 << 62;
 
 /// docs/spec/storage/lsm.yaml, Counted
 struct Slot {
@@ -440,6 +442,7 @@ pub struct Spans {
     epoch: AtomicU64,
     caches: AtomicU64,
     reached: AtomicU64,
+    refetched: AtomicU64,
     full: std::sync::atomic::AtomicBool,
 }
 
@@ -449,6 +452,7 @@ impl Spans {
             epoch: AtomicU64::new(1),
             caches: AtomicU64::new(0),
             reached: AtomicU64::new(0),
+            refetched: AtomicU64::new(0),
             full: std::sync::atomic::AtomicBool::new(false),
         }
     }
@@ -477,6 +481,26 @@ impl Spans {
 
     /// docs/spec/storage/lsm.yaml, Counted
     pub fn reach(&self, cache: u64, segment: u64, unit: u64) {
+        if self.place(cache, segment, unit) == Some(true) {
+            self.reached.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
+    /// docs/spec/storage/segments.md, Admission
+    pub fn fetch(&self, cache: u64, segment: u64, unit: u64) {
+        if self.place(cache, segment, unit | FETCH) == Some(false) {
+            self.refetched.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
+    /// docs/spec/storage/segments.md, Admission
+    #[must_use]
+    pub fn refetched(&self) -> u64 {
+        self.refetched.load(Ordering::Relaxed)
+    }
+
+    /// docs/spec/storage/lsm.yaml, Counted
+    fn place(&self, cache: u64, segment: u64, unit: u64) -> Option<bool> {
         let slots = &SLOTS_HELD;
         let owner = cache << 40 | segment;
         let epoch = self.epoch.load(Ordering::Relaxed);
@@ -490,17 +514,17 @@ impl Spans {
                 slot.owner.store(owner, Ordering::Relaxed);
                 slot.unit.store(unit, Ordering::Relaxed);
                 slot.epoch.store(epoch, Ordering::Relaxed);
-                self.reached.fetch_add(1, Ordering::Relaxed);
-                return;
+                return Some(true);
             }
             if slot.owner.load(Ordering::Relaxed) == owner
                 && slot.unit.load(Ordering::Relaxed) == unit
             {
-                return;
+                return Some(false);
             }
             at = (at + 1) % SLOTS;
         }
         self.full.store(true, Ordering::Relaxed);
+        None
     }
 }
 

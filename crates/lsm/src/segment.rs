@@ -1958,6 +1958,9 @@ impl Segment {
         #[cfg(feature = "counters")]
         for at in number..=last {
             crate::counted::SPANS.reach(self.cache.reach, self.id, at as u64);
+            if pass {
+                crate::counted::SPANS.fetch(self.cache.reach, self.id, at as u64);
+            }
         }
         let mut blocks = Vec::with_capacity(last - number + 1);
         for at in number..=last {
@@ -1992,6 +1995,10 @@ impl Segment {
         }
         let mut bytes = vec![0; size as usize];
         self.file.read(at, &mut bytes)?;
+        #[cfg(feature = "counters")]
+        if pass {
+            crate::counted::SPANS.fetch(self.cache.reach, self.id, number as u64);
+        }
         Block::unseal(self, number, at, &mut bytes)?;
         let block = Block::decode(&bytes).map(Arc::new)?;
         self.cache.missed();
@@ -2174,6 +2181,12 @@ impl Blocks<'_> {
                 .resize(usize::try_from(end - start).unwrap_or(0), 0);
             segment.file.read(start, &mut reader.buffer)?;
             reader.buffered = first..first + reader.places.len();
+            #[cfg(feature = "counters")]
+            if pass {
+                for at in reader.buffered.clone() {
+                    crate::counted::SPANS.fetch(segment.cache.reach, segment.id, at as u64);
+                }
+            }
             reader.opened.clear();
             reader.opened.resize(reader.places.len(), false);
             reader.window = (reader.window * 2).min(reader.most);
@@ -2212,7 +2225,8 @@ impl Blocks<'_> {
     /// docs/spec/storage/lsm.yaml, Scanned
     fn run(&mut self, number: usize) -> Result<usize, Error> {
         let reader = &mut *self.reader;
-        let part = self.segment.holding(number, &mut reader.part, self.admit)?;
+        let segment = self.segment;
+        let part = segment.holding(number, &mut reader.part, self.admit)?;
         let places = &mut reader.places;
         places.clear();
         let mut bytes = part.size(number) as usize;
