@@ -401,6 +401,7 @@ export class Replays {
       opened,
     );
     run.capture.rooting(step.roots);
+    if (pushed.frames !== undefined || pushed.claims !== undefined) run.capture.watch();
     const heldStep = step.held !== undefined;
     if (heldStep) run.capture.defer();
     await this.mutation.declaration.sealed.ensure(run.capture, authored);

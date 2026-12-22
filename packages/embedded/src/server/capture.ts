@@ -144,7 +144,7 @@ export class Capture implements HostedReader {
   /** {@link Ranked} */
   readonly #rooms = new Map<string, ArrayBuffer>();
   /** {@link SupersededLaw} */
-  readonly #watched = new Watched();
+  #watched: Watched | undefined;
   /** {@link Patch} */
   readonly #restoring = new Set<string>();
   /** {@link Patch} */
@@ -1012,13 +1012,10 @@ export class Capture implements HostedReader {
     const cells = [...written.cells].filter((cell) => !sourced.has(cell)).sort(compare);
     if (cells.length === 0) {
       const now = Embedded.decode(row);
-      const plain = stored.units.find(({ unit }) => unit === "");
-      if (
-        plain === undefined ||
-        stored.held === undefined ||
-        (Capture.#same(now.held, stored.held) && Capture.#same(now.room, stored.room))
-      )
+      if (Capture.#same(now.held, stored.held) && Capture.#same(now.room, stored.room))
         return undefined;
+      const plain = stored.units.find(({ unit }) => unit === "");
+      if (plain === undefined || stored.held === undefined) return undefined;
       return {
         unit: { unit: plain, ...(stored.room === undefined ? {} : { room: stored.room }) },
         units: stored.held,
@@ -1056,8 +1053,13 @@ export class Capture implements HostedReader {
   }
 
   /** {@link SupersededLaw} */
+  watch(): void {
+    this.#watched ??= new Watched();
+  }
+
+  /** {@link SupersededLaw} */
   get fields(): ReadonlySet<string> {
-    return this.#watched.fields;
+    return this.#watched?.fields ?? new Set();
   }
 
   /** {@link SupersededLaw} */
@@ -1067,8 +1069,10 @@ export class Capture implements HostedReader {
     row: GenericDocument,
     met: readonly string[],
   ): GenericDocument {
-    for (const field of met) this.#watched.field(table, rowId, root(field));
-    return this.#watched.row(table, rowId, row);
+    const watched = this.#watched;
+    if (watched === undefined) return row;
+    for (const field of met) watched.field(table, rowId, root(field));
+    return watched.row(table, rowId, row);
   }
 
   protected cell(
@@ -1121,7 +1125,7 @@ export class Capture implements HostedReader {
   /** {@link Accessors}, {@link Capability} */
   read(result?: unknown): QueryRow[] {
     this.#sealed = true;
-    this.#watched.seal();
+    this.#watched?.seal();
     if (result !== undefined) this.#returned(result);
     const out: QueryRow[] = [];
     for (const [key, row] of this.#members) {
