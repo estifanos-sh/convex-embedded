@@ -224,6 +224,9 @@ const SMALL = [
 
 /** {@link Log}, {@link Strict}, {@link Attributed}, {@link Appended}, {@link Retained}, {@link Approved} */
 export class Keyrings {
+  /** {@link Rooted} */
+  static readonly ROOTED = 2;
+
   constructor(private readonly ctx: QueryCtx) {}
 
   /** docs/spec/sync/reset.md, Kept */

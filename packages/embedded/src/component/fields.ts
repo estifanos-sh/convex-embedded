@@ -811,7 +811,16 @@ export const snapshot = internalQuery({
     for (const item of items) {
       const metrics = await meter.metrics();
       const answered = roots.length + keys.length + pages.length;
-      if (answered > 0 && Meter.short(metrics, costliest) !== undefined) break;
+      const ranges = item.kind === "audience" ? Keyrings.ROOTED : item.kind === "mints" ? 1 : 0;
+      const reserve = {
+        ...costliest,
+        databaseQueries: Math.max(costliest.databaseQueries ?? 0, ranges),
+        documentsRead: Math.max(
+          costliest.documentsRead ?? 0,
+          item.kind === "audience" ? Keyrings.ROOTED : 0,
+        ),
+      };
+      if (answered > 0 && Meter.short(metrics, reserve) !== undefined) break;
       if (item.kind === "audience")
         roots.push(await keyrings.rooted(item.audience.table, item.audience.row));
       else if (item.kind === "signer") {

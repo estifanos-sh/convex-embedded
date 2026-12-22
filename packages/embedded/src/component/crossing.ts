@@ -4,6 +4,7 @@ import { decodeValue } from "../runtime/context/values";
 
 import { Domain } from "../lib/domain";
 import { hostedError } from "../lib/error";
+import { LIMITS } from "../lib/limits";
 import { internal } from "./_generated/api";
 import type { FunctionReturnType } from "convex/server";
 import { hashValue } from "../lib/hash";
@@ -776,13 +777,22 @@ export class Cross {
     const rooted: Snapped["roots"] = [];
     const pages: Snapped["mints"] = [];
     let older = false;
+    // docs/spec/runtime/meta.yaml, Uncharged
     while (!older && (rooted.length < audiences.length || pages.length < mints.length)) {
+      const asked = Math.min(
+        audiences.length - rooted.length,
+        Math.floor(LIMITS.indexRanges / Keyrings.ROOTED),
+      );
+      const spans = Math.min(
+        mints.length - pages.length,
+        LIMITS.indexRanges - asked * Keyrings.ROOTED,
+      );
       const read = await ctx.runQuery(
         internal.fields.snapshot,
         {
-          audiences: audiences.slice(rooted.length),
+          audiences: audiences.slice(rooted.length, rooted.length + asked),
           signers: [],
-          mints: mints.slice(pages.length),
+          mints: mints.slice(pages.length, pages.length + spans),
         },
         { useStaleSnapshot: true },
       );
