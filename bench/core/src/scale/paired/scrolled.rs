@@ -26,6 +26,7 @@ use value::Value;
 
 use super::followed::{alone, called, retitle, seeded};
 use super::spaced::id;
+use super::token;
 use super::{Socket, World, object, request};
 
 const SIZES: [usize; 2] = [10_000, 100_000];
@@ -115,7 +116,7 @@ fn scrolled(
     program: &str,
     dir: &Path,
     n: usize,
-) -> Result<(Vec<Step>, [u64; 2], Controls), String> {
+) -> Result<(Vec<Step>, [u64; 2], Controls, usize), String> {
     let mut world = alone(pack, program, &dir.join(format!("scrolled-{n}")))?;
     let (space, _) = seeded(&mut world, n)?;
     world.peers.first_mut().ok_or("no device")?.driven.published = Some(Vec::new());
@@ -194,8 +195,9 @@ fn scrolled(
         }
     }
     let controls = controlled(&mut world, &space, &kept)?;
+    let recovered = recovered(&mut world, &space)?;
     world.socket.close();
-    Ok((steps, loaded, controls))
+    Ok((steps, loaded, controls, recovered))
 }
 
 /// Every page held, a page filled into another space, the middle page's first row retitled, then
@@ -292,6 +294,79 @@ fn journaled(program: &str) -> Result<bool, String> {
         .any(|change| change["type"] == "QueryFailed" && change["journal"].is_string()))
 }
 
+/// The changes the deployment answers `frame` with on session `JOURNALED`, its connection open,
+/// as a client's own socket sends and reads them.
+fn answered_to(
+    socket: &mut Socket,
+    frame: &serde_json::Value,
+) -> Result<Vec<serde_json::Value>, String> {
+    socket.seat(JOURNALED);
+    let frames = socket.sent(false, frame);
+    socket.seat(0);
+    Ok(frames?
+        .iter()
+        .flat_map(|frame| frame["modifications"].as_array().into_iter().flatten())
+        .cloned()
+        .collect())
+}
+
+/// The last of `changes` the deployment answered query `id` with.
+fn of(changes: &[serde_json::Value], id: u32) -> serde_json::Value {
+    changes
+        .iter()
+        .rfind(|change| change["queryId"] == id)
+        .cloned()
+        .unwrap_or_default()
+}
+
+/// docs/spec/queries/pagination.yaml, Journal: another client of Alice's holds the list's second
+/// page; signed in as Bob, no member, it fails before it pages and journals nothing, so once Alice
+/// trashes one of its rows and signs in again it reads its 64 afresh, not to the end its first
+/// answer pinned, as Convex's sync worker replaces a subscription's journal with each run's. The
+/// rows the recovered page listed.
+fn recovered(world: &mut World, space: &Value) -> Result<usize, String> {
+    let Value::String(space) = space else {
+        return Err("a space id is a string".to_owned());
+    };
+    let signed = |user: &str, version: u32| serde_json::json!({ "type": "Authenticate", "tokenType": "User", "value": token(user), "baseVersion": version });
+    let listed = |version: u32, id: u32, cursor: &serde_json::Value| {
+        serde_json::json!({ "type": "ModifyQuerySet", "baseVersion": version, "newVersion": version + 1, "modifications": [{
+            "type": "Add",
+            "queryId": id,
+            "udfPath": "pages:list",
+            "args": [{ "space": space, "paginationOpts": { "numItems": PAGE, "cursor": cursor } }],
+        }] })
+    };
+    world.socket.seat(JOURNALED);
+    world.socket.sent(true, &signed("alice", 0))?;
+    world.socket.seat(0);
+    let first = answered_to(&mut world.socket, &listed(0, 0, &serde_json::Value::Null))?;
+    let cursor = of(&first, 0)["value"]["continueCursor"].clone();
+    let second = answered_to(&mut world.socket, &listed(1, 1, &cursor))?;
+    let Some(trashed) = of(&second, 1)["value"]["page"][6]["_id"]
+        .as_str()
+        .map(str::to_owned)
+    else {
+        return Err(format!("the second page answered {}", of(&second, 1)));
+    };
+    let failed = answered_to(&mut world.socket, &signed("bob", 1))?;
+    if of(&failed, 1)["type"] != "QueryFailed" {
+        return Err(format!(
+            "the second page, signed in as Bob, answered {}",
+            of(&failed, 1)
+        ));
+    }
+    called(
+        world,
+        &[("pages:trash", object(&[("id", Value::String(trashed))]))],
+    )?;
+    let again = answered_to(&mut world.socket, &signed("alice", 2))?;
+    of(&again, 1)["value"]["page"]
+        .as_array()
+        .map(Vec::len)
+        .ok_or_else(|| format!("the recovered second page answered {}", of(&again, 1)))
+}
+
 #[expect(
     clippy::cast_precision_loss,
     reason = "a mean of counts far below 2^52 is reported, not compared exactly"
@@ -370,7 +445,7 @@ pub(in crate::scale) fn run(args: &[String]) -> ExitCode {
         Err(error) => red.push(error),
     }
     let mut whole = Vec::new();
-    for (n, (steps, loaded, controls)) in &sizes {
+    for (n, (steps, loaded, controls, recovered)) in &sizes {
         let first = mean(steps.get(..ENDS.min(steps.len())).unwrap_or_default());
         let last = mean(
             steps
@@ -392,6 +467,11 @@ pub(in crate::scale) fn run(args: &[String]) -> ExitCode {
         if !grew.is_empty() {
             red.push(format!(
                 "{n} pages: a last step costs more than twice a first in {grew:?}"
+            ));
+        }
+        if *recovered != 64 {
+            red.push(format!(
+                "{n} pages: a held page that failed before it paged then recovered listed {recovered} rows, where Convex lists 64"
             ));
         }
         if *controls != CONVEX {
