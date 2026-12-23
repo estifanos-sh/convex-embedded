@@ -25,6 +25,8 @@ export interface Pointed {
 
 /** {@link Nested} */
 export interface Looked {
+  readonly most: number;
+  readonly loads?: string;
   readonly job?: string;
   read(): Promise<unknown>;
 }
@@ -36,6 +38,7 @@ export class Tally {
 
   /** {@link Nested} */
   readonly #named = new Rows<true>();
+  readonly #loaded = new Set<string>();
   #asked = 0;
   #apart = 0;
 
@@ -99,15 +102,20 @@ export class Tally {
 
   /** {@link Nested} */
   async effect<T>(work: () => Promise<T>, look: Looked): Promise<T> {
-    if (this.#left === 0)
+    this.#hold();
+    const { most, loads, job } = look;
+    if (this.#left < most && (loads === undefined || !this.#loaded.has(loads)))
       await this.act(async () => {
         const before = await this.#read();
-        const found = await look.read().catch(() => null);
-        if (look.job === undefined || found === null || (await this.#read()) === before) return;
+        const found = await look.read();
+        if (loads !== undefined) this.#loaded.add(loads);
+        if (job === undefined || found === null || (await this.#read()) === before) return;
         this.#apart += 1;
-        this.#named.set(Tally.#JOBS, look.job, true);
+        this.#named.set(Tally.#JOBS, job, true);
       });
-    return await this.act(work);
+    const answered = await this.act(work);
+    if (loads !== undefined) this.#loaded.add(loads);
+    return answered;
   }
 
   /** {@link Nested} */

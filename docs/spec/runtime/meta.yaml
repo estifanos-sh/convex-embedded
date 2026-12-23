@@ -25,9 +25,9 @@ Nested:
     the two apart and holds their sum to Convex's own limit alone. On the deployment, where Convex
     keeps one count, a function handed a limit of index ranges, or called by one that was, takes its
     acts one at a time, adds what each moved Convex's count by less what Embedded read within it,
-    holds that to the limit before it writes, cancels a job or deletes a file, so none it is refused
-    stands, and answers or throws it to its caller; a row it read
-    only for its lineage counts when the application first asks for it. A row another function read
+    holds that to the limit before it writes, cancels a job, deletes a file, or calls or schedules
+    another component's mutation, so none it is refused stands, and answers or throws it to its
+    caller; a row it read only for its lineage counts when the application first asks for it. A row another function read
     so counts none: one range a row for the whole transaction, however many calls ask for it. The
     deployment runs a function in its transport's module and reads the function's own for a schedule
     alone, a range the device predicts, so the modules the transaction loaded are those either

@@ -140,7 +140,9 @@ application imports generated code from:
   page's reads run through; a deploy of an application module it was not generated from fails as
   Convex analyzes it.
 - **`_embedded/transport/_settle.ts`**: the functions a push's settle calls between the
-  application and the component, which read the application's rows on the component's behalf.
+  application and the component, which read the application's rows on the component's behalf, and
+  the one that counts what a schedule of another component's function reads before a call handed a
+  limit makes it.
 - **`_embedded/<module>.ts`**: the builders the application module imports, `replicated` and
   `revisions` and the types `QueryCtx`, `MutationCtx` and `DataModel` over the replicated tables,
   over a manifest of the module's own functions and every function a reference in its import

@@ -20,6 +20,7 @@ import { Forwarded } from "../lib/forwarded";
 import type { Pass, Single } from "../../../../docs/spec/queries/pagination.yaml";
 import type { Stand } from "../../../../docs/spec/sync/pages.yaml";
 import type { Deployment } from "../../../../docs/spec/mutations/replay.yaml";
+import type { Nested } from "../../../../docs/spec/runtime/meta.yaml";
 
 export type HostedQuery = QueryInitializer<GenericTableInfo>;
 
@@ -54,6 +55,11 @@ export function installedPath(reference: unknown): string | undefined {
   return path?.startsWith(CHILD_PREFIX) && !path.startsWith(COMPONENT_PREFIX)
     ? path.slice(CHILD_PREFIX.length)
     : undefined;
+}
+
+/** {@link Nested} */
+export function pathReference(path: string): object {
+  return { [TO_REFERENCE_PATH]: path };
 }
 
 interface Source {

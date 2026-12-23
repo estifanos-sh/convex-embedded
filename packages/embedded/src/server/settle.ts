@@ -1,5 +1,6 @@
 import { Rows as Keyed } from "../lib/rows";
 import {
+  type FunctionReference,
   type GenericDataModel,
   type GenericDocument,
   type GenericMutationCtx,
@@ -36,6 +37,7 @@ import { bounded } from "./capture";
 import { Folds } from "./folds";
 import type { Logs } from "../component/sequenced/lines";
 import { HeldKind } from "./held";
+import { pathReference } from "./hosted";
 import { entryOf, shows, valueOf } from "./settles";
 import type { Kind } from "../sequence/schema";
 import { equalValues } from "../sequence/values";
@@ -47,6 +49,7 @@ import { Principal } from "./principal";
 import { Remint } from "./remint";
 import type { ModuleOptions } from "./module";
 import { Transport } from "./transport";
+import type { Nested } from "../../../../docs/spec/runtime/meta.yaml";
 import type {
   Adopted,
   Collected,
@@ -165,6 +168,9 @@ export class Settle {
   /** {@link Minted} */
   readonly remint: RegisteredMutation<"internal", { slice: number }, Promise<null>>;
 
+  /** {@link Nested} */
+  readonly loads: RegisteredMutation<"internal", { target: string }, Promise<number>>;
+
   constructor({ component, analysis, contexts }: Omit<ModuleOptions, "manifest">) {
     const installation = new Installation({
       component,
@@ -183,6 +189,23 @@ export class Settle {
       handler: async (ctx: Ctx, { slice }) => {
         await new Remint(ctx, installation).run(slice);
         return null;
+      },
+    });
+    this.loads = internalMutationGeneric({
+      get args() {
+        return { target: v.string() };
+      },
+      get returns() {
+        return v.number();
+      },
+      handler: async (ctx: Ctx, { target }) => {
+        const used = async () => (await ctx.meta.getTransactionMetrics()).databaseQueries.used;
+        const before = await used();
+        const reference = target.startsWith("function://") ? target : pathReference(target);
+        const schedule = (named: FunctionReference<"mutation">) =>
+          ctx.scheduler.runAfter(0, named, {});
+        await Reflect.apply(schedule, undefined, [reference]).catch(() => null);
+        return (await used()) - before;
       },
     });
     this.driving = internalQueryGeneric({

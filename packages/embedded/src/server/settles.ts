@@ -19,7 +19,7 @@ import type { Removed, Settled } from "../../../../docs/spec/fields/log.yaml";
 import type { Capability } from "../../../../docs/spec/fields/disclosure.yaml";
 import type { Folded, Minted } from "../../../../docs/spec/sync/reset.md";
 import type { Deployment } from "../../../../docs/engineering/size.yaml";
-import type { Uncharged } from "../../../../docs/spec/runtime/meta.yaml";
+import type { Nested, Uncharged } from "../../../../docs/spec/runtime/meta.yaml";
 import type { Versioned } from "../../../../docs/spec/runtime/schema.yaml";
 
 const MODULE = `${Transport.MODULE}/_settle`;
@@ -36,6 +36,23 @@ export class Settles {
     { rows: { table: string; id: string }[]; standing?: true },
     { rows: (GenericDocument | null)[]; at: bigint }
   >(`${MODULE}:rows`);
+
+  static readonly LOADS = makeFunctionReference<"mutation", { target: string }, number>(
+    `${MODULE}:loads`,
+  );
+
+  /** {@link Nested} */
+  static async loads(
+    this: void,
+    ctx: Pick<GenericMutationCtx<GenericDataModel>, "runMutation">,
+    target: string,
+  ): Promise<number> {
+    return await ctx.runMutation(
+      Settles.LOADS,
+      { target },
+      { transactionLimits: { functionsScheduled: 0 } },
+    );
+  }
 
   /** {@link Uncharged} */
   static async read(

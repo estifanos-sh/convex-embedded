@@ -50,9 +50,10 @@ import { Checkpoints } from "./checkpoints";
 import { Frames } from "./frames";
 import { Stored } from "./stored";
 import { Opens } from "./opens";
+import { Settles } from "./settles";
 import { Transport } from "./transport";
 import { Nest } from "./nest";
-import { Tally } from "./tally";
+import { type Looked, Tally } from "./tally";
 import { GET_SESSION } from "./session";
 import type { Collected, Hold, Snapshot } from "../../../../docs/spec/fields/log.yaml";
 import type { Elsewhere, Provenance } from "../../../../docs/spec/files/upload.yaml";
@@ -431,6 +432,7 @@ export class Run {
     options: Options | undefined,
     call: (options?: Options | { transactionLimits?: TransactionLimits }) => Promise<T>,
     stale = false,
+    look?: Looked,
   ): Promise<T> {
     const { tally } = this.capture;
     const counted = tally !== undefined && referencePath(reference) !== referencePath(GET_SESSION);
@@ -439,14 +441,25 @@ export class Run {
       const limits = Tally.within(tally, options?.transactionLimits, stale);
       return call({ ...options, ...(limits === undefined ? {} : { transactionLimits: limits }) });
     };
-    return this.#embedded(reference, () => tally.act(held), stale);
+    const act = () => (look === undefined ? tally.act(held) : tally.effect(held, look));
+    return this.#embedded(reference, act, stale);
   }
 
   /** {@link Nested} */
   #scheduled<T>(reference: unknown, schedule: () => Promise<T>): Promise<T> {
     const { turn, tally } = this.capture;
     const name = applicationName(reference);
-    if (name === undefined) return turn.act(schedule);
+    if (name === undefined) {
+      const target = typeof reference === "string" ? reference : referencePath(reference);
+      if (target === undefined) return turn.act(schedule);
+      return turn.effect(schedule, {
+        most: target === reference ? 2 : 1,
+        loads: target,
+        read: async () => {
+          tally?.add(await tally.apart(() => Settles.loads(this.ctx, target)));
+        },
+      });
+    }
     return turn.after(async () => {
       const loaded = Loaded.decode(this.ctx);
       if (tally === undefined)
@@ -513,9 +526,19 @@ export class Run {
         const path = componentPath(reference);
         if (path !== undefined)
           return this.#embedded(reference, () => this.revisions.call(path, reference, args));
-        if (installedPath(reference) !== undefined)
-          return this.#installed(reference, options, (given) =>
-            ctx.runMutation(reference, args, given),
+        const loads = installedPath(reference);
+        if (loads !== undefined)
+          return this.#installed(
+            reference,
+            options,
+            (given) => ctx.runMutation(reference, args, given),
+            false,
+            {
+              most: Infinity,
+              loads,
+              read: async () =>
+                await Reflect.apply(ctx.runQuery, ctx, [reference, {}]).catch(() => null),
+            },
           );
         return this.#nested(reference, args, limited(options?.transactionLimits).transactionLimits);
       }),
@@ -539,8 +562,9 @@ export class Run {
         cancel: (id) => {
           this.#removed += 1;
           return turn.effect(() => ctx.scheduler.cancel(id), {
+            most: 1,
             job: id,
-            read: () => ctx.db.system.get(id),
+            read: () => ctx.db.system.get(id).catch(() => null),
           });
         },
       },
@@ -569,7 +593,7 @@ export class Run {
                 ctx.runMutation(installation.component.protocol.forget, { storageId: id });
               await (tally?.apart(forget) ?? forget());
             },
-            { read: () => ctx.storage.getUrl(id) },
+            { most: 1, read: () => ctx.storage.getUrl(id).catch(() => null) },
           );
         },
       },
