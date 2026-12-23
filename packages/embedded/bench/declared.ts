@@ -17,10 +17,18 @@ if (platform === undefined) throw new Error("usage: node bench/declared.ts <plat
 const REFUSED = "Infinite or NaN values are not supported in literal validators.";
 type Site = "schema" | "args" | "returns" | "replicated" | "device";
 
-/** An application declaring `literal` at `site`, under each validator that holds another. */
-const application = (site: Site, literal: string): Readonly<Record<string, string>> => {
+/** What holds the literal itself: the validator alone, or a function handle's `args` or `returns`. */
+const HELD = {
+  value: (literal: string): string => `v.literal(${literal})`,
+  "handle args": (literal: string): string => `v.function({ args: { h: v.literal(${literal}) } })`,
+  "handle returns": (literal: string): string => `v.function({ returns: v.literal(${literal}) })`,
+};
+type Held = keyof typeof HELD;
+
+/** An application declaring `literal` at `site` in `held`, under each validator that holds another. */
+const application = (site: Site, literal: string, held: Held): Readonly<Record<string, string>> => {
   const at = (declared: Site): string =>
-    `v.array(v.record(v.string(), v.union(v.null(), v.literal(${site === declared ? literal : "0"}))))`;
+    `v.array(v.record(v.string(), v.union(v.null(), ${HELD[held](site === declared ? literal : "0")})))`;
   return {
     "schema.ts": `import { defineEmbeddedSchema, localTable } from "@estifanos-sh/convex-embedded/schema";
 import { defineTable } from "convex/server";
@@ -52,27 +60,37 @@ export const run = replicated.mutation({
   };
 };
 
-const CASES: readonly (readonly [site: Site, literal: string, refused: boolean])[] = [
+type Case = readonly [site: Site, literal: string, refused: boolean, held?: Held];
+
+const CASES: readonly Case[] = [
   ...["Infinity", "-Infinity", "NaN"].flatMap((literal) =>
-    (["schema", "args", "returns", "replicated"] as const).map(
-      (site) => [site, literal, true] as const,
-    ),
+    (["schema", "args", "returns", "replicated"] as const).map((site): Case => [
+      site,
+      literal,
+      true,
+    ]),
   ),
   ["schema", "-0", false],
   ["args", "-0", false],
   ["returns", "-0", false],
   ["replicated", "-0", false],
   ["device", "NaN", false],
+  ...(["schema", "args"] as const).flatMap((site): Case[] => [
+    [site, "Infinity", true, "handle args"],
+    [site, "NaN", true, "handle returns"],
+    [site, "-0", false, "handle args"],
+    [site, "-0", false, "handle returns"],
+  ]),
 ];
 
 const answered: Record<string, string> = {};
 let pass = true;
 const projects = mkdtempSync(join(tmpdir(), "declared-"));
 try {
-  for (const [at, [site, literal, refused]] of CASES.entries()) {
+  for (const [at, [site, literal, refused, held = "value"]] of CASES.entries()) {
     const root = join(projects, String(at));
     mkdirSync(join(root, "convex"), { recursive: true });
-    for (const [file, source] of Object.entries(application(site, literal)))
+    for (const [file, source] of Object.entries(application(site, literal, held)))
       writeFileSync(join(root, "convex", file), source);
     const built = spawnSync(process.execPath, [platform, "sources", root], { encoding: "utf8" });
     const output = `${built.stdout}${built.stderr}`;
@@ -82,7 +100,7 @@ try {
         : output.includes("EMBEDDED_DEFINITION") && output.includes(REFUSED)
           ? "refused"
           : output.slice(-600);
-    answered[`${site} ${literal}`] = answer;
+    answered[`${site} ${held} ${literal}`] = answer;
     pass &&= answer === (refused ? "refused" : "built");
   }
 } finally {
