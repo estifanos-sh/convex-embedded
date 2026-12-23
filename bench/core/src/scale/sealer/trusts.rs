@@ -8,7 +8,7 @@ use seal::{Device, Entropy, SealError};
 use storage::{EmbeddedStore, KeyringEntry, KeyringJoin, KeyringWrap, KeyringsHeld};
 use value::{Digest, Hex, Value};
 
-use super::attacks::{Vault, vault};
+use super::attacks::{Vault, succeed, vault};
 use super::needed;
 use super::woken::logged;
 use super::{Account, Deployment, TABLE, audience, blank, encoded, fail};
@@ -536,6 +536,336 @@ fn leaned(told: Told, n: u64) -> Result<u64, String> {
     Ok((device.leaned() - before) / n.max(1))
 }
 
+/// What moves once this account left the rooms of [`left`].
+#[derive(Clone, Copy)]
+enum Since {
+    /// It vouches for the account that admitted it to them.
+    Vouched,
+    /// The log of an account still in them grows.
+    Grown,
+    /// A room that account admits it to is judged.
+    Judged,
+}
+
+/// How the rooms of [`left`] stop being shared.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Parted {
+    /// Each removes this account, the near account still in it.
+    Removed,
+    /// Each is rooted again without the near account, this one still in it.
+    LeftOut,
+}
+
+/// The anchor of `account`'s first key, which its log holds before it grows.
+fn keyed(account: &Account) -> Result<Anchor, SealError> {
+    let key = (account.log.get(1)).ok_or(SealError::Malformed("an account with no key"))?;
+    Ok(Anchor {
+        length: 2,
+        tip: key.digest()?,
+    })
+}
+
+/// An entry of `by` past the whole of `prior`, adding `late`, which lets a root stating that length
+/// leave `by` out (docs/spec/sync/keys.yaml, Succeeded).
+fn apart(
+    prior: &[Entry],
+    by: &Account,
+    late: &Account,
+    held: &mut KeyringsHeld,
+) -> Result<(), SealError> {
+    let (first, last) = prior
+        .first()
+        .zip(prior.last())
+        .ok_or(SealError::Malformed("an audience with no root"))?;
+    let (root, mut tip) = (first.digest()?, last.digest()?);
+    let ops = vec![added(late)?];
+    let entries = chained(&mut tip, (&by.device, Some(&keyed(by)?)), ops)?;
+    for (_, log) in held.logs.iter_mut().filter(|(log, _)| *log == root) {
+        log.extend(entries.iter().cloned());
+    }
+    Ok(())
+}
+
+impl World {
+    /// Room `at`, `by` rooting it with `members`, then rooted again by the far account with this one
+    /// alone, the near account left out.
+    fn left_out(
+        &mut self,
+        at: usize,
+        by: Party,
+        members: &[Party],
+        late: &Account,
+    ) -> Result<(), String> {
+        let mut held = std::mem::take(&mut self.held);
+        let mut entropy = Entropy::new(self.entropy.draw());
+        let members: Vec<&Account> = members.iter().map(|member| member(self)).collect();
+        let (prior, _) =
+            audience(&mut entropy, &row(at), by(self), &members, &mut held).map_err(fail)?;
+        apart(&prior, &self.near, late, &mut held).map_err(fail)?;
+        succeed(
+            &mut entropy,
+            (&row(at), false),
+            (&self.far, &self.owner),
+            (&prior, &[]),
+            &mut held,
+        )?;
+        self.held = held;
+        Ok(())
+    }
+}
+
+/// What `since` visits once `n` rooms this account shared with the near one have each `parted`
+/// (docs/spec/sync/keys.yaml, Trusted; docs/spec/sync/peers.yaml, Room).
+fn left(since: Since, parted: Parted, n: u64) -> Result<u64, String> {
+    let count = usize::try_from(n).unwrap_or(usize::MAX);
+    let mut world = World::new([114; 32], 0).map_err(fail)?;
+    let (by, members): (Party, &[Party]) = match since {
+        Since::Vouched => (near, &[owner, far]),
+        Since::Grown | Since::Judged => (far, &[owner, near]),
+    };
+    let late = Account::new(&mut world.entropy, "late").map_err(fail)?;
+    (late.held(&mut world.entropy, false, &mut world.held)).map_err(fail)?;
+    let mut told = Vec::with_capacity(count);
+    for at in 2..count + 2 {
+        let entries = match parted {
+            Parted::Removed => {
+                let ops = vec![removed(&world.owner).map_err(fail)?];
+                world.room(at, by, members, ops).map_err(fail)?
+            }
+            Parted::LeftOut => {
+                world.left_out(at, by, members, &late)?;
+                Vec::new()
+            }
+        };
+        told.push((at, entries));
+    }
+    let ops = vec![added(&world.far).map_err(fail)?];
+    let trusted = world.room(count + 2, owner, &[], ops).map_err(fail)?;
+    let vouch = match since {
+        Since::Vouched => {
+            let ops = vec![added(&world.near).map_err(fail)?];
+            world.room(1, owner, &[], ops)
+        }
+        Since::Judged => world.room(1, near, &[owner], Vec::new()),
+        Since::Grown => Ok(Vec::new()),
+    }
+    .map_err(fail)?;
+    let whole = logged(&world.near, &world.held)?;
+    if matches!(since, Since::Grown) {
+        let root = world.near.root().map_err(fail)?;
+        for (_, entries) in world.held.logs.iter_mut().filter(|(log, _)| *log == root) {
+            entries.pop();
+        }
+    }
+    let gone = match parted {
+        Parted::Removed => &world.owner,
+        Parted::LeftOut => &world.near,
+    };
+    let gone = gone.root().map_err(fail)?;
+    let mut device = world.device()?;
+    device.extend((TABLE, &row(count + 2)), trusted);
+    for (at, entries) in told {
+        device.extend((TABLE, &row(at)), entries);
+        if !matches!(device.names((TABLE, &row(at)), &gone), Some((false, _))) {
+            return Err(format!("room {at} still names the account gone from it"));
+        }
+    }
+    let before = (device.leaned(), device.trusting());
+    match since {
+        Since::Vouched => device.extend((TABLE, &row(1)), vouch),
+        Since::Grown => {
+            device.answer(vec![whole]);
+        }
+        Since::Judged => {
+            if device.trusts((TABLE, &row(1))) {
+                return Err("a room of an account nothing vouches for is trusted".to_owned());
+            }
+            return Ok(device.trusting() - before.1);
+        }
+    }
+    Ok(device.leaned() - before.0)
+}
+
+/// A room `by` admits this account to again, once the far account's room removed it: whether it is
+/// untrusted before the owner vouches for `by`, and whether it is trusted after, its seat handed
+/// again (docs/spec/sync/keys.yaml, Trusted).
+fn readmitted(by: Party) -> Result<(u64, u64), String> {
+    let mut world = World::new([115; 32], 0).map_err(fail)?;
+    let mut held = std::mem::take(&mut world.held);
+    let mut entropy = Entropy::new(world.entropy.draw());
+    let (log, _) = audience(
+        &mut entropy,
+        &row(2),
+        &world.far,
+        &[&world.owner, &world.near],
+        &mut held,
+    )
+    .map_err(fail)?;
+    world.held = held;
+    let mut tip = (log.last().ok_or("an audience with no key")?.digest()).map_err(fail)?;
+    let mut signed = |by: &Account, op: Op| {
+        let anchor = by.anchor()?;
+        chained(&mut tip, (&by.device, Some(&anchor)), vec![op])
+    };
+    let gone = signed(&world.far, removed(&world.owner).map_err(fail)?).map_err(fail)?;
+    let back = signed(by(&world), added(&world.owner).map_err(fail)?).map_err(fail)?;
+    let ops = vec![added(by(&world)).map_err(fail)?];
+    let vouch = world.room(1, owner, &[], ops).map_err(fail)?;
+    let own = world.owner.root().map_err(fail)?;
+    let mut device = world.device()?;
+    let name = row(2);
+    device.reseated((TABLE, &name));
+    for (entries, stands) in [(gone, false), (back, true)] {
+        device.extend((TABLE, &name), entries);
+        if !device.reseated((TABLE, &name)) {
+            return Err("a room this account left or entered is not handed".to_owned());
+        }
+        if !matches!(device.names((TABLE, &name), &own), Some((at, _)) if at == stands) {
+            return Err("a room that does not name this account as it was told".to_owned());
+        }
+    }
+    let before = !device.trusts((TABLE, &name));
+    device.extend((TABLE, &row(1)), vouch);
+    let after = device.trusts((TABLE, &name)) && device.reseated((TABLE, &name));
+    Ok((u64::from(!before), u64::from(after)))
+}
+
+/// What removing an account from one room visits while it stands admitting this one to `n` others,
+/// this account having vouched for it, so none of their trust moves (docs/spec/sync/keys.yaml,
+/// Trusted).
+fn settled(n: u64) -> Result<u64, String> {
+    let count = usize::try_from(n).unwrap_or(usize::MAX);
+    let mut world = World::new([116; 32], 0).map_err(fail)?;
+    for at in 2..count + 2 {
+        world.room(at, near, &[owner], Vec::new()).map_err(fail)?;
+    }
+    let ops = vec![
+        added(&world.near).map_err(fail)?,
+        removed(&world.near).map_err(fail)?,
+    ];
+    let mut entries = world.room(1, owner, &[], ops).map_err(fail)?;
+    let gone = entries.split_off(1);
+    let mut device = world.device()?;
+    device.extend((TABLE, &row(1)), entries);
+    let trusted = |device: &Sealing| device.trusts((TABLE, &row(2)));
+    let (stood, before) = (trusted(&device), device.leaned());
+    device.extend((TABLE, &row(1)), gone);
+    if !stood || !trusted(&device) {
+        return Err("a room of an account this one vouched for is untrusted".to_owned());
+    }
+    Ok(device.leaned() - before)
+}
+
+/// What a room that vouches for the near account is then told.
+#[derive(Clone, Copy)]
+enum Ended {
+    /// The far account removes this one or the near one.
+    Removed(Party),
+    /// A member this account vouches for by no act of its own removes the near account and adds it
+    /// again.
+    Readded,
+    /// That member roots the room without the near account, whose entry past the length it states
+    /// it holds against it, and adds it again (docs/spec/sync/keys.yaml, Succeeded).
+    LeftOut,
+    /// That member roots the room so and adds nobody.
+    Rooted,
+}
+
+/// The near account's room, trusted through a room the far account, vouched for, admitted it to
+/// beside this one: whether it is untrusted before that room, rooted again when `again`, is told
+/// `ended`, and whether it is after, its seat handed again (docs/spec/sync/keys.yaml, Trusted,
+/// Succeeded).
+fn ended(again: bool, ended: Ended) -> Result<(u64, u64), String> {
+    let mut world = World::new([117; 32], 0).map_err(fail)?;
+    let mut entropy = Entropy::new(world.entropy.draw());
+    let other = Account::new(&mut entropy, "other").map_err(fail)?;
+    let mut held = KeyringsHeld::default();
+    for (account, own) in [
+        (&world.owner, true),
+        (&world.near, false),
+        (&world.far, false),
+        (&other, false),
+    ] {
+        account.held(&mut entropy, own, &mut held).map_err(fail)?;
+    }
+    let name = row(2);
+    let members = [&world.owner, &world.near, &other];
+    let (prior, _) =
+        audience(&mut entropy, &name, &world.far, &members, &mut held).map_err(fail)?;
+    let mut tip = (prior.last().ok_or("an audience with no key")?.digest()).map_err(fail)?;
+    let left = matches!(ended, Ended::LeftOut | Ended::Rooted);
+    if left {
+        let late = Account::new(&mut entropy, "late").map_err(fail)?;
+        late.held(&mut entropy, false, &mut held).map_err(fail)?;
+        apart(&prior, &world.near, &late, &mut held).map_err(fail)?;
+    }
+    if again {
+        let (by, with) = if left {
+            (&other, vec![&world.far])
+        } else {
+            (&world.near, vec![&world.far, &other])
+        };
+        succeed(
+            &mut entropy,
+            (&name, false),
+            (by, &world.owner),
+            (&prior, &with),
+            &mut held,
+        )?;
+        let newest = held.logs.last().and_then(|(_, entries)| entries.last());
+        tip = super::decoded(&newest.ok_or("a successor with no entry")?.bytes)?
+            .digest()
+            .map_err(fail)?;
+    }
+    world.held = held;
+    let (by, gone, ops) = match ended {
+        Ended::Removed(gone) => (
+            &world.far,
+            gone(&world),
+            vec![removed(gone(&world)).map_err(fail)?],
+        ),
+        Ended::Readded => (
+            &other,
+            &world.near,
+            vec![
+                removed(&world.near).map_err(fail)?,
+                added(&world.near).map_err(fail)?,
+            ],
+        ),
+        Ended::LeftOut => (&other, &world.near, vec![added(&world.near).map_err(fail)?]),
+        Ended::Rooted => (&other, &world.near, Vec::new()),
+    };
+    let stands = matches!(ended, Ended::Readded | Ended::LeftOut);
+    let anchor = by.anchor().map_err(fail)?;
+    let told = chained(&mut tip, (&by.device, Some(&anchor)), ops).map_err(fail)?;
+    let (length, root) = (told.len(), gone.root().map_err(fail)?);
+    let theirs = row(3);
+    world
+        .room(3, near, &[owner, far], Vec::new())
+        .map_err(fail)?;
+    let ops = vec![added(&world.far).map_err(fail)?];
+    let vouch = world.room(1, owner, &[], ops).map_err(fail)?;
+    let mut device = world.device()?;
+    device.extend((TABLE, &row(1)), vouch);
+    device.reseated((TABLE, &theirs));
+    let untrusted = !device.trusts((TABLE, &theirs));
+    device.extend((TABLE, &name), Vec::new());
+    let (_, before) = device.held_length((TABLE, &name));
+    if left && !matches!(device.names((TABLE, &name), &root), Some((false, _))) {
+        return Err("a room rooted without an account still names it".to_owned());
+    }
+    device.extend((TABLE, &name), told);
+    let (_, after) = device.held_length((TABLE, &name));
+    let named = device.names((TABLE, &name), &root);
+    if after - before != u64::try_from(length).unwrap_or(u64::MAX)
+        || !matches!(named, Some((at, _)) if at == stands)
+    {
+        return Err("a room that did not take the entries it was told".to_owned());
+    }
+    let ended = !device.trusts((TABLE, &theirs)) && device.reseated((TABLE, &theirs));
+    Ok((u64::from(untrusted), u64::from(ended)))
+}
+
 /// The token a filed join of [`joined`] names.
 const TOKEN: &str = "join";
 
@@ -741,6 +1071,38 @@ fn handed(lines: &mut Vec<String>) -> Result<bool, String> {
             "sealer: a room no longer trusted once an anchor voids its owner's admission",
             voided()?,
         ),
+        (
+            "sealer: a room this account was removed from and added to again, trusted once its owner is vouched for",
+            readmitted(far)?,
+        ),
+        (
+            "sealer: a room this account was removed from and added to again by another member, trusted once that member is vouched for",
+            readmitted(near)?,
+        ),
+        (
+            "sealer: a room no longer trusted once the room that vouched for its owner, rooted again since, removes this account",
+            ended(true, Ended::Removed(owner))?,
+        ),
+        (
+            "sealer: a room no longer trusted once the room that vouched for its owner, rooted again since, removes that owner",
+            ended(true, Ended::Removed(near))?,
+        ),
+        (
+            "sealer: a room no longer trusted once the room that vouched for its owner, rooted again since, removes that owner and a member not vouched for adds it again",
+            ended(true, Ended::Readded)?,
+        ),
+        (
+            "sealer: a room no longer trusted once the room that vouched for its owner removes that owner and a member not vouched for adds it again",
+            ended(false, Ended::Readded)?,
+        ),
+        (
+            "sealer: a room no longer trusted once the room that vouched for its owner is rooted again without that owner and a member not vouched for adds it again",
+            ended(true, Ended::LeftOut)?,
+        ),
+        (
+            "sealer: a room no longer trusted once the room that vouched for its owner is rooted again without that owner",
+            ended(true, Ended::Rooted)?,
+        ),
     ] {
         let holds = (before, after) == (0, 1);
         lines.push(super::super::gate(
@@ -760,6 +1122,45 @@ fn handed(lines: &mut Vec<String>) -> Result<bool, String> {
 /// What handing them visits, a member.
 fn visited(lines: &mut Vec<String>) -> Result<bool, String> {
     let mut held = true;
+    let left = |since, parted| -> Result<(u64, u64), String> {
+        Ok((left(since, parted, SIZES.0)?, left(since, parted, SIZES.1)?))
+    };
+    for (item, counts) in [
+        (
+            "sealer: the rooms touched vouching for an account once the n rooms it admitted this one to removed it",
+            left(Since::Vouched, Parted::Removed)?,
+        ),
+        (
+            "sealer: the rooms touched vouching for an account once the n rooms it admitted this one to are rooted again without it",
+            left(Since::Vouched, Parted::LeftOut)?,
+        ),
+        (
+            "sealer: the rooms touched as an account's log grows once the n rooms shared with it removed this one",
+            left(Since::Grown, Parted::Removed)?,
+        ),
+        (
+            "sealer: the rooms touched as an account's log grows once the n rooms shared with it are rooted again without it",
+            left(Since::Grown, Parted::LeftOut)?,
+        ),
+        (
+            "sealer: the rooms walked judging an account's room once the n rooms shared with it removed this one",
+            left(Since::Judged, Parted::Removed)?,
+        ),
+        (
+            "sealer: the rooms walked judging an account's room once the n rooms shared with it are rooted again without it",
+            left(Since::Judged, Parted::LeftOut)?,
+        ),
+        (
+            "sealer: the rooms touched removing from one room an account that admitted this one to n others and that it vouched for",
+            (settled(SIZES.0)?, settled(SIZES.1)?),
+        ),
+    ] {
+        let holds = counts.0 > 0 && counts.1 <= 2 * counts.0;
+        lines.push(super::super::gate(
+            item, "visited", "an event", SIZES, counts, "<= 2x", holds,
+        ));
+        held &= holds;
+    }
     for (item, told) in [
         (
             "sealer: the rooms n members' admissions touch, their accounts read at once",

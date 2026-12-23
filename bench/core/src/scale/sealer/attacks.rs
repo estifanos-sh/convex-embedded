@@ -1039,7 +1039,7 @@ fn phished(
 /// A successor `inviter` roots for `row`, its `Succeeds` naming the whole of `prior`, `joiner`
 /// added among `members` with its wrap, and with `readd` then removed and added again by
 /// `inviter` (docs/spec/sync/keys.yaml, Succeeded, Trusted).
-fn succeed(
+pub(super) fn succeed(
     entropy: &mut Entropy,
     (row, readd): (&str, bool),
     (inviter, joiner): (&Account, &Account),

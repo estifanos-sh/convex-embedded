@@ -6687,7 +6687,9 @@
       }
     ],
     "entropy": 226,
-    "seeds": [226],
+    "seeds": [
+      226
+    ],
     "owner": "lost spaces (T-01a29208-74ac-72f1-adfb-35f6109292d6)",
     "cause": "an unslot leaves device 1's borne keyless root unsent, its append in flight when the reset ends the session; the emptying reopen keeps no proposal of it, so no later driver sends the root and the page it roots never shows (docs/spec/sync/keys.yaml, Borne; docs/spec/storage/outbox.md, Kept). Read at quiet (audit, T-01a29208-74ac): device 1 stands in its own partition and its outbox there still holds the invite space's spaces:create unanswered, so no call waits on another account's session; not the partitioned wait of entropy 96 and 178"
   },
@@ -9005,7 +9007,9 @@
       }
     ],
     "entropy": 2,
-    "seeds": [2],
+    "seeds": [
+      2
+    ],
     "owner": "durable (T-01a29381-9a89-7236-a7cd-1d2092d50a42), sealing (T-01a29208-8234-7692-980d-dcae0bac257d): format 26",
     "cause": "the private space's keyring root is a borne append (_embedded/keyrings:append carried by spaces:create) its device's held keys sent and the reset's session end answered unanswered; retype and visit keep spaces:create unsent behind them, and after the emptying reopen the outbox replays it with empty seals, since production writes Seals::default() (crates/kernel/src/handlers/state.rs, pushed; crates/kernel/src/hosted.rs) and no driver reads them, so no driver is handed the root again and the space's keyring is never filed (docs/spec/storage/outbox.md, Seals; docs/spec/sync/keys.yaml, Borne)"
   },
@@ -10124,7 +10128,9 @@
       }
     ],
     "entropy": 70,
-    "seeds": [70],
+    "seeds": [
+      70
+    ],
     "owner": "borne-sender (T-01a29249-b36a-7135-a6a6-e7f3ce2e8bc8)",
     "cause": "seed 70: device 0, unslotted after making a private space, holds its queue until its keys load: the space's first Key trails until they do, and the device's sender record under that generation trails the Key (docs/spec/sync/keys.yaml, Borne), so the page made in the space, which seals under that record, and the retype queued behind it wait (docs/spec/sync/keys.yaml, Ordered) and land after the relaunch; to end: an unslotted device sends its root's trailing calls from the bytes it signed and kept (coordinator, 2026-12-23, once E1 agrees)"
   },
@@ -10319,7 +10325,9 @@
       }
     ],
     "entropy": 128,
-    "seeds": [128],
+    "seeds": [
+      128
+    ],
     "owner": "display redesign (T-01a2a0bd-8e42-7582-bbac-fd9ca0b8656e)",
     "cause": "seed 128: a refused keystroke on a page with an earlier savepoint is kept, but online the page never says it was refused. rev:newest reads the savepoint and the newer refusal and returns the refusal, so the savepoint joins the rows the device's run read and did not return, though this page's own answer returned it whole; the digest of that set then never matches the deployment's, whose run returns the savepoint, and its copy answers instead (docs/spec/queries/watches.yaml, Unreturned; docs/spec/mutations/revisions.yaml, Listed, Own; crates/kernel/src/watches/hosted/serve.rs, digest). With revision rows left out of the digest the tape holds; without the savepoint it holds too"
   },
@@ -10602,7 +10610,9 @@
       }
     ],
     "entropy": 163,
-    "seeds": [163],
+    "seeds": [
+      163
+    ],
     "owner": "kept-roots (T-01a29381-9a89-7236-a7cd-1d2092d50a42)",
     "cause": "a deployment mutation carried across the emptying stays carried while the reopened store reads the unauthenticated partition before its account is admitted again (docs/spec/sync/auth/switch.yaml, PartitionedLane; docs/spec/sync/reset.md, Carried); was: seed 163: a corrupt end empties the keyring store that held the root the space's run signed, so the outbox replays the space's insert with no root, the deployment files it unrooted, and the invite waits on a log no act can root (docs/spec/sync/keys.yaml, Borne; the fix is Rode round 4, rift/rode-model-4, lean/Embedded/Rode.lean, Kept.later_unrooted)"
   },
@@ -10629,7 +10639,9 @@
       }
     ],
     "entropy": 163,
-    "seeds": [163],
+    "seeds": [
+      163
+    ],
     "owner": "kept-roots (T-01a29381-9a89-7236-a7cd-1d2092d50a42)",
     "cause": "a deployment mutation carried across the emptying stays carried while the reopened store reads the unauthenticated partition before its account is admitted again (docs/spec/sync/auth/switch.yaml, PartitionedLane; docs/spec/sync/reset.md, Carried); was: seed 163 with a sealed space: a corrupt end empties the keyring store that held the root, first Key and sender record the space's run signed, so the replay files the space unrooted and the invite never settles (docs/spec/sync/keys.yaml, Borne; the fix is Rode round 4, rift/rode-model-4, lean/Embedded/Rode.lean, Kept.later_unrooted)"
   },
@@ -11319,5 +11331,89 @@
     "entropy": 283,
     "owner": "oracle-reds (T-01a29b7a-90d2-732d-85bf-da1729d0e26a)",
     "cause": "seed 283: a deployment mutation waiting at its barrier behind the device's earlier push, its fence asked on the store a contract rotation empties: the ending instance anchors its barriers, so the call is placing, not deferred, when the reopen carries it, and the carry clears the fence only of deferred calls, so the reopened store's fences, counted from none, never reach the number the call holds and it is never sent (docs/spec/storage/durability.md, Sent)"
+  },
+  {
+    "side": "scale",
+    "harness": "core sealer",
+    "gate": "sealer: the rooms touched vouching for an account once the n rooms it admitted this one to removed it visited",
+    "owner": "left-rooms (T-01a29e4b-81e4-7007-81d6-8280ae976691)",
+    "cause": "an admission files its room under the account that made it (sealer/keys/verify.rs, index, leans) and no removal takes the entry back, so a vouch touches the seat of each room that removed this account, 106 at 100 rooms and 1,006 at 1,000, though such a room has no seat (docs/spec/sync/peers.yaml, Room; principles.Cost)"
+  },
+  {
+    "side": "scale",
+    "harness": "core sealer",
+    "gate": "sealer: the rooms touched as an account's log grows once the n rooms shared with it removed this one visited",
+    "owner": "left-rooms (T-01a29e4b-81e4-7007-81d6-8280ae976691)",
+    "cause": "a room is filed under every account its log ever named (sealer/keys/verify.rs, index, membership) and never leaves, so each account log a device reads touches the rooms that removed this account, 102 at 100 rooms and 1,002 at 1,000 (docs/spec/sync/peers.yaml, Room; principles.Cost)"
+  },
+  {
+    "side": "scale",
+    "harness": "core sealer",
+    "gate": "sealer: the rooms walked judging an account's room once the n rooms shared with it removed this one visited",
+    "owner": "left-rooms (T-01a29e4b-81e4-7007-81d6-8280ae976691)",
+    "cause": "a room is filed under each account another admitted there (sealer/keys/verify.rs, added_in) and never leaves, so judging an account walks the rooms that removed this one, none of which can vouch for it, 101 at 100 rooms and 1,001 at 1,000 (docs/spec/sync/keys.yaml, Trusted; principles.Cost)"
+  },
+  {
+    "side": "scale",
+    "harness": "core sealer",
+    "gate": "sealer: the rooms touched removing from one room an account that admitted this one to n others and that it vouched for visited",
+    "owner": "left-rooms (T-01a29e4b-81e4-7007-81d6-8280ae976691)",
+    "cause": "any admission or removal of an account touches every room it admitted this one to, though one vouched for by this account's own act is trusted whatever a room says of it, 101 at 100 rooms and 1,001 at 1,000 (docs/spec/sync/keys.yaml, Trusted; principles.Cost)"
+  },
+  {
+    "side": "scale",
+    "harness": "core sealer",
+    "gate": "sealer: a room no longer trusted once the room that vouched for its owner, rooted again since, removes this account handed",
+    "owner": "left-rooms (T-01a29e4b-81e4-7007-81d6-8280ae976691)",
+    "cause": "a via pin reads each log of an audience's chain alone (sealer/keys/senders.rs, via), so the log an audience succeeded still vouches once the current one removed this account, where an audience never rooted again stops: the room stays trusted (docs/spec/sync/keys.yaml, Trusted)"
+  },
+  {
+    "side": "scale",
+    "harness": "core sealer",
+    "gate": "sealer: a room no longer trusted once the room that vouched for its owner, rooted again since, removes that owner handed",
+    "owner": "left-rooms (T-01a29e4b-81e4-7007-81d6-8280ae976691)",
+    "cause": "a via pin reads each log of an audience's chain alone (sealer/keys/senders.rs, via), so the log an audience succeeded still vouches once the current one removed the account it vouched for, where an audience never rooted again stops: the room stays trusted (docs/spec/sync/keys.yaml, Trusted)"
+  },
+  {
+    "side": "scale",
+    "harness": "core sealer",
+    "gate": "sealer: a room no longer trusted once the room that vouched for its owner, rooted again since, removes that owner and a member not vouched for adds it again handed",
+    "owner": "left-rooms (T-01a29e4b-81e4-7007-81d6-8280ae976691)",
+    "cause": "a via pin reads each log of an audience's chain alone (sealer/keys/senders.rs, via), so once a member this account did not vouch for adds again an account the current log removed, the admission the log it succeeded holds vouches for it still, where an audience never rooted again reads its newest admission alone (docs/spec/sync/keys.yaml, Trusted)"
+  },
+  {
+    "side": "scale",
+    "harness": "core sealer",
+    "gate": "sealer: a room no longer trusted once the room that vouched for its owner is rooted again without that owner and a member not vouched for adds it again handed",
+    "owner": "left-rooms (T-01a29e4b-81e4-7007-81d6-8280ae976691)",
+    "cause": "a via pin reads each log of an audience's chain alone (sealer/keys/senders.rs, via), so once a member this account did not vouch for adds again an account the current log was rooted without, the admission the log it succeeded holds vouches for it still, as though it had never been taken out (docs/spec/sync/keys.yaml, Trusted, Succeeded)"
+  },
+  {
+    "side": "scale",
+    "harness": "core sealer",
+    "gate": "sealer: the rooms touched vouching for an account once the n rooms it admitted this one to are rooted again without it visited",
+    "owner": "left-rooms (T-01a29e4b-81e4-7007-81d6-8280ae976691)",
+    "cause": "the entry of the root's log stays under the account it left out (sealer/keys/verify.rs, succeed, leans), so a vouch for that account touches every such room (docs/spec/sync/peers.yaml, Room; principles.Cost)"
+  },
+  {
+    "side": "scale",
+    "harness": "core sealer",
+    "gate": "sealer: the rooms touched as an account's log grows once the n rooms shared with it are rooted again without it visited",
+    "owner": "left-rooms (T-01a29e4b-81e4-7007-81d6-8280ae976691)",
+    "cause": "the entry of the root's log stays under the account it left out (sealer/keys/verify.rs, succeed, membership), so that account's log growing touches every such room (docs/spec/sync/peers.yaml, Room; principles.Cost)"
+  },
+  {
+    "side": "scale",
+    "harness": "core sealer",
+    "gate": "sealer: the rooms walked judging an account's room once the n rooms shared with it are rooted again without it visited",
+    "owner": "left-rooms (T-01a29e4b-81e4-7007-81d6-8280ae976691)",
+    "cause": "the entry of the root's log stays under the account it left out (sealer/keys/verify.rs, succeed, added_in), so judging that account walks every such room (docs/spec/sync/keys.yaml, Trusted; principles.Cost)"
+  },
+  {
+    "side": "scale",
+    "harness": "core sealer",
+    "gate": "sealer: a room no longer trusted once the room that vouched for its owner is rooted again without that owner handed",
+    "owner": "left-rooms (T-01a29e4b-81e4-7007-81d6-8280ae976691)",
+    "cause": "the log the root succeeded still vouches for the account the root left out (sealer/keys/senders.rs, via), so the room stays trusted and its seat is not handed (docs/spec/sync/keys.yaml, Trusted)"
   }
 ]

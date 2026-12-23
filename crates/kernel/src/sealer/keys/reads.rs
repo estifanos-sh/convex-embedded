@@ -374,7 +374,9 @@ impl Keys {
             }
             return;
         }
+        self.counted.leaned += 1;
         for name in self.membership.get(account).into_iter().flatten() {
+            self.counted.leaned += 1;
             self.seats.touch(name);
         }
     }
