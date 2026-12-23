@@ -13,7 +13,7 @@ struct Deployment {
 /// docs/spec/runtime/swift.yaml, Followed
 protocol Follower: AnyObject {
   /// docs/spec/queries/watches.yaml, Unheld; docs/spec/runtime/swift.yaml, Followed, Handed
-  func publish(_ publication: Publication, unheld: () -> Void) -> (() -> Void)?
+  func publish(_ publication: Publication, unheld: () -> Void) -> (() -> Bool)?
 }
 
 /// docs/spec/runtime/swift.yaml, Authed

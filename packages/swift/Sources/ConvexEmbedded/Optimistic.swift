@@ -3,11 +3,11 @@ import Foundation
 /// docs/spec/mutations/optimistic.yaml, Plain; docs/spec/runtime/swift.yaml, Optimistic
 @MainActor
 public final class OptimisticLocalStore {
-  private let entries: [Optimism.Key: Optimism.Entry]
+  private let lifetime: Lifetime
   fileprivate var set: [Optimism.Key: Optimism.Laid] = [:]
 
-  fileprivate init(_ entries: [Optimism.Key: Optimism.Entry]) {
-    self.entries = entries
+  fileprivate init(_ lifetime: Lifetime) {
+    self.lifetime = lifetime
   }
 
   /// docs/spec/mutations/optimistic.yaml, Plain
@@ -16,13 +16,13 @@ public final class OptimisticLocalStore {
   ) -> T? {
     guard let key = try? Optimism.Key(name, QueryArgs(args)) else { return nil }
     if let laid = set[key] { return laid.raw.decode(T.self) }
-    return entries[key]?.settled?.decode(T.self)
+    return lifetime.settled(key)?.decode(T.self)
   }
 
   /// docs/spec/mutations/optimistic.yaml, Plain
   public func getAllQueries<T: Decodable>(_ name: String, yielding output: T.Type? = nil) -> [OptimisticQuery<T>] {
     var all: [Optimism.Key: OptimisticQuery<T>] = [:]
-    for (key, entry) in entries where key.name == name {
+    for (key, entry) in lifetime.named(name) {
       all[key] = OptimisticQuery(args: entry.args, value: entry.settled?.decode(T.self))
     }
     for (key, laid) in set where key.name == name {
@@ -73,8 +73,8 @@ public struct QueryArgs: Hashable, Sendable {
 protocol OptimisticSink: AnyObject {
   /// docs/spec/mutations/optimistic.yaml, Native
   @MainActor var answered: Bool { get }
-  @MainActor func show(_ laid: Data)
-  @MainActor func restore()
+  @MainActor func show(_ laid: Data) -> Bool
+  @MainActor func restore() -> Bool
 }
 
 /// docs/spec/runtime/swift.yaml, Published; docs/spec/mutations/optimistic.yaml, Plain
@@ -120,15 +120,17 @@ final class Optimism {
   final class Entry {
     let args: QueryArgs
     var settled: Raw?
-    var sinks: [ObjectIdentifier: Weak] = [:]
+    var sinks: [UInt64: any Member] = [:]
 
     init(_ args: QueryArgs) {
       self.args = args
     }
   }
 
-  struct Weak {
-    weak var sink: (any OptimisticSink)?
+  /// docs/spec/mutations/optimistic.yaml, Plain
+  struct Known {
+    let args: QueryArgs
+    let settled: Raw?
   }
 
   /// docs/spec/mutations/optimistic.yaml, Native
@@ -153,32 +155,22 @@ final class Optimism {
     }
   }
 
-  private var entries: [Key: Entry] = [:]
+  private let lifetime: Lifetime
   private var updates: [Update] = []
   private var overlay: [Key: Laid] = [:]
   /// docs/spec/mutations/optimistic.yaml, Native
   private var landed: Set<Key> = []
 
-  nonisolated init() {}
-
-  func subscribe(_ key: Key, _ args: QueryArgs, _ sink: any OptimisticSink) {
-    let entry = entries[key] ?? Entry(args)
-    entries[key] = entry
-    entry.sinks[ObjectIdentifier(sink)] = Weak(sink: sink)
-    if sink.answered, let laid = overlay[key], case .laid(let data) = laid.raw { sink.show(data) }
-  }
-
-  func unsubscribe(_ key: Key, _ sink: any OptimisticSink) {
-    guard let entry = entries[key] else { return }
-    entry.sinks[ObjectIdentifier(sink)] = nil
-    if entry.sinks.isEmpty { entries[key] = nil }
+  nonisolated init(_ lifetime: Lifetime) {
+    self.lifetime = lifetime
   }
 
   /// docs/spec/mutations/optimistic.yaml, Native
-  func arrived(_ key: Key, _ raw: Raw, show: () -> Void) {
-    entries[key]?.settled = raw
+  func arrived(_ key: Key, _ raw: Raw, show: () -> Bool) -> Bool {
+    lifetime.arrived(key, raw)
     if updates.isEmpty && overlay.isEmpty { return show() }
     landed.insert(key)
+    return false
   }
 
   /// docs/spec/mutations/optimistic.yaml, Native
@@ -205,7 +197,7 @@ final class Optimism {
   }
 
   private func lay() -> Bool {
-    let store = OptimisticLocalStore(entries)
+    let store = OptimisticLocalStore(lifetime)
     for update in updates { update.run(store) }
     let before = overlay
     overlay = store.set
@@ -219,11 +211,9 @@ final class Optimism {
     for key in before.keys where overlay[key] == nil { moved.insert(key) }
     var handed = false
     for key in moved {
-      guard let entry = entries[key] else { continue }
-      for weak in entry.sinks.values {
-        guard let sink = weak.sink, sink.answered else { continue }
-        handed = true
-        if case .laid(let data)? = overlay[key]?.raw { sink.show(data) } else { sink.restore() }
+      for sink in lifetime.sinks(key) where sink.answered {
+        let shown = if case .laid(let data)? = overlay[key]?.raw { sink.show(data) } else { sink.restore() }
+        handed = handed || shown
       }
     }
     return handed

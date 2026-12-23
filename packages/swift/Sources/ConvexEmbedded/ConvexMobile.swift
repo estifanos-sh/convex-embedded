@@ -5,7 +5,6 @@
 
 import Combine
 import Foundation
-import os
 
 /// docs/spec/runtime/swift.yaml, Shape, Routed, Started
 // docs/spec/runtime/swift.yaml, Authed
@@ -450,29 +449,35 @@ private struct Updates<T: Decodable>: Publisher {
   let name: String
   let args: [String: ConvexEncodable?]?
 
+  /// docs/spec/runtime/swift.yaml, Published, Closed
   func receive<S: Subscriber>(subscriber: S) where S.Input == T, S.Failure == ClientError {
-    let subscription = Subscribed(
-      subscriber, optimism: client.optimism, key: (try? QueryArgs(args)).map { (name, $0) })
-    subscriber.receive(subscription: subscription)
     let (client, name, args) = (client, name, args)
+    let lifetime = client.taken.lifetime
+    let optimism = client.optimism
+    let query = (try? QueryArgs(args)).map { (Optimism.Key(name, $0), $0) }
+    let subscription = lifetime.admit(query) { id in
+      Subscribed(subscriber, id: id, lifetime: lifetime, optimism: optimism, key: query?.0)
+    }
+    subscriber.receive(subscription: subscription)
     Task {
       do {
         subscription.hold(
           try await client.subscribe(name: name, args: ConvexClient.encoded(args), subscriber: subscription))
       } catch {
         let failure = error as? ClientError ?? ClientError.InternalError(msg: error.localizedDescription)
-        DispatchQueue.main.async { subscription.finish(failure) }
+        client.taken.fail { subscription.finish(failure) }
       }
     }
   }
 }
 
-private final class Subscribed<S: Subscriber>: Subscription, TypedSubscriber, OptimisticSink, @unchecked Sendable
+/// docs/spec/runtime/swift.yaml, Published, Closed
+final class Subscribed<S: Subscriber>: Subscription, TypedSubscriber, Member, @unchecked Sendable
 where S.Input: Decodable, S.Failure == ClientError {
-  private enum Phase {
-    case asked(S)
-    case held(S, SubscriptionHandle)
-    case ended
+  /// docs/spec/runtime/swift.yaml, Published, Closed
+  private enum Opened {
+    case asked
+    case held(SubscriptionHandle)
   }
 
   /// docs/spec/queries/watches.yaml, Transition
@@ -481,115 +486,121 @@ where S.Input: Decodable, S.Failure == ClientError {
     case owed(S.Input, Subscribers.Demand)
   }
 
-  private let lock = UnsafeMutablePointer<os_unfair_lock>.allocate(capacity: 1)
-  private var phase: Phase
-  private var flow = Flow.due(.none)
+  /// docs/spec/runtime/swift.yaml, Published, Closed
+  private final class Live {
+    let subscriber: S
+    var opened = Opened.asked
+    var flow = Flow.due(.none)
+    /// docs/spec/mutations/optimistic.yaml, Plain
+    var last: S.Input?
+
+    init(_ subscriber: S) {
+      self.subscriber = subscriber
+    }
+  }
+
+  /// docs/spec/runtime/swift.yaml, Published, Closed
+  private enum Watch {
+    case live(Live)
+    case gone
+  }
+
+  private let id: UInt64
+  /// docs/spec/runtime/swift.yaml, Published, Closed
+  private let lifetime: Lifetime
+  private var watch: Watch
   /// docs/spec/mutations/optimistic.yaml, Plain
   private let optimism: Optimism
   private let key: Optimism.Key?
-  /// docs/spec/mutations/optimistic.yaml, Plain
-  private var last: S.Input?
 
-  init(_ subscriber: S, optimism: Optimism, key: (String, QueryArgs)?) {
-    self.phase = .asked(subscriber)
+  init(_ subscriber: S, id: UInt64, lifetime: Lifetime, optimism: Optimism, key: Optimism.Key?) {
+    self.watch = .live(Live(subscriber))
+    self.id = id
+    self.lifetime = lifetime
     self.optimism = optimism
-    self.key = key.map { Optimism.Key($0.0, $0.1) }
-    lock.initialize(to: os_unfair_lock())
-    guard let key, let held = self.key else { return }
-    let args = key.1
-    let register = { MainActor.assumeIsolated { optimism.subscribe(held, args, self) } }
-    if Thread.isMainThread { register() } else { DispatchQueue.main.async(execute: register) }
+    self.key = key
   }
 
-  private func unsubscribe() {
-    guard let key else { return }
-    let optimism = optimism
-    let leave = { MainActor.assumeIsolated { optimism.unsubscribe(key, self) } }
-    if Thread.isMainThread { leave() } else { DispatchQueue.main.async(execute: leave) }
-  }
-
-  deinit {
-    lock.deinitialize(count: 1)
-    lock.deallocate()
-  }
-
-  private var subscriber: S? {
-    switch phase {
-    case .asked(let subscriber), .held(let subscriber, _): return subscriber
-    case .ended: return nil
-    }
+  private var live: Live? {
+    guard case .live(let live) = watch else { return nil }
+    return live
   }
 
   func request(_ more: Subscribers.Demand) {
     guard more > 0 else { return }
-    os_unfair_lock_lock(lock)
-    switch flow {
-    case .due(let demand):
-      flow = .due(demand + more)
-      os_unfair_lock_unlock(lock)
-    case .owed(let value, let demand):
-      flow = .owed(value, demand + more)
-      os_unfair_lock_unlock(lock)
-      if demand == .none { DispatchQueue.main.async { self.release() } }
+    let owed = lifetime.locked { () -> Bool in
+      guard let live else { return false }
+      switch live.flow {
+      case .due(let demand):
+        live.flow = .due(demand + more)
+        return false
+      case .owed(let value, let demand):
+        live.flow = .owed(value, demand + more)
+        return demand == .none
+      }
     }
+    if owed { DispatchQueue.main.async { self.release() } }
   }
 
   /// docs/spec/queries/watches.yaml, Transition
   private func release() {
-    os_unfair_lock_lock(lock)
-    guard let current = subscriber, case .owed(let value, let demand) = flow, demand > 0 else {
-      return os_unfair_lock_unlock(lock)
+    let owed = lifetime.marked(id) { () -> (S.Input, S)? in
+      guard let live, case .owed(let value, let demand) = live.flow, demand > 0 else { return nil }
+      live.flow = .due(demand - 1)
+      return (value, live.subscriber)
     }
-    flow = .due(demand - 1)
-    os_unfair_lock_unlock(lock)
-    deliver(value, to: current)
+    if let (value, current) = owed.flatMap({ $0 }) { deliver(value, to: current) }
+  }
+
+  /// docs/spec/runtime/swift.yaml, Published, Closed
+  private func dropped() -> Live? {
+    defer { watch = .gone }
+    return live
   }
 
   func cancel() {
-    os_unfair_lock_lock(lock)
-    let was = phase
-    phase = .ended
-    os_unfair_lock_unlock(lock)
-    unsubscribe()
-    if case .held(_, let handle) = was { handle.cancel() }
+    if case .held(let handle)? = lifetime.taken(id, dropped).flatMap({ $0 })?.opened { handle.cancel() }
+  }
+
+  /// docs/spec/runtime/swift.yaml, Closed
+  func stop() {
+    if case .held(let handle)? = lifetime.locked(dropped)?.opened { handle.cancel() }
   }
 
   func hold(_ opened: SubscriptionHandle) {
-    os_unfair_lock_lock(lock)
-    let was = phase
-    if case .asked(let subscriber) = was { phase = .held(subscriber, opened) }
-    os_unfair_lock_unlock(lock)
-    if case .ended = was { opened.cancel() }
+    let held = lifetime.marked(id) { () -> Bool in
+      guard let live, case .asked = live.opened else { return false }
+      live.opened = .held(opened)
+      return true
+    }
+    if held != true { opened.cancel() }
   }
 
-  func finish(_ error: ClientError) {
-    os_unfair_lock_lock(lock)
-    let was = phase
-    phase = .ended
-    os_unfair_lock_unlock(lock)
-    unsubscribe()
-    switch was {
-    case .asked(let subscriber):
-      subscriber.receive(completion: .failure(error))
-    case .held(let subscriber, let handle):
-      subscriber.receive(completion: .failure(error))
-      handle.cancel()
-    case .ended: break
-    }
+  /// docs/spec/runtime/swift.yaml, Published, Closed
+  func finish(_ error: ClientError) -> Bool {
+    guard let was = lifetime.taken(id, dropped).flatMap({ $0 }) else { return false }
+    was.subscriber.receive(completion: .failure(error))
+    if case .held(let handle) = was.opened { handle.cancel() }
+    return true
   }
 
-  private func send(_ value: S.Input) {
-    os_unfair_lock_lock(lock)
-    guard let current = subscriber else { return os_unfair_lock_unlock(lock) }
-    switch flow {
-    case .due(let demand) where demand > 0:
-      flow = .due(demand - 1)
-    case .due(let demand), .owed(_, let demand):
-      flow = .owed(value, demand)
-      return os_unfair_lock_unlock(lock)
+  /// docs/spec/runtime/swift.yaml, Published, Closed
+  private func send(_ value: S.Input) -> Bool {
+    let marked = lifetime.marked(id) { () -> (due: S?, displaced: Flow)? in
+      guard let live else { return nil }
+      let was = live.flow
+      switch was {
+      case .due(let demand) where demand > 0:
+        live.flow = .due(demand - 1)
+        return (live.subscriber, was)
+      case .due(let demand), .owed(_, let demand):
+        live.flow = .owed(value, demand)
+        return (nil, was)
+      }
     }
-    os_unfair_lock_unlock(lock)
-    deliver(value, to: current)
+    guard let marked = marked.flatMap({ $0 }) else { return false }
+    if let current = marked.due { deliver(value, to: current) }
+    return true
   }
 
   private func deliver(_ value: S.Input, to current: S) {
@@ -599,36 +610,42 @@ where S.Input: Decodable, S.Failure == ClientError {
   }
 
   /// docs/spec/mutations/optimistic.yaml, Native
-  var answered: Bool { last != nil }
+  var answered: Bool { lifetime.marked(id) { live?.last != nil } ?? false }
 
   /// docs/spec/mutations/optimistic.yaml, Plain
-  func show(_ laid: Data) {
-    guard let output = try? JSONDecoder().decode(S.Input.self, from: laid) else { return }
-    send(output)
+  func show(_ laid: Data) -> Bool {
+    guard let output = try? JSONDecoder().decode(S.Input.self, from: laid) else { return false }
+    return send(output)
   }
 
   /// docs/spec/mutations/optimistic.yaml, Plain
-  func restore() {
-    if let last { send(last) }
+  func restore() -> Bool {
+    guard let last = lifetime.marked(id, { live?.last }).flatMap({ $0 }) else { return false }
+    return send(last)
   }
 
-  func onError(_ error: ClientError) {
+  func onError(_ error: ClientError) -> Bool {
     finish(error)
   }
 
-  func decoded(node: Node) -> () -> Void {
+  func decoded(node: Node) -> () -> Bool {
     decoded(.node(node)) { try node.decode(S.Input.self) }
   }
 
   /// docs/spec/mutations/optimistic.yaml, Plain
-  private func decoded(_ raw: Optimism.Raw, _ decode: () throws -> S.Input) -> () -> Void {
+  private func decoded(_ raw: Optimism.Raw, _ decode: () throws -> S.Input) -> () -> Bool {
     do {
       let output = try decode()
       guard let key else { return { self.send(output) } }
       return {
         MainActor.assumeIsolated {
-          self.last = output
-          self.optimism.arrived(key, raw) { self.send(output) }
+          let answered = self.lifetime.marked(self.id) { () -> (held: Bool, displaced: S.Input?) in
+            guard let live = self.live else { return (false, nil) }
+            defer { live.last = output }
+            return (true, live.last)
+          }
+          guard answered?.held == true else { return false }
+          return self.optimism.arrived(key, raw) { self.send(output) }
         }
       }
     } catch {

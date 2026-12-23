@@ -312,7 +312,7 @@ internal class Device private constructor(
       watches[watch] = handler
     } else {
       handler.publish(Publication(CoreAnswer.Failed(refusal.failure), null, null)) {}?.let { deposit ->
-        taken.turn { taken.handed(deposit()) }
+        taken.turn { deposit()?.let(taken::handed) }
       }
     }
     return watch
@@ -724,10 +724,10 @@ internal class Hand(
   val subscriber: Long,
   private val deposit: () -> (() -> Unit)?,
   private val told: (() -> Unit)?,
-  private val handed: ((() -> Unit)?) -> Unit,
+  private val handed: (() -> Unit) -> Unit,
 ) : Released {
   override fun hand() {
-    handed(deposit())
+    deposit()?.let(handed)
   }
 
   override fun shown() {
@@ -738,8 +738,10 @@ internal class Hand(
 /** docs/spec/queries/watches.yaml, Taken, Transition; docs/spec/runtime/kotlin.yaml, Transitioned */
 internal class Taken {
   private val hold = Native.holdOpen()
+  /// docs/spec/runtime/kotlin.yaml, Subscribed, Closed
+  val lifetime = Lifetime()
   /// docs/spec/mutations/optimistic.yaml, Native
-  val optimism = Optimism()
+  val optimism = Optimism(lifetime)
   private val resumes = ArrayList<() -> Unit>()
   /// docs/spec/runtime/kotlin.yaml, Transitioned
   val transitions = MutableSharedFlow<Unit>(extraBufferCapacity = 1, onBufferOverflow = BufferOverflow.DROP_OLDEST)
@@ -769,9 +771,9 @@ internal class Taken {
     )
   }
 
-  fun handed(resume: (() -> Unit)?) {
+  fun handed(resume: () -> Unit) {
     state = State.Handed
-    if (resume != null) resumes.add(resume)
+    resumes.add(resume)
   }
 
   /// docs/spec/mutations/optimistic.yaml, Native

@@ -24,6 +24,7 @@ android {
     defaultConfig {
         minSdk = 31
         consumerProguardFiles("consumer-rules.pro")
+        testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
     compileOptions {
@@ -59,6 +60,8 @@ dependencies {
     implementation("com.google.android.gms:play-services-auth-blockstore:16.4.0")
     implementation("androidx.lifecycle:lifecycle-process:2.11.1")
     testImplementation("junit:junit:4.13.2")
+    androidTestImplementation("androidx.test:runner:1.7.0")
+    androidTestImplementation("androidx.test.ext:junit:1.3.0")
 }
 
 // docs/spec/runtime/kotlin.yaml, Published

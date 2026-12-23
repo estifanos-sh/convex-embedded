@@ -246,14 +246,22 @@ final class Taken: @unchecked Sendable {
   private let hold = cem_hold_open()
   /// docs/spec/runtime/swift.yaml, Handed
   let transitions = PassthroughSubject<Void, Never>()
+  /// docs/spec/runtime/swift.yaml, Published, Closed
+  let lifetime: Lifetime
   /// docs/spec/mutations/optimistic.yaml, Native
-  let optimism = Optimism()
+  let optimism: Optimism
   private var state = State.idle
 
   /// docs/spec/runtime/swift.yaml, Handed
   private enum State {
     case idle
     case handed
+  }
+
+  init() {
+    let lifetime = Lifetime()
+    self.lifetime = lifetime
+    optimism = Optimism(lifetime)
   }
 
   deinit {
@@ -309,6 +317,15 @@ final class Taken: @unchecked Sendable {
     if MainActor.assumeIsolated({ optimism.land(settled, releases: releases, holding: holding) }) { state = .handed }
   }
 
+  /// docs/spec/runtime/swift.yaml, Published, Handed
+  func fail(_ finish: @escaping () -> Bool) {
+    DispatchQueue.main.async {
+      guard finish() else { return }
+      self.state = .handed
+      self.transitioned()
+    }
+  }
+
   func clear() {
     cem_hold_clear(hold)
   }
@@ -323,8 +340,7 @@ final class Taken: @unchecked Sendable {
   private static let handed: CemHand = { context in
     guard let context else { return }
     let hand = Unmanaged<Hand>.fromOpaque(context).takeUnretainedValue()
-    hand.taken?.state = .handed
-    hand.hand()
+    if hand.hand() { hand.taken?.state = .handed }
   }
 
   private static let released: CemReleased = { context, shown in
@@ -337,11 +353,11 @@ final class Taken: @unchecked Sendable {
 /// docs/spec/queries/watches.yaml, Urls
 final class Hand {
   let subscriber: UInt32
-  let hand: () -> Void
+  let hand: () -> Bool
   let shown: (() -> Void)?
   weak var taken: Taken?
 
-  init(subscriber: UInt32, hand: @escaping () -> Void, shown: (() -> Void)?) {
+  init(subscriber: UInt32, hand: @escaping () -> Bool, shown: (() -> Void)?) {
     self.subscriber = subscriber
     self.hand = hand
     self.shown = shown

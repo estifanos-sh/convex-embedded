@@ -179,8 +179,10 @@ Subscribed:
     flow with that exception as its cause, as Convex's client does, logged by its class alone, since
     its message quotes the answer. An answer is decoded off the main thread, and a turn deposits
     every watch's answer before resuming any collector; a subscriber holds at most its latest unsent
-    result, and an end that finds one held hands it before the failure.
-  from: [Shape, queries/watches.Online, queries/watches.Transition, fields/sealed.Recorded]
+    result, and an end that finds one held hands it before the failure. A watch that fails to open
+    ends the flow with that failure, deposited in a turn of its own (Transitioned), which hands
+    nothing once the collection ended or `close` began after it started (Closed).
+  from: [Shape, queries/watches.Online, queries/watches.Transition, fields/sealed.Recorded, Closed]
 
 Thrown:
   rule: >-
@@ -263,8 +265,9 @@ Closed:
     closes, so no frame reaches a closing core, and releases everything the host holds, the handle
     of a store that failed included. The core settles every call in flight as it closes (a hosted
     call a socket already took fails `EMBEDDED_HOSTED_INDETERMINATE`); whatever still waits is
-    refused `EMBEDDED_CLOSED`, as is every call after, and every subscription stops emitting
-    without completing; a collector cancelled from another thread may still take one result whose
+    refused `EMBEDDED_CLOSED`, as is every call after, and every subscription stops emitting,
+    neither completing nor failing, its watch let go and every result it holds, taken or not,
+    discarded; a collector cancelled from another thread may still take one result whose
     handoff began, as a `Flow`'s cooperative cancellation allows, while one cancelled on the main
     thread never does. A second close awaits the first and answers as it did. A core or host that
     fails refuses everything waiting with its typed failure, a write

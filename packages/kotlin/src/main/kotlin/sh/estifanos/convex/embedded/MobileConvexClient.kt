@@ -218,6 +218,12 @@ class MobileConvexClient(
     /// docs/spec/runtime/kotlin.yaml, Transitioned
     internal fun transitions(): Flow<Unit> = taken.transitions
 
+    /// docs/spec/runtime/kotlin.yaml, Subscribed, Closed
+    internal val lifetime: Lifetime get() = taken.lifetime
+
+    /// docs/spec/runtime/kotlin.yaml, Subscribed, Transitioned, Main
+    internal fun failed(deposit: () -> (() -> Unit)?) = taken.turn { deposit()?.let(taken::handed) }
+
     /// docs/spec/sync/peers.yaml, Observed
     internal fun peers(): Flow<PeersState> = flow {
         val device = try {
@@ -260,14 +266,17 @@ class MobileConvexClient(
     /// docs/spec/runtime/kotlin.yaml, Closed
     override suspend fun close() {
         val begun = CompletableDeferred<Unit>()
+        var stopped = emptyList<Member>()
         val was = opening.withLock {
             phase.also {
                 if (it !is Phase.Fenced) {
                     phase = Phase.Fenced(begun)
+                    stopped = taken.lifetime.close()
                     local?.onLocalChange(LocalState.Closed)
                 }
             }
         }
+        for (member in stopped) member.stopped()
         val done = when (was) {
             is Phase.Fenced -> was.done
             Phase.Idle -> begun.apply { complete(Unit) }

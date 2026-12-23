@@ -16,6 +16,7 @@ let package = Package(
     .target(
       name: "ConvexEmbedded", dependencies: ["ConvexEmbeddedHost"],
       linkerSettings: [.linkedLibrary("c++")]),
+    .testTarget(name: "ConvexEmbeddedTests", dependencies: ["ConvexEmbedded"]),
     .plugin(name: "PackConvexEmbedded", capability: .buildTool()),
     .plugin(
       name: "GenerateConvexEmbedded",

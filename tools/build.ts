@@ -2355,7 +2355,7 @@ const swiftRelease = (version: string | undefined, dir: string | undefined): voi
       `.binaryTarget(\n      name: "ConvexEmbeddedHost",\n      url: "${url}",\n      checksum: "${checksum}")`,
     ),
   );
-  for (const name of ["Sources", "Plugins"])
+  for (const name of ["Sources", "Plugins", "Tests"])
     cpSync(join(SWIFT, name), join(tree, name), { recursive: true });
   // The plugins share `Application.swift` by a link in the checkout; the release holds the file.
   for (const file of readdirSync(join(tree, "Plugins"), { recursive: true, encoding: "utf8" })) {

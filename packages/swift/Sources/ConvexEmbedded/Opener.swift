@@ -271,6 +271,7 @@ actor Opener {
       }
     }
     phase = .fenced(done)
+    for member in taken.lifetime.close() { member.stop() }
     report(.closed)
     try await done.value
   }
@@ -278,9 +279,9 @@ actor Opener {
 
 /// docs/spec/runtime/swift.yaml, Thrown
 protocol TypedSubscriber: AnyObject {
-  func onError(_ error: ClientError)
+  func onError(_ error: ClientError) -> Bool
   /// docs/spec/runtime/swift.yaml, Decoded
-  func decoded(node: Node) -> () -> Void
+  func decoded(node: Node) -> () -> Bool
 }
 
 /// docs/spec/runtime/swift.yaml, Followed
@@ -299,7 +300,7 @@ private final class Watcher: Follower {
     self.subscriber = subscriber
   }
 
-  func publish(_ publication: Publication, unheld: () -> Void) -> (() -> Void)? {
+  func publish(_ publication: Publication, unheld: () -> Void) -> (() -> Bool)? {
     let subscriber = self.subscriber
     let was = hold
     hold = .none

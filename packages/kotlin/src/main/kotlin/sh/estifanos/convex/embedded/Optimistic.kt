@@ -6,7 +6,7 @@ import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.serializer
 
 /// docs/spec/mutations/optimistic.yaml, Plain; docs/spec/runtime/kotlin.yaml, Optimistic
-class OptimisticLocalStore internal constructor(private val entries: Map<Optimism.Key, Optimism.Entry>) {
+class OptimisticLocalStore internal constructor(private val lifetime: Lifetime) {
     internal val set = LinkedHashMap<Optimism.Key, Optimism.Laid>()
 
     /// docs/spec/mutations/optimistic.yaml, Plain
@@ -28,15 +28,15 @@ class OptimisticLocalStore internal constructor(private val entries: Map<Optimis
     @PublishedApi
     internal fun <T> getQuery(name: String, args: QueryArgs, deserializer: DeserializationStrategy<T>): T? {
         val key = Optimism.Key(name, args.values)
-        val tree = set[key]?.tree ?: entries[key]?.settled ?: return null
+        val tree = set[key]?.tree ?: lifetime.settled(key) ?: return null
         return decoded(deserializer, tree)
     }
 
     @PublishedApi
     internal fun <T> getAllQueries(name: String, deserializer: DeserializationStrategy<T>): List<OptimisticQuery<T>> {
         val all = LinkedHashMap<Optimism.Key, OptimisticQuery<T>>()
-        for ((key, entry) in entries) {
-            if (key.name == name) all[key] = OptimisticQuery(QueryArgs(key.args), entry.settled?.let { decoded(deserializer, it) })
+        for ((key, settled) in lifetime.named(name)) {
+            all[key] = OptimisticQuery(QueryArgs(key.args), settled?.let { decoded(deserializer, it) })
         }
         for ((key, laid) in set) {
             if (key.name == name) all[key] = OptimisticQuery(QueryArgs(key.args), decoded(deserializer, laid.tree))
@@ -94,7 +94,7 @@ internal interface OptimisticSink {
 }
 
 /// docs/spec/runtime/kotlin.yaml, Main; docs/spec/mutations/optimistic.yaml, Plain
-internal class Optimism {
+internal class Optimism(private val lifetime: Lifetime) {
     /// docs/spec/mutations/optimistic.yaml, Native
     data class Key(val name: String, val args: Map<String, JsonElement>)
 
@@ -102,7 +102,7 @@ internal class Optimism {
 
     class Entry {
         var settled: JsonElement? = null
-        val sinks = LinkedHashSet<OptimisticSink>()
+        val sinks = LinkedHashMap<Long, Member>()
     }
 
     /// docs/spec/mutations/optimistic.yaml, Native
@@ -116,26 +116,14 @@ internal class Optimism {
         var phase: Phase = Phase.Laid
     }
 
-    private val entries = HashMap<Key, Entry>()
     private val updates = ArrayList<Update>()
     private var overlay: Map<Key, Laid> = emptyMap()
     /// docs/spec/mutations/optimistic.yaml, Native
     private val landed = LinkedHashSet<Key>()
 
-    fun subscribe(key: Key, sink: OptimisticSink) {
-        entries.getOrPut(key, ::Entry).sinks.add(sink)
-        if (sink.answered) overlay[key]?.let { sink.show(it.tree)?.invoke() }
-    }
-
-    fun unsubscribe(key: Key, sink: OptimisticSink) {
-        val entry = entries[key] ?: return
-        entry.sinks.remove(sink)
-        if (entry.sinks.isEmpty()) entries.remove(key)
-    }
-
     /// docs/spec/mutations/optimistic.yaml, Native
     fun arrived(key: Key, tree: JsonElement?, show: () -> (() -> Unit)?): (() -> Unit)? {
-        entries[key]?.settled = tree
+        lifetime.arrived(key, tree)
         if (updates.isEmpty() && overlay.isEmpty()) return show()
         landed.add(key)
         return null
@@ -162,7 +150,7 @@ internal class Optimism {
     }
 
     private fun lay(): Boolean {
-        val store = OptimisticLocalStore(entries)
+        val store = OptimisticLocalStore(lifetime)
         for (update in updates) update.run(store)
         val before = overlay
         overlay = LinkedHashMap(store.set)
@@ -173,12 +161,12 @@ internal class Optimism {
         val resumes = ArrayList<() -> Unit>()
         var handed = false
         for (key in moved) {
-            val entry = entries[key] ?: continue
-            for (sink in entry.sinks) {
+            for (sink in lifetime.sinks(key)) {
                 if (!sink.answered) continue
-                handed = true
                 val laid = overlay[key]
-                (if (laid != null) sink.show(laid.tree) else sink.restore())?.let(resumes::add)
+                val resume = (if (laid != null) sink.show(laid.tree) else sink.restore()) ?: continue
+                handed = true
+                resumes.add(resume)
             }
         }
         for (resume in resumes) resume()

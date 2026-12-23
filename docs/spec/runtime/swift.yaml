@@ -72,7 +72,8 @@ Closed:
     `close` closes the store once every write is durable and ends its replication. The store
     settles every call in flight as it closes (a hosted call a socket already took fails
     `EMBEDDED_HOSTED_INDETERMINATE`, and one still unanswered once it closed `EMBEDDED_CLOSED`),
-    and every subscription stops publishing without completing; a cancel or close made off the main
+    and every subscription stops publishing, neither completing nor failing, its watch, its
+    subscriber and every value it holds for them let go, as a cancel lets them go; a cancel or close made off the main
     thread may let one value or failure whose delivery began reach its sink after it returns, as
     Combine's `cancel()` allows, while one made on the main thread never does. It throws the failure of the
     store's last sync after releasing everything the host holds, a failed store's core included,
@@ -114,8 +115,10 @@ Published:
     and nothing is published until it lands; offline values come from the store
     (queries/watches.yaml, Online). Values and failures are published on the main thread, every
     subscription's value of one turn in one block, which ends with the turn's transition
-    (Handed), so a sink needs no `receive(on:)` of its own.
-  from: [queries/watches.Online, queries/watches.Transition, Thrown]
+    (Handed), so a sink needs no `receive(on:)` of its own; a subscription whose watch fails to open
+    ends with that failure in a block of its own, which ends with a transition and hands nothing
+    once the subscription was cancelled or `close` began after it was made (Closed).
+  from: [queries/watches.Online, queries/watches.Transition, Thrown, Closed]
 
 Connection:
   rule: >-

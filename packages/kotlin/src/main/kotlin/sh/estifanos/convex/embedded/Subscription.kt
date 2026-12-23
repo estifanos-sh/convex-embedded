@@ -4,12 +4,11 @@ import android.util.Log
 import kotlin.coroutines.resume
 import kotlinx.coroutines.CancellableContinuation
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.FlowCollector
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.suspendCancellableCoroutine
-import kotlinx.coroutines.withContext
 import kotlinx.serialization.DeserializationStrategy
 import kotlinx.serialization.json.JsonElement
 
@@ -20,36 +19,69 @@ internal fun <T> subscription(
     args: Map<String, Any?>?,
     deserializer: DeserializationStrategy<T>,
 ): Flow<Result<T>> = flow {
+    collected(client, name, args, deserializer)
+    awaitCancellation()
+}
+
+/** docs/spec/runtime/kotlin.yaml, Subscribed, Closed */
+private suspend fun <T> FlowCollector<Result<T>>.collected(
+    client: MobileConvexClientInterface,
+    name: String,
+    args: Map<String, Any?>?,
+    deserializer: DeserializationStrategy<T>,
+) {
+    val mobile = client as? MobileConvexClient
     // docs/spec/mutations/optimistic.yaml, Plain
-    val optimism = (client as? MobileConvexClient)?.optimism
-    val key = Optimism.Key(name, QueryArgs.of(args).values)
-    val results = Results(deserializer, optimism?.let { it to key })
-    if (optimism != null) withContext(Dispatchers.Main.immediate) { optimism.subscribe(key, results) }
+    val optimistic = mobile?.let { it.optimism to Optimism.Key(name, QueryArgs.of(args).values) }
+    val lifetime = mobile?.lifetime ?: Lifetime()
+    val results = lifetime.admit(optimistic?.second) { id -> Results(id, lifetime, deserializer, optimistic) }
     try {
-        val handle = client.subscribe(name, args?.mapValues { it.value.toJsonElement().toString() } ?: mapOf(), results)
+        val handle = try {
+            client.subscribe(name, args?.mapValues { it.value.toJsonElement().toString() } ?: mapOf(), results)
+        } catch (error: Exception) {
+            if (error is CancellationException || mobile == null) throw error
+            mobile.failed { results.depositEnd(error) }
+            null
+        }
         try {
-            while (true) emit(results.next())
+            while (true) emit(results.next() ?: break)
         } finally {
-            handle.cancel()
+            handle?.cancel()
         }
     } finally {
-        if (optimism != null) withContext(NonCancellable + Dispatchers.Main.immediate) { optimism.unsubscribe(key, results) }
+        results.drop()
     }
 }
 
-/// docs/spec/runtime/kotlin.yaml, Subscribed; docs/spec/queries/watches.yaml, Transition
-private class Results<T>(
+/// docs/spec/runtime/kotlin.yaml, Subscribed, Closed; docs/spec/queries/watches.yaml, Transition
+internal class Results<T>(
+    val id: Long,
+    private val lifetime: Lifetime,
     private val deserializer: DeserializationStrategy<T>,
     /** docs/spec/mutations/optimistic.yaml, Native */
     private val optimistic: Pair<Optimism, Optimism.Key>?,
-) : QuerySubscriber, TypedSubscriber, OptimisticSink {
+) : QuerySubscriber, TypedSubscriber, Member {
     /// docs/spec/mutations/optimistic.yaml, Native
     private var last: Result<T>? = null
 
     /// docs/spec/mutations/optimistic.yaml, Native
     override val answered: Boolean
-        get() = last != null
+        get() = synchronized(lifetime) { last != null }
 
+    /** docs/spec/runtime/kotlin.yaml, Subscribed, Closed */
+    fun drop() {
+        synchronized(lifetime) {
+            lifetime.drop(id)
+            last = null
+            slot = Slot.Idle
+        }
+    }
+
+    /** docs/spec/mutations/optimistic.yaml, Native */
+    private fun answer(result: Result<T>): Boolean =
+        synchronized(lifetime) { lifetime.holds(id).also { if (it) last = result } }
+
+    /** docs/spec/runtime/kotlin.yaml, Subscribed */
     private sealed interface Slot<out T> {
         object Idle : Slot<Nothing>
 
@@ -64,44 +96,66 @@ private class Results<T>(
 
     private var slot: Slot<T> = Slot.Idle
 
-    private fun take(taker: CancellableContinuation<Unit>?): Slot<T> =
-        synchronized(this) {
-            if (taker == null) {
-                when (val now = slot) {
-                    is Slot.Held -> now.also { slot = Slot.Idle }
-                    is Slot.Kept -> now.also { slot = Slot.Ended(now.error) }
-                    is Slot.Ended, Slot.Idle, is Slot.Parked -> now
-                }
-            } else {
-                when (val now = slot) {
-                    is Slot.Held, is Slot.Kept, is Slot.Ended -> now
-                    Slot.Idle, is Slot.Parked -> now.also { slot = Slot.Parked(taker) }
-                }
+    /** docs/spec/runtime/kotlin.yaml, Subscribed, Closed */
+    private sealed interface Take<out T> {
+        class Got<T>(val result: Result<T>) : Take<T>
+
+        class Thrown(val error: Throwable) : Take<Nothing>
+
+        object Stopped : Take<Nothing>
+
+        object Waits : Take<Nothing>
+    }
+
+    private fun take(taker: CancellableContinuation<Unit>?): Take<T> =
+        synchronized(lifetime) {
+            when (val now = slot) {
+                is Slot.Held ->
+                    if (!lifetime.holds(id)) Take.Stopped.also { slot = Slot.Idle }
+                    else Take.Got(now.result).also { if (taker == null) slot = Slot.Idle }
+                is Slot.Kept -> Take.Got(now.last).also { if (taker == null) slot = Slot.Ended(now.error) }
+                is Slot.Ended -> Take.Thrown(now.error)
+                Slot.Idle, is Slot.Parked ->
+                    if (!lifetime.holds(id)) Take.Stopped
+                    else Take.Waits.also { if (taker != null) slot = Slot.Parked(taker) }
             }
         }
 
-    suspend fun next(): Result<T> {
+    /** docs/spec/runtime/kotlin.yaml, Subscribed, Closed */
+    suspend fun next(): Result<T>? {
         while (true) {
             when (val now = take(null)) {
-                is Slot.Held -> return now.result
-                is Slot.Kept -> return now.last
-                is Slot.Ended -> throw now.error
-                Slot.Idle, is Slot.Parked -> Unit
+                is Take.Got -> return now.result
+                is Take.Thrown -> throw now.error
+                Take.Stopped -> return null
+                Take.Waits -> Unit
             }
             suspendCancellableCoroutine<Unit> { taker ->
                 when (take(taker)) {
-                    is Slot.Held, is Slot.Kept, is Slot.Ended -> taker.resume(Unit)
-                    Slot.Idle, is Slot.Parked ->
-                        taker.invokeOnCancellation {
-                            synchronized(this) { if ((slot as? Slot.Parked)?.taker === taker) slot = Slot.Idle }
-                        }
+                    is Take.Got, is Take.Thrown, Take.Stopped -> taker.resume(Unit)
+                    Take.Waits -> taker.invokeOnCancellation { drop() }
                 }
             }
         }
     }
 
+    /** docs/spec/runtime/kotlin.yaml, Closed */
+    override fun stopped() {
+        val parked = synchronized(lifetime) {
+            last = null
+            when (val now = slot) {
+                is Slot.Parked -> now.also { slot = Slot.Idle }
+                is Slot.Held -> null.also { slot = Slot.Idle }
+                Slot.Idle, is Slot.Kept, is Slot.Ended -> null
+            }
+        }
+        if (parked != null && parked.taker.isActive) parked.taker.resume(Unit)
+    }
+
+    /** docs/spec/runtime/kotlin.yaml, Subscribed, Transitioned */
     private fun deposit(result: Result<T>): (() -> Unit)? {
-        val taker = synchronized(this) {
+        val taker = synchronized(lifetime) {
+            if (!lifetime.holds(id)) return null
             when (val now = slot) {
                 is Slot.Kept, is Slot.Ended -> return null
                 is Slot.Parked -> {
@@ -110,15 +164,19 @@ private class Results<T>(
                 }
                 Slot.Idle, is Slot.Held -> {
                     slot = Slot.Held(result)
-                    return null
+                    return {}
                 }
             }
         }
         return { if (taker.isActive) taker.resume(Unit) }
     }
 
-    private fun depositEnd(error: Throwable): (() -> Unit)? {
-        val taker = synchronized(this) {
+    /** docs/spec/runtime/kotlin.yaml, Subscribed, Closed */
+    fun depositEnd(error: Throwable): (() -> Unit)? {
+        val taker = synchronized(lifetime) {
+            if (!lifetime.holds(id)) return null
+            lifetime.drop(id)
+            last = null
             when (val now = slot) {
                 is Slot.Kept, is Slot.Ended -> return null
                 is Slot.Parked -> {
@@ -127,15 +185,15 @@ private class Results<T>(
                 }
                 is Slot.Held -> {
                     slot = Slot.Kept(now.result, error)
-                    return null
+                    null
                 }
                 Slot.Idle -> {
                     slot = Slot.Ended(error)
-                    return null
+                    null
                 }
             }
         }
-        return { if (taker.isActive) taker.resume(Unit) }
+        return { if (taker?.isActive == true) taker.resume(Unit) }
     }
 
     override fun onUpdate(value: String) {
@@ -146,10 +204,7 @@ private class Results<T>(
         val (optimism, key) = optimistic ?: return prepareDecoded { memo.decode(deserializer, tree) }
         return try {
             val data = Result.success(memo.decode(deserializer, tree))
-            ({
-                last = data
-                optimism.arrived(key, tree) { deposit(data) }
-            })
+            ({ if (answer(data)) optimism.arrived(key, tree) { deposit(data) } else null })
         } catch (e: Throwable) {
             prepareDecoded { throw e }
         }
@@ -164,7 +219,7 @@ private class Results<T>(
         }
 
     /** docs/spec/mutations/optimistic.yaml, Native */
-    override fun restore(): (() -> Unit)? = last?.let(::deposit)
+    override fun restore(): (() -> Unit)? = synchronized(lifetime) { last }?.let(::deposit)
 
     private fun prepareDecoded(decode: () -> T): () -> (() -> Unit)? =
         try {
@@ -184,8 +239,7 @@ private class Results<T>(
     /** docs/spec/mutations/optimistic.yaml, Native */
     private fun failed(result: Result<T>): (() -> Unit)? {
         val (optimism, key) = optimistic ?: return deposit(result)
-        last = result
-        return optimism.arrived(key, null) { deposit(result) }
+        return if (answer(result)) optimism.arrived(key, null) { deposit(result) } else null
     }
 
     override fun onError(message: String, value: String?) {
