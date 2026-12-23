@@ -75,7 +75,8 @@ refuses past about 250), two of them the file arenas (`Options::reserved`).
 ## Bound
 
 The file bound is four segments and merge outputs per level, which the pool holds for ten levels, so
-files stay bounded and replayed logs within three backlogs at any depth.
+files stay bounded and replayed logs within about three backlogs at any depth (storage/lsm.yaml,
+Backlog).
 
 ## Partitions
 
@@ -168,8 +169,8 @@ list of a transaction's outbox frames keeps its room by the same rule.
 
 A log's writes are one memtable over one sorted run: the run holds each key's newest version once,
 in a segment's block encoding (prefix-shared keys in restart runs, each value after its key), laid
-in slabs made once at their size and filled by whole blocks. Once the memtable holds as many bytes
-as the run and no sort is under way, the commit that brought it there seals it, stamped at that
+in slabs made once at their size and filled by whole blocks. Once the memtable reserves as many bytes
+as the run (storage/lsm.yaml, Backlog) and no sort is under way, the commit that brought it there seals it, stamped at that
 commit, and a fresh memtable takes the next commits; reads search the fresh memtable, then the sealed
 one, then the run. Each later commit then pays its share of sorting the sealed memtable into the run,
 the sort's work left spread over the bytes the fresh memtable may still take before it holds as many

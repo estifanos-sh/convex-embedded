@@ -469,9 +469,43 @@ Planned:
       storage/maintenance.Bounded,
     ]
 
+Backlog:
+  rule: >-
+    A log's backlog is its journal's bytes and the slack its allocations reserve past what they
+    hold, as `value::region` lends them: each commit's shelved values past their length (a class,
+    or whole 64 KiB spans past 8 KiB) and its run's slabs past their laid bytes (Slabs). It is the
+    one measure the freeze (Bounded), a commit's payment (storage/maintenance.md, Backpressure),
+    the room its debt is spread over (storage/maintenance.md, Debt) and hard pressure compare with
+    `Options`' backlog, and a seal compares the memtable's reserved bytes with the run's
+    (storage/segments.md, Sorted), so a store of large values pays in folds for the memory it holds.
+    A commit's payment measures its room in the same bytes: it pays the share of the work left to
+    retire the frozen log that its own backlog takes of the room left before the frozen and live
+    logs' backlogs reach three backlogs, and all of it once its backlog fills that room. Three
+    backlogs is the payment's target, not a cap: a commit lands before it pays, a step's sort draft
+    reserves slabs no commit's backlog counts, and a whole payment can end before the fold retires
+    the frozen log, so the logs pass three backlogs by what the commit that crosses lands past the
+    room and what steps reserve after it, until that fold ends. A sort's replacement adds its new
+    run beside the run it replaces. With the 4 MiB backlog, the open sort draft's slabs counted,
+    stores of one value a commit reserve at most 2.2 backlogs for 100-byte values, 2.2 for
+    65,600-byte ones over 400 commits and 3.8 over 4,000, where folds lag and commits pay, and 3.0
+    for 131,072-byte ones, and their logs' backlogs reach at most three backlogs, 3.07 for the
+    65,600-byte store over 4,000 commits. An open replays at most the logs' journals, since a
+    backlog is never less than its journal (storage/maintenance.md, Backpressure). The 65,600-byte
+    store folds 1.6 to 1.7 times as often as under a backlog of journal bytes alone, and its smaller
+    folds feed more tier merges: 23% more segment bytes over 400 commits and 50% more over 4,000
+    (`bench-store scale lsm`, backlog).
+  from:
+    [
+      Slabs,
+      storage/segments.Sorted,
+      storage/maintenance.Backpressure,
+      storage/maintenance.Debt,
+      principles.Cost,
+    ]
+
 Bounded:
   rule: >-
-    A store runs by `Options`: a 4 MiB backlog of log, past which a commit freezes the log for a
+    A store runs by `Options`: a 4 MiB backlog (Backlog), past which a commit freezes the log for a
     fold, which bounds what a kill with no hide replays once its maintenance is paid
     (storage/maintenance.md, Called) and keeps
     the about three backlogs of log the memtables hold within a phone's budget (storage/segments.md,
@@ -480,10 +514,11 @@ Bounded:
     and the merges' outputs), so a fold never waits on a merge that grows with the store, and kept
     within the files the pool holds beside the manifest, a fold's segment and the files its owner
     reserves (storage/segments.md, Bound). At the bound a fold waits on the merges, the newest
-    first; the logs an open replays stay within three backlogs (storage/maintenance.md,
-    Backpressure), and a step does at most one 256 KiB write of what it builds.
+    first; the logs an open replays stay within about three backlogs (Backlog), and a step does at
+    most one 256 KiB write of what it builds.
   from:
     [
+      Backlog,
       storage/segments.Bound,
       storage/segments.Pool,
       storage/segments.Sorted,
