@@ -96,6 +96,21 @@ export const urls = replicated.query({
   },
 });
 
+/** What `getUrl` is asked of the file each row of `run` names and no caller is told: `named` answers
+ * the files' ids, and otherwise nothing at all ({@link Unreturned}). */
+export const peeked = replicated.query({
+  args: { run: v.string(), named: v.boolean() },
+  handler: async (ctx, { run, named }) => {
+    const rows = await ctx.db
+      .query("attachments")
+      .withIndex("by_run", (q) => q.eq("run", run))
+      .collect();
+    const files = rows.flatMap((row) => (row.file === undefined ? [] : [row.file]));
+    for (const file of files) await ctx.storage.getUrl(file);
+    return named ? files : null;
+  },
+});
+
 /** The stored file's URL, read as a query watches it. */
 export const link = replicated.query({
   args: { id: v.id("_storage") },

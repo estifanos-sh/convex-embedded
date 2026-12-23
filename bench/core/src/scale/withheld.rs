@@ -816,48 +816,66 @@ fn listed(pack: &str, program: &str, dir: &Path) -> bool {
     passed
 }
 
+/// The text the deployment answers a client's page read `open` of `name` over `args` with, its
+/// connection's `query`th, signed in with `token` where one is given.
+pub(super) fn answered(
+    socket: &mut Socket,
+    token: Option<&str>,
+    query: u32,
+    name: &str,
+    (open, args): (&serde_json::Value, &serde_json::Value),
+) -> Result<String, String> {
+    let frame = serde_json::json!({
+        "type": "ModifyQuerySet",
+        "baseVersion": query,
+        "newVersion": query + 1,
+        "modifications": [{
+            "type": "Add",
+            "queryId": query,
+            "udfPath": format!("{}/{name}", storage::WIRE_READ_MODULE),
+            "args": [{
+                (storage::WIRE_READ_ARGUMENT): open,
+                (storage::WIRE_READ_ARGS): args,
+            }],
+        }],
+    });
+    socket
+        .read_as(token, &frame.to_string())?
+        .iter()
+        .filter_map(|text| serde_json::from_str::<serde_json::Value>(text).ok())
+        .find_map(|transition| {
+            transition["modifications"]
+                .as_array()?
+                .iter()
+                .find(|modification| modification["queryId"] == query)
+                .map(|modification| match modification["type"].as_str() {
+                    Some("QueryUpdated") => modification["value"].to_string(),
+                    _ => "failed".to_owned(),
+                })
+        })
+        .ok_or_else(|| format!("{name} answered nothing"))
+}
+
 /// The answers a client with no paid ask gets opening `reads:exists`'s page read over the row `id`
 /// of `RUN`, which the run withholds, naming first the digest of that row and then another.
 fn guessed(socket: &mut Socket, id: &str) -> Result<[String; 3], String> {
     let mut hasher = value::Hasher::new(value::Domain::UNRETURNED);
     hasher.bytes(format!("reads|{id}").as_bytes());
     let right = value::Hex::encode(&hasher.finish());
+    let args = serde_json::json!({ "run": RUN, "n": 0 });
     let mut answers = Vec::new();
     for (query, digest) in [(0, None), (1, Some(right)), (2, Some("00".repeat(32)))] {
         let mut open = serde_json::json!({ "kind": "open" });
         if let Some(digest) = digest {
             open["withheld"] = serde_json::Value::String(digest);
         }
-        let frame = serde_json::json!({
-            "type": "ModifyQuerySet",
-            "baseVersion": query,
-            "newVersion": query + 1,
-            "modifications": [{
-                "type": "Add",
-                "queryId": query,
-                "udfPath": format!("{}/reads:exists", storage::WIRE_READ_MODULE),
-                "args": [{
-                    (storage::WIRE_READ_ARGUMENT): open,
-                    (storage::WIRE_READ_ARGS): { "run": RUN, "n": 0 },
-                }],
-            }],
-        });
-        let answer = socket
-            .read_as(None, &frame.to_string())?
-            .iter()
-            .filter_map(|text| serde_json::from_str::<serde_json::Value>(text).ok())
-            .find_map(|transition| {
-                transition["modifications"]
-                    .as_array()?
-                    .iter()
-                    .find(|modification| modification["queryId"] == query)
-                    .map(|modification| match modification["type"].as_str() {
-                        Some("QueryUpdated") => modification["value"].to_string(),
-                        _ => "failed".to_owned(),
-                    })
-            })
-            .ok_or("the read answered nothing")?;
-        answers.push(answer);
+        answers.push(answered(
+            socket,
+            None,
+            query,
+            "reads:exists",
+            (&open, &args),
+        )?);
     }
     answers
         .try_into()

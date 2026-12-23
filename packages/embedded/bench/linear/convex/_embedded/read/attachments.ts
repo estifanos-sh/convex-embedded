@@ -7,6 +7,12 @@ import * as $app from "../../attachments.js";
 
 export const experimental_reuseContext = true;
 
-const $reads = new Transports($app, "attachments").reads(["bare", "link", "list", "urls"]);
+const $reads = new Transports($app, "attachments").reads([
+  "bare",
+  "link",
+  "list",
+  "peeked",
+  "urls",
+]);
 
-export const { bare, link, list, urls } = $reads;
+export const { bare, link, list, peeked, urls } = $reads;

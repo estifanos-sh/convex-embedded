@@ -1,0 +1,285 @@
+//! `linked <pack> <socket> [dir]`: a file whose URL a query answers, no row naming it returned, over
+//! the bench application's deployment in process as `paired.rs` plays it. Alice stores an image, and
+//! she and Bob each watch a query that answers its URL alone; each then opens the query again
+//! offline, from a fresh core, which shows the image from the device's own store
+//! (docs/spec/files/hosted.yaml, Rows; docs/spec/fields/sealed.yaml, Served). Then Bob writes the
+//! file's URL into a row of his own as text and lists it, which plain Convex answers as the text it
+//! is, no function having asked for the file. Last, a query asks for the file a row it hides names
+//! and returns nothing of it: plain Convex answers that alike over a file, a deleted one and none.
+
+use std::path::Path;
+use std::process::ExitCode;
+
+use binding::{CallKind, CoreAnswer};
+use value::Value;
+
+use super::ordered::{booted, filed, opened, watch};
+use super::{World, object};
+use crate::scale::scratch;
+use crate::scale::withheld::answered;
+
+const RUN: &str = "linked";
+/// The watch of the query that answers the file's URL.
+const LINK: u32 = 9_301;
+/// What a query that answers no URL is shown as.
+const NULL: &str = "null";
+/// The bytes of a plain file.
+const FILE: usize = 64;
+
+fn text(value: &str) -> Value {
+    Value::String(value.to_owned())
+}
+
+/// The row `n` of `run` that names a file Alice stores, by the file's hosted id.
+fn stored(world: &mut World, run: &str) -> Result<String, String> {
+    let args = object(&[
+        ("run", text(run)),
+        ("n", Value::Float64(0.0)),
+        ("bytes", Value::Bytes(vec![7; FILE])),
+        ("type", text("text/plain")),
+    ]);
+    world.call(0, CallKind::Mutation, "attachments:store", &args)?;
+    world.settle()?;
+    (world.socket.rows("attachments")?.iter())
+        .find(|row| row["run"] == run)
+        .and_then(|row| row["file"].as_str().map(str::to_owned))
+        .ok_or_else(|| format!("the deployment holds no file of {run}"))
+}
+
+/// The URL the query's last publication on device `at` answers, alone or as its one item, or
+/// [`NULL`]; none while it loads or is refused.
+fn shown(world: &World, at: usize) -> Option<String> {
+    let published = world.peers.get(at)?.driven.published.as_ref()?;
+    let last = published
+        .iter()
+        .rfind(|publication| publication.subscribers.contains(&LINK))?;
+    let CoreAnswer::Returned { value } = last.answer.as_ref()? else {
+        return None;
+    };
+    match Value::decode(value).ok()? {
+        Value::String(url) => Some(url),
+        Value::Array(urls) => urls.first()?.as_str().map(str::to_owned),
+        Value::Null => Some(NULL.to_owned()),
+        _ => None,
+    }
+}
+
+/// The reads of an image's URL that answer none of the reading device's own: `online`, and once
+/// that device opens the query again offline.
+#[derive(Default)]
+struct Imaged {
+    online: Vec<String>,
+    offline: Vec<String>,
+}
+
+fn imaged(pack: &str, program: &str, dir: &Path, sealed: bool) -> Result<Imaged, String> {
+    let mut world = booted(pack, program, dir, &["bob"])?;
+    let (query, args) = if sealed {
+        let vault = opened(&mut world, 1, RUN)?;
+        filed(&mut world, 0, &vault, 0.0)?;
+        world.settle()?;
+        let args = object(&[("vault", vault.hosted), ("caught", Value::Boolean(false))]);
+        ("vaults:linked", args)
+    } else {
+        let file = stored(&mut world, RUN)?;
+        ("attachments:link", object(&[("id", text(&file))]))
+    };
+    let mut imaged = Imaged::default();
+    let kind = if sealed { "sealed" } else { "plain" };
+    for (at, user) in ["alice", "bob"].into_iter().enumerate() {
+        let apart = |world: &World, apart: &mut Vec<String>| {
+            let url = shown(world, at);
+            if (url.as_deref()).is_none_or(|url| url == NULL || url.contains("/files/")) {
+                apart.push(format!("{user} {kind} {url:?}"));
+            }
+        };
+        world.peers.get_mut(at).ok_or("no device")?.driven.published = Some(Vec::new());
+        watch(&mut world, at, LINK, query, &args)?;
+        world.settle()?;
+        apart(&world, &mut imaged.online);
+        world.network(at, false)?;
+        world.restart_between(at, false, &|_| Ok(()))?;
+        world.peers.get_mut(at).ok_or("no device")?.driven.published = Some(Vec::new());
+        watch(&mut world, at, LINK, query, &args)?;
+        apart(&world, &mut imaged.offline);
+        world.network(at, true)?;
+    }
+    world.socket.close();
+    Ok(imaged)
+}
+
+/// The bytes Bob's device reads of a file whose URL he pasted into a row of his own.
+fn pasted(pack: &str, program: &str, dir: &Path) -> Result<u64, String> {
+    let mut world = booted(pack, program, dir, &["bob"])?;
+    let file = stored(&mut world, RUN)?;
+    let (open, link) = (
+        serde_json::json!({ "kind": "open" }),
+        serde_json::json!({ "id": file }),
+    );
+    let answer = answered(
+        &mut world.socket,
+        Some(&super::token("alice")),
+        0,
+        "attachments:link",
+        (&open, &link),
+    )?;
+    let url = (answer.split(['"', '\\']))
+        .find(|part| part.contains("/files/"))
+        .ok_or_else(|| format!("the deployment answers no URL: {answer}"))?;
+    let seed = object(&[
+        ("run", text(RUN)),
+        ("from", Value::Float64(0.0)),
+        ("count", Value::Float64(1.0)),
+        ("body", text(url)),
+    ]);
+    world.call(1, CallKind::Mutation, "nests:seed", &seed)?;
+    world.settle()?;
+    let run = object(&[("run", text(RUN))]);
+    let listed = world.call(1, CallKind::Query, "nests:list", &run)?;
+    world.settle()?;
+    let Value::Array(rows) = &listed else {
+        return Err(format!("bob lists {listed:?}"));
+    };
+    if !matches!(rows.as_slice(), [row] if row.get("body").and_then(Value::as_str) == Some(url)) {
+        return Err(format!("bob's row holds no URL: {listed:?}"));
+    }
+    let read = object(&[("id", text(&file)), ("reads", Value::Float64(1.0))]);
+    let held = world.call(1, CallKind::Action, "local/files:fileGet", &read);
+    world.socket.close();
+    match held {
+        Ok(Value::Array(sizes)) => match sizes.as_slice() {
+            [Value::Null] => Ok(0),
+            [Value::Float64(size)] => size
+                .to_string()
+                .parse()
+                .map_err(|error| format!("a file read answers {size} bytes: {error}")),
+            sizes => Err(format!("a file read answers {sizes:?}")),
+        },
+        Ok(answer) => Err(format!("a file read answers {answer:?}")),
+        Err(refused) if refused.contains("EMBEDDED_UNHELD") => Ok(0),
+        Err(error) => Err(error),
+    }
+}
+
+/// What the deployment answers a query that hides the row it reads a file by.
+struct Peeked {
+    /// The answers over a present file and a deleted one that differ from the answer over no file.
+    apart: u64,
+    /// Whether the query that returns a deleted file's id is told the file is gone.
+    told: bool,
+}
+
+fn peeked(pack: &str, program: &str, dir: &Path) -> Result<Peeked, String> {
+    let mut world = booted(pack, program, dir, &["bob"])?;
+    let bare = object(&[("run", text("none")), ("n", Value::Float64(0.0))]);
+    world.call(0, CallKind::Mutation, "attachments:attach", &bare)?;
+    stored(&mut world, "held")?;
+    let gone = stored(&mut world, "gone")?;
+    let unlink = object(&[("id", text(&gone))]);
+    world.call(0, CallKind::Mutation, "vaults:unlink", &unlink)?;
+    world.settle()?;
+    let bob = super::token("bob");
+    let open = serde_json::json!({ "kind": "open" });
+    let mut query = 0;
+    let mut answer = |run: &str, named: bool| {
+        let args = serde_json::json!({ "run": run, "named": named });
+        let answer = answered(
+            &mut world.socket,
+            Some(&bob),
+            query,
+            "attachments:peeked",
+            (&open, &args),
+        );
+        query += 1;
+        answer
+    };
+    let none = answer("none", false)?;
+    if none == "failed" || none.contains(&gone) {
+        return Err(format!("the query over no file answers {none}"));
+    }
+    let (held, deleted) = (answer("held", false)?, answer("gone", false)?);
+    let named = answer("gone", true)?;
+    world.socket.close();
+    Ok(Peeked {
+        apart: u64::from(held != none) + u64::from(deleted != none),
+        told: named.contains(r#"\"file\":null"#) || named.contains(r#""file":null"#),
+    })
+}
+
+pub(in super::super) fn run(args: &[String]) -> ExitCode {
+    let (Some(pack), Some(program)) = (args.first(), args.get(1)) else {
+        eprintln!("usage: bench-core scale linked <pack> <socket> [dir]");
+        return ExitCode::FAILURE;
+    };
+    let dir = scratch(args.get(2), "linked");
+    let measured = (|| {
+        let at = |name: &str| {
+            let at = dir.join(name);
+            std::fs::create_dir_all(&at)
+                .map_err(|error| format!("{}: {error}", at.display()))
+                .map(|()| at)
+        };
+        let plain = imaged(pack, program, &at("plain")?, false)?;
+        let sealed = imaged(pack, program, &at("sealed")?, true)?;
+        let bytes = pasted(pack, program, &at("pasted")?)?;
+        Ok::<_, String>((plain, sealed, bytes, peeked(pack, program, &at("peeked")?)?))
+    })();
+    std::fs::remove_dir_all(&dir).ok();
+    let (plain, sealed, bytes, peeked) = match measured {
+        Ok(measured) => measured,
+        Err(error) => {
+            eprintln!("linked: {error}");
+            return ExitCode::FAILURE;
+        }
+    };
+    println!(
+        "linked {}",
+        serde_json::json!({
+            "plain": [plain.online, plain.offline],
+            "sealed": [sealed.online, sealed.offline],
+        })
+    );
+    let passes = [
+        (
+            "devices of two that a query answered a plain image's URL alone, their own copy's not among what it shows",
+            "devices",
+            plain.online.len() as u64,
+        ),
+        (
+            "devices of two that open that query again offline and are shown no copy of their own",
+            "devices",
+            plain.offline.len() as u64,
+        ),
+        (
+            "devices of two that a query answered a sealed image's URL alone, their own opened copy's not among what it shows",
+            "devices",
+            sealed.online.len() as u64,
+        ),
+        (
+            "devices of two that open that query again offline and are shown no opened copy of their own",
+            "devices",
+            sealed.offline.len() as u64,
+        ),
+        (
+            "bytes of a file whose URL a member pasted into a row of his own as text that his device reads",
+            "bytes",
+            bytes,
+        ),
+        (
+            "answers of a query that asks a hidden row's file and returns nothing, over a file and a deleted one, that differ from its answer over none",
+            "answers",
+            peeked.apart,
+        ),
+        (
+            "answers naming a deleted file its run asked for that do not say it is gone",
+            "answers",
+            u64::from(!peeked.told),
+        ),
+    ]
+    .map(|(gate, unit, count)| bench_trace::exact("", gate, unit, count, 0));
+    if passes.into_iter().all(|pass| pass) {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::FAILURE
+    }
+}
