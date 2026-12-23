@@ -40,6 +40,8 @@ export const revisionRowValidator = v.object({
   table: v.string(),
   rowId: v.string(),
   deleted: v.boolean(),
+  /** docs/spec/mutations/revisions.yaml, Scope */
+  scope: v.string().optional(),
   value: v.any().optional(),
 });
 
@@ -65,9 +67,12 @@ export const revisionPageValidator = v.object({
 });
 
 /** {@link Validators} */
-export const revisionCallPageValidator = v.object({
+export const revisionNoticeValidator = v.object({ place: v.string(), refusal: revisionValidator });
+
+/** {@link Validators} */
+export const revisionRefusedPageValidator = v.object({
   ...revisionPageValidator.fields,
-  page: v.array(revisionCallValidator),
+  page: v.array(revisionNoticeValidator),
 });
 
 /** {@link Validators} */
@@ -75,6 +80,9 @@ export type EmbeddedRevision = Infer<typeof revisionValidator>;
 
 /** {@link Validators} */
 export type EmbeddedRowRevision = Infer<typeof revisionRowValidator>;
+
+/** {@link Validators} */
+export type EmbeddedNotice = Infer<typeof revisionNoticeValidator>;
 
 /** {@link Validators} */
 export type EmbeddedCallRevision = Infer<typeof revisionCallValidator>;

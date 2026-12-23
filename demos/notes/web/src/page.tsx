@@ -84,10 +84,12 @@ import {
   called,
   refusal,
   refusedLine,
-  refusedTitle,
   unexplained,
+  unsavedContext,
+  unsavedPage,
   unsavedTitle,
   why,
+  type Unsaved as UnsavedCall,
 } from "../../lib/refused";
 import { AddNotice, AddSheet } from "./keys";
 import { client, clock, router } from "./lib/client";
@@ -863,13 +865,6 @@ function Start(): ReactElement {
       <Region>
         <NotSaved />
       </Region>
-      <div className="flex flex-col empty:hidden">
-        {recent.results.map(({ page }) => (
-          <Region key={page._id}>
-            <Refused page={page._id} />
-          </Region>
-        ))}
-      </div>
       {recent.results.length === 0 ? null : (
         <Section label="Recent">
           {recent.results.map(({ page }) => {
@@ -923,9 +918,9 @@ function Start(): ReactElement {
 }
 
 /**
- * The calls the deployment refused once no caller was left to hear them (`rev:unsaved`): first on
- * Home, each saying what it was and why, until Dismiss removes it. Nothing shows until the list's
- * first page lands, and it grows a page at a time.
+ * What of yours the deployment refused (`rev:unsaved`): first on Home, one card a page or call,
+ * naming the page and saying why and what to do, until Dismiss clears it; a card opens its page.
+ * Nothing shows until the list's first page lands, and it grows a page at a time.
  */
 function NotSaved(): ReactElement | null {
   const shell = useShell();
@@ -935,39 +930,62 @@ function NotSaved(): ReactElement | null {
   if (unsaved.results.length === 0) return null;
   return (
     <Section label="Not saved">
-      {unsaved.results.map((call) => {
-        const refused = called(call);
-        const code = unexplained(refused);
-        return (
-          <div key={call.revId}>
-            <div className="flex items-center gap-1">
-              <div className="min-w-0 flex-1">
-                <Line
-                  glyph={TriangleAlert}
-                  tone="refused"
-                  title={unsavedTitle(call)}
-                  sub={why(refused)}
-                  at={{ at: call.createdAt, now }}
-                />
-              </div>
-              <Button
-                variant="ghost"
-                size="xs"
-                onClick={() => dismiss({ revId: call.revId }).catch(shell.report)}
-              >
-                Dismiss
-              </Button>
-            </div>
-            {code === undefined ? null : (
-              <div className="px-8 pb-1">
-                <Details code={code} />
-              </div>
-            )}
-          </div>
-        );
-      })}
+      {unsaved.results.map((call) => (
+        <Unsaved
+          key={call.revId}
+          call={call}
+          now={now}
+          onDismiss={() => dismiss({ revId: call.revId }).catch(shell.report)}
+        />
+      ))}
       <More status={unsaved.status} onMore={() => unsaved.loadMore(PAGE)} />
     </Section>
+  );
+}
+
+/**
+ * One card of "Not saved": its page named and opened once `rev:page` answers it readable, why it
+ * was refused and what to do, and a light Dismiss.
+ */
+function Unsaved(props: { call: UnsavedCall; now: number; onDismiss: () => void }): ReactElement {
+  const { call } = props;
+  const place = unsavedPage(call);
+  const page = useQuery(api.rev.page, place === undefined ? "skip" : { place });
+  const refused = called(call);
+  const code = unexplained(refused);
+  return (
+    <div>
+      <div className="flex items-center gap-1">
+        <div className="min-w-0 flex-1">
+          <Line
+            glyph={TriangleAlert}
+            tone="refused"
+            title={unsavedTitle(call)}
+            context={unsavedContext(call, page)}
+            sub={why(refused)}
+            at={{ at: call.createdAt, now: props.now }}
+            onOpen={
+              page === undefined || page === null
+                ? undefined
+                : () => router.go({ kind: "page", id: page._id })
+            }
+          />
+        </div>
+        <Button
+          variant="ghost"
+          size="xs"
+          className="font-normal text-muted-foreground"
+          onClick={props.onDismiss}
+        >
+          Dismiss
+        </Button>
+      </div>
+      {code === undefined ? null : (
+        <div className="px-8 pb-1">
+          <Details code={code} />
+        </div>
+      )}
+    </div>
   );
 }
 
@@ -996,37 +1014,6 @@ function SpaceLine(props: { space: Space }): ReactElement {
       />
       <AddSheet open={adding} onClose={() => setAdding(false)} />
     </>
-  );
-}
-
-/**
- * A recent page's write the deployment refused, while it needs you ({@link refusal}): it comes first on
- * Home, and opens the page's history, where the device keeps it.
- */
-function Refused(props: { page: Id<"pages"> }): ReactElement | null {
-  const shell = useShell();
-  const refused = refusal(useQuery(api.rev.newest, { id: props.page }));
-  const answer = useQuery(api.pages.get, { id: props.page });
-  if (refused === undefined || answer === undefined || answer === null) return null;
-  const code = unexplained(refused);
-  return (
-    <div>
-      <Line
-        glyph={TriangleAlert}
-        tone="refused"
-        title={refusedTitle(pageTitle(answer.page))}
-        sub={refusedLine(refused)}
-        onOpen={() => {
-          router.go({ kind: "page", id: props.page });
-          shell.inspect("history");
-        }}
-      />
-      {code === undefined ? null : (
-        <div className="px-8 pb-1">
-          <Details code={code} />
-        </div>
-      )}
-    </div>
   );
 }
 

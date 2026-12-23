@@ -210,6 +210,7 @@ struct RefusedMember: Decodable, Equatable {
 /// A page's revision as `rev:list` answers it: a savepoint, or a write the deployment refused.
 struct Revision: Decodable, Equatable, Identifiable, Hashable {
   let revId: String
+  let table: String
   let origin: String
   let status: String
   @ConvexFloat var createdAt: Double
@@ -225,33 +226,94 @@ struct Revision: Decodable, Equatable, Identifiable, Hashable {
   func hash(into hasher: inout Hasher) { hasher.combine(revId) }
 }
 
-/// A call this device made that the deployment refused once no caller was left to hear it, as
-/// `rev:unsaved` pages it (docs/spec/mutations/revisions.yaml, Called).
-struct UnsavedCall: Decodable, Equatable, Identifiable {
+/// One card of Home's "Not saved": the newest refusal at its place, a row's or a call's, as
+/// `rev:unsaved` pages it (docs/spec/mutations/revisions.yaml, Refused).
+struct Unsaved: Decodable, Equatable, Identifiable {
+  /// What the refusal kept: a row's after-image in its table, or a call's function path.
+  enum Subject: Equatable {
+    case row(table: String, scope: String?)
+    case call(path: String)
+  }
+
   let revId: String
-  let path: String
+  let subject: Subject
   @ConvexFloat var createdAt: Double
   let code: String?
   let data: JSON?
+  /// The page it stands for, or the call's path (docs/spec/mutations/revisions.yaml, Refused).
+  let place: String
+
+  private enum CodingKeys: String, CodingKey {
+    case revId, subject, table, scope, path, createdAt, code, data, place
+  }
+
+  init(from decoder: Decoder) throws {
+    let held = try decoder.container(keyedBy: CodingKeys.self)
+    revId = try held.decode(String.self, forKey: .revId)
+    subject =
+      try held.decode(String.self, forKey: .subject) == "row"
+      ? .row(
+        table: try held.decode(String.self, forKey: .table),
+        scope: try held.decodeIfPresent(String.self, forKey: .scope))
+      : .call(path: try held.decode(String.self, forKey: .path))
+    _createdAt = try held.decode(ConvexFloat<Double>.self, forKey: .createdAt)
+    code = try held.decodeIfPresent(String.self, forKey: .code)
+    data = try held.decodeIfPresent(JSON.self, forKey: .data)
+    place = try held.decode(String.self, forKey: .place)
+  }
+
+  /// The page it names, by its place: a refused page's row, or a row scoped to its page
+  /// (demos/notes/lib/refused.ts, unsavedPage).
+  var page: String? {
+    guard case .row(let table, let scope) = subject, table == "pages" || scope != nil else { return nil }
+    return place
+  }
 
   var id: String { revId }
 
-  /// The handler's own code its error carried, else the refusal's (demos/notes/lib/refused.ts, called).
-  private var named: String? { data?["failure"]?["data"]?["code"]?.shown ?? code }
+  /// Its page line under the heading (demos/notes/lib/refused.ts, unsavedContext): the page's name
+  /// once `rev:page` answers, `""` while it is out so the card keeps its height, nil otherwise.
+  func context(_ read: Live<PageRow?>.State?) -> String? {
+    guard self.page != nil else { return nil }
+    switch read {
+    case .ready(let page?): return page.shown
+    case .ready(nil), .failed: return nil
+    case .unloaded, nil: return ""
+    }
+  }
 
-  /// Why the deployment refused the call, in one plain sentence.
+  /// The handler's own code its error carried, else the refusal's (demos/notes/lib/refused.ts, called).
+  private var named: String? {
+    switch subject {
+    case .row: data?["code"]?.shown ?? code
+    case .call: data?["failure"]?["data"]?["code"]?.shown ?? code
+    }
+  }
+
+  /// Why the deployment refused it, in one plain sentence.
   var why: String { Revision.explain(named) }
 
-  /// The code the call shows under Details, where `Sentences.refused` has no sentence for it.
+  /// The code it shows under Details, where `Sentences.refused` has no sentence for it.
   var unexplained: String? {
     named.flatMap { Sentences.refused[$0] } == nil ? (named ?? "No code") : nil
   }
 
-  /// The call's line, named from its own arguments (demos/notes/lib/refused.ts, unsavedTitle).
+  /// Its heading, the same in every state (demos/notes/lib/refused.ts, unsavedTitle): a call by
+  /// the arguments its person wrote, a row by its table alone, never a value it kept.
   var title: String {
-    let module = path.split(separator: ":").first.map(String.init) ?? ""
-    let what = Sentences.called[path] ?? Sentences.called[module] ?? Sentences.calledOther
-    if case .string(let title)? = data?["args"]?["title"], !title.isEmpty {
+    let (what, title): (String, JSON?) =
+      switch subject {
+      case .row(let table, _):
+        (Sentences.called[table] ?? Sentences.calledOther, nil)
+      case .call(let path):
+        (
+          Sentences.called[path]
+            ?? Sentences.called[path.split(separator: ":").first.map(String.init) ?? ""]
+            ?? Sentences.calledOther,
+          data?["args"]?["title"]
+        )
+      }
+    if case .string(let title)? = title, !title.isEmpty {
       return "Your \(what) “\(title)” wasn’t saved"
     }
     return "Your \(what) wasn’t saved"

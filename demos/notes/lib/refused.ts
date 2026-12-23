@@ -2,17 +2,17 @@ import type { FunctionReturnType } from "convex/server";
 
 import type { api } from "../convex/_generated/api.ts";
 import { CALLED, CALLED_OTHER, REFUSED, REFUSED_OTHER } from "./sentences.ts";
-import { LOCKED } from "./workspace.ts";
+import { LOCKED, pageTitle, type Page } from "./workspace.ts";
 
-/** The pages of Home's Recent, and so the pages whose newest write Home checks for a refusal. */
+/** The pages of Home's Recent. */
 export const RECENT = 8;
 
 /** A page's revision as `rev:list` answers it. */
 export type Revision = FunctionReturnType<typeof api.rev.list>["page"][number];
 
 /**
- * A call this device made that the deployment refused once no caller was left to hear it, as
- * `rev:unsaved` pages them (docs/spec/mutations/revisions.yaml, Called).
+ * One card of Home's "Not saved": the newest refusal at its place, a row's or a call's, as
+ * `rev:unsaved` pages them (docs/spec/mutations/revisions.yaml, Refused).
  */
 export type Unsaved = FunctionReturnType<typeof api.rev.unsaved>["page"][number];
 
@@ -69,14 +69,14 @@ export function keptTitle(revision: Pick<Revision, "value">): string | undefined
   return typeof title === "string" && title !== "" ? title : undefined;
 }
 
-/** A refused write's card, titled by its page's name: "Your edit to Plans wasn’t saved". */
-export function refusedTitle(page: string): string {
-  return `Your edit to ${page} wasn’t saved`;
-}
-
-/** Why a write was refused, and where it is kept, in the sentences a card or banner says. */
-export function refusedLine(revision: Pick<Revision, "code" | "data">): string {
-  return `${why(revision)} It’s kept in the page’s history.`;
+/**
+ * Why a write was refused, in the sentences a banner says, and that History keeps it where it does:
+ * History lists the page row's revisions (`rev:list`), never its blocks'.
+ */
+export function refusedLine(revision: Pick<Revision, "code" | "data" | "table">): string {
+  return revision.table === "pages"
+    ? `${why(revision)} It’s kept in the page’s history.`
+    : why(revision);
 }
 
 /** A field of `value` when it is an object holding one, else `undefined`. */
@@ -87,22 +87,48 @@ function field(value: unknown, name: string): unknown {
 }
 
 /**
- * A refused call as {@link why} and {@link unexplained} read a refused write: its code, and the
- * data its handler's error carried (the call's `data.failure.data`), where the handler's own code is.
+ * A refusal as {@link why} and {@link unexplained} read a refused write: its code, and the data its
+ * handler's error carried, a call's in its `data.failure.data`, where the handler's own code is.
  */
-export function called(call: Pick<Unsaved, "code" | "data">): Pick<Revision, "code" | "data"> {
-  return { code: call.code, data: field(field(call.data, "failure"), "data") };
+export function called(unsaved: Unsaved): Pick<Revision, "code" | "data"> {
+  return unsaved.subject === "row"
+    ? { code: unsaved.code, data: unsaved.data }
+    : { code: unsaved.code, data: field(field(unsaved.data, "failure"), "data") };
+}
+
+/** The page a card names, by its place: a refused page's row, or a row scoped to its page. */
+export function unsavedPage(unsaved: Unsaved): string | undefined {
+  if (unsaved.subject !== "row") return undefined;
+  return unsaved.table === "pages" || unsaved.scope !== undefined ? unsaved.place : undefined;
 }
 
 /**
- * A refused call's line, named from its own arguments, never a read it waits on: "Your new page
- * “Plans” wasn’t saved", "Your edit wasn’t saved".
+ * A card's heading, the same in every state: a call named by the arguments its person wrote
+ * ("Your new page “Plans” wasn’t saved"), a row by its table alone, never by a value it kept,
+ * which may name a page its reader lost ("Your edit wasn’t saved").
  */
-export function unsavedTitle(call: Pick<Unsaved, "path" | "data">): string {
-  const [module = ""] = call.path.split(":");
-  const what = CALLED[call.path] ?? CALLED[module] ?? CALLED_OTHER;
-  const title = field(field(call.data, "args"), "title");
+export function unsavedTitle(unsaved: Unsaved): string {
+  const [what, title] =
+    unsaved.subject === "row"
+      ? [CALLED[unsaved.table] ?? CALLED_OTHER, undefined]
+      : [
+          CALLED[unsaved.path] ?? CALLED[unsaved.path.split(":")[0] ?? ""] ?? CALLED_OTHER,
+          field(field(unsaved.data, "args"), "title"),
+        ];
   return typeof title === "string" && title !== ""
     ? `Your ${what} “${title}” wasn’t saved`
     : `Your ${what} wasn’t saved`;
+}
+
+/**
+ * A card's page line, under its heading: the page's name once `rev:page` answers it readable, `""`
+ * while that read is out, so the line keeps its height and the card never moves (Principle 4),
+ * and `undefined` for a card that names no page or whose page its reader cannot read.
+ */
+export function unsavedContext(
+  unsaved: Unsaved,
+  page: Pick<Page, "title"> | null | undefined,
+): string | undefined {
+  if (unsavedPage(unsaved) === undefined || page === null) return undefined;
+  return page === undefined ? "" : pageTitle(page);
 }

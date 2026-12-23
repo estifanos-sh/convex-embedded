@@ -89,7 +89,7 @@ export function HistorySheet({
         </View>
       ) : shown === undefined ? (
         <Empty
-          body="A saved version keeps the page as it is now. Any edit the server doesn’t accept is kept here too."
+          body="A saved version keeps the page as it is now. A change to the page’s title or settings the server doesn’t accept is kept here too."
           title="No history yet"
         >
           {editor ? (

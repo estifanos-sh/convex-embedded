@@ -22,6 +22,7 @@ import type {
   Called,
   Content,
   Helpers,
+  Refused,
   Kept,
   Newest,
   Replicas,
@@ -35,10 +36,11 @@ type Revision = Doc<"revisions">;
 type Listed = NamedTableInfo<DataModel, "revisions">;
 type RowRevision = Extract<Revision, { subject: "row" }>;
 type CallRevision = Extract<Revision, { subject: "call" }>;
-type Origin = Revision["origin"];
+type Refusal = RowRevision | CallRevision;
+type Origin = Refusal["origin"];
 type Where = { table: string; rowId: string; lineage?: string };
 /** docs/spec/mutations/revisions.yaml, Kept */
-type Of = { subject: "row"; table: string; rowId: string } | { subject: "call" };
+type Of = { subject: "row"; table: string; rowId: string };
 type Position = { createdAt: number; revId: string };
 
 /** {@link Replicas} */
@@ -83,24 +85,48 @@ export class Revisions<Ctx extends QueryCtx = QueryCtx> {
     return { ...page, page: page.page.flatMap((row) => Revisions.#rowed(row, disclose)) };
   }
 
-  /** {@link Called} */
-  async calls(paginationOpts: PaginationOptions) {
-    const page = await this.#page(JSON.stringify("call"), paginationOpts, (position) =>
+  /** {@link Refused} */
+  async refused(paginationOpts: PaginationOptions) {
+    const page = await this.#page(JSON.stringify("unseen"), paginationOpts, (position) =>
       this.#descending(
-        "by_subject_and_createdat_and_revid",
+        "by_origin_and_createdat_and_revid",
         position === undefined
-          ? [(q) => q.eq("subject", "call")]
+          ? [(q) => q.eq("origin", "unseen")]
           : [
               (q) =>
                 q
-                  .eq("subject", "call")
+                  .eq("origin", "unseen")
                   .eq("createdAt", position.createdAt)
                   .lt("revId", position.revId),
-              (q) => q.eq("subject", "call").lt("createdAt", position.createdAt),
+              (q) => q.eq("origin", "unseen").lt("createdAt", position.createdAt),
             ],
       ),
     );
-    return { ...page, page: page.page.flatMap((row) => Revisions.#called(row)) };
+    const notices = [];
+    for (const notice of page.page) {
+      if (notice.subject !== "notice") continue;
+      const refusal = await this.#refusal(notice.refused);
+      if (refusal === null) continue;
+      notices.push({
+        place: notice.place,
+        refusal: refusal.subject === "row" ? Revisions.#value(refusal) : Revisions.#called(refusal),
+      });
+    }
+    return { ...page, page: notices };
+  }
+
+  /** {@link Refused} */
+  async dismiss(this: Revisions<MutationCtx>, revId: string): Promise<null> {
+    const refusal = await this.#refusal(revId);
+    if (refusal === null) return null;
+    const place = refusal.subject === "row" ? (refusal.scope ?? refusal.rowId) : refusal.path;
+    const notice = await this.ctx.db
+      .query("revisions")
+      .withIndex("by_revid", (q) => q.eq("revId", `notice:${place}`))
+      .first();
+    if (notice?.subject !== "notice" || notice.refused !== revId) return null;
+    await this.ctx.db.delete("revisions", notice._id);
+    return null;
   }
 
   /** {@link Newest} */
@@ -206,18 +232,47 @@ export class Revisions<Ctx extends QueryCtx = QueryCtx> {
       .query("revisions")
       .withIndex("by_revid", (q) => q.eq("revId", revId))
       .first();
-    if (
-      row === null ||
-      row.subject !== of.subject ||
-      (row.subject === "row" &&
-        of.subject === "row" &&
-        (row.table !== of.table || row.rowId !== of.rowId))
-    )
-      return null;
+    if (row?.subject !== "row" || row.table !== of.table || row.rowId !== of.rowId) return null;
     if (row.status === "active")
       throw hostedError("EMBEDDED_INVALID_ARGUMENT", "The active revision cannot be removed.");
     await this.ctx.db.delete("revisions", row._id);
+    if (row.origin === "rejected") await this.#unnoticed(row);
     return null;
+  }
+
+  /** {@link Refused} */
+  async #unnoticed(this: Revisions<MutationCtx>, removed: RowRevision): Promise<void> {
+    const { rowId, scope, createdAt } = removed;
+    const place = scope ?? rowId;
+    const notice = await this.ctx.db
+      .query("revisions")
+      .withIndex("by_revid", (q) => q.eq("revId", `notice:${place}`))
+      .first();
+    if (notice?.subject !== "notice" || notice.refused !== removed.revId) return;
+    const older = this.ctx.db
+      .query("revisions")
+      .withIndex("by_origin_and_createdat_and_revid", (q) =>
+        q.eq("origin", "rejected").lte("createdAt", createdAt),
+      )
+      .order("desc");
+    for await (const row of older) {
+      if (row.subject !== "row" || row.origin !== "rejected" || (row.scope ?? row.rowId) !== place)
+        continue;
+      await this.ctx.db.patch("revisions", notice._id, {
+        refused: row.revId,
+        createdAt: row.createdAt,
+      });
+      return;
+    }
+    await this.ctx.db.delete("revisions", notice._id);
+  }
+
+  async #refusal(revId: string): Promise<Refusal | null> {
+    const row = await this.ctx.db
+      .query("revisions")
+      .withIndex("by_revid", (q) => q.eq("revId", revId))
+      .first();
+    return row !== null && row.subject !== "notice" && row.origin === "rejected" ? row : null;
   }
 
   /** {@link Stored} */
@@ -243,23 +298,19 @@ export class Revisions<Ctx extends QueryCtx = QueryCtx> {
   }
 
   /** {@link Called} */
-  static #called(row: Revision) {
-    return row.subject === "call"
-      ? [
-          {
-            subject: row.subject,
-            revId: row.revId,
-            mutationId: row.mutationId,
-            path: row.path,
-            origin: row.origin,
-            status: row.status,
-            parentRevId: row.parentRevId,
-            createdAt: row.createdAt,
-            code: row.code,
-            data: Revisions.#shown(row.data),
-          } satisfies Omit<CallRevision, "_id" | "_creationTime">,
-        ]
-      : [];
+  static #called(row: CallRevision) {
+    return {
+      subject: row.subject,
+      revId: row.revId,
+      mutationId: row.mutationId,
+      path: row.path,
+      origin: row.origin,
+      status: row.status,
+      parentRevId: row.parentRevId,
+      createdAt: row.createdAt,
+      code: row.code,
+      data: Revisions.#shown(row.data),
+    } satisfies Omit<CallRevision, "_id" | "_creationTime">;
   }
 
   /** {@link Called} */
@@ -283,6 +334,7 @@ export class Revisions<Ctx extends QueryCtx = QueryCtx> {
       parentRevId: row.parentRevId,
       createdAt: row.createdAt,
       deleted: row.deleted,
+      scope: row.scope,
       value: row.value === undefined ? undefined : Revisions.decoded(row.value),
       code: row.code,
       data: row.data,

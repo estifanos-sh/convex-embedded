@@ -199,6 +199,8 @@ struct SealedState: View {
 /// with the one action, if any, as the row's tap.
 struct Notice: View {
   let title: String
+  /// A line under the title, such as a refused card's page; `""` keeps the line's height.
+  var context: String?
   let detail: String
   var unread = false
   /// A refusal's code the app has no sentence for, under Details beside the notice's action.
@@ -223,6 +225,9 @@ struct Notice: View {
       }
       VStack(alignment: .leading, spacing: 2) {
         Text(title).font(.body).foregroundStyle(Theme.contentPrimary)
+        if let context {
+          Text(context.isEmpty ? " " : context).font(.subheadline).foregroundStyle(Theme.contentPrimary).lineLimit(1)
+        }
         Text(detail).font(.subheadline).foregroundStyle(Theme.contentSecondary)
       }
       .frame(maxWidth: .infinity, alignment: .leading)

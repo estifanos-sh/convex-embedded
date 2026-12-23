@@ -74,39 +74,21 @@ struct HomeScreen: View {
   }
 
   @ViewBuilder private var notices: some View {
-    let refused = workspace.refused
-    let failure = workspace.failure
-    if refused != nil || failure != nil {
+    if let failure = workspace.failure {
       Section {
-        if let refused {
-          Notice(
-            title: "Your edit to \(refused.page.shown) wasn't saved",
-            detail: "\(refused.refusal.why) It's kept in the page's history.", unread: true,
-            code: refused.refusal.unexplained
-          ) {
-            workspace.show(.page(refused.page.id, refused.page.space))
-            workspace.page(refused.page.id, in: refused.page.space)?.history = true
-          }
-        }
-        if let failure {
-          FailureRow(failure: failure) { workspace.failure = nil }
-        }
+        FailureRow(failure: failure) { workspace.failure = nil }
       }
     }
   }
 
-  /// The calls the deployment refused once no caller was left to hear them, each until Dismiss
-  /// removes it; nothing shows until the list's first page lands, and it grows a page at a time.
+  /// What of this person's the deployment refused, one card a page or call, naming the page and
+  /// saying why and what to do; a card opens its page and a swipe dismisses it. Nothing shows until
+  /// the list's first page lands, and it grows a page at a time.
   @ViewBuilder private var unsaved: some View {
     if !workspace.unsaved.results.isEmpty {
       Section("Not saved") {
-        ForEach(workspace.unsaved.results) { call in
-          HStack(alignment: .top, spacing: Theme.spaceSm) {
-            Notice(title: call.title, detail: call.why, unread: true, code: call.unexplained)
-            Button("Dismiss") { Task { await workspace.dismiss(call) } }
-              .buttonStyle(Quiet())
-              .fixedSize()
-          }
+        ForEach(workspace.unsaved.results) { refused in
+          UnsavedLine(workspace: workspace, refused: refused)
         }
         Further(workspace.unsaved)
       }
@@ -264,6 +246,35 @@ private struct Recent: View {
         Header("Recent")
       }
     }
+  }
+}
+
+/// One card of "Not saved": its page named and opened once `rev:page` answers it readable, why it
+/// was refused and what to do; a swipe dismisses it.
+private struct UnsavedLine: View {
+  let workspace: Workspace
+  let refused: Unsaved
+  @State private var page: Live<PageRow?>?
+
+  var body: some View {
+    let named = page?.value ?? nil
+    Button {
+      if let named { workspace.show(.page(named.id, named.space)) }
+    } label: {
+      Notice(
+        title: refused.title, context: refused.context(page?.state), detail: refused.why, unread: true,
+        code: refused.unexplained)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .contentShape(.rect)
+    }
+    .buttonStyle(.plain)
+    .swipeActions(edge: .trailing) {
+      Button("Dismiss") { Task { await workspace.dismiss(refused) } }
+    }
+    .task(id: refused.place) {
+      if let place = refused.page { page = Live(workspace.client, "rev:page", ["place": place]) }
+    }
+    .onDisappear { page?.close() }
   }
 }
 

@@ -26,7 +26,6 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -51,6 +50,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -116,7 +116,6 @@ fun HomeScreen(workspace: Workspace) {
     val pinsState by workspace.pins.state.collectAsStateWithLifecycle()
     val recentState by workspace.recent.state.collectAsStateWithLifecycle()
     val unsavedState by workspace.unsaved.state.collectAsStateWithLifecycle()
-    val refusal by workspace.refusal.collectAsStateWithLifecycle()
 
     val locked = keysState.valueOrNull?.locked == true
     val canCompose = remember(spacesState, locked) {
@@ -279,30 +278,25 @@ fun HomeScreen(workspace: Workspace) {
                     }
                 }
             }
-            refusal?.let { current ->
-                item(key = "refusal") {
-                    NoticeCard(
-                        title = "Edit to ${current.title} wasn’t saved",
-                        line = "${current.revision.reason()} Kept in page history.",
-                        code = current.revision.unexplained(),
-                        action = "Review" to { workspace.page(current.page, current.space)?.review(current.revision) },
-                    )
-                }
-            }
-            // The calls the deployment refused once no caller was left to hear them, each until
-            // Dismiss removes it; nothing shows until the list's first page lands.
+            // What of this person's the deployment refused, one card a page or call, naming the
+            // page and saying why and what to do; a card opens its page, and Dismiss clears it.
+            // Nothing shows until the list's first page lands.
             val unsaved = unsavedState.items
             if (unsaved.isNotEmpty()) {
                 item(key = "unsaved-header") { SectionLabel("Not saved") }
-                items(unsaved, key = { "unsaved-${it.revId.raw}" }) { call ->
-                    NoticeCard(
-                        title = call.title(),
-                        line = call.reason(),
-                        code = call.unexplained(),
-                        action = "Dismiss" to { scope.launch { workspace.dismiss(call) } },
-                    )
+                val more = (unsavedState as? PagesState.Loaded)?.tail?.let { it != PagesState.Tail.Exhausted } == true
+                val slices = unsaved.size + if (more) 1 else 0
+                itemsIndexed(unsaved, key = { _, call -> "unsaved-${call.revId.raw}" }) { index, call ->
+                    CardSlice(index, slices) {
+                        if (index > 0) CardHairline()
+                        UnsavedCard(call, workspace) { scope.launch { workspace.dismiss(call) } }
+                    }
                 }
-                item(key = "unsaved-more") { MoreRow("More", workspace.unsaved, cardItemColors()) }
+                if (more) {
+                    item(key = "unsaved-more") {
+                        CardSlice(unsaved.size, slices) { MoreRow("More", workspace.unsaved, cardItemColors()) }
+                    }
+                }
             }
             homeSpacesSection(workspace, spacesState, card is SyncCard.Outdated, locked)
             val pins = pinsState.items.filter { it.trashedAt == null }
@@ -498,6 +492,48 @@ private fun PageItem(workspace: Workspace, page: PageRow) {
         },
         colors = ListItemDefaults.colors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
         modifier = Modifier.clickable { workspace.go(Route.Page(page.id, page.space)) },
+    )
+}
+
+/**
+ * One card of "Not saved": its page named and opened once `rev:page` answers it readable, why it was
+ * refused and what to do, and a light text Dismiss.
+ */
+@Composable
+private fun UnsavedCard(call: Unsaved, workspace: Workspace, dismiss: () -> Unit) {
+    val place = call.page()
+    val read = remember(place) {
+        place?.let { workspace.client.live<PageRow?>(workspace.scope, "rev:page", mapOf("place" to it)) }
+    }
+    DisposableEffect(read) { onDispose { read?.close() } }
+    val state = read?.state?.collectAsStateWithLifecycle()?.value
+    val page = (state as? QueryState.Ready)?.value
+    // The page line keeps its height while `rev:page` is out, so the card never moves
+    // (demos/notes/lib/refused.ts, unsavedContext).
+    val context = when {
+        place == null || state is QueryState.Failed -> null
+        state is QueryState.Ready -> page?.name?.ifEmpty { "Untitled" }
+        else -> ""
+    }
+    ListItem(
+        headlineContent = { Text(call.title(), style = MaterialTheme.typography.titleSmall) },
+        supportingContent = {
+            Column {
+                context?.let {
+                    Text(
+                        it.ifEmpty { " " },
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 1,
+                    )
+                }
+                Text(call.reason(), style = MaterialTheme.typography.bodyMedium)
+                call.unexplained()?.let { Details(it) }
+            }
+        },
+        trailingContent = { TextButton(onClick = dismiss) { Text("Dismiss") } },
+        colors = cardItemColors(),
+        modifier = if (page == null) Modifier else Modifier.clickable { workspace.go(Route.Page(page.id, page.space)) },
     )
 }
 

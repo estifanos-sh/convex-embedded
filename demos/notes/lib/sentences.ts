@@ -53,24 +53,33 @@ export const CALLED: Readonly<Record<string, string>> = {
 /** What a refused call was where `CALLED` names neither its path nor its module. */
 export const CALLED_OTHER = "change";
 
-/** Why the deployment refused a write whose code no entry of `REFUSED` names. */
-export const REFUSED_OTHER = "The server didn’t accept it.";
+/** Why the deployment refused a write whose code no entry of `REFUSED` names, and what to do. */
+export const REFUSED_OTHER = "The server didn’t accept it. Make the change again, or dismiss this.";
 
-/** Why the deployment refused a write, by the handler's own code or the refusal's. */
+/**
+ * Why the deployment refused a write, by the handler's own code or the refusal's, then what the
+ * person can do about it.
+ */
 export const REFUSED: Readonly<Record<string, string>> = {
-  LOCKED: "Someone locked the page before it arrived.",
-  MOVED: "Someone moved or changed this block first.",
-  FORBIDDEN: "You could no longer edit this space when it arrived.",
-  NOT_FOUND: "What it changed was deleted on another device first.",
-  NOT_TRASHED: "The page was restored before your delete reached the server, so it’s back.",
-  CYCLE: "Another move got there first, and this one would have put a page inside itself.",
-  INVALID_TAG: "A tag is 1 to 32 characters, so the server didn’t keep this one.",
-  FULL: "It already held as many blocks as it can when this arrived.",
-  LARGE: "It was more than one change can hold when it arrived.",
+  LOCKED: "Someone locked the page before it arrived. Ask them to unlock it, then edit again.",
+  MOVED: "Someone moved or changed this block first. Open the page and make your edit again.",
+  FORBIDDEN:
+    "You could no longer edit this space when it arrived. Ask an owner for edit access, then make the change again.",
+  NOT_FOUND:
+    "What it changed is gone, or you’re no longer in its space, so there’s nothing left to redo.",
+  NOT_TRASHED:
+    "The page was restored before your delete reached the server, so it’s back. Delete it again if you still want it gone.",
+  CYCLE:
+    "Another move got there first, and this one would have put a page inside itself. Move it somewhere else.",
+  INVALID_TAG:
+    "A tag is 1 to 32 characters, so the server didn’t keep this one. Add a shorter tag.",
+  FULL: "It already held as many blocks as it can when this arrived. Put the rest on a new page.",
+  LARGE: "It was more than one change can hold when it arrived. Make it again in smaller parts.",
   UNAUTHENTICATED:
     "You were signed out before it reached the server. Sign in, then make the change again.",
-  EMBEDDED_INADMISSIBLE: "It was larger than one save can hold.",
-  EMBEDDED_REPLAY_RECLAIMED: "It waited offline longer than the server keeps its place.",
+  EMBEDDED_INADMISSIBLE: "It was larger than one save can hold. Make it again in smaller parts.",
+  EMBEDDED_REPLAY_RECLAIMED:
+    "It waited offline longer than the server keeps its place. Make the change again.",
   EMBEDDED_PROTOCOL_MISMATCH:
     "This app and its server were on different versions. Update the app, then try this edit again.",
 };

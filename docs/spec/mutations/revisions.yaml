@@ -339,7 +339,8 @@ Kept:
 Called:
   rule: >-
     A revision's subject is a row or a call, each holding only its own fields: a row's names its
-    table, row and whether the row was deleted; a call's names its function path. A parked or
+    table, row and whether the row was deleted; a call's names its function path. A notice
+    (Refused) is the revisions table's third subject and no revision. A parked or
     forwarded call refused once no caller is left (mutations/online.yaml, Offline) wrote no row and
     names none, so it keeps a `rejected` revision of the call, keyed by its path and the mutation id
     it was laid under, its `revId` a hash of the two: `code` the refusal's typed code, the handler's
@@ -357,9 +358,6 @@ Called:
     signed-out list shows its function path, code and failure with `data.args` null. Its maker
     cannot list those arguments either, a known limit until a refusal is kept under the sign-in it
     was made with.
-    `revisions.calls.list(ctx, paginationOpts)` pages the device's call revisions newest first, and
-    `revisions.calls.remove(ctx, revId)` removes one through the one `remove`, which names any
-    revision by its `revId` and the subject it must have.
   from:
     [
       principles.NoLoss,
@@ -370,14 +368,44 @@ Called:
       fields/sealed.Delivered,
     ]
 
+Refused:
+  rule: >-
+    A device keeps, beside its `rejected` revisions, one notice for each place where its maker has
+    refusals they have not dismissed: a refused row's place is its scope (Scope), else its row, and
+    a refused call's is its function path. A notice is a row of the revisions table, its subject
+    `notice`, its origin `unseen` and its `revId` `notice:` then its place, naming the newest
+    refusal there by its `revId` and `createdAt`. The transaction that writes a
+    `rejected` revision looks its place's notice up once and writes it once, made or moved to the
+    newer refusal; a write the deployment applies touches no notice, so it adds no read and no
+    write. Every path that keeps a refusal writes its notice in that transaction: a settled
+    refusal, a call refused offline once no caller is left (Called), a replay archived from its
+    after-image (Archive), and a refusal of a row the device no longer holds, whose deleted image
+    has no scope, so its place is its row. A notice is kept on its device alone and never in the
+    outbox: an emptying writes each place's notice again from the `rejected` revisions it replays
+    (Kept), so a card dismissed before an emptying comes back once. Removing a refusal its place's
+    notice names moves the notice in that transaction to the newest refusal left there, read down
+    the device's refusals from the removed one, never its applied history, or deletes it when none
+    is left; the deployment holds no notice, so settling the run that moved it keeps the run's
+    notice as its device's own.
+    `revisions.refused.list(ctx, paginationOpts)` pages the notices newest first by the index led
+    by origin, each with its place and its newest refusal, so a page costs the notices it returns,
+    never the refusals behind them, and a notice whose refusal the application removed lists
+    nothing. `revisions.refused.remove(ctx, revId)` names the refusal its
+    reader was shown and deletes that place's notice while it still names it, one write; a refusal
+    that arrived since keeps the notice, and no revision is removed (Kept), so every refusal stays
+    in its row's history. A place is the application's to name: the list returns places, and the
+    application names one only through a read its handler may make now, so the notice of a page
+    its reader can no longer read names no page.
+  from: [Kept, Called, Scope, Archive, principles.NoLoss, principles.Cost, principles.Authorization]
+
 Validators:
   rule: >-
     Why a revision was taken. Why the deployment refused the write a `rejected` revision keeps.
     Whether a revision is the row's current one or a retained earlier one. One retained revision of
     a replicated row, as the `rev` component returns it: what a hosted function that forwards a
     revision declares as its `returns`. One page of revisions, as `rev.list` returns it. One
-    retained revision of a replicated row. A revision of a call (Called), and one page of them. A
-    revision of either subject.
+    retained revision of a replicated row. A revision of a call (Called). A revision of either
+    subject. A notice's place and newest refusal, and one page of them (Refused).
   from: [principles.Typed]
 
 Bound:

@@ -614,6 +614,8 @@ struct Restore<'a> {
     pairs: Vec<(String, String, String)>,
     /// docs/spec/mutations/scheduler.yaml, Ended
     jobs: Vec<crate::types::ScheduledJob>,
+    /// docs/spec/mutations/revisions.yaml, Refused
+    refusals: Vec<(String, String, f64)>,
     restored: Vec<(u64, u64)>,
     bytes: usize,
 }
@@ -949,6 +951,20 @@ impl Txn<'_> {
         let Some(fields) = self.schema_holds(table, fields)? else {
             return Ok(None);
         };
+        // docs/spec/mutations/revisions.yaml, Refused
+        if remote
+            && let Some(value::Value::String(origin)) = fields.get("origin")
+            && origin == "rejected"
+            && let Some(value::Value::String(rev_id)) = fields.get("revId")
+            && let Some(value::Value::Float64(created)) = fields.get("createdAt")
+            && let Some(value::Value::String(place)) = fields
+                .get("scope")
+                .or_else(|| fields.get("rowId"))
+                .or_else(|| fields.get("path"))
+        {
+            rows.refusals
+                .push((place.clone(), rev_id.clone(), *created));
+        }
         let now = self.store().clock.lock().reading.now_ms();
         let write = DocWrite::encoded(
             &def,
@@ -994,14 +1010,19 @@ impl Txn<'_> {
             return Ok(Vec::new());
         }
         let device = std::mem::take(&mut rows.device);
-        let remote = std::mem::take(&mut rows.remote);
+        let mut remote = std::mem::take(&mut rows.remote);
+        let refusals = std::mem::take(&mut rows.refusals);
         let restored = std::mem::take(&mut rows.restored);
         let pairs = std::mem::take(&mut rows.pairs);
         let jobs = std::mem::take(&mut rows.jobs);
         rows.bytes = 0;
         let now = self.store().clock.lock().reading.now_ms();
+        let def = self.store().def(REVISIONS)?;
         self.atomic(|| {
             self.id_keep(&pairs)?;
+            remote
+                .doc_writes
+                .extend(self.rev_noticed(&def, refusals, now)?);
             // docs/spec/mutations/scheduler.yaml, Retention, Ended
             for job in &jobs {
                 if job

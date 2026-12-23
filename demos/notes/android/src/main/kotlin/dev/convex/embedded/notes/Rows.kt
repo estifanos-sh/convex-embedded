@@ -1,6 +1,7 @@
 package dev.convex.embedded.notes
 
 import sh.estifanos.convex.embedded.Float64
+import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.KSerializer
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
@@ -8,6 +9,7 @@ import kotlinx.serialization.SerializationException
 import kotlinx.serialization.descriptors.SerialDescriptor
 import kotlinx.serialization.encoding.Decoder
 import kotlinx.serialization.encoding.Encoder
+import kotlinx.serialization.json.JsonClassDiscriminator
 import kotlinx.serialization.json.JsonDecoder
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
@@ -305,6 +307,7 @@ data class RefusedMember(val member: MemberId, val revision: Revision)
 @Serializable
 data class Revision(
     val revId: RevisionId,
+    val table: String,
     val origin: String,
     val status: String,
     val createdAt: Float64,
@@ -327,31 +330,74 @@ data class Revision(
 }
 
 /**
- * A call this device made that the deployment refused once no caller was left to hear it, as
- * `rev:unsaved` pages it (docs/spec/mutations/revisions.yaml, Called).
+ * One card of Home's "Not saved": the newest refusal at its place, a row's or a call's, as
+ * `rev:unsaved` pages it (docs/spec/mutations/revisions.yaml, Refused).
  */
+@OptIn(ExperimentalSerializationApi::class)
 @Serializable
-data class UnsavedCall(
-    val revId: RevisionId,
-    val path: String,
-    val createdAt: Float64,
-    val code: String? = null,
-    val data: JsonElement? = null,
-) {
+@JsonClassDiscriminator("subject")
+sealed interface Unsaved {
+    val revId: RevisionId
+    val createdAt: Float64
+    val code: String?
+    val data: JsonElement?
+
+    /** The page it stands for, or the call's path (docs/spec/mutations/revisions.yaml, Refused). */
+    val place: String
+
+    /** A row's write, its after-image kept in its table. */
+    @Serializable
+    @SerialName("row")
+    data class Row(
+        override val revId: RevisionId,
+        val table: String,
+        override val createdAt: Float64,
+        val scope: String? = null,
+        override val code: String? = null,
+        override val data: JsonElement? = null,
+        override val place: String,
+    ) : Unsaved
+
+    /** A call that wrote no row, kept by its function path. */
+    @Serializable
+    @SerialName("call")
+    data class Call(
+        override val revId: RevisionId,
+        val path: String,
+        override val createdAt: Float64,
+        override val code: String? = null,
+        override val data: JsonElement? = null,
+        override val place: String,
+    ) : Unsaved
+
+    /**
+     * The page it names, by its place: a refused page's row, or a row scoped to its page
+     * (demos/notes/lib/refused.ts, unsavedPage).
+     */
+    fun page(): String? = if (this is Row && (table == "pages" || scope != null)) place else null
+
     /** The handler's own code its error carried, else the refusal's (demos/notes/lib/refused.ts, called). */
-    private val named: String?
-        get() = ((data as? JsonObject)?.get("failure") as? JsonObject)?.get("data").stringField("code") ?: code
+    private fun named(): String? = when (this) {
+        is Row -> data.stringField("code")
+        is Call -> ((data as? JsonObject)?.get("failure") as? JsonObject)?.get("data").stringField("code")
+    } ?: code
 
-    /** Why the deployment refused the call, in one plain sentence. */
-    fun reason(): String = named?.let(Sentences.refused::get) ?: Sentences.REFUSED_OTHER
+    /** Why the deployment refused it, in one plain sentence. */
+    fun reason(): String = named()?.let(Sentences.refused::get) ?: Sentences.REFUSED_OTHER
 
-    /** The code the call shows under Details, where `Sentences.refused` has no sentence for it. */
-    fun unexplained(): String? = if (named?.let(Sentences.refused::get) == null) named ?: "No code" else null
+    /** The code it shows under Details, where `Sentences.refused` has no sentence for it. */
+    fun unexplained(): String? = named().let { if (it?.let(Sentences.refused::get) == null) it ?: "No code" else null }
 
-    /** The call's line, named from its own arguments (demos/notes/lib/refused.ts, unsavedTitle). */
+    /**
+     * Its heading, the same in every state (demos/notes/lib/refused.ts, unsavedTitle): a call by
+     * the arguments its person wrote, a row by its table alone, never a value it kept.
+     */
     fun title(): String {
-        val what = Sentences.called[path] ?: Sentences.called[path.substringBefore(":")] ?: Sentences.CALLED_OTHER
-        val title = (data as? JsonObject)?.get("args").stringField("title")
+        val (what, title) = when (this) {
+            is Row -> (Sentences.called[table] ?: Sentences.CALLED_OTHER) to null
+            is Call -> (Sentences.called[path] ?: Sentences.called[path.substringBefore(":")] ?: Sentences.CALLED_OTHER) to
+                (data as? JsonObject)?.get("args").stringField("title")
+        }
         return if (title.isNullOrEmpty()) "Your $what wasn’t saved" else "Your $what “$title” wasn’t saved"
     }
 }

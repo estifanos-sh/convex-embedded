@@ -76,8 +76,14 @@ it, with origin `rejected` and the write's `mutationId`.
   `path`, its `mutationId`, its typed `code`, and `data` holding its `args` and `failure`.
   A call that has a sealed argument or opened a sealed value keeps its failure's code alone, since
   the error may quote the value.
-  `revisions.calls.list(ctx, paginationOpts)` pages them newest first, and
-  `revisions.calls.remove(ctx, revId)` deletes one. A row's revision carries `subject: "row"`.
+  A row's revision carries `subject: "row"`.
+
+`revisions.refused.list(ctx, paginationOpts)` pages the places where this device's signed-in user
+has refusals they have not dismissed, newest first: one item per page (a row's `e.scope`, else the
+row) or per function path, each `{ place, refusal }` with the newest refusal there. Ten thousand
+refused keystrokes on one page are one item, read as one. `revisions.refused.remove(ctx, revId)`
+takes the `revId` of the refusal you showed and clears its place, unless a newer refusal arrived
+there since; the refusals themselves stay in the row's history.
 
 They read offline and reactively, and a page of a query that lists them discloses them. A
 revision stays until the application `remove`s it.

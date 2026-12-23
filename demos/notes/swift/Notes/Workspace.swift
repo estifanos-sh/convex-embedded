@@ -51,8 +51,8 @@ final class Workspace {
   let spaces: Pages<SpaceEntry>
   let pins: Pages<PageRow>
   let recent: Pages<Visit>
-  /// The calls the deployment refused once no caller was left to hear them (`rev:unsaved`).
-  let unsaved: Pages<UnsavedCall>
+  /// Everything of this person's the deployment refused (`rev:unsaved`).
+  let unsaved: Pages<Unsaved>
   let keys: Live<KeysState>
   let devices: Live<[DeviceRow]>
   /// The page, trash or settings the wide layout's detail shows.
@@ -67,26 +67,11 @@ final class Workspace {
   /// just joined, which the list answers last.
   @ObservationIgnored private var named: [SpaceID: Live<SpaceEntry>] = [:]
   @ObservationIgnored private(set) weak var app: AppModel?
-  /// Follows the favorites into `pinned`, the recent pages into `newest`, and the path into `opened`.
+  /// Follows the favorites into `pinned` and the path into `opened`.
   @ObservationIgnored private var watches: [Task<Void, Never>] = []
   /// The pages the path shows, each closed once no route names it: a page opened again offline
   /// reads what the store holds (docs/spec/sync/pages.yaml, Held).
   private var opened: [PageID: PageModel] = [:]
-  /// Each recent page's newest revision (`rev:newest`): a write whose device run returned resolves
-  /// on the device, so the deployment's later refusal of it is kept as a `rejected` revision, never
-  /// thrown through its call (docs/spec/mutations/settlement.yaml, Local).
-  private var newest: [PageID: Live<Revision?>] = [:]
-  /// A recent page whose write the deployment refused, while it needs you: its newest revision,
-  /// while that is a `rejected` one (demos/notes/lib/refused.ts).
-  var refused: (page: PageRow, refusal: Revision)? {
-    for visit in recent.results {
-      if let revision = newest[visit.page.id]?.value.flatMap({ $0 }), revision.refused {
-        return (visit.page, revision)
-      }
-    }
-    return nil
-  }
-
   init(app: AppModel, user: String, name: String) {
     self.app = app
     self.user = user
@@ -100,14 +85,12 @@ final class Workspace {
     keys = Live(client, "_embedded/keys:state")
     devices = Live(client, "_embedded/keys:devices")
     let pins = self.pins
-    let recent = self.recent
     watches = [
       observing({ _ = pins.results }) { [weak self] in
         guard let self else { return }
         let pinned = Set(self.pins.results.map(\.id))
         if pinned != self.pinned { self.pinned = pinned }
       },
-      observing({ _ = recent.results }) { [weak self] in self?.follow() },
       observing({ [weak self] in _ = self?.path }) { [weak self] in self?.prune() },
     ]
   }
@@ -143,16 +126,6 @@ final class Workspace {
     let page = PageModel(id: id, space: space, workspace: self)
     opened[id] = page
     return page
-  }
-
-  /// Reads the newest revision of each recent page, and closes the reads of pages no longer recent.
-  private func follow() {
-    let ids = Set(recent.results.map(\.page.id))
-    for (id, read) in newest where !ids.contains(id) {
-      read.close()
-      newest[id] = nil
-    }
-    for id in ids where newest[id] == nil { newest[id] = Live(client, "rev:newest", ["id": id]) }
   }
 
   /// Closes each opened page no route on the path names, its pending writes settled first.
@@ -220,9 +193,9 @@ final class Workspace {
     }
   }
 
-  /// Removes a call `unsaved` lists, once its person has read it (`rev:dismiss`).
-  func dismiss(_ call: UnsavedCall) async {
-    await run("rev:dismiss", ["revId": call.revId])
+  /// Removes a refusal `unsaved` lists, once its person has read it (`rev:dismiss`).
+  func dismiss(_ refusal: Unsaved) async {
+    await run("rev:dismiss", ["revId": refusal.revId])
   }
 
   func trash(_ page: PageID) async {
@@ -332,7 +305,6 @@ final class Workspace {
     keys.reopen()
     devices.reopen()
     for read in named.values { read.reopen() }
-    for read in newest.values { read.reopen() }
     for model in models.values { model.reopen() }
     for page in opened.values { page.reopen() }
   }
@@ -346,8 +318,6 @@ final class Workspace {
     pins.close()
     recent.close()
     unsaved.close()
-    for read in newest.values { read.close() }
-    newest = [:]
     keys.close()
     devices.close()
     for model in models.values { model.close() }

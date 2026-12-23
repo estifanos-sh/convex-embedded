@@ -1,9 +1,9 @@
 import { type ObjectType, v } from "convex/values";
 
 import {
-  revisionCallPageValidator,
   revisionOriginValidator,
   revisionPageValidator,
+  revisionRefusedPageValidator,
   revisionRowValidator,
 } from "../contract/revision";
 import { paginationOptsValidator } from "./model";
@@ -16,11 +16,10 @@ export const at = { table: v.string(), rowId: v.string(), revId: v.string() };
 /** docs/spec/mutations/revisions.yaml, Kept */
 const removed = {
   revId: v.string(),
-  of: v.union(
-    v.object({ subject: v.literal("row"), table: v.string(), rowId: v.string() }),
-    v.object({ subject: v.literal("call") }),
-  ),
+  of: v.object({ subject: v.literal("row"), table: v.string(), rowId: v.string() }),
 };
+/** docs/spec/mutations/revisions.yaml, Refused */
+const dismissed = { revId: v.string() };
 
 const row = {
   table: v.string(),
@@ -43,8 +42,8 @@ const listed = {
 const newest = { table: v.string(), rowIds: v.array(v.string()) };
 // docs/spec/mutations/revisions.yaml, Scope
 const scoped = { table: v.string(), scope: v.string() };
-// docs/spec/mutations/revisions.yaml, Called
-const called = { paginationOpts: paginationOptsValidator() };
+// docs/spec/mutations/revisions.yaml, Refused
+const refused = { paginationOpts: paginationOptsValidator() };
 /** docs/spec/mutations/revisions.yaml, Replicas */
 const disclose = { disclose: v.optional(v.boolean()) };
 const disclosed = v.object({
@@ -107,12 +106,12 @@ export const revisionFunctions = {
       new Revisions(ctx).restore(args.table, args.rowId, args.revId),
   },
 
-  /** docs/spec/mutations/revisions.yaml, Called */
-  calls: {
-    args: called,
-    returns: revisionCallPageValidator,
-    handler: (ctx: QueryCtx, args: ObjectType<typeof called>) =>
-      new Revisions(ctx).calls(args.paginationOpts),
+  /** docs/spec/mutations/revisions.yaml, Refused */
+  refused: {
+    args: refused,
+    returns: revisionRefusedPageValidator,
+    handler: (ctx: QueryCtx, args: ObjectType<typeof refused>) =>
+      new Revisions(ctx).refused(args.paginationOpts),
   },
 
   /** docs/spec/mutations/revisions.yaml, Kept */
@@ -121,5 +120,13 @@ export const revisionFunctions = {
     returns: v.null(),
     handler: (ctx: MutationCtx, args: ObjectType<typeof removed>) =>
       new Revisions(ctx).remove(args.revId, args.of),
+  },
+
+  /** docs/spec/mutations/revisions.yaml, Refused */
+  dismiss: {
+    args: dismissed,
+    returns: v.null(),
+    handler: (ctx: MutationCtx, args: ObjectType<typeof dismissed>) =>
+      new Revisions(ctx).dismiss(args.revId),
   },
 };

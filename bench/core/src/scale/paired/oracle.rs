@@ -230,10 +230,16 @@ pub(super) enum Act {
         at: usize,
         held: bool,
     },
-    /// Device `at` dismissed the first call its Home's "Not saved" list shows (`rev:dismiss`), a
-    /// revision of a call the deployment refused with no caller left to hear it
-    /// (docs/spec/mutations/revisions.yaml, Called).
+    /// Device `at` dismissed the first refusal its Home's "Not saved" list shows (`rev:dismiss`),
+    /// a revision of a row or a call the deployment refused (docs/spec/mutations/revisions.yaml,
+    /// Refused).
     Dismiss {
+        at: usize,
+    },
+    /// Device `at` removed the newest refusal of a page row it keeps (`rev:remove`), its card's
+    /// notice moved to the newest refusal left at its place (docs/spec/mutations/revisions.yaml,
+    /// Refused, Kept).
+    Unrefuse {
         at: usize,
     },
     /// A file attached to `page` in the room or a sealed space from its view: posted to the URL
@@ -757,6 +763,7 @@ impl Act {
             Self::Search { .. } => 69,
             Self::Attach { .. } => 70,
             Self::Dismiss { .. } => 71,
+            Self::Unrefuse { .. } => 88,
             Self::Mark { .. } => 72,
             Self::Remint { .. } => 86,
             Self::Hold { .. } => 73,
@@ -1190,9 +1197,16 @@ enum Then {
         key: String,
         bytes: Vec<u8>,
     },
-    /// The call revision of the forward `mutation` dismissed.
+    /// The card showing refused revision `rev`, which names `refusal`, dismissed.
     Dismissed {
-        mutation: String,
+        refusal: Refusal,
+        rev: String,
+    },
+    /// Refused revision `rev` of row `row` removed, `next` the newest refusals left at its place.
+    Unrefused {
+        row: String,
+        rev: String,
+        next: Vec<String>,
     },
     /// A pin toggled on `page`, named `id` as its device named it: its answer whether the page
     /// is pinned now.
@@ -1918,8 +1932,29 @@ struct Bindable {
 /// account's partition.
 type SignedOff = (usize, String, String, String);
 
-/// A device's [`SignedOff`] entries and dismissed calls as its backup held them.
-type SignedBackup = (Vec<SignedOff>, Vec<(usize, String)>);
+/// What a refused revision a device's Not saved list showed names: a call's by the mutation id
+/// it was laid under, a row's by the row's id, and the card dismissed by the refusal's revision id
+/// it showed (docs/spec/mutations/revisions.yaml, Refused).
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
+enum Refusal {
+    Call(String),
+    Row(String),
+    Card(String),
+}
+
+/// One device's refusals read once: its Not saved list's first page as the app's watch asks it and
+/// every card it shows, and the `rejected` revisions its partition keeps, rows by table and id and
+/// calls in order (docs/spec/mutations/revisions.yaml, Refused, Kept).
+struct Unsaved {
+    first: Value,
+    cards: Vec<Value>,
+    rows: BTreeSet<(String, String)>,
+    calls: Vec<Value>,
+    kept: Vec<Value>,
+}
+
+/// A device's [`SignedOff`] entries and dismissed refusals as its backup held them.
+type SignedBackup = (Vec<SignedOff>, Vec<(usize, Refusal)>);
 
 /// Whether a call revision of device `at` that no forward names, laid under `mutation` and refusing
 /// `(path, code)`, is a call of `left`, counting it: first an unread call laid under that id, then
@@ -2390,9 +2425,8 @@ pub(super) struct Rooms {
     trashes: [Option<u32>; DEVICES],
     /// The mark each block's writes made since the last quiet (**marked**).
     formatted: BTreeMap<usize, Formatted>,
-    /// Each call revision a device dismissed, by its device and the forward's mutation id
-    /// (**called**).
-    dismissed: BTreeSet<(usize, String)>,
+    /// Each refused revision a device dismissed, by its device and what it names (**called**).
+    dismissed: BTreeSet<(usize, Refusal)>,
     /// The accounts each device's calls were bound to, by device and function (**identity**).
     bound: BTreeMap<(usize, String), Bound>,
     /// The application mutations the world's setup ran, which no call of the oracle's made.
@@ -4095,8 +4129,21 @@ impl Rooms {
                     bytes,
                 });
             }
-            Then::Dismissed { mutation } => {
-                self.dismissed.insert((at, mutation));
+            Then::Dismissed { refusal, rev } => {
+                self.dismissed.insert((at, refusal));
+                self.dismissed.insert((at, Refusal::Card(rev)));
+            }
+            // A dismissed card stays dismissed when its refusal goes: the notice it cleared names
+            // none of the older ones (docs/spec/mutations/revisions.yaml, Refused).
+            Then::Unrefused { row, rev, next } => {
+                for kept in self.kept[at].values_mut() {
+                    kept.rows.remove(&rev);
+                }
+                self.dismissed.insert((at, Refusal::Row(row)));
+                if self.dismissed.contains(&(at, Refusal::Card(rev))) {
+                    self.dismissed
+                        .extend(next.into_iter().map(|rev| (at, Refusal::Card(rev))));
+                }
             }
             Then::Saved { page } => {
                 if let Some(Value::String(rev)) = value.get("revId") {
@@ -4447,9 +4494,216 @@ impl Rooms {
         ])
     }
 
-    /// The calls device `at`'s "Not saved" list shows now, each its revision's id and its
-    /// forward's mutation id: `None` while it shows no answer.
-    fn unsaved_shown(&self, at: usize) -> Option<Vec<(String, String)>> {
+    /// Each device's Not saved list, read to its end once, with the refusals its partition keeps;
+    /// `None` for a device whose list does not load.
+    fn unsaved_read(&mut self) -> Result<Vec<Option<Unsaved>>, String> {
+        let mut lists = Vec::with_capacity(DEVICES);
+        for at in 0..DEVICES {
+            let mut list = Unsaved {
+                first: Value::Null,
+                cards: Vec::new(),
+                rows: BTreeSet::new(),
+                calls: Vec::new(),
+                kept: Vec::new(),
+            };
+            let mut cursor = Value::Null;
+            let read = loop {
+                let opts = object(&[("numItems", Value::Float64(256.0)), ("cursor", cursor)]);
+                let Some(page) = self.world.loaded(
+                    at,
+                    CallKind::Query,
+                    "rev:unsaved",
+                    &object(&[("paginationOpts", opts)]),
+                )?
+                else {
+                    break None;
+                };
+                if let Some(Value::Array(cards)) = page.get("page") {
+                    list.cards.extend(cards.iter().cloned());
+                }
+                let next = match (page.get("isDone"), page.get("continueCursor")) {
+                    (Some(Value::Boolean(false)), Some(next)) => Some(next.clone()),
+                    _ => None,
+                };
+                if list.first == Value::Null {
+                    list.first = page;
+                }
+                match next {
+                    Some(next) => cursor = next,
+                    None => break Some(list),
+                }
+            };
+            let read = match read {
+                Some(mut list) => {
+                    let kept = self
+                        .world
+                        .peer(at)?
+                        .driven
+                        .core
+                        .refused_all()
+                        .map_err(|error| format!("device {at}'s refusals do not read: {error}"))?;
+                    for revision in &kept {
+                        match (
+                            revision.get("subject").and_then(Value::as_str),
+                            revision.get("table").and_then(Value::as_str),
+                            revision.get("rowId").and_then(Value::as_str),
+                        ) {
+                            (Some("row"), Some(table), Some(id)) => {
+                                list.rows.insert((table.to_owned(), id.to_owned()));
+                            }
+                            _ => list.calls.push(revision.clone()),
+                        }
+                    }
+                    list.kept = kept;
+                    Some(list)
+                }
+                None => None,
+            };
+            lists.push(read);
+        }
+        Ok(lists)
+    }
+
+    /// Device `at`'s cards are its notices: one at each place where it keeps a refusal, showing the
+    /// newest there, unless its app dismissed that card (**called**;
+    /// docs/spec/mutations/revisions.yaml, Refused).
+    fn noticed(&mut self, at: usize, list: &Unsaved) {
+        let place = |revision: &Value| {
+            let text = |field: &str| revision.get(field).and_then(Value::as_str);
+            match text("subject") {
+                Some("row") => text("scope").or_else(|| text("rowId")),
+                _ => text("path"),
+            }
+            .unwrap_or_default()
+            .to_owned()
+        };
+        let created = |revision: &Value| match revision.get("createdAt") {
+            Some(Value::Float64(at)) => *at,
+            _ => f64::NAN,
+        };
+        let mut newest: BTreeMap<String, (f64, BTreeSet<String>)> = BTreeMap::new();
+        for revision in &list.kept {
+            let Some(rev) = revision.get("revId").and_then(Value::as_str) else {
+                continue;
+            };
+            let at_place = newest
+                .entry(place(revision))
+                .or_insert((f64::NEG_INFINITY, BTreeSet::new()));
+            let time = created(revision);
+            if time > at_place.0 {
+                *at_place = (time, BTreeSet::new());
+            }
+            if time >= at_place.0 {
+                at_place.1.insert(rev.to_owned());
+            }
+        }
+        let mut shown = BTreeSet::new();
+        for card in &list.cards {
+            let rev = card
+                .get("revId")
+                .and_then(Value::as_str)
+                .unwrap_or_default();
+            let place = card
+                .get("place")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_owned();
+            let newest_there = newest
+                .get(&place)
+                .is_some_and(|(_, revs)| revs.contains(rev));
+            if !newest_there || !shown.insert(place.clone()) {
+                self.failed.push((
+                    "called",
+                    format!(
+                        "device {at}'s Not saved list shows a refusal that is not the newest its device keeps at its place, or shows a place twice\n  {rev} at {place}"
+                    ),
+                ));
+            }
+        }
+        for (place, (_, revs)) in newest {
+            let dismissed = revs
+                .iter()
+                .any(|rev| self.dismissed.contains(&(at, Refusal::Card(rev.clone()))));
+            if !dismissed && !shown.contains(&place) {
+                self.failed.push((
+                    "called",
+                    format!(
+                        "device {at} keeps refusals at a place it never dismissed, and its Not saved list shows no card there\n  {place}, newest {revs:?}"
+                    ),
+                ));
+            }
+        }
+    }
+
+    /// Whether device `at` kept the refusal of `table`'s row `id`: its Not saved list `lists` it,
+    /// or its app dismissed it there (docs/spec/mutations/revisions.yaml, Refused, Kept).
+    fn refused_kept(&self, lists: &[Option<Unsaved>], at: usize, table: &str, id: &Value) -> bool {
+        id.as_str().is_some_and(|id| {
+            self.dismissed.contains(&(at, Refusal::Row(id.to_owned())))
+                || lists
+                    .get(at)
+                    .and_then(Option::as_ref)
+                    .is_some_and(|list| list.rows.contains(&(table.to_owned(), id.to_owned())))
+        })
+    }
+
+    /// The newest refusal of a page row device `at` keeps, as its row and revision, with the
+    /// newest refusals left at its place once it goes.
+    fn unrefusable(&self, at: usize) -> Result<Option<(String, String, Vec<String>)>, String> {
+        let kept = self
+            .world
+            .peer(at)?
+            .driven
+            .core
+            .refused_all()
+            .map_err(|error| format!("device {at}'s refusals do not read: {error}"))?;
+        let text = |revision: &Value, field: &str| {
+            revision
+                .get(field)
+                .and_then(Value::as_str)
+                .map(str::to_owned)
+        };
+        let created = |revision: &Value| match revision.get("createdAt") {
+            Some(Value::Float64(at)) => *at,
+            _ => f64::NEG_INFINITY,
+        };
+        let place = |revision: &Value| text(revision, "scope").or_else(|| text(revision, "rowId"));
+        let Some(removed) = kept
+            .iter()
+            .filter(|revision| {
+                text(revision, "subject").as_deref() == Some("row")
+                    && text(revision, "table").as_deref() == Some("pages")
+            })
+            .max_by(|left, right| created(left).total_cmp(&created(right)))
+        else {
+            return Ok(None);
+        };
+        let (Some(row), Some(rev)) = (text(removed, "rowId"), text(removed, "revId")) else {
+            return Ok(None);
+        };
+        let left: Vec<&Value> = kept
+            .iter()
+            .filter(|revision| {
+                text(revision, "subject").as_deref() == Some("row")
+                    && place(revision) == place(removed)
+                    && text(revision, "revId").as_deref() != Some(&rev)
+            })
+            .collect();
+        let newest = left
+            .iter()
+            .map(|revision| created(revision))
+            .fold(f64::NEG_INFINITY, f64::max);
+        let next = left
+            .iter()
+            .filter(|revision| created(revision) >= newest)
+            .filter_map(|revision| text(revision, "revId"))
+            .collect();
+        Ok(Some((row, rev, next)))
+    }
+
+    /// The refusals device `at`'s "Not saved" list shows now, each its revision's id and what it
+    /// names: `None` while it shows no answer.
+    fn unsaved_shown(&self, at: usize) -> Option<Vec<(String, Refusal)>> {
         let watch = *self.unsaved.get(at)?;
         let (rows, _) = self.answered_page(at, watch, usize::MAX)?;
         Some(
@@ -4461,7 +4715,12 @@ impl Rooms {
                             .unwrap_or_default()
                             .to_owned()
                     };
-                    (text("revId"), text("mutationId"))
+                    let refusal = if text("subject") == "row" {
+                        Refusal::Row(text("rowId"))
+                    } else {
+                        Refusal::Call(text("mutationId"))
+                    };
+                    (text("revId"), refusal)
                 })
                 .collect(),
         )
@@ -5686,11 +5945,11 @@ impl Rooms {
             Act::Trashes { at, open } => self.trashes(at, open)?,
             Act::Hold { at, held } => self.world.hold_uploads(at, held)?,
             Act::Dismiss { at } => {
-                let Some((rev, mutation)) = self
+                let Some((rev, refusal)) = self
                     .unsaved_shown(at)
                     .and_then(|shown| shown.into_iter().next())
                 else {
-                    self.untaken(act, "its Not saved list shows no call");
+                    self.untaken(act, "its Not saved list shows no refusal");
                     return Ok(());
                 };
                 self.call(
@@ -5698,7 +5957,10 @@ impl Rooms {
                     "rev:dismiss",
                     &object(&[("revId", Value::String(rev.clone()))]),
                     false,
-                    Then::Dismissed { mutation },
+                    Then::Dismissed {
+                        refusal,
+                        rev: rev.clone(),
+                    },
                 )?;
                 // A device's own write reads back at once, online and offline
                 // (docs/spec/queries/watches.yaml, OwnWrites).
@@ -5709,10 +5971,26 @@ impl Rooms {
                     self.failed.push((
                         "called",
                         format!(
-                            "device {at}'s Not saved list still shows the call it dismissed\n  revision {rev}"
+                            "device {at}'s Not saved list still shows the refusal it dismissed\n  revision {rev}"
                         ),
                     ));
                 }
+            }
+            Act::Unrefuse { at } => {
+                let Some((row, rev, next)) = self.unrefusable(at)? else {
+                    self.untaken(act, "its device keeps no refusal of a page row");
+                    return Ok(());
+                };
+                self.call(
+                    at,
+                    "rev:remove",
+                    &object(&[
+                        ("id", Value::String(row.clone())),
+                        ("revId", Value::String(rev.clone())),
+                    ]),
+                    false,
+                    Then::Unrefused { row, rev, next },
+                )?;
             }
             Act::Search { at, page } => {
                 let Some(query) = self
@@ -7543,6 +7821,7 @@ impl Rooms {
         reason = "one pass over each device's list judges every kind of revision it holds"
     )]
     fn called(&mut self) -> Result<(), String> {
+        let mut lists = self.unsaved_read()?;
         let refused = self.world.socket.refused()?;
         let pages = self.world.socket.rows("pages")?;
         for at in 0..DEVICES {
@@ -7560,25 +7839,16 @@ impl Rooms {
                     forwards.entry(mutation.to_owned()).or_insert(forward);
                 }
             }
-            let opts = object(&[("numItems", Value::Float64(256.0)), ("cursor", Value::Null)]);
-            let Some(listed) = self.world.loaded(
-                at,
-                CallKind::Query,
-                "rev:unsaved",
-                &object(&[("paginationOpts", opts)]),
-            )?
-            else {
+            let Some(Some(listed)) = lists.get_mut(at).map(Option::take) else {
                 self.failed
-                    .push(("called", format!("device {at}'s call revisions load")));
+                    .push(("called", format!("device {at}'s refused revisions load")));
                 continue;
             };
-            self.unsaved(at, &listed);
+            self.unsaved(at, &listed.first);
+            self.noticed(at, &listed);
             let signed_out = self.admissions[at].stands() == Stands::SignedOut;
             let (mut kept, mut left) = (BTreeSet::<String>::new(), self.left.clone());
-            for revision in match listed.get("page") {
-                Some(Value::Array(revisions)) => revisions.as_slice(),
-                _ => &[],
-            } {
+            for revision in &listed.calls {
                 let text = |field: &str| {
                     revision
                         .get(field)
@@ -7652,7 +7922,9 @@ impl Rooms {
                     .called_signed_out(mutation, path)
                     .map_err(unread)?
                     .is_some();
-                let dismissed = self.dismissed.contains(&(at, mutation.clone()));
+                let dismissed = self
+                    .dismissed
+                    .contains(&(at, Refusal::Call(mutation.clone())));
                 if leaked || !kept && !dismissed {
                     self.failed.push((
                         "called",
@@ -7680,7 +7952,9 @@ impl Rooms {
                     .iter()
                     .filter(|mutation| {
                         kept.contains(**mutation)
-                            || self.dismissed.contains(&(at, (**mutation).clone()))
+                            || self
+                                .dismissed
+                                .contains(&(at, Refusal::Call((**mutation).clone())))
                     })
                     .count();
                 if held + usize::try_from(heard).unwrap_or(usize::MAX) < mutations.len() {
@@ -8073,6 +8347,7 @@ impl Rooms {
             .is_some_and(|shown| !shown.is_empty())
         {
             offered.push((Act::Dismiss { at }, 4));
+            offered.push((Act::Unrefuse { at }, 1));
         }
         if first {
             offered.extend(self.shares(at));
@@ -8440,6 +8715,7 @@ impl Rooms {
         reason = "one quiet world: each check is its own loop"
     )]
     fn quiet(&mut self, credits: &mut Outboxes) -> Result<(), String> {
+        let lists = self.unsaved_read()?;
         let blocks = self.world.socket.rows("blocks")?;
         for (forger, key, held) in &self.forgers {
             if !held
@@ -8842,6 +9118,9 @@ impl Rooms {
         // partition's next session (docs/spec/sync/auth/partitions.yaml, Unpushed;
         // docs/spec/storage/outbox.md, Live).
         let mut parted = BTreeSet::new();
+        // The pages whose refused create their maker keeps, with that maker: gone at the
+        // deployment, its view answers null as Convex's read of a missing row does (Principle 5).
+        let mut kept_refused = BTreeSet::new();
         let refused: BTreeSet<String> = if unheld.is_empty() {
             BTreeSet::new()
         } else {
@@ -8860,22 +9139,28 @@ impl Rooms {
                 continue;
             }
             let pushed = id.as_str().is_some_and(|id| refused.contains(id));
-            let newest = self
-                .world
-                .call(by, CallKind::Query, "rev:newest", &object(&[("id", id)]));
+            let newest = self.world.call(
+                by,
+                CallKind::Query,
+                "rev:newest",
+                &object(&[("id", id.clone())]),
+            );
             // A refusal is kept as a `rejected` revision whatever its code, the app's own
-            // `ConvexError` as Embedded's (Principle 5); once its device is expelled from the
-            // page's space, the app's own access check refuses to read it back (Principle 6). The
-            // page's create ran on the device and wrote its row, so its refusal is a revision of
-            // that row, never of the call, and `rev:unsaved` does not list it
-            // (docs/spec/mutations/revisions.yaml, Called): no read the app leaves ungated shows it,
-            // so the deployment's refusal of the pushed create stands for it (keys.yaml, Sender).
+            // `ConvexError` as Embedded's (Principle 5). The page's create ran on the device and
+            // wrote its row, so its refusal is a revision of that row, which `rev:unsaved` lists
+            // beside refused calls once the row is gone (docs/spec/mutations/revisions.yaml,
+            // Refused); once its device is expelled from the page's space, the app's own access
+            // check refuses to read it back (Principle 6), so the deployment's refusal of the
+            // pushed create stands for it (keys.yaml, Sender).
             let expelled = self
                 .removed
                 .get(by)
                 .and_then(Option::as_ref)
                 .is_some_and(|expelled| expelled.space == space);
-            if newest.map_or(expelled && pushed, |newest| rejected(&newest).is_some()) {
+            if self.refused_kept(&lists, by, "pages", &id) {
+                kept += 1;
+                kept_refused.insert((page, by));
+            } else if newest.map_or(expelled && pushed, |newest| rejected(&newest).is_some()) {
                 kept += 1;
             }
         }
@@ -8906,44 +9191,28 @@ impl Rooms {
                 .collect();
             let stands_signed_out = self.admissions[at].stands() == Stands::SignedOut;
             let (mut refused, mut shown) = (BTreeSet::new(), Vec::new());
-            let mut cursor = Value::Null;
-            loop {
-                let opts = object(&[("numItems", Value::Float64(256.0)), ("cursor", cursor)]);
-                let Some(listed) = self.world.loaded(
-                    at,
-                    CallKind::Query,
-                    "rev:unsaved",
-                    &object(&[("paginationOpts", opts)]),
-                )?
-                else {
-                    break;
+            let calls = lists
+                .get(at)
+                .and_then(Option::as_ref)
+                .map_or(&[][..], |list| list.calls.as_slice());
+            for revision in calls.iter().filter(|revision| {
+                rejected(revision).is_some()
+                    && revision.get("path").and_then(Value::as_str) == Some("pages:create")
+            }) {
+                let Some(mutation) = revision.get("mutationId").and_then(Value::as_str) else {
+                    continue;
                 };
-                if let Some(Value::Array(revisions)) = listed.get("page") {
-                    for revision in revisions.iter().filter(|revision| {
-                        rejected(revision).is_some()
-                            && revision.get("path").and_then(Value::as_str) == Some("pages:create")
-                    }) {
-                        let Some(mutation) = revision.get("mutationId").and_then(Value::as_str)
-                        else {
-                            continue;
-                        };
-                        // docs/spec/mutations/revisions.yaml, Called: a call no read named is listed
-                        // only signed out, and no read returns its arguments.
-                        if !unread.contains(mutation) {
-                            refused.insert(mutation.to_owned());
-                            continue;
-                        }
-                        let args = revision.get("data").and_then(|data| data.get("args"));
-                        if !stands_signed_out {
-                            shown.push((mutation.to_owned(), "in an account's Not saved list"));
-                        } else if args != Some(&Value::Null) {
-                            shown.push((mutation.to_owned(), "with its arguments"));
-                        }
-                    }
+                // docs/spec/mutations/revisions.yaml, Called: a call no read named is listed
+                // only signed out, and no read returns its arguments.
+                if !unread.contains(mutation) {
+                    refused.insert(mutation.to_owned());
+                    continue;
                 }
-                match (listed.get("isDone"), listed.get("continueCursor")) {
-                    (Some(Value::Boolean(false)), Some(next)) => cursor = next.clone(),
-                    _ => break,
+                let args = revision.get("data").and_then(|data| data.get("args"));
+                if !stands_signed_out {
+                    shown.push((mutation.to_owned(), "in an account's Not saved list"));
+                } else if args != Some(&Value::Null) {
+                    shown.push((mutation.to_owned(), "with its arguments"));
                 }
             }
             // A call made under a token the core never read is kept in the signed-out partition,
@@ -8963,7 +9232,9 @@ impl Rooms {
                 .iter()
                 .filter(|(mutation, unread)| {
                     mutation.is_none_or(|mutation| {
-                        !(self.dismissed.contains(&(at, mutation.to_owned()))
+                        !(self
+                            .dismissed
+                            .contains(&(at, Refusal::Call(mutation.to_owned())))
                             || if *unread {
                                 signed_out(mutation)
                             } else {
@@ -9462,6 +9733,7 @@ impl Rooms {
                 if made.views[at].is_none()
                     || made.bin != Bin::Out
                     || parted.contains(&page)
+                    || kept_refused.contains(&(page, at))
                     || foreign
                     || self.removed[at]
                         .as_ref()
@@ -9574,7 +9846,7 @@ impl Rooms {
             }
         }
         self.filed()?;
-        self.copied()?;
+        self.copied(&kept_refused)?;
         let spaces = self.world.socket.rows("spaces")?;
         let held: BTreeSet<String> = spaces
             .iter()
@@ -9582,8 +9854,16 @@ impl Rooms {
             .collect();
         // docs/spec/sync/auth/partitions.yaml, Unpushed: a space made in a partition its store
         // has left waits in its device's outbox for that partition's next session.
-        for (id, at) in &self.spaces {
-            if !held.contains(id) && !credits.inserted(*at, Some(id)) {
+        let unheld: Vec<(String, usize)> = self
+            .spaces
+            .iter()
+            .filter(|(id, at)| !held.contains(*id) && !credits.inserted(**at, Some(id.as_str())))
+            .map(|(id, at)| (id.clone(), *at))
+            .collect();
+        for (id, at) in unheld {
+            // A refused create is kept as a `rejected` revision of the space's row, which its
+            // device's Not saved list lists (docs/spec/mutations/revisions.yaml, Refused).
+            if !self.refused_kept(&lists, at, "spaces", &Value::String(id.clone())) {
                 self.failed.push((
                     "lost",
                     format!(
@@ -9839,7 +10119,7 @@ impl Rooms {
     /// room's pages. The in-process deployment pages no other client, so `pages:blocks` is held
     /// by **online** instead, and a private space's sealed fields answer
     /// another client as envelopes, so its pages are held by **lost** and **online**.
-    fn copied(&mut self) -> Result<(), String> {
+    fn copied(&mut self, kept_refused: &BTreeSet<(usize, usize)>) -> Result<(), String> {
         for page in 0..self.pages.len() {
             for at in 0..DEVICES {
                 let Some(View {
@@ -9855,15 +10135,22 @@ impl Rooms {
                     continue;
                 }
                 let id = made.id.clone();
+                // A missing create its maker keeps refused never landed, so no other client
+                // reads its page; its space still answers alike (docs/spec/mutations/revisions.yaml,
+                // Refused).
+                let created = !kept_refused.contains(&(page, at));
                 let asked = [
-                    (get, "pages:get", object(&[("id", id)])),
+                    (created.then_some(get), "pages:get", object(&[("id", id)])),
                     (
-                        listed + 1,
+                        Some(listed + 1),
                         "spaces:get",
                         object(&[("id", self.place(page))]),
                     ),
                 ];
                 for (watch, name, args) in asked {
+                    let Some(watch) = watch else {
+                        continue;
+                    };
                     let shown = match self.answer(at, watch) {
                         Some(CoreAnswer::Returned { value }) => Value::decode(value).ok(),
                         _ => None,

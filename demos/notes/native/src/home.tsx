@@ -1,9 +1,8 @@
 import { api } from "$convex/_generated/api";
-import type { Id } from "$convex/_generated/dataModel";
 import { pinned } from "$local/pins";
 import { list as recentList } from "$local/recent";
 import { useMutation, usePaginatedQuery, useQuery } from "convex/react";
-import { useState, useSyncExternalStore } from "react";
+import { useSyncExternalStore } from "react";
 import { Pressable, StyleSheet, Text, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
@@ -15,12 +14,12 @@ import { detail } from "../../lib/failure";
 import {
   RECENT,
   called,
-  refusal,
-  refusedLine,
-  refusedTitle,
   unexplained,
+  unsavedContext,
+  unsavedPage,
   unsavedTitle,
   why,
+  type Unsaved,
 } from "../../lib/refused";
 import { createSpace, named, openMenu, spaceLabel } from "./commands";
 import { PAGE, spaceTitle } from "../../lib/workspace";
@@ -60,15 +59,11 @@ export function useName(): string {
 export function HomeList() {
   const styles = sheets[useScheme()];
   const spaces = usePaginatedQuery(api.spaces.list, {}, { initialNumItems: PAGE });
-  const visits = useQuery(recentList, { paginationOpts: { numItems: RECENT, cursor: null } });
   const lock = useLock();
   return (
     <View style={styles.list}>
       {ios ? null : <StandingLine />}
       <NotSaved />
-      {(visits?.page ?? []).map(({ page }) => (
-        <Refused key={page._id} page={page._id} space={page.space} />
-      ))}
       {spaces.status === "LoadingFirstPage" ? (
         <Loading />
       ) : spaces.results.length === 0 && spaces.status === "Exhausted" ? (
@@ -214,66 +209,13 @@ function Favorites() {
 }
 
 /**
- * A recent page whose newest revision is a write the deployment refused: it needs you. It says
- * what happened and opens the page's history, where the edit is kept (Principle 5). Android's card
- * carries Review and Later; Later puts it away until the app opens again.
- */
-function Refused({ page, space }: { page: Id<"pages">; space: Id<"spaces"> }) {
-  const colors = usePalette();
-  const styles = sheets[useScheme()];
-  const newest = refusal(useQuery(api.rev.newest, { id: page }));
-  const answer = useQuery(api.pages.get, { id: page });
-  const [later, setLater] = useState(false);
-  if (later || newest === undefined || answer === undefined || answer === null) return null;
-  const title = named(answer.page);
-  const review = () => navigator.push({ kind: "history", space, page });
-  const said = refusedLine(newest);
-  const code = unexplained(newest);
-  if (!ios)
-    return (
-      <View style={styles.card}>
-        <Text style={[text.body, styles.cardTitle]}>{refusedTitle(title)}</Text>
-        <Text style={[text.subhead, styles.muted]}>{said}</Text>
-        {code === undefined ? null : <Details code={code} />}
-        <View style={styles.cardActions}>
-          <Pressable
-            accessibilityRole="button"
-            android_ripple={{ color: colors.background.hover }}
-            onPress={review}
-            style={styles.review}
-          >
-            <Text style={[text.button, { color: colors.content.onAccent }]}>Review</Text>
-          </Pressable>
-          <Pressable accessibilityRole="button" onPress={() => setLater(true)} style={styles.later}>
-            <Text style={[text.button, styles.ink]}>Later</Text>
-          </Pressable>
-        </View>
-      </View>
-    );
-  return (
-    <View style={styles.needs}>
-      <Group>
-        <Row
-          chevron
-          detail={said}
-          leading={<View style={styles.dot} />}
-          onPress={review}
-          strong
-          title={refusedTitle(title)}
-        />
-      </Group>
-      {code === undefined ? null : <Details code={code} />}
-    </View>
-  );
-}
-
-/**
- * The calls the deployment refused once no caller was left to hear them (`rev:unsaved`): first on
- * Home, each saying what it was and why, until Dismiss removes it. Nothing shows until the list's
- * first page lands, and it grows a page at a time.
+ * What of yours the deployment refused (`rev:unsaved`): first on Home, one row a page or call,
+ * naming the page and saying why and what to do, until Dismiss clears it; a row opens its page.
+ * Nothing shows until the list's first page lands, and it grows a page at a time.
  */
 function NotSaved() {
   const styles = sheets[useScheme()];
+  const wide = useWide();
   const dismiss = useMutation(api.rev.dismiss);
   const unsaved = usePaginatedQuery(api.rev.unsaved, {}, { initialNumItems: PAGE });
   if (unsaved.results.length === 0) return null;
@@ -281,37 +223,9 @@ function NotSaved() {
     <View style={styles.needs}>
       <Section title="Not saved" />
       <Group>
-        {unsaved.results.map((call) => {
-          const refused = called(call);
-          const code = unexplained(refused);
-          return (
-            <View key={call.revId}>
-              <Row
-                detail={why(refused)}
-                leading={<View style={styles.dot} />}
-                strong
-                title={unsavedTitle(call)}
-                trailing={
-                  <Button
-                    kind="plain"
-                    label="Dismiss"
-                    onPress={() =>
-                      void dismiss({ revId: call.revId }).catch((error: unknown) =>
-                        menus.confirm(
-                          "That didn’t go through",
-                          detail(failures.decode(error)),
-                          "OK",
-                          () => undefined,
-                        ),
-                      )
-                    }
-                  />
-                }
-              />
-              {code === undefined ? null : <Details code={code} />}
-            </View>
-          );
-        })}
+        {unsaved.results.map((call) => (
+          <UnsavedRow key={call.revId} call={call} wide={wide} onDismiss={dismiss} />
+        ))}
         {unsaved.status === "Exhausted" ? null : (
           <Row
             {...(unsaved.status === "CanLoadMore" ? { onPress: () => unsaved.loadMore(PAGE) } : {})}
@@ -319,6 +233,56 @@ function NotSaved() {
           />
         )}
       </Group>
+    </View>
+  );
+}
+
+/**
+ * One row of "Not saved": its page named and opened once `rev:page` answers it readable, why it
+ * was refused and what to do, and a plain Dismiss.
+ */
+function UnsavedRow(props: {
+  call: Unsaved;
+  wide: boolean;
+  onDismiss: (args: { revId: string }) => Promise<null>;
+}) {
+  const styles = sheets[useScheme()];
+  const { call } = props;
+  const place = unsavedPage(call);
+  const page = useQuery(api.rev.page, place === undefined ? "skip" : { place });
+  const refused = called(call);
+  const code = unexplained(refused);
+  return (
+    <View>
+      <Row
+        {...(page === undefined || page === null
+          ? {}
+          : { onPress: () => navigator.open(page.space, page._id, props.wide) })}
+        detail={why(refused)}
+        leading={<View style={styles.dot} />}
+        strong
+        title={unsavedTitle(call)}
+        context={unsavedContext(call, page)}
+        trailing={
+          <Button
+            kind="plain"
+            label="Dismiss"
+            onPress={() =>
+              void props
+                .onDismiss({ revId: call.revId })
+                .catch((error: unknown) =>
+                  menus.confirm(
+                    "That didn’t go through",
+                    detail(failures.decode(error)),
+                    "OK",
+                    () => undefined,
+                  ),
+                )
+            }
+          />
+        }
+      />
+      {code === undefined ? null : <Details code={code} />}
     </View>
   );
 }

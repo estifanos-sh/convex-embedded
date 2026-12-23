@@ -11,6 +11,7 @@ export type { Pull } from "./server/pull";
 export type { Push } from "./server/push";
 export type {
   EmbeddedCallRevision,
+  EmbeddedNotice,
   EmbeddedRevision,
   EmbeddedRowRevision,
 } from "./contract/revision";

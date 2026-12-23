@@ -13,7 +13,8 @@ const $reads = new Transports($app, "rev").reads([
   "get",
   "list",
   "newest",
+  "page",
   "unsaved",
 ]);
 
-export const { block, blocks, get, list, newest, unsaved } = $reads;
+export const { block, blocks, get, list, newest, page, unsaved } = $reads;

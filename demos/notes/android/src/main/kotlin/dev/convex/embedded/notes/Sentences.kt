@@ -28,20 +28,20 @@ object Sentences {
         "EMBEDDED_REPLAY_RECLAIMED" to "It waited offline longer than the server keeps its place.",
         "EMBEDDED_PROTOCOL_MISMATCH" to "This app and its server are on different versions. Update the app to keep saving.",
     )
-    const val REFUSED_OTHER = "The server didn’t accept it."
+    const val REFUSED_OTHER = "The server didn’t accept it. Make the change again, or dismiss this."
     val refused: Map<String, String> = mapOf(
-        "LOCKED" to "Someone locked the page before it arrived.",
-        "MOVED" to "Someone moved or changed this block first.",
-        "FORBIDDEN" to "You could no longer edit this space when it arrived.",
-        "NOT_FOUND" to "What it changed was deleted on another device first.",
-        "NOT_TRASHED" to "The page was restored before your delete reached the server, so it’s back.",
-        "CYCLE" to "Another move got there first, and this one would have put a page inside itself.",
-        "INVALID_TAG" to "A tag is 1 to 32 characters, so the server didn’t keep this one.",
-        "FULL" to "It already held as many blocks as it can when this arrived.",
-        "LARGE" to "It was more than one change can hold when it arrived.",
+        "LOCKED" to "Someone locked the page before it arrived. Ask them to unlock it, then edit again.",
+        "MOVED" to "Someone moved or changed this block first. Open the page and make your edit again.",
+        "FORBIDDEN" to "You could no longer edit this space when it arrived. Ask an owner for edit access, then make the change again.",
+        "NOT_FOUND" to "What it changed is gone, or you’re no longer in its space, so there’s nothing left to redo.",
+        "NOT_TRASHED" to "The page was restored before your delete reached the server, so it’s back. Delete it again if you still want it gone.",
+        "CYCLE" to "Another move got there first, and this one would have put a page inside itself. Move it somewhere else.",
+        "INVALID_TAG" to "A tag is 1 to 32 characters, so the server didn’t keep this one. Add a shorter tag.",
+        "FULL" to "It already held as many blocks as it can when this arrived. Put the rest on a new page.",
+        "LARGE" to "It was more than one change can hold when it arrived. Make it again in smaller parts.",
         "UNAUTHENTICATED" to "You were signed out before it reached the server. Sign in, then make the change again.",
-        "EMBEDDED_INADMISSIBLE" to "It was larger than one save can hold.",
-        "EMBEDDED_REPLAY_RECLAIMED" to "It waited offline longer than the server keeps its place.",
+        "EMBEDDED_INADMISSIBLE" to "It was larger than one save can hold. Make it again in smaller parts.",
+        "EMBEDDED_REPLAY_RECLAIMED" to "It waited offline longer than the server keeps its place. Make the change again.",
         "EMBEDDED_PROTOCOL_MISMATCH" to "This app and its server were on different versions. Update the app, then try this edit again.",
     )
     const val CALLED_OTHER = "change"

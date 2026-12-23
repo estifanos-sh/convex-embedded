@@ -4,7 +4,6 @@ import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
-import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -13,9 +12,6 @@ import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.merge
-import kotlinx.coroutines.flow.combine
-import kotlinx.coroutines.flow.flatMapLatest
-import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.map
@@ -79,14 +75,6 @@ data class Notice(
     }
 }
 
-/** An opened page's write the deployment refused, while it needs you (`PageModel.refusal`). */
-data class Refusal(
-    val page: PageId,
-    val space: SpaceId,
-    val title: String,
-    val revision: Revision,
-)
-
 class Workspace(
     val services: AppServices,
     val scope: CoroutineScope,
@@ -107,8 +95,8 @@ class Workspace(
     val spaces = client.pages<SpaceEntry>(scope, "spaces:list", numItems = Lists.PAGE)
     val pins = client.pages<PageRow>(scope, "local/pins:pinned", numItems = Lists.PAGE)
     val recent = client.pages<Visit>(scope, "local/recent:list", numItems = 8.0)
-    /** The calls the deployment refused once no caller was left to hear them (`rev:unsaved`). */
-    val unsaved = client.pages<UnsavedCall>(scope, "rev:unsaved", numItems = Lists.PAGE)
+    /** Everything of this person's the deployment refused (`rev:unsaved`). */
+    val unsaved = client.pages<Unsaved>(scope, "rev:unsaved", numItems = Lists.PAGE)
     val keys = client.live<KeysState>(scope, "_embedded/keys:state")
     val devices = client.live<List<DeviceRow>>(scope, "_embedded/keys:devices")
 
@@ -132,17 +120,6 @@ class Workspace(
     private val models = HashMap<SpaceId, SpaceModel>()
     private val opened = MutableStateFlow<Map<PageId, PageModel>>(emptyMap())
 
-    @OptIn(ExperimentalCoroutinesApi::class)
-    val refusal: StateFlow<Refusal?> = opened
-        .flatMapLatest { pages ->
-            if (pages.isEmpty()) flowOf(null)
-            else combine(pages.values.map { page ->
-                page.refusal.map { revision ->
-                    revision?.let { Refusal(page.id, page.space, page.title.draft.ifEmpty { "Untitled" }, it) }
-                }
-            }) { refusals -> refusals.firstNotNullOfOrNull { it } }
-        }
-        .stateIn(scope, SharingStarted.Eagerly, null)
     private val joins = HashMap<String, JoinModel>()
     init {
         scope.launch { keys.state.collect { syncNfc() } }
@@ -375,8 +352,8 @@ class Workspace(
 
     suspend fun restore(page: PageId) = run("pages:restore", mapOf("id" to page.raw))
 
-    /** Removes a call [unsaved] lists, once its person has read it (`rev:dismiss`). */
-    suspend fun dismiss(call: UnsavedCall) = run("rev:dismiss", mapOf("revId" to call.revId.raw))
+    /** Removes a refusal [unsaved] lists, once its person has read it (`rev:dismiss`). */
+    suspend fun dismiss(refusal: Unsaved) = run("rev:dismiss", mapOf("revId" to refusal.revId.raw))
 
     suspend fun purge(page: PageId) = run("pages:purge", mapOf("id" to page.raw))
 

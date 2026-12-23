@@ -179,6 +179,7 @@ import * as notesPages from "../../../../demos/notes/convex/pages";
 import * as notesPeople from "../../../../demos/notes/convex/people";
 import * as notesSamples from "../../../../demos/notes/convex/samples";
 import * as notesSpaces from "../../../../demos/notes/convex/spaces";
+import * as notesRev from "../../../../demos/notes/convex/rev";
 import * as notesBlocksTransport from "../../../../demos/notes/convex/_embedded/transport/blocks";
 import * as notesCommentsTransport from "../../../../demos/notes/convex/_embedded/transport/comments";
 import * as notesFilesTransport from "../../../../demos/notes/convex/_embedded/transport/files";
@@ -268,6 +269,8 @@ interface Application {
   readonly pull: unknown;
   readonly modules: readonly (readonly [string, object, object])[];
   readonly others: readonly (readonly [string, object])[];
+  /** Modules named as a component's, of which only the names the component lacks register. */
+  readonly beside: readonly (readonly [string, object])[];
 }
 
 /** By the socket's argument; each `convexDir` from the built `socket.mjs`, which lives in the
@@ -327,6 +330,7 @@ const APPLICATIONS: Readonly<Record<string, Application>> = {
       ["_embedded/read/vaults", vaultsRead],
       ["_embedded/read/watch", watchRead],
     ],
+    beside: [],
   },
   // The notes demo's own functions (`demos/notes/convex`): its spaces, their members, invites,
   // pages and blocks, which every page table names the space's audience of, its people, the
@@ -364,6 +368,7 @@ const APPLICATIONS: Readonly<Record<string, Application>> = {
       ["_embedded/read/spaces", notesSpacesRead],
       ["_embedded/read/files", notesFilesRead],
     ],
+    beside: [["rev", notesRev]],
   },
 };
 
@@ -579,6 +584,9 @@ class Socket {
     for (const [prefix, exports] of application.others)
       for (const [name, registration] of Object.entries(exports))
         this.#registry.add(`${prefix}:${name}`, registration);
+    for (const [prefix, exports] of application.beside)
+      for (const [name, registration] of Object.entries(exports))
+        this.#registry.beside(`${prefix}:${name}`, registration);
     this.#registry.add("auth/public:getSession", authSession(Socket.#user));
     this.#registry.mount(COUNTER, { public: counterPublic });
   }

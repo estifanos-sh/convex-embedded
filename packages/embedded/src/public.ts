@@ -12,6 +12,7 @@ export type {
 } from "./client/client";
 export type {
   EmbeddedCallRevision,
+  EmbeddedNotice,
   EmbeddedRevision,
   EmbeddedRowRevision,
 } from "./contract/revision";

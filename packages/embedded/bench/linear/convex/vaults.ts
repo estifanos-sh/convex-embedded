@@ -1053,10 +1053,10 @@ export const paid = replicated.query({
   handler: async (ctx, { secret }) => (await ctx.db.get("secrets", secret))?.pay ?? null,
 });
 
-/** The device's call revisions, newest first (docs/spec/mutations/revisions.yaml, Called). */
+/** The device's refused revisions, newest first (docs/spec/mutations/revisions.yaml, Refused). */
 export const called = replicated.query({
   args: {},
-  handler: async (ctx) => await revisions.calls.list(ctx, { numItems: 10, cursor: null }),
+  handler: async (ctx) => await revisions.refused.list(ctx, { numItems: 10, cursor: null }),
 });
 
 /** An upload URL for a file a vault's row seals. */

@@ -136,7 +136,7 @@ private struct PageNotice: View {
     if let refusal = page.refusal {
       box {
         Notice(
-          title: "Your edit wasn't saved", detail: "\(refusal.why) It's kept in this page's history.", unread: true,
+          title: "Your edit wasn't saved", detail: refusal.table == "pages" ? "\(refusal.why) It's kept in this page's history." : refusal.why, unread: true,
           code: refusal.unexplained
         ) {
           page.history = true
@@ -372,7 +372,7 @@ private struct HistorySheet: View {
     if revisions.isEmpty {
       EmptyState(
         title: "No versions yet",
-        message: "Save a version to come back to it. An edit that couldn't be saved is kept here too.",
+        message: "Save a version to come back to it. A change to the page's title or settings that couldn't be saved is kept here too.",
         action: page.space.editable ? ("Save this version", { save() }) : nil)
     } else {
       let shown = revisions.first { $0.revId == picked } ?? revisions[revisions.count - 1]

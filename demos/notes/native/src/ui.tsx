@@ -267,6 +267,7 @@ export function Further({ status, onMore }: { status: PaginationStatus; onMore: 
  */
 export function Row({
   title,
+  context,
   detail,
   value,
   emoji,
@@ -281,6 +282,8 @@ export function Row({
   onLongPress,
 }: {
   title: string;
+  /** A line under the title, such as a refused card's page; `""` keeps the line's height. */
+  context?: string;
   detail?: ReactNode;
   value?: string;
   emoji?: string;
@@ -334,6 +337,11 @@ export function Row({
         >
           {title}
         </Text>
+        {context === undefined ? null : (
+          <Text numberOfLines={1} style={[text.subhead, styles.title]}>
+            {context === "" ? " " : context}
+          </Text>
+        )}
         {detail === undefined ? null : (
           <Text numberOfLines={3} style={[text.subhead, styles.muted]}>
             {detail}

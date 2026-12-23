@@ -9,11 +9,14 @@ import { brief, when } from "./ui";
 /**
  * One dense line of a list, as Linear's: a glyph where it has one, the title, its secondary text,
  * which gives way first, and the time on the right. A line that opens something is a button; the
- * open one is `current`.
+ * open one is `current`. A refused line puts its secondary text, why and what to do, whole under
+ * the title.
  */
 export function Line(props: {
   title: ReactNode;
   sub?: ReactNode;
+  /** A refused line's page, on its own line under the title; `""` keeps the line's height. */
+  context?: string;
   glyph?: LucideIcon;
   tone?: "plain" | "refused";
   at?: { readonly at: number; readonly now: number };
@@ -21,10 +24,14 @@ export function Line(props: {
   onOpen?: () => void;
 }): ReactElement {
   const Glyph = props.glyph;
+  const refused = props.tone === "refused";
   return (
     <Item
       size="xs"
-      className="h-8 flex-nowrap gap-2 rounded-md px-2 py-0"
+      className={cn(
+        "flex-nowrap gap-2 rounded-md px-2",
+        refused ? "items-start py-1.5 text-left" : "h-8 py-0",
+      )}
       aria-current={props.current === true ? "page" : undefined}
       render={
         props.onOpen === undefined ? undefined : <button type="button" onClick={props.onOpen} />
@@ -32,18 +39,32 @@ export function Line(props: {
     >
       {Glyph === undefined ? null : (
         <ItemMedia variant="icon">
-          <Glyph
-            className={cn(
-              "size-4",
-              props.tone === "refused" ? "text-destructive" : "text-muted-foreground",
-            )}
-          />
+          <Glyph className={cn("size-4", refused ? "text-destructive" : "text-muted-foreground")} />
         </ItemMedia>
       )}
-      <ItemContent className="min-w-0 flex-row items-baseline gap-2 group-data-[size=xs]/item:gap-2">
-        <span className="shrink truncate text-[0.8125rem] font-medium">{props.title}</span>
+      <ItemContent
+        className={cn(
+          "min-w-0 group-data-[size=xs]/item:gap-2",
+          refused
+            ? "flex-col gap-0.5 group-data-[size=xs]/item:gap-0.5"
+            : "flex-row items-baseline gap-2",
+        )}
+      >
+        <span className={cn("text-[0.8125rem] font-medium", refused ? "" : "shrink truncate")}>
+          {props.title}
+        </span>
+        {props.context === undefined ? null : (
+          <span className="block h-4 truncate text-xs text-foreground">
+            {props.context === "" ? "\u00a0" : props.context}
+          </span>
+        )}
         {props.sub === undefined ? null : (
-          <span className="min-w-0 shrink-[1000] truncate text-xs text-muted-foreground">
+          <span
+            className={cn(
+              "min-w-0 text-xs text-muted-foreground",
+              refused ? "" : "shrink-[1000] truncate",
+            )}
+          >
             {props.sub}
           </span>
         )}

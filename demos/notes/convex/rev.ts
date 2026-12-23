@@ -4,7 +4,7 @@ import { ConvexError, type GenericId, type Infer, v } from "convex/values";
 
 import { internal } from "./_generated/api";
 import { replicated, revisions, type QueryCtx } from "./_embedded/rev";
-import { member } from "./lib/access";
+import { member, membership } from "./lib/access";
 import { discard, restore as restored, save } from "./lib/saved";
 import { savedProps, savedRich, tableRows } from "./schema";
 
@@ -185,18 +185,39 @@ export const restore = replicated.mutation({
 });
 
 /**
- * The calls this device made that the deployment refused once no caller was left to hear them,
- * newest first: the device's own revisions, so its run answers online as offline
- * (docs/spec/mutations/revisions.yaml, Called, Own).
+ * Home's "Not saved" list: one card for each page (or call) where this person has refusals they
+ * have not dismissed, newest first, as the newest refusal there and its place. It reads the
+ * device's own revisions alone, so it answers offline as online, and costs the cards it returns
+ * however many refusals stand behind one (docs/spec/mutations/revisions.yaml, Refused).
  */
 export const unsaved = replicated.query({
   args: { paginationOpts: paginationOptsValidator },
-  handler: async (ctx, { paginationOpts }) => await revisions.calls.list(ctx, paginationOpts),
+  handler: async (ctx, { paginationOpts }) => {
+    const listed = await revisions.refused.list(ctx, paginationOpts);
+    return { ...listed, page: listed.page.map(({ place, refusal }) => ({ ...refusal, place })) };
+  },
 });
 
-/** Removes one of {@link unsaved}'s calls, once its person has read it. */
+/**
+ * The page a card of {@link unsaved} names and opens: null where it is gone or its caller is no
+ * longer a member of its space, so a card never names a page its reader lost.
+ */
+export const page = replicated.query({
+  args: { place: v.string() },
+  handler: async (ctx, { place }) => {
+    const id = ctx.db.normalizeId("pages", place);
+    const page = id === null ? null : await ctx.db.get(id);
+    if (page === null || (await membership(ctx, page.space)) === null) return null;
+    return page;
+  },
+});
+
+/**
+ * Clears one of {@link unsaved}'s cards, named by the refusal it showed: a refusal that arrived
+ * since keeps the card, and every refusal stays in its page's history.
+ */
 export const dismiss = replicated.mutation({
   args: { revId: v.string() },
   returns: v.null(),
-  handler: async (ctx, { revId }) => await revisions.calls.remove(ctx, revId),
+  handler: async (ctx, { revId }) => await revisions.refused.remove(ctx, revId),
 });

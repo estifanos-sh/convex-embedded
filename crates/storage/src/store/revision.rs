@@ -32,6 +32,42 @@ fn delivered(args: value::Value) -> value::Value {
     value::Value::Object(object)
 }
 
+fn hashed(rev_id: &str) -> String {
+    let hash = value::Domain::REVISION_ROW.hash(rev_id.as_bytes());
+    let mut bits = [0; 16];
+    bits.copy_from_slice(&hash[..16]);
+    value::Minted {
+        table: REVISIONS,
+        bits,
+    }
+    .text()
+}
+
+/// docs/spec/mutations/revisions.yaml, Refused
+#[cfg(feature = "counters")]
+pub(crate) fn refused_all(txn: &Txn<'_>) -> Result<Vec<value::Value>, StorageError> {
+    let runtime = txn.store().runtime(REVISIONS)?;
+    let scan = super::documents::doc_scan(
+        &runtime,
+        Some("by_origin_and_createdat_and_revid"),
+        &[Bound::Eq {
+            value: ColValue::Text("rejected".to_owned()),
+        }],
+        false,
+    )?;
+    let hits =
+        super::documents::doc_scan_run(txn, &runtime, scan, usize::MAX, 0, &mut |_, _, _| {
+            Ok(true)
+        })?;
+    let mut rows = Vec::with_capacity(hits.hits.len());
+    for hit in &hits.hits {
+        if let Some(row) = txn.doc_before(REVISIONS, hits.id(hit))? {
+            rows.push(value::Value::Object(row.into_iter().collect()));
+        }
+    }
+    Ok(rows)
+}
+
 pub(super) struct Archive<'a> {
     pub(super) mutation_id: &'a str,
     pub(super) time: f64,
@@ -298,10 +334,17 @@ impl Txn<'_> {
     ) -> Result<Option<CommitResult>, StorageError> {
         let def = self.store().def(REVISIONS)?;
         let mut doc_writes = Vec::with_capacity(retained.len());
+        let mut places = Vec::with_capacity(retained.len());
         let data = archive.refused.and_then(Refused::data);
         for revision in retained {
             let rev_id = revision.archived_rev_id.as_str();
             let row = self.rev_listing(archive, images, revision, rev_id, "rejected")?;
+            // docs/spec/mutations/revisions.yaml, Refused
+            let place = match row.get("scope") {
+                Some(value::Value::String(scope)) => scope.clone(),
+                _ => revision.local_document_id.clone(),
+            };
+            places.push((place, rev_id.to_owned(), archive.time));
             let id = self.rev_local_id(rev_id)?;
             doc_writes.push(DocWrite::encoded(
                 &def,
@@ -310,6 +353,7 @@ impl Txn<'_> {
                 now_ms,
             )?);
         }
+        doc_writes.extend(self.rev_noticed(&def, places, now_ms)?);
         self.commit(
             &mut WriteBatch {
                 doc_writes,
@@ -358,16 +402,18 @@ impl Txn<'_> {
         }
         row.insert("data".to_owned(), value::Value::Object(data));
         let id = self.rev_local_id(&rev_id)?;
+        let mut doc_writes = vec![DocWrite::encoded(
+            &def,
+            &id,
+            std::borrow::Cow::Owned(value::Value::Object(row).encode()),
+            now_ms,
+        )?];
+        doc_writes.extend(self.rev_noticed(&def, [(path.to_owned(), rev_id, created)], now_ms)?);
         // docs/spec/errors/codes.yaml, Settled
         Ok(self
             .commit(
                 &mut WriteBatch {
-                    doc_writes: vec![DocWrite::encoded(
-                        &def,
-                        &id,
-                        std::borrow::Cow::Owned(value::Value::Object(row).encode()),
-                        now_ms,
-                    )?],
+                    doc_writes,
                     ..WriteBatch::default()
                 },
                 &CommitOptions {
@@ -446,19 +492,56 @@ impl Txn<'_> {
         )?;
         let hits =
             super::documents::doc_scan_run(self, &runtime, scan, 1, 0, &mut |_, _, _| Ok(true))?;
-        Ok(hits.hits.first().map_or_else(
-            || {
-                let hash = value::Domain::REVISION_ROW.hash(rev_id.as_bytes());
-                let mut bits = [0; 16];
-                bits.copy_from_slice(&hash[..16]);
-                value::Minted {
-                    table: REVISIONS,
-                    bits,
+        Ok(hits
+            .hits
+            .first()
+            .map_or_else(|| hashed(rev_id), |hit| hits.id(hit).to_owned()))
+    }
+
+    /// docs/spec/mutations/revisions.yaml, Refused
+    pub(super) fn rev_noticed(
+        &self,
+        def: &crate::types::TableDef,
+        refusals: impl IntoIterator<Item = (String, String, f64)>,
+        now_ms: i64,
+    ) -> Result<Vec<DocWrite<'_>>, StorageError> {
+        let mut newest: std::collections::BTreeMap<String, (String, f64)> =
+            std::collections::BTreeMap::new();
+        for (place, rev_id, created) in refusals {
+            match newest.get(&place) {
+                Some((_, held)) if *held > created => {}
+                _ => {
+                    newest.insert(place, (rev_id, created));
                 }
-                .text()
-            },
-            |hit| hits.id(hit).to_owned(),
-        ))
+            }
+        }
+        let mut writes = Vec::with_capacity(newest.len());
+        for (place, (rev_id, created)) in newest {
+            let notice = format!("notice:{place}");
+            let id = hashed(&notice);
+            let held = self.doc_before(REVISIONS, &id)?;
+            if let Some(value::Value::Float64(at)) =
+                held.as_ref().and_then(|row| row.get("createdAt"))
+                && *at > created
+            {
+                continue;
+            }
+            let text = |text: &str| value::Value::String(text.to_owned());
+            let mut row = Fields::new();
+            row.insert("revId".to_owned(), text(&notice));
+            row.insert("origin".to_owned(), text("unseen"));
+            row.insert("subject".to_owned(), text("notice"));
+            row.insert("place".to_owned(), value::Value::String(place));
+            row.insert("refused".to_owned(), value::Value::String(rev_id));
+            row.insert("createdAt".to_owned(), value::Value::Float64(created));
+            writes.push(DocWrite::encoded(
+                def,
+                &id,
+                std::borrow::Cow::Owned(value::Value::Object(row).encode()),
+                now_ms,
+            )?);
+        }
+        Ok(writes)
     }
 
     #[cold]
@@ -553,7 +636,37 @@ impl Txn<'_> {
             .driver
             .keys(&mut |keys| keys.dirty_revisions_at(&identity, commit_seq))?;
         let mut committed = Vec::new();
+        let def = self.store().def(REVISIONS)?;
         for row in &rows {
+            // docs/spec/mutations/revisions.yaml, Refused
+            if let Some(mut notice) = self
+                .doc_before(REVISIONS, &row.document_id)?
+                .filter(|fields| {
+                    matches!(fields.get("origin"), Some(value::Value::String(origin)) if origin == "unseen")
+                })
+            {
+                notice.remove("_id");
+                notice.remove("_creationTime");
+                self.clear_pending_row(REVISIONS, &row.document_id)?;
+                committed.push(self.commit(
+                    &mut WriteBatch {
+                        doc_writes: vec![DocWrite::encoded(
+                            &def,
+                            &row.document_id,
+                            std::borrow::Cow::Owned(
+                                value::Value::Object(notice.into_iter().collect()).encode(),
+                            ),
+                            now_ms,
+                        )?],
+                        ..WriteBatch::default()
+                    },
+                    &CommitOptions {
+                        source: CommitSource::Remote,
+                        ..CommitOptions::default()
+                    },
+                )?);
+                continue;
+            }
             let head = self.remote_doc_read(REVISIONS, &row.document_id)?;
             if let crate::types::RemoteSettlementOutcome::Applied { committed_at, .. } = outcome {
                 let fresh = head.as_ref().zip(*committed_at);
@@ -594,11 +707,10 @@ impl Txn<'_> {
                 logical_clock: Some(head.logical_clock),
                 received_time: now_ms,
             };
-            let table = self.store().def(REVISIONS)?;
             let taken = record.row.take();
             committed.push(self.commit(
                 &mut super::remote::adopt_batch(
-                    &table,
+                    &def,
                     &record,
                     taken,
                     &row.document_id,

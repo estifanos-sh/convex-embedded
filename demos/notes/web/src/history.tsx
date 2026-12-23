@@ -130,7 +130,7 @@ export function History(props: {
               (loading
                 ? ""
                 : empty
-                  ? "Save a version to come back to. An edit that can't be saved is kept here too."
+                  ? "Save a version to come back to. A change to the page's title or settings that can't be saved is kept here too."
                   : revisions.length === 0
                     ? "Earlier versions are kept further back."
                     : "Choose a mark on the line to see what it holds.")}

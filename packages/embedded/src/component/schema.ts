@@ -373,7 +373,7 @@ export default defineSchema({
 
   passes: defineTable({ work: workValidator() }),
 
-  /** docs/spec/mutations/revisions.yaml, Validators, Called */
+  /** docs/spec/mutations/revisions.yaml, Validators, Called, Refused */
   revisions: defineTable(
     v.union(
       v.object({
@@ -387,11 +387,20 @@ export default defineSchema({
         scope: v.string().optional(),
       }),
       v.object({ ...revisionFields, subject: v.literal("call"), path: v.string() }),
+      /** docs/spec/mutations/revisions.yaml, Refused */
+      v.object({
+        revId: v.string(),
+        origin: v.literal("unseen"),
+        subject: v.literal("notice"),
+        place: v.string(),
+        refused: v.string(),
+        createdAt: v.number(),
+      }),
     ),
   )
     .index("by_revid", ["revId"])
     .index("by_mutationid", ["mutationId"])
-    .index("by_subject_and_createdat_and_revid", ["subject", "createdAt", "revId"])
+    .index("by_origin_and_createdat_and_revid", ["origin", "createdAt", "revId"])
     .index("by_table_and_rowid_and_revid", ["table", "rowId", "revId"])
     .index("by_table_and_rowid_and_status", ["table", "rowId", "status"])
     .index("by_table_and_rowid_and_createdat_and_revid", ["table", "rowId", "createdAt", "revId"])

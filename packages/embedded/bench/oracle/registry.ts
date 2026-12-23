@@ -247,6 +247,8 @@ export class Registry {
   jobBytes = 0;
 
   readonly #components = new Set<string>();
+  /** The application's functions in a module named as a component's, by name. */
+  readonly #beside = new Set<string>();
   readonly #globals = new Globals();
   /** The other components installed beside the embedded one, by mount. */
   readonly #mounts = new Set<string>();
@@ -301,6 +303,7 @@ export class Registry {
 
   /** Whether `name` is a function of the component, not the application's. */
   component(name: string): boolean {
+    if (this.#beside.has(name)) return false;
     return this.#components.has(name.slice(0, name.lastIndexOf(":")));
   }
 
@@ -416,6 +419,14 @@ export class Registry {
   /** Where the installed component `name` is a function of is mounted. */
   #mount(name: string): string | undefined {
     return [...this.#mounts].find((held) => name.startsWith(`${held}/`));
+  }
+
+  /** The application's function `name` in a module named as a component's, registered where the
+   * component has no function of that name. */
+  beside(name: string, registration: unknown): void {
+    if (this.#handlers.has(name)) return;
+    this.#beside.add(name);
+    this.add(name, registration);
   }
 
   /** The tables `name` reads and writes: its component's, the embedded one's or the

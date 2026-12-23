@@ -3,7 +3,7 @@
  * axis, or over the one named, each failure printed with the line that replays it. `sweep
  * list:fields` and `sweep tree:fields` are the items axis of a list and a tree whose items declare
  * a collaborative kind; `sweep answered`, `sweep list judged`, `sweep labels`, `sweep jotted`, `sweep forged`, `sweep kept`, `sweep rooted`, `sweep hosted`, `sweep bundled`, `sweep ended`, `sweep nested`, `sweep chunked`, `sweep echoed`, `sweep argued`, `sweep spanned` and `sweep disclosed` the calls of the
- * whole push path ({@link Replay}), `sweep sourced` a unit's render over many sources, `sweep viewed` a hosted run's view of a field not started, `sweep absorbed` the copies a hosted merge makes of the rows it reads, `sweep allocated` the bytes it allocates a row beside plain Convex's same walk, `sweep owed` a push's reserve over a row's held fields, `sweep stamped` a revision's first read of a row its run inserted, `sweep retired` the re-key maps a hosted text's fold retires, `sweep packed` the ids a hosted read decodes and the bytes it writes for a row's refs, `sweep derived` the digests and refs a hosted read derives for rows its answer withholds, `sweep listed` the JSON a call's lists cross, and `sweep receipted` an ended writer's slot and amends and a resend's refused fields; each covers what the sweep's one line a row would hide.
+ * whole push path ({@link Replay}), `sweep sourced` a unit's render over many sources, `sweep viewed` a hosted run's view of a field not started, `sweep absorbed` the copies a hosted merge makes of the rows it reads, `sweep allocated` the bytes it allocates a row beside plain Convex's same walk, `sweep owed` a push's reserve over a row's held fields, `sweep stamped` a revision's first read of a row its run inserted, `sweep refusals` Home's card and its dismiss beside 1 and 10,000 refusals on one page, `sweep retired` the re-key maps a hosted text's fold retires, `sweep packed` the ids a hosted read decodes and the bytes it writes for a row's refs, `sweep derived` the digests and refs a hosted read derives for rows its answer withholds, `sweep listed` the JSON a call's lists cross, and `sweep receipted` an ended writer's slot and amends and a resend's refused fields; each covers what the sweep's one line a row would hide.
  */
 import { AXES, Growth, KINDS, type Red } from "./growth";
 import { FIELDED } from "./fielded";
@@ -40,6 +40,8 @@ if (kind === "listed") {
   process.exitCode = (await Growth.claimed(say)).failed === 0 ? 0 : 1;
 } else if (kind === "framed") {
   process.exitCode = (await Growth.framed(say)).failed === 0 ? 0 : 1;
+} else if (kind === "refusals") {
+  process.exitCode = (await Growth.refusals(say)).failed === 0 ? 0 : 1;
 } else if (kind === "taken") {
   process.exitCode = (await Growth.taken(say)).failed === 0 ? 0 : 1;
 } else if (kind === "stood") {

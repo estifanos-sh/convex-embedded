@@ -663,7 +663,7 @@ private fun PageHeader(
         refusal?.let { refused ->
             NoticeCard(
                 title = "Your edit wasn’t saved",
-                line = "${refused.reason()} It’s kept in the page’s history.",
+                line = if (refused.table == "pages") "${refused.reason()} It’s kept in the page’s history." else refused.reason(),
                 code = refused.unexplained(),
                 action = "Review" to { page.review(refused) },
             )
@@ -778,7 +778,7 @@ fun HistoryScreen(workspace: Workspace, page: PageModel, previewId: RevisionId?)
                 if (versions.isEmpty()) {
                     Empty(
                         "No versions yet",
-                        "Savepoints and rejected edits appear here.",
+                        "Savepoints, and changes to the page’s title or settings that weren’t saved, appear here.",
                         Modifier.weight(1f),
                         action = if (editable) "Take a savepoint" to { scope.launch { page.savepoint() } } else null,
                     )

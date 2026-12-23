@@ -79,6 +79,12 @@ impl Maintenance<'_> {
         })
     }
 
+    /// docs/spec/mutations/revisions.yaml, Refused
+    #[cfg(feature = "counters")]
+    pub fn refused_all(&self) -> Result<Vec<value::Value>, StorageError> {
+        self.store.read(crate::store::revision::refused_all)
+    }
+
     /// docs/spec/storage/outbox.md, Live, Coded
     #[cfg(feature = "counters")]
     pub fn outbox_calls(

@@ -47,6 +47,8 @@ import { Amends } from "../../src/component/sequenced/amends";
 import type { Receipt } from "../../src/component/sequenced/answers";
 import { Retirement } from "../../src/component/retirement";
 import { retire as retireStep } from "../../src/component/steps";
+import { Revisions } from "../../src/component/revision";
+import type { MutationCtx } from "../../src/component/server";
 import { write as asksWrite } from "../../src/component/asks";
 import { Room } from "../../src/component/room";
 import type { Signer } from "../../src/component/sequenced/admissions";
@@ -1533,6 +1535,110 @@ export class Growth {
     const red = filed !== 2 || superseded !== 0 || gone !== 0 || superseding > 1 || releasing > 1;
     print(
       `growth: ${red ? "RED deployment" : "deployment"} a claim's superseded and passed cells of one room record: filed ${filed} of 2, left once it is admitted ${superseded} and once its claims are released ${gone}, claim ranges admitting it read ${superseding} and releasing ${releasing}, one each`,
+    );
+    return { failed: red ? 1 : 0 };
+  }
+
+  /** docs/spec/mutations/revisions.yaml, Refused: a page of the refused list beside 100 and then
+   * 1,000 savepoints reads the three refusals alone, a call's and two rows', newest first. */
+  /**
+   * Home's cards beside many refusals on one page: a page of `refused` reads the notices it shows
+   * and their newest refusals, and a dismiss removes the one notice, at 1 as at 10,000 refusals and
+   * beside 100 savepoints, keeping every refusal (docs/spec/mutations/revisions.yaml, Refused).
+   */
+  static async refusals(this: void, print: (line: string) => void): Promise<{ failed: number }> {
+    const measured = async (refusals: number) => {
+      const store = new Versions();
+      store.unlimited = true;
+      const kept = (revId: string, at: number) => ({
+        revId,
+        mutationId: `m${at}`,
+        status: "retained" as const,
+        createdAt: at,
+      });
+      const newest = `rejected${refusals}`;
+      await store.write(async (ctx) => {
+        for (let at = 0; at < 100; at += 1)
+          await ctx.db.insert("revisions", {
+            ...kept(`savepoint${at}`, at),
+            origin: "savepoint",
+            subject: "row",
+            table: "blocks",
+            rowId: `b${at % 10}`,
+            deleted: false,
+          });
+        for (let at = 1; at <= refusals; at += 1)
+          await ctx.db.insert("revisions", {
+            ...kept(`rejected${at}`, 100 + at),
+            origin: "rejected",
+            subject: "row",
+            table: "blocks",
+            rowId: `b${at % 10}`,
+            scope: "p1",
+            deleted: false,
+            code: "EMBEDDED_REJECTED",
+          });
+        await ctx.db.insert("revisions", {
+          revId: "notice:p1",
+          origin: "unseen",
+          subject: "notice",
+          place: "p1",
+          refused: newest,
+          createdAt: 100 + refusals,
+        });
+      });
+      const counts = async () =>
+        await store.write(async (ctx) => {
+          const all = await ctx.db.query("revisions").collect();
+          return {
+            notices: all.filter((row) => row.subject === "notice").length,
+            refusals: all.filter((row) => row.origin === "rejected").length,
+          };
+        });
+      store.unlimited = false;
+      const [read, ranges] = [store.counted.read, store.counted.ranges];
+      const page = await store.write(async (ctx) => {
+        const revisions: Revisions = Reflect.construct(Revisions, [ctx]);
+        return await revisions.refused({ numItems: 10, cursor: null });
+      });
+      const cost = { read: store.counted.read - read, ranges: store.counted.ranges - ranges };
+      const shown = page.page.map((card) => `${card.place}:${card.refusal.revId}`).join();
+      store.unlimited = true;
+      const before = await counts();
+      const dismiss = async (revId: string) => {
+        store.unlimited = false;
+        await store.write(async (ctx) => {
+          const revisions: Revisions<MutationCtx> = Reflect.construct(Revisions, [ctx]);
+          await revisions.dismiss(revId);
+        });
+        store.unlimited = true;
+        return await counts();
+      };
+      const stale = await dismiss("rejected1");
+      const dismissed = await dismiss(newest);
+      return {
+        ...cost,
+        shown,
+        expected: `p1:${newest}`,
+        stale: before.notices - stale.notices,
+        removed: before.notices - dismissed.notices,
+        kept: dismissed.refusals === refusals,
+      };
+    };
+    const one = await measured(1);
+    const many = await measured(10_000);
+    const red =
+      many.read !== one.read ||
+      many.ranges !== one.ranges ||
+      one.shown !== one.expected ||
+      many.shown !== many.expected ||
+      many.stale !== 0 ||
+      one.removed !== 1 ||
+      many.removed !== 1 ||
+      !one.kept ||
+      !many.kept;
+    print(
+      `growth: ${red ? "RED deployment" : "deployment"} Home's card for 1 -> 10,000 refusals on one page: documents read ${one.read} -> ${many.read} in ${one.ranges} -> ${many.ranges} ranges, shown ${one.shown} | ${many.shown}; dismiss removes ${one.removed} -> ${many.removed} notice, an older refusal's ${many.stale}, every refusal kept ${one.kept && many.kept}`,
     );
     return { failed: red ? 1 : 0 };
   }
