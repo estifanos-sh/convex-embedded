@@ -5,7 +5,7 @@ import { ConvexError, type GenericId, type Infer, v } from "convex/values";
 import { e } from "@estifanos-sh/convex-embedded/values";
 
 import { type MutationCtx, type QueryCtx, replicated, revisions } from "./_embedded/vaults";
-import { attachment, pay as sealedPay } from "./schema";
+import { attachment, memo as sealedMemo, pay as sealedPay } from "./schema";
 
 /** Removes `user` from `vault`, which only a member may. */
 export const remove = replicated.mutation({
@@ -18,6 +18,68 @@ export const remove = replicated.mutation({
       .collect();
     if (!rows.some((row) => row.user === caller)) throw new ConvexError({ code: "NOT_A_MEMBER" });
     for (const row of rows) if (row.user === user) await ctx.db.delete(row._id);
+  },
+});
+
+/** Throws unless the caller is a member of `vault`. */
+async function member(ctx: QueryCtx, vault: GenericId<"vaults">): Promise<void> {
+  const caller = await getAuthUserId(ctx);
+  const rows = await ctx.db
+    .query("vaultMembers")
+    .withIndex("by_vault_and_user", (q) => q.eq("vault", vault))
+    .collect();
+  if (!rows.some((row) => row.user === caller)) throw new ConvexError({ code: "NOT_A_MEMBER" });
+}
+
+/** `vault`'s memo `n` written `text`, inserted where it holds none, which only its member may. */
+export const memo = replicated.mutation({
+  args: { vault: v.id("vaults"), n: v.number(), text: sealedMemo },
+  handler: async (ctx, { vault, n, text }) => {
+    await member(ctx, vault);
+    const held = await ctx.db
+      .query("memos")
+      .withIndex("by_vault", (q) => q.eq("vault", vault).eq("n", n))
+      .unique();
+    if (held === null) return await ctx.db.insert("memos", { vault, n, memo: text });
+    await ctx.db.patch(held._id, { memo: text });
+    return held._id;
+  },
+});
+
+/**
+ * Moves `memo` into `vault`, which only a member of both its vault and `vault` may: its text is
+ * sealed again to `vault`'s members (docs/spec/sync/peers.yaml, Departed).
+ */
+export const move = replicated.mutation({
+  args: { memo: v.id("memos"), vault: v.id("vaults") },
+  handler: async (ctx, { memo, vault }) => {
+    const row = await ctx.db.get(memo);
+    if (row === null) throw new ConvexError({ code: "NOT_FOUND", id: memo });
+    await member(ctx, row.vault);
+    await member(ctx, vault);
+    await ctx.db.patch(memo, { vault });
+    return null;
+  },
+});
+
+/** Moves `memo` into `vault` by a nested call of {@link move}, writing nothing itself. */
+export const moveNested = replicated.mutation({
+  args: { memo: v.id("memos"), vault: v.id("vaults") },
+  handler: async (ctx, args) => {
+    await ctx.runMutation(makeFunctionReference<"mutation">("vaults:move"), args);
+    return null;
+  },
+});
+
+/** `vault`'s memos, which only its member may list. */
+export const memos = replicated.query({
+  args: { vault: v.id("vaults") },
+  handler: async (ctx, { vault }) => {
+    await member(ctx, vault);
+    return await ctx.db
+      .query("memos")
+      .withIndex("by_vault", (q) => q.eq("vault", vault))
+      .collect();
   },
 });
 

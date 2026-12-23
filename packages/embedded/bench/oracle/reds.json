@@ -7309,5 +7309,19 @@
     "gate": "foreseen: records near Convex's limit of bytes read accepted by the device and refused by the deployment",
     "owner": "nested frames (T-01a29e68-36cd-76c3-a7b0-162f833e14dc)",
     "cause": "a nested call's write of a row's collaborative field costs its push four reads of the row, and the device's meter counts one (crates/kernel/src/handlers/meter.rs, Replay): over other shapes of call it was short of the documents read by 154 of 637 whole pushes measured on the bench deployment, by up to 13, so near a limit a device accepts a record the deployment refuses (docs/spec/runtime/dispatch.yaml, Foreseen). The frames of lean/Embedded/Framed.lean on rift/nested-frames replace the meter"
+  },
+  {
+    "side": "scale",
+    "harness": "core audience rows",
+    "gate": "a memo moved between vaults, directly or by a nested call, lists to the vault it entered, not the one it left, and refuses a non-member",
+    "owner": "homes (T-01a29998-b77a-7530-a9e1-783a41e62e75)",
+    "cause": "the deployment's push writes a row's embedded from the image it read before the record ran (packages/embedded/src/server/call.ts, #enter), so the move's refs, refiled under B's lineage by the run, revert to A's: Bob's device files the memo under A, whose key he never holds, and his list of B stays loading"
+  },
+  {
+    "side": "scale",
+    "harness": "core audience rows",
+    "gate": "a second memo moved offline between the same vaults leaves the list of the vault it left on that vault's member's device",
+    "owner": "homes (T-01a29998-b77a-7530-a9e1-783a41e62e75)",
+    "cause": "of two memos Alice moves from vault A to vault B in one offline session, Carol (A's member) lists the second still in A, whichever of the direct or nested move comes second, though the deployment holds both rows alike in B, refs and sealed memo included; Alice's device frames neither move into A (traffic.rs frames concerns only B), so what tells Carol's device the first left is unknown (docs/spec/sync/peers.yaml, Departed)"
   }
 ]

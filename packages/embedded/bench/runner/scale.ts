@@ -125,7 +125,7 @@ export class Scale {
       return undefined;
     return {
       harness,
-      name: `${item} ${gate}`,
+      name: item === "" ? gate : `${item} ${gate}`,
       pass,
       measure: { unit, n, m, at, atM, bound },
       listed,

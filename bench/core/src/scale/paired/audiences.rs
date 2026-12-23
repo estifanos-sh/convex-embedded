@@ -755,6 +755,7 @@ pub(in super::super) fn run(args: &[String]) -> ExitCode {
     let edged = edges(at);
     let stamped = stamped(at);
     let serial = serial(at);
+    let moved = moves(at);
     std::fs::remove_dir_all(&dir).ok();
     let ((n, answered, ended), small, large, both) = match (padded, small, large, both) {
         (Ok(padded), Ok(small), Ok(large), Ok(both)) => (padded, small, large, both),
@@ -806,6 +807,7 @@ pub(in super::super) fn run(args: &[String]) -> ExitCode {
     passes.extend(edged);
     passes.push(stamped);
     passes.push(serial);
+    passes.push(moved);
     passes.push(one(
         ITEM,
         "reads of each vault the nine-vault call writes, by the bytes its push reads over theirs",
@@ -826,5 +828,252 @@ pub(in super::super) fn run(args: &[String]) -> ExitCode {
         ExitCode::SUCCESS
     } else {
         ExitCode::FAILURE
+    }
+}
+
+/// `member` joins `vault` by Alice's invite, seating herself (`vaults:seat`) once her device holds
+/// the vault (`vaults:named`, as `borne.rs` holds one), Alice confirming her fingerprint, as
+/// `spaced.rs` joins Bob to a space.
+fn joined(world: &mut World, member: usize, vault: &str) -> Result<(), String> {
+    let invited = world.call(
+        0,
+        CallKind::Mutation,
+        "_embedded/keys:invite",
+        &object(&[
+            ("audience", Value::String(vault.to_owned())),
+            ("url", Value::String(super::URL.to_owned())),
+        ]),
+    )?;
+    if invited.get("token").and_then(Value::as_str).is_none() {
+        return Err("the invite answered no token".to_owned());
+    }
+    let text = world
+        .peers
+        .first()
+        .and_then(|alice| alice.shares.last())
+        .and_then(|link| link.split_once('#'))
+        .map(|(_, text)| text.to_owned())
+        .ok_or("no invite link")?;
+    world.call(
+        member,
+        CallKind::Mutation,
+        "_embedded/keys:unlock",
+        &object(&[("value", Value::String(text))]),
+    )?;
+    let peer = world.peers.get_mut(member).ok_or("no such device")?;
+    let provider = peer.provider;
+    peer.driven.drive(vec![binding::CoreInput::Watch {
+        watch: 1,
+        provider,
+        request: super::request(
+            CallKind::Query,
+            "vaults:named",
+            &object(&[("vault", Value::String(vault.to_owned()))]),
+        ),
+        hosted: true,
+    }])?;
+    world.settle()?;
+    world.call(
+        member,
+        CallKind::Mutation,
+        "vaults:seat",
+        &object(&[
+            ("vault", Value::String(vault.to_owned())),
+            ("seats", Value::Float64(1.0)),
+            ("count", Value::Float64(0.0)),
+        ]),
+    )?;
+    let state = world.call(
+        member,
+        CallKind::Query,
+        "_embedded/keys:state",
+        &object(&[]),
+    )?;
+    let fingerprint = state
+        .get("fingerprint")
+        .and_then(Value::as_str)
+        .ok_or("the member's keys show no fingerprint")?
+        .to_owned();
+    world.call(
+        0,
+        CallKind::Mutation,
+        "_embedded/keys:unlock",
+        &object(&[("value", Value::String(fingerprint))]),
+    )?;
+    world.settle()
+}
+
+/// Two memos Alice moves from vault A to vault B offline, one by `vaults:move` and one by a nested
+/// call of it (`vaults:moveNested`), once Bob holds B and Carol A: what each member's device lists
+/// once she returns (docs/spec/sync/peers.yaml, Departed; docs/spec/fields/sealed.yaml, Served).
+/// Each check that did not hold, named: Carol's list of A after the second move apart.
+fn moved((pack, program, dir): (&str, &str, &Path)) -> Result<Moved, String> {
+    let (mut world, pay) = opened(pack, program, &dir.join("moved"))?;
+    for (user, session) in [("bob", 2), ("carol", 3)] {
+        let mut peer = super::Peer::new(
+            user,
+            session,
+            super::Driven::apart(pack, &dir.join(format!("moved-{user}")))?,
+        );
+        peer.token = super::token(user);
+        peer.boot()?;
+        world.peers.push(peer);
+    }
+    world.settle()?;
+    let vaults = vaults(&mut world, &pay, (2, 1), "moved")?;
+    let (Some(a), Some(b)) = (vaults.first().cloned(), vaults.get(1).cloned()) else {
+        return Err("fewer than two vaults".to_owned());
+    };
+    joined(&mut world, 1, &b)?;
+    joined(&mut world, 2, &a)?;
+    let mut memos = Vec::new();
+    for n in 0..2 {
+        match world.loaded(
+            0,
+            CallKind::Mutation,
+            "vaults:memo",
+            &object(&[
+                ("vault", Value::String(a.clone())),
+                ("n", Value::Float64(f64::from(n))),
+                ("text", Value::String("memo".to_owned())),
+            ]),
+        )? {
+            Some(Value::String(memo)) => memos.push(memo),
+            other => return Err(format!("vaults:memo answered {other:?}")),
+        }
+    }
+    world.settle()?;
+    world.network(0, false)?;
+    for (memo, name) in memos.iter().zip(["vaults:move", "vaults:moveNested"]) {
+        world.loaded(
+            0,
+            CallKind::Mutation,
+            name,
+            &object(&[
+                ("memo", Value::String(memo.clone())),
+                ("vault", Value::String(b.clone())),
+            ]),
+        )?;
+    }
+    world.network(0, true)?;
+    world.settle()?;
+    let mut wrong = Vec::new();
+    let mut stale = Vec::new();
+    for ((memo, how), second) in memos
+        .iter()
+        .zip(["moved", "moved by a nested call"])
+        .zip([false, true])
+    {
+        for (who, at, vault, wanted) in [
+            ("alice lists", 0, &b, true),
+            ("bob lists", 1, &b, true),
+            ("carol lists", 2, &a, false),
+        ] {
+            let shown = listed(&mut world, at, (vault, memo));
+            if !matches!(shown, Ok(Some(shown)) if shown == wanted) {
+                let place = if wanted { "in B" } else { "in A" };
+                let checks = if second && !wanted && matches!(shown, Ok(Some(true))) {
+                    &mut stale
+                } else {
+                    &mut wrong
+                };
+                checks.push(format!("{who} the memo {how} {place}: {shown:?}"));
+            }
+        }
+    }
+    let refused = refusal(&mut world, 2, &b)?;
+    if refused.as_deref() != Some("NOT_A_MEMBER") {
+        wrong.push(format!(
+            "carol's list of B, a vault she is not in, refuses: {refused:?}"
+        ));
+    }
+    Ok((wrong, stale))
+}
+
+/// [`moved`]'s failed checks: the rest, and Carol's list of A after the second move.
+type Moved = (Vec<String>, Vec<String>);
+
+/// Whether `vault`'s memos as device `at` lists them (`vaults:memos`) hold `memo`, none while the
+/// list loads, `Err` naming a refusal.
+fn listed(
+    world: &mut World,
+    at: usize,
+    (vault, memo): (&str, &str),
+) -> Result<Option<bool>, String> {
+    Ok(world
+        .loaded(
+            at,
+            CallKind::Query,
+            "vaults:memos",
+            &object(&[("vault", Value::String(vault.to_owned()))]),
+        )?
+        .map(|memos| match memos {
+            Value::Array(memos) => memos
+                .iter()
+                .any(|row| matches!(row.get("_id"), Some(Value::String(id)) if id == memo)),
+            _ => false,
+        }))
+}
+
+/// The code of the `ConvexError` device `at`'s list of `vault`'s memos delivers, none while it
+/// loads or once it answers.
+fn refusal(world: &mut World, at: usize, vault: &str) -> Result<Option<String>, String> {
+    let peer = world.peers.get_mut(at).ok_or("no such device")?;
+    let call = peer.driven.next_call();
+    let stand = binding::Stand::Provider {
+        provider: peer.provider,
+    };
+    peer.driven.drive(vec![binding::CoreInput::Call {
+        call,
+        request: binding::CallRequest {
+            stand,
+            ..super::request(
+                CallKind::Query,
+                "vaults:memos",
+                &object(&[("vault", Value::String(vault.to_owned()))]),
+            )
+        },
+    }])?;
+    world.settle()?;
+    let peer = world.peers.get_mut(at).ok_or("no such device")?;
+    Ok(match peer.driven.settled(call) {
+        Some(binding::CoreAnswer::Threw { failure } | binding::CoreAnswer::Failed { failure }) => {
+            failure
+                .data
+                .as_ref()
+                .and_then(|data| data.get("code"))
+                .and_then(Value::as_str)
+                .map(str::to_owned)
+        }
+        _ => None,
+    })
+}
+
+/// Whether Alice's moved memo lists where its vault's members are and refuses a non-member.
+fn moves(at: (&str, &str, &Path)) -> bool {
+    match moved(at) {
+        Ok((wrong, stale)) => {
+            for wrong in wrong.iter().chain(&stale) {
+                eprintln!("moved: {wrong}");
+            }
+            let count = |checks: &[String]| u64::try_from(checks.len()).unwrap_or(u64::MAX);
+            bench_trace::exact(
+                "",
+                "a memo moved between vaults, directly or by a nested call, lists to the vault it entered, not the one it left, and refuses a non-member",
+                "checks",
+                count(&wrong),
+                0,
+            ) & bench_trace::exact(
+                "",
+                "a second memo moved offline between the same vaults leaves the list of the vault it left on that vault's member's device",
+                "checks",
+                count(&stale),
+                0,
+            )
+        }
+        Err(error) => {
+            eprintln!("moved: {error}");
+            false
+        }
     }
 }
