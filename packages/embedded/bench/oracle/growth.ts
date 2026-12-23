@@ -998,6 +998,128 @@ export class Growth {
     return { failed };
   }
 
+  /** docs/spec/fields/lineage.yaml, Packed; principles.Cost: the `refs` a hosted read answers a
+   * row are a run of the entries its stored `pairs` already hold, in their order, so a read decodes
+   * each id its row names once and writes no byte past the copy of the entries it keeps. Each case
+   * is held to the bytes its expected refs pack to: every pair, a strict subset, none, an own
+   * lineage, an id named twice and an id under a field typed another table. */
+  static packed(this: void, print: (line: string) => void): { failed: number } {
+    const component: EmbeddedComponent = Reflect.get(Object(componentsGeneric()), "embedded");
+    const installation = new Installation({
+      component,
+      schema: new Computed(
+        defineEmbeddedSchema({
+          spaces: replicatedTable({ name: v.string() }),
+          pages: replicatedTable({
+            space: v.id("spaces"),
+            parent: v.optional(v.id("pages")),
+            links: v.optional(v.array(v.id("pages"))),
+          }),
+        }),
+      ),
+    });
+    const SPACES = 10_001;
+    const PAGES = 10_002;
+    const id = (number: number, fill: number): string =>
+      TableNumber.encode(number, new Uint8Array(16).fill(fill));
+    const minted = (table: string, fill: number): string =>
+      Minted.text(table, new Uint8Array(16).fill(fill));
+    const space = { table: "spaces", id: id(SPACES, 1), lineage: minted("spaces", 11) };
+    const page = { table: "pages", id: id(PAGES, 2), lineage: minted("pages", 12) };
+    const own = { table: "pages", id: id(PAGES, 3), lineage: id(PAGES, 3) };
+    const linked = { table: "pages", id: id(PAGES, 4), lineage: minted("pages", 14) };
+    const other = { table: "spaces", id: id(SPACES, 5), lineage: minted("spaces", 15) };
+    const cases: readonly (readonly [
+      string,
+      Record<string, unknown>,
+      readonly (typeof space)[],
+      readonly (typeof space)[],
+    ])[] = [
+      ["every pair", { space: space.id, parent: page.id }, [space, page], [space, page]],
+      [
+        "a strict subset",
+        { space: space.id, parent: page.id },
+        [space, page, linked, other],
+        [space, page],
+      ],
+      ["none", { space: space.id }, [linked], []],
+      ["an own lineage", { space: space.id, parent: own.id }, [space, own], [space]],
+      [
+        "an id named twice",
+        { space: space.id, parent: page.id, links: [page.id, linked.id] },
+        [space, page, linked],
+        [space, page, linked],
+      ],
+      [
+        "an id typed another table",
+        { space: page.id, parent: linked.id },
+        [page, linked],
+        [linked],
+      ],
+    ];
+    const packed = (row: Record<string, unknown>, pairs: Pairs): ArrayBuffer =>
+      Pairs.encode(installation.refs("pages", row, pairs)).bytes;
+    // oxlint-disable-next-line typescript/unbound-method -- restored below
+    const parts = TableNumber.parts;
+    // oxlint-disable-next-line typescript/unbound-method -- applied to its own array, then restored
+    const slice = Uint8Array.prototype.slice;
+    const bytes = Uint8Array;
+    let failed = 0;
+    for (const [name, row, block, want] of cases) {
+      const pairs = Pairs.decode(Pairs.encode(block).bytes);
+      const expected = new Uint8Array(Pairs.encode(want).bytes);
+      packed(row, pairs);
+      let decoded = 0;
+      let written = 0;
+      let inside = 0;
+      TableNumber.parts = (held: string) => {
+        decoded += 1;
+        inside += 1;
+        try {
+          return Reflect.apply(parts, TableNumber, [held]);
+        } finally {
+          inside -= 1;
+        }
+      };
+      const counted = (made: unknown): void => {
+        const length: unknown = Reflect.get(Object(made), "byteLength");
+        if (inside === 0 && typeof length === "number") written += length;
+      };
+      Reflect.set(
+        globalThis,
+        "Uint8Array",
+        new Proxy(bytes, {
+          construct(target, args, newTarget) {
+            const made = Reflect.construct(target, args, newTarget);
+            counted(made);
+            return made;
+          },
+        }),
+      );
+      Uint8Array.prototype.slice = function (this: Uint8Array, ...args: [number?, number?]) {
+        const made = Reflect.apply(slice, this, args);
+        counted(made);
+        return made;
+      };
+      let got: Uint8Array;
+      try {
+        got = new bytes(packed(Object.freeze({ ...row }), pairs));
+      } finally {
+        TableNumber.parts = parts;
+        Reflect.set(globalThis, "Uint8Array", bytes);
+        Uint8Array.prototype.slice = slice;
+      }
+      const named = Object.values(row).flat().length;
+      const same = got.length === expected.length && got.every((byte, at) => byte === expected[at]);
+      const red = !same || decoded > named || written > 2 * expected.length;
+      if (red) failed += 1;
+      print(
+        `growth: ${red ? "RED deployment" : "deployment"} a hosted read's refs of a row whose pairs hold ${name}: ${same ? "the bytes its refs pack to" : "other bytes than its refs pack to"}, ids decoded ${decoded} of the ${named} it names (at most one each), bytes written ${written} for ${expected.length} answered (at most twice); replay: sweep packed`,
+      );
+    }
+    return { failed };
+  }
+
   /** docs/spec/mutations/replay.yaml, Deployment: a table no schema names, which its first insert
    * creates, holds what the application wrote though the component names a table alike, and its ids
    * name it alone; the component's holds nothing of it. */
@@ -4873,6 +4995,7 @@ export class Growth {
       reds += (await Growth.unnamed(print)).failed;
       reds += (await Growth.placed(print)).failed;
       reds += (await Growth.handed(print)).failed;
+      reds += Growth.packed(print).failed;
     }
     if (kinds.length === KINDS.length && axes.length === AXES.length) {
       const units = await Growth.units(report);
