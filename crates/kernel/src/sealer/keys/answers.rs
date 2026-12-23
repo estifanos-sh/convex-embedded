@@ -116,9 +116,7 @@ impl Keys {
                     against: audience.ring.answered,
                 };
             }
-            if self.roots.get(&rooting.root) == Some(name) {
-                self.roots.remove(&rooting.root);
-            }
+            self.roots.release(&rooting.root, name);
             self.unkept.logs.retain(|(root, _)| *root != rooting.root);
             self.unkept.wraps.retain(|wrap| wrap.root != rooting.root);
             let (gone, resending): (Vec<_>, Vec<_>) = std::mem::take(&mut self.resending)

@@ -14,6 +14,7 @@ mod rekeys;
 mod relinks;
 mod removals;
 mod roots;
+mod rows;
 mod seals;
 mod senders;
 mod tips;
@@ -1292,7 +1293,7 @@ pub(crate) struct Keys {
     /// docs/spec/sync/keys.yaml, Ordered
     settled: BTreeMap<Settled, Owed>,
     /// docs/spec/sync/sealer.yaml, Holdings
-    roots: BTreeMap<Digest, (String, String)>,
+    roots: rows::Rows,
     /// docs/spec/sync/sealer.yaml, Holdings
     waiting: BTreeMap<Digest, BTreeSet<(String, String)>>,
     /// docs/spec/sync/keys.yaml, Generation
@@ -1741,7 +1742,7 @@ impl Keys {
             unanchored: BTreeSet::new(),
             owed: owed::Ledger::default(),
             settled: BTreeMap::new(),
-            roots: BTreeMap::new(),
+            roots: rows::Rows::default(),
             waiting: BTreeMap::new(),
             membership: BTreeMap::new(),
             behind: BTreeSet::new(),

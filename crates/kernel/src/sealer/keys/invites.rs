@@ -807,7 +807,7 @@ impl Keys {
         if let Some(join) = self.entering.remove(token) {
             // docs/spec/sync/sealer.yaml, Asked
             if let Some(escrow) = &join.escrow {
-                self.audiences.touch(&escrow.name);
+                self.rejoined(&escrow.root);
             }
             self.unkept.unjoined.push(token.to_owned());
         }
@@ -822,6 +822,13 @@ impl Keys {
             self.unkept.unlinked.push(key.1);
             self.links.remove(&key);
             self.seats.touch(&key.0);
+        }
+    }
+
+    /// docs/spec/sync/sealer.yaml, Asked
+    fn rejoined(&mut self, root: &Digest) {
+        for name in self.roots.holding(root) {
+            self.audiences.touch(name);
         }
     }
 
@@ -936,6 +943,7 @@ impl Keys {
         let Some(entering) = self.entering.get_mut(token) else {
             return false;
         };
+        let was = entering.escrow.as_ref().map(|held| held.root);
         let (moved, wrap) = match entering.escrow.take() {
             Some(held) => (
                 held.root != root || held.admitted != admitted || escrow.is_some(),
@@ -964,6 +972,11 @@ impl Keys {
         if audience.found == Found::Asked {
             audience.found = Found::Rooted(root);
             self.roots.insert(root, name);
+        }
+        if was != Some(root) {
+            for root in was.into_iter().chain([root]) {
+                self.rejoined(&root);
+            }
         }
         moved
     }
