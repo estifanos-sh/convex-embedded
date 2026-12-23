@@ -874,7 +874,7 @@ impl Deployment {
         &mut self,
         (index, tie): (u32, Tie),
         (records, pairs): (&[Pushed], &[(String, Pair)]),
-        (judge, handler, seed, push): Judges<'_>,
+        (judge, handler, seed, push, ranked): Judges<'_>,
         more: &mut dyn FnMut(i64, &Value) -> Value,
     ) -> Out<Called> {
         self.taken = None;
@@ -947,7 +947,7 @@ impl Deployment {
                 continue;
             }
             logged = true;
-            let rank = None;
+            let rank = ranked(*counter);
             let pushed = push(*counter);
             let newest = self.newest.entry(index).or_default();
             *newest = (*newest).max(*counter);
@@ -1229,6 +1229,7 @@ pub(super) type Judges<'a> = (
     &'a dyn Fn(i64) -> Ran,
     &'a dyn Fn(i64) -> u64,
     &'a dyn Fn(i64) -> i64,
+    &'a dyn Fn(i64) -> Option<Rank>,
 );
 
 /// One record's ops folded at its rank (`component/chunked/fold.ts`, `#rank`), admitted first

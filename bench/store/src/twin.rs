@@ -181,6 +181,8 @@ struct Kept {
     fate: Fate,
     /// A refusal the model does not apply it past, none where it applies.
     excused: Option<Excused>,
+    /// docs/spec/sync/peers.yaml, Ranked
+    rank: Option<sequence::chunk::rank::Rank>,
 }
 
 /// A record's refusal the model does not apply (docs/spec/fields/log.yaml, Unlanded).
@@ -1083,6 +1085,9 @@ impl<'a> System<'a> {
             field
                 .room_ranked(&[counter], (principal, rank))
                 .map_err(held)?;
+            if let Some(kept) = device.records.last_mut() {
+                kept.rank = Some(sequence::chunk::rank::Rank::room(principal, rank));
+            }
             device.persist()
         })();
         probe.add(device.store.as_ref());
@@ -1265,6 +1270,7 @@ impl<'a> System<'a> {
             folded: None,
             fate: Fate::Unsent,
             excused: None,
+            rank: None,
         });
         self.say(format!("d{} #{counter} {}", d + 1, intent.words));
         if judge == Judge::Refused {
@@ -1753,6 +1759,13 @@ impl<'a> System<'a> {
             .map(|kept| (kept.counter, kept.push))
             .collect();
         let push = |counter: i64| pushes.get(&counter).copied().unwrap_or(counter + SKEW);
+        let records = &device.records;
+        let ranked = |counter: i64| {
+            records
+                .binary_search_by_key(&counter, |kept| kept.counter)
+                .ok()
+                .and_then(|at| records.get(at)?.rank)
+        };
         let (tokens, count) = (&mut self.tokens, &mut self.renamed);
         let mut more: BTreeMap<i64, Intent> = BTreeMap::new();
         let mut draw = |counter: i64, expected: &Value| {
@@ -1779,9 +1792,12 @@ impl<'a> System<'a> {
         let sent = (call.records.as_slice(), call.pairs.as_slice());
         self.markers
             .retain(|marker| !call.forget.contains(&marker.id));
-        let Called::Ran(mut verdicts) =
-            self.deployment
-                .push(whom, sent, (&judge, &handler, &seed, &push), &mut draw)?
+        let Called::Ran(mut verdicts) = self.deployment.push(
+            whom,
+            sent,
+            (&judge, &handler, &seed, &push, &ranked),
+            &mut draw,
+        )?
         else {
             return Ok(Flight::Rekeyed);
         };
@@ -1801,7 +1817,12 @@ impl<'a> System<'a> {
         if lost {
             verdicts = self
                 .deployment
-                .push(whom, sent, (&judge, &handler, &seed, &push), &mut draw)?
+                .push(
+                    whom,
+                    sent,
+                    (&judge, &handler, &seed, &push, &ranked),
+                    &mut draw,
+                )?
                 .ran()?;
         }
         let taken = self.deployment.taken.take();
