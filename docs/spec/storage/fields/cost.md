@@ -38,6 +38,13 @@ value the read returns and no other form of it, and drops it once an operation m
 field leaves the store, a transaction rolls back or the partition moves: no size bound and no
 eviction.
 
+## Replica
+
+The field replica record, one an identity, is read from the store once a version: a job reads it
+where the last commit left it, that commit's own writes folded in, so a turn's reads of the writer,
+its front and what it reclaimed read nothing more. A transaction that rolls back drops what it read,
+and a commit the device did not make leaves it to be read again.
+
 ## Reopen
 
 A read of a field reads its row and reopens nothing. A write, feed or answer of a field no fold holds
