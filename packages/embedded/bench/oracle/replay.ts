@@ -10,6 +10,7 @@
  * order, {@link Replay.labels} a `jot` then plain `label`s of its row, each counted by the
  * transport functions they cross (`Registry.crossings`) and held to plain Convex's rows.
  */
+import { patchValueToJson } from "convex-js/value";
 import { ConvexError, convexToJson, type Value } from "convex/values";
 
 import { Addressed } from "../../src/component/chunked/addressed";
@@ -3148,6 +3149,7 @@ export class Replay {
           `the device's nested query and mutation, whose limits then whose limit throws, ended ${threw.join()}, where Convex throws the first and rejects the second`,
         );
       await this.#ticked();
+      await this.#patched();
       let read = 0;
       let touched = 0;
       const options = {
@@ -3282,6 +3284,89 @@ export class Replay {
         this.#red(
           "refused",
           `the device's calls${waiting ? " behind a nested call" : ""} took ${JSON.stringify(Object.fromEntries(wrong))}, where Convex, reading each field's own by name as the call is made, takes ${JSON.stringify(own)}`,
+        );
+    }
+  }
+
+  /** docs/spec/runtime/shim.yaml, Spelled: the device's patch ends as convex-js's
+   * `patchValueToJson` does on the same value, after as many of its reads. */
+  async #patched(): Promise<void> {
+    const thrower = (read: () => number) => ({
+      get x(): never {
+        read();
+        throw new Error("first");
+      },
+    });
+    const patches: ((read: () => number) => Record<string, unknown>)[] = [
+      (read) => ({ a: thrower(read), "z\u00e9": undefined }),
+      (read) => ({ b: thrower(read), $a: undefined }),
+      () => ({ $b: undefined, $a: 1 }),
+      (read) => ({
+        made: new Map(),
+        get gone() {
+          return read() === 1 ? undefined : "back";
+        },
+      }),
+      (read) => ({
+        get a() {
+          if (read() === 1) return new Map();
+          throw new Error("second read");
+        },
+        "z\u00e9": undefined,
+      }),
+      (read) => {
+        const patch = { made: new Map(), gone: undefined };
+        return Object.defineProperty(patch, "toJSON", {
+          value(this: unknown): never {
+            read();
+            throw new Error(this === patch ? "hidden toJSON" : "another receiver");
+          },
+        });
+      },
+      (read) => {
+        const patch = {
+          get a() {
+            Object.defineProperty(patch, "later", {
+              configurable: true,
+              enumerable: true,
+              get(): never {
+                read();
+                throw new Error("added getter");
+              },
+            });
+            return new Map();
+          },
+          "z\u00e9": undefined,
+        };
+        return patch;
+      },
+      (read) => ({
+        toJSON() {
+          read();
+          return "own words";
+        },
+        gone: undefined,
+      }),
+    ];
+    for (const patch of patches) {
+      let reads = 0;
+      const read = () => (reads += 1);
+      let plain = "answered";
+      try {
+        patchValueToJson(patch(read));
+      } catch (error) {
+        plain = String(error);
+      }
+      const expect = JSON.stringify([plain, reads]);
+      reads = 0;
+      const said = await new Called()
+        .run(async (ctx) => await Called.surface(ctx).db.patch("notes", "id", patch(read)))
+        .then(() => "answered", String);
+      const got = JSON.stringify([said, reads]);
+      if (got !== expect)
+        this.#red(
+          "refused",
+          `the device's patch ended ${got}, its throw and reads, where convex-js's ends ${expect}`,
         );
     }
   }

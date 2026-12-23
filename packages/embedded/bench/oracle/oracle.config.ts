@@ -19,14 +19,16 @@ export default defineConfig({
       find: `@estifanos-sh/convex-embedded/${exported}`,
       replacement: source(path),
     })).concat(
-      // convex-js's own builders, which its exports leave out (`bench/oracle/builders.ts`).
-      ["index_range", "filter"].map((builder) => ({
-        find: `convex-js/${builder}`,
+      // convex-js's own builders (`bench/oracle/builders.ts`) and patch encoder
+      // (`bench/oracle/replay.ts`), which its exports leave out.
+      [
+        ["index_range", "server/impl/index_range_builder_impl"],
+        ["filter", "server/impl/filter_builder_impl"],
+        ["value", "values/value"],
+      ].map(([name, path]) => ({
+        find: `convex-js/${name}`,
         replacement: fileURLToPath(
-          new URL(
-            `../../node_modules/convex/dist/esm/server/impl/${builder}_builder_impl.js`,
-            import.meta.url,
-          ),
+          new URL(`../../node_modules/convex/dist/esm/${path}.js`, import.meta.url),
         ),
       })),
       {

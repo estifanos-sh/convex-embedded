@@ -1,6 +1,6 @@
 import type { PaginationOptions } from "convex/server";
 import { convexToJson, type JSONValue, jsonToConvex, type Value } from "convex/values";
-import { fieldRefusal, Value as Values } from "../../client/value";
+import { Value as Values } from "../../client/value";
 import { unbase64Buffer } from "../../lib/base64";
 import { commitTsPlaceholder } from "../../lib/commit";
 import { hostedError, inadmissible } from "../../lib/error";
@@ -24,8 +24,12 @@ const KEYS = Object.keys;
 const LISTED = Array.isArray;
 const PROTOTYPE = Object.getPrototypeOf;
 const SET = Reflect.set;
+const DEFINE = Reflect.defineProperty;
+const HAS = Object.hasOwn;
+const DELETE = Reflect.deleteProperty;
 const APPLY = Reflect.apply;
 const VIEW = DataView;
+const REMOVED = false;
 const INT64 = DataView.prototype.getBigInt64;
 const FLOAT64 = DataView.prototype.getFloat64;
 
@@ -79,20 +83,31 @@ export function present(key: string, value: unknown): Record<string, JSONValue> 
 export function patched(value: unknown, refused: Refused = "plain"): Patched {
   const fields = Values.plain(value);
   if (fields === undefined || LISTED(value)) return { value: captured(value, refused), unset: [] };
-  const defined: Record<string, unknown> = {};
+  const taken: Record<string, unknown> = {};
   const unset: string[] = [];
   const entries = ENTRIES(fields);
   for (let at = 0; at < entries.length; at += 1) {
     const entry = entries[at];
     if (entry === undefined) continue;
     if (entry[1] === undefined) unset[unset.length] = entry[0];
-    else Values.put(defined, entry[0], entry[1]);
+    Values.put(taken, entry[0], entry[1] === undefined ? REMOVED : entry[1]);
   }
-  for (let at = 0; at < unset.length; at += 1) {
-    const key = unset[at];
-    if (key !== undefined) named(key, refused);
-  }
-  return { value: captured(defined, refused), unset };
+  const echoed = (): unknown => {
+    const own = fields["toJSON"];
+    return typeof own === "function" ? APPLY(own, fields, [""]) : fields;
+  };
+  if (HAS(taken, "toJSON")) {
+    const first = taken["toJSON"];
+    DEFINE(taken, "toJSON", {
+      get: () => {
+        DEFINE(taken, "toJSON", { get: () => echoed });
+        return first;
+      },
+    });
+  } else DEFINE(taken, "toJSON", { value: echoed });
+  const json = captured(taken, refused);
+  for (let at = 0; at < unset.length; at += 1) DELETE(Object(json), unset[at]);
+  return { value: json, unset };
 }
 
 /** {@link Serial} {@link Spelled} */
@@ -118,19 +133,6 @@ export function called(args: unknown): JSONValue {
 /** {@link Serial} */
 export function argued(args: unknown): Record<string, unknown> {
   return copied(argsOf(args), "dropped", "plain");
-}
-
-/** {@link Serial} {@link Document} */
-function named(key: string, refused: Refused): void {
-  if (key.length > LIMITS.fieldNameLength) {
-    const message = `Field name ${key} exceeds maximum field name length ${LIMITS.fieldNameLength}.`;
-    throw refused === "hosted" ? inadmissible("limitExceeded", message) : new Error(message);
-  }
-  const refusal = fieldRefusal(key);
-  if (refusal !== undefined)
-    throw refused === "hosted"
-      ? hostedError("EMBEDDED_INVALID_ARGUMENT", refusal)
-      : new Error(refusal);
 }
 
 /** {@link Document} */
