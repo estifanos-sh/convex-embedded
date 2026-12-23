@@ -1,0 +1,7 @@
+{
+  "side": "scale",
+  "harness": "core sealed handle",
+  "gate": "core sealed handle a member linked to a removed one opens each sealed file his late write leaves in the vault",
+  "owner": "sealed files (T-01a2a2f1-ae4a-7012-b8b9-b43f640e819a)",
+  "cause": "a member removed while offline seals a file and his write naming it lands, as the row holds only a storage id and no handle to check; no member opens the file, one whose device linked to his among them: a sealed file's vault is found from the records its uploader filed, and the deployment refused his (docs/spec/fields/sealed.yaml, Audience, File; docs/spec/sync/keys.yaml, Sender)"
+}

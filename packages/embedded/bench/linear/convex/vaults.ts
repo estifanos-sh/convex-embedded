@@ -1026,6 +1026,13 @@ export const rooted = replicated.mutation({
     ),
 });
 
+/** A secret of `vault` paid `pay`, the `ordered` check's first seal in a vault {@link rooted} rooted
+ * (docs/spec/sync/keys.yaml, Ordered). */
+export const entrust = replicated.mutation({
+  args: { vault: v.id("vaults"), pay: sealedPay },
+  handler: async (ctx, { vault, pay }) => await ctx.db.insert("secrets", { vault, n: 0, pay }),
+});
+
 /** {@link seat} once in `vault` by a nested call that throws, which its caller catches, then
  * `count` index ranges spent: a seat its push never carries (docs/spec/runtime/dispatch.yaml,
  * Foreseen; docs/spec/sync/keys.yaml, Borne). */
@@ -1534,7 +1541,25 @@ export const divulged = replicated.mutation({
     return null;
   },
 });
+/** {@link repay} by a nested call, writing nothing itself. */
+export const repayNested = replicated.mutation({
+  args: { secret: v.id("secrets"), vault: v.id("vaults"), run: v.string(), pay: sealedPay },
+  handler: async (ctx, args) => {
+    await ctx.runMutation(makeFunctionReference<"mutation">("vaults:repay"), args);
+    return null;
+  },
+});
 
+/** Moves `secret` into `vault`, its pay sealed again to `vault`'s members
+ * (docs/spec/sync/peers.yaml, Departed). */
+export const relocate = replicated.mutation({
+  args: { secret: v.id("secrets"), vault: v.id("vaults") },
+  handler: async (ctx, { secret, vault }) => {
+    await member(ctx, vault);
+    await ctx.db.patch("secrets", secret, { vault });
+    return null;
+  },
+});
 /** `count` secrets of `vault`, each paid the one sealed `pay`: the `moved` row's cost run, whose
  * sealed values all name one sender (docs/spec/sync/keys.yaml, Withheld). */
 export const stock = replicated.mutation({
@@ -1831,5 +1856,14 @@ export const forgiven = replicated.query({
         urls.push(null);
       }
     return urls;
+  },
+});
+
+/** The sealed file row `row` moved to `vault` (docs/spec/fields/sealed.yaml, Audience). */
+export const refile = replicated.mutation({
+  args: { row: v.id("sealedFiles"), vault: v.id("vaults") },
+  handler: async (ctx, { row, vault }) => {
+    await ctx.db.patch("sealedFiles", row, { vault });
+    return null;
   },
 });

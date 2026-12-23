@@ -46,6 +46,7 @@ pub(super) mod forged;
 pub(super) mod founded;
 pub(super) mod grown;
 pub(super) mod guessed;
+pub(super) mod handled;
 pub(super) mod kept;
 pub(super) mod keyed;
 pub(super) mod known;
@@ -695,6 +696,8 @@ struct World {
     peers: Vec<Peer>,
     /// Each link's far end, by the device and its own id for the link.
     links: BTreeMap<(usize, u32), (usize, u32)>,
+    /// The devices no dial reaches or leaves, as between two networks no relay joins.
+    apart: BTreeSet<usize>,
     /// The end of each link that dialed it.
     dialers: BTreeSet<(usize, u32)>,
     next: u32,
@@ -751,6 +754,7 @@ impl World {
             socket,
             peers: Vec::new(),
             links: BTreeMap::new(),
+            apart: BTreeSet::new(),
             dialers: BTreeSet::new(),
             next: 1,
             dials: 0,
@@ -979,7 +983,8 @@ impl World {
         let keys: Vec<(Option<[u8; 32]>, bool)> = self
             .peers
             .iter()
-            .map(|peer| (peer.key, peer.endpoint))
+            .enumerate()
+            .map(|(at, peer)| (peer.key, peer.endpoint && !self.apart.contains(&at)))
             .collect();
         let renewed = self
             .peers
@@ -1311,7 +1316,7 @@ impl World {
                             .position(|(held, open)| *open && *held == Some(key))
                     });
                     match (reached, peer.key) {
-                        (Some(other), Some(mine)) if other != at => {
+                        (Some(other), Some(mine)) if other != at && !self.apart.contains(&at) => {
                             let (near, theirs) = (self.next, self.next + 1);
                             self.next += 2;
                             self.links.insert((at, near), (other, theirs));

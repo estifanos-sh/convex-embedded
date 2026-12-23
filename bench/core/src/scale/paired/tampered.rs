@@ -464,7 +464,7 @@ fn own(world: &mut World, vault: &Vault, files: &[Value]) -> Result<bool, String
         0,
     );
     let before = heard(world);
-    filed(world, 1, vault, 4.0)?;
+    filed(world, 1, &vault, 4.0)?;
     world.settle()?;
     swap(world, 1, vault, 3)?;
     world.settle()?;

@@ -277,6 +277,7 @@ const MEASURES: &[(&str, Measure)] = &[
     ("audiences", paired::audiences::run),
     ("borne", paired::borne::run),
     ("ordered", paired::ordered::run),
+    ("handled", paired::handled::run),
     ("authored", paired::authored::run),
     ("tampered", paired::tampered::run),
     ("reseated", paired::reseated::run),

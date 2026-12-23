@@ -30,6 +30,7 @@ fn opened(pack: &str, program: &str, dir: &Path) -> Result<World, String> {
         socket: Socket::open(program)?,
         peers: Vec::new(),
         links: BTreeMap::new(),
+        apart: BTreeSet::new(),
         dialers: BTreeSet::new(),
         next: 1,
         dials: 0,

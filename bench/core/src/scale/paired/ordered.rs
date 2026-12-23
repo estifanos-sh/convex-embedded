@@ -407,8 +407,8 @@ pub(super) fn stored(world: &mut World, at: usize) -> Result<Value, String> {
     )?))
 }
 
-/// Device `at` stores a file and names it in row `n` of the vault's sealed files.
-pub(super) fn filed(world: &mut World, at: usize, vault: &Vault, n: f64) -> Result<(), String> {
+/// Device `at` stores a file and names it in row `n` of the vault's sealed files: the row.
+pub(super) fn filed(world: &mut World, at: usize, vault: &Vault, n: f64) -> Result<Value, String> {
     let file = stored(world, at)?;
     world.call(
         at,
@@ -419,8 +419,7 @@ pub(super) fn filed(world: &mut World, at: usize, vault: &Vault, n: f64) -> Resu
             ("n", Value::Float64(n)),
             ("file", file),
         ]),
-    )?;
-    Ok(())
+    )
 }
 
 /// Bob, offline, names a sealed file, drawing his record, and Alice removes him before he
@@ -715,6 +714,136 @@ fn alike(pack: &str, program: &str, dir: &Path, filed: Filed) -> Result<(bool, S
     Ok((heard == other && heard.queued == 0, bound))
 }
 
+/// Alice roots a vault online, its `Key` landing, then offline seals a secret to it under a record
+/// her store loses with an emptying before its append goes out: the deployment refuses the push
+/// `moved`, once, and her device keeps the write as a rejected revision whose sealed pay still
+/// opens, sent no more after a relaunch (docs/spec/sync/keys.yaml, Ordered; docs/spec/storage/outbox.md, Seals).
+/// Each of its five facts is a gate of its own, named as `run` prints it.
+fn unsealed(
+    pack: &str,
+    program: &str,
+    dir: &Path,
+) -> Result<[(&'static str, bool, String); 5], String> {
+    let mut world = booted(pack, program, dir, &[])?;
+    let rooted = object(&[
+        ("seats", Value::Float64(1.0)),
+        ("count", Value::Float64(0.0)),
+    ]);
+    let vault = world.call(0, CallKind::Mutation, "vaults:rooted", &rooted)?;
+    world.settle()?;
+    world.network(0, false)?;
+    let secret = world.call(
+        0,
+        CallKind::Mutation,
+        "vaults:entrust",
+        &object(&[("vault", vault), ("pay", pay("alice", 4.0))]),
+    )?;
+    let frames = heard(&mut world, 0, |world| {
+        world.relaunched(0, true, &mut |mut driven| {
+            driven.unlaid()?;
+            driven.relaunch_between(true, &|_| Ok(()))?;
+            Ok(driven)
+        })?;
+        world.settle()
+    })?;
+    let sent = frames
+        .iter()
+        .filter(|frame| {
+            serde_json::from_str::<serde_json::Value>(frame).is_ok_and(|frame| {
+                frame["udfPath"] == "embedded:push"
+                    && frame["args"][0]["request"]["record"]["n"].as_str() == Some("vaults:entrust")
+            })
+        })
+        .count();
+    let refused = world
+        .socket
+        .rejected()?
+        .into_iter()
+        .find(|record| record["path"].as_str() == Some("vaults:entrust"));
+    let again = heard(&mut world, 0, |world| {
+        world.restart_between(0, true, &|_| Ok(()))?;
+        world.settle()
+    })?;
+    let resent = again.iter().any(|frame| frame.contains("vaults:entrust"));
+    let history = world.call(
+        0,
+        CallKind::Query,
+        "vaults:history",
+        &object(&[("secret", secret)]),
+    )?;
+    let kept = match history.get("page") {
+        Some(Value::Array(revisions)) => revisions.first().cloned(),
+        _ => None,
+    };
+    let code = kept.as_ref().and_then(super::oracle::rejected);
+    let opened = kept
+        .as_ref()
+        .and_then(|revision| revision.get("value"))
+        .and_then(|value| value.get("pay"))
+        .and_then(|pay| pay.get("salary"))
+        == Some(&Value::Float64(4.0));
+    let reason = refused
+        .as_ref()
+        .and_then(|record| record["reason"].as_str().map(str::to_owned));
+    Ok([
+        ("its push is sent once", sent == 1, format!("sent {sent}")),
+        (
+            "the deployment refuses it moved",
+            reason.as_deref() == Some("moved"),
+            format!("refused {reason:?}"),
+        ),
+        (
+            "its device keeps it a rejected revision",
+            code.as_deref() == Some("EMBEDDED_REJECTED"),
+            format!("kept {code:?}"),
+        ),
+        (
+            "a relaunch sends it no more",
+            !resent,
+            format!("resent {resent}"),
+        ),
+        (
+            "its kept sealed pay opens",
+            opened,
+            format!("pay opens {opened}"),
+        ),
+    ])
+}
+
+/// Prints each of the emptied row's gates; whether all held.
+fn unsealed_gates(pack: &str, program: &str, dir: &Path) -> bool {
+    let mut pass = true;
+    let row = "a write sealed under a record its store lost to an emptying:";
+    let played = apart(dir, "unsealed", |dir| unsealed(pack, program, dir));
+    let facts = played.unwrap_or_else(|error| {
+        [
+            "its push is sent once",
+            "the deployment refuses it moved",
+            "its device keeps it a rejected revision",
+            "a relaunch sends it no more",
+            "its kept sealed pay opens",
+        ]
+        .map(|fact| (fact, false, error.clone()))
+    });
+    for (fact, held, bound) in facts {
+        pass &= held;
+        let at = u64::from(!held);
+        println!(
+            "{}",
+            gate(
+                ITEM,
+                &format!("{row} {fact}"),
+                "writes",
+                (1, 1),
+                (at, at),
+                &bound,
+                held
+            )
+        );
+    }
+    pass
+}
+
 /// Plays `scenario` in a directory of its own under `dir`, removed after.
 pub(super) fn apart<T>(
     dir: &Path,
@@ -886,6 +1015,7 @@ pub(in super::super) fn run(args: &[String]) -> ExitCode {
             held
         )
     );
+    pass &= unsealed_gates(pack, program, &dir);
     if pass {
         ExitCode::SUCCESS
     } else {
