@@ -2215,7 +2215,7 @@ export class Replay {
 
   /** docs/spec/fields/lineage.yaml, Filed: a record's claimed inserts read one `mints` range a
    * run of consecutive counters under one table and prefix (`lean/Embedded/Mints.lean`,
-   * `runs_exact`, `runs_read_total`), so a record of 20 inserts at consecutive counters reads
+   * `runs_exact`; `lean/Embedded/Insert.lean`, `one_candidate`), so a record of 20 inserts at consecutive counters reads
    * one, one of 20 a counter apart reads 20, and one claiming a filed id at the end of its run is
    * refused. */
   async minting(): Promise<Failure | undefined> {

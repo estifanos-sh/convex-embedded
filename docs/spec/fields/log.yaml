@@ -137,8 +137,9 @@ Render:
 Snapshot:
   rule: >-
     A pure record's push reads nothing another transaction writes concurrently, so it conflicts with no push and no settle on any document of the component; a mixed record's push settles its row inline (Hold). It reads and writes its writer's own admission, receipt and render of each field it writes in its transaction, which only that writer's calls write, one at a time
-    (sync/push.yaml, Serial), reads there too each minted id it looks up by one point read of its
-    `mints` row, which is never rewritten and so conflicts with nothing (sync/push.yaml, Chained),
+    (sync/push.yaml, Serial), reads there too each minted id it looks up by one index read of its
+    `mints` block, which is never rewritten, so the read conflicts only with a block filed with its
+    last counter in the span the read covered (sync/push.yaml, Chained),
     and reads everything else of the component on its stale
     snapshot, a query outside its read set (mutations/commit/timestamps.yaml, Snapshot): the
     state's stamp and epoch, the writer's dictionary entry, an id's lineage, the field's control and seed, and the settled state and own
@@ -158,8 +159,9 @@ Snapshot:
     (`crates/database/src/transaction.rs`, `clone_for_snapshot_query`) but may pick an older one
     (runtime/meta.yaml, Stale), so whatever the record names that the snapshot lacks (a row of its
     writer, a logged row its frontier names, a seed or epoch the device already holds), the push
-    reads in its transaction: log rows, receipts and mints are never rewritten, so a point read of
-    one conflicts with nothing. A stamp or epoch that moved past what the record names rolls the
+    reads in its transaction: log rows, receipts and mints blocks are never rewritten, so a point
+    read of a log row or receipt conflicts with nothing, and a mints block's read only with a block
+    filed with its last counter in the span the read covered (sync/push.yaml, Chained). A stamp or epoch that moved past what the record names rolls the
     call back whole before its handler, for its device to send again after the reset
     (sync/reset.md), but for the state's first stamp, whose epoch continues the state before it
     (sync/reset.md, Adopted).

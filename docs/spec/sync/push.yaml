@@ -61,9 +61,12 @@ Chained:
   rule: >-
     A record may name ids its device minted in an earlier record not yet answered, as a Convex
     client's next mutation may use the id its last one returned. The push resolves each such id
-    through its `mints` row, which the earlier call's insert wrote, since that call committed
-    before it began (Serial): a point read in its transaction of a row never rewritten, so the
-    lookup conflicts with nothing and races no retirement (fields/log.yaml, Snapshot). The device names the id it
+    through its `mints` block, which the earlier call's insert wrote, since that call committed
+    before it began (Serial): an index read in its transaction of blocks never rewritten, which
+    races no retirement. Its read set is the block keys from the id to the block it finds, or to 31
+    past the id where it finds none, so a block another transaction files with its last counter in
+    that span conflicts with it, and its retry may conflict again (fields/log.yaml, Snapshot;
+    fields/lineage.yaml, Filed). The device names the id it
     minted, which answers as itself for the store's life (storage/ids.md, Replayed), and the push
     spells the hosted ids it resolved back as those minted ids wherever it hashes an image
     (Answered). Where the record that minted it was refused, the id names no row: an argument

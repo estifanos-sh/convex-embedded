@@ -95,19 +95,26 @@ Inline:
 
 Filed:
   rule: >-
-    An insert of a minted id files one `mints` row, its table, prefix and counter beside the hosted
-    id it took, so a minted id an argument, a value or a field names finds its hosted row by one
-    point read, and files the row's lineage, the
-    `insertions` row that is the one way back from its hosted id, only where a collaborative value
-    may name the row: a table some replicated table's collaborative field types `v.id` of, which
-    the device and the deployment each derive from the schema alike. Any other row's lineage is
-    read off the row (Inline), and a replicated insert into it writes beside its row only its `mints`
-    row. A record's inserts read one `mints` range a run of consecutive counters they claim under one
-    table and prefix, which holds only their own keys, so a row it finds names another row and the
-    record is refused, as one point read a key would decide (`lean/Embedded/Mints.lean`,
-    `runs_exact`, `runs_read_total`). Within the call that inserted it, and
-    in a call that binds its minted id from an argument, the call's pairs name it by that id, as
-    the device that minted it does while the row is filed under it.
+    A record files the minted ids it inserts in `mints` documents, each a block of at most 32
+    consecutive counters it claims under one table and prefix, keyed by the block's last counter
+    and holding the hosted id each counter took, so a minted id an argument, a value or a field
+    names finds its hosted row by one index read, the first block whose last counter lies from its
+    counter to 31 past it. 32 is the layout's block, never a limit on a record: a longer run is
+    filed as the next block, so a lookup reads one block of about 1.2 KB and `n` inserts at
+    consecutive counters write ⌈n/32⌉ documents beside their rows. A record's run claims its
+    counters with one read, the first block whose last counter lies from the run's first counter to
+    31 past its last, and refuses the record only where that block starts at or before the run's
+    last counter; a block starting past it, another writer's under a shared prefix, is read and
+    charged but no overlap. So a run reads at most one block, and none for a writer minting upward
+    (`lean/Embedded/Insert.lean`, `check_next`, `one_candidate`, `next_above`, `blocks_file`). A
+    block is written once, by the transaction that files its counters, and never rewritten, so no
+    two pushes write one. The insert files the row's
+    lineage, the `insertions` row that is the one way back from its hosted id, only where a
+    collaborative value may name the row: a table some replicated table's collaborative field types
+    `v.id` of, which the device and the deployment each derive from the schema alike. Any other
+    row's lineage is read off the row (Inline). Within the call that inserted it, and in a call
+    that binds its minted id from an argument, the call's pairs name it by that id, as the device
+    that minted it does while the row is filed under it.
     Whether a collaborative field of any replicated table types an id of a table is read from each
     replicated table's declared validator, so no table's runtime is built for the answer.
   from: [Row, Carried, principles.Convex, principles.Cost]
@@ -145,7 +152,7 @@ Shared:
     and its rows hold; the run answers the pairs it learned (the rows it inserted, read or looked up
     either way) beyond those it was handed, a row a device insert took by the record's inserts and
     its answer's hosted ids alone (mutations/replay.yaml, Inserts), so a run's answer carries what
-    it learned. A record's lookup reads one index range and one `mints` row for each minted id it
+    it learned. A record's lookup reads one index range and one `mints` block for each minted id it
     looks up, as the device counts them (runtime/limits/transactions.yaml, Started). A pair
     Behind fabricated (storage/ids.md, Behind) goes to the run too, so a handler writing the id it
     was handed stores the device's bytes.

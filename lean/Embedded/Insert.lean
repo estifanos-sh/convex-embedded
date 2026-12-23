@@ -40,14 +40,24 @@ back empty.
 - **Forwarded receipts and amends** (admission.yaml, Twice and Amended) keep their reads: they are
   filed outside the writer's push, and the edit slice deletes what files them.
 - **Mints** (`docs/spec/sync/push.yaml, Chained`; `docs/spec/fields/lineage.yaml, Filed`;
-  `docs/spec/sync/retention.yaml, Lineage`). One `mints` document a maximal run of consecutive
-  counters a record claims under one table and prefix, keyed by its first counter, in place of
-  one a claim. The index read `counter ≤ hi`, descending, first (`last`) decides a run's
-  overlap exactly as the per-key reads (`check_exact`), filing keeps the runs apart
-  (`file_apart`), and a lookup of any minted id reads the id its run took (`lookup_exact`) or
-  none (`lookup_none`). `Embedded.Mints` shows a high-water counter cannot replace the read; this
-  keeps the read.
-- **Cost** (`Cost`). With every skip taken, a pure push of `n` inserts in `r` runs makes `4 + r`
+  `docs/spec/sync/retention.yaml, Lineage`). A maximal run of consecutive counters a record claims
+  under one table and prefix is filed as documents of at most `block` (32) ids, each keyed by its
+  last counter, in place of one a claim. The block is the layout's, never a limit: a longer run is
+  filed as the next document (`blocks`, `blocks_within`). The index read `last ≥ lo ∧ last ≤ hi +
+  31`, ascending, first (`nextIn`), bounded by the block's width, decides a run's overlap exactly
+  as the per-key reads: the run overlaps exactly when the block it finds starts at or before `hi`
+  (`check_next`). It may find a block starting past `hi`, another writer's under a shared prefix
+  (E5's gap, the example), which is read and charged but no overlap, so each run reads at most one
+  document (`one_candidate`), and a run past every run its writer filed reads none
+  (`next_above`). Its read set is the keys from `lo` to the block it finds, or to `hi + 31`. Filing
+  a free run's blocks keeps the runs apart and every counter it claimed reads the id it took
+  (`blocks_file`), a run of 33 is two documents and both edges of the split read their own ids
+  (the examples), and a lookup of a counter no run holds reads none (`lookup_last_none`). Keyed by
+  the first counter instead (`last`, `check_exact`, `lookup_exact`), the claim's read returns the
+  writer's previous run, a document every push would read. `Embedded.Mints` shows a high-water
+  counter cannot replace the read; this keeps the read.
+- **Cost** (`Cost`). With every skip taken, a pure push of `n` inserts in `r` mints documents
+  (one a run of at most 32) makes `4 + r`
   ranges, reads `3 + r` documents and writes `2 + n + r` (`gated_cost`), against `9 + r`,
   `4 + n` and `2 + 2n` today (`today`, measured on main 4ccd464d): five ranges, `n - r` writes and
   `n + 1 - r` reads fewer (`saved`).
@@ -589,6 +599,319 @@ theorem lookup_none (rs : List Run) (k : Nat)
     simp only
     have : ¬k < b.lo + b.ids.length := fun l => this ⟨bl, l⟩
     simp [this]
+
+/-! ## Mints keyed by their last counter, in blocks of 32 -/
+
+/-- One past a run's last counter. -/
+def ends (r : Run) : Nat := r.lo + r.ids.length
+
+/-- The index read `by_table_and_prefix_and_last`, `last ≥ x`, ascending, first: the run whose last
+counter is the least at or past `x`. -/
+def next (x : Nat) : List Run → Option Run
+  | [] => none
+  | r :: rs =>
+    match next x rs with
+    | none => if x < ends r then some r else none
+    | some b => if x < ends r ∧ ends r < ends b then some r else some b
+
+theorem next_mem (x : Nat) (rs : List Run) (b : Run) (h : next x rs = some b) :
+    b ∈ rs ∧ x < ends b := by
+  induction rs generalizing b with
+  | nil => simp [next] at h
+  | cons r rs ih =>
+    simp only [next] at h
+    cases e : next x rs with
+    | none =>
+      rw [e] at h
+      by_cases l : x < ends r
+      · simp only [l, ite_true, Option.some.injEq] at h
+        subst h
+        exact ⟨List.mem_cons_self .., l⟩
+      · simp [l] at h
+    | some c =>
+      rw [e] at h
+      obtain ⟨cm, cl⟩ := ih c e
+      by_cases l : x < ends r ∧ ends r < ends c
+      · simp only [l, and_self, ite_true, Option.some.injEq] at h
+        subst h
+        exact ⟨List.mem_cons_self .., l.1⟩
+      · simp only [l, ite_false, Option.some.injEq] at h
+        subst h
+        exact ⟨List.mem_cons_of_mem _ cm, cl⟩
+
+theorem next_min (x : Nat) (rs : List Run) (r : Run) (m : r ∈ rs) (l : x < ends r) :
+    ∃ b, next x rs = some b ∧ ends b ≤ ends r := by
+  induction rs with
+  | nil => simp at m
+  | cons s rs ih =>
+    simp only [next]
+    simp only [List.mem_cons] at m
+    cases e : next x rs with
+    | none =>
+      rcases m with rfl | m
+      · exact ⟨r, by simp [l], Nat.le_refl _⟩
+      · obtain ⟨b, hb, _⟩ := ih m
+        rw [e] at hb
+        cases hb
+    | some c =>
+      by_cases g : x < ends s ∧ ends s < ends c
+      · refine ⟨s, by simp [g], ?_⟩
+        rcases m with rfl | m
+        · exact Nat.le_refl _
+        · obtain ⟨b, hb, hl⟩ := ih m
+          rw [e] at hb
+          cases hb
+          omega
+      · refine ⟨c, by simp [g], ?_⟩
+        rcases m with rfl | m
+        · have := (next_mem x rs c e).2
+          omega
+        · obtain ⟨b, hb, hl⟩ := ih m
+          rw [e] at hb
+          cases hb
+          exact hl
+
+/-- The ids a mints document holds at most: a block of the layout, never a limit on a record. -/
+def block : Nat := 32
+
+/-- Runs of at most `block` ids, as the layout files them. -/
+def Blocked (rs : List Run) : Prop := ∀ r ∈ rs, r.ids.length ≤ block
+
+/-- The index read `last ≥ x ∧ last < y`, ascending, first: the run of least last counter in
+`[x, y)`. Its read set is the keys from `x` to the run it finds, or to `y` where it finds none. -/
+def nextIn (x y : Nat) (rs : List Run) : Option Run :=
+  match next x rs with
+  | some b => if ends b ≤ y then some b else none
+  | none => none
+
+theorem nextIn_mem (x y : Nat) (rs : List Run) (b : Run) (h : nextIn x y rs = some b) :
+    b ∈ rs ∧ x < ends b ∧ ends b ≤ y := by
+  unfold nextIn at h
+  cases e : next x rs with
+  | none => rw [e] at h; cases h
+  | some c =>
+    rw [e] at h
+    by_cases l : ends c ≤ y
+    · simp only [l, ite_true, Option.some.injEq] at h
+      subst h
+      exact ⟨(next_mem x rs c e).1, (next_mem x rs c e).2, l⟩
+    · simp [l] at h
+
+theorem nextIn_min (x y : Nat) (rs : List Run) (r : Run) (m : r ∈ rs) (l : x < ends r)
+    (u : ends r ≤ y) : ∃ b, nextIn x y rs = some b ∧ ends b ≤ ends r := by
+  obtain ⟨b, hb, le⟩ := next_min x rs r m l
+  exact ⟨b, by simp [nextIn, hb, show ends b ≤ y by omega], le⟩
+
+/-- One read a run, so at most one document a run, whatever it finds. -/
+theorem one_candidate (x y : Nat) (rs : List Run) : (nextIn x y rs).toList.length ≤ 1 := by
+  cases nextIn x y rs <;> simp
+
+/-- A writer mints its counters upward, so a run past every run it filed reads no document. -/
+theorem next_above (rs : List Run) (lo y : Nat) (h : ∀ r ∈ rs, ends r ≤ lo) :
+    nextIn lo y rs = none := by
+  cases e : nextIn lo y rs with
+  | none => rfl
+  | some b =>
+    obtain ⟨bm, bl, -⟩ := nextIn_mem lo y rs b e
+    have := h b bm
+    omega
+
+/-- Keyed by the last counter and bounded by the block, the one read decides a run's claim as the
+per-key reads do: the run overlaps a filed run exactly when the read finds one starting at or
+before its last counter. A run it finds starting past that is read, but no overlap. -/
+theorem check_next (rs : List Run) (ha : Apart rs) (hf : Filled rs) (hb : Blocked rs)
+    (lo hi : Nat) :
+    (∃ r ∈ rs, Overlaps r lo hi) ↔ ∃ b, nextIn lo (hi + block) rs = some b ∧ b.lo ≤ hi := by
+  constructor
+  · rintro ⟨r, m, rl, rh⟩
+    have := hb r m
+    obtain ⟨b, hb', le⟩ := nextIn_min lo (hi + block) rs r m (by unfold ends; omega)
+      (by unfold ends; omega)
+    refine ⟨b, hb', ?_⟩
+    have bm := (nextIn_mem _ _ rs b hb').1
+    by_cases e : b = r
+    · subst e
+      exact rl
+    · have := hf b bm
+      unfold ends at le
+      rcases ha b bm r m e with s | s <;> omega
+  · rintro ⟨b, hb', h⟩
+    obtain ⟨bm, bl, -⟩ := nextIn_mem _ _ rs b hb'
+    exact ⟨b, bm, h, bl⟩
+
+/-- A minted id's hosted row: the run the bounded read finds, if it holds the counter. -/
+def lookupLast (rs : List Run) (k : Nat) : Option Nat :=
+  match nextIn k (k + block) rs with
+  | some b => if b.lo ≤ k then b.ids[k - b.lo]? else none
+  | none => none
+
+theorem lookup_last_exact (rs : List Run) (ha : Apart rs) (hf : Filled rs) (hb : Blocked rs)
+    (r : Run) (m : r ∈ rs) (k : Nat) (lk : r.lo ≤ k) (hk : k < ends r) :
+    lookupLast rs k = r.ids[k - r.lo]? := by
+  have := hb r m
+  obtain ⟨b, hb', le⟩ := nextIn_min k (k + block) rs r m hk (by unfold ends at hk ⊢; omega)
+  obtain ⟨bm, bl, -⟩ := nextIn_mem _ _ rs b hb'
+  have e : b = r := by
+    apply Classical.byContradiction
+    intro ne
+    have := hf b bm
+    unfold ends at le bl hk
+    rcases ha b bm r m ne with s | s <;> omega
+  subst e
+  simp [lookupLast, hb', lk]
+
+theorem lookup_last_none (rs : List Run) (k : Nat)
+    (h : ∀ r ∈ rs, ¬(r.lo ≤ k ∧ k < ends r)) : lookupLast rs k = none := by
+  unfold lookupLast
+  cases e : nextIn k (k + block) rs with
+  | none => rfl
+  | some b =>
+    obtain ⟨bm, bl, -⟩ := nextIn_mem _ _ rs b e
+    have := h b bm
+    simp only
+    have : ¬b.lo ≤ k := fun l => this ⟨l, bl⟩
+    simp [this]
+
+/-- E5's gap: copy A filed `P:1`, and copy B claims `P:0` and `P:2`. B's read at 0 finds A's block,
+a document charged, which starts past 0, so no overlap; its read at 2 finds none; B files both. -/
+example :
+    nextIn 0 (0 + block) [⟨1, [7]⟩] = some ⟨1, [7]⟩ ∧ ¬(1 ≤ 0) ∧
+      nextIn 2 (2 + block) [⟨1, [7]⟩] = none := by
+  decide
+
+/-- At most `fuel` documents of a run's ids in blocks of `block`, each keyed by its last counter. -/
+def blocksOf : Nat → Nat → List Nat → List Run
+  | 0, _, _ => []
+  | fuel + 1, lo, ids =>
+    if ids = [] then [] else ⟨lo, ids.take block⟩ :: blocksOf fuel (lo + block) (ids.drop block)
+
+/-- A run's documents: a block takes at least one id, so its length is fuel enough. -/
+def blocks (lo : Nat) (ids : List Nat) : List Run := blocksOf ids.length lo ids
+
+theorem blocks_within (fuel lo : Nat) (ids : List Nat) :
+    ∀ d ∈ blocksOf fuel lo ids, lo ≤ d.lo ∧ ends d ≤ lo + ids.length ∧ 0 < d.ids.length ∧
+      d.ids.length ≤ block := by
+  induction fuel generalizing lo ids with
+  | zero => simp [blocksOf]
+  | succ f ih =>
+    intro d m
+    simp only [blocksOf] at m
+    split at m
+    · simp at m
+    · rename_i h
+      have : 0 < ids.length := List.length_pos_iff.mpr h
+      simp only [List.mem_cons] at m
+      rcases m with rfl | m
+      · simp only [ends, List.length_take, block]
+        omega
+      · obtain ⟨l, e, p, b⟩ := ih (lo + block) (ids.drop block) d m
+        simp only [List.length_drop] at e
+        simp only [block, ends] at l e p ⊢
+        exact ⟨by omega, by omega, p, b⟩
+
+theorem blocks_apart (fuel lo : Nat) (ids : List Nat) : Apart (blocksOf fuel lo ids) := by
+  induction fuel generalizing lo ids with
+  | zero => intro a am; simp [blocksOf] at am
+  | succ f ih =>
+    simp only [blocksOf]
+    split
+    · intro a am; simp at am
+    · have within := blocks_within f (lo + block) (ids.drop block)
+      intro a am b bm ne
+      simp only [List.mem_cons] at am bm
+      rcases am with rfl | am <;> rcases bm with rfl | bm
+      · exact absurd rfl ne
+      · left
+        have := (within b bm).1
+        simp only [List.length_take, block] at this ⊢
+        omega
+      · right
+        have := (within a am).1
+        simp only [List.length_take, block] at this ⊢
+        omega
+      · exact ih (lo + block) (ids.drop block) a am b bm ne
+
+/-- Each counter of the run reads, from its block, the id the run took. -/
+theorem blocks_get (fuel lo : Nat) (ids : List Nat) (hf : ids.length ≤ fuel) (c : Nat)
+    (l : lo ≤ c) (h : c < lo + ids.length) :
+    ∃ d ∈ blocksOf fuel lo ids, d.lo ≤ c ∧ c < ends d ∧ d.ids[c - d.lo]? = ids[c - lo]? := by
+  induction fuel generalizing lo ids with
+  | zero => omega
+  | succ f ih =>
+    simp only [blocksOf]
+    split
+    · rename_i e
+      subst e
+      simp only [List.length_nil] at h
+      omega
+    · rename_i ne
+      have : 0 < ids.length := List.length_pos_iff.mpr ne
+      by_cases s : c < lo + block
+      · refine ⟨⟨lo, ids.take block⟩, List.mem_cons_self .., l, ?_, ?_⟩
+        · simp only [ends, List.length_take]
+          omega
+        · simp only [List.getElem?_take]
+          simp [show c - lo < block by omega]
+      · obtain ⟨d, m, dl, dh, dg⟩ :=
+          ih (lo + block) (ids.drop block) (by simp only [List.length_drop, block] at s ⊢; omega)
+            (by omega) (by simp only [List.length_drop]; omega)
+        refine ⟨d, List.mem_cons_of_mem _ m, dl, dh, ?_⟩
+        rw [dg, List.getElem?_drop]
+        congr 1
+        omega
+
+/-- A record's run, its claim found no overlap, filed in blocks keeps the runs apart, and every
+counter it claimed reads the id it took through the one ascending read. -/
+theorem blocks_file (rs : List Run) (ha : Apart rs) (hf : Filled rs) (hb : Blocked rs) (lo : Nat)
+    (ids : List Nat) (free : ∀ s ∈ rs, ¬Overlaps s lo (lo + ids.length - 1)) (hn : 0 < ids.length) :
+    Apart (blocks lo ids ++ rs) ∧ Filled (blocks lo ids ++ rs) ∧ Blocked (blocks lo ids ++ rs) ∧
+      ∀ c, lo ≤ c → c < lo + ids.length → lookupLast (blocks lo ids ++ rs) c = ids[c - lo]? := by
+  have within := blocks_within ids.length lo ids
+  have sep : ∀ d ∈ blocks lo ids, ∀ s ∈ rs,
+      d.lo + d.ids.length ≤ s.lo ∨ s.lo + s.ids.length ≤ d.lo := by
+    intro d dm s sm
+    have := free s sm
+    obtain ⟨dl, de, -, -⟩ := within d dm
+    unfold Overlaps at this
+    unfold ends at de
+    omega
+  have apart : Apart (blocks lo ids ++ rs) := by
+    intro a am b bm ne
+    simp only [List.mem_append] at am bm
+    rcases am with am | am <;> rcases bm with bm | bm
+    · exact blocks_apart ids.length lo ids a am b bm ne
+    · exact sep a am b bm
+    · rcases sep b bm a am with s | s <;> omega
+    · exact ha a am b bm ne
+  have filled : Filled (blocks lo ids ++ rs) := by
+    intro s m
+    simp only [List.mem_append] at m
+    rcases m with m | m
+    · exact (within s m).2.2.1
+    · exact hf s m
+  have blocked : Blocked (blocks lo ids ++ rs) := by
+    intro s m
+    simp only [List.mem_append] at m
+    rcases m with m | m
+    · exact (within s m).2.2.2
+    · exact hb s m
+  refine ⟨apart, filled, blocked, ?_⟩
+  intro c l h
+  obtain ⟨d, dm, dl, dh, dg⟩ := blocks_get ids.length lo ids (Nat.le_refl _) c l h
+  rw [lookup_last_exact _ apart filled blocked d (List.mem_append_left _ dm) c dl dh, dg]
+
+/-- A run of 33 is two documents, of 32 ids and of one. -/
+example : (blocks 100 (List.range 33)).map (fun d => (d.lo, d.ids.length)) = [(100, 32), (132, 1)] := by
+  decide
+
+/-- Both edges of that split read their own ids, and the counters past it none. -/
+example :
+    lookupLast (blocks 100 (List.range' 500 33)) 131 = some 531 ∧
+      lookupLast (blocks 100 (List.range' 500 33)) 132 = some 532 ∧
+      lookupLast (blocks 100 (List.range' 500 33)) 100 = some 500 ∧
+      lookupLast (blocks 100 (List.range' 500 33)) 133 = none ∧
+      lookupLast (blocks 100 (List.range' 500 33)) 99 = none := by
+  decide
 
 /-! ## Cost of one pure push -/
 

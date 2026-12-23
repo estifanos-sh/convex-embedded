@@ -2,12 +2,13 @@
 # A minted id's one hosted row, checked by its key
 
 The model of `docs/spec/fields/lineage.yaml, Filed` and `docs/spec/fields/ids.yaml, Prefix` for
-the deployment's `mints` table. A minted id is a table, its writer's prefix and a counter (`Key`).
-Its insert files one `mints` row beside the hosted id the insert took, which every later lookup
-reads (`lookup`, `Lineage.mint`'s `unique()`), so the table must hold at most one row a key
-(`Nodup`), and a row once filed stays for good (`docs/spec/sync/retention.yaml, Lineage`).
+the deployment's `mints` table, logically: a minted id is a table, its writer's prefix and a counter
+(`Key`), and its insert files one entry beside the hosted id the insert took, which every later
+lookup reads (`lookup`), so the table must hold at most one entry a key (`Nodup`), and an entry
+once filed stays for good (`docs/spec/sync/retention.yaml, Lineage`). The deployment stores the
+entries in blocks of 32 consecutive counters (`Embedded.Insert`, `blocks`).
 
-`Insertions.insert` reads the claimed key and refuses the claim when a row is there (`claim`).
+`Insertions.insert` reads the claimed key and refuses the claim when an entry is there (`claim`).
 
 - That read alone keeps one row a key (`claim_nodup`, `record_nodup`), whoever owns the prefix:
   an eight-byte prefix has no one owner across roots, and two writers admitted under one prefix
@@ -24,24 +25,20 @@ reads (`lookup`, `Lineage.mint`'s `unique()`), so the table must hold at most on
   it read before (`docs/spec/storage/ids.md, Behind` binds an id naming no row), and after both
   file, in either order, each id reads its own row (`cross_resolves`).
 
-A record's claims can be checked with one index range per maximal run of consecutive counters
-it claims under one table and prefix (`claimRuns`, `Tight`), in place of one point read a claim:
-`by_table_and_prefix_and_counter` orders a prefix's rows of one table by counter, so a run's range
-holds exactly its claimed keys.
+A record's claims can be checked by maximal runs of consecutive counters it claims under one
+table and prefix (`claimRuns`, `Tight`), in place of one check a claim: deciding each run at once
+decides exactly as the per-claim reads, to the same state, with the claims filed in the record's
+order (`runs_exact`, from `record_admits` and `record_files`). This is the logical semantics of a
+claim; what a run's read physically reads is the deployment's `mints` blocks, one index read a run
+finding at most one block, which may be another writer's starting past the run under a shared
+prefix and so read but no overlap (`Embedded.Insert`, `check_next`, `one_candidate`).
 
-- Ranges covering every claim decide exactly as the per-claim reads, to the same state, with the
-  claims filed in the record's order (`runs_exact`, from `record_admits` and `record_files`).
-- A range reads only claimed keys (`runs_read_claimed`), so a concurrent commit of a key the
-  record leaves unclaimed is no conflict of it, and at most one row a claim (`runs_read_le`):
-  sparse claims take a range each, however far apart (`sparse_tight`). A record's runs, each
-  emitted once and no two holding one key (`Apart`), read at most one row a claim in all
-  (`runs_read_total`).
 - E5's first trace: copy B's moved record claims `P:0` and `P:2`, and copy A, rotated to another
-  writer under the same prefix, files `P:1` before B commits. B's ranges `[0,0]` and `[2,2]` hold
-  A's key in neither, where one span `[0,2]` holds it, and B files both (`copies_range_files`).
-  E5's third trace: a writer of another root under the same eight-byte prefix claims a filed key;
-  its range reads that row and refuses (`shared_range_refused`). Equal counters across tables: B's
-  `P:0` of another table than A's files (`copies_cross_table`).
+  writer under the same prefix, files `P:1` before B commits; B files both (`copies_range_files`,
+  and `Embedded.Insert`'s gap example for the block read). E5's third trace: a writer of another
+  root under the same eight-byte prefix claims a filed key and is refused
+  (`shared_range_refused`). Equal counters across tables: B's `P:0` of another table than A's
+  files (`copies_cross_table`).
 
 A high-water counter on the prefix owner's admission row, refusing a counter at or below the
 greatest claimed, cannot replace the read (`claimHigh`):
@@ -382,28 +379,9 @@ theorem runs_exact {o : Owner} {s : State} {rs : List Run} {xs : List Claim}
       obtain ⟨y, hy, hyk⟩ := List.mem_map.mp hm
       exact lookup_none (hls y hy) e (List.mem_filter.mp he).1 hyk.symm
 
-/-- A tight range reads only claimed keys: its read set, which a concurrent commit conflicts
-with, holds no key the record leaves unclaimed. -/
-theorem runs_read_claimed {s : State} {rs : List Run} {xs : List Claim} (ht : Tight rs xs) :
-    ∀ r ∈ rs, ∀ e ∈ r.rows s, e.1 ∈ xs.map (·.key) :=
-  fun r hr e he => ht r hr e.1 (List.mem_filter.mp he).2
-
-/-- A tight range reads at most one row a claim. -/
-theorem runs_read_le {s : State} {rs : List Run} {xs : List Claim} (hn : Nodup s)
-    (ht : Tight rs xs) {r : Run} (hr : r ∈ rs) : (r.rows s).length ≤ xs.length := by
-  have hnd : ((r.rows s).map (·.1)).Nodup :=
-    (List.filter_sublist.map _).nodup hn
-  have hsub : (r.rows s).map (·.1) ⊆ xs.map (·.key) := by
-    intro k hk
-    obtain ⟨e, he, rfl⟩ := List.mem_map.mp hk
-    exact runs_read_claimed ht r hr e he
-  have := hnd.length_le_of_subset hsub
-  simpa using this
-
 /-- E5's first trace: copy B's moved record claims `P:0` and `P:2` of table 1, and copy A, rotated
-to another writer under the same prefix, files `P:1` before B commits. B's ranges are `[0,0]` and
-`[2,2]`, which hold A's key in neither, so A's commit is no conflict of B's, and B files both;
-one span `[0,2]` holds it. -/
+to another writer under the same prefix, files `P:1` before B commits. B's runs `[0,0]` and `[2,2]`
+claim A's key in neither, and B files both; one span `[0,2]` would claim it. -/
 def copiedRanged : State := ⟨[(⟨1, 7, 1⟩, 21)], fun _ _ => true⟩
 
 def copiedRuns : List Run := [⟨1, 7, 0, 0⟩, ⟨1, 7, 2, 2⟩]
@@ -419,56 +397,6 @@ theorem copies_range_files :
   split
   · rfl
   · rename_i hn; exact absurd (by decide) hn
-
-/-- Sparse claims, `P:0` and `P:2^40`, take one range each, which holds its claimed key alone. -/
-theorem sparse_tight :
-    Tight [⟨1, 7, 0, 0⟩, ⟨1, 7, 2^40, 2^40⟩] [⟨⟨1, 7, 0⟩, 30⟩, ⟨⟨1, 7, 2^40⟩, 31⟩] := by
-  intro r hr k hk
-  obtain ⟨table, pre, counter⟩ := k
-  simp only [List.mem_cons, List.not_mem_nil, or_false] at hr
-  rcases hr with rfl | rfl <;>
-  · simp only [Run.holds, Bool.and_eq_true, decide_eq_true_eq] at hk
-    obtain ⟨⟨⟨h1, h2⟩, h3⟩, h4⟩ := hk
-    subst h1 h2
-    have : counter = _ := Nat.le_antisymm h4 h3
-    subst this
-    simp
-
-/-- Ranges no two of which hold one key: the runs of a record, each emitted once. -/
-def Apart (rs : List Run) : Prop := rs.Pairwise fun a b => ∀ k, a.holds k = true → b.holds k = false
-
-theorem rows_keys_nodup {s : State} (hn : Nodup s) (r : Run) : ((r.rows s).map (·.1)).Nodup :=
-  (List.filter_sublist.map _).nodup hn
-
-theorem runs_keys_nodup {s : State} (hn : Nodup s) :
-    ∀ {rs : List Run}, Apart rs → ((rs.flatMap (·.rows s)).map (·.1)).Nodup
-  | [], _ => by simp
-  | r :: rs, ha => by
-    unfold Apart at ha
-    rw [List.pairwise_cons] at ha
-    simp only [List.flatMap_cons, List.map_append]
-    rw [List.nodup_append]
-    refine ⟨rows_keys_nodup hn r, runs_keys_nodup hn ha.2, ?_⟩
-    intro a ha' b hb heq
-    subst heq
-    obtain ⟨e, he, rfl⟩ := List.mem_map.mp ha'
-    obtain ⟨f, hf, hfe⟩ := List.mem_map.mp hb
-    obtain ⟨q, hq, hfq⟩ := List.mem_flatMap.mp hf
-    have h1 := (List.mem_filter.mp he).2
-    have h2 := (List.mem_filter.mp hfq).2
-    rw [hfe] at h2
-    rw [ha.1 q hq e.1 h1] at h2
-    exact absurd h2 (by simp)
-
-/-- A record's tight runs, each emitted once, read at most one row a claim in all. -/
-theorem runs_read_total {s : State} {rs : List Run} {xs : List Claim} (hn : Nodup s)
-    (ht : Tight rs xs) (ha : Apart rs) : (rs.flatMap (·.rows s)).length ≤ xs.length := by
-  have hsub : (rs.flatMap (·.rows s)).map (·.1) ⊆ xs.map (·.key) := by
-    intro k hk
-    obtain ⟨e, he, rfl⟩ := List.mem_map.mp hk
-    obtain ⟨r, hr, her⟩ := List.mem_flatMap.mp he
-    exact runs_read_claimed ht r hr e her
-  simpa using (runs_keys_nodup hn ha).length_le_of_subset hsub
 
 /-- Equal counters across tables: copy A filed `P:0` of table 1, and copy B's moved record
 claims `P:0` of table 2, which names no row; its range misses A's row and it files. -/
