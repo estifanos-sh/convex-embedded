@@ -758,10 +758,12 @@ export class Replays {
     await capture.decides(digests);
     const changes = await capture.changes(digests);
     const same = Same.encode(digests.places);
+    let outweighed: string[] = [];
     if (rendering) {
       await this.#rendered(capture, verdicts, merged);
-      const hosted = await this.#folds(ctx, capture, unheld, carried);
-      if (held !== undefined && hosted.length > 0) held = { ...held, hosted };
+      const folds = await this.#folds(ctx, capture, unheld, carried);
+      outweighed = folds.outweighed;
+      if (held !== undefined && folds.hosted.length > 0) held = { ...held, hosted: folds.hosted };
     }
     const owing = capture.release().flatMap((each) => {
       // docs/spec/mutations/nested.yaml, Seated; docs/spec/fields/log.yaml, Inserted
@@ -770,11 +772,12 @@ export class Replays {
       );
       return own.length === 0 ? [] : [{ each, own }];
     });
-    const owed = owing.map(({ each: { table, id }, own }) => ({
+    const owed = owing.map(({ each: { table, id, bytes }, own }) => ({
       table,
       id,
       set: Object.fromEntries(own.filter(([, value]) => value !== undefined)),
       unset: own.flatMap(([name, value]) => (value === undefined ? [name] : [])),
+      bytes,
     }));
     await run.owe(
       owing.map(({ each }) => each),
@@ -799,9 +802,10 @@ export class Replays {
         const row = Object.fromEntries(
           Object.entries(left).filter(([name]) => name === EMBEDDED || kinds?.has(name) === true),
         );
-        return [{ table, rowId: id, row }];
+        return [{ table, rowId: id, row, bytes: DocumentSize.value(left) }];
       }),
       ...(refiled.length === 0 ? {} : { refiled }),
+      ...(outweighed.length === 0 ? {} : { outweighed }),
       owed,
       argued: [...argued].map(([argument, digest]) => ({ argument, digest })),
       files: run.files.claims,
@@ -842,12 +846,12 @@ export class Replays {
     capture: Recorder,
     unheld: readonly Entry[] = [],
     carried: readonly { table: string; rowId: string; name: string }[] = [],
-  ): Promise<HostedRow[]> {
-    const { renders, hosted } = await this.mutation.hold(ctx, capture, unheld);
+  ): Promise<{ hosted: HostedRow[]; outweighed: string[] }> {
+    const { renders, hosted, outweighed } = await this.mutation.hold(ctx, capture, unheld);
     await capture.render(renders);
     capture.leave(carried);
     await capture.unseat();
-    return hosted;
+    return { hosted, outweighed };
   }
 
   /** {@link Carried}, {@link Respelled}, {@link Removed}: what the handler left of a held field it

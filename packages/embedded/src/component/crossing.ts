@@ -10,14 +10,19 @@ import { Writer } from "../sequence/writer";
 import { ReplicaName } from "./replicaname";
 import type { Kind } from "../sequence/schema";
 import { equalValues } from "../sequence/values";
-import { Embedded } from "../schema/embedded";
+import { Embedded, type Written } from "../schema/embedded";
+import { DocumentSize } from "../lib/size";
+import { Patched } from "./chunked/patched";
 import { type Doc, type Id, type MutationCtx, type QueryCtx } from "./server";
 import { DENIED, Keyrings } from "./keyring";
 import { Secret } from "./sequenced/secret";
 import { Carrier, type Decision } from "./carrier";
 import { Pass } from "./pass";
-import { Heads } from "./chunked/heads";
+import { Heads, type Owes } from "./chunked/heads";
 import { Folder } from "./chunked/fold";
+import { ConvexStore } from "./chunked/store";
+import type { Usage } from "../lib/limit";
+import { Meter } from "./meter";
 import type { Prepared } from "./chunked/push";
 import { Unpushed } from "./chunked/unpushed";
 import { Controls } from "./sequenced/controls";
@@ -107,7 +112,7 @@ import type {
 import type { Audience, Rooted } from "../../../../docs/spec/fields/sealed.yaml";
 import type { Sealed } from "../../../../docs/spec/sync/reclaim.yaml";
 import type { Reasked } from "../../../../docs/spec/fields/feeds.yaml";
-import type { Line } from "../../../../docs/spec/runtime/limits/transactions.yaml";
+import type { Line, Ranged } from "../../../../docs/spec/runtime/limits/transactions.yaml";
 
 const loggedAnswerValidator = () =>
   v.object({
@@ -883,7 +888,7 @@ export class Cross {
   /** {@link SettledLaw}, {@link Hold} */
   async #flush(
     pending: Unflushed | undefined,
-  ): Promise<Awaited<ReturnType<Heads["log"]>> | undefined> {
+  ): Promise<Partial<Awaited<ReturnType<Heads["log"]>>> | undefined> {
     const { ctx } = this;
     if (this.#admitted.kind === "unread") return undefined;
     const logging = this.#spent.now();
@@ -931,22 +936,25 @@ export class Cross {
       for (const { principal, table, row } of record.admits ?? [])
         await new Keyrings(ctx).admit(ctx, principal, table, row);
     }
+    if (pending !== undefined && answered !== undefined) await this.#settled(pending, answered);
+    if (this.#born.size > 0) await this.#birth();
+    const owed = pending === undefined ? {} : this.#owed(pending.ran);
     const folded =
       this.#heads === undefined
-        ? undefined
+        ? { owed }
         : await this.#heads
             .log(
               admissions,
               pending === undefined || pending.ran.push.rendering
                 ? undefined
                 : (pending.ran.push.woken ?? []),
+              owed,
             )
             .catch(Cross.#limited);
     await admissions.file();
     await admissions.close();
     this.#spent.add("log", logging);
-    if (pending !== undefined && answered !== undefined) await this.#settled(pending, answered);
-    if (folded !== undefined)
+    if ("landed" in folded)
       for (const landed of Paged.decode(folded.landed)) this.#landed.push(landed);
     return folded;
   }
@@ -965,6 +973,51 @@ export class Cross {
       kind: "judged",
       judgment: { kind: "refused", error: Runs.limited(reason) },
     });
+  }
+
+  /** {@link Ranged} */
+  #owed(ran: Ran): Partial<Usage> {
+    const rows = this.#owing(ran);
+    this.#heads?.owe(rows);
+    let owed: Partial<Usage> = {};
+    for (const [, , { bytes = 0, added }] of rows.entries())
+      owed = Meter.plus(owed, { bytesWritten: bytes + added, documentsWritten: 1 });
+    return owed;
+  }
+
+  /** {@link Ranged} */
+  #owing(ran: Ran): Rows<Owes> {
+    const gone = new Rows<true>();
+    for (const { table, rowId } of ran.held?.gone ?? []) gone.set(table, rowId, true);
+    const rows = new Rows<Owes>();
+    for (const { table, rowId, ...owed } of Paged.decode(ran.owing ?? []))
+      if (!gone.has(table, rowId)) rows.set(table, rowId, { ...owed, added: 0, values: new Map() });
+    const at = (table: string, rowId: string): Owes => {
+      const born = this.#bornRows.get(table, rowId);
+      const row = this.#snapped.get(table, rowId)?.row;
+      const owes: Owes = rows.get(table, rowId) ?? {
+        ...(this.#heads?.holds(table, rowId) === true
+          ? {}
+          : { bytes: born?.bytes ?? DocumentSize.value(row ?? {}) }),
+        added: 0,
+        values: new Map(),
+      };
+      rows.set(table, rowId, owes);
+      return owes;
+    };
+    for (const { table, rowId, field, value } of this.#rendered) {
+      if (gone.has(table, rowId)) continue;
+      const owes = at(table, rowId);
+      if (value === undefined) continue;
+      if (this.#heads?.holds(table, rowId, field) === true) owes.values.set(field, value);
+      else owes.added += Patched.bytes(field, value);
+    }
+    const units = new Rows<Written[]>();
+    for (const unit of this.#room.written)
+      if (!gone.has(unit.table, unit.rowId)) units.group(unit.table, unit.rowId, unit);
+    for (const [table, rowId, written] of units.entries())
+      at(table, rowId).added += this.#room.adds(table, rowId, written);
+    return rows;
   }
 
   async #settled(
@@ -1222,7 +1275,6 @@ export class Cross {
       new Pass(this.ctx),
       [...this.#dropped.entries()].map(([, , row]) => row),
     );
-    if (this.#born.size > 0) await this.#birth();
     const landed = [...this.#bare.values(), ...this.#landed];
     const caps =
       this.args.caps === true &&
@@ -1232,12 +1284,18 @@ export class Cross {
             : await this.#admitted.admissions.secret()
           ).caps.slice().buffer
         : undefined;
+    const bound = await this.#filed();
+    await Folder.retire(
+      new ConvexStore(this.ctx),
+      pending?.ran.outweighed ?? [],
+      folded?.owed ?? {},
+    );
     return {
       answers: this.#answers,
       ...(landed.length === 0 ? {} : { chunks: Paged.encode(landed) }),
       ...(caps === undefined ? {} : { caps }),
       contexts: pending === undefined ? 0 : 1 + pending.ran.contexts,
-      bound: await this.#filed(),
+      bound,
       segments: Object.entries(this.#spent.wire.spent).map(([name, ms]) => ({ name, ms })),
       final: {
         owes: pending !== undefined,

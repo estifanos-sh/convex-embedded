@@ -21,7 +21,16 @@ import { internal } from "./_generated/api";
 import { REFERENCE, UnitRow } from "./unitrow";
 import type { Taken } from "./chunked/fold";
 import type { MutationCtx } from "./server";
-import { heldFields, type Unit, type Written } from "../schema/embedded";
+import {
+  EMBEDDED,
+  Embedded,
+  heldFields,
+  type Placement,
+  type Unit,
+  type Written,
+} from "../schema/embedded";
+import { DocumentSize } from "../lib/size";
+import type { Ranged } from "../../../../docs/spec/runtime/limits/transactions.yaml";
 import type {
   Departed,
   Moved,
@@ -161,6 +170,17 @@ export class Room {
   /** {@link Ranked} */
   get written(): Written[] {
     return [...this.#units.entries()].map(([, , , written]) => written);
+  }
+
+  /** {@link Ranged} */
+  adds(table: string, rowId: string, written: readonly Placement[]): number {
+    const { units = [], placed } = this.#held.get(table, rowId) ?? {};
+    const size = (embedded: Embedded) => DocumentSize.value({ [EMBEDDED]: embedded.value });
+    const held = Embedded.decode({}).housed(
+      units.length === 0 ? undefined : Embedded.encode(units),
+      placed,
+    );
+    return Math.max(0, size(held.placing(written)) - size(held));
   }
 
   /** {@link Ranked} */

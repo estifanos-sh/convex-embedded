@@ -80,6 +80,11 @@ export class Patched {
     return largest;
   }
 
+  /** {@link Hold} */
+  static bytes(this: void, name: string, value: Value): number {
+    return Patched.#key(name) + DocumentSize.value(value);
+  }
+
   static #key(this: void, name: string): number {
     const size = new DocumentSize();
     size.key(name);

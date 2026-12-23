@@ -55,7 +55,8 @@ export class Draft extends ConvexReads implements Store {
   readonly #changes = new Map<string, Change>();
   readonly #flips: Flip[] = [];
   #minted = 0;
-  #documents = 0;
+  /** docs/spec/runtime/limits/transactions.yaml, Ranged */
+  readonly #charged = new Map<string, number>();
   #bytes = 0;
 
   constructor(ctx: QueryCtx, rowIds?: ReadonlyMap<string, string>, spent?: Partial<Usage>) {
@@ -63,7 +64,7 @@ export class Draft extends ConvexReads implements Store {
   }
 
   get written(): { documents: number; bytes: number } {
-    return { documents: this.#documents, bytes: this.#bytes };
+    return { documents: this.#charged.size, bytes: this.#bytes };
   }
 
   get commit(): CommitTsPlaceholder {
@@ -114,8 +115,8 @@ export class Draft extends ConvexReads implements Store {
   insert<T extends Chunked>(table: T, value: Fields<T>): Promise<Id<T>> {
     const id = `draft${this.#minted++}`;
     if (!Draft.#id(table, id)) throw new EmbeddedInvariantError("chunked: a draft id refused");
-    this.#put(table, id, { ...value, _id: id, _creationTime: 0 });
     this.#changes.set(id, { kind: "insert", table });
+    this.#put(table, id, { ...value, _id: id, _creationTime: 0 });
     return Promise.resolve(id);
   }
 
@@ -146,8 +147,9 @@ export class Draft extends ConvexReads implements Store {
 
   delete<T extends Chunked>(table: T, id: Id<T>): Promise<void> {
     this.#written.set(id, { table, doc: null });
-    this.#documents += 1;
-    if (this.#changes.get(id)?.kind === "insert") this.#changes.delete(id);
+    const minted = this.#changes.get(id)?.kind === "insert";
+    this.#charge(id, minted ? undefined : 0);
+    if (minted) this.#changes.delete(id);
     else this.#changes.set(id, { kind: "delete", table });
     return Promise.resolve();
   }
@@ -189,8 +191,18 @@ export class Draft extends ConvexReads implements Store {
 
   #put(table: Chunked, id: string, doc: Record<string, unknown>): void {
     this.#written.set(id, { table, doc });
-    this.#documents += 1;
-    this.#bytes += DocumentSize.measure(doc, LIMITS.longestId);
+    const minted = this.#changes.get(id)?.kind === "insert";
+    this.#charge(
+      id,
+      DocumentSize.measure(minted ? { ...doc, _id: undefined } : doc, LIMITS.longestId),
+    );
+  }
+
+  /** docs/spec/runtime/limits/transactions.yaml, Ranged */
+  #charge(id: string, bytes: number | undefined): void {
+    this.#bytes += (bytes ?? 0) - (this.#charged.get(id) ?? 0);
+    if (bytes === undefined) this.#charged.delete(id);
+    else this.#charged.set(id, bytes);
   }
 
   async #get<T extends Chunked>(table: T, id: Id<T>): Promise<Record<string, unknown> | null> {
@@ -457,7 +469,7 @@ export class Draft extends ConvexReads implements Store {
   /** docs/spec/runtime/limits/transactions.yaml, Ranged */
   override get held(): Partial<Usage> {
     return Meter.plus(super.held, {
-      documentsWritten: this.#documents,
+      documentsWritten: this.#charged.size,
       bytesWritten: this.#bytes,
     });
   }

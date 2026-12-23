@@ -49,6 +49,7 @@ import {
   type RecordAnswer,
   type Step,
   type Stepped,
+  type Submission,
   routedCrossing,
   steppedCrossing,
 } from "./batch";
@@ -332,8 +333,12 @@ export class Call {
     { pushed }: Crossed,
     ran: Stepped,
   ): Promise<Filed> {
-    const { owed: _, refiled: _refiled, ...filed } = ran;
-    const run = { kind: "ran" as const, ran: steppedCrossing.encode(filed) };
+    const { owed, refiled: _refiled, ...filed } = ran;
+    const owing = this.#owing(crossing, owed);
+    const run = {
+      kind: "ran" as const,
+      ran: steppedCrossing.encode({ ...filed, ...(owing.length === 0 ? {} : { owing }) }),
+    };
     const filing = { ...crossing, run };
     const size = sized + DocumentSize.value({ run }) - DocumentSize.value({});
     if (size > LIMITS.functionArgumentBytes)
@@ -345,6 +350,26 @@ export class Call {
         },
       });
     return { crossed: await this.#cross(filing), stepped: ran };
+  }
+
+  /** docs/spec/runtime/limits/transactions.yaml, Ranged */
+  #owing(crossing: CrossingArgs, owed: Stepped["owed"]): NonNullable<Submission["owing"]> {
+    const held = new Rows<ReadonlyMap<string, true>>();
+    for (const [table, rowId, names] of Call.#fielded(Paged.decode(crossing.places)).rows())
+      held.set(table, rowId, names);
+    return Paged.encode(
+      owed.map(({ table, id, set, unset, bytes }) => {
+        const fields = held.get(table, id);
+        const row = this.#rows.get(table, id);
+        if (fields === undefined || row === undefined || row === null)
+          return { table, rowId: id, bytes };
+        const due: GenericDocument = { ...row };
+        for (const name of unset) delete due[name];
+        for (const [name, value] of Object.entries(set)) if (value !== undefined) due[name] = value;
+        const { base, versions } = Folds.framed(due, fields.keys());
+        return { table, rowId: id, bytes: base, versions };
+      }),
+    );
   }
 
   /** {@link RefusedLaw}, {@link Untyped} */

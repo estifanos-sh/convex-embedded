@@ -119,7 +119,8 @@ export class Holder {
             kind,
             value: asked.value,
             entry: asked.entry,
-            restored: seated !== undefined,
+            restored:
+              seated !== undefined || (told.kind === "folded" && told.entered && !told.shown),
             framed,
           },
           told,

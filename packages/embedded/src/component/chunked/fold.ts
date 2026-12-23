@@ -5,6 +5,7 @@ import { EmbeddedInvariantError } from "../../lib/error";
 import type { Usage } from "../../lib/limit";
 import { LIMITS } from "../../lib/limits";
 import { DocumentSize } from "../../lib/size";
+import { Meter } from "../meter";
 import { Writer as Bytes } from "../../lib/writer";
 import type { Edited } from "../../sequence/chunk/fold";
 import type { Op } from "../../sequence/chunk/op";
@@ -172,6 +173,9 @@ interface Unclosed {
   readonly mapped: Mapped | undefined;
   readonly record: Filed | undefined;
 }
+
+/** {@link Ranged} */
+type Owes = { readonly bytesWritten: number; readonly documentsWritten: number };
 
 export class Folder {
   #flips = 0;
@@ -348,6 +352,40 @@ export class Folder {
     };
   }
 
+  /** {@link Floor} */
+  get outweighed(): boolean {
+    return this.#unclosed !== undefined;
+  }
+
+  /** {@link Floor}, {@link Ranged} */
+  static async leave(this: void, folders: readonly Folder[]): Promise<void> {
+    for (const folder of folders) {
+      const unclosed = folder.#unclosed;
+      if (unclosed === undefined) continue;
+      await folder.#close({ ...unclosed, record: undefined }, unclosed.mapped, false);
+      folder.#unclosed = undefined;
+    }
+  }
+
+  /** {@link Floor}, {@link Ranged} */
+  static async retire(
+    this: void,
+    store: Store,
+    fields: Iterable<string>,
+    owed: Partial<Usage>,
+  ): Promise<void> {
+    for (const field of new Set(fields)) {
+      const stored = await store.head(field);
+      if (stored?.mapped === undefined || stored.mapped.weight <= stored.weight) continue;
+      if ((await store.oldest(field, stored.cursor)) !== null) continue;
+      const { mapped, weight, version } = stored;
+      const { retired } = Folder.#left({ control: stored, patch: {}, mapped, record: undefined });
+      const room = await store.room(Meter.plus(owed, retired));
+      const left = await new Folder(store).#retire({ field, mapped, weight, version }, room, room);
+      if (left.retired) await store.patch("chunkHeads", stored._id, { mapped: left.mapped });
+    }
+  }
+
   /** {@link Floor}, {@link Ranged} */
   static async close(this: void, folders: readonly Folder[], owed: Partial<Usage>): Promise<void> {
     let { bytesWritten = 0, documentsWritten = 0 } = owed;
@@ -355,17 +393,20 @@ export class Folder {
       const unclosed = folder.#unclosed;
       if (unclosed === undefined) return [];
       const { retired, whole } = Folder.#left(unclosed);
-      bytesWritten += whole;
-      documentsWritten += unclosed.record === undefined ? 1 : 2;
+      bytesWritten += whole.bytesWritten;
+      documentsWritten += whole.documentsWritten;
       return [{ folder, unclosed, retired, whole }];
     });
     for (const { folder, unclosed, retired, whole } of waiting) {
-      bytesWritten -= whole;
-      documentsWritten -= unclosed.record === undefined ? 1 : 2;
-      const left = await folder.#retire(unclosed, {
-        bytesWritten: bytesWritten + retired,
-        documentsWritten: documentsWritten + 1,
-      });
+      bytesWritten -= whole.bytesWritten;
+      documentsWritten -= whole.documentsWritten;
+      const beside = { bytesWritten, documentsWritten };
+      const { field, mapped, patch } = unclosed;
+      const left = await folder.#retire(
+        { field: field.field, mapped, weight: patch.weight, version: patch.version },
+        await folder.store.room(Meter.plus(beside, whole)),
+        await folder.store.room(Meter.plus(beside, retired)),
+      );
       await folder.#close(unclosed, left.mapped, left.retired);
       folder.#unclosed = undefined;
     }
@@ -374,20 +415,28 @@ export class Folder {
   /** {@link Ranged} */
   static #left(
     this: void,
-    { control, patch, mapped, record }: Unclosed,
-  ): { readonly retired: number; readonly whole: number } {
+    {
+      control,
+      patch,
+      mapped,
+      record,
+    }: Pick<Unclosed, "control" | "mapped" | "record"> & { readonly patch: Patch<"chunkHeads"> },
+  ): { readonly retired: Owes; readonly whole: Owes } {
     const { weight = 0, least = 0, collected = 0 } = mapped ?? {};
     const head = { ...control, ...patch };
-    const retired = DocumentSize.measure(
-      { ...head, mapped: { weight, least, collected } },
-      LIMITS.longestId,
-    );
+    const retired = {
+      bytesWritten: DocumentSize.measure(
+        { ...head, mapped: { weight, least, collected } },
+        LIMITS.longestId,
+      ),
+      documentsWritten: 1,
+    };
     if (record === undefined) return { retired, whole: retired };
     const kept = control.kept ?? { weight: 0, oldest: 0 };
-    const whole =
+    const bytesWritten =
       DocumentSize.measure({ ...head, kept, mapped }, LIMITS.longestId) +
       DocumentSize.measure(record, LIMITS.longestId);
-    return { retired, whole: Math.max(retired, whole) };
+    return { retired, whole: { bytesWritten, documentsWritten: 2 } };
   }
 
   /** {@link Floor} */
@@ -405,17 +454,23 @@ export class Folder {
     else await this.store.patch("chunkHeads", stored._id, written);
   }
 
-  /** {@link Floor} */
+  /** {@link Floor}, {@link Ranged} */
   async #retire(
-    { field, mapped, patch: { weight, version } }: Unclosed,
-    owed: Partial<Usage>,
+    {
+      field,
+      mapped,
+      weight,
+      version,
+    }: { field: string; mapped: Mapped | undefined; weight: number; version: Version },
+    first: number,
+    room: number,
   ): Promise<{ mapped: Mapped | undefined; retired: boolean }> {
-    const room = await this.store.room(owed);
-    if (mapped === undefined || room === 0) return { mapped, retired: false };
+    if (mapped === undefined || mapped.weight <= weight || first < 1 || room < 2)
+      return { mapped, retired: false };
     const gone: Doc<"chunkMaps">[] = [];
     let left = mapped.weight;
     let next: number | undefined;
-    for await (const doc of this.store.retiring(field.field, mapped.least)) {
+    for await (const doc of this.store.retiring(field, mapped.least)) {
       if (left <= weight || doc.version === version.counter || gone.length === room - 1) {
         next = doc.inc;
         break;

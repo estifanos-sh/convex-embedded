@@ -10,7 +10,8 @@ import type { Admissions, Viewed } from "../sequenced/admissions";
 import type { HeldAnswer } from "../sequenced/answers";
 import { ensureKind, kindValidator } from "./kind";
 import { type Prepared, type Preparation, Push } from "./push";
-import { framedValidator } from "./patched";
+import { framedValidator, Patched } from "./patched";
+import type { Entered } from "./source";
 import { Stale } from "./stale";
 import { digest, versionValidator } from "./version";
 import {
@@ -37,6 +38,9 @@ import type {
 } from "../../../../../docs/spec/fields/log.yaml";
 import type { Cut, Versioned } from "../../../../../docs/spec/fields/merge.yaml";
 import type { Respelled } from "../../../../../docs/spec/fields/lineage.yaml";
+import type { Ranged } from "../../../../../docs/spec/runtime/limits/transactions.yaml";
+import type { Usage } from "../../lib/limit";
+import { Meter } from "../meter";
 
 type Held = Pick<Pushed, "counter" | "held">;
 
@@ -104,12 +108,21 @@ export const headsAnswerValidator = () =>
     entered: pagedValidator(enteredValidator()),
   });
 
+/** {@link Ranged} */
+export interface Owes {
+  bytes?: number;
+  versions?: number;
+  added: number;
+  readonly values: Map<string, Value>;
+}
+
 /** {@link Carried}, {@link Hold} */
 export class Heads {
   readonly #push: Push;
   readonly #rows = new Map<string, Place["row"]>();
   readonly #kinds = new Rows<Kind>();
   readonly #at = new Cells<string>();
+  readonly #placed = new Rows<{ name: string; kind: Kind; row: Place["row"] }[]>();
 
   constructor(
     ctx: MutationCtx,
@@ -123,6 +136,8 @@ export class Heads {
       this.#kinds.set(table, name, ensureKind(kind));
       this.#rows.set(field, row);
       this.#at.set(table, rowId, name, field);
+      if (row.gone !== true && !born.has(table, rowId))
+        this.#placed.group(table, rowId, { name, kind: ensureKind(kind), row });
     }
     this.#push = new Push(
       new Stale(ctx, this.#rows, this.#kinds, room),
@@ -214,21 +229,75 @@ export class Heads {
     return new Names(hosted).written(await this.#push.shown(field));
   }
 
+  holds(table: string, rowId: string, name?: string): boolean {
+    const placed = this.#placed.get(table, rowId);
+    return name === undefined
+      ? placed !== undefined
+      : placed?.some((each) => each.name === name) === true;
+  }
+
+  /** {@link Ranged} */
+  owe(rows: Rows<Owes>): void {
+    for (const [table, rowId, owes] of rows.entries())
+      for (const { name, row } of this.#placed.get(table, rowId) ?? []) {
+        const { framed } = row;
+        const value = owes.values.get(name);
+        owes.bytes ??= framed.base;
+        row.framed = {
+          ...framed,
+          base: owes.bytes + owes.added,
+          versions: owes.versions ?? framed.versions,
+          ...(value === undefined ? {} : { stored: Patched.bytes(name, value) }),
+          owed: true,
+        };
+      }
+  }
+
+  /** {@link Ranged} */
+  #rendered(entered: readonly Entered[]): Partial<Usage> {
+    const patched = new Patched();
+    const folds = new Cells<Entered>();
+    for (const each of entered) folds.set(each.table, each.rowId, each.name, each);
+    let owed: Partial<Usage> = {};
+    for (const [table, rowId, fields] of this.#placed.entries())
+      for (const { name, kind, row } of fields) {
+        const each = folds.get(table, rowId, name);
+        const shown = each?.value !== undefined;
+        owed = Meter.plus(
+          owed,
+          patched.add(
+            {
+              name,
+              kind,
+              value: row.value,
+              entry: each?.version ?? row.entry,
+              restored: each !== undefined && !shown,
+              framed: row.framed,
+            },
+            each === undefined ? { kind: "idle" } : { ...each, kind: "folded", shown },
+          ),
+        );
+      }
+    return owed;
+  }
+
   /** {@link Hold} */
   async log(
     admissions: Admissions,
     pure?: readonly Woke[],
-  ): Promise<Infer<ReturnType<typeof headsAnswerValidator>>> {
+    owed: Partial<Usage> = {},
+  ): Promise<Infer<ReturnType<typeof headsAnswerValidator>> & { owed: Partial<Usage> }> {
     const { landed, woken, entered } = await this.#push.log(
       admissions,
       this.call.identity,
-      {},
+      owed,
       pure,
     );
     return {
       landed: Paged.encode(landed),
       woken: Paged.encode(woken),
       entered: Paged.encode([...entered]),
+      owed: Meter.plus(owed, this.#rendered(entered)),
     };
   }
 

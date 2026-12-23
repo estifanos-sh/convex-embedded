@@ -314,7 +314,8 @@ Floor:
     more (`lean/Embedded/Rekeyed.lean`, `fold_reads`, `fold_least`); the folds after it delete
     what a room left, with no job of their own (`drain`), so the maps outweigh the field only by
     an excess those folds have yet to reach. A fold that deletes a map keeps no fold, deciding the
-    maps before its records, so no follow reaches past it and a follower below it is answered the
+    maps before its records, nor does one of a field a push's run wrote and its record did not hold,
+    whose maps the push deletes after all else it writes in the component, so no follow reaches past it and a follower below it is answered the
     field's chunks and the floor they carry. The oldest kept fold and the least kept map are each
     reached from a key the control holds, never as the first of an open range, which reads past
     every entry deleted before it. A fold that writes a map re-keys, so it keeps

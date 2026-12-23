@@ -17,7 +17,7 @@ import { Folds as Chunked } from "./folds";
 import { Rows } from "../../lib/rows";
 import { Head } from "./head";
 import { Judged } from "../sequenced/judged";
-import { type Admitted, Log, type Entry, type Logged as Admission } from "./log";
+import { Log, type Entry } from "./log";
 import { type Logged, Records, writerTie } from "./records";
 import { type Snap, Snapshot, spelled } from "./snapshot";
 import { FIRST, type Pair, type Version, digest } from "./version";
@@ -46,7 +46,7 @@ import { record as recordOf } from "../../lib/record";
 import { Unminted } from "../../server/unminted";
 import { Respelled as Names } from "../../server/respelled";
 import { Paged } from "../../server/paged";
-import type { Checked, Entered, Holds as Holding, Place, Source, Start } from "./source";
+import type { Checked, Entered, Booked, Holds as Holding, Place, Source, Start } from "./source";
 import type { Viewed as Admitting } from "../sequenced/admissions";
 import type { Stood } from "../stamp";
 import { Unpushed } from "./unpushed";
@@ -815,7 +815,7 @@ export class Push {
 
   /** {@link Hold}, {@link Holds}, {@link Settled}, {@link Adopted}, {@link Replay} */
   async log(
-    admitted: Admitted<Admission>,
+    admitted: Booked,
     identity?: string,
     after: Partial<Usage> = {},
     pure?: readonly Woke[],
@@ -838,6 +838,25 @@ export class Push {
     const { writer } = this.call;
     const handed = logged.filter(({ holding }) => !this.#born(holding.place));
     const verdicts = this.#kept(bare.map(({ holding }) => holding));
+    const refused = async (error: unknown): Promise<never> => {
+      throw (await this.source.refuse(error)) ?? error;
+    };
+    await this.source
+      .mark(
+        {
+          writer,
+          rows: logged.map(({ holding: { place }, last }) => ({
+            field: place.field,
+            rowId: place.rowId,
+            last,
+          })),
+          forget: this.call.forget,
+          ...(deployed === undefined ? {} : { deployed }),
+        },
+        verdicts,
+        admitted,
+      )
+      .catch(refused);
     const folded =
       handed.length === 0 || pure !== undefined
         ? { held: new Set<string>(), entered: [] }
@@ -863,24 +882,12 @@ export class Push {
       const { table, rowId } = holding.place;
       woken.set(table, rowId, { table, rowId });
     }
-    let through: number | undefined;
-    for (const { holding, last } of logged)
-      if (holds.has(holding.place.field)) through = Math.max(through ?? last, last);
     await this.source
       .log(
-        {
-          writer,
-          rows: left.map(({ holding, row }) => Push.#woke(holding, row, pure)),
-          forget: this.call.forget,
-          ...(deployed === undefined ? {} : { deployed }),
-          ...(through === undefined ? {} : { held: through }),
-        },
-        verdicts,
-        admitted,
+        writer,
+        left.map(({ holding, row }) => Push.#woke(holding, row, pure)),
       )
-      .catch(async (error: unknown) => {
-        throw (await this.source.refuse(error)) ?? error;
-      });
+      .catch(refused);
     return {
       landed,
       woken: [...woken.entries()].map(([, , wake]) => wake),

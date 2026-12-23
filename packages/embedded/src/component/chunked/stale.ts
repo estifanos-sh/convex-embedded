@@ -8,11 +8,22 @@ import { Room } from "../room";
 import { Folder } from "./fold";
 import { type Folded, Holder } from "./holder";
 import { Frames } from "../frames";
-import { type Admitted, Log, type Logged } from "./log";
+import { type Entry, Log } from "./log";
 import { ConvexStore, type Chunked, type Fields } from "./store";
 import type { Address } from "../../sequence/chunk/fold";
 import type { Version } from "./version";
-import type { Ask, Checked, Entered, Holds, Kept, Logs, Row, Source, Stored } from "./source";
+import type {
+  Booked,
+  Ask,
+  Checked,
+  Entered,
+  Holds,
+  Kept,
+  Marked,
+  Row,
+  Source,
+  Stored,
+} from "./source";
 import { Unpushed } from "./unpushed";
 import { Amends } from "../sequenced/amends";
 
@@ -21,6 +32,7 @@ import { LIMITS } from "../../lib/limits";
 import { Paged } from "../../server/paged";
 import type { Kind } from "../../sequence/schema";
 import type { Hold } from "../../../../../docs/spec/fields/log.yaml";
+import type { Ranged } from "../../../../../docs/spec/runtime/limits/transactions.yaml";
 import type { Stale as StaleLaw } from "../../../../../docs/spec/runtime/meta.yaml";
 import type { Cut, Versioned } from "../../../../../docs/spec/fields/merge.yaml";
 
@@ -262,16 +274,24 @@ export class Stale implements Source {
     });
   }
 
-  /** {@link Hold} */
-  async log(logs: Logs, verdicts: readonly Kept[], admitted: Admitted<Logged>): Promise<void> {
-    await (await admitted.receipts(logs.writer)).hold(verdicts);
-    await new Log(new ConvexStore(this.ctx), admitted).write({
-      ...logs,
-      forget: logs.forget.flatMap((id) => {
+  /** {@link Hold}, {@link Ranged} */
+  async mark(marks: Marked, verdicts: readonly Kept[], admitted: Booked): Promise<void> {
+    await (await admitted.receipts(marks.writer)).hold(verdicts);
+    await new Log(new ConvexStore(this.ctx), admitted).mark({
+      ...marks,
+      forget: marks.forget.flatMap((id) => {
         const marker = this.ctx.db.normalizeId("chunkMarkers", id);
         return marker === null ? [] : [marker];
       }),
     });
+    await admitted.file();
+    await admitted.close();
+  }
+
+  /** {@link Hold} */
+  async log(writer: string, rows: Entry["rows"]): Promise<void> {
+    const store = new ConvexStore(this.ctx);
+    await new Log(store, store).insert(writer, rows);
   }
 
   async refuse(error: unknown): Promise<Error | undefined> {

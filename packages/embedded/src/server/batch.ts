@@ -650,7 +650,13 @@ export const replayValidator = () =>
 /** {@link SeatedLaw} */
 /** docs/spec/fields/log.yaml, Prepared */
 export const bornValidator = () =>
-  v.object({ table: v.string(), rowId: v.string(), row: v.record(v.string(), v.any()) });
+  v.object({
+    table: v.string(),
+    rowId: v.string(),
+    row: v.record(v.string(), v.any()),
+    /** docs/spec/runtime/limits/transactions.yaml, Ranged */
+    bytes: v.number(),
+  });
 
 /** {@link Hold}, {@link SeatedLaw} */
 export const patchValidator = () =>
@@ -773,6 +779,19 @@ export const steppedValidator = () =>
     files: v.array(claimValidator()),
     /** {@link Rooted} */
     audiences: v.array(deferralValidator().fields.root),
+    /** docs/spec/fields/merge.yaml, Floor */
+    outweighed: v.optional(v.array(v.string())),
+    /** docs/spec/runtime/limits/transactions.yaml, Ranged */
+    owing: v.optional(
+      pagedValidator(
+        v.object({
+          table: v.string(),
+          rowId: v.string(),
+          bytes: v.number(),
+          versions: v.optional(v.number()),
+        }),
+      ),
+    ),
   });
 /** {@link Hold} */
 export type Owed = {
@@ -780,6 +799,7 @@ export type Owed = {
   readonly id: string;
   readonly set: Record<string, Value | undefined>;
   readonly unset: readonly string[];
+  readonly bytes: number;
 };
 /** {@link Hold} */
 export type Submission = Infer<ReturnType<typeof steppedValidator>>;

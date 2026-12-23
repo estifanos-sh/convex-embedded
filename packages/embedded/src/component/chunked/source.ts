@@ -3,7 +3,7 @@ import type { Value } from "convex/values";
 import type { Doc } from "../server";
 import type { Stood } from "../stamp";
 import type { HeldVerdicts, Bare } from "../sequenced/answers";
-import type { Admitted, Entry, Logged } from "./log";
+import type { Admitted, Entry, Logged, Marks } from "./log";
 import type { Framed } from "./patched";
 import type { Address } from "../../sequence/chunk/fold";
 import type { Snap } from "./snapshot";
@@ -13,6 +13,7 @@ import type { Kind } from "../../sequence/schema";
 import type { Born, Hold, Reseeded, Snapshot } from "../../../../../docs/spec/fields/log.yaml";
 import type { Cut, Versioned } from "../../../../../docs/spec/fields/merge.yaml";
 import type { Patch } from "../../../../../docs/spec/mutations/revisions.yaml";
+import type { Ranged } from "../../../../../docs/spec/runtime/limits/transactions.yaml";
 
 export interface Place {
   readonly field: string;
@@ -89,7 +90,13 @@ export interface Entered {
 }
 
 /** {@link Hold} */
-export type Logs = Omit<Entry, "trusted" | "forget"> & { readonly forget: readonly string[] };
+export type Marked = Omit<Marks, "trusted" | "forget"> & { readonly forget: readonly string[] };
+
+/** {@link Ranged} */
+export interface Booked extends Admitted<Logged> {
+  file(): Promise<void>;
+  close(): Promise<void>;
+}
 
 export interface Kept {
   readonly counter: number;
@@ -125,7 +132,9 @@ export interface Source {
     keep: { bytes: number; documents: number },
   ): Promise<{ held: ReadonlySet<string>; entered: readonly Entered[] }>;
   /** {@link Hold} */
-  log(logs: Logs, verdicts: readonly Kept[], admitted: Admitted<Logged>): Promise<void>;
+  mark(marks: Marked, verdicts: readonly Kept[], admitted: Booked): Promise<void>;
+  /** {@link Hold} */
+  log(writer: string, rows: Entry["rows"]): Promise<void>;
   refuse(error: unknown): Promise<Error | undefined>;
   kind(table: string, name: string): Kind | undefined;
 }

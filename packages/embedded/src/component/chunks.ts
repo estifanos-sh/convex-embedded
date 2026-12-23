@@ -492,7 +492,11 @@ export const passed = query({
 
 export type HostedField =
   | "unchanged"
-  | { folded: Held; row: { writer: string; index: number; records: ArrayBuffer } };
+  | {
+      folded: Held;
+      row: { writer: string; index: number; records: ArrayBuffer };
+      outweighed?: true;
+    };
 
 /** {@link Hold} */
 export const hostingFieldValidator = () =>
@@ -519,6 +523,8 @@ export const hostedFieldValidator = () =>
     v.object({
       folded: heldValidator(v.optional(v.any())),
       row: v.object({ writer: v.string(), index: v.number(), records: v.bytes() }),
+      /** docs/spec/fields/merge.yaml, Floor */
+      outweighed: v.optional(v.literal(true)),
     }),
   );
 
@@ -526,13 +532,13 @@ export const hostedFieldValidator = () =>
 export const hostedFields = async (
   ctx: MutationCtx,
   fields: readonly Infer<ReturnType<typeof hostingFieldValidator>>[],
-  owing: Infer<ReturnType<typeof owedValidator>>,
+  owing?: Infer<ReturnType<typeof owedValidator>>,
 ): Promise<HostedField[]> => {
   if (fields.length === 0) return [];
   const out: HostedField[] = [];
   const patched = new Patched();
   const folders: Folder[] = [];
-  let owed: Partial<Usage> = owing;
+  let owed: Partial<Usage> = owing ?? {};
   const store = new ConvexStore(ctx, new Map(fields.map(({ field, rowId }) => [field, rowId])));
   for (const { rest, framed, ...args } of fields) {
     const hosted = { ...args, kind: ensureKind(args.kind) };
@@ -578,9 +584,11 @@ export const hostedFields = async (
           ? Folder.kept(folded)
           : folded,
       row: { writer: written.writer, index, records: written.records },
+      ...(owing === undefined && folding.outweighed ? { outweighed: true as const } : {}),
     });
   }
-  await Folder.close(folders, owed);
+  if (owing === undefined) await Folder.leave(folders);
+  else await Folder.close(folders, owed);
   return out;
 };
 
@@ -589,7 +597,6 @@ export const hosted = mutation({
   get args() {
     return {
       fields: v.array(hostingFieldValidator()),
-      owed: owedValidator(),
       handles: v.optional(handlesValidator()),
     };
   },
@@ -602,13 +609,13 @@ export const hosted = mutation({
   },
   handler: async (
     ctx,
-    { fields, owed, handles },
+    { fields, handles },
   ): Promise<"reset" | { reminting: number } | HostedField[]> => {
     if (!(await Stamp.stands(ctx, handles))) {
       const reminting = await Stamp.reminting(ctx.db);
       return reminting === undefined ? "reset" : { reminting: reminting.index ?? 0 };
     }
-    return await hostedFields(ctx, fields, owed);
+    return await hostedFields(ctx, fields);
   },
 });
 

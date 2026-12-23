@@ -275,7 +275,6 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
             written: any;
           }>;
           handles?: { remint: string; run: string };
-          owed: { bytesWritten?: number; documentsWritten?: number };
         },
         | "reset"
         | { reminting: number }
@@ -295,6 +294,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                       version: { counter: number; nonce: string };
                     }
                   | { flipped: number; kind: "collected"; more: boolean };
+                outweighed?: true;
                 row: { index: number; records: ArrayBuffer; writer: string };
               }
           >,
@@ -791,6 +791,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                         version: { counter: number; nonce: string };
                       }
                     | { flipped: number; kind: "collected"; more: boolean };
+                  outweighed?: true;
                   row: { index: number; records: ArrayBuffer; writer: string };
                 }
             >;

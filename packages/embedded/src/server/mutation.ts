@@ -217,16 +217,23 @@ export class Mutation {
     capture: Recorder,
     writes: readonly Entry[],
     handles?: Handles,
-  ): Promise<{ renders: Render[]; hosted: HostedRow[] }> {
+  ): Promise<{ renders: Render[]; hosted: HostedRow[]; outweighed: string[] }> {
     const asking = await this.asking(capture, writes);
-    if (asking.held.length === 0) return { renders: [], hosted: [] };
+    if (asking.held.length === 0) return { renders: [], hosted: [], outweighed: [] };
     const { component } = this.installation;
     const answers = await ctx.runMutation(component.chunks.hosted, {
       fields: asking.asked,
-      owed: asking.owed,
       ...(handles === undefined ? {} : { handles }),
     });
-    return await this.held(capture, asking, answers);
+    return {
+      ...(await this.held(capture, asking, answers)),
+      outweighed: !Array.isArray(answers)
+        ? []
+        : asking.asked.flatMap(({ field }, at) => {
+            const answer = answers[at];
+            return typeof answer === "object" && answer.outweighed === true ? [field] : [];
+          }),
+    };
   }
 
   /** {@link Hold} */
