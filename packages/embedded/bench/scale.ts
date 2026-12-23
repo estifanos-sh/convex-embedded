@@ -1283,6 +1283,9 @@ const unshaped = (event: Record<string, unknown>): boolean => {
   );
 };
 
+/** Convex's words for a function run past its execution limit, which its log's `error` holds. */
+const TIMED_OUT = "Function execution timed out";
+
 /**
  * Each write shape's counted work a call beside its plain twin's, from `events`: two verdicts, each
  * red past the twin's. The documents its pushes read and write, plus each record's own admission
@@ -1290,7 +1293,8 @@ const unshaped = (event: Record<string, unknown>): boolean => {
  * none (docs/spec/fields/log.yaml, Snapshot; fields/lineage.yaml, Filed; mutations/admission.yaml,
  * Slot; Principle 7). And its runs, its attempts that lost an optimistic concurrency race, and the
  * Embedded crossings its pushes made under the call stamps, at most one a push
- * (docs/spec/fields/log.yaml, Hold).
+ * (docs/spec/fields/log.yaml, Hold). A shape any of whose runs timed out is not measured: the
+ * host's load and the resends it caused counted, never the design's cost.
  */
 const pushedCountRows = (events: readonly Record<string, unknown>[]): void => {
   const sizes = new Set<number>();
@@ -1301,20 +1305,21 @@ const pushedCountRows = (events: readonly Record<string, unknown>[]): void => {
   for (const size of sizes) {
     const documents: Record<string, number> = {};
     const runs: Record<string, number> = {};
-    const [unread, over, busy]: string[][] = [[], [], []];
+    const [unread, over, busy, timed]: string[][] = [[], [], [], []];
     for (const { name, write } of shapes) {
       if (write === undefined) continue;
       const calls = SAMPLES * (write.records ?? 1) * (write.writers ?? 1);
       const side = (identifier: string, arm: string) => {
         const found = windows.find((one) => one.name === `shapes ${size} ${name} ${arm}`);
-        const tally = { runs: 0, unmetered: 0, reads: 0, writes: 0, all: 0, lost: 0 };
+        const tally = { runs: 0, unmetered: 0, reads: 0, writes: 0, all: 0, lost: 0, timed: 0 };
         for (const event of events) {
           const named = text(event.identifier) ?? "";
           if (unshaped(event) || typeof event.timestamp !== "number") continue;
-          if (found === undefined || event.timestamp < found.first || event.timestamp > found.last)
+          if (found === undefined || event.timestamp < found.first || event.timestamp >= found.last)
             continue;
           tally.all += 1;
           if (event.occInfo) tally.lost += 1;
+          if (text(event.error)?.includes(TIMED_OUT) === true) tally.timed += 1;
           if (named !== identifier) continue;
           const usage = record(event.usageStats);
           const read = Number(usage?.databaseReadDocuments);
@@ -1341,6 +1346,22 @@ const pushedCountRows = (events: readonly Record<string, unknown>[]): void => {
           row.operation === `crossings: ${name}: embedded:push`,
       )?.counted;
       const crossed = stamped?.unstamped === 0 ? stamped.embeddedMost : undefined;
+      const unlogged =
+        push.runs === 0 || plain.runs < calls || push.unmetered + plain.unmetered > 0;
+      if (unlogged)
+        unread.push(
+          `${name}: the logs hold ${push.runs} metered pushes and ${plain.runs} metered plain runs (${push.unmetered + plain.unmetered} without usage) for ${calls} calls`,
+        );
+      if (push.timed + plain.timed > 0) {
+        timed.push(
+          `${name}: not measured, ${push.timed} of its pushes and ${plain.timed} of its plain runs timed out, so its counts are the host's load and its retries`,
+        );
+        for (const key of ["pushReads", "pushWrites", "plainReads", "plainWrites"])
+          documents[`${name}: ${key}`] = NaN;
+        for (const key of ["runs", "plainRuns", "lost", "plainLost", "crossingsMost"])
+          runs[`${name}: ${key}`] = NaN;
+        continue;
+      }
       Object.assign(documents, {
         [`${name}: pushReads`]: per(push.reads),
         [`${name}: pushWrites`]: per(push.writes),
@@ -1360,11 +1381,10 @@ const pushedCountRows = (events: readonly Record<string, unknown>[]): void => {
             ? `${name}: no push of it ran under the call stamps`
             : `${name}: ${stamped.unstamped} of its ${stamped.runs} stamped pushes logged no stamp`,
         );
-      if (push.runs === 0 || plain.runs < calls || push.unmetered + plain.unmetered > 0)
-        unread.push(
-          `${name}: the logs hold ${push.runs} metered pushes and ${plain.runs} metered plain runs (${push.unmetered + plain.unmetered} without usage) for ${calls} calls`,
-        );
-      else if (push.reads > plain.reads + own * calls || push.writes > plain.writes + own * calls)
+      if (
+        !unlogged &&
+        (push.reads > plain.reads + own * calls || push.writes > plain.writes + own * calls)
+      )
         over.push(
           `${name}: its ${calls} calls' pushes read ${push.reads} and wrote ${push.writes} where its plain twin read ${plain.reads} and wrote ${plain.writes}, and each record owns ${own} more`,
         );
@@ -1379,7 +1399,7 @@ const pushedCountRows = (events: readonly Record<string, unknown>[]): void => {
       size,
       operation: "pushed: documents each write's push reads and writes beside its plain twin",
       counted: documents,
-      ...verdict([...unread, ...over]),
+      ...verdict([...timed, ...unread, ...over]),
     });
     report({
       axis: "shapes",
@@ -1387,7 +1407,7 @@ const pushedCountRows = (events: readonly Record<string, unknown>[]): void => {
       operation:
         "runs: each write's runs, lost attempts and crossings a call beside its plain twin",
       counted: runs,
-      ...verdict([...unread, ...busy]),
+      ...verdict([...timed, ...unread, ...busy]),
     });
   }
 };
