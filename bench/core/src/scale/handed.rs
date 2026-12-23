@@ -19,8 +19,8 @@ use crate::scale::scratch;
 /// What a call reads: whether it is a query, the ranges its caller read before, whether the call
 /// reads those again, the ranges it asks for, what it then does that reads none of its own, and how
 /// many ranges a local plain Convex backend (`convex-local-backend`
-/// `precompiled-2026-12-21`) let it make and answer.
-type Case = (bool, u32, bool, u32, Option<&'static str>, u32);
+/// `precompiled-2026-12-21`) let it make and answer, or -1 where it was refused.
+type Case = (bool, u32, bool, u32, Option<&'static str>, i32);
 /// A call given a row besides: how it came by it, whether it is a query, the ranges it asks for,
 /// what it then does, and how many ranges plain Convex let it make and answer.
 type Kept = (&'static str, bool, u32, Option<&'static str>, u32);
@@ -32,7 +32,7 @@ const KEPT: [Kept; 6] = [
     ("patched", false, 20, Some("patch"), 20),
     ("named", false, 20, Some("insert"), 20),
 ];
-const CASES: [Case; 15] = [
+const CASES: [Case; 21] = [
     (false, 0, false, 20, None, 20),
     (false, 0, false, 21, None, 20),
     (false, 5, false, 20, None, 20),
@@ -48,7 +48,33 @@ const CASES: [Case; 15] = [
     (false, 0, false, 20, Some("insert"), 20),
     (false, 0, false, 21, Some("insert"), 20),
     (false, 0, false, 20, Some("call"), 20),
+    (false, 0, false, 20, Some("stale"), 20),
+    (false, 0, false, 18, Some("other"), 18),
+    (false, 0, false, 19, Some("other"), -1),
+    (false, 0, false, 20, Some("schedule"), 20),
+    (false, 0, false, 19, Some("scheduleOther"), 19),
+    (false, 0, false, 20, Some("scheduleOther"), -1),
 ];
+/// A call that hands a stale call no index range, which its module's load needs: plain Convex fails
+/// the whole mutation, uncatchably, and Embedded refuses the stale call to its caller, which
+/// catches that and answers (docs/spec/runtime/meta.yaml, Load).
+const UNLOADED: Case = (false, 0, false, 3, Some("staleNone"), 3);
+
+/// Every call a device makes, in order: its number, what it reads and the row it is given.
+fn calls() -> Vec<(u32, Case, Option<&'static str>)> {
+    (0_u32..)
+        .zip(CASES)
+        .map(|(n, case)| (n, case, None))
+        .chain(
+            (100_u32..)
+                .zip(KEPT)
+                .map(|(n, (kept, query, count, next, _))| {
+                    (n, (query, 0, false, count, next, 0), Some(kept))
+                }),
+        )
+        .chain([(200, UNLOADED, None)])
+        .collect()
+}
 
 fn object(entries: &[(&str, Value)]) -> Value {
     let mut object = Object::new();
@@ -75,7 +101,7 @@ fn handed(pack: &str, program: &str, dir: &Path) -> Result<Vec<(String, String)>
         driven.drive(vec![CoreInput::Network { online: false }])?;
         socket.answer(&mut driven)?;
         let mut made = Vec::new();
-        for (n, (query, before, again, count, next, _)) in (0_u32..).zip(CASES) {
+        for (n, (query, before, again, count, next, _), kept) in calls() {
             let number = |n: u32| Value::Float64(f64::from(n));
             let mut args = vec![
                 ("n", number(n)),
@@ -85,23 +111,11 @@ fn handed(pack: &str, program: &str, dir: &Path) -> Result<Vec<(String, String)>
                 ("count", number(count)),
             ];
             args.extend(next.map(|next| ("next", Value::String(next.to_owned()))));
-            match driven.call(CallKind::Mutation, "nests:handed", &object(&args))? {
-                Some(Value::Float64(ranges)) => made.push(ranges.to_string()),
-                _ => return Err(format!("nests:handed {n} did not run offline")),
-            }
-        }
-        for (n, (kept, query, count, next, _)) in (100_u32..).zip(KEPT) {
-            let number = |n: u32| Value::Float64(f64::from(n));
-            let mut args = vec![
-                ("n", number(n)),
-                ("query", Value::Boolean(query)),
-                ("before", number(0)),
-                ("again", Value::Boolean(false)),
-                ("count", number(count)),
-                ("kept", Value::String(kept.to_owned())),
-            ];
-            args.extend(next.map(|next| ("next", Value::String(next.to_owned()))));
-            match driven.call(CallKind::Mutation, "nests:handed", &object(&args))? {
+            args.extend(kept.map(|kept| ("kept", Value::String(kept.to_owned()))));
+            match driven
+                .call(CallKind::Mutation, "nests:handed", &object(&args))
+                .map_err(|error| format!("call {n}: {error}"))?
+            {
                 Some(Value::Float64(ranges)) => made.push(ranges.to_string()),
                 _ => return Err(format!("nests:handed {n} did not run offline")),
             }
@@ -109,18 +123,38 @@ fn handed(pack: &str, program: &str, dir: &Path) -> Result<Vec<(String, String)>
         driven.drive(vec![CoreInput::Network { online: true }])?;
         socket.answer(&mut driven)?;
         let rows = socket.rows("parents")?;
-        (0_u32..)
-            .take(CASES.len())
-            .chain((100_u32..).take(KEPT.len()))
+        let refused = socket.rejected()?.len();
+        let landed = calls().len() - refused;
+        let held = rows.iter().filter(|row| row["run"] == "handed").count();
+        if held != landed {
+            return Err(format!(
+                "the deployment refused {refused} calls and holds {held}"
+            ));
+        }
+        for (n, _, kept) in calls() {
+            let ran = |row: &serde_json::Value| {
+                row["run"] == "handed" && row["n"].as_f64() == Some(f64::from(n))
+            };
+            if let Some(kept) = kept
+                && !rows.iter().any(ran)
+            {
+                return Err(format!(
+                    "the deployment refused call {n} whole, given a row {kept}"
+                ));
+            }
+        }
+        Ok(calls()
+            .into_iter()
             .zip(made)
-            .map(|(n, device)| {
-                rows.iter()
+            .map(|((n, ..), device)| {
+                let deployment = rows
+                    .iter()
                     .find(|row| row["run"] == "handed" && row["n"].as_f64() == Some(f64::from(n)))
                     .and_then(|row| row["status"].as_str())
-                    .map(|deployment| (device, deployment.to_owned()))
-                    .ok_or_else(|| format!("the deployment did not run nests:handed {n}"))
+                    .unwrap_or("none, the whole call refused");
+                (device, deployment.to_owned())
             })
-            .collect()
+            .collect())
     })();
     socket.close();
     drop(driven);
@@ -148,7 +182,8 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    let mut apart = [[0_u64; 2]; 4];
+    let mut apart = [[0_u64; 2]; 5];
+    let mut unloaded = [0_u64; 2];
     for ((query, before, again, count, next, plain), (device, deployment)) in
         CASES.into_iter().zip(&made)
     {
@@ -156,11 +191,12 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
             "handed: a {} asks {count} past its caller's {before}{}{}: plain Convex {plain}, the device {device}, the deployment {deployment}",
             if query { "query" } else { "mutation" },
             if again { ", which it reads again" } else { "" },
-            next.map_or_else(String::new, |next| format!(", then {next}s")),
+            next.map_or_else(String::new, |next| format!(", then an act: {next}")),
         );
         let group = match next {
             None => 0,
             Some("insert") => 1,
+            Some("schedule" | "scheduleOther") => 4,
             Some(_) => 2,
         };
         for (apart, made) in apart[group].iter_mut().zip([device, deployment]) {
@@ -179,11 +215,30 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
             *apart += u64::from(*made != plain.to_string());
         }
     }
+    let (.., answers) = UNLOADED;
+    for (device, deployment) in &made[CASES.len() + KEPT.len()..] {
+        println!(
+            "handed: a mutation hands a stale call no range and catches its refusal: the device {device}, the deployment {deployment}, of {answers}",
+        );
+        for (apart, made) in unloaded.iter_mut().zip([device, deployment]) {
+            *apart += u64::from(*made != answers.to_string());
+        }
+    }
+    if gated(apart, unloaded) {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::FAILURE
+    }
+}
+
+/// The gates' verdicts printed, and whether every one holds.
+fn gated(apart: [[u64; 2]; 5], unloaded: [u64; 2]) -> bool {
     for (calls, apart) in [
         "handed: nested calls handed 20 index ranges",
         "handed: nested calls handed 20 index ranges, which then insert a text,",
         "handed: nested calls handed 20 index ranges, which then make a nested call,",
         "handed: nested calls handed 20 index ranges and a row,",
+        "handed: nested calls handed 20 index ranges, which then schedule a function,",
     ]
     .into_iter()
     .zip(apart)
@@ -203,9 +258,23 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
             );
         }
     }
-    if apart.concat().iter().all(|apart| *apart == 0) {
-        ExitCode::SUCCESS
-    } else {
-        ExitCode::FAILURE
+    for (host, apart) in ["the device", "the deployment"].into_iter().zip(unloaded) {
+        println!(
+            "{}",
+            bench_trace::gate(
+                "handed: nested calls that hand a stale call no index range,",
+                &format!("not refused to them on {host}"),
+                "calls",
+                (1, 1),
+                (apart, apart),
+                "= 0",
+                apart == 0,
+            )
+        );
     }
+    apart
+        .concat()
+        .iter()
+        .chain(&unloaded)
+        .all(|apart| *apart == 0)
 }

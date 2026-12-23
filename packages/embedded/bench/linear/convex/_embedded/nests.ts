@@ -21,6 +21,7 @@ export const { replicated, revisions } = new Module<typeof schema>({
   analysis,
   contexts,
   manifest: {
+    kinds: { get: "query", write: "internal mutation" },
     nests: {
       carry: "internal mutation",
       chained: "mutation",

@@ -974,8 +974,12 @@ class Txn {
     throw new Error(Limit.text("databaseQueries"));
   }
 
-  /** The modules the transaction's nested calls and their callers have loaded ({@link validate}). */
+  /** The modules the transaction's nested calls, its schedules and their callers have loaded
+   * ({@link validate}). */
   readonly #loaded = new Set<string>();
+
+  /** Whether the transaction has made a nested call ({@link SHARED}). */
+  #nested = false;
 
   /** The index ranges every transaction's first nested call reads loading a module, whichever
    * module it loads ({@link validate}). */
@@ -993,13 +997,23 @@ class Txn {
    * module's own imports read one more each, which no registered name shows.
    */
   validate(caller: string, called: string): void {
-    const shared = this.#loaded.size === 0 ? Txn.SHARED : 0;
+    const shared = this.#nested ? 0 : Txn.SHARED;
+    this.#nested = true;
+    this.#read(shared + this.#loads(caller, called));
+  }
+
+  /** The index range `called`'s module reads, none once the transaction loaded it. */
+  #loads(caller: string, called: string): number {
     this.#loaded.add(Txn.#module(caller));
     const module = Txn.#module(called);
-    const reads = shared + (this.#loaded.has(module) ? 0 : 1);
+    if (this.#loaded.has(module)) return 0;
     this.#loaded.add(module);
-    if (reads === 0) return;
-    this.used.databaseQueries += reads;
+    return 1;
+  }
+
+  /** `ranges` more index ranges, held to {@link room} though none is new, as Convex holds them. */
+  #read(ranges: number): void {
+    this.used.databaseQueries += ranges;
     if (this.used.databaseQueries > this.room("databaseQueries"))
       throw new Error(Limit.text("databaseQueries"));
   }
@@ -1076,9 +1090,11 @@ class Txn {
       throw new Error(Limit.text("bytesWritten"));
   }
 
-  /** A function scheduled, checked before it is counted (convex-backend
-   * `model/src/scheduled_jobs/mod.rs`, `check_scheduling_limits`). */
-  scheduled(): void {
+  /** `called` scheduled from `caller`: its module read as a nested call's is, none where it is
+   * loaded, before the job is checked and then counted (convex-backend `udf/src/validation.rs`,
+   * `validate_schedule_args`; `model/src/scheduled_jobs/mod.rs`, `check_scheduling_limits`). */
+  scheduled(caller: string, called: string): void {
+    this.#read(this.#loads(caller, called));
     if (!this.versions.unlimited && this.used.functionsScheduled >= this.room("functionsScheduled"))
       throw new Error(Limit.text("functionsScheduled"));
     this.used.functionsScheduled += 1;
@@ -1341,7 +1357,7 @@ export interface Ctx {
   /** {@link Txn.mark} */
   readonly mark: () => () => void;
   /** {@link Txn.scheduled} */
-  readonly scheduled: () => void;
+  readonly scheduled: (caller: string, called: string) => void;
   /** {@link Txn.load} */
   readonly load: (context: number) => void;
   /** {@link Txn.validate} */
@@ -1673,7 +1689,7 @@ export class Versions implements HostedIds {
       // The fold's one nested query, its writers' stale lows: none past 0.
       runQuery: async (_: unknown, args: { writers: string[] }) => args.writers.map(() => 0),
       mark: () => txn.mark(),
-      scheduled: () => txn.scheduled(),
+      scheduled: (caller, called) => txn.scheduled(caller, called),
       load: (context) => txn.load(context),
       validate: (caller, called) => txn.validate(caller, called),
       bound: async (handed, body) => await txn.bound(handed, body),

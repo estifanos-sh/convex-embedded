@@ -449,7 +449,7 @@ export class Registry {
     const calls = new Calls();
     const schedule = async (at: number, reference: unknown, args: unknown): Promise<string> => {
       if (!writable) throw new EmbeddedInvariantError("oracle: a query scheduled a function");
-      ctx.scheduled();
+      ctx.scheduled(name, named(reference));
       return await ctx.db.insert(JOBS, {
         name: named(reference),
         args: crossed(parsed(args)),
