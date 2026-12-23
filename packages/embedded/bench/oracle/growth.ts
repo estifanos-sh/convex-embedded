@@ -124,6 +124,10 @@ const PAGED = 700_000;
 const UNACKED = 100;
 /** {@link Growth.judged}'s chain of records, one a call, at `s`. */
 const CHAINED = 100;
+/** {@link Growth.retired}'s kept re-key maps, grown tenfold twice, and the maps past the field its
+ * shrink keeps: more than a transaction's `documentsWritten`. */
+const MAPS = 100;
+const SHRUNK = 20_000;
 /** The settled pure records of a row's held texts {@link Growth.jotted} grows tenfold from. */
 const JOTTED = 100;
 /** The transports the records of {@link Growth.answered} run through. */
@@ -1972,6 +1976,100 @@ export class Growth {
     return { pairs: 0, failed: 1 };
   }
 
+  /** docs/spec/fields/merge.yaml, Floor ({@link Replay.retired}): a fold that retires re-key maps
+   * reads the maps it deletes and one more, at {@link MAPS}, ten and a hundred times as many kept;
+   * one whose maps outweigh the field by {@link SHRUNK} maps, more than a transaction may delete,
+   * applies, each fold after it lowering the excess; and a follower and an edit across a drain
+   * ({@link Replay.across}) see the floor it moves. */
+  static async retired(
+    this: void,
+    found: (red: Red) => void,
+    print: (line: string) => void,
+  ): Promise<{ pairs: number; failed: number }> {
+    const ran: [number, number, number][] = [];
+    for (const n of [MAPS, 10 * MAPS, 100 * MAPS]) {
+      const { failure, read, deleted, refused } = await new Replay(SEED).retired(n, n * 40 + PAST);
+      if (failure !== undefined || refused) {
+        print(
+          `growth: RED deployment retired at ${n} maps: ${failure === undefined ? "the edit was refused" : `${failure.check}: ${failure.message}`}; replay: sweep retired`,
+        );
+        return { pairs: ran.length, failed: 1 };
+      }
+      print(
+        `growth: deployment retired, ${n} kept maps: one retiring fold read ${read} maps and deleted ${deleted}`,
+      );
+      ran.push([n, read, deleted]);
+    }
+    let worst: Red | undefined;
+    for (const [[a, read, deleted], [b, grownRead, grownDeleted]] of [
+      [ran[0], ran[1]],
+      [ran[1], ran[2]],
+    ] as const) {
+      if (a === undefined || b === undefined) continue;
+      const judged = new Judged([[read, deleted + 1]], [[grownRead, grownDeleted + 1]]);
+      print(
+        `growth: ${judged.red ? "RED " : ""}deployment retired, ${a} -> ${b} kept maps: maps read a deleted map and one ${(read / (deleted + 1)).toFixed(2)} -> ${(grownRead / (grownDeleted + 1)).toFixed(2)} (${judged.growth.toFixed(2)}x)`,
+      );
+      const red: Red = {
+        side: "deployment",
+        kind: "text",
+        axis: "maps",
+        op: "retire",
+        counter: "chunkMaps read",
+        small: judged.small,
+        big: judged.big,
+        growth: judged.growth,
+        units: judged.units,
+        seed: SEED,
+      };
+      if (judged.red && (worst === undefined || red.growth > worst.growth)) worst = red;
+    }
+    if (worst !== undefined) found(worst);
+    const across = await new Replay(SEED).across();
+    print(
+      across === undefined
+        ? "growth: deployment retired across a drain: a follow from before it took the field's chunks, and an append keyed on a retired incarnation landed once"
+        : `growth: deployment retired across a drain: ${across.check}: ${across.message}`,
+    );
+    if (across !== undefined)
+      found({
+        side: "deployment",
+        kind: "text",
+        axis: "maps across",
+        op: "retire",
+        counter: across.check,
+        small: 0,
+        big: 1,
+        growth: Number.POSITIVE_INFINITY,
+        units: [1, 1],
+        seed: SEED,
+      });
+    const shrunk = await new Replay(SEED).retired(SHRUNK, PAST);
+    if (shrunk.failure !== undefined) {
+      print(
+        `growth: RED deployment retired, ${SHRUNK} maps past the field: ${shrunk.failure.check}: ${shrunk.failure.message}; replay: sweep retired`,
+      );
+      return { pairs: 3, failed: 1 };
+    }
+    print(
+      `growth: deployment retired, ${SHRUNK} maps past the field: ${shrunk.refused ? "the edit was refused" : `the fold read ${shrunk.read} maps and deleted ${shrunk.deleted}; the edits after it ${shrunk.shrinking ? "each lowered" : "did not each lower"} the maps' excess${shrunk.drained === undefined ? "" : `, drained by ${shrunk.drained}`}`}`,
+    );
+    if (shrunk.refused || !shrunk.shrinking)
+      found({
+        side: "deployment",
+        kind: "text",
+        axis: "maps shrink",
+        op: "retire",
+        counter: "refused",
+        small: 0,
+        big: 1,
+        growth: Number.POSITIVE_INFINITY,
+        units: [1, 1],
+        seed: SEED,
+      });
+    return { pairs: 3, failed: 0 };
+  }
+
   /** docs/spec/mutations/replay.yaml, Owned ({@link Replay.absorbed}): a merge reading each row's
    * `_id` and a number copies none of its fields. */
   static async absorbed(
@@ -3468,6 +3566,7 @@ export class Growth {
       reds += rooted.failed;
       const hosted = await Growth.hosted(report, print);
       reds += hosted.failed;
+      reds += (await Growth.retired(report, print)).failed;
       const bundled = await Growth.bundled(report, print);
       reds += bundled.failed;
       const ended = await Growth.ended(report, print);

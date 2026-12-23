@@ -143,6 +143,19 @@ const ENDED = 6;
 const JOBS = 400;
 /** {@link Replay.hosted}'s keystrokes. */
 const HOSTED = 4;
+/** {@link Replay.retired}: a seeded re-key map's bytes, the maps one setup write inserts, the bytes
+ * the maps are set to outweigh the field by, the characters each edit appends, the edits it takes
+ * before giving up on a map, and the edits after it that drain the maps' excess. */
+const MAPPED = 32;
+const SEEDED = 5000;
+const OVER = 1024;
+const APPENDED = 200;
+const RETIRED = 200;
+const DRAINED = 20;
+/** {@link Replay.across}: the characters the device's append reads, one chunk short of a re-key,
+ * and the incarnation its padding map takes, past every one the text's folds mint. */
+const ACROSS = 3900;
+const PADDED = 1_000_000_000;
 /** The inserts of each record {@link Replay.minting} pushes. */
 const MINTING = 20;
 /** The rows one `fill` call of {@link Replay.absorbed} inserts. */
@@ -1006,6 +1019,374 @@ export class Replay {
         return { counted };
       } catch (error) {
         if (error instanceof Stop) return { failure: error.failure, counted };
+        throw error;
+      }
+    });
+  }
+
+  /** docs/spec/fields/merge.yaml, Floor; docs/spec/principles.yaml, Cost: a hosted text of `chars`
+   * characters keeping `n` re-key maps of {@link MAPPED} bytes each below every map its folds
+   * write, then hosted edits each appending {@link APPENDED} characters until one's fold writes a
+   * map, the kept maps' running total set before each to {@link OVER} bytes past the field's
+   * stored bytes where the `n` maps leave room, else to theirs: that fold's map documents read and
+   * deleted, whether the edit applied, the edits after it until the maps no longer outweigh the
+   * field ({@link DRAINED} at most), and whether each of them lowered the maps' running total. */
+  async retired(
+    n: number,
+    chars: number,
+  ): Promise<{
+    failure?: Failure;
+    read: number;
+    deleted: number;
+    refused: boolean;
+    drained: number | undefined;
+    shrinking: boolean;
+  }> {
+    const out = {
+      read: 0,
+      deleted: 0,
+      refused: false,
+      drained: undefined as number | undefined,
+      shrinking: false,
+    };
+    return await this.#quiet(async () => {
+      try {
+        await this.#guard(async () => {
+          await this.#registry.mutation(App.PUSH, {
+            request: { kind: "reset", contract: CURRENT_WIRE_CONTRACT_ID },
+          });
+          await this.#registry.drain(JOBS);
+          const key = this.#key();
+          await this.#registry.mutation("notes:insert", { key });
+          await this.#registry.drain(JOBS);
+          const id = this.#store
+            .docs(this.#store.scoped(App.TABLE))
+            .find((doc) => doc.key === key)?._id;
+          if (typeof id !== "string") return this.#fail("threw", "the hosted insert left no row");
+          const field = Lineage.ref(App.TABLE, id, "body");
+          const letters = "abcdefghijklmnopqrstuvwxyz";
+          let body = Array.from({ length: chars }, (_, at) => letters[at % 26]).join("");
+          await this.#registry.mutation("notes:jot", { id, body });
+          await this.#registry.drain(JOBS);
+          const control = () => {
+            const doc = this.#store.docs("chunkHeads").find((each) => each.field === field);
+            const mapped = record(doc?.mapped);
+            if (doc === undefined || typeof doc.weight !== "number")
+              return this.#fail("threw", `the hosted text ${field} has no control`);
+            return {
+              id: doc._id,
+              weight: doc.weight,
+              mapped: typeof mapped?.weight === "number" ? mapped.weight : 0,
+              least: typeof mapped?.least === "number" ? mapped.least : 0,
+              collected: typeof mapped?.collected === "number" ? mapped.collected : undefined,
+            };
+          };
+          const seeded = () =>
+            this.#store
+              .docs("chunkMaps")
+              .filter((doc) => doc.field === field && typeof doc.inc === "number" && doc.inc < 0);
+          const map = (inc: number, bytes: number) => ({
+            field,
+            inc,
+            version: 1,
+            map: new Uint8Array(bytes).buffer,
+          });
+          for (let from = 0; from < n; from += SEEDED)
+            await this.#store.write(async (ctx) => {
+              for (let at = from; at < Math.min(n, from + SEEDED); at += 1)
+                await ctx.db.insert("chunkMaps", map(-2 - at, MAPPED));
+            });
+          const before = control();
+          await this.#store.write(async (ctx) => {
+            await ctx.db.patch("chunkHeads", before.id, {
+              mapped: {
+                weight: before.mapped + n * MAPPED,
+                least: Math.min(before.least, -1 - n),
+                ...(before.collected === undefined ? {} : { collected: before.collected }),
+              },
+            });
+          });
+          const pad = async () => {
+            const now = control();
+            const padded = seeded().find((doc) => doc.inc === -1);
+            const old = padded?.map instanceof ArrayBuffer ? padded.map.byteLength : 0;
+            const size = Math.max(0, now.weight + OVER - (now.mapped - old));
+            await this.#store.write(async (ctx) => {
+              if (padded !== undefined) await ctx.db.delete("chunkMaps", padded._id);
+              if (size > 0) await ctx.db.insert("chunkMaps", map(-1, size));
+              await ctx.db.patch("chunkHeads", now.id, {
+                mapped: {
+                  weight: now.mapped - old + size,
+                  least: now.least,
+                  ...(now.collected === undefined ? {} : { collected: now.collected }),
+                },
+              });
+            });
+          };
+          const edit = async (): Promise<{ wrote: boolean; refused: boolean; read: number }> => {
+            const held = this.#store.count("chunkMaps") - seeded().length;
+            body = `${body}${letters.repeat(Math.ceil(APPENDED / 26)).slice(0, APPENDED)}`;
+            this.#registry.costs();
+            const refused = await this.#registry.mutation("notes:jot", { id, body }).then(
+              () => false,
+              () => true,
+            );
+            const [op] = this.#registry.costs();
+            await this.#registry.drain(JOBS);
+            const wrote = this.#store.count("chunkMaps") - seeded().length > held;
+            return { wrote, refused, read: op?.tabled.read["chunkMaps"] ?? 0 };
+          };
+          for (let attempt = 0; ; attempt += 1) {
+            if (attempt === RETIRED)
+              return this.#fail("threw", `${RETIRED} appends of ${APPENDED} wrote no map`);
+            await pad();
+            const kept = seeded().length;
+            const ran = await edit();
+            if (ran.refused) {
+              out.refused = true;
+              return;
+            }
+            if (!ran.wrote) continue;
+            out.read = ran.read;
+            out.deleted = kept - seeded().length;
+            break;
+          }
+          out.shrinking = true;
+          for (let after = 0; after < DRAINED; after += 1) {
+            const now = control();
+            if (now.mapped <= now.weight) {
+              out.drained = after;
+              break;
+            }
+            const ran = await edit();
+            if (ran.refused) {
+              out.refused = true;
+              return;
+            }
+            if (control().mapped >= now.mapped) out.shrinking = false;
+          }
+          const value = valueText(Registry.value(this.#row(key).body ?? ""));
+          if (value !== body)
+            this.#fail(
+              "lost",
+              `${field} holds ${value.length} characters after its edits, plain Convex holds ${body.length}`,
+            );
+        });
+        return out;
+      } catch (error) {
+        if (error instanceof Stop) return { failure: error.failure, ...out };
+        throw error;
+      }
+    });
+  }
+
+  /** docs/spec/fields/merge.yaml, Floor: a device keys an append on its text's last chunk, hosted
+   * edits grow the text until a fold re-keys that chunk, and the kept maps are set to outweigh the
+   * field so the folds after it delete them, the re-key's map with them. A follow from the version
+   * just before the first fold that deletes a map is answered the field's chunks, never that fold's
+   * records: started, with every chunk that fold changed and a floor past every map it deleted;
+   * and the device's append, keyed on the retired incarnation, is refused `embeddedRekey`, and keyed
+   * again lands once, past the text it read and before what the hosted edits appended. */
+  async across(): Promise<Failure | undefined> {
+    return await this.#quiet(async () => {
+      try {
+        await this.#guard(async () => {
+          await this.#registry.mutation(App.PUSH, {
+            request: { kind: "reset", contract: CURRENT_WIRE_CONTRACT_ID },
+          });
+          await this.#registry.drain(JOBS);
+          const key = this.#key();
+          this.#counter += 1;
+          await this.#push([
+            this.#sent("insert", { key }, this.#counter, key, false, [], this.#local(), (rows) => {
+              rows.set(key, { ...EMPTY, key });
+            }),
+          ]);
+          await this.#settle();
+          const id = this.#ids.get(key);
+          if (id === undefined) this.#fail("threw", "the insert answered no hosted id");
+          const field = Lineage.ref(App.TABLE, id, "body");
+          const read = "r".repeat(ACROSS);
+          await this.#push([await this.#jot(key, ["body"], read)]);
+          await this.#settle();
+          const late = await this.#jot(key, ["body"], "late");
+          const control = () => {
+            const doc = this.#store.docs("chunkHeads").find((each) => each.field === field);
+            const mapped = record(doc?.mapped);
+            const version = record(doc?.version);
+            if (
+              doc === undefined ||
+              typeof doc.weight !== "number" ||
+              typeof version?.counter !== "number" ||
+              typeof version.nonce !== "string"
+            )
+              return this.#fail("threw", `the text ${field} has no control`);
+            return {
+              id: doc._id,
+              weight: doc.weight,
+              version: { counter: version.counter, nonce: version.nonce },
+              mapped: typeof mapped?.weight === "number" ? mapped.weight : 0,
+              least: typeof mapped?.least === "number" ? mapped.least : undefined,
+              collected: typeof mapped?.collected === "number" ? mapped.collected : undefined,
+            };
+          };
+          const maps = () =>
+            this.#store
+              .docs("chunkMaps")
+              .filter((doc) => doc.field === field && doc.address === undefined);
+          let body = read;
+          const hosted = async (more: string) => {
+            body = `${body}${more}`;
+            await this.#registry.mutation("notes:jot", { id, body });
+            await this.#registry.drain(JOBS);
+          };
+          for (let at = 0; maps().length === 0; at += 1) {
+            if (at === RETIRED) return this.#fail("threw", `${RETIRED} appends wrote no map`);
+            await hosted("h".repeat(APPENDED));
+          }
+          const retired = maps().flatMap((doc) => (typeof doc.inc === "number" ? [doc.inc] : []));
+          const before = control();
+          const real = maps().reduce(
+            (sum, doc) => sum + (doc.map instanceof ArrayBuffer ? doc.map.byteLength : 0),
+            0,
+          );
+          const pad = before.weight + OVER - real;
+          await this.#store.write(async (ctx) => {
+            await ctx.db.insert("chunkMaps", {
+              field,
+              inc: PADDED,
+              version: 1,
+              map: new Uint8Array(pad).buffer,
+            });
+            await ctx.db.patch("chunkHeads", before.id, {
+              mapped: {
+                weight: before.mapped + pad,
+                ...(before.least === undefined ? {} : { least: before.least }),
+                ...(before.collected === undefined ? {} : { collected: before.collected }),
+              },
+            });
+          });
+          const bodies = () =>
+            new Map(
+              this.#store
+                .docs("chunkBodies")
+                .filter((doc) => doc.field === field && doc.address === undefined)
+                .flatMap((doc): [number, string][] =>
+                  typeof doc.inc === "number"
+                    ? [
+                        [
+                          doc.inc,
+                          doc.chunk instanceof ArrayBuffer
+                            ? Hex.encode(new Uint8Array(doc.chunk))
+                            : "",
+                        ],
+                      ]
+                    : [],
+                ),
+            );
+          const kept = bodies();
+          await hosted("a");
+          const changed = [...bodies()]
+            .filter(([inc, bytes]) => kept.get(inc) !== bytes)
+            .map(([inc]) => inc);
+          const after = control();
+          if (
+            after.collected === undefined ||
+            maps().some((doc) => typeof doc.inc === "number" && retired.includes(doc.inc))
+          )
+            this.#fail(
+              "lost",
+              `the fold past a padded floor left the re-key's maps ${JSON.stringify(retired)} kept, collected ${String(after.collected)}`,
+            );
+          const page = await this.#landed(`${Transport.READS}/notes:listed`, {
+            [Transport.READ]: { kind: "open" },
+            [Transport.ARGS]: { paginationOpts: { numItems: 1, cursor: null }, fail: false },
+          });
+          const upTo = valueField(page, "upTo");
+          const [change] = valueItems(valueField(page, "changes") ?? []).filter(
+            (row) => valueField(row, "rowId") === id,
+          );
+          const [held] = valueItems(valueField(change ?? null, "caps") ?? []).filter(
+            (cap) => valueField(cap, "field") === "body",
+          );
+          const handed = fieldValue(valueField(change ?? null, "fields"), "body");
+          if (held === undefined || handed === undefined || typeof upTo !== "bigint")
+            return this.#fail("read", "the page disclosed no capability for body");
+          const cap = Seal.held(valueText(valueField(held, "tag")), handed);
+          const answer = Registry.value(
+            await this.#registry.query("embedded:pull", {
+              request: {
+                kind: "follow",
+                writer: WRITER,
+                rows: [
+                  {
+                    table: App.TABLE,
+                    rowId: id,
+                    fields: [{ name: "body", field, version: before.version, cap, upTo }],
+                  },
+                ],
+              },
+            }),
+          );
+          const [row] = valueItems(valueField(answer, "follow"));
+          const [followed] = valueItems(row ?? null);
+          const shipped = valueItems(valueField(followed ?? null, "chunks") ?? []).map((chunk) =>
+            Number(valueField(chunk, "inc")),
+          );
+          const floor = valueField(followed ?? null, "retired");
+          if (
+            valueField(followed ?? null, "kind") !== "started" ||
+            valueField(followed ?? null, "folds") !== undefined ||
+            changed.length === 0 ||
+            changed.some((inc) => !shipped.includes(inc)) ||
+            typeof floor !== "number" ||
+            retired.some((inc) => inc >= floor) ||
+            shipped.some((inc) => inc < floor)
+          )
+            this.#fail(
+              "read",
+              `a follow from the version before the fold that deleted maps ${JSON.stringify(retired)} answered ${JSON.stringify(followed ?? null, int64s).slice(0, 300)}, not started with the chunks ${JSON.stringify(changed)} it changed and a floor past the deleted maps`,
+            );
+          for (let at = 0; control().mapped > control().weight; at += 1) {
+            if (at === DRAINED)
+              return this.#fail("threw", `${DRAINED} edits left maps outweighing`);
+            await hosted("a");
+          }
+          const want = `${read}late${body.slice(read.length)}`;
+          const refused = await this.#push([late]).then(
+            () => undefined,
+            (error: unknown) => message(error),
+          );
+          if (refused === undefined || !refused.includes(Transport.REKEY))
+            this.#fail(
+              "refused",
+              `the append keyed on a retired incarnation answered ${refused ?? "applied"}, not refused ${Transport.REKEY}`,
+            );
+          {
+            const viewed = await this.#view(key, "body", new Map(), new Map());
+            await this.#push([
+              {
+                ...late,
+                args: { ...late.args, body: want },
+                held: [
+                  { ...(await this.#held(viewed, "body", want, late.counter)), argument: "body" },
+                ],
+              },
+            ]);
+          }
+          await this.#registry.drain(JOBS);
+          const value = valueText(Registry.value(this.#row(key).body ?? ""));
+          if (value !== want)
+            this.#fail(
+              "lost",
+              `an append keyed on the retired incarnation left ${value.length} characters ending ${JSON.stringify(value.slice(-12))}, want ${want.length} with "late" after the ${read.length} it read`,
+            );
+          const modeled = this.#model.get(key);
+          if (modeled !== undefined) this.#model.set(key, { ...modeled, body: value });
+        });
+        return undefined;
+      } catch (error) {
+        if (error instanceof Stop) return error.failure;
         throw error;
       }
     });

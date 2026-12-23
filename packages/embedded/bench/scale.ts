@@ -2261,6 +2261,18 @@ const historyAxis = async (size: number): Promise<void> => {
     `history ${size} seed`,
     size,
   );
+  // docs/spec/fields/merge.yaml, Floor
+  const tenth = Math.max(1, Math.floor(size / 10));
+  const [early, late] = [spread(ms.slice(0, tenth)), spread(ms.slice(-tenth))];
+  report({
+    axis: "history",
+    size,
+    operation: "blocks:type (hosted), last tenth",
+    ms: late,
+  });
+  console.log(
+    `history ${size}: first ${tenth} edits p50 ${early.p50} p99 ${early.p99} ms, last ${tenth} p50 ${late.p50} p99 ${late.p99} ms; a drift with flat counted work is Convex's own cost for a document rewritten many times in a short period, measured by the sync redesign (T-01a2a0bd-8e42-7582-bbac-fd9ca0b8656e) at about 1 ms a call for each document rewritten about a thousand times in a few minutes, mechanism not confirmed`,
+  );
   console.log(`history ${size}: space ${id} page ${page} block ${key}`);
   const reader = device();
   await reader.start();

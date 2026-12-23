@@ -2904,6 +2904,33 @@
     "cause": "device 2, approved and offline, attaches a file: its upload URL stores it and its blocks:image record names the stored file, which custody handed its account's member, so the member pushed it before the upload bound and the deployment filed the handler's failure as its receipt; device 2's own push after the upload then answered reclaimed, and the file reached nothing (docs/spec/files/upload.yaml, Order; docs/spec/sync/peers.yaml, Return)"
   },
   {
+    "side": "deployment",
+    "kind": "text",
+    "axis": "maps",
+    "op": "retire",
+    "counter": "chunkMaps read",
+    "growth": 9.7,
+    "owner": "rekey-steps (T-01a291c9-fad6-7731-b26b-fd0bb6953449)"
+  },
+  {
+    "side": "deployment",
+    "kind": "text",
+    "axis": "maps shrink",
+    "op": "retire",
+    "counter": "refused",
+    "most": 1,
+    "owner": "rekey-steps (T-01a291c9-fad6-7731-b26b-fd0bb6953449)"
+  },
+  {
+    "side": "deployment",
+    "kind": "text",
+    "axis": "maps across",
+    "op": "retire",
+    "counter": "lost",
+    "most": 1,
+    "owner": "rekey-steps (T-01a291c9-fad6-7731-b26b-fd0bb6953449)"
+  },
+  {
     "side": "planted",
     "class": "lost | the deployment counts # visits to a page of the # made",
     "steps": [
