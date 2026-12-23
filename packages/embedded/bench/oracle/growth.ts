@@ -1551,7 +1551,70 @@ export class Growth {
       ]);
     });
     const left = paged + forwarded;
-    const red = stood > 0 || moved > 1 || left > 0;
+    // A slot fitted to the row within a few bytes, as its oldest receipt pages and as a forward
+    // lowers `retireAt` from none, leaves the row within Convex's document limit.
+    const near = async (lowering: "paged" | "forwarded"): Promise<number> => {
+      const tight = new Versions();
+      const fitted = (inserts: number, counter: number): Receipt => ({
+        ...receipt,
+        counter,
+        effects: { inserts: "i".repeat(inserts), schedules: [], uploads: [], revisions: [] },
+      });
+      return await tight.write(async (ctx) => {
+        await ctx.db.insert("admissions", {
+          writer,
+          clock: 0,
+          acked: 4,
+          readyThrough: 7,
+          collection: "idle",
+          retireAt: { kind: "none" },
+          ...(lowering === "paged" ? { slot: [fitted(0, 5)] } : {}),
+        });
+        const read: Doc<"admissions"> | null = await Reflect.apply(Replicas.row, undefined, [
+          ctx.db,
+          writer,
+        ]);
+        if (read === null) throw new TypeError("the admission row is gone");
+        const base = DocumentSize.measure(
+          { ...read, slot: [fitted(0, 6), fitted(0, 7)] },
+          LIMITS.longestId,
+        );
+        const big = fitted(LIMITS.documentBytes - 5 - base, 6);
+        try {
+          const { receipts, row }: Awaited<ReturnType<typeof Receipts.open>> = await Reflect.apply(
+            Receipts.open,
+            undefined,
+            [ctx.db, writer],
+          );
+          receipts.file(big);
+          receipts.file(fitted(0, 7));
+          await receipts.kept(row);
+          if (lowering === "forwarded")
+            await Reflect.apply(Receipts.forwarded, undefined, [
+              ctx.db,
+              await Reflect.apply(Replicas.row, undefined, [ctx.db, writer]),
+              { writer, forwarded: "near" },
+              { value: 1 },
+            ]);
+        } catch {
+          return -1;
+        }
+        const after: Doc<"admissions"> | null = await Reflect.apply(Replicas.row, undefined, [
+          ctx.db,
+          writer,
+        ]);
+        return after === null ? -1 : DocumentSize.measure(after, LIMITS.longestId);
+      });
+    };
+    const nearPaged = await near("paged");
+    const nearForwarded = await near("forwarded");
+    const overgrown = [nearPaged, nearForwarded].some(
+      (bytes) => bytes < 0 || bytes > LIMITS.documentBytes,
+    );
+    print(
+      `growth: ${overgrown ? "RED deployment" : "deployment"} a slot fitted 5 B short of the row's limit as retireAt is lowered from none: admission row ${nearPaged} B as its oldest receipt pages, ${nearForwarded} B as a forward is kept, of ${LIMITS.documentBytes}`,
+    );
+    const red = stood > 0 || moved > 1 || left > 0 || overgrown;
     print(
       `growth: ${red ? "RED deployment" : "deployment"} settles whose acked passes none of a writer's forward, amend and receipt page: the most ranges one retire walked ${stood} as acked stood, ${moved} as it moved, rows left once acked passes them ${left}`,
     );
