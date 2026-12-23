@@ -58,6 +58,25 @@ fn opened(path: &str) -> Result<EmbeddedStore, StorageError> {
     Ok(store)
 }
 
+/// The kernel's idle loop: each step pays its maintenance and hands the fence the store asked,
+/// busy while either owes (docs/spec/storage/lifecycle.yaml, Stepped; docs/spec/storage/durability.md,
+/// Asked).
+fn idled(store: &EmbeddedStore) -> Result<(), StorageError> {
+    loop {
+        let busy = store.maintenance().idle()?;
+        let owes = match store.fence_hand() {
+            Some(fence) => {
+                fence.sync();
+                store.fence_take()?
+            }
+            None => false,
+        };
+        if !busy && !owes {
+            return Ok(());
+        }
+    }
+}
+
 fn write(
     store: &EmbeddedStore,
     from: usize,
@@ -87,7 +106,7 @@ fn write(
 fn owed(dir: &Path) -> Result<bool, StorageError> {
     let store = opened(&fresh(dir, "scale-idle-owed"))?;
     write(&store, 0, BATCH, BATCH)?;
-    while store.maintenance().idle()? {}
+    idled(&store)?;
     store.maintenance().unpaid()
 }
 
@@ -97,7 +116,7 @@ fn unhidden(dir: &Path, rows: usize) -> Result<u64, StorageError> {
     let path = fresh(dir, &format!("scale-idle-unhidden-{rows}"));
     let store = opened(&path)?;
     write(&store, 0, rows, BATCH)?;
-    while store.maintenance().idle()? {}
+    idled(&store)?;
     drop(store);
     let store = opened(&path)?;
     Ok(store.maintenance().census()?[2])
@@ -115,10 +134,10 @@ fn stale(dir: &Path) -> Result<u64, StorageError> {
         write(&store, at, BATCH, BATCH)?;
         at += BATCH;
     }
-    while store.maintenance().idle()? {}
+    idled(&store)?;
     let before = store.maintenance().counters().idled;
     write(&store, at, BATCH, BATCH)?;
-    while store.maintenance().idle()? {}
+    idled(&store)?;
     Ok(store.maintenance().counters().idled - before)
 }
 
@@ -136,7 +155,7 @@ fn sessions(dir: &Path, n: usize) -> Result<Sessions, StorageError> {
     let path = fresh(dir, &format!("scale-idle-{n}"));
     let store = opened(&path)?;
     write(&store, 0, n, 500)?;
-    while store.maintenance().idle()? {}
+    idled(&store)?;
     drop(store);
     let mut spent = Sessions::default();
     for session in 0..SESSIONS as usize {
@@ -144,10 +163,10 @@ fn sessions(dir: &Path, n: usize) -> Result<Sessions, StorageError> {
         write(&store, n + session * WRITES, WRITES, BATCH)?;
         let before = written();
         let began = Instant::now();
-        while store.maintenance().idle()? {}
+        idled(&store)?;
         store.replica().edge()?;
         store.maintenance().hidden()?;
-        while store.maintenance().idle()? {}
+        idled(&store)?;
         spent.idle += began.elapsed().as_secs_f64();
         spent.unpaid += u64::from(store.maintenance().unpaid()?);
         spent.written += written() - before;
