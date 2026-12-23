@@ -99,6 +99,12 @@ fn shared(pack: &str, program: &str, dir: &Path) -> Result<bool, String> {
     let mut world = world(program)?;
     let dir = dir.join("shared");
     join(&mut world, pack, &dir, 0)?;
+    if counted(&mut world.socket)?
+        .get("open")
+        .is_none_or(|(runs, _)| *runs == 0)
+    {
+        return Err(format!("{pack} ran no spaces:list: pass the notes pack"));
+    }
     let cached = |world: &mut World| -> Result<u64, String> {
         Ok(world.socket.pulls("open")?["cached"].as_u64().unwrap_or(0))
     };
