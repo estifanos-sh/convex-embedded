@@ -419,9 +419,9 @@ export const placed = query({
 `,
 );
 // The shapes axis's synthetic app: one table of rows by `group`, `FIELDS` optional collaborative
-// texts each, replicated (`shapes.ts`) and as its plain twin (`twins.ts`, the same handlers over a
-// plain table), so a shape's write, page and point read cost what they touch and nothing of the
-// notes demo's own.
+// texts each, replicated (`shapes.ts`) and as its plain twin (the same handlers over a plain table),
+// reusing its context as every Embedded module does (`twins.ts`) and not (`colds.ts`), so a shape's
+// write, page and point read cost what they touch and nothing of the notes demo's own.
 const FIELDS = 5;
 const shapedFields = (text: string): string =>
   [
@@ -448,6 +448,14 @@ for (const [module, table, imported, [mutation, query]] of [
   ],
   [
     "twins",
+    "plainShaped",
+    `import { mutation, query } from "./_generated/server";
+
+export const experimental_reuseContext = true;`,
+    ["mutation", "query"],
+  ],
+  [
+    "colds",
     "plainShaped",
     `import { mutation, query } from "./_generated/server";`,
     ["mutation", "query"],
@@ -3496,8 +3504,9 @@ interface ShapeWriter {
 }
 
 /**
- * Each shape on the writer device and as its plain twin over Convex's own client, both ending at
- * the same event: a write once the deployment answered it and the caller's client holds nothing in
+ * Each shape on the writer device and as its plain twin over Convex's own client, with context
+ * reuse as Embedded's modules have it (the twin the gates compare against) and without, all ending
+ * at the same event: a write once the deployment answered it and the caller's client holds nothing in
  * flight (the device's push answered; Convex's mutation reflected in its queries), a page or row
  * once its first answer lands, a rerun once the changed row shows in the held page. Seeds run in
  * windows of their own, so a shape's window counts its calls alone; then each write shape's device
@@ -3512,11 +3521,11 @@ const shapesAxis = async (size: number): Promise<void> => {
   const plain = new ConvexClient(backend.url, { logger: false });
   const plainOther = new ConvexClient(backend.url, { logger: false });
   let other: Device | undefined;
-  const twin = { device: "shapes", plain: "twins" } as const;
+  const twin = { device: "shapes", plain: "twins", unreused: "colds" } as const;
   type Arm = keyof typeof twin;
   const writers = async (arm: Arm, count: number): Promise<ShapeWriter[]> => {
     const name = `${twin[arm]}:write`;
-    if (arm === "plain")
+    if (arm !== "device")
       return [plain, plainOther].slice(0, count).map((client) => ({
         call: async (list) => {
           await Promise.all(
@@ -3613,7 +3622,7 @@ const shapesAxis = async (size: number): Promise<void> => {
                 ),
               );
         if (arm === "device") await owner.ask("idle");
-        if (calling.length === 1 || arm === "plain" || other === undefined) return [first, first];
+        if (calling.length === 1 || arm !== "device" || other === undefined) return [first, first];
         await other.hold("shapedOther", `${twin[arm]}:page`, page(group));
         return [first, pageIds(await other.ask("read", { tag: "shapedOther" }))[0] ?? ""];
       });
@@ -3763,7 +3772,7 @@ const shapesAxis = async (size: number): Promise<void> => {
   };
 
   for (const shape of shapes)
-    for (const arm of ["device", "plain"] as const) {
+    for (const arm of ["device", "plain", "unreused"] as const) {
       const window = `shapes ${size} ${shape.name} ${arm}`;
       const { ms, local, offline } = await measure(shape, arm, SAMPLES, window);
       // `local`: from the call until the device committed the write to its store and outbox.
@@ -3772,7 +3781,7 @@ const shapesAxis = async (size: number): Promise<void> => {
         {
           axis: "shapes",
           size,
-          operation: `${arm}: ${shape.name}`,
+          operation: `${arm === "unreused" ? "plain without context reuse" : arm}: ${shape.name}`,
           ms: spread(ms),
           ...(local.length === 0
             ? {}
