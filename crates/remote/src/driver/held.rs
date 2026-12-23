@@ -691,6 +691,11 @@ impl Watch {
         )
     }
 
+    /// docs/spec/fields/feeds.yaml, Reasked
+    fn outrun(&self, name: Name, moved: &BTreeSet<String>) -> bool {
+        matches!(self.follow(name), Follow::Asked { .. }) && moved.contains(&*name.text())
+    }
+
     /// docs/spec/sync/driver.yaml, Follow
     fn apply(
         &mut self,
@@ -1401,15 +1406,16 @@ impl Watch {
                     let next = held.wants(&text);
                     let mut asks = Self::reads(name, &next, held.writer);
                     self.standing(name, &mut asks);
+                    let outrun = self.outrun(name, &paged.moved);
                     let placement = if asks.iter().any(|want| {
                         matches!(want, Want::Chunks(..))
-                            && (!self.open.contains_key(want) || self.spent(name))
+                            && (!self.open.contains_key(want) || self.spent(name) || outrun)
                     }) {
                         Self::placing(store, &mut placements, name)?
                     } else {
                         None
                     };
-                    plans.push((name, next, asks, placement));
+                    plans.push((name, next, asks, placement, outrun));
                 }
                 Ok(())
             })?;
@@ -1417,13 +1423,13 @@ impl Watch {
         for name in plain {
             let next = held.wants(&name.text());
             let asks = Self::reads(name, &next, held.writer);
-            plans.push((name, next, asks, None));
+            plans.push((name, next, asks, None, false));
         }
         plans.sort_unstable_by_key(|plan| plan.0);
         held.changed();
         self.deferred.clear();
         paged.moved.clear();
-        for (name, next, asks, mut placement) in plans {
+        for (name, next, asks, mut placement, outrun) in plans {
             if held.placing(&name.text()) {
                 self.placing.insert(name);
             } else {
@@ -1472,10 +1478,10 @@ impl Watch {
                             grant.clone(),
                         );
                     }
+                    let granted = placement.as_ref().and_then(|placed| placed.2.as_ref());
                     if !matches!(want, Want::Chunks(..))
-                        || !self.spent(name)
-                        || placement.as_ref().and_then(|placed| placed.2.as_ref())
-                            == open.grant.as_ref()
+                        || !(self.spent(name) || outrun && granted.is_some())
+                        || granted == open.grant.as_ref()
                     {
                         continue;
                     }

@@ -312,7 +312,8 @@ Follow:
     `follow_row`), and the query standing: under one capability it answers again only the state
     it read, a start that left the row as it stands, or `renew` once a fold wrote the row past its
     `upTo` (fields/feeds.yaml, Renewed), so an answer moving the device's versions asks nothing
-    again, and the device asks again only for a row unreached, renewed, refused or whose fields or
+    again, and the device asks again only for a row unreached, renewed, refused, handed another
+    capability while asked (fields/feeds.yaml, Reasked) or whose fields or
     members change, or a row asking again or leaving (principles.Events). An answer is read against
     the versions the device holds, never the ones its query named: one naming the device's
     control lands nothing, for no version is issued again for another state (fields/merge.yaml,

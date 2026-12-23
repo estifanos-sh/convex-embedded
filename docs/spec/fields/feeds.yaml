@@ -124,7 +124,10 @@ Renewed:
 
 Reasked:
   rule: >-
-    A held field's `chunks` read goes under the capability the store holds for its row. A row this
+    A held field's `chunks` read goes under the capability the store holds for its row, and one
+    standing asked under an older when a page hands the row another is asked again under that one
+    at that landing (sync/driver.yaml, Follow), once for each capability handed, so a
+    row asks again no more often than its pages land. A row this
     device inserted grants its collaborative fields to this device by its birth: the push answer
     that settles the insert hands their capabilities, durable in the store like a page's, so this
     device's own writes to that row do not wait for a page before reading its chunks. Before a page
