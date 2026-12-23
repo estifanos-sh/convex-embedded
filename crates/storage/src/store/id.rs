@@ -25,7 +25,7 @@ impl Txn<'_> {
     pub(super) fn id_write(&self, mapping: &IdMap) -> Result<(), StorageError> {
         let identity = self.identity_key.read();
         self.driver
-            .keys(&mut |keys| keys.id_mapping_write(&identity, mapping, None))
+            .keys(&mut |keys| keys.id_mapping_write(&identity, mapping))
     }
 
     /// docs/spec/storage/ids.md, First
@@ -36,13 +36,13 @@ impl Txn<'_> {
     ) -> Result<(), StorageError> {
         let identity = self.identity_key.read();
         self.driver
-            .keys(&mut |keys| keys.id_mapping_write(&identity, mapping, Some(head)))
+            .keys(&mut |keys| keys.id_mapping_fresh(&identity, mapping, Some(head)))
     }
 
     pub(super) fn id_minted(&self, mapping: &IdMap) -> Result<(), StorageError> {
         let identity = self.identity_key.read();
         self.driver
-            .keys(&mut |keys| keys.id_mapping_minted(&identity, mapping))
+            .keys(&mut |keys| keys.id_mapping_fresh(&identity, mapping, None))
     }
 
     pub(super) fn hosted_number_note(
@@ -632,12 +632,27 @@ impl Txn<'_> {
         &self,
         table: &str,
         convex_id: &str,
-    ) -> Result<(Option<IdMap>, Option<crate::types::RowHead>), StorageError> {
+    ) -> Result<super::remote::Found, StorageError> {
         let identity = self.identity_key.read();
         let (found, head) = self
             .driver
             .keys(&mut |keys| keys.id_mapping_headed(&identity, table, convex_id))?;
-        Ok((Self::hosted_local(table, convex_id, found), head))
+        let mapping = Self::hosted_local(table, convex_id, found);
+        Ok(super::remote::Found {
+            head: head.filter(|_| mapping.is_some()),
+            mapping,
+        })
+    }
+
+    /// docs/spec/storage/ids.md, First
+    pub(super) fn id_projected(
+        &self,
+        table: &str,
+        local_id: &str,
+    ) -> Result<Option<(IdMap, Option<crate::types::RowHead>)>, StorageError> {
+        let identity = self.identity_key.read();
+        self.driver
+            .keys(&mut |keys| keys.id_mapping_projected(&identity, table, local_id))
     }
 
     fn hosted_local(table: &str, convex_id: &str, found: Option<IdMap>) -> Option<IdMap> {

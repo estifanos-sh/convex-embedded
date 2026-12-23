@@ -1963,9 +1963,21 @@ impl Txn<'_> {
         if !self.row_has_pending_edit(table, row)? {
             return self.fields_grants(table, row, caps);
         }
-        let base = self
-            .remote_doc_read(table, row)?
-            .and_then(|head| head.server_base);
+        let head = self.remote_doc_read(table, row)?;
+        self.fields_kept_grants(
+            (table, row),
+            head.and_then(|head| head.server_base).as_deref(),
+            caps,
+        )
+    }
+
+    /// docs/spec/sync/pages.yaml, Paired
+    pub(super) fn fields_kept_grants(
+        &self,
+        (table, row): (&str, &str),
+        base: Option<&str>,
+        caps: &[(String, String, i64)],
+    ) -> Result<(), StorageError> {
         let identity = self.fields_identity();
         let mut landed = Vec::with_capacity(caps.len());
         for grant in caps {
@@ -1985,11 +1997,11 @@ impl Txn<'_> {
                     keys.field_kept_delete(at)?;
                     return Ok(false);
                 }
-                if let Some(base) = &base {
+                if let Some(base) = base {
                     keys.field_kept_write(
                         at,
                         &Kept {
-                            base: base.clone(),
+                            base: base.to_owned(),
                             grant: Grant {
                                 cap: grant.1.clone(),
                                 up_to: grant.2,

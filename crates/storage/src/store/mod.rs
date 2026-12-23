@@ -96,6 +96,8 @@ struct ProjectionRemoteIdMap {
     /// docs/spec/storage/ids.md, First
     hosted: bool,
     filing: MapEntry,
+    /// docs/spec/storage/ids.md, First
+    head: Option<RowHead>,
 }
 
 /// docs/spec/storage/ids.md, First, Kept

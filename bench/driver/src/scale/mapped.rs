@@ -12,14 +12,17 @@
 //! - `room`: `n` rows a page landed, then landed again through a seated room with one cell each
 //!   and with ten. Gated: the room's landing resolves each row's id at most once, whatever its
 //!   cells.
+//! - `reread`: a page of `n` and `10n` rows landed over each state a device can hold a row in
+//!   before it lands ([`Before`]). Gated: every row reads as that state leaves it, and each row
+//!   added costs the store reads its state needs ([`Before::reads`]).
 
 use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
-use super::driver::{Deployment, entries_under, roomed_answer, watching};
+use super::driver::{Deployment, entries_under, laid, queued, roomed_answer, store, watching};
 use crate::fixture::{convex_id, device, minted};
-use value::Value;
+use value::{Object, Value};
 
 const TABLE: &str = "notes";
 
@@ -161,6 +164,188 @@ fn roomed(dir: &Path, n: usize, cells: usize) -> Result<u64, String> {
     Ok(lookups)
 }
 
+/// What the device holds of a row before a page lands it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Before {
+    /// Nothing, and the row names no lineage.
+    Hosted,
+    /// Nothing, and the row names its lineage.
+    Minted,
+    /// A page landed it and let it go (docs/spec/sync/pages.yaml, Release).
+    LetGo,
+    /// Its own insert, still queued (docs/spec/sync/pages.yaml, Echo).
+    Own,
+    /// A room frame placed it, no mapping filed (docs/spec/sync/peers.yaml, Released).
+    Placed,
+}
+
+impl Before {
+    const ALL: [Self; 5] = [
+        Self::Hosted,
+        Self::Minted,
+        Self::LetGo,
+        Self::Own,
+        Self::Placed,
+    ];
+
+    fn id(self, at: usize) -> String {
+        if self == Self::Hosted {
+            convex_id(at)
+        } else {
+            minted(TABLE, at)
+        }
+    }
+
+    /// The entries and ranges a row's landing reads: its pending edit, its document, its granted
+    /// field, the other pages' prints of it, its page's files of it and its id record, once each
+    /// where it names no lineage. A lineage adds its own id record, looked up for its pair and
+    /// again as the row lands, and a row a page let go of its hosted id's pointer to it and the
+    /// record its head is written into. An own insert's landing keeps its document unread, and
+    /// files the pair, the landed copy and the grant its queued write waits on.
+    const fn reads(self) -> u64 {
+        match self {
+            Self::Hosted => 7,
+            Self::Minted | Self::LetGo | Self::Placed => 9,
+            Self::Own => 14,
+        }
+    }
+
+    /// The `title` the row shows once a page landed it as `landed`: an own insert keeps its own
+    /// row, which has none.
+    fn shows(self) -> Option<&'static str> {
+        (self != Self::Own).then_some("landed")
+    }
+}
+
+fn titled(title: &str) -> Value {
+    let mut row = Object::new();
+    row.insert("_creationTime", Value::Float64(1.0));
+    row.insert("title", Value::String(title.to_owned()));
+    Value::Object(row)
+}
+
+/// One page of the rows `0..n`, each granting its field and holding no file.
+fn listing(before: Before, n: usize, clock: i64) -> storage::RemotePageWrite {
+    let member = |at| storage::RemoteMember {
+        table: TABLE.to_owned(),
+        server_document_id: convex_id(at),
+    };
+    storage::RemotePageWrite {
+        subscription: "s".to_owned(),
+        members: storage::Membership::Whole((0..n).map(member).collect()),
+        projections: (0..n)
+            .map(|at| storage::AuthoritativeRow {
+                table: TABLE.to_owned(),
+                local_document_id: (before != Before::Hosted).then(|| minted(TABLE, at)),
+                server_document_id: convex_id(at),
+                plain_hash: format!("{clock:064x}"),
+                row: Some(value::Shared::from(&titled("landed"))),
+                logical_clock: Some(clock),
+                received_time: 1,
+            })
+            .collect(),
+        holdings: (0..n)
+            .map(|at| storage::PageRow {
+                member: member(at),
+                files: Vec::new(),
+                grants: vec![("body".to_owned(), "cap".to_owned(), 1)],
+            })
+            .collect(),
+        files: Vec::new(),
+        received_time: 1,
+        results: Vec::new(),
+        kept: false,
+        stands: false,
+        observed: None,
+        read_at: None,
+        tails: Vec::new(),
+        landed: Vec::new(),
+    }
+}
+
+/// The rows `0..n` as a room frame places each whole, under its lineage.
+fn frames(store: &storage::EmbeddedStore, n: usize) -> Result<(), String> {
+    let renders = (0..n)
+        .map(|at| storage::room::Render {
+            table: TABLE.to_owned(),
+            row: minted(TABLE, at),
+            id: minted(TABLE, at),
+            cells: vec![(
+                String::new(),
+                storage::room::Shown::Value(Some(titled("placed"))),
+            )],
+        })
+        .collect::<Vec<_>>();
+    let me = sequence::room::Author {
+        account: 1,
+        device: 1,
+    };
+    let scope = sequence::room::Scope::Audience {
+        audience: "room".to_owned(),
+    };
+    let handle = store.rooms().seat(storage::room::Room::new(me, scope));
+    let rendered = store
+        .rooms()
+        .event(|event| event.order((handle, "room"), |order| order.facts.render(&renders)))
+        .map_err(|error| error.to_string())?;
+    store.rooms().close(handle);
+    rendered
+        .map(drop)
+        .ok_or_else(|| "the frames placed no row".to_owned())
+}
+
+/// The store entries and ranges a page's landing of `n` rows reads, and how many of the rows then
+/// read as `before` leaves them.
+fn reread(dir: &Path, n: usize, before: Before) -> Result<(u64, u64), String> {
+    let name = format!("mapped-reread-{before:?}-{n}");
+    let failed = |error: storage::StorageError| error.to_string();
+    let store = if before == Before::Own {
+        let (store, _) = store(dir, &name)?;
+        queued(&store, &device::schema(), (n, 0, 0))?;
+        store
+    } else {
+        laid(dir, &name)?.0
+    };
+    match before {
+        Before::LetGo => {
+            store
+                .remote()
+                .page()
+                .write(listing(before, n, 1))
+                .map_err(failed)?;
+            store.remote().subscription().delete("s").map_err(failed)?;
+        }
+        Before::Placed => frames(&store, n)?,
+        Before::Hosted | Before::Minted | Before::Own => {}
+    }
+    let page = listing(before, n, 2);
+    let touched =
+        storage::operated(&mut || store.remote().page().write(&page).map(drop)).map_err(failed)?;
+    let title = |row: Option<Value>| {
+        row.as_ref()
+            .and_then(|row| row.get("title"))
+            .and_then(Value::as_str)
+            .map(str::to_owned)
+    };
+    let mut right = 0;
+    for at in 0..n {
+        let id = before.id(at);
+        let shown = title(store.doc().image(TABLE, &id).map_err(failed)?);
+        let kept = title(store.remote().doc().base(TABLE, &id).map_err(failed)?);
+        let roomed = store.remote().doc().rendered(TABLE, &id).map_err(failed)?;
+        right += u64::from(
+            shown.as_deref() == before.shows()
+                && kept.as_deref() == Some("landed")
+                && roomed == (before == Before::Placed),
+        );
+    }
+    let read = touched
+        .values()
+        .map(|[read, _, ranged]| read + ranged)
+        .sum();
+    Ok((read, right))
+}
+
 pub(super) fn mapped(dir: &Path) -> Result<bool, String> {
     let n = 100;
     let (_, _, [small, few]) = paged(dir, "mapped-page-n", n)?;
@@ -216,5 +401,26 @@ pub(super) fn mapped(dir: &Path) -> Result<bool, String> {
         &format!("<= {n}, one a row"),
         one <= n as u64 && ten <= n as u64,
     );
+    for before in Before::ALL {
+        let ((small, right), (large, all)) =
+            (reread(dir, n, before)?, reread(dir, 10 * n, before)?);
+        held &= line(
+            &format!("mapped: a page's landing of rows held as {before:?} reads as it leaves them"),
+            "rows",
+            (n as u64, 10 * n as u64),
+            (right, all),
+            "every row",
+            right == n as u64 && all == 10 * n as u64,
+        );
+        let most = before.reads();
+        held &= line(
+            &format!("mapped: a page's landing of rows held as {before:?}, each row added"),
+            "store entries and ranges read",
+            (n as u64, 10 * n as u64),
+            (small, large),
+            &format!("<= {most} a row added"),
+            large - small <= most * 9 * n as u64,
+        );
+    }
     Ok(held)
 }

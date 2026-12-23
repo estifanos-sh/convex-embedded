@@ -6,46 +6,46 @@ use crate::types::HeldRow;
 use std::borrow::Cow;
 
 use super::adopt::Delivered;
-use super::{Deletion, Located};
+use super::{Deletion, Found, Located};
 
 impl Txn<'_> {
     pub(in super::super) fn remote_doc_base_write(
         &self,
         record: &AuthoritativeRow,
         local_id: &str,
+        existing: Option<&RowHead>,
         from: Delivered<'_>,
-    ) -> Result<(), StorageError> {
+    ) -> Result<RowHead, StorageError> {
         let mut record = Cow::Borrowed(record);
         self.localize(&mut record, None)?;
-        let existing = self.remote_doc_read(&record.table, local_id)?;
-        let logical_clock = record.clock(existing.as_ref());
+        let logical_clock = record.clock(existing);
         let is_born = record.row.is_some() && from.is_born(&record.table, local_id);
         let head = RowHead {
             table: record.table.clone(),
             local_document_id: local_id.to_owned(),
             current_rev_id: existing
-                .as_ref()
                 .map_or_else(|| "main".to_owned(), |state| state.current_rev_id.clone()),
             server_document_id: record.server_document_id.clone(),
             held: match from {
-                Delivered::Settled(_) => existing.as_ref().is_some_and(|state| {
+                Delivered::Settled(_) => existing.is_some_and(|state| {
                     state.held && state.server_base.as_deref() == Some(record.plain_hash.as_str())
                 }),
-                Delivered::Page | Delivered::Adopted => existing.as_ref().is_none_or(|state| {
+                Delivered::Page | Delivered::Adopted => existing.is_none_or(|state| {
                     state.held && state.server_base.as_deref() == Some(record.plain_hash.as_str())
                 }),
             },
             born: if record.row.is_none() {
                 false
             } else {
-                is_born || existing.as_ref().is_some_and(|state| state.born)
+                is_born || existing.is_some_and(|state| state.born)
             },
             server_base: Some(record.plain_hash.clone()),
             logical_clock,
             updated_time: record.received_time,
         };
         self.remote_doc_write(&head)?;
-        self.origin_remote_projection_write(&head, record.row.as_ref())
+        self.origin_remote_projection_write(&head, record.row.as_ref())?;
+        Ok(head)
     }
 
     pub(in super::super) fn remote_doc_write(&self, state: &RowHead) -> Result<(), StorageError> {
@@ -84,7 +84,10 @@ impl Txn<'_> {
         located: &Located,
     ) -> Result<(), StorageError> {
         let head = match located.get(member) {
-            Some(local_id) => self.remote_doc_read(&member.table, local_id)?,
+            Some(standing) if !standing.head().born => None,
+            Some(standing) => {
+                self.remote_doc_read(&member.table, &standing.head().local_document_id)?
+            }
             None => self.remote_projection_read(&member.table, &member.server_document_id)?,
         };
         if let Some(mut head) = head
@@ -110,21 +113,20 @@ impl Txn<'_> {
     pub(super) fn remote_head_held(
         &self,
         held: &HeldRow<'_>,
-        found: Option<RowHead>,
-    ) -> Result<Option<String>, StorageError> {
-        let Some((document_id, base)) = found
-            .filter(|head| head.held)
-            .map(|head| (head.local_document_id, head.server_base))
-        else {
-            return Ok(None);
+        found: &Found,
+    ) -> Result<bool, StorageError> {
+        let hosted = found
+            .mapping
+            .as_ref()
+            .is_some_and(|mapping| mapping.mapping.hosted().is_some());
+        let Some(standing) = found.head.as_ref().filter(|head| {
+            hosted && head.held && head.server_base.as_deref() == Some(held.plain_hash)
+        }) else {
+            return Ok(false);
         };
-        if base.as_deref() != Some(held.plain_hash) {
-            return Ok(None);
-        }
-        let stands = !held.live
-            || self.doc_has(held.table, &document_id)?
-                && !self.room_rowed(held.table, &document_id)?;
-        Ok(stands.then_some(document_id))
+        Ok(!held.live
+            || self.doc_has(held.table, &standing.local_document_id)?
+                && !self.room_rowed(held.table, &standing.local_document_id)?)
     }
 
     pub(super) fn deletion(
@@ -132,14 +134,14 @@ impl Txn<'_> {
         table: &str,
         server_document_id: &str,
     ) -> Result<Deletion, StorageError> {
-        self.deletion_of(table, self.id_hosted(table, server_document_id)?)
+        self.deletion_of(table, self.id_hosted(table, server_document_id)?.as_ref())
     }
 
     /// docs/spec/storage/ids.md, First
     pub(super) fn deletion_of(
         &self,
         table: &str,
-        mapping: Option<IdMap>,
+        mapping: Option<&IdMap>,
     ) -> Result<Deletion, StorageError> {
         Ok(match mapping {
             Some(IdMap {
@@ -147,7 +149,7 @@ impl Txn<'_> {
                 local_id,
                 ..
             }) => {
-                if self.row_has_pending_edit(table, &local_id)? {
+                if self.row_has_pending_edit(table, local_id)? {
                     Deletion::Unsettled
                 } else {
                     Deletion::Settled
@@ -181,12 +183,12 @@ impl Txn<'_> {
         now_ms: i64,
         at: Option<i64>,
     ) -> Result<ProjectionRemoteIdMap, StorageError> {
-        let held_mapping = self.id_hosted(table, server_document_id)?;
+        let found = self.id_hosted_headed(table, server_document_id)?;
         let mut mapped = self.projection_map_held(
             (table, server_document_id),
             proposed_local_document_id,
             (now_ms, at),
-            held_mapping.as_ref(),
+            found,
         )?;
         if let MapEntry::Unfiled(mapping) = &mapped.filing {
             self.id_write(mapping)?;
@@ -201,8 +203,9 @@ impl Txn<'_> {
         (table, server_document_id): (&str, &str),
         proposed_local_document_id: Option<&str>,
         (now_ms, at): (i64, Option<i64>),
-        held_mapping: Option<&IdMap>,
+        found: Found,
     ) -> Result<ProjectionRemoteIdMap, StorageError> {
+        let held_mapping = found.mapping.as_ref();
         Ident::decode(table)?;
         if let (Some(at), Some(hosted)) = (at, value::Hosted::decode(server_document_id)) {
             self.hosted_number_note(table, hosted.table, at)?;
@@ -234,10 +237,11 @@ impl Txn<'_> {
                 .keys(&mut |keys| keys.id_mapping_delete(&identity, table, stale_document_id))?;
         }
         // docs/spec/storage/ids.md, Settled
-        let own = if value::Minted::decode(&local_id).is_some() {
-            Some(self.id_read(table, &local_id)?)
+        let (own, head) = if value::Minted::decode(&local_id).is_some() {
+            let (own, head) = self.id_projected(table, &local_id)?.unzip();
+            (Some(own), head.flatten())
         } else {
-            None
+            (None, found.head)
         };
         let placed = own.as_ref().is_some_and(|own| {
             own.as_ref()
@@ -252,10 +256,16 @@ impl Txn<'_> {
             _ => IdMappingContent::Mapped { convex_id },
         };
         let hosted = mapping.hosted().is_some();
-        let held = stale_document_ids.is_empty()
+        let filed = match &own {
+            Some(own) => own.as_ref(),
+            None => held_mapping,
+        };
+        let stands = stale_document_ids.is_empty()
             && mapped_local_id.as_deref() == Some(local_id.as_str())
-            && matches!(held_mapping, Some(held) if held.mapping == mapping);
-        let filing = if held {
+            && filed.is_some_and(|filed| filed.mapping == mapping);
+        let filing = if stands && hosted {
+            MapEntry::Filed
+        } else if stands {
             MapEntry::Owed
         } else {
             let mapping = IdMap {
@@ -281,6 +291,7 @@ impl Txn<'_> {
             stale_document_ids,
             hosted,
             filing,
+            head,
         })
     }
 }

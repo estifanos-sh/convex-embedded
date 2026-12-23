@@ -354,6 +354,21 @@ impl Keys<'_> {
             .map(|bytes| (Cow::Owned(local_id), bytes)))
     }
 
+    fn projected(
+        table: &str,
+        local_id: &str,
+        bytes: &[u8],
+    ) -> Result<Option<(IdMap, Option<RowHead>)>, StorageError> {
+        Self::mapped(table, local_id, bytes)?
+            .map(|(mapping, head)| {
+                let head = head
+                    .map(|head| head_decode(mapping.clone(), head))
+                    .transpose()?;
+                Ok((mapping, head))
+            })
+            .transpose()
+    }
+
     fn mapped<'b>(
         table: &str,
         local_id: &str,
@@ -372,7 +387,6 @@ impl Keys<'_> {
         &mut self,
         identity: &str,
         mapping: &IdMap,
-        landed: Option<&RowHead>,
     ) -> Result<(), StorageError> {
         let record = self.mapping_record(identity, &mapping.table, &mapping.local_id)?;
         let mut head = None;
@@ -415,41 +429,60 @@ impl Keys<'_> {
             if let Some(local_id) = holder {
                 self.id_mapping_delete(identity, &mapping.table, &local_id)?;
             }
-            if !own(mapping) {
-                let key = self.mapping_key(identity, &mapping.table, convex_id)?;
-                self.write(
-                    key,
-                    Record::default()
-                        .int(HELD)
-                        .text(&mapping.local_id)
-                        .into_bytes(),
-                );
-            }
+            self.held_file(identity, mapping, convex_id)?;
         }
-        let key = self
-            .mapping_key(identity, &mapping.table, &mapping.local_id)?
-            .into_bytes();
-        #[cfg(feature = "counters")]
-        crate::FILED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let landed = landed.map(head_encode);
-        self.write(key, encode(mapping, landed.as_deref().or(head)));
+        self.mapping_file(identity, mapping, head)?;
         if let Some(entry) = self.deleted_key(identity, mapping)? {
             self.write(entry, Vec::new());
         }
         Ok(())
     }
 
-    /// docs/spec/storage/ids.md, Minted
-    pub(crate) fn id_mapping_minted(
+    fn held_file(
         &mut self,
         identity: &str,
         mapping: &IdMap,
+        convex_id: &str,
+    ) -> Result<(), StorageError> {
+        if !own(mapping) {
+            let key = self.mapping_key(identity, &mapping.table, convex_id)?;
+            self.write(
+                key,
+                Record::default()
+                    .int(HELD)
+                    .text(&mapping.local_id)
+                    .into_bytes(),
+            );
+        }
+        Ok(())
+    }
+
+    fn mapping_file(
+        &mut self,
+        identity: &str,
+        mapping: &IdMap,
+        head: Option<&[u8]>,
     ) -> Result<(), StorageError> {
         let key = self
             .mapping_key(identity, &mapping.table, &mapping.local_id)?
             .into_bytes();
-        self.write(key, encode(mapping, None));
+        #[cfg(feature = "counters")]
+        crate::FILED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        self.write(key, encode(mapping, head));
         Ok(())
+    }
+
+    /// docs/spec/storage/ids.md, Minted, First
+    pub(crate) fn id_mapping_fresh(
+        &mut self,
+        identity: &str,
+        mapping: &IdMap,
+        landed: Option<&RowHead>,
+    ) -> Result<(), StorageError> {
+        if let Some(convex_id) = mapping.mapping.hosted() {
+            self.held_file(identity, mapping, convex_id)?;
+        }
+        self.mapping_file(identity, mapping, landed.map(head_encode).as_deref())
     }
 
     pub(crate) fn id_mapping_delete(
@@ -514,6 +547,19 @@ impl Keys<'_> {
                 Found::Held(_) => Ok(None),
             })?
             .flatten())
+    }
+
+    /// docs/spec/storage/ids.md, First
+    pub(crate) fn id_mapping_projected(
+        &mut self,
+        identity: &str,
+        table: &str,
+        local_id: &str,
+    ) -> Result<Option<(IdMap, Option<RowHead>)>, StorageError> {
+        match self.mapping_record(identity, table, local_id)? {
+            Some(bytes) => Self::projected(table, local_id, &bytes),
+            None => Ok(None),
+        }
     }
 
     /// docs/spec/sync/pages.yaml, Unreturned
@@ -711,15 +757,14 @@ impl Keys<'_> {
         headed: bool,
     ) -> Result<(Option<IdMap>, Option<RowHead>), StorageError> {
         let (found, head) = match self.by_hosted(identity, table, convex_id)? {
-            Some((local_id, bytes)) => match Self::mapped(table, &local_id, &bytes)? {
-                Some((mapping, Some(head))) if headed && mapping.mapping.hosted().is_some() => {
-                    let decoded = head_decode(mapping.clone(), head)?;
-                    (Some(mapping), Some(decoded))
-                }
-                found => (found.map(|(mapping, _)| mapping), None),
-            },
+            Some((local_id, bytes)) if headed => Self::projected(table, &local_id, &bytes)?.unzip(),
+            Some((local_id, bytes)) => (
+                Self::mapped(table, &local_id, &bytes)?.map(|(mapping, _)| mapping),
+                None,
+            ),
             None => (None, None),
         };
+        let head = head.flatten();
         if found
             .as_ref()
             .is_some_and(|found| found.mapping.hosted().is_some())
@@ -740,15 +785,12 @@ impl Keys<'_> {
             None => None,
         };
         let own = found.filter(|found| found.convex_id() == Some(convex_id));
-        Ok((
-            match (own, indexed) {
-                (Some(own), Some(indexed)) if indexed.created_time > own.created_time => {
-                    Some(indexed)
-                }
-                (Some(own), _) => Some(own),
-                (None, indexed) => indexed,
-            },
-            head,
-        ))
+        Ok(match (own, indexed) {
+            (Some(own), Some(indexed)) if indexed.created_time > own.created_time => {
+                (Some(indexed), None)
+            }
+            (Some(own), _) => (Some(own), head),
+            (None, indexed) => (indexed, None),
+        })
     }
 }

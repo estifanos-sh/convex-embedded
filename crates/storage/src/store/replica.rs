@@ -488,7 +488,7 @@ impl Txn<'_> {
                 i64::try_from(queued).unwrap_or(i64::MAX),
             )?;
             for mapping in &mappings {
-                keys.id_mapping_write(identity, mapping, None)?;
+                keys.id_mapping_write(identity, mapping)?;
             }
             Ok(())
         })?;

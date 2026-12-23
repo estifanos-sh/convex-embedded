@@ -418,7 +418,7 @@ const ROW_BYTES: usize = 16 << 10;
 
 /// Queues `n` pushed mutations, each with arguments of `args` bytes and inserting its own row,
 /// its merge field written and a plain field of `row` bytes.
-fn queued(
+pub(super) fn queued(
     store: &EmbeddedStore,
     schema: &StoreSchema,
     (n, args, row): (usize, usize, usize),

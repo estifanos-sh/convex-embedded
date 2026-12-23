@@ -1,7 +1,7 @@
 use super::{
     AuthoritativeRow, DeleteIn, DocWrite, EmbeddedStore, FxHashSet, IdMap, IdMappingContent,
-    RemoteMember, RemoteSettlementOutcome, RemoteSettlementWrite, StorageError, TableDef, Txn,
-    WriteBatch,
+    RemoteMember, RemoteSettlementOutcome, RemoteSettlementWrite, RowHead, StorageError, TableDef,
+    Txn, WriteBatch,
 };
 
 use value::Value;
@@ -224,8 +224,30 @@ pub(super) fn adopt_batch(
     })
 }
 
+/// docs/spec/storage/ids.md, First; docs/spec/principles.yaml, Cost
+#[derive(Default)]
+pub(super) struct Found {
+    pub(super) mapping: Option<IdMap>,
+    pub(super) head: Option<RowHead>,
+}
+
+/// docs/spec/sync/pages.yaml, Unchanged, Echo
+pub(super) enum Stood {
+    Kept(RowHead),
+    Landed(RowHead),
+    Edited(RowHead),
+}
+
+impl Stood {
+    pub(super) const fn head(&self) -> &RowHead {
+        match self {
+            Self::Kept(head) | Self::Landed(head) | Self::Edited(head) => head,
+        }
+    }
+}
+
 /// docs/spec/storage/ids.md, First
-pub(super) type Located = rustc_hash::FxHashMap<RemoteMember, String>;
+pub(super) type Located = rustc_hash::FxHashMap<RemoteMember, Stood>;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Deletion {

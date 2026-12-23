@@ -1,18 +1,18 @@
 use super::super::{
-    AuthoritativeApplyResult, AuthoritativeRow, FxHashSet, IdMap, Ident, RemoteMember,
-    RemotePageWrite, RemotePageWriteResult, ResultEntry, StorageError, Txn,
+    AuthoritativeApplyResult, AuthoritativeRow, FxHashSet, Ident, RemoteMember, RemotePageWrite,
+    RemotePageWriteResult, ResultEntry, StorageError, Txn,
 };
 use crate::types::{HeldRow, Membership, RecordOrder, RowKey};
 use std::borrow::Cow;
 
-use super::adopt::Delivered;
-use super::{Deletion, Located, Membered, PartsDisclosure, ResultDisclosure};
+use super::adopt::{Delivered, Fresh};
+use super::{Deletion, Located, Membered, PartsDisclosure, ResultDisclosure, Stood};
 
 /// docs/spec/sync/pages.yaml, Unchanged
 #[derive(Default)]
 struct PageRows<'a> {
     /// docs/spec/storage/ids.md, First
-    fresh: Vec<(Cow<'a, AuthoritativeRow>, Option<IdMap>)>,
+    fresh: Vec<Fresh<'a>>,
     kept: Vec<&'a AuthoritativeRow>,
     landed: Vec<RowKey>,
     located: Located,
@@ -107,7 +107,7 @@ impl Txn<'_> {
     fn remote_page_rewritten(
         &self,
         subscription: &str,
-        fresh: &[(Cow<'_, AuthoritativeRow>, Option<IdMap>)],
+        fresh: &[Fresh<'_>],
     ) -> Result<Vec<(String, [u8; 8])>, StorageError> {
         let mut unprinted = Vec::new();
         let identity = self.identity_key.read();
@@ -153,30 +153,31 @@ impl Txn<'_> {
             };
             Ident::decode(held.table)?;
             // docs/spec/storage/ids.md, First
-            let (mapping, found) =
-                self.id_hosted_headed(&record.table, &record.server_document_id)?;
-            if let Some(document_id) = self.remote_head_held(&held, found)? {
-                if held.live {
+            let found = self.id_hosted_headed(&record.table, &record.server_document_id)?;
+            if self.remote_head_held(&held, &found)? {
+                if let Some(head) = found.head.filter(|_| held.live) {
+                    rows.landed.push(RowKey {
+                        table: record.table.clone(),
+                        document_id: head.local_document_id.clone(),
+                    });
                     rows.located.insert(
                         RemoteMember {
                             table: record.table.clone(),
                             server_document_id: record.server_document_id.clone(),
                         },
-                        document_id.clone(),
+                        Stood::Kept(head),
                     );
-                    rows.landed.push(RowKey {
-                        table: record.table.clone(),
-                        document_id,
-                    });
                 }
                 rows.kept.push(record);
                 continue;
             }
             // docs/spec/sync/pages.yaml, Untaken; docs/spec/mutations/replay.yaml, Based
-            if held.live && self.deletion_of(&record.table, mapping.clone())? == Deletion::Settled {
+            if held.live
+                && self.deletion_of(&record.table, found.mapping.as_ref())? == Deletion::Settled
+            {
                 return Ok(None);
             }
-            rows.fresh.push((Cow::Borrowed(record), mapping));
+            rows.fresh.push((Cow::Borrowed(record), found));
         }
         Ok(Some(rows))
     }
@@ -211,7 +212,12 @@ impl Txn<'_> {
         }
         let unprinted = self.remote_page_rewritten(&pull.subscription, &fresh)?;
         let paired = self.remote_page_lineages(&fresh)?;
-        let mut projection = self.remote_doc_located(fresh, Delivered::Page, &mut located)?;
+        self.hosted_numbers_note(fresh.iter().map(|(record, _)| &**record))?;
+        let mut projection = self.remote_doc_located(
+            &mut fresh.into_iter().map(Ok),
+            Delivered::Page,
+            &mut located,
+        )?;
         projection.unprinted = unprinted;
         self.origin_units_land(&pull.landed)?;
 
@@ -281,12 +287,9 @@ impl Txn<'_> {
     }
 
     /// docs/spec/storage/ids.md, First; docs/spec/runtime/dispatch.yaml, Localized
-    fn remote_page_lineages(
-        &self,
-        records: &[(Cow<'_, AuthoritativeRow>, Option<IdMap>)],
-    ) -> Result<Vec<String>, StorageError> {
+    fn remote_page_lineages(&self, records: &[Fresh<'_>]) -> Result<Vec<String>, StorageError> {
         let mut paired = Vec::new();
-        for (record, mapping) in records {
+        for (record, found) in records {
             let (table, hosted) = (record.table.as_str(), record.server_document_id.as_str());
             let Some(lineage) = record
                 .local_document_id
@@ -296,7 +299,7 @@ impl Txn<'_> {
             else {
                 continue;
             };
-            if mapping.is_some() {
+            if found.mapping.is_some() {
                 continue;
             }
             if self.id_read(table, lineage)?.is_none() {
@@ -316,15 +319,27 @@ impl Txn<'_> {
     ) -> Result<(), StorageError> {
         for holding in pull.holdings.iter().filter(|held| !held.grants.is_empty()) {
             let member = &holding.member;
+            let (table, grants) = (member.table.as_str(), holding.grants.as_slice());
             // docs/spec/storage/ids.md, First
-            let local_id = match located.get(member) {
-                Some(local_id) => Some(local_id.clone()),
-                None => self
-                    .id_hosted(&member.table, &member.server_document_id)?
-                    .map(|row| row.local_id),
-            };
-            if let Some(local_id) = local_id {
-                self.fields_page_grants(&member.table, &local_id, &holding.grants)?;
+            match located.get(member) {
+                Some(Stood::Landed(head)) => {
+                    self.fields_grants(table, &head.local_document_id, grants)?;
+                }
+                Some(Stood::Edited(head)) => {
+                    self.fields_kept_grants(
+                        (table, &head.local_document_id),
+                        head.server_base.as_deref(),
+                        grants,
+                    )?;
+                }
+                Some(Stood::Kept(head)) => {
+                    self.fields_page_grants(table, &head.local_document_id, grants)?;
+                }
+                None => {
+                    if let Some(row) = self.id_hosted(table, &member.server_document_id)? {
+                        self.fields_page_grants(table, &row.local_id, grants)?;
+                    }
+                }
             }
         }
         Ok(())
@@ -482,16 +497,14 @@ impl Txn<'_> {
                 row_id: server_document_id.clone(),
                 lacks,
             };
-            // docs/spec/storage/ids.md, First
-            let found = located.get(&RemoteMember {
+            // docs/spec/sync/pages.yaml, Unchanged
+            if located.contains_key(&RemoteMember {
                 table: table.clone(),
                 server_document_id: server_document_id.clone(),
-            });
-            let local_id = match found {
-                Some(local_id) => Some(local_id.clone()),
-                None => self.local_id_for_server(table, server_document_id)?,
-            };
-            let Some(local_id) = local_id else {
+            }) {
+                continue;
+            }
+            let Some(local_id) = self.local_id_for_server(table, server_document_id)? else {
                 if self.deletion(table, server_document_id)? == Deletion::Unsettled {
                     continue;
                 }
@@ -535,7 +548,12 @@ impl Txn<'_> {
                 .dirty_updated(&projection.table, &local_id)?
                 .is_some_and(|updated| updated != expected_commit_seq)
             {
-                self.remote_doc_base_write(projection, &local_id, Delivered::Settled(born))?;
+                self.remote_doc_base_write(
+                    projection,
+                    &local_id,
+                    mapping.head.as_ref(),
+                    Delivered::Settled(born),
+                )?;
                 continue;
             }
             if self.row_has_pending_edit(&projection.table, &local_id)? {
