@@ -66,15 +66,12 @@ its claim (Claim). A call the deployment decides is one of no inserts and no ima
 A call its device ran keeps the record its commit minted for it as the deployment files it: the
 replica's root, the writer and the key it derives under (fields/ids.yaml, Owner), the counter, and
 the clock and count of the ids it minted, its seed being its mutation id (sync/push.yaml, Sent), so
-a store emptied replays it under the writer its ids were minted under; and the time its run ran at, its
-reading of the store's clock (mutations/commit/timestamps.yaml, Creation) in whole milliseconds, set once by its commit, which every send of
-the call carries whatever emptied the store or moved its writer between, so a replay hands its
-handler the time the device's run did. A replay raises the clock's `last` to the call's time, no
-further than the commit that read it did, so a write made after the replay is not before it:
+a store emptied replays it under the writer its ids were minted under; and the time its run read, the host's wall clock in whole milliseconds
+(runtime/engine.yaml, Clock), set once by its commit, which every send of the call carries whatever emptied
+the store or moved its writer between, so a replay hands its handler the time the device's run read:
 with the clock 10 s ahead a call commits at t; the store is emptied and reopens with the clock back
-at t − 10 s; its replay sends t, and the next write is stamped t or later. A call with no claim
-(Forwarded, Parked) carries no time: the run that decides it, the device's when its provider admits
-it or the deployment's, sets its own.
+at t − 10 s; its replay sends t. A call with no claim (Forwarded, Parked) has no time until the run
+that decides it, the device's when its provider admits it or the deployment's, reads its own.
 Its commit lays them in the call, for the record's writer and counter are fixed when it is minted
 (sync/reclaim.yaml, Fresh), and a rotation that moves the record to a fresh writer (sync/reclaim.yaml,
 Rotate) settles the call and lays it again whole, its images as their values and its claim the
