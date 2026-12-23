@@ -10,6 +10,9 @@
 //!   reports no diagnostic or refusal, and every row the halves list is held whole.
 //! - `again`: as `lost`, the held page then losing one more member of each half before the halves
 //!   read again. Gated: the same.
+//! - `many`: `n` and `10n` held pages of one query, each split, and a half of each opened. Gated:
+//!   each open examines at most twice as many pages for its lender at `10n` as at `n`, and each
+//!   half names its own page's fingerprints (docs/spec/principles.yaml, Cost).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
@@ -87,12 +90,12 @@ fn cursor(sealed: &str, last: usize) -> String {
 }
 
 /// The page answering `rows`, each alone where `known` names its fingerprint in `prints` and whole
-/// otherwise, its result ending at `next` (done where none) and splitting at `split`: the answer
-/// and the rows it sent whole.
+/// otherwise, its result continuing at `next`, done where `done`, and splitting at `split`: the
+/// answer and the rows it sent whole.
 fn answer(
     rows: &[usize],
     (prints, known): (&BTreeMap<String, [u8; 8]>, &BTreeSet<[u8; 8]>),
-    (next, split): (Option<&str>, Option<&str>),
+    (next, done, split): (&str, bool, Option<&str>),
 ) -> (String, u64) {
     let mut whole = 0;
     let changes = rows
@@ -111,8 +114,8 @@ fn answer(
         .collect::<Vec<_>>();
     let mut result = serde_json::json!({
         "page": vec![serde_json::Value::Null; rows.len()],
-        "isDone": next.is_none(),
-        "continueCursor": next.unwrap_or("c"),
+        "isDone": done,
+        "continueCursor": next,
     });
     if let Some(split) = split {
         result["splitCursor"] = serde_json::Value::from(split);
@@ -177,7 +180,8 @@ fn reanswer(deployment: &mut Deployment, rows: &[usize]) -> Result<(), String> {
         .next_back()
         .ok_or("the held page is not watched")?;
     let none = (&BTreeMap::new(), &BTreeSet::new());
-    let (page, _) = answer(rows, none, (None, None));
+    let last = rows.last().copied().unwrap_or(0);
+    let (page, _) = answer(rows, none, (&cursor("e", last), true, None));
     let query_set = deployment.version.0;
     deployment.transition(query_set, &[(query, page)]);
     deployment.drain()
@@ -206,7 +210,7 @@ fn landed(dir: &Path, name: &str, n: usize, splits: &str) -> Result<Landed, Stri
     };
     let all = (0..n).collect::<Vec<_>>();
     let none = (&BTreeMap::new(), &BTreeSet::new());
-    let (page, _) = answer(&all, none, (None, Some(splits)));
+    let (page, _) = answer(&all, none, (&cursor("e", n - 1), true, Some(splits)));
     let query_set = deployment.version.0;
     deployment.transition(query_set, &[(*open, page)]);
     deployment.drain()?;
@@ -312,7 +316,7 @@ fn split(dir: &Path, n: usize, loss: Loss) -> Result<Split, String> {
             if reads[half] > 1 {
                 named += known.len() as u64;
             }
-            let (page, sent) = answer(rows, (&prints, &known), (Some(next), None));
+            let (page, sent) = answer(rows, (&prints, &known), (next, false, None));
             whole += sent;
             updates.push((query, page));
         }
@@ -335,6 +339,60 @@ fn split(dir: &Path, n: usize, loss: Loss) -> Result<Split, String> {
             (deployment.causes.len() + deployment.refused.len()) as u64,
         ],
     })
+}
+
+/// `n` held pages of one query, each of two rows and split at its first, and a half of each opened
+/// ending at its page's split: the pages each open examined for its lender, and the fingerprints
+/// the halves named.
+fn many(dir: &Path, n: usize) -> Result<(u64, u64), String> {
+    let pages = (0..n)
+        .map(|at| subscription(u32::try_from(at).unwrap_or(0), None))
+        .collect();
+    let mut deployment = holding_scope(dir, &format!("halves-many-{n}"), pages)?;
+    deployment.withheld = true;
+    deployment.drain()?;
+    let mut seen = BTreeSet::new();
+    let none = (&BTreeMap::new(), &BTreeSet::new());
+    let updates = new_reads(&deployment, &mut seen)
+        .into_iter()
+        .map(|(query, id, _)| {
+            let at = usize::try_from(id).unwrap_or(0);
+            let splits = cursor(&format!("s{at}"), 2 * at);
+            let next = cursor(&format!("e{at}"), 2 * at + 1);
+            let rows = [2 * at, 2 * at + 1];
+            (query, answer(&rows, none, (&next, true, Some(&splits))).0)
+        })
+        .collect::<Vec<_>>();
+    if updates.len() != n {
+        return Err(format!("{} of {n} held pages opened", updates.len()));
+    }
+    let query_set = deployment.version.0;
+    deployment.transition(query_set, &updates);
+    deployment.drain()?;
+    let halves = (0..n)
+        .map(|at| {
+            let id = u32::try_from(n + at).unwrap_or(0);
+            subscription(id, Some(ending(("cursor", &format!("s{at}")))))
+        })
+        .collect();
+    let before = remote::LENDERS.load(std::sync::atomic::Ordering::Relaxed);
+    deployment.driver.input(
+        value::Time::ZERO,
+        Input::Call {
+            call: 3,
+            command: Command::Scope(RemoteScope {
+                hold: halves,
+                leave: Vec::new(),
+            }),
+        },
+    );
+    deployment.drain()?;
+    let examined = remote::LENDERS.load(std::sync::atomic::Ordering::Relaxed) - before;
+    let named = new_reads(&deployment, &mut seen)
+        .iter()
+        .map(|(_, _, known)| known.len() as u64)
+        .sum();
+    Ok((examined / n as u64, named))
 }
 
 fn line(
@@ -416,5 +474,22 @@ pub(super) fn halves(dir: &Path) -> Result<bool, String> {
             (small.held, large.held) == sizes,
         );
     }
+    let [(few, named), (most, all)] = [many(dir, n)?, many(dir, 10 * n)?];
+    held &= line(
+        "halves: a half opened of each of many held pages of one query",
+        "pages examined for its lender, an open",
+        sizes,
+        (few, most),
+        "<= 2x",
+        most <= 2 * few.max(1),
+    );
+    held &= line(
+        "halves: a half opened of each of many held pages of one query names its page's prints",
+        "fingerprints named",
+        sizes,
+        (named, all),
+        "two a half",
+        named == 2 * n as u64 && all == 20 * n as u64,
+    );
     Ok(held)
 }

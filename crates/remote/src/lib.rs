@@ -47,6 +47,10 @@ pub static CUT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::n
 #[cfg(feature = "counters")]
 pub static SEEKS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
+/// docs/spec/sync/pages.yaml, Lent
+#[cfg(feature = "counters")]
+pub static LENDERS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
 /// docs/spec/sync/peers.yaml, Waited
 #[cfg(feature = "counters")]
 pub static HOLDERS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);

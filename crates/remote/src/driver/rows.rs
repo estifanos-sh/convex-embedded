@@ -3146,7 +3146,11 @@ impl RowsLane {
     /// docs/spec/sync/pages.yaml, Lent
     fn lender(&self, names: &dyn Namer, subscription: &RemoteSubscription) -> Option<Arc<str>> {
         let end = subscription.end.as_deref()?;
-        let asks = |page: &HeldPage| page.asks(&subscription.pull_fn, &subscription.pull_args);
+        let asks = |page: &HeldPage| {
+            #[cfg(feature = "counters")]
+            crate::LENDERS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            page.asks(&subscription.pull_fn, &subscription.pull_args)
+        };
         let boundary = end.get("boundary")?;
         let row = match (boundary.get("rowId"), boundary.get("cursor")) {
             (Some(Value::String(row)), _) => row.clone(),
