@@ -47,7 +47,9 @@ applied twice (here `resend_reruns`, `row_kept`); `Awaited` round 4 let a remove
 writes, wedged a root in `staged` and had no step for a refused first `Key` (here
 `removed_unwrapped`, `never_staged`, `refused_whole`); Rode round 1 dropped the run-added members'
 debts once the carrier settled (here `rows_owed`, `named_reachable`); and Rode round 2 kept the own
-call in the keyring store a corrupt end empties (here `corrupt_opens`, `sealed_once`). The oracle
+call in the keyring store a corrupt end empties (here `corrupt_opens`, `sealed_once`); Rode
+round 3 laid the generation's secret in an outbox item a push, a peer and a `rejected` revision see
+(here `Kept.kept_secretless`). The oracle
 tape main fails, a root settled without its first `Key` after an emptied store, is `settled_keyed`.
 -/
 
@@ -507,5 +509,270 @@ theorem named_reachable {s : S} (h : Reach s) {a d : Nat} (r : a ∈ s.rows)
   have o : a ∈ s1.owed := List.mem_filter.2 ⟨List.mem_append_left _ r, by simp [m]⟩
   exact ⟨_, Star.tail (Star.tail (Star.refl s) (Step.rederive s d dv)) (Step.landAdd s1 a n o hn),
     List.mem_cons_self⟩
+
+/-!
+## What a queued write keeps
+
+Round 4 states the rule the carrier above is one case of (owner, 2026-12-23): a queued write
+keeps, in its own commit, everything only its device holds that its replay needs for its value to
+open. That is the root its run signed, keyless or keyed (`docs/spec/sync/keys.yaml, Borne`), the
+generation's `Key` and secret when keyed, and the writer's sender record (Sender). The `Add`s a run
+owes are not kept: `rederive` above derives them again. A root, a `Key` and a sender record are
+entries the deployment appends and a peer may carry, so they ride the write's push. The generation's
+secret is the device's alone. A push, a peer's carried copy (`docs/spec/sync/peers.yaml, Carried`)
+and a `rejected` revision (`docs/spec/storage/outbox.md, Kept`) see the item through `Item.sent`,
+which holds no secret, and a settlement drops the item whichever way the write settles.
+
+Today's design (`Design.later`) holds what a run signed in memory until the turn's keep step writes
+it to the keyring store, which a corrupt end empties. Its failures are reproduced. A corrupt end
+files the write with nothing its value needs (`later_unrooted`, seed 163, keyed or keyless). A
+process end between the run's commit and the keep step files it under a fresh root, which opens
+none of the run's values (`later_reminted`). The kept design lays the item in the write's own
+commit. It files every write with exactly what its run signed, on every trace of runs, keep steps,
+process ends, corrupt ends, key loads, peer carries and settlements (`kept_whole`). No secret
+leaves the device (`kept_secretless`), and a settled write's item is gone (`kept_dropped`).
+
+Each write's needs are its own here. Two facts the model takes from the spec rules it cites. First,
+an entry two queued writes need, such as a rekey's `Key` that several writes are sealed under,
+rides the item of each, and the deployment takes an entry its log already holds as held, never
+appending it again (`docs/spec/sync/keys.yaml, Ordered`). Second, a write that needs a row a
+refused write inserted is refused too, since its replay names a row the deployment does not hold
+(Borne). Neither appears as a step.
+-/
+
+namespace Kept
+
+/-- An entry a write's replay needs the deployment to hold for its value to open: the root its run
+`w` signed, a root signed again later in place of a lost one, a generation's `Key`, or a writer's
+sender record under a generation. -/
+inductive Fact where
+  | root (w : Nat)
+  | fresh (w : Nat)
+  | key (g : Nat)
+  | sender (g w : Nat)
+  deriving DecidableEq, Repr
+
+/-- What a write keeps: the entries its replay sends, and its generation's secret when keyed. -/
+structure Item where
+  facts : List Fact
+  secret : Option Nat
+  deriving DecidableEq, Repr
+
+/-- The item as a push, a peer's carried copy and a `rejected` revision see it. -/
+def Item.sent (i : Item) : Item := { i with secret := none }
+
+inductive Design where
+  | later
+  | kept
+  deriving DecidableEq, Repr
+
+structure D where
+  /-- The queued writes in push order, each with the item its commit laid, if any. -/
+  outbox : List (Nat × Option Item)
+  /-- Items a run signed, in memory until the turn's keep step. -/
+  session : List (Nat × Item)
+  /-- Items the keyring store holds. -/
+  store : List (Nat × Item)
+  loaded : Bool
+  /-- What each run needs filed, fixed when it runs. -/
+  needs : List (Nat × List Fact)
+  /-- What left the device: pushes and peers' carried copies. -/
+  wire : List (Nat × Item)
+  /-- What the deployment filed with each write it applied. -/
+  filed : List (Nat × List Fact)
+  /-- The writes kept as `rejected` revisions. -/
+  rejected : List Nat
+  deriving DecidableEq, Repr
+
+def D.init : D := ⟨[], [], [], true, [], [], [], []⟩
+
+inductive Act where
+  /-- A run commits write `w`, a new one, and signs `i`, its keys loaded. -/
+  | run (w : Nat) (i : Item)
+  /-- The turn's keep step writes what memory holds to the keyring store. -/
+  | keep
+  /-- The process ends: memory is gone, the store and the outbox stay. -/
+  | crash
+  /-- A corrupt end: the store emptied, the outbox kept. -/
+  | corrupt
+  | load
+  /-- A peer carries the first queued write's record. -/
+  | carry
+  /-- The first queued write is pushed, applied or refused. -/
+  | push (ok : Bool)
+  deriving DecidableEq, Repr
+
+/-- What a push of `w` holds when its commit laid no item: what memory or the store holds, else a
+root signed again when keys are loaded, else nothing. -/
+def found (s : D) (w : Nat) : Item :=
+  match (s.session ++ s.store).find? (·.1 = w) with
+  | some p => p.2
+  | none => if s.loaded then ⟨[.fresh w], none⟩ else ⟨[], none⟩
+
+def item (s : D) (w : Nat) : Option Item → Item
+  | some i => i
+  | none => found s w
+
+def step (d : Design) (s : D) : Act → D
+  | .run w i =>
+    if s.loaded ∧ w ∉ s.needs.map Prod.fst then
+      match d with
+      | .later => { s with outbox := s.outbox ++ [(w, none)], session := s.session ++ [(w, i)],
+                           needs := s.needs ++ [(w, i.facts)] }
+      | .kept => { s with outbox := s.outbox ++ [(w, some i)], needs := s.needs ++ [(w, i.facts)] }
+    else s
+  | .keep => { s with store := s.store ++ s.session, session := [] }
+  | .crash => { s with session := [], loaded := false }
+  | .corrupt => { s with session := [], store := [], loaded := false }
+  | .load => { s with loaded := true }
+  | .carry =>
+    match s.outbox with
+    | [] => s
+    | (w, o) :: _ => { s with wire := s.wire ++ [(w, (item s w o).sent)] }
+  | .push ok =>
+    match s.outbox with
+    | [] => s
+    | (w, o) :: rest =>
+      let i := item s w o
+      { s with
+        outbox := rest
+        session := s.session.filter (·.1 ≠ w)
+        store := s.store.filter (·.1 ≠ w)
+        wire := s.wire ++ [(w, i.sent)]
+        filed := if ok then s.filed ++ [(w, i.facts)] else s.filed
+        rejected := if ok then s.rejected else s.rejected ++ [w] }
+
+def trace (d : Design) (acts : List Act) : D := acts.foldl (step d) D.init
+
+/-- A keyed write: its root, its generation's `Key` and its sender record, and the secret. -/
+def keyedItem : Item := ⟨[.root 0, .key 0, .sender 0 0], some 0⟩
+
+/-- A keyless write: its root alone, and no secret. -/
+def keylessItem : Item := ⟨[.root 0], none⟩
+
+/-- Seed 163: a corrupt end after the keep step files the write with nothing its value needs. -/
+theorem later_unrooted :
+    (trace .later [.run 0 keyedItem, .keep, .corrupt, .push true]).filed = [(0, [])] ∧
+    (trace .later [.run 0 keylessItem, .keep, .corrupt, .push true]).filed = [(0, [])] := by
+  decide
+
+/-- A process end between the run's commit and the keep step: the write is filed under a root
+signed again, which opens none of its values. -/
+theorem later_reminted :
+    (trace .later [.run 0 keyedItem, .crash, .load, .push true]).filed = [(0, [.fresh 0])] := by
+  decide
+
+/-- What the kept design holds: memory is never used, every queued write has its item, the
+queue names each write once, the deployment filed only what runs signed, and nothing that left the
+device holds a secret. -/
+structure Inv (s : D) : Prop where
+  session : s.session = []
+  queued : ∀ p ∈ s.outbox, ∃ i, p.2 = some i ∧ (p.1, i.facts) ∈ s.needs
+  once : (s.outbox.map Prod.fst).Nodup
+  fresh : ∀ p ∈ s.outbox, p.1 ∈ s.needs.map Prod.fst
+  filed : ∀ p ∈ s.filed, p ∈ s.needs
+  wire : ∀ p ∈ s.wire, p.2.secret = none
+
+theorem inv_init : Inv D.init := ⟨rfl, by simp [D.init], by simp [D.init], by simp [D.init],
+  by simp [D.init], by simp [D.init]⟩
+
+theorem sent_secret (i : Item) : i.sent.secret = none := rfl
+
+theorem kept_step (s : D) (a : Act) (h : Inv s) : Inv (step .kept s a) := by
+  obtain ⟨hs, hq, hn, hf, hd, hw⟩ := h
+  cases a with
+  | run w i =>
+    simp only [step]
+    split
+    · rename_i g
+      refine ⟨hs, ?_, ?_, ?_, ?_, hw⟩
+      · intro p hp
+        simp only [List.mem_append, List.mem_singleton] at hp
+        rcases hp with hp | rfl
+        · obtain ⟨j, e, m⟩ := hq p hp
+          exact ⟨j, e, List.mem_append_left _ m⟩
+        · exact ⟨i, rfl, List.mem_append_right _ (List.mem_singleton_self _)⟩
+      · rw [List.map_append, List.nodup_append]
+        refine ⟨hn, by simp, ?_⟩
+        intro x hx y hy e
+        simp only [List.map_cons, List.map_nil, List.mem_singleton] at hy
+        obtain ⟨p, hp, rfl⟩ := List.mem_map.1 hx
+        exact g.2 (hy ▸ e ▸ hf p hp)
+      · intro p hp
+        simp only [List.mem_append, List.mem_singleton] at hp
+        rcases hp with hp | rfl
+        · exact List.map_append .. ▸ List.mem_append_left _ (hf p hp)
+        · simp
+      · exact fun p hp => List.mem_append_left _ (hd p hp)
+    · exact ⟨hs, hq, hn, hf, hd, hw⟩
+  | keep => exact ⟨rfl, hq, hn, hf, hd, hw⟩
+  | crash => exact ⟨rfl, hq, hn, hf, hd, hw⟩
+  | corrupt => exact ⟨rfl, hq, hn, hf, hd, hw⟩
+  | load => exact ⟨hs, hq, hn, hf, hd, hw⟩
+  | carry =>
+    simp only [step]
+    split
+    · exact ⟨hs, hq, hn, hf, hd, hw⟩
+    · refine ⟨hs, hq, hn, hf, hd, ?_⟩
+      intro p hp
+      simp only [List.mem_append, List.mem_singleton] at hp
+      rcases hp with hp | rfl
+      · exact hw p hp
+      · exact sent_secret _
+  | push ok =>
+    simp only [step]
+    split
+    · exact ⟨hs, hq, hn, hf, hd, hw⟩
+    · rename_i w o rest ho
+      obtain ⟨i, e, m⟩ := hq (w, o) (by simp [ho])
+      simp only at e
+      subst e
+      rw [ho] at hn
+      refine ⟨by simp [hs], fun p hp => hq p (by simp [ho, hp]), (List.nodup_cons.1 hn).2,
+        fun p hp => hf p (by simp [ho, hp]), ?_, ?_⟩
+      · intro p hp
+        split at hp
+        · simp only [List.mem_append, List.mem_singleton] at hp
+          rcases hp with hp | rfl
+          · exact hd p hp
+          · exact m
+        · exact hd p hp
+      · intro p hp
+        simp only [List.mem_append, List.mem_singleton] at hp
+        rcases hp with hp | rfl
+        · exact hw p hp
+        · exact sent_secret _
+
+theorem kept_inv (acts : List Act) : Inv (trace .kept acts) := by
+  unfold trace
+  suffices ∀ s, Inv s → Inv (acts.foldl (step .kept) s) from this _ inv_init
+  induction acts with
+  | nil => exact fun _ h => h
+  | cons a rest ih => exact fun s h => ih _ (kept_step s a h)
+
+/-- Every write the deployment files carries exactly what its run signed: its root as signed,
+its `Key` and its sender record, whatever process or corrupt end came between. -/
+theorem kept_whole (acts : List Act) : ∀ p ∈ (trace .kept acts).filed, p ∈ (trace .kept acts).needs :=
+  (kept_inv acts).filed
+
+/-- No push or peer's carried copy holds a generation's secret, and a `rejected` revision names
+its write alone. -/
+theorem kept_secretless (acts : List Act) : ∀ p ∈ (trace .kept acts).wire, p.2.secret = none :=
+  (kept_inv acts).wire
+
+/-- A write pushed, applied or refused, leaves no item in the outbox. -/
+theorem kept_dropped (acts : List Act) (ok : Bool) (w : Nat) (o : Option Item) (rest)
+    (h : (trace .kept acts).outbox = (w, o) :: rest) :
+    w ∉ (step .kept (trace .kept acts) (.push ok)).outbox.map Prod.fst := by
+  have n := (kept_inv acts).once
+  rw [h] at n
+  simp only [step, h]
+  exact (List.nodup_cons.1 n).1
+
+/-- The keep step writes nothing a kept write needs: memory never holds an item. -/
+theorem kept_keep_idle (acts : List Act) : (trace .kept acts).session = [] :=
+  (kept_inv acts).session
+
+end Kept
 
 end Embedded.Rode
