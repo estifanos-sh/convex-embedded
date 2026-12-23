@@ -405,11 +405,11 @@ fn origin(kind: OriginKind) -> Vec<Origin> {
             Origin::PushSeals(crate::outbox::Seals::default()),
             Origin::PushSeals(crate::outbox::Seals {
                 entries: vec![([5; 32], vec![1, 2, 3])],
-                secret: Some(crate::outbox::Secret {
+                secrets: vec![crate::outbox::Secret {
                     root: [5; 32],
                     key: [6; 16],
                     bytes: [7; 32],
-                }),
+                }],
             }),
         ],
         OriginKind::PushAllocated => vec![

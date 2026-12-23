@@ -68,12 +68,13 @@ its claim (Claim). A call the deployment decides is one of no inserts and no ima
 A call keeps, in its own record, everything only its device holds that its replay needs for the
 values it sealed to open (`lean/Embedded/Rode.lean`, Kept): each keyring entry its run signed that
 the deployment had not answered filed when it committed, the root's own call, a `Key` or a sender
-record (sync/keys.yaml, Borne, Sender), and, for a keyed audience, the secret of the generation its
-values are sealed under. A power cut keeps them exactly when it keeps the call, and a corrupt end
+record (sync/keys.yaml, Borne, Sender), and, for each keyed audience it sealed to, the secret of the
+generation its values there are sealed under, a call sealing to several (fields/sealed.yaml, Call)
+keeping each. A power cut keeps them exactly when it keeps the call, and a corrupt end
 keeps them with the outbox, so a replay carries the root its run signed, never another, whether or
 not the device's keys are loaded. The entries ride the call's push (sync/keys.yaml, Borne). The
-secret is the device's alone: no push, peer's carried copy (sync/peers.yaml, Carried) or `rejected`
-item (Kept) holds it, and it leaves with its call, settled either way.
+secrets are the device's alone: no push, peer's carried copy (sync/peers.yaml, Carried) or
+`rejected` item (Kept) holds one, and they leave with their call, settled either way.
 
 ## Claim
 
@@ -234,8 +235,9 @@ so a replay hands the deployment the envelopes its device sealed and never the r
 upload URLs it minted, then its scheduled jobs, a count, then each one's id, its kind (`0` for a
 mutation, `1` for an action), its function's path, its arguments as a value, and its due and creation
 times, each a zigzag varint; then what only its device holds that its replay needs (Seals), a count,
-then each entry's root's 32 bytes and its bytes, a length and bytes, then the secret as an option of
-the root's 32 bytes, the generation's 16-byte id and its 32 bytes; then its outcome, one tag: `0` for a call its device ran, or `1` for one whose receipt it keeps,
+then each entry's root's 32 bytes and its bytes, a length and bytes, then the secrets, a count, then
+each one's root's 32 bytes, its generation's 16-byte id and its 32 bytes, one per audience and
+generation its values are sealed under; then its outcome, one tag: `0` for a call its device ran, or `1` for one whose receipt it keeps,
 each followed by its claim (Claim), the root's 16 bytes, the writer's 16 bytes, its key as an
 option of 32 bytes, the counter, and
 the clock, the minted count and the run's time in milliseconds, each a zigzag varint, and

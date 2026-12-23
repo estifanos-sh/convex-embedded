@@ -1274,7 +1274,8 @@ pub fn retimed(dir: &Path, n: usize, rotated: bool) -> Result<(u64, u64), Storag
 }
 
 /// docs/spec/storage/outbox.md, Seals: `n` calls, each keeping the keyring entries its run signed
-/// and, every other one, its generation's secret. The process ends right after their commits,
+/// and the secrets of none, one or two generations it sealed under, of two keyed audiences when
+/// two (docs/spec/fields/sealed.yaml, Call). The process ends right after their commits,
 /// with no step between, then the store is emptied as a corrupt end empties it and its calls
 /// replayed, then each is settled, applied or refused, and the store emptied again. Counts every
 /// call whose queued push holds other than what its commit kept after the process end or the
@@ -1283,11 +1284,13 @@ pub fn sealed(dir: &Path, n: usize) -> Result<u64, StorageError> {
     let byte = |at: usize| u8::try_from(at % 251).unwrap_or_default();
     let kept = |at: usize| storage::Seals {
         entries: vec![([byte(at); 32], format!("entry {at}").into_bytes())],
-        secret: (at % 2 == 0).then(|| storage::Secret {
-            root: [byte(at); 32],
-            key: [byte(at); 16],
-            bytes: [byte(at).wrapping_add(1); 32],
-        }),
+        secrets: (0..at % 3)
+            .map(|audience| storage::Secret {
+                root: [byte(at + audience); 32],
+                key: [byte(at); 16],
+                bytes: [byte(at).wrapping_add(1); 32],
+            })
+            .collect(),
     };
     let id = |at: usize| format!("sealed{at}");
     let (path, store, _) = unanswered(dir, &format!("scale-sealed-{n}"), 0)?;

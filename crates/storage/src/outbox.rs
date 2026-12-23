@@ -829,7 +829,8 @@ impl<'a> Item<'a> {
 pub struct Seals {
     /// docs/spec/sync/keys.yaml, Borne, Sender
     pub entries: Vec<([u8; 32], Vec<u8>)>,
-    pub secret: Option<Secret>,
+    /// docs/spec/fields/sealed.yaml, Call
+    pub secrets: Vec<Secret>,
 }
 
 /// docs/spec/storage/outbox.md, Seals
@@ -852,7 +853,7 @@ impl std::fmt::Debug for Secret {
 impl Seals {
     #[must_use]
     pub const fn is_empty(&self) -> bool {
-        self.entries.is_empty() && self.secret.is_none()
+        self.entries.is_empty() && self.secrets.is_empty()
     }
 
     pub(crate) fn write(&self, out: &mut value::Writer) {
@@ -861,11 +862,12 @@ impl Seals {
             out.raw(root);
             out.bytes(bytes);
         }
-        out.option(self.secret.as_ref(), &mut |out, secret| {
+        out.count(self.secrets.len());
+        for secret in &self.secrets {
             out.raw(&secret.root);
             out.raw(&secret.key);
             out.raw(&secret.bytes);
-        });
+        }
     }
 
     pub(crate) fn read(input: &mut value::Reader<'_>) -> Result<Self, value::Refusal> {
@@ -874,14 +876,16 @@ impl Seals {
         for _ in 0..count {
             entries.push((input.array()?, input.bytes()?));
         }
-        let secret = input.option(&mut |input| {
-            Ok(Secret {
+        let count = input.count()?;
+        let mut secrets = Vec::with_capacity(count.min(input.rest().len()));
+        for _ in 0..count {
+            secrets.push(Secret {
                 root: input.array()?,
                 key: input.array()?,
                 bytes: input.array()?,
-            })
-        })?;
-        Ok(Self { entries, secret })
+            });
+        }
+        Ok(Self { entries, secrets })
     }
 }
 
