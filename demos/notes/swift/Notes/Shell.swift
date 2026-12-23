@@ -231,7 +231,8 @@ private struct NewSpaceSheet: View {
   @Environment(\.dismiss) private var dismiss
   @State private var title = ""
   @State private var kind = SpaceKind.shared
-  @State private var busy = false
+  /// The create with the client, until it answers.
+  @State private var creating: Task<Void, Never>?
 
   var body: some View {
     NavigationStack {
@@ -268,16 +269,15 @@ private struct NewSpaceSheet: View {
         if workspace.lock == .unlocked {
           ToolbarItem(placement: .confirmationAction) {
             Button("Create") {
-              busy = true
-              Task {
+              creating = Task {
                 if let space = await workspace.create(kind, title: title.trimmingCharacters(in: .whitespaces)) {
                   dismiss()
                   workspace.show(.space(space))
                 }
-                busy = false
+                creating = nil
               }
             }
-            .disabled(title.trimmingCharacters(in: .whitespaces).isEmpty || busy)
+            .disabled(title.trimmingCharacters(in: .whitespaces).isEmpty || creating != nil)
           }
         }
       }

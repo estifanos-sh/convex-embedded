@@ -339,7 +339,10 @@ private struct HistorySheet: View {
   let page: PageModel
   @Environment(\.dismiss) private var dismiss
   @State private var picked: String?
-  @State private var busy = false
+  /// The save or restore with the client, until it answers.
+  @State private var writing: Task<Void, Never>?
+
+  private var busy: Bool { writing != nil }
 
   var body: some View {
     NavigationStack {
@@ -388,10 +391,9 @@ private struct HistorySheet: View {
       }
       .safeAreaBar(edge: .bottom) {
         Card(revision: shown, revisions: revisions, busy: busy, editable: page.space.editable, picked: $picked) {
-          busy = true
-          Task {
+          writing = Task {
             await page.restore(shown.revId)
-            busy = false
+            writing = nil
             if page.failure == nil { dismiss() }
           }
         }
@@ -406,10 +408,9 @@ private struct HistorySheet: View {
   }
 
   private func save() {
-    busy = true
-    Task {
+    writing = Task {
       await page.savepoint()
-      busy = false
+      writing = nil
     }
   }
 }

@@ -194,10 +194,8 @@ final class Live<Value: Decodable & Equatable> {
   private(set) var state: State = .unloaded
   /// How many times `state` moved: an equal answer leaves it as it was.
   @ObservationIgnored private(set) var answers = 0
-  /// Its `Pages`, told as the answer lands: the pages' prefix is laid in the same turn, before the
-  /// transition a body reads on, where an observer would run a turn later
-  /// (docs/spec/runtime/swift.yaml, Handed).
-  @ObservationIgnored fileprivate var changed: (() -> Void)?
+  /// Marks its `Pages` to read at the next transition; it reads nothing itself.
+  @ObservationIgnored fileprivate var marked: (() -> Void)?
   @ObservationIgnored private var subscription: AnyCancellable?
   @ObservationIgnored private let name: String
   @ObservationIgnored private var watched: ContinuousClock.Instant? = .now
@@ -222,7 +220,7 @@ final class Live<Value: Decodable & Equatable> {
     answers += 1
     watched = .now
     subscribe()
-    changed?()
+    marked?()
   }
 
   private func subscribe() {
@@ -258,13 +256,15 @@ final class Live<Value: Decodable & Equatable> {
     guard next != state else { return }
     state = next
     answers += 1
-    changed?()
+    marked?()
   }
 }
 
 /// A paginated query read as Convex's `usePaginatedQuery` reads one: the first page from the start,
 /// each later page from the cursor the one before it continued at, and the results the in-order
-/// prefix of the pages that have answered.
+/// prefix of the pages that have answered. The results are read from several subscriptions, its
+/// pages, so they are read at each transition, once every page holds that turn's answer
+/// (docs/spec/runtime/swift.yaml, Handed).
 @MainActor @Observable
 final class Pages<Item: Decodable & Equatable & Identifiable> {
   enum Status { case loadingFirstPage, canLoadMore, loadingMore, exhausted }
@@ -290,6 +290,9 @@ final class Pages<Item: Decodable & Equatable & Identifiable> {
   @ObservationIgnored private var taken: [(answers: Int, given: Int)] = []
   /// The first index of `results` a read rewrote since the last `take()`, nil while none did.
   @ObservationIgnored private var rewrote: Int?
+  @ObservationIgnored private var transitions: AnyCancellable?
+  /// Whether a page moved since the last read.
+  @ObservationIgnored private var dirty = false
 
   init(
     _ client: ConvexClient, _ name: String, _ args: [String: ConvexEncodable?] = [:],
@@ -301,6 +304,9 @@ final class Pages<Item: Decodable & Equatable & Identifiable> {
       return Live(client, name, paged)
     }
     add(nil)
+    transitions = client.watchTransitions().sink { [weak self] in
+      MainActor.assumeIsolated { self?.transitioned() }
+    }
   }
 
   var status: Status {
@@ -335,18 +341,25 @@ final class Pages<Item: Decodable & Equatable & Identifiable> {
   func reopen() {
     if case .failed(_, let first) = state { state = .reopened(first: first) }
     for page in pages { page.reopen() }
+    read()
   }
 
   func close() {
+    transitions = nil
     for page in pages { page.close() }
     pages = []
   }
 
   private func add(_ cursor: String?) {
     let page = open(cursor)
-    page.changed = { [weak self] in self?.read() }
+    page.marked = { [weak self] in self?.dirty = true }
     pages.append(page)
     read()
+  }
+
+  /// Reads the pages at a transition, only where one moved since the last read.
+  func transitioned() {
+    if dirty { read() }
   }
 
   /// The first index of `results` a read rewrote since the last call, then none.
@@ -355,7 +368,10 @@ final class Pages<Item: Decodable & Equatable & Identifiable> {
     return min(rewrote ?? results.count, results.count)
   }
 
+  /// Lays the results and status from each page's answer as it stands; a read that finds every
+  /// page as it last read them moves nothing.
   private func read() {
+    dirty = false
     var first = 0
     var kept = 0
     while first < taken.count, first < pages.count, pages[first].answers == taken[first].answers {

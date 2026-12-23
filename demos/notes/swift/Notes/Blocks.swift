@@ -115,11 +115,11 @@ struct Line: Equatable {
 /// block it makes is in the lines before the call returns. A keystroke is one `blocks:type` of the
 /// edit from the text the input showed (`base`) to what it shows, which the handler lays onto the
 /// text as its run reads it; a mark is one `blocks:mark` over a range of the text the input
-/// showed. The device holds no text of its own to lay an edit on: a read can predate a write still
-/// landing. A private block's write is the same call, its text sealed to the space by the client
-/// and the value computed on the device that opens it (docs/spec/fields/sealed.yaml, Call). Toward
-/// the editor every block is named by the key it was made under, which stays as its row moves from
-/// the optimistic copy to the row its run lands.
+/// showed. The device holds no text of its own to lay an edit on. A private block's write is the
+/// same call, its text sealed to the space by the client and the value computed on the device that
+/// opens it (docs/spec/fields/sealed.yaml, Call). Toward the editor every block is named by the key
+/// it was made under, which stays as its row moves from the optimistic copy to the row its run
+/// lands.
 @MainActor @Observable
 final class Body {
   private enum Coverage { case asked, prefix, whole }
@@ -420,6 +420,9 @@ final class Body {
   /// Reads the rows once the transition that moved a read reached every subscription, so the read
   /// sees every level at the same change (docs/spec/runtime/swift.yaml, Handed).
   private func transitioned() {
+    // Each level's pages read this transition too; reading them first keeps every level at it
+    // whichever sink the client runs first.
+    for level in levels.values { level.pages.transitioned() }
     let now = levels.mapValues(\.pages.answers)
     guard now != readAt else { return }
     readAt = now

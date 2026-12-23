@@ -5,8 +5,7 @@ import Observation
 /// A page's title as the field shows it, each keystroke written as the edit from what the field
 /// showed before (`base`) to what it shows, which the write's handler lays onto the title as its
 /// run reads it (`pages:editTitle`), as the web, Expo and Android demos write it
-/// (`demos/notes/lib/title.ts`). The device holds no title of its own to lay an edit on: a read can
-/// predate a write still landing. Each keystroke is handed to the client as it is typed, never
+/// (`demos/notes/lib/title.ts`). The device holds no title of its own to lay an edit on. Each keystroke is handed to the client as it is typed, never
 /// held behind a write still running: the client runs a device's writes in the order they were
 /// made and keeps each from its call (docs/spec/principles.yaml, NoLoss).
 @MainActor @Observable

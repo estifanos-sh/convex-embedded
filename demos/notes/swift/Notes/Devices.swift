@@ -247,7 +247,8 @@ private struct LinkScreen: View {
 /// The account's link code, its text under it for a device that types it.
 struct LinkCode: View {
   let link: String
-  @State private var copied = false
+  /// The text last put on the pasteboard, so a new link reads uncopied.
+  @State private var copied: String?
 
   var body: some View {
     VStack(spacing: Theme.spaceMd) {
@@ -256,9 +257,9 @@ struct LinkCode: View {
         .font(.body).monospacedDigit().foregroundStyle(Theme.contentPrimary)
         .multilineTextAlignment(.center)
         .textSelection(.enabled)
-      Button(copied ? "Copied" : "Copy the code") {
+      Button(copied == link ? "Copied" : "Copy the code") {
         UIPasteboard.general.string = link
-        copied = true
+        copied = link
       }
       .buttonStyle(Quiet())
     }
