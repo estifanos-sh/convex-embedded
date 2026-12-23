@@ -418,6 +418,8 @@ const NAMES = [
   "restore",
   "keep",
   "seat",
+  "den",
+  "addressed",
   "tallied",
   "tally",
   "lodged",
@@ -3226,6 +3228,15 @@ const notes = {
   seat: replicated.mutation({
     args: { room: v.id("rooms"), user: v.string() },
     handler: async (ctx, { room, user }) => await ctx.db.insert("seats", { room, user }),
+  }),
+  den: replicated.mutation({
+    args: {},
+    handler: async (ctx) => await ctx.db.insert("rooms", { kind: "shared" }),
+  }),
+  /** docs/spec/fields/sealed.yaml, Redacted: an argument sealed to the room beside it. */
+  addressed: replicated.mutation({
+    args: { room: v.id("rooms"), memo: e.sealed(v.string(), "room") },
+    handler: async (ctx, { room, memo }) => await ctx.db.insert("tallies", { room, memo, n: 0 }),
   }),
   /** docs/spec/fields/sealed.yaml, Rooted: a plain memo on each of `tallies`, so the run roots
    * each tally's room. */

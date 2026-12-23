@@ -6374,6 +6374,18 @@
   },
   {
     "side": "replay",
+    "check": "guessed sealed argument",
+    "owner": "server ids (T-01a2a24a-0a56-7061-8f46-a79699173016)",
+    "cause": "a minted id is its writer's prefix and a counter, so a stranger shown one row of a device counts to the next: his sealed argument, a hand-made record no client sends, naming a room rooted keyless is refused in the validator's words, where one naming no room is refused unread (packages/embedded/src/server/sealed.ts, ensure), so each guess tells him whether a keyless room stands there. The id's random tag ends it"
+  },
+  {
+    "side": "replay",
+    "check": "guessed borne root",
+    "owner": "server ids (T-01a2a24a-0a56-7061-8f46-a79699173016)",
+    "cause": "as `guessed sealed argument`: a stranger's record seating him in a room he counted to carries that room's keyless root and lands it, so he signs the root of a room he was never shown; plain Convex's ids carry 14 random bytes, so no caller can name the room. The id's random tag ends it"
+  },
+  {
+    "side": "replay",
     "check": "ended weighs",
     "owner": "nested frames (T-01a29e68-36cd-76c3-a7b0-162f833e14dc)",
     "cause": "Embedded's transport framing, a red Principle 1 counts: a framed nested answer past one return crosses by running its query again, and Convex charges the run again's reads, so it is refused typed limitExceeded where plain Convex answers only when the application's own return already passes one return beside the framing and its first run spent more than half the room its transaction had (docs/spec/sync/pages.yaml, Nested)"

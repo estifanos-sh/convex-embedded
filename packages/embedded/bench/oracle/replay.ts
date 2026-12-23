@@ -2383,10 +2383,10 @@ export class Replay {
             await ctx.app.delete(App.PARENTS, gone);
             return gone;
           });
-          const keyless = (named: string, table: string = App.PARENTS): Op => ({
+          const keyless = (named: string, table: string = App.PARENTS, by = member): Op => ({
             op: "root",
             name: { kind: "row", table, row: named, keyed: false },
-            member,
+            member: by,
           });
           for (const [caller, identity] of [
             ["its owner", this.#registry.identity],
@@ -2439,15 +2439,16 @@ export class Replay {
               replayed?: true;
             },
             roots?: readonly (Op | Carried)[],
+            by = { principal, replica: "e2".repeat(16), anchor },
           ): Promise<string> =>
             await this.#registry
               .mutation(App.PUSH, {
                 request: {
                   kind: "push",
                   contract: CURRENT_WIRE_CONTRACT_ID,
-                  replicaId: "e2".repeat(16),
+                  replicaId: by.replica,
                   ...(roots === undefined
-                    ? { partition: Partition.encode(principal) }
+                    ? { partition: Partition.encode(by.principal) }
                     : { acked: 0 }),
                   ...(record.replayed === undefined ? {} : { replayed: record.replayed }),
                   record: {
@@ -2467,7 +2468,7 @@ export class Replay {
                           g: await Promise.all(
                             roots.map(async (op) =>
                               "op" in op
-                                ? { entries: [await sign(op, anchor)], wraps: [], senders: [] }
+                                ? { entries: [await sign(op, by.anchor)], wraps: [], senders: [] }
                                 : { entries: [], wraps: [], senders: [], ...op },
                             ),
                           ),
@@ -2942,6 +2943,76 @@ export class Replay {
                 `a non-member's root of ${born} succeeding ${succeeded} answered ${answered.root ?? answered.data}, an unauthorized root ${unseated.data}`,
               );
           }
+          this.#registry.identity = {
+            tokenIdentifier: principal,
+            subject: "alice",
+            issuer: "oracle",
+          };
+          // docs/spec/fields/sealed.yaml, Looked: Bob, shown a room the device made before them,
+          // counts to the next two, the first rooted keyless.
+          const hers = { principal, replica: "a5".repeat(16), anchor };
+          const denned = (low: number): string => Replay.#minted(App.ROOMS, hers.replica, low);
+          const [vault, unrooted, unused] = [denned(0), denned(1), denned(2)];
+          const inserts = [{ kind: "shared" }];
+          const dens = [
+            await send({ c: 0, n: "den", a: {}, i: vault, inserts }, undefined, hers),
+            await send({ c: 1, n: "den", a: {}, i: unrooted, inserts }, undefined, hers),
+          ];
+          await this.#store.write(
+            async (ctx) =>
+              await ctx.db.insert("keyrings", {
+                root: "7".repeat(64),
+                table: App.ROOMS,
+                row: vault,
+                head: "7".repeat(64),
+                length: 1,
+                generations: 0,
+                removals: 0,
+                status: { kind: "keyless" },
+              }),
+          );
+          this.#registry.identity = { tokenIdentifier: bob, subject: "bob", issuer: "oracle" };
+          // Each of his calls goes under a writer of its own, so none answers for one before it.
+          let writers = 0xb0;
+          const his = () => ({
+            principal: bob,
+            replica: (writers++).toString(16).repeat(16),
+            anchor: theirs.anchor,
+          });
+          const addressed = async (named: string) =>
+            (
+              await send({ c: 0, n: "addressed", a: { room: named, memo: 5 } }, undefined, his())
+            ).replaceAll(named, "ROOM");
+          const seating = async (named: string) => {
+            const by = his();
+            const answered = await send(
+              {
+                c: 0,
+                n: "seat",
+                a: { room: named, user: bob },
+                i: Replay.#minted(App.SEATS, by.replica, 0),
+                inserts: [{ room: named, user: bob }],
+              },
+              [keyless(named, App.ROOMS, theirs.member)],
+              by,
+            );
+            return `${keyrooted(App.ROOMS, named) ? "rooted" : "unrooted"}: ${answered.replaceAll(named, "ROOM")}`;
+          };
+          this.#alike(
+            "guessed sealed argument",
+            `bob's sealed argument, no string, naming keyless room ${vault} (${dens.join("; ")})`,
+            [await addressed(vault), await addressed(unused)],
+          );
+          this.#alike(
+            "guessed borne root",
+            `bob's record seating him in room ${unrooted} and carrying its keyless root`,
+            [await seating(unrooted), await seating(unused)],
+          );
+          await this.#store.write(async (ctx) => {
+            for (const doc of this.#store.docs("keyrings"))
+              if (doc.row === vault || doc.row === unrooted)
+                await ctx.db.delete("keyrings", doc._id);
+          });
           this.#registry.identity = {
             tokenIdentifier: principal,
             subject: "alice",
@@ -5438,6 +5509,19 @@ export class Replay {
         "refused",
         `${said} answered ${JSON.stringify(answered)}, where plain Convex answers`,
       );
+  }
+
+  /** docs/spec/fields/sealed.yaml, Looked: a call naming a row its caller was shown nothing of
+   * answers as one naming no row, unless `reds.json` lists `check` (side `replay`). */
+  #alike(check: string, said: string, [row, none]: readonly [string, string]): void {
+    const listed = Replay.listed(check) !== undefined;
+    if (row === none) {
+      if (listed)
+        this.#fail(
+          "refused",
+          `${said} answered as one naming no row: delete its row ${check} in bench/oracle/reds.json`,
+        );
+    } else if (!listed) this.#fail("refused", `${said} answered ${row}, one naming no row ${none}`);
   }
 
   /** The row `reds.json` lists for `check` (side `replay`). */
