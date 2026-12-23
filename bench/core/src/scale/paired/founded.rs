@@ -24,10 +24,24 @@
 //!   waits on an append that will never be answered (docs/spec/sync/keys.yaml, Unlocked;
 //!   docs/spec/fields/sealed.yaml, Unkeyed; principles.Events).
 //! - Twice: two first devices of one new user each create a private space before either's
-//!   account root append is answered. A user has one account root for life (docs/spec/sync/keys.yaml,
-//!   Trusted), so the deployment holds one account keyring of the user, the one gated fault.
-//!   Reported, never gated: each space the other device reads only as its envelope, which
-//!   measures what two roots cost.
+//!   account root append is answered. The deployment admits one first root of a user
+//!   (docs/spec/sync/keys.yaml, Appended), so it holds one account keyring of the user, and the
+//!   losing device stands locked under the winner's root, its creation waiting
+//!   (docs/spec/sync/keys.yaml, Unlocked): once the winner approves it, its creation lands and both
+//!   devices read both spaces by name, so the loser loses nothing. With two keyrings, each space
+//!   the other device reads only as its envelope is reported, measuring what two roots cost.
+//! - Resumed: bob's locked second device starts him over by an invite link offline and is killed
+//!   before the root's append is sent; reopened online, its start-over replaces the root it
+//!   showed when he started over, so the deployment holds his first root and that one start-over
+//!   (docs/spec/sync/keys.yaml, Unlock, Appended).
+//! - Raced: the same, with his third device starting him over before the second reopens: the
+//!   second's stale start-over is refused and ends, never replacing a root it did not choose, and
+//!   it stands locked; its retry of the same invite then answers, starting him over from the root
+//!   it shows and joining him by the invite (docs/spec/sync/keys.yaml, Unlock, Unlocked, Invited).
+//! - Retried: the same, retrying the invite once the deployment handed its escrow and while the
+//!   stale start-over's append is unanswered: the retry answers, starting him over from the root
+//!   it shows, its caller never hearing the stale refusal, and the escrow handed before it files
+//!   his join (docs/spec/sync/keys.yaml, Unlock, Invited).
 //! - Owed: alice adds bob to a private space and unlocks his fingerprint, and her device is killed
 //!   once that unlock is answered and before the Add it owes him lands, her frames answered one at
 //!   a time under her own session: once it reopens, bob opens the space by name
@@ -57,12 +71,16 @@ const SPACE: &str = "proposed, changing fields/sealed.yaml, Laid: a private spac
 const FIRST: &str = "a private space created on a new account's first device straight after its user signs up, before the account's root is appended, waits in memory while the deployment can answer and runs again once the root's append is answered: its caller hears no answer before then and the space's id after, and the deployment holds the space once, its keyring ordering its first Key right after its root (fields/sealed.yaml, Unkeyed; sync/keys.yaml, Recovery, Borne)";
 const UNREACHED: &str = "the same call with the device's link lost before the account's root append is answered: the caller hears EMBEDDED_UNHELD at the socket's event, nothing laid, and once the link returns the deployment holds no space of it (fields/sealed.yaml, Unkeyed; principles.Events)";
 const REFUSED: &str = "the first call where the deployment refuses the account root's append: that refusal ends the wait, its caller hearing a refusal with its code, and no space lands (sync/keys.yaml, Unlocked; fields/sealed.yaml, Unkeyed; principles.Events)";
-const TWICE: &str = "two first devices of one new user each create a private space before either's account root append is answered: the deployment holds one account keyring of the user, for a user has one root for life (sync/keys.yaml, Trusted, Recovery)";
+const TWICE: &str = "two first devices of one new user each create a private space before either's account root append is answered: the deployment holds one account keyring of the user, the losing device stands locked under the winner's root with its creation waiting, and once the winner approves it its creation lands, both devices reading both spaces by name (sync/keys.yaml, Appended, Unlocked, Trusted; lean/Embedded/OneRoot.lean, chain_inv)";
+const RESUMED: &str = "bob's locked second device starts him over by an invite link while offline and is killed before its root's append is sent: reopened online, its start-over replaces the root it showed when he started over, so the deployment holds his first root and that one start-over (sync/keys.yaml, Unlock, Appended; lean/Embedded/OneRoot.lean, redraw)";
+const RACED: &str = "the same, with bob's third device starting him over online before the second is reopened: the second's start-over, replacing a root no longer his newest, is refused and ends, never replacing the third's root it did not choose, and the second stands locked, and its retry of the same invite then answers, starting him over from the root it shows and joining him by that invite, so it reads alice's space by name (sync/keys.yaml, Unlock, Appended, Unlocked, Invited; lean/Embedded/OneRoot.lean, redraw, retry_admitted)";
+const RETRIED: &str = "the same, with the second device retrying the same invite once the deployment handed it the invite's escrow and while its stale start-over's append is unanswered: the retry answers, starting him over from the root it shows, its caller never hearing the stale one's refusal, and the escrow handed before it files his join, so it reads alice's space by name (sync/keys.yaml, Unlock, Appended, Invited; lean/Embedded/OneRoot.lean, retry_admitted, escrow_stays)";
 const OWED: &str = "alice adds bob to her private space and unlocks his fingerprint, and her device is killed once that unlock is answered and before the Add it owes him lands: once her device reopens the Add lands and bob opens the space by name (sync/keys.yaml, Added, Trusted; sync/sealer.yaml, Owes; lean/Embedded/Rode.lean, owed_ends)";
 const REMOVED: &str = "alice's first device owes bob's Add when her second device removes it from her account: once it learns of its removal it appends nothing, refusing alice's trust of bob (sync/keys.yaml, Leave, Anchored; lean/Embedded/Rode.lean, owed_leaves)";
 const HEARD: &str = "a sealed vault created while its keys load on a device holding no key of its account, locked, which then goes offline with its app alive: the call waits, its caller unanswered, its outbox holding it once with its run, and the device keeps no revision of it, and no vault lands (runtime/kernel.yaml, Loaded; storage/outbox.md, Parked; mutations/revisions.yaml, Called)";
 const HALTED: &str = "proposed, changing fields/sealed.yaml, Laid: the same call with its app killed and opened offline still waits as it waited with the app alive, for a relaunch moves no fact it waits on, its outbox holding it once with its run and its sealed pay as an envelope its rerun can open, never a stand-in, which would lose the pay the user gave (runtime/kernel.yaml, Loaded; storage/outbox.md, Parked; principles.NoLoss)";
 const NAME: &str = "Founded";
+const READS: &str = "_embedded/keyrings:reads";
 const APPEND: &str = "_embedded/keyrings:append";
 /// The words the bench deployment fails a function with (`packages/embedded/bench/oracle/socket.ts`,
 /// `fail`).
@@ -508,8 +526,302 @@ fn refused(pack: &str, program: &str, dir: &Path) -> Result<Vec<String>, String>
     ran
 }
 
-/// The faults of [`TWICE`]: the user's account keyrings past one, and each space the other device
-/// cannot open by name, reported to measure what two roots cost.
+/// The faults of [`TWICE`]'s device whose first root lost the race: its creation answered before
+/// it holds its account's keys, its keys not locked under the winner's root, or, once the winner
+/// approves it, its creation unanswered or a space either device cannot open by name.
+fn outrooted(world: &mut World, calls: &[u32]) -> Result<Vec<String>, String> {
+    let mut faults = Vec::new();
+    let mut ids = Vec::new();
+    let mut waiting = Vec::new();
+    for (at, call) in calls.iter().enumerate() {
+        let peer = world.peers.get_mut(at).ok_or("no device")?;
+        match peer.driven.settled(*call) {
+            Some(CoreAnswer::Returned { value }) => {
+                ids.push((
+                    at,
+                    Value::decode(&value).map_err(|error| format!("{error:?}"))?,
+                ));
+            }
+            None => waiting.push((at, *call)),
+            Some(answer) => faults.push(format!(
+                "device {at}'s first spaces:create answers {answer:?}, neither its space nor a wait"
+            )),
+        }
+    }
+    let ([(winner, _)], [(loser, call)]) = (ids.as_slice(), waiting.as_slice()) else {
+        faults.push(format!(
+            "{} first spaces:create answered and {} waiting, not one of each",
+            ids.len(),
+            waiting.len()
+        ));
+        return Ok(faults);
+    };
+    let (winner, loser, call) = (*winner, *loser, *call);
+    let state = world.call(loser, CallKind::Query, "_embedded/keys:state", &object(&[]))?;
+    let kind = state
+        .get("kind")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    let Some(asked) = state.get("request").cloned().filter(|_| kind == "locked") else {
+        faults.push(format!(
+            "device {loser}, whose first root lost, shows keys {kind:?}, not locked with a request"
+        ));
+        return Ok(faults);
+    };
+    world.call(
+        winner,
+        CallKind::Mutation,
+        "_embedded/keys:unlock",
+        &object(&[("value", asked)]),
+    )?;
+    world.settle()?;
+    let peer = world.peers.get_mut(loser).ok_or("no device")?;
+    match peer.driven.settled(call) {
+        Some(CoreAnswer::Returned { value }) => {
+            ids.push((
+                loser,
+                Value::decode(&value).map_err(|error| format!("{error:?}"))?,
+            ));
+        }
+        answer => {
+            faults.push(format!(
+                "device {loser}'s first spaces:create answers {answer:?} once approved, not its space"
+            ));
+            return Ok(faults);
+        }
+    }
+    for (at, id) in &ids {
+        for reader in [0, 1] {
+            let shown = match world.call(
+                reader,
+                CallKind::Query,
+                "spaces:get",
+                &object(&[("id", id.clone())]),
+            ) {
+                Ok(got) => format!("{:?}", got.get("name")),
+                Err(error) => error,
+            };
+            if !shown.contains(&format!("{NAME} {}", at + 1)) {
+                faults.push(format!(
+                    "device {reader} reads device {at}'s space name as {shown}"
+                ));
+            }
+        }
+    }
+    Ok(faults)
+}
+
+/// Alice's next invite link to `space`, the text after its `#`.
+fn link(world: &mut World, space: &Value) -> Result<String, String> {
+    world.call(
+        0,
+        CallKind::Mutation,
+        "_embedded/keys:invite",
+        &object(&[("audience", space.clone()), ("url", text(URL))]),
+    )?;
+    world
+        .peers
+        .first()
+        .and_then(|alice| alice.shares.last())
+        .and_then(|link| link.split_once('#'))
+        .map(|(_, text)| text.to_owned())
+        .ok_or_else(|| "no invite link".to_owned())
+}
+
+/// Device `at` unlocks `value`, its caller left waiting while the world turns: the call.
+fn unlocking(world: &mut World, at: usize, value: String) -> Result<u32, String> {
+    let peer = world.peers.get_mut(at).ok_or("no device")?;
+    let call = peer.driven.next_call();
+    let stand = Stand::Provider {
+        provider: peer.provider,
+    };
+    peer.driven.drive(vec![CoreInput::Call {
+        call,
+        request: CallRequest {
+            stand,
+            ..request(
+                CallKind::Mutation,
+                "_embedded/keys:unlock",
+                &object(&[("value", Value::String(value))]),
+            )
+        },
+    }])?;
+    Ok(call)
+}
+
+/// How [`resumed`]'s reopened start-over meets another start-over of its user.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Over {
+    /// [`RESUMED`]: none.
+    Alone,
+    /// [`RACED`]: the third device's, landed before the reopen; the same invite retried once the
+    /// stale start-over ends.
+    Raced,
+    /// [`RETRIED`]: the same, the invite retried while the stale start-over's append is unanswered.
+    Retried,
+}
+
+/// The number of bob's account keyrings.
+fn rings(world: &mut World) -> Result<usize, String> {
+    Ok(world
+        .socket
+        .rows("keyrings")?
+        .into_iter()
+        .filter(|ring| ring["user"] == "bob")
+        .count())
+}
+
+/// [`resumed`]'s world: alice, bob's first device and, raced, a third, alice's private space,
+/// and bob's locked second device starting him over offline by alice's first invite link, then,
+/// raced, his third device starting him over by her second: the first link.
+fn started(
+    world: &mut World,
+    pack: &str,
+    dir: &Path,
+    over: Over,
+) -> Result<(String, Value), String> {
+    let sessions: &[(&'static str, u32)] = if over == Over::Alone {
+        &[("alice", 1), ("bob", 2), ("bob", 3)]
+    } else {
+        &[("alice", 1), ("bob", 2), ("bob", 3), ("bob", 4)]
+    };
+    for &(user, session) in sessions {
+        let mut peer = Peer::new(
+            user,
+            session,
+            Driven::apart(pack, &dir.join(format!("{user}-{session}")))?,
+        );
+        peer.token = token(user);
+        peer.boot()?;
+        world.peers.push(peer);
+        world.settle()?;
+    }
+    let id = world.call(
+        0,
+        CallKind::Mutation,
+        "spaces:create",
+        &object(&[("kind", text("private")), ("name", text(NAME))]),
+    )?;
+    world.settle()?;
+    let space = hosted(world, &id)?;
+    let first = link(world, &space)?;
+    let bob = world.peers.get_mut(2).ok_or("no second device of bob")?;
+    bob.online = false;
+    bob.driven
+        .drive(vec![CoreInput::Network { online: false }])?;
+    unlocking(world, 2, first.clone())?;
+    world.settle()?;
+    if over != Over::Alone {
+        let second = link(world, &space)?;
+        unlocking(world, 3, second)?;
+        world.settle()?;
+    }
+    Ok((first, id))
+}
+
+/// The faults of [`RESUMED`], [`RACED`] and [`RETRIED`]: bob's account keyrings other than his
+/// first root and the start-overs that replaced it, raced, his second device not locked once its
+/// stale start-over ends, retried, no escrow handed before the retry, and a retry of the same
+/// invite unanswered or refused, or one whose device cannot read alice's space by name.
+fn resumed(pack: &str, program: &str, dir: &Path, over: Over) -> Result<Vec<String>, String> {
+    let mut world = World::on(Socket::serving(program, "notes", 0)?);
+    let ran = (|| -> Result<Vec<String>, String> {
+        let (first, id) = started(&mut world, pack, dir, over)?;
+        if over == Over::Retried {
+            world.socket.withhold(APPEND);
+        }
+        world.relaunched(2, true, &mut |driven| driven.relaunch_crashed(true))?;
+        world.settle()?;
+        let mut faults = Vec::new();
+        let call = match over {
+            Over::Alone => {
+                let rings = rings(&mut world)?;
+                if rings != 2 {
+                    faults.push(format!(
+                        "the deployment holds {rings} account keyrings of bob, not his first root and the one start-over that replaced it"
+                    ));
+                }
+                return Ok(faults);
+            }
+            Over::Raced => {
+                let rings = rings(&mut world)?;
+                if rings != 2 {
+                    faults.push(format!(
+                        "the deployment holds {rings} account keyrings of bob, not his first root and the third device's start-over"
+                    ));
+                }
+                let kind =
+                    match world.call(2, CallKind::Query, "_embedded/keys:state", &object(&[])) {
+                        Ok(state) => state
+                            .get("kind")
+                            .and_then(Value::as_str)
+                            .unwrap_or_default()
+                            .to_owned(),
+                        Err(error) => error,
+                    };
+                if kind != "locked" {
+                    faults.push(format!(
+                        "bob's second device, its start-over stale, shows keys {kind}, not locked"
+                    ));
+                }
+                let call = unlocking(&mut world, 2, first)?;
+                world.settle()?;
+                call
+            }
+            Over::Retried => {
+                let session = world.peers.get(2).ok_or("no second device of bob")?.session;
+                if world
+                    .socket
+                    .handed(session)?
+                    .get(READS)
+                    .copied()
+                    .unwrap_or(0)
+                    == 0
+                {
+                    faults.push(
+                        "the deployment answered bob's second device no keyring read, its invite's escrow among them, before its retry"
+                            .to_owned(),
+                    );
+                }
+                let call = unlocking(&mut world, 2, first)?;
+                world.settle()?;
+                let bob = world.peers.get_mut(2).ok_or("no second device of bob")?;
+                world.socket.seat(bob.session);
+                world.socket.unwithhold(&mut bob.driven)?;
+                world.settle()?;
+                call
+            }
+        };
+        let peer = world.peers.get_mut(2).ok_or("no second device of bob")?;
+        match peer.driven.settled(call) {
+            Some(CoreAnswer::Returned { .. }) => {}
+            answer => faults.push(format!(
+                "bob's second device's retry of the same invite answers {answer:?}, not a start-over from the root it shows"
+            )),
+        }
+        let rings = rings(&mut world)?;
+        if rings != 3 {
+            faults.push(format!(
+                "after the retry the deployment holds {rings} account keyrings of bob, not three"
+            ));
+        }
+        let shown = match world.call(2, CallKind::Query, "spaces:get", &object(&[("id", id)])) {
+            Ok(got) => format!("{:?}", got.get("name")),
+            Err(error) => error,
+        };
+        if !shown.contains(NAME) {
+            faults.push(format!(
+                "bob's second device, joined by the invite it retried, reads alice's space name as {shown}"
+            ));
+        }
+        Ok(faults)
+    })();
+    world.socket.close();
+    ran
+}
+
+/// The faults of [`TWICE`]: the user's account keyrings past one, then [`outrooted`]'s; with two,
+/// each space the other device cannot open by name is reported to measure what two roots cost.
 fn twice(pack: &str, program: &str, dir: &Path) -> Result<Vec<String>, String> {
     let mut world = World::on(Socket::serving(program, "notes", 0)?);
     let ran = (|| -> Result<Vec<String>, String> {
@@ -559,7 +871,7 @@ fn twice(pack: &str, program: &str, dir: &Path) -> Result<Vec<String>, String> {
             .map(|ring| ring["root"].as_str().unwrap_or_default().to_owned())
             .collect();
         if rings.len() == 1 {
-            return Ok(faults);
+            return outrooted(&mut world, &calls);
         }
         faults.push(format!(
             "the deployment holds {} account keyrings of alice, roots {rings:?}, not one",
@@ -998,12 +1310,15 @@ pub(in super::super) fn run(args: &[String]) -> ExitCode {
         || std::env::temp_dir().join("device-harness").join("founded"),
         PathBuf::from,
     );
-    let cases: [(&str, Case<'_>); 9] = [
+    let cases: [(&str, Case<'_>); 12] = [
         (SPACE, &|at| space(notes, program, at)),
         (FIRST, &|at| first(notes, program, at, false)),
         (UNREACHED, &|at| first(notes, program, at, true)),
         (REFUSED, &|at| refused(notes, program, at)),
         (TWICE, &|at| twice(notes, program, at)),
+        (RESUMED, &|at| resumed(notes, program, at, Over::Alone)),
+        (RACED, &|at| resumed(notes, program, at, Over::Raced)),
+        (RETRIED, &|at| resumed(notes, program, at, Over::Retried)),
         (OWED, &|at| owed(notes, program, at)),
         (REMOVED, &|at| removed(notes, program, at)),
         (HEARD, &|at| halted(pack, program, at, false)),
@@ -1017,6 +1332,9 @@ pub(in super::super) fn run(args: &[String]) -> ExitCode {
             UNREACHED => "unreached",
             REFUSED => "refused",
             TWICE => "twice",
+            RESUMED => "resumed",
+            RACED => "raced",
+            RETRIED => "retried",
             OWED => "owed",
             REMOVED => "removed",
             HEARD => "heard",
