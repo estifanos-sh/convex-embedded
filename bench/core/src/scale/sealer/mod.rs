@@ -736,6 +736,7 @@ fn delivered(table: &str, id: &str, fields: &[(&str, &str)]) -> AuthoritativeRow
         server_document_id: id.to_owned(),
         plain_hash: "h".to_owned(),
         row: Some(value::Shared::from(&Value::Object(row))),
+        named: Box::default(),
         logical_clock: Some(1),
         received_time: 1,
     }

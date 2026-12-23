@@ -308,6 +308,7 @@ fn listing(before: Before, n: usize, clock: i64) -> storage::RemotePageWrite {
                 server_document_id: convex_id(at),
                 plain_hash: plain.clone(),
                 row: Some(value::Shared::from(&titled("landed"))),
+                named: Box::default(),
                 logical_clock: Some(clock),
                 received_time: 1,
             })

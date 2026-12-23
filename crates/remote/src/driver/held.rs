@@ -324,6 +324,7 @@ impl Wide {
             caps: Box::default(),
             embedded: Some(::value::Shared::new(Value::Object(embedded).encode())),
             lineage: None,
+            named: Box::default(),
             units: None,
         };
         let before = ::value::WALKED.load(std::sync::atomic::Ordering::Relaxed);

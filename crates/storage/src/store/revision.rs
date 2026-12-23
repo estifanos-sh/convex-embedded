@@ -590,6 +590,7 @@ impl Txn<'_> {
                 server_document_id: head.server_document_id.clone(),
                 plain_hash: head.server_base.clone().unwrap_or_default(),
                 row: row_value,
+                named: Box::default(),
                 logical_clock: Some(head.logical_clock),
                 received_time: now_ms,
             };

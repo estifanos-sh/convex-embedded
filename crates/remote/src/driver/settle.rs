@@ -257,6 +257,10 @@ fn authoritative_projections(
             plain_hash,
             server_document_id: server_id.into_owned(),
             row,
+            named: match change {
+                AuthoritativeChange::Whole { named, .. } => named.clone(),
+                AuthoritativeChange::Same { .. } => Box::default(),
+            },
             logical_clock: committed_at.map(i64::from),
             received_time: now_ms,
         });
@@ -285,6 +289,7 @@ fn addressed<'a>(
             table,
             row_id,
             fields,
+            ..
         } => match fields {
             Some(fields) if !object(fields) => {
                 Err(RemoteError::protocol("an answered row is not an object"))
@@ -340,6 +345,7 @@ fn answered(
             table,
             row_id,
             fields,
+            ..
         } => {
             let def = minted.store.table(table)?;
             let collaborative: Vec<&str> = def

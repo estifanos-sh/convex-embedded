@@ -31,6 +31,8 @@ pub struct PullChange {
     pub embedded: Option<Shared>,
     /// docs/spec/fields/lineage.yaml, Inline
     pub lineage: Option<Box<str>>,
+    /// docs/spec/fields/lineage.yaml, Inline
+    pub named: storage::Named,
     /// docs/spec/sync/peers.yaml, Ranked
     pub units: Option<Box<[u8]>>,
 }
@@ -59,8 +61,8 @@ impl PullChange {
                 held(caps, fields, up_to, scratch)?
             }
         };
-        let row = match wire.optional("refs") {
-            None => row,
+        let (row, named) = match wire.optional("refs") {
+            None => (row, Box::default()),
             Some(refs) if refs.first() == Some(&Tag::OBJECT) => referenced(&row, refs)
                 .ok_or_else(|| wire.invalid("refs", "lineages by a reference's path"))?,
             Some(_) => return Err(wire.invalid("refs", "an object")),
@@ -85,6 +87,7 @@ impl PullChange {
             caps,
             embedded,
             lineage: wire.optional_string("lineage")?.map(Into::into),
+            named,
             units: wire
                 .present("units")
                 .map(|_| wire.bytes("units").map(Into::into))
@@ -94,17 +97,26 @@ impl PullChange {
 }
 
 /// docs/spec/fields/lineage.yaml, Inline
-pub(crate) fn referenced(row: &Shared, refs: &[u8]) -> Option<Shared> {
+pub(crate) fn referenced(row: &Shared, refs: &[u8]) -> Option<(Shared, storage::Named)> {
     let bytes = row.bytes();
     let (paths, lineages): (Vec<&str>, Vec<&[u8]>) = ::value::Entries::new(refs).ok()?.unzip();
+    let mut named = Vec::with_capacity(paths.len());
     let mut parts = Value::located(bytes, &paths, ::value::Path::Pointer)?
         .into_iter()
         .zip(lineages)
-        .map(|(held, lineage)| {
-            (spells_text(held) && spells_text(lineage)).then_some((held, lineage))
+        .zip(&paths)
+        .map(|((held, lineage), path)| {
+            let (Ok(Some(hosted)), Ok(Some(spliced))) =
+                (Value::spelled(held), Value::spelled(lineage))
+            else {
+                return None;
+            };
+            named.push(((*path).into(), spliced.into(), hosted.into()));
+            Some((held, lineage))
         })
         .collect::<Option<Vec<_>>>()?;
-    Value::spliced(bytes, &mut parts).map(Shared::new)
+    let row = Value::spliced(bytes, &mut parts).map(Shared::new)?;
+    Some((row, named.into()))
 }
 
 /// docs/spec/sync/pages.yaml, Lean

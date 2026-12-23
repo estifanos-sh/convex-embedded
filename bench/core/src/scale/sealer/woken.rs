@@ -241,6 +241,7 @@ fn settle(store: &EmbeddedStore, member: &str) -> Result<i64, String> {
                 schedules: Vec::new(),
                 projections: vec![AuthoritativeRow {
                     row: None,
+                    named: Box::default(),
                     logical_clock: Some(2),
                     received_time: 2,
                     ..delivered(MEMBERS, member, &[])

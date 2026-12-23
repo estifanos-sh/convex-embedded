@@ -748,6 +748,7 @@ fn meet(
                         server_document_id: super::convex_id(at),
                         plain_hash: "h".to_owned(),
                         row: Some(value::Shared::from(&storage::Value::Object(row))),
+                        named: Box::default(),
                         logical_clock: Some(1),
                         received_time: 1,
                     }],

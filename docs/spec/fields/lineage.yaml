@@ -71,8 +71,9 @@ Inline:
     as `refs`, the pair of the id each path typed the lineage's table holds, never in the row, which leaves the
     deployment without its reserved field (runtime/schema.yaml, Versioned), reading nothing more
     (sync/pages.yaml, Stateless); a device names each reference of such a row by the lineage `refs`
-    carries for its path, through one resolution for both answers, so a row its own insert settles
-    reads as the device wrote it. A device's write fills them from the lineages it holds, reading
+    carries for its path, save one whose hosted id its store already files under a lineage, which
+    keeps that lineage, through one resolution for both answers, so a row its own insert settles
+    reads as the device wrote it and no answer renames a row the store holds. A device's write fills them from the lineages it holds, reading
     nothing; a replay and a hosted write resolve each distinct reference the write sets from
     the row it names, in the writing transaction, and a write that changes a reference
     rewrites its lineage, which the push's own later write of that row's embedded field takes from

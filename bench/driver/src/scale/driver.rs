@@ -2051,6 +2051,7 @@ fn held_record(
                     server_document_id: (*id).to_owned(),
                     plain_hash: hash.to_string().repeat(64),
                     row: Some(value::Shared::from(&Value::Object(row))),
+                    named: Box::default(),
                     logical_clock: Some(1),
                     received_time: 1,
                 }
@@ -3282,6 +3283,7 @@ pub fn granted(store: &EmbeddedStore, n: usize) -> Result<(), storage::StorageEr
                     server_document_id: id.clone(),
                     plain_hash: "0".repeat(64),
                     row: Some(value::Shared::from(&Value::Object(row))),
+                    named: Box::default(),
                     logical_clock: Some(1),
                     received_time: 1,
                 }
@@ -4993,6 +4995,7 @@ fn paired(dir: &Path) -> Result<bool, String> {
                         server_document_id: hosted.clone(),
                         plain_hash: "0".repeat(64),
                         row: Some(value::Shared::from(&Value::Object(row))),
+                        named: Box::default(),
                         logical_clock: Some(1),
                         received_time: 1,
                     }

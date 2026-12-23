@@ -420,6 +420,7 @@ fn landed(store: &EmbeddedStore, rows: &[(usize, Row)]) -> Result<(), StorageErr
                 server_document_id: format!("{at:032x}"),
                 plain_hash: format!("h{at}"),
                 row: Some(value::Shared::from(&Value::Object(object))),
+                named: Box::default(),
                 logical_clock: Some(1),
                 received_time: 1,
             }

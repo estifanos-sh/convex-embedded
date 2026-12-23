@@ -1,9 +1,9 @@
 //! docs/spec/storage/ids.md, Behind; docs/spec/fields/lineage.yaml, Inline; docs/spec/fields/sealed.yaml,
 //! Rooted: a memo row the deployment stored before a minted id no replay inserted named no row, its
 //! `pairs` naming its vault by a minted id spelled with the vault's own hosted bytes, lands on a
-//! device holding that vault under its real lineage, and on one meeting both lineages in its first
-//! page of the vault: neither names the vault by the forged id, asks or seals anything under it,
-//! or loses the memo.
+//! device holding that vault under its real lineage, on a member whose device lands the vault
+//! first, and on that member's second device, which lands the memo before any row of the vault: none names the vault
+//! by the forged id, asks or seals anything under it, or loses a memo of the vault.
 
 use std::path::Path;
 
@@ -51,13 +51,14 @@ fn memos(world: &mut World, at: usize, vault: &str) -> Result<Option<Vec<Value>>
         }))
 }
 
-/// What device `at` (`who`) got wrong of `vault`'s memos: the planted memo `planted` missing, its
-/// vault shown other than the honest memo's `honest`, or its text other than Alice sealed.
+/// What device `at` (`who`) got wrong of `vault`'s memos: its list never loaded, a memo of
+/// `stored` missing from it, the planted memo's vault shown other than the honest memo's, or its
+/// text other than Alice sealed.
 fn shown(
     world: &mut World,
     (at, who): (usize, &str),
     vault: &str,
-    (honest, planted): (&str, &str),
+    (stored, honest, planted): (&[String], &str, &str),
     wrong: &mut Vec<String>,
 ) -> Result<(), String> {
     let Some(rows) = memos(world, at, vault)? else {
@@ -69,16 +70,16 @@ fn shown(
             .find(|row| matches!(row.get("_id"), Some(Value::String(held)) if held == id))
             .cloned()
     };
+    for id in stored {
+        if row(id).is_none() {
+            wrong.push(format!(
+                "{who} lists {} of the vault's {} memos, {id} missing",
+                rows.len(),
+                stored.len()
+            ));
+        }
+    }
     let (Some(honest), Some(planted)) = (row(honest), row(planted)) else {
-        wrong.push(format!(
-            "{who} lists {} of the vault's memos, the planted one {}",
-            rows.len(),
-            if row(planted).is_some() {
-                "among them"
-            } else {
-                "missing"
-            }
-        ));
         return Ok(());
     };
     if planted.get("vault") != honest.get("vault") {
@@ -113,37 +114,55 @@ fn named(heard: &[String], forged: &str) -> Vec<String> {
         .collect()
 }
 
-/// Each check of the forged memo a device got wrong.
-fn planted((pack, program, dir): (&str, &str, &Path)) -> Result<Vec<String>, String> {
-    let (mut world, pay) = opened(pack, program, &dir.join("forged"))?;
-    let mut bob = super::Peer::new(
-        "bob",
-        2,
-        super::Driven::apart(pack, &dir.join("forged-bob"))?,
+/// A device of `user` booted beside the world's, as its session `session`.
+fn booted(
+    world: &mut World,
+    (pack, dir): (&str, &Path),
+    (user, session): (&'static str, u32),
+) -> Result<(), String> {
+    let mut peer = super::Peer::new(
+        user,
+        session,
+        super::Driven::apart(pack, &dir.join(format!("forged-{user}-{session}")))?,
     );
-    bob.token = super::token("bob");
-    bob.boot()?;
-    world.peers.push(bob);
-    world.settle()?;
-    let vault = vaults(&mut world, &pay, (1, 1), "forged")?
-        .first()
-        .cloned()
-        .ok_or("no vault")?;
-    let forged = forged("vaults", &vault).ok_or("the vault's id spells no bytes")?;
-    let honest = match world.loaded(
+    peer.token = super::token(user);
+    peer.boot()?;
+    world.peers.push(peer);
+    world.settle()
+}
+
+/// `vaults:memo` of `text` as `n` by Alice: the memo's id.
+fn sealed(world: &mut World, vault: &str, (n, text): (f64, &str)) -> Result<String, String> {
+    let memo = match world.loaded(
         0,
         CallKind::Mutation,
         "vaults:memo",
         &object(&[
-            ("vault", Value::String(vault.clone())),
-            ("n", Value::Float64(0.0)),
-            ("text", Value::String(PLANTED.to_owned())),
+            ("vault", Value::String(vault.to_owned())),
+            ("n", Value::Float64(n)),
+            ("text", Value::String(text.to_owned())),
         ]),
     )? {
         Some(Value::String(memo)) => memo,
         other => return Err(format!("vaults:memo answered {other:?}")),
     };
     world.settle()?;
+    Ok(memo)
+}
+
+/// The checks of the forged memo the vault's holders got wrong, then those a member's second device,
+/// which lands the memo before any row of the vault, got wrong.
+fn planted(
+    (pack, program, dir): (&str, &str, &Path),
+) -> Result<(Vec<String>, Vec<String>), String> {
+    let (mut world, pay) = opened(pack, program, &dir.join("forged"))?;
+    booted(&mut world, (pack, dir), ("bob", 2))?;
+    let vault = vaults(&mut world, &pay, (1, 1), "forged")?
+        .first()
+        .cloned()
+        .ok_or("no vault")?;
+    let forged = forged("vaults", &vault).ok_or("the vault's id spells no bytes")?;
+    let honest = sealed(&mut world, &vault, (0.0, PLANTED))?;
     if memos(&mut world, 0, &vault)?.is_none_or(|rows| rows.len() != 1) {
         return Err("alice's list of the vault holds no honest memo before the plant".to_owned());
     }
@@ -175,63 +194,71 @@ fn planted((pack, program, dir): (&str, &str, &Path)) -> Result<Vec<String>, Str
         .find(|row| row["n"] == 1.0)
         .and_then(|row| row["_id"].as_str().map(str::to_owned))
         .ok_or("the planted memo is not stored")?;
-    let mut wrong = Vec::new();
+    let mut holders = Vec::new();
+    let mut listed = vec![honest.clone(), planted.clone()];
     shown(
         &mut world,
         (0, "alice"),
         &vault,
-        (&honest, &planted),
-        &mut wrong,
+        (&listed, &honest, &planted),
+        &mut holders,
     )?;
-    match world.loaded(
-        0,
-        CallKind::Mutation,
-        "vaults:memo",
-        &object(&[
-            ("vault", Value::String(vault.clone())),
-            ("n", Value::Float64(2.0)),
-            ("text", Value::String("after".to_owned())),
-        ]),
-    )? {
-        Some(Value::String(_)) => {}
-        other => wrong.push(format!(
-            "alice's memo sealed after the plant answered {other:?}"
-        )),
+    match sealed(&mut world, &vault, (2.0, "after")) {
+        Ok(after) => listed.push(after),
+        Err(error) => holders.push(format!("alice's memo sealed after the plant: {error}")),
     }
-    world.settle()?;
     joined(&mut world, 1, (&vault, 1))?;
     shown(
         &mut world,
         (1, "bob"),
         &vault,
-        (&honest, &planted),
-        &mut wrong,
+        (&listed, &honest, &planted),
+        &mut holders,
     )?;
-    let heard = world.socket.heard.take().unwrap_or_default();
-    for frame in named(&heard, &forged) {
-        wrong.push(format!("a device named the forged id {forged}: {frame}"));
+    for frame in named(
+        &world.socket.heard.replace(Vec::new()).unwrap_or_default(),
+        &forged,
+    ) {
+        holders.push(format!("a holder named the forged id {forged}: {frame}"));
+    }
+    let mut first = Vec::new();
+    booted(&mut world, (pack, dir), ("bob", 3))?;
+    shown(
+        &mut world,
+        (2, "bob's second device"),
+        &vault,
+        (&listed, &honest, &planted),
+        &mut first,
+    )?;
+    for frame in named(&world.socket.heard.take().unwrap_or_default(), &forged) {
+        first.push(format!(
+            "bob's second device named the forged id {forged}: {frame}"
+        ));
     }
     world.socket.close();
-    Ok(wrong)
+    Ok((holders, first))
 }
 
-pub(super) const FORGED: &str = "a memo the deployment stored with its vault forged among its pairs, as a minted id spelled with the vault's hosted bytes, lands on the device holding the vault under its lineage and on a member meeting both in one page as the honest memo does: listed in the vault, its vault named as the honest memo's, its text opened, and no frame naming the forged id";
+pub(super) const FORGED: &str = "a memo the deployment stored with its vault forged among its pairs, as a minted id spelled with the vault's hosted bytes, lands on the device holding the vault under its lineage and on a member whose device holds the vault before the memo as the honest memos do: each device's list of the vault loads with every memo, the planted memo's vault named as the honest memo's and its text opened, and no frame names the forged id";
 
-/// [`planted`], gated: each failed check one red.
+pub(super) const FORGED_FIRST: &str = "the forged memo lands on a member's second device, which lists the vault's memos holding no row of the vault, as the honest memos do: its list of the vault loads with every memo, the planted memo's vault named as the honest memo's and its text opened, and no frame names the forged id";
+
+/// [`planted`], gated: each failed check of each row one red.
 pub(super) fn forgeries(at: (&str, &str, &Path)) -> bool {
-    match planted(at) {
-        Ok(wrong) => {
-            for wrong in &wrong {
-                eprintln!("forged: {wrong}");
-            }
-            bench_trace::exact(
-                "",
-                FORGED,
-                "checks",
-                u64::try_from(wrong.len()).unwrap_or(u64::MAX),
-                0,
-            )
+    let gate = |name: &str, wrong: &[String]| {
+        for wrong in wrong {
+            eprintln!("forged: {wrong}");
         }
+        bench_trace::exact(
+            "",
+            name,
+            "checks",
+            u64::try_from(wrong.len()).unwrap_or(u64::MAX),
+            0,
+        )
+    };
+    match planted(at) {
+        Ok((holders, first)) => gate(FORGED, &holders) & gate(FORGED_FIRST, &first),
         Err(error) => {
             eprintln!("forged: {error}");
             false

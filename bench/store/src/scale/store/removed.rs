@@ -44,6 +44,7 @@ pub fn removed(dir: &Path) -> Result<Removed, StorageError> {
                 server_document_id: convex_id(0),
                 plain_hash: hash.to_owned(),
                 row: Some(row),
+                named: Box::default(),
                 logical_clock: Some(1),
                 received_time: 1,
             })
@@ -103,6 +104,7 @@ pub fn removed(dir: &Path) -> Result<Removed, StorageError> {
                 server_document_id: convex_id(0),
                 plain_hash: "h3".to_owned(),
                 row: None,
+                named: Box::default(),
                 logical_clock: Some(2),
                 received_time: 2,
             }],

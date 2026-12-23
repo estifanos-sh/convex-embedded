@@ -481,6 +481,7 @@ impl Txn<'_> {
         record: &mut std::borrow::Cow<'_, AuthoritativeRow>,
         unfiled: Option<&IdMap>,
     ) -> Result<(), StorageError> {
+        self.named(record, unfiled)?;
         let Some(row) = record.row.as_ref() else {
             return Ok(());
         };
@@ -502,6 +503,64 @@ impl Txn<'_> {
                     *record = std::borrow::Cow::Owned(lent.with_row(Some(bound)));
                 }
             }
+        }
+        Ok(())
+    }
+
+    /// docs/spec/fields/lineage.yaml, Inline
+    fn named(
+        &self,
+        record: &mut std::borrow::Cow<'_, AuthoritativeRow>,
+        unfiled: Option<&IdMap>,
+    ) -> Result<(), StorageError> {
+        if record.named.is_empty() {
+            return Ok(());
+        }
+        let mut held = Vec::new();
+        let mut tables = FxHashMap::default();
+        for (path, lineage, hosted) in &record.named {
+            let Some(number) = value::Hosted::decode(hosted).map(|id| id.table) else {
+                continue;
+            };
+            let filed = match unfiled {
+                Some(own) if own.convex_id() == Some(&**hosted) => Some(own.local_id.clone()),
+                _ => {
+                    let table = match tables.entry(number) {
+                        Entry::Occupied(held) => held.into_mut(),
+                        Entry::Vacant(open) => open.insert(self.hosted_table(number)?),
+                    };
+                    match table {
+                        Some(table) => self.id_hosted(table, hosted)?.map(|held| held.local_id),
+                        None => None,
+                    }
+                }
+            };
+            if let Some(local_id) = filed.filter(|local_id| **local_id != **lineage) {
+                held.push((&**path, value::Value::String(local_id).encode()));
+            }
+        }
+        let row = match record.row.as_ref() {
+            Some(row) if !held.is_empty() => {
+                let bytes = row.bytes();
+                let paths: Vec<&str> = held.iter().map(|(path, _)| *path).collect();
+                let mut parts = value::Value::located(bytes, &paths, value::Path::Pointer)
+                    .ok_or_else(unlocated)?
+                    .into_iter()
+                    .zip(&held)
+                    .map(|(at, (_, with))| (at, with.as_slice()))
+                    .collect::<Vec<_>>();
+                Some(
+                    value::Value::spliced(bytes, &mut parts)
+                        .map(value::Shared::new)
+                        .ok_or_else(unlocated)?,
+                )
+            }
+            _ => None,
+        };
+        let owned = record.to_mut();
+        owned.named = Box::default();
+        if row.is_some() {
+            owned.row = row;
         }
         Ok(())
     }
@@ -677,4 +736,11 @@ fn unhosted(table: &str) -> StorageError {
         "a hosted table record",
         format!("hosted table number of {table} is not 12 bytes"),
     )
+}
+
+#[cold]
+#[optimize(size)]
+#[inline(never)]
+fn unlocated() -> StorageError {
+    StorageError::Invariant("a landed row names a reference its refs located no longer".to_owned())
 }

@@ -1098,6 +1098,8 @@ pub enum AuthoritativeChange {
         table: String,
         row_id: String,
         fields: Option<value::Shared>,
+        /// docs/spec/fields/lineage.yaml, Inline
+        named: storage::Named,
     },
     /// docs/spec/sync/push.yaml, Answered
     Same {
@@ -1581,12 +1583,13 @@ impl AuthoritativeChange {
             .transpose()?;
         row.only(&["table", "rowId", "fields", "refs"])?;
         // docs/spec/fields/lineage.yaml, Inline
-        let fields = match (fields, row.optional("refs")) {
-            (fields, None) => fields,
+        let (fields, named) = match (fields, row.optional("refs")) {
+            (fields, None) => (fields, Box::default()),
             (Some(fields), Some(refs)) if refs.first() == Some(&::value::Tag::OBJECT) => {
-                Some(crate::pull::referenced(&fields, refs).ok_or_else(|| {
+                let (fields, named) = crate::pull::referenced(&fields, refs).ok_or_else(|| {
                     RemoteError::protocol("an answered row's lineages name no reference it holds")
-                })?)
+                })?;
+                (Some(fields), named)
             }
             _ => {
                 return Err(RemoteError::protocol(
@@ -1598,6 +1601,7 @@ impl AuthoritativeChange {
             table: row.string("table")?,
             row_id: row.string("rowId")?,
             fields,
+            named,
         })
     }
 }
