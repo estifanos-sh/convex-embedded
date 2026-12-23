@@ -282,7 +282,7 @@ impl Containers {
             let mut view = std::mem::take(&mut self.view);
             let mut records: Vec<&Draft> =
                 again.iter().filter_map(|dot| self.pending(*dot)).collect();
-            records.sort_by_key(Draft::ordered);
+            records.sort_by_key(|record| (self.rank(record), record.dot()));
             let count = records.len() as u64;
             traced.empty();
             let folded = self.fold_into(
@@ -301,7 +301,7 @@ impl Containers {
             for (dot, at, doc) in &traced.docs {
                 let doc = (*at, *doc);
                 if let Read::Item(id) = doc.1
-                    && let Some(rank) = self.pending(*dot).map(Draft::rank)
+                    && let Some(rank) = self.pending(*dot).map(|record| self.rank(record))
                 {
                     joins.wrote(*at, id, rank, seeds);
                 }
@@ -475,8 +475,9 @@ impl Containers {
         let mut replaced = std::mem::take(&mut self.replaced);
         let added = std::mem::take(&mut self.added);
         let mut over = was.clone();
-        let mut records: Vec<&Draft> = landed.iter().map(|record| &**record).collect();
-        records.sort_by_key(Draft::ranked);
+        let mut ranked = self.visible(landed.iter().map(|record| &**record).collect(), true);
+        ranked.sort_by_key(|(rank, record)| (*rank, record.dot()));
+        let records: Vec<&Draft> = ranked.iter().map(|(_, record)| *record).collect();
         let mut traced = Traces::default();
         if !records.is_empty() {
             let absent = absent(&added);
@@ -487,9 +488,9 @@ impl Containers {
         let mut changed = self.recuts(&was, &over, &mut replaced)?;
         changed.extend(moved);
         self.folds.changed += changed.len() as u64;
-        let ranks: FxHashMap<Dot, Rank> = landed
+        let ranks: FxHashMap<Dot, Rank> = ranked
             .iter()
-            .map(|record| (record.dot(), record.rank()))
+            .map(|(rank, record)| (record.dot(), *rank))
             .collect();
         let mut last: FxHashMap<(usize, Read), Rank> = FxHashMap::default();
         let mut named: FxHashSet<usize> = FxHashSet::default();

@@ -429,7 +429,11 @@ Last:
     put keeps its rank and gives it to the item it places. A set of one key of an object item is
     the same register at that key: concurrent sets resolve by commit order, and one principal's
     framed sets in rank order under the key's own floor, which the item's id index keeps and its
-    drop takes.
+    drop takes. In one room's fold a device's own records fold in counter order: a frame folds at
+    its own rank, and a record committed while its device stood no room for the row folds, as the
+    plain write it is and on no wire, at the least rank its store framed in that room at or after
+    it, and after every ranked record where there is none; a frame of another room lends it no rank
+    (`lean/Embedded/CounterOrder.lean`).
   from: [fields/conflicts.Framed, principles.Convex, principles.Deterministic]
 
 Rules:

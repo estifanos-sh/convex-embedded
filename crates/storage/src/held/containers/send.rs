@@ -126,7 +126,7 @@ impl Containers {
     /// docs/spec/mutations/revisions.yaml, Patch
     pub fn stamp(&mut self, minted: &[i64], writer: Writer, pair: Pair) {
         for counter in minted {
-            if let Some(record) = self.records.get_mut(counter) {
+            if let Some(record) = self.records.get_mut(*counter) {
                 record.writer = Some(writer);
                 record.pair = record.pair.minted(pair);
                 self.unsaved_records.push(Dot::own(*counter));
@@ -152,7 +152,7 @@ impl Containers {
 
     /// docs/spec/fields/held.yaml, Reissued
     pub fn keep(&mut self, counter: i64) {
-        if let Some(record) = self.records.get_mut(&counter)
+        if let Some(record) = self.records.get_mut(counter)
             && record.stage.phase() == Phase::Sent
         {
             self.unsent = self.unsent.min(counter);
@@ -162,7 +162,7 @@ impl Containers {
 
     /// docs/spec/fields/held.yaml, Released
     pub fn release(&mut self, counter: i64) {
-        if let Some(record) = self.records.get_mut(&counter)
+        if let Some(record) = self.records.get_mut(counter)
             && record.stage.phase() != Phase::Local
         {
             self.unsent = self.unsent.min(counter);

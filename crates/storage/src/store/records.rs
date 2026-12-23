@@ -2690,7 +2690,7 @@ fn drafted() -> Result<Vec<u8>, StorageError> {
     record.emptied = crate::held::Emptied::Written;
     record.writer = Some(sequence::Writer([4; sequence::WRITER]));
     record.pair = PAIR;
-    record.room = Some((
+    let record = record.with_room((
         [5; sequence::chunk::rank::PRINCIPAL],
         sequence::room::Rank {
             era: sequence::room::Era {

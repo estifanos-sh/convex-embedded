@@ -23,6 +23,8 @@ use sequence::chunk::router::{Entry, Router};
 use sequence::chunk::text::{Span, Text, count};
 use sequence::chunk::values::{Valued, Values};
 use sequence::{Kind, Writer};
+
+use own::Own;
 use value::{Reader, Refusal, Value, Writer as Bytes};
 
 use crate::held::fine::Fine;
@@ -42,6 +44,7 @@ mod cut;
 mod folds;
 mod follow;
 mod named;
+mod own;
 mod peer;
 mod read;
 mod rekey;
@@ -361,10 +364,17 @@ pub struct Draft {
     pub author: Option<u32>,
     /// docs/spec/sync/peers.yaml, Indexed
     pub slot: u32,
-    /// docs/spec/sync/peers.yaml, Ranked
-    pub room: Option<Roomed>,
+    /// docs/spec/sync/peers.yaml, Ranked; docs/spec/fields/merge.yaml, Last
+    seat: Seat,
     /// docs/spec/fields/log.yaml, Removed
     pub emptied: Emptied,
+}
+
+/// docs/spec/fields/merge.yaml, Last; docs/spec/sync/peers.yaml, Ranked
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Seat {
+    Alone,
+    Framed(Roomed),
 }
 
 /// docs/spec/sync/peers.yaml, Ranked
@@ -548,6 +558,10 @@ pub struct Folds {
     pub unpassed: u64,
     /// docs/spec/fields/held.yaml, Reranked
     pub reframed: u64,
+    /// docs/spec/fields/merge.yaml, Last
+    pub lent: u64,
+    /// docs/spec/fields/merge.yaml, Last; docs/spec/principles.yaml, Cost
+    pub lending: u64,
     /// docs/spec/fields/held.yaml, Reranked
     pub repainted: u64,
     pub unwritten: u64,
@@ -721,7 +735,7 @@ pub struct Containers {
     pub offs: i64,
     /// docs/spec/sync/reclaim.yaml, Ahead
     pub copied: Option<u32>,
-    pub records: BTreeMap<i64, Draft>,
+    pub records: Own,
     pub foreign: FxHashMap<Dot, Draft>,
     placed_at: std::collections::BTreeSet<(u64, Dot)>,
     /// docs/spec/sync/peers.yaml, Indexed
@@ -982,7 +996,7 @@ impl Containers {
             counter: 0,
             offs: 1,
             copied: None,
-            records: BTreeMap::new(),
+            records: Own::default(),
             foreign: FxHashMap::default(),
             placed_at: std::collections::BTreeSet::new(),
             members: session::Members::default(),
@@ -1371,7 +1385,15 @@ impl Containers {
     }
 
     pub(super) fn rank_of(&self, dot: Dot) -> Rank {
-        self.pending(dot).map_or_default(Draft::rank)
+        self.pending(dot).map_or_default(|record| self.rank(record))
+    }
+
+    /// docs/spec/sync/peers.yaml, Ranked; docs/spec/fields/merge.yaml, Last
+    pub(super) fn rank(&self, record: &Draft) -> Rank {
+        match record.dot().place {
+            Place::Own => self.records.rank(record),
+            Place::Member(_) => record.frame_rank(),
+        }
     }
 
     pub(super) fn ranked(&self) -> Vec<&Draft> {
@@ -1628,39 +1650,44 @@ impl Draft {
             pair: self.pair,
             author: self.author,
             slot: self.slot,
-            room: self.room,
+            seat: self.seat,
             emptied: self.emptied,
         }
     }
 
-    pub(super) fn rank(&self) -> Rank {
-        if let Some((_, rank)) = &self.room {
-            return room_rank(rank);
+    /// docs/spec/sync/peers.yaml, Ranked
+    #[must_use]
+    pub const fn room(&self) -> Option<Roomed> {
+        match self.seat {
+            Seat::Framed(room) => Some(room),
+            Seat::Alone => None,
         }
-        (u64::MAX, ALONE, 0, self.counter)
     }
 
-    /// docs/spec/sync/peers.yaml, Ranked; docs/engineering/size.yaml, Generics
-    #[expect(
-        clippy::trivially_copy_pass_by_ref,
-        reason = "docs/engineering/size.yaml, Generics"
-    )]
-    pub(super) fn ranked(record: &&Self) -> Rank {
-        record.rank()
+    /// docs/spec/sync/peers.yaml, Ranked
+    #[must_use]
+    pub const fn seat(&self) -> Seat {
+        self.seat
     }
 
-    /// docs/spec/sync/peers.yaml, Ranked; docs/engineering/size.yaml, Generics
-    #[expect(
-        clippy::trivially_copy_pass_by_ref,
-        reason = "docs/engineering/size.yaml, Generics"
-    )]
-    pub(super) fn ordered(record: &&Self) -> (Rank, Dot) {
-        (record.rank(), record.dot())
+    /// docs/spec/sync/peers.yaml, Ranked
+    #[must_use]
+    pub const fn with_room(mut self, room: Roomed) -> Self {
+        self.seat = Seat::Framed(room);
+        self
+    }
+
+    /// docs/spec/sync/peers.yaml, Ranked; docs/spec/fields/merge.yaml, Last
+    pub(super) fn frame_rank(&self) -> Rank {
+        match &self.seat {
+            Seat::Framed((_, rank)) => room_rank(rank),
+            Seat::Alone => (u64::MAX, ALONE, 0, self.counter),
+        }
     }
 
     /// docs/spec/fields/conflicts.yaml, Framed; docs/spec/sync/peers.yaml, Ranked
     pub(super) fn framing(&self) -> Option<Framed> {
-        self.room
+        self.room()
             .map(|(principal, rank)| Framed::room(principal, rank))
     }
 
@@ -1687,7 +1714,7 @@ impl Draft {
             },
             author: None,
             slot: 0,
-            room: None,
+            seat: Seat::Alone,
             emptied: Emptied::No,
         }
     }
@@ -1714,7 +1741,7 @@ impl Draft {
             out.option(self.writer.as_ref(), &mut |out, writer| out.raw(&writer.0));
             out.bool(self.stage.answered());
         }
-        out.option(self.room.as_ref(), &mut |out, (principal, rank)| {
+        out.option(self.room().as_ref(), &mut |out, (principal, rank)| {
             out.raw(principal);
             out.u32(rank.era.successions);
             out.u32(rank.era.removals);
@@ -1789,7 +1816,7 @@ impl Draft {
         let mut record = Self::new(counter, mutation, 0, sequence, edits);
         record.emptied = emptied;
         record.author = author;
-        record.room = room;
+        record.seat = room.map_or(Seat::Alone, Seat::Framed);
         let landed = placed.is_some_and(|(.., landed)| landed);
         if let Some((slot, writer, _)) = placed {
             record.slot = slot;

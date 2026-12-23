@@ -2,7 +2,7 @@
 
 use crate::error::StorageError;
 use crate::held::fine::Lookup;
-use crate::held::record::{Dot, Mutation};
+use crate::held::record::{Dot, Mutation, Place};
 use crate::held::session;
 use crate::held::view::lost;
 #[cfg(feature = "counters")]
@@ -80,7 +80,7 @@ impl Containers {
     }
 
     pub(super) fn note_reading(&mut self, dot: Dot, at: usize, reading: Lookup) {
-        if let Some(rank) = self.pending(dot).map(Draft::rank)
+        if let Some(rank) = self.pending(dot).map(|record| self.rank(record))
             && let Some((rank, (at, reading))) = self.readers.note_reading(rank, dot, at, reading)
         {
             self.fine.file(rank, dot, *at, reading);
@@ -225,7 +225,7 @@ impl Containers {
             if seen && !self.edits_in(record, &window) {
                 continue;
             }
-            let rank = record.rank();
+            let rank = self.rank(record);
             if self.spread(record, &mut window) || (seen && last.is_some_and(|last| rank <= last)) {
                 return Ok(false);
             }
@@ -251,6 +251,37 @@ impl Containers {
         kept.at = self.sequence;
         kept.last = last;
         Ok(true)
+    }
+
+    /// docs/spec/fields/merge.yaml, Last; docs/spec/fields/base.yaml, Device
+    pub(super) fn visible<'a>(
+        &self,
+        records: Vec<&'a Draft>,
+        pending: bool,
+    ) -> Vec<(Rank, &'a Draft)> {
+        let mut ranked: Vec<(Rank, &Draft)> = records
+            .into_iter()
+            .map(|record| (record.frame_rank(), record))
+            .collect();
+        let mut own: Vec<&mut (Rank, &Draft)> = ranked
+            .iter_mut()
+            .filter(|(_, record)| record.dot().place == Place::Own)
+            .collect();
+        own.sort_unstable_by_key(|(_, record)| std::cmp::Reverse(record.counter));
+        let mut lender = None;
+        for entry in own {
+            if entry.1.room().is_some() {
+                lender = Some(entry.0);
+                continue;
+            }
+            let above = pending
+                .then(|| self.records.above(entry.1.counter))
+                .flatten();
+            if let Some(rank) = lender.into_iter().chain(above).min() {
+                entry.0 = rank;
+            }
+        }
+        ranked
     }
 
     /// docs/spec/fields/base.yaml, Device
@@ -342,14 +373,18 @@ impl Containers {
             })
             .collect();
         let undone = Draft::new(0, Mutation::default(), 0, 0, edits);
-        let mut records: Vec<&Draft> = landed()
-            .chain(pending())
-            .filter(|record| seen(record) && self.edits_in(record, &base.window))
+        let visible = landed().chain(pending()).filter(|record| seen(record));
+        let mut ranked: Vec<(Rank, &Draft)> = self
+            .visible(visible.collect(), false)
+            .into_iter()
+            .filter(|(_, record)| self.edits_in(record, &base.window))
             .collect();
-        records.sort_by_key(Draft::ranked);
-        base.folded = records.len() as u64;
-        let last = records.last().map(|record| record.rank());
-        records.insert(0, &undone);
+        ranked.sort_by_key(|(rank, record)| (*rank, record.dot()));
+        base.folded = ranked.len() as u64;
+        let last = ranked.last().map(|(rank, _)| *rank);
+        let records: Vec<&Draft> = std::iter::once(&undone)
+            .chain(ranked.into_iter().map(|(_, record)| record))
+            .collect();
         self.fold_into(
             &base.before,
             &Layer::new(),

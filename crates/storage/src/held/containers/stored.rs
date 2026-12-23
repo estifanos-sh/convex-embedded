@@ -18,7 +18,10 @@ use std::collections::BTreeSet;
 use value::{Domain, Hasher, Hex, Reader, Refusal, Value};
 
 use super::folds::Cut;
-use super::{Containers, Docs, Draft, Landed, Layer, Origin, Seed, Traces, itemized, ordinal};
+use super::own::Own;
+use super::{
+    Containers, Docs, Draft, Landed, Layer, Origin, Rank, Seed, Traces, itemized, ordinal,
+};
 use sequence::chunk::fold::Doc as Read;
 
 impl Containers {
@@ -254,13 +257,12 @@ impl Containers {
 
     /// docs/spec/mutations/scheduler.yaml, Unreplicated
     pub fn fold(&mut self, counter: i64) -> Result<(), StorageError> {
-        let record = self
-            .records
-            .remove(&counter)
-            .ok_or_else(|| lost("record"))?;
+        let (record, rank, resolved) =
+            self.records.remove(counter).ok_or_else(|| lost("record"))?;
         self.unsaved_records.push(Dot::own(counter));
         self.unnote(Dot::own(counter));
-        self.ranks.remove(&(record.rank(), record.dot()));
+        self.ranks.remove(&(rank, record.dot()));
+        self.relent(resolved, true);
         let landing = self.headed(&record, None)?;
         self.sequence += 1;
         self.unkeep();
@@ -343,7 +345,7 @@ impl Containers {
 
     /// docs/spec/fields/log.yaml, Prepared
     pub fn retracted(&mut self, counter: i64) {
-        if let Some(record) = self.records.get_mut(&counter) {
+        if let Some(record) = self.records.get_mut(counter) {
             record.stage.settle(Answer::Retracted);
             self.unsaved_records.push(record.dot());
         }
@@ -669,19 +671,27 @@ impl Containers {
                 }
             }
         }
+        let mut own = Vec::new();
         for (_, bytes) in &stored.records {
             let record = Draft::decode(bytes)
                 .map_err(|refusal| StorageError::unread("a held record", &refusal))?;
             field.hold_edits(&record)?;
-            field.ranks.insert((record.rank(), record.dot()));
             match record.author {
                 Some(_) => {
+                    field.ranks.insert((record.frame_rank(), record.dot()));
                     field.placed_at.insert((record.sequence, record.dot()));
                     drop(field.seat(record.dot(), record));
                 }
-                None => drop(field.records.insert(record.counter, record)),
+                None => own.push(record),
             }
         }
+        field.records = Own::load(own);
+        let ranked: Vec<(Rank, Dot)> = field
+            .records
+            .values()
+            .map(|record| (field.records.rank(record), record.dot()))
+            .collect();
+        field.ranks.extend(ranked);
         field.unsaved_shapes.clear();
         field.unsaved_directories.clear();
         field.refold.mark(true);

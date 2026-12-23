@@ -52,7 +52,8 @@ impl Containers {
         mutation: Mutation,
     ) -> Result<i64, StorageError> {
         self.counter += 1;
-        if let Some(refused) = self.lay(Draft::new(self.counter, mutation, client, 0, edits))? {
+        let counter = self.counter;
+        if let Some(refused) = self.lay(Draft::new(counter, mutation, client, 0, edits))? {
             self.counter -= 1;
             return Err(refused);
         }
@@ -88,10 +89,11 @@ impl Containers {
             );
             return Ok(Some(refused));
         }
-        self.ranks.insert((record.rank(), record.dot()));
+        let dot = record.dot();
+        self.ranks.insert((self.rank(&record), dot));
         self.folds.records += 1;
-        self.unsaved_records.push(record.dot());
-        self.records.insert(record.counter, record);
+        self.unsaved_records.push(dot);
+        self.records.place(record);
         self.note(&traced);
         self.recycle(traced);
         Ok(None)
@@ -121,7 +123,7 @@ impl Containers {
             .map(|(later, _)| *later)
             .collect();
         for later in later {
-            let draft = self.records.get_mut(&later).ok_or_else(|| lost("record"))?;
+            let draft = self.records.get_mut(later).ok_or_else(|| lost("record"))?;
             for edited in &mut draft.edits {
                 let address = edited.address.clone();
                 for op in &mut edited.ops {
@@ -136,7 +138,7 @@ impl Containers {
         }
         let draft = self
             .records
-            .get_mut(&counter)
+            .get_mut(counter)
             .ok_or_else(|| lost("record"))?;
         draft.edits = rows;
         self.unsaved_records.push(draft.dot());
@@ -330,15 +332,7 @@ impl Containers {
         self.offs = offs;
         counted.add(&mut self.folds);
         let seed = self.containers.clone();
-        let mut taken = Vec::with_capacity(unsent.len());
-        for counter in &unsent {
-            let record = self.records.remove(counter).ok_or_else(|| lost("record"))?;
-            let dot = record.dot();
-            self.unnote(dot);
-            self.ranks.remove(&(record.rank(), record.dot()));
-            self.unsaved_records.push(dot);
-            taken.push(record);
-        }
+        let taken = self.untaken(&unsent)?;
         #[cfg(feature = "counters")]
         drop(rewriting);
         self.refold.mark(true);
@@ -362,6 +356,10 @@ impl Containers {
                 refused.push((at, refusal));
             }
         }
+        if let (Some(low), Some(top)) = (taken.first(), taken.last()) {
+            let resolved = self.records.settle(low.counter, top.counter);
+            self.relent(resolved, true);
+        }
         if refused.is_empty() {
             return Ok(Vec::new());
         }
@@ -374,6 +372,25 @@ impl Containers {
         before.tie = self.tie;
         before.owners = self.owners.clone();
         before.unkeyed(&taken.iter().collect::<Vec<&Draft>>(), refused)
+    }
+
+    /// docs/spec/fields/log.yaml, Reseeded
+    fn untaken(&mut self, unsent: &[i64]) -> Result<Vec<Draft>, StorageError> {
+        let taken = self.records.take(unsent);
+        if taken.len() != unsent.len() {
+            return Err(lost("record"));
+        }
+        let taken = taken
+            .into_iter()
+            .map(|(record, rank)| {
+                let dot = record.dot();
+                self.unnote(dot);
+                self.ranks.remove(&(rank, dot));
+                self.unsaved_records.push(dot);
+                record
+            })
+            .collect();
+        Ok(taken)
     }
 
     /// docs/spec/fields/log.yaml, Unlanded

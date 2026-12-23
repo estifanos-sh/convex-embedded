@@ -9510,7 +9510,7 @@
     "cause": "control: a reaction made while the sign-in to the other account was pending waits gated, and its first process forwards it under an id of its own once that account is admitted, before its first crash, then the deployment refuses it: credited with that forward's refusal, recorded as the core handed it off, where a check that reads the handoff only from the core after it the crash discards reads it lost (docs/spec/storage/outbox.md, Parked, Forwarded; docs/spec/mutations/revisions.yaml, Called)"
   },
   {
-    "side": "oracle",
+    "side": "planted",
     "class": "written | device # blocks:split:  {\"code\":\"MOVED\",\"id\":\"#\"}",
     "steps": [
       {

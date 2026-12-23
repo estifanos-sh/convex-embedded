@@ -528,7 +528,7 @@ impl Field {
                 }
             }
             Self::Kinds(containers) => {
-                if let Some(record) = containers.records.get_mut(&counter) {
+                if let Some(record) = containers.records.get_mut(counter) {
                     record.stage.settle(Answer::Answered);
                 }
             }
@@ -861,7 +861,7 @@ impl Field {
                     }
                 }
                 Self::Kinds(containers) => {
-                    if let Some(record) = containers.records.get_mut(&counter) {
+                    if let Some(record) = containers.records.get_mut(counter) {
                         record.emptied = emptied;
                     }
                 }
@@ -1022,7 +1022,7 @@ impl Field {
                 }
             }
             Self::Kinds(containers) => {
-                if let Some(record) = containers.records.get_mut(&counter)
+                if let Some(record) = containers.records.get_mut(counter)
                     && record.stage.phase() == Phase::Minted
                 {
                     record.stage.send();

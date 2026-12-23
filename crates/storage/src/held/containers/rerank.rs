@@ -43,7 +43,7 @@ impl Containers {
         let Some(record) = self.pending(dot) else {
             return false;
         };
-        let to = record.rank();
+        let to = self.rank(record);
         if !self.quiet() || self.refold.stale() {
             return false;
         }
@@ -79,7 +79,7 @@ impl Containers {
         let Some(record) = self.pending(dot) else {
             return Ok(false);
         };
-        let to = record.rank();
+        let to = self.rank(record);
         if record.framing().is_none()
             || !self.quiet()
             || self.refold.stale()
@@ -264,7 +264,7 @@ impl Containers {
         let Some(framed) = record.framing() else {
             return Ok(false);
         };
-        let rank = record.rank();
+        let rank = self.rank(record);
         for edited in &record.edits {
             let Some(at) = self.slot(&edited.address) else {
                 return Ok(false);
@@ -302,7 +302,7 @@ impl Containers {
                     .fine
                     .touchers(at, &name)
                     .filter_map(|dot| self.pending(dot))
-                    .filter(|other| other.rank() < rank);
+                    .filter(|other| self.rank(other) < rank);
                 for other in below {
                     if other.framing().is_none() {
                         return Ok(false);
@@ -359,7 +359,7 @@ impl Containers {
             .iter()
             .filter_map(|dot| self.pending(*dot))
             .collect();
-        order.sort_by_key(Draft::ordered);
+        order.sort_by_key(|record| (self.rank(record), record.dot()));
         let count = order.len() as u64;
         let folded = self.fold_into(&Layer::new(), &Layer::new(), &mut view, &order, &mut traced);
         drop(order);

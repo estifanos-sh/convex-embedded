@@ -29,9 +29,12 @@ impl Containers {
 
     /// docs/spec/fields/conflicts.yaml, Fix
     fn depart(&mut self, dot: Dot, refused: bool) -> bool {
-        let Some(mut record) = (match dot.place {
-            Place::Own => self.records.remove(&dot.counter),
-            Place::Member(_) => self.unseat(&dot),
+        let Some((mut record, rank, resolved)) = (match dot.place {
+            Place::Own => self.records.remove(dot.counter),
+            Place::Member(_) => self.unseat(&dot).map(|record| {
+                let rank = record.frame_rank();
+                (record, rank, super::own::Resolved::default())
+            }),
         }) else {
             return false;
         };
@@ -52,7 +55,7 @@ impl Containers {
         self.placed_at.remove(&(record.sequence, dot));
         self.unsaved_records.push(dot);
         // docs/spec/sync/peers.yaml, Placed
-        if let Some(writer) = record.writer.filter(|_| record.room.is_some())
+        if let Some(writer) = record.writer.filter(|_| record.room().is_some())
             && !self.holds_room(writer)
             && self.fed.remove(&writer).is_some()
         {
@@ -61,7 +64,8 @@ impl Containers {
         self.unkeep();
         self.leave_items(&record);
         self.unnote(dot);
-        self.ranks.remove(&(record.rank(), record.dot()));
+        self.ranks.remove(&(rank, record.dot()));
+        self.relent(resolved, true);
         self.refold.mark(record.sequence <= self.unfolded);
         let named = self.departed(&record).unwrap_or_else(|_| {
             self.refold.mark(true);
@@ -97,7 +101,7 @@ impl Containers {
     pub(super) fn unrouted(&mut self) -> Result<(), StorageError> {
         let mut gone = Vec::new();
         for (dot, record) in &self.foreign {
-            if record.room.is_none() {
+            if record.room().is_none() {
                 continue;
             }
             'edits: for edited in &record.edits {
@@ -120,41 +124,74 @@ impl Containers {
         Ok(())
     }
 
+    /// docs/spec/sync/peers.yaml, Ranked; docs/spec/fields/merge.yaml, Last
+    #[must_use]
+    pub fn own_rank(&self, counter: i64) -> Option<(u64, u32, u64, i64)> {
+        self.records.rank_at(counter)
+    }
+
     /// docs/spec/sync/peers.yaml, Ranked
     pub fn room_ranked(
         &mut self,
         counters: &[i64],
         room: super::Roomed,
     ) -> Result<(), StorageError> {
-        if self.burst(counters, room)? {
-            return Ok(());
+        let bursts = self.bursts(counters)?;
+        let (framed, resolved) = self.records.frame(counters, room);
+        self.relent(resolved, true);
+        if bursts && self.quiet() && !self.refold.stale() {
+            let burst = framed
+                .into_iter()
+                .map(|(counter, was, _)| (self.restamped(counter, was), Dot::own(counter)))
+                .collect();
+            return self.burst(burst);
         }
-        for &counter in counters {
-            let Some(record) = self.records.get(&counter) else {
-                continue;
-            };
-            if record.room == Some(room) {
-                continue;
-            }
-            let (was, framed, dot) = (record.rank(), record.framing(), record.dot());
-            if let Some(record) = self.records.get_mut(&counter) {
-                record.room = Some(room);
-            }
-            let Some(record) = self.records.get(&counter) else {
-                continue;
-            };
-            let rank = record.rank();
-            if self.ranks.remove(&(was, dot)) {
-                self.ranks.insert((rank, dot));
-            }
-            self.refile(dot, rank);
-            self.unsaved_records.push(dot);
-            self.reranked(dot, framed, was)?;
+        for (counter, was, before) in framed {
+            self.restamped(counter, was);
+            let framing = before.map(|(principal, rank)| super::Framed::room(principal, rank));
+            self.reranked(Dot::own(counter), framing, was)?;
         }
         if self.folds.items.tighten.is_empty() {
             return Ok(());
         }
         self.fresh()
+    }
+
+    /// docs/spec/sync/peers.yaml, Ranked
+    fn restamped(&mut self, counter: i64, was: Rank) -> Rank {
+        let dot = Dot::own(counter);
+        let rank = self.records.rank_at(counter).unwrap_or(was);
+        if self.ranks.remove(&(was, dot)) {
+            self.ranks.insert((rank, dot));
+        }
+        self.refile(dot, rank);
+        self.unsaved_records.push(dot);
+        rank
+    }
+
+    /// docs/spec/fields/merge.yaml, Last; docs/spec/fields/held.yaml, Reranked
+    pub(super) fn relent(&mut self, resolved: super::own::Resolved, live: bool) {
+        self.folds.lending += resolved.compared;
+        for (dot, was, to) in resolved.moved {
+            let (low, high) = if to < was { (to, was) } else { (was, to) };
+            let passed = live
+                && low != high
+                && self
+                    .ranks
+                    .range((Bound::Excluded((low, dot)), Bound::Excluded((high, dot))))
+                    .next()
+                    .is_some();
+            if self.ranks.remove(&(was, dot)) {
+                self.ranks.insert((to, dot));
+            }
+            self.folds.lent += 1;
+            if live {
+                self.refile(dot, to);
+            }
+            if passed {
+                self.folds.items.tighten.insert(dot);
+            }
+        }
     }
 
     /// docs/spec/sync/peers.yaml, Ranked
@@ -179,33 +216,23 @@ impl Containers {
     }
 
     /// docs/spec/fields/held.yaml, Reranked
-    fn burst(&mut self, counters: &[i64], room: super::Roomed) -> Result<bool, StorageError> {
-        if counters.len() < 2 || !self.quiet() || self.refold.stale() {
+    fn bursts(&self, counters: &[i64]) -> Result<bool, StorageError> {
+        if counters.len() < 2 {
             return Ok(false);
         }
         for counter in counters {
             let Some(record) = self.records.get(counter) else {
                 return Ok(false);
             };
-            if record.room.is_some() || !self.resets(record)? {
+            if record.room().is_some() || !self.resets(record)? {
                 return Ok(false);
             }
         }
-        let mut burst: Vec<(Rank, Dot)> = Vec::with_capacity(counters.len());
-        for counter in counters {
-            let Some(record) = self.records.get_mut(counter) else {
-                continue;
-            };
-            let (was, dot) = (record.rank(), record.dot());
-            record.room = Some(room);
-            let rank = record.rank();
-            if self.ranks.remove(&(was, dot)) {
-                self.ranks.insert((rank, dot));
-            }
-            self.refile(dot, rank);
-            self.unsaved_records.push(dot);
-            burst.push((rank, dot));
-        }
+        Ok(true)
+    }
+
+    /// docs/spec/fields/held.yaml, Reranked
+    fn burst(&mut self, mut burst: Vec<(Rank, Dot)>) -> Result<(), StorageError> {
         burst.sort_unstable();
         let topped = burst.first().is_some_and(|low| {
             self.ranks
@@ -217,14 +244,14 @@ impl Containers {
                 .items
                 .tighten
                 .extend(burst.iter().map(|(_, dot)| *dot));
-            return self.fresh().map(|()| true);
+            return self.fresh();
         }
         for &(_, dot) in &burst {
             self.unnote(dot);
         }
         let count = self.fold_ranked(&burst)?;
         self.folds.reframed += count;
-        Ok(true)
+        Ok(())
     }
 
     /// docs/spec/sync/peers.yaml, Indexed
@@ -300,8 +327,7 @@ impl Containers {
         record.author = Some(session::ROOMED);
         record.slot = slot;
         record.writer = Some(writer);
-        record.room = Some(room);
-        Ok(self.enter(dot, record)?.then_some(dot))
+        Ok(self.enter(dot, record.with_room(room))?.then_some(dot))
     }
 
     /// docs/spec/sync/peers.yaml, Placed
@@ -334,7 +360,7 @@ impl Containers {
 
     /// docs/spec/sync/peers.yaml, Placed
     pub(super) fn seat(&mut self, dot: Dot, record: Draft) -> Option<Draft> {
-        if let Some(writer) = record.writer.filter(|_| record.room.is_some()) {
+        if let Some(writer) = record.writer.filter(|_| record.room().is_some()) {
             let held = self.rooms.entry(writer).or_default();
             *held = held.saturating_add(1);
         }
@@ -350,7 +376,7 @@ impl Containers {
     }
 
     fn unseated(&mut self, record: &Draft) {
-        if let Some(writer) = record.writer.filter(|_| record.room.is_some())
+        if let Some(writer) = record.writer.filter(|_| record.room().is_some())
             && let Some(held) = self.rooms.get_mut(&writer)
         {
             *held = held.saturating_sub(1);
@@ -365,7 +391,7 @@ impl Containers {
     pub fn members(&self) -> BTreeSet<Writer> {
         self.foreign
             .values()
-            .filter(|record| record.room.is_some())
+            .filter(|record| record.room().is_some())
             .filter_map(|record| record.writer)
             .collect()
     }
@@ -416,7 +442,7 @@ impl Containers {
         folded?;
         #[cfg(feature = "counters")]
         let ranking = crate::Phase::enter("enter: ranks");
-        self.ranks.insert((record.rank(), dot));
+        self.ranks.insert((self.rank(&record), dot));
         #[cfg(feature = "counters")]
         drop(ranking);
         #[cfg(feature = "counters")]
@@ -486,7 +512,7 @@ impl Containers {
                 }
             }
         }
-        let rank = record.rank();
+        let rank = self.rank(record);
         for edited in &record.edits {
             let Some((at, kind)) = self.keyed_at(&edited.address)? else {
                 return Ok(false);
@@ -516,7 +542,7 @@ impl Containers {
                             .touchers(at, name)
                             .filter(|other| *other != dot)
                             .filter_map(|other| self.pending(other))
-                            .any(|other| other.rank() > rank && other.framing().is_none())
+                            .any(|other| self.rank(other) > rank && other.framing().is_none())
                 };
                 if keyed::touches(kind, path, edit, spelling, crossing)
                     .map_err(crate::fields::engine)?
@@ -557,7 +583,7 @@ impl Containers {
         {
             return false;
         }
-        let rank = record.rank();
+        let rank = self.rank(record);
         self.readers.reads(dot).any(|(at, doc)| {
             self.readers
                 .above(&(at, doc), rank, None)
@@ -580,7 +606,7 @@ impl Containers {
         if self.refold.stale() || !marks(record) {
             return Ok(false);
         }
-        let placed = (record.rank(), dot);
+        let placed = (self.rank(record), dot);
         let mut above: Vec<(Rank, Dot)> = Vec::new();
         for read in self.readers.reads(dot) {
             for reader in self.readers.above(&read, placed.0, None) {
