@@ -812,9 +812,11 @@ impl Outbox {
     }
 
     /// docs/spec/storage/durability.md, Asked, Marker
-    pub(crate) fn fenced(&mut self, fences: u64) {
+    pub(crate) fn fenced(&mut self, fences: u64) -> bool {
+        let returned = fences > self.fences;
         self.fences = self.fences.max(fences);
         self.advance();
+        returned
     }
 
     /// docs/spec/storage/durability.md, Asked, Marker

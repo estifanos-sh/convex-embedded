@@ -309,7 +309,7 @@ record with its counter, clock and pending state; a kill or power cut after any 
 reopens to a whole prefix of committed transactions. A record whose push the device lost the
 answer to goes again byte for byte under its counter and is answered from its receipt. After a
 restart the replica keeps its writer and its next record spends the next counter, unless the store
-may have sent records a power cut took back: it then writes under a fresh writer from its open
+was sending when it ended: it then writes under a fresh writer from its open
 (below). A refusal, a Head or a `none` spends its record's counter and leaves the writer as it was;
 a mutation that never commits spends no counter. Every replica that holds a field converges on the
 deployment's value of it: a device folds each row only once every row it names has arrived, and a
@@ -359,10 +359,10 @@ feed page whose ids do not hold writes nothing and installs a snapshot of the fi
   counter's own receipt and under the seed that receipt holds. It never runs a record, never
   answers another call's receipt, and never reaches past the writer the push is bound to
   (`docs/spec/mutations/admission.yaml, Bound`).
-- A store that opens after a power cut may have sent records the cut took back. It writes under a
-  fresh writer from its open: a sent record the cut took back is answered from its receipt when the
-  device holds it again, the deployment's record of one the store no longer holds is adopted as any
-  admitted write, and none is refused or runs twice (`docs/spec/sync/reclaim.yaml, Fresh`).
+- A write is sent only once a fence covers it, so a power cut never takes back a write the
+  deployment may have run, and none runs twice (`docs/spec/storage/durability.md`, Sent). The write
+  itself returns at its commit and never waits for that fence. A store that was sending when it
+  ended writes under a fresh writer from its next open (`docs/spec/sync/reclaim.yaml, Fresh`).
 - An identity's unpushed writes stay in its partition when the client signs out or switches, and
   land once under their own principal; a later session of the same user lands them.
   `client.clear()` empties the partition the store stands in but keeps what its queue is sent and
@@ -407,8 +407,8 @@ feed page whose ids do not hold writes nothing and installs a snapshot of the fi
 
 A commit returns once its frame is written to the store's log, and syncs nothing. A fence syncs the
 log once however many commits it covers (`docs/spec/storage/durability.md`). Fences run at `flush`,
-`close`, a migration's cutover, before the first send of each foreground stretch, before a push
-acknowledges a batch of the deployment's answers, and at each lifecycle edge after which the host
+`close`, a migration's cutover, before a write is sent, one fence covering every write queued by
+then, and at each lifecycle edge after which the host
 may freeze or end the process: a browser page turning hidden and its leader's worker departing, iOS
 entering the background or terminating (the store letting its lease go), Android's UI hidden, React
 Native's `AppState` `background`. Node and Bun have no such edge: an open client's thread holds its
@@ -428,8 +428,8 @@ leaves the operating system running, and survives a power cut once a fence cover
   first write (a barrier, `F_BARRIERFSYNC` on Apple platforms).
 
 A power cut before a fence may drop any acknowledged write since the previous one, so one made in
-the foreground and never followed by a fence or a trip to the background is the only write a cut
-can drop. Reopening the store, after any of these, finds a whole prefix of committed transactions,
+the foreground and never followed by a fence or a trip to the background, which was therefore never
+sent, is the only write a cut can drop. Reopening the store, after any of these, finds a whole prefix of committed transactions,
 never part of one. This holds for rows and records alike across a cut after every file operation,
 natively and on OPFS: a record commits in the same transaction as its rows and outbox call.
 

@@ -39,6 +39,8 @@ pub(crate) struct Asked {
     provider: Option<u32>,
     /// docs/spec/mutations/online.yaml, Offline; docs/spec/storage/outbox.md, Reconcile
     origin: Origin,
+    /// docs/spec/storage/durability.md, Sent
+    fence: Option<u64>,
 }
 
 impl Asked {
@@ -57,6 +59,7 @@ impl Asked {
             receipt: None,
             forward: None,
             origin: Origin::Made,
+            fence: None,
         }
     }
 
@@ -76,6 +79,11 @@ impl Asked {
             forward: Some(Box::new(forwarding)),
             ..self
         }
+    }
+
+    /// docs/spec/storage/durability.md, Sent
+    fn synced(&self, fences: u64) -> bool {
+        self.forward.is_none() || self.fence.is_some_and(|fence| fence <= fences)
     }
 
     /// docs/spec/sync/auth/partitions.yaml, Unpushed
@@ -582,6 +590,39 @@ impl Hosted {
         self.stirred |= !self.deferred.is_empty();
     }
 
+    /// docs/spec/storage/durability.md, Sent
+    fn unasked(&self) -> bool {
+        let unasked = |(asked, _): &&(Asked, i64)| asked.fence.is_none();
+        let forward = |(asked, _): &(Asked, i64)| asked.forward.is_some();
+        self.deferred.iter().take_while(unasked).any(forward)
+            || self.deferred.iter().rev().take_while(unasked).any(forward)
+    }
+
+    /// docs/spec/storage/durability.md, Asked, Sent
+    fn asked(&mut self, fence: Option<u64>) {
+        let Some(fence) = fence else {
+            return;
+        };
+        let name = |(asked, _): &mut (Asked, i64)| {
+            let unasked = asked.fence.is_none();
+            if unasked {
+                asked.fence = Some(fence);
+            }
+            unasked
+        };
+        let ahead = self
+            .deferred
+            .iter_mut()
+            .map_while(|each| name(each).then_some(()));
+        ahead.for_each(drop);
+        let behind = self
+            .deferred
+            .iter_mut()
+            .rev()
+            .map_while(|each| name(each).then_some(()));
+        behind.for_each(drop);
+    }
+
     /// docs/spec/runtime/kernel.yaml, Sessioned
     pub(crate) const fn owes(&self, changes: u32) -> bool {
         self.stirred || self.judged != changes
@@ -718,7 +759,17 @@ impl Hosted {
         self.barred
             .extend(ended.placing.iter().map(|(_, placing)| placing.call()));
         self.placing.append(&mut ended.placing);
-        self.deferred.append(&mut ended.deferred);
+        // docs/spec/storage/durability.md, Sent
+        let deferred = ended.deferred.drain(..);
+        self.deferred.extend(deferred.map(|(asked, at)| {
+            (
+                Asked {
+                    fence: None,
+                    ..asked
+                },
+                at,
+            )
+        }));
         self.rejoining.append(&mut ended.rejoining);
         for parked in ended.awaiting.drain() {
             match parked {
@@ -961,8 +1012,22 @@ impl Core {
             }
             return self.unbar(&forwarded);
         }
-        let low = match self.stored(&mut |step| step.remote().envelope().span()) {
-            Ok((low, _)) => low,
+        // docs/spec/storage/durability.md, Asked, Sent
+        let unasked = self.hosted.unasked();
+        let read = self.stored(&mut |step| {
+            let (low, _) = step.remote().envelope().span()?;
+            let fence = if unasked {
+                Some(step.wal().fence_after()?)
+            } else {
+                None
+            };
+            Ok((low, fence, step.wal().fences()?))
+        });
+        let (low, fences) = match read {
+            Ok((low, fence, fences)) => {
+                self.hosted.asked(fence);
+                (low, fences)
+            }
             Err(error) => {
                 let answer = CoreAnswer::Failed {
                     failure: Failure::from(error),
@@ -978,7 +1043,9 @@ impl Core {
             .hosted
             .deferred
             .iter()
-            .take_while(|(_, barrier)| low.is_none_or(|low| low > *barrier))
+            .take_while(|(asked, barrier)| {
+                low.is_none_or(|low| low > *barrier) && asked.synced(fences)
+            })
             .count();
         if ready == 0 {
             return;
@@ -1078,7 +1145,10 @@ impl Core {
             .barriers
             .iter()
             .filter(|(call, _, _)| barred.contains(call))
-            .map(|(call, barrier, origin)| Ok((*call, envelope.past(*barrier)?, *origin)))
+            .map(|(call, barrier, origin)| {
+                let anchor = envelope.past(*barrier)?.map(|(_, mutation)| mutation);
+                Ok((*call, anchor, *origin))
+            })
             .collect::<Result<Vec<_>, StorageError>>()?;
         self.hosted.barriers.clear();
         let (anchored, kept): (Vec<_>, Vec<_>) = std::mem::take(&mut self.hosted.deferred)

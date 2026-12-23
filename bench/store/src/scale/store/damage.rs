@@ -254,6 +254,7 @@ pub fn replicas(dir: &Path, n: usize) -> Result<u64, StorageError> {
     }
     let (writer, retired) = (fields.writer()?, store.replica().retired()?.len());
     store.replica().arm()?;
+    store.replica().fence()?;
     drop(store);
     let store = reopen(&path, false)?;
     store.migration().prepare(&notes())?;

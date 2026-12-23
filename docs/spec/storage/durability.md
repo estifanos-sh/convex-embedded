@@ -21,9 +21,23 @@ a time: an ask while one is out asks the next, handed once it returns, so the nu
 for is the one after every fence begun. A sync that fails ends the store, as a fence's does
 (storage/end.md, Turn). A fence returned covers every write before it began, so the store counts
 the fences begun and the highest number returned, by either kind. The store's thread never waits
-on an asked fence: its readers are a later call (sync/push.yaml, Durable) and the link messages of
-a send burst that carries a room frame, which wait for it in the core's outbox (Marker), so a
-frame another end sent lands while this store's own fence syncs.
+on an asked fence: what waits for it is a send (Sent), so a frame another end sent lands while this
+store's own fence syncs.
+
+## Sent
+
+No call leaves the device, to the deployment or to a device that carries it there
+(sync/peers.yaml, Carried), until a fence returned that covers the commit that ran it or laid it: a
+cut takes back nothing the deployment may have run, so what still holds the call after the cut, the
+outbox, a page's stage (runtime/tabs.yaml, Stranded) or a scheduled job, makes its first run
+(`lean/Embedded/Cut.lean`, `Sent.once`). A keyring append is no call and waits on no fence: a cut
+that takes its record back loses nothing sealed under it, for every call so sealed waits on a fence
+that holds the record too. The send alone waits: the call's own answer and the
+watches it moves go at its commit. The fence is asked at the commit, or, while an earlier call is
+out, once that call has gone, and covers every call queued by then, so `n` calls cost `n` syncs at
+most. A push the fence does not yet hold is unsent and its call queued: a fence that never returns
+sends nothing and refuses nothing, and one that fails ends the store (storage/end.md, Sync), whose
+reopen sends what its outbox kept.
 
 ## Commit
 
@@ -32,13 +46,11 @@ process (storage/opfs.md, Written), and syncs nothing: a power cut keeps it once
 (Fence), and until then a power cut or a failed sync may drop it. Each host's sync is its own:
 `flush()` of the sync access handle on OPFS, `F_FULLFSYNC` on Apple, `fdatasync` on Android and
 Linux. One fence syncs once however many commits it covers, at the edges (Edges), a `flush` or
-`close`, and a push call finding an answer unnamed (sync/push.yaml, Durable); a migration's cutover commits
-FULL, each synced before it returns. A store that may have sent records a power cut took back opens
+`close`, and before a send (Sent); a migration's cutover commits
+FULL, each synced before it returns. A store that was sending when it ended opens
 with its marker set (Marker) and writes under a fresh writer from then on, so no record it mints
-after the cut takes the counter of one it sent before (sync/reclaim.yaml, Fresh): a sent record the
-cut took back is answered from its receipt when the device holds it again, the deployment's record
-of one the store no longer holds is adopted as any admitted write, neither is refused, and none runs
-twice.
+takes the counter of one it sent before (sync/reclaim.yaml, Fresh): a sent record whose answer the
+cut took back is answered from its receipt, neither refused nor run twice.
 
 ## Marker
 
@@ -50,8 +62,9 @@ an application's own `flush()`), or iOS's suspension, the store's letting its le
 fences first: each clears the marker with its fence, so a process ended after an edge reopens under
 its writer, and only one ended in a foreground stretch that sent takes a fresh one. A store that
 opens with its marker set may have sent records a power cut took back, and takes a fresh writer
-(sync/reclaim.yaml, Fresh). One fence a foreground stretch that sends, however many records it
-sends, and one more before a call that names a retired writer sealed (sync/reclaim.yaml, Sealed);
+(sync/reclaim.yaml, Fresh). The marker is set in the commit the stretch's first fence covers and
+costs no fence of its own before a push (Sent); a call that names a retired writer sealed follows
+one of its own (sync/reclaim.yaml, Sealed);
 a record on the wire at an edge stays queued, and the next send arms again. A room frame goes only
 in a send burst whose fence holds it: each send burst, the frames and pushes one turn of the
 replication driver sends from what was committed when the turn began, that carries a room frame

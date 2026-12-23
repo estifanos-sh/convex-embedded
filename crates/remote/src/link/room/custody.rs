@@ -94,6 +94,8 @@ impl Stream {
             .insert((replica.id, push.counter), link)
             .is_none()
         {
+            // docs/spec/storage/durability.md, Sent
+            self.out.push(Out::Fence);
             self.out.push(Out::Send {
                 link,
                 message: Box::new(Message::Carried {

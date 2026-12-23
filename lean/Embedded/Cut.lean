@@ -758,4 +758,332 @@ theorem framed_fewer :
 
 end Spent
 
+/-! ## Sent: nothing goes to the deployment before a finished sync holds it
+
+A call's run can be lost with its commit while something outside that commit still holds the call: a
+waiting call the outbox laid before it ran (`docs/spec/storage/outbox.md`, Parked), or a page's
+stage, which hands it to its next worker (`docs/spec/runtime/tabs.yaml`, Stranded). It then runs
+again, as another record. The log here is the store's commits that run a call or lay one to be
+forwarded, in order; a sync holds a prefix of it, and a cut keeps at least that prefix. A failed
+sync ends the instance and its reopen reads what the disk kept, so it is a cut
+(`docs/spec/storage/end.md`, Sync). A sync that never finishes is one not taken.
+
+`now` sends a record whatever holds it, as the product stood: only a stretch's first send followed a
+fence. `held` is the rule (`docs/spec/storage/durability.md`, Marker): a record goes once a finished
+sync holds its commit. One record is in flight to the deployment at a time; any may be handed to a
+linked device, which carries it there (`docs/spec/sync/peers.yaml`, Carried), and any copy of one
+sent, by either way, may arrive late.
+-/
+
+namespace Sent
+
+inductive Rule
+  | now
+  | held
+deriving DecidableEq, Repr
+
+/-- A run of `call`, minted in the store's life `life`. -/
+structure Dot where
+  call : Nat
+  life : Nat
+deriving DecidableEq, Repr
+
+structure World where
+  log : List Dot := []
+  /-- How many of the log the last finished sync holds, and how many answers. -/
+  synced : Nat := 0
+  named : Nat := 0
+  /-- What the sync under way holds once it finishes: the log's length and the answers. -/
+  out : Option (Nat × Nat) := none
+  /-- How many of the log were answered: the next to go stands at this place. -/
+  answered : Nat := 0
+  flight : Bool := false
+  sent : List Dot := []
+  /-- What the deployment ran. -/
+  ran : List Dot := []
+  life : Nat := 0
+  syncs : Nat := 0
+deriving DecidableEq, Repr
+
+inductive Op
+  /-- The call is made, or handed over again. -/
+  | call (c : Nat)
+  | sync
+  | finish
+  /-- A power cut, or a failed sync: the disk kept `kept` of the log, at least what was synced. -/
+  | cut (kept : Nat)
+  | send
+  /-- The record at `place` is handed to a linked device. -/
+  | hand (place : Nat)
+  /-- A copy of a sent record reaches the deployment, which answers a second from its receipt. -/
+  | arrive (d : Dot)
+  | answer
+deriving DecidableEq, Repr
+
+def begin (w : World) : World :=
+  { w with out := some (w.log.length, w.answered), syncs := w.syncs + 1 }
+
+def step (r : Rule) (w : World) : Op → Option World
+  | .call c =>
+    if c ∈ w.log.map (·.call) then none
+    else some { w with log := w.log ++ [⟨c, w.life⟩] }
+  | .sync => if w.out = none then some (begin w) else none
+  | .finish => match w.out with
+    | none => none
+    | some (held, answers) => some { w with synced := held, named := answers, out := none }
+  | .cut kept =>
+    if w.synced ≤ kept then
+      some { w with log := w.log.take kept, answered := w.named, out := none, flight := false,
+                    life := w.life + 1 }
+    else none
+  | .send => match w.log[w.answered]? with
+    | none => none
+    | some d =>
+      if w.flight = false ∧ (r = .now ∨ w.answered < w.synced) then
+        some { w with flight := true, sent := w.sent ++ [d] }
+      else none
+  | .hand place => match w.log[place]? with
+    | none => none
+    | some d => if r = .now ∨ place < w.synced then some { w with sent := w.sent ++ [d] } else none
+  | .arrive d =>
+    if d ∈ w.sent then some (if d ∈ w.ran then w else { w with ran := w.ran ++ [d] }) else none
+  | .answer => match w.log[w.answered]? with
+    | none => none
+    | some d =>
+      if d ∈ w.ran then
+        some { w with answered := w.answered + 1, flight := false }
+      else none
+
+def trace (r : Rule) : World → List Op → Option World
+  | w, [] => some w
+  | w, o :: os => (step r w o).bind (trace r · os)
+
+inductive Reach (r : Rule) : World → Prop where
+  | made : Reach r {}
+  | step {w v : World} (o : Op) : Reach r w → step r w o = some v → Reach r v
+
+/-- The bench's `undone` row: the run is sent, lands and is taken back, and the call runs again. -/
+example : ((trace .now {}
+    [.call 0, .send, .arrive ⟨0, 0⟩, .cut 0, .call 0, .send, .arrive ⟨0, 1⟩]).map
+    fun w => w.ran.map (·.call)) = some [0, 0] := by decide
+
+/-- The same of a run a linked device was handed. -/
+example : ((trace .now {}
+    [.call 0, .hand 0, .arrive ⟨0, 0⟩, .cut 0, .call 0, .send, .arrive ⟨0, 1⟩]).map
+    fun w => w.ran.map (·.call)) = some [0, 0] := by decide
+
+structure Inv (w : World) : Prop where
+  calls : (w.log.map (·.call)).Nodup
+  synced : w.synced ≤ w.log.length
+  out : ∀ o, w.out = some o → w.synced ≤ o.1 ∧ o.1 ≤ w.log.length
+  sent : ∀ d ∈ w.sent, d ∈ w.log.take w.synced
+  ran : ∀ d ∈ w.ran, d ∈ w.sent
+  once : w.ran.Nodup
+
+theorem taken {l : List Dot} {n m : Nat} {d : Dot} (h : n ≤ m) (i : d ∈ l.take n) :
+    d ∈ l.take m := (List.take_subset_take_left l h) i
+
+theorem step_inv {w v : World} (i : Inv w) (o : Op) (h : step .held w o = some v) : Inv v := by
+  obtain ⟨c, s, u, e, r, n⟩ := i
+  cases o with
+  | call k =>
+    simp only [step] at h
+    split at h <;> simp only [Option.some.injEq, reduceCtorEq] at h
+    subst h
+    rename_i fresh
+    refine ⟨?_, ?_, ?_, ?_, r, n⟩
+    · simp only [List.map_append, List.map_cons, List.map_nil]
+      exact List.nodup_append.mpr ⟨c, by simp, by
+        intro a ha b hb; simp at hb; subst hb; intro q; exact fresh (q ▸ ha)⟩
+    · simp; omega
+    · intro o q; have := u o q; simp; omega
+    · intro d q
+      have := e d q
+      rw [List.take_append_of_le_length s]; exact this
+  | sync =>
+    simp only [step, begin] at h
+    split at h <;> simp only [Option.some.injEq, reduceCtorEq] at h
+    subst h
+    exact ⟨c, s, by intro o q; simp at q; subst q; exact ⟨s, Nat.le_refl _⟩, e, r, n⟩
+  | finish =>
+    simp only [step] at h
+    split at h <;> simp only [Option.some.injEq, reduceCtorEq] at h
+    subst h
+    rename_i held answers q
+    have b := u _ q
+    exact ⟨c, b.2, by simp, fun d q => taken b.1 (e d q), r, n⟩
+  | cut kept =>
+    simp only [step] at h
+    split at h <;> simp only [Option.some.injEq, reduceCtorEq] at h
+    subst h
+    rename_i q
+    refine ⟨?_, ?_, by simp, ?_, r, n⟩
+    · rw [List.map_take]; exact c.sublist (List.take_sublist _ _)
+    · simp; omega
+    · intro d k; have := e d k; rw [List.take_take, Nat.min_eq_left q]; exact this
+  | send =>
+    simp only [step] at h
+    split at h <;> try simp only [reduceCtorEq] at h
+    rename_i d q
+    split at h <;> simp only [Option.some.injEq, reduceCtorEq] at h
+    subst h
+    rename_i g
+    have lt : w.answered < w.synced := by simpa using g.2
+    refine ⟨c, s, u, ?_, fun d q => List.mem_append_left _ (r d q), n⟩
+    intro x k
+    rcases List.mem_append.mp k with k | k
+    · exact e x k
+    · simp at k; subst k
+      apply List.mem_of_getElem? (i := w.answered)
+      rw [List.getElem?_take_of_lt lt]; exact q
+  | hand place =>
+    simp only [step] at h
+    split at h <;> try simp only [reduceCtorEq] at h
+    rename_i d q
+    split at h <;> simp only [Option.some.injEq, reduceCtorEq] at h
+    subst h
+    rename_i g
+    have lt : place < w.synced := by simpa using g
+    refine ⟨c, s, u, ?_, fun d q => List.mem_append_left _ (r d q), n⟩
+    intro x k
+    rcases List.mem_append.mp k with k | k
+    · exact e x k
+    · simp at k; subst k
+      apply List.mem_of_getElem? (i := place)
+      rw [List.getElem?_take_of_lt lt]; exact q
+  | arrive d =>
+    simp only [step] at h
+    split at h <;> simp only [Option.some.injEq, reduceCtorEq] at h
+    subst h
+    rename_i q
+    split
+    · exact ⟨c, s, u, e, r, n⟩
+    · rename_i k
+      refine ⟨c, s, u, e, ?_, ?_⟩
+      · intro x j; rcases List.mem_append.mp j with j | j
+        · exact r x j
+        · simp at j; subst j; exact q
+      · exact List.nodup_append.mpr ⟨n, by simp, by
+          intro a ha b hb; simp at hb; subst hb; intro z; exact k (z ▸ ha)⟩
+  | answer =>
+    simp only [step] at h
+    split at h <;> try simp only [reduceCtorEq] at h
+    split at h <;> simp only [Option.some.injEq, reduceCtorEq] at h
+    subst h
+    exact ⟨c, s, u, e, r, n⟩
+
+theorem reach_inv {w : World} (h : Reach .held w) : Inv w := by
+  induction h with
+  | made => constructor <;> simp
+  | step o _ e i => exact step_inv i o e
+
+/-- No call runs twice, whatever is cut, fails to sync, is handed over again or arrives late. -/
+theorem once {w : World} (h : Reach .held w) : (w.ran.map (·.call)).Nodup := by
+  have i := reach_inv h
+  have held : ∀ d ∈ w.ran, d ∈ w.log := fun d q => List.mem_of_mem_take (i.sent d (i.ran d q))
+  have same : ∀ a ∈ w.log, ∀ b ∈ w.log, a.call = b.call → a = b := by
+    have c := i.calls
+    generalize w.log = l at c ⊢
+    induction l with
+    | nil => simp
+    | cons x l rec =>
+      simp only [List.map_cons, List.nodup_cons, List.mem_map, not_exists, not_and] at c
+      intro a ha b hb q
+      rcases List.mem_cons.mp ha with e | ma <;> rcases List.mem_cons.mp hb with f | mb
+      · rw [e, f]
+      · exact absurd (e ▸ q.symm) (c.1 b mb)
+      · exact absurd (f ▸ q) (c.1 a ma)
+      · exact rec c.2 a ma b mb q
+  have o := i.once
+  generalize w.ran = l at o held ⊢
+  induction l with
+  | nil => simp
+  | cons x l rec =>
+    simp only [List.map_cons, List.nodup_cons, List.mem_map, not_exists, not_and] at o ⊢
+    refine ⟨fun y hy q => o.1 ?_, rec o.2 fun d hd => held d (List.mem_cons_of_mem _ hd)⟩
+    have := same y (held y (List.mem_cons_of_mem _ hy)) x (held x List.mem_cons_self) q
+    exact this ▸ hy
+
+/-- What a sync has not finished holding stays unsent, for as long as it takes. -/
+theorem unsent {w : World} (h : w.synced ≤ w.answered) : step .held w .send = none := by
+  simp only [step]; split <;> simp; omega
+
+/-- Nor is it handed to a linked device. -/
+theorem unhanded {w : World} {place : Nat} (h : w.synced ≤ place) :
+    step .held w (.hand place) = none := by
+  simp only [step]; split <;> simp; omega
+
+/-- A call is taken, and so answered and shown, whatever its sync does. -/
+theorem taken_placeonce {w : World} {c : Nat} (h : c ∉ w.log.map (·.call)) :
+    (step .held w (.call c)).isSome := by simp [step, h]
+
+/-! ### When a sync is asked
+
+The next record to go, behind the one in flight, asks a sync in the turn it becomes that, where none
+holds it or will; a send that leaves an answer unnamed and a record behind it asks one, which names
+the answer (`docs/spec/sync/push.yaml`, Durable). With no record behind, the next commit's names it.
+`old` asks one at each send that finds an answer unnamed, and the stretch's first before it goes. -/
+
+def next (w : World) : Nat := w.answered + if w.flight then 1 else 0
+
+def ask (w : World) : World :=
+  if w.out = none ∧ next w < w.log.length ∧ w.synced ≤ next w then begin w else w
+
+def names (w : World) : World :=
+  if w.out = none ∧ w.named < w.answered ∧ w.answered + 1 < w.log.length then begin w else w
+
+/-- What the host drives: a call, a finished sync, and the deployment's answer to what is in
+flight. -/
+inductive Move
+  | call
+  | finish
+  | answer
+deriving DecidableEq, Repr
+
+/-- The turn's end: what can go goes, then what is owed is asked. -/
+def turn (w : World) : World :=
+  ask (match step .held w .send with | some v => names v | none => w)
+
+def move (w : World) : Move → World
+  | .call => turn { w with log := w.log ++ [⟨w.log.length, 0⟩] }
+  | .finish => turn ((step .held w .finish).getD w)
+  | .answer =>
+    let v := match w.log[w.answered]? with
+      | some d => (step .held w (.arrive d)).getD w
+      | none => w
+    turn ((step .held v .answer).getD w)
+
+def drive (ms : List Move) : World := ms.foldl move {}
+
+def apart (n : Nat) : List Move := (List.replicate n [Move.call, .finish, .answer]).flatten
+def together (n : Nat) : List Move :=
+  List.replicate n .call ++ (List.replicate n [Move.finish, .answer, .finish]).flatten
+/-- Each write made while the one before it is in flight. -/
+def typed (n : Nat) : List Move :=
+  [.call, .finish] ++ (List.replicate (n - 1) [Move.call, .finish, .answer]).flatten ++ [.answer]
+
+def counts (ms : Nat → List Move) (n : Nat) : Nat × Nat :=
+  let w := drive (ms n)
+  (w.answered, w.syncs)
+
+set_option maxRecDepth 100000 in
+/-- One write costs one sync; writes made together, one push each, cost no more than one a push. -/
+theorem syncs :
+    counts apart 1 = (1, 1) ∧ counts apart 10 = (10, 10) ∧ counts apart 100 = (100, 100) ∧
+      (counts typed 10).1 = 10 ∧ (counts typed 10).2 ≤ 10 ∧ (counts typed 100).2 ≤ 100 ∧
+      (counts together 10).1 = 10 ∧ (counts together 10).2 ≤ 10 ∧
+      (counts together 100).1 = 100 ∧ (counts together 100).2 ≤ 100 := by
+  decide +kernel
+
+def moves : Nat → List (List Move)
+  | 0 => [[]]
+  | n + 1 => [] :: ((moves n).flatMap fun ms => [.call, .finish, .answer].map (· :: ms))
+
+set_option maxRecDepth 100000 in
+/-- However calls, syncs and answers interleave, no history asks more syncs than it made calls. -/
+theorem bounded : ∀ ms ∈ moves 8, (drive ms).syncs ≤ (drive ms).log.length := by
+  decide +kernel
+
+end Sent
+
 end Embedded.Cut

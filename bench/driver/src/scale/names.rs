@@ -92,17 +92,21 @@ impl Namer for Names {
     }
 }
 
-/// A driver and the names it is lent each turn.
+/// A driver, its store, whose asked fences end in the turn that asked them as a host that syncs
+/// inline ends them (docs/spec/storage/durability.md, Asked, Sent), and the names it is lent each
+/// turn.
 pub struct Driven {
     driver: RemoteDriver,
+    store: Arc<storage::EmbeddedStore>,
     pub names: Names,
 }
 
 impl Driven {
     #[must_use]
-    pub fn new(driver: RemoteDriver) -> Self {
+    pub fn new(driver: RemoteDriver, store: Arc<storage::EmbeddedStore>) -> Self {
         Self {
             driver,
+            store,
             names: Names::default(),
         }
     }
@@ -118,25 +122,43 @@ impl Driven {
         )
     }
 
+    /// The fences the turn asked, synced and taken, each push waiting on one sent.
+    fn synced(&mut self, now: value::Time) {
+        while let Some(fence) = self.store.fence_hand() {
+            fence.sync();
+            if self.store.fence_take().is_err() {
+                return;
+            }
+            if self.driver.syncing() {
+                let (driver, turn) = self.turn(now);
+                driver.due(turn);
+            }
+        }
+    }
+
     pub fn input(&mut self, now: value::Time, input: Input<'_>) {
         let (driver, turn) = self.turn(now);
         driver.input(turn, input);
+        self.synced(now);
     }
 
     pub fn due(&mut self, now: value::Time) {
         let (driver, turn) = self.turn(now);
         driver.due(turn);
+        self.synced(now);
     }
 
     /// The step a failed read interrupted, taken up again as the kernel does.
     pub fn resume(&mut self, now: value::Time) {
         let (driver, turn) = self.turn(now);
         driver.resume(turn);
+        self.synced(now);
     }
 
     pub fn list(&mut self, now: value::Time, listing: Option<&Card>) {
         let (driver, turn) = self.turn(now);
         driver.list(turn, listing);
+        self.synced(now);
     }
 
     pub fn keyrings(
@@ -148,11 +170,13 @@ impl Driven {
     ) {
         let (driver, turn) = self.turn(now);
         driver.keyrings(turn, reads, appends, reloaded);
+        self.synced(now);
     }
 
     pub fn carry(&mut self, now: value::Time, records: Vec<Carry>) {
         let (driver, turn) = self.turn(now);
         driver.carry(turn, records);
+        self.synced(now);
     }
 
     pub fn rooms(&mut self) -> Vec<(String, String, Vec<u8>)> {
@@ -162,6 +186,7 @@ impl Driven {
     pub fn unprint(&mut self, now: value::Time, unprinted: &[(String, [u8; 8])]) {
         let (driver, turn) = self.turn(now);
         driver.unprint(turn, unprinted);
+        self.synced(now);
     }
 
     pub fn discard(&mut self, page_id: &str) -> remote::RemoteResult<()> {

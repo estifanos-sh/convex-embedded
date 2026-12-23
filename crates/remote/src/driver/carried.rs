@@ -126,10 +126,13 @@ impl Carries {
             return Ok(());
         };
         // docs/spec/storage/durability.md, Marker
-        match session
-            .store
-            .step(Partition, |store| Ok(store.replica().arm()?))
-        {
+        match session.store.step(Partition, |store| {
+            let armed = store.replica().arm()?;
+            if armed.is_some() {
+                store.replica().fence()?;
+            }
+            Ok(armed)
+        }) {
             Ok(Some(sends)) => session.effects.push(super::Effect::Mark { sends }),
             Ok(None) => {}
             Err(error) => {

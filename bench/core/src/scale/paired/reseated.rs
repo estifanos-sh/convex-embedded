@@ -64,7 +64,7 @@ fn ring(world: &mut World, vault: &Vault) -> Result<Ring, String> {
     })
 }
 
-fn approved(
+pub(super) fn approved(
     world: &mut World,
     pack: &str,
     dir: &Path,

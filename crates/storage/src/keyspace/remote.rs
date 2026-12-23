@@ -445,11 +445,10 @@ impl Keys<'_> {
         &mut self,
         identity: &str,
         commit_seq: i64,
-    ) -> Result<Option<String>, StorageError> {
+    ) -> Result<Option<(i64, String)>, StorageError> {
         Ok(self
             .remote_queued(identity, Bound::Excluded(commit_seq), 1)?
-            .pop()
-            .map(|(_, mutation_id)| mutation_id))
+            .pop())
     }
 
     pub(crate) fn remote_oldest(&mut self, identity: &str) -> Result<Option<i64>, StorageError> {

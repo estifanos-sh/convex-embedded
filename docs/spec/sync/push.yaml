@@ -258,10 +258,9 @@ Durable:
   rule: >-
     A call names as `acked`, which retires receipts, only an answer a fence begun after its
     settlement made durable, so a power cut that takes a settlement back finds its receipt and the
-    record's true outcome (Lost). A reopened store names none until its next fence. A call finding
-    any answer unnamed asks a fence (storage/durability.md, Asked) and goes at once, so no call
-    waits on a sync; the fence's end names every answer settled before it began, so `acked` covers
-    what the fences cover, with no count and no clock, and a writer's admission row holds the
+    record's true outcome (Lost). A reopened store names none until its next fence. The fence a
+    call waits on (storage/durability.md, Sent) names every answer settled before it began, so
+    `acked` covers what the fences cover, with no count and no clock and no fence of its own, and a writer's admission row holds the
     newest of the receipts its fences have not yet covered (mutations/admission.yaml, Slot).
   from: [Lost, principles.NoLoss, principles.Cost]
 

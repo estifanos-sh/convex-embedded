@@ -380,6 +380,11 @@ impl Client {
         self.state == State::Live
     }
 
+    /// docs/spec/storage/durability.md, Sent
+    pub(crate) const fn syncing(&self) -> bool {
+        self.driver.syncing()
+    }
+
     /// docs/spec/runtime/kernel.yaml, Driven
     pub(crate) fn owed(&self) -> bool {
         self.driver.interrupted() || !self.waiting.is_empty() || self.driver.keyrings_owed()

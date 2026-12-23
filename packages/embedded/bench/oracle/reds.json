@@ -10311,27 +10311,6 @@
   },
   {
     "side": "scale",
-    "harness": "core undone run",
-    "gate": "runs of a waiting call with a sealed argument, its run taken back by a power cut",
-    "owner": "encrypted stage (T-01a2a306-1a69-707a-8959-2b712f89d79a)",
-    "cause": "a push after a stretch's first leaves before any sync holds its run (crates/remote/src/driver/dispatch.rs, arm): a cut takes the run back, the outbox still holds the waiting call, and it runs again under its mutation id but a fresh writer, 2 runs where the bound is 1. The fix sends nothing for a call until a finished sync holds the commit that ran or laid it (docs/spec/storage/durability.md, Marker)"
-  },
-  {
-    "side": "scale",
-    "harness": "core undone run",
-    "gate": "runs of a waiting call with no sealed argument, its run taken back by a power cut",
-    "owner": "encrypted stage (T-01a2a306-1a69-707a-8959-2b712f89d79a)",
-    "cause": "as the sealed waiting call: it runs again under its mutation id and a fresh writer, 2 runs where the bound is 1. The fix sends nothing for a call until a finished sync holds the commit that ran or laid it (docs/spec/storage/durability.md, Marker)"
-  },
-  {
-    "side": "scale",
-    "harness": "core undone run",
-    "gate": "runs of a page's write its next worker hands over again, its run taken back by a power cut",
-    "owner": "encrypted stage (T-01a2a306-1a69-707a-8959-2b712f89d79a)",
-    "cause": "the cut takes back the run and its client's receipt together, the page's stage still holds the write, and it runs again under another mutation id and a fresh writer, 2 runs where the bound is 1. The fix sends nothing for a call until a finished sync holds the commit that ran or laid it (docs/spec/storage/durability.md, Marker)"
-  },
-  {
-    "side": "scale",
     "harness": "core sealer",
     "gate": "sealer: a wrap a link offers a device of its account whose log stands at its Key offered",
     "owner": "oracle-reds (T-01a29b7a-90d2-732d-85bf-da1729d0e26a)",

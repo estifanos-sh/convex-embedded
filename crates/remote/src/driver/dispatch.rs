@@ -92,6 +92,14 @@ impl Sent {
         }
     }
 
+    /// docs/spec/storage/durability.md, Sent
+    fn through(&self) -> Option<i64> {
+        let record = self.record.as_ref().map(|(envelope, _)| envelope);
+        record
+            .or_else(|| self.asked.back())
+            .map(|envelope| envelope.commit_seq)
+    }
+
     fn iter(&self) -> impl Iterator<Item = &PushEnvelope> {
         self.asked
             .iter()
@@ -437,6 +445,8 @@ struct Limit {
     through: Option<u64>,
     below: Option<u64>,
     asked: Option<u64>,
+    /// docs/spec/storage/durability.md, Sent
+    synced: Option<i64>,
 }
 
 /// docs/spec/fields/log.yaml, Unlanded
@@ -656,9 +666,72 @@ impl Answers {
     }
 }
 
+/// docs/spec/storage/durability.md, Sent
+#[derive(Default)]
+struct Synced {
+    /// docs/spec/storage/durability.md, Sent
+    through: Option<i64>,
+    asked: Option<Awaited>,
+}
+
+/// docs/spec/storage/durability.md, Asked, Sent
+struct Awaited {
+    fence: u64,
+    through: i64,
+    sends: Option<u32>,
+}
+
+impl Synced {
+    /// docs/spec/storage/durability.md, Sent
+    fn holds(&self, seq: i64) -> bool {
+        self.through.is_some_and(|through| seq <= through)
+    }
+
+    /// docs/spec/storage/durability.md, Asked, Sent
+    fn ask(&mut self, session: &Session) -> RemoteResult<()> {
+        let (sends, through, fence) = session.store.step(Partition, |store| {
+            let sends = store.replica().arm()?;
+            let (_, through) = store.remote().envelope().span()?;
+            Ok((sends, through, store.wal().fence_after()?))
+        })?;
+        self.asked = Some(Awaited {
+            fence,
+            through,
+            sends,
+        });
+        Ok(())
+    }
+
+    /// docs/spec/storage/durability.md, Asked, Sent
+    fn returned(&self, session: &Session) -> RemoteResult<bool> {
+        let Some(asked) = &self.asked else {
+            return Ok(false);
+        };
+        let fences = session
+            .store
+            .step(Partition, |store| Ok(store.wal().fences()?))?;
+        Ok(asked.fence <= fences)
+    }
+
+    /// docs/spec/storage/durability.md, Marker, Sent
+    fn take(&mut self, session: &mut Session) -> RemoteResult<()> {
+        if self.returned(session)?
+            && let Some(asked) = self.asked.take()
+        {
+            self.through = Some(asked.through);
+            if let Some(sends) = asked.sends {
+                session.effects.push(super::Effect::Mark { sends });
+            }
+        }
+        Ok(())
+    }
+}
+
 #[derive(Default)]
 pub(crate) struct PushLane {
     call: Option<Call>,
+    /// docs/spec/storage/durability.md, Sent
+    synced: Synced,
     /// docs/spec/sync/push.yaml, Durable
     acked: Option<u64>,
     answers: Answers,
@@ -1738,6 +1811,7 @@ impl PushLane {
             unfenced: answered.map(|wire| (begun, wire)).into_iter().collect(),
         };
         self.bound = Bound::Loaded(replica);
+        self.synced = Synced::default();
         Ok(())
     }
 
@@ -1747,10 +1821,61 @@ impl PushLane {
             .step(Partition, |store| Ok(store.wal().fences()?))?;
         self.answers.fence(fences);
         self.acked = self.answers.fenced;
-        if self.answers.unnamed(self.acked) > 0 {
-            session
-                .store
-                .step(Partition, |store| Ok(store.wal().fence_ask()?))?;
+        Ok(())
+    }
+
+    /// docs/spec/storage/durability.md, Sent
+    pub(crate) const fn syncing(&self) -> bool {
+        self.synced.asked.is_some()
+    }
+
+    /// docs/spec/storage/durability.md, Sent
+    pub(crate) fn synced(&self, session: &Session) -> RemoteResult<bool> {
+        self.synced.returned(session)
+    }
+
+    /// docs/spec/storage/durability.md, Sent
+    fn follow(&mut self, session: &mut Session) -> RemoteResult<()> {
+        self.synced.take(session)?;
+        if self.syncing() || !session.open() {
+            return Ok(());
+        }
+        let Some(sent) = self.call.as_ref().and_then(|call| call.sent.through()) else {
+            return Ok(());
+        };
+        if !self.synced.holds(sent.saturating_add(1)) && Self::trails(session, sent)? {
+            self.synced.ask(session)?;
+        }
+        Ok(())
+    }
+
+    /// docs/spec/storage/durability.md, Sent
+    fn trails(session: &Session, sent: i64) -> RemoteResult<bool> {
+        session.store.step(Partition, |store| {
+            Ok(store.wal().committed()? > sent && store.remote().envelope().follows(sent)?)
+        })
+    }
+
+    /// docs/spec/storage/durability.md, Marker, Sent
+    fn sends(&mut self, session: &Session) -> RemoteResult<bool> {
+        let sends = session.store.step(Partition, |store| {
+            let armed = store.replica().armed()?;
+            if armed && self.synced.holds(store.wal().committed()?) {
+                return Ok(true);
+            }
+            let front = store.remote().envelope().front()?;
+            Ok(front.is_none_or(|front| armed && self.synced.holds(front)))
+        })?;
+        if !sends {
+            self.synced.ask(session)?;
+        }
+        Ok(sends)
+    }
+
+    /// docs/spec/sync/push.yaml, Durable
+    fn names(&mut self, session: &Session, sent: i64) -> RemoteResult<()> {
+        if self.answers.unnamed(self.acked) > 0 && Self::trails(session, sent)? {
+            self.synced.ask(session)?;
         }
         Ok(())
     }
@@ -1762,6 +1887,7 @@ impl PushLane {
                 through: failed.through(),
                 below: self.shared,
                 asked: None,
+                synced: self.synced.through,
             };
         }
         Limit {
@@ -1771,6 +1897,7 @@ impl PushLane {
                 .min(),
             below: self.shared,
             asked: [self.asked, self.unasked].into_iter().flatten().min(),
+            synced: self.synced.through,
         }
     }
 
@@ -1826,7 +1953,11 @@ impl PushLane {
     ) -> RemoteResult<()> {
         #[cfg(feature = "counters")]
         crate::KEYLESS.with_borrow_mut(|keyless| keyless.entered += 1);
-        if self.call.is_some()
+        if self.call.is_some() {
+            return self.follow(session);
+        }
+        self.synced.take(session)?;
+        if self.syncing()
             || self.unbound
             || session.refused()
             || self.waits().is_some()
@@ -1839,7 +1970,7 @@ impl PushLane {
         let Some(epoch) = session.epoch()? else {
             return Ok(());
         };
-        if !self.due(session, tick)? {
+        if !self.due(session, tick)? || !self.sends(session)? {
             return Ok(());
         }
         let current_replica = session.replica()?;
@@ -1926,7 +2057,10 @@ impl PushLane {
                 (asked, record, held)
             }
         };
-        Self::arm(session, !sealing.is_empty())?;
+        // docs/spec/sync/reclaim.yaml, Sealed
+        if !sealing.is_empty() {
+            Self::arm(session)?;
+        }
         let member = member
             .map(|plan| plan.send(session, batch, held, &self.watch, self.committed_at))
             .transpose()?;
@@ -1976,8 +2110,12 @@ impl PushLane {
             (retired, sealing),
         );
         call.asks = carry.map_or_default(super::asks::Request::Handed);
+        let sent = call.sent.through();
         self.call = Some(call);
-        Ok(())
+        match sent {
+            Some(sent) => self.names(session, sent),
+            None => Ok(()),
+        }
     }
 
     /// docs/spec/sync/peers.yaml, Waited
@@ -2005,13 +2143,11 @@ impl PushLane {
     }
 
     /// docs/spec/storage/durability.md, Marker; docs/spec/sync/reclaim.yaml, Sealed
-    fn arm(session: &mut Session, sealing: bool) -> RemoteResult<()> {
+    fn arm(session: &mut Session) -> RemoteResult<()> {
         let armed = session.store.step(Partition, |store| {
             let replica = store.replica();
             let armed = replica.arm()?;
-            if armed.is_none() && sealing {
-                replica.fence()?;
-            }
+            replica.fence()?;
             Ok(armed)
         })?;
         if let Some(sends) = armed {
@@ -2045,7 +2181,7 @@ impl PushLane {
                 return Ok((None, Vec::new()));
             }
             // docs/spec/sync/reclaim.yaml, Sealed
-            let (front, _) = store.remote().envelope().span()?;
+            let front = store.remote().envelope().front()?;
             let held = store.barrier().read();
             let id = retired
                 .iter()
@@ -2101,7 +2237,11 @@ impl PushLane {
         let mut queued = Some(front);
         let mut waits = None;
         while let Some(mut item) = queued.take() {
-            if fields.landing(&item.push)? {
+            if fields.landing(&item.push)?
+                || limit
+                    .synced
+                    .is_none_or(|synced| item.push.commit_seq > synced)
+            {
                 break;
             }
             let of = retired

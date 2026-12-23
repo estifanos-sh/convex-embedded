@@ -148,14 +148,14 @@ pub fn open(
     );
     RemoteDriver::open(
         config,
-        store,
+        Arc::clone(&store),
         entropy,
         value::Time::ZERO,
         operations,
         0,
         false,
     )
-    .map(Driven::new)
+    .map(|driver| Driven::new(driver, store))
     .map_err(|error| error.to_string())
 }
 

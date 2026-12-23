@@ -851,6 +851,7 @@ pub fn close_held(dir: &Path, n: usize) -> Result<Option<usize>, StorageError> {
     let store = keyed(&written, &mut entropy, inputs.now)?;
     store.migration().prepare(&notes())?;
     store.replica().arm()?;
+    store.replica().fence()?;
     for at in 0..n {
         let mutation = format!("done{at}");
         let seq = put(&store, &mutation, at)?;

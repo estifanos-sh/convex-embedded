@@ -325,6 +325,13 @@ impl Envelope<'_> {
         })
     }
 
+    pub fn front(&self) -> Result<Option<i64>, StorageError> {
+        self.store.read(|txn| {
+            let identity = txn.identity_key.read();
+            txn.driver.keys(&mut |keys| keys.remote_seq_low(&identity))
+        })
+    }
+
     pub fn span(&self) -> Result<(Option<i64>, i64), StorageError> {
         self.store.read(|txn| {
             let identity = txn.identity_key.read();
@@ -337,7 +344,7 @@ impl Envelope<'_> {
         })
     }
 
-    pub fn past(&self, commit_seq: i64) -> Result<Option<String>, StorageError> {
+    pub fn past(&self, commit_seq: i64) -> Result<Option<(i64, String)>, StorageError> {
         self.store.read(|txn| {
             let identity = txn.identity_key.read();
             txn.driver

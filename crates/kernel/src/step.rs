@@ -134,7 +134,7 @@ impl Core {
         self.outbox.spans.at(now);
         #[expect(clippy::unused_result_ok, reason = "docs/spec/storage/end.md, Turn")]
         self.store.fence_take().ok();
-        self.outbox.fenced(self.store.fences());
+        self.fenced();
         self.spare();
         if let Some(failure) = self.broken.answer(false) {
             return Reply::failed(&failure);
@@ -206,6 +206,15 @@ impl Core {
             }
         });
         self.then(|core| core.linked_keys(now));
+    }
+
+    /// docs/spec/storage/durability.md, Asked, Sent
+    fn fenced(&mut self) -> bool {
+        let returned = self.outbox.fenced(self.store.fences());
+        if returned {
+            self.hosted.settled();
+        }
+        returned
     }
 
     /// docs/spec/runtime/kernel.yaml, Turn, Broken
@@ -700,7 +709,11 @@ impl Core {
             if self.store.fence_take().unwrap_or(false) {
                 step = Step::Busy;
             }
-            self.outbox.fenced(self.store.fences());
+            // docs/spec/storage/durability.md, Sent
+            let sends = matches!(&self.client, ClientState::Active(client) if client.syncing());
+            if self.fenced() && (sends || self.hosted.owes(self.calls.changes())) {
+                step = Step::Busy;
+            }
         }
         #[cfg(feature = "counters")]
         let released = storage::Phase::enter("reply release");

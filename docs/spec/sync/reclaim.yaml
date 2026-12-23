@@ -230,7 +230,7 @@ Fresh:
     one writer's, the queue's first (Owners), a retired writer's marked `replayed`. The deployment answers each from its receipt or runs
     it at its counter (mutations/admission.yaml, Resend), a store emptied since included, whose outbox
     queues each call again under its claim (storage/outbox.md, Claim, Reconcile), for the store minted nothing at a
-    counter after the cut, so none can hold another seed. A record the cut took back that the
+    counter after the cut, so none can hold another seed. A cut takes back no record sent (storage/durability.md, Sent); one a restore took back that the
     deployment ran is adopted by the feed as any admitted write: its counter is past every record
     the store holds of that writer, so it lands as another writer's and settles no record of the
     store's (`lean/Embedded/Cut.lean`, `fresh_untaken`, `fresh_once`, `fresh_drains`). No record

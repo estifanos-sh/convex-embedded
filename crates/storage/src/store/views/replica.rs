@@ -88,13 +88,12 @@ impl Replicas<'_> {
 
     /// docs/spec/storage/durability.md, Marker
     pub fn arm(&self) -> Result<Option<u32>, StorageError> {
-        self.store.read(|txn| {
-            let Some(sends) = txn.atomic(|| txn.replica_arm())? else {
-                return Ok(None);
-            };
-            txn.driver.wal_fence_write()?;
-            Ok(Some(sends))
-        })
+        self.store.read(|txn| txn.atomic(|| txn.replica_arm()))
+    }
+
+    /// docs/spec/storage/durability.md, Marker
+    pub fn armed(&self) -> Result<bool, StorageError> {
+        self.store.read(|txn| Ok(txn.replica_record()?.marker))
     }
 
     /// docs/spec/storage/durability.md, Marker

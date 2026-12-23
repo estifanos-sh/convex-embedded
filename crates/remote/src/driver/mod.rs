@@ -1172,6 +1172,16 @@ impl RemoteDriver {
         {
             self.event(names, now, Event::Due(Cause::Refresh));
         }
+        // docs/spec/storage/durability.md, Sent
+        if self.live() && self.pushes.synced(&self.session).unwrap_or(true) {
+            self.event(names, now, Event::Due(Cause::Scheduled));
+        }
+    }
+
+    /// docs/spec/storage/durability.md, Sent
+    #[must_use]
+    pub const fn syncing(&self) -> bool {
+        self.pushes.syncing()
     }
 
     /// docs/spec/sync/remote.yaml, Clocked

@@ -14,6 +14,28 @@ export const place = local.action({
   },
 });
 
+const seeded = makeFunctionReference<"mutation">("spreads:seed");
+
+/** Seeds `run`'s first row from a device action. */
+export const seed = local.action({
+  args: { run: v.string() },
+  handler: async (ctx, { run }): Promise<null> => {
+    await ctx.runMutation(seeded, { run, n: 1 });
+    return null;
+  },
+});
+
+const seeding = makeFunctionReference<"action">("local/spreads:seed");
+
+/** Schedules {@link seed} of `run` a second out, so its host may flush before it is due. */
+export const seedLater = local.mutation({
+  args: { run: v.string() },
+  handler: async (ctx, { run }) => {
+    await ctx.scheduler.runAfter(1_000, seeding, { run });
+    return null;
+  },
+});
+
 const repaid = makeFunctionReference<"mutation">("vaults:repay");
 
 /** Sets `secret`'s pay from a device action, the nested write's pay a sealed argument. */

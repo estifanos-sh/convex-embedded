@@ -70,8 +70,8 @@ const FLOOR: [(&str, u64, u64, Scale); 6] = [
 /// record as one before the last, which stored its own seats, so the endpoint's patch of its
 /// row's fold reads and writes the row once more.
 const CUT: (u64, u64) = (1, 1);
-/// docs/spec/sync/push.yaml, Durable: a push finding an answer unnamed asks a fence, so where the
-/// host's sync thread returns each fence before the core's next settlement, a push names its
+/// docs/spec/sync/push.yaml, Durable: a push behind another waits on a fence asked while that one
+/// is out, so where the host's sync thread returns each fence before the core's next settlement, a push names its
 /// writer's answers through at most two records before its own.
 const NAMED: i64 = 2;
 /// The one component function a push calls.
@@ -135,9 +135,12 @@ struct Pushed {
     lag: u64,
     /// The fences the devices' sync threads returned while they pushed (docs/spec/storage/durability.md, Asked).
     fences: u64,
-    /// While the sync threads hold every fence: the pushes that named an answer settled after the
-    /// last fence returned, the answers no admission row's slot or page holds above its `acked`,
-    /// and the receipts paged (docs/spec/sync/push.yaml, Durable; docs/spec/mutations/admission.yaml, Slot).
+    /// The pushes behind another in their burst that named its answer, which settled after their
+    /// fence began (docs/spec/sync/push.yaml, Durable).
+    overnamed: u64,
+    /// While the sync threads hold every fence: the pushes sent, the answers no admission row's slot
+    /// or page holds above its `acked`, and the receipts paged (docs/spec/storage/durability.md, Sent;
+    /// docs/spec/mutations/admission.yaml, Slot).
     held: (u64, u64, u64),
     cold: Cold,
     /// The records the pushes carried and those they answered.
@@ -273,17 +276,20 @@ fn lag(pushes: &[serde_json::Value]) -> u64 {
         .unwrap_or(0)
 }
 
-/// The most counter each replica's pushes carried.
-fn carried(pushes: &[serde_json::Value]) -> BTreeMap<String, i64> {
-    let mut most = BTreeMap::new();
-    for push in pushes {
-        if let (Some(replica), Some(counter)) = (push["replica"].as_str(), push["counter"].as_i64())
-        {
-            let at = most.entry(replica.to_owned()).or_insert(-1);
-            *at = (*at).max(counter);
-        }
-    }
-    most
+/// The pushes that name the record right before their own acknowledged, each replica's first in
+/// the burst aside: a push behind another waits on a fence asked while that one is out.
+fn overnamed(pushes: &[serde_json::Value]) -> u64 {
+    let mut replicas = BTreeSet::new();
+    pushes
+        .iter()
+        .filter(|push| !replicas.insert(push["replica"].as_str().unwrap_or_default()))
+        .filter(|push| {
+            let named = push["named"].as_i64().unwrap_or(-1);
+            push["counter"]
+                .as_i64()
+                .is_some_and(|counter| named + 1 >= counter)
+        })
+        .count() as u64
 }
 
 /// docs/spec/mutations/admission.yaml, Slot: the answers above each writer's `acked`, through its
@@ -328,33 +334,19 @@ fn replayable(socket: &mut Socket) -> Result<(u64, u64), String> {
     Ok((uncovered, spilled))
 }
 
-/// docs/spec/sync/push.yaml, Durable: the devices type `depth` keystrokes more while their sync
-/// threads hold every fence, past the answers `durable` names the last each replica's returned
-/// fences covered: the pushes that named one past it, the answers unheld, and the receipts paged.
+/// docs/spec/storage/durability.md, Sent: the devices type `depth` keystrokes more while their
+/// sync threads hold every fence: the pushes sent, the answers unheld, and the receipts paged.
 fn late(
     socket: &mut Socket,
     devices: &mut [(u32, Driven, String)],
     (depth, plain): (u64, bool),
-    durable: &BTreeMap<String, i64>,
 ) -> Result<(u64, u64, u64), String> {
     for (_, driven, _) in devices.iter() {
         driven.slow();
     }
     let (late, _) = typed(socket, devices, depth, plain)?;
-    let overnamed = late
-        .iter()
-        .filter(|push| {
-            let named = push["named"].as_i64().unwrap_or(-1);
-            let replica = push["replica"].as_str().unwrap_or_default();
-            named > durable.get(replica).copied().unwrap_or(-1)
-        })
-        .count();
     let (uncovered, spilled) = replayable(socket)?;
-    Ok((
-        u64::try_from(overnamed).unwrap_or(u64::MAX),
-        uncovered,
-        spilled,
-    ))
+    Ok((late.len() as u64, uncovered, spilled))
 }
 
 fn admitted(pushes: &[serde_json::Value]) -> (u64, u64) {
@@ -493,7 +485,7 @@ fn pushed(
             }
         }
         let pushes = warm.as_slice();
-        let held = late(&mut socket, &mut devices, (depth, plain), &carried(pushes))?;
+        let held = late(&mut socket, &mut devices, (depth, plain))?;
         let (conflicted, tables) = tally(pushes);
         let (own, crossings, crossed, once) = called(pushes);
         Ok(Pushed {
@@ -521,6 +513,7 @@ fn pushed(
             floored: floored(pushes),
             lag: lag(pushes),
             fences,
+            overnamed: overnamed(pushes),
             held,
             cold: Cold {
                 pushes: u64::try_from(cold.len()).unwrap_or(u64::MAX),
@@ -551,7 +544,7 @@ fn per(count: u64, of: u64) -> f64 {
     ratio
 }
 
-const GATES: [&str; 12] = [
+const GATES: [&str; 13] = [
     "a keystroke push makes one component call, fields:push, at depths 1, 19 and 1000",
     "a keystroke push's own code makes one nested call, fields:push, at depths 1, 19 and 1000",
     "a warm push reads and writes at most each table's floor at depths 1, 19 and 1000: notes 2 and 1 a record answered, and 1 and 1 more where the call ends before its last record, chunkFolds 1 and 2, admissions 1 and 1, receipts 0 and 1, chunkHeads 1 and 1, contracts 1 and 0, any other table none",
@@ -562,8 +555,9 @@ const GATES: [&str; 12] = [
     "a replica's first push reads at most a warm push's documents and writes at most theirs and its ancestry row and dictionary entry",
     "a push steps the application's run once a record it answers, at depths 1, 19 and 1000",
     "a warm push names its writer's answers acknowledged through at most two records before its own where the sync thread returns each fence before the next settlement, at depths 1, 19 and 1000",
-    "a push whose fences the sync thread holds names acknowledged no answer settled after the last fence it returned, at depths 1, 19 and 1000",
-    "every answer its writer has not acknowledged while its fences are held stays in its admission row's slot or its pages, some paged at depth 1000",
+    "a push behind another in its burst names acknowledged no answer settled after its fence began, at depths 1, 19 and 1000",
+    "no push leaves while the sync thread holds every fence, at depths 1, 19 and 1000",
+    "every answer its writer has not acknowledged stays in its admission row's slot, none paged, at depths 1, 19 and 1000",
 ];
 
 fn judged(pushed: &Pushed, warm: &Pushed) -> [bool; GATES.len()] {
@@ -617,7 +611,8 @@ fn judged(pushed: &Pushed, warm: &Pushed) -> [bool; GATES.len()] {
             "plain": { "read": plain_read, "written": plain_written },
             "most records acked trailed": pushed.lag,
             "fences a push": (per(pushed.fences, pushed.pushes) * 100.0).round() / 100.0,
-            "held fences": { "pushes naming past durable": pushed.held.0, "answers unheld": pushed.held.1, "receipts paged": pushed.held.2 },
+            "pushes naming past their fence": pushed.overnamed,
+            "held fences": { "pushes": pushed.held.0, "answers unheld": pushed.held.1, "receipts paged": pushed.held.2 },
             "conflicted pushes": pushed.conflicted,
             "conflicts": pushed.tables,
             "failures": pushed.failures.iter().take(3).collect::<Vec<_>>(),
@@ -634,8 +629,9 @@ fn judged(pushed: &Pushed, warm: &Pushed) -> [bool; GATES.len()] {
         once,
         pushed.stepping,
         pushed.lag <= u64::try_from(NAMED).unwrap_or(0),
+        pushed.overnamed == 0,
         pushed.held.0 == 0,
-        pushed.held.1 == 0 && (pushed.depth < DEPTHS[DEPTHS.len() - 1] || pushed.held.2 > 0),
+        pushed.held.1 == 0 && pushed.held.2 == 0,
     ]
 }
 
