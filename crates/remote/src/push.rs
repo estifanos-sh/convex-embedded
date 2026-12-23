@@ -941,15 +941,22 @@ impl Wrote {
         }
     }
 
-    /// docs/spec/sync/push.yaml, Answered
-    pub fn bind(&mut self, key: String, place: Option<usize>, sip: &value::Sip) {
-        let row = match &self.value {
+    fn row(&self) -> Option<&value::Object> {
+        match &self.value {
             Some(Value::Object(row)) => Some(row),
             _ => None,
-        };
-        self.plain = storage::AuthoritativeRow::plain(row, &[]);
-        self.print = storage::Fingerprint::wrote(sip, &key, place, row).print;
+        }
+    }
+
+    /// docs/spec/sync/push.yaml, Answered
+    pub fn print(&mut self, key: String, place: Option<usize>, sip: &value::Sip) {
+        self.print = storage::Fingerprint::wrote(sip, &key, place, self.row()).print;
         self.key = key;
+    }
+
+    /// docs/spec/sync/push.yaml, Answered
+    pub fn plain(&mut self) {
+        self.plain = storage::AuthoritativeRow::plain(self.row(), &[]);
     }
 }
 

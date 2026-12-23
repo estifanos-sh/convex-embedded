@@ -133,7 +133,7 @@ fn answered(path: Option<&String>) -> ExitCode {
             _ => None,
         };
         let mut wrote = remote::push::Wrote::new(image);
-        wrote.bind(key, place, &sip);
+        wrote.print(key, place, &sip);
         println!("ANSWERED {at} {}", Hex::encode(&wrote.print));
     }
     ExitCode::SUCCESS

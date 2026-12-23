@@ -98,10 +98,8 @@ export class Digests {
     table: string,
     rowId: string,
     row: GenericDocument | null,
-    inserted: boolean,
     refs: { refs?: Record<string, string> },
   ): boolean {
-    if (inserted) return this.inserted.has(rowId);
     const omitted = Digests.#omitted(installation, table, row);
     return this.#at.has(this.#keyed(rowId, row, omitted, refs.refs));
   }

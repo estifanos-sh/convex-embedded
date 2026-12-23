@@ -2148,14 +2148,15 @@ pub(super) fn bind(ids: &mut Resolved<'_, '_>, envelope: &mut PushEnvelope) -> R
         .map(|(place, insert)| (insert.local_id.as_str(), place))
         .collect();
     for row in &mut envelope.rows {
-        if let Some(value) = &mut row.value {
-            ids.bind(value)?;
-        }
         let place = places.get(row.row_id.as_str()).copied();
         let key = ids
             .hosted(&row.table, &row.row_id)?
             .unwrap_or_else(|| row.row_id.clone());
-        row.bind(key, place, &sip);
+        row.print(key, place, &sip);
+        if let Some(value) = &mut row.value {
+            ids.bind(value)?;
+        }
+        row.plain();
     }
     for row in &mut envelope.fields {
         if let Some(hosted) = ids.hosted(&row.table, &row.row_id)? {

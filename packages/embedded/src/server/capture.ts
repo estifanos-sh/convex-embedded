@@ -515,7 +515,7 @@ export class Capture implements HostedReader {
       if (known === null && inserted) continue;
       const current = known === null ? null : Capture.bare(known);
       const refs = known === null ? {} : Embedded.inline({ refs: Embedded.decode(known).refs });
-      if (!digests.holds(this.installation, table, id, current, inserted, refs)) return true;
+      if (!digests.holds(this.installation, table, id, current, refs)) return true;
     }
     return false;
   }
