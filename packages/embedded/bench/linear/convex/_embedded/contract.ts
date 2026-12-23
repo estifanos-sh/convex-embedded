@@ -620,6 +620,7 @@ const entries = {
   vaults: {
     addLine: { kind: "mutation", placement: "replicated", visibility: "public" },
     attach: { kind: "mutation", placement: "replicated", visibility: "public" },
+    attached: { kind: "query", placement: "replicated", visibility: "public" },
     born: { kind: "mutation", placement: "replicated", visibility: "public" },
     both: { kind: "mutation", placement: "replicated", visibility: "public" },
     called: { kind: "query", placement: "replicated", visibility: "public" },
@@ -650,6 +651,7 @@ const entries = {
     ledgersRead: { kind: "query", placement: "replicated", visibility: "public" },
     lines: { kind: "query", placement: "replicated", visibility: "public" },
     link: { kind: "query", placement: "replicated", visibility: "public" },
+    linked: { kind: "query", placement: "replicated", visibility: "public" },
     members: { kind: "query", placement: "replicated", visibility: "public" },
     memo: {
       kind: "mutation",
@@ -780,7 +782,7 @@ const entries = {
 
 export const embeddedManifest = /* @__PURE__ */ stampManifest(entries, analysis, contexts);
 
-export const moduleGraphHash = "94aa6679eb98dfa858efe6c09cc24569f84844e863d507e62095ec000682e829";
+export const moduleGraphHash = "6991c50a82d93e9a090b584f628a83ce5f9dfe7f3f85ccf0dea6765804b8e1c0";
 
 export const schemaHash = "60a57f92d6740b682ca1bb84fdc31dddf42b87c3ad35b57e7e75915cfe4a6b8d";
 

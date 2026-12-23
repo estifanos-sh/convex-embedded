@@ -678,7 +678,7 @@ final class Host: CorePerformer, Owner, @unchecked Sendable {
       guard case .open = state else { return }
       platform(effect)
     case .trace(let span, let failure):
-      Self.log.error("\(span, privacy: .public): \(failure.code ?? "", privacy: .public) \(failure.message, privacy: .public)")
+      Self.log.error("\(span, privacy: .public): \(failure.code ?? "", privacy: .public) \(failure.message, privacy: .private)")
     case .span(let span):
       spans?.span(span)
     case .share(let link, _):
@@ -698,7 +698,6 @@ final class Host: CorePerformer, Owner, @unchecked Sendable {
       }
     case .tick(let tick):
       for write in tick.events.compactMap(\.refusedWrite) {
-        // A handler's message can quote a member's data, and the system log leaves the device in a sysdiagnose.
         Self.log.error(
           "[CONVEX M(\(write.function, privacy: .public))] \(write.code, privacy: .public): \(write.reason, privacy: .private) (mutation \(write.mutationId, privacy: .public))")
       }
@@ -774,7 +773,7 @@ extension Wire.TickEvent {
     case .settlement(let settlement):
       guard settlement.outcome == .rejected else { return nil }
       let code = settlement.cause?.code ?? settlement.code ?? "EMBEDDED_REJECTED"
-      // The core puts the code in the cause's message for a sealed argument (docs/spec/fields/sealed.yaml, Quoted).
+      // docs/spec/fields/sealed.yaml, Quoted
       return RefusedWrite(
         function: settlement.functionName, code: code, reason: settlement.cause?.message ?? code,
         mutationId: settlement.mutationId)

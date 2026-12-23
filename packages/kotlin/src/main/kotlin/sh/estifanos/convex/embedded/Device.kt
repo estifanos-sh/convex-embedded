@@ -722,7 +722,7 @@ internal val TickEvent.refusedWrite: String?
       is TickEvent.Settlement ->
         settlement.takeIf { it.outcome == Outcome.Rejected }?.let {
           val code = it.cause?.code ?: it.code ?: "EMBEDDED_REJECTED"
-          // The core puts the code in the cause's message for a sealed argument (docs/spec/fields/sealed.yaml, Quoted).
+          // docs/spec/fields/sealed.yaml, Quoted
           val reason = it.cause?.message ?: code
           "[CONVEX M(${it.functionName})] $code: $reason (mutation ${it.mutationId})"
         }
