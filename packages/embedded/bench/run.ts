@@ -206,6 +206,13 @@ const oracleBuild = async (): Promise<{ sweep: string; socket: string }> => {
   };
 };
 
+/** The build's command line as the package ships it. */
+const platformBuild = async (): Promise<string> => {
+  await workspace.must(workspace.vp, ["run", "build:ts"], { cwd: workspace.package });
+  await deviceArtifacts();
+  return join(workspace.package, "dist/internal/platform.mjs");
+};
+
 const walkerBuild = async (): Promise<string> => {
   await workspace.must(workspace.vp, ["build", "--config", "bench/walker.config.ts"], {
     cwd: workspace.package,
@@ -484,13 +491,14 @@ const parityRace = async (prefix: string): Promise<string[]> => {
 type Row = readonly [name: string, program: string, args: readonly string[], group: Group];
 
 /** What the rows' arguments name: the stores' directory, the bench application's pack and the
- * notes demo's, the deployment's socket and the TypeScript port. */
+ * notes demo's, the deployment's socket, the TypeScript port and the build's command line. */
 interface Venue {
   readonly stores: string;
   readonly pack: string;
   readonly notes: string;
   readonly socket: string;
   readonly walker: string;
+  readonly platform: string;
 }
 
 const PLACED: Venue = {
@@ -499,10 +507,11 @@ const PLACED: Venue = {
   notes: "<notes>",
   socket: "<socket>",
   walker: "<walker>",
+  platform: "<platform>",
 };
 
 const rowsOf = (venue: Venue): readonly Row[] => {
-  const { stores, pack, notes, socket, walker } = venue;
+  const { stores, pack, notes, socket, walker, platform } = venue;
   const [store, driver, merge, core] = [
     built("bench-store"),
     built("bench-driver"),
@@ -676,6 +685,18 @@ const rowsOf = (venue: Venue): readonly Row[] => {
     ],
     ["oracle signer era", "node", ["--no-warnings", cached("oracle-build/signers.mjs")], "costs"],
     ["oracle keyring reap", "node", ["--no-warnings", cached("oracle-build/reaped.mjs")], "costs"],
+    [
+      "oracle declared literals",
+      "node",
+      ["--no-warnings", cached("oracle-build/declared.mjs")],
+      "costs",
+    ],
+    [
+      "declared literals",
+      "node",
+      ["--no-warnings", join(workspace.package, "bench/declared.ts"), platform],
+      "costs",
+    ],
     ["core created page", core, ["scale", "created", notes, socket, dir("created")], "costs"],
     ["core followed rows", core, ["scale", "followed", notes, socket, dir("followed")], "costs"],
     ["core scrolled list", core, ["scale", "scrolled", notes, socket, dir("scrolled")], "costs"],
@@ -763,6 +784,7 @@ const tableRows = async (prefix: string, groups: ReadonlySet<Group>): Promise<Ra
       notes: uses(PLACED.notes) ? await notesPack(stores) : "",
       socket: uses(PLACED.socket) ? (await oracleBuild()).socket : "",
       walker: uses(PLACED.walker) ? await walkerBuild() : "",
+      platform: uses(PLACED.platform) ? await platformBuild() : "",
     };
     rmSync(at(prefix, "gates.txt"), { force: true });
     const ran: Ran[] = [];
