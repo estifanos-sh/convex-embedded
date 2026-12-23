@@ -17,8 +17,12 @@ Principal:
     session `getSession` answers gone has no principal: the deployment answers that identity as
     signed out, and its pushes are answered `unbound` (mutations/admission.yaml, Partitioned). The
     identity read names the user beside the identity, and the device answers its own session's
-    `getSession` with it, so `getAuthUserId` runs on the device unchanged; it answers no other
-    session. Between a revocation and the identity read that reports it (a token read again, a
+    `getSession` with it, whatever the call's options, so `getAuthUserId` runs on the device
+    unchanged; it answers no other session. The device refuses arguments Convex Auth's own validator
+    refuses (`{ sessionId: v.string() }`), as it does, so a call plain Convex refuses throws on the
+    device too. A matching read of a session, the one read a push or a page reuses
+    (fields/log.yaml, Hold; sync/pages.yaml, Caller), is a `getSession` call taking `{ sessionId }`
+    alone, with no options. Between a revocation and the identity read that reports it (a token read again, a
     reconnect), the device answers the user it holds; offline, until then.
   from: [principles.Convex, principles.Authorization, principles.Cost]
   source:

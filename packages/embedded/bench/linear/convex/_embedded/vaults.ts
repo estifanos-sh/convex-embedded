@@ -285,6 +285,7 @@ export const { replicated, revisions } = new Module<typeof schema>({
       revised: "query",
       rows: "query",
       seed: "mutation",
+      sessioned: "mutation",
       set: "mutation",
       setRun: "mutation",
       sibling: "query",

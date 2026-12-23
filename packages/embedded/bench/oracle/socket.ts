@@ -195,6 +195,7 @@ import notesSchema from "../../../../demos/notes/convex/schema";
 import { pull as notesPull, push as notesPush } from "../../../../demos/notes/convex/embedded";
 import * as counterPublic from "../../../../node_modules/@convex-dev/sharded-counter/dist/component/public.js";
 import counterSchema from "../../../../node_modules/@convex-dev/sharded-counter/dist/component/schema.js";
+import { authSession } from "./auth";
 import { Built } from "./built";
 import { Registry } from "./registry";
 import { type Read, type Tabled, type Tables, Versions } from "./store";
@@ -548,7 +549,7 @@ class Socket {
     for (const [prefix, exports] of application.others)
       for (const [name, registration] of Object.entries(exports))
         this.#registry.add(`${prefix}:${name}`, registration);
-    this.#registry.define("auth/public:getSession", async (args) => Socket.#user(args));
+    this.#registry.add("auth/public:getSession", authSession(Socket.#user));
     this.#registry.mount(COUNTER, { public: counterPublic });
   }
 
@@ -557,11 +558,8 @@ class Socket {
    * (`bench/core/src/scale/paired/oracle.rs`), each its user's, so `getAuthUserId` and the principal
    * read that user as Convex Auth's core answers them.
    */
-  static #user(this: void, args: unknown): { userId: string } | null {
-    const session: unknown = Reflect.get(Object(args), "sessionId");
-    return typeof session === "string" && session.startsWith(SESSION)
-      ? { userId: session.slice(SESSION.length) }
-      : null;
+  static #user(this: void, session: string): { userId: string } | null {
+    return session.startsWith(SESSION) ? { userId: session.slice(SESSION.length) } : null;
   }
 
   /** The protocol timestamp of `version`: its commit's, as `db.vars.commitTs` reads it; 0 before any. */

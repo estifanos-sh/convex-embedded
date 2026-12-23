@@ -92,6 +92,7 @@ import {
   LONG,
 } from "./app";
 import type { RoomClaim } from "../../src/component/room";
+import { authSession } from "./auth";
 import { Called } from "./called";
 import { Registry } from "./registry";
 import { Allocations } from "./allocations";
@@ -4757,16 +4758,13 @@ export class Replay {
         try {
           await this.#guard(async () => {
             let asked = 0;
-            this.#registry.define("auth/public:getSession", async (args) => {
-              asked += 1;
-              const session: unknown = Reflect.get(Object(args), "sessionId");
-              // Convex Auth's `getSession` validates `{ sessionId }` alone.
-              if (Object.keys(Object(args)).some((key) => key !== "sessionId"))
-                throw new EmbeddedInvariantError("oracle: getSession takes its sessionId alone");
-              return await Promise.resolve(
-                session === "session-alice" ? { userId: "alice", scopes: ["notes"] } : null,
-              );
-            });
+            this.#registry.add(
+              "auth/public:getSession",
+              authSession((session) => {
+                asked += 1;
+                return session === "session-alice" ? { userId: "alice" } : null;
+              }),
+            );
             this.#registry.identity = {
               tokenIdentifier: "oracle|alice",
               subject: "session-alice",
@@ -4796,11 +4794,12 @@ export class Replay {
                 "refused",
                 `sessioned, its first session read changed before its second and a read Convex Auth refuses, answered ${JSON.stringify(each, int64s).slice(0, 300)}, where each read is its own value and the refused one throws`,
               );
-            // The push's own read and the call Convex Auth refuses; the two plain reads are served.
-            if (asked !== 2)
+            // The push's own read; the two plain reads are served from it, and Convex Auth's
+            // validator refuses the third before its handler runs.
+            if (asked !== 1)
               this.#fail(
                 "refused",
-                `sessioned asked Convex Auth ${asked} times, where the push's read serves both plain reads and only the refused call goes to it`,
+                `sessioned's reads reached Convex Auth's handler ${asked} times, where the push's read serves both plain reads and its validator refuses the third`,
               );
           });
           return undefined;
@@ -4849,19 +4848,16 @@ export class Replay {
             await this.#settle();
             const id = this.#ids.get(key);
             if (id === undefined) this.#fail("threw", "the insert answered no hosted id");
-            this.#registry.define("auth/public:getSession", async (args) => {
-              const session: unknown = Reflect.get(Object(args), "sessionId");
-              // Convex Auth's `getSession` validates `{ sessionId }` alone.
-              if (Object.keys(Object(args)).some((named) => named !== "sessionId"))
-                throw new EmbeddedInvariantError("oracle: getSession takes its sessionId alone");
-              return await Promise.resolve(
+            this.#registry.add(
+              "auth/public:getSession",
+              authSession((session) =>
                 session === "session-alice"
-                  ? { userId: "alice", scopes: ["notes"] }
+                  ? { userId: "alice" }
                   : session === "session-bob"
-                    ? { userId: "bob", scopes: ["notes"] }
+                    ? { userId: "bob" }
                     : null,
-              );
-            });
+              ),
+            );
             this.#registry.identity = {
               tokenIdentifier: "oracle|alice",
               subject: "session-alice",

@@ -44,6 +44,7 @@ pub(super) mod reserved;
 pub(super) mod resident;
 pub(super) mod restored;
 pub(super) mod scrolled;
+pub(super) mod sessioned;
 pub(super) mod spaced;
 pub(super) mod stored;
 

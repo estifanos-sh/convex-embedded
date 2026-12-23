@@ -2567,11 +2567,10 @@ const notes = {
     handler: async (ctx) => {
       const sessionId = (await ctx.auth.getUserIdentity())?.subject;
       const first: unknown = await ctx.runQuery(getSession, { sessionId });
-      const scopes: unknown = Reflect.get(Object(first), "scopes");
-      if (Array.isArray(scopes)) scopes.push("changed");
+      const user: unknown = Reflect.get(Object(first), "userId");
+      if (typeof first === "object" && first !== null) Reflect.set(first, "userId", "changed");
       const second: unknown = await ctx.runQuery(getSession, { sessionId });
-      const read: unknown = Reflect.get(Object(second), "scopes");
-      if (!Array.isArray(read) || read.length !== 1)
+      if (typeof user !== "string" || Reflect.get(Object(second), "userId") !== user)
         throw new ConvexError("oracle: the second session read is the first one changed");
       const served = await ctx.runQuery(getSession, { sessionId, extra: 1 }).then(
         () => true,

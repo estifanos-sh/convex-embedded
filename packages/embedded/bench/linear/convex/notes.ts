@@ -1,4 +1,10 @@
-import { makeFunctionReference, paginationOptsValidator } from "convex/server";
+import { getAuthUserId } from "@convex-dev/auth/server";
+import {
+  componentsGeneric,
+  type FunctionReference,
+  makeFunctionReference,
+  paginationOptsValidator,
+} from "convex/server";
 import { ConvexError, v } from "convex/values";
 
 import { e } from "@estifanos-sh/convex-embedded/values";
@@ -23,6 +29,29 @@ const removed = makeFunctionReference<"query", { run: string }, string[]>("notes
 export const create = replicated.mutation({
   args: {},
   handler: (ctx) => ctx.db.insert("notes", { body: { text: "", marks: [] }, plain: "", doc: {} }),
+});
+
+/** Convex Auth's `getSession`, untyped, so a call can hand it what its validator refuses. */
+const getSession: FunctionReference<"query", "internal"> =
+  componentsGeneric().auth.public.getSession;
+
+/**
+ * `id`'s `run` set to its caller's user as `getAuthUserId` reads it and whether a read of the
+ * caller's session with an argument Convex Auth's validator refuses was served, which plain
+ * Convex's never is (docs/spec/sync/auth/partitions.yaml, Principal); returns what it set.
+ */
+export const sessioned = replicated.mutation({
+  args: { id: v.id("notes") },
+  handler: async (ctx, { id }) => {
+    const sessionId = (await ctx.auth.getUserIdentity())?.subject;
+    const served = await ctx.runQuery(getSession, { sessionId, extra: 1 }).then(
+      () => "served",
+      () => "refused",
+    );
+    const run = `${await getAuthUserId(ctx)} ${served}`;
+    await ctx.db.patch(id, { run });
+    return run;
+  },
 });
 
 /**

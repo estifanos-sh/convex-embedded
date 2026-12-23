@@ -17,6 +17,9 @@ const LIST: &str = "_component/embedded/rev:list";
 /// docs/spec/runtime/dispatch.yaml, Nested
 const SESSION: &str = "_reference/childComponent/auth/public/getSession";
 const SESSION_NAME: &str = "_component/auth/public:getSession";
+/// docs/spec/sync/auth/partitions.yaml, Principal
+const SESSION_ARGS: &str =
+    r#"{"type":"object","value":{"sessionId":{"fieldType":{"type":"string"},"optional":false}}}"#;
 
 /// docs/spec/mutations/replay.yaml, Deployment
 const CHILD: &str = "_reference/childComponent/";
@@ -223,6 +226,10 @@ impl Session<'_, '_> {
         let args = argument.get("args").unwrap_or(&empty);
         // docs/spec/runtime/dispatch.yaml, Foreseen
         self.metered(SESSION_NAME, false, 0, args, None)?;
+        // docs/spec/sync/auth/partitions.yaml, Principal
+        let shape = Value::parse(SESSION_ARGS)
+            .map_err(|_| fault("EMBEDDED_INVARIANT", "Convex Auth's getSession validator"))?;
+        self.validated(Some(&value::Validator::compile(&shape, &[])), args, "args")?;
         let asked = args.get("sessionId").and_then(Value::as_str);
         let own = self
             .state
