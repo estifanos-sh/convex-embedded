@@ -496,6 +496,46 @@ export class CarriedCheck {
           `landed as the other ${others}, as its own ${rows}, staged ${staged}`,
         );
       }
+      // A source that answers no token unforced and Ada's when the core asks again forced; the page
+      // calls between the two while its worker reads nothing, and dies once Ada's token lands
+      // (docs/spec/runtime/kernel.yaml, Admitted; docs/spec/storage/stage.yaml, Stamped).
+      {
+        const run = "forced";
+        const profile = mkdtempSync(join(tmpdir(), "carried-"));
+        scratch.push(profile);
+        let release = (): void => undefined;
+        const held = new Promise<void>((done) => {
+          release = done;
+        });
+        const device = await Device.open(profile, origin.url, backend.url, async (forced) => {
+          if (!forced) return "";
+          await held;
+          return await ada.token();
+        });
+        await device.page.evaluate(() => globalThis.typist.sign(true));
+        await pause(500);
+        device.kill(2_000);
+        await pause(300);
+        device.page.evaluate((to) => globalThis.typist.add(to), run).catch(() => undefined);
+        await pause(200);
+        release();
+        await pause(300);
+        const staged = await device.stages(run);
+        await device.close();
+        if (staged !== 1 || (await landed(ada, run)) !== 0)
+          throw new Error(`carried: ${run} was not left to the stage alone`);
+        const again = await Device.open(profile, origin.url, backend.url, () => ada.token());
+        await again.sign();
+        await pause(SETTLE);
+        const [rows, kept] = [await landed(ada, run), await again.stages(run)];
+        const others = await landed(bob, run);
+        await again.close();
+        gate(
+          "call made while a forced read is asked runs as the account it names",
+          rows === 1 && kept === 0,
+          `landed as its own ${rows}, as the other ${others}, staged ${kept}`,
+        );
+      }
       return held;
     } finally {
       origin.close();
