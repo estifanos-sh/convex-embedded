@@ -137,7 +137,7 @@ impl Txn<'_> {
         local_id: &str,
         ids: &mut super::Ids,
     ) -> Result<bool, StorageError> {
-        if record.pairs == crate::types::Packed::default() {
+        if self.store().runtime(&record.table)?.walk.is_none() {
             return Ok(true);
         }
         let mut bound = Cow::Borrowed(record);
