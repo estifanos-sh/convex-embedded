@@ -588,7 +588,7 @@ export class Lineages {
       if (owner === undefined && id.length > LIMITS.longestId) continue;
       const hosted = this.#minted.get(id)?.id;
       if (owner !== undefined && hosted !== undefined) minted(owner, hosted, id);
-      for (const table of this.installation.walks.keys()) {
+      for (const table of this.installation.replicated) {
         const lineage = this.#known(table, id);
         if (lineage !== undefined) minted(table, id, lineage);
         const found = this.#hosted(table, id);
