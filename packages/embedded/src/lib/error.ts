@@ -283,8 +283,11 @@ export function caught(error: unknown): unknown {
 
 /** {@link Convex} {@link Hosted} */
 export function uncaught(error: unknown): unknown {
-  const coded: unknown = native(error) ? Reflect.get(error, BUILT) : undefined;
-  return coded instanceof ConvexError ? coded : error;
+  if (!native(error)) return error;
+  const coded: unknown = Reflect.get(error, BUILT);
+  if (!(coded instanceof ConvexError)) return error;
+  const { message }: { message?: unknown } = Object(coded.data);
+  return error.message === message ? coded : error;
 }
 
 /** {@link Argument} {@link Convex} */
