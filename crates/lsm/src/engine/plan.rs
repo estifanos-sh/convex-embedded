@@ -122,7 +122,7 @@ impl Engine {
             &self.name,
             id,
             self.options.filtered,
-            &self.cipher,
+            (&self.cipher, &self.cache),
             scratch,
             total,
         ) {
@@ -325,7 +325,7 @@ impl Engine {
         let (sealed, written) = builder.seal(&ranges, &mut |builder| {
             self.carry((builder, &mut carried), &run)
         })?;
-        let (segment, scratch) = sealed.finish(&self.cache);
+        let (segment, scratch) = sealed.finish();
         *self.built.lock().unwrap_or_else(PoisonError::into_inner) = scratch;
         drop(run);
         self.wrote()?;

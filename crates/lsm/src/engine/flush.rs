@@ -157,6 +157,7 @@ impl Engine {
                     .inspect_err(|error| {
                         if *error != Error::Indeterminate {
                             self.io.retire(&Segment::name(&self.name, id)).ok();
+                            self.cache.delete(id);
                         }
                     })
             }
@@ -187,6 +188,7 @@ impl Engine {
                     self.io
                         .retire(&Segment::name(&self.name, job.builder.id()))
                         .ok();
+                    self.cache.delete(job.builder.id());
                 }
                 error
             }
@@ -267,6 +269,7 @@ impl Engine {
             Err(error) => {
                 if error != Error::Indeterminate {
                     self.io.retire(&Segment::name(&self.name, segment.id)).ok();
+                    self.cache.delete(segment.id);
                 }
                 return Err(error);
             }

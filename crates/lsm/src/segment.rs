@@ -116,6 +116,8 @@ pub(crate) struct Builder {
     cipher: Arc<Cipher>,
     /// docs/spec/storage/lsm.yaml, Built
     salt: [u8; NONCE],
+    /// docs/spec/storage/segments.md, Admission
+    cache: Arc<Cache>,
 }
 
 /// docs/spec/storage/lsm.yaml, Built
@@ -128,7 +130,7 @@ impl Builder {
         base: &str,
         id: u64,
         filtered: fn(&[u8]) -> bool,
-        cipher: &Arc<Cipher>,
+        (cipher, cache): (&Arc<Cipher>, &Arc<Cache>),
         scratch: Scratch,
         writes: u64,
     ) -> Result<Self, Error> {
@@ -177,6 +179,7 @@ impl Builder {
             packer: packer.unwrap_or_default(),
             salt: cipher.salt(),
             cipher: Arc::clone(cipher),
+            cache: Arc::clone(cache),
         })
     }
 
@@ -326,21 +329,25 @@ impl Builder {
             return Ok(());
         };
         let number = self.count - self.blocks.len();
-        let part = self.parts.len() as u64;
+        let part = self.parts.len();
         self.unit.clear();
         Part::encode(
             (number, self.start, self.before),
             &self.blocks,
             &mut self.unit,
         );
+        let decoded = Part::decode(self.unit.clone(), self.id)?;
+        self.cache.write_part(self.id, part, &Arc::new(decoded));
         self.fit(self.unit.len() + TAG)?;
         let at = self.at + self.out.len() as u64;
-        let size = self.seal_unit(Kind::Part, PARTS + part, at);
+        let size = self.seal_unit(Kind::Part, PARTS + part as u64, at);
         self.unit.clear();
         Filter::build(&self.hashes, &mut self.bits, &mut self.unit);
+        let decoded = Filter::decode(self.unit.clone(), self.id, part)?;
+        self.cache.write_filter(self.id, part, &Arc::new(decoded));
         self.fit(self.unit.len() + TAG)?;
         let filtered = self.at + self.out.len() as u64;
-        let filter = self.seal_unit(Kind::Filter, FILTERS + part, filtered);
+        let filter = self.seal_unit(Kind::Filter, FILTERS + part as u64, filtered);
         self.parts.push(
             self.blocks.first(0),
             Placed {
@@ -495,7 +502,7 @@ pub(crate) struct Sealed {
 
 impl Sealed {
     /// docs/spec/storage/lsm.yaml, Built
-    pub(crate) fn finish(self, cache: &Arc<Cache>) -> (Segment, Scratch) {
+    pub(crate) fn finish(self) -> (Segment, Scratch) {
         let Self {
             builder: this,
             table,
@@ -509,7 +516,7 @@ impl Sealed {
             cipher: this.cipher,
             salt: this.salt,
             table,
-            cache: Arc::clone(cache),
+            cache: this.cache,
         };
         let (mut blocks, mut parts) = (this.blocks, this.parts);
         blocks.clear();
