@@ -33,7 +33,13 @@ Claude Code under `.claude/skills`); load the ones your task touches:
 1. Find what already does it: load `primitives` and search the area (`rg`, `fallow dupes --near
    <path>`, `fallow inspect --file <path>`), then reuse or extend that primitive or receiver.
    Write new code only when nothing fits. The per-edit hook reports a copy as you write it.
-2. Read the code your task names and the spec rule it cites. Write the change.
+2. Read the code your task names and the spec rule it cites. A change that adds or changes a
+   protocol message, a durable row, or a state or wait that two processes share is designed first,
+   modelled second and coded last (owner, 2026-12-23): one page comparing designs by their states,
+   messages, disclosure, cost and what they delete; then a Lean model that proves the properties
+   and reproduces the failures it replaces (`spike-method`, Model in Lean first); then the change.
+   A review finding that names a state the model lacks goes back to the model, never to a patch.
+   Anything else: write the change.
 3. Compile once, at the end: `cargo fmt`, `vp fmt`, `cargo clippy -p <touched crate>
    --all-features`, `vp check`. A failing build is fixed and built once more.
 4. Red first, green after: the oracle's seeds (`node packages/embedded/bench/run.ts --race oracle`).

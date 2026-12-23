@@ -171,7 +171,7 @@
     "demos/notes/native/src/links.tsx:17-21|demos/notes/native/src/links.tsx:25-29",
     "packages/embedded/src/component/sequenced/field.ts:372-376|packages/embedded/src/component/sequenced/field.ts:454-458",
     "packages/embedded/src/runtime/globals/text.ts:103-107|packages/embedded/src/runtime/globals/text.ts:95-99",
-    "packages/embedded/src/component/sequenced/receipts.ts:157-162|packages/embedded/src/component/sequenced/receipts.ts:583-588",
+    "packages/embedded/src/component/sequenced/receipts.ts:158-163|packages/embedded/src/component/sequenced/receipts.ts:594-599",
     "packages/embedded/src/node/carried.ts:19-24|packages/embedded/src/schema/analysis.ts:66-71",
     "packages/embedded/src/component/sequenced/answers.ts:55-62|packages/embedded/src/server/answer.ts:130-141",
     "packages/embedded/src/storage/host.ts:160-168|packages/embedded/src/storage/host.ts:226-234",

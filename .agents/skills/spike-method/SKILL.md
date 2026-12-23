@@ -28,8 +28,15 @@ first").
   not, and its blind spots went unseen until a second model existed.
 - Each model cites the spec rules it models (`fields/conflicts.yaml, Framed`), so a spec change
   names the proof it breaks.
-- Lean does not pay for I/O-shaped questions (the LSM, the store, the remote driver), or for wall
-  time, allocation and memory: those are spikes in production-shaped Rust, measured as below.
+- A protocol between the device and the deployment is modelled too: who owes what, what each answer
+  settles, and what a lost answer, a reconnect, a sign-out, a rotation, a retirement or a second
+  writer does to it. `lean/Embedded/Outcome.lean` is the pattern: one state union, one total step.
+  Encode the designs that already failed and get their counterexamples before trusting a proof of
+  the new one. Withheld asks were coded without a model and took more than ten versions, each review
+  finding a state no rule named.
+- Lean does not pay for how I/O is performed (the LSM, the store's blocks, the driver's sockets), or
+  for wall time, allocation and memory: those are spikes in production-shaped Rust, measured as
+  below.
 
 ## Measure
 
