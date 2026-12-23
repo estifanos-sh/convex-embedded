@@ -56,7 +56,8 @@
  * refused (`{"frames": [], "refused": [{seat, mutation, path, args, code}]}`, {@link
  * Socket.refused}); `{"rejected": true}` each pushed record the deployment refused
  * (`{"frames": [], "rejected": [{seat, mutation, path, args, inserts, code, reason, missing}]}`, {@link
- * Socket.rejected}); `{"applied": true}` each application mutation a device core's push ran and
+ * Socket.rejected}); `{"decided": true}` each pushed record the deployment applied (`{"frames":
+ * [], "decided": [{seat, mutation, path, args}]}`, {@link Socket.decided}); `{"applied": true}` each application mutation a device core's push ran and
  * the subject it ran as (`{"frames": [], "applied": [{seat, path, subject}]}`, {@link
  * Socket.applied}); `{"pulls": true}` each query's runs
  * so far by its request's kind (`{"frames": [], "pulls": {kind: {runs, ranges, most, failed, gets,
@@ -522,6 +523,9 @@ class Socket {
   /** Each application mutation a device core's committed push ran, in order: the seat that sent
    * it, its function and the subject it ran as, `null` signed out. */
   readonly applied: { seat: number; path: string; subject: string | null }[] = [];
+  /** Each record a device core's session pushed that the deployment applied, in order: the seat
+   * that sent it, its mutation id (the seed its device laid it under), function and arguments. */
+  readonly decided: { seat: number; mutation: string; path: string; args: unknown }[] = [];
   /** Each pull kind's runs, the index ranges and point reads they spent and their component
    * calls, the rows its lookups named, the most index ranges one run spent, the runs that failed
    * and the first failure's message. */
@@ -1242,7 +1246,12 @@ class Socket {
     for (const [at, answer] of (Array.isArray(answers) ? answers : []).entries()) {
       const outcome: unknown = Reflect.get(Object(answer), "outcome");
       const pushed = this.#records.get(`${writer} ${String(counters[at])}`);
-      if ((outcome !== "rejected" && outcome !== "limitExceeded") || pushed === undefined) continue;
+      if (pushed === undefined) continue;
+      if (outcome === "merge" || outcome === "head" || outcome === "none") {
+        const { mutation, path, args } = pushed;
+        this.decided.push({ seat: this.#seat, mutation, path, args });
+      }
+      if (outcome !== "rejected" && outcome !== "limitExceeded") continue;
       const error: unknown = Reflect.get(Object(answer), "error");
       const data: unknown = Reflect.get(Object(error), "data");
       const code: unknown = Reflect.get(Object(data), "code") ?? Reflect.get(Object(error), "code");
@@ -1685,6 +1694,10 @@ for await (const line of createInterface({ input: process.stdin })) {
   }
   if (Reflect.get(Object(asked), "chains") === true) {
     process.stdout.write(`${JSON.stringify({ frames: [], chains: socket.chains })}\n`);
+    continue;
+  }
+  if (Reflect.get(Object(asked), "decided") === true) {
+    process.stdout.write(`${JSON.stringify({ frames: [], decided: socket.decided })}\n`);
     continue;
   }
   if (Reflect.get(Object(asked), "applied") === true) {
