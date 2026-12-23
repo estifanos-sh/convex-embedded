@@ -118,6 +118,13 @@ export const owns = mutationGeneric({
   args: { run: v.string(), n: v.number() },
   handler: async (ctx, { run, n }) => await ctx.db.insert("owned", { owner: "outside", run, n }),
 });
+/** A sealed `vaults` row of `run` grown by `bytes`, written around the replicated builders with no
+ * member: the `looked` gate's vaults no device holds. */
+export const vaulted = mutationGeneric({
+  args: { run: v.string(), bytes: v.number() },
+  handler: async (ctx, { run, bytes }) =>
+    await ctx.db.insert("vaults", { run: `${run}${"g".repeat(bytes)}`, kind: "sealed" }),
+});
 /** Memo `id` moved into `vault` around the replicated builders: the `repointed` gate's write. */
 export const rehouse = internalMutationGeneric({
   args: { id: v.id("memos"), vault: v.id("vaults") },

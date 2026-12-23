@@ -23,14 +23,16 @@ export default replicated.mutation({
 });
 
 /**
- * A sealed pay to `vault` naming each of `owned`: the `looked` gate's call, whose ids name rows its
- * device never held, each looked up by one point read (docs/spec/fields/sealed.yaml, Looked).
+ * A sealed pay to `vault` naming each of `owned` and of `vaults`: the `looked` gate's call, whose ids
+ * name rows its device never held, each looked up by one point read (docs/spec/fields/sealed.yaml,
+ * Looked).
  */
 export const named = replicated.mutation({
   args: {
     vault: v.id("vaults"),
     pay: e.sealed(v.object({ owner: v.string(), salary: v.any() }), "vault"),
     owned: v.array(v.id("owned")),
+    vaults: v.optional(v.array(v.id("vaults"))),
   },
   handler: async () => null,
 });
