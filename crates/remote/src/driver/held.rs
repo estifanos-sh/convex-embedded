@@ -1193,7 +1193,7 @@ impl Watch {
             held.holds(&text) || paged.moved.contains(&*text)
         });
         let mut plans = Vec::with_capacity(stored.len() + plain.len());
-        let mut placements = Placements::new();
+        let mut placements = Placements::default();
         if !stored.is_empty() {
             session.store.step(Partition, |store| {
                 for name in stored {
@@ -1525,13 +1525,13 @@ impl Watch {
         placements: &mut Placements,
         name: Name,
     ) -> RemoteResult<Option<storage::HeldPlace>> {
-        Ok(match placements.get(&name) {
+        Ok(match placements.found.get(&name) {
             Some(Found::Located(located)) => located.as_ref().map(|(place, ..)| place.clone()),
             Some(Found::Placed(placed)) => placed.as_ref().map(|(place, ..)| place.clone()),
             None => {
                 let located = Self::locate(store, name)?;
                 let place = located.as_ref().map(|(place, ..)| place.clone());
-                placements.insert(name, Found::Located(located));
+                placements.found.insert(name, Found::Located(located));
                 place
             }
         })
@@ -1543,9 +1543,9 @@ impl Watch {
         placements: &mut Placements,
         name: Name,
     ) -> RemoteResult<Option<Placement>> {
-        let located = match placements.remove(&name) {
+        let located = match placements.found.remove(&name) {
             Some(Found::Placed(placed)) => {
-                placements.insert(name, Found::Placed(placed.clone()));
+                placements.found.insert(name, Found::Placed(placed.clone()));
                 return Ok(placed);
             }
             Some(Found::Located(located)) => located,
@@ -1554,18 +1554,20 @@ impl Watch {
         #[cfg(feature = "counters")]
         crate::reread("grant", &name.text());
         let placed = located
-            .map(|located| Self::finish(store, located))
+            .map(|located| Self::finish(store, &mut placements.ids, located))
             .transpose()?;
-        placements.insert(name, Found::Placed(placed.clone()));
+        placements.found.insert(name, Found::Placed(placed.clone()));
         Ok(placed)
     }
 
     /// docs/spec/sync/remote.yaml, Transited
     fn finish(
         store: &storage::Step<'_>,
+        ids: &mut super::dispatch::Ids,
         (place, unwritten, origin): Located,
     ) -> RemoteResult<Placement> {
-        let row = super::dispatch::hosted_id_of(store, &place.table, &place.row)?
+        let row = ids
+            .hosted(store, &place.table, &place.row)?
             .unwrap_or_else(|| place.row.clone());
         let grant = store
             .fields()
@@ -1962,7 +1964,12 @@ type Grant = (String, i64);
 
 /// docs/spec/sync/remote.yaml, Transited
 /// docs/spec/sync/remote.yaml, Transited
-type Placements = BTreeMap<Name, Found>;
+#[derive(Default)]
+struct Placements {
+    found: BTreeMap<Name, Found>,
+    /// docs/spec/storage/ids.md, Behind
+    ids: super::dispatch::Ids,
+}
 
 /// docs/spec/sync/remote.yaml, Transited
 #[derive(Clone)]

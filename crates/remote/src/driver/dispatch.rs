@@ -1,6 +1,7 @@
 //! docs/spec/sync/push.yaml, Serial
 
 use crate::store::Access::Partition;
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::sync::Arc;
 
@@ -2198,9 +2199,59 @@ pub(super) fn bind(ids: &mut Resolved<'_, '_>, envelope: &mut PushEnvelope) -> R
 }
 
 /// docs/spec/storage/ids.md, Behind
+#[derive(Default)]
+pub(super) struct Ids {
+    resolved: HashMap<String, Locus<'static>>,
+}
+
+impl Ids {
+    /// docs/spec/storage/ids.md, Behind
+    fn resolve(
+        &mut self,
+        store: &storage::Step<'_>,
+        table: &str,
+        text: &str,
+    ) -> RemoteResult<Option<Cow<'_, Locus<'static>>>> {
+        let Some(id) = minted(text) else {
+            return Ok(None);
+        };
+        if id.table() != Some(table) {
+            return Ok(filing(store, table, text)?.map(|locus| Cow::Owned(locus.into_owned())));
+        }
+        if !self.resolved.contains_key(text) {
+            let Some(locus) = filing(store, table, text)? else {
+                return Ok(None);
+            };
+            self.resolved.insert(text.to_owned(), locus.into_owned());
+        }
+        Ok(self.resolved.get(text).map(Cow::Borrowed))
+    }
+
+    /// docs/spec/sync/remote.yaml, Batched
+    pub(super) fn hosted(
+        &mut self,
+        store: &storage::Step<'_>,
+        table: &str,
+        text: &str,
+    ) -> RemoteResult<Option<String>> {
+        Ok(match self.resolve(store, table, text)? {
+            Some(Cow::Owned(locus)) => locus.hosted(),
+            Some(Cow::Borrowed(
+                Locus::Hosted { 0: hosted, .. }
+                | Locus::Minted {
+                    hosted: Some(hosted),
+                    ..
+                },
+            )) => Some(hosted.clone()),
+            Some(Cow::Borrowed(_)) | None => None,
+        })
+    }
+}
+
+/// docs/spec/storage/ids.md, Behind
 pub(super) struct Resolved<'s, 'b> {
     store: &'s storage::Step<'b>,
-    resolved: HashMap<String, Locus<'static>>,
+    ids: Ids,
 }
 
 impl<'s, 'b> Resolved<'s, 'b> {
@@ -2208,27 +2259,16 @@ impl<'s, 'b> Resolved<'s, 'b> {
     pub(super) fn new(store: &'s storage::Step<'b>) -> Self {
         Self {
             store,
-            resolved: HashMap::new(),
+            ids: Ids::default(),
         }
     }
 
     /// docs/spec/storage/ids.md, Behind
     fn resolve(&mut self, table: &str, text: &str) -> RemoteResult<Option<Locus<'static>>> {
-        let Some(id) = minted(text) else {
-            return Ok(None);
-        };
-        if id.table() != Some(table) {
-            return Ok(filing(self.store, table, text)?.map(Locus::into_owned));
-        }
-        if let Some(locus) = self.resolved.get(text) {
-            return Ok(Some(locus.clone()));
-        }
-        let Some(locus) = filing(self.store, table, text)? else {
-            return Ok(None);
-        };
-        let locus = locus.into_owned();
-        self.resolved.insert(text.to_owned(), locus.clone());
-        Ok(Some(locus))
+        Ok(self
+            .ids
+            .resolve(self.store, table, text)?
+            .map(Cow::into_owned))
     }
 
     /// docs/spec/sync/remote.yaml, Batched
@@ -2248,7 +2288,7 @@ impl<'s, 'b> Resolved<'s, 'b> {
 
     /// docs/spec/sync/remote.yaml, Batched
     fn hosted(&mut self, table: &str, text: &str) -> RemoteResult<Option<String>> {
-        Ok(self.resolve(table, text)?.and_then(Locus::hosted))
+        self.ids.hosted(self.store, table, text)
     }
 
     /// docs/spec/sync/remote.yaml, Batched
