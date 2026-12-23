@@ -668,19 +668,26 @@ impl Device {
             }
         }
         queue.sort_unstable();
-        let mut driver = Held::resume(self.writer, &resumed);
+        let placed = field
+            .placed()
+            .into_iter()
+            .map(|(dot, writer)| storage::PlacedHeld {
+                field: NAME.to_owned(),
+                dot,
+                writer,
+            })
+            .collect();
+        let left = field
+            .decided()
+            .into_iter()
+            .map(|dot| storage::LeftHeld {
+                field: NAME.to_owned(),
+                dot,
+                landed: true,
+            })
+            .collect();
+        let mut driver = Held::resume(self.writer, &resumed, placed, (left, u64::from(self.at)));
         driver.hold(NAME);
-        driver.placed(
-            field
-                .placed()
-                .into_iter()
-                .map(|(dot, writer)| storage::PlacedHeld {
-                    field: NAME.to_owned(),
-                    dot,
-                    writer,
-                })
-                .collect(),
-        );
         self.held = driver;
         self.seeded = None;
         self.held_back = None;

@@ -15,6 +15,10 @@
 //!   page to disclose another capability.
 //! - `frame`: one inbound frame of `n` bytes, from the buffer it arrived in to the driver's answer:
 //!   the bytes allocated stay those of a frame of one byte, the frame being lent and never copied.
+//! - `placed record`: a store holding one record a co-member's frame placed in a held field, then
+//!   opened with nothing queued and with one push queued, which the driver sends before its first
+//!   turn of the held fields. The driver reads the status of the co-member's writer either way
+//!   (docs/spec/sync/peers.yaml, Placed).
 //! - `drain-fields`: the turn that settles one push while `n` other fields are followed: it
 //!   releases the fields the push resolved, whatever else is followed.
 //! - `open`: a store following past the array limit of fields no page granted: each `open` names at
@@ -2879,7 +2883,143 @@ fn dispatches(dir: &Path) -> Result<bool, String> {
         ">= 1",
         again >= 1,
     );
+    let (idle, queued) = (reopened(dir, false)?, reopened(dir, true)?);
+    held &= report(
+        "a placed record's writer read by a driver opened with nothing queued and with a push queued",
+        "status reads",
+        1,
+        as_i64(idle),
+        as_i64(queued),
+        "1 each",
+        idle == 1 && queued == 1,
+    );
     Ok(held)
+}
+
+/// A co-member's record placed in the held `tags` of row `id`, as a room frame's render files it.
+fn roomed(store: &EmbeddedStore, id: &str, writer: sequence::Writer) -> Result<(), String> {
+    let failed = |error: storage::StorageError| error.to_string();
+    let list = |item: &str| Value::Array(vec![Value::String(item.to_owned())]);
+    let kind = sequence::Kind::List(Box::new(sequence::Kind::Value));
+    let mut field = storage::held::Field::seed(&kind, Some(&list("x"))).map_err(failed)?;
+    field.write_as(writer).map_err(failed)?;
+    let counter = field
+        .write(
+            &list("m"),
+            field.sequence(),
+            (0, storage::held::Mutation::default()),
+            &mut || Ok(true),
+        )
+        .map_err(failed)?
+        .ok_or("the co-member's write minted no record")?;
+    let rows = field
+        .framed(counter)
+        .map_err(failed)?
+        .ok_or("the co-member's record frames no rows")?;
+    let author = |account| sequence::room::Author { account, device: 1 };
+    let render = storage::room::Render {
+        table: "notes".to_owned(),
+        row: id.to_owned(),
+        id: id.to_owned(),
+        cells: vec![(
+            "tags".to_owned(),
+            storage::room::Shown::Held {
+                principal: sequence::chunk::rank::Rank::roomed("room"),
+                placed: vec![storage::room::Placed {
+                    writer,
+                    counter,
+                    rank: sequence::room::Rank {
+                        era: sequence::room::Era {
+                            successions: 0,
+                            removals: 0,
+                        },
+                        depth: 1,
+                        author: author(2),
+                        turn: 1,
+                        op: 0,
+                    },
+                    rows,
+                    index: None,
+                    seed: field.origin(),
+                }],
+                taken: Vec::new(),
+                dropped: Vec::new(),
+            },
+        )],
+    };
+    let scope = sequence::room::Scope::Audience {
+        audience: "room".to_owned(),
+    };
+    let handle = store
+        .rooms()
+        .seat(storage::room::Room::new(author(1), scope));
+    let rendered = store
+        .rooms()
+        .event(|event| {
+            event.order((handle, "room"), |order| {
+                order.facts.render(std::slice::from_ref(&render))
+            })
+        })
+        .map_err(failed)?;
+    store.rooms().close(handle);
+    match rendered {
+        Some((_, rendered)) if rendered.placed.len() == 1 => Ok(()),
+        _ => Err("the frame placed no record".to_owned()),
+    }
+}
+
+/// The status reads naming a placed record's writer once its store is opened again, `queued` with a
+/// push unsent.
+fn reopened(dir: &Path, queued: bool) -> Result<usize, String> {
+    let mut schema = schema();
+    for table in &mut schema.tables {
+        let table = Arc::make_mut(table);
+        table.merge_fields.push(storage::MergeFieldDef {
+            field: "tags".to_owned(),
+            kind: storage::MergeFieldKind::List,
+            optional: false,
+            validator: None,
+            shape: storage::json::value(r#"{"kind":"list"}"#)
+                .ok()
+                .map(|shape| value::Encoded::from(&shape)),
+            member: None,
+        });
+    }
+    let page = r#"{"changes":[[{"table":"notes","rowId":"r0","fields":{"body":"x","tags":["x"]},"caps":[{"field":"tags","tag":"A"}]}]],"files":[],"result":{"page":[null],"isDone":true,"continueCursor":"c"},"resultRows":[{"path":"/page/0","table":"notes","rowId":"r0"}],"resultHash":"h","upTo":1}"#;
+    let mut deployment = entries_under(dir, &format!("reopened-{queued}"), 1, None, &schema)?;
+    deployment.hold_page(0, page);
+    deployment.drain()?;
+    let row = deployment
+        .rows
+        .first()
+        .cloned()
+        .ok_or("the page changed no row")?;
+    let (store, pages) = deployment.close();
+    let writer = sequence::Writer([2; sequence::WRITER]);
+    roomed(&store, &row, writer)?;
+    if queued {
+        queue(&store, "q0", None).map_err(|error| error.to_string())?;
+    }
+    let mut deployment = carrying(
+        store,
+        value::Entropy::new([5; 32]),
+        1,
+        Operations::default(),
+    )?
+    .holding(pages);
+    deployment.drain()?;
+    let named = value::Hex::encode(&writer.0);
+    if queued == deployment.pushes.is_empty() {
+        return Err(format!(
+            "{} pushes sent, {queued} queued",
+            deployment.pushes.len()
+        ));
+    }
+    Ok(deployment
+        .held
+        .values()
+        .filter(|request| request["kind"] == "status" && request["writer"] == named.as_str())
+        .count())
 }
 
 /// The gates of the turn that settles one push while `n` other fields are followed, and its

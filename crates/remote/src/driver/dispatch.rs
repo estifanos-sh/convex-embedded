@@ -856,8 +856,9 @@ impl PushLane {
 
     /// docs/spec/sync/reclaim.yaml, Rotate
     fn held_of<'h>(
-        (slot, watch, carried): (
+        (slot, gone, watch, carried): (
             &'h mut Option<Held>,
+            &mut BTreeSet<String>,
             &mut super::held::Watch,
             &mut RemoteTick,
         ),
@@ -867,16 +868,7 @@ impl PushLane {
         if slot.is_some() {
             Self::took(watch, session)?;
         }
-        let held = match slot {
-            Some(held) if held.writer == writer => held,
-            _ => {
-                let retaken = session
-                    .store
-                    .step(Partition, |store| Ok(store.replica().retake()?))?;
-                told(carried, (Vec::new(), retaken.written));
-                slot.insert(Self::resumed(session, writer)?)
-            }
-        };
+        let held = Self::resumed((slot, gone, carried), session, writer)?;
         let bound = HeldCall::new(
             value::Hex::encode(&writer.0),
             watch.marked(&held.revised()),
@@ -904,12 +896,49 @@ impl PushLane {
     }
 
     /// docs/spec/fields/log.yaml, Unlanded; docs/spec/sync/push.yaml, Lost
-    fn resumed(session: &Session, writer: Writer) -> RemoteResult<Held> {
+    // docs/spec/sync/peers.yaml, Placed, Ranked; docs/spec/sync/reclaim.yaml, Rotate
+    fn resumed<'h>(
+        (slot, gone, carried): (&'h mut Option<Held>, &mut BTreeSet<String>, &mut RemoteTick),
+        session: &Session,
+        writer: Writer,
+    ) -> RemoteResult<&'h mut Held> {
+        if slot.as_ref().is_none_or(|held| held.writer != writer) {
+            let retaken = session
+                .store
+                .step(Partition, |store| Ok(store.replica().retake()?))?;
+            told(carried, (Vec::new(), retaken.written));
+            *slot = None;
+            gone.clear();
+        }
+        match slot {
+            Some(held) => Ok(held),
+            None => Ok(slot.insert(Self::stored(session, writer)?)),
+        }
+    }
+
+    /// docs/spec/fields/log.yaml, Unlanded; docs/spec/sync/push.yaml, Lost
+    // docs/spec/sync/peers.yaml, Placed, Ranked
+    fn stored(session: &Session, writer: Writer) -> RemoteResult<Held> {
+        let ts = u64::try_from(session.base.version().ts.nanos()).unwrap_or(0);
         session.store.step(Partition, |store| {
-            let ((minted, unsent), _) = store.fields().held(&[], |holds| {
-                let mut minted = Vec::new();
-                let mut unsent = Vec::new();
+            let ((minted, unsent, placed, left), _) = store.fields().held(&[], |holds| {
+                let (mut minted, mut unsent) = (Vec::new(), Vec::new());
+                let (mut placed, mut left) = (Vec::new(), Vec::new());
                 for (name, field) in &holds.fields {
+                    for (dot, writer) in field.placed() {
+                        placed.push(storage::PlacedHeld {
+                            field: name.clone(),
+                            dot,
+                            writer,
+                        });
+                    }
+                    for dot in field.decided() {
+                        left.push(storage::LeftHeld {
+                            field: name.clone(),
+                            dot,
+                            landed: true,
+                        });
+                    }
                     let mut local = false;
                     for record in field.recorded() {
                         if record.stage.phase() == storage::held::Phase::Local {
@@ -928,7 +957,7 @@ impl PushLane {
                         unsent.push(name.clone());
                     }
                 }
-                Ok((minted, unsent))
+                Ok((minted, unsent, placed, left))
             })?;
             let lost: BTreeSet<String> = minted
                 .iter()
@@ -946,7 +975,7 @@ impl PushLane {
                     Ok(())
                 })?;
             }
-            let mut held = Held::resume(writer, &minted);
+            let mut held = Held::resume(writer, &minted, placed, (left, ts));
             for name in &unsent {
                 held.hold(name);
             }
@@ -965,16 +994,10 @@ impl PushLane {
             return Ok(tick);
         };
         let writer = replica.writer();
-        if self.held.as_ref().is_none_or(|held| held.writer != writer) {
-            let resumed = Self::resumed(session, writer)?;
-            let (placed, left) = Self::placed_held(session)?;
-            self.held = Some(resumed);
-            self.gone.clear();
-            self.placed.extend(placed);
-            self.left.extend(left);
-        }
-        let Some(held) = self.held.as_mut() else {
-            return Ok(tick);
+        let held = match Self::resumed((&mut self.held, &mut self.gone, &mut tick), session, writer)
+        {
+            Ok(held) => held,
+            Err(error) => return self.failed(tick, error),
         };
         for name in self.followed.drain(..) {
             held.hold(&name);
@@ -1021,37 +1044,6 @@ impl PushLane {
             self.watch.rejoin(&gone.field);
         }
         self.left.extend(left);
-    }
-
-    /// docs/spec/fields/log.yaml, Prepared; docs/spec/sync/remote.yaml, Batched
-    fn placed_held(
-        session: &Session,
-    ) -> RemoteResult<(Vec<storage::PlacedHeld>, Vec<storage::LeftHeld>)> {
-        session.store.step(Partition, |store| {
-            Ok(store
-                .fields()
-                .held(&[], |holds| {
-                    let (mut placed, mut left) = (Vec::new(), Vec::new());
-                    for (name, field) in &holds.fields {
-                        for (dot, writer) in field.placed() {
-                            placed.push(storage::PlacedHeld {
-                                field: name.clone(),
-                                dot,
-                                writer,
-                            });
-                        }
-                        for dot in field.decided() {
-                            left.push(storage::LeftHeld {
-                                field: name.clone(),
-                                dot,
-                                landed: true,
-                            });
-                        }
-                    }
-                    Ok((placed, left))
-                })?
-                .0)
-        })
     }
 
     /// docs/spec/fields/log.yaml, Prepared; docs/spec/sync/remote.yaml, Batched
@@ -1155,7 +1147,12 @@ impl PushLane {
             return Ok(());
         };
         let (held, _) = Self::held_of(
-            (&mut self.held, &mut self.watch, &mut self.carried),
+            (
+                &mut self.held,
+                &mut self.gone,
+                &mut self.watch,
+                &mut self.carried,
+            ),
             session,
             replica.writer(),
         )?;
@@ -1216,7 +1213,12 @@ impl PushLane {
     fn rotated(&mut self, session: &Session) -> RemoteResult<Taken> {
         let writer = session.replica()?.writer();
         Self::held_of(
-            (&mut self.held, &mut self.watch, &mut self.carried),
+            (
+                &mut self.held,
+                &mut self.gone,
+                &mut self.watch,
+                &mut self.carried,
+            ),
             session,
             writer,
         )?;
@@ -1757,7 +1759,12 @@ impl PushLane {
             .step(Partition, |store| Ok(store.fields().succeeded()?))?
             .filter(|moved| moved.writer == batch);
         let (held, bound) = Self::held_of(
-            (&mut self.held, &mut self.watch, &mut self.carried),
+            (
+                &mut self.held,
+                &mut self.gone,
+                &mut self.watch,
+                &mut self.carried,
+            ),
             session,
             writer,
         )?;

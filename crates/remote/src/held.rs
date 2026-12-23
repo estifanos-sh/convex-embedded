@@ -1288,7 +1288,12 @@ impl Held {
 
     /// docs/spec/sync/push.yaml, Lost; docs/spec/fields/log.yaml, Prepared
     #[must_use]
-    pub fn resume(writer: Writer, minted: &[Resumed]) -> Self {
+    pub fn resume(
+        writer: Writer,
+        minted: &[Resumed],
+        placed: Vec<storage::PlacedHeld>,
+        (left, ts): (Vec<storage::LeftHeld>, u64),
+    ) -> Self {
         let mut held = Self::new(writer);
         for record in minted {
             held.hold(&record.name);
@@ -1314,6 +1319,8 @@ impl Held {
                     .insert((0, record.name.clone(), record.counter));
             }
         }
+        held.placed(placed);
+        held.left(left, ts);
         held
     }
 
