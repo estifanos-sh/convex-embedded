@@ -1206,7 +1206,7 @@ fn first(world: &World, from: usize, watch: u32) -> Option<Value> {
 }
 
 /// A done page of two rows, whose copy names no split, landed for one holder and opened by a second,
-/// so its first run answers beside the copy: a fault unless it answers, its
+/// so its first run answers beside the copy: a fault unless it runs and answers, its
 /// value decoded no more than once a run (docs/spec/runtime/dispatch.yaml, Served).
 fn decoded(pack: &str, program: &str, dir: &Path) -> Result<Vec<String>, String> {
     let mut world = alone(pack, program, "bench", &dir.join("decoded"))?;
@@ -1230,11 +1230,11 @@ fn decoded(pack: &str, program: &str, dir: &Path) -> Result<Vec<String>, String>
     let listed = numbers(&world, 6601);
     world.socket.close();
     let (decodes, runs) = (after.0 - before.0, after.1 - before.1);
-    if listed.as_deref() == Some(&[0, 1]) && decodes > 0 && decodes <= runs {
+    if listed.as_deref() == Some(&[0, 1]) && runs > 0 && decodes <= runs {
         return Ok(Vec::new());
     }
     Ok(vec![format!(
-        "a second holder of a landed page listed {} and decoded its runs' values {decodes} times over {runs} runs, where it lists rows 0 to 2 and decodes a run's value once",
+        "a second holder of a landed page listed {} and decoded its runs' values {decodes} times over {runs} runs, where it lists rows 0 and 1 over a run and decodes a run's value at most once",
         serde_json::json!(listed)
     )])
 }

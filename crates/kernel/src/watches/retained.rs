@@ -261,9 +261,9 @@ impl Readback {
         store: &storage::Step<'_>,
         edits: &mut Heard<'_>,
         (foreign, misses): (bool, &[String]),
-        value: &Value,
+        answer: &[u8],
     ) -> Result<Coverage, StorageError> {
-        let returned = edits.returned(store, value)?;
+        let returned = edits.returned(store, &mut value::Reader::new(answer))?;
         let agrees = if self.covered {
             self.unmapped == 0
                 && !self.any_heard(store, edits, false)?
@@ -483,30 +483,32 @@ impl Heard<'_> {
     }
 
     /// docs/spec/runtime/dispatch.yaml, Readback
-    fn returned(&mut self, store: &storage::Step<'_>, value: &Value) -> Result<bool, StorageError> {
-        Ok(match value {
-            Value::Array(items) => {
-                let mut any = false;
-                for item in items {
-                    any |= self.returned(store, item)?;
+    fn returned(
+        &mut self,
+        store: &storage::Step<'_>,
+        input: &mut value::Reader<'_>,
+    ) -> Result<bool, StorageError> {
+        let unvalued =
+            |_| StorageError::Invariant("a query returned bytes that are not a value".to_owned());
+        let tag = input.clone().byte().map_err(unvalued)?;
+        if !matches!(tag, Tag::ARRAY | Tag::OBJECT) {
+            Value::skip(input).map_err(unvalued)?;
+            return Ok(false);
+        }
+        input.byte().map_err(unvalued)?;
+        let mut any = false;
+        for _ in 0..input.count().map_err(unvalued)? {
+            if tag == Tag::OBJECT && input.text().map_err(unvalued)? == "_id" {
+                let field = Value::span(&mut input.clone()).map_err(unvalued)?;
+                if let Some(id) = Value::spelled(field).map_err(unvalued)?
+                    && value::RowId::decode(&id).is_some()
+                {
+                    any |= self.edited(store, &id, true)?;
                 }
-                any
             }
-            Value::Object(fields) => {
-                let mut any = match fields.get("_id") {
-                    // docs/spec/runtime/dispatch.yaml, Readback
-                    Some(Value::String(id)) if value::RowId::decode(id).is_some() => {
-                        self.edited(store, id, true)?
-                    }
-                    _ => false,
-                };
-                for (_, field) in fields.iter() {
-                    any |= self.returned(store, field)?;
-                }
-                any
-            }
-            _ => false,
-        })
+            any |= self.returned(store, input)?;
+        }
+        Ok(any)
     }
 
     /// docs/spec/runtime/dispatch.yaml, Readback

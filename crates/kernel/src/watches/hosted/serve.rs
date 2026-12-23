@@ -387,7 +387,6 @@ impl Watches {
         (kept, edits, own): (&mut Kept, &mut Edits, bool),
         lens: &Lens<'_>,
     ) -> Result<Served, StorageError> {
-        let value = returned.value()?;
         let reading = match &mut kept.reading {
             Some(reading) => reading,
             None => kept
@@ -398,7 +397,7 @@ impl Watches {
             step,
             &mut edits.hearing(&mut self.readers.records, watch),
             (reads.foreign, &reads.misses),
-            value,
+            &returned.bytes,
         )?;
         let withheld = self.hosts.withheld.contains(&watch);
         // docs/spec/queries/pagination.yaml, Short
@@ -406,11 +405,7 @@ impl Watches {
         let short = !standing.own
             && reads.pages.iter().any(|read| !read.pinned && read.is_done)
             && open
-            && (standing.covered
-                || value
-                    .get("page")
-                    .and_then(Value::as_array)
-                    .is_some_and(<[Value]>::is_empty));
+            && (standing.covered || unpaged(&returned.bytes));
         // docs/spec/sync/pages.yaml, Stand
         let unplaced = reads
             .pages
@@ -448,7 +443,7 @@ impl Watches {
         let copy = if held {
             None
         } else {
-            self.copy(step, watch, reads, kept, Some(value), lens)?
+            self.copy(step, watch, reads, kept, Some(returned.value()?), lens)?
         };
         Ok(match copy {
             // docs/spec/queries/watches.yaml, Holds
@@ -469,36 +464,51 @@ impl Watches {
     }
 }
 
+/// docs/spec/queries/pagination.yaml, Short
+fn unpaged(answer: &[u8]) -> bool {
+    let empty = Value::Array(Vec::new()).encode();
+    value::Entries::new(answer).is_ok_and(|mut fields| {
+        fields.any(|(name, page)| name == "page" && page == empty.as_slice())
+    })
+}
+
 /// docs/spec/queries/pagination.yaml, Split
-fn paired(reads: &Reads, mut returned: Returned) -> Vec<u8> {
+fn paired(reads: &Reads, returned: Returned) -> Vec<u8> {
     let [read] = reads.pages.as_slice() else {
         return returned.bytes;
     };
-    let Ok(answer) = returned.value() else {
+    let Ok(fields) = value::Entries::new(&returned.bytes) else {
         return returned.bytes;
     };
-    let continued = matches!(
-        answer.get("continueCursor"),
-        Some(Value::String(at)) if *at == read.continue_cursor
-    );
-    let moved: Vec<(&str, Value)> = [
-        ("pageStatus", &read.split.status),
-        ("splitCursor", &read.split.cursor),
-    ]
-    .into_iter()
-    .map(|(field, value)| (field, value.clone().map_or(Value::Null, Value::String)))
-    .filter(|(field, value)| answer.get(field).unwrap_or(&Value::Null) != value)
-    .collect();
-    if !continued || moved.is_empty() {
+    let text = |text: &Option<String>| text.clone().map_or(Value::Null, Value::String).encode();
+    let continued = Value::String(read.continue_cursor.clone()).encode();
+    let pair = [
+        ("pageStatus", text(&read.split.status)),
+        ("splitCursor", text(&read.split.cursor)),
+    ];
+    let null = Value::Null.encode();
+    let mut answered = [None, None];
+    let mut resumed = false;
+    for (name, bytes) in fields {
+        if name == "continueCursor" {
+            resumed = bytes == continued.as_slice();
+        }
+        for ((field, _), slot) in pair.iter().zip(answered.iter_mut()) {
+            if name == *field {
+                *slot = Some(bytes);
+            }
+        }
+    }
+    let mut moved: Vec<(&str, Option<&[u8]>)> = pair
+        .iter()
+        .zip(answered)
+        .filter(|((_, value), answered)| answered.unwrap_or(&null) != value.as_slice())
+        .map(|((field, value), _)| (*field, Some(value.as_slice())))
+        .collect();
+    if !resumed || moved.is_empty() {
         return returned.bytes;
     }
-    let Some(Value::Object(mut answer)) = returned.value else {
-        return returned.bytes;
-    };
-    for (field, value) in moved {
-        answer.insert(field, value);
-    }
-    Value::Object(answer).encode()
+    value::Entries::patched(&returned.bytes, &mut moved).unwrap_or(returned.bytes)
 }
 
 /// docs/spec/queries/watches.yaml, Unreturned; docs/spec/sync/pages.yaml, Unreturned
