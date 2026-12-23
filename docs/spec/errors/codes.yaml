@@ -235,9 +235,9 @@ Desync:
 Sealed:
   rule: >-
     `EMBEDDED_SEALED` is a sealed value a device holds the key of that did not open, with
-    `data.reason` `forged` (its envelope is not one, or names no generation of the keyring its row
-    names), `shape` (its plaintext is not what its field's validator
-    declares) or `unsuited` (it names a suite this version does not read, fields/sealed.yaml,
+    `data.reason` `forged` (its envelope is not one, or names a generation the keyring its row
+    names lacks as far as the deployment last answered, until a log that holds it lands,
+    sync/keys.yaml, Sender), `shape` (its plaintext is not what its field's validator declares) or `unsuited` (it names a suite this version does not read, fields/sealed.yaml,
     Suited); the answer carrying it refuses, and nothing stands in for the value
     (fields/sealed.yaml, Delivered). The deployment refuses with it, `unsuited`, an envelope, public,
     wrap, sender record or entry of a suite it does not declare, writing nothing. A device refuses

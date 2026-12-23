@@ -133,7 +133,8 @@ Served:
     the read waits only when none does and one could still. It opens one chunk at a time as the URL
     is read, so a URL costs the chunks it reads and `last`; a file
     whose bytes are no envelope, that holds a chunk that does not authenticate under the key that opened
-    its `last`, or whose header names no generation of its keyring, is refused `EMBEDDED_SEALED`
+    its `last`, or whose header names a generation its keyring lacks as far as the deployment last
+    answered, asked after the file was met (sync/keys.yaml, Sender), is refused `EMBEDDED_SEALED`
     `forged`, one no held row names in a sealed field `EMBEDDED_UNHELD`, online as offline, since
     no read the device waits on would name it, until a row that names it so lands or a held row
     naming it changes, which runs each watch that read the file again, and one whose key the device does not hold, or that
@@ -574,8 +575,9 @@ Delivered:
     envelope's bytes. A device action is the application's code, so each answer of its `runQuery`
     and `runMutation` is opened so before its handler sees it, and one holding a value whose key
     is still loading refuses that call `EMBEDDED_UNHELD`, since the action awaits a value. A
-    value whose envelope is not one, or names no generation of its keyring, refuses the answer
-    `EMBEDDED_SEALED` `forged`, and one whose plaintext its inner validator refuses
+    value whose envelope is not one, or names a generation its keyring lacks as far as the
+    deployment last answered, asked after the value was met (sync/keys.yaml, Sender), refuses the
+    answer `EMBEDDED_SEALED` `forged`, and one whose plaintext its inner validator refuses
     `EMBEDDED_SEALED` `shape`; a value whose key the device does not hold, whose sender
     record's signer the held logs do not yet cover, or which no held record of its handle opens,
     is Unkeyed's, since a record that opens it could still arrive (sync/keys.yaml, Sender): once

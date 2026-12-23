@@ -183,9 +183,16 @@ Sender:
     writer's record not yet held, which may open it, so a value is never refused for the records its
     handle names: one no held record opens waits as one no record names, its handle's read held, and
     opens once its writer's record arrives, whatever records sharing the handle were held before it
-    (`lean/Embedded/Sender.lean`, `collided_waits`, `collisions`). Forged is said only where no
-    record could ever admit the value: an envelope that is not one, or that names no generation of
-    its keyring (`forged_final`). A record whose signer the held logs do not yet cover is a wait on
+    (`lean/Embedded/Sender.lean`, `collided_waits`, `collisions`). An envelope that is not one is
+    forged for good (`forged_final`). One naming a generation the held log lacks is a wait on that
+    log, since a `Key` ordered after the device's last read is no forgery: online it loads until a
+    read of the log asked after the value was met answers, offline it is Unkeyed at once, and where
+    that read answers without the generation it is forged, as far as the deployment last answered. That
+    forgery ends with the landing of a log that holds the generation, by the deployment or a link, and
+    with nothing else: the landing runs each watch that answered it again, once, so a device that read
+    before the `Key` and one that read after end alike, though an honest device seals under no
+    generation not yet ordered (`stale_waits`, `forged_stands`, `watched_current`,
+    `retried_bounded`, `races`). A record whose signer the held logs do not yet cover is a wait on
     the log whose later entry could still admit it, never a forgery, since a member's device can
     sign and deliver a value by a link before a reader holds the entry adding it: online it loads
     until that account log is read as far as the deployment answered, and is then Unkeyed
