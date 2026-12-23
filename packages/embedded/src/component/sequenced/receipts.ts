@@ -48,6 +48,12 @@ const SLOT = 2;
 /** {@link Twice} */
 type Batched = Extract<Doc<"receipts">, { entries: unknown }>;
 
+/** {@link Slot} */
+const WIDEST: Pick<Fields<"admissions">, "retireAt" | "retiredAmends"> = {
+  retireAt: { kind: "at", counter: Number.MAX_SAFE_INTEGER },
+  retiredAmends: { kind: "past", counter: Number.MAX_SAFE_INTEGER, at: Number.MAX_SAFE_INTEGER },
+};
+
 /** {@link Retired} */
 export type RetireBounds = Pick<
   Fields<"admissions">,
@@ -342,9 +348,12 @@ export class Receipts {
     )
       return undefined;
     const held = [...this.#slot, ...this.#filed].filter(({ counter }) => counter > acked);
+    const fitted = row === null ? null : { ...row, ...WIDEST };
     let at = row === null ? held.length : Math.max(0, held.length - SLOT);
     let bytes =
-      row === null ? 0 : DocumentSize.measure({ ...row, slot: held.slice(at) }, LIMITS.longestId);
+      row === null
+        ? 0
+        : DocumentSize.measure({ ...fitted, slot: held.slice(at) }, LIMITS.longestId);
     while (at < held.length && bytes > LIMITS.documentBytes) {
       bytes -= DocumentSize.value(held[at]);
       at += 1;
@@ -352,7 +361,7 @@ export class Receipts {
     if (
       row !== null &&
       at < held.length &&
-      DocumentSize.measure({ ...row, slot: held.slice(at) }, LIMITS.longestId) >
+      DocumentSize.measure({ ...fitted, slot: held.slice(at) }, LIMITS.longestId) >
         LIMITS.documentBytes
     )
       throw hostedError("EMBEDDED_INVARIANT", "an admission row's slot outgrew its measure");

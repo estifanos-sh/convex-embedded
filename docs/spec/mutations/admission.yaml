@@ -247,7 +247,9 @@ Slot:
   rule: >-
     A writer's admission row, which names its next counter and which every call of it reads and
     patches, holds the newest two receipts of its settled records that its `acked` has not covered,
-    or as many of them as fit the row whole, as it will be written, newest last, so a call rewrites
+    or as many of them as fit the row whole, as it will be written, its retirement bounds
+    (`retireAt`, `retiredAmends`) measured at their widest so a later call that moves one alone
+    still fits, newest last, so a call rewrites
     at most two receipts on the row whatever the writer's backlog. A call settling a record drops
     the receipts `acked` covers and moves into the writer's pages, oldest first, every other one,
     whoever pushed them (a carried push names no `acked`, Carried); every other write that grows the
