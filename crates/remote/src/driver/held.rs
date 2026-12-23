@@ -1392,12 +1392,17 @@ impl Watch {
         let mut placements = Placements::default();
         if !stored.is_empty() {
             session.store.step(Partition, |store| {
+                // docs/spec/sync/driver.yaml, Follow; docs/spec/fields/merge.yaml, Holds
+                let unheld = stored
+                    .iter()
+                    .map(|name| name.text().to_string())
+                    .filter(|name| !held.holds(name))
+                    .collect::<Vec<_>>();
+                for name in store.fields().listed(unheld)? {
+                    held.hold(&name);
+                }
                 for name in stored {
                     let text = name.text();
-                    // docs/spec/sync/driver.yaml, Follow; docs/spec/fields/merge.yaml, Holds
-                    if !held.holds(&text) && Self::disclosed(store, name, &|_| true)? {
-                        held.hold(&text);
-                    }
                     let next = held.wants(&text);
                     let mut asks = Self::reads(name, &next, held.writer);
                     self.standing(name, &mut asks);
@@ -1806,26 +1811,6 @@ impl Watch {
                 .map_or_else(BTreeSet::new, storage::held::Field::members))
         })?;
         Ok(members)
-    }
-
-    /// docs/spec/sync/driver.yaml, Follow; docs/spec/sync/pages.yaml, Closed
-    fn disclosed(
-        store: &storage::Step<'_>,
-        name: Name,
-        by: &dyn Fn(&str) -> bool,
-    ) -> RemoteResult<bool> {
-        let name = name.text();
-        let (place, _) = store
-            .fields()
-            .held(&[], |holds| Ok(holds.places.get(&*name).cloned()))?;
-        Ok(match place {
-            Some(place) => store
-                .fields()
-                .disclosers(&place.table, &place.row)?
-                .iter()
-                .any(|page| by(page)),
-            None => false,
-        })
     }
 
     /// docs/spec/fields/feeds.yaml, Reasked

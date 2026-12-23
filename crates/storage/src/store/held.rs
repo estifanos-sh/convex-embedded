@@ -1254,15 +1254,31 @@ impl Txn<'_> {
             .collect()
     }
 
+    fn held_places(&self, names: &[String]) -> Result<Vec<Option<HeldPlace>>, StorageError> {
+        let holds = self.holds()?;
+        Ok(names
+            .iter()
+            .map(|name| holds.places.get(name).cloned())
+            .collect())
+    }
+
+    /// docs/spec/sync/driver.yaml, Follow; docs/spec/sync/pages.yaml, Closed
+    pub(crate) fn held_listed(&self, names: Vec<String>) -> Result<Vec<String>, StorageError> {
+        let places = self.held_places(&names)?;
+        let mut disclosed = Vec::new();
+        for (name, place) in names.into_iter().zip(places) {
+            if let Some(place) = place
+                && !self.fields_disclosers(&place.table, &place.row)?.is_empty()
+            {
+                disclosed.push(name);
+            }
+        }
+        Ok(disclosed)
+    }
+
     /// docs/spec/fields/sequencer.yaml, Lag
     pub(crate) fn held_standing(&self, names: &[String]) -> Result<Vec<bool>, StorageError> {
-        let places: Vec<Option<HeldPlace>> = {
-            let holds = self.holds()?;
-            names
-                .iter()
-                .map(|name| holds.places.get(name).cloned())
-                .collect()
-        };
+        let places = self.held_places(names)?;
         let mut standing = Vec::with_capacity(places.len());
         for place in places {
             standing.push(match place {

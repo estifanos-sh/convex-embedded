@@ -362,6 +362,11 @@ impl Fields<'_> {
         self.store.read(|txn| txn.fields_landed())
     }
 
+    /// docs/spec/sync/driver.yaml, Follow; docs/spec/sync/pages.yaml, Closed
+    pub fn listed(&self, names: Vec<String>) -> Result<Vec<String>, StorageError> {
+        self.store.read(|txn| txn.held_listed(names))
+    }
+
     /// docs/spec/fields/sequencer.yaml, Lag
     pub fn standing(&self, names: &[String]) -> Result<Vec<bool>, StorageError> {
         self.store.read(|txn| txn.held_standing(names))

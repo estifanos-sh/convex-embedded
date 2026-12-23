@@ -4,7 +4,8 @@
 //! - `page`: a watched page answered whole with `n` and `10n` new roomed rows. Gated: each row's
 //!   hosted id resolved at most once in each of the two transactions the answer takes, its held
 //!   write and the read naming its rows' fields. And each row's id record written once, its mapping
-//!   and its head together.
+//!   and its head together. And the transactions the answer opens, at most as many at `10n` as at
+//!   `n`: the rows' fields are taken up in one read (docs/spec/sync/driver.yaml, Follow).
 //! - `own`: a page of `n` and `10n` new rows, each filed under its lineage and naming itself by its
 //!   hosted id in a `v.id` field. Gated: each id record written once, and every row's document
 //!   names the row by its lineage (docs/spec/storage/ids.md, Reached). The same page carrying each
@@ -50,8 +51,8 @@ fn filed() -> u64 {
 }
 
 /// A watched page answered with `n` new roomed rows: the driver, the rows' ids, and the hosted-id
-/// lookups and id-record writes the answer's held write made.
-fn paged(dir: &Path, name: &str, n: usize) -> Result<(Deployment, Vec<String>, [u64; 2]), String> {
+/// lookups, id-record writes and transactions the answer made.
+fn paged(dir: &Path, name: &str, n: usize) -> Result<(Deployment, Vec<String>, [u64; 3]), String> {
     let mut deployment = watching(dir, name, 1, None)?;
     let (query, id) = deployment
         .watching
@@ -60,10 +61,12 @@ fn paged(dir: &Path, name: &str, n: usize) -> Result<(Deployment, Vec<String>, [
         .ok_or("no page is watched")?;
     let ids: Vec<String> = (1..=n).map(convex_id).collect();
     let query_set = deployment.version.0;
-    let before = [hosted(), filed()];
+    let counts = || [hosted(), filed(), storage::COMMITS.load(Ordering::Relaxed)];
+    let before = counts();
     deployment.transition(query_set, &[(query, roomed_answer(&id, &ids, n, "g"))]);
     deployment.drain()?;
-    let made = [hosted() - before[0], filed() - before[1]];
+    let after = counts();
+    let made = std::array::from_fn(|at| after[at] - before[at]);
     if deployment.driver.rooms().len() != n {
         return Err("the answer did not hand every roomed row".to_owned());
     }
@@ -348,8 +351,8 @@ fn reread(dir: &Path, n: usize, before: Before) -> Result<(u64, u64), String> {
 
 pub(super) fn mapped(dir: &Path) -> Result<bool, String> {
     let n = 100;
-    let (_, _, [small, few]) = paged(dir, "mapped-page-n", n)?;
-    let (_, _, [large, many]) = paged(dir, "mapped-page-10n", 10 * n)?;
+    let (_, _, [small, few, opened]) = paged(dir, "mapped-page-n", n)?;
+    let (_, _, [large, many, all]) = paged(dir, "mapped-page-10n", 10 * n)?;
     let mut held = line(
         "mapped: a page's held write of new roomed rows",
         "hosted-id lookups",
@@ -365,6 +368,14 @@ pub(super) fn mapped(dir: &Path) -> Result<bool, String> {
         (few, many),
         "<= one a row",
         few <= n as u64 && many <= 10 * n as u64,
+    );
+    held &= line(
+        "mapped: a page's landing of new rows takes up their fields",
+        "transactions",
+        (n as u64, 10 * n as u64),
+        (opened, all),
+        "<= 1x",
+        all <= opened,
     );
     let [[few, named], [many, all]] = [own(dir, n, 1)?, own(dir, 10 * n, 1)?];
     held &= line(
