@@ -62,6 +62,23 @@ impl Maintenance<'_> {
             .outbox_read(&mut crate::outbox::Outbox::anatomy)
     }
 
+    /// docs/spec/mutations/revisions.yaml, Called
+    #[cfg(feature = "counters")]
+    pub fn called_in(
+        &self,
+        identity: &str,
+        mutation_id: &str,
+        path: &str,
+    ) -> Result<Option<value::Value>, StorageError> {
+        self.store.read(|txn| {
+            let standing = txn.identity_key.read();
+            txn.identity_key.write(identity.into());
+            let held = txn.rev_called_args(mutation_id, path);
+            txn.identity_key.write(standing);
+            held
+        })
+    }
+
     /// docs/spec/storage/outbox.md, Live, Coded
     #[cfg(feature = "counters")]
     pub fn outbox_calls(

@@ -149,6 +149,12 @@ impl Identity {
         }
     }
 
+    /// docs/spec/mutations/revisions.yaml, Called
+    #[cfg(feature = "counters")]
+    pub(crate) fn signed_out(&self) -> &str {
+        &self.signed_out
+    }
+
     /// docs/spec/runtime/kernel.yaml, Admitted
     pub(crate) const fn follow(&mut self, ended: &Self) {
         self.next = ended.next;

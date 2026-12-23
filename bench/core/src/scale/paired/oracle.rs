@@ -1808,31 +1808,48 @@ struct Stood {
 
 /// How a call left before it settled, so that its device keeps a `rejected` revision of its own
 /// that no refusal of the deployment's names (docs/spec/mutations/revisions.yaml, Called).
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
 enum Left {
     /// Its app went, or its caller heard it indeterminate as its store ended: the revision keeps
     /// whatever code its device refused it with.
     Went,
-    /// Ended `signedOut`, its revision refused `EMBEDDED_REJECTED`: before a token named anyone,
-    /// or by the signout of the account it was laid naming (docs/spec/runtime/kernel.yaml, Gated).
+    /// Ended `signedOut`, its revision refused `EMBEDDED_REJECTED`, by the signout of the account
+    /// it was laid naming (docs/spec/runtime/kernel.yaml, Gated).
     SignedOut,
+    /// Ended `signedOut` before a token named anyone, its revision refused `EMBEDDED_REJECTED`:
+    /// laid naming no account, it runs as no account (docs/spec/runtime/kernel.yaml, Gated), with
+    /// the durable id it was laid under.
+    Unread(Option<String>),
 }
 
 /// The calls that left before they settled, by device, path and how, with how many.
 type Lefts = BTreeMap<(usize, String, Left), usize>;
 
-/// Whether a call revision of device `at` refusing `(path, code)` that no forward names is a call
-/// of `left`, counting it: one ended `signedOut` where it is `rejected`, else one whose app went.
-fn left(left: &mut Lefts, at: usize, (path, code): &(Option<String>, Option<String>)) -> bool {
+/// Whether a call revision of device `at` that no forward names, laid under `mutation` and refusing
+/// `(path, code)`, is a call of `left`, counting it: first an unread call laid under that id, then
+/// one its account's signout ended, then one whose app went, then an unread call whose id is
+/// unknown; only a `rejected` revision takes a `signedOut` end. The credit it took.
+fn left(
+    left: &mut Lefts,
+    at: usize,
+    mutation: &str,
+    (path, code): &(Option<String>, Option<String>),
+) -> Option<Left> {
+    let path = path.as_ref()?;
     let rejected = code.as_deref() == Some("EMBEDDED_REJECTED");
-    path.as_ref().is_some_and(|path| {
-        [Left::SignedOut, Left::Went]
-            .into_iter()
-            .filter(|how| *how == Left::Went || rejected)
-            .any(|how| {
-                left.get_mut(&(at, path.clone(), how))
-                    .is_some_and(|count| count.checked_sub(1).map(|rest| *count = rest).is_some())
-            })
+    [
+        (Left::Unread(Some(mutation.to_owned())), rejected),
+        (Left::SignedOut, rejected),
+        (Left::Went, true),
+        (Left::Unread(None), rejected),
+    ]
+    .into_iter()
+    .find_map(|(how, allowed)| {
+        let count = left
+            .get_mut(&(at, path.clone(), how.clone()))
+            .filter(|_| allowed)?;
+        *count = count.checked_sub(1)?;
+        Some(how)
     })
 }
 
@@ -2174,7 +2191,8 @@ pub(super) struct Rooms {
     /// (docs/spec/storage/outbox.md, Twice), or, made in another account's partition or one its
     /// device has left since, waits laid for that partition's keys or next session
     /// (docs/spec/runtime/kernel.yaml, Loaded; docs/spec/sync/auth/partitions.yaml, Unpushed).
-    orphaned: Vec<(usize, bool, Option<String>)>,
+    /// Last, whether its call was laid naming no account, its token unread.
+    orphaned: Vec<(usize, bool, Option<String>, bool)>,
     /// Where each device's sync thread turned slow ([`Act::Slow`]): the pages made until then.
     slowed: [Option<usize>; DEVICES],
     /// The pages made while a disk that then lost frames held them unsynced: each lost with them
@@ -2868,6 +2886,7 @@ impl Rooms {
             name,
             excuse,
             then,
+            bind,
             unsynced,
             mutation,
             ..
@@ -2939,9 +2958,14 @@ impl Rooms {
             && laid
             && unsynced
         {
-            *self.left.entry((at, name.into(), Left::Went)).or_default() += 1;
+            let how = match bind {
+                Bind::Unread(_) => Left::Unread(mutation.clone()),
+                _ => Left::Went,
+            };
+            *self.left.entry((at, name.into(), how)).or_default() += 1;
             if *space == self.space {
-                self.orphaned.push((at, true, mutation));
+                self.orphaned
+                    .push((at, true, mutation, matches!(bind, Bind::Unread(_))));
             }
         } else if let Then::Reacted { comment: ref id } = then
             && let Some((_, made)) = self.reacted.get_mut(id)
@@ -3193,7 +3217,11 @@ impl Rooms {
             pending.excuse = Excuse::Ended;
             *self
                 .left
-                .entry((at, pending.name.clone(), Left::SignedOut))
+                .entry((
+                    at,
+                    pending.name.clone(),
+                    Left::Unread(pending.mutation.clone()),
+                ))
                 .or_default() += 1;
             if let Then::Visited { page } = &pending.then
                 && let Some(made) = self.visited.get_mut(page)
@@ -6456,6 +6484,7 @@ impl Rooms {
                     call,
                     then,
                     mutation,
+                    bind,
                     ..
                 } in &self.pending
                 {
@@ -6466,7 +6495,12 @@ impl Rooms {
                         && *device == at
                         && *space == self.space
                     {
-                        self.orphaned.push((at, own, mutation.clone()));
+                        self.orphaned.push((
+                            at,
+                            own,
+                            mutation.clone(),
+                            matches!(bind, Bind::Unread(_)),
+                        ));
                     }
                     let (Then::Trash { page } | Then::Restore { page } | Then::Purge { page }) =
                         *then
@@ -6549,9 +6583,18 @@ impl Rooms {
                         _ => behind = true,
                     }
                 }
-                for Unsettled { name, .. } in self.pending.iter().filter(|pending| pending.at == at)
+                for Unsettled {
+                    name,
+                    bind,
+                    mutation,
+                    ..
+                } in self.pending.iter().filter(|pending| pending.at == at)
                 {
-                    *self.left.entry((at, name.clone(), Left::Went)).or_default() += 1;
+                    let how = match bind {
+                        Bind::Unread(_) => Left::Unread(mutation.clone()),
+                        _ => Left::Went,
+                    };
+                    *self.left.entry((at, name.clone(), how)).or_default() += 1;
                 }
                 self.pending.retain(|pending| pending.at != at);
                 self.joining.retain(|(device, ..)| *device != at);
@@ -7048,6 +7091,10 @@ impl Rooms {
     /// mutation id, with that refusal's path and code, each once; and each visit the deployment
     /// refused that no caller heard is one of them (**called**; docs/spec/mutations/revisions.yaml,
     /// Called).
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one pass over each device's list judges every kind of revision it holds"
+    )]
     fn called(&mut self) -> Result<(), String> {
         let refused = self.world.socket.refused()?;
         let pages = self.world.socket.rows("pages")?;
@@ -7078,6 +7125,7 @@ impl Rooms {
                 continue;
             };
             self.unsaved(at, &listed);
+            let signed_out = self.admissions[at].stands() == Stands::SignedOut;
             let (mut kept, mut left) = (BTreeSet::<String>::new(), self.left.clone());
             for revision in match listed.get("page") {
                 Some(Value::Array(revisions)) => revisions.as_slice(),
@@ -7105,7 +7153,32 @@ impl Rooms {
                     )
                 });
                 let held = (text("path"), text("code"));
-                let excused = named.is_none() && self::left(&mut left, at, &held);
+                // A call made under a token the core never read was made as no account, so only
+                // the signed-out partition lists it (docs/spec/mutations/revisions.yaml, Called;
+                // Principle 6).
+                // It keeps its arguments, and no read returns them.
+                let credit = named
+                    .is_none()
+                    .then(|| self::left(&mut left, at, &mutation, &held))
+                    .flatten();
+                let args = revision.get("data").and_then(|data| data.get("args"));
+                let path = &held.0;
+                let unread = match credit {
+                    Some(Left::Unread(_)) if !signed_out => Some(format!(
+                        "device {at} lists in an account's Not saved list call {mutation} ({path:?}) made under a token the core never read"
+                    )),
+                    Some(Left::Unread(_)) if args != Some(&Value::Null) => Some(format!(
+                        "device {at} lists call {mutation} ({path:?}) made under a token the core never read with its arguments"
+                    )),
+                    _ => None,
+                };
+                if let Some(found) = unread {
+                    kept.insert(mutation);
+                    self.failed
+                        .push(("called", format!("{found}\n  its arguments {args:?}")));
+                    continue;
+                }
+                let excused = credit.is_some();
                 if !excused && named.as_ref() != Some(&held) || !kept.insert(mutation.clone()) {
                     self.failed.push((
                         "called",
@@ -8303,21 +8376,26 @@ impl Rooms {
             .count()
             - kept;
         // An orphaned page its device refused is kept as a `rejected` revision of its own call in
-        // its maker's partition, which `rev:unsaved` lists once that account stands again, unless
-        // the app dismissed it (docs/spec/mutations/revisions.yaml, Called;
+        // its maker's partition, which `rev:unsaved` lists once that account stands again, or the
+        // signed-out one where no read named its account, unless the app dismissed it (docs/spec/mutations/revisions.yaml, Called;
         // docs/spec/runtime/kernel.yaml, Gated).
         let mut landing = 0;
         for at in 0..DEVICES {
             let orphans: Vec<_> = self
                 .orphaned
                 .iter()
-                .filter(|(of, own, _)| *of == at && *own && self.own(at))
-                .map(|(.., mutation)| mutation.as_deref())
+                .filter(|(of, own, ..)| *of == at && *own && self.own(at))
+                .map(|(_, _, mutation, unread)| (mutation.as_deref(), *unread))
                 .collect();
             if orphans.is_empty() {
                 continue;
             }
-            let mut refused = BTreeSet::new();
+            let unread: BTreeSet<&str> = orphans
+                .iter()
+                .filter_map(|(mutation, unread)| mutation.filter(|_| *unread))
+                .collect();
+            let stands_signed_out = self.admissions[at].stands() == Stands::SignedOut;
+            let (mut refused, mut shown) = (BTreeSet::new(), Vec::new());
             let mut cursor = Value::Null;
             loop {
                 let opts = object(&[("numItems", Value::Float64(256.0)), ("cursor", cursor)]);
@@ -8331,32 +8409,75 @@ impl Rooms {
                     break;
                 };
                 if let Some(Value::Array(revisions)) = listed.get("page") {
-                    refused.extend(
-                        revisions
-                            .iter()
-                            .filter(|revision| {
-                                rejected(revision).is_some()
-                                    && revision.get("path").and_then(Value::as_str)
-                                        == Some("pages:create")
-                            })
-                            .filter_map(|revision| revision.get("mutationId")?.as_str())
-                            .map(str::to_owned),
-                    );
+                    for revision in revisions.iter().filter(|revision| {
+                        rejected(revision).is_some()
+                            && revision.get("path").and_then(Value::as_str) == Some("pages:create")
+                    }) {
+                        let Some(mutation) = revision.get("mutationId").and_then(Value::as_str)
+                        else {
+                            continue;
+                        };
+                        // docs/spec/mutations/revisions.yaml, Called: a call no read named is listed
+                        // only signed out, and no read returns its arguments.
+                        if !unread.contains(mutation) {
+                            refused.insert(mutation.to_owned());
+                            continue;
+                        }
+                        let args = revision.get("data").and_then(|data| data.get("args"));
+                        if !stands_signed_out {
+                            shown.push((mutation.to_owned(), "in an account's Not saved list"));
+                        } else if args != Some(&Value::Null) {
+                            shown.push((mutation.to_owned(), "with its arguments"));
+                        }
+                    }
                 }
                 match (listed.get("isDone"), listed.get("continueCursor")) {
                     (Some(Value::Boolean(false)), Some(next)) => cursor = next.clone(),
                     _ => break,
                 }
             }
+            // A call made under a token the core never read is kept in the signed-out partition,
+            // which this device's list shows only while it stands there.
+            let core = &self.world.peer(at)?.driven.core;
+            let mut unkept = Vec::new();
+            let mut signed_out =
+                |mutation: &str| match core.called_signed_out(mutation, "pages:create") {
+                    Ok(Some(Value::Null)) => {
+                        unkept.push(mutation.to_owned());
+                        true
+                    }
+                    Ok(Some(_)) => true,
+                    Ok(None) | Err(_) => false,
+                };
             landing += orphans
                 .iter()
-                .filter(|mutation| {
+                .filter(|(mutation, unread)| {
                     mutation.is_none_or(|mutation| {
-                        !refused.contains(mutation)
-                            && !self.dismissed.contains(&(at, mutation.to_owned()))
+                        !(self.dismissed.contains(&(at, mutation.to_owned()))
+                            || if *unread {
+                                signed_out(mutation)
+                            } else {
+                                refused.contains(mutation)
+                            })
                     })
                 })
                 .count();
+            for (mutation, how) in shown {
+                self.failed.push((
+                    "called",
+                    format!(
+                        "device {at} lists page call {mutation} made under a token the core never read {how}"
+                    ),
+                ));
+            }
+            for mutation in unkept {
+                self.failed.push((
+                    "kept",
+                    format!(
+                        "device {at} keeps the revision of page call {mutation} made under a token the core never read without its arguments"
+                    ),
+                ));
+            }
         }
         if held + parted.len() < made {
             self.failed.push((

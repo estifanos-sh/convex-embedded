@@ -415,6 +415,24 @@ impl Txn<'_> {
             .is_some())
     }
 
+    /// docs/spec/mutations/revisions.yaml, Called
+    #[cfg(feature = "counters")]
+    pub(super) fn rev_called_args(
+        &self,
+        mutation_id: &str,
+        path: &str,
+    ) -> Result<Option<value::Value>, StorageError> {
+        let id = self.rev_local_id(&super::snapshot::called_rev_id(mutation_id, path))?;
+        Ok(self
+            .doc_before(REVISIONS, &id)?
+            .map(|row| match row.get("data") {
+                Some(value::Value::Object(data)) => {
+                    data.get("args").cloned().unwrap_or(value::Value::Null)
+                }
+                _ => value::Value::Null,
+            }))
+    }
+
     fn rev_local_id(&self, rev_id: &str) -> Result<String, StorageError> {
         let runtime = self.store().runtime(REVISIONS)?;
         let scan = super::documents::doc_scan(

@@ -640,6 +640,89 @@ fn accounted(pack: &str, program: &str, dir: &Path, total: u32) -> Result<u64, S
     ran
 }
 
+/// Bob's device makes `notes:flag` as a provider whose token its host never answers, retires
+/// that provider so the call ends `signedOut`, and signs out. The faults: the signed-out Not saved
+/// list shows no revision of the call with its path, code and failure and `data.args` null, or the
+/// store keeps the revision without its arguments (docs/spec/mutations/revisions.yaml, Called).
+fn unread(pack: &str, program: &str, dir: &Path) -> Result<Vec<String>, String> {
+    let mut world = booted(pack, program, dir)?;
+    let ran = (|| -> Result<Vec<String>, String> {
+        let flag = "notes:flag";
+        let call = gated(
+            &mut world,
+            (1, Tab::Unsigned),
+            flag,
+            &object(&[("run", text(RUN))]),
+        )?;
+        let peer = world.peers.get_mut(1).ok_or("no bob")?;
+        let provider = peer.unsigned.ok_or("no unsigned provider")?;
+        let durable = peer
+            .driven
+            .core
+            .durable_of(call)
+            .ok_or("the call was laid under no durable id")?
+            .to_owned();
+        peer.driven.drive(vec![CoreInput::Retire { provider }])?;
+        world.settle()?;
+        for source in [false, true] {
+            let peer = world.peers.get_mut(1).ok_or("no bob")?;
+            peer.token = String::new();
+            let auth = peer.driven.next_call();
+            peer.driven.drive(vec![CoreInput::Auth {
+                call: auth,
+                provider: peer.provider,
+                source,
+                fresh: true,
+            }])?;
+            world.settle()?;
+        }
+        let called = world.call(1, CallKind::Query, "vaults:called", &object(&[]))?;
+        let listed = called
+            .get("page")
+            .and_then(Value::as_array)
+            .and_then(|page| {
+                page.iter().find(|revision| {
+                    revision.get("mutationId").and_then(Value::as_str) == Some(durable.as_str())
+                })
+            });
+        let mut faults = Vec::new();
+        match listed {
+            None => faults.push(format!(
+                "the signed-out list shows no revision of {durable}"
+            )),
+            Some(revision) => {
+                let data = revision.get("data");
+                let field = |name: &str| data.and_then(|data| data.get(name));
+                if revision.get("path").and_then(Value::as_str) != Some(flag)
+                    || revision.get("code").and_then(Value::as_str) != Some("EMBEDDED_REJECTED")
+                    || !matches!(field("failure"), Some(Value::Object(_)))
+                {
+                    faults.push(format!(
+                        "its revision shows no path, code or failure: {revision:?}"
+                    ));
+                }
+                if field("args") != Some(&Value::Null) {
+                    faults.push(format!("its revision shows args {:?}", field("args")));
+                }
+            }
+        }
+        let stored = world
+            .peers
+            .get(1)
+            .ok_or("no bob")?
+            .driven
+            .core
+            .called_signed_out(&durable, flag)
+            .map_err(|error| error.to_string())?;
+        if matches!(stored, None | Some(Value::Null)) {
+            faults.push(format!("the store keeps {stored:?} of its arguments"));
+        }
+        Ok(faults)
+    })();
+    world.socket.close();
+    ran
+}
+
 pub(in super::super) fn run(args: &[String]) -> ExitCode {
     let (Some(pack), Some(program)) = (args.first(), args.get(1)) else {
         eprintln!("usage: bench-core scale parked <pack> <socket> [dir]");
@@ -674,6 +757,27 @@ pub(in super::super) fn run(args: &[String]) -> ExitCode {
         })
     });
     let replaced = swapped(pack, program, &dir.join("replaced"));
+    let at = dir.join("unread");
+    let listed = std::fs::create_dir_all(&dir)
+        .and_then(|()| std::fs::create_dir(&at))
+        .map_or_else(
+            |error| vec![format!("{}: {error}", at.display())],
+            |()| {
+                let listed = unread(pack, program, &at).unwrap_or_else(|error| vec![error]);
+                std::fs::remove_dir_all(&at).ok();
+                listed
+            },
+        );
+    for fault in &listed {
+        eprintln!("parked: unread: {fault}");
+    }
+    let listed = bench_trace::exact(
+        "",
+        "unread refusal listed signed out",
+        "faults",
+        listed.len() as u64,
+        0,
+    );
     let shown = |pushed: &Pushed| serde_json::json!({ "order": pushed.order, "ids": pushed.ids, "rejected": pushed.rejected, "answered": pushed.answered, "plain": pushed.plain });
     println!(
         "parked {}",
@@ -704,7 +808,7 @@ pub(in super::super) fn run(args: &[String]) -> ExitCode {
         ),
         _ => false,
     };
-    if passes.into_iter().all(|pass| pass) && accounted {
+    if passes.into_iter().all(|pass| pass) && accounted && listed {
         ExitCode::SUCCESS
     } else {
         ExitCode::FAILURE

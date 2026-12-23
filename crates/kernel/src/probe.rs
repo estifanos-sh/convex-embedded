@@ -246,6 +246,18 @@ impl Core {
         self.store.fields().rendered()
     }
 
+    /// docs/spec/mutations/revisions.yaml, Called
+    #[cfg(feature = "counters")]
+    pub fn called_signed_out(
+        &self,
+        mutation_id: &str,
+        path: &str,
+    ) -> Result<Option<value::Value>, storage::StorageError> {
+        self.store
+            .maintenance()
+            .called_in(self.identity.signed_out(), mutation_id, path)
+    }
+
     /// docs/spec/storage/outbox.md, Parked, Forwarded
     #[cfg(feature = "counters")]
     #[must_use]
