@@ -5,13 +5,13 @@
 
 use seal::layout::{Anchor, Entry, Kind, Member, Name, Op, Wrap};
 use seal::{Device, Entropy, SealError};
-use storage::{KeyringEntry, KeyringWrap, KeyringsHeld};
+use storage::{EmbeddedStore, KeyringEntry, KeyringJoin, KeyringWrap, KeyringsHeld};
 use value::{Digest, Hex, Value};
 
 use super::attacks::{Vault, vault};
 use super::needed;
 use super::woken::logged;
-use super::{Account, Deployment, TABLE, audience, encoded, fail};
+use super::{Account, Deployment, TABLE, audience, blank, encoded, fail};
 use kernel::Sealing;
 
 /// An audience's members at `n` and `10n`.
@@ -536,9 +536,161 @@ fn leaned(told: Told, n: u64) -> Result<u64, String> {
     Ok((device.leaned() - before) / n.max(1))
 }
 
+/// The token a filed join of [`joined`] names.
+const TOKEN: &str = "join";
+
+/// The deployment's answer to the escrow of [`TOKEN`]: the invite of the audience of `row`, whose
+/// root is `root`.
+fn escrow(root: Digest, row: &str) -> remote::KeyringAnswer {
+    let mut escrow = value::Object::with_capacity(5);
+    escrow.insert("root", Value::String(Hex::encode(&root)));
+    escrow.insert("invite", Value::String(Hex::encode(&[9; 32])));
+    escrow.insert("table", Value::String(TABLE.to_owned()));
+    escrow.insert("row", Value::String(row.to_owned()));
+    escrow.insert("admitted", Value::Boolean(false));
+    remote::KeyringAnswer::Read {
+        key: format!("escrow:{TOKEN}"),
+        result: Ok(Value::Object(escrow)),
+    }
+}
+
+/// What the deployment tells a device of its join.
+#[derive(Clone, Copy)]
+enum Heard<'a> {
+    /// The join's escrow names this root, for this row.
+    Escrow(Digest, &'a str),
+    /// This row's ring is rooted here.
+    Ring(&'a str, Digest),
+    /// The escrow is refused, so the next turn forgets the join (docs/spec/sync/keys.yaml, Join).
+    Refused,
+}
+
+/// How many sources ask the entries of the root `at` by its join's token and how many without it
+/// once the device heard each of `heard` in turn, and whether every read it then handed is one its
+/// source asks (docs/spec/sync/sealer.yaml, Asked; docs/spec/sync/keys.yaml, Invited).
+fn joined(
+    store: &EmbeddedStore,
+    heard: &[Heard<'_>],
+    at: Digest,
+) -> Result<((usize, usize), bool), String> {
+    let mut entropy = Entropy::new([109; 32]);
+    let owner = Account::new(&mut entropy, "owner").map_err(fail)?;
+    let mut held = KeyringsHeld::default();
+    owner.held(&mut entropy, true, &mut held).map_err(fail)?;
+    let invitation = seal::Invitation::fresh(&mut entropy);
+    held.joins.push(KeyringJoin {
+        token: TOKEN.to_owned(),
+        text: invitation.text(&owner.root().map_err(fail)?),
+        filed: true,
+    });
+    let mut device = Sealing::load(&owner.seed, "owner", held)?;
+    for each in heard {
+        let answer = match *each {
+            Heard::Escrow(root, row) => escrow(root, row),
+            Heard::Ring(row, root) => {
+                let mut ring = value::Object::with_capacity(1);
+                let roots = vec![Value::String(Hex::encode(&root))];
+                ring.insert("roots", Value::Array(roots));
+                remote::KeyringAnswer::Read {
+                    key: format!("ring:{TABLE}:{row}"),
+                    result: Ok(Value::Object(ring)),
+                }
+            }
+            Heard::Refused => remote::KeyringAnswer::Read {
+                key: format!("escrow:{TOKEN}"),
+                result: Err(remote::KeyringRefusal::plain("refused".to_owned())),
+            },
+        };
+        device.answer(vec![answer]);
+        if matches!(each, Heard::Refused) {
+            device.turn(store)?;
+        }
+        device.reads();
+    }
+    Ok((device.joining(&at, TOKEN), device.handed_whole()))
+}
+
+/// Whether a join whose escrow names another root than it did, or that ends, leaves no read as it
+/// stood: every row's audience holding a root reads it by the token of the join whose escrow names
+/// it, and by none once the escrow names another or the join ends.
+fn rejoined(lines: &mut Vec<String>) -> Result<bool, String> {
+    let dir = std::env::temp_dir().join("device-harness");
+    let store = blank(&dir, "scale-sealer-rejoined").map_err(|error| error.to_string())?;
+    let (first, second, third) = (row(1), row(2), row(3));
+    let (one, two) = ([1; 32], [2; 32]);
+    let moved = [
+        Heard::Escrow(one, &first),
+        Heard::Escrow(two, &second),
+        Heard::Escrow(one, &second),
+        Heard::Refused,
+    ];
+    let shared = [
+        Heard::Escrow(one, &first),
+        Heard::Escrow(two, &second),
+        Heard::Escrow(one, &third),
+        Heard::Refused,
+    ];
+    let refiled = [
+        Heard::Escrow(two, &second),
+        Heard::Escrow(one, &first),
+        Heard::Ring(&second, one),
+        Heard::Refused,
+    ];
+    let mut held = true;
+    for (case, heard, expected) in [
+        ("its root's reads name its token", &moved[..1], 1),
+        ("a root it left is read by it no more", &moved[..2], 0),
+        (
+            "a root another row's audience holds is read by it",
+            &moved[..3],
+            1,
+        ),
+        (
+            "a root another row's audience holds is read by it no more once it ends",
+            &moved[..],
+            0,
+        ),
+        (
+            "a root its row and another's hold is read by it for both",
+            &shared[..3],
+            2,
+        ),
+        (
+            "a root its row and another's hold is read by it for neither once it ends",
+            &shared[..],
+            0,
+        ),
+        (
+            "its root, filed since under another row too, is read by it for both",
+            &refiled[..3],
+            2,
+        ),
+        (
+            "its root, filed since under another row too, is read by it for neither once it ends",
+            &refiled[..],
+            0,
+        ),
+    ] {
+        let ((named, bare), whole) = joined(&store, heard, one)?;
+        let holds = whole && named == expected && (expected == 0 || bare == 0);
+        lines.push(super::super::gate(
+            format!("sealer: a join's escrow answered, {case}"),
+            "handed",
+            "sources asking by its token",
+            (1, 1),
+            (named as u64, named as u64),
+            &format!("= {expected}"),
+            holds,
+        ));
+        held &= holds;
+    }
+    Ok(held)
+}
+
 pub(super) fn run(lines: &mut Vec<String>) -> Result<bool, String> {
     let handing = handed(lines)?;
-    Ok(visited(lines)? && handing)
+    let rejoining = rejoined(lines)?;
+    Ok(visited(lines)? && handing && rejoining)
 }
 
 /// Whether each room whose trust moves is handed again.

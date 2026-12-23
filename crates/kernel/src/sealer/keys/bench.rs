@@ -918,6 +918,28 @@ impl Bench {
             .collect()
     }
 
+    /// docs/spec/sync/sealer.yaml, Asked
+    pub fn handed_whole(&mut self) -> bool {
+        self.reads();
+        let mut handed = self.asked.clone();
+        handed.retain(|_, reads| !reads.is_empty());
+        self.keys.unhanded();
+        self.reads();
+        self.asked.retain(|_, reads| !reads.is_empty());
+        handed == self.asked
+    }
+
+    /// docs/spec/sync/sealer.yaml, Asked; docs/spec/sync/keys.yaml, Invited
+    pub fn joining(&mut self, root: &Digest, token: &str) -> (usize, usize) {
+        self.reads();
+        let key = format!("entries:{}", Hex::encode(root));
+        let token = Value::String(token.to_owned());
+        let asked = self.asked.values().filter_map(|reads| reads.get(&key));
+        let (named, bare): (Vec<_>, Vec<_>) =
+            asked.partition(|read| read.args.get("token") == Some(&token));
+        (named.len(), bare.len())
+    }
+
     /// docs/spec/sync/sealer.yaml, Counted
     pub fn answer(&mut self, answers: Vec<remote::KeyringAnswer>) -> bool {
         let mut answered = Vec::with_capacity(answers.len());
