@@ -187,11 +187,15 @@ Sender:
     forged for good (`forged_final`). One naming a generation the held log lacks is a wait on that
     log, since a `Key` ordered after the device's last read is no forgery: online it loads until a
     read of the log asked after the value was met answers, offline it is Unkeyed at once, and where
-    that read answers without the generation it is forged, as far as the deployment last answered. That
+    that read answers without the generation it is forged, as far as the deployment last answered.
+    That read asks the log's entries past the head the device holds, one in flight a log whatever
+    generations its values name, only online and while a value waits on it: a value met while one is
+    in flight waits for the next, which its answer asks, so a value waits on two answers at most and a
+    member naming many generations costs a reader one read at a time (`stale_waits`, `queued_ends`). That
     forgery ends with the landing of a log that holds the generation, by the deployment or a link, and
     with nothing else: the landing runs each watch that answered it again, once, so a device that read
     before the `Key` and one that read after end alike, though an honest device seals under no
-    generation not yet ordered (`stale_waits`, `forged_stands`, `watched_current`,
+    generation not yet ordered (`forged_stands`, `watched_current`,
     `retried_bounded`, `races`). A record whose signer the held logs do not yet cover is a wait on
     the log whose later entry could still admit it, never a forgery, since a member's device can
     sign and deliver a value by a link before a reader holds the entry adding it: online it loads
