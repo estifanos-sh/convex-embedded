@@ -512,8 +512,15 @@ export class Run {
     } catch (error) {
       return Promise.reject(error);
     }
-    this.#joined = true;
-    return this.#start(async () => await this.#call(reference, args, handed, entropy, key));
+    return this.capture.turn.queue(async () => {
+      this.#refuse();
+      const size = DocumentSize.value([args]);
+      if (size > LIMITS.functionArgumentBytes)
+        throw inadmissible("limitExceeded", Limit.arguments(getFunctionName(reference), size));
+      this.#joined = true;
+      await this.capture.flush();
+      return await this.#call(reference, args, handed, entropy, key);
+    }, false);
   }
 
   /** {@link Framed} */
@@ -536,8 +543,8 @@ export class Run {
     entropy: number | undefined,
     key: string | undefined,
   ): Promise<unknown> {
-    await this.#seat();
     const name = getFunctionName(reference);
+    await this.#seat();
     const transport = new Transport(name).reference<"mutation">();
     const metrics = await this.#guard(transport);
     const standing = Meter.more(this.#standing, Run.#read(this.#owing()));

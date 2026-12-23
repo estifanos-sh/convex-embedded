@@ -24,8 +24,10 @@ Seated:
     also carries how far its caller has counted and, for a device's record, its counter, clock and
     seed and the files and revision checkpoints its frame made (Framed), the deployment never
     holding a write it denied; its answer names the rows, schedules, upload URLs and checkpoints it
-    and its own calls wrote. An argument or answer past a function's bytes refuses the record
-    `EMBEDDED_INADMISSIBLE` `limitExceeded`, as Convex refuses it. A run whose transaction refuses
+    and its own calls wrote. A call past a function's bytes by its own arguments is
+    refused to its caller, as Convex refuses it; one past them with what it carries, or an answer
+    past them, refuses the record, each `EMBEDDED_INADMISSIBLE` `limitExceeded`
+    (runtime/limits/transactions.yaml, Carried). A run whose transaction refuses
     to seat a value it wrote starts no later nested call and answers nothing: each fails as the seat
     did.
   from: [Staged, principles.Convex, principles.Cost, principles.NoLoss]
