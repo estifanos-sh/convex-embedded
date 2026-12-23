@@ -30,6 +30,8 @@ if (kind === "listed") {
   process.exitCode = (await Growth.handed(say)).failed === 0 ? 0 : 1;
 } else if (kind === "refiled") {
   process.exitCode = (await Growth.refiled(say)).failed === 0 ? 0 : 1;
+} else if (kind === "asked") {
+  process.exitCode = (await Growth.asked(say)).failed === 0 ? 0 : 1;
 } else if (kind === "receipted") {
   process.exitCode = (await Growth.receipted(found, say)).failed === 0 ? 0 : 1;
 } else if (kind === "stamped") {
