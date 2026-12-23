@@ -7309,5 +7309,12 @@
     ],
     "owner": "reopen-unread (T-01a291c9-fad6-7731-b26b-fd0bb6953449)",
     "cause": "each call laid while its sign-in was read keeps its entry by durable id, so all three bind at the read after the reopen in place (docs/spec/runtime/kernel.yaml, Gated; docs/spec/storage/end.md, Reopen)"
+  },
+  {
+    "side": "scale",
+    "harness": "core rooms down",
+    "gate": "rooms: a page's creation and update visit only the rooms with work due",
+    "owner": "homes (T-01a29998-b77a-7530-a9e1-783a41e62e75)",
+    "cause": "each turn visits every held room whether or not it has work: Rooms::drive polls every room's links for input (crates/kernel/src/rooms/mod.rs, drive), the drain releases every room's effects and withdraw drafts every room to look for departures (crates/kernel/src/rooms/placed.rs, drain, withdraw), and the keyrings step takes every room's asks (keyrings), so a page's creation and update visit 2,496 rooms at 30 and 23,556 at 300 (principles.Cost)"
   }
 ]

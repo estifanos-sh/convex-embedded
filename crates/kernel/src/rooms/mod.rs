@@ -30,7 +30,7 @@ pub(crate) use self::account::Approval;
 #[cfg(feature = "counters")]
 pub use self::bench::Bench;
 #[cfg(feature = "counters")]
-pub use self::placed::LANDED;
+pub use self::placed::{LANDED, VISITED};
 #[cfg(feature = "counters")]
 pub use self::report::REPORTS;
 
@@ -312,6 +312,8 @@ impl Rooms {
 
     pub(crate) fn drive(&mut self, store: &EmbeddedStore, broken: &mut Broken) {
         for room in self.held.values_mut() {
+            #[cfg(feature = "counters")]
+            VISITED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             let pending: Vec<_> = room.stream.pending().collect();
             for link in pending {
                 self.reported = None;

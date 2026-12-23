@@ -9,6 +9,10 @@ use super::{
 #[cfg(feature = "counters")]
 pub static LANDED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
+/// docs/spec/runtime/dispatch.yaml, Harness; docs/spec/sync/peers.yaml, Room
+#[cfg(feature = "counters")]
+pub static VISITED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
 impl Rooms {
     /// docs/spec/sync/peers.yaml, Ranked, Superseded
     pub(crate) fn committed(
@@ -194,6 +198,8 @@ impl Rooms {
                 once(|table: &str, id: value::RowId<'_>| Ok(event.resolve(table, id)?.filed()));
             let mut moved = Moved::default();
             for (_, stream) in streams {
+                #[cfg(feature = "counters")]
+                VISITED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                 let rule = stream.rule();
                 let mut lands: Vec<(&str, &str, &[remote::link::room::Unit])> = Vec::new();
                 for (table, row, units, value) in &images {
@@ -420,6 +426,8 @@ impl Rooms {
         let withdrawn = self.withdraw(store)?;
         self.unshown.join(withdrawn);
         for room in self.held.values_mut() {
+            #[cfg(feature = "counters")]
+            VISITED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             let dials = Self::release(
                 store,
                 &mut room.stream,
@@ -488,6 +496,8 @@ impl Rooms {
     ) -> Result<(bool, Moved), StorageError> {
         let mut brought = Vec::new();
         for (audience, room) in &mut self.held {
+            #[cfg(feature = "counters")]
+            VISITED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             let (tips, records) = room.stream.asked();
             self.unanswered.tips.extend(
                 tips.into_iter()
@@ -540,6 +550,8 @@ impl Rooms {
             let mut lost: Vec<[u8; 32]> = Vec::new();
             let mut moved = Moved::default();
             for (_, stream) in streams.iter_mut() {
+                #[cfg(feature = "counters")]
+                VISITED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                 let (found, shown) = stream.lost_in(event)?;
                 lost.extend(found);
                 moved.join(shown);

@@ -29,7 +29,9 @@
 //! jobs, an offline edit of a fresh page of each space and its removal settle in at most one round
 //! for each distinct expiry of the finished jobs her store holds: a finished job's expiry is a wake
 //! of its own (docs/spec/mutations/scheduler.yaml, Retention), an offline device steps its clock to
-//! each wake its core asks, and a wake expires every job due by then.
+//! each wake its core asks, and a wake expires every job due by then. And the rooms a fresh page's
+//! creation and update visit stay flat as her rooms grow tenfold: a turn walks only the rooms with
+//! work due (docs/spec/sync/peers.yaml, Room; principles.Cost).
 
 use std::cell::RefCell;
 use std::collections::BTreeSet;
@@ -268,6 +270,8 @@ fn downed(pack: &str, program: &str, dir: &Path, rooms: u64) -> Result<Downed, S
 struct Landings {
     /// The rooms one more space's landing visits, and those her deletes' landings visit.
     visited: (u64, u64),
+    /// The rooms the round trips of a fresh page's creation and update visit.
+    roomed: u64,
     /// Her offline edits and removals.
     removed: Removed,
 }
@@ -330,6 +334,7 @@ fn landings(pack: &str, program: &str, dir: &Path, rooms: u64) -> Result<Landing
     )?;
     world.settle()?;
     let visited = kernel::LANDED.load(std::sync::atomic::Ordering::Relaxed) - visited;
+    let roomed = updated(&mut world, spaces.first().cloned().ok_or("no space")?)?;
     world.network(0, false)?;
     world.network(0, true)?;
     world.settle()?;
@@ -365,8 +370,35 @@ fn landings(pack: &str, program: &str, dir: &Path, rooms: u64) -> Result<Landing
     let deleted = kernel::LANDED.load(std::sync::atomic::Ordering::Relaxed) - deleted;
     Ok(Landings {
         visited: (visited, deleted),
+        roomed,
         removed: removed(&mut world, &spaces)?,
     })
+}
+
+/// [`Landings::roomed`]: Alice creates a page in `space` and updates it, both round trips settled
+/// (docs/spec/sync/peers.yaml, Room).
+fn updated(world: &mut World, space: Value) -> Result<u64, String> {
+    let visited = kernel::VISITED.load(std::sync::atomic::Ordering::Relaxed);
+    let page = world.call(
+        0,
+        CallKind::Mutation,
+        "pages:create",
+        &object(&[
+            ("space", space),
+            ("parent", Value::Null),
+            ("after", Value::Null),
+            ("title", Value::String(String::new())),
+        ]),
+    )?;
+    world.settle()?;
+    world.call(
+        0,
+        CallKind::Mutation,
+        "pages:update",
+        &object(&[("id", page), ("icon", Value::String("z".to_owned()))]),
+    )?;
+    world.settle()?;
+    Ok(kernel::VISITED.load(std::sync::atomic::Ordering::Relaxed) - visited)
 }
 
 /// Alice edits a fresh page of each of `spaces` and removes every space offline, then returns:
@@ -559,6 +591,14 @@ fn landed(pack: &str, program: &str, dir: &Path) -> Result<bool, String> {
         LANDED,
         small.visited.1,
         large.visited.1,
+    );
+    pass &= bench_trace::flat(
+        "P7",
+        "rooms: a page's creation and update visit only the rooms with work due",
+        "rooms one page's creation and update round trips visit",
+        LANDED,
+        small.roomed,
+        large.roomed,
     );
     let count = |n: usize| u64::try_from(n).unwrap_or(u64::MAX);
     for removed in [&small.removed, &large.removed] {
