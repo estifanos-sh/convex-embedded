@@ -657,3 +657,83 @@ export const nears = replicated.mutation({
     return await ctx.db.insert("parents", { run: "neared", n, status: "ran" });
   },
 });
+
+/** How many of `count` reads were made before one was refused, each of an index range of its own. */
+const made = async (count: number, read: (n: number) => Promise<unknown>): Promise<number> => {
+  let n = 0;
+  try {
+    for (; n < count; n++) await read(n);
+  } catch {
+    return n;
+  }
+  return n;
+};
+type Ranges = { key: string; count: number };
+const ranges = { key: v.string(), count: v.number() };
+const rangesMutation = makeFunctionReference<
+  "mutation",
+  Ranges & { next?: "insert" | "call" },
+  number
+>("nests:ranged");
+const rangesQuery = makeFunctionReference<"query", Ranges, number>("nests:rangedQuery");
+
+/**
+ * The nested calls of `handed`: `count` index ranges read, and how many were; the
+ * mutation's `next` then inserts a row with a text or makes a nested call that reads nothing, and
+ * plain Convex counts no range for either.
+ */
+export const ranged = replicated.internalMutation({
+  args: { ...ranges, next: v.optional(v.union(v.literal("insert"), v.literal("call"))) },
+  handler: async (ctx, { key, count, next }): Promise<number> => {
+    const answered = await made(count, (n) =>
+      ctx.db
+        .query("nests")
+        .withIndex("by_run", (q) => q.eq("run", key).eq("n", n))
+        .first(),
+    );
+    if (next === "insert") await ctx.db.insert("nests", { run: "handed", n: count, body: "a" });
+    if (next === "call") await ctx.runMutation(rangesMutation, { key, count: 0 });
+    return answered;
+  },
+});
+export const rangedQuery = replicated.query({
+  args: ranges,
+  handler: async (ctx, { key, count }) =>
+    await made(count, (n) =>
+      ctx.db
+        .query("nests")
+        .withIndex("by_run", (q) => q.eq("run", key).eq("n", n))
+        .first(),
+    ),
+});
+
+/**
+ * `before` index ranges read, then a nested call handed 20 that asks for `count`, the first
+ * `before` of them those its caller read where `again`; a row says how many it made, or -1 where it
+ * was refused.
+ */
+export const handed = replicated.mutation({
+  args: {
+    n: v.number(),
+    query: v.boolean(),
+    before: v.number(),
+    again: v.boolean(),
+    count: v.number(),
+    next: v.optional(v.union(v.literal("insert"), v.literal("call"))),
+  },
+  handler: async (ctx, { n, query, before, again, count, next }) => {
+    for (let at = 0; at < before; at++)
+      await ctx.db
+        .query("nests")
+        .withIndex("by_run", (q) => q.eq("run", "caller").eq("n", at))
+        .first();
+    const args = { key: again ? "caller" : "called", count };
+    const options = { transactionLimits: { databaseQueries: 20 } };
+    const call = query
+      ? ctx.runQuery(rangesQuery, args, options)
+      : ctx.runMutation(rangesMutation, next === undefined ? args : { ...args, next }, options);
+    const ranges = await call.catch(() => -1);
+    await ctx.db.insert("parents", { run: "handed", n, status: `${ranges}` });
+    return ranges;
+  },
+});

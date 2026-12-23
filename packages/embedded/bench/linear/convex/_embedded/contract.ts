@@ -229,6 +229,7 @@ const entries = {
     fifo: { kind: "mutation", placement: "replicated", visibility: "public" },
     floating: { kind: "mutation", placement: "replicated", visibility: "public" },
     get: { kind: "query", placement: "replicated", visibility: "public" },
+    handed: { kind: "mutation", placement: "replicated", visibility: "public" },
     heavy: { kind: "mutation", placement: "replicated", visibility: "internal" },
     keeps: { kind: "mutation", placement: "replicated", visibility: "public" },
     kept: { kind: "mutation", placement: "replicated", visibility: "internal" },
@@ -244,6 +245,8 @@ const entries = {
     peek: { kind: "mutation", placement: "replicated", visibility: "public" },
     pending: { kind: "mutation", placement: "replicated", visibility: "public" },
     poisoned: { kind: "mutation", placement: "replicated", visibility: "public" },
+    ranged: { kind: "mutation", placement: "replicated", visibility: "internal" },
+    rangedQuery: { kind: "query", placement: "replicated", visibility: "public" },
     refuse: { kind: "mutation", placement: "replicated", visibility: "internal" },
     rolls: { kind: "mutation", placement: "replicated", visibility: "public" },
     saves: { kind: "mutation", placement: "replicated", visibility: "public" },
@@ -695,7 +698,7 @@ const entries = {
 
 export const embeddedManifest = /* @__PURE__ */ stampManifest(entries, analysis, contexts);
 
-export const moduleGraphHash = "de9b3438bd8b01fa5a19116a21006f95ddd3a41d588aaefd46696fcd246f94bc";
+export const moduleGraphHash = "c6c0157bfcb7720210b4dc2ea496114877fd71266e78e18e79239bbe7b51fa83";
 
 export const schemaHash = "3b2a4f2126acbc3a041f786ba1af4f5362c1cf0a4e9989a391e0f60b50b5d02a";
 

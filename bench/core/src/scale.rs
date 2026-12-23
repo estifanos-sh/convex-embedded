@@ -14,6 +14,8 @@
 //!   (`sized.rs`).
 //! - `foreseen <pack> <socket> [dir]`: records whose reads near Convex's limit of bytes read, each
 //!   that a device accepted run by the deployment (`foreseen.rs`).
+//! - `handed <pack> <socket> [dir]`: a nested call handed index ranges makes as many as plain
+//!   Convex lets it, on a device and on the deployment (`handed.rs`).
 //! - `exhausted <pack> [dir]`: a mutation whose handler holds past Convex's function memory limit
 //!   answers `limitExceeded` with Convex's text and writes nothing (`exhausted.rs`).
 //! - `downed <notes pack> <socket> [dir]`: what one link-down and a room's creation cost a device
@@ -62,6 +64,7 @@ mod device;
 pub(crate) mod edited;
 mod exhausted;
 mod foreseen;
+mod handed;
 mod heavy;
 mod host;
 mod keysload;
@@ -227,6 +230,7 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
         Some("answered") => answered::run(&args[1..]),
         Some("searched") => searched::run(&args[1..]),
         Some("foreseen") => foreseen::run(&args[1..]),
+        Some("handed") => handed::run(&args[1..]),
         Some("sized") => sized::run(&args[1..]),
         Some("watched") => watched::run(&args[1..]),
         Some("withheld") => withheld::run(&args[1..]),
@@ -235,7 +239,7 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
         Some("host") => host::run(),
         _ => {
             eprintln!(
-                "usage: bench-core scale sealer | layouts | rejoins | auth | sign | keystrokes | bounded | inserts | exhausted | grown | spaced | downed | devices | reserved | known | created | followed | scrolled | oracle | answers | left | parked | keyed | lost | stored | laid | closed | dormant | reopened | audiences | borne | looked | recovered | restored | pushed | queried | answered | searched | sized | foreseen | watched | withheld | revised | tick | host"
+                "usage: bench-core scale sealer | layouts | rejoins | auth | sign | keystrokes | bounded | inserts | exhausted | grown | spaced | downed | devices | reserved | known | created | followed | scrolled | oracle | answers | left | parked | keyed | lost | stored | laid | closed | dormant | reopened | audiences | borne | looked | recovered | restored | pushed | queried | answered | searched | sized | foreseen | handed | watched | withheld | revised | tick | host"
             );
             ExitCode::FAILURE
         }

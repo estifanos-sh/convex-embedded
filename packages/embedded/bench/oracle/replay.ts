@@ -3260,8 +3260,7 @@ export class Replay {
   }
 
   /** docs/spec/runtime/limits/transactions.yaml, Guarded: a call that caught a write past the one it
-   * was handed starts another, which writes nothing, as plain Convex starts it, and answers nothing
-   * itself. */
+   * was handed starts another, which writes nothing, and answers, as plain Convex's does. */
   async overspent(): Promise<Failure[]> {
     return await this.#judged(async () => {
       const idle = `${Transport.MODULE}/notes:idle`;
@@ -3270,10 +3269,10 @@ export class Replay {
         await this.#registry.mutation("notes:overspent", { key: this.#key() }),
       );
       const ran = (this.#registry.called.get(idle) ?? 0) - before;
-      if (ran !== 1 || answered !== false)
+      if (ran !== 1 || answered !== true)
         this.#red(
           "refused",
-          `a call past a caught write its limit refused started idle ${ran} time(s) and ${answered === true ? "answered" : "threw"}, where plain Convex starts it once and the call throws`,
+          `a call past a caught write its limit refused started idle ${ran} time(s) and ${answered === true ? "answered" : "threw"}, where plain Convex starts it once and the call answers`,
         );
     });
   }
