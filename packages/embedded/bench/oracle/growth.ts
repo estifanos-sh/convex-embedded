@@ -48,6 +48,8 @@ import type { Receipt } from "../../src/component/sequenced/answers";
 import { Retirement } from "../../src/component/retirement";
 import { write as asksWrite } from "../../src/component/asks";
 import { Room } from "../../src/component/room";
+import { Header } from "../../src/sequence/room/header";
+import { Writer as Owner } from "../../src/sequence/writer";
 import { Cells } from "../../src/lib/cells";
 import { Meter as Budget } from "../../src/component/meter";
 import { ConvexStore } from "../../src/component/chunked/store";
@@ -1244,6 +1246,67 @@ export class Growth {
    * its writer passed have stood and gone, reads that cell's passed rows and no other cell's, and
    * stands the one passed row it touches while another writer's stay; a row the record inserted
    * reads none. */
+  /** docs/spec/sync/peers.yaml, Ranked: a record's room frame, sent twice in its push, is held
+   * once, and admitting it reads no room record of the deployment's, for no earlier call admitted
+   * that record's counter. */
+  static async framed(this: void, print: (line: string) => void): Promise<{ failed: number }> {
+    const pair = await crypto.subtle.generateKey("Ed25519", true, ["sign", "verify"]);
+    if (!("privateKey" in pair)) throw new TypeError("Ed25519 made no pair");
+    const key = new Uint8Array(await crypto.subtle.exportKey("raw", pair.publicKey));
+    const commit = new Uint8Array(32).fill(7);
+    const writer = Owner.keyed(key, commit).bytes;
+    const room = "notes";
+    const log = new Uint8Array(32).fill(3);
+    const era = { successions: 0, removals: 0 };
+    const author = { account: 1, device: 1 };
+    const header = new Header(
+      author,
+      1,
+      0,
+      log,
+      era,
+      new Uint8Array(32),
+      writer,
+      commit,
+      1n,
+      new Uint8Array(32),
+      true,
+      [],
+      [],
+      new Uint8Array(32),
+    ).encode();
+    const digest = Room.digest(room, header);
+    const signature = await crypto.subtle.sign("Ed25519", pair.privateKey, digest.slice());
+    const frame = { room, header: header.slice().buffer, signature };
+    const store = new Versions();
+    const ranges = store.tabled.ranged.roomRecords ?? 0;
+    const admitted = await store.write(async (ctx) => {
+      const rooms: Room = Reflect.construct(Room, [ctx]);
+      const verified = await rooms.admit(
+        { writer: Hex.encode(writer), counter: 1 },
+        [frame, frame],
+        {
+          room,
+          anchor: 0,
+          log: Hex.encode(log),
+          ...author,
+          key: key.slice().buffer,
+          era,
+        },
+      );
+      return verified.length;
+    });
+    const ranged = (store.tabled.ranged.roomRecords ?? 0) - ranges;
+    const held = await store.write(
+      async (ctx) => (await ctx.db.query("roomRecords").collect()).length,
+    );
+    const red = admitted !== 2 || held !== 1 || ranged > 0;
+    print(
+      `growth: ${red ? "RED deployment" : "deployment"} a record's room frame sent twice in its push: frames admitted ${admitted} of 2, room records held ${held} of 1, room record ranges read ${ranged}`,
+    );
+    return { failed: red ? 1 : 0 };
+  }
+
   static async taken(this: void, print: (line: string) => void): Promise<{ failed: number }> {
     const [writer, other] = ["a1".repeat(16), "b2".repeat(16)];
     const passed = (owner: string, rowId: string) => ({
