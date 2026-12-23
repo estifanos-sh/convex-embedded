@@ -18,33 +18,37 @@ documents read and three written, and this model counts the bodies and maps besi
 * **A laid chunk is no document.** A chunk no fold has written is the row's own slice, which
   the handler read: a lay writes no body (`lay_unstored`), and a fold reads a body only for a
   chunk a fold wrote before (`content`).
-* **Sizes.** A chunk is its runs, each one author's stretch, and its characters (`bytes`). A
-  seeded chunk is one run (`seeded_bytes`), so a value's chunks are counted from its length
-  alone (`lay_count`): 400,000 characters under main's bound are 128 chunks of 3,125
-  (`large`). Every body a fold writes, and the head's own chunk, is within the bound or a
-  single character (`fold_fit`, `head_fit`). The folds a head keeps never outweigh its own
+* **Sizes.** A chunk's bytes are its runs, each a stretch of items continuing one author's
+  offsets, and its text in UTF-8 (`bytes`, `sized`). A laid chunk is one run (`seed_runs`), so
+  a value of one-byte characters is counted from its length alone (`lay_count`): 400,000 of
+  them under main's bound are 128 chunks of 3,125 (`large`). Every body a fold writes, and the
+  head's own chunk, is within the bound or a single character (`fold_fit`, `head_fit`). The folds a head keeps never outweigh its own
   state, its first chunk and its route, so a head is at most twice that (`head_bound`); a fold
   that splits keeps none.
 * **Three costs**, each beside the law's four reads and three writes (`costs`): the first edit
-  of a large unstarted field reads no body and writes the one chunk it touches, none where
-  that is the head's; a split reads the chunk if a fold wrote it and writes each half, the old
-  body's delete and a map a cut; a steady keystroke reads its chunk and writes it.
+  of a large unstarted field, where it takes no chunk over the bound, reads no body and writes
+  the one chunk it touches, none where that is the head's; a split reads the chunk if a fold
+  wrote it and writes each half, the old body's delete and a map a cut, and a first edit into a
+  full chunk is one (`first_cut`); a steady keystroke reads its chunk and writes it. A boundary
+  between chunks is a key, place and tie (`routed`), and no fold joins chunks, so a route only
+  grows.
 
-Taken from main and not modelled: a run is one author's adjacent items, where main's also
-continues an offset; `seg`, `over` and `ent` are upper estimates read from the codec
-(`packages/embedded/src/sequence/chunk/codec.ts`), not measured; a split's map is counted and
-its content is the engine's (`lean/Embedded/Rekeyed.lean`), as is the re-key of a chunk over
-its runs, which cuts nothing. Main's first fold also writes a map for every cut of the seed
-(`component/chunked/fold.ts`, `#lay`), which this layout does not: its keys are places that a
-cut leaves as they were. Not counted: a field laid again, which deletes every body and map it
-had, and a dead field's pass, which deletes them too; neither is bounded by this model. That
-the chunks spell what the ops land on the whole text is run in `costs` and proved of no fold in
-general, and no bound is proved on how many chunks a text of a given length comes to hold.
+Taken from main and not modelled: `seg`, `over` and `ent` are estimates of a run's, a chunk's and a
+route entry's bytes read from the codec (`packages/embedded/src/sequence/chunk/codec.ts`), the usual
+case and not the worst, and not measured, so a size here is this layout's and close to main's, not
+main's; a split's map is counted and its content is the engine's (`lean/Embedded/Rekeyed.lean`), as
+is the re-key of a chunk over its runs, which main does where this layout cuts. Main's first fold
+also writes a map for every cut of the seed (`component/chunked/fold.ts`, `#lay`). This layout
+writes none, which holds only while a cut leaves keys as they were, as the places here are and
+main's numbered runs are not. Not counted: a field laid again, which deletes every body and map it
+had, and a dead field's pass, which deletes them too; neither is bounded by this model. That the
+chunks spell what the ops land on the whole text is run in `costs` and proved of no fold in general,
+and no bound is proved on how many chunks a text of a given length comes to hold.
 -/
 
 namespace Embedded.Chunks
 
-open Embedded.Law (Key Item Op seed)
+open Embedded.Law (Key Item Op seed before)
 
 /-- A chunk's bound, in characters and in encoded bytes. -/
 structure Bound where
@@ -54,11 +58,21 @@ deriving DecidableEq, Repr
 
 abbrev Chunk := List Item
 
-/-- A chunk's runs: its stretches of one author's items. -/
+/-- An item continues the one before it where it is the same author's next offset: sixteen
+places on for a laid item, one for a typed one. -/
+def joins (a b : Item) : Bool :=
+  a.1.2 == b.1.2 && b.1.1 == a.1.1 + if a.1.2 = 0 then 16 else 1
+
+/-- A chunk's runs: its stretches of items each continuing the one before. An item deleted
+from inside a run leaves two. -/
 def runs : Chunk → Nat
   | [] => 0
   | [_] => 1
-  | a :: b :: rest => (if a.1.2 = b.1.2 then 0 else 1) + runs (b :: rest)
+  | a :: b :: rest => (if joins a b then 0 else 1) + runs (b :: rest)
+
+/-- A chunk's text in UTF-8. -/
+def size (c : Chunk) : Nat :=
+  (c.map (·.2.utf8Size)).sum
 
 /-- A run's bytes beside its characters: its elements, offset and length, and its author's
 tie. -/
@@ -71,7 +85,7 @@ def over : Nat := 8
 def ent : Nat := 15
 
 def bytes (c : Chunk) : Nat :=
-  over + seg * runs c + c.length
+  over + seg * runs c + size c
 
 def fits (B : Bound) (c : Chunk) : Bool :=
   c.length ≤ B.chars && bytes c ≤ B.bytes
@@ -123,11 +137,12 @@ theorem pieces_whole (B : Bound) (n : Nat) (c : Chunk) (h : fits B c = true) :
 
 /-! ## The head's layout -/
 
-/-- A chunk after the first, as the head routes to it: its number, its first place, its
-characters, and whether a fold wrote it a document. One no fold wrote is the row's slice. -/
+/-- A chunk after the first, as the head routes to it: its number, its first key, place and
+tie, its characters, and whether a fold wrote it a document. One no fold wrote is the row's
+slice. -/
 structure Entry where
   id : Nat
-  first : Nat
+  first : Key
   size : Nat
   stored : Bool
 deriving DecidableEq, Repr
@@ -141,12 +156,14 @@ structure Lay where
   ring : List (List Op)
 deriving DecidableEq, Repr
 
-/-- Pieces numbered past `next`: the first keeps the place its chunk routed from. -/
-def numbered (next first : Nat) (stored : Bool) : List Chunk → List (Entry × Chunk)
+/-- The key the first of `cs` routes from: its first item's. -/
+def lead (cs : List Chunk) : Key :=
+  ((cs.head?.bind (·.head?)).map (·.1)).getD (0, 0)
+
+/-- Pieces numbered past `next`: the first keeps the key its chunk routed from. -/
+def numbered (next : Nat) (first : Key) (stored : Bool) : List Chunk → List (Entry × Chunk)
   | [] => []
-  | c :: cs =>
-    (⟨next + 1, first, c.length, stored⟩, c) ::
-      numbered (next + 1) ((cs.head?.bind (·.head?)).map (·.1.1) |>.getD 0) stored cs
+  | c :: cs => (⟨next + 1, first, c.length, stored⟩, c) :: numbered (next + 1) (lead cs) stored cs
 
 /-- A field laid from its row's value: the seed cut by the one rule, the first piece the
 head's, the others routed to and none a document. -/
@@ -154,10 +171,9 @@ def lay (B : Bound) (text : List Char) : Lay :=
   match pieces B text.length (seed text) with
   | [] => ⟨0, [], [], []⟩
   | c :: cs =>
-    ⟨cs.length, c,
-      (numbered 0 ((cs.head?.bind (·.head?)).map (·.1.1) |>.getD 0) false cs).map (·.1), []⟩
+    ⟨cs.length, c, (numbered 0 (lead cs) false cs).map (·.1), []⟩
 
-theorem numbered_stored (next first : Nat) (stored : Bool) (cs : List Chunk) :
+theorem numbered_stored (next : Nat) (first : Key) (stored : Bool) (cs : List Chunk) :
     ∀ p ∈ numbered next first stored cs, p.1.stored = stored := by
   induction cs generalizing next first with
   | nil => simp [numbered]
@@ -169,7 +185,8 @@ theorem numbered_stored (next first : Nat) (stored : Bool) (cs : List Chunk) :
     · exact ih _ _ p hp
 
 /-- A lay writes no body: every chunk it routes to is the row's slice. -/
-theorem lay_unstored (B : Bound) (text : List Char) : ∀ e ∈ (lay B text).route, e.stored = false := by
+theorem lay_unstored (B : Bound) (text : List Char) :
+    ∀ e ∈ (lay B text).route, e.stored = false := by
   intro e he
   unfold lay at he
   split at he
@@ -184,35 +201,98 @@ theorem lay_law (B : Bound) (text : List Char) (h : fits B (seed text) = true) :
 
 /-! ## Sizes -/
 
-/-- A chunk of one author's items is one run. -/
-theorem one_run (c : Chunk) (t : Nat) (h : ∀ i ∈ c, i.1.2 = t) (ne : c ≠ []) : runs c = 1 := by
-  induction c with
-  | nil => exact absurd rfl ne
-  | cons a rest ih =>
-    cases rest with
-    | nil => rfl
-    | cons b rest =>
-      have ha := h a List.mem_cons_self
-      have hb := h b (List.mem_cons_of_mem _ List.mem_cons_self)
-      simp only [runs, ha, hb, ↓reduceIte, Nat.zero_add]
-      exact ih (fun i hi => h i (List.mem_cons_of_mem _ hi)) (by simp)
+theorem runs_pos (c : Chunk) (ne : c ≠ []) : 1 ≤ runs c := by
+  match c with
+  | [] => exact absurd rfl ne
+  | [_] => simp [runs]
+  | _ :: b :: rest =>
+    have := runs_pos (b :: rest) (by simp)
+    simp only [runs]
+    omega
 
-/-- The pieces a chunk of `n` characters of one author is cut into, by its length alone: it
-fits within `cap` characters. -/
+theorem runs_tail (a : Item) (c : Chunk) : runs c ≤ runs (a :: c) := by
+  cases c with
+  | nil => simp [runs]
+  | cons b rest => simp only [runs]; omega
+
+theorem runs_drop (n : Nat) (c : Chunk) : runs (c.drop n) ≤ runs c := by
+  induction n generalizing c with
+  | zero => simp
+  | succ n ih =>
+    cases c with
+    | nil => simp
+    | cons a rest => exact Nat.le_trans (ih rest) (runs_tail a rest)
+
+theorem runs_take (n : Nat) (c : Chunk) : runs (c.take n) ≤ runs c := by
+  induction c generalizing n with
+  | nil => simp
+  | cons a rest ih =>
+    cases n with
+    | zero => simp [runs]
+    | succ n =>
+      cases rest with
+      | nil => simp
+      | cons b rest =>
+        cases n with
+        | zero =>
+          have := runs_pos (b :: rest) (by simp)
+          simp only [List.take_succ_cons, List.take_zero, runs]
+          omega
+        | succ n =>
+          have := ih (n + 1)
+          simp only [List.take_succ_cons, runs] at this ⊢
+          omega
+
+theorem runs_cons (a b : Item) (rest : Chunk) :
+    runs (a :: b :: rest) = (if joins a b then 0 else 1) + runs (b :: rest) :=
+  rfl
+
+theorem laid_runs : ∀ (text : List Char) (k : Nat),
+    runs ((text.zipIdx k).map fun p => (((p.2 + 1) * 16, 0), p.1)) ≤ 1
+  | [], _ => by simp [runs]
+  | [_], _ => by simp [runs]
+  | a :: b :: rest, k => by
+    have ih := laid_runs (b :: rest) (k + 1)
+    have j : joins (((k + 1) * 16, 0), a) (((k + 1 + 1) * 16, 0), b) = true := by
+      simp only [joins, beq_self_eq_true, ↓reduceIte, Bool.true_and, beq_iff_eq]
+      omega
+    simp only [List.zipIdx_cons, List.map_cons] at ih ⊢
+    rw [runs_cons, j]
+    simpa using ih
+
+/-- A laid value is one run: each of its items continues the one before. -/
+theorem seed_runs (text : List Char) : runs (seed text) ≤ 1 :=
+  laid_runs text 0
+
+/-- The pieces a chunk of `n` one-byte characters in one run is cut into, by its length alone:
+it fits within `cap` characters. -/
 def cuts (cap : Nat) : Nat → Nat → Nat
   | 0, _ => 1
   | fuel + 1, n => if n ≤ cap ∨ n < 2 then 1 else cuts cap fuel (n / 2) + cuts cap fuel (n - n / 2)
 
-/-- The characters of one author a chunk holds within the bound. -/
+/-- The one-byte characters of one run a chunk holds within the bound. -/
 def Bound.cap (B : Bound) : Nat :=
   min B.chars (B.bytes - over - seg)
 
-theorem seeded_bytes (c : Chunk) (t : Nat) (h : ∀ i ∈ c, i.1.2 = t) (ne : c ≠ []) :
-    bytes c = over + seg + c.length := by
-  simp [bytes, one_run c t h ne]
+theorem size_plain (c : Chunk) (h : ∀ i ∈ c, i.2.utf8Size = 1) : size c = c.length := by
+  induction c with
+  | nil => rfl
+  | cons a rest ih =>
+    have := ih fun i hi => h i (List.mem_cons_of_mem _ hi)
+    simp only [size, List.map_cons, List.sum_cons, List.length_cons] at this ⊢
+    rw [h a List.mem_cons_self, this]
+    omega
 
-theorem pieces_count (B : Bound) (hb : over + seg ≤ B.bytes) (n : Nat) (c : Chunk) (t : Nat)
-    (h : ∀ i ∈ c, i.1.2 = t) : (pieces B n c).length = cuts B.cap n c.length := by
+/-- A chunk of one run of one-byte characters: its bytes are its characters and a constant. -/
+theorem seeded_bytes (c : Chunk) (hr : runs c ≤ 1) (h : ∀ i ∈ c, i.2.utf8Size = 1)
+    (ne : c ≠ []) : bytes c = over + seg + c.length := by
+  have := runs_pos c ne
+  have e : runs c = 1 := by omega
+  simp [bytes, e, size_plain c h]
+
+theorem pieces_count (B : Bound) (hb : over + seg ≤ B.bytes) (n : Nat) (c : Chunk)
+    (hr : runs c ≤ 1) (h : ∀ i ∈ c, i.2.utf8Size = 1) :
+    (pieces B n c).length = cuts B.cap n c.length := by
   induction n generalizing c with
   | zero => rfl
   | succ n ih =>
@@ -223,28 +303,29 @@ theorem pieces_count (B : Bound) (hb : over + seg ≤ B.bytes) (n : Nat) (c : Ch
         intro e
         simp [e] at small
       have fit : fits B c = true ↔ c.length ≤ B.cap := by
-        simp only [fits, seeded_bytes c t h ne, Bound.cap, Bool.and_eq_true, decide_eq_true_eq]
+        simp only [fits, seeded_bytes c hr h ne, Bound.cap, Bool.and_eq_true, decide_eq_true_eq]
         omega
       by_cases hf : fits B c = true
       · simp [hf, fit.mp hf]
       · have hc : ¬ c.length ≤ B.cap := fun x => hf (fit.mpr x)
         simp only [hf, small, Bool.false_eq_true, decide_false, Bool.or_self, ↓reduceIte, hc,
           or_self, List.length_append]
-        rw [ih _ fun i hi => h i (List.mem_of_mem_take hi),
-          ih _ fun i hi => h i (List.mem_of_mem_drop hi)]
+        rw [ih _ (Nat.le_trans (runs_take _ c) hr) fun i hi => h i (List.mem_of_mem_take hi),
+          ih _ (Nat.le_trans (runs_drop _ c) hr) fun i hi => h i (List.mem_of_mem_drop hi)]
         simp only [List.length_take, List.length_drop]
         congr 2
         omega
 
-theorem seed_tie (text : List Char) : ∀ i ∈ seed text, i.1.2 = 0 := by
-  intro i hi
-  obtain ⟨p, _, rfl⟩ := List.mem_map.mp hi
-  rfl
-
-/-- The chunks a value is laid in, counted from its length. -/
-theorem lay_count (B : Bound) (hb : over + seg ≤ B.bytes) (text : List Char) :
+/-- The chunks a value of one-byte characters is laid in, counted from its length. -/
+theorem lay_count (B : Bound) (hb : over + seg ≤ B.bytes) (text : List Char)
+    (h : ∀ ch ∈ text, ch.utf8Size = 1) :
     (pieces B text.length (seed text)).length = cuts B.cap text.length text.length := by
-  have e := pieces_count B hb text.length (seed text) 0 (seed_tie text)
+  have chars : (seed text).map (·.2) = text := by
+    simp [seed, List.map_map, Function.comp_def]
+  have plain : ∀ i ∈ seed text, i.2.utf8Size = 1 := by
+    intro i hi
+    exact h i.2 (chars ▸ List.mem_map_of_mem hi)
+  have e := pieces_count B hb text.length (seed text) (seed_runs text) plain
   simpa [seed] using e
 
 /-- Main's bound. -/
@@ -259,13 +340,14 @@ theorem large :
 
 /-! ## A fold's text -/
 
-/-- The chunk a key routes to: the head's, or the last whose first place is at or below it. -/
+/-- The chunk a key routes to: the head's, or the last whose first key, place and then tie, is
+at or below it. -/
 def index (route : List Entry) (k : Key) : Nat :=
-  (route.filter fun e => e.first ≤ k.1).length
+  (route.filter fun e => !before k e.first).length
 
 /-- The row's slice a chunk no fold wrote stands for, under the keys it was laid with. -/
 def slice (text : List Char) (off : Nat) (e : Entry) : Chunk :=
-  ((text.drop off).take e.size).zipIdx.map fun p => ((e.first + 16 * p.2, 0), p.1)
+  ((text.drop off).take e.size).zipIdx.map fun p => ((e.first.1 + 16 * p.2, 0), p.1)
 
 def offset (l : Lay) (i : Nat) : Nat :=
   l.head.length + ((l.route.take (i - 1)).map (·.size)).sum
@@ -329,7 +411,7 @@ def settle (B : Bound) (w : List (Nat × Chunk)) :
           ps.length - 1 + r.2.2.1, r.2.2.2)
 
 def Op.bytes : Op → Nat
-  | .ins _ _ => seg + 1
+  | .ins _ c => seg + c.utf8Size
   | .del _ => seg
 
 def weigh (ring : List (List Op)) : Nat :=
@@ -379,7 +461,7 @@ def fold (B : Bound) (l : Lay) (text : List Char) (bodies : Nat → Option Chunk
   let hs := match w.1.lookup 0 with
     | none => [l.head]
     | some c => pieces B c.length c
-  let new := numbered l.next ((hs.tail.head?.bind (·.head?)).map (·.1.1) |>.getD 0) true hs.tail
+  let new := numbered l.next (lead hs.tail) true hs.tail
   let r := settle B w.1 1 (l.next + hs.tail.length) l.route
   let cuts := hs.length - 1 + r.2.2.1
   { lay := (⟨r.2.2.2, hs.head?.getD [], new.map (·.1) ++ r.1, []⟩ : Lay).keep cuts
@@ -395,7 +477,7 @@ theorem head_bound (B : Bound) (l : Lay) (text : List Char) (bodies : Nat → Op
     (fold B l text bodies ops).lay.bytes ≤ 2 * (fold B l text bodies ops).lay.own :=
   keep_bound _ _ _
 
-theorem numbered_chunks (next first : Nat) (stored : Bool) (cs : List Chunk) :
+theorem numbered_chunks (next : Nat) (first : Key) (stored : Bool) (cs : List Chunk) :
     ∀ p ∈ numbered next first stored cs, p.2 ∈ cs := by
   induction cs generalizing next first with
   | nil => simp [numbered]
@@ -544,6 +626,42 @@ theorem costs :
       split.2.lay.route.map (fun e => (e.id, e.size, e.stored)) =
         [(1, 3, false), (4, 3, true), (5, 3, true), (3, 3, false)] ∧
       (again.2.lay.ring.length, split.2.lay.ring.length) = (2, 0) := by
+  decide
+
+/-- **A boundary is a key, place and tie** (review, round 1). `abc` takes writer 0's `x` at
+place 40, then writer 1's `y` at the same place and `z`: six characters, cut `abx` and `ycz`,
+the second routed from `y`'s key. Writer 0's delete of `x`, the same place and a lower tie,
+routes to the first chunk, and the chunks spell `abycz`. Routed by place alone it went to the
+second chunk and deleted nothing. -/
+theorem routed :
+    let cut := ((Field.laid five "abc").edit five [.ins (40, 1) 'x']).2.edit five
+      [.ins (40, 2) 'y', .ins (56, 2) 'z']
+    let gone := cut.2.edit five [.del (40, 1)]
+    cut.1.cost = (0, 1, 0, 1) ∧ cut.2.lay.route.map (·.first) = [(40, 2)] ∧
+      String.ofList (cut.2.lay.head.map (·.2)) = "abx" ∧
+      String.ofList (gone.2.spell.map (·.2)) = "abycz" ∧ String.ofList gone.2.text = "abycz" := by
+  decide
+
+/-- **Bytes are UTF-8 and runs are offsets** (review, round 1). Two-byte characters weigh two
+each, so 2,048 of them are over main's bound and are cut where 2,048 one-byte characters are
+not. A laid run with every other item deleted is a run an item left, each with its own bytes. -/
+theorem sized :
+    bytes (seed "éé".toList) = over + seg + 4 ∧
+      bytes ((seed "abcdef".toList).filter fun i => i.1.1 % 32 = 16) = over + 3 * seg + 3 ∧
+      over + seg + 2 * 2048 > main.bytes ∧ over + seg + 2048 ≤ main.bytes := by
+  decide
+
+/-- **A first edit can cut** (review, round 1). Ten characters under a bound of five are laid
+in two full chunks. The first edit, appended, takes the second over the bound: no body read,
+two written and a map. Deleting that character again leaves the route as long as the cut made
+it: nothing joins chunks. -/
+theorem first_cut :
+    let laid := Field.laid five "abcdefghij"
+    let first := laid.edit five (typed 161 "x")
+    let back := first.2.edit five [.del (161, 2)]
+    laid.lay.route.map (·.size) = [5] ∧ first.1.cost = (0, 2, 0, 1) ∧
+      first.2.lay.route.map (·.size) = [3, 3] ∧ back.2.lay.route.map (·.size) = [3, 2] ∧
+      String.ofList (back.2.spell.map (·.2)) = "abcdefghij" := by
   decide
 
 end Embedded.Chunks
