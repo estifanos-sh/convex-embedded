@@ -155,17 +155,20 @@ Durable:
     capability older than the page last handed. A refusal ends that gap: when a tail, an `open` or a
     `chunks` read is refused under a capability older than the page's last answer, the device reads
     that page again, once for every row refused together, and the answer hands each row's newer one;
-    a row several pages disclose is asked of the one whose last answer is newest, and a refusal of
-    one as new as that answer reads nothing again (Unrevoked). The page keeps the bound
-    of its last answer for this, none until a reopened page's first answer, which itself hands the
-    rows refused before it (sync/pages.yaml, Rewritten). The page's write also keeps which held pages
-    disclose each field, so a reopen costs the fields followed, never a field held and not followed.
-    The fields a page discloses are followed together, one follow for the page's rows
-    (sync/driver.yaml, Follow), so the deployment holds a subscription a held page, never one a row.
+    a page asleep by then, as the refusal leaves one that owed nothing else (sync/pages.yaml,
+    Closed), is read once it is subscribed again; a row several pages disclose is asked of the one
+    whose last answer is newest, and a refusal of one as new as that answer reads nothing again
+    (Unrevoked). The page keeps the bound of its last answer for this, none until a reopened page's
+    first answer, which itself hands the rows refused before it (sync/pages.yaml, Rewritten). The
+    page's write also keeps which held pages disclose each field, so a reopen costs the fields
+    followed, never a field held and not followed. The fields a page discloses are followed
+    together, one follow for the page's rows (sync/driver.yaml, Follow), so the deployment holds a
+    subscription a held page, never one a row.
   from:
     [
       Unrevoked,
       fields/log.Followed,
+      sync/pages.Closed,
       sync/pages.Unchanged,
       sync/pages.Rewritten,
       principles.Events,
