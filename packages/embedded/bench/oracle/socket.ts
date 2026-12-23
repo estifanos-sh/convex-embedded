@@ -55,7 +55,7 @@
  * waited (`{"frames": [], "chains": [writer]}`); `{"refused": true}` each forward the deployment
  * refused (`{"frames": [], "refused": [{seat, mutation, path, args, code}]}`, {@link
  * Socket.refused}); `{"rejected": true}` each pushed record the deployment refused
- * (`{"frames": [], "rejected": [{seat, mutation, path, inserts, code, reason, missing}]}`, {@link
+ * (`{"frames": [], "rejected": [{seat, mutation, path, args, inserts, code, reason, missing}]}`, {@link
  * Socket.rejected}); `{"applied": true}` each application mutation a device core's push ran and
  * the subject it ran as (`{"frames": [], "applied": [{seat, path, subject}]}`, {@link
  * Socket.applied}); `{"pulls": true}` each query's runs
@@ -500,13 +500,14 @@ class Socket {
     code: JSONValue;
   }[] = [];
   /** Each record a device core's session pushed that the deployment refused, in order: the seat
-   * that sent it, its mutation id (the seed its device laid it under), function, the ids it
-   * minted for the rows it inserted, the refusal's code and reason, and the id a `NOT_FOUND`
-   * refusal names. */
+   * that sent it, its mutation id (the seed its device laid it under), function, arguments, the
+   * ids it minted for the rows it inserted, the refusal's code and reason, and the id a
+   * `NOT_FOUND` refusal names. */
   readonly rejected: {
     seat: number;
     mutation: string;
     path: string;
+    args: unknown;
     inserts: string[];
     code: JSONValue;
     reason: string | null;
@@ -514,7 +515,10 @@ class Socket {
   }[] = [];
   /** Each record a device core's session pushed, by its writer and counter: its mutation id (the
    * seed its device laid it under), function and the ids it minted for the rows it inserted. */
-  readonly #records = new Map<string, { mutation: string; path: string; inserts: string[] }>();
+  readonly #records = new Map<
+    string,
+    { mutation: string; path: string; args: unknown; inserts: string[] }
+  >();
   /** Each application mutation a device core's committed push ran, in order: the seat that sent
    * it, its function and the subject it ran as, `null` signed out. */
   readonly applied: { seat: number; path: string; subject: string | null }[] = [];
@@ -1224,6 +1228,7 @@ class Socket {
       this.#records.set(`${writer} ${String(Reflect.get(Object(record), "c"))}`, {
         mutation: String(Reflect.get(Object(record), "s")),
         path: String(Reflect.get(Object(record), "n")),
+        args: Reflect.get(Object(record), "a") ?? null,
         inserts: String(Reflect.get(Object(record), "i") ?? "")
           .split(",")
           .filter((id) => id !== ""),

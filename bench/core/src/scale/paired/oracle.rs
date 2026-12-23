@@ -1953,10 +1953,11 @@ struct Unsaved {
     kept: Vec<Value>,
 }
 
-/// A removal of a refusal whose device run returned: its device, its call's mutation, the row and
-/// revision it removed, and the newest refusals left at its place.
+/// A removal of a refusal whose device run returned: its device, the seat its call was made in,
+/// its call's mutation, the row and revision it removed, and the newest refusals left at its place.
 struct Unrefused {
     at: usize,
+    seat: u64,
     mutation: Option<String>,
     row: String,
     rev: String,
@@ -3212,8 +3213,10 @@ impl Rooms {
                 // A removal's device run returns before the deployment decides it, so it is
                 // judged once quiet (docs/spec/mutations/revisions.yaml, Refused).
                 if let Then::Unrefused { row, rev, next } = then {
+                    let seat = u64::from(self.world.peer(at)?.session);
                     self.removals.push(Unrefused {
                         at,
+                        seat,
                         mutation,
                         row,
                         rev,
@@ -4676,18 +4679,20 @@ impl Rooms {
         let rejected = self.world.socket.rejected()?;
         for Unrefused {
             at,
+            seat,
             mutation,
             row,
             rev,
             next,
         } in removals
         {
-            // A call made offline has no durable id yet: its push's record names its seat.
-            let seat = u64::from(self.world.peer(at)?.session);
+            // A call made offline has no durable id yet: its push's record names the revision it
+            // removed and the seat that sent it.
             let refused = rejected.iter().find_map(|record| {
                 let named = record["mutation"].as_str()?;
                 (record["path"].as_str() == Some("rev:remove")
                     && record["seat"].as_u64() == Some(seat)
+                    && record["args"]["revId"].as_str() == Some(rev.as_str())
                     && mutation.as_deref().is_none_or(|mutation| mutation == named)
                     && !self.unrefuses.contains(named))
                 .then(|| named.to_owned())
@@ -4720,6 +4725,21 @@ impl Rooms {
             if self.dismissed.contains(&(at, Refusal::Card(rev))) {
                 self.dismissed
                     .extend(next.into_iter().map(|rev| (at, Refusal::Card(rev))));
+            }
+        }
+        // A refusal of a removal no removal claimed is one judged applied that was not.
+        for record in &rejected {
+            if let Some(named) = record["mutation"].as_str()
+                && record["path"].as_str() == Some("rev:remove")
+                && !self.unrefuses.contains(named)
+            {
+                self.unrefuses.insert(named.to_owned());
+                self.failed.push((
+                    "kept",
+                    format!(
+                        "the deployment refused a removal of a refusal that no device's removal claims\n  {record}"
+                    ),
+                ));
             }
         }
         Ok(())
