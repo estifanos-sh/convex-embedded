@@ -1559,6 +1559,13 @@
   {
     "side": "scale",
     "harness": "core audience rows",
+    "gate": "a client's object naming `embedded`, its pairs naming vault 7 by vault 8's lineage, reaching memo 0 by a plain Convex mutation's patch or a replicated mutation's patch, replace or insert, leaves no such pair stored, Bob's second device naming vault 7 as itself, his memo for vault 7 in vault 7, and Dave, of vault 8 alone, unable to open it",
+    "owner": "forged-row (T-01a29997-167a-70db-91d4-1a37c9e865b8)",
+    "cause": "a plain Convex mutation patching a memo with a client's unvalidated object writes the `embedded` field `replicatedTable` declares, so a pair naming vault 7 by vault 8's lineage is stored and the deployment computes memo 0's room from it; no device holding vault 8 and no row of vault 7, reading memo 0 by any query, names its vault other than by vault 7's hosted id, and its write naming it is refused EMBEDDED_UNHELD (the `reached` gate row) (docs/spec/runtime/schema.yaml, Reserved)"
+  },
+  {
+    "side": "scale",
+    "harness": "core audience rows",
     "gate": "the forged memo lands on a member's second device, which lists the vault's memos holding no row of the vault, as the honest memos do: its list of the vault loads with every memo, the planted memo's vault named as the honest memo's and its text opened, and no frame names the forged id",
     "owner": "forged-row (T-01a29997-167a-70db-91d4-1a37c9e865b8)",
     "cause": "the deployment sends a row's stored pairs as its refs as they are (docs/spec/fields/lineage.yaml, Inline), and a device holding no mapping for the hosted id takes the lineage they name, so a pair the server's own code stored forged reaches a device that lands the row before the row it names: the planted memo reads its vault as the forged id, stays sealed, and the device asks for `ring:vaults:<forged id>`"

@@ -1,5 +1,5 @@
 import { makeFunctionReference } from "convex/server";
-import { type GenericId, v } from "convex/values";
+import { ConvexError, type GenericId, v } from "convex/values";
 
 import { replicated } from "./_embedded/borns";
 
@@ -48,6 +48,40 @@ export const insert = replicated.mutation({
     else
       await ctx.db.patch(id, { ...(how === "mixed" ? { tag: how } : {}), [field]: last } as never);
     return id;
+  },
+});
+
+const spreadNested = makeFunctionReference<"mutation", { id: GenericId<"borns">; row: unknown }>(
+  "borns:spreadIn",
+);
+
+/**
+ * `row`, a client's object, spread into a `borns` row by `how`: inserted beside `run`, or over row
+ * `id` patched, replaced, patched by a nested call, patched unsetting `embedded` (`unset`), or
+ * (`back`) replaced by the row as the handler read it, the `forged` check's call.
+ */
+export const spread = replicated.mutation({
+  args: { run: v.string(), how: v.string(), id: v.optional(v.id("borns")), row: v.any() },
+  handler: async (ctx, { run, how, id, row }) => {
+    if (how === "insert") return await ctx.db.insert("borns", { run, ...row } as never);
+    if (id === undefined) throw new ConvexError({ code: "NO_ROW", how });
+    if (how === "replace") await ctx.db.replace(id, { run, ...row } as never);
+    else if (how === "nested") await ctx.runMutation(spreadNested, { id, row });
+    else if (how === "unset") await ctx.db.patch(id, { embedded: undefined } as never);
+    else if (how === "back") {
+      const held = await ctx.db.get(id);
+      if (held === null) throw new ConvexError({ code: "NO_ROW", how });
+      const { _id, _creationTime, ...kept } = held;
+      await ctx.db.replace(id, kept);
+    } else await ctx.db.patch(id, { ...row } as never);
+    return id;
+  },
+});
+
+export const spreadIn = replicated.internalMutation({
+  args: { id: v.id("borns"), row: v.any() },
+  handler: async (ctx, { id, row }) => {
+    await ctx.db.patch(id, { ...row } as never);
   },
 });
 

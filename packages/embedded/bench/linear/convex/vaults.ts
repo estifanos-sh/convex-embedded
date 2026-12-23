@@ -76,6 +76,37 @@ export const move = replicated.mutation({
   },
 });
 
+/** The memo numbered `n` in whichever vault holds it, a read naming no vault: the `forged` check's. */
+export const memoAt = replicated.query({
+  args: { n: v.number() },
+  handler: async (ctx, { n }) =>
+    await ctx.db
+      .query("memos")
+      .filter((q) => q.eq(q.field("n"), n))
+      .first(),
+});
+
+/** `memo` by its id, a point read a device holding the row answers itself: the `forged` check's. */
+export const memoGet = replicated.query({
+  args: { memo: v.id("memos") },
+  handler: async (ctx, { memo }) => await ctx.db.get(memo),
+});
+
+/**
+ * `memo`'s text replaced by `text`, sealed to `vault`, the vault the caller's device lists it in, as
+ * an app edits a row it shows; only a member of the memo's own vault may: the `forged` check's.
+ */
+export const edit = replicated.mutation({
+  args: { memo: v.id("memos"), vault: v.id("vaults"), text: sealedMemo },
+  handler: async (ctx, { memo, text }) => {
+    const row = await ctx.db.get(memo);
+    if (row === null) throw new ConvexError({ code: "NOT_FOUND", id: memo });
+    await member(ctx, row.vault);
+    await ctx.db.patch(memo, { memo: text });
+    return null;
+  },
+});
+
 /** Moves `memo` into `vault` by a nested call of {@link move}, writing nothing itself. */
 export const moveNested = replicated.mutation({
   args: { memo: v.id("memos"), vault: v.id("vaults") },
@@ -921,5 +952,30 @@ export const files = replicated.query({
       .withIndex("by_run", (q) => q.eq("run", run).lt("n", 10))
       .collect();
     return { url: first === null ? null : await ctx.storage.getUrl(first.file), rows };
+  },
+});
+
+/**
+ * `row`, a client's object, spread into memo `n` of `vault` by `how`: inserted with `text`, or over
+ * `memo` patched or replaced, as an application spreads a client's object: the `forged` check's
+ * call.
+ */
+export const spread = replicated.mutation({
+  args: {
+    vault: v.id("vaults"),
+    n: v.number(),
+    text: sealedMemo,
+    how: v.string(),
+    memo: v.optional(v.id("memos")),
+    row: v.any(),
+  },
+  handler: async (ctx, { vault, n, text, how, memo, row }) => {
+    await member(ctx, vault);
+    const written = { vault, n, memo: text, ...row };
+    if (how === "insert") return await ctx.db.insert("memos", written);
+    if (memo === undefined) throw new ConvexError({ code: "NO_ROW", how });
+    if (how === "replace") await ctx.db.replace(memo, written);
+    else await ctx.db.patch(memo, { ...row });
+    return memo;
   },
 });

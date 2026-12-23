@@ -118,7 +118,6 @@ export const owns = mutationGeneric({
   args: { run: v.string(), n: v.number() },
   handler: async (ctx, { run, n }) => await ctx.db.insert("owned", { owner: "outside", run, n }),
 });
-
 /** Memo `id` moved into `vault` around the replicated builders: the `repointed` gate's write. */
 export const rehouse = internalMutationGeneric({
   args: { id: v.id("memos"), vault: v.id("vaults") },
@@ -133,6 +132,16 @@ export const reparent = internalMutationGeneric({
   args: { id: v.id("children"), parent: v.id("parents") },
   handler: async (ctx, { id, parent }) => {
     await ctx.db.patch(id, { parent });
+    return null;
+  },
+});
+
+/** `row`, a client's object, patched over `memo` by a plain Convex mutation that checks nothing:
+ * the `forged` check's call. */
+export const spread = mutationGeneric({
+  args: { memo: v.id("memos"), row: v.any() },
+  handler: async (ctx, { memo, row }) => {
+    await ctx.db.patch(memo, row);
     return null;
   },
 });

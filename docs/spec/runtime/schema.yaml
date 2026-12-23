@@ -126,6 +126,15 @@ Versioned:
     writes them in the same patch; no handler reads the field.
   from: [Collaborative]
 
+Reserved:
+  rule: >-
+    The `embedded` field is the system's: a replicated handler's insert, patch or replace giving it
+    a value is refused, on the device and the deployment alike, as Convex refuses a field the
+    table's schema does not declare, writing nothing; a patch unsetting it changes nothing, as
+    Convex's unset of a field the row it read lacks; and a value the application's own plain Convex
+    code writes into it is not defended against.
+  from: [Versioned, principles.Convex]
+
 Exported:
   rule: >-
     A validator crosses into the analysis and the pack in Convex's exported JSON form, as Convex's

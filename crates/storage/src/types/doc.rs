@@ -731,13 +731,26 @@ impl StoreSchema {
 
 const RESERVED: [&str; 4] = ["id", "identity_key", "creation_time_ms", "data"];
 
+/// docs/spec/runtime/schema.yaml, Reserved
+pub(crate) const EMBEDDED: &str = "embedded";
+
 impl TableDef {
+    /// docs/spec/runtime/schema.yaml, Reserved
     pub fn validator(&self) -> Result<Option<Value>, StorageError> {
-        self.document
+        let mut document = self
+            .document
             .as_deref()
             .map(Value::parse)
             .transpose()
-            .map_err(|error| StorageError::corrupt("a table's validator", error))
+            .map_err(|error| StorageError::corrupt("a table's validator", error))?;
+        if self.placement == TablePlacement::Replicated
+            && let Some(Value::Object(fields)) = document
+                .as_mut()
+                .and_then(|document| document.get_mut("value"))
+        {
+            fields.remove(EMBEDDED);
+        }
+        Ok(document)
     }
 
     fn decode_layout(&self) -> Result<(), StorageError> {

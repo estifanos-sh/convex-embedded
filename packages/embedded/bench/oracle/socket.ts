@@ -881,7 +881,7 @@ class Socket {
           seat: this.#seat,
           mutation: String(Reflect.get(Object(request), "mutationId")),
           path: String(Reflect.get(Object(request), "functionName")),
-          args: convexToJson(Registry.value(Reflect.get(Object(request), "args"))),
+          args: convexToJson(jsonToConvex(Reflect.get(Object(request), "args") ?? null)),
           code:
             data === undefined
               ? null

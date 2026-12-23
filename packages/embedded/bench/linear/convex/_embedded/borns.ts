@@ -31,6 +31,8 @@ export const { replicated, revisions } = new Module<typeof schema>({
       row: "query",
       rows: "query",
       spend: "mutation",
+      spread: "mutation",
+      spreadIn: "internal mutation",
       unset: "mutation",
       unsetRequired: "mutation",
       write: "internal mutation",

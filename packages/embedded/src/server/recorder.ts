@@ -6,7 +6,10 @@ import type {
   PaginationResult,
 } from "convex/server";
 
-import { hostedError, limited } from "../lib/error";
+import { ApplicationError, hostedError, limited } from "../lib/error";
+import { worded } from "../client/validate";
+import { validatorText, valueText } from "../client/shown";
+import type { Reserved } from "../../../../docs/spec/runtime/schema.yaml";
 import { Cells } from "../lib/cells";
 import { Rows } from "../lib/rows";
 import { TableNumber } from "../lib/table";
@@ -175,6 +178,8 @@ export class Recorder extends Capture implements HostedWriter {
   async insert<T extends string>(table: T, handed: GenericDocument): Promise<GenericId<T>> {
     if (handed === undefined) return await this.#refused("insert", [table]);
     const value = copied(handed, "dropped", "hosted");
+    const reserved = this.#reserved(table, value);
+    if (reserved !== undefined) return await reserved;
     if (this.hosts(table) || record(value) === undefined)
       return await this.turn.write(() => this.writes.insert(table, value));
     return await this.turn.write(() => this.#insert(table, Capture.bare(value)));
@@ -214,6 +219,29 @@ export class Recorder extends Capture implements HostedWriter {
     this.ledger.insert(table, id);
     if (declared !== undefined) this.recordInitialMerge(declared, table, id, value);
     return id;
+  }
+
+  /** {@link Reserved} */
+  #reserved(
+    table: string | undefined,
+    value: PatchValue<GenericDocument>,
+    patched?: GenericId<string>,
+  ): Promise<never> | undefined {
+    if (table === undefined || value[EMBEDDED] === undefined) return undefined;
+    const document = this.installation.document(table);
+    if (document === undefined || !this.installation.replicated.has(table)) return undefined;
+    const current =
+      patched === undefined
+        ? Promise.resolve(null)
+        : this.turn.after(() => this.row(table, patched));
+    return current.then((current) => {
+      const { _id, _creationTime, [EMBEDDED]: _reserved, ...kept } = current ?? {};
+      throw new ApplicationError(
+        worded.document(table)(
+          `Object contains extra field \`${EMBEDDED}\` that is not in the validator.\n\nObject: ${valueText({ ...kept, ...value })}\nValidator: ${validatorText(document)}`,
+        ),
+      );
+    });
   }
 
   /** {@link Ranked} */
@@ -808,6 +836,10 @@ export class Recorder extends Capture implements HostedWriter {
     const written = this.write(address, method === "patch" ? "kept" : "dropped");
     if (written === undefined) return await this.#refused(method, address);
     const [table, id, value] = written;
+    const reserved = this.#reserved(table, value, method === "patch" ? id : undefined);
+    if (reserved !== undefined) return await reserved;
+    if (method === "patch" && table !== undefined && this.installation.replicated.has(table))
+      delete value[EMBEDDED];
     await this.turn.write(async () => {
       if (table !== undefined && !this.hosts(table)) return await write(table, id, value);
       const hosted = table === undefined ? [id, value] : [table, id, value];

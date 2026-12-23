@@ -1,6 +1,8 @@
 import { Loads } from "../component/loads";
 import type { EmbeddedSchemaPlacements, StoreTables } from "../schema/define";
 import type { SealedFieldDef, TableDef } from "../storage/types";
+import type { ValidatorJSON } from "convex/values";
+import type { Reserved } from "../../../../docs/spec/runtime/schema.yaml";
 import type { EmbeddedComponent, MergeFields } from "./define";
 import { Minted } from "../lib/minted";
 import { Lookup } from "./lookup";
@@ -8,7 +10,7 @@ import type { Placements } from "./query";
 import { Walk } from "../schema/id";
 import type { Kind } from "../sequence/schema";
 import { Kinds } from "./kinds";
-import { Embedded } from "../schema/embedded";
+import { EMBEDDED, Embedded } from "../schema/embedded";
 import type { Filed, Inline } from "../../../../docs/spec/fields/lineage.yaml";
 import type { Projected, Ranked } from "../../../../docs/spec/sync/peers.yaml";
 import type { Scope } from "../../../../docs/spec/mutations/revisions.yaml";
@@ -150,6 +152,14 @@ export class Installation {
   /** {@link Deployment} */
   get replicated(): ReadonlySet<string> {
     return this.derived.replicated;
+  }
+
+  /** {@link Reserved} */
+  document(table: string): ValidatorJSON | undefined {
+    const document = this.#schema.table(table)?.document;
+    if (document?.type !== "object") return document;
+    const { [EMBEDDED]: _reserved, ...fields } = document.value;
+    return { ...document, value: fields };
   }
 
   /** {@link Deployment} */

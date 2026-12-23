@@ -17,6 +17,7 @@ use super::{
 use crate::data::{Data, at_path};
 use crate::keyspace::documents::Doc;
 use crate::query::FieldPath;
+use crate::types::EMBEDDED;
 use crate::types::{
     CommitChanges, CommitPush, DocumentSize, FieldWrite, MergeFieldKind, RunChange, RunEffects,
     RunFinish, RunFinished, RunMerged, RunPushed, RunRoom, RunRow, RunStart, RunStarted, RunWrite,
@@ -1084,6 +1085,7 @@ impl Txn<'_> {
         mut partial: Object,
     ) -> Result<RunWritten, StorageError> {
         let (table, id) = (target.table, target.id);
+        let unset = &*unreserved(target.runtime.def.placement, unset);
         let Some((current, creation_time, stored_doc)) =
             self.run_current(run, target.runtime, id)?
         else {
@@ -1932,6 +1934,21 @@ fn initial(runtime: &TableRuntime, fields: &Object) -> Result<(), StorageError> 
         }
     }
     Ok(())
+}
+
+/// docs/spec/runtime/schema.yaml, Reserved
+fn unreserved(placement: TablePlacement, unset: &[String]) -> Cow<'_, [String]> {
+    if placement == TablePlacement::Replicated && unset.iter().any(|name| name == EMBEDDED) {
+        Cow::Owned(
+            unset
+                .iter()
+                .filter(|name| *name != EMBEDDED)
+                .cloned()
+                .collect(),
+        )
+    } else {
+        Cow::Borrowed(unset)
+    }
 }
 
 fn stage_check(
