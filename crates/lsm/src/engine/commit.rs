@@ -136,8 +136,6 @@ impl Engine {
             self.publish(&mut state);
             return Err(error.sorted());
         }
-        #[cfg(feature = "counters")]
-        state.logged();
         let appended = Self::backlog(&state).saturating_sub(backlog);
         let owed = Self::owed(&state);
         let accrued = state.debt.min(owed);
@@ -160,6 +158,8 @@ impl Engine {
             let logs = frozen.unwrap_or_default() + Self::backlog(&state);
             crate::counted::LOGGED.fetch_max(logs, std::sync::atomic::Ordering::Relaxed);
             state.crossed[0] = state.crossed[0].max(appended);
+            state.replaced();
+            state.logged();
             crate::counted::PASSED.fetch_max(
                 logs.saturating_sub(
                     REPLAYED * self.options.backlog

@@ -268,7 +268,8 @@ fn resurfaced() -> Result<bool, Error> {
 /// the default 4 MiB backlog, and answers the most the live and frozen logs reserved, sampled
 /// after each commit and step, before each payment and freeze, and as a sort installs its new run
 /// beside the sealed memtable and the run it replaces (docs/spec/storage/lsm.yaml, Slabs, Backlog),
-/// the logs it froze, the bytes its segments wrote, the most the logs' backlogs held after a commit,
+/// the most they reserved past what their backlogs may reach after a commit, the open draft's laid
+/// bytes and an installing sort's new run, the logs it froze, the bytes its segments wrote, the most the logs' backlogs held after a commit,
 /// before its payment, the most they passed three backlogs, the most one commit added to each log
 /// and the open draft's slack by, and the commits that landed on a frozen log a whole payment left.
 fn backlogged(size: usize, values: u32) -> Result<Backlogged, Error> {
@@ -281,6 +282,7 @@ fn backlogged(size: usize, values: u32) -> Result<Backlogged, Error> {
     lsm::counted::LOGGED.store(0, Ordering::Relaxed);
     lsm::counted::PASSED.store(0, Ordering::Relaxed);
     lsm::counted::UNRETIRED.store(0, Ordering::Relaxed);
+    lsm::counted::EXCEEDED.store(0, Ordering::Relaxed);
     for at in 0..values {
         let value = (0..size)
             .map(|_| {
@@ -299,6 +301,7 @@ fn backlogged(size: usize, values: u32) -> Result<Backlogged, Error> {
     }
     Ok(Backlogged {
         peak: lsm::counted::REPLACED.load(Ordering::Relaxed),
+        exceeded: lsm::counted::EXCEEDED.load(Ordering::Relaxed),
         frozen: engine.generation()? - first,
         written: counts.read()[lsm::counted::Class::Segment as usize].bytes,
         logged: lsm::counted::LOGGED.load(Ordering::Relaxed),
@@ -309,6 +312,7 @@ fn backlogged(size: usize, values: u32) -> Result<Backlogged, Error> {
 
 struct Backlogged {
     peak: u64,
+    exceeded: u64,
     frozen: u64,
     written: u64,
     logged: u64,
@@ -317,49 +321,47 @@ struct Backlogged {
 }
 
 /// docs/spec/storage/lsm.yaml, Backlog: the logs of a store of small values, of values just over a
-/// span (a shallow store and one whose folds lag), of values just over half a slab and of values
-/// between half a slab and a slab, whose steps leave the most draft slack, reserve at most the
-/// backlogs the rule states; and after every commit, of those, of values past a backlog and of a
-/// batch past three backlogs followed by small values, the logs' backlogs pass three backlogs by no
-/// more than the most one commit added to each log and the open draft's slack, and no commit lands
-/// on a frozen log a whole payment left.
+/// span (a shallow store and one whose folds lag), of values just over half a slab, of values
+/// between half a slab and a slab, whose steps leave the most draft slack, and of values past a
+/// backlog reserve no more than their backlogs may reach after a commit, the open draft's laid bytes
+/// and an installing sort's new run; after every commit, of those and of a batch past three
+/// backlogs followed by small values, the logs' backlogs pass three backlogs by no more than the
+/// most one commit added to each log and the open draft's slack; and no commit lands on a frozen
+/// log a whole payment left.
 fn backlogs() -> Result<bool, Error> {
-    let backlog = Options::default().backlog;
     let mut pass = true;
-    for (size, values, most) in [
-        (100, 100_000, Some(220)),
-        (65_600, 400, Some(220)),
-        (65_600, 4_000, Some(380)),
-        (131_072, 200, Some(300)),
-        (200_000, 1_312, None),
-        (5_000_000, 60, None),
+    for (size, values) in [
+        (100, 100_000),
+        (65_600, 400),
+        (65_600, 4_000),
+        (131_072, 200),
+        (200_000, 1_312),
+        (5_000_000, 60),
     ] {
         let Backlogged {
             peak,
+            exceeded,
             frozen,
             written,
             logged,
             passed,
             unretired,
         } = backlogged(size, values)?;
-        if let Some(most) = most {
-            let held = peak * 100 <= backlog * most;
-            println!(
-                "{}",
-                super::gate(
-                    "backlog",
-                    &format!(
-                        "the most the logs reserve, {size} B values ({frozen} logs frozen, {written} B of segments written)"
-                    ),
-                    "bytes",
-                    (u64::from(values), u64::from(values)),
-                    (peak, peak),
-                    &format!("<= {}.{:02} backlogs", most / 100, most % 100),
-                    held,
-                )
-            );
-            pass &= held;
-        }
+        println!(
+            "{}",
+            super::gate(
+                "backlog",
+                &format!(
+                    "bytes the logs reserve past what their backlogs may reach after a commit, the open draft's laid bytes and an installing sort's new run, {size} B values (at most {peak} B reserved, {frozen} logs frozen, {written} B of segments written)"
+                ),
+                "bytes",
+                (u64::from(values), u64::from(values)),
+                (exceeded, exceeded),
+                "= 0",
+                exceeded == 0,
+            )
+        );
+        pass &= exceeded == 0;
         println!(
             "{}",
             super::gate(
@@ -403,9 +405,74 @@ fn backlogs() -> Result<bool, Error> {
             passed == 0 && unretired == 0,
         )
     );
-    let mut reopens = pass && passed == 0 && unretired == 0;
-    let [(kept, kept_logged), (opened, opened_logged)] = [reopened(false)?, reopened(true)?];
-    for (case, passed) in [("kept open", kept), ("reopened", opened)] {
+    Ok(pass && passed == 0 && unretired == 0 && singles()?)
+}
+
+/// docs/spec/storage/lsm.yaml, Backlog: a commit of many tiny entries reserves no more than the
+/// bound with their own storage; and a commit after one past three backlogs, the store reopened
+/// between or not, passes and reserves nothing past the bound, both reaching the same bytes.
+fn singles() -> Result<bool, Error> {
+    let (exceeded, peak) = tiny()?;
+    println!(
+        "{}",
+        super::gate(
+            "backlog",
+            &format!(
+                "bytes the logs reserve past what their backlogs may reach after a commit, the open draft's laid bytes, an installing sort's new run and the entries' own storage, a commit of 500000 4 B keys with 1 B values (at most {peak} B reserved)"
+            ),
+            "bytes",
+            (1, 1),
+            (exceeded, exceeded),
+            "= 0",
+            exceeded == 0,
+        )
+    );
+    let mut reopens = exceeded == 0;
+    let [before, after] = [fresh()?, {
+        let replayed = installed()?;
+        let after = fresh()?;
+        println!(
+            "{}",
+            super::gate(
+                "backlog",
+                &format!(
+                    "bytes reserved past the bound by an open replaying a sort's install after commits of 3 and 16 900000 B values (at most {} B reserved)",
+                    replayed.1
+                ),
+                "bytes",
+                (1, 1),
+                (replayed.0, replayed.0),
+                "= 0",
+                replayed.0 == 0,
+            )
+        );
+        reopens &= replayed.0 == 0;
+        after
+    }];
+    println!(
+        "{}",
+        super::gate(
+            "backlog",
+            &format!(
+                "bytes a fresh store's 1 B commit reserves past the bound, and the most it reserves, before and after another store's open replayed a sort's install (at most {} and {} B reserved)",
+                before.1, after.1
+            ),
+            "bytes",
+            (1, 1),
+            (before.0, after.0),
+            "= 0, the same most reserved",
+            before == (0, after.1) && after.0 == 0,
+        )
+    );
+    reopens &= before == (0, after.1) && after.0 == 0;
+    let [
+        (kept, kept_logged, kept_over),
+        (opened, opened_logged, opened_over),
+    ] = [reopened(false)?, reopened(true)?];
+    for (case, passed, over) in [
+        ("kept open", kept, kept_over),
+        ("reopened", opened, opened_over),
+    ] {
         println!(
             "{}",
             super::gate(
@@ -416,20 +483,108 @@ fn backlogs() -> Result<bool, Error> {
                 "bytes",
                 (1, 1),
                 (passed, passed),
-                "= 0, both reaching the same bytes",
-                passed == 0 && kept_logged == opened_logged,
+                "= 0, both reaching the same bytes, nothing reserved past the bound",
+                passed == 0 && over == 0 && kept_logged == opened_logged,
             )
         );
-        reopens &= passed == 0 && kept_logged == opened_logged;
+        reopens &= passed == 0 && over == 0 && kept_logged == opened_logged;
     }
     Ok(reopens)
+}
+
+/// A fresh store's one-byte commit and its host's step: answers the most its logs reserved past their
+/// bound and the most they reserved (docs/spec/storage/lsm.yaml, Backlog).
+fn fresh() -> Result<(u64, u64), Error> {
+    let engine = Arc::new(Engine::spooled(
+        Arc::new(MemoryIo::new()),
+        "fresh",
+        Options::default(),
+    )?);
+    lsm::counted::REPLACED.store(0, Ordering::Relaxed);
+    lsm::counted::EXCEEDED.store(0, Ordering::Relaxed);
+    let mut txn = engine.transaction();
+    txn.write(key(0), vec![1]);
+    txn.commit(false)?;
+    host(&engine, Wake::Commit)?;
+    engine.logged()?;
+    Ok((
+        lsm::counted::EXCEEDED.load(Ordering::Relaxed),
+        lsm::counted::REPLACED.load(Ordering::Relaxed),
+    ))
+}
+
+/// Commits of 3 and then 16 incompressible 900,000-byte values, each with its host's step, then a
+/// reopen whose replay installs a sort: answers the most the logs reserved past their bound and the
+/// most they reserved, through the open (docs/spec/storage/lsm.yaml, Backlog).
+fn installed() -> Result<(u64, u64), Error> {
+    let io: Arc<dyn Io> = Arc::new(MemoryIo::new());
+    let engine = Arc::new(Engine::spooled(
+        Arc::clone(&io),
+        "installed",
+        Options::default(),
+    )?);
+    let mut state = 0x9e37_79b9_7f4a_7c15_u64;
+    let mut at = 0;
+    for count in [3, 16] {
+        let mut txn = engine.transaction();
+        for _ in 0..count {
+            let value = (0..900_000)
+                .map(|_| {
+                    state ^= state << 13;
+                    state ^= state >> 7;
+                    state ^= state << 17;
+                    state.to_le_bytes()[0]
+                })
+                .collect::<Vec<u8>>();
+            txn.write(key(at), value);
+            at += 1;
+        }
+        txn.commit(false)?;
+        host(&engine, Wake::Commit)?;
+    }
+    drop(engine);
+    lsm::counted::REPLACED.store(0, Ordering::Relaxed);
+    lsm::counted::EXCEEDED.store(0, Ordering::Relaxed);
+    let engine = Engine::spooled(io, "installed", Options::default())?;
+    engine.logged()?;
+    drop(engine);
+    Ok((
+        lsm::counted::EXCEEDED.load(Ordering::Relaxed),
+        lsm::counted::REPLACED.load(Ordering::Relaxed),
+    ))
+}
+
+/// One commit of 500,000 four-byte keys with one-byte values and its host's step: answers the most
+/// the logs reserved past their bound and the most they reserved, so an entry's own storage, which
+/// its journal does not record, is in the bound (docs/spec/storage/lsm.yaml, Backlog).
+fn tiny() -> Result<(u64, u64), Error> {
+    let engine = Arc::new(Engine::spooled(
+        Arc::new(MemoryIo::new()),
+        "tiny",
+        Options::default(),
+    )?);
+    lsm::counted::REPLACED.store(0, Ordering::Relaxed);
+    lsm::counted::EXCEEDED.store(0, Ordering::Relaxed);
+    let mut txn = engine.transaction();
+    for at in 0..500_000_u32 {
+        txn.write(at.to_be_bytes(), vec![(at % 251) as u8]);
+    }
+    txn.commit(false)?;
+    engine.logged()?;
+    host(&engine, Wake::Commit)?;
+    engine.logged()?;
+    Ok((
+        lsm::counted::EXCEEDED.load(Ordering::Relaxed),
+        lsm::counted::REPLACED.load(Ordering::Relaxed),
+    ))
 }
 
 /// A commit of 16 incompressible 900,000-byte values and its host's step, the store reopened
 /// between or not, then a 100-byte commit: answers the most the logs passed three backlogs, the
 /// most one commit added to each log and the open draft's slack by, and the most they reached,
-/// so an open's replay counts what each replayed commit added (docs/spec/storage/lsm.yaml, Backlog).
-fn reopened(reopen: bool) -> Result<(u64, u64), Error> {
+/// and the most they reserved past their bound, so an open's replay counts what each replayed commit
+/// added and a commit's samples follow its own crossing (docs/spec/storage/lsm.yaml, Backlog).
+fn reopened(reopen: bool) -> Result<(u64, u64, u64), Error> {
     let io: Arc<dyn Io> = Arc::new(MemoryIo::new());
     let mut engine = Arc::new(Engine::spooled(
         Arc::clone(&io),
@@ -449,6 +604,7 @@ fn reopened(reopen: bool) -> Result<(u64, u64), Error> {
     };
     lsm::counted::LOGGED.store(0, Ordering::Relaxed);
     lsm::counted::PASSED.store(0, Ordering::Relaxed);
+    lsm::counted::EXCEEDED.store(0, Ordering::Relaxed);
     let mut txn = engine.transaction();
     for at in 0..16 {
         txn.write(key(at), fill(900_000));
@@ -466,6 +622,7 @@ fn reopened(reopen: bool) -> Result<(u64, u64), Error> {
     Ok((
         lsm::counted::PASSED.load(Ordering::Relaxed),
         lsm::counted::LOGGED.load(Ordering::Relaxed),
+        lsm::counted::EXCEEDED.load(Ordering::Relaxed),
     ))
 }
 

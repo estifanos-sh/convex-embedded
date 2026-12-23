@@ -141,6 +141,9 @@ struct Cursor {
     shelved: usize,
     /// docs/spec/storage/lsm.yaml, Backlog
     slack: usize,
+    /// docs/spec/storage/lsm.yaml, Counted, Backlog
+    #[cfg(feature = "counters")]
+    keys: usize,
     seed: u64,
     finger: [u32; LEVELS],
 }
@@ -190,6 +193,8 @@ impl Default for Memtable {
                 slots: 0,
                 shelved: 0,
                 slack: 0,
+                #[cfg(feature = "counters")]
+                keys: 0,
                 seed: 0,
                 finger: [HEAD; LEVELS],
             }),
@@ -327,6 +332,10 @@ impl Memtable {
         least: usize,
     ) -> u32 {
         let address = self.take(cursor, NODE_LINKS + height + key.len().div_ceil(4), least);
+        #[cfg(feature = "counters")]
+        {
+            cursor.keys += key.len();
+        }
         let record = self.record(address);
         let shape = u32::try_from((key.len() << 8) | height).unwrap_or(u32::MAX);
         Self::fill(record, NODE_SHAPE, [shape, chain, NIL].into_iter());
@@ -789,6 +798,13 @@ impl Memtable {
     /// docs/spec/storage/lsm.yaml, Backlog
     pub(crate) fn slack(&self) -> usize {
         self.writer().slack
+    }
+
+    /// docs/spec/storage/lsm.yaml, Counted, Backlog
+    #[cfg(feature = "counters")]
+    pub(crate) fn own(&self) -> usize {
+        let cursor = self.writer();
+        cursor.words * size_of::<AtomicU32>() + made(cursor.slots) * size_of::<Slot>() - cursor.keys
     }
 
     /// docs/spec/storage/lsm.yaml, Counted

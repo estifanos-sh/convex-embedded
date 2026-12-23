@@ -419,8 +419,8 @@ pub static PASSED: AtomicU64 = AtomicU64::new(0);
 /// docs/spec/storage/lsm.yaml, Counted, Backlog
 pub static UNRETIRED: AtomicU64 = AtomicU64::new(0);
 
-/// docs/spec/storage/lsm.yaml, Counted, Slabs
-pub(crate) static REPLACING: AtomicU64 = AtomicU64::new(0);
+/// docs/spec/storage/lsm.yaml, Counted, Backlog
+pub static EXCEEDED: AtomicU64 = AtomicU64::new(0);
 
 /// docs/spec/storage/lsm.yaml, Built
 pub static RESERVED: AtomicU64 = AtomicU64::new(0);
