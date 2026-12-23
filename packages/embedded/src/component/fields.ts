@@ -35,7 +35,7 @@ import { Keyrings } from "./keyring";
 import { Signers } from "./signers";
 import type { Era } from "../sequence/room/rank";
 import type { Usage } from "../lib/limit";
-import { hostedFields, hostedFieldValidator, hostingFieldValidator } from "./chunks";
+import { hostedFields, hostedFieldValidator, hostingFieldValidator, owedValidator } from "./chunks";
 import { followFields, tailsValidator } from "./sequenced/answers";
 import { Capabilities } from "./sequenced/capabilities";
 import { Collect } from "./sequenced/collect";
@@ -833,6 +833,7 @@ export const hosted = mutation({
       ),
       /** {@link Hold} */
       held: v.array(hostingFieldValidator()),
+      owed: owedValidator(),
       writes: v.array(hostingValidator()),
       handles: v.optional(handlesValidator()),
       /** {@link Collected} */
@@ -844,7 +845,7 @@ export const hosted = mutation({
   },
   handler: async (
     ctx,
-    { audiences, held, writes, handles, dropped },
+    { audiences, held, owed, writes, handles, dropped },
   ): Promise<Infer<ReturnType<typeof hostedValidator>>> => {
     if (dropped !== undefined) await collected(ctx, dropped);
     if (audiences.length === 0 && held.length === 0 && writes.length === 0)
@@ -858,7 +859,7 @@ export const hosted = mutation({
         ? { kind: "reset" }
         : { kind: "owed", index: reminting.index ?? 0 };
     }
-    const hostedHeld = await hostedFields(ctx, held);
+    const hostedHeld = await hostedFields(ctx, held, owed);
     const snapshot = ctx.meta.getSnapshotTs();
     const stale: Infer<ReturnType<typeof compiledValidator>> =
       writes.length === 0

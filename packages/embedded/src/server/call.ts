@@ -514,21 +514,7 @@ export class Call {
     for (const [table, rowId, held] of Call.#fielded(places).rows()) {
       const row = this.#rows.get(table, rowId) ?? null;
       if (row === null) continue;
-      const framed: Record<string, unknown> = { ...row };
-      const embedded = Embedded.decode(row);
-      const entries: Record<string, unknown> = { ...embedded.versions };
-      const stored = new Map<string, number>();
-      for (const name of held.keys()) {
-        const value: unknown = row[name];
-        stored.set(name, value === undefined ? 0 : Call.#size(name) + DocumentSize.value(value));
-        delete framed[name];
-        delete entries[name];
-      }
-      const kept = embedded.with(entries).value;
-      const base = DocumentSize.value({
-        ...framed,
-        ...(kept === undefined ? {} : { embedded: kept }),
-      });
+      const { base, stored } = Folds.framed(row, held.keys());
       out.set(
         table,
         rowId,
@@ -546,12 +532,6 @@ export class Call {
     const out = new Cells();
     for (const { table, rowId, name } of fields) out.add(table, rowId, name);
     return out;
-  }
-
-  static #size(this: void, name: string): number {
-    const size = new DocumentSize();
-    size.key(name);
-    return size.bytes;
   }
 
   /** {@link Prepared}, {@link Versioned}, {@link Seated} */

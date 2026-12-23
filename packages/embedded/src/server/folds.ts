@@ -12,7 +12,7 @@ import type { Version } from "../component/chunked/version";
 import { DocumentSize } from "../lib/size";
 import { EMBEDDED, Embedded } from "../schema/embedded";
 import type { Hold, Slice } from "../../../../docs/spec/fields/log.yaml";
-import type { Started } from "../../../../docs/spec/runtime/limits/transactions.yaml";
+import type { Ranged, Started } from "../../../../docs/spec/runtime/limits/transactions.yaml";
 import type { Stale } from "../../../../docs/spec/runtime/meta.yaml";
 import type { Deployment } from "../../../../docs/engineering/size.yaml";
 
@@ -51,6 +51,35 @@ export class Folds {
         };
       },
     });
+  }
+
+  /** {@link Ranged} */
+  static framed(
+    this: void,
+    row: GenericDocument,
+    names: Iterable<string>,
+  ): { readonly base: number; readonly stored: ReadonlyMap<string, number> } {
+    const framed: Record<string, unknown> = { ...row };
+    const embedded = Embedded.decode(row);
+    const entries: Record<string, unknown> = { ...embedded.versions };
+    const stored = new Map<string, number>();
+    for (const name of names) {
+      const value: unknown = row[name];
+      stored.set(name, value === undefined ? 0 : Folds.#size(name) + DocumentSize.value(value));
+      delete framed[name];
+      delete entries[name];
+    }
+    const kept = embedded.with(entries).value;
+    return {
+      base: DocumentSize.value({ ...framed, ...(kept === undefined ? {} : { embedded: kept }) }),
+      stored,
+    };
+  }
+
+  static #size(this: void, name: string): number {
+    const size = new DocumentSize();
+    size.key(name);
+    return size.bytes;
   }
 
   static rest(this: void, row: GenericDocument | null, name: string): number {

@@ -258,6 +258,12 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
           fields: Array<{
             entry?: { counter: number; nonce: string };
             field: string;
+            framed: {
+              absent?: true;
+              base: number;
+              row: { id: string; table: string };
+              stored: number;
+            };
             kind: any;
             name: string;
             rest: number;
@@ -267,6 +273,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
             written: any;
           }>;
           handles?: { remint: string; run: string };
+          owed: { bytesWritten?: number; documentsWritten?: number };
         },
         | "reset"
         | { reminting: number }
@@ -722,6 +729,12 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
           held: Array<{
             entry?: { counter: number; nonce: string };
             field: string;
+            framed: {
+              absent?: true;
+              base: number;
+              row: { id: string; table: string };
+              stored: number;
+            };
             kind: any;
             name: string;
             rest: number;
@@ -730,6 +743,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
             value: any;
             written: any;
           }>;
+          owed: { bytesWritten?: number; documentsWritten?: number };
           writes: Array<{
             digest: string;
             field: string;

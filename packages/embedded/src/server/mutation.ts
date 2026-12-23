@@ -23,7 +23,7 @@ import { sealedAudiences } from "../schema/meta";
 import type { Handles } from "../component/handles";
 import type { Deferral, HostedRow } from "./batch";
 import type { HostedField } from "../component/chunks";
-import type { Render, Recorder } from "./recorder";
+import { type Render, Recorder } from "./recorder";
 import type { Installation } from "./installation";
 import { Digests } from "./digests";
 import type { MutationCtx } from "./replicated";
@@ -146,6 +146,7 @@ export class Mutation {
           : await ctx.runMutation(component.fields.hosted, {
               audiences: Mutation.#audiences(audiences),
               held: asking.asked,
+              owed: asking.owed,
               writes: await Promise.all(logged.map(async (write) => await author.hosting(write))),
               ...(handles === undefined ? {} : { handles }),
               ...(dropped.length === 0 ? {} : { dropped: Rows.encode(dropped) }),
@@ -203,6 +204,7 @@ export class Mutation {
         const answered = await ctx.runMutation(component.fields.hosted, {
           audiences: Mutation.#audiences(audiences),
           held: [],
+          owed: {},
           writes: [],
         });
         if (answered.kind === "refused") throw Mutation.#refused(audiences, answered.at);
@@ -224,6 +226,7 @@ export class Mutation {
     const { component } = this.installation;
     const answers = await ctx.runMutation(component.chunks.hosted, {
       fields: asking.asked,
+      owed: asking.owed,
       ...(handles === undefined ? {} : { handles }),
     });
     return await this.held(capture, asking, answers);
@@ -238,8 +241,14 @@ export class Mutation {
       const row = await capture.found(table, rowId);
       held.push({ table, rowId, field, ref, value, kind, row });
     }
+    const names = new Keyed<string[]>();
+    for (const { table, rowId, field } of held) names.group(table, rowId, field);
+    const framed = new Keyed<ReturnType<typeof Folds.framed>>();
+    for (const [table, rowId, fields] of names.entries())
+      framed.set(table, rowId, Folds.framed((await capture.known(table, rowId)) ?? {}, fields));
     const asked = held.map(({ table, rowId, field, ref, value, kind, row }) => {
       const entry = entryOf(row, field);
+      const { base = 0, stored } = framed.get(table, rowId) ?? {};
       return {
         field: ref,
         table,
@@ -250,9 +259,17 @@ export class Mutation {
         rest: Folds.rest(row, field),
         ...(entry === undefined ? {} : { entry }),
         written: value ?? emptyValue(kind) ?? null,
+        framed: {
+          row: { table, id: rowId },
+          base,
+          stored: stored?.get(field) ?? 0,
+          ...(row?.[field] === undefined ? { absent: true as const } : {}),
+        },
       };
     });
-    return { held, asked };
+    // docs/spec/runtime/limits/transactions.yaml, Ranged
+    const owed = Recorder.unwritten(capture.owing.filter(({ table, id }) => !names.has(table, id)));
+    return { held, asked, owed };
   }
 
   /** {@link Hold} */

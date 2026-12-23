@@ -18,6 +18,7 @@ import { Draft } from "./chunked/draft";
 import { Frames } from "./frames";
 import { ensureKind, kindValidator } from "./chunked/kind";
 import { Folds } from "./chunked/folds";
+import { framedValidator, Patched } from "./chunked/patched";
 import { pairValidator, sameVersion, versionValidator } from "./chunked/version";
 import { bareValidator, judgedValidator } from "./sequenced/answers";
 import { Paged, pagedValidator } from "../server/paged";
@@ -505,7 +506,12 @@ export const hostingFieldValidator = () =>
     rest: v.number(),
     entry: v.optional(versionValidator()),
     written: v.any(),
+    framed: framedValidator(),
   });
+
+/** docs/spec/runtime/limits/transactions.yaml, Ranged */
+export const owedValidator = () =>
+  v.object({ bytesWritten: v.optional(v.number()), documentsWritten: v.optional(v.number()) });
 
 export const hostedFieldValidator = () =>
   v.union(
@@ -520,20 +526,31 @@ export const hostedFieldValidator = () =>
 export const hostedFields = async (
   ctx: MutationCtx,
   fields: readonly Infer<ReturnType<typeof hostingFieldValidator>>[],
+  owing: Infer<ReturnType<typeof owedValidator>>,
 ): Promise<HostedField[]> => {
   if (fields.length === 0) return [];
   const out: HostedField[] = [];
+  const patched = new Patched();
+  let owed: Partial<Usage> = owing;
   const store = new ConvexStore(ctx, new Map(fields.map(({ field, rowId }) => [field, rowId])));
-  for (const { rest, ...args } of fields) {
+  for (const { rest, framed, ...args } of fields) {
     const hosted = { ...args, kind: ensureKind(args.kind) };
     const read = await store.head(args.field);
     const written = await new Host(store).write(hosted, read);
+    const patch = {
+      name: args.name,
+      kind: hosted.kind,
+      value: args.value,
+      entry: args.entry,
+      framed,
+    };
     if (typeof written === "string") {
+      owed = Meter.plus(owed, patched.add({ ...patch, restored: false }, { kind: "idle" }));
       out.push(written);
       continue;
     }
     const { field, table, rowId, name, value, entry } = args;
-    const folding = new Folder(store);
+    const folding = new Folder(store, undefined, owed);
     const folded = await folding.run(
       {
         field,
@@ -551,6 +568,8 @@ export const hostedFields = async (
     const index = folding.named(written.writer);
     if (!folding.held || index === undefined)
       throw hostedError("EMBEDDED_INVARIANT", "a hosted run's row its field's fold did not take");
+    const restored = folded.kind === "folded" && folded.entered && !folded.shown;
+    owed = Meter.plus(owed, patched.add({ ...patch, restored }, folded));
     out.push({
       folded:
         folded.kind === "folded" && folded.shown && folding.unmoved()
@@ -565,7 +584,11 @@ export const hostedFields = async (
 /** {@link Hold}; {@link HostedLaw}; {@link HostedReset}; docs/spec/sync/reset.md, Minted */
 export const hosted = mutation({
   get args() {
-    return { fields: v.array(hostingFieldValidator()), handles: v.optional(handlesValidator()) };
+    return {
+      fields: v.array(hostingFieldValidator()),
+      owed: owedValidator(),
+      handles: v.optional(handlesValidator()),
+    };
   },
   get returns() {
     return v.union(
@@ -576,13 +599,13 @@ export const hosted = mutation({
   },
   handler: async (
     ctx,
-    { fields, handles },
+    { fields, owed, handles },
   ): Promise<"reset" | { reminting: number } | HostedField[]> => {
     if (!(await Stamp.stands(ctx, handles))) {
       const reminting = await Stamp.reminting(ctx.db);
       return reminting === undefined ? "reset" : { reminting: reminting.index ?? 0 };
     }
-    return await hostedFields(ctx, fields);
+    return await hostedFields(ctx, fields, owed);
   },
 });
 

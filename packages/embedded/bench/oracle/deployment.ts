@@ -373,7 +373,7 @@ export class Deployment {
   async hosted(ctx: Ctx, stale: number, args: Record<string, unknown>): Promise<unknown> {
     const answer: unknown = await this.#handler(makeFunctionReference<"mutation">("chunks:hosted"))(
       this.ctx(ctx, stale),
-      { fields: [args] },
+      { fields: [args], owed: {} },
     );
     return Array.isArray(answer) ? answer[0] : answer;
   }
