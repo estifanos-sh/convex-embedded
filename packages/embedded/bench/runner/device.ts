@@ -97,7 +97,7 @@ export class Device {
     profile: string,
     url: string,
     deployment: string,
-    token: () => Promise<string>,
+    token: (forced: boolean) => Promise<string>,
   ): Promise<Device> {
     const context = await chromium.launchPersistentContext(profile, { headless: true });
     return await Device.tab(context, `${url}?open=${encodeURIComponent(deployment)}`, token);
@@ -106,18 +106,18 @@ export class Device {
   private static async tab(
     context: BrowserContext,
     url: string,
-    token: () => Promise<string>,
+    token: (forced: boolean) => Promise<string>,
   ): Promise<Device> {
     const device = new Device(context, await context.newPage());
     await device.page.exposeBinding("typistTold", (_source, told: unknown) => device.told(told));
-    await device.page.exposeBinding("typistToken", token);
+    await device.page.exposeBinding("typistToken", (_source, forced: boolean) => token(forced));
     await device.page.goto(url);
     await device.until("opened");
     return device;
   }
 
   /** Another tab of the device, at the same page. */
-  another(token: () => Promise<string>): Promise<Device> {
+  another(token: (forced: boolean) => Promise<string>): Promise<Device> {
     return Device.tab(this.context, this.page.url(), token);
   }
 

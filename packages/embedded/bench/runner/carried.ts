@@ -116,24 +116,65 @@ export class CarriedCheck {
         );
       }
 
-      // One token source that names Ada in its first token and Bob in each later one.
+      // Ada's page, whose source names Bob to the read made for the ended page's call alone.
       {
         const run = "renamed";
         const profile = await stranded(run);
-        let asked = 0;
-        const device = await Device.open(profile, origin.url, backend.url, () =>
-          (asked++ === 0 ? ada : bob).token(),
+        let answered = false;
+        let released = false;
+        let misnamed = 0;
+        const device = await Device.open(profile, origin.url, backend.url, async (forced) => {
+          // The page's own unforced reads are all asked before the first of them is answered.
+          if (!forced && answered && !released) {
+            misnamed += 1;
+            return await bob.token();
+          }
+          const token = await ada.token();
+          answered = true;
+          return token;
+        });
+        await device.sign();
+        await pause(SETTLE);
+        const others = await landed(bob, run);
+        const [rows, staged] = [await landed(ada, run), await device.stages(run)];
+        const stamped = (await device.held()).some((line) => line.includes(bob.subject));
+        gate(
+          "call never runs as another account its token source names",
+          others === 0 && rows === 0 && staged === 1 && misnamed > 0,
+          `landed as the other ${others}, as its own ${rows}, staged ${staged}, reads that named the other ${misnamed}`,
+        );
+        gate(
+          "page keeps its own stamp when that read names another account",
+          !stamped,
+          stamped ? "a stamp names the other account" : "no stamp names the other account",
+        );
+        released = true;
+        await device.sign();
+        await pause(SETTLE);
+        const late = [await landed(ada, run), await device.stages(run)];
+        await device.close();
+        gate(
+          "call lands once when its source names its account again",
+          late[0] === 1 && late[1] === 0 && (await landed(bob, run)) === 0,
+          `landed ${late[0]}, staged ${late[1]}`,
+        );
+      }
+      // A source that names Bob in each refreshed token, its page's own included.
+      {
+        const run = "refreshed";
+        const profile = await stranded(run);
+        const device = await Device.open(profile, origin.url, backend.url, (forced) =>
+          (forced ? bob : ada).token(),
         );
         await device.sign();
         await pause(SETTLE);
         const others = await landed(bob, run);
-        const rows = await landed(ada, run);
-        const staged = await device.stages(run);
+        const [rows, staged] = [await landed(ada, run), await device.stages(run)];
         await device.close();
         gate(
-          "call never runs as the account its token source came to name",
+          "call never runs as another account a refreshed token names",
           others === 0 && rows + staged === 1,
-          `landed as the other ${others}, as its own ${rows}, staged ${staged}, tokens read ${asked}`,
+          `landed as the other ${others}, as its own ${rows}, staged ${staged}`,
         );
       }
       return held;

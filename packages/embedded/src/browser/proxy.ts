@@ -279,10 +279,11 @@ export class WorkerRunner extends PortRunner<Link> {
   protected override tokened(token: string | null): void {
     const stamp = (token === null ? undefined : Stage.bearer(token)) ?? { out: true as const };
     const { stance } = this;
-    if (stance.kind === "stamped" && Stage.same(stance.stamp, stamp)) return;
-    if (stance.kind !== "unstamped" && !Stage.same(stance.stamp, stamp))
-      this.stance = { kind: "unstamped", epoch: stance.epoch + 1 };
-    this.stamp(stamp);
+    if (stance.kind !== "stamped" || !Stage.same(stance.stamp, stamp)) {
+      if (stance.kind !== "unstamped" && !Stage.same(stance.stamp, stamp))
+        this.stance = { kind: "unstamped", epoch: stance.epoch + 1 };
+      this.stamp(stamp);
+    }
     this.seek();
   }
 
@@ -442,21 +443,27 @@ export class WorkerRunner extends PortRunner<Link> {
     source: AuthSource,
     stamp: Stamp,
   ): Promise<{ source: AuthSource } | "renamed"> {
-    let first = await source.token(false);
-    if (source === this.source) this.tokened(first);
-    const named = first === null ? undefined : Stage.bearer(first);
-    if (named === undefined || !Stage.same(named, stamp)) return "renamed";
-    return {
-      source: {
-        token: (forceRefreshToken) => {
-          if (first === null || forceRefreshToken) return source.token(forceRefreshToken);
-          const token = first;
-          first = null;
-          return Promise.resolve(token);
-        },
-        change: () => undefined,
-      },
+    const vouch = async (forceRefreshToken: boolean): Promise<string> => {
+      const token = await source.token(forceRefreshToken);
+      const named = token === null ? undefined : Stage.bearer(token);
+      if (token === null || named === undefined || !Stage.same(named, stamp))
+        throw new EmbeddedError("EMBEDDED_RUNTIME", "A carried call's account is signed out.");
+      return token;
     };
+    let first: string | undefined;
+    try {
+      first = await vouch(false);
+    } catch {
+      return "renamed";
+    }
+    const token = (forceRefreshToken: boolean): Promise<string> => {
+      const read = first;
+      first = undefined;
+      return read === undefined || forceRefreshToken
+        ? vouch(forceRefreshToken)
+        : Promise.resolve(read);
+    };
+    return { source: { token, change: () => undefined } };
   }
 
   private remote(identity: RuntimeIdentity): RemoteInit | undefined {

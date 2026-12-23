@@ -40,20 +40,20 @@ Quota:
 
 Stamped:
   rule: >-
-    Each key names whom its call runs as through its epoch, the page's count of `identity.set`
-    calls before it, and the page writes one stamp a client and epoch before any key of that epoch,
-    so no key is ever unstamped. The stamp is signed out once the page set no source; the issuer
-    and subject of the first token its source yields (unverified, as runtime/kernel.yaml, Admitted
-    reads them), signed out for a token that is not a JWT naming both, since the deployment refuses
-    any other and the session runs signed out (sync/auth/switch.yaml, Refused); and, before any set,
-    the store's own identity by its partition key, which the page reads once its worker attaches.
-    A write waits for its epoch's stamp only to be staged, never to post: the wait ends on that
+    Each key names whom its call runs as through its epoch, the page's count of `identity.set` calls
+    before it, and the page writes one stamp a client and epoch before any key of that epoch, so no
+    key is ever unstamped. The stamp is signed out once the page set no source; the issuer and
+    subject of the first token its source yields (unverified, as runtime/kernel.yaml, Admitted reads
+    them), signed out for a token that is not a JWT naming both, since the deployment refuses any
+    other and the session runs signed out (sync/auth/switch.yaml, Refused); and, before any set, the
+    store's own identity by its partition key, which the page reads once its worker attaches. A
+    write waits for its epoch's stamp only to be staged, never to post: the wait ends on that
     identity read or that token, never on a timer. A call made in an epoch the page left before its
     stamp is staged under the epoch stamped when its wait ends: unrun, it runs behind that epoch's
     install, as the page's next worker hands the install first (runtime/tabs.yaml, Suspended), and
-    run, its receipt answers it. A carrier runs a signed-out epoch as signed out, a
-    token's epoch only under its own source naming the same issuer and subject in a token read
-    before its worker opens and handed to it as the source's first, and the store's
-    epoch only while the store's identity stands in the same partition; a key whose stamp no
-    carrier can run as stays, never running as anyone else.
+    run, its receipt answers it. A carrier runs a signed-out epoch as signed out, a token's epoch
+    only under its own source, one token of it read before its worker opens and every token handed
+    to that worker naming the same issuer and subject, any other refused it, and the store's epoch
+    only while the store's identity stands in the same partition; a key whose stamp no carrier can
+    run as stays, never running as anyone else.
   from: [Staged, principles.Authorization, sync/auth/partitions.Unpushed]

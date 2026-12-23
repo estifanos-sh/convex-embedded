@@ -7,7 +7,7 @@ declare global {
   /** Each report of the tab, handed to the row. */
   function typistTold(report: Told): Promise<void>;
   /** A token the row mints anew for the session the tab signs in to. */
-  function typistToken(): Promise<string>;
+  function typistToken(forced: boolean): Promise<string>;
 }
 
 /** What a tab reports to the row. */
@@ -145,7 +145,7 @@ export class Typist {
     if (!signed) this.client.clearAuth();
     else
       this.client.setAuth(
-        () => typistToken(),
+        ({ forceRefreshToken }) => typistToken(forceRefreshToken),
         (authenticated) => void typistTold({ kind: "signed", authenticated }),
       );
   }
