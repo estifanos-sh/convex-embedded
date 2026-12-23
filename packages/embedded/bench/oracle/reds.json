@@ -4127,27 +4127,6 @@
     "class": "act | the world never quieted in # rounds",
     "steps": [
       {
-        "op": "invite",
-        "at": 1,
-        "sealed": true
-      },
-      {
-        "op": "unslot",
-        "at": 1
-      },
-      {
-        "op": "quiet"
-      }
-    ],
-    "entropy": 47,
-    "owner": "audit (T-01a29208-74ac-72f1-adfb-35f6109292d6)",
-    "cause": "a device whose keys are not loaded sent a sender record its append's error answered again at its next turn, so each refusal re-armed the next send (crates/kernel/src/sealer/unsent.rs, answered)"
-  },
-  {
-    "side": "planted",
-    "class": "act | the world never quieted in # rounds",
-    "steps": [
-      {
         "op": "space",
         "at": 0
       },
@@ -9916,5 +9895,97 @@
     "entropy": 143,
     "owner": "trust (T-01a29993-0724-72f2-a033-e5a854aa645a)",
     "cause": "a page call made unread left with its store's failed sync, and the relaunch read its token, which bound the call still laid to that account, so its UNHELD refusal is filed there (docs/spec/runtime/kernel.yaml, Gated); the oracle bound only pending calls on a delivered token and kept the left call's orphan and credit unread"
+  },
+  {
+    "side": "oracle",
+    "class": "lost | the deployment holds no space device # made by spaces:create",
+    "steps": [
+      {
+        "op": "invite",
+        "at": 1,
+        "sealed": true
+      },
+      {
+        "op": "unslot",
+        "at": 1
+      },
+      {
+        "op": "quiet"
+      }
+    ],
+    "entropy": 47,
+    "owner": "borne-sender (T-01a29249-b36a-7135-a6a6-e7f3ce2e8bc8)",
+    "cause": "the refused honest write of seed 70 from an invite's private space: the sender record riding the space's carrier is refused DENIED and the space is filed EMBEDDED_REJECTED; planted before as: a device whose keys are not loaded sent a sender record its append's error answered again at its next turn, so each refusal re-armed the next send (crates/kernel/src/sealer/unsent.rs, answered)"
+  },
+  {
+    "side": "oracle",
+    "class": "lost | the deployment holds no space device # made by spaces:create",
+    "steps": [
+      {
+        "op": "space",
+        "at": 0
+      },
+      {
+        "op": "unslot",
+        "at": 0
+      },
+      {
+        "op": "close",
+        "at": 0,
+        "page": 1
+      },
+      {
+        "op": "quiet"
+      },
+      {
+        "op": "relaunch",
+        "at": 0
+      },
+      {
+        "op": "quiet"
+      }
+    ],
+    "entropy": 70,
+    "seeds": [70],
+    "owner": "borne-sender (T-01a29249-b36a-7135-a6a6-e7f3ce2e8bc8)",
+    "cause": "a refused honest write: at an unslotted launch the kernel's unsent sender records (crates/kernel/src/sealer/unsent.rs, Unsent::appends) send a kept sender record whose root's carrier is still queued as a call riding that carrier, so the private space's spaces:create carries the root's call and a sender call (`g`); the deployment's Carrier refuses any carried call but a root's own (docs/spec/sync/keys.yaml, Borne) as DENIED, twice, the device sends the record as a stub (docs/spec/sync/push.yaml, Untyped) and it is filed EMBEDDED_REJECTED, so the space never exists on the deployment and the device keeps it as a rejected revision; the page and retype queued behind it land after the next launch"
+  },
+  {
+    "side": "oracle",
+    "class": "online | device # shows block # other than the deployment holds it",
+    "steps": [
+      {
+        "op": "space",
+        "at": 0
+      },
+      {
+        "op": "retype",
+        "at": 0,
+        "block": 1
+      },
+      {
+        "op": "unslot",
+        "at": 0
+      },
+      {
+        "op": "close",
+        "at": 0,
+        "page": 1
+      },
+      {
+        "op": "quiet"
+      },
+      {
+        "op": "relaunch",
+        "at": 0
+      },
+      {
+        "op": "quiet"
+      }
+    ],
+    "entropy": 70,
+    "seeds": [70],
+    "owner": "borne-sender (T-01a29249-b36a-7135-a6a6-e7f3ce2e8bc8)",
+    "cause": "seed 70: the refused space of the row above; the retype queued behind its spaces:create is held until the next launch, so device 0 shows its block other than the deployment holds it at the first quiet"
   }
 ]

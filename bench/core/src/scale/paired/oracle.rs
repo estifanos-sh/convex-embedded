@@ -41,7 +41,7 @@
 //!
 //! and at `quiet`, every device online and the world settled: **settled**, every call a device
 //! made has settled, a stalled socket closed by its core's inactivity clock and dialed again first; **lost**, the deployment holds every
-//! page and block a device made and still holds, and every reaction and visit called but
+//! space, page and block a device made and still holds, and every reaction and visit called but
 //! one a restart ended unrun (docs/spec/runtime/kernel.yaml, Admitted);
 //! **twice**, no reaction, visit or room page more than was called (docs/spec/storage/outbox.md,
 //! Twice);
@@ -2206,6 +2206,10 @@ pub(super) struct Rooms {
     /// The calls left laid naming no account whose source still stands, by device, provider and
     /// whether that source is its tab's.
     bindable: BTreeMap<(usize, u32, bool), Vec<Bindable>>,
+    /// The device that made each space, by the id its `spaces:create` answered: no act removes a
+    /// space and no app rule refuses its own user's create, so once quiet the deployment holds
+    /// each (**lost**, principles.NoLoss).
+    spaces: BTreeMap<String, usize>,
     /// Where each device's sync thread turned slow ([`Act::Slow`]): the pages made until then.
     slowed: [Option<usize>; DEVICES],
     /// The pages made while a disk that then lost frames held them unsynced: each lost with them
@@ -2385,6 +2389,7 @@ impl Rooms {
             joining: Vec::new(),
             orphaned: Vec::new(),
             bindable: BTreeMap::new(),
+            spaces: BTreeMap::new(),
             slowed: [None; DEVICES],
             unkept: Vec::new(),
             foreigners: Vec::new(),
@@ -3653,6 +3658,9 @@ impl Rooms {
                 }
             }
             Then::Space => {
+                if let Some(id) = value.as_str() {
+                    self.spaces.insert(id.to_owned(), at);
+                }
                 if self.pages.len() < PAGES {
                     self.call(
                         at,
@@ -3879,6 +3887,9 @@ impl Rooms {
                 )?;
             }
             Then::Shared { sealed } => {
+                if let Some(id) = value.as_str() {
+                    self.spaces.insert(id.to_owned(), at);
+                }
                 if let Some(shared) = self.shared.get_mut(at) {
                     *shared = Some((value.clone(), sealed));
                 }
@@ -9176,7 +9187,23 @@ impl Rooms {
             }
         }
         self.filed()?;
-        self.copied()
+        self.copied()?;
+        let spaces = self.world.socket.rows("spaces")?;
+        let held: BTreeSet<String> = spaces
+            .iter()
+            .flat_map(|row| [text(&row["_id"]), text(&row["embedded"]["lineage"])])
+            .collect();
+        for (id, at) in &self.spaces {
+            if !held.contains(id) {
+                self.failed.push((
+                    "lost",
+                    format!(
+                        "the deployment holds no space device {at} made by spaces:create\n  {id}"
+                    ),
+                ));
+            }
+        }
+        Ok(())
     }
 
     /// Each block one mark, or two devices' bold, wrote since the last quiet, its text still the
