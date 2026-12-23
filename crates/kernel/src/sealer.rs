@@ -986,11 +986,8 @@ impl Sealer {
                     failure: Box::new(unheld(&format!(
                         "sealed argument {argument} names an audience row of {table} the deployment has not filed"
                     ))),
-                    unready: self.stance.online().then(|| match named_row {
-                        Some(row) => {
-                            crate::handlers::Unready::Unmapped(BTreeSet::from([(table, row)]))
-                        }
-                        None => crate::handlers::Unready::Unlanded,
+                    unready: named_row.filter(|_| self.stance.online()).map(|row| {
+                        crate::handlers::Unready::Unmapped(BTreeSet::from([(table, row)]))
                     }),
                 });
             };
@@ -2198,12 +2195,11 @@ impl Sealer {
             failure: Box::new(unheld(&format!(
                 "{table}.{field} names an audience row of {audience} the deployment has not filed"
             ))),
-            unready: self.stance.online().then(|| match row {
-                Some(row) => crate::handlers::Unready::Unmapped(BTreeSet::from([(
+            unready: row.filter(|_| self.stance.online()).map(|row| {
+                crate::handlers::Unready::Unmapped(BTreeSet::from([(
                     audience.to_owned(),
                     row.to_owned(),
-                )])),
-                None => crate::handlers::Unready::Unlanded,
+                )]))
             }),
         })
     }

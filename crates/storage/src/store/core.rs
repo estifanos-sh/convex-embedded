@@ -178,7 +178,6 @@ impl EmbeddedStore {
                 run: Guarded::new(None),
                 spare: Guarded::new(super::run::Spare::default()),
                 names: Guarded::new(value::Names::default()),
-                loads: super::AtomicU64::new(0),
                 met: super::AtomicU64::new(0),
                 let_go: super::AtomicU64::new(0),
                 flipped: super::AtomicU64::new(0),

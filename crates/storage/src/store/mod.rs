@@ -178,7 +178,6 @@ pub struct EmbeddedStore {
     run: Guarded<Option<run::Run>>,
     spare: Guarded<run::Spare>,
     names: Guarded<value::Names>,
-    loads: AtomicU64,
     met: AtomicU64,
     /// docs/spec/fields/log.yaml, Unlanded
     let_go: AtomicU64,

@@ -790,11 +790,6 @@ fn replays(
     state.meter.replays(args, held, contexts)
 }
 
-/// docs/spec/runtime/kernel.yaml, Recorded
-fn loading(store: &storage::Step<'_>, loads: u64, failure: &Failure) -> bool {
-    failure.code.as_deref() == Some("EMBEDDED_UNHELD") && store.fields().loads() != loads
-}
-
 fn record(failure: &Failure) -> String {
     let mut out = String::new();
     if let Some(data) = &failure.data {
@@ -1405,7 +1400,6 @@ impl Handlers {
                 seed
             }
         };
-        let loads = cx.store.fields().loads();
         let met = cx.store.fields().met();
         let executed = self.execute(cx, &mut state, &name, call.kind, &bytes, (seed, time));
         let opened = state.kept.exposed;
@@ -1414,7 +1408,6 @@ impl Handlers {
                 cx.store.run().finish(RunFinish::Threw).ok();
             }
             return Ran {
-                unready: loading(cx.store, loads, &message).then_some(Unready::Unlanded),
                 opened,
                 ..Ran::failed(message)
             };
@@ -1422,7 +1415,7 @@ impl Handlers {
         if call.kind == Kind::Mutation {
             Ran {
                 opened,
-                ..self.finish_mutation(cx, state, &name, call, loads)
+                ..self.finish_mutation(cx, state, &name, call)
             }
         } else {
             self.finish_query(cx.store, state, &name, met)
@@ -1929,7 +1922,6 @@ impl Handlers {
         mut state: State,
         name: &str,
         call: &Call<'_>,
-        loads: u64,
     ) -> Ran {
         let recorded = call.options.replay.is_some();
         let finished = state.outcome();
@@ -1946,13 +1938,11 @@ impl Handlers {
             }
             Some(Finished::Returned(bytes)) => bytes,
             Some(Finished::Threw(failed))
-                if loading(cx.store, loads, &failed)
-                    || state.unready.is_some()
-                        && failed.code.as_deref() == Some("EMBEDDED_UNHELD") =>
+                if state.unready.is_some() && failed.code.as_deref() == Some("EMBEDDED_UNHELD") =>
             {
                 failure(cx);
                 return Ran {
-                    unready: Some(state.unready.take().unwrap_or(Unready::Unlanded)),
+                    unready: state.unready.take(),
                     ..Ran::done(Done::Threw(failed))
                 };
             }

@@ -20,13 +20,6 @@ scoped! {
 
 impl Fields<'_> {
     #[must_use]
-    pub fn loads(&self) -> u64 {
-        self.store
-            .read(|txn| Ok::<_, StorageError>(txn.fields_loads()))
-            .unwrap_or(0)
-    }
-
-    #[must_use]
     pub fn met(&self) -> u64 {
         self.store
             .read(|txn| Ok::<_, StorageError>(txn.fields_met_count()))

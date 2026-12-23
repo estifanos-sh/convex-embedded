@@ -1919,12 +1919,6 @@ impl Txn<'_> {
         Ok(())
     }
 
-    pub(crate) fn fields_loads(&self) -> u64 {
-        self.store()
-            .loads
-            .load(std::sync::atomic::Ordering::Relaxed)
-    }
-
     /// docs/spec/fields/log.yaml, Followed
     pub(crate) fn fields_wanting(&self) -> bool {
         !self.store().fields.lock().wanted.is_empty()
