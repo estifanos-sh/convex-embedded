@@ -59,6 +59,7 @@ pub(super) mod restored;
 pub(super) mod scrolled;
 pub(super) mod sessioned;
 pub(super) mod spaced;
+pub(super) mod spelled;
 pub(super) mod stale;
 pub(super) mod stored;
 pub(super) mod tampered;

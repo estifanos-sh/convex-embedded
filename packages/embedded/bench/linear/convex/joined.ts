@@ -193,6 +193,38 @@ export const pairs = replicated.query({
   handler: (ctx) => ctx.db.query("pairs").take(100),
 });
 
+/** Both rows, and what `holder`'s record counts under `other`'s `_id`, as a handler looks a row up in
+ * a map. */
+export const tallied = replicated.query({
+  args: { holder: v.id("nests"), other: v.id("nests") },
+  handler: async (ctx, { holder, other }) => {
+    const [held, named] = [await ctx.db.get(holder), await ctx.db.get(other)];
+    if (held === null || named === null) return null;
+    const count: unknown = held.spent?.[named._id];
+    return { held, named, count: typeof count === "number" ? count : 0 };
+  },
+});
+
+/** The pairs in the order of the index on their ids. */
+export const ranked = replicated.query({
+  args: {},
+  handler: (ctx) => ctx.db.query("pairs").withIndex("by_pair").take(100),
+});
+
+/** The rows whose `run` sorts below `id`'s row's `_id`, or past it, in the order of the index on that
+ * string. */
+export const beside = replicated.query({
+  args: { id: v.id("nests"), below: v.boolean() },
+  handler: async (ctx, { id, below }) => {
+    const row = await ctx.db.get(id);
+    if (row === null) return null;
+    return await ctx.db
+      .query("nests")
+      .withIndex("by_run", (q) => (below ? q.lt("run", row._id) : q.gt("run", row._id)))
+      .take(100);
+  },
+});
+
 export const balloted = replicated.mutation({
   args: { n: v.number() },
   handler: async (ctx, { n }) => {

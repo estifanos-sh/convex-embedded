@@ -9724,6 +9724,34 @@
   },
   {
     "side": "scale",
+    "harness": "core spelled reads",
+    "gate": "online reads of a record by a row's `_id`, its key that row's hosted id, apart from the deployment's",
+    "owner": "server-ids (T-01a2a24a-0a56-7061-8f46-a79699173016)",
+    "cause": "4 of 4 reads count 0, where the deployment and plain Convex count 1: a landing writes a lineage only where the validator declares v.id, so the record in a v.any() keeps the hosted key while the row's `_id` reads as its lineage (docs/spec/storage/ids.md, First). The query returns its rows whole, so the device answers its own run (docs/spec/queries/watches.yaml, Unreturned) and never compares its value with the deployment's"
+  },
+  {
+    "side": "scale",
+    "harness": "core spelled reads",
+    "gate": "online reads of a record by a row's `_id`, keyed by both the row's ids, apart from the deployment's",
+    "owner": "server-ids (T-01a2a24a-0a56-7061-8f46-a79699173016)",
+    "cause": "4 of 4 reads count 2, where the deployment and plain Convex count 1: the row's `_id` on a device is the lineage, which is only a text to the deployment, so the device reads the other entry. The query returns its rows whole, so the device answers its own run (docs/spec/queries/watches.yaml, Unreturned) and never compares its value with the deployment's"
+  },
+  {
+    "side": "scale",
+    "harness": "core spelled reads",
+    "gate": "online reads in the order of an index on a v.id field apart from the deployment's",
+    "owner": "server-ids (T-01a2a24a-0a56-7061-8f46-a79699173016)",
+    "cause": "the store orders the index by lineage and the deployment by hosted id, and two devices' rows sort differently by each: the same rows come back in another order, which the device's test of its run against the deployment's copy (crates/kernel/src/watches/retained.rs, stands) does not compare. Plain Convex answers in its ids' order"
+  },
+  {
+    "side": "scale",
+    "harness": "core spelled reads",
+    "gate": "offline reads of those ranges, a row of one edited on the device, apart from plain Convex's",
+    "owner": "server-ids (T-01a2a24a-0a56-7061-8f46-a79699173016)",
+    "cause": "a range past a row's `_id` answers none of its 3 rows and the range below it all 6 for 3: the bound is the lineage and the indexed v.string() holds hosted ids. With no edit the run disagrees with the kept copy on which rows it returns, so the copy answers, as this row's passing gates hold; an own unsent write has the run answer instead (docs/spec/queries/watches.yaml, OwnWrites)"
+  },
+  {
+    "side": "scale",
     "harness": "core moved rows",
     "gate": "a memo labelled in a vault as it left, labelled again elsewhere and returned, shows the later label to a member offline",
     "owner": "moved-rows (T-01a2a249-f6f1-77e2-97cf-e1a0c3486c48)",

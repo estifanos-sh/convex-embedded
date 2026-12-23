@@ -23,6 +23,7 @@ export const { replicated, revisions } = new Module<typeof schema>({
   manifest: {
     joined: {
       balloted: "mutation",
+      beside: "query",
       counted: "query",
       denied: "mutation",
       got: "mutation",
@@ -32,11 +33,13 @@ export const { replicated, revisions } = new Module<typeof schema>({
       paired: "mutation",
       pairing: "query",
       pairs: "query",
+      ranked: "query",
       rejoined: "mutation",
       reversed: "mutation",
       revised: "mutation",
       saved: "mutation",
       swapped: "mutation",
+      tallied: "query",
       unread: "mutation",
     },
     nests: { write: "internal mutation" },

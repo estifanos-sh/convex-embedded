@@ -155,3 +155,13 @@ export const spread = mutationGeneric({
     return null;
   },
 });
+
+/** Row `id`'s record `spent` written around the replicated builders, its keys as given: the
+ * `spelled` check's write. */
+export const spent = internalMutationGeneric({
+  args: { id: v.id("nests"), value: v.any() },
+  handler: async (ctx, { id, value }) => {
+    await ctx.db.patch(id, { spent: value });
+    return null;
+  },
+});

@@ -175,6 +175,7 @@ const entries = {
   },
   joined: {
     balloted: { kind: "mutation", placement: "replicated", visibility: "public" },
+    beside: { kind: "query", placement: "replicated", visibility: "public" },
     counted: { kind: "query", placement: "replicated", visibility: "public" },
     denied: { kind: "mutation", placement: "replicated", visibility: "public" },
     got: { kind: "mutation", placement: "replicated", visibility: "public" },
@@ -184,11 +185,13 @@ const entries = {
     paired: { kind: "mutation", placement: "replicated", visibility: "public" },
     pairing: { kind: "query", placement: "replicated", visibility: "public" },
     pairs: { kind: "query", placement: "replicated", visibility: "public" },
+    ranked: { kind: "query", placement: "replicated", visibility: "public" },
     rejoined: { kind: "mutation", placement: "replicated", visibility: "public" },
     reversed: { kind: "mutation", placement: "replicated", visibility: "public" },
     revised: { kind: "mutation", placement: "replicated", visibility: "public" },
     saved: { kind: "mutation", placement: "replicated", visibility: "public" },
     swapped: { kind: "mutation", placement: "replicated", visibility: "public" },
+    tallied: { kind: "query", placement: "replicated", visibility: "public" },
     unread: { kind: "mutation", placement: "replicated", visibility: "public" },
   },
   kinds: {
@@ -408,6 +411,7 @@ const entries = {
     remove: { kind: "mutation", placement: "remote", visibility: "internal" },
     reparent: { kind: "mutation", placement: "remote", visibility: "internal" },
     row: { kind: "query", placement: "remote", visibility: "internal" },
+    spent: { kind: "mutation", placement: "remote", visibility: "internal" },
     spread: { kind: "mutation", placement: "remote", visibility: "public" },
     status: { kind: "mutation", placement: "remote", visibility: "internal" },
     twice: { kind: "mutation", placement: "remote", visibility: "internal" },
@@ -782,7 +786,7 @@ const entries = {
 
 export const embeddedManifest = /* @__PURE__ */ stampManifest(entries, analysis, contexts);
 
-export const moduleGraphHash = "6991c50a82d93e9a090b584f628a83ce5f9dfe7f3f85ccf0dea6765804b8e1c0";
+export const moduleGraphHash = "d94a056b361c20c84f0c4ca96bcf2bdce7c041801746c69f5614363ad671c423";
 
 export const schemaHash = "cd015e28b5108ffcb8da25e6b87f5b9679a001dd020bd0dc3b928f28e4f50a3e";
 
