@@ -39,6 +39,9 @@ Claude Code under `.claude/skills`); load the ones your task touches:
    messages, disclosure, cost and what they delete; then a Lean model that proves the properties
    and reproduces the failures it replaces (`spike-method`, Model in Lean first); then the change.
    A review finding that names a state the model lacks goes back to the model, never to a patch.
+   Four rounds of review are the most one piece of work gets, counted across every renamed branch
+   (owner, 2026-12-23): a fourth that finds a fault means the core design is wrong, so the work
+   stops, its failing traces become the new design's cases, and no fifth patch is written.
    Anything else: write the change.
 3. Compile once, at the end: `cargo fmt`, `vp fmt`, `cargo clippy -p <touched crate>
    --all-features`, `vp check`. A failing build is fixed and built once more.

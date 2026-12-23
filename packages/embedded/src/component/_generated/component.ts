@@ -50,7 +50,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         "query",
         "internal",
         { rowId: string; table: string },
-        { rows: number; seq: number; ts: bigint },
+        { at: bigint; rows: number; seq: number; ts: bigint },
         Name
       >;
       bodies: FunctionReference<
