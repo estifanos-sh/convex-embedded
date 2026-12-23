@@ -12,7 +12,7 @@ import { Rank } from "../../sequence/chunk/rank";
 import type { Doc } from "../server";
 import { Addressed } from "./addressed";
 import { writerTie } from "./records";
-import { type Store, stored } from "./store";
+import { type Fields, type Store, stored } from "./store";
 import { type Version, sameVersion } from "./version";
 import type { Follow } from "../../../../../docs/spec/fields/log.yaml";
 import type { Floor } from "../../../../../docs/spec/fields/merge.yaml";
@@ -23,6 +23,9 @@ export interface Kept {
   readonly weight: number;
   readonly oldest: number;
 }
+
+/** {@link Floor} */
+export type Filed = Fields<"chunkFolds">;
 
 export interface Landed {
   readonly writer: string;
@@ -51,7 +54,8 @@ export class Folds {
   constructor(private readonly store: Store) {}
 
   /** {@link Floor} */
-  async write(
+  static filed(
+    this: void,
     field: string,
     {
       from,
@@ -61,8 +65,8 @@ export class Folds {
       entries,
     }: { from: Version; version: Version; next: number; digest: string; entries: Uint8Array },
     landed: readonly Landed[],
-    { kept, weight }: { kept: Kept | undefined; weight: number },
-  ): Promise<Kept | undefined> {
+    weight: number,
+  ): Filed | undefined {
     const doc = {
       field,
       counter: version.counter,
@@ -75,23 +79,30 @@ export class Folds {
     };
     const room = LIMITS.documentBytes - DocumentSize.measure(doc, LIMITS.longestId);
     const encoded = landed.map(Folds.#record);
-    if (encoded.reduce((sum, record) => sum + record.length, 0) > weight) return kept;
+    if (encoded.reduce((sum, record) => sum + record.length, 0) > weight) return undefined;
     const out = new Bytes();
     out.count(encoded.length);
     for (const record of encoded) out.raw(record);
     const records = out.finish();
-    if (records.length > room) return kept;
-    await this.store.insert("chunkFolds", { ...doc, records: stored(records) });
-    const start = kept?.oldest ?? version.counter;
-    const held = (kept?.weight ?? 0) + records.length;
+    return records.length > room ? undefined : { ...doc, records: stored(records) };
+  }
+
+  /** {@link Floor} */
+  async write(
+    doc: Filed,
+    { kept, weight }: { kept: Kept | undefined; weight: number },
+  ): Promise<Kept | undefined> {
+    const { field, counter } = doc;
+    await this.store.insert("chunkFolds", doc);
+    const start = kept?.oldest ?? counter;
+    const held = (kept?.weight ?? 0) + doc.records.byteLength;
     if (held <= weight) return { weight: held, oldest: start };
     let oldest: Doc<"chunkFolds"> | undefined;
     for await (const doc of this.store.kept(field, start)) {
       oldest = doc;
       break;
     }
-    if (oldest === undefined || oldest.counter === version.counter)
-      return { weight: held, oldest: start };
+    if (oldest === undefined || oldest.counter === counter) return { weight: held, oldest: start };
     await this.store.delete("chunkFolds", oldest._id);
     return { weight: held - Folds.#size(oldest), oldest: oldest.counter + 1 };
   }

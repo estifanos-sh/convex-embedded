@@ -96,14 +96,15 @@ export class Holder {
       { left: boolean; bytesWritten: number; documentsWritten: number }
     >();
     const taken: Taken[][] = [];
+    const folders: Folder[] = [];
     for (const { unstarted, left: seated, framed, logged, room, ...asked } of Paged.decode(pages)) {
       const kind = ensureKind(asked.kind);
       const folding = new Folder(
         this.store,
         room === undefined ? undefined : { order: this.order, room },
-        reserve,
       );
-      const folded = await folding.run({ ...asked, kind }, unstarted === true ? null : undefined);
+      folders.push(folding);
+      const folded = await folding.fold({ ...asked, kind }, unstarted === true ? null : undefined);
       if (room !== undefined) await this.rendered?.folded(asked, folding.taken, room);
       taken.push([...folding.taken]);
       const held = folding.held;
@@ -143,6 +144,7 @@ export class Holder {
       if (holds.get(rowed[at] ?? "")?.left === true) answer.held = false;
     const crossed = DocumentSize.refusal(patched.largest);
     if (crossed !== undefined) throw inadmissible("limitExceeded", crossed);
+    await Folder.close(folders, reserve);
     return { answers, taken, reserve };
   }
 

@@ -531,6 +531,7 @@ export const hostedFields = async (
   if (fields.length === 0) return [];
   const out: HostedField[] = [];
   const patched = new Patched();
+  const folders: Folder[] = [];
   let owed: Partial<Usage> = owing;
   const store = new ConvexStore(ctx, new Map(fields.map(({ field, rowId }) => [field, rowId])));
   for (const { rest, framed, ...args } of fields) {
@@ -550,8 +551,9 @@ export const hostedFields = async (
       continue;
     }
     const { field, table, rowId, name, value, entry } = args;
-    const folding = new Folder(store, undefined, owed);
-    const folded = await folding.run(
+    const folding = new Folder(store);
+    folders.push(folding);
+    const folded = await folding.fold(
       {
         field,
         table,
@@ -578,6 +580,7 @@ export const hostedFields = async (
       row: { writer: written.writer, index, records: written.records },
     });
   }
+  await Folder.close(folders, owed);
   return out;
 };
 
