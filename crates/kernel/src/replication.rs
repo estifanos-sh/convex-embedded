@@ -962,11 +962,11 @@ impl Core {
     /// docs/spec/sync/status.yaml, States; docs/spec/queries/watches.yaml, Connected
     pub(crate) fn ladder(&self) -> (ReplicationPhase, Option<Failure>, Reach) {
         let replication = &self.replication;
-        let (connected, renewing) = match &self.client {
+        let (connected, renewing, dropped) = match &self.client {
             ClientState::Active(client) if !client.ended() => {
-                (client.connected(), client.renewing())
+                (client.connected(), client.renewing(), client.drops() > 0)
             }
-            ClientState::Active(_) | ClientState::Idle(_) => (false, false),
+            ClientState::Active(_) | ClientState::Idle(_) => (false, false, false),
         };
         let (reopen, closed) = self.shut();
         let attached = replication.attached();
@@ -998,6 +998,9 @@ impl Core {
         } else if replication.reopened() {
             // docs/spec/sync/status.yaml, States
             (ReplicationPhase::Offline, None, Reach::Lost)
+        } else if dropped && !connected && !renewing {
+            // docs/spec/runtime/dispatch.yaml, Reach
+            (ReplicationPhase::Unopened, None, Reach::Lost)
         } else {
             (ReplicationPhase::Unopened, None, Reach::Reachable)
         }

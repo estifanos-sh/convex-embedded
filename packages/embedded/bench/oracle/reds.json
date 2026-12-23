@@ -10572,12 +10572,5 @@
     "gate": "P7 kept: the frame bodies a device keeps once its creates settled",
     "owner": "spaces-cold (T-01a29998-b77a-7530-a9e1-783a41e62e75)",
     "cause": "a room frame is let go only once every write in it settles (storage/src/store/room/order.rs prune), and a write settles only on landing marks that come with a page holding its row, or the author's Applied release at rows a held page names: pages:create's meta row is held by no page, so each create's frame stays bodied on its author's device, 21 after 20 creates and 201 after 200 (docs/spec/sync/peers.yaml, Released, Frame; principles.Cost)"
-  },
-  {
-    "side": "scale",
-    "harness": "core unopened titles",
-    "gate": "P3 unopened: a store reopened online whose every dial is refused answers its page list from the store at its first refused dial",
-    "owner": "spaces-cold (T-01a29998-b77a-7530-a9e1-783a41e62e75)",
-    "cause": "the ladder's last branch keeps a session not yet attached reachable after the first failed attempt of its socket (crates/kernel/src/replication.rs, ladder), so its watches read the deployment's copy and its list loads until the second refused dial, which the reconnect backoff waits for, gives `unreached`: 2 refused dials, where the first says the deployment is out of reach (docs/spec/runtime/dispatch.yaml, Reach; docs/spec/principles.yaml, Events, Deterministic)"
   }
 ]
