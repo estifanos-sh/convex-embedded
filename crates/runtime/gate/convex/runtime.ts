@@ -240,6 +240,13 @@ export const returnsLargeFull = queryGeneric({
   handler: async () => "x".repeat(FULL),
 });
 
+export const returnsLargeNestedFull = queryGeneric({
+  args: {},
+  handler: async () => ({
+    rows: Array.from({ length: 8000 }, (_, at) => ({ at, body: { text: "x".repeat(2040) } })),
+  }),
+});
+
 export const returnsLargePast = queryGeneric({
   args: {},
   handler: async () => "x".repeat(FULL + 1),
@@ -906,6 +913,129 @@ export const returnsArrayMapReplaced = mutationGeneric({
         configurable: true,
       });
     }
+  },
+});
+
+export const returnsArrayMapStored = mutationGeneric({
+  args: {},
+  handler: async (ctx) => {
+    builtinSpecies();
+    const { map } = Array.prototype;
+    Object.defineProperty(Array.prototype, "map", {
+      value: function (this: unknown[]) {
+        return [this.length];
+      },
+      writable: true,
+      configurable: true,
+    });
+    let id;
+    try {
+      id = await ctx.db.insert("items", { n: 1, tag: "mapped", nested: { b: [1, 2, 3] } });
+    } finally {
+      Object.defineProperty(Array.prototype, "map", {
+        value: map,
+        writable: true,
+        configurable: true,
+      });
+    }
+    return (await ctx.db.get(id))?.nested;
+  },
+});
+
+export const returnsPagedReadOnce = queryGeneric({
+  args: {},
+  handler: async (ctx) => {
+    let cursor = 0;
+    let bytes = 0;
+    const options = {
+      numItems: 2,
+      get cursor() {
+        cursor += 1;
+        return cursor === 1 ? null : "next";
+      },
+      get maximumBytesRead() {
+        bytes += 1;
+        return bytes === 1 ? 100_000 : 200;
+      },
+    };
+    const page = await ctx.db.query("items").paginate(options);
+    return { listed: Array.isArray(page.page), cursor, bytes };
+  },
+});
+
+const pushless = <T>(call: () => T): T => {
+  const { push } = Array.prototype;
+  Object.defineProperty(Array.prototype, "push", {
+    value: function (this: unknown[]) {
+      return this.length;
+    },
+    writable: true,
+    configurable: true,
+  });
+  try {
+    return call();
+  } finally {
+    Object.defineProperty(Array.prototype, "push", {
+      value: push,
+      writable: true,
+      configurable: true,
+    });
+  }
+};
+
+export const returnsPatchUnsetPushed = mutationGeneric({
+  args: {},
+  handler: async (ctx) => {
+    const id = await ctx.db.insert("items", { n: 1, tag: "kept" });
+    await pushless(() => ctx.db.patch(id, { tag: undefined }));
+    return (await ctx.db.get(id))?.tag ?? null;
+  },
+});
+
+const sharing = <T>(shared: unknown[], call: () => T): T => {
+  const { map } = Array.prototype;
+  Object.defineProperty(Array.prototype, "map", {
+    value: () => shared,
+    writable: true,
+    configurable: true,
+  });
+  try {
+    return call();
+  } finally {
+    Object.defineProperty(Array.prototype, "map", {
+      value: map,
+      writable: true,
+      configurable: true,
+    });
+  }
+};
+
+export const returnsQueuedShared = mutationGeneric({
+  args: {},
+  handler: async (ctx) => {
+    const shared = [3];
+    const ahead = ctx.runQuery(makeFunctionReference<"query">("runtime:returnsLargeTaken"), {});
+    const [inserted, nested] = sharing(shared, () => [
+      ctx.db.insert("items", { n: 1, tag: "queued", nested: { b: [1] } }),
+      ctx.runMutation(makeFunctionReference<"mutation">("runtime:returnsProxyArgumentsTaken"), {
+        b: [1],
+      }),
+    ]);
+    shared[0] = 7;
+    await ahead;
+    const id = await inserted;
+    return { stored: (await ctx.db.get(id))?.nested ?? null, nested: await nested };
+  },
+});
+
+export const returnsArrayPushStored = mutationGeneric({
+  args: {},
+  handler: async (ctx) => {
+    builtinSpecies();
+    const inserted = pushless(() =>
+      ctx.db.insert("items", { n: 1, tag: "pushed", nested: { b: [1, 2, 3] } }),
+    );
+    return (await ctx.db.get(await inserted))?.nested;
   },
 });
 
