@@ -65,7 +65,7 @@ fn args(id: u32) -> Value {
     Value::Object(args)
 }
 
-fn subscription(id: u32, end: Option<Value>) -> Arc<RemoteSubscription> {
+pub(super) fn subscription(id: u32, end: Option<Value>) -> Arc<RemoteSubscription> {
     Arc::new(RemoteSubscription {
         pull_fn: "notes:list".into(),
         pull_args: args(id),
@@ -76,7 +76,7 @@ fn subscription(id: u32, end: Option<Value>) -> Arc<RemoteSubscription> {
 }
 
 /// An end at the boundary `at` (queries/pagination.yaml, Split).
-fn ending(at: (&str, &str)) -> Value {
+pub(super) fn ending(at: (&str, &str)) -> Value {
     let mut boundary = Object::new();
     boundary.insert(at.0, Value::String(at.1.to_owned()));
     let mut end = Object::new();
@@ -85,7 +85,7 @@ fn ending(at: (&str, &str)) -> Value {
 }
 
 /// A sealed cursor whose position is `sealed` and whose last row is `last`.
-fn cursor(sealed: &str, last: usize) -> String {
+pub(super) fn cursor(sealed: &str, last: usize) -> String {
     serde_json::json!({ "e": sealed, "k": [[row(last)]] }).to_string()
 }
 
@@ -155,7 +155,7 @@ fn asked(request: &serde_json::Value) -> (u64, BTreeSet<[u8; 8]>) {
 
 /// The reads the driver put on the wire since `seen`, each with the page id it asks as and the
 /// fingerprints it names.
-fn new_reads(
+pub(super) fn new_reads(
     deployment: &Deployment,
     seen: &mut BTreeSet<u64>,
 ) -> Vec<(u64, u64, BTreeSet<[u8; 8]>)> {

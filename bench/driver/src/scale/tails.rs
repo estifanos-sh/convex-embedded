@@ -11,6 +11,11 @@
 //! - `sibling`: a page answers again, one row changed and its sibling equal, both handed `B` with
 //!   no open on the wire; the sibling's tail standing on `A` is then refused. Gated: the store
 //!   holds `B` for the sibling and its tail is asked under it, no page answered after.
+//! - `marked`: as `sibling`, the page's standing read answered after the refusal naming the
+//!   sibling alone. Gated: one read more, answered whole, and the store holds `B`.
+//! - `halved`: a held page split at its first row, each half answering its row alone where its
+//!   `known` names the row's print, the page then left. Gated: no row sent whole, the first row's
+//!   field followed once under the stored capability, and its tail answered with it still held.
 //! - `restarted`: a page hands an equal row `B` and the store closes before anything asks under it;
 //!   the reopened page's first answer is equal and hands `B`, the tail under `A` refused before it
 //!   or after it. Gated: the store ends holding `B` and the tail is asked under it.
@@ -185,7 +190,7 @@ pub(super) fn page(at: usize, cap: &str, hash: &str) -> String {
 
 /// The capability a device holds of a page's `tag` over the field value [`page_to`] hands
 /// (docs/spec/fields/disclosure.yaml, Capability).
-fn capped(tag: &str) -> String {
+pub(super) fn capped(tag: &str) -> String {
     let handed = storage::json::value(r#"[{"title":["x"]}]"#).unwrap_or(Value::Null);
     let mut digest = value::Hasher::new(value::Domain::PLAIN);
     digest.value(&handed);
@@ -261,7 +266,7 @@ pub(super) fn held(
 }
 
 /// The tail reads standing, each by its query with the fields it names.
-fn tails(deployment: &Deployment) -> Vec<(u64, Vec<serde_json::Value>)> {
+pub(super) fn tails(deployment: &Deployment) -> Vec<(u64, Vec<serde_json::Value>)> {
     deployment
         .held
         .iter()
@@ -390,6 +395,204 @@ fn sibling(dir: &Path) -> Result<(bool, usize), String> {
     let local = crate::fixture::minted(TABLE, 1);
     let held = store.fields().grant(TABLE, &local, FIELD).map_err(failed)?;
     Ok((held == Some((capped("B"), 2)), asked))
+}
+
+/// As [`sibling`], no read answered for the device: the sibling's tail under `A` refused, then the
+/// page's standing read answered naming the sibling alone, as a server that read the page's prints
+/// before the refusal marked the sibling's would, and every read the device asks after it answered
+/// whole (docs/spec/sync/pages.yaml, Known, Rewritten). The page's reads after that answer, and
+/// whether the store holds `B` for the sibling.
+fn marked(dir: &Path) -> Result<(usize, bool), String> {
+    let store = settled(dir, "marked", 2)?;
+    let mut deployment = held(Arc::clone(&store), 1, "A")?;
+    let row = hosted(1);
+    let held_pages = store.remote().held().list().map_err(failed)?;
+    let page_key = &held_pages.first().ok_or("no page is held")?.subscription;
+    let print = store
+        .remote()
+        .held()
+        .prints(page_key)
+        .map_err(failed)?
+        .iter()
+        .find(|print| *print.id == *row)
+        .ok_or("the page holds no print of its second row")?
+        .print;
+    let query = watched(&deployment, 0)?;
+    let again = page_titled(0, ("B", 2), "g", "z");
+    deployment.hold_page(0, &again);
+    let set = deployment.version.0;
+    deployment.transition(set, &[(query, again.clone())]);
+    deployment.drain()?;
+    deployment.withheld = true;
+    let mut seen: std::collections::BTreeSet<u64> = deployment.reads.keys().copied().collect();
+    answer(&mut deployment, &|follow| {
+        if follow["rowId"] == row.as_str() && follow["cap"] == capped("A") {
+            serde_json::json!({ "field": follow["field"], "refusal": "capabilityForeign" })
+        } else {
+            unread(follow)
+        }
+    })?;
+    let mut alone: serde_json::Value = serde_json::from_str(&again).map_err(failed)?;
+    alone["changes"][0][1] = serde_json::json!({
+        "table": TABLE, "rowId": row, "print": { "$bytes": super::driver::base64(&print) },
+    });
+    let set = deployment.version.0;
+    deployment.transition(set, &[(query, alone.to_string())]);
+    deployment.drain()?;
+    let mut reads = 0;
+    loop {
+        let asked: Vec<u64> = deployment
+            .reads
+            .iter()
+            .filter(|(query, request)| request["kind"] == "open" && seen.insert(**query))
+            .map(|(query, _)| *query)
+            .collect();
+        if asked.is_empty() || reads > 4 {
+            break;
+        }
+        reads += asked.len();
+        let set = deployment.version.0;
+        let updates: Vec<(u64, String)> = asked
+            .into_iter()
+            .map(|query| (query, again.clone()))
+            .collect();
+        deployment.transition(set, &updates);
+        deployment.drain()?;
+    }
+    if let Some(exit) = deployment.exit {
+        return Err(format!("the driver ended {exit}"));
+    }
+    let local = crate::fixture::minted(TABLE, 1);
+    let kept = store.fields().grant(TABLE, &local, FIELD).map_err(failed)?;
+    Ok((reads, kept == Some((capped("B"), 2))))
+}
+
+/// A half of a split answering `rows` and continuing at `next`, each alone where `known` names the print
+/// `prints` holds of it and whole under `cap` otherwise: the answer and the rows sent whole
+/// (docs/spec/sync/pages.yaml, Known).
+fn half(
+    rows: std::ops::Range<usize>,
+    (prints, known): (&BTreeMap<String, [u8; 8]>, &BTreeSet<[u8; 8]>),
+    (cap, next): (&str, &str),
+) -> (String, u64) {
+    let mut page: serde_json::Value =
+        serde_json::from_str(&page_of(rows.clone(), 0, (cap, 1), "s", "x")).unwrap_or_default();
+    let mut whole = 0;
+    for (place, row) in rows.enumerate() {
+        let id = hosted(row);
+        match prints.get(&id).filter(|print| known.contains(*print)) {
+            Some(print) => {
+                page["changes"][0][place] = serde_json::json!({
+                    "table": TABLE, "rowId": id, "print": { "$bytes": super::driver::base64(print) },
+                });
+            }
+            None => whole += 1,
+        }
+    }
+    page["result"]["isDone"] = false.into();
+    page["result"]["continueCursor"] = next.into();
+    (page.to_string(), whole)
+}
+
+/// A held page of two rows disclosing `items` under `A`, split at its first; its two halves
+/// opened and answered, a row alone where a half's `known` names its print, then the page left
+/// (docs/spec/sync/pages.yaml, Known, Rewritten, Lent; docs/spec/fields/feeds.yaml, Durable). The
+/// rows the halves were sent whole, the follows of the first row's field standing under `A`, and
+/// whether, that tail answered, the store holds `A` with nothing reported.
+fn halved(dir: &Path) -> Result<(u64, usize, bool), String> {
+    use super::halves::{cursor, ending, new_reads, subscription};
+    let store = settled(dir, "halved", 2)?;
+    let mut driver = super::driver::open(
+        Arc::clone(&store),
+        value::Entropy::new([3; 32]),
+        Operations::default(),
+    )?;
+    let parent = subscription(0, None);
+    let socket = super::driver::scoping(&mut driver, vec![Arc::clone(&parent)])?;
+    let mut deployment = Deployment::new(driver, Arc::clone(&store), socket);
+    deployment.withheld = true;
+    deployment.drain()?;
+    let mut seen = BTreeSet::new();
+    let opened = new_reads(&deployment, &mut seen);
+    let [(open, 0, _)] = opened.as_slice() else {
+        return Err("the held page did not open alone".to_owned());
+    };
+    let splits = cursor("s", 0);
+    let mut whole: serde_json::Value =
+        serde_json::from_str(&page_of(0..2, 0, ("A", 1), "h", "x")).map_err(failed)?;
+    whole["result"]["splitCursor"] = splits.clone().into();
+    whole["result"]["continueCursor"] = cursor("e", 1).into();
+    let set = deployment.version.0;
+    deployment.transition(set, &[(*open, whole.to_string())]);
+    deployment.drain()?;
+    let lender = store
+        .remote()
+        .held()
+        .list()
+        .map_err(failed)?
+        .into_iter()
+        .next()
+        .ok_or("the held page did not land")?
+        .subscription;
+    let prints: BTreeMap<String, [u8; 8]> = store
+        .remote()
+        .held()
+        .prints(&lender)
+        .map_err(failed)?
+        .iter()
+        .map(|print| (print.id.to_string(), print.print))
+        .collect();
+    deployment.input(remote::Input::Call {
+        call: 3,
+        command: remote::Command::Scope(remote::RemoteScope {
+            hold: vec![
+                subscription(1, Some(ending(("cursor", "s")))),
+                subscription(2, Some(ending(("rowId", &hosted(1))))),
+            ],
+            leave: Vec::new(),
+        }),
+    });
+    deployment.drain()?;
+    let nexts = [splits, cursor("e", 1)];
+    let mut sent_whole = 0;
+    let mut updates = Vec::new();
+    for (query, id, known) in new_reads(&deployment, &mut seen) {
+        let Some(at) = id.checked_sub(1).and_then(|at| usize::try_from(at).ok()) else {
+            continue;
+        };
+        let next = nexts.get(at).ok_or("a half past the second opened")?;
+        let (answered, missed) = half(at..at + 1, (&prints, &known), ("A", next));
+        sent_whole += missed;
+        updates.push((query, answered));
+    }
+    if updates.len() != 2 {
+        return Err(format!("{} halves opened", updates.len()));
+    }
+    let set = deployment.version.0;
+    deployment.transition(set, &updates);
+    deployment.drain()?;
+    deployment.input(remote::Input::Call {
+        call: 4,
+        command: remote::Command::Scope(remote::RemoteScope {
+            hold: Vec::new(),
+            leave: vec![parent],
+        }),
+    });
+    deployment.drain()?;
+    let row = hosted(0);
+    let follows = tails(&deployment)
+        .iter()
+        .flat_map(|(_, follows)| follows)
+        .filter(|follow| follow["rowId"] == row.as_str() && follow["cap"] == capped("A"))
+        .count();
+    answer(&mut deployment, &unread)?;
+    let local = crate::fixture::minted(TABLE, 0);
+    let kept = store.fields().grant(TABLE, &local, FIELD).map_err(failed)?;
+    let clean = deployment.exit.is_none()
+        && deployment.causes.is_empty()
+        && deployment.refused.is_empty()
+        && kept == Some((capped("A"), 1));
+    Ok((sent_whole, follows, clean))
 }
 
 /// When the deployment refuses the tail a reopened store asks under the capability it kept.
@@ -1581,6 +1784,25 @@ fn openings(dir: &Path) -> Result<Vec<Verdict>, String> {
     ])
 }
 
+/// The merged forms of the races [`sibling`] and the `halves` group pass
+/// (docs/spec/sync/pages.yaml, Known, Rewritten).
+fn merged(dir: &Path) -> Result<Vec<Verdict>, String> {
+    let (rereads, renewed_alone) = marked(dir)?;
+    let (halved_whole, halved_follows, halved_clean) = halved(dir)?;
+    Ok(vec![
+        (
+            "an equal row's tail refused under an older capability than its page handed, the page's standing read then answering it alone: page reads after that answer, the newer capability held",
+            format!("{rereads} reads, {renewed_alone}"),
+            rereads == 1 && renewed_alone,
+        ),
+        (
+            "a held page's split whose first half takes a merged row alone, the page then left: rows sent whole, follows of the row's field under the stored capability, its tail answered with it still held",
+            format!("{halved_whole} whole, {halved_follows} follows, {halved_clean}"),
+            halved_whole == 0 && halved_follows == 1 && halved_clean,
+        ),
+    ])
+}
+
 fn batches(dir: &Path) -> Result<Vec<Verdict>, String> {
     let few = burst(dir, BURST, true)?;
     let many = burst(dir, 10 * BURST, true)?;
@@ -1625,7 +1847,7 @@ fn batches(dir: &Path) -> Result<Vec<Verdict>, String> {
 }
 
 fn gates(dir: &Path) -> Result<bool, String> {
-    let verdicts = [refusals(dir)?, openings(dir)?, batches(dir)?].concat();
+    let verdicts = [refusals(dir)?, merged(dir)?, openings(dir)?, batches(dir)?].concat();
     let mut pass = true;
     for (name, counted, held) in verdicts {
         println!(
