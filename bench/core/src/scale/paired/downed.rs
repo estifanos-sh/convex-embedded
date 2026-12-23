@@ -13,7 +13,8 @@
 //! stands on it, which a row with no document left still has (Released, Scope), so her other rooms
 //! see none of it. And the rooms one row lands in stay flat as it moves through rooms tenfold,
 //! each placing a co-member's plain write on it while the device holds no document of it and then
-//! letting that write go: a room whose last cell on a row went no longer stands on it.
+//! letting that write go: a room whose last cell on a row went no longer stands on it; nor does a
+//! room unseated after it landed a unit of a row it never held a cell on.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -133,9 +134,11 @@ fn downed(
     Ok((usage.blocks, fetched, visited, deleted))
 }
 
-/// The rooms a landing of one row reads after it moved through `moves` rooms, each seated in turn,
-/// placing a plain write on the row while the store holds no document of it, letting it go again
-/// and closing (docs/spec/sync/peers.yaml, Released, Placed).
+/// Each of `moves` rooms, seated in turn, lands a unit of one row before any frame writes there,
+/// then places a plain write on another row the store holds no document of and lets it go, and is
+/// unseated: the links it left wrong, the plain row's still standing once the write went and the
+/// unit row's missing before the unseat, and the unit row's left after every unseat
+/// (docs/spec/sync/peers.yaml, Released, Placed, Ranked).
 fn withdrawn(dir: &Path, moves: u64) -> Result<u64, String> {
     let failed = |error: storage::StorageError| error.to_string();
     let path = crate::fixture::fresh(dir, &format!("withdrawn-{moves}"));
@@ -169,6 +172,15 @@ fn withdrawn(dir: &Path, moves: u64) -> Result<u64, String> {
         })
         .map_err(failed)?;
     let row = crate::fixture::convex_id(0);
+    let unit = crate::fixture::convex_id(1);
+    let landing = storage::room::UnitLanded {
+        ts: Some(1),
+        marks: sequence::room::Marks::default(),
+        cells: vec![("icon".to_owned(), None)],
+        minted: Vec::new(),
+        epoch: None,
+    }
+    .encode();
     let me = sequence::room::Author {
         account: 1,
         device: 1,
@@ -179,12 +191,21 @@ fn withdrawn(dir: &Path, moves: u64) -> Result<u64, String> {
         id: row.clone(),
         cells: vec![("icon".to_owned(), shown)],
     };
+    let mut missed = 0;
     for at in 0..moves {
         let name = format!("room-{at}");
         let scope = sequence::room::Scope::Audience {
             audience: name.clone(),
         };
         let handle = store.rooms().seat(Room::new(me, scope));
+        store
+            .rooms()
+            .event(|event| {
+                event.order((handle, &name), |order| {
+                    order.facts.land(("pages", &unit, ""), landing.clone());
+                })
+            })
+            .map_err(failed)?;
         for shown in [
             Shown::Value(Some(Value::String("x".to_owned()))),
             Shown::Landed,
@@ -199,10 +220,23 @@ fn withdrawn(dir: &Path, moves: u64) -> Result<u64, String> {
                 })
                 .map_err(failed)?;
         }
+        missed += store.rooms().rowing("pages", &row).map_err(failed)?.len();
+        let linked = store.rooms().rowing("pages", &unit).map_err(failed)?;
+        missed += usize::from(!linked.contains(&name));
+        store
+            .rooms()
+            .event(|event| {
+                let met: Vec<(String, String)> = event
+                    .order((handle, &name), |order| order.met())?
+                    .into_iter()
+                    .collect();
+                event.clear(&name, me, &met, &[])
+            })
+            .map_err(failed)?;
         store.rooms().close(handle);
     }
-    let rooms = store.rooms().rowing("pages", &row).map_err(failed)?;
-    Ok(u64::try_from(rooms.len()).unwrap_or(u64::MAX))
+    let rooms = missed + store.rooms().rowing("pages", &unit).map_err(failed)?.len();
+    Ok(u64::try_from(rooms).unwrap_or(u64::MAX))
 }
 
 pub(in crate::scale) fn run(args: &[String]) -> ExitCode {
