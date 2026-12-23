@@ -117,6 +117,20 @@ fn shared(world: &mut World, pay: &Value) -> Result<(Value, Value), String> {
     Ok((text(vault), secret))
 }
 
+/// The secret of a vault Alice keeps to herself, by its deployment id, which Bob's device never read.
+fn unheld(world: &mut World) -> Result<Value, String> {
+    let vaults = super::audiences::vaults(world, &pay(), (1, 0), "unheld")?;
+    let vault = vaults.first().ok_or("the deployment holds no such vault")?;
+    world
+        .socket
+        .rows("secrets")?
+        .iter()
+        .find(|row| row["vault"] == vault.as_str())
+        .and_then(|row| row["_id"].as_str())
+        .map(text)
+        .ok_or_else(|| "the deployment holds no such secret".to_owned())
+}
+
 /// Bob's call of [`ANY`] waiting behind his `vaults:repay` with `ahead`, which waits on his keys:
 /// his network dropping and returning asks them again and the deployment answers late
 /// (docs/spec/runtime/kernel.yaml, Loaded).
@@ -150,6 +164,18 @@ fn waiting(world: &mut World, ahead: &Value, args: &Value) -> Result<u32, String
     }
 }
 
+/// The call `revisions` whose failure is its code alone.
+fn bare(revisions: &[Value]) -> usize {
+    let bare = object(&[("message", text(CODE))]);
+    revisions
+        .iter()
+        .filter(|revision| {
+            revision.get("code") == Some(&text(CODE))
+                && revision.get("data").and_then(|data| data.get("failure")) == Some(&bare)
+        })
+        .count()
+}
+
 /// The places `world`'s records of the call put the text, once it settled.
 fn recorded(world: &mut World, heard: Option<String>) -> Result<Quoted, String> {
     let called = world.call(1, CallKind::Query, "vaults:called", &object(&[]))?;
@@ -174,7 +200,6 @@ fn recorded(world: &mut World, heard: Option<String>) -> Result<Quoted, String> 
         .iter()
         .filter(|function| *function == ANY)
         .count();
-    let bare = object(&[("message", text(CODE))]);
     let traces = &world.peers.get(1).ok_or("no bob")?.traces;
     Ok(Quoted {
         deployment,
@@ -185,13 +210,7 @@ fn recorded(world: &mut World, heard: Option<String>) -> Result<Quoted, String> 
         files: lying.get(),
         revisions: revisions.iter().filter(|revision| holds(revision)).count(),
         kept: revisions.len(),
-        bare: revisions
-            .iter()
-            .filter(|revision| {
-                revision.get("code") == Some(&text(CODE))
-                    && revision.get("data").and_then(|data| data.get("failure")) == Some(&bare)
-            })
-            .count(),
+        bare: bare(revisions),
         shown: revisions
             .iter()
             .map(|revision| format!("{revision:?}"))
@@ -283,16 +302,22 @@ enum Later {
     Refused,
     /// A sealed argument, its run past Convex's limit of index ranges.
     Limited,
+    /// An argument no declaration seals when the device calls, offline over a secret it does not
+    /// hold, so the call is forwarded (docs/spec/mutations/online.yaml, Unheld), and an update seals
+    /// before the relaunch that sends it: a call sealed as it was made is never forwarded
+    /// (docs/spec/fields/sealed.yaml, Unkeyed).
+    Forwarded,
 }
 
 impl Later {
-    const ALL: [Self; 6] = [
+    const ALL: [Self; 7] = [
         Self::Opened,
         Self::Answered,
         Self::Scheduled,
         Self::Overspent,
         Self::Refused,
         Self::Limited,
+        Self::Forwarded,
     ];
 
     const fn name(self) -> &'static str {
@@ -303,6 +328,7 @@ impl Later {
             Self::Overspent => "sealed row answered to a scheduled run past a limit",
             Self::Refused => "refused by the deployment",
             Self::Limited => "refused past a limit",
+            Self::Forwarded => "forwarded before a relaunch",
         }
     }
 
@@ -311,6 +337,7 @@ impl Later {
         match self {
             Self::Opened | Self::Answered | Self::Scheduled => SAID,
             Self::Refused => "Server Error",
+            Self::Forwarded => "is a sealed field",
             Self::Overspent | Self::Limited => "Too many reads",
         }
     }
@@ -322,6 +349,7 @@ impl Later {
                 r#"Failure { code: Some("EMBEDDED_REJECTED"), refusal: None, message: "EMBEDDED_REJECTED", name: None, data: None, path: None }"#
             }
             Self::Scheduled => "Uncaught Error: EMBEDDED_REJECTED",
+            Self::Forwarded => "store.reopen: EMBEDDED_REJECTED",
             Self::Overspent => "Uncaught Error: EMBEDDED_INADMISSIBLE limitExceeded",
             Self::Limited => {
                 r#"Failure { code: Some("EMBEDDED_INADMISSIBLE"), refusal: Some("limitExceeded"), message: "EMBEDDED_INADMISSIBLE", name: None, data: None, path: None }"#
@@ -351,7 +379,7 @@ impl Later {
                 "local/spreads:overspendLater",
                 object(&[("secret", secret), ("vault", vault)]),
             ),
-            Self::Refused => (
+            Self::Refused | Self::Forwarded => (
                 CallKind::Mutation,
                 "vaults:repay",
                 object(&[
@@ -382,6 +410,8 @@ fn paid() -> Value {
 
 /// What Bob's device leaves of a [`Later`] call.
 struct Left {
+    /// The call's `rejected` revisions whose failure is its code alone.
+    coded: u64,
     /// Its traces and its scheduled runs' outcomes.
     records: Vec<String>,
     answer: Option<CoreAnswer>,
@@ -395,13 +425,26 @@ fn later(pack: &str, program: &str, dir: &Path, case: Later) -> Result<Left, Str
     let mut world = booted(pack, program, dir)?;
     let ran = (|| {
         let (vault, secret) = shared(&mut world, &paid())?;
-        let (kind, name, args) = case.call(vault, secret.clone());
+        let named = if case == Later::Forwarded {
+            unheld(&mut world)?
+        } else {
+            secret.clone()
+        };
+        let (kind, name, args) = case.call(vault, named);
         world
             .socket
             .write("notes:flag", &serde_json::json!({ "run": FLAGGED }))?;
         world.settle()?;
         world.texts.insert(REFUSED, 0);
         let before = world.transmitted;
+        let sealing = std::cell::RefCell::new(Vec::new());
+        if case == Later::Forwarded {
+            world.restart_between(1, true, &|path| {
+                *sealing.borrow_mut() = super::laid::updated(path, None)?;
+                Ok(())
+            })?;
+            world.network(1, false)?;
+        }
         world.peer_mut(1)?.driven.drive(vec![CoreInput::Observe {
             peers: false,
             keys: true,
@@ -421,6 +464,20 @@ fn later(pack: &str, program: &str, dir: &Path, case: Later) -> Result<Left, Str
         }])?;
         world.settle()?;
         let answer = world.peer_mut(1)?.driven.settled(call);
+        if case == Later::Forwarded {
+            if answer.is_some() {
+                return Err(format!("the call did not wait: {answer:?}"));
+            }
+            world.restart_between(1, true, &|path| {
+                let dir = path.parent().ok_or("a store in no directory")?;
+                std::fs::write(dir.join("pack").join("manifest"), &*sealing.borrow())
+                    .map_err(|error| error.to_string())
+            })?;
+            let refused = world.socket.refused()?;
+            if !refused.iter().any(|forward| forward["path"] == name) {
+                return Err("the deployment refused no forward of the call".to_owned());
+            }
+        }
         let outcomes = world.call(1, CallKind::Query, "local/spreads:outcomes", &object(&[]))?;
         let mut records = std::mem::take(&mut world.peer_mut(1)?.traces);
         records.append(&mut world.peer_mut(1)?.unpushed);
@@ -448,7 +505,13 @@ fn later(pack: &str, program: &str, dir: &Path, case: Later) -> Result<Left, Str
                     && revision.get("data") == Some(&data)
             })
             .count() as u64;
+        let called = world.call(1, CallKind::Query, "vaults:called", &object(&[]))?;
+        let called = called
+            .get("page")
+            .and_then(Value::as_array)
+            .ok_or("vaults:called answered no page")?;
         Ok(Left {
+            coded: bare(called) as u64,
             records,
             answer,
             told,
@@ -468,6 +531,7 @@ fn settled_later(pack: &str, program: &str, dir: &Path) -> bool {
         let ran = later(pack, program, &at, case);
         std::fs::remove_dir_all(&at).ok();
         let Left {
+            coded,
             records,
             answer,
             told,
@@ -492,7 +556,8 @@ fn settled_later(pack: &str, program: &str, dir: &Path) -> bool {
             (
                 Later::Scheduled | Later::Overspent | Later::Refused,
                 Some(CoreAnswer::Returned { .. }),
-            ) => true,
+            )
+            | (Later::Forwarded, None) => true,
             _ => false,
         };
         let count = |text: &str| {
@@ -531,6 +596,11 @@ fn settled_later(pack: &str, program: &str, dir: &Path) -> bool {
                 "rejected revisions of the row keeping the deployment's refusal",
                 told,
                 u64::from(case == Later::Refused),
+            ),
+            (
+                "rejected revisions of the call keeping the failure's code alone",
+                coded,
+                u64::from(case == Later::Forwarded),
             ),
         ] {
             passed &= bench_trace::exact(name, gate, "count", count, bound);

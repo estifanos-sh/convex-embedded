@@ -154,7 +154,7 @@ fn items(section: &str, bytes: &[u8]) -> Result<Vec<(String, Vec<u8>)>, String> 
 /// Bob's placed pack, beside the store at `store`, as an update of the application places it:
 /// `vaults:repay` declaring `sealed` its sealed arguments, or none, under a manifest no key signed,
 /// which the bench's devices install as an application built without a key does.
-fn updated(store: &Path, sealed: Option<Value>) -> Result<Vec<u8>, String> {
+pub(super) fn updated(store: &Path, sealed: Option<Value>) -> Result<Vec<u8>, String> {
     let dir = store
         .parent()
         .ok_or("a store in no directory")?
