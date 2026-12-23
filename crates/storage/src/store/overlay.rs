@@ -418,10 +418,16 @@ impl Txn<'_> {
             .keys(&mut |keys| keys.room_links(&identity, room, (table, id)))
     }
 
+    /// docs/spec/storage/layout.md, `RoomKeys`
+    pub(super) fn room_kept(&self, table: &str, id: &str) -> Result<bool, StorageError> {
+        let identity = self.identity_key.read();
+        self.driver
+            .keys(&mut |keys| keys.room_kept(&identity, (table, id)))
+    }
     /// docs/spec/sync/peers.yaml, Scope, Released
     pub(super) fn room_stands(&self, table: &str, row: &str) -> Result<bool, StorageError> {
         let stands = |id: &str| -> Result<bool, StorageError> {
-            Ok(self.origin_room(table, id)?.0.stands() || !self.room_rowing(table, id)?.is_empty())
+            Ok(self.origin_room(table, id)?.0.stands() || self.room_kept(table, id)?)
         };
         Ok(stands(row)?
             || match value::RowId::decode(row)

@@ -7309,12 +7309,5 @@
     ],
     "owner": "reopen-unread (T-01a291c9-fad6-7731-b26b-fd0bb6953449)",
     "cause": "each call laid while its sign-in was read keeps its entry by durable id, so all three bind at the read after the reopen in place (docs/spec/runtime/kernel.yaml, Gated; docs/spec/storage/end.md, Reopen)"
-  },
-  {
-    "side": "scale",
-    "harness": "core rooms down",
-    "gate": "rooms: a row's release seeks one link of the rooms still holding it",
-    "owner": "homes (T-01a29998-b77a-7530-a9e1-783a41e62e75)",
-    "cause": "a room's clear asks whether any other room still links a row by resolving every link left (crates/storage/src/keyspace/rooms.rs, room_rowing): the releases of one row by each of its N rooms in turn visit N(N-1)/2 links"
   }
 ]

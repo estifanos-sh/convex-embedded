@@ -644,9 +644,7 @@ impl<'e, 't> Event<'e, 't> {
         drop(identity);
         let mut unprinted = Vec::new();
         for (table, row) in rows {
-            if self.txn.room_rowing(table, row)?.is_empty()
-                && self.txn.origin_units_drop(table, row)?
-            {
+            if !self.txn.room_kept(table, row)? && self.txn.origin_units_drop(table, row)? {
                 self.txn.remote_row_unprint(table, row, &mut unprinted)?;
             }
         }

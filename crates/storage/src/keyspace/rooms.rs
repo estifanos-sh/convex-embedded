@@ -289,6 +289,27 @@ impl Keys<'_> {
         Ok(self.read(&key)?.is_some())
     }
 
+    /// docs/spec/storage/layout.md, `RoomKeys`
+    pub(crate) fn room_kept(
+        &self,
+        identity: &str,
+        (table, row): (&str, &str),
+    ) -> Result<bool, StorageError> {
+        let prefix = self
+            .scoped(Table::RoomRowed, identity)?
+            .tag(BY_ROW)
+            .text(table)
+            .text(row);
+        let mut rowed = false;
+        self.range(prefix, None, lsm::Order::Asc, 1, &mut |_, _| {
+            #[cfg(feature = "counters")]
+            crate::ROWED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            rowed = true;
+            Ok(false)
+        })?;
+        Ok(rowed)
+    }
+
     /// docs/spec/storage/layout.md, `RoomKeys`; docs/spec/sync/peers.yaml, Released
     pub(crate) fn room_unswitch(
         &mut self,
