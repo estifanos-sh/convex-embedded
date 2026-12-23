@@ -77,12 +77,6 @@ impl Prints {
         Self(lent)
     }
 
-    /// docs/spec/sync/pages.yaml, Lent
-    pub(crate) fn lists(&self, names: &dyn Namer, id: &str) -> bool {
-        self.held()
-            .any(|held| names.id(held.name).is_some_and(|held| **held == *id))
-    }
-
     /// docs/spec/queries/watches.yaml, `StoreRefused`
     pub(crate) fn stale(&self, names: &mut dyn Namer) -> Self {
         let mut stale = self.fork(names);

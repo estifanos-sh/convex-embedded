@@ -150,7 +150,7 @@ pub(crate) struct HeldPage {
     pub position: Box<str>,
     end: Option<Box<End>>,
     /// docs/spec/sync/pages.yaml, Lent
-    split: Option<Box<End>>,
+    bounds: Box<[End]>,
     /// docs/spec/sync/pages.yaml, Lent
     loan: Option<Arc<str>>,
     /// docs/spec/sync/pages.yaml, Fingerprint
@@ -249,8 +249,14 @@ impl End {
     }
 
     /// docs/spec/sync/pages.yaml, Lent
-    fn split(result: &pull::PullResult) -> Option<Self> {
-        Self::cursor(result.skeleton.get("splitCursor")?.as_str()?)
+    fn bounds(result: &pull::PullResult) -> Box<[Self]> {
+        let skeleton = &result.skeleton;
+        let done = skeleton.get("isDone") == Some(&Value::Boolean(true));
+        let cursor = |name| Self::cursor(skeleton.get(name)?.as_str()?);
+        cursor("splitCursor")
+            .into_iter()
+            .chain(done.then(|| cursor("continueCursor")).flatten())
+            .collect()
     }
 
     fn skeleton(skeleton: Option<&Value>) -> Option<Self> {
@@ -527,7 +533,7 @@ impl HeldPage {
                     last: page.last,
                 })
             }),
-            split: None,
+            bounds: Box::default(),
             loan: None,
             prints: Prints::stored(names, prints),
             part: page.part.map(String::into_boxed_str),
@@ -608,7 +614,7 @@ impl HeldPage {
             scope: self.scope.clone(),
             position: self.position.clone(),
             end: None,
-            split: None,
+            bounds: Box::default(),
             loan: None,
             prints: Prints::default(),
             part: self.part.clone(),
@@ -635,7 +641,7 @@ impl HeldPage {
             before.release(names);
         }
         self.end = result.and_then(End::of).map(Box::new);
-        self.split = result.and_then(End::split).map(Box::new);
+        self.bounds = result.map_or_default(End::bounds);
         self.part = result
             .and_then(|result| result.hash.as_deref())
             .map(Box::from);
@@ -689,7 +695,7 @@ impl HeldPage {
     fn fork(&self, names: &mut dyn Namer) -> Self {
         Self {
             end: self.end.clone(),
-            split: self.split.clone(),
+            bounds: self.bounds.clone(),
             loan: self.loan.clone(),
             prints: self.prints.fork(names),
             owed: self.owed,
@@ -773,6 +779,19 @@ impl HeldPage {
     }
 
     /// docs/spec/sync/remote.yaml, Positioned
+    /// docs/spec/sync/pages.yaml, Lent
+    fn splits(&self) -> impl Iterator<Item = Endpoint> + use<'_> {
+        self.bounds.iter().flat_map(|split| {
+            let function = self.function();
+            std::iter::once(Endpoint::End(format!("{function}\0{}", split.cursor))).chain(
+                split
+                    .last
+                    .as_ref()
+                    .map(|last| Endpoint::Last(format!("{function}\0{last}"))),
+            )
+        })
+    }
+
     fn end(&self) -> Option<(&str, Option<&str>)> {
         self.end
             .as_ref()
@@ -1097,6 +1116,8 @@ pub(crate) struct RowsLane {
     ends: BTreeSet<(String, Arc<str>)>,
     /// docs/spec/sync/remote.yaml, Positioned
     lasts: BTreeSet<(String, Arc<str>)>,
+    /// docs/spec/sync/pages.yaml, Lent
+    splits: BTreeSet<(Endpoint, Arc<str>)>,
     /// docs/spec/sync/remote.yaml, Refusals
     rereading: BTreeSet<(Key, String)>,
     /// docs/spec/sync/remote.yaml, Restored
@@ -1318,6 +1339,9 @@ impl RowsLane {
                 self.wake(&Endpoint::Last(last.clone()));
                 self.lasts.insert((last, Arc::clone(&page_id)));
             }
+        }
+        for split in page.splits() {
+            self.splits.insert((split, Arc::clone(&page_id)));
         }
         if dormant && self.watches.contains_key(&page_id) {
             self.unheld.insert(Arc::clone(&page_id));
@@ -2022,16 +2046,19 @@ impl RowsLane {
                     .remove(&(format!("{}\0{last}", held.function()), Arc::clone(page_id)));
             }
         }
+        for split in held.splits() {
+            self.splits.remove(&(split, Arc::clone(page_id)));
+        }
     }
 
     /// docs/spec/sync/remote.yaml, Opened
-    fn marked<'a>(
-        index: &'a BTreeSet<(String, Arc<str>)>,
-        key: &'a str,
-    ) -> impl Iterator<Item = &'a Arc<str>> + 'a {
+    fn marked<K: Ord + Clone>(
+        index: &BTreeSet<(K, Arc<str>)>,
+        key: K,
+    ) -> impl Iterator<Item = &Arc<str>> {
         index
-            .range((key.to_owned(), Arc::<str>::default())..)
-            .take_while(move |(marked, _)| marked == key)
+            .range((key.clone(), Arc::<str>::default())..)
+            .take_while(move |(marked, _)| *marked == key)
             .map(|(_, page_id)| page_id)
     }
 
@@ -2049,7 +2076,7 @@ impl RowsLane {
                 return Start::Orphan;
             };
             let key = format!("{function}\0{row}");
-            let Some(hosted) = Self::marked(&self.lasts, &key).find_map(asked) else {
+            let Some(hosted) = Self::marked(&self.lasts, key.clone()).find_map(asked) else {
                 return Start::Lone {
                     args: subscription.pull_args.clone(),
                     device: true,
@@ -2071,7 +2098,7 @@ impl RowsLane {
             return Start::First;
         };
         let key = format!("{function}\0{hosted}");
-        let found = Self::marked(&self.ends, &key).find_map(asked);
+        let found = Self::marked(&self.ends, key.clone()).find_map(asked);
         match found {
             Some(_) => Start::After {
                 args: subscription.pull_args.clone(),
@@ -2086,7 +2113,7 @@ impl RowsLane {
 
     /// docs/spec/sync/remote.yaml, Positioned
     fn awaits(&self, subscription: &RemoteSubscription) -> bool {
-        Self::marked(&self.pendings, &subscription.pull_fn).any(|page_id| {
+        Self::marked(&self.pendings, subscription.pull_fn.to_string()).any(|page_id| {
             self.pages
                 .get(&**page_id)
                 .is_some_and(|page| page.asks(&subscription.pull_fn, &subscription.pull_args))
@@ -3104,7 +3131,7 @@ impl RowsLane {
             scope: key.clone(),
             position: Box::default(),
             end: None,
-            split: None,
+            bounds: Box::default(),
             loan: None,
             prints: Prints::default(),
             part: None,
@@ -3126,7 +3153,7 @@ impl RowsLane {
             .get_mut(key)
             .map(|standing| std::mem::take(&mut standing.loan));
         if spent != Some(Loan::Spent)
-            && let Some(lender) = self.lender(names, subscription)
+            && let Some(lender) = self.lender(subscription)
             && let Some(lent) = self.pages.get(&lender)
         {
             held.prints = lent.prints.lent(names);
@@ -3144,34 +3171,47 @@ impl RowsLane {
     }
 
     /// docs/spec/sync/pages.yaml, Lent
-    fn lender(&self, names: &dyn Namer, subscription: &RemoteSubscription) -> Option<Arc<str>> {
-        let end = subscription.end.as_deref()?;
-        let asks = |page: &HeldPage| {
+    fn lender(&self, subscription: &RemoteSubscription) -> Option<Arc<str>> {
+        let end = subscription.end.as_deref()?.get("boundary")?;
+        let function = &subscription.pull_fn;
+        let asked = |page_id: &Arc<str>| {
             #[cfg(feature = "counters")]
             crate::LENDERS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-            page.asks(&subscription.pull_fn, &subscription.pull_args)
+            let page = self.pages.get(page_id)?;
+            page.asks(function, &subscription.pull_args)
+                .then(|| (Arc::clone(page_id), page))
         };
-        let boundary = end.get("boundary")?;
-        let row = match (boundary.get("rowId"), boundary.get("cursor")) {
+        let mut lenders = Vec::new();
+        let row = match (end.get("rowId"), end.get("cursor")) {
             (Some(Value::String(row)), _) => row.clone(),
-            (None, Some(Value::String(sealed))) => self
-                .pages
-                .values()
-                .filter(|page| asks(page))
-                .flat_map(|page| [page.split.as_deref(), page.end.as_deref()])
-                .flatten()
-                .find(|cursor| cursor.cursor == *sealed)?
-                .last
-                .clone()?,
+            (None, Some(Value::String(sealed))) => {
+                let key = format!("{function}\0{sealed}");
+                lenders.extend(
+                    Self::marked(&self.ends, key.clone())
+                        .chain(Self::marked(&self.splits, Endpoint::End(key)))
+                        .filter_map(asked),
+                );
+                lenders
+                    .iter()
+                    .flat_map(|(_, page)| page.bounds.iter().chain(page.end.as_deref()))
+                    .find(|cursor| cursor.cursor == *sealed)?
+                    .last
+                    .clone()?
+            }
             _ => return None,
         };
-        self.pages
-            .iter()
-            .filter(|(_, page)| asks(page) && page.prints.lists(names, &row))
+        let key = format!("{function}\0{row}");
+        lenders.extend(
+            Self::marked(&self.lasts, key.clone())
+                .chain(Self::marked(&self.splits, Endpoint::Last(key)))
+                .filter_map(asked),
+        );
+        lenders
+            .into_iter()
             .min_by(|(key, page), (other, page_other)| {
                 (page.prints.len(), key).cmp(&(page_other.prints.len(), other))
             })
-            .map(|(key, _)| Arc::clone(key))
+            .map(|(key, _)| key)
     }
 
     /// docs/spec/sync/remote.yaml, Watched

@@ -387,9 +387,11 @@ Known:
 Lent:
   rule: >-
     A page opened with an end borrows the fingerprints of one held page of its query (its function
-    and its arguments but the page's own): of the pages whose fingerprints list the row its end
-    names, the one holding fewest, ties by its key, which no other page's open reuses; none where
-    the end names no row or no page lists it. It names all of that page's unmarked fingerprints,
+    and its arguments but the page's own): of the pages whose split or end, a done page's
+    continuation among them, its end names, by that cursor or by its last row, each found by that
+    name as a page's start is (sync/remote.yaml, Positioned), the one holding fewest, ties by its
+    key, which no other page's open reuses; none where its end names no such page. It names all of
+    that page's unmarked fingerprints,
     since the device holds a page's fingerprints by their bytes, never in the order a cursor cuts,
     and holds them unwritten: its first write enters every member it lists, as any first write does,
     never against the borrowed ones. That write proves the loan as it commits: each member the
@@ -398,7 +400,8 @@ Lent:
     once again naming nothing, its earlier subscription let go, so each half costs at most one read
     again whatever the lender loses. An answer naming alone a member the half did not borrow, or a
     borrowed fingerprint under another table or id, is a protocol failure.
-  from: [Known, Rewritten, Untaken, queries/pagination.Split, principles.Cost]
+  from:
+    [Known, Rewritten, Untaken, queries/pagination.Split, sync/remote.Positioned, principles.Cost]
 
 Unchanged:
   rule: >-
