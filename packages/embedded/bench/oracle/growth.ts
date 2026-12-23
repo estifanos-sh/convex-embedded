@@ -1432,6 +1432,57 @@ export class Growth {
     return { failed: red ? 1 : 0 };
   }
 
+  /** docs/spec/sync/peers.yaml, Superseded: a blind write that stands its writer's passed cells of
+   * one claimed record's cell, passed again and again beside another writer's, reads each of its
+   * own once and none of another's, never every sibling a cell it stands. */
+  static async stood(this: void, print: (line: string) => void): Promise<{ failed: number }> {
+    const [writer, other] = ["a1".repeat(16), "b2".repeat(16)];
+    const passed = (owner: string, at: number) => ({
+      state: "passed" as const,
+      digest: "e5".repeat(32),
+      table: "notes",
+      rowId: "r",
+      cell: "title",
+      writer: owner,
+      claimed: "c3".repeat(16),
+      at,
+    });
+    const stood = async (passes: number): Promise<{ walked: number; superseded: number }> => {
+      const store = new Versions();
+      store.unlimited = true;
+      await store.write(async (ctx) => {
+        for (let at = 0; at < passes; at += 1) {
+          await ctx.db.insert("claims", passed(writer, at));
+          await ctx.db.insert("claims", passed(other, at));
+        }
+      });
+      const read = store.counted.read;
+      await store.write(async (ctx) => {
+        const room: Room = Reflect.construct(Room, [ctx]);
+        const wrote = new Cells();
+        wrote.add("notes", "r", "title");
+        await room.claim({ writer, counter: 1 }, [], wrote, new Cells(), new Set());
+      });
+      const walked = store.counted.read - read;
+      const superseded = await store.write(
+        async (ctx) =>
+          (await ctx.db.query("claims").collect()).filter(({ state }) => state === "superseded")
+            .length,
+      );
+      return { walked, superseded };
+    };
+    const [small, big] = [await stood(100), await stood(1000)];
+    const red =
+      small.walked > 2 * 100 + SLACK ||
+      big.walked > 2 * 1000 + SLACK ||
+      small.superseded !== 1 ||
+      big.superseded !== 1;
+    print(
+      `growth: ${red ? "RED deployment" : "deployment"} a blind write standing 100 -> 1000 of its passes of one claimed cell beside as many of another writer's: rows read ${small.walked} -> ${big.walked}, at most 2 a pass of its own, superseded ${small.superseded} and ${big.superseded}, 1 each`,
+    );
+    return { failed: red ? 1 : 0 };
+  }
+
   /** docs/spec/fields/log.yaml, Listed: a logged list's settle after 100 and 1,000 settles, each of
    * which may mark a seed and drop an older one ({@link Replay.respaced}), walks the dead index
    * entries of none of the marks those settles dropped. */
