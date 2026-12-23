@@ -475,11 +475,12 @@ impl Txn<'_> {
 }
 
 impl Txn<'_> {
-    /// docs/spec/storage/ids.md, Cost
+    /// docs/spec/storage/ids.md, Cost; docs/spec/fields/lineage.yaml, Inline
     pub(super) fn localize(
         &self,
         record: &mut std::borrow::Cow<'_, AuthoritativeRow>,
         unfiled: Option<&IdMap>,
+        resolved: &mut FxHashMap<String, FxHashMap<String, String>>,
     ) -> Result<(), StorageError> {
         let Some(row) = record.row.as_ref() else {
             return Ok(());
@@ -496,10 +497,23 @@ impl Txn<'_> {
             }
             _ => match record.pairs.lineage(tables, id) {
                 None => self.local_for(tables, id, Alias::Record(now)),
-                Some((table, lineage)) => Ok(match self.id_hosted(table, id)? {
-                    None => Some(lineage),
-                    Some(filed) => (filed.local_id != id).then_some(filed.local_id),
-                }),
+                Some((table, lineage)) => {
+                    let held = resolved.get(table).and_then(|filed| filed.get(id));
+                    let local_id = match held {
+                        Some(local_id) => Some(local_id.clone()),
+                        None => self.id_hosted(table, id)?.map(|held| {
+                            resolved
+                                .entry(table.to_owned())
+                                .or_default()
+                                .insert(id.to_owned(), held.local_id.clone());
+                            held.local_id
+                        }),
+                    };
+                    Ok(match local_id {
+                        None => Some(lineage),
+                        Some(local_id) => (local_id != id).then_some(local_id),
+                    })
+                }
             },
         })? {
             match record {

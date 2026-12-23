@@ -1061,6 +1061,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                         escrow?: { bytes: ArrayBuffer; key: string };
                         token: string;
                       };
+                      replaces?: string;
                       root?: string;
                       senders: Array<{
                         bytes: ArrayBuffer;
@@ -1110,6 +1111,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                       token: string;
                     };
                     principal: string;
+                    replaces?: string;
                     root?: string;
                     senders: Array<{
                       bytes: ArrayBuffer;
@@ -2052,6 +2054,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
             token: string;
           };
           principal: string;
+          replaces?: string;
           root?: string;
           senders: Array<{ bytes: ArrayBuffer; key: string; sender: string }>;
           stage?: { device: string; entries: Array<ArrayBuffer>; key: string };

@@ -1,7 +1,7 @@
 use super::super::{
     AuthoritativeApplyResult, AuthoritativeRow, CommitOptions, CommitResult, CommitSource,
-    DeleteIn, DocWrite, FxHashSet, IdMap, IdMappingContent, MapEntry, RemoteMember, StorageError,
-    Txn, WriteBatch,
+    DeleteIn, DocWrite, FxHashMap, FxHashSet, IdMap, IdMappingContent, MapEntry, RemoteMember,
+    StorageError, Txn, WriteBatch,
 };
 use crate::push::Image;
 use crate::types::{RecordOrder, RowKey};
@@ -251,6 +251,7 @@ impl Txn<'_> {
         let mut reroots = Vec::new();
         let mut disclosed = FxHashSet::default();
         let mut delivered = FxHashSet::default();
+        let mut resolved = FxHashMap::default();
         for fresh in records {
             let (mut record, found) = fresh?;
             if record.table == super::super::revision::REVISIONS {
@@ -274,7 +275,7 @@ impl Txn<'_> {
             };
             let local_id = mapping.local_id;
             let stale_document_ids = mapping.stale_document_ids;
-            self.localize(&mut record, unfiled.as_ref())?;
+            self.localize(&mut record, unfiled.as_ref(), &mut resolved)?;
             for stale_id in &stale_document_ids {
                 self.detach_stale_projection_document(&record, stale_id, &mut reroots)?;
             }
@@ -289,8 +290,13 @@ impl Txn<'_> {
             if self.row_has_pending_edit(&record.table, &local_id)? {
                 self.id_filed(unfiled)?;
                 if !matches!(order, RecordOrder::Stale) {
-                    let head =
-                        self.remote_doc_base_write(&record, &local_id, existing.as_ref(), from)?;
+                    let head = self.remote_doc_base_write(
+                        &record,
+                        &local_id,
+                        existing.as_ref(),
+                        from,
+                        &mut resolved,
+                    )?;
                     if let Some(member) = lands {
                         located.insert(member, Stood::Edited(head));
                     }

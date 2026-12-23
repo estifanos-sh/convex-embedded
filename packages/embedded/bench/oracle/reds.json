@@ -10444,6 +10444,7 @@
       }
     ],
     "entropy": 82,
-    "cause": "control of entropy 82's red: the same draft made once the reset's reads landed runs and lands (docs/spec/queries/watches.yaml, Holds)"
+    "cause": "control of entropy 82's red: the same draft made once the reset's reads landed runs and lands (docs/spec/queries/watches.yaml, Holds)",
+    "owner": "audit (T-01a29208-74ac-72f1-adfb-35f6109292d6)"
   }
 ]

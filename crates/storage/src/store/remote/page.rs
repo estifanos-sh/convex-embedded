@@ -1,6 +1,6 @@
 use super::super::{
-    AuthoritativeApplyResult, AuthoritativeRow, FxHashSet, Ident, RemoteMember, RemotePageWrite,
-    RemotePageWriteResult, ResultEntry, StorageError, Txn,
+    AuthoritativeApplyResult, AuthoritativeRow, FxHashMap, FxHashSet, Ident, RemoteMember,
+    RemotePageWrite, RemotePageWriteResult, ResultEntry, StorageError, Txn,
 };
 use crate::keyspace::memberships::PageNames;
 use crate::types::{HeldRow, Membership, RecordOrder, RowKey};
@@ -557,6 +557,7 @@ impl Txn<'_> {
                     &local_id,
                     mapping.head.as_ref(),
                     Delivered::Settled(born),
+                    &mut FxHashMap::default(),
                 )?;
                 continue;
             }

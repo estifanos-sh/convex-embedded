@@ -1,6 +1,6 @@
 use super::super::{
-    AuthoritativeRow, FxHashSet, IdMap, IdMappingContent, Ident, MapEntry, ProjectionRemoteIdMap,
-    RemoteMember, RowHead, StorageError, Txn,
+    AuthoritativeRow, FxHashMap, FxHashSet, IdMap, IdMappingContent, Ident, MapEntry,
+    ProjectionRemoteIdMap, RemoteMember, RowHead, StorageError, Txn,
 };
 use crate::types::HeldRow;
 use std::borrow::Cow;
@@ -15,9 +15,10 @@ impl Txn<'_> {
         local_id: &str,
         existing: Option<&RowHead>,
         from: Delivered<'_>,
+        resolved: &mut FxHashMap<String, FxHashMap<String, String>>,
     ) -> Result<RowHead, StorageError> {
         let mut record = Cow::Borrowed(record);
-        self.localize(&mut record, None)?;
+        self.localize(&mut record, None, resolved)?;
         let logical_clock = record.clock(existing);
         let is_born = record.row.is_some() && from.is_born(&record.table, local_id);
         let head = RowHead {

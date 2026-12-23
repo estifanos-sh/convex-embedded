@@ -951,7 +951,18 @@ Unlocked:
     act's end or the deployment's reachability moves what it reads, and a call that waits on
     moves none of them. The state holds the codes: an application never logs it, and the client's
     trace records none of the module's arguments or answers (fields/sealed.yaml, Recorded).
-  from: [Keyring, Linked, Labeled, Recovery, Texts, Trusted, Approved, Appended, principles.Deterministic]
+  from:
+    [
+      Keyring,
+      Linked,
+      Labeled,
+      Recovery,
+      Texts,
+      Trusted,
+      Approved,
+      Appended,
+      principles.Deterministic,
+    ]
 
 Unlock:
   rule: >-
