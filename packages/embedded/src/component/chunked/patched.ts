@@ -39,10 +39,11 @@ export class Patched {
       framed: Framed;
     },
     folded: { kind: string; shown?: boolean; value?: Value; version?: Version },
-  ): void {
+  ): { bytesWritten: number; documentsWritten: number } {
     const { table, id } = framed.row;
     const row = this.#rows.get(table, id) ?? { bytes: framed.base, written: false };
     this.#rows.set(table, id, row);
+    const before = row.written ? row.bytes : undefined;
     const key = Patched.#key(name);
     const shown = folded.kind === "folded" && folded.shown === true;
     const taken =
@@ -56,12 +57,11 @@ export class Patched {
     const version = shown ? folded.version : entry;
     if (version !== undefined) row.bytes += key + DocumentSize.value(version);
     row.written ||= shown || restored;
-  }
-
-  get bytes(): number {
-    let bytes = 0;
-    for (const [, , row] of this.#rows.entries()) if (row.written) bytes += row.bytes;
-    return bytes;
+    if (!row.written) return { bytesWritten: 0, documentsWritten: 0 };
+    return {
+      bytesWritten: row.bytes - (before ?? 0),
+      documentsWritten: before === undefined ? 1 : 0,
+    };
   }
 
   get largest(): number {
@@ -69,12 +69,6 @@ export class Patched {
     for (const [, , row] of this.#rows.entries())
       if (row.written) largest = Math.max(largest, row.bytes);
     return largest;
-  }
-
-  get documents(): number {
-    let documents = 0;
-    for (const [, , row] of this.#rows.entries()) if (row.written) documents += 1;
-    return documents;
   }
 
   static #key(this: void, name: string): number {

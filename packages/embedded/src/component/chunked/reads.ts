@@ -140,8 +140,8 @@ export class ConvexReads implements Reads {
   }
 
   /** {@link Ranged} */
-  async room(): Promise<number> {
-    return await new Meter(this.ctx, this.held).room(Number.MAX_SAFE_INTEGER);
+  async room(owed: Partial<Usage>): Promise<number> {
+    return await new Meter(this.ctx, Meter.plus(this.held, owed)).room(Number.MAX_SAFE_INTEGER);
   }
 
   parts(

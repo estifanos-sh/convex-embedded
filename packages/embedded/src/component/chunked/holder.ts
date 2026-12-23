@@ -88,29 +88,31 @@ export class Holder {
 
   async run(pages: readonly (readonly HeldField[])[]): Promise<Folded> {
     const answers: { folded: Held; held: boolean }[] = [];
-    const rowed: { rowId: string; logged: number }[] = [];
+    const rowed: string[] = [];
     const patched = new Patched();
-    const left = { bytes: 0, documents: 0 };
-    const holds = new Map<string, { held: boolean; left: boolean }>();
+    let reserve: Folded["reserve"] = { bytesWritten: 0, documentsWritten: 0 };
+    const holds = new Map<
+      string,
+      { left: boolean; bytesWritten: number; documentsWritten: number }
+    >();
     const taken: Taken[][] = [];
     for (const { unstarted, left: seated, framed, logged, room, ...asked } of Paged.decode(pages)) {
       const kind = ensureKind(asked.kind);
       const folding = new Folder(
         this.store,
         room === undefined ? undefined : { order: this.order, room },
+        reserve,
       );
       const folded = await folding.run({ ...asked, kind }, unstarted === true ? null : undefined);
       if (room !== undefined) await this.rendered?.folded(asked, folding.taken, room);
       taken.push([...folding.taken]);
       const held = folding.held;
-      const row = holds.get(asked.rowId) ?? { held: false, left: false };
-      holds.set(asked.rowId, { held: row.held || held, left: row.left || !held });
       const told: Held =
         folded.kind === "folded" && folded.shown && folding.unmoved(seated)
           ? Folder.kept(folded)
           : folded;
-      if (framed !== undefined)
-        patched.add(
+      if (framed !== undefined) {
+        const patch = patched.add(
           {
             name: asked.name,
             kind,
@@ -121,30 +123,33 @@ export class Holder {
           },
           told,
         );
-      if (!held) {
-        left.bytes += logged;
-        left.documents += 1;
+        reserve = Holder.#plus(reserve, patch);
       }
+      // docs/spec/fields/merge.yaml, Cut; docs/spec/fields/log.yaml, Hold
+      const row = holds.get(asked.rowId) ?? { left: false, bytesWritten: 0, documentsWritten: 0 };
+      row.left ||= !held;
+      row.bytesWritten += logged;
+      row.documentsWritten += 1;
+      if (row.left) {
+        reserve = Holder.#plus(reserve, row);
+        row.bytesWritten = 0;
+        row.documentsWritten = 0;
+      }
+      holds.set(asked.rowId, row);
       answers.push({ folded: told, held });
-      rowed.push({ rowId: asked.rowId, logged });
+      rowed.push(asked.rowId);
     }
-    // docs/spec/fields/merge.yaml, Cut; docs/spec/fields/log.yaml, Hold
-    for (const [at, answer] of answers.entries()) {
-      const row = rowed[at];
-      if (row === undefined || !answer.held || holds.get(row.rowId)?.left !== true) continue;
-      answer.held = false;
-      left.bytes += row.logged;
-      left.documents += 1;
-    }
+    for (const [at, answer] of answers.entries())
+      if (holds.get(rowed[at] ?? "")?.left === true) answer.held = false;
     const crossed = DocumentSize.refusal(patched.largest);
     if (crossed !== undefined) throw inadmissible("limitExceeded", crossed);
+    return { answers, taken, reserve };
+  }
+
+  static #plus(this: void, a: Folded["reserve"], b: Folded["reserve"]): Folded["reserve"] {
     return {
-      answers,
-      taken,
-      reserve: {
-        bytesWritten: patched.bytes + left.bytes,
-        documentsWritten: patched.documents + left.documents,
-      },
+      bytesWritten: a.bytesWritten + b.bytesWritten,
+      documentsWritten: a.documentsWritten + b.documentsWritten,
     };
   }
 }

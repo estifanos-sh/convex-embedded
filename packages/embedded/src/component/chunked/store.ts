@@ -78,7 +78,7 @@ export interface Store extends Reads, Writes {
   /** {@link Floor} */
   retiring(field: string, least: number | undefined): AsyncIterable<Doc<"chunkMaps">>;
   /** docs/spec/runtime/limits/transactions.yaml, Ranged */
-  room(): Promise<number>;
+  room(owed: Partial<Usage>): Promise<number>;
   /** {@link Hold} */
   narrowed(table: string, rowId: string): Promise<boolean>;
   /** {@link Flipped} */

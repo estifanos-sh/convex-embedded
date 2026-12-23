@@ -2,6 +2,7 @@
 import { ConvexError, type Value } from "convex/values";
 
 import { EmbeddedInvariantError } from "../../lib/error";
+import type { Usage } from "../../lib/limit";
 import { LIMITS } from "../../lib/limits";
 import { Writer as Bytes } from "../../lib/writer";
 import type { Edited } from "../../sequence/chunk/fold";
@@ -167,6 +168,8 @@ export class Folder {
   constructor(
     private readonly store: Store,
     private readonly rooms?: { readonly order: Roomed; readonly room: string },
+    /** docs/spec/runtime/limits/transactions.yaml, Ranged */
+    private readonly owed: Partial<Usage> = {},
   ) {}
 
   /** docs/spec/sync/peers.yaml, Ranked */
@@ -329,7 +332,7 @@ export class Folder {
       (await this.store.oldest(field.field, cursor)) !== null
     )
       return { mapped: kept, retired: false };
-    const room = await this.store.room();
+    const room = await this.store.room(this.owed);
     if (room === 0) return { mapped: kept, retired: false };
     const gone: Doc<"chunkMaps">[] = [];
     let left = held;
