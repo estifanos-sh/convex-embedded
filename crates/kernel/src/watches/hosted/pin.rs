@@ -279,13 +279,15 @@ impl Watches {
         if ends == entry.view.ends {
             return;
         }
+        // docs/spec/runtime/dispatch.yaml, Pinned
+        let moved = reads.pages.iter().any(|read| moved(&ends, read));
         let before = std::mem::replace(&mut entry.view.ends, ends);
         if entry.view.described.is_some() {
             self.keep(watch, None);
         }
         self.ended(watch, &before, outbox);
         // docs/spec/runtime/dispatch.yaml, Pinned
-        if !self.online() && reads.pages.iter().any(|read| !read.pinned) {
+        if !self.online() && moved {
             self.again(watch);
         }
     }
@@ -379,7 +381,10 @@ impl Watches {
         };
         view.retained
             .as_ref()
-            .filter(|kept| view.held_key() == Some(kept.held.key()))
+            .filter(|kept| {
+                view.held_key()
+                    .map_or_else(|| kept.turn.is_none(), |key| key == kept.held.key())
+            })
             .map_or_default(|kept| kept.split.clone())
     }
 
@@ -511,6 +516,19 @@ fn kept(view: &View, read: &Paged, answered: Option<&(bool, String)>) -> Option<
         .filter(|_| read.pinned)
         .map_or(text, |(_, end)| end);
     Some(End::new(&read.key, Arc::from(text), &view.id))
+}
+
+/// docs/spec/runtime/dispatch.yaml, Pinned
+fn moved(ends: &Ends, read: &Paged) -> bool {
+    let Ends::Named(ends) = ends else {
+        return false;
+    };
+    !read.pinned
+        && ends.get(&cursor::digest(&read.key)).is_some_and(|end| {
+            !Cursor::decode(&end.text)
+                .zip(Cursor::decode(&read.continue_cursor))
+                .is_some_and(|(pin, own)| pin.past.is_empty() && same(&pin, &own, ""))
+        })
 }
 
 /// docs/spec/runtime/dispatch.yaml, Copied

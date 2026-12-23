@@ -13,8 +13,8 @@ use storage::{ColValue, StorageError};
 use value::{Object, Value};
 
 use super::{
-    Asked, Boundary, Formed, Kept, Landed, Lens, Returned, Run, Served, Shown, answer_of, boundary,
-    failed, kept, ranged, sealed_boundary,
+    Asked, Boundary, Cover, Formed, Kept, Landed, Lens, Returned, Run, Served, Shown, answer_of,
+    boundary, failed, kept, ranged, sealed_boundary,
 };
 
 impl Watches {
@@ -396,6 +396,7 @@ impl Watches {
         lens: &Lens<'_>,
     ) -> Result<Result<Served, binding::CoreAnswer>, StorageError> {
         let mut withheld = false;
+        let mut halved = false;
         let mut local = Own::Not;
         if scoped {
             let key = self.scoping(step, watch, lens);
@@ -411,11 +412,10 @@ impl Watches {
             if let Some(key) = key.as_deref().filter(|key| self.current(key)) {
                 self.recopy(step, watch, key)?;
             }
-            let took = self.watched.get(&watch).map(|entry| entry.split.clone());
-            if took.is_some_and(|took| took != self.split(watch)) {
-                self.again(watch);
-                return Ok(Ok(Served::Kept));
-            }
+            halved = self
+                .watched
+                .get(&watch)
+                .is_some_and(|entry| entry.split != self.split(watch));
             local = if !(own || archived) || withheld || reads.unpinned() || self.hides(&reads.set)
             {
                 Own::Not
@@ -434,6 +434,7 @@ impl Watches {
             return Err(StorageError::Unheld(name.unwrap_or_default()));
         }
         match local {
+            Own::Local if halved => return Ok(Ok(self.halved(watch))),
             Own::Local => return Ok(Ok(Served::Run(Run::LOCAL))),
             Own::Not if scoped && let Some(refused) = self.refusal(watch) => {
                 return Ok(Err(refused));
@@ -441,8 +442,21 @@ impl Watches {
             Own::Not | Own::Read => {}
         }
         let own = matches!(local, Own::Read);
-        self.serve(step, watch, returned, reads, (scoped, own), lens)
-            .map(Ok)
+        let served = self.serve(step, watch, returned, reads, (scoped, own), lens)?;
+        // docs/spec/queries/pagination.yaml, Halved
+        if halved && !matches!(&served, Served::Run(Run { cache: Some(_), .. })) {
+            return Ok(Ok(self.halved(watch)));
+        }
+        Ok(Ok(served))
+    }
+
+    /// docs/spec/queries/pagination.yaml, Halved
+    fn halved(&mut self, watch: Watch) -> Served {
+        if let Some(entry) = self.watched.get_mut(&watch) {
+            entry.view.cover = Cover::Uncovered;
+        }
+        self.again(watch);
+        Served::Kept
     }
 
     /// docs/spec/runtime/dispatch.yaml, Served, Readback; docs/spec/queries/watches.yaml, Overlay, `OwnWrites`, Refused; docs/spec/mutations/revisions.yaml, Listed

@@ -29,6 +29,9 @@
 //! page ending there and the other starting there as it pins its own, and on starting where it did
 //! once another device moves that row past its end (sync/pages.yaml, Stand).
 //!
+//! A page opened on a device holding none of its rows, the page after it, and the first again
+//! offline over its copy are each gated on one run.
+//!
 //! Four rows of what a watch asks for: a text naming another device's row by its hosted id is gated
 //! on naming it as it is filed once it lands; a call naming two cursors, on asking the
 //! deployment for nothing; and a page released and held again in one step, on changing no query
@@ -1273,6 +1276,47 @@ fn decoded(pack: &str, program: &str, dir: &Path) -> Result<Vec<String>, String>
     )])
 }
 
+/// A list's first page of 100 and the one after it, whose copies name a split, each opened on a
+/// device that holds none of its rows, then the first opened again offline over the copy the store
+/// holds, which ends where the device's own run does: a fault unless each lists its 100 rows by one
+/// run (docs/spec/queries/watches.yaml, Kept; docs/spec/runtime/dispatch.yaml, Pinned;
+/// docs/spec/queries/pagination.yaml, Halved).
+fn once(pack: &str, program: &str, dir: &Path) -> Result<Vec<String>, String> {
+    let mut world = alone(pack, program, "bench", &dir.join("once"))?;
+    driven(&mut world)?.published = Some(Vec::new());
+    world.socket.write(
+        "watch:seed",
+        &serde_json::json!({ "run": RUN, "count": 250, "bytes": 16, "from": 0 }),
+    )?;
+    world.settle()?;
+    let whole = Listed::Watched { filtered: false };
+    let mut faults = Vec::new();
+    let mut ran = |world: &mut World, watch: u32, start: i64, cursor: Value| {
+        let before = driven(world)?.core.watch_runs();
+        opened(world, watch, &whole, &paging(100, cursor, 1))?;
+        let runs = driven(world)?.core.watch_runs() - before;
+        let page = answer(world, watch).ok_or("a page never answered")?;
+        let split = matches!(page.get("splitCursor"), Some(Value::String(_)));
+        let listed = numbered(&page).unwrap_or_default();
+        if runs != 1 || !split || !listed.iter().copied().eq(start..start + 100) {
+            faults.push(format!(
+                "a page from row {start} opened as watch {watch} listed {} rows by {runs} runs and named a split: {split}, where one run lists its 100 and names the copy's",
+                listed.len()
+            ));
+        }
+        Ok::<_, String>(())
+    };
+    ran(&mut world, 6700, 0, Value::Null)?;
+    let end = continued(&world, 6700)?;
+    ran(&mut world, 6701, 100, end)?;
+    driven(&mut world)?.drive(vec![CoreInput::Unwatch { watch: 6700 }])?;
+    world.settle()?;
+    world.network(0, false)?;
+    ran(&mut world, 6702, 0, Value::Null)?;
+    world.socket.close();
+    Ok(faults)
+}
+
 /// The page [`placed`] opens at the shown list's split with no `endCursor`, as an application
 /// may, offline before any copy of it: a fault when it lists the list's first row, which the half
 /// before it lists, offline or once its copy lands.
@@ -2037,6 +2081,7 @@ pub(in crate::scale) fn run(args: &[String]) -> ExitCode {
         ("repinned", repinned),
         ("omitted", omitted),
         ("decoded", decoded),
+        ("once", once),
     ] {
         let faults = scenario(bench, program, &dir).unwrap_or_else(|error| vec![error]);
         println!(

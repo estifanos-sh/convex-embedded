@@ -239,7 +239,8 @@ Halved:
   rule: >-
     A replicated function's page run in a watch the deployment serves that took another
     `pageStatus` or `splitCursor` than the copy its key holds when it answers (a kept run, a late
-    holder's first run, or a pinned own-write run) publishes nothing and runs again, so every
+    holder's first run, or a pinned own-write run) publishes no value of its own: the copy answers
+    where it serves the watch (runtime/dispatch.yaml, Served), else the query runs again. So every
     answer it publishes names its copy's pair as that copy last landed (Split; sync/pages.yaml,
     Sealed).
   from: [Split, sync/pages.Sealed, queries/watches.Kept, principles.Events]
