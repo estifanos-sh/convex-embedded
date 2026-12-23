@@ -171,7 +171,11 @@ fn booted(
 }
 
 /// `vaults:memo` of `text` as `n` by Alice: the memo's id.
-fn sealed(world: &mut World, vault: &str, (n, text): (f64, &str)) -> Result<String, String> {
+pub(super) fn sealed(
+    world: &mut World,
+    vault: &str,
+    (n, text): (f64, &str),
+) -> Result<String, String> {
     let memo = match world.loaded(
         0,
         CallKind::Mutation,

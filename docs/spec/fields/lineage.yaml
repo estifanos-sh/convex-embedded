@@ -138,7 +138,7 @@ Given:
   rule: >-
     Only a replicated write gives a pair its lineage (Inline, runtime/schema.yaml Reserved): a plain
     mutation handing `ctx.db` a client's object as `pairs` is refused by the field's byte string
-    (Packed), writing nothing.
+    (Packed), writing nothing, and a byte string it hands there is stored as given (Planted).
   from: [Inline, Packed, runtime/schema.Reserved, principles.OnePath]
 
 Planted:

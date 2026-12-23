@@ -759,7 +759,7 @@ pub(in super::super) fn run(args: &[String]) -> ExitCode {
     let unioned = limits(at, &UNIONS, "unioned", UNIONED) & owned(at);
     let read = read_limits(at);
     let [caught, queried] = catches(at);
-    let forged = super::forged::forgeries(at);
+    let forged = super::forged::forgeries(at) & super::bound::bindings(at);
     let referenced = references(at).into_iter().chain(lines(at));
     std::fs::remove_dir_all(&dir).ok();
     let ((n, answered, ended), small, large, both) = match (padded, small, large, both) {
