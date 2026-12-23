@@ -67,7 +67,7 @@ import { Reader } from "../../src/lib/reader";
 import { Writer } from "../../src/lib/writer";
 import { valueObject } from "../../src/sequence/values";
 import { captured } from "../../src/runtime/context/values";
-import type { Serial } from "../../../../docs/spec/mutations/nested.yaml";
+import type { Spelled } from "../../../../docs/spec/runtime/shim.yaml";
 import {
   EMBEDDED,
   Embedded,
@@ -1814,8 +1814,9 @@ export class Growth {
    * look its lineage up once and, after the run deletes it, name it as written with no lookup
    * beside the delete's own, and walk no refs, the room's lineage being its own id; a deleted
    * parent is named before by its lineage, after by its id. */
-  /** {@link Serial}: a call or write takes a list whose species is Array's with no JSON round trip,
-   * at 100 and 1,000 rows, and one whose species is not with one. */
+  /** {@link Spelled}: a call or write takes a list with no JSON round trip, at 100 and 1,000 rows;
+   * a list of another species is spelled as convex-js spells it, which the runtime gate's species
+   * rows judge against Convex. */
   static listed(this: void, print: (line: string) => void): { failed: number } {
     const crossed = (value: unknown): number => {
       const held = { stringify: JSON.stringify, parse: JSON.parse };
@@ -1846,18 +1847,6 @@ export class Growth {
         `growth: ${plain > 0 ? "RED " : ""}device listed ${rows} plain rows, each a list of lists: ${plain} JSON crossings, want 0${plain > 0 ? "; replay: sweep listed" : ""}`,
       );
     }
-    const species = Object.defineProperty([[1]], "constructor", {
-      value: {
-        [Symbol.species]: function Species() {
-          return {};
-        },
-      },
-    });
-    const made = crossed({ rows: species });
-    if (made === 0) failed += 1;
-    print(
-      `growth: ${made === 0 ? "RED " : ""}device listed a list of another species: ${made} JSON crossings, want more than 0${made === 0 ? "; replay: sweep listed" : ""}`,
-    );
     return { failed };
   }
 
