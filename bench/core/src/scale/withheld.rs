@@ -14,10 +14,15 @@
 //! the note without returning it (an equal literal it never reads, an equal value it assigns
 //! unread, a field it reads and deletes), as do `notes:getter`, whose own getter answers an
 //! equal text, `notes:replaced`, which replaces the row's own accessor with such a getter, and
-//! `notes:unlisted`, which makes the row's own accessor non-enumerable so Convex omits it: the
-//! device's own write of the note's run shows too. `notes:boxed`, `notes:wrapped` and
-//! `notes:twice` return the note whole under `note`, the second beside an undefined key Convex
-//! omits, the third beside a second copy of it whose getter throws: each answers `{note}`, as
+//! `notes:unlisted`, which makes the row's own accessor non-enumerable so Convex omits it,
+//! `notes:installed`, `notes:literal` read while the application's `Reflect.getOwnPropertyDescriptor`
+//! answers nothing for a row, which the device's returned check never calls (docs/spec/runtime/shim.yaml,
+//! Installed), and `notes:disowned`, the note beside a `doc` it never read while the application's
+//! `Object.hasOwn` answers `false` for a value holding `items`, which the returned check's
+//! comparison never calls: the device's own write of the note's run shows too. `notes:boxed`,
+//! `notes:wrapped`, `notes:twice` and `notes:owned` return the note whole under `note`, the second
+//! beside an undefined key Convex omits, the third beside a second copy of it whose getter throws,
+//! the fourth while the application's `Object.hasOwn` answers `false` for a row: each answers `{note}`, as
 //! plain Convex does, grants its plain text's capability and shows the device's own offline write
 //! of its run. `notes:unnamed` answers `{answer: 42}` beside a non-enumerable `_id` whose getter
 //! throws: Convex never reads it, so neither end does, online or over the device's offline write.
@@ -711,13 +716,20 @@ fn measured(pack: &str, program: &str, dir: &Path) -> Result<Withheld, String> {
     let redacted = redacted(pack, program, &dir.join("redacted"))?;
     let mut moved_by = Moved::new();
     for query in [
-        "literal", "assigned", "dropped", "getter", "replaced", "unlisted",
+        "literal",
+        "assigned",
+        "dropped",
+        "getter",
+        "replaced",
+        "unlisted",
+        "installed",
+        "disowned",
     ] {
         let held = moved(pack, program, &dir.join(query), &format!("notes:{query}"))?;
         moved_by.push((query, held));
     }
     let mut boxed_by = Boxed::new();
-    for query in ["boxed", "wrapped", "twice"] {
+    for query in ["boxed", "wrapped", "twice", "owned"] {
         let held = boxed(pack, program, &dir.join(query), &format!("notes:{query}"))?;
         boxed_by.push((query, held));
     }

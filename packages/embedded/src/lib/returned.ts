@@ -2,6 +2,15 @@ import { Value } from "../client/value";
 import { record } from "./record";
 import type { Unreturned } from "../../../../docs/spec/sync/pages.yaml";
 import type { Lazy, Returned as Wrote } from "../../../../docs/spec/fields/disclosure.yaml";
+import type { Installed } from "../../../../docs/spec/runtime/shim.yaml";
+
+/** {@link Installed} */
+const KEYS = Object.keys;
+const OWN = Object.hasOwn;
+const LISTED = Array.isArray;
+const PROTOTYPE = Object.getPrototypeOf;
+const OBJECT = Object.prototype;
+const CREATE = Object.create;
 
 /** {@link Unreturned} */
 export interface Handed {
@@ -10,18 +19,21 @@ export interface Handed {
   readonly merged: readonly string[];
 }
 
-/** {@link Unreturned} */
+/** {@link Unreturned} {@link Installed} */
 export class Returned {
-  readonly #read = new Map<string, Set<string>>();
+  readonly #read: Record<string, Record<string, true>> = CREATE(null);
 
   read(name: string, root: string): void {
-    const read = this.#read.get(name);
-    if (read === undefined) this.#read.set(name, new Set([root]));
-    else read.add(root);
+    let read = this.#read[name];
+    if (read === undefined) {
+      read = CREATE(null);
+      this.#read[name] = read;
+    }
+    read[root] = true;
   }
 
   has(name: string, root: string): boolean {
-    return this.#read.get(name)?.has(root) === true;
+    return this.#read[name]?.[root] === true;
   }
 
   /** {@link Wrote} */
@@ -53,50 +65,74 @@ export class Returned {
   }
 
   /** {@link Unreturned} {@link Lazy} */
-  returned<R extends Handed>(result: unknown, rows: readonly R[]): Set<R> {
-    const named = new Map<string, R>();
-    for (const row of rows) named.set(row.name, row);
-    const returned = new Set<R>();
+  returned<R extends Handed>(result: unknown, rows: readonly R[]): R[] {
+    const named: Record<string, R> = CREATE(null);
+    for (let at = 0; at < rows.length; at += 1) {
+      const row = rows[at];
+      if (row !== undefined) named[row.name] = row;
+    }
+    const added: Record<string, true> = CREATE(null);
+    const returned: R[] = [];
     Returned.#objects(result, (held) => {
       const name = Returned.#own(held, "_id") ?? Returned.#own(held, "revId");
-      const row = typeof name === "string" ? named.get(name) : undefined;
+      const row = typeof name === "string" ? named[name] : undefined;
       if (
-        row?.fields !== undefined &&
-        row.merged.every((root) => this.has(row.name, root)) &&
+        row !== undefined &&
+        row.fields !== undefined &&
+        added[row.name] !== true &&
+        this.#merged(row) &&
         Returned.#whole(held, row.fields)
-      )
-        returned.add(row);
+      ) {
+        added[row.name] = true;
+        returned[returned.length] = row;
+      }
     });
     return returned;
   }
 
+  #merged(row: Handed): boolean {
+    for (let at = 0; at < row.merged.length; at += 1) {
+      const root = row.merged[at];
+      if (root !== undefined && !this.has(row.name, root)) return false;
+    }
+    return true;
+  }
+
   static #objects(value: unknown, visit: (held: Record<string, unknown>) => void): void {
     if (typeof value !== "object") return;
-    if (Array.isArray(value)) {
-      for (const child of value) Returned.#objects(child, visit);
+    if (LISTED(value)) {
+      const items: readonly unknown[] = value;
+      for (let at = 0; at < items.length; at += 1) Returned.#objects(items[at], visit);
       return;
     }
     const fields = record(value);
     if (fields === undefined || !Returned.#plain(value)) return;
     visit(fields);
-    for (const child of Object.values(fields)) Returned.#objects(child, visit);
+    const keys = KEYS(fields);
+    for (let at = 0; at < keys.length; at += 1) {
+      const key = keys[at];
+      if (key !== undefined) Returned.#objects(fields[key], visit);
+    }
   }
 
   static #plain(this: void, value: unknown): value is object {
     if (typeof value !== "object" || value === null) return false;
-    const prototype: unknown = Object.getPrototypeOf(value);
-    if (prototype === null || prototype === Object.prototype) return true;
+    const prototype: unknown = PROTOTYPE(value);
+    if (prototype === null || prototype === OBJECT) return true;
     const constructor: unknown = record(prototype)?.constructor;
     return typeof constructor === "function" && constructor.name === "Object";
   }
 
   static #own(this: void, held: Record<string, unknown>, key: string): unknown {
-    return Object.hasOwn(held, key) ? held[key] : undefined;
+    return OWN(held, key) ? held[key] : undefined;
   }
 
   static #whole(held: Record<string, unknown>, row: Record<string, unknown>): boolean {
-    for (const key of Object.keys(row))
-      if (!Object.hasOwn(held, key) || !Value.equal(held[key], row[key])) return false;
+    const keys = KEYS(row);
+    for (let at = 0; at < keys.length; at += 1) {
+      const key = keys[at];
+      if (key !== undefined && (!OWN(held, key) || !Value.equal(held[key], row[key]))) return false;
+    }
     return true;
   }
 }

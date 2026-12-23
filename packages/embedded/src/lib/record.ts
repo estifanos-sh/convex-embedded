@@ -1,8 +1,12 @@
 import type { Decoders } from "../../../../docs/engineering/shape.yaml";
-import type { Located } from "../../../../docs/spec/runtime/shim.yaml";
+import type { Installed, Located } from "../../../../docs/spec/runtime/shim.yaml";
+
+/** {@link Installed} */
+const LISTED = Array.isArray;
+
 /** {@link Decoders} */
 export function record(value: unknown): Record<string, unknown> | undefined {
-  return value !== null && typeof value === "object" && !Array.isArray(value)
+  return value !== null && typeof value === "object" && !LISTED(value)
     ? (value as Record<string, unknown>)
     : undefined;
 }

@@ -447,6 +447,67 @@ export const replaced = replicated.query({
   },
 });
 
+/**
+ * Note `id` as `literal` returns it, read while `Reflect.getOwnPropertyDescriptor` answers nothing
+ * for a row: a built-in the application replaces never reaches the returned check, which reads it
+ * as the shim loaded it (docs/spec/runtime/shim.yaml, Installed).
+ */
+export const installed = replicated.query({
+  args: { id: v.id("notes") },
+  handler: async (ctx, { id }) => {
+    const described = Reflect.getOwnPropertyDescriptor;
+    Reflect.getOwnPropertyDescriptor = (target, key) =>
+      described(target, "_id") === undefined ? described(target, key) : undefined;
+    let note;
+    try {
+      note = await ctx.db.get(id);
+    } finally {
+      Reflect.getOwnPropertyDescriptor = described;
+    }
+    if (note === null) return null;
+    const { _id, _creationTime, body, doc, run, at } = note;
+    return {
+      _id,
+      _creationTime,
+      body,
+      doc,
+      ...(run === undefined ? {} : { run }),
+      ...(at === undefined ? {} : { at }),
+      plain: "",
+    };
+  },
+});
+
+/**
+ * Note `id` whole under `note`, its handler leaving `Object.hasOwn` answering `false` for a row's
+ * `_creationTime`: a built-in the application replaces never reaches the returned check, which reads it as the shim
+ * loaded it (docs/spec/runtime/shim.yaml, Installed).
+ */
+export const owned = replicated.query({
+  args: { id: v.id("notes") },
+  handler: async (ctx, { id }) => {
+    const own = Object.hasOwn;
+    Object.hasOwn = (target, key) =>
+      key === "_creationTime" && own(target, "_id") ? false : own(target, key);
+    return { note: await ctx.db.get(id) };
+  },
+});
+
+/**
+ * Note `id` with a `doc` it never read, its handler leaving `Object.hasOwn` answering `false` for
+ * a value holding `items`: the returned check still compares the note's `doc` as the shim loaded
+ * the built-in, so the note is not returned (docs/spec/runtime/shim.yaml, Installed).
+ */
+export const disowned = replicated.query({
+  args: { id: v.id("notes") },
+  handler: async (ctx, { id }) => {
+    const own = Object.hasOwn;
+    Object.hasOwn = (target, key) => (own(target, "items") ? false : own(target, key));
+    const note = await ctx.db.get(id);
+    return note === null ? null : { ...note, doc: { items: [{ n: 1 }] } };
+  },
+});
+
 /** Note `id` itself, its plain text's own accessor made non-enumerable: Convex omits the field. */
 export const unlisted = replicated.query({
   args: { id: v.id("notes") },

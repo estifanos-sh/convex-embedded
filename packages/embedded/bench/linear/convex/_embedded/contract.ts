@@ -289,6 +289,7 @@ const entries = {
     boxed: { kind: "query", placement: "replicated", visibility: "public" },
     bytes: { kind: "query", placement: "replicated", visibility: "public" },
     create: { kind: "mutation", placement: "replicated", visibility: "public" },
+    disowned: { kind: "query", placement: "replicated", visibility: "public" },
     dropBeside: { kind: "mutation", placement: "replicated", visibility: "public" },
     dropped: { kind: "query", placement: "replicated", visibility: "public" },
     edit: { kind: "mutation", placement: "replicated", visibility: "public" },
@@ -298,10 +299,12 @@ const entries = {
     flipped: { kind: "query", placement: "replicated", visibility: "public" },
     getter: { kind: "query", placement: "replicated", visibility: "public" },
     ids: { kind: "query", placement: "replicated", visibility: "public" },
+    installed: { kind: "query", placement: "replicated", visibility: "public" },
     keyed: { kind: "mutation", placement: "replicated", visibility: "public" },
     list: { kind: "query", placement: "replicated", visibility: "public" },
     literal: { kind: "query", placement: "replicated", visibility: "public" },
     move: { kind: "mutation", placement: "replicated", visibility: "public" },
+    owned: { kind: "query", placement: "replicated", visibility: "public" },
     pad: { kind: "mutation", placement: "replicated", visibility: "public" },
     pair: { kind: "query", placement: "replicated", visibility: "public" },
     proxied: { kind: "query", placement: "replicated", visibility: "public" },
@@ -710,7 +713,7 @@ const entries = {
 
 export const embeddedManifest = /* @__PURE__ */ stampManifest(entries, analysis, contexts);
 
-export const moduleGraphHash = "b1b10d4d5d4b40fe22c260ef60acaf3027b549c981bee073b157c72076495fd7";
+export const moduleGraphHash = "7f9a504f2f6297cc3a89af540e6c8e3be2542a11c7a38ffe67009dd7de715a4d";
 
 export const schemaHash = "ed24a702db6acebd84ef0e9da59091df38321b52dfa61e893c62e3f4e42a4bdf";
 

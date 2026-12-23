@@ -16,6 +16,16 @@ import type { Names } from "../../../../docs/spec/runtime/value.yaml";
 import type { Checked, Copied, Sorted } from "../../../../docs/spec/runtime/client.yaml";
 import type { Fits } from "../../../../docs/spec/runtime/limits/fields.yaml";
 import type { Measured } from "../../../../docs/spec/runtime/limits/documents.yaml";
+import type { Installed } from "../../../../docs/spec/runtime/shim.yaml";
+
+/** {@link Installed} */
+const SAME = Object.is;
+const NAN = Number.isNaN;
+const LISTED = Array.isArray;
+const OWN = Object.hasOwn;
+const KEYS = Object.keys;
+const BUFFER = ArrayBuffer;
+const BYTES = Uint8Array;
 
 // docs/spec/runtime/client.yaml, Checked
 const MIN_INT64 = -(1n << 63n);
@@ -259,36 +269,41 @@ export class Value {
     );
   }
 
-  /** {@link Sorted} */
+  /** {@link Sorted} {@link Installed} */
   static equal(a: unknown, b: unknown): boolean {
-    if (a === b) return a !== 0 || Object.is(a, b);
+    if (a === b) return a !== 0 || SAME(a, b);
     if (typeof a !== "object" || typeof b !== "object" || a === null || b === null)
-      return typeof a === "number" && Number.isNaN(a) && Value.compare(a, b) === 0;
+      return typeof a === "number" && NAN(a) && Value.compare(a, b) === 0;
     if (pending(a) || pending(b)) return pending(a) && pending(b);
-    if (a instanceof ArrayBuffer || b instanceof ArrayBuffer) {
-      if (!(a instanceof ArrayBuffer && b instanceof ArrayBuffer)) return false;
+    if (a instanceof BUFFER || b instanceof BUFFER) {
+      if (!(a instanceof BUFFER && b instanceof BUFFER)) return false;
       if (a.byteLength !== b.byteLength) return false;
-      const left = new Uint8Array(a);
-      const right = new Uint8Array(b);
+      const left = new BYTES(a);
+      const right = new BYTES(b);
       for (let at = 0; at < left.length; at += 1) if (left[at] !== right[at]) return false;
       return true;
     }
-    if (Array.isArray(a) || Array.isArray(b)) {
-      if (!Array.isArray(a) || !Array.isArray(b) || a.length !== b.length) return false;
+    if (LISTED(a) || LISTED(b)) {
+      if (!LISTED(a) || !LISTED(b) || a.length !== b.length) return false;
       for (let at = 0; at < a.length; at += 1) if (!Value.equal(a[at], b[at])) return false;
       return true;
     }
     const left = record(a);
     const right = record(b);
     if (left === undefined || right === undefined) return false;
-    let keys = 0;
-    for (const key in left) {
-      if (!Object.hasOwn(left, key)) continue;
-      keys += 1;
-      if (!Object.hasOwn(right, key) || !Value.equal(left[key], right[key])) return false;
+    const keys = KEYS(left);
+    for (let at = 0; at < keys.length; at += 1) {
+      const key = keys[at];
+      if (key === undefined || !OWN(right, key) || !Value.equal(left[key], right[key]))
+        return false;
     }
-    for (const key in right) if (Object.hasOwn(right, key)) keys -= 1;
-    return keys === 0;
+    let others = 0;
+    for (const key in right) {
+      if (!OWN(right, key)) continue;
+      others += 1;
+      if (others > keys.length) return false;
+    }
+    return others === keys.length;
   }
 
   /** {@link Sorted} */
@@ -610,8 +625,8 @@ function rank(value: unknown): number {
 function float(a: number, b: number): number {
   if (a < b) return -1;
   if (a > b) return 1;
-  if (a === b) return Object.is(a, b) ? 0 : Object.is(a, -0) ? -1 : 1;
-  return Number.isNaN(a) ? (Number.isNaN(b) ? 0 : 1) : -1;
+  if (a === b) return SAME(a, b) ? 0 : SAME(a, -0) ? -1 : 1;
+  return NAN(a) ? (NAN(b) ? 0 : 1) : -1;
 }
 
 /** {@link Sorted} */

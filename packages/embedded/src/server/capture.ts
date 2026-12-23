@@ -1235,7 +1235,7 @@ export class Capture implements HostedReader {
         row,
       };
     });
-    return new Set([...this.#returned.returned(result, handed)].map(({ row }) => row));
+    return new Set(this.#returned.returned(result, handed).map(({ row }) => row));
   }
 
   /** {@link Seated} */
