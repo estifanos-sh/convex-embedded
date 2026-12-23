@@ -418,22 +418,31 @@ deriving DecidableEq, Repr
 def senderDocs (f : Fetch) (s : Space) : Nat :=
   match f with | .page => min s.senders PAGE | .handle => 1
 
-/-- One ring answer besides its entries (`keyring.ts`, `ring`): the keyring row, this account's
-wrap, the newest `Key`'s entry and first page of recipients read one row past it
-(`#recipientsOf`), and the sender records. Every page of the log is a ring answer today. -/
+/-- The ring's one answer besides its entries (`keyring.ts`, `ring`): the keyring row, this
+account's wrap, the newest `Key`'s entry and first page of recipients read one row past it
+(`#recipientsOf`), and the sender records. -/
 def ringAnswer (f : Fetch) (s : Space) : Nat :=
   1 + 1 + (1 + min s.members (PAGE + 1)) + senderDocs f s
 
-def ring (f : Fetch) (s : Space) : Nat :=
-  logReads (logLength s) * ringAnswer f s + logEntries (logLength s)
+/-- Whether the log runs past the ring's page, so that its `Key` arrives by its entries read. -/
+def continued (s : Space) : Bool := PAGE < logLength s
 
-/-- The `Key`'s recipient rows past the ring's page, a page a read: the `Key`'s entry, then a page
-and one row past it, the last page what is left. -/
+/-- The ring once, its first page of entries, and a log past it continued as its own entries read
+from the kept tip with the wrap read on its own (`docs/spec/sync/sealer.yaml, Asked`). -/
+def ring (f : Fetch) (s : Space) : Nat :=
+  ringAnswer f s + logEntries (logLength s) + (if continued s then 1 else 0)
+
+/-- A `Key`'s recipient rows, a page a read: the `Key`'s entry, then a page and one row past it,
+the last page what is left. -/
+def recipientRows (rows : Nat) : Nat :=
+  let pages := cdiv rows PAGE
+  pages + rows + (pages - 1)
+
+/-- The recipient reads after the ring: the rows past its page, or, where the `Key` came by a
+continued entries read, which the ring's page preceded and so was dropped, every row. -/
 def recipientPages (s : Space) : Nat :=
-  if s.members ≤ PAGE then 0 else
-    let rest := s.members - PAGE
-    let pages := cdiv rest PAGE
-    pages + rest + (pages - 1)
+  if continued s then recipientRows s.members
+  else if s.members ≤ PAGE then 0 else recipientRows (s.members - PAGE)
 
 /-- One space's documents beside what the page reads once: its ring answers, the recipient pages
 after them, each account log not yet held (read from its root, then again from its tip once it
@@ -482,10 +491,10 @@ def distinctPage (m : Nat) : List Space :=
 -- The counts the gate measures (`core sealer`, a cold open of one sealed name at 10 and 1,000
 -- members), and a page of 64 measured on the same deployment model.
 #guard pageDocs .page [gated 10] = 76
-#guard pageDocs .page [gated 1000] = 7819
+#guard pageDocs .page [gated 1000] = 6530
 #guard pageDocs .page (sharedPage 10) = 2280
-#guard pageDocs .page (sharedPage 1000) = 248416
-#guard pageDocs .page ((distinctPage 1000).take 8) = 62531
+#guard pageDocs .page (sharedPage 1000) = 165920
+#guard pageDocs .page ((distinctPage 1000).take 8) = 52219
 
 -- documents a space, today's page and by handle
 #eval [10, 1000].map fun m =>

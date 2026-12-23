@@ -6756,7 +6756,14 @@
     "harness": "core sealer",
     "gate": "sealer: a cold open of one sealed name at n members read",
     "owner": "oracle-reds (T-01a29b7a-90d2-732d-85bf-da1729d0e26a)",
-    "cause": "a reader's cold open of one sealed name, each subscription answered when it is new or changed (docs/spec/sync/remote.yaml, Keyrings), takes 1 keyring turn at 1 member, 3 at 10 and 8 at 1,000 (3, 25 and 2,011 reads asked; 9, 76 and 7,819 documents, about 8 a member): before it opens the value the device checks every recipient of the Key the value names against that member's own account log (docs/spec/sync/sealer.yaml, Asked; lean/Embedded/NameOpen.lean, wraps), so it reads the Key's recipients a page a turn and then each member's log; the cost grows with the audience's members, never with the names a page shows"
+    "cause": "a reader's cold open of one sealed name, each subscription answered when it is new or changed (docs/spec/sync/remote.yaml, Keyrings), takes 1 keyring turn at 1 member, 3 at 10 and 9 at 1,000 (9, 76 and 6,530 documents): the ring answers the log's first page and a log past it continues one entries page a turn, the Key's recipients follow a page a turn once the Key arrives, and the device checks every recipient against that member's own account log before it opens the value (docs/spec/sync/sealer.yaml, Asked; lean/Embedded/NameOpen.lean, wraps, docs); the turns grow with the audience's members, never with the names a page shows"
+  },
+  {
+    "side": "scale",
+    "harness": "core sealer",
+    "gate": "sealer: a cold open of a log continued past the ring, an entry forged or missing refused",
+    "owner": "oracle-reds (T-01a29b7a-90d2-732d-85bf-da1729d0e26a)",
+    "cause": "an entry forged or left out on a page continuing the log past the ring leaves the open loading with no read to answer: a forged entry splits the log, but a split log with no key opened waits on a wrap it never asks, and a page whose places skip the kept length is left unread, so the read stands answered alike; each is a split refused EMBEDDED_UNHELD, never a wait no event ends (docs/spec/sync/keys.yaml, Split; docs/spec/fields/sealed.yaml, Unkeyed)"
   },
   {
     "side": "oracle",

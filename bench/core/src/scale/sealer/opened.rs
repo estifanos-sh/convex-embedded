@@ -19,9 +19,29 @@ const MEMBERS: [usize; 3] = [1, 10, 1000];
 /// A read answers at most this many entries, recipients or sender records (`Asked`).
 const PAGE: usize = 256;
 
+/// What the deployment does to the audience's entry at [`FAULTED`], past the ring's page.
+#[derive(Clone, Copy, Debug)]
+enum Fault {
+    /// Answers it with its bytes altered.
+    Forged,
+    /// Leaves it out of the page that holds it.
+    Omitted,
+}
+
+/// The audience entry a [`Fault`] touches: on a log continued past the ring's page.
+const FAULTED: usize = PAGE + 44;
+
+/// The documents a cold open reads at 10 and 1,000 members, as `lean/Embedded/NameOpen.lean`
+/// counts them (`gated`).
+const COUNTED: [(usize, u64); 2] = [(10, 76), (1000, 6530)];
+
+/// The device's refusal of a value under a keyring whose log split, `EMBEDDED_UNHELD`.
+const SPLIT: &str = "pending keyring";
+
 /// The deployment's copy of every log, wrap and sender record, answering each read as
 /// `packages/embedded/src/component/keyring.ts` does.
 struct Paged {
+    fault: Option<Fault>,
     logs: BTreeMap<Digest, Vec<KeyringEntry>>,
     users: BTreeMap<String, Digest>,
     rows: BTreeMap<String, Digest>,
@@ -35,6 +55,15 @@ struct Opened {
     turns: u64,
     reads: u64,
     documents: u64,
+}
+
+/// How a cold open ended.
+enum Ended {
+    Opened(Opened),
+    /// The device refused the open, as the bench renders it.
+    Refused(String),
+    /// The open loads with nothing left to ask, or never opened.
+    Stalled(String),
 }
 
 fn listed(root: Option<&Digest>) -> Value {
@@ -83,15 +112,27 @@ impl Paged {
 
     fn entries(&self, root: &Digest, from: usize, take: usize, spent: &mut u64) -> Option<Value> {
         let held = self.logs.get(root)?;
+        let audience = self.rows.values().any(|each| each == root);
         let page: Vec<Value> = held
             .iter()
             .enumerate()
             .skip(from)
             .take(take)
+            .filter(|(at, _)| {
+                !(audience && *at == FAULTED && matches!(self.fault, Some(Fault::Omitted)))
+            })
             .map(|(at, held)| {
+                let mut bytes = held.bytes.clone();
+                if audience
+                    && at == FAULTED
+                    && matches!(self.fault, Some(Fault::Forged))
+                    && let Some(last) = bytes.last_mut()
+                {
+                    *last ^= 1;
+                }
                 let mut entry = value::Object::with_capacity(2);
                 entry.insert("at", number(at));
-                entry.insert("bytes", Value::Bytes(held.bytes.clone()));
+                entry.insert("bytes", Value::Bytes(bytes));
                 Value::Object(entry)
             })
             .collect();
@@ -271,7 +312,7 @@ fn record(
 }
 
 /// A reader's cold open of one value the owner sealed in an audience of `members`.
-fn opened(members: usize) -> Result<Opened, String> {
+fn opened(members: usize, fault: Option<Fault>) -> Result<Ended, String> {
     let row = "named";
     let mut entropy = Entropy::new([61; 32]);
     let owner = Account::new(&mut entropy, "owner").map_err(fail)?;
@@ -326,6 +367,7 @@ fn opened(members: usize) -> Result<Opened, String> {
     let mut rows = BTreeMap::new();
     rows.insert(row.to_owned(), root);
     let paged = Paged {
+        fault,
         logs: held.logs.iter().cloned().collect(),
         users,
         rows,
@@ -338,13 +380,19 @@ fn opened(members: usize) -> Result<Opened, String> {
         senders,
     };
     let mut device = Sealing::load(&reader.seed, user, own)?;
-    driven(&mut device, &paged, user, members, (row, &envelope))
+    Ok(driven(&mut device, &paged, user, members, (row, &envelope)))
 }
 
 pub(super) fn run(lines: &mut Vec<String>) -> Result<bool, String> {
     let counted = MEMBERS
         .iter()
-        .map(|members| opened(*members))
+        .map(|members| match opened(*members, None)? {
+            Ended::Opened(each) => Ok(each),
+            Ended::Refused(error) => {
+                Err(format!("sealer: a cold open at {members} members: {error}"))
+            }
+            Ended::Stalled(error) => Err(error),
+        })
         .collect::<Result<Vec<_>, _>>()?;
     for (members, each) in MEMBERS.iter().zip(&counted) {
         lines.push(format!(
@@ -355,6 +403,47 @@ pub(super) fn run(lines: &mut Vec<String>) -> Result<bool, String> {
     let (Some(few), Some(many)) = (counted.get(1), counted.get(2)) else {
         return Ok(false);
     };
+    let counted = COUNTED.iter().all(|(members, bound)| {
+        MEMBERS
+            .iter()
+            .zip(&counted)
+            .any(|(at, each)| at == members && each.documents <= *bound)
+    });
+    lines.push(super::super::gate(
+        "sealer: a cold open of one sealed name at n members",
+        "documents",
+        "documents",
+        (10, 1000),
+        (few.documents, many.documents),
+        "<= NameOpen.lean's 76 and 6,530",
+        counted,
+    ));
+    // docs/spec/sync/keys.yaml, Split; docs/spec/fields/sealed.yaml, Unkeyed: a page continuing
+    // the log past the ring that forges or leaves out an entry splits the log, and the open is
+    // refused unheld, never a wait no event ends.
+    let mut refused = 0_u64;
+    for fault in [Fault::Forged, Fault::Omitted] {
+        let ended = match opened(1000, Some(fault))? {
+            Ended::Opened(_) => "opened".to_owned(),
+            Ended::Refused(error) if error == SPLIT => {
+                refused += 1;
+                error
+            }
+            Ended::Refused(error) | Ended::Stalled(error) => error,
+        };
+        lines.push(format!(
+            "sealer: a cold open over a {fault:?} entry: {ended}"
+        ));
+    }
+    lines.push(super::super::gate(
+        "sealer: a cold open of a log continued past the ring, an entry forged or missing",
+        "refused",
+        "faults refused unheld",
+        (1, 1),
+        (refused, refused),
+        "= 2",
+        refused == 2,
+    ));
     let held = many.turns <= few.turns;
     lines.push(super::super::gate(
         "sealer: a cold open of one sealed name at n members",
@@ -365,7 +454,7 @@ pub(super) fn run(lines: &mut Vec<String>) -> Result<bool, String> {
         "<= at n",
         held,
     ));
-    Ok(held)
+    Ok(held && counted && refused == 2)
 }
 
 /// Drives `device`'s cold open of `row` until it opens, answering each keyring subscription only
@@ -376,17 +465,17 @@ fn driven(
     user: &str,
     members: usize,
     (row, envelope): (&str, &[u8]),
-) -> Result<Opened, String> {
+) -> Ended {
     let mut counted = Opened::default();
     let mut standing = BTreeMap::new();
     loop {
         match device.open_online((TABLE, row), FIELD, envelope) {
-            Ok(_) => return Ok(counted),
+            Ok(_) => return Ended::Opened(counted),
             Err(error) if error == "loading" => {}
-            Err(error) => return Err(format!("sealer: a cold open at {members} members: {error}")),
+            Err(error) => return Ended::Refused(error),
         }
         if counted.turns >= 64 {
-            return Err(format!(
+            return Ended::Stalled(format!(
                 "sealer: a cold open at {members} members never opened"
             ));
         }
@@ -397,7 +486,7 @@ fn driven(
             .filter(|(key, read)| standing.get(*key) != Some(*read))
             .collect();
         if fresh.is_empty() {
-            return Err(format!(
+            return Ended::Stalled(format!(
                 "sealer: a cold open at {members} members loads with no read to answer"
             ));
         }

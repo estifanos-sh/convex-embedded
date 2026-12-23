@@ -211,7 +211,10 @@ Asked:
     under that seat, its entries from where the ring was
     asked, this account's wrap of its newest `Key`, that `Key`'s first page of recipients and of
     sender records, each part the deployment refuses refused as its own read would be, so a cold
-    audience costs one run whatever it waits on, and taking that answer asks nothing again; once its log is held, its entries are read from the tip. The reads a turn hands are
+    audience costs one run whatever it waits on, and taking that answer asks nothing again. A log
+    past the ring's first page continues as its own entries read from the kept tip, its wrap and
+    recipients read on their own as a held log's are, so no later page answers the ring's other
+    parts again; once its log is held, its entries are read from the tip. The reads a turn hands are
     asked together, one subscription a keyring (sync/remote.yaml, Keyrings), so the audiences one
     answer names cost one frame a step, never one crossing an audience.
   from:

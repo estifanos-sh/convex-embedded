@@ -101,7 +101,9 @@ impl Keys {
                     .is_some_and(|root| self.signing.contains_key(&root))
         });
         for ((table, row), audience) in needed {
+            // docs/spec/sync/sealer.yaml, Asked
             let ringed = audience.ring.log.is_none()
+                && (audience.ring.length() == 0 || audience.asked.is_some())
                 && audience.root().is_none_or(|root| {
                     !self.signing.contains_key(&root) && self.joining(&root).is_none()
                 });
