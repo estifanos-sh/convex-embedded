@@ -46,6 +46,9 @@ import type { Single } from "../../../../docs/spec/queries/pagination.yaml";
 import type { Seated, Serial } from "../../../../docs/spec/mutations/nested.yaml";
 import type { Deployment, Owned } from "../../../../docs/spec/mutations/replay.yaml";
 
+/** {@link Removed} */
+const UNCHANGED: ReadonlyMap<string, ConvexValue | undefined> = new Map();
+
 type Address<V> =
   | [id: GenericId<string>, value: V]
   | [table: string, id: GenericId<string>, value: V];
@@ -688,8 +691,8 @@ export class Recorder extends Capture implements HostedWriter {
     value: PatchValue<GenericDocument>,
     whole: boolean,
     current: GenericDocument | null,
-  ): Map<string, ConvexValue | undefined> {
-    const out = new Map<string, ConvexValue | undefined>();
+  ): ReadonlyMap<string, ConvexValue | undefined> {
+    let out: Map<string, ConvexValue | undefined> | undefined;
     const kinds = this.installation.kinds.get(table);
     for (const field of whole ? (kinds?.keys() ?? []) : Object.keys(value)) {
       const kind = HeldKind.decode(kinds?.get(field));
@@ -697,11 +700,12 @@ export class Recorder extends Capture implements HostedWriter {
       const written: ConvexValue | undefined = value[field];
       const held: ConvexValue | undefined = current?.[field];
       if (written === undefined) {
-        if ((whole || Object.hasOwn(value, field)) && held !== undefined) out.set(field, undefined);
+        if ((whole || Object.hasOwn(value, field)) && held !== undefined)
+          (out ??= new Map()).set(field, undefined);
       } else if (held === undefined && equalValues(written, emptyValue(kind) ?? null))
-        out.set(field, written);
+        (out ??= new Map()).set(field, written);
     }
-    return out;
+    return out ?? UNCHANGED;
   }
 
   private plainValue<T extends PatchValue<GenericDocument>>(table: string, value: T): T {
