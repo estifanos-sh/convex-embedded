@@ -62,3 +62,4 @@ import Embedded.Chunks
 import Embedded.Crossed
 import Embedded.Granted
 import Embedded.Framed.Cases
+import Embedded.Framed.Known
