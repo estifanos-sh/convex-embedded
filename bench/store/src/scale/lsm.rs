@@ -268,8 +268,9 @@ fn resurfaced() -> Result<bool, Error> {
 /// the default 4 MiB backlog, and answers the most the live and frozen logs reserved, sampled
 /// after each commit and step, before each payment and freeze, and as a sort installs its new run
 /// beside the sealed memtable and the run it replaces (docs/spec/storage/lsm.yaml, Slabs, Backlog),
-/// the logs it froze, the bytes its segments wrote, and the most the logs' backlogs held after a
-/// commit, before its payment.
+/// the logs it froze, the bytes its segments wrote, the most the logs' backlogs held after a commit,
+/// before its payment, the most they passed three backlogs, the most one commit added to each log
+/// and the open draft's slack by, and the commits that landed on a frozen log a whole payment left.
 fn backlogged(size: usize, values: u32) -> Result<Backlogged, Error> {
     let counts: &'static Counts = Box::leak(Box::default());
     let shared: Arc<dyn Io> = Arc::new(Counted::new(Arc::new(MemoryIo::new()), counts));
@@ -278,6 +279,8 @@ fn backlogged(size: usize, values: u32) -> Result<Backlogged, Error> {
     let mut state = 0x9e37_79b9_7f4a_7c15_u64;
     lsm::counted::REPLACED.store(0, Ordering::Relaxed);
     lsm::counted::LOGGED.store(0, Ordering::Relaxed);
+    lsm::counted::PASSED.store(0, Ordering::Relaxed);
+    lsm::counted::UNRETIRED.store(0, Ordering::Relaxed);
     for at in 0..values {
         let value = (0..size)
             .map(|_| {
@@ -299,6 +302,8 @@ fn backlogged(size: usize, values: u32) -> Result<Backlogged, Error> {
         frozen: engine.generation()? - first,
         written: counts.read()[lsm::counted::Class::Segment as usize].bytes,
         logged: lsm::counted::LOGGED.load(Ordering::Relaxed),
+        passed: lsm::counted::PASSED.load(Ordering::Relaxed),
+        unretired: lsm::counted::UNRETIRED.load(Ordering::Relaxed),
     })
 }
 
@@ -307,58 +312,223 @@ struct Backlogged {
     frozen: u64,
     written: u64,
     logged: u64,
+    passed: u64,
+    unretired: u64,
 }
 
 /// docs/spec/storage/lsm.yaml, Backlog: the logs of a store of small values, of values just over a
-/// span (a shallow store and one whose folds lag) and of values just over half a slab reserve at
-/// most the backlogs the rule states, and their backlogs reach at most the backlogs it states past
-/// the payment's target of three, each a value a commit.
+/// span (a shallow store and one whose folds lag), of values just over half a slab and of values
+/// between half a slab and a slab, whose steps leave the most draft slack, reserve at most the
+/// backlogs the rule states; and after every commit, of those, of values past a backlog and of a
+/// batch past three backlogs followed by small values, the logs' backlogs pass three backlogs by no
+/// more than the most one commit added to each log and the open draft's slack, and no commit lands
+/// on a frozen log a whole payment left.
 fn backlogs() -> Result<bool, Error> {
     let backlog = Options::default().backlog;
     let mut pass = true;
-    for (size, values, most, reached) in [
-        (100, 100_000, 220, 300),
-        (65_600, 400, 220, 300),
-        (65_600, 4_000, 380, 307),
-        (131_072, 200, 300, 300),
+    for (size, values, most) in [
+        (100, 100_000, Some(220)),
+        (65_600, 400, Some(220)),
+        (65_600, 4_000, Some(380)),
+        (131_072, 200, Some(300)),
+        (200_000, 1_312, None),
+        (5_000_000, 60, None),
     ] {
         let Backlogged {
             peak,
             frozen,
             written,
             logged,
+            passed,
+            unretired,
         } = backlogged(size, values)?;
-        let held = peak * 100 <= backlog * most;
+        if let Some(most) = most {
+            let held = peak * 100 <= backlog * most;
+            println!(
+                "{}",
+                super::gate(
+                    "backlog",
+                    &format!(
+                        "the most the logs reserve, {size} B values ({frozen} logs frozen, {written} B of segments written)"
+                    ),
+                    "bytes",
+                    (u64::from(values), u64::from(values)),
+                    (peak, peak),
+                    &format!("<= {}.{:02} backlogs", most / 100, most % 100),
+                    held,
+                )
+            );
+            pass &= held;
+        }
         println!(
             "{}",
             super::gate(
                 "backlog",
                 &format!(
-                    "the most the logs reserve, {size} B values ({frozen} logs frozen, {written} B of segments written)"
+                    "bytes the logs' backlogs pass three backlogs, the most one commit added to each log and the open draft's slack by after a commit, {size} B values (at most {logged} B reached)"
                 ),
                 "bytes",
                 (u64::from(values), u64::from(values)),
-                (peak, peak),
-                &format!("<= {}.{:02} backlogs", most / 100, most % 100),
-                held,
+                (passed, passed),
+                "= 0",
+                passed == 0,
             )
         );
-        let paid = logged * 100 <= backlog * reached;
         println!(
             "{}",
             super::gate(
                 "backlog",
-                &format!("the most the logs' backlogs reach after a commit, {size} B values"),
-                "bytes",
+                &format!("commits that land on a frozen log a whole payment left, {size} B values"),
+                "commits",
                 (u64::from(values), u64::from(values)),
-                (logged, logged),
-                &format!("<= {}.{:02} backlogs", reached / 100, reached % 100),
-                paid,
+                (unretired, unretired),
+                "= 0",
+                unretired == 0,
             )
         );
-        pass &= held && paid;
+        pass &= passed == 0 && unretired == 0;
     }
-    Ok(pass)
+    let (passed, logged, unretired) = mixed()?;
+    println!(
+        "{}",
+        super::gate(
+            "backlog",
+            &format!(
+                "bytes the logs' backlogs pass three backlogs, the most one commit added to each log and the open draft's slack by, batches of 16 900000 B values beside 100 B ones (at most {logged} B reached, {unretired} commits on a frozen log a whole payment left)"
+            ),
+            "bytes",
+            (16, 100),
+            (passed, passed),
+            "= 0",
+            passed == 0 && unretired == 0,
+        )
+    );
+    let mut reopens = pass && passed == 0 && unretired == 0;
+    let [(kept, kept_logged), (opened, opened_logged)] = [reopened(false)?, reopened(true)?];
+    for (case, passed) in [("kept open", kept), ("reopened", opened)] {
+        println!(
+            "{}",
+            super::gate(
+                "backlog",
+                &format!(
+                    "bytes the logs' backlogs pass three backlogs, the most one commit added to each log and the open draft's slack by, a 100 B commit after one of 16 900000 B values, {case} between (at most {kept_logged} and {opened_logged} B reached)"
+                ),
+                "bytes",
+                (1, 1),
+                (passed, passed),
+                "= 0, both reaching the same bytes",
+                passed == 0 && kept_logged == opened_logged,
+            )
+        );
+        reopens &= passed == 0 && kept_logged == opened_logged;
+    }
+    Ok(reopens)
+}
+
+/// A commit of 16 incompressible 900,000-byte values and its host's step, the store reopened
+/// between or not, then a 100-byte commit: answers the most the logs passed three backlogs, the
+/// most one commit added to each log and the open draft's slack by, and the most they reached,
+/// so an open's replay counts what each replayed commit added (docs/spec/storage/lsm.yaml, Backlog).
+fn reopened(reopen: bool) -> Result<(u64, u64), Error> {
+    let io: Arc<dyn Io> = Arc::new(MemoryIo::new());
+    let mut engine = Arc::new(Engine::spooled(
+        Arc::clone(&io),
+        "reopened",
+        Options::default(),
+    )?);
+    let mut state = 0x9e37_79b9_7f4a_7c15_u64;
+    let mut fill = |size: usize| {
+        (0..size)
+            .map(|_| {
+                state ^= state << 13;
+                state ^= state >> 7;
+                state ^= state << 17;
+                state.to_le_bytes()[0]
+            })
+            .collect::<Vec<u8>>()
+    };
+    lsm::counted::LOGGED.store(0, Ordering::Relaxed);
+    lsm::counted::PASSED.store(0, Ordering::Relaxed);
+    let mut txn = engine.transaction();
+    for at in 0..16 {
+        txn.write(key(at), fill(900_000));
+    }
+    txn.commit(false)?;
+    host(&engine, Wake::Commit)?;
+    if reopen {
+        drop(engine);
+        engine = Arc::new(Engine::spooled(io, "reopened", Options::default())?);
+    }
+    let mut txn = engine.transaction();
+    txn.write(key(16), fill(100));
+    txn.commit(false)?;
+    host(&engine, Wake::Commit)?;
+    Ok((
+        lsm::counted::PASSED.load(Ordering::Relaxed),
+        lsm::counted::LOGGED.load(Ordering::Relaxed),
+    ))
+}
+
+/// A commit of 16 incompressible 900,000-byte values, past three backlogs alone, a 100-byte one,
+/// another of 16 900,000-byte values and then 101 100-byte ones, every commit followed by its
+/// host's step: answers the most the logs passed three backlogs, the most one commit added to each
+/// log and the open draft's slack by, the most they reached, and the commits that landed on a frozen
+/// log a whole payment left.
+fn mixed() -> Result<(u64, u64, u64), Error> {
+    let engine = Arc::new(Engine::spooled(
+        Arc::new(MemoryIo::new()),
+        "mixed",
+        Options::default(),
+    )?);
+    let mut state = 0x9e37_79b9_7f4a_7c15_u64;
+    let mut fill = |size: usize| {
+        (0..size)
+            .map(|_| {
+                state ^= state << 13;
+                state ^= state >> 7;
+                state ^= state << 17;
+                state.to_le_bytes()[0]
+            })
+            .collect::<Vec<u8>>()
+    };
+    lsm::counted::LOGGED.store(0, Ordering::Relaxed);
+    lsm::counted::PASSED.store(0, Ordering::Relaxed);
+    lsm::counted::UNRETIRED.store(0, Ordering::Relaxed);
+    let mut at = 0;
+    for batch in [16, 1, 16, 1] {
+        let size = if batch == 1 { 100 } else { 900_000 };
+        let mut txn = engine.transaction();
+        for _ in 0..batch {
+            txn.write(key(at), fill(size));
+            at += 1;
+        }
+        txn.commit(false)?;
+        host(&engine, Wake::Commit)?;
+    }
+    for _ in 0..100 {
+        let mut txn = engine.transaction();
+        txn.write(key(at), fill(100));
+        at += 1;
+        txn.commit(false)?;
+        host(&engine, Wake::Commit)?;
+    }
+    Ok((
+        lsm::counted::PASSED.load(Ordering::Relaxed),
+        lsm::counted::LOGGED.load(Ordering::Relaxed),
+        lsm::counted::UNRETIRED.load(Ordering::Relaxed),
+    ))
+}
+
+/// `bench-store scale lsm backlog`: the backlog rows alone (docs/spec/storage/lsm.yaml, Backlog).
+pub fn backlog() -> ExitCode {
+    match backlogs() {
+        Ok(true) => ExitCode::SUCCESS,
+        Ok(false) => ExitCode::FAILURE,
+        Err(error) => {
+            eprintln!("scale: {error}");
+            ExitCode::FAILURE
+        }
+    }
 }
 
 /// Folds one incompressible value larger than the builder's write alone and answers the times

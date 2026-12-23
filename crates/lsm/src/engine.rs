@@ -213,6 +213,16 @@ struct Run {
     left: u64,
 }
 
+/// docs/spec/storage/lsm.yaml, Opened
+struct Journaled {
+    frozen: Option<Frozen>,
+    live: Mem,
+    log: Log,
+    /// docs/spec/storage/lsm.yaml, Backlog
+    #[cfg(feature = "counters")]
+    crossed: [u64; 2],
+}
+
 /// docs/spec/storage/segments.md, Fold; docs/spec/storage/close.md, Steps
 struct Frozen {
     log: Option<Log>,
@@ -308,6 +318,12 @@ pub(crate) struct State {
     pub(crate) manifest: Manifest,
     /// docs/spec/storage/maintenance.md, Debt
     pub(crate) debt: u64,
+    /// docs/spec/storage/lsm.yaml, Counted, Backlog
+    #[cfg(feature = "counters")]
+    pub(crate) crossed: [u64; 2],
+    /// docs/spec/storage/lsm.yaml, Counted, Backlog
+    #[cfg(feature = "counters")]
+    pub(crate) whole: Option<u64>,
     pub(crate) stage: Stage,
     pub(crate) asked: Asked,
     /// docs/spec/storage/lsm.yaml, Planned
@@ -463,7 +479,13 @@ impl Engine {
             .map(|id| Segment::open(io.as_ref(), name, *id, &cache, &cipher).map(Arc::new))
             .collect::<Result<Arc<[_]>, _>>()?;
         let mut stamp = 0;
-        let (frozen, live, mut log) = Self::journaled(
+        let Journaled {
+            frozen,
+            live,
+            mut log,
+            #[cfg(feature = "counters")]
+            crossed,
+        } = Self::journaled(
             journal,
             &manifest,
             &segments,
@@ -489,6 +511,10 @@ impl Engine {
             slots,
             manifest,
             debt: 0,
+            #[cfg(feature = "counters")]
+            crossed,
+            #[cfg(feature = "counters")]
+            whole: None,
             stage: Stage::Open,
             asked: Asked::Rest,
             merges: Vec::new(),
@@ -531,8 +557,10 @@ impl Engine {
         filtered: fn(&[u8]) -> bool,
         fresh: bool,
         stamp: &mut u64,
-    ) -> Result<(Option<Frozen>, Mem, Log), Error> {
+    ) -> Result<Journaled, Error> {
         let from = manifest.frozen.map_or(manifest.first, |(_, first)| first);
+        #[cfg(feature = "counters")]
+        let mut crossed = [0u64; 2];
         let mut frozen = manifest
             .frozen
             .map(|(generation, _)| (Mem::default(), 0u64, generation));
@@ -555,17 +583,21 @@ impl Engine {
                 return;
             };
             let span = Log::spanned(payload.len()) as u64;
-            let into = match frozen.as_mut() {
+            #[cfg(feature = "counters")]
+            let side = usize::from(frozen.is_some() && sequence < manifest.first);
+            let (into, below) = match &mut frozen {
                 Some((mem, bytes, _)) if sequence < manifest.first => {
                     *bytes += span;
-                    mem
+                    (mem, None)
                 }
                 _ => {
                     live_bytes += span;
-                    &mut live
+                    (&mut live, frozen.as_ref().map(|(mem, _, _)| mem))
                 }
             };
             let before = into.memtable.held();
+            #[cfg(feature = "counters")]
+            let slack = into.slack();
             let mut along = into.shelve(ops.iter().filter_map(|op| match op {
                 Framed::Write(key, value) => Some((*key, Some(*value))),
                 Framed::Delete(key) => Some((*key, None)),
@@ -575,16 +607,14 @@ impl Engine {
                 Self::replay(into, op, &mut along, stamp);
             }
             // docs/spec/storage/segments.md, Sorted
-            let settled = match frozen.as_mut() {
-                Some((mem, _, _)) if sequence < manifest.first => {
-                    mem.settle(before, *stamp, &mut Below::new(None, segments, filtered))
-                }
-                _ => {
-                    let below = frozen.as_ref().map(|(mem, _, _)| mem);
-                    live.settle(before, *stamp, &mut Below::new(below, segments, filtered))
-                }
-            };
-            unsorted = settled.err();
+            unsorted = into
+                .settle(before, *stamp, &mut Below::new(below, segments, filtered))
+                .err();
+            // docs/spec/storage/lsm.yaml, Backlog
+            #[cfg(feature = "counters")]
+            {
+                crossed[side] = crossed[side].max((span + into.slack()).saturating_sub(slack));
+            }
             next += 1;
             durable = durable.max(synced);
         };
@@ -616,7 +646,13 @@ impl Engine {
             fold: Fold::Unplanned,
         });
         let log = Log::journaled(journal, manifest.store, (next, live_bytes, durable));
-        Ok((frozen, live, log))
+        Ok(Journaled {
+            frozen,
+            live,
+            log,
+            #[cfg(feature = "counters")]
+            crossed,
+        })
     }
 
     /// docs/spec/storage/lsm.yaml, Opened

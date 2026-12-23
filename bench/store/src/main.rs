@@ -18,7 +18,7 @@ fn main() -> ExitCode {
         Some((measure, rest)) if measure == "twin" => twin::run(rest),
         _ => {
             eprintln!(
-                "usage: bench-store scale idle | cipher | search | vector | order | seal | lsm | memtable | asks | archived | outbox | tails | bench-store twin growth [kind] [axis] | tails [kind] [rounds] | vectors [from] [count]"
+                "usage: bench-store scale idle | cipher | search | vector | order | seal | lsm [backlog] | memtable | asks | archived | outbox | tails | bench-store twin growth [kind] [axis] | tails [kind] [rounds] | vectors [from] [count]"
             );
             ExitCode::FAILURE
         }
@@ -35,7 +35,10 @@ fn scale(args: &[String]) -> ExitCode {
             verdict(order::run(dir), "the index order is apart from Convex's")
         }),
         Some("seal") => lines(seal::run()),
-        Some("lsm") => lsm::run(),
+        Some("lsm") => match args.get(1).map(String::as_str) {
+            Some("backlog") => lsm::backlog(),
+            _ => lsm::run(),
+        },
         Some("memtable") => memtable::run(),
         Some("asks") => asks::run(),
         Some("archived") => archived::run(&std::env::temp_dir().join("device-harness")),
@@ -43,7 +46,7 @@ fn scale(args: &[String]) -> ExitCode {
         Some("outbox") => outbox::run(&args[1..]),
         _ => {
             eprintln!(
-                "usage: bench-store scale idle | cipher | search | vector | order | seal | lsm | memtable | asks | archived | outbox | tails"
+                "usage: bench-store scale idle | cipher | search | vector | order | seal | lsm [backlog] | memtable | asks | archived | outbox | tails"
             );
             ExitCode::FAILURE
         }

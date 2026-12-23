@@ -312,6 +312,15 @@ impl Mem {
             + draft) as u64
     }
 
+    /// docs/spec/storage/lsm.yaml, Counted, Backlog
+    #[cfg(feature = "counters")]
+    pub(crate) fn drafted(&self) -> u64 {
+        match &self.sealed {
+            Some(Sealed::Drafted(_, _, draft)) => draft.slack() as u64,
+            Some(Sealed::Held(..)) | None => 0,
+        }
+    }
+
     /// docs/spec/storage/maintenance.md, Owed
     pub(crate) fn drafting(&self) -> u64 {
         match &self.sealed {
