@@ -7253,6 +7253,38 @@
   },
   {
     "side": "oracle",
+    "class": "act | the store instance ended after a durable sync failed or a store job panicked; reopen it",
+    "steps": [
+      {
+        "op": "attach",
+        "at": 1,
+        "page": 0
+      },
+      {
+        "op": "hold",
+        "at": 1,
+        "held": true
+      },
+      {
+        "op": "unmark",
+        "at": 1
+      },
+      {
+        "op": "split",
+        "at": 1,
+        "block": 1
+      },
+      {
+        "op": "quiet"
+      }
+    ],
+    "entropy": 202,
+    "seeds": [202],
+    "owner": "durable (T-01a29381-9a89-7236-a7cd-1d2092d50a42)",
+    "cause": "an attach, hold, unmark and split on one device end its store instance (a durable sync failed or a store job panicked); no reset in the shrunk tape, not yet traced"
+  },
+  {
+    "side": "oracle",
     "class": "closed | device #'s keystroke in block # went with its app's close or its record's failure: the deployment holds Some(\"\") and its view's rev:newest shows Some(Null)",
     "steps": [
       {

@@ -481,6 +481,66 @@ fn rewatching(shown: &Rewatched) -> bool {
     rows("core reopen watched", &counts)
 }
 
+/// The posted rows: Alice's host holds the POST of a file she attached, and she goes offline, so
+/// her client is idle; her store's engine then reads corrupt, and the POST's network failure
+/// arrives in the run whose read of the store ends it, before the core reopens. The reopened client
+/// carries the POST and the answer queued for it (docs/spec/runtime/kernel.yaml, Reopened), so once
+/// she is online again a close answers (docs/spec/files/upload.yaml, Answer; runtime/kernel.yaml,
+/// Freed): whether it did.
+fn posted(pack: &str, program: &str, dir: &Path) -> Result<bool, String> {
+    let mut world = World::open(program)?;
+    world.alice(pack, dir)?;
+    let upload = world.call(
+        0,
+        CallKind::Mutation,
+        "vaults:generateUploadUrl",
+        &object(&[]),
+    )?;
+    let upload = upload.as_str().ok_or("no upload URL")?.to_owned();
+    world.hold_uploads(0, true)?;
+    let peer = world.peers.first_mut().ok_or("no device")?;
+    let file = Value::String(peer.driven.uploaded(&upload, b"a file", "text/plain")?);
+    world.call(
+        0,
+        CallKind::Mutation,
+        "vaults:attach",
+        &object(&[
+            ("run", Value::String("posted".to_owned())),
+            ("n", Value::Float64(0.0)),
+            ("file", file),
+        ]),
+    )?;
+    world.network(0, false)?;
+    let peer = world.peers.first_mut().ok_or("no device")?;
+    let held = peer.posting.take().unwrap_or_default();
+    if held.is_empty() {
+        return Err("the host held no POST".to_owned());
+    }
+    peer.driven.corrupted();
+    let failed = held
+        .into_iter()
+        .map(|(op, _)| CoreInput::Uploaded {
+            op,
+            reply: None,
+            failure: Some(binding::HostFailure {
+                kind: binding::HostFailureKind::Network,
+                message: "the network is down".to_owned(),
+            }),
+        })
+        .collect();
+    peer.driven.drive(failed)?;
+    world.network(0, true)?;
+    let peer = world.peers.first_mut().ok_or("no device")?;
+    let close = peer.driven.next_call();
+    let closed = peer
+        .driven
+        .drive(vec![CoreInput::Close { call: close }])
+        .is_ok()
+        && peer.driven.settled(close).is_some();
+    world.socket.close();
+    Ok(closed)
+}
+
 /// Prints each `(name, count, bound)` of `item` as a gate the count meets exactly.
 fn rows(item: &str, counts: &[(&str, u64, u64)]) -> bool {
     let mut pass = true;
@@ -554,6 +614,16 @@ pub(in super::super) fn run(args: &[String]) -> ExitCode {
     let again = [
         rewatched(pack, program, &dir.join("rewatched")).map(|shown| rewatching(&shown)),
         remade(pack, program, &dir.join("remade")).map(|shown| remaking(&shown)),
+        posted(pack, program, &dir.join("posted")).map(|closed| {
+            rows(
+                "core reopen posted",
+                &[(
+                    "closes that answer once a POST's failure arrived in the run that ended its store",
+                    u64::from(closed),
+                    1,
+                )],
+            )
+        }),
     ]
     .map(|stands| {
         stands.unwrap_or_else(|error| {
@@ -617,7 +687,7 @@ pub(in super::super) fn run(args: &[String]) -> ExitCode {
             0,
         ),
     ];
-    if rows("core reopen forwarded", &forwarded) && again == [true, true] {
+    if rows("core reopen forwarded", &forwarded) && again == [true, true, true] {
         ExitCode::SUCCESS
     } else {
         ExitCode::FAILURE
