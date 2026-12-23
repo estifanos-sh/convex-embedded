@@ -2,18 +2,22 @@
 //! load (docs/spec/runtime/kernel.yaml, Loaded; docs/spec/fields/sealed.yaml, Unkeyed;
 //! `lean/Embedded/Rode.lean`, Kept).
 //!
-//! - The space: Alice's network drops and returns, and before her keys answer again
+//! - The space, a proposed rule change: today a creation's sealed argument is laid as a stand-in
+//!   while its keys load, since its audience is the row the call inserts (docs/spec/fields/sealed.yaml,
+//!   Laid), so its rerun is refused. Alice's network drops and returns, and before her keys answer again
 //!   she creates a shared space in the notes demo (`spaces:create`), its name sealed: the call
 //!   parks. Her app is killed and opened again, and her keys land. The deployment holds the space
-//!   once, and its root carries its first `Key`: Alice invites Bob by link, adds him
+//!   once, its keyring orders its first `Key` right after its root, and Alice invites Bob by link, adds him
 //!   (`members:create`), and Bob opens the space and reads its name (docs/spec/sync/keys.yaml,
 //!   Borne, Added; docs/spec/storage/outbox.md, Parked).
-//! - Halted: Bob, in the bench application, creates a sealed vault
-//!   (`vaults:create`) while his keys load, his app is killed and opened offline, so no keys can
-//!   come: the call is refused `EMBEDDED_UNHELD` with no caller left, and his device keeps it as a
-//!   `rejected` revision of `vaults:create` holding its arguments; once he is back online the
-//!   deployment holds no such vault (docs/spec/mutations/online.yaml, Offline;
-//!   docs/spec/mutations/revisions.yaml, Called; Principle 5).
+//! - Heard: a second device of Bob's, in the bench application, holds no key of his account, its
+//!   keys `locked` (docs/spec/sync/keys.yaml, Unlocked). It creates a sealed vault (`vaults:create`)
+//!   while its keys load, and goes offline with its app alive: the call waits, its caller
+//!   unanswered, and the device keeps no revision of it (docs/spec/runtime/kernel.yaml, Loaded).
+//! - Halted, a proposed rule change: the same with the app killed and opened offline, its keys still
+//!   held by no device of its own. Today its rerun meets the stand-in its sealed pay was laid as
+//!   (docs/spec/fields/sealed.yaml, Laid) and refuses it `EMBEDDED_UNHELD`, keeping a `rejected`
+//!   revision whose pay is null; proposed, it waits as with the app alive (principles.NoLoss).
 
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -24,11 +28,14 @@ use value::Value;
 use super::parked::{booted, text};
 use super::{Driven, Peer, Socket, URL, World, object, paginated, request, token};
 
-const SPACE: &str = "a sealed space created while its creator's keys load, its app killed and opened again, is held once by the deployment once the keys land, its root carrying its first Key, and a member added after opens it (runtime/kernel.yaml, Loaded; sync/keys.yaml, Borne, Added; storage/outbox.md, Parked; principles.NoLoss)";
-const HALTED: &str = "a sealed vault created while its creator's keys load, its app killed and opened offline so no keys can come, is refused EMBEDDED_UNHELD and kept as one rejected revision of its call holding its arguments, and no vault lands (mutations/online.yaml, Offline; mutations/revisions.yaml, Called; principles.NoLoss)";
+const SPACE: &str = "proposed, changing fields/sealed.yaml, Laid: a sealed space created while its creator's keys load, its app killed and opened again, is held once by the deployment once the keys land, its root carrying its first Key, and a member added after opens it (runtime/kernel.yaml, Loaded; sync/keys.yaml, Borne, Added; storage/outbox.md, Parked; principles.NoLoss)";
+const HEARD: &str = "a sealed vault created while its keys load on a device holding no key of its account, locked, which then goes offline with its app alive: the call waits, its caller unanswered, and the device keeps no revision of it, and no vault lands (runtime/kernel.yaml, Loaded; mutations/revisions.yaml, Called)";
+const HALTED: &str = "proposed, changing fields/sealed.yaml, Laid: the same call with its app killed and opened offline still waits as it waited with the app alive, for a relaunch moves no fact it waits on, and is never refused for a stand-in of its sealed pay, which would lose the pay the user gave (runtime/kernel.yaml, Loaded; storage/outbox.md, Parked; principles.NoLoss)";
 const NAME: &str = "Founded";
 const RUN: &str = "founded";
 const MEMBERS: u32 = 15;
+/// Bob's second device, which holds no key of his account.
+const FRESH: usize = 2;
 
 /// A case of the row: its faults, run in the directory it is handed.
 type Case<'a> = &'a dyn Fn(&Path) -> Result<Vec<String>, String>;
@@ -83,6 +90,40 @@ fn rows_where(
         .collect())
 }
 
+/// Whether the space's keyring orders its first `Key` right after its root, the generation its
+/// keyring stands keyed under (docs/spec/sync/keys.yaml, Borne): a fault where it does not.
+fn first_key(socket: &mut Socket, space: &serde_json::Value) -> Result<Option<String>, String> {
+    let rings: Vec<serde_json::Value> = socket
+        .rows("keyrings")?
+        .into_iter()
+        .filter(|ring| ring["table"] == "spaces" && &ring["row"] == space)
+        .collect();
+    let [ring] = rings.as_slice() else {
+        return Ok(Some(format!(
+            "the space has {} keyrings, not one",
+            rings.len()
+        )));
+    };
+    let mut entries = rows_where(socket, "entries", "keyring", &ring["_id"])?;
+    entries.retain(|entry| entry["staged"].is_null());
+    entries.sort_by(|a, b| {
+        a["at"]
+            .as_f64()
+            .partial_cmp(&b["at"].as_f64())
+            .unwrap_or(std::cmp::Ordering::Equal)
+    });
+    let key = &ring["status"]["key"];
+    let second = entries.get(1);
+    Ok((ring["status"]["kind"] != "keyed"
+        || second.is_none_or(|entry| &entry["key"] != key || !entry["member"].is_null()))
+    .then(|| {
+        format!(
+            "the space's keyring is {} and its entry after the root is {second:?}, not its first Key",
+            ring["status"]
+        )
+    }))
+}
+
 /// The faults of [`SPACE`], none when the space is held once and Bob reads its name.
 #[expect(
     clippy::too_many_lines,
@@ -135,6 +176,7 @@ fn space(pack: &str, program: &str, dir: &Path) -> Result<Vec<String>, String> {
     if names != 1 {
         faults.push(format!("the space holds {names} names, not one"));
     }
+    faults.extend(first_key(&mut world.socket, &id)?);
     let space = Value::String(id.as_str().unwrap_or_default().to_owned());
     let joined = (|| -> Result<String, String> {
         world.call(
@@ -209,22 +251,66 @@ fn space(pack: &str, program: &str, dir: &Path) -> Result<Vec<String>, String> {
     Ok(faults)
 }
 
-/// The faults of [`HALTED`], none when the call is kept as one `rejected` revision holding its
-/// arguments and no vault lands.
-fn halted(pack: &str, program: &str, dir: &Path) -> Result<Vec<String>, String> {
+/// The faults of [`HEARD`], with the app alive, or of [`HALTED`], once `killed`: none when the
+/// call still waits, no revision of it is kept, and no vault lands.
+fn halted(pack: &str, program: &str, dir: &Path, killed: bool) -> Result<Vec<String>, String> {
     let mut world = booted(pack, program, dir)?;
     let ran = (|| -> Result<Vec<String>, String> {
+        let mut fresh = Peer::new("bob", 3, Driven::apart(pack, &dir.join("bob-fresh"))?);
+        fresh.token = token("bob");
+        fresh.boot()?;
+        world.peers.push(fresh);
+        world.settle()?;
+        let mut faults = Vec::new();
+        let locked = |world: &mut World, when: &str, offline: bool| -> Option<String> {
+            match world.call(FRESH, CallKind::Query, "_embedded/keys:state", &object(&[])) {
+                Ok(state) => {
+                    let kind = state
+                        .get("kind")
+                        .and_then(Value::as_str)
+                        .unwrap_or_default();
+                    (kind != "locked").then(|| {
+                        format!("bob's fresh device shows keys {kind:?} {when}, not locked")
+                    })
+                }
+                // docs/spec/sync/keys.yaml, Unlocked: offline, a device holding no key of its
+                // account may be refused its state.
+                Err(error) if offline && error.contains("EMBEDDED_UNHELD") => None,
+                Err(error) => Some(format!("bob's fresh device's keys {when}: {error}")),
+            }
+        };
+        faults.extend(locked(&mut world, "before its call", false));
         let pay = object(&[("owner", text("bob")), ("salary", Value::Float64(1.0))]);
-        loading(
+        let call = loading(
             &mut world,
-            1,
+            FRESH,
             "vaults:create",
             &object(&[("run", text(RUN)), ("pay", pay)]),
         )?;
-        world.relaunched(1, false, &mut |driven| driven.relaunch_crashed(false))?;
+        if killed {
+            world.relaunched(FRESH, false, &mut |driven| driven.relaunch_crashed(false))?;
+        } else {
+            let bob = world.peers.get_mut(FRESH).ok_or("no fresh device")?;
+            bob.online = false;
+            bob.driven
+                .drive(vec![CoreInput::Network { online: false }])?;
+        }
         world.settle()?;
-        let mut faults = Vec::new();
-        let called = world.call(1, CallKind::Query, "vaults:called", &object(&[]))?;
+        if !killed {
+            let heard = world
+                .peers
+                .get_mut(FRESH)
+                .ok_or("no fresh device")?
+                .driven
+                .settled(call);
+            if let Some(answer) = heard {
+                faults.push(format!(
+                    "the waiting caller of vaults:create hears {answer:?}"
+                ));
+            }
+        }
+        faults.extend(locked(&mut world, "once offline", true));
+        let called = world.call(FRESH, CallKind::Query, "vaults:called", &object(&[]))?;
         let kept: Vec<&Value> =
             called
                 .get("page")
@@ -236,36 +322,30 @@ fn halted(pack: &str, program: &str, dir: &Path) -> Result<Vec<String>, String> 
                         })
                         .collect()
                 });
-        let codes: Vec<String> = kept
-            .iter()
-            .filter_map(|revision| super::oracle::rejected(revision))
-            .collect();
-        if codes != ["EMBEDDED_UNHELD"] {
-            faults.push(format!(
-                "bob's device keeps the rejected revisions {codes:?} of vaults:create, not one EMBEDDED_UNHELD"
-            ));
-        }
-        let argued = kept.iter().any(|revision| {
-            revision
+        if let Some(revision) = kept.first() {
+            let pay = revision
                 .get("data")
                 .and_then(|data| data.get("args"))
-                .and_then(|args| args.get("run"))
-                .and_then(Value::as_str)
-                == Some(RUN)
-        });
-        if !argued {
-            faults.push("the rejected revision holds no call arguments naming its run".to_owned());
+                .and_then(|args| args.get("pay"));
+            faults.push(format!(
+                "bob's fresh device keeps {} revisions of vaults:create, the first {:?}, its sealed pay {}",
+                kept.len(),
+                super::oracle::rejected(revision),
+                if pay == Some(&Value::Null) {
+                    "the stand-in null, so the pay the user gave is lost".to_owned()
+                } else {
+                    format!("{pay:?}")
+                }
+            ));
         }
-        let bob = world.peers.get_mut(1).ok_or("no bob")?;
+        let bob = world.peers.get_mut(FRESH).ok_or("no fresh device")?;
         bob.online = true;
         bob.driven
             .drive(vec![CoreInput::Network { online: true }])?;
         world.settle()?;
         let landed = rows_where(&mut world.socket, "vaults", "run", &serde_json::json!(RUN))?.len();
         if landed != 0 {
-            faults.push(format!(
-                "the deployment holds {landed} vaults of the refused call"
-            ));
+            faults.push(format!("the deployment holds {landed} vaults of the call"));
         }
         Ok(faults)
     })();
@@ -282,19 +362,26 @@ pub(in super::super) fn run(args: &[String]) -> ExitCode {
         || std::env::temp_dir().join("device-harness").join("founded"),
         PathBuf::from,
     );
-    let cases: [(&str, Case<'_>); 2] = [
+    let cases: [(&str, Case<'_>); 3] = [
         (SPACE, &|at| space(notes, program, at)),
-        (HALTED, &|at| halted(pack, program, at)),
+        (HEARD, &|at| halted(pack, program, at, false)),
+        (HALTED, &|at| halted(pack, program, at, true)),
     ];
     let mut pass = true;
     for (gate, case) in cases {
-        let at = dir.join(if gate == SPACE { "space" } else { "halted" });
-        std::fs::remove_dir_all(&at).ok();
-        let faults = std::fs::create_dir_all(&at)
-            .map_err(|error| format!("{}: {error}", at.display()))
-            .and_then(|()| case(&at))
-            .unwrap_or_else(|error| vec![format!("could not run: {error}")]);
-        std::fs::remove_dir_all(&at).ok();
+        let at = dir.join(match gate {
+            SPACE => "space",
+            HEARD => "heard",
+            _ => "halted",
+        });
+        let faults = match std::fs::create_dir_all(&dir).and_then(|()| std::fs::create_dir(&at)) {
+            Ok(()) => {
+                let ran = case(&at);
+                std::fs::remove_dir_all(&at).ok();
+                ran.unwrap_or_else(|error| vec![format!("could not run: {error}")])
+            }
+            Err(error) => vec![format!("could not run: {}: {error}", at.display())],
+        };
         println!(
             "gate {}",
             serde_json::json!({ "gate": gate, "pass": faults.is_empty() })

@@ -9863,8 +9863,15 @@
   {
     "side": "scale",
     "harness": "core founded",
-    "gate": "a sealed space created while its creator's keys load, its app killed and opened again, is held once by the deployment once the keys land, its root carrying its first Key, and a member added after opens it (runtime/kernel.yaml, Loaded; sync/keys.yaml, Borne, Added; storage/outbox.md, Parked; principles.NoLoss)",
+    "gate": "proposed, changing fields/sealed.yaml, Laid: a sealed space created while its creator's keys load, its app killed and opened again, is held once by the deployment once the keys land, its root carrying its first Key, and a member added after opens it (runtime/kernel.yaml, Loaded; sync/keys.yaml, Borne, Added; storage/outbox.md, Parked; principles.NoLoss)",
     "owner": "kept roots (T-01a29381-9a89-7236-a7cd-1d2092d50a42)",
-    "cause": "a creation's sealed argument is laid as a stand-in while its keys load, since its audience is the row the call inserts and names no stored row (crates/kernel/src/sealer.rs, seal_laid), so the parked call's rerun refuses the stand-in EMBEDDED_UNHELD (unlay) and the space is never created; the call is kept as a rejected revision"
+    "cause": "proposed rule change: fields/sealed.yaml, Laid lays a creation's sealed argument as a stand-in while its keys load, since its audience is the row the call inserts and names no stored row (crates/kernel/src/sealer.rs, seal_laid), so the parked call's rerun refuses the stand-in EMBEDDED_UNHELD (unlay) and the space is never created; the call is kept as a rejected revision"
+  },
+  {
+    "side": "scale",
+    "harness": "core founded",
+    "gate": "proposed, changing fields/sealed.yaml, Laid: the same call with its app killed and opened offline still waits as it waited with the app alive, for a relaunch moves no fact it waits on, and is never refused for a stand-in of its sealed pay, which would lose the pay the user gave (runtime/kernel.yaml, Loaded; storage/outbox.md, Parked; principles.NoLoss)",
+    "owner": "kept roots (T-01a29381-9a89-7236-a7cd-1d2092d50a42)",
+    "cause": "proposed rule change: fields/sealed.yaml, Laid lays the sealed pay of a call parked while its keys load as a stand-in, since its audience is the row the call inserts (crates/kernel/src/sealer.rs, seal_laid), so the rerun after a relaunch refuses it EMBEDDED_UNHELD (unlay) and keeps a rejected revision whose pay is null: the pay the user gave is lost"
   }
 ]
