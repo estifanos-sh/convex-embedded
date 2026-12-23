@@ -120,9 +120,13 @@ class Device {
 
   async start(path: string, online: boolean): Promise<Record<string, number>> {
     this.path = path;
-    this.tokens = online ? await this.passkey.signIn(this.url, this.name) : undefined;
+    // Offline is the network down: the app still names its deployment and keeps its session.
+    if (online) {
+      plug.replug();
+      this.tokens = await this.passkey.signIn(this.url, this.name);
+    } else plug.unplug();
     const began = now();
-    const client = new ConvexEmbeddedClient(online ? plug.url : undefined, {
+    const client = new ConvexEmbeddedClient(plug.url, {
       application: this.application,
       path,
     });
