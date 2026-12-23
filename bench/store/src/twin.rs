@@ -1037,6 +1037,7 @@ impl<'a> System<'a> {
             Step::Unrelated { d } => self.unrelated(d),
             Step::Copied { from, to } => self.copied(from, to),
             Step::Ranked { d } => self.ranked(d),
+            Step::Switched { d } => self.switched(d),
             Step::Ahead { split } => {
                 let pair = self.deployment.ahead("ahead", split);
                 self.guard(pair.map_err(|error| format!("an ahead pair: {error}")))
@@ -1078,6 +1079,76 @@ impl<'a> System<'a> {
         probe.add(device.store.as_ref());
         ranked.map_err(|error| Failure::of(step, format!("d{account}'s rank: {error}")))?;
         self.hold(d, "own view after its rank")
+    }
+
+    /// docs/spec/sync/peers.yaml, Released: every other device's newest record placed at device
+    /// `d` under its writer and room rank, then each dropped, as a switched row's held cell drops
+    /// the foreign records standing there; the drops alone are measured.
+    fn switched(&mut self, d: usize) -> Result<(), Failure> {
+        let step = self.step;
+        let mut framed = Vec::new();
+        for (at, other) in self.devices.iter_mut().enumerate() {
+            let Some(counter) = other.records.last().map(|kept| kept.counter) else {
+                continue;
+            };
+            if at == d {
+                continue;
+            }
+            let own = other.writer;
+            let field = other.field().map_err(|error| Failure::of(step, error))?;
+            let writer = field.writer_of(counter).unwrap_or(own);
+            if let Some(rows) = field
+                .framed(counter)
+                .map_err(|error| Failure::of(step, held(error)))?
+            {
+                framed.push((writer, counter, rows, other.index));
+            }
+        }
+        let device = self.device(d)?;
+        let account = device.index;
+        let principal = sequence::chunk::rank::Rank::roomed(NAME);
+        let placed: Out<Vec<storage::held::Dot>> = (|| {
+            let field = device.field()?;
+            let mut dots = Vec::with_capacity(framed.len());
+            for (writer, counter, rows, author) in &framed {
+                let turn =
+                    u32::try_from(*counter).map_err(|_| "a counter past a turn".to_owned())?;
+                let rank = sequence::room::Rank {
+                    era: sequence::room::Era {
+                        successions: 0,
+                        removals: 0,
+                    },
+                    depth: u64::from(turn),
+                    author: sequence::room::Author {
+                        account: *author,
+                        device: 1,
+                    },
+                    turn,
+                    op: 0,
+                };
+                if let Some(dot) = field
+                    .place_room(*writer, *counter, (principal, rank), (rows, None))
+                    .map_err(held)?
+                {
+                    dots.push(dot);
+                }
+            }
+            Ok(dots)
+        })();
+        let dots =
+            placed.map_err(|error| Failure::of(step, format!("d{account}'s placing: {error}")))?;
+        let probe = growth::Probe::now(device.store.as_ref());
+        let dropped: Out<()> = (|| {
+            let field = device.field()?;
+            for dot in &dots {
+                field.forget(*dot).map_err(held)?;
+            }
+            device.persist()
+        })();
+        probe.add(device.store.as_ref());
+        dropped.map_err(|error| Failure::of(step, format!("d{account}'s switch: {error}")))?;
+        self.carried = dots.len() as u64;
+        self.hold(d, "own view after a switch")
     }
 
     fn device(&mut self, d: usize) -> Result<&mut Device, Failure> {

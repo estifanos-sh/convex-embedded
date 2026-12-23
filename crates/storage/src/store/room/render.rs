@@ -568,7 +568,7 @@ impl Order<'_, '_> {
             .filter(|(author, ..)| author.account != me.account)
         {
             if let Some((writer, counter, ..)) = record_of(self.room.value(key.0, key.1, key.2)) {
-                taken.push((writer, counter));
+                dropped.push((writer, counter));
             }
         }
         self.room.unoffer(cell);

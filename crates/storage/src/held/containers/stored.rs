@@ -659,7 +659,7 @@ impl Containers {
             match record.author {
                 Some(_) => {
                     field.placed_at.insert((record.sequence, record.dot()));
-                    drop(field.foreign.insert(record.dot(), record));
+                    drop(field.seat(record.dot(), record));
                 }
                 None => drop(field.records.insert(record.counter, record)),
             }

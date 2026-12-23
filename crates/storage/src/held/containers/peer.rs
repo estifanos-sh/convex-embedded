@@ -31,7 +31,7 @@ impl Containers {
     fn depart(&mut self, dot: Dot, refused: bool) -> bool {
         let Some(mut record) = (match dot.place {
             Place::Own => self.records.remove(&dot.counter),
-            Place::Member(_) => self.foreign.remove(&dot),
+            Place::Member(_) => self.unseat(&dot),
         }) else {
             return false;
         };
@@ -322,9 +322,37 @@ impl Containers {
 
     /// docs/spec/sync/peers.yaml, Placed
     fn holds_room(&self, writer: Writer) -> bool {
-        self.foreign
-            .values()
-            .any(|record| record.room.is_some() && record.writer == Some(writer))
+        #[cfg(feature = "counters")]
+        crate::held::LOOKED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        self.rooms.contains_key(&writer)
+    }
+
+    /// docs/spec/sync/peers.yaml, Placed
+    pub(super) fn seat(&mut self, dot: Dot, record: Draft) -> Option<Draft> {
+        if let Some(writer) = record.writer.filter(|_| record.room.is_some()) {
+            let held = self.rooms.entry(writer).or_default();
+            *held = held.saturating_add(1);
+        }
+        let was = self.foreign.insert(dot, record)?;
+        self.unseated(&was);
+        Some(was)
+    }
+
+    fn unseat(&mut self, dot: &Dot) -> Option<Draft> {
+        let record = self.foreign.remove(dot)?;
+        self.unseated(&record);
+        Some(record)
+    }
+
+    fn unseated(&mut self, record: &Draft) {
+        if let Some(writer) = record.writer.filter(|_| record.room.is_some())
+            && let Some(held) = self.rooms.get_mut(&writer)
+        {
+            *held = held.saturating_sub(1);
+            if *held == 0 {
+                self.rooms.remove(&writer);
+            }
+        }
     }
 
     /// docs/spec/sync/peers.yaml, Placed
@@ -394,7 +422,7 @@ impl Containers {
         #[cfg(feature = "counters")]
         let foreign = crate::Phase::enter("enter: foreign");
         let sequence = record.sequence;
-        if let Some(was) = self.foreign.insert(dot, record) {
+        if let Some(was) = self.seat(dot, record) {
             self.placed_at.remove(&(was.sequence, dot));
         }
         self.placed_at.insert((sequence, dot));

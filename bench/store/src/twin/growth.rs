@@ -505,6 +505,11 @@ fn history(
     if devices > 2 {
         built.take(Step::Settle, None);
     }
+    if axis == Axis::Writers {
+        for d in 2..devices {
+            built.write(d, None);
+        }
+    }
     for _ in 0..cycles {
         built.write(0, None);
         built.take(Step::Push { d: 0, stale: 0 }, None);
@@ -539,6 +544,9 @@ fn history(
         built.take(Step::Hosted { pick, at, stale: 0 }, Some("hosted"));
         built.take(Step::Settle, Some("settle"));
         built.take(Step::Sync { d: 0 }, Some("sync"));
+        if axis == Axis::Writers {
+            built.take(Step::Switched { d: devices - 1 }, Some("switched"));
+        }
         let pick = built.pick();
         let at = refused.next();
         built.fold(axis);

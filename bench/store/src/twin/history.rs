@@ -79,6 +79,12 @@ pub(super) enum Step {
     Ranked {
         d: usize,
     },
+    /// Every other device's newest record placed at the device as a room frame, then each let go
+    /// at once, as a switched row's render lets go the foreign records its answer does not carry
+    /// (docs/spec/sync/peers.yaml, Released).
+    Switched {
+        d: usize,
+    },
     /// The device's host has no other work: it takes the steps the store's idle wakes hand out
     /// until the machine asks for none (docs/spec/storage/maintenance.md, Unit).
     Idle {
@@ -132,6 +138,7 @@ impl Step {
             Self::Reopen { d } => format!("reopen d{}", d + 1),
             Self::Idle { d } => format!("idle d{}", d + 1),
             Self::Ranked { d } => format!("ranked d{}", d + 1),
+            Self::Switched { d } => format!("switched d{}", d + 1),
             Self::Unrelated { d } => format!("unrelated d{}", d + 1),
             Self::Copied { from, to } => format!("copied d{} to d{}", from + 1, to + 1),
             Self::Ahead { split } => format!("ahead {}", if *split { "split" } else { "one" }),
