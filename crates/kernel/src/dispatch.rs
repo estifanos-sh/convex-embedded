@@ -94,9 +94,7 @@ impl Core {
         let mut served = served.into_iter();
         while let Some(mut ready) = served.next() {
             // docs/spec/fields/sealed.yaml, Quoted
-            if let Some(handlers) = &self.handlers
-                && handlers.seals(&ready.request.name, &ready.request.args)
-            {
+            if self.quotes(&ready.request) {
                 self.outbox.seal(ready.call);
             }
             // docs/spec/runtime/kernel.yaml, Loaded; docs/spec/storage/durability.md, Marker

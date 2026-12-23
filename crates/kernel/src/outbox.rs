@@ -1,6 +1,6 @@
 //! docs/spec/runtime/kernel.yaml, Released; docs/spec/queries/watches.yaml, Landed
 
-use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::collections::{BTreeMap, VecDeque};
 
 use crate::quoted::{Recorded, Told};
 use binding::{CallRequest, CoreAnswer, CoreEffect, HostFailure, Stand, Writer};
@@ -124,6 +124,16 @@ impl Tracked {
     }
 }
 
+/// docs/spec/runtime/kernel.yaml, Released
+#[derive(Default)]
+struct Call {
+    caller: Option<Caller>,
+    /// docs/spec/mutations/online.yaml, Offline
+    tracked: Option<Tracked>,
+    /// docs/spec/fields/sealed.yaml, Quoted
+    sealed: bool,
+}
+
 /// docs/spec/runtime/kernel.yaml, Released; docs/spec/queries/watches.yaml, Landed
 enum Gate {
     Waits(BTreeMap<Option<Client>, Writer<'static>>),
@@ -176,7 +186,7 @@ pub struct Outbox {
     /// docs/spec/runtime/kernel.yaml, Released
     stamped: Option<u64>,
     /// docs/spec/runtime/kernel.yaml, Released
-    callers: BTreeMap<CallId, Caller>,
+    calls: BTreeMap<CallId, Call>,
     /// docs/spec/runtime/kernel.yaml, Released
     owed: BTreeMap<u32, (u64, Vec<Client>)>,
     /// docs/spec/runtime/kernel.yaml, Released
@@ -193,11 +203,7 @@ pub struct Outbox {
     answered: Vec<u32>,
     /// docs/spec/runtime/kernel.yaml, Released
     pub(crate) fan: Fan,
-    /// docs/spec/runtime/kernel.yaml, Released; docs/spec/mutations/online.yaml, Offline
-    tracked: BTreeMap<CallId, Tracked>,
     ended: Vec<Ended>,
-    /// docs/spec/fields/sealed.yaml, Quoted
-    sealed: BTreeSet<CallId>,
     /// docs/spec/queries/watches.yaml, Taken; docs/spec/runtime/calls.yaml, Took
     settled: Vec<CallId>,
     /// docs/spec/queries/watches.yaml, Taken; docs/spec/runtime/kernel.yaml, Released
@@ -238,6 +244,20 @@ impl Outbox {
         }
     }
 
+    fn record(&mut self, call: CallId) -> &mut Call {
+        self.calls.entry(call).or_default()
+    }
+
+    /// docs/spec/runtime/kernel.yaml, Released
+    fn client(&self, call: CallId) -> Option<Client> {
+        Some(self.calls.get(&call)?.caller?.client())
+    }
+
+    /// docs/spec/mutations/online.yaml, Offline
+    fn tracked(&self, call: CallId) -> Option<&Tracked> {
+        self.calls.get(&call)?.tracked.as_ref()
+    }
+
     /// docs/spec/runtime/kernel.yaml, Released
     pub(crate) fn call(&mut self, call: CallId, stand: &Stand) {
         let client = match stand {
@@ -245,7 +265,7 @@ impl Outbox {
             Stand::Any => 0,
             Stand::Partition { .. } => return,
         };
-        self.callers.insert(call, Caller::Live(client));
+        self.record(call).caller = Some(Caller::Live(client));
     }
 
     /// docs/spec/runtime/kernel.yaml, Released; docs/spec/queries/watches.yaml, Landed
@@ -301,8 +321,7 @@ impl Outbox {
         } else {
             self.firsts
                 .get(&watch)
-                .and_then(|call| self.callers.get(call))
-                .map(|caller| caller.client())
+                .and_then(|call| self.client(*call))
                 .into_iter()
                 .collect()
         }
@@ -367,7 +386,7 @@ impl Outbox {
         let found: Vec<u32> = self
             .found
             .iter()
-            .filter(|(_, (call, _))| self.callers.get(call).map(|caller| caller.client()) == client)
+            .filter(|(_, (call, _))| self.client(*call) == client)
             .map(|(watch, _)| *watch)
             .collect();
         for watch in found {
@@ -400,7 +419,7 @@ impl Outbox {
     fn unkept(&self, call: CallId, answer: CoreAnswer) -> CoreAnswer {
         let ended = matches!(&answer, CoreAnswer::Failed { failure } | CoreAnswer::Threw { failure }
             if failure.code.as_deref() == Some("EMBEDDED_STORE_ENDED"));
-        match self.tracked.get(&call) {
+        match self.tracked(call) {
             Some(Tracked::Forwarded(_) | Tracked::Reopened(_)) if ended => {
                 crate::hosted::indeterminate()
             }
@@ -429,8 +448,10 @@ impl Outbox {
     /// docs/spec/runtime/kernel.yaml, Released
     fn delivered(&mut self, call: CallId, answer: CoreAnswer) {
         // docs/spec/fields/sealed.yaml, Quoted
-        let told = Told::of(answer, self.sealed.remove(&call));
-        let tracked = self.tracked.remove(&call);
+        let (tracked, sealed) = self.calls.get_mut(&call).map_or((None, false), |record| {
+            (record.tracked.take(), std::mem::take(&mut record.sealed))
+        });
+        let told = Told::of(answer, sealed);
         let reopened = matches!(
             tracked,
             Some(Tracked::Reopened(_) | Tracked::Reparked { .. })
@@ -474,6 +495,7 @@ impl Outbox {
         }
         // docs/spec/mutations/online.yaml, Offline
         if reopened {
+            self.calls.remove(&call);
             return self.reopened(told.recorded().cloned());
         }
         self.reply(call, told.caller());
@@ -481,7 +503,11 @@ impl Outbox {
 
     /// docs/spec/runtime/kernel.yaml, Released; docs/spec/storage/outbox.md, Parked
     fn reply(&mut self, call: CallId, answer: CoreAnswer) {
-        let client = self.callers.remove(&call).map(Caller::client);
+        let client = self
+            .calls
+            .remove(&call)
+            .and_then(|record| record.caller)
+            .map(Caller::client);
         if let CallId::Made(made) = call {
             self.hand(&CoreEffect::Settle { call: made, answer }, client, false);
         }
@@ -516,16 +542,19 @@ impl Outbox {
 
     /// docs/spec/runtime/kernel.yaml, Released
     pub(crate) fn track(&mut self, call: CallId) {
-        self.tracked
-            .entry(call)
-            .or_insert(Tracked::Called(storage::Witness::Uncrossed));
+        self.record(call)
+            .tracked
+            .get_or_insert(Tracked::Called(storage::Witness::Uncrossed));
     }
 
     /// docs/spec/storage/outbox.md, Forwarded
     pub(crate) fn forward(&mut self, call: CallId, durable: String) {
         if let Some(
             Tracked::Parked { durable: laid, .. } | Tracked::Reparked { durable: laid, .. },
-        ) = self.tracked.insert(call, Tracked::Forwarded(durable))
+        ) = self
+            .record(call)
+            .tracked
+            .replace(Tracked::Forwarded(durable))
         {
             self.given.remove(&laid);
         }
@@ -533,17 +562,18 @@ impl Outbox {
 
     /// docs/spec/sync/auth/partitions.yaml, Unpushed
     pub(crate) fn unforward(&mut self, call: CallId) -> bool {
-        self.tracked
+        self.calls
             .get_mut(&call)
+            .and_then(|record| record.tracked.as_mut())
             .map(|tracked| *tracked = Tracked::Called(storage::Witness::Uncrossed))
             .is_some()
     }
 
     /// docs/spec/storage/outbox.md, Reconcile; docs/spec/storage/outbox.md, Forwarded
     pub(crate) fn durable(&self) -> Vec<&str> {
-        self.tracked
+        self.calls
             .values()
-            .filter_map(Tracked::durable)
+            .filter_map(|record| record.tracked.as_ref()?.durable())
             .chain(self.ended.iter().filter_map(|ended| match ended {
                 Ended::Called(_) => None,
                 Ended::Forwarded { durable, .. } => Some(durable.as_str()),
@@ -554,28 +584,25 @@ impl Outbox {
     /// docs/spec/storage/outbox.md, Parked, Forwarded
     #[cfg(feature = "counters")]
     pub(crate) fn durable_of(&self, call: CallId) -> Option<&str> {
-        self.tracked.get(&call)?.durable()
+        self.tracked(call)?.durable()
     }
 
     /// docs/spec/storage/outbox.md, Parked
     pub(crate) fn laid(&mut self, call: CallId, durable: String, laid: Value) {
         let witness = self.witness(call);
-        self.tracked.insert(
-            call,
-            Tracked::Parked {
-                durable,
-                laid,
-                witness,
-            },
-        );
+        self.record(call).tracked = Some(Tracked::Parked {
+            durable,
+            laid,
+            witness,
+        });
     }
 
     /// docs/spec/storage/outbox.md, Crossed; docs/spec/sync/reset.md, Carried
     pub(crate) fn cross(&mut self, call: CallId) {
         match self
+            .record(call)
             .tracked
-            .entry(call)
-            .or_insert(Tracked::Called(storage::Witness::Crossed))
+            .get_or_insert(Tracked::Called(storage::Witness::Crossed))
         {
             Tracked::Called(witness)
             | Tracked::Parked { witness, .. }
@@ -586,7 +613,7 @@ impl Outbox {
 
     /// docs/spec/storage/outbox.md, Crossed
     pub(crate) fn witness(&self, call: CallId) -> storage::Witness {
-        match self.tracked.get(&call) {
+        match self.tracked(call) {
             Some(
                 Tracked::Called(witness)
                 | Tracked::Parked { witness, .. }
@@ -610,8 +637,10 @@ impl Outbox {
 
     /// docs/spec/runtime/kernel.yaml, Gated
     pub(crate) fn bind(&mut self, call: CallId, account: &Account) {
-        let Some(Tracked::Parked { durable, .. } | Tracked::Reparked { durable, .. }) =
-            self.tracked.get(&call)
+        let Some(Tracked::Parked { durable, .. } | Tracked::Reparked { durable, .. }) = self
+            .calls
+            .get(&call)
+            .and_then(|record| record.tracked.as_ref())
         else {
             return;
         };
@@ -622,8 +651,10 @@ impl Outbox {
 
     /// docs/spec/runtime/kernel.yaml, Gated; docs/spec/storage/outbox.md, Parked
     pub(crate) fn replaced(&mut self, call: CallId) {
-        if let Some(Tracked::Parked { durable, .. } | Tracked::Reparked { durable, .. }) =
-            self.tracked.get(&call)
+        if let Some(Tracked::Parked { durable, .. } | Tracked::Reparked { durable, .. }) = self
+            .calls
+            .get(&call)
+            .and_then(|record| record.tracked.as_ref())
         {
             self.given.remove(durable);
         }
@@ -647,14 +678,11 @@ impl Outbox {
         laid: Value,
         witness: storage::Witness,
     ) {
-        self.tracked.insert(
-            call,
-            Tracked::Reparked {
-                durable,
-                laid,
-                witness,
-            },
-        );
+        self.record(call).tracked = Some(Tracked::Reparked {
+            durable,
+            laid,
+            witness,
+        });
     }
 
     /// docs/spec/storage/outbox.md, Crossed; docs/spec/mutations/online.yaml, Crossed
@@ -664,7 +692,7 @@ impl Outbox {
 
     /// docs/spec/fields/sealed.yaml, Laid; docs/spec/runtime/kernel.yaml, Gated
     pub(crate) fn kept(&self, call: CallId) -> Option<(&str, &Value)> {
-        match self.tracked.get(&call)? {
+        match self.tracked(call)? {
             Tracked::Parked { durable, laid, .. } | Tracked::Reparked { durable, laid, .. } => {
                 Some((durable, laid))
             }
@@ -674,17 +702,17 @@ impl Outbox {
 
     /// docs/spec/fields/sealed.yaml, Laid
     pub(crate) fn reparked(&self, call: CallId) -> bool {
-        matches!(self.tracked.get(&call), Some(Tracked::Reparked { .. }))
+        matches!(self.tracked(call), Some(Tracked::Reparked { .. }))
     }
 
     /// docs/spec/runtime/kernel.yaml, Admitted; docs/spec/mutations/online.yaml, Offline
     pub(crate) fn lays(&self, call: CallId) -> bool {
-        matches!(self.tracked.get(&call), Some(tracked) if !matches!(tracked, Tracked::Called(_)))
+        matches!(self.tracked(call), Some(tracked) if !matches!(tracked, Tracked::Called(_)))
     }
 
     /// docs/spec/storage/outbox.md, Parked
     pub(crate) fn waited(&self, call: CallId) -> Option<&str> {
-        match self.tracked.get(&call)? {
+        match self.tracked(call)? {
             Tracked::Parked { durable, .. } | Tracked::Reparked { durable, .. } => Some(durable),
             Tracked::Called(_) | Tracked::Forwarded(_) | Tracked::Reopened(_) => None,
         }
@@ -692,7 +720,7 @@ impl Outbox {
 
     /// docs/spec/mutations/online.yaml, Offline
     pub(crate) fn reopen(&mut self, call: CallId, durable: String) {
-        self.tracked.insert(call, Tracked::Reopened(durable));
+        self.record(call).tracked = Some(Tracked::Reopened(durable));
     }
 
     /// docs/spec/runtime/kernel.yaml, Released
@@ -714,7 +742,7 @@ impl Outbox {
         at: u64,
         on: On,
     ) {
-        let client = self.callers.get(&call).map(|caller| caller.client());
+        let client = self.client(call);
         if self.least(client).is_none_or(|oldest| oldest > at) {
             self.settle((store, &mut *broken), call, answer);
         } else {
@@ -915,21 +943,28 @@ impl Outbox {
         self.leave(Some(client), None);
         self.stamps.remove(&client);
         // docs/spec/mutations/revisions.yaml, Called
-        for caller in self.callers.values_mut() {
-            if *caller == Caller::Live(client) {
-                *caller = Caller::Gone(client);
+        for Call { caller, .. } in self.calls.values_mut() {
+            if *caller == Some(Caller::Live(client)) {
+                *caller = Some(Caller::Gone(client));
             }
         }
     }
 
     /// docs/spec/fields/sealed.yaml, Quoted
     pub(crate) fn seal(&mut self, call: CallId) {
-        self.sealed.insert(call);
+        self.record(call).sealed = true;
     }
 
     /// docs/spec/mutations/revisions.yaml, Called
     pub(crate) fn unheard(&self, call: CallId, reopened: bool) -> bool {
-        (reopened || matches!(self.callers.get(&call), Some(Caller::Gone(_))))
+        (reopened
+            || matches!(
+                self.calls.get(&call),
+                Some(Call {
+                    caller: Some(Caller::Gone(_)),
+                    ..
+                })
+            ))
             && !self.joined.contains_key(&call)
     }
 
@@ -981,7 +1016,7 @@ impl Outbox {
             match answer {
                 Some(answer) => {
                     self.found.insert(watch, (call, answer));
-                    let client = self.callers.get(&call).map(|caller| caller.client());
+                    let client = self.client(call);
                     if let Gate::Waits(waiting) = &mut self.gate {
                         waiting.entry(client).or_default();
                     }

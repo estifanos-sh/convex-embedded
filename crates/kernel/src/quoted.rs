@@ -1,6 +1,6 @@
 //! docs/spec/fields/sealed.yaml, Quoted
 
-use binding::{CoreAnswer, Failure};
+use binding::{CallRequest, CoreAnswer, Failure};
 use value::{Object, Value};
 
 /// docs/spec/errors/codes.yaml, Rejected
@@ -80,6 +80,15 @@ impl Recorded {
             kept.insert("data", data.clone());
         }
         (code, Value::Object(kept))
+    }
+}
+
+impl crate::Core {
+    /// docs/spec/fields/sealed.yaml, Quoted
+    pub(crate) fn quotes(&self, request: &CallRequest) -> bool {
+        self.handlers
+            .as_ref()
+            .is_none_or(|handlers| handlers.seals(&request.name, &request.args))
     }
 }
 
