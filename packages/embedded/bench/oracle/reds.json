@@ -6638,12 +6638,5 @@
     "gate": "runtime:returnsLongDeep",
     "owner": "long-return (T-01a29e68-36cd-76c3-a7b0-162f833e14dc)",
     "cause": "the value encoder (crates/runtime/src/walk.rs, object) refuses a value nested past Convex's 64 levels as it writes it, before the core names the function, so the refusal reads `a value nested deeper than Convex admits`, where Convex's reads `Function ... return value invalid: Value is too nested`"
-  },
-  {
-    "side": "scale",
-    "harness": "core rooms down",
-    "gate": "P7 rooms: an unseated room keeps no link to a row it landed a unit of",
-    "owner": "homes (T-01a29998-b77a-7530-a9e1-783a41e62e75)",
-    "cause": "Facts::land writes a room's RoomRowed link for a unit it lands (crates/storage/src/store/order.rs, land) even where the room holds no cell there, and an unseat drops links only for the rows Order::met finds through occupied cells (crates/storage/src/store/room/records.rs, met; crates/kernel/src/rooms/mod.rs, unseat): a row landed a unit of in 30 rooms each then unseated still lands in 30, in 300 in 300, so successive rooms cost N^2"
   }
 ]

@@ -225,13 +225,7 @@ fn withdrawn(dir: &Path, moves: u64) -> Result<u64, String> {
         missed += usize::from(!linked.contains(&name));
         store
             .rooms()
-            .event(|event| {
-                let met: Vec<(String, String)> = event
-                    .order((handle, &name), |order| order.met())?
-                    .into_iter()
-                    .collect();
-                event.clear(&name, me, &met, &[])
-            })
+            .event(|event| event.clear(&name, me, &[]))
             .map_err(failed)?;
         store.rooms().close(handle);
     }

@@ -12,6 +12,10 @@ use crate::error::StorageError;
 use crate::room::{Fact, Keep, Kept, Stored, Unswitched, Verdict};
 
 const FRAMED: i64 = 1;
+/// docs/spec/storage/layout.md, `RoomKeys`
+const BY_ROW: u8 = 0;
+/// docs/spec/storage/layout.md, `RoomKeys`
+const BY_ROOM: u8 = 1;
 /// docs/spec/sync/peers.yaml, Released
 const OWED: i64 = 2;
 
@@ -182,16 +186,56 @@ impl Keys<'_> {
         let Some(ordinal) = ordinal else {
             return Ok(());
         };
-        let key = self
-            .scoped(Table::RoomRowed, identity)?
+        let head = self.scoped(Table::RoomRowed, identity)?;
+        let key = head
+            .clone()
+            .tag(BY_ROW)
             .text(table)
             .text(row)
             .ordinal(ordinal);
+        let filed = head.tag(BY_ROOM).ordinal(ordinal).text(table).text(row);
         match (rowed, self.read(&key)?.is_some()) {
-            (true, false) => self.write(key, Vec::new()),
-            (false, true) => self.delete(key),
+            (true, false) => {
+                self.write(key, Vec::new());
+                self.write(filed, Vec::new());
+            }
+            (false, true) => {
+                self.delete(key);
+                self.delete(filed);
+            }
             (true, true) | (false, false) => {}
         }
+        Ok(())
+    }
+
+    /// docs/spec/storage/layout.md, `RoomKeys`; docs/spec/sync/peers.yaml, Room, Released
+    pub(crate) fn room_unrow(&mut self, identity: &str, room: &str) -> Result<(), StorageError> {
+        let Some(ordinal) = self.name(Kind::Room, room)? else {
+            return Ok(());
+        };
+        let head = self.scoped(Table::RoomRowed, identity)?;
+        let prefix = head.clone().tag(BY_ROOM).ordinal(ordinal);
+        let mut rows = Vec::new();
+        self.range(
+            prefix.clone(),
+            None,
+            lsm::Order::Asc,
+            usize::MAX,
+            &mut |mut fields, _| {
+                rows.push((fields.text()?, fields.text()?));
+                Ok(true)
+            },
+        )?;
+        for (table, row) in rows {
+            self.delete(
+                head.clone()
+                    .tag(BY_ROW)
+                    .text(&table)
+                    .text(&row)
+                    .ordinal(ordinal),
+            );
+        }
+        self.clear(&prefix);
         Ok(())
     }
 
@@ -203,6 +247,7 @@ impl Keys<'_> {
     ) -> Result<Vec<String>, StorageError> {
         let prefix = self
             .scoped(Table::RoomRowed, identity)?
+            .tag(BY_ROW)
             .text(table)
             .text(row);
         let mut ordinals = Vec::new();

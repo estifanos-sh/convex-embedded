@@ -1834,7 +1834,7 @@ fn reroomed(dir: &Path, n: usize, cleared: &[usize]) -> Result<Vec<String>, Stri
         let unprinted = deployment
             .store
             .rooms()
-            .event(|event| event.clear("room", me, &rows, &rows))
+            .event(|event| event.clear("room", me, &rows))
             .map_err(|error| error.to_string())?;
         deployment.driver.unprint(value::Time::ZERO, &unprinted);
     }

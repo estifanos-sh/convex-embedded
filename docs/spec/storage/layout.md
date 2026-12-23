@@ -341,12 +341,14 @@ row's:
   `RemoteProjection` standing is switched, filed under each room it landed in. Going offline reads
   them in one scan, re-renders each held room's own rows, clears every filed row's switch, and drops
   them all (docs/spec/sync/peers.yaml, Released).
-- rowed: `[RoomRowed][identity][table][row][room]` → nothing, each room holding a cell on the
+- rowed: `[RoomRowed][identity][0][table][row][room]` → nothing, each room holding a cell on the
   row, whose render left it standing, or which landed a unit of it while the row holds a unit
-  (Ranked): each render of the row in the room puts or drops it as that holds, a landing of a unit
-  puts it, and the room's unseat drops it from every row the room met, so a landing reads the rooms
-  a row stands in by the row, its document or none, and a row no room claims and none stands on
-  lands in no room (docs/spec/sync/peers.yaml, Released).
+  (Ranked), and `[RoomRowed][identity][1][room][table][row]` → nothing, the same link filed by its
+  room, the two put and dropped together: each render of the row in the room puts or drops it as
+  that holds, a landing of a unit puts it, and the room's unseat reads its own links by room and
+  drops them all, so a landing reads the rooms a row stands in by the row, its document or none,
+  and a row no room claims and none stands on lands in no room (docs/spec/sync/peers.yaml,
+  Released).
 
 How a room's render left each row is the row's Origin `RemoteProjection` record
 (`crate::types::Standing`), beside its landed copy (docs/spec/sync/peers.yaml, Released).
