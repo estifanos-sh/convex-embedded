@@ -279,12 +279,11 @@ interface Scaled {
   readonly owner: string;
 }
 
-/** A deployment check's bound listed in `reds.json` (`Replay`'s bounded checks read it): a call
+/** A deployment check's red listed in `reds.json` (`Replay`'s bounded checks read it): a call
  * plain Convex answers that Embedded refuses typed. Not a growth row. */
 interface Bounded {
   readonly side: string;
   readonly check: string;
-  readonly bound: string;
   readonly owner: string;
   readonly cause: string;
 }
