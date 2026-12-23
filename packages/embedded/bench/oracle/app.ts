@@ -260,12 +260,23 @@ const schema = defineEmbeddedSchema({
   /** docs/spec/fields/log.yaml, Removed: required and optional texts named as every object's own
    * inherited methods are. */
   namesakes: replicatedTable({ n: v.number(), toString: e.text(), valueOf: v.optional(e.text()) }),
+  /** docs/spec/files/hosted.yaml, Union: stored files named in a nested object, an array, a
+   * record and a union with a string, beside plain ids of another table. */
+  filings: replicatedTable({
+    n: v.number(),
+    doc: v.object({ file: v.id("_storage"), up: v.optional(v.id("parents")) }),
+    files: v.array(v.id("_storage")),
+    either: v.union(v.id("_storage"), v.string()),
+    named: v.record(v.string(), v.id("_storage")),
+    up: v.optional(v.id("parents")),
+  }),
 });
 
 const MODULE = "notes";
 const NAMES = [
   "listed",
   "summed",
+  "filings",
   "ordered",
   "upped",
   "padded",
@@ -467,6 +478,7 @@ const NAMES = [
 ] as const;
 const QUERIES: ReadonlySet<string> = new Set([
   "summed",
+  "filings",
   "ordered",
   "upped",
   "kindred",
@@ -1418,6 +1430,12 @@ const notes = {
       if (mutate === "field") row.trail?.push(row._id);
       return mutate === "key" ? Object.assign(row, { added: 1 }) : row;
     },
+  }),
+  /** docs/spec/files/hosted.yaml, Union: a page of filings, returned whole. */
+  filings: replicated.query({
+    args: { paginationOpts: paginationOptsValidator },
+    handler: async (ctx, { paginationOpts }) =>
+      await ctx.db.query("filings").paginate(paginationOpts),
   }),
   /** docs/spec/queries/pagination.yaml, Grown: one row returned `times` times, so the answer holds
    * it once while the handler's value holds it every time. */

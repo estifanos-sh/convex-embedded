@@ -69,6 +69,8 @@ import { fieldValue } from "../../src/schema/field";
 import { Packed } from "../../src/server/packed";
 import { Lineages } from "../../src/server/lineage";
 import { Installation } from "../../src/server/installation";
+import { Answer } from "../../src/server/answer";
+import { Walk } from "../../src/schema/id";
 import { ValueHasher } from "../../src/lib/hash";
 import { nestedQueryCrossing } from "../../src/server/nest";
 import { UnitRow } from "../../src/component/unitrow";
@@ -2283,6 +2285,101 @@ export class Replay {
       if (!(refs instanceof ArrayBuffer) || refs.byteLength === 0)
         failed.push("notes:upped answered a row naming a device-minted parent no refs");
       return failed;
+    });
+  }
+
+  /** docs/spec/files/hosted.yaml, Union; principles.Cost: the ids a hosted read's answer finds
+   * looking for its rows' stored files, a page of `rows` notes (which name no file) and of a tenth
+   * as many filings, which Convex's read limit bounds, (five files each, in a nested object, an
+   * array, a union and a record, beside two plain ids), and the files each page answers. */
+  async filed(
+    rows: number,
+  ): Promise<
+    { query: string; rows: number; found: number; plain: number; files: number; want: number }[]
+  > {
+    return await this.#quiet(async () => {
+      await this.#registry.mutation(App.PUSH, {
+        request: { kind: "reset", contract: CURRENT_WIRE_CONTRACT_ID },
+      });
+      await this.#registry.drain(JOBS);
+      const key = this.#key();
+      for (let at = 0; at < rows; at += ABSORBED)
+        await this.#registry.mutation("notes:fill", { key, count: Math.min(ABSORBED, rows - at) });
+      const want = await this.#store.write(async (ctx) => {
+        const parent = await ctx.app.insert(App.PARENTS, { key: this.#key(), n: 0 });
+        const stored = async () => await ctx.db.insert("_storage", { sha256: "", size: 0 });
+        const files = new Set<string>();
+        for (let n = 0; n < rows / 10; n += 1) {
+          const held = [
+            await stored(),
+            await stored(),
+            await stored(),
+            await stored(),
+            await stored(),
+          ];
+          for (const id of held) files.add(id);
+          await ctx.app.insert("filings", {
+            n,
+            doc: { file: held[0], up: parent },
+            files: [held[1], held[2]],
+            either: n % 2 === 0 ? held[3] : "not a file",
+            named: { file: held[4] },
+            up: parent,
+          });
+          if (n % 2 === 1) files.delete(held[3] ?? "");
+        }
+        return files.size;
+      });
+      await this.#registry.drain(JOBS);
+      // oxlint-disable-next-line typescript/unbound-method -- restored below
+      const read = Answer.prototype.read;
+      // oxlint-disable-next-line typescript/unbound-method -- restored below
+      const references = Walk.prototype.references;
+      const counted = [];
+      for (const query of ["listed", "filings"]) {
+        let [reading, found, plain] = [false, 0, 0];
+        Answer.prototype.read = async function (this: Answer, ...args) {
+          reading = true;
+          try {
+            return await Reflect.apply(read, this, args);
+          } finally {
+            reading = false;
+          }
+        };
+        Walk.prototype.references = function (this: Walk, ...args) {
+          const out = Reflect.apply(references, this, args);
+          if (reading) {
+            found += out.length;
+            plain += out.filter((each) => !each.tables.includes("_storage")).length;
+          }
+          return out;
+        };
+        let page: Value;
+        try {
+          page = await this.#landed(`${Transport.READS}/notes:${query}`, {
+            [Transport.READ]: { kind: "open" },
+            [Transport.ARGS]: {
+              paginationOpts: { numItems: query === "filings" ? rows / 10 : rows, cursor: null },
+              ...(query === "listed" ? { fail: false } : {}),
+            },
+          });
+        } finally {
+          Answer.prototype.read = read;
+          Walk.prototype.references = references;
+        }
+        const files = valueItems(valueField(page, "files") ?? []).filter(
+          (each) => valueField(each, "file") !== null,
+        ).length;
+        counted.push({
+          query,
+          rows: query === "filings" ? rows / 10 : rows,
+          found,
+          plain,
+          files,
+          want: query === "filings" ? want : 0,
+        });
+      }
+      return counted;
     });
   }
 

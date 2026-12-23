@@ -1050,6 +1050,23 @@ export class Growth {
     return { failed };
   }
 
+  /** docs/spec/files/hosted.yaml, Union; principles.Cost ({@link Replay.filed}): a hosted
+   * read's answer looks for its rows' stored files only along the paths its table's validators
+   * type `_storage`, so it finds no plain id, and still answers every file a row names in a nested
+   * object, an array or a union, at 100 and 1,000 rows. */
+  static async filed(this: void, print: (line: string) => void): Promise<{ failed: number }> {
+    let failed = 0;
+    for (const size of [DERIVED, 10 * DERIVED])
+      for (const { query, rows, found, plain, files, want } of await new Replay(SEED).filed(size)) {
+        const red = plain > 0 || files !== want;
+        if (red) failed += 1;
+        print(
+          `growth: ${red ? "RED deployment" : "deployment"} a hosted page of ${rows} rows read by notes:${query}: its answer's file walk found ${found} ids, ${plain} of them no file's (want none), ${(plain / rows).toFixed(2)} a row; ${files} files answered of ${want}${red ? "; replay: sweep filed" : ""}`,
+        );
+      }
+    return { failed };
+  }
+
   /** docs/spec/fields/lineage.yaml, Packed; principles.Cost: the `refs` a hosted read answers a
    * row are a run of the entries its stored `pairs` already hold, in their order, so a read decodes
    * each id its row names once and writes no byte past the copy of the entries it keeps. Each case
@@ -5183,6 +5200,7 @@ export class Growth {
       reds += (await Growth.handed(print)).failed;
       reds += Growth.packed(print).failed;
       reds += (await Growth.derived(print)).failed;
+      reds += (await Growth.filed(print)).failed;
     }
     if (kinds.length === KINDS.length && axes.length === AXES.length) {
       const units = await Growth.units(report);
