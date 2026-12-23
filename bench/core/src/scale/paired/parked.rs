@@ -26,7 +26,7 @@ use std::process::ExitCode;
 use binding::{CallKind, CallRequest, CoreAnswer, CoreEffect, CoreInput, Stand};
 use value::Value;
 
-use super::{Driven, Peer, World, object, request, token};
+use super::{Driven, Peer, World, again, object, request, token};
 
 const RUN: &str = "parked";
 const LATER: &str = "parked-later";
@@ -231,11 +231,12 @@ fn closed(world: &mut World, close: Close, action: u32) -> Result<(bool, usize),
 /// host answers before the deployment hears anything, his device relaunches while the pay waits
 /// and the world quiets, and then his own token is installed again. What ran as Carol, the call
 /// revisions her partition keeps and the pays pushed while she stood, and the pays pushed once Bob
-/// was back (docs/spec/runtime/kernel.yaml, Gated).
+/// was back with `back`, his own token or a later sign-in's (docs/spec/runtime/kernel.yaml, Gated).
 /// `between` reads Bob's closed store at his relaunch, given the partition it stood in.
 pub(super) fn replaced(
     world: &mut World,
     args: &Value,
+    back: &str,
     between: &dyn Fn(&Path, &str) -> Result<(), String>,
 ) -> Result<Replaced, String> {
     world.late = Some((1, "query", Vec::new()));
@@ -251,9 +252,9 @@ pub(super) fn replaced(
             ..request(CallKind::Mutation, REPAID, args)
         },
     }])?;
-    let resource = |world: &mut World, account: &str| -> Result<(), String> {
+    let resource = |world: &mut World, held: String| -> Result<(), String> {
         let peer = world.peers.get_mut(1).ok_or("no bob")?;
-        peer.token = token(account);
+        peer.token = held;
         let auth = peer.driven.next_call();
         peer.driven.drive(vec![CoreInput::Auth {
             call: auth,
@@ -262,7 +263,7 @@ pub(super) fn replaced(
             fresh: true,
         }])
     };
-    resource(world, "carol")?;
+    resource(world, token("carol"))?;
     let peer = world.peers.get_mut(1).ok_or("no bob")?;
     let heard = peer
         .driven
@@ -293,7 +294,7 @@ pub(super) fn replaced(
                 .count()
         });
     world.socket.heard = Some(Vec::new());
-    resource(world, "bob")?;
+    resource(world, back.to_owned())?;
     world.settle()?;
     Ok(Replaced {
         foreign: carol.len() + revisions,
@@ -401,9 +402,9 @@ pub(super) fn seated(world: &mut World) -> Result<(Value, Value), String> {
     Ok(seated)
 }
 
-/// The run of [`replaced`] in a world of its own at `dir`, which it removes after; a run that
-/// failed counts as one that ran as Carol.
-fn swapped(pack: &str, program: &str, dir: &Path) -> Replaced {
+/// The run of [`replaced`] in a world of its own at `dir`, Bob back with `back`, which it removes
+/// after; a run that failed counts as one that ran as Carol.
+fn swapped(pack: &str, program: &str, dir: &Path, back: &str) -> Replaced {
     let ran = (|| -> Result<Replaced, String> {
         let mut world = booted(pack, program, dir)?;
         let ran = seated(&mut world).and_then(|(vault, secret)| {
@@ -415,6 +416,7 @@ fn swapped(pack: &str, program: &str, dir: &Path) -> Replaced {
                     ("run", text(RUN)),
                     ("pay", pay()),
                 ]),
+                back,
                 &|_, _| Ok(()),
             )
         });
@@ -877,7 +879,17 @@ pub(in super::super) fn run(args: &[String]) -> ExitCode {
             }
         })
     });
-    let replaced = swapped(pack, program, &dir.join("replaced"));
+    let replaced = swapped(pack, program, &dir.join("replaced"), &token("bob"));
+    // Convex Auth names a session, not its user, in a token's subject
+    // (docs/spec/sync/auth/partitions.yaml, Principal).
+    let resigned = swapped(pack, program, &dir.join("resigned"), &again("bob"));
+    let resigned = bench_trace::exact(
+        "",
+        "admitted waiting writes pushed once their account signed in again",
+        "calls",
+        resigned.returned as u64,
+        1,
+    );
     let listed = row(&dir, "unread", "unread refusal listed signed out", &|at| {
         unread(pack, program, at)
     });
@@ -923,7 +935,13 @@ pub(in super::super) fn run(args: &[String]) -> ExitCode {
         ),
         _ => false,
     };
-    if passes.into_iter().all(|pass| pass) && accounted && listed && awaited && reinstated {
+    if passes.into_iter().all(|pass| pass)
+        && accounted
+        && listed
+        && awaited
+        && reinstated
+        && resigned
+    {
         ExitCode::SUCCESS
     } else {
         ExitCode::FAILURE

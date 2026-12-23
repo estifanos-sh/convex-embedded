@@ -30,15 +30,18 @@ export class Session {
     this.refresh = refresh;
   }
 
+  /** `username`'s account signed up, or where `returning` signed in again: Convex Auth mints each
+   * sign-in a session of its own, so its tokens name another subject. */
   static async open(
     application: Application,
     backend: Backend,
     username: string,
+    returning = false,
   ): Promise<Session> {
     const answer = await application.called(
       backend,
       "mutation",
-      "accounts:signUpWithUsernamePassword",
+      returning ? "accounts:signInWithUsernamePassword" : "accounts:signUpWithUsernamePassword",
       { username, password: "correct horse battery" },
     );
     const { access, refresh } = Session.tokens(answer);

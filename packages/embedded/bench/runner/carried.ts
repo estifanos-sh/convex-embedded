@@ -194,6 +194,23 @@ export class CarriedCheck {
           `landed as the other ${others}, as its own ${rows}, staged ${staged}`,
         );
       }
+      // Ada signed out and in again: her new session is the same account under another subject
+      // (docs/spec/sync/auth/partitions.yaml, Principal).
+      {
+        const run = "resigned";
+        const profile = await stranded(run);
+        const again = await Session.open(this.application, backend, "ada", true);
+        const device = await Device.open(profile, origin.url, backend.url, () => again.token());
+        await device.sign();
+        await pause(SETTLE);
+        const [rows, staged] = [await landed(again, run), await device.stages(run)];
+        await device.close();
+        gate(
+          "call lands once when its account signs in again",
+          again.subject !== ada.subject && rows === 1 && staged === 0,
+          `landed ${rows}, staged ${staged}, ${again.subject === ada.subject ? "the same" : "a new"} subject`,
+        );
+      }
       // A source that names Bob in each refreshed token, its page's own included.
       {
         const run = "refreshed";

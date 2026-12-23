@@ -207,7 +207,7 @@ import { type Read, type Tabled, type Tables, Versions } from "./store";
 /** Where the demo installs the sharded counter (`demos/notes/convex/convex.config.ts`). */
 const COUNTER = "shardedCounter";
 
-/** The prefix of a Convex Auth session's id, the rest its user's. */
+/** The prefix of a Convex Auth session's id, the rest its user's, past a `.` its sign-in's. */
 const SESSION = "session-";
 
 /** The most scheduled job runs one mutation's settle takes, each answered with a transition. */
@@ -589,12 +589,14 @@ class Socket {
   }
 
   /**
-   * Convex Auth's session of `sessionId`: the oracle's sessions are named `session-<user>`
-   * (`bench/core/src/scale/paired/oracle.rs`), each its user's, so `getAuthUserId` and the principal
-   * read that user as Convex Auth's core answers them.
+   * Convex Auth's session of `sessionId`: the oracle's sessions are named `session-<user>`, a later
+   * sign-in's `session-<user>.<sign-in>` (`bench/core/src/scale/paired.rs`), each its user's, so
+   * `getAuthUserId` and the principal read that user as Convex Auth's core answers them.
    */
   static #user(this: void, session: string): { userId: string } | null {
-    return session.startsWith(SESSION) ? { userId: session.slice(SESSION.length) } : null;
+    return session.startsWith(SESSION)
+      ? { userId: session.slice(SESSION.length).split(".")[0] ?? "" }
+      : null;
   }
 
   /** The protocol timestamp of `version`: its commit's, as `db.vars.commitTs` reads it; 0 before any. */

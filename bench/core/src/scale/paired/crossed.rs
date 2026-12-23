@@ -23,7 +23,7 @@ use binding::CallKind;
 use value::Value;
 
 use super::parked::{booted, drive, pay, replaced, seated, text};
-use super::{World, object};
+use super::{World, object, token};
 
 const MEMO: &str = "vaults:memo";
 const NOTE: &str = "crossed memo the store never holds in plaintext";
@@ -158,7 +158,7 @@ fn measured(pack: &str, program: &str, dir: &Path, run: Run) -> Result<Found, St
                     ("run", text("crossed")),
                     ("pay", pay()),
                 ]);
-                let replaced = replaced(&mut world, &args, &probe)?;
+                let replaced = replaced(&mut world, &args, &token("bob"), &probe)?;
                 found.pushed = replaced.returned;
             }
             Run::Emptied => {

@@ -76,6 +76,12 @@ pub(super) fn token(user: &str) -> String {
     signed(ISSUER, &format!("session-{user}"))
 }
 
+/// A token of `user`'s later sign-in: Convex Auth mints each sign-in a session of its own, so its
+/// subject is another session the deployment's `getSession` answers is `user`'s.
+pub(super) fn again(user: &str) -> String {
+    signed(ISSUER, &format!("session-{user}.again"))
+}
+
 /// [`token`] past its lifetime, its `exp` the deployment's start, which the deployment refuses
 /// (`AuthError`) and a forced refetch replaces with [`token`] (docs/spec/sync/auth/switch.yaml,
 /// Refreshed).
