@@ -165,6 +165,35 @@ export class CarriedCheck {
           `landed ${late[0]}, staged ${late[1]}`,
         );
       }
+      // Ada's page, suspended, makes a call; Bob's source is set before it resumes
+      // (docs/spec/runtime/tabs.yaml, Suspended; docs/spec/storage/stage.yaml, Stamped).
+      {
+        const run = "suspended";
+        const profile = mkdtempSync(join(tmpdir(), "carried-"));
+        scratch.push(profile);
+        let session = ada;
+        const device = await Device.open(profile, origin.url, backend.url, () => session.token());
+        await device.sign();
+        await device.page.evaluate(() => {
+          document.dispatchEvent(new Event("freeze"));
+        });
+        device.page.evaluate((to) => globalThis.typist.add(to), run).catch(() => undefined);
+        await pause(500);
+        session = bob;
+        await device.page.evaluate(() => globalThis.typist.sign(true));
+        await device.page.evaluate(() => {
+          document.dispatchEvent(new Event("resume"));
+        });
+        await pause(SETTLE);
+        const others = await landed(bob, run);
+        const [rows, staged] = [await landed(ada, run), await device.stages(run)];
+        await device.close();
+        gate(
+          "suspended page's call never runs as the account set before it resumes",
+          others === 0 && rows + staged === 1,
+          `landed as the other ${others}, as its own ${rows}, staged ${staged}`,
+        );
+      }
       // A source that names Bob in each refreshed token, its page's own included.
       {
         const run = "refreshed";
