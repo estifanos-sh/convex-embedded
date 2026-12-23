@@ -54,6 +54,7 @@ pub(super) mod quoted;
 pub(super) mod reached;
 pub(super) mod recovered;
 pub(super) mod rejoined;
+pub(super) mod removed;
 pub(super) mod reopened;
 pub(super) mod repointed;
 pub(super) mod reseated;
