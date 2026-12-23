@@ -264,10 +264,15 @@ export function builtData(error: unknown): unknown {
   return coded instanceof ConvexError ? coded.data : undefined;
 }
 
+/** {@link Hosted}, {@link Forged} */
+export function answerable<E>(error: E): E | ReturnType<typeof hostedFailure> {
+  return native(error) && error instanceof EmbeddedError ? hostedFailure(error) : error;
+}
+
 /** {@link Convex} */
 export function caught(error: unknown): unknown {
-  if (!(error instanceof ConvexError) || builtData(error) === undefined) return error;
-  const coded = error instanceof EmbeddedError ? hostedFailure(error) : error;
+  if (builtData(error) === undefined || !(error instanceof ConvexError)) return error;
+  const coded = answerable(error);
   const { refusal, message }: { refusal?: unknown; message?: unknown } = Object(coded.data);
   if (typeof message !== "string" || (error.name !== "Error" && refusal !== "limitExceeded"))
     return error;

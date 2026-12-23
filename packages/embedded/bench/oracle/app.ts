@@ -3360,11 +3360,7 @@ const notes = {
         await ctx.runQuery(peek, {}).then(
           () => 1,
           (error: unknown) => {
-            if (
-              record(error instanceof ConvexError ? error.data : undefined)?.refusal ===
-              "limitExceeded"
-            )
-              return 0;
+            if (limits(error) === "limitExceeded") return 0;
             throw error;
           },
         );

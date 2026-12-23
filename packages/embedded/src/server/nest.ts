@@ -11,8 +11,7 @@ import { ConvexError, v, type Value as ConvexValue } from "convex/values";
 
 import {
   ApplicationError,
-  EmbeddedError,
-  hostedFailure,
+  answerable,
   builtData,
   hostedError,
   inadmissible,
@@ -440,7 +439,7 @@ export class Nest {
   /** {@link Forged} */
   static #built(this: void, error: unknown): Built | undefined {
     try {
-      const refused = error instanceof EmbeddedError ? hostedFailure(error) : error;
+      const refused = answerable(error);
       const built = builtData(refused);
       if (built === undefined) return undefined;
       return { built, ...(Object(refused).name === "Error" ? { convex: true } : {}) };
