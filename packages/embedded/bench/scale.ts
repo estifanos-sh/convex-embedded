@@ -3330,9 +3330,11 @@ const heapAxis = async (size: number): Promise<void> => {
 /**
  * One writer's `size` one-insert calls, each pushed before the next, all inside Convex's index
  * retention (`INDEX_RETENTION_DELAY`, 4 minutes), so an index entry a push rewrites stays behind it
- * as a tombstone every later read of that index walks. Its first and last {@link SAMPLES} calls are
- * timed apart ({@link pushedRows}): a push costs what it touches (Principle 7), never what the
- * writer pushed before it.
+ * as a tombstone every later read of that index walks; then `size` more, each after a forwarded
+ * call, an edit of a row only the deployment holds (docs/spec/fields/disclosure.yaml, Withheld),
+ * whose receipt the next push retires (docs/spec/storage/outbox.md, Twice). Each phase's first and
+ * last {@link SAMPLES} calls are timed apart ({@link pushedRows}): a push costs what it touches
+ * (Principle 7), never what the writer pushed before it.
  */
 const pushedAxis = async (size: number): Promise<void> => {
   const owner = await writing();
@@ -3361,6 +3363,35 @@ const pushedAxis = async (size: number): Promise<void> => {
   await timed(`pushed ${size} last`, async () => {
     for (let at = Math.max(SAMPLES, size - SAMPLES); at < size; at++) await call(at);
   });
+  const hosted = await internal("shapes:write", {
+    group: `forwarded ${size}`,
+    reads: 0,
+    inserts: 1,
+    fields: 0,
+    body: "hosted",
+  });
+  const [id] = Array.isArray(hosted?.value) ? hosted.value : [];
+  if (typeof id !== "string") throw new Error(`shapes:write: ${JSON.stringify(hosted)}`);
+  const forwarded = async (at: number) => {
+    await owner.mutate("shapes:write", {
+      group: `forwarded ${size}`,
+      reads: 0,
+      inserts: 0,
+      fields: 0,
+      body: `${at}`,
+      edit: { id, field: "body" },
+    });
+    await call(size + at);
+  };
+  await timed(`forwarded ${size} first`, async () => {
+    for (let at = 0; at < SAMPLES; at++) await forwarded(at);
+  });
+  await timed(`forwarded ${size} between`, async () => {
+    for (let at = SAMPLES; at < size - SAMPLES; at++) await forwarded(at);
+  });
+  await timed(`forwarded ${size} last`, async () => {
+    for (let at = Math.max(SAMPLES, size - SAMPLES); at < size; at++) await forwarded(at);
+  });
 };
 
 /** Each pushed size's median push in its last calls less in its first, none where faster: grown, it
@@ -3383,25 +3414,28 @@ const pushedRows = (events: readonly Record<string, unknown>[]): void => {
     if (ms.length < SAMPLES) return `its window ${name} holds ${ms.length} of ${SAMPLES} pushes`;
     return ms[Math.floor(ms.length / 2)] ?? 0;
   };
-  for (const size of sizes(values.pushed)) {
-    const first = median(`pushed ${size} first`);
-    const last = median(`pushed ${size} last`);
-    const operation = "a writer's push past its first, its exec ms beyond theirs";
-    if (typeof first === "string") {
-      rows.push({ axis: "pushed", size, operation, unsampled: first });
-      continue;
+  for (const [phase, operation] of [
+    ["pushed", "a writer's push past its first, its exec ms beyond theirs"],
+    ["forwarded", "a writer's push past its first forwards, its exec ms beyond theirs"],
+  ] as const)
+    for (const size of sizes(values.pushed)) {
+      const first = median(`${phase} ${size} first`);
+      const last = median(`${phase} ${size} last`);
+      if (typeof first === "string") {
+        rows.push({ axis: "pushed", size, operation, unsampled: first });
+        continue;
+      }
+      if (typeof last === "string") {
+        rows.push({ axis: "pushed", size, operation, unsampled: last });
+        continue;
+      }
+      report({
+        axis: "pushed",
+        size,
+        operation,
+        counted: { laterMsPerOp: Math.max(0, Math.round((last - first) * 10) / 10) },
+      });
     }
-    if (typeof last === "string") {
-      rows.push({ axis: "pushed", size, operation, unsampled: last });
-      continue;
-    }
-    report({
-      axis: "pushed",
-      size,
-      operation,
-      counted: { laterMsPerOp: Math.max(0, Math.round((last - first) * 10) / 10) },
-    });
-  }
 };
 
 /** Each absorb size's merge: refused, with Convex's message, or applied. */
