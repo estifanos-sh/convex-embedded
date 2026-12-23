@@ -108,18 +108,13 @@ export class Handouts {
     read: (row: object, root: string) => readonly [unknown] | null,
   ): { readonly value: JSONValue; readonly ids: string[] } {
     const value = captured(result === undefined ? null : result);
-    const returned = new Returned();
-    const firsts: Record<string, Held> = CREATE(null);
+    const returned = new Returned<Held>();
     const handed: Held[] = [];
     for (let at = 0; at < this.#rows.length; at += 1) {
       const held = this.#rows[at];
       if (held === undefined) continue;
-      let first = firsts[held.name];
-      if (first === undefined) {
-        first = held;
-        firsts[held.name] = first;
-        handed[handed.length] = first;
-      }
+      const first = returned.first(held.name, held);
+      if (first === held) handed[handed.length] = first;
       for (let merged = 0; merged < held.merged.length; merged += 1) {
         const root = held.merged[merged];
         if (root === undefined) continue;

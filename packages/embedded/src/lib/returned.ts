@@ -24,23 +24,40 @@ interface Candidate<R> {
   readonly row: R;
   readonly fields: Record<string, unknown>;
   readonly keys: readonly string[];
+  added: boolean;
+}
+
+/** {@link Unreturned} */
+interface Named<F> {
+  readonly read: Record<string, true>;
+  first: F | undefined;
 }
 
 /** {@link Unreturned} {@link Installed} */
-export class Returned {
-  readonly #read: Record<string, Record<string, true>> = CREATE(null);
+export class Returned<F = never> {
+  readonly #named: Record<string, Named<F>> = CREATE(null);
 
   read(name: string, root: string): void {
-    let read = this.#read[name];
-    if (read === undefined) {
-      read = CREATE(null);
-      this.#read[name] = read;
-    }
-    read[root] = true;
+    this.#entry(name).read[root] = true;
   }
 
   has(name: string, root: string): boolean {
-    return this.#read[name]?.[root] === true;
+    return this.#named[name]?.read[root] === true;
+  }
+
+  /** {@link Unreturned} */
+  first(name: string, row: F): F {
+    const named = this.#entry(name);
+    if (named.first === undefined) named.first = row;
+    return named.first;
+  }
+
+  #entry(name: string): Named<F> {
+    const known = this.#named[name];
+    if (known !== undefined) return known;
+    const named: Named<F> = { read: CREATE(null), first: undefined };
+    this.#named[name] = named;
+    return named;
   }
 
   /** {@link Wrote} */
@@ -79,9 +96,8 @@ export class Returned {
       const row = rows[at];
       if (row?.fields === undefined || !this.#merged(row)) continue;
       const named = OWN(row.fields, "_id") ? documents : revisions;
-      named[row.name] = { row, fields: row.fields, keys: KEYS(row.fields) };
+      named[row.name] = { row, fields: row.fields, keys: KEYS(row.fields), added: false };
     }
-    const added: Record<string, true> = CREATE(null);
     const returned: R[] = [];
     const match = (
       held: Record<string, unknown>,
@@ -89,12 +105,8 @@ export class Returned {
       name: unknown,
     ): void => {
       const candidate = typeof name === "string" ? named[name] : undefined;
-      if (
-        candidate !== undefined &&
-        added[candidate.row.name] !== true &&
-        Returned.#whole(held, candidate)
-      ) {
-        added[candidate.row.name] = true;
+      if (candidate !== undefined && !candidate.added && Returned.#whole(held, candidate)) {
+        candidate.added = true;
         returned[returned.length] = candidate.row;
       }
     };

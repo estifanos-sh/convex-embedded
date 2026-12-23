@@ -10423,12 +10423,5 @@
     ],
     "owner": "display redesign (T-01a2a0bd-8e42-7582-bbac-fd9ca0b8656e)",
     "cause": "seed 128: a refused keystroke on a page with an earlier savepoint is kept, but online the page never says it was refused. rev:newest reads the savepoint and the newer refusal and returns the refusal, so the savepoint joins the rows the device's run read and did not return, though this page's own answer returned it whole; the digest of that set then never matches the deployment's, whose run returns the savepoint, and its copy answers instead (docs/spec/queries/watches.yaml, Unreturned; docs/spec/mutations/revisions.yaml, Listed, Own; crates/kernel/src/watches/hosted/serve.rs, digest). With revision rows left out of the digest the tape holds; without the savepoint it holds too"
-  },
-  {
-    "side": "scale",
-    "harness": "core walked rows",
-    "gate": "a device's run of a page of stored rows allocates no more a byte of the page at 1,000 rows than twice what it does at 100 (principles.Cost)",
-    "owner": "walk (T-01a291c9-fad6-7731-b26b-fd0bb6953449)",
-    "cause": "Handouts.returned names each handed row in `firsts` and Returned.read marks it in `#read`, two null-prototype records keyed by the same row ids in the same order, so QuickJS lends each new key's shape to both and clones the first record's whole shape at every key: past about 450 rows each row allocates a 9,848-byte shape in a 64 KiB span, and a page of 1,000 rows allocates 44,393,344 engine bytes, 180 a byte, against 31 at 100 (packages/embedded/src/runtime/context/handouts.ts, returned; packages/embedded/src/lib/returned.ts, read)"
   }
 ]
