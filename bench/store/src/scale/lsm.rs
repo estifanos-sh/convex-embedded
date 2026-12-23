@@ -226,6 +226,44 @@ fn stepped(n: u32) -> Result<(u64, u64, u64), Error> {
     ))
 }
 
+/// docs/spec/storage/lifecycle.yaml, Asked: a fold whose seal failed, retried by a step of budget
+/// 1 over one small open block, tries its write again and answers the failure, never a success
+/// with no write tried.
+fn resurfaced() -> Result<bool, Error> {
+    let counts: &'static Counts = Box::leak(Box::default());
+    let shared: Arc<dyn Io> = Arc::new(Counted::new(Arc::new(MemoryIo::new()), counts));
+    let engine = Arc::new(Engine::spooled(shared, "resurfaced", Options::default())?);
+    let mut txn = engine.transaction();
+    txn.write(key(0), vec![1; VALUE]);
+    txn.commit(false)?;
+    let maintenance = engine.maintenance();
+    maintenance.hidden()?;
+    counts.refuse(Some(Class::Segment));
+    let mut failed = false;
+    while let Next::Step { budget } = maintenance.wake(Wake::Idle)? {
+        if maintenance.step(budget).is_err() {
+            failed = true;
+            break;
+        }
+    }
+    let retried = maintenance.step(1).is_err();
+    counts.refuse(None);
+    let pass = failed && retried;
+    println!(
+        "{}",
+        super::gate(
+            "asked",
+            "a step of budget 1 after a failed seal over one small open block answers the failure",
+            "failures",
+            (1, 1),
+            (u64::from(retried), u64::from(retried)),
+            "= 1",
+            pass,
+        )
+    );
+    Ok(pass)
+}
+
 /// Folds one incompressible value larger than the builder's write alone and answers the times
 /// its write buffer grew past what a hold reserved.
 fn lone() -> Result<u64, Error> {
@@ -2140,6 +2178,7 @@ pub fn run() -> ExitCode {
     };
     flat &= closing(40).unwrap_or_else(|error| (eprintln!("scale: {error}"), false).1);
     flat &= reheld(2_000).unwrap_or_else(|error| (eprintln!("scale: {error}"), false).1);
+    flat &= resurfaced().unwrap_or_else(|error| (eprintln!("scale: {error}"), false).1);
     match (walked(20_000), walked(200_000)) {
         (Ok(small), Ok(large)) => {
             let most = 64 + (lsm::STEP / VALUE) as u64;
