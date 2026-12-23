@@ -26,13 +26,14 @@ const answered = async (work: () => Promise<unknown>): Promise<Answered> => {
     await work();
     return { kind: "answered" };
   } catch (error) {
-    // A host's rejection carries its failure as the message, beside N-API's own `code`.
+    // A host's rejection carries its failure as the message.
     const message = String(Reflect.get(Object(error), "message"));
     try {
       const bridged: unknown = Reflect.get(Object(JSON.parse(message)), "code");
       if (typeof bridged === "string") return { kind: "code", code: bridged };
     } catch {}
-    const code: unknown = Reflect.get(Object(error), "code");
+    // An Embedded error's code is its data's, never its own (docs/spec/errors/codes.yaml, Typed).
+    const code: unknown = Reflect.get(Object(Reflect.get(Object(error), "data")), "code");
     if (typeof code === "string") return { kind: "code", code };
     return { kind: "untyped", error: message.slice(0, 300) };
   }
