@@ -8404,6 +8404,503 @@
     "cause": "each call laid while its sign-in was read keeps its entry by durable id, so all three bind at the read after the reopen in place (docs/spec/runtime/kernel.yaml, Gated; docs/spec/storage/end.md, Reopen)"
   },
   {
+    "side": "planted",
+    "class": "written | device # blocks:split: EMBEDDED_UNHELD mutation argument references a hosted spaces id that is not disclosed locally is not held on this device; its state has not been loaded",
+    "steps": [
+      {
+        "op": "split",
+        "at": 0,
+        "block": 1
+      },
+      {
+        "op": "signout",
+        "at": 0
+      },
+      {
+        "op": "reauth",
+        "at": 1
+      },
+      {
+        "op": "split",
+        "at": 1,
+        "block": 2
+      },
+      {
+        "op": "signout",
+        "at": 1
+      }
+    ],
+    "entropy": 7,
+    "owner": "durable-calls (T-01a29381-9a89-7236-a7cd-1d2092d50a42)",
+    "cause": "a call a device made after a reauth binds to the subject its provider named (docs/spec/runtime/kernel.yaml, Gated); that account's signout on the device refuses it EMBEDDED_REJECTED signedOut, kept as a rejected revision (docs/spec/errors/codes.yaml, Rejected), never UNHELD against spaces the device no longer holds"
+  },
+  {
+    "side": "planted",
+    "class": "written | device # blocks:type: EMBEDDED_UNHELD mutation argument references a hosted spaces id that is not disclosed locally is not held on this device; its state has not been loaded",
+    "steps": [
+      {
+        "op": "reauth",
+        "at": 1,
+        "other": true
+      },
+      {
+        "op": "clear",
+        "at": 1,
+        "block": 1
+      },
+      {
+        "op": "signout",
+        "at": 1
+      }
+    ],
+    "entropy": 280,
+    "owner": "durable-calls (T-01a29381-9a89-7236-a7cd-1d2092d50a42)",
+    "cause": "a call made after a reauth to another account binds to the subject that account's provider named (docs/spec/runtime/kernel.yaml, Gated); its signout refuses the call EMBEDDED_REJECTED signedOut, kept as a rejected revision, never UNHELD"
+  },
+  {
+    "side": "planted",
+    "class": "refused | device # blocks:insert returned where docs/spec/runtime/kernel.yaml, Gated refuses it",
+    "steps": [
+      {
+        "op": "tab",
+        "at": 0,
+        "page": 0,
+        "other": true
+      },
+      {
+        "op": "retire",
+        "at": 0
+      },
+      {
+        "op": "quiet"
+      }
+    ],
+    "entropy": 0,
+    "owner": "durable-calls (T-01a29381-9a89-7236-a7cd-1d2092d50a42)",
+    "cause": "a tab of another account closing is no end to its pending call (docs/spec/runtime/kernel.yaml, Gated): the call stays bound to the subject the tab named and never runs as the next live provider's account"
+  },
+  {
+    "side": "planted",
+    "class": "written | device # pages:create: EMBEDDED_UNHELD mutation argument references a hosted spaces id that is not disclosed locally is not held on this device; its state has not been loaded",
+    "steps": [
+      {
+        "op": "signout",
+        "at": 0
+      },
+      {
+        "op": "page",
+        "at": 0
+      },
+      {
+        "op": "signout",
+        "at": 0
+      }
+    ],
+    "entropy": 185,
+    "owner": "durable-calls (T-01a29381-9a89-7236-a7cd-1d2092d50a42)",
+    "cause": "a page made while its device's account was signed out waits for an account its provider names (docs/spec/runtime/kernel.yaml, Gated); the device's next signout refuses it EMBEDDED_REJECTED signedOut, kept as a rejected revision, never UNHELD"
+  },
+  {
+    "side": "planted",
+    "class": "written | device # blocks:type: EMBEDDED_UNHELD mutation argument references a hosted spaces id that is not disclosed locally is not held on this device; its state has not been loaded",
+    "steps": [
+      {
+        "op": "reauth",
+        "at": 0
+      },
+      {
+        "op": "clear",
+        "at": 0,
+        "block": 0
+      },
+      {
+        "op": "signout",
+        "at": 0
+      }
+    ],
+    "entropy": 269,
+    "owner": "durable-calls (T-01a29381-9a89-7236-a7cd-1d2092d50a42)",
+    "cause": "a keystroke made after a reauth binds to the subject its provider named (docs/spec/runtime/kernel.yaml, Gated); that account's signout refuses it EMBEDDED_REJECTED signedOut, kept as a rejected revision, never UNHELD"
+  },
+  {
+    "side": "planted",
+    "class": "written | device # blocks:type: EMBEDDED_REJECTED The account this call was made as signed out on this device before the call ran.",
+    "steps": [
+      {
+        "op": "reauth",
+        "at": 1
+      },
+      {
+        "op": "clear",
+        "at": 1,
+        "block": 1
+      },
+      {
+        "op": "reauth",
+        "at": 1,
+        "other": true
+      }
+    ],
+    "entropy": 8,
+    "owner": "durable-calls (T-01a29381-9a89-7236-a7cd-1d2092d50a42)",
+    "cause": "a token naming another account is no signout (docs/spec/runtime/kernel.yaml, Gated): a call laid while its provider's token was unread is left to the account that provider's next token names, and is never refused signedOut"
+  },
+  {
+    "side": "planted",
+    "class": "called | device # keeps a revision of call # (Some(\"blocks:type\") Some(\"EMBEDDED_REJECTED\")) the deployment refused as None, or keeps it twice",
+    "steps": [
+      {
+        "op": "reauth",
+        "at": 1
+      },
+      {
+        "op": "clear",
+        "at": 1,
+        "block": 1
+      },
+      {
+        "op": "crash",
+        "at": 1
+      },
+      {
+        "op": "quiet"
+      }
+    ],
+    "entropy": 16,
+    "owner": "durable-calls (T-01a29381-9a89-7236-a7cd-1d2092d50a42)",
+    "cause": "a crash is no signout where the partition names an account (docs/spec/runtime/kernel.yaml, Gated): an open binds a laid call naming no account to the account of the partition it was laid in, and never refuses it signedOut"
+  },
+  {
+    "side": "planted",
+    "class": "written | device # comments:react: EMBEDDED_REJECTED The account this call was made as signed out on this device before the call ran.",
+    "steps": [
+      {
+        "op": "comment",
+        "at": 1,
+        "page": 0
+      },
+      {
+        "op": "quiet"
+      },
+      {
+        "op": "empty",
+        "at": 0
+      },
+      {
+        "op": "react",
+        "at": 0,
+        "room": true
+      },
+      {
+        "op": "expire",
+        "at": 0
+      }
+    ],
+    "entropy": 39,
+    "owner": "durable-calls (T-01a29381-9a89-7236-a7cd-1d2092d50a42)",
+    "cause": "a token that expires and is read again is no signout (docs/spec/runtime/kernel.yaml, Gated): the call laid while it was unread waits for the account the provider's next token names"
+  },
+  {
+    "side": "planted",
+    "class": "written | device # pages:create: EMBEDDED_UNHELD mutation argument references a hosted spaces id that is not disclosed locally is not held on this device; its state has not been loaded",
+    "steps": [
+      {
+        "op": "signout",
+        "at": 0
+      },
+      {
+        "op": "page",
+        "at": 0
+      },
+      {
+        "op": "signout",
+        "at": 0
+      }
+    ],
+    "entropy": 68,
+    "owner": "durable-calls (T-01a29381-9a89-7236-a7cd-1d2092d50a42)",
+    "cause": "a page made while its device's account was signed out waits for an account its provider names (docs/spec/runtime/kernel.yaml, Gated); the device's next signout refuses it EMBEDDED_REJECTED signedOut, kept as a rejected revision, never UNHELD"
+  },
+  {
+    "side": "planted",
+    "class": "written | device # blocks:type: EMBEDDED_UNHELD mutation argument references a hosted spaces id that is not disclosed locally is not held on this device; its state has not been loaded",
+    "steps": [
+      {
+        "op": "reauth",
+        "at": 1,
+        "other": true
+      },
+      {
+        "op": "type",
+        "at": 1,
+        "block": 1
+      },
+      {
+        "op": "signout",
+        "at": 1
+      }
+    ],
+    "entropy": 282,
+    "owner": "durable-calls (T-01a29381-9a89-7236-a7cd-1d2092d50a42)",
+    "cause": "a keystroke made after a reauth to another account binds to the subject that account's provider named (docs/spec/runtime/kernel.yaml, Gated); its signout refuses the call EMBEDDED_REJECTED signedOut, kept as a rejected revision, never UNHELD"
+  },
+  {
+    "side": "planted",
+    "class": "twice | the deployment counts # visits to a page of the # made",
+    "steps": [
+      {
+        "op": "signout",
+        "at": 1
+      },
+      {
+        "op": "visit",
+        "at": 1
+      },
+      {
+        "op": "crash",
+        "at": 1
+      },
+      {
+        "op": "reauth",
+        "at": 1,
+        "other": true
+      },
+      {
+        "op": "quiet"
+      }
+    ],
+    "entropy": 68,
+    "owner": "durable-calls (T-01a29381-9a89-7236-a7cd-1d2092d50a42)",
+    "cause": "a visit made between a signout and the next token's read is laid naming no account in the signed-out partition: the crash's open ends it EMBEDDED_REJECTED signedOut and never runs it as the account the next token names, the co-member's here (docs/spec/runtime/kernel.yaml, Gated)"
+  },
+  {
+    "side": "planted",
+    "class": "written | device # blocks:type: EMBEDDED_UNHELD mutation argument references a hosted spaces id that is not disclosed locally is not held on this device; its state has not been loaded",
+    "steps": [
+      {
+        "op": "reauth",
+        "at": 1
+      },
+      {
+        "op": "clear",
+        "at": 1,
+        "block": 0
+      },
+      {
+        "op": "signout",
+        "at": 1
+      }
+    ],
+    "entropy": 74,
+    "owner": "durable-calls (T-01a29381-9a89-7236-a7cd-1d2092d50a42)",
+    "cause": "a keystroke made after a reauth binds to the subject its provider named (docs/spec/runtime/kernel.yaml, Gated); that account's signout refuses it EMBEDDED_REJECTED signedOut, kept as a rejected revision, never UNHELD"
+  },
+  {
+    "side": "planted",
+    "class": "written | device # blocks:insert: EMBEDDED_UNHELD this device holds no account key of this device of audience spaces.#",
+    "steps": [
+      {
+        "op": "tab",
+        "at": 0,
+        "page": 0,
+        "other": true
+      },
+      {
+        "op": "signout",
+        "at": 1
+      }
+    ],
+    "entropy": 3,
+    "owner": "durable-calls (T-01a29381-9a89-7236-a7cd-1d2092d50a42)",
+    "cause": "a block a tab of another account inserts runs as that account, on a device whose store holds none of that account's keys: refused EMBEDDED_UNHELD (docs/spec/fields/sealed.yaml, Unkeyed), as the tab's call may be (docs/spec/runtime/kernel.yaml, Gated)"
+  },
+  {
+    "side": "planted",
+    "class": "written | device # pages:visit: EMBEDDED_REJECTED The account this call was made as signed out on this device before the call ran.",
+    "steps": [
+      {
+        "op": "unslot",
+        "at": 2
+      },
+      {
+        "op": "visit",
+        "at": 2,
+        "page": 0
+      },
+      {
+        "op": "signout",
+        "at": 2
+      }
+    ],
+    "entropy": 39,
+    "owner": "durable-calls (T-01a29381-9a89-7236-a7cd-1d2092d50a42)",
+    "cause": "a visit made after a relaunch, before its token was read, is laid naming no account; the signout's clear ends it before its token named anyone, EMBEDDED_REJECTED signedOut (docs/spec/runtime/kernel.yaml, Gated)"
+  },
+  {
+    "side": "planted",
+    "class": "called | device # keeps a revision of call # (Some(\"comments:react\") Some(\"EMBEDDED_STORE_ENDED\")) the deployment refused as None, or keeps it twice",
+    "steps": [
+      {
+        "op": "react",
+        "at": 0,
+        "room": false
+      },
+      {
+        "op": "withhold",
+        "at": 0
+      },
+      {
+        "op": "relaunch",
+        "at": 0
+      },
+      {
+        "op": "unsync",
+        "at": 0
+      },
+      {
+        "op": "quiet"
+      }
+    ],
+    "entropy": 37,
+    "owner": "durable-calls (T-01a29381-9a89-7236-a7cd-1d2092d50a42)",
+    "cause": "seed 37: a relaunched forwarded reaction a failed sync's end answers EMBEDDED_STORE_ENDED was settled with that answer in the reopened instance, kept as a revision of a refusal the deployment never made; an end keeps the call, which the reopen places again (docs/spec/mutations/online.yaml, Offline; docs/spec/storage/end.md, Sync)"
+  },
+  {
+    "side": "planted",
+    "class": "settled | device # blocks:type never settled once the world is quiet",
+    "steps": [
+      {
+        "op": "reauth",
+        "at": 1,
+        "other": true
+      },
+      {
+        "op": "type",
+        "at": 1,
+        "block": 0
+      },
+      {
+        "op": "serve",
+        "at": 1
+      },
+      {
+        "op": "reauth",
+        "at": 1
+      },
+      {
+        "op": "quiet"
+      }
+    ],
+    "entropy": 179,
+    "owner": "durable-calls (T-01a29381-9a89-7236-a7cd-1d2092d50a42)",
+    "cause": "b409 seed 179: a call laid while its provider awaited a sign-in stayed bound to the account that sign-in's token named once a second sign-in superseded it, so it waited for an account no provider would name again instead of settling as the admission that ended its wait (docs/spec/runtime/kernel.yaml, Gated)"
+  },
+  {
+    "side": "planted",
+    "class": "closed | device #'s keystroke in block block-# went with its app's close: the deployment holds Some(\"\") and its view's rev:newest shows None",
+    "steps": [
+      {
+        "op": "reauth",
+        "at": 1,
+        "other": true
+      },
+      {
+        "op": "type",
+        "at": 1,
+        "block": 1
+      },
+      {
+        "op": "crash",
+        "at": 1
+      },
+      {
+        "op": "corrupt",
+        "at": 1
+      },
+      {
+        "op": "quiet"
+      },
+      {
+        "op": "reauth",
+        "at": 1
+      },
+      {
+        "op": "quiet"
+      }
+    ],
+    "entropy": 7,
+    "owner": "durable-calls (T-01a29381-9a89-7236-a7cd-1d2092d50a42)",
+    "cause": "the keystroke row [121] leaves waiting runs once its device signs back in to its own account, where the corrupt end left it locked, and is refused EMBEDDED_UNHELD with no caller, so its device keeps it as a revision of its call in its Not saved list (docs/spec/mutations/revisions.yaml, Called; docs/spec/fields/sealed.yaml, Unkeyed)"
+  },
+  {
+    "side": "planted",
+    "class": "refused | device # pages:visit returned where docs/spec/runtime/kernel.yaml, Gated refuses it",
+    "steps": [
+      {
+        "op": "reauth",
+        "at": 0,
+        "refused": true
+      },
+      {
+        "op": "visit",
+        "at": 0,
+        "page": 0
+      },
+      {
+        "op": "serve",
+        "at": 0
+      },
+      {
+        "op": "serve",
+        "at": 0
+      },
+      {
+        "op": "reauth",
+        "at": 0
+      },
+      {
+        "op": "quiet"
+      }
+    ],
+    "entropy": 0,
+    "owner": "durable-calls (T-01a29381-9a89-7236-a7cd-1d2092d50a42)",
+    "cause": "a visit made while its device's sign-in read is pending is laid naming no account; its provider answers that read with no token, forced or not, and the deployment's identity read admits the device signed out: the call ends signedOut before that admission opens its gate, never running signed out (docs/spec/runtime/kernel.yaml, Gated; planted: Identity::admit opening the gate with the call still laid)"
+  },
+  {
+    "side": "planted",
+    "class": "refused | device # comments:react returned where docs/spec/runtime/kernel.yaml, Gated refuses it",
+    "steps": [
+      {
+        "op": "reauth",
+        "at": 0,
+        "refused": true
+      },
+      {
+        "op": "react",
+        "at": 0,
+        "room": false
+      },
+      {
+        "op": "serve",
+        "at": 0
+      },
+      {
+        "op": "serve",
+        "at": 0
+      },
+      {
+        "op": "reauth",
+        "at": 0
+      },
+      {
+        "op": "quiet"
+      }
+    ],
+    "entropy": 0,
+    "owner": "durable-calls (T-01a29381-9a89-7236-a7cd-1d2092d50a42)",
+    "cause": "a reaction made while its device's sign-in read is pending is laid naming no account; its provider answers that read with no token, forced or not, and the deployment's identity read admits the device signed out: the call ends signedOut before that admission opens its gate, never running signed out (docs/spec/runtime/kernel.yaml, Gated; planted: Identity::admit opening the gate with the call still laid)"
+  },
+  {
     "side": "scale",
     "harness": "core forwarded holder",
     "gate": "a member whose device was handed a text field's document types their own mark into their own paragraph of the text they were shown, their call forwarded after another member's mark landed there: the deployment compiles the forwarded call from the view its capability names and keeps both marks (fields/disclosure.yaml, Capability; sync/push.yaml, Forward; principles.yaml, Lost)",
