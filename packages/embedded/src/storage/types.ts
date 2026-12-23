@@ -18,6 +18,7 @@ import type {
   WatchEdit,
 } from "./call";
 import type { Transition } from "../lib/transition";
+import type { Signed } from "../../../../docs/spec/runtime/client.yaml";
 import type {
   Fan,
   Publish,
@@ -412,6 +413,8 @@ export interface Grant {
 /** {@link Providers} */
 export interface AuthSource {
   token(forceRefreshToken: boolean): Promise<string | null>;
+  /** {@link Signed} */
+  take(token: string | null): void;
   change(authenticated: boolean): void;
 }
 

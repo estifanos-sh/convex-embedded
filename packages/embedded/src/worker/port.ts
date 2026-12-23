@@ -1013,6 +1013,7 @@ export abstract class PortRunner<L extends TypedLink<L> = Link> implements Embed
       .then(async () => (await source?.token(forceRefreshToken)) ?? null)
       .then(
         (token) => {
+          source?.take(token);
           if (source === this.installed?.source) this.tokened(token);
           answer({ authRequestId, op: "auth", token });
         },

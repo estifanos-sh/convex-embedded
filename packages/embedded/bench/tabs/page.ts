@@ -150,6 +150,11 @@ export class Typist {
       );
   }
 
+  /** The subject `getAuth` answers, `undefined` while it answers none. */
+  named(): unknown {
+    return this.client.getAuth()?.decoded.sub;
+  }
+
   /** Pays `vault` a sealed pay whose owner is `owner`: how the call ended. */
   async pay(vault: string, owner: string): Promise<string> {
     return await this.client

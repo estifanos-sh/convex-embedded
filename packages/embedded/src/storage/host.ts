@@ -283,7 +283,11 @@ export class Host {
 
   /** {@link Sourced} */
   async auth(forceRefreshToken: boolean, provider: number): Promise<string | null> {
-    return (await this.sources.get(provider)?.token(forceRefreshToken)) ?? null;
+    const source = this.sources.get(provider);
+    if (source === undefined) return null;
+    const token = await source.token(forceRefreshToken);
+    source.take(token);
+    return token;
   }
 
   connect(socket: number, url: string, convexClientHeader: string): Promise<void> {

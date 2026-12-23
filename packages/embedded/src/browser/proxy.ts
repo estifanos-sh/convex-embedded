@@ -447,7 +447,10 @@ export class WorkerRunner extends PortRunner<Link> {
       const token = await source.token(forceRefreshToken);
       const named = token === null ? undefined : Stage.bearer(token);
       if (token === null || named === undefined || !Stage.same(named, stamp))
-        throw new EmbeddedError("EMBEDDED_RUNTIME", "A carried call's account is signed out.");
+        throw new EmbeddedError(
+          "EMBEDDED_RUNTIME",
+          "The token names another account than the carried call's, or none.",
+        );
       return token;
     };
     let first: string | undefined;
@@ -463,7 +466,7 @@ export class WorkerRunner extends PortRunner<Link> {
         ? vouch(forceRefreshToken)
         : Promise.resolve(read);
     };
-    return { source: { token, change: () => undefined } };
+    return { source: { token, take: () => undefined, change: () => undefined } };
   }
 
   private remote(identity: RuntimeIdentity): RemoteInit | undefined {

@@ -148,6 +148,12 @@ export class CarriedCheck {
           !stamped,
           stamped ? "a stamp names the other account" : "no stamp names the other account",
         );
+        const named = await device.page.evaluate(() => globalThis.typist.named());
+        gate(
+          "page's getAuth keeps its own account when that read names another",
+          named === ada.subject,
+          named === bob.subject ? "names the other account" : `names ${String(named)}`,
+        );
         released = true;
         await device.sign();
         await pause(SETTLE);

@@ -349,6 +349,7 @@ export class Leader {
           this.tokens.set(authRequestId, { reject, resolve, runner });
           runner.post({ authRequestId, forceRefreshToken, op: "auth" });
         }),
+      take: () => undefined,
       change: (authenticated) => runner.post({ authenticated, op: "identity" }),
     };
   }

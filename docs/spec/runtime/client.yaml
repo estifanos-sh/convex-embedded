@@ -56,10 +56,11 @@ Signed:
     handed the source set before it, so a new store has been told none. A token answer reaches the
     provider that asked, from the source set now: a request the core made of a replaced source is
     answered from the new one, each request once by its id. A report the core made before it took
-    a source belongs to the one it replaced and is dropped. `getAuth` answers the token the provider
-    last returned and its claims read without verifying it, as Convex's, `undefined` until the core
-    fetched one for the provider set now and after `clearAuth`, a provider that returned none or a
-    token the deployment refused. Each identity has its own partition, so switching users leaves
+    a source belongs to the one it replaced and is dropped. `getAuth` answers the token the core
+    last read from the provider and its claims read without verifying it, as Convex's, `undefined`
+    until the core read one of the provider set now and after `clearAuth`, a provider that returned
+    none or a token the deployment refused; a read made for an ended page's calls
+    (runtime/tabs.yaml, Carried) is no read of the page's core. Each identity has its own partition, so switching users leaves
     the other's rows and unsent writes in place.
   from:
     [sync/auth/partitions.Clear, runtime/tabs.Tokens, principles.Convex, principles.Authorization]

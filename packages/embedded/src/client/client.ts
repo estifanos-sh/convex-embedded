@@ -995,10 +995,9 @@ export class EmbeddedClient implements QuerySource {
       fetchToken === undefined
         ? undefined
         : {
-            token: async (forceRefreshToken) => {
-              const token = (await fetchToken({ forceRefreshToken })) ?? null;
+            token: async (forceRefreshToken) => (await fetchToken({ forceRefreshToken })) ?? null,
+            take: (token) => {
               if (this.installed?.source === source) this.held = token ?? undefined;
-              return token;
             },
             change: (authenticated) => {
               if (!authenticated && this.installed?.source === source) this.held = undefined;
