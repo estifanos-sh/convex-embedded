@@ -89,4 +89,84 @@ theorem caught (h : Reach .undisclosed w) (q : Quiet w) : w.base = w.head := by
   · simp_all
   · omega
 
+/-!
+## The last discloser, located without names
+
+`caught` keeps a follow while its page discloses the row. The driver releases a follow that wants
+no version only where `undisclosed` answers true, and `undisclosed` finds the row's pages through
+its field names alone, answering false for a row with none; a name that leaves queues nothing
+(`unfile`). That is `named` here. The shortcut that unfollowed a row once its names were empty
+came with adoption and left with its revert. Here the row counts its disclosing pages apart from
+its names. A page answering the row follows it; `disclosed` releases a follow once no page
+discloses its row, whatever its names; `named` releases one only where a name still locates it.
+`kept` and `let_go` are the two directions under `disclosed`: a follow is never released while a
+page discloses its row, and at quiet one no page discloses is released, its release enabled
+whatever its names (`releases`). `stuck` is the hole under `named`: a follow whose last name left
+outlives its last page's drop, as the bench's `core unnamed follows` counts on the driver. The model holds one row; which pages disclose it, and an offline or
+reopened device, it leaves out.
+-/
+
+structure Row where
+  disclosers : Nat
+  names : Nat
+  following : Bool
+  deriving DecidableEq, Repr
+
+inductive Locate where
+  | disclosed
+  | named
+  deriving DecidableEq, Repr
+
+def Row.start : Row := ⟨0, 0, false⟩
+
+/-- The driver can release the row's follow under rule `l`. -/
+def Row.releasable (l : Locate) (w : Row) : Prop :=
+  w.following = true ∧ w.disclosers = 0 ∧ (l = .disclosed ∨ 0 < w.names)
+
+inductive Moved (l : Locate) : Row → Row → Prop where
+  | disclose : Moved l w { w with disclosers := w.disclosers + 1, following := true }
+  | drop (h : 0 < w.disclosers) : Moved l w { w with disclosers := w.disclosers - 1 }
+  | want : Moved l w { w with names := w.names + 1 }
+  | leave (h : 0 < w.names) : Moved l w { w with names := w.names - 1 }
+  | release (h : w.releasable l) : Moved l w { w with following := false }
+
+inductive Reached (l : Locate) : Row → Prop where
+  | start : Reached l Row.start
+  | step : Reached l w → Moved l w w' → Reached l w'
+
+/-- The driver has nothing left to do for the row. -/
+def Row.Quiet (l : Locate) (w : Row) : Prop := ¬ w.releasable l
+
+/-- Under either rule a follow is never released while a page discloses its row. -/
+theorem kept (h : Reached l w) (hd : 0 < w.disclosers) : w.following = true := by
+  induction h with
+  | start => simp [Row.start] at hd
+  | step _ s ih =>
+    cases s with
+    | disclose => rfl
+    | drop h => exact ih (by simp at hd; omega)
+    | want => exact ih hd
+    | leave h => exact ih hd
+    | release h => simp [Row.releasable] at h; simp at hd; omega
+
+/-- Under `disclosed` a quiet row no page discloses holds no follow. -/
+theorem let_go (q : Row.Quiet .disclosed w) (hd : w.disclosers = 0) : w.following = false := by
+  cases hf : w.following
+  · rfl
+  · exact absurd ⟨hf, hd, .inl rfl⟩ q
+
+/-- Under `disclosed` a follow no page discloses can always be released, whatever its names. -/
+theorem releases (hf : w.following = true) (hd : w.disclosers = 0) :
+    ∃ w', Moved .disclosed w w' ∧ w'.following = false :=
+  ⟨_, .release ⟨hf, hd, .inl rfl⟩, rfl⟩
+
+/-- Under `named` a follow outlives its last discloser once its last name left. -/
+theorem stuck :
+    ∃ w, Reached .named w ∧ Row.Quiet .named w ∧ w.disclosers = 0 ∧ w.following = true := by
+  have h1 : Reached .named ⟨1, 0, true⟩ := .step .start .disclose
+  have h2 : Reached .named ⟨1, 1, true⟩ := .step h1 .want
+  have h3 : Reached .named ⟨1, 0, true⟩ := .step h2 (.leave (by decide))
+  have h4 : Reached .named ⟨0, 0, true⟩ := .step h3 (.drop (by decide))
+  exact ⟨_, h4, by simp [Row.Quiet, Row.releasable], rfl, rfl⟩
+
 end Embedded.Released
