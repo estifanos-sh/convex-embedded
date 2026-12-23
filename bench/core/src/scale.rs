@@ -214,6 +214,7 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
         Some("devices") => paired::devices::run(&args[1..]),
         Some("reserved") => paired::reserved::run(&args[1..]),
         Some("known") => paired::known::run(&args[1..]),
+        Some("kept") => paired::kept::run(&args[1..]),
         Some("created") => paired::created::run(&args[1..]),
         Some("outboxed") => paired::outboxed::run(&args[1..]),
         Some("followed") => paired::followed::run(&args[1..]),

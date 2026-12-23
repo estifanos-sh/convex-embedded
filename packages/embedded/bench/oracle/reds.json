@@ -10390,5 +10390,12 @@
     "seeds": [128],
     "owner": "display redesign (T-01a2a0bd-8e42-7582-bbac-fd9ca0b8656e)",
     "cause": "seed 128: a refused keystroke on a page with an earlier savepoint is kept, but online the page never says it was refused. rev:newest reads the savepoint and the newer refusal and returns the refusal, so the savepoint joins the rows the device's run read and did not return, though this page's own answer returned it whole; the digest of that set then never matches the deployment's, whose run returns the savepoint, and its copy answers instead (docs/spec/queries/watches.yaml, Unreturned; docs/spec/mutations/revisions.yaml, Listed, Own; crates/kernel/src/watches/hosted/serve.rs, digest). With revision rows left out of the digest the tape holds; without the savepoint it holds too"
+  },
+  {
+    "side": "scale",
+    "harness": "core kept frames",
+    "gate": "kept: the frame bodies a device keeps once its creates settled",
+    "owner": "spaces-cold (T-01a29998-b77a-7530-a9e1-783a41e62e75)",
+    "cause": "a room frame is let go only once every write in it settles (storage/src/store/room/order.rs prune), and a write settles only on landing marks that come with a page holding its row, or the author's Applied release at rows a held page names: pages:create's meta row is held by no page, so each create's frame stays bodied on its author's device, 21 after 20 creates and 201 after 200 (docs/spec/sync/peers.yaml, Released, Frame; principles.Cost)"
   }
 ]
