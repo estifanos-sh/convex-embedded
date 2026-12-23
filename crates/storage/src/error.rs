@@ -37,6 +37,9 @@ pub enum StorageError {
     /// docs/spec/errors/codes.yaml, Unheld
     Unheld(String),
 
+    /// docs/spec/fields/base.yaml, Restart
+    Rewound(String),
+
     /// docs/spec/errors/codes.yaml, Argument
     InvalidArgument(String),
 
@@ -107,6 +110,10 @@ impl fmt::Display for StorageError {
                 f,
                 "{what} is not held on this device; its state has not been loaded"
             ),
+            Self::Rewound(what) => write!(
+                f,
+                "{what} was written from a state this device no longer holds, past which another writer's change landed"
+            ),
             Self::InvalidArgument(what) => write!(f, "invalid argument: {what}"),
             Self::Inadmissible(refusal, words) => {
                 write!(f, "admission refused {}: {words}", refusal.code())
@@ -149,6 +156,7 @@ impl StorageError {
             // docs/spec/storage/migration.md, Failure
             Self::Rejected(_) => "EMBEDDED_DEFINITION",
             Self::Unheld(_) => "EMBEDDED_UNHELD",
+            Self::Rewound(_) => "EMBEDDED_REJECTED",
             Self::Outbox(_) => "EMBEDDED_STORE_INCOMPATIBLE",
             Self::Ended
             | Self::IncompatibleStore(_)
@@ -291,6 +299,7 @@ impl StorageError {
             | Self::Unsatisfiable(_)
             | Self::Rejected(_)
             | Self::Unheld(_)
+            | Self::Rewound(_)
             | Self::InvalidArgument(_)
             | Self::Convex(_)
             | Self::Inadmissible(..)

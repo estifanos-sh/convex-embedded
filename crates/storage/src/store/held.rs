@@ -348,6 +348,15 @@ impl Holds {
             .map_or_default(|(_, sequence)| *sequence)
     }
 
+    /// docs/spec/fields/base.yaml, Restart
+    #[must_use]
+    pub fn rewound(&self, name: &str, handed: Option<u64>) -> bool {
+        self.fields
+            .get(name)
+            .zip(handed)
+            .is_some_and(|(field, handed)| handed < field.opened())
+    }
+
     /// docs/spec/fields/base.yaml, Landed
     #[must_use]
     pub fn based(&self, name: &str, handed: Option<u64>) -> Option<(u64, Option<u64>)> {
@@ -702,6 +711,9 @@ impl Txn<'_> {
             let argument = argument(args, declared, &value);
             let Some((version, at)) = holds.based(&name, argument.and(handed)) else {
                 holds.unwrite(&written)?;
+                if holds.rewound(&name, argument.and(handed)) {
+                    return Err(rewound(&table, &document_id, &field));
+                }
                 return Err(super::fields::pending(&table, &document_id, &field));
             };
             let Some(held) = holds.fields.get_mut(&name) else {
@@ -1789,4 +1801,12 @@ const fn refusing(refusal: &StorageError) -> Rejection {
         }
         _ => Rejection::Rejected,
     }
+}
+
+/// docs/spec/fields/base.yaml, Restart
+#[cold]
+#[optimize(size)]
+#[inline(never)]
+fn rewound(table: &str, row: &str, field: &str) -> StorageError {
+    StorageError::Rewound(format!("{table}.{field} of {row}"))
 }

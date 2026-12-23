@@ -6623,11 +6623,7 @@
       }
     ],
     "entropy": 8,
-    "seeds": [
-      8,
-      39,
-      283
-    ],
+    "seeds": [8, 39, 283],
     "owner": "oracle (T-01a29208-74ac)",
     "cause": "a page created after a reset in a space made before it is refused NOT_FOUND for that space (docs/spec/sync/reset.md); drawn by the reset tail, not yet traced, and tested with the blocks:insert row for one cause"
   },
@@ -6649,12 +6645,7 @@
       }
     ],
     "entropy": 12,
-    "seeds": [
-      12,
-      51,
-      195,
-      222
-    ],
+    "seeds": [12, 51, 195, 222],
     "owner": "oracle (T-01a29208-74ac)",
     "cause": "a block inserted after a reset in a space made before it is refused NOT_FOUND for that space (docs/spec/sync/reset.md); drawn by the reset tail, not yet traced, and tested with the pages:create row for one cause"
   },
@@ -6681,9 +6672,7 @@
       }
     ],
     "entropy": 163,
-    "seeds": [
-      163
-    ],
+    "seeds": [163],
     "owner": "kept-roots (T-01a29381-9a89-7236-a7cd-1d2092d50a42)",
     "cause": "seed 163: a corrupt end empties the keyring store that held the root the space's run signed, so the outbox replays the space's insert with no root, the deployment files it unrooted, and the invite waits on a log no act can root (docs/spec/sync/keys.yaml, Borne; the fix is Rode round 4, rift/rode-model-4, lean/Embedded/Rode.lean, Kept.later_unrooted)"
   },
@@ -6758,9 +6747,7 @@
       }
     ],
     "entropy": 163,
-    "seeds": [
-      163
-    ],
+    "seeds": [163],
     "owner": "kept-roots (T-01a29381-9a89-7236-a7cd-1d2092d50a42)",
     "cause": "seed 163 with a sealed space: a corrupt end empties the keyring store that held the root, first Key and sender record the space's run signed, so the replay files the space unrooted and the invite never settles (docs/spec/sync/keys.yaml, Borne; the fix is Rode round 4, rift/rode-model-4, lean/Embedded/Rode.lean, Kept.later_unrooted)"
   },
@@ -6802,9 +6789,7 @@
       }
     ],
     "entropy": 226,
-    "seeds": [
-      226
-    ],
+    "seeds": [226],
     "owner": "sealing (T-01a29208-8234-7692-980d-dcae0bac257d)",
     "cause": "an unslot leaves device 1's borne keyless root unsent, its append in flight when the reset ends the session; the emptying reopen keeps no proposal of it, so no later driver sends the root and the page it roots never shows (docs/spec/sync/keys.yaml, Borne; docs/spec/storage/outbox.md, Kept)"
   },
@@ -9129,9 +9114,7 @@
       }
     ],
     "entropy": 2,
-    "seeds": [
-      2
-    ],
+    "seeds": [2],
     "owner": "durable (T-01a29381-9a89-7236-a7cd-1d2092d50a42), sealing (T-01a29208-8234-7692-980d-dcae0bac257d): format 26",
     "cause": "the private space's keyring root is a borne append (_embedded/keyrings:append carried by spaces:create) its device's held keys sent and the reset's session end answered unanswered; retype and visit keep spaces:create unsent behind them, and after the emptying reopen the outbox replays it with empty seals, since production writes Seals::default() (crates/kernel/src/handlers/state.rs, pushed; crates/kernel/src/hosted.rs) and no driver reads them, so no driver is handed the root again and the space's keyring is never filed (docs/spec/storage/outbox.md, Seals; docs/spec/sync/keys.yaml, Borne)"
   },
@@ -9212,13 +9195,6 @@
     "gate": "a page's first follow answers every row of a page whose every title was written, in bounded steps of one crossing each whose work a row stays within 2x from 300 to 1000 rows (sync/driver.yaml, Follow)",
     "owner": "oracle (T-01a29263-1ba9-7060-acde-0fc6fe676af3)",
     "cause": "a whole page's first follow ran 0 follow runs and 0 crossings at 300 and at 1,000 rows, though all 300 and 1,000 rows are followed; the per-write and retitle parts hold"
-  },
-  {
-    "side": "scale",
-    "harness": "core reopened writer",
-    "gate": "a member whose page was handed a landing before another member's mark landed on their device types their own mark into the text that page shows after their core reopens: the deployment keeps both marks (fields/base.yaml, Restart; principles.yaml, Lost)",
-    "owner": "oracle (T-01a29263-1ba9)",
-    "cause": "after the reopen the field is read in at its last landing, so a landing the page was handed before it names no version the store holds and the declared write is refused unheld (crates/storage/src/store/held.rs, version; docs/spec/fields/base.yaml, Restart); the deployment runs it at head through the hosted write, which diffs the whole text against a head holding the other member's mark and deletes it. Core stayed writer, the same steps without the reopen, keeps both marks"
   },
   {
     "side": "scale",
@@ -9358,12 +9334,5 @@
     "entropy": 256,
     "owner": "one-resume (T-01a2a072-e83a-7381-a4bb-24e29e709768)",
     "cause": "a row whose own edit settled kept its page placement only while the driver had names for its fields (87b7994c, reverted), so a held page's row was unfollowed and the next edit of it refused; a row a held page lists keeps it (docs/spec/sync/driver.yaml, Follow)"
-  },
-  {
-    "side": "scale",
-    "harness": "core reopened mixed writer",
-    "gate": "a member types their own mark offline while another member's lands, both land on their device in one landing once back, their core reopens, and they type again from the landing their page held before: their device does not run the keystroke, for that landing carried another writer's record, and the deployment keeps every mark (fields/base.yaml, Restart; principles.yaml, Lost)",
-    "owner": "oracle (T-01a29263-1ba9)",
-    "cause": "the keystroke is refused unheld, as the landing passed it carried the other member's record, and forwarded; the deployment runs it at head through the hosted write, which diffs the whole text against a head holding the other member's mark and deletes it, as core reopened writer does"
   }
 ]

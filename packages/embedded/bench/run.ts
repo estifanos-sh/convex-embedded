@@ -562,6 +562,18 @@ const rowsOf = (venue: Venue): readonly Row[] => {
       "costs",
     ],
     [
+      "core reopened offline writer",
+      core,
+      ["scale", "spaced", "reoffline", pack, socket, dir("reoffline")],
+      "costs",
+    ],
+    [
+      "core reopened alone writer",
+      core,
+      ["scale", "spaced", "alone", pack, socket, dir("alone")],
+      "costs",
+    ],
+    [
       "core reopened own writer",
       core,
       ["scale", "spaced", "own", pack, socket, dir("own")],
@@ -571,6 +583,18 @@ const rowsOf = (venue: Venue): readonly Row[] => {
       "core reopened mixed writer",
       core,
       ["scale", "spaced", "mixed", pack, socket, dir("mixed")],
+      "costs",
+    ],
+    [
+      "core reopened parked writer",
+      core,
+      ["scale", "spaced", "parked", pack, socket, dir("parked")],
+      "costs",
+    ],
+    [
+      "core reopened newer writer",
+      core,
+      ["scale", "spaced", "newer", pack, socket, dir("newer")],
       "costs",
     ],
     [

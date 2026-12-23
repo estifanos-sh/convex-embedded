@@ -110,11 +110,14 @@ Restart:
     its last landing that carried another writer's record, beside the device's own or not, for a
     landing of the device's own records alone moves nothing its client was not shown, and a token
     before the one it held when the field was read in names a state the device no longer holds: a
-    declared write from it is refused `EMBEDDED_UNHELD` (errors/codes.yaml, Unheld), as a trailing
-    head's is (Trailed), so
-    the deployment runs the call, and with no deployment its client writes again from a fresh read;
-    diffed at the sequence the field reopened at, a set's, map's or list's write would take out what
-    the landings past that token added, a lost update. A version is
+    declared write from it is refused `EMBEDDED_REJECTED`, online or not, as any refusal of its own
+    run is, a parked call no caller is left to hear keeping its `rejected` revision
+    (mutations/revisions.yaml, Called), and its client writes again from the landing it is handed
+    with the state it then shows; diffed at the sequence the field reopened
+    at, or forwarded to the deployment, which diffs it at its head, a set's, map's or list's write
+    would take out what the landings past that token added, a lost update. This refusal stands
+    until a forwarded call carries the base it was written from (sync/push.yaml, Forward), which
+    replaces it. A version is
     read from a token, or from the field in the transaction that uses it, and no caller keeps one
     across a reopen. One fact of a held field's view survives it too: while the view waits filed
     unrendered, the sequence its document shows, kept beside the field's state in an entry of its

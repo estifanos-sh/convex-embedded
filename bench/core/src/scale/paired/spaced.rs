@@ -52,11 +52,19 @@ const HOLDER_RED: &str = "a member whose device was handed a text field's docume
 /// The projection part's verdict text.
 const PROJECTION_RED: &str = "a member shown a text only through a query that returns its value, not its document, writes it whole: the deployment's text is the plain twin's, the later write alone (fields/merge.yaml, Turn; principles.yaml, Convex)";
 /// The reopened part's verdict text.
-const REOPENED_RED: &str = "a member whose page was handed a landing before another member's mark landed on their device types their own mark into the text that page shows after their core reopens: the deployment keeps both marks (fields/base.yaml, Restart; principles.yaml, Lost)";
+const REOPENED_RED: &str = "a member whose page was handed a landing before another member's mark landed on their device types their own mark into the text that page shows after their core reopens: the keystroke is refused EMBEDDED_REJECTED to the caller, who hears it, the next, typed into the text the page then shows, lands, and the deployment keeps every mark (fields/base.yaml, Restart; principles.yaml, Lost)";
+/// The reoffline part's verdict text.
+const REOFFLINE_RED: &str = "the reopened part with the member's core reopened offline: the keystroke is refused EMBEDDED_REJECTED, the next lands offline, and once back the deployment keeps every mark (fields/base.yaml, Restart; principles.yaml, Lost)";
+/// The alone part's verdict text.
+const ALONE_RED: &str = "a member types their own mark from the landing their page was handed after their core reopens with no landing past it: the keystroke lands and keeps every mark (fields/base.yaml, Restart)";
 /// The own part's verdict text.
-const OWN_RED: &str = "a member's own mark lands from the landing their page was handed, their core reopens, and they type again from that landing: their device runs the keystroke, for no landing of another writer's record passed it, and the deployment keeps every mark (fields/base.yaml, Restart)";
+const OWN_RED: &str = "a member's own mark lands from the landing their page was handed, their core reopens, and they type again from that landing: the keystroke lands and keeps every mark (fields/base.yaml, Restart)";
+/// The parked part's verdict text.
+const PARKED_RED: &str = "a page attached to a member's reopened core types their mark from a landing before another member's, its call parked until the core can run it, and its worker goes first: the call is refused EMBEDDED_REJECTED with no caller left and the device keeps exactly one rejected revision of it, which its live watch of the revisions shows (fields/base.yaml, Restart; mutations/revisions.yaml, Called; principles.yaml, Lost)";
 /// The mixed part's verdict text.
-const MIXED_RED: &str = "a member types their own mark offline while another member's lands, both land on their device in one landing once back, their core reopens, and they type again from the landing their page held before: their device does not run the keystroke, for that landing carried another writer's record, and the deployment keeps every mark (fields/base.yaml, Restart; principles.yaml, Lost)";
+const MIXED_RED: &str = "a member types their own mark offline while another member's lands, both land on their device together once back, their core reopens, and they type again from the landing their page held before: the keystroke is refused EMBEDDED_REJECTED, the next lands, and the deployment keeps every mark (fields/base.yaml, Restart; principles.yaml, Lost)";
+/// The newer part's verdict text.
+const NEWER_RED: &str = "a member types their own mark after their core reopens, from the landing their page was handed with another member's mark: the keystroke lands and keeps every mark (fields/base.yaml, Restart)";
 /// The stayed part's verdict text.
 const STAYED_RED: &str = "a member whose page was handed a landing before another member's mark landed on their device types their own mark into the text that page shows, their core open throughout: the deployment keeps both marks (fields/base.yaml, Landed; principles.yaml, Lost)";
 /// The seeded part's verdict text.
@@ -911,20 +919,26 @@ fn judged(
 enum Kept {
     /// Bob's mark lands on her device and her core reopens.
     Reopened,
+    /// Bob's mark lands on her device and her core reopens offline; she comes back once she typed.
+    Offline,
     /// Bob's mark lands on her device; her core stays open.
     Stayed,
+    /// Her core reopens with no landing past hers.
+    Alone,
     /// Her own mark lands, from that landing, and her core reopens.
     Own,
     /// She types her mark offline while Bob's lands, so her own record and his land on her device
     /// together once she is back, and her core reopens.
     Mixed,
+    /// Bob's mark lands, her core reopens, and her page is handed the landing with it.
+    Newer,
 }
 
 impl Kept {
-    /// Whether her keystroke from the landing she was handed names a state her reopened store no
-    /// longer holds, so her device does not run it (fields/base.yaml, Restart).
+    /// Whether her keystroke from the landing she was handed is refused as written from a state
+    /// her reopened store no longer holds (fields/base.yaml, Restart).
     const fn refused(self) -> bool {
-        matches!(self, Self::Reopened | Self::Mixed)
+        matches!(self, Self::Reopened | Self::Offline | Self::Mixed)
     }
 }
 
@@ -932,12 +946,24 @@ fn reopened(pack: &str, program: &str, dir: &Path) -> Result<Vec<String>, String
     restarted(pack, program, dir, Kept::Reopened)
 }
 
+fn reoffline(pack: &str, program: &str, dir: &Path) -> Result<Vec<String>, String> {
+    restarted(pack, program, dir, Kept::Offline)
+}
+
 fn stayed(pack: &str, program: &str, dir: &Path) -> Result<Vec<String>, String> {
     restarted(pack, program, dir, Kept::Stayed)
 }
 
+fn alone(pack: &str, program: &str, dir: &Path) -> Result<Vec<String>, String> {
+    restarted(pack, program, dir, Kept::Alone)
+}
+
 fn own(pack: &str, program: &str, dir: &Path) -> Result<Vec<String>, String> {
     restarted(pack, program, dir, Kept::Own)
+}
+
+fn newer(pack: &str, program: &str, dir: &Path) -> Result<Vec<String>, String> {
+    restarted(pack, program, dir, Kept::Newer)
 }
 
 fn mixed(pack: &str, program: &str, dir: &Path) -> Result<Vec<String>, String> {
@@ -962,12 +988,30 @@ fn read_text(world: &mut World, at: usize, note: &Value) -> Result<(), String> {
     }])
 }
 
+/// The codes of the `rejected` revisions of `notes:retitle` device `at` keeps.
+fn rejected(world: &mut World, at: usize) -> Result<Vec<String>, String> {
+    let called = world.call(at, CallKind::Query, "vaults:called", &object(&[]))?;
+    Ok(called
+        .get("page")
+        .and_then(Value::as_array)
+        .map_or_else(Vec::new, |page| {
+            page.iter()
+                .filter(|revision| {
+                    revision.get("path").and_then(Value::as_str) == Some("notes:retitle")
+                })
+                .filter_map(|revision| revision.get("code").and_then(Value::as_str))
+                .map(str::to_owned)
+                .collect()
+        }))
+}
+
 /// Alice and Bob hold a note's text and land their first marks. Alice's page keeps the landing it
 /// was handed then, as a page keeps the last it was handed across a tab's failover; what `kept`
 /// names happens, and she types her mark from the landing her page holds (fields/base.yaml,
-/// Restart): her device runs it unless that landing names a state her reopened store no longer
-/// holds, a landing of another writer's record having passed it. The faults, none when her device
-/// runs exactly the keystrokes it holds the state of and the deployment keeps every mark.
+/// Restart). Where that landing names a state her reopened store no longer holds, the keystroke is
+/// refused `EMBEDDED_REJECTED` to her, who hears it, so no revision keeps it, and her next keystroke, typed into
+/// the text her page now shows from the landing it was handed with it, lands. The faults, none when
+/// the deployment keeps every mark that landed.
 #[expect(
     clippy::too_many_lines,
     reason = "one scenario: its marks, its reopen, its refusal and its recovery"
@@ -1012,6 +1056,7 @@ fn restarted(pack: &str, program: &str, dir: &Path, kept: Kept) -> Result<Vec<St
     let mut marks = vec!["[w0r0]", "[w1r0]"];
     let mut base = shown.clone();
     match kept {
+        Kept::Alone => {}
         Kept::Own => {
             let hers = marked(&shown, 0, 1).ok_or("the text has no paragraph to mark")?;
             outcomes.push(retitled(&mut world, 0, &retitle(hers), handed)?);
@@ -1039,7 +1084,7 @@ fn restarted(pack: &str, program: &str, dir: &Path, kept: Kept) -> Result<Vec<St
             base = hers;
             marks.extend(["[w0r1]", "[w1r1]"]);
         }
-        Kept::Reopened | Kept::Stayed => {
+        Kept::Reopened | Kept::Offline | Kept::Stayed | Kept::Newer => {
             let his = marked(&shown, 1, 1).ok_or("the text has no paragraph to mark")?;
             let landed = world.peers.get(1).ok_or("no bob")?.driven.landed;
             outcomes.push(retitled(&mut world, 1, &retitle(his), landed)?);
@@ -1061,7 +1106,11 @@ fn restarted(pack: &str, program: &str, dir: &Path, kept: Kept) -> Result<Vec<St
     }
     match kept {
         Kept::Stayed => {}
-        Kept::Reopened | Kept::Own | Kept::Mixed => {
+        Kept::Offline => {
+            world.network(0, false)?;
+            world.restart_between(0, false, &|_| Ok(()))?;
+        }
+        Kept::Reopened | Kept::Alone | Kept::Own | Kept::Mixed | Kept::Newer => {
             world.restart_between(0, true, &|_| Ok(()))?;
         }
     }
@@ -1073,17 +1122,58 @@ fn restarted(pack: &str, program: &str, dir: &Path, kept: Kept) -> Result<Vec<St
     } else {
         1
     };
-    let hers = marked(&base, 0, round).ok_or("the text has no paragraph to mark")?;
-    let answered = retitled(&mut world, 0, &retitle(hers), handed)?;
+    let (text, from) = match kept {
+        Kept::Newer => (
+            shown_text(&world, 0)?,
+            world.peers.first().ok_or("no alice")?.driven.landed,
+        ),
+        _ => (base, handed),
+    };
+    let hers = marked(&text, 0, round).ok_or("the text has no paragraph to mark")?;
+    let answered = retitled(&mut world, 0, &retitle(hers), from)?;
     outcomes.push(answered.clone());
     world.settle_within(ROUNDS)?;
     let mut faults = Vec::new();
-    if kept.refused() == (answered == "returned") {
-        faults.push(format!(
-            "alice's keystroke from landing {handed:?} answered {answered:?} within its turn"
-        ));
+    let codes = rejected(&mut world, 0)?;
+    if kept.refused() {
+        if !answered.starts_with("EMBEDDED_REJECTED") {
+            faults.push(format!(
+                "alice's keystroke from landing {handed:?} answered {answered:?}, not EMBEDDED_REJECTED"
+            ));
+        }
+        if !codes.is_empty() {
+            faults.push(format!(
+                "alice's device keeps the rejected revisions {codes:?} of a call she heard refused"
+            ));
+        }
+        let current = shown_text(&world, 0)?;
+        let landed = world.peers.first().ok_or("no alice")?.driven.landed;
+        let again = marked(&current, 0, round).ok_or("the text has no paragraph to mark")?;
+        let recovered = retitled(&mut world, 0, &retitle(again), landed)?;
+        if recovered != "returned" {
+            faults.push(format!(
+                "alice's next keystroke, from landing {landed:?} with the text her page shows, answered {recovered:?}"
+            ));
+        }
+        outcomes.push(recovered);
+        world.settle_within(ROUNDS)?;
+    } else {
+        if answered != "returned" {
+            faults.push(format!(
+                "alice's keystroke from landing {from:?} answered {answered:?} within its turn, not run on her device"
+            ));
+        }
+        if !codes.is_empty() {
+            faults.push(format!(
+                "alice's device keeps the rejected revisions {codes:?}"
+            ));
+        }
     }
     marks.push(if round == 2 { "[w0r2]" } else { "[w0r1]" });
+    if matches!(kept, Kept::Offline) {
+        world.network(0, true)?;
+        world.settle_within(ROUNDS)?;
+    }
     let frames = sent(&mut world, pushed)?;
     let deployment = deployed(&mut world, &note)?;
     let missing: Vec<&str> = marks
@@ -1095,11 +1185,163 @@ fn restarted(pack: &str, program: &str, dir: &Path, kept: Kept) -> Result<Vec<St
     world.socket.close();
     eprintln!(
         "{}",
-        serde_json::json!({ "handed": handed, "outcomes": outcomes, "last pushes": frames })
+        serde_json::json!({ "handed": handed, "outcomes": outcomes, "rejected": codes, "last pushes": frames })
     );
     if !missing.is_empty() {
         faults.push(format!(
-            "the deployment's text lacks {missing:?} (alice typed from landing {handed:?}; the calls answered {outcomes:?} at once): {deployment:?}"
+            "the deployment's text lacks {missing:?} (alice typed from landing {from:?}; the calls answered {outcomes:?} at once): {deployment:?}"
+        ));
+    }
+    Ok(faults)
+}
+
+/// The revision watch of the parked part.
+const CALLED: u32 = 42;
+
+/// Alice and Bob hold a note's text and land their first marks, and Bob's second lands on her
+/// device: the world, the note, the text Alice was shown before Bob's second mark, and the landing
+/// her page was handed with it.
+fn marked_past(
+    pack: &str,
+    program: &str,
+    dir: &Path,
+) -> Result<(World, Value, String, Option<i64>), String> {
+    let mut world = World::open(program)?;
+    for (user, session) in [("alice", 1), ("bob", 2)] {
+        let mut peer = Peer::new(user, session, Driven::apart(pack, &dir.join(user))?);
+        peer.token = token(user);
+        peer.boot()?;
+        world.peers.push(peer);
+    }
+    world.settle_within(ROUNDS)?;
+    let id = world.socket.write("notes:create", &serde_json::json!({}))?;
+    let id = id.as_str().ok_or("the create returned no id")?.to_owned();
+    let seed = (0..4)
+        .map(|k| format!("p{k} {}", "lorem ipsum ".repeat(16).trim_end()))
+        .collect::<Vec<_>>()
+        .join("\n\n");
+    world
+        .socket
+        .write("notes:set", &serde_json::json!({ "id": id, "plain": seed }))?;
+    let note = Value::String(id);
+    for at in 0..2 {
+        read_text(&mut world, at, &note)?;
+    }
+    world.settle_within(ROUNDS)?;
+    let retitle = |title: String| object(&[("id", note.clone()), ("title", Value::String(title))]);
+    for (at, by) in [(0, 0), (1, 1)] {
+        let text = shown_text(&world, at)?;
+        let first = marked(&text, by, 0).ok_or("the text has no paragraph to mark")?;
+        let landed = world.peers.get(at).ok_or("no such device")?.driven.landed;
+        retitled(&mut world, at, &retitle(first), landed)?;
+        world.settle_within(ROUNDS)?;
+    }
+    let shown = shown_text(&world, 0)?;
+    let handed = world.peers.first().ok_or("no alice")?.driven.landed;
+    let his = marked(&shown, 1, 1).ok_or("the text has no paragraph to mark")?;
+    let landed = world.peers.get(1).ok_or("no bob")?.driven.landed;
+    retitled(&mut world, 1, &retitle(his), landed)?;
+    world.settle_within(ROUNDS)?;
+    Ok((world, note, shown, handed))
+}
+
+/// Alice and Bob land their first marks and Bob's second lands on her device; her core reopens
+/// online and, before it settles, a page attached to it as a client types her mark from the landing
+/// she was handed before Bob's, and the page's worker goes before the call runs. The faults, none
+/// when the call is refused with no caller left and her device keeps exactly one rejected revision
+/// of it, which a fresh read and her live watch of the revisions both show.
+fn parked(pack: &str, program: &str, dir: &Path) -> Result<Vec<String>, String> {
+    let (mut world, note, shown, handed) = marked_past(pack, program, dir)?;
+    let retitle = |title: String| object(&[("id", note.clone()), ("title", Value::String(title))]);
+    world.relaunched(0, true, &mut |mut driven| {
+        driven.relaunch_between(true, &|_| Ok(()))?;
+        Ok(driven)
+    })?;
+    let alice = world.peers.first_mut().ok_or("no alice")?;
+    let attach = alice.driven.next_call();
+    alice.driven.drive(vec![CoreInput::Attach {
+        call: attach,
+        worker: "page".to_owned(),
+        client: "page".to_owned(),
+        generation: 1,
+        hosted: false,
+        carries: false,
+        held: false,
+        reset: false,
+        carried: Vec::new(),
+    }])?;
+    let Some(CoreAnswer::Attached { provider, .. }) = alice.driven.settled(attach) else {
+        return Err("the page attached as no provider".to_owned());
+    };
+    let hers = marked(&shown, 0, 1).ok_or("the text has no paragraph to mark")?;
+    let call = alice.driven.next_call();
+    alice.driven.drive(vec![CoreInput::Call {
+        call,
+        request: CallRequest {
+            stand: Stand::Provider { provider },
+            landed: handed,
+            ..request(CallKind::Mutation, "notes:retitle", &retitle(hers))
+        },
+    }])?;
+    let at_once = alice
+        .driven
+        .settled(call)
+        .map_or_else(|| "waiting".to_owned(), |answer| kind_of(&answer));
+    alice.driven.drive(vec![CoreInput::Gone {
+        worker: "page".to_owned(),
+    }])?;
+    let own = alice.provider;
+    alice.driven.published = Some(Vec::new());
+    alice.driven.drive(vec![CoreInput::Watch {
+        watch: CALLED,
+        provider: own,
+        request: request(CallKind::Query, "vaults:called", &object(&[])),
+        hosted: false,
+    }])?;
+    world.settle_within(ROUNDS)?;
+    let codes = rejected(&mut world, 0)?;
+    let watched = world
+        .peers
+        .first()
+        .ok_or("no alice")?
+        .driven
+        .published
+        .as_ref()
+        .and_then(|published| {
+            published
+                .iter()
+                .rev()
+                .find(|publication| publication.subscribers.contains(&CALLED))
+        })
+        .and_then(|publication| match &publication.answer {
+            Some(CoreAnswer::Returned { value }) => Value::decode(value).ok(),
+            _ => None,
+        })
+        .and_then(|called| {
+            called
+                .get("page")
+                .and_then(Value::as_array)
+                .map(<[Value]>::len)
+        });
+    world.socket.close();
+    eprintln!(
+        "{}",
+        serde_json::json!({ "handed": handed, "at once": at_once, "rejected": codes, "watched": watched })
+    );
+    let mut faults = Vec::new();
+    if at_once != "waiting" {
+        faults.push(format!(
+            "the page's keystroke answered {at_once:?} at once, not parked"
+        ));
+    }
+    if codes != ["EMBEDDED_REJECTED"] {
+        faults.push(format!(
+            "alice's device keeps the rejected revisions {codes:?}, not one EMBEDDED_REJECTED"
+        ));
+    }
+    if watched != Some(1) {
+        faults.push(format!(
+            "her live watch of the revisions shows {watched:?} of them, not 1"
         ));
     }
     Ok(faults)
@@ -2762,8 +3004,12 @@ pub(in crate::scale) fn run(args: &[String]) -> ExitCode {
         Some("holder") => Some((holder as Part, HOLDER_RED)),
         Some("projection") => Some((projection as Part, PROJECTION_RED)),
         Some("reopened") => Some((reopened as Part, REOPENED_RED)),
+        Some("reoffline") => Some((reoffline as Part, REOFFLINE_RED)),
+        Some("alone") => Some((alone as Part, ALONE_RED)),
         Some("own") => Some((own as Part, OWN_RED)),
+        Some("newer") => Some((newer as Part, NEWER_RED)),
         Some("mixed") => Some((mixed as Part, MIXED_RED)),
+        Some("parked") => Some((parked as Part, PARKED_RED)),
         Some("stayed") => Some((stayed as Part, STAYED_RED)),
         Some("seeded") => Some((seeded as Part, SEEDED_RED)),
         Some("outside") => Some((outside as Part, OUTSIDE_RED)),
@@ -2773,7 +3019,7 @@ pub(in crate::scale) fn run(args: &[String]) -> ExitCode {
     if let Some((part, gate)) = part {
         let (Some(pack), Some(program)) = (args.get(1), args.get(2)) else {
             eprintln!(
-                "usage: bench-core scale spaced two|holder|projection|reopened|own|mixed|stayed|seeded|outside|unnamed <pack> <socket.mjs> [dir]"
+                "usage: bench-core scale spaced two|holder|projection|reopened|reoffline|alone|own|mixed|parked|newer|stayed|seeded|outside|unnamed <pack> <socket.mjs> [dir]"
             );
             return ExitCode::FAILURE;
         };
