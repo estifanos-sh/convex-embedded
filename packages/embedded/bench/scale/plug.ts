@@ -14,8 +14,9 @@ interface Relayed {
 
 /**
  * A relay between the client and its deployment, standing in the device process for the network:
- * `unplug` ends every socket as a dropped network does and holds what the client sends next until
- * `replug`, so a write the bench makes meanwhile lands before the client subscribes again; and it
+ * `unplug` ends every socket and refuses every later socket and request until `replug`, as a dropped
+ * network does, so the client is offline meanwhile and a write the bench makes then lands before
+ * it subscribes again; and it
  * records whether each page read the client subscribed since carried Convex's query journal, and
  * counts the transitions that moved a markers read past its first answer, each a rerun
  * (docs/spec/sync/reclaim.yaml, Ahead). The
@@ -24,7 +25,7 @@ interface Relayed {
 export class Plug {
   readonly url: string;
   readonly #relayed = new Set<Relayed>();
-  #held: [Relayed, WebSocket.RawData][] | undefined;
+  #unplugged = false;
   journals: boolean[] = [];
   markers = 0;
 
@@ -35,6 +36,7 @@ export class Plug {
   static async open(deployment: string): Promise<Plug> {
     const upstream = new URL(deployment);
     const server = createServer((request, response) => {
+      if (plug.#unplugged) return void response.destroy();
       const chunks: Buffer[] = [];
       request.on("data", (chunk: Buffer) => chunks.push(chunk));
       request.on("end", () => {
@@ -57,7 +59,7 @@ export class Plug {
         );
       });
     });
-    const sockets = new WebSocketServer({ server });
+    const sockets = new WebSocketServer({ server, verifyClient: () => !plug.#unplugged });
     await new Promise<void>((listening) => server.listen(0, "127.0.0.1", listening));
     const address = server.address();
     const port = typeof address === "object" && address !== null ? address.port : 0;
@@ -83,10 +85,6 @@ export class Plug {
     this.#relayed.add(relayed);
     const opened = new Promise<void>((open) => deployment.once("open", () => open()));
     client.on("message", (data, binary) => {
-      if (this.#held !== undefined) {
-        this.#held.push([relayed, data]);
-        return;
-      }
       if (!binary) this.saw(Plug.text(data), relayed.markers);
       void opened.then(() => deployment.send(data, { binary }));
     });
@@ -141,7 +139,7 @@ export class Plug {
   }
 
   unplug(): void {
-    this.#held = [];
+    this.#unplugged = true;
     this.journals = [];
     for (const { client, deployment } of this.#relayed) {
       client.terminate();
@@ -150,12 +148,6 @@ export class Plug {
   }
 
   replug(): void {
-    const held = this.#held ?? [];
-    this.#held = undefined;
-    for (const [{ deployment, markers }, data] of held) {
-      this.saw(Plug.text(data), markers);
-      if (deployment.readyState === WebSocket.OPEN) deployment.send(data);
-      else deployment.once("open", () => deployment.send(data));
-    }
+    this.#unplugged = false;
   }
 }
