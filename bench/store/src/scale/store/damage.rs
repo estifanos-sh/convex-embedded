@@ -228,11 +228,13 @@ fn runs(store: &EmbeddedStore, mutation: &str, schema: &str, runtime_at: u32) ->
     })
 }
 
-/// docs/spec/sync/reclaim.yaml, Wait; docs/spec/storage/lsm.yaml, Versioned: `n` rounds of a
-/// read of the field replica's reclaimed counter, a job that reads and writes it, a read, a second
-/// job that writes it again, and a read. The reads that answer other than the last job's write.
+/// docs/spec/sync/reclaim.yaml, Wait, Fresh; docs/spec/storage/lsm.yaml, Versioned: `n` rounds of
+/// a read of the field replica's reclaimed counter, a job that reads and writes it, a read, a
+/// second job that writes it again, and a read; then the replica marked, the store ended unclosed
+/// and reopened, whose prepare takes the fresh writer in a job outside any transaction, clearing the counter,
+/// and a read. The reads that answer other than the last write.
 pub fn replicas(dir: &Path, n: usize) -> Result<u64, StorageError> {
-    let (_, store, _) = unanswered(dir, &format!("scale-replicas-{n}"), 0)?;
+    let (path, store, _) = unanswered(dir, &format!("scale-replicas-{n}"), 0)?;
     let fields = store.fields();
     let mut stale = u64::from(fields.reclaim()?.is_some());
     for round in 0..n as u64 {
@@ -242,6 +244,18 @@ pub fn replicas(dir: &Path, n: usize) -> Result<u64, StorageError> {
         fields.reclaimed(own + 1)?;
         stale += u64::from(fields.reclaim()? != Some(own + 1));
     }
+    let (writer, retired) = (fields.writer()?, store.replica().retired()?.len());
+    store.replica().arm()?;
+    drop(store);
+    let store = reopen(&path, false)?;
+    store.migration().prepare(&notes())?;
+    if store.replica().retired()?.len() == retired {
+        return Err(StorageError::Invariant(
+            "the reopened marked replica took no fresh writer".to_owned(),
+        ));
+    }
+    let fields = store.fields();
+    stale += u64::from(fields.writer()? == writer) + u64::from(fields.reclaim()?.is_some());
     store.close()?;
     Ok(stale)
 }
