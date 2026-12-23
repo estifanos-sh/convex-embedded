@@ -1,5 +1,12 @@
 import type { PaginationOptions } from "convex/server";
-import { convexToJson, type JSONValue, jsonToConvex, type Value } from "convex/values";
+import {
+  Base64,
+  CommitTsPlaceholder,
+  convexToJson,
+  type JSONValue,
+  jsonToConvex,
+  type Value,
+} from "convex/values";
 import { Value as Values } from "../../client/value";
 import { unbase64Buffer } from "../../lib/base64";
 import { commitTsPlaceholder } from "../../lib/commit";
@@ -32,6 +39,17 @@ const VIEW = DataView;
 const REMOVED = false;
 const INT64 = DataView.prototype.getBigInt64;
 const FLOAT64 = DataView.prototype.getFloat64;
+const SET_INT64 = DataView.prototype.setBigInt64;
+const SET_FLOAT64 = DataView.prototype.setFloat64;
+const GET = Reflect.get;
+const BUFFER = ArrayBuffer;
+const SETS = Set;
+const MAPS = Map;
+/** {@link Spelled} */
+const MIN_INT64 = BigInt("-9223372036854775808");
+const MAX_INT64 = BigInt("9223372036854775807");
+const MAX_IDENTIFIER_LEN = LIMITS.fieldNameLength;
+const MAX_VALUE_FOR_ERROR_LEN = 16384;
 
 /** {@link Document} */
 type Refused = "plain" | "hosted";
@@ -68,10 +86,206 @@ export function argsOf(args: unknown): Record<string, unknown> {
 /** {@link Serial} {@link Spelled} */
 export function captured(value: unknown, refused: Refused = "plain"): JSONValue {
   try {
-    return convexToJson(value as Value);
+    return walked(value);
   } catch (error) {
+    if (error instanceof Unwound) throw new Error(error.text(value));
     throw refused === "hosted" ? hosted(error) : error;
   }
+}
+
+/** {@link Spelled} */
+function walked(value: unknown): JSONValue {
+  if (value === undefined) throw new Unwound({ kind: "undefined" });
+  if (value === null) return value;
+  if (typeof value === "bigint") {
+    if (value < MIN_INT64 || MAX_INT64 < value)
+      throw new Error(`BigInt ${value} does not fit into a 64-bit signed integer.`);
+    return { $integer: octets(SET_INT64, value) };
+  }
+  if (typeof value === "number") {
+    if (
+      value === value &&
+      value !== Infinity &&
+      value !== -Infinity &&
+      (value !== 0 || 1 / value > 0)
+    )
+      return value;
+    return { $float: octets(SET_FLOAT64, value) };
+  }
+  if (typeof value === "boolean" || typeof value === "string") return value;
+  if (value instanceof BUFFER) return { $bytes: Base64.fromByteArray(new Uint8Array(value)) };
+  if (value instanceof CommitTsPlaceholder) return { $commitTs: null };
+  if (LISTED(value)) {
+    const items: unknown[] = value;
+    let at = 0;
+    try {
+      return items.map((item, index) => {
+        at = index;
+        return walked(item);
+      });
+    } catch (error) {
+      if (error instanceof Unwound) error.within(`[${at}]`);
+      throw error;
+    }
+  }
+  if (value instanceof SETS) throw new Unwound(shown("Set", [...value]));
+  if (value instanceof MAPS) throw new Unwound(shown("Map", [...value]));
+  if (!simple(value)) {
+    const named = property(property(value, "constructor"), "name");
+    throw new Unwound(shown(named ? [named, " "].join("") : "", value));
+  }
+  const fields: object = Object(value);
+  const entries = sorted(ENTRIES(fields));
+  const out: Record<string, JSONValue> = {};
+  let key = "";
+  try {
+    for (let at = 0; at < entries.length; at += 1) {
+      const entry = entries[at];
+      if (entry === undefined) continue;
+      key = entry[0];
+      if (entry[1] === undefined) continue;
+      validated(key);
+      out[key] = walked(entry[1]);
+    }
+  } catch (error) {
+    if (error instanceof Unwound) error.within(`.${key}`);
+    throw error;
+  }
+  return out;
+}
+
+/** {@link Spelled} */
+function simple(value: unknown): boolean {
+  const object = typeof value === "object";
+  const prototype: unknown = PROTOTYPE(value);
+  const plain =
+    prototype === null ||
+    prototype === Object.prototype ||
+    property(property(prototype, "constructor"), "name") === "Object";
+  return object && plain;
+}
+
+/** {@link Spelled} */
+function validated(key: string): void {
+  if (key.length > MAX_IDENTIFIER_LEN)
+    throw new Error(`Field name ${key} exceeds maximum field name length ${MAX_IDENTIFIER_LEN}.`);
+  if (key.startsWith("$"))
+    throw new Error(`Field name ${key} starts with a '$', which is reserved.`);
+  for (let at = 0; at < key.length; at += 1) {
+    const code = key.charCodeAt(at);
+    if (code < 32 || code >= 127)
+      throw new Error(
+        `Field name ${key} has invalid character '${key[at]}': Field names can only contain non-control ASCII characters`,
+      );
+  }
+}
+
+/** {@link Spelled} */
+function sorted(entries: [string, unknown][]): [string, unknown][] {
+  const n = entries.length;
+  let at = 1;
+  for (; at < n; at += 1) {
+    const before = entries[at - 1];
+    const entry = entries[at];
+    if (before === undefined || entry === undefined || before[0] > entry[0]) break;
+  }
+  if (at >= n) return entries;
+  let order = entries;
+  let spare: [string, unknown][] = [];
+  for (let width = 1; width < n; width *= 2) {
+    for (let low = 0; low < n; low += 2 * width) {
+      const middle = low + width < n ? low + width : n;
+      const high = low + 2 * width < n ? low + 2 * width : n;
+      let left = low;
+      let right = middle;
+      for (let into = low; into < high; into += 1) {
+        const a = order[left];
+        const b = order[right];
+        if (
+          a !== undefined &&
+          left < middle &&
+          (right >= high || b === undefined || a[0] <= b[0])
+        ) {
+          spare[into] = a;
+          left += 1;
+        } else if (b !== undefined) {
+          spare[into] = b;
+          right += 1;
+        }
+      }
+    }
+    [order, spare] = [spare, order];
+  }
+  return order;
+}
+
+/** {@link Spelled} */
+function property(value: unknown, key: string): unknown {
+  return value === null || value === undefined ? undefined : GET(Object(value), key, value);
+}
+
+/** {@link Spelled} */
+function octets(set: typeof SET_INT64 | typeof SET_FLOAT64, value: bigint | number): string {
+  const view = new VIEW(new ArrayBuffer(8));
+  APPLY(set, view, [0, value, true]);
+  return Base64.fromByteArray(new Uint8Array(view.buffer));
+}
+
+/** {@link Spelled} */
+function shown(typeName: string, value: unknown): Refusal {
+  return { kind: "unsupported", shown: `${typeName}${stringifyValueForError(value)}` };
+}
+
+/** {@link Spelled} */
+type Refusal = { readonly kind: "undefined" } | { readonly kind: "unsupported"; shown: string };
+
+/** {@link Spelled} */
+class Unwound {
+  readonly #within: string[] = [];
+  readonly refusal: Refusal;
+
+  constructor(refusal: Refusal) {
+    this.refusal = refusal;
+  }
+
+  within(segment: string): void {
+    this.#within[this.#within.length] = segment;
+  }
+
+  text(original: unknown): string {
+    let context = "";
+    for (let at = this.#within.length - 1; at >= 0; at -= 1) context += this.#within[at];
+    const types =
+      "To learn about Convex's supported types, see https://docs.convex.dev/using/types.";
+    if (this.refusal.kind === "undefined") {
+      const contextText =
+        context &&
+        ` (present at path ${context} in original object ${stringifyValueForError(original)})`;
+      return `undefined is not a valid Convex value${contextText}. ${types}`;
+    }
+    return context
+      ? `${this.refusal.shown} is not a supported Convex type (present at path ${context} in original object ${stringifyValueForError(original)}). ${types}`
+      : `${this.refusal.shown} is not a supported Convex type.`;
+  }
+}
+
+/** {@link Spelled} */
+function stringifyValueForError(value: unknown): string {
+  const str = STRINGIFY(value, (_key, value2: unknown) => {
+    if (value2 === undefined) return "undefined";
+    if (typeof value2 === "function") return "[Function]";
+    if (typeof value2 === "symbol") return String(value2);
+    if (typeof value2 === "bigint") return `${value2.toString()}n`;
+    return value2;
+  });
+  if (str.length > MAX_VALUE_FOR_ERROR_LEN) {
+    const rest = "[...truncated]";
+    let truncateAt = MAX_VALUE_FOR_ERROR_LEN - rest.length;
+    const codePoint = str.codePointAt(truncateAt - 1);
+    if (codePoint !== undefined && codePoint > 65535) truncateAt -= 1;
+    return str.substring(0, truncateAt) + rest;
+  }
+  return str;
 }
 
 /** {@link Spelled} */

@@ -17,8 +17,13 @@ Spelled:
   rule: >-
     Every value the shim hands the engine is Convex JSON text, and every answer the engine hands it
     is built from the value encoding (runtime/engine.yaml, Built). A call's values, a handler's
-    return, an error's data and the manifest are each read once by convex-js's `convexToJson`, as
-    Convex reads them, but for a patch's top level, which `Object.entries` reads once so that its
+    return, an error's data and the manifest are each read once as convex-js's `convexToJson` reads
+    them: the shim walks a value with its checks in its order, reading each object by
+    `Object.entries` as it does, so every key, property, getter and proxy trap is read as Convex
+    reads it, and refusing in its words. It builds a refusal's path only as the refusal unwinds and
+    sorts an object's entries only when their keys are out of Convex's order, which a stored row's
+    are not (runtime/value.yaml, Names), so a value Convex accepts costs no path text and no sort
+    callback. A patch's top level is the exception, which `Object.entries` reads once so that its
     `undefined` fields are kept as the fields it removes; the shim spells the result with the
     `JSON.stringify` it read as it loaded, at the call itself, as Convex's syscall does, before the
     call waits behind an earlier one of its run or draws a nested call's seed (mutations/nested.yaml,
@@ -33,6 +38,14 @@ Spelled:
         an object's entries are read once by `Object.entries`, sorted by key, each name checked by
         `validateObjectField` and each defined value serialized in that order; a patch's
         top-level `undefined` values are kept as `{ "$undefined": null }` (`src/values/value.ts`)
+      url: https://github.com/get-convex/convex-js/blob/main/src/values/value.ts
+    - name: convex 1.52.0 `errorMessageForUnsupportedType`, `stringifyValueForError`, `isSimpleObject`
+      what: >-
+        a refused value's text: its constructor's name, its own JSON with `undefined`, functions,
+        symbols and bigints spelled, and, below the top level, its path and the original's JSON
+        truncated at 16,384 characters; an object is plain when its prototype is null,
+        `Object.prototype` or one whose constructor is named `Object` (`src/values/value.ts`,
+        `src/common/index.ts`)
       url: https://github.com/get-convex/convex-js/blob/main/src/values/value.ts
     - name: convex `performAsyncSyscall`
       what: >-
