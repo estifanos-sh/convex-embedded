@@ -82,7 +82,7 @@ fn copied(dir: &Path, n: usize) -> Result<Copied, StorageError> {
     let copy = open(&foreign, &inputs, OTHER)?;
     let read = held(&copy)?;
     let emptied = copy.emptied();
-    let carried = copy.outbox().carry(&[])?.replays.len() as u64;
+    let carried = copy.outbox().carry(&[], &[])?.replays.len() as u64;
     copy.close()?;
     drop(copy);
     let kept_store = open(&own, &inputs, crate::KEY)?;

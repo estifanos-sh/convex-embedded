@@ -115,6 +115,12 @@ impl Ticket {
     }
 
     /// docs/spec/runtime/kernel.yaml, Gated
+    fn bind(&mut self, account: Account, outbox: &mut Outbox) {
+        outbox.bind(self.call, &account);
+        self.account = Some(account);
+    }
+
+    /// docs/spec/runtime/kernel.yaml, Gated
     const fn unread(&self, provider: u32, generation: u32) -> bool {
         matches!(self.account, Some(Account::Unread { provider: of, generation: at }) if of == provider && at == generation)
     }
@@ -921,7 +927,7 @@ impl Calls {
                 .map(|(_, waiting)| waiting)
             {
                 if waiting.unread(provider, generation) {
-                    waiting.account = Some(Account::Named(subject.clone()));
+                    waiting.bind(Account::Named(subject.clone()), outbox);
                     self.renamed.insert(waiting.call);
                 }
             }
@@ -933,7 +939,7 @@ impl Calls {
                     continue;
                 };
                 if waiting.unread(provider, generation) {
-                    waiting.account = Some(Account::Named(subject.clone()));
+                    waiting.bind(Account::Named(subject.clone()), outbox);
                     self.renamed.insert(waiting.call);
                 }
                 if let Some(Account::Named(of)) = &waiting.account
@@ -1271,12 +1277,15 @@ impl Calls {
     }
 
     /// docs/spec/runtime/kernel.yaml, Gated; docs/spec/storage/outbox.md, Parked
-    fn admitted(&mut self, waiting: &mut Ticket, outbox: &Outbox) {
+    fn admitted(&mut self, waiting: &mut Ticket, outbox: &mut Outbox) {
         if waiting.account.is_some() {
             return;
         }
-        waiting.account = self.made_as(waiting);
-        if waiting.account.is_some() && outbox.waited(waiting.call).is_some() {
+        let Some(account) = self.made_as(waiting) else {
+            return;
+        };
+        waiting.bind(account, outbox);
+        if outbox.waited(waiting.call).is_some() {
             self.renamed.insert(waiting.call);
         }
     }

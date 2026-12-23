@@ -7,7 +7,7 @@ use storage::EmbeddedStore;
 use value::Value;
 
 use crate::broken::Broken;
-use crate::calls::CallId;
+use crate::calls::{Account, CallId};
 use crate::edits;
 use crate::fan::{FIRST, Fan, Named};
 use crate::sealer::{Sealer, Withheld};
@@ -195,6 +195,16 @@ pub struct Outbox {
     marks: u32,
     /// docs/spec/storage/durability.md, Asked, Marker
     fences: u64,
+    /// docs/spec/runtime/kernel.yaml, Gated; docs/spec/storage/end.md, Reopen
+    given: BTreeMap<String, Given>,
+}
+
+/// docs/spec/runtime/kernel.yaml, Gated; docs/spec/storage/end.md, Reopen;
+/// docs/spec/fields/sealed.yaml, Laid
+pub(crate) struct Given {
+    pub(crate) account: Option<Account>,
+    pub(crate) args: Vec<u8>,
+    pub(crate) stand: Stand,
 }
 
 impl Outbox {
@@ -491,7 +501,12 @@ impl Outbox {
 
     /// docs/spec/storage/outbox.md, Forwarded
     pub(crate) fn forward(&mut self, call: CallId, durable: String) {
-        self.tracked.insert(call, Tracked::Forwarded(durable));
+        if let Some(
+            Tracked::Parked { durable: laid, .. } | Tracked::Reparked { durable: laid, .. },
+        ) = self.tracked.insert(call, Tracked::Forwarded(durable))
+        {
+            self.given.remove(&laid);
+        }
     }
 
     /// docs/spec/sync/auth/partitions.yaml, Unpushed
@@ -523,6 +538,47 @@ impl Outbox {
     /// docs/spec/storage/outbox.md, Parked
     pub(crate) fn laid(&mut self, call: CallId, durable: String, laid: Value) {
         self.tracked.insert(call, Tracked::Parked { durable, laid });
+    }
+
+    /// docs/spec/runtime/kernel.yaml, Gated; docs/spec/storage/end.md, Reopen
+    pub(crate) fn give(&mut self, durable: String, given: Given) {
+        self.given.insert(durable, given);
+    }
+
+    /// docs/spec/runtime/kernel.yaml, Gated; docs/spec/storage/end.md, Reopen
+    pub(crate) fn given(&self, durable: &str) -> Option<&Given> {
+        self.given.get(durable)
+    }
+
+    /// docs/spec/runtime/kernel.yaml, Gated
+    pub(crate) fn bind(&mut self, call: CallId, account: &Account) {
+        let Some(Tracked::Parked { durable, .. } | Tracked::Reparked { durable, .. }) =
+            self.tracked.get(&call)
+        else {
+            return;
+        };
+        if let Some(given) = self.given.get_mut(durable) {
+            given.account = Some(account.clone());
+        }
+    }
+
+    /// docs/spec/runtime/kernel.yaml, Gated; docs/spec/storage/outbox.md, Parked
+    pub(crate) fn pushed(&mut self, call: CallId) {
+        if let Some(Tracked::Parked { durable, .. } | Tracked::Reparked { durable, .. }) =
+            self.tracked.get(&call)
+        {
+            self.given.remove(durable);
+        }
+    }
+
+    /// docs/spec/runtime/kernel.yaml, Gated; docs/spec/storage/end.md, Reopen
+    pub(crate) fn ungive(&mut self, durable: &str) {
+        self.given.remove(durable);
+    }
+
+    /// docs/spec/runtime/kernel.yaml, Gated; docs/spec/storage/end.md, Reopen
+    pub(crate) fn giving(&self) -> Vec<&str> {
+        self.given.keys().map(String::as_str).collect()
     }
 
     /// docs/spec/storage/outbox.md, Parked, Reconcile

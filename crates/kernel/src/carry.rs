@@ -156,9 +156,11 @@ impl Core {
             let call = CallId::Made(*call);
             let made = self.identity.account(provider);
             let account = made.as_ref().and_then(crate::calls::Account::record);
-            if !self.lay(call, request, &|receipt| storage::Outcome::Gated {
-                receipt,
-                account: account.clone(),
+            if !self.lay((call, made.as_ref()), request, &|receipt| {
+                storage::Outcome::Gated {
+                    receipt,
+                    account: account.clone(),
+                }
             }) {
                 return self.entered(before);
             }
@@ -349,19 +351,33 @@ impl Core {
     fn reload(&mut self, loading: Vec<Carried>) {
         let (mut reloaded, mut regated) = (Vec::new(), Vec::new());
         for carried in loading {
+            let given = self.outbox.given(&carried.id);
+            let account = given.and_then(|given| given.account.clone());
+            let (args, stand) = given.map_or_else(
+                || (carried.args.encode(), binding::Stand::Any),
+                |given| (given.args.clone(), given.stand.clone()),
+            );
             // docs/spec/runtime/tabs.yaml, Receipt
             let (receipt, gated) = match carried.outcome {
-                storage::Outcome::Parked(receipt) => (receipt, None),
-                storage::Outcome::Gated { receipt, account } => (
+                storage::Outcome::Parked(receipt) => (receipt, account.map(Some)),
+                storage::Outcome::Gated {
                     receipt,
-                    Some(account.map(|(issuer, subject)| {
-                        crate::calls::Account::Named(crate::identity::Subject::new(issuer, subject))
-                    })),
+                    account: named,
+                } => (
+                    receipt,
+                    Some(
+                        named
+                            .map(|(issuer, subject)| {
+                                crate::calls::Account::Named(crate::identity::Subject::new(
+                                    issuer, subject,
+                                ))
+                            })
+                            .or(account),
+                    ),
                 ),
                 _ => continue,
             };
             let call = self.hosted.relaunched();
-            let args = carried.args.encode();
             self.outbox.relaid(call, carried.id, carried.args);
             if let Some(receipt) = &receipt {
                 self.scope.relaunched(call, receipt.clone());
@@ -370,7 +386,7 @@ impl Core {
                 kind: binding::CallKind::Mutation,
                 name: carried.path,
                 args,
-                stand: binding::Stand::Any,
+                stand,
                 internal: false,
                 replay: receipt.map(|(mutation_id, owner)| binding::Replay {
                     mutation_id,
@@ -417,6 +433,9 @@ impl Core {
     fn carry_landed(&mut self, carry: Carry, landed: Landed) -> Option<Carry> {
         Some(match (carry, landed) {
             (Carry::Requeue, Landed::Carried(requeued)) => {
+                for durable in &requeued.gone {
+                    self.outbox.ungive(durable);
+                }
                 // docs/spec/mutations/online.yaml, Offline
                 self.relaunched(requeued.waiting);
                 self.reload(requeued.loading);
@@ -715,7 +734,7 @@ fn carried(
                 .into_iter()
                 .filter(|durable| !hosted.rejoins(durable))
                 .collect();
-            outbox.carry(&live).map(Landed::Carried)
+            outbox.carry(&live, &waiting.giving()).map(Landed::Carried)
         }
         Carry::Replay(replaying) => {
             let (Some(handlers), Some(call)) = (handlers, replaying.left.front()) else {

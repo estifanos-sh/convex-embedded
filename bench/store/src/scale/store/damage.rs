@@ -149,7 +149,7 @@ pub fn overtaken(dir: &Path, n: usize) -> Result<u64, StorageError> {
     drop(store);
     let store = reopen(&path, true)?;
     store.migration().prepare(&notes())?;
-    let replays = store.outbox().carry(&[])?.replays;
+    let replays = store.outbox().carry(&[], &[])?.replays;
     store.close()?;
     Ok(misplaced(&replays, n, "parked"))
 }
@@ -176,7 +176,7 @@ pub fn regated(dir: &Path, n: usize) -> Result<u64, StorageError> {
     drop(store);
     let store = reopen(&path, false)?;
     store.migration().prepare(&notes())?;
-    let loading = store.outbox().carry(&[])?.loading;
+    let loading = store.outbox().carry(&[], &[])?.loading;
     store.close()?;
     Ok((0..n.max(loading.len()))
         .filter(|&at| {
@@ -284,7 +284,7 @@ pub fn rotated(dir: &Path, n: usize) -> Result<u64, StorageError> {
     drop(store);
     let store = reopen(&path, true)?;
     store.migration().prepare(&notes())?;
-    let replays = store.outbox().carry(&[])?.replays;
+    let replays = store.outbox().carry(&[], &[])?.replays;
     store.close()?;
     Ok(misplaced(&replays, n, "forwarded"))
 }
@@ -463,7 +463,7 @@ pub fn expired_rot(dir: &Path, n: usize) -> Result<u64, StorageError> {
     std::fs::write(&file, bytes).map_err(|error| io(&error))?;
     let store = reopen(&path, false)?;
     store.migration().prepare(&notes())?;
-    let carried = store.outbox().carry(&[]).is_ok();
+    let carried = store.outbox().carry(&[], &[]).is_ok();
     store.close()?;
     drop(store);
     if !carried {
@@ -473,7 +473,7 @@ pub fn expired_rot(dir: &Path, n: usize) -> Result<u64, StorageError> {
     store.migration().prepare(&notes())?;
     let kept = store
         .outbox()
-        .carry(&[])?
+        .carry(&[], &[])?
         .replays
         .iter()
         .filter(|call| call.id.starts_with("expiring") && call.allocated.schedules.len() == 1)
@@ -644,7 +644,7 @@ pub fn image(path: &str, copy: &str) -> Result<(), StorageError> {
 }
 
 pub(super) fn requeued(store: &EmbeddedStore) -> Result<u64, StorageError> {
-    let carried = store.outbox().carry(&[])?.replays;
+    let carried = store.outbox().carry(&[], &[])?.replays;
     store.close()?;
     Ok(carried
         .iter()
@@ -777,14 +777,14 @@ pub fn parked(dir: &Path, held: usize, resident: bool) -> Result<(u64, u64), Sto
         &storage::Outcome::Parked(None),
     )?;
     if resident {
-        store.outbox().carry(&[])?;
+        store.outbox().carry(&[], &[])?;
     }
     super::notes::pushed(&store, "parked", held, false, true)?;
     store.close()?;
     drop(store);
     let store = reopen(&path, true)?;
     store.migration().prepare(&notes())?;
-    let carried = store.outbox().carry(&[])?;
+    let carried = store.outbox().carry(&[], &[])?;
     store.close()?;
     let images = carried
         .replays
@@ -841,7 +841,7 @@ pub struct Fault {
 }
 
 pub(super) fn carrying(store: &EmbeddedStore) -> Result<usize, StorageError> {
-    for call in store.outbox().carry(&[])?.replays {
+    for call in store.outbox().carry(&[], &[])?.replays {
         store.outbox().replay(storage::Replayed {
             id: call.id,
             id_paths: Vec::new(),
@@ -884,7 +884,7 @@ pub fn reforwarded(dir: &Path, preceded: bool) -> Result<bool, StorageError> {
     drop(store);
     let store = reopen(&path, true)?;
     store.migration().prepare(&notes())?;
-    let carry = store.outbox().carry(&[])?;
+    let carry = store.outbox().carry(&[], &[])?;
     store.close()?;
     Ok(carry
         .replays
@@ -1058,8 +1058,8 @@ pub fn carry_failing(dir: &Path, held: usize) -> Result<Fault, StorageError> {
         carrying(&store)?;
         let queued = store.remote().pending().queued()?.count as u64;
         let rows = u64::try_from(store.doc().count().read(DRAFTS)?).unwrap_or(u64::MAX);
-        tally.calls +=
-            store.outbox().carry(&[])?.replays.len() as u64 + (held as u64).saturating_sub(queued);
+        tally.calls += store.outbox().carry(&[], &[])?.replays.len() as u64
+            + (held as u64).saturating_sub(queued);
         tally.rows += (held as u64).saturating_sub(rows);
         tally.twice += rows.saturating_sub(held as u64) + queued.saturating_sub(held as u64);
         store.close()?;
@@ -1099,7 +1099,7 @@ pub fn cleared(dir: &Path, held: usize) -> Result<Cleared, StorageError> {
     store.identity().clear(&[])?;
     let again = store
         .outbox()
-        .carry(&[])?
+        .carry(&[], &[])?
         .replays
         .iter()
         .filter(|call| call.id.starts_with("held"))
@@ -1164,7 +1164,7 @@ pub fn wiped(dir: &Path, held: usize) -> Result<(u64, u64, u64), StorageError> {
     let store = reopen(&copy, false)?;
     let again = store
         .outbox()
-        .carry(&[])?
+        .carry(&[], &[])?
         .replays
         .iter()
         .filter(|call| call.id.starts_with("held"))

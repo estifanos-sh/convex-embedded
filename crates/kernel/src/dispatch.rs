@@ -254,7 +254,7 @@ impl Core {
     ) {
         let made = account.as_ref().and_then(crate::calls::Account::record);
         if self.outbox.waited(call).is_none()
-            && !self.lay(call, &request, &|receipt| match &made {
+            && !self.lay((call, account.as_ref()), &request, &|receipt| match &made {
                 Some(_) => storage::Outcome::Gated {
                     receipt,
                     account: made.clone(),
@@ -290,7 +290,7 @@ impl Core {
     /// docs/spec/storage/outbox.md, Parked; docs/spec/runtime/kernel.yaml, Loaded, Gated
     pub(crate) fn lay(
         &mut self,
-        call: CallId,
+        (call, account): (CallId, Option<&crate::calls::Account>),
         request: &CallRequest,
         parked: &dyn Fn(Option<(String, String)>) -> storage::Outcome,
     ) -> bool {
@@ -303,13 +303,13 @@ impl Core {
             return true;
         };
         let parked = parked(request.replay.as_ref().map(crate::hosted::kept));
-        self.lay_under(call, request, durable, &parked)
+        self.lay_under((call, account), request, durable, &parked)
     }
 
-    /// docs/spec/storage/outbox.md, Parked
+    /// docs/spec/storage/outbox.md, Parked; docs/spec/runtime/kernel.yaml, Gated
     fn lay_under(
         &mut self,
-        call: CallId,
+        (call, account): (CallId, Option<&crate::calls::Account>),
         request: &CallRequest,
         durable: String,
         parked: &storage::Outcome,
@@ -353,6 +353,14 @@ impl Core {
             );
             return false;
         }
+        self.outbox.give(
+            durable.clone(),
+            crate::outbox::Given {
+                account: account.cloned(),
+                args: request.args.clone(),
+                stand: request.stand.clone(),
+            },
+        );
         self.outbox.laid(call, durable, args);
         true
     }
@@ -700,8 +708,13 @@ impl Core {
             landed: None,
         };
         let durable = parked.mutation.clone();
-        self.lay_under(call, &request, durable, &storage::Outcome::Parked(None))
-            .then(|| (call, request, self.calls.made(), None))
+        self.lay_under(
+            (call, None),
+            &request,
+            durable,
+            &storage::Outcome::Parked(None),
+        )
+        .then(|| (call, request, self.calls.made(), None))
     }
 
     /// docs/spec/runtime/kernel.yaml, Loaded; docs/spec/storage/outbox.md, Parked
@@ -900,9 +913,11 @@ impl Core {
         }
         let answer = answer_of(done);
         match commit {
-            Some(commit) => self
-                .landings
-                .push_back(Tail::new(commit, Some((call, answer)))),
+            Some(commit) => {
+                self.outbox.pushed(call);
+                self.landings
+                    .push_back(Tail::new(commit, Some((call, answer))));
+            }
             None => self
                 .outbox
                 .settle((&self.store, &mut self.broken), call, answer),

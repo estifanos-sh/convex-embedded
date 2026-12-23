@@ -148,7 +148,8 @@ impl Core {
                         }
                         _ => None,
                     };
-                    let kept = if self.phase == Phase::Open {
+                    let open = self.phase == Phase::Open;
+                    let kept = if open {
                         self.stored(&mut |step| {
                             step.outbox().forwarded(
                                 &durable,
@@ -159,7 +160,12 @@ impl Core {
                         Ok(Vec::new())
                     };
                     let kept = match kept {
-                        Ok(kept) => kept,
+                        Ok(kept) => {
+                            if open {
+                                self.outbox.ungive(&durable);
+                            }
+                            kept
+                        }
                         Err(error) => {
                             self.outbox.effect(&binding::CoreEffect::Trace {
                                 span: "store.forwarded".to_owned(),

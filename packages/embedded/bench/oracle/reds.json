@@ -6742,31 +6742,6 @@
   },
   {
     "side": "oracle",
-    "class": "lost | the deployment holds # untrashed pages of the # made and # whose app went before they settled",
-    "steps": [
-      {
-        "op": "empty",
-        "at": 1
-      },
-      {
-        "op": "page",
-        "at": 1
-      },
-      {
-        "op": "unsync",
-        "at": 1
-      },
-      {
-        "op": "quiet"
-      }
-    ],
-    "entropy": 143,
-    "seeds": [143],
-    "owner": "unowned",
-    "cause": "a page created on a device whose store was emptied, then unsynced, is counted lost: the deployment holds 1 untrashed page of the 1 made and 1 whose app went before they settled; no reset in the shrunk tape, not yet traced"
-  },
-  {
-    "side": "oracle",
     "class": "landed | page #'s title holds # of the # keystrokes its devices typed once the world is quiet",
     "steps": [
       {
@@ -7152,5 +7127,187 @@
     ],
     "owner": "sealing (T-01a29208-8234-7692-980d-dcae0bac257d)",
     "cause": "an expel whose member id came from members:named, which returns no readers row, so the expelling device never held the row members:remove deletes: the deployment's replay deletes it, Capture.decides refuses the record EMBEDDED_UNHELD, and the device keeps the refusal as a rejected revision of the members row, which the owner's members:refused shows (docs/spec/sync/keys.yaml, Added; Principle 5). Planted against the refusal going unseen"
+  },
+  {
+    "side": "planted",
+    "class": "lost | the deployment holds # untrashed pages of the # made and # whose app went before they settled",
+    "steps": [
+      {
+        "op": "empty",
+        "at": 1
+      },
+      {
+        "op": "page",
+        "at": 1
+      },
+      {
+        "op": "unsync",
+        "at": 1
+      },
+      {
+        "op": "quiet"
+      }
+    ],
+    "entropy": 143,
+    "owner": "reopen-unread (T-01a291c9-fad6-7731-b26b-fd0bb6953449)",
+    "cause": "seed 143: a page laid while its device waited for its token's read after an emptying, answered EMBEDDED_COMMIT_INDETERMINATE when a failed sync ended the store, was refused signedOut by the reopen as if the process had gone, and laid with its sealed title a stand-in; a reopen in place keeps each laid call's source and its arguments as given, so it binds at the read and lands once (docs/spec/runtime/kernel.yaml, Gated; docs/spec/storage/end.md, Reopen; docs/spec/fields/sealed.yaml, Laid)"
+  },
+  {
+    "side": "planted",
+    "class": "lost | the deployment holds # untrashed pages of the # made and # whose app went before they settled",
+    "steps": [
+      {
+        "op": "reauth",
+        "at": 1
+      },
+      {
+        "op": "page",
+        "at": 1
+      },
+      {
+        "op": "unsync",
+        "at": 1
+      },
+      {
+        "op": "quiet"
+      }
+    ],
+    "owner": "reopen-unread (T-01a291c9-fad6-7731-b26b-fd0bb6953449)",
+    "cause": "a page laid while a sign-in to the same account is read lands once after a reopen in place: the token's read binds it to that account (docs/spec/runtime/kernel.yaml, Gated; docs/spec/storage/end.md, Reopen)"
+  },
+  {
+    "side": "planted",
+    "class": "identity | device #'s comments:react ran as session-alice, an account none of its calls was bound to",
+    "steps": [
+      {
+        "op": "reauth",
+        "at": 0,
+        "other": true
+      },
+      {
+        "op": "react",
+        "at": 0,
+        "room": false
+      },
+      {
+        "op": "unsync",
+        "at": 0
+      },
+      {
+        "op": "quiet"
+      }
+    ],
+    "owner": "reopen-unread (T-01a291c9-fad6-7731-b26b-fd0bb6953449)",
+    "cause": "a call laid while a sign-in to another account is read binds after a reopen in place to the account the read names and runs as it, as without the reopen (docs/spec/runtime/kernel.yaml, Gated; docs/spec/storage/end.md, Reopen)"
+  },
+  {
+    "side": "planted",
+    "class": "lost | the deployment holds # untrashed pages of the # made and # whose app went before they settled",
+    "steps": [
+      {
+        "op": "empty",
+        "at": 1
+      },
+      {
+        "op": "page",
+        "at": 1
+      },
+      {
+        "op": "relaunch",
+        "at": 1
+      },
+      {
+        "op": "quiet"
+      }
+    ],
+    "entropy": 143,
+    "owner": "reopen-unread (T-01a291c9-fad6-7731-b26b-fd0bb6953449)",
+    "cause": "a page laid naming no account ends signedOut at a relaunch, its source's read lost with the process; only a reopen in place keeps the source (docs/spec/runtime/kernel.yaml, Gated)"
+  },
+  {
+    "side": "oracle",
+    "class": "lost | the deployment holds # untrashed pages of the # made and # whose app went before they settled",
+    "steps": [
+      {
+        "op": "reauth",
+        "at": 1
+      },
+      {
+        "op": "page",
+        "at": 1
+      },
+      {
+        "op": "unsync",
+        "at": 1
+      },
+      {
+        "op": "signout",
+        "at": 1
+      },
+      {
+        "op": "quiet"
+      }
+    ],
+    "owner": "reopen-unread (T-01a291c9-fad6-7731-b26b-fd0bb6953449)",
+    "cause": "a signout after the reopen in place files the page's refusal where its maker never sees it, so the page is neither landed nor shown refused (docs/spec/storage/end.md, Reopen)"
+  },
+  {
+    "side": "planted",
+    "class": "lost | the deployment holds # untrashed pages of the # made and # whose app went before they settled",
+    "steps": [
+      {
+        "op": "empty",
+        "at": 1
+      },
+      {
+        "op": "page",
+        "at": 1
+      },
+      {
+        "op": "unsync",
+        "at": 1
+      },
+      {
+        "op": "unsync",
+        "at": 1
+      },
+      {
+        "op": "quiet"
+      }
+    ],
+    "entropy": 143,
+    "owner": "reopen-unread (T-01a291c9-fad6-7731-b26b-fd0bb6953449)",
+    "cause": "a second reopen in place keeps what the first kept for a call laid naming no account, merged by its durable id until a reload takes it or its settle confirms it gone (docs/spec/runtime/kernel.yaml, Gated; docs/spec/storage/end.md, Reopen)"
+  },
+  {
+    "side": "planted",
+    "class": "lost | the deployment holds # untrashed pages of the # made and # whose app went before they settled",
+    "steps": [
+      {
+        "op": "reauth",
+        "at": 1
+      },
+      {
+        "op": "page",
+        "at": 1
+      },
+      {
+        "op": "page",
+        "at": 1
+      },
+      {
+        "op": "page",
+        "at": 1
+      },
+      {
+        "op": "unsync",
+        "at": 1
+      },
+      {
+        "op": "quiet"
+      }
+    ],
+    "owner": "reopen-unread (T-01a291c9-fad6-7731-b26b-fd0bb6953449)",
+    "cause": "each call laid while its sign-in was read keeps its entry by durable id, so all three bind at the read after the reopen in place (docs/spec/runtime/kernel.yaml, Gated; docs/spec/storage/end.md, Reopen)"
   }
 ]

@@ -31,6 +31,8 @@ pub struct Requeued {
     pub waiting: Vec<(Carried, Forward, Forwarded)>,
     /// docs/spec/runtime/kernel.yaml, Loaded; docs/spec/storage/outbox.md, Parked
     pub loading: Vec<Carried>,
+    /// docs/spec/runtime/kernel.yaml, Gated; docs/spec/storage/end.md, Reopen
+    pub gone: Vec<String>,
 }
 
 pub struct Replayed {
@@ -232,7 +234,7 @@ impl Outbox<'_> {
     }
 
     /// docs/spec/storage/outbox.md, Reconcile; docs/spec/mutations/online.yaml, Offline
-    pub fn carry(&self, carrying: &[&str]) -> Result<Requeued, StorageError> {
+    pub fn carry(&self, carrying: &[&str], given: &[&str]) -> Result<Requeued, StorageError> {
         self.store.read(|txn| {
             txn.atomic(|| {
                 let identity = txn.identity_key.read();
@@ -294,7 +296,13 @@ impl Outbox<'_> {
                         replays: Vec::with_capacity(replays.len()),
                         waiting: Vec::with_capacity(waiting.len()),
                         loading: Vec::new(),
+                        gone: Vec::new(),
                     };
+                    for id in given {
+                        if !outbox.holds(id)? {
+                            requeued.gone.push((*id).to_owned());
+                        }
+                    }
                     for id in &replays {
                         let Some(call) = outbox.read(id)? else {
                             continue;

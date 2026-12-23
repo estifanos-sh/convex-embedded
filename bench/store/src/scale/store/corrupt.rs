@@ -472,7 +472,7 @@ fn meet(
                 }
                 std::fs::write(&segment, &bytes).map_err(|error| io(&error))?;
             }
-            store.outbox().carry(&[]).err()
+            store.outbox().carry(&[], &[]).err()
         }
         Flaw::Arena => chunk(store, content).err(),
         Flaw::Record => {
@@ -584,7 +584,7 @@ fn meet(
             store.migration().prepare(&notes())?;
             store.unforwarded("forwarded")?;
             store
-                .step(&mut |_| store.outbox().carry(&[]).map(drop))
+                .step(&mut |_| store.outbox().carry(&[], &[]).map(drop))
                 .err()
         }
         Flaw::Unbodied => {
@@ -917,7 +917,7 @@ pub fn corrupt(dir: &Path, n: usize, flaw: Flaw) -> Result<Recovery, StorageErro
         opens += 1;
     }
     let emptied = store.emptied();
-    let calls = store.outbox().carry(&[])?.replays;
+    let calls = store.outbox().carry(&[], &[])?.replays;
     let after = storage::FILES.read();
     let work =
         before

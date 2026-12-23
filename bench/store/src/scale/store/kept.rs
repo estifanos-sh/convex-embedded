@@ -353,7 +353,7 @@ pub fn unwritten(dir: &Path, held: usize) -> Result<Unwritten, StorageError> {
     let rows = u64::try_from(store.doc().count().read(NOTES)?).unwrap_or_default();
     let queued = store
         .outbox()
-        .carry(&[])?
+        .carry(&[], &[])?
         .replays
         .iter()
         .filter(|call| call.id == "refused")
@@ -757,7 +757,7 @@ pub fn relocated(dir: &Path, held: usize) -> Result<Relocated, StorageError> {
     let store =
         EmbeddedStore::open_emptied(&path, "selector", "identity", seed, crate::KEY, inputs.now)?;
     store.migration().prepare(&keeping())?;
-    if !store.outbox().carry(&[])?.replays.is_empty() {
+    if !store.outbox().carry(&[], &[])?.replays.is_empty() {
         return Err(StorageError::Invariant(
             "the probe's settled calls replayed again".to_owned(),
         ));
@@ -849,7 +849,7 @@ fn kept_again(
     let store = reopen(path, true)?;
     store.migration().prepare(&keeping())?;
     let mut replayed = Vec::new();
-    for call in store.outbox().carry(&[])?.replays {
+    for call in store.outbox().carry(&[], &[])?.replays {
         replayed.push(call.id.clone());
         store.outbox().replay(storage::Replayed {
             id: call.id,

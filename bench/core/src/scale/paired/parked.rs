@@ -156,7 +156,7 @@ pub(super) fn plaintext(path: &Path, standing: &str) -> Result<usize, String> {
     .map_err(|error| error.to_string())?;
     let requeued = store
         .outbox()
-        .carry(&[])
+        .carry(&[], &[])
         .map_err(|error| error.to_string())?;
     let plain = requeued
         .replays
