@@ -667,9 +667,9 @@ The keyrings a device holds, each as the deployment answered it and the device v
   settles, and each page staging its generation ahead of it: sent again, pages first, at the
   next open, so a restart signs nothing else on that tip (docs/spec/sync/keys.yaml, Succeeded
   and Paged);
-- joins: `[Keyrings][9][principal][token]` → the invite's text, whether filing it starts the
-  user over, and whether the deployment kept it: a join this device filed, held until its
-  `Invited` is ordered or it ends (docs/spec/sync/keys.yaml, Invited, Unlock);
+- joins: `[Keyrings][9][principal][token]` → the invite's text and whether the deployment kept
+  it: a join this device filed, held until its `Invited` is ordered or it ends
+  (docs/spec/sync/keys.yaml, Invited);
 - links: `[Keyrings][10][principal][invite]` → the audience row, the inviter root an invite
   text this device unlocked pinned for that `Invite` alone and the join's token, kept from the
   join's filing until its `Joined` is ordered or the join ends unadmitted (docs/spec/sync/keys.yaml,
@@ -693,6 +693,10 @@ The keyrings a device holds, each as the deployment answered it and the device v
   invite whose link this device shared, kept from before the share until its `Invite` is
   ordered or its refusal answered, so a restart registers that link and no other
   (docs/spec/sync/keys.yaml, Invited). Like a join's text, the seed is held unwrapped until then.
+- attempt: `[Keyrings][19][principal]` → the token of the invite this device starts its user over
+  by and the account root that start-over replaces, kept from the user's start-over until its
+  join ends or a refusal of its root's append names that root, a later start-over replacing it
+  (docs/spec/sync/keys.yaml, Unlock).
 
 No key a wrap or a sender record holds is kept opened: the device unwraps them under its own
 key at each open, so a store copied without its slot opens nothing.

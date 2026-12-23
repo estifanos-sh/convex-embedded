@@ -122,7 +122,8 @@ Trusted:
     trusts that one room and vouches in it for nobody. It seals to an audience it trusts; it adds
     to, removes from, invites to and takes a via pin from one it trusts under a direct or via pin,
     never a link pin alone; one it does not trust opens the values sealed to it and seals none, refused
-    `EMBEDDED_UNHELD`, and adds or removes no member. A user has one root for life, and a device
+    `EMBEDDED_UNHELD`, and adds or removes no member. A user has one current root, a start-over's
+    naming the root it replaced (Appended), and a device
     holds one root of a user, named by its root's signed entry: a direct pin wins over every other,
     the newest direct act replacing an older one; a via pin is used only where it fits, and where
     two fitting via pins of one user name different roots the add stays pending (Added); a link pin
@@ -889,7 +890,9 @@ Recovery:
   rule: >-
     No log or store holds a recovery code. The device that roots its account reads its slot of
     the kind `recovery` while it owes the root, whose digest it knows before the append, for the
-    root's signature is deterministic: a slot holding a code and the first 16 bytes of that root,
+    root's signature is deterministic and its key stored in the `device` slot before any append
+    (Slot), so a crash never draws another root (`lean/Embedded/OneRoot.lean`,
+    `unstored_lockout`): a slot holding a code and the first 16 bytes of that root,
     which a crash between the fill and the append leaves, is that code; one naming another root is
     emptied, then filled; an empty one is filled with a code drawn from the sealing stream and that
     root's first 16 bytes. Only once the fill is written does it append the root's record, with
@@ -932,7 +935,9 @@ Unlocked:
     is past a signed entry's bound `EMBEDDED_INADMISSIBLE` `limitExceeded` (Rooted), a root this
     device signed that does not verify `EMBEDDED_INVARIANT`, and the deployment's refusal of the
     account's `find` or log read, or of its root's append, with that refusal's own code, until an
-    answer of that read moves it. Keys that stand unloaded hold no read the deployment answers, so they load only while
+    answer of that read moves it, save a root append refused `EMBEDDED_UNHELD` for naming another
+    root than the user's newest (Appended), which ends a start-over (Unlock) and leaves the device
+    locked under the root its user's `find` answers. Keys that stand unloaded hold no read the deployment answers, so they load only while
     their slot is still to answer, the store moved partition since they last stood, or, online, the
     session's identity read is still to answer the partition the store stands in; once it answered,
     a device signed out, whose identity names no user, refuses `EMBEDDED_UNHELD`, as one whose
@@ -946,7 +951,7 @@ Unlocked:
     act's end or the deployment's reachability moves what it reads, and a call that waits on
     moves none of them. The state holds the codes: an application never logs it, and the client's
     trace records none of the module's arguments or answers (fields/sealed.yaml, Recorded).
-  from: [Keyring, Linked, Labeled, Recovery, Texts, Trusted, Approved, principles.Deterministic]
+  from: [Keyring, Linked, Labeled, Recovery, Texts, Trusted, Approved, Appended, principles.Deterministic]
 
 Unlock:
   rule: >-
@@ -959,9 +964,18 @@ Unlock:
     token finds its `Invite`, to an audience that does not admit its account files its join
     (Invited), one that admits it
     refused `EMBEDDED_INVALID_ARGUMENT`, as is a dead invite, spent, its join kept for another account
-    or voided, at once; a locked device's invite starts its user over: it roots a fresh account in
-    one append (`Root`, its recovery member's `Add`, `Key`, `Labeled`), then files the join, its wait
-    ending on that append's answer and then on its `Invited`, the user's new root replacing the old
+    or voided, at once; a locked device's invite starts its user over: the device keeps one
+    attempt, the invite's token and the root its locked state shows, in its store before its append
+    (storage/layout.md, KeyringKeys), a later start-over or a retry of the same invite replacing the
+    attempt alone and never the invite's join, whose escrow stays as the deployment delivered it
+    (Invited); it roots a fresh account in one append (`Root`, its recovery member's `Add`, `Key`,
+    `Labeled`) whose `replaces` names the attempt's root (Appended), the only act that names a root
+    to replace, so a device whose first root was refused never starts over by itself; a refusal of
+    that append ends the attempt, and answers a call waiting on it, only while the attempt still
+    names the root the append named, so a stale append's refusal never ends the retry that replaced
+    it (`lean/Embedded/OneRoot.lean`, `refusal_scoped`, `stale_unheard`, `retry_admitted`); a join
+    is filed only while its device is unlocked, its wait ending on that append's answer and then on
+    the join's filing, the user's new root replacing the old
     at a device only by that device's own act (Trusted); and a locked device's recovery code its
     state shows resets as a typed one does. A reset is one append: the recovery member's
     `Reset` and its own `Remove`, then this device's `Add` of the recovery member the fresh code
@@ -972,8 +986,10 @@ Unlock:
     opens it. The call waits until the act ends: the deployment
     orders and this device verifies the append, the host answers the slot, or the act is refused;
     an invite's join ends once the deployment filed it, never on the audience's admission, which
-    the application's own row of the invite may wait on, and a start-over's once its `Invited` and
-    then its `Joined` are ordered (Trusted).
+    the application's own row of the invite may wait on, a start-over's alike, for the
+    application's join that admits it runs once the call answers, and a wait for its `Invited`
+    would wait on that join (principles.Events); its `Invited` and then its `Joined` are ordered
+    after (Trusted).
     An invite's call answers `{ audience, token }`, the audience row's id the escrow read named and
     the invite's token, which its text's seed derives (Invited), so the application finds its own
     row of the invite by the token it kept at mint; every other act answers `null`.
@@ -982,7 +998,7 @@ Unlock:
     audience, by neither `e.sealed` nor `e.audience` (fields/sealed.yaml, Audience), is refused
     `EMBEDDED_DEFINITION`. No code leaves the device: the deployment receives
     only the entries and wraps the act signs.
-  from: [Unlocked, Codes, Approved, Invited, Ordered, principles.Typed, principles.Events]
+  from: [Unlocked, Codes, Approved, Invited, Ordered, Appended, principles.Typed, principles.Events]
 
 Leave:
   rule: >-
@@ -1030,7 +1046,16 @@ Appended:
     keyring's seats, so a keyring's cost does not grow with its membership; whether a user is, one
     indexed read of its accounts' rows and one of the keyring's entries naming each (Headed), never
     a read of an account's head.
-    A root is appended only by its principal: an account's by the user it names, and an audience's
+    A root is appended only by its principal: an account's by the user it names, only while the
+    append's unsigned `replaces` names that user's newest account root, none for the user's first,
+    read by one indexed read of the user's account roots by its principal (Rooted) in the append's
+    own transaction, so of two first roots racing one is admitted; an account root whose digest
+    one of the user's account roots ever held is answered admitted and writes nothing, so a resend
+    is answered as its first send was, even after another device started over; any other is
+    refused `EMBEDDED_UNHELD`, writing nothing (`lean/Embedded/OneRoot.lean`, `chain_inv`,
+    `resend_inert`, `stored_answers`). Since `replaces` is unsigned, any authenticated session of
+    the user starts the user over and locks the user's other devices out: a denial of service this
+    rule leaves open, never a disclosure. An audience's root is appended
     by a user one of whose account roots it names as its member, and a row's audience roots form
     a chain: a second is admitted only when its second entry `Succeeds` the row's newest keyed root
     and its caller is a member of it, the first whose `Key` lands winning (Succeeded); a root
