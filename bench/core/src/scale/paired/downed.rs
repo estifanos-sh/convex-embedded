@@ -12,9 +12,14 @@
 //! blocks of each scan (docs/spec/storage/segments.md, Admission), counted by transaction and
 //! block, apart from maintenance. The reads alone are reported, not held to a growth, for the
 //! smaller store fits the block cache's fixed budget and the larger does not. And the last rooms
-//! she creates cost what they write, whatever she already holds: their allocations, their segment
-//! reads and the documents the deployment reads for them stay flat. The store's own maintenance is
-//! in no count but the blocks reached: a step pays the merge debt of every commit before it
+//! she creates cost what they write, whatever she already holds: their allocations and the
+//! documents the deployment reads for them stay flat, and the store's work for one, its lookups,
+//! scans and the entries those step onto, grows by less than one for each further room she holds:
+//! that work and not the segment blocks it reaches, which rise with every flush and fall with
+//! every merge. Her host observes what the app's does, her peers and not her keys, whose report
+//! only devtools' tab reads, whole whenever it moved (docs/spec/sync/keys.yaml, Observed). The
+//! store's own maintenance is in no count but the blocks a link-down reaches and the store's work
+//! for a creation: a step pays the merge debt of every commit before it
 //! (docs/spec/storage/maintenance.md, Debt), so which turn it lands in says nothing of that turn.
 //!
 //! Gated from [`LANDED`] rooms: the rooms a landing visits, each room a landed row is tried
@@ -150,7 +155,15 @@ struct Downed {
     /// The blocks a write transaction of the link-down fetched again though it holds them.
     again: u64,
     created: Work,
+    /// The store's work for one of the last creations.
+    stored: u64,
     documents: u64,
+}
+
+/// The lookups and scans Alice's store was asked so far, and the entries its scans stepped onto.
+fn stored(world: &World) -> Result<u64, String> {
+    let core = &world.peers.first().ok_or("no such device")?.driven.core;
+    Ok(core.store_operations() + core.store_steps())
 }
 
 /// The documents the deployment's runs read so far, every kind summed.
@@ -196,7 +209,13 @@ fn listed(world: &mut World) -> Result<std::ops::Range<u32>, String> {
 /// The costs of Alice's last creations and her link-down holding `rooms` spaces.
 fn downed(pack: &str, program: &str, dir: &Path, rooms: u64) -> Result<Downed, String> {
     let mut world = alone(pack, program, "notes", &dir.join(format!("downed-{rooms}")))?;
-    world.peers.first_mut().ok_or("no device")?.driven.published = Some(Vec::new());
+    let first = world.peers.first_mut().ok_or("no device")?;
+    first.driven.published = Some(Vec::new());
+    first.driven.drive(vec![CoreInput::Observe {
+        peers: true,
+        keys: false,
+        spans: false,
+    }])?;
     let create = |world: &mut World, at: u64| {
         world
             .call(
@@ -219,9 +238,11 @@ fn downed(pack: &str, program: &str, dir: &Path, rooms: u64) -> Result<Downed, S
     let read = documents(&mut world)?;
     let began = Instant::now();
     let mut created = Work::default();
+    let asked = stored(&world)?;
     for at in rooms - LAST..rooms {
         created = created.plus(worked(|| create(&mut world, at))?.0);
     }
+    let stored = (stored(&world)? - asked) / LAST;
     let last = began.elapsed();
     let documents = documents(&mut world)? - read;
     let shown: usize = answers(&world, pages)
@@ -250,6 +271,8 @@ fn downed(pack: &str, program: &str, dir: &Path, rooms: u64) -> Result<Downed, S
             "rooms": rooms,
             "ms a room, the last created": last.as_millis() / u128::from(LAST),
             "ms a room, those before": most.as_millis() / u128::from(rooms - LAST),
+            "segment reads a room, the last created": created.reads / LAST,
+            "store work a room, the last created": stored,
             "link-down blocks reached": reached,
             "link-down blocks held": held,
             "link-down reads": down.reads,
@@ -265,6 +288,7 @@ fn downed(pack: &str, program: &str, dir: &Path, rooms: u64) -> Result<Downed, S
         held,
         again,
         created,
+        stored,
         documents,
     })
 }
@@ -666,10 +690,17 @@ pub(in crate::scale) fn run(args: &[String]) -> ExitCode {
         )
     };
     pass &= held("allocations a room", |size| size.created.allocations);
-    pass &= held("segment reads a room", |size| size.created.reads);
     pass &= held("documents the deployment reads a room", |size| {
         size.documents
     });
+    pass &= bench_trace::none(
+        "P7",
+        "rooms: a room is created at a cost its device's other rooms do not grow",
+        "store work a room's creation adds for each further room held",
+        ROOMS,
+        0,
+        large.stored.saturating_sub(small.stored) / (9 * ROOMS),
+    );
     if small.held == 0 || large.held == 0 {
         eprintln!("RED downed: a link-down held no block, so what it fetches again is unmeasured");
         pass = false;
