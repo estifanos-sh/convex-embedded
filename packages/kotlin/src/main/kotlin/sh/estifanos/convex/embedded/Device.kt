@@ -32,6 +32,7 @@ import sh.estifanos.convex.embedded.wire.writeInput
 import android.content.ComponentCallbacks2
 import android.content.Context
 import android.content.Intent
+import android.content.pm.ApplicationInfo
 import android.content.res.Configuration
 import android.os.Handler
 import android.os.Looper
@@ -111,6 +112,7 @@ internal class Device private constructor(
   /** docs/spec/sync/status.yaml, Exported */
   private val spans: Spans?,
 ) : Transport, Owner {
+  private val lines = Lines(context.applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE != 0)
   private var key: String? = null
   private var cache: String? = null
   private var platform: Platform? = null
@@ -380,10 +382,10 @@ internal class Device private constructor(
       is CoreEffect.Attend -> Unit
       is CoreEffect.Deposed -> Unit
       is CoreEffect.Moved -> Unit
-      is CoreEffect.Trace -> Log.e("ConvexEmbedded", "${effect.span}: ${effect.failure.code ?: ""} ${effect.failure.message}")
+      is CoreEffect.Trace -> Log.e("ConvexEmbedded", lines.failed(effect.span, effect.failure))
       is CoreEffect.Span -> spans?.span(effect.span)
       is CoreEffect.Log -> Unit
-      is CoreEffect.Tick -> effect.tick.events.mapNotNull { it.refusedWrite }.forEach { Log.e("ConvexEmbedded", it) }
+      is CoreEffect.Tick -> effect.tick.events.mapNotNull(lines::refused).forEach { Log.e("ConvexEmbedded", it) }
       is CoreEffect.Migrated -> Unit
       is CoreEffect.Status -> {
         status = effect.status
@@ -404,7 +406,7 @@ internal class Device private constructor(
       is CoreEffect.Urls -> Unit
       // docs/spec/runtime/calls.yaml, Ended
       is CoreEffect.Ended -> fail(StoreFailure(effect.failure))
-      is CoreEffect.Terminal -> Log.e("ConvexEmbedded", effect.failure.message)
+      is CoreEffect.Terminal -> Log.e("ConvexEmbedded", lines.ended(effect.failure))
       is CoreEffect.Landed -> stamp = effect.at
       is CoreEffect.Took -> turn.took += effect.writes.toInt()
       is CoreEffect.Keyed -> Unit
@@ -715,20 +717,27 @@ internal class Device private constructor(
   }
 }
 
-/// docs/spec/mutations/settlement.yaml, Logged
-internal val TickEvent.refusedWrite: String?
-  get() =
-    when (this) {
+/** docs/spec/mutations/settlement.yaml, Logged */
+internal class Lines(private val debuggable: Boolean) {
+  fun refused(event: TickEvent): String? =
+    when (event) {
       is TickEvent.Settlement ->
-        settlement.takeIf { it.outcome == Outcome.Rejected }?.let {
+        event.settlement.takeIf { it.outcome == Outcome.Rejected }?.let {
           val code = it.cause?.code ?: it.code ?: "EMBEDDED_REJECTED"
           // docs/spec/fields/sealed.yaml, Quoted
           val reason = it.cause?.message ?: code
-          "[CONVEX M(${it.functionName})] $code: $reason (mutation ${it.mutationId})"
+          "[CONVEX M(${it.functionName})] $code${shown(": ", reason)} (mutation ${it.mutationId})"
         }
       is TickEvent.Result, is TickEvent.Refusal, is TickEvent.Revision, is TickEvent.Diagnostic,
       is TickEvent.PushError -> null
     }
+
+  fun failed(span: String, failure: Failure): String = "$span: ${failure.code ?: ""}${shown(" ", failure.message)}"
+
+  fun ended(failure: Failure): String = failed("replication.ended", failure)
+
+  private fun shown(separator: String, message: String): String = if (debuggable) separator + message else ""
+}
 
 /// docs/spec/runtime/kotlin.yaml, Main; docs/spec/storage/end.md, Unknown
 private enum class Asker { Host, Read, Write }

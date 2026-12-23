@@ -673,12 +673,12 @@ final class Host: CorePerformer, Owner, @unchecked Sendable {
       // docs/spec/runtime/calls.yaml, Ended
       fail(Wire.Refused(failure: failure))
     case .terminal(let failure):
-      Self.log.error("\(failure.message, privacy: .public)")
+      Self.fault("replication.ended", failure)
     case .connect, .send, .close, .auth, .upload, .download, .cancel, .fetch, .slot, .fill, .empty, .mark:
       guard case .open = state else { return }
       platform(effect)
     case .trace(let span, let failure):
-      Self.log.error("\(span, privacy: .public): \(failure.code ?? "", privacy: .public) \(failure.message, privacy: .private)")
+      Self.fault(span, failure)
     case .span(let span):
       spans?.span(span)
     case .share(let link, _):
@@ -705,6 +705,11 @@ final class Host: CorePerformer, Owner, @unchecked Sendable {
       .listen, .unlisten, .dial, .transmit, .channel, .unlink, .advertise, .keys, .urls:
       return
     }
+  }
+
+  /// docs/spec/mutations/settlement.yaml, Logged
+  private static func fault(_ span: String, _ failure: Wire.Failure) {
+    log.error("\(span, privacy: .public): \(failure.code ?? "", privacy: .public) \(failure.message, privacy: .private)")
   }
 
   private func platform(_ effect: Wire.CoreEffect) {

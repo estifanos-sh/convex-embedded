@@ -1,6 +1,7 @@
 package sh.estifanos.convex.embedded
 
 import sh.estifanos.convex.embedded.wire.Cause
+import sh.estifanos.convex.embedded.wire.Failure
 import sh.estifanos.convex.embedded.wire.Outcome
 import sh.estifanos.convex.embedded.wire.Paused
 import sh.estifanos.convex.embedded.wire.Settlement
@@ -213,7 +214,7 @@ class FailedBench {
 
     /// docs/spec/mutations/settlement.yaml, Logged
     @Test
-    fun aRefusedWriteIsLogged() {
+    fun aLogLineCarriesAMessageOnlyInADebuggableApp() {
         fun settled(outcome: Outcome, cause: Cause? = null) = TickEvent.Settlement(
             Settlement("m1", "pages:add", outcome, emptyList(), 0.0, 1, code = "EMBEDDED_REJECTED", cause = cause),
         )
@@ -223,13 +224,28 @@ class FailedBench {
             TickEvent.PushError("socket closed"),
             settled(Outcome.Rejected),
         )
+        val failure = Failure(message = "The page is locked", code = "PAGE_LOCKED")
+        val debuggable = Lines(debuggable = true)
+        val release = Lines(debuggable = false)
+
         assertEquals(
             listOf(
                 "[CONVEX M(pages:add)] PAGE_LOCKED: The page is locked (mutation m1)",
                 "[CONVEX M(pages:add)] EMBEDDED_REJECTED: EMBEDDED_REJECTED (mutation m1)",
             ),
-            events.mapNotNull { it.refusedWrite },
+            events.mapNotNull(debuggable::refused),
         )
+        assertEquals(
+            listOf(
+                "[CONVEX M(pages:add)] PAGE_LOCKED (mutation m1)",
+                "[CONVEX M(pages:add)] EMBEDDED_REJECTED (mutation m1)",
+            ),
+            events.mapNotNull(release::refused),
+        )
+        assertEquals("store.reopen: PAGE_LOCKED The page is locked", debuggable.failed("store.reopen", failure))
+        assertEquals("store.reopen: PAGE_LOCKED", release.failed("store.reopen", failure))
+        assertEquals("replication.ended: PAGE_LOCKED The page is locked", debuggable.ended(failure))
+        assertEquals("replication.ended: PAGE_LOCKED", release.ended(failure))
     }
 
     private fun rows(body: suspend CoroutineScope.() -> Unit) = runBlocking {
