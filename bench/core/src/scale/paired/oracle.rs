@@ -1953,6 +1953,16 @@ struct Unsaved {
     kept: Vec<Value>,
 }
 
+/// A removal of a refusal whose device run returned: its device, its call's mutation, the row and
+/// revision it removed, and the newest refusals left at its place.
+struct Unrefused {
+    at: usize,
+    mutation: Option<String>,
+    row: String,
+    rev: String,
+    next: Vec<String>,
+}
+
 /// A device's [`SignedOff`] entries and dismissed refusals as its backup held them.
 type SignedBackup = (Vec<SignedOff>, Vec<(usize, Refusal)>);
 
@@ -2399,6 +2409,10 @@ pub(super) struct Rooms {
     pins: [BTreeMap<usize, (bool, Value)>; DEVICES],
     /// Each savepoint taken that returned: the device that took it, its page and its `revId`.
     savepoints: Vec<(usize, usize, String)>,
+    /// Removals of refusals whose device run returned, judged once quiet.
+    removals: Vec<Unrefused>,
+    /// The deployment's refusals of `rev:remove` already judged, by mutation.
+    unrefuses: BTreeSet<String>,
     /// Each revert made, landed or not.
     reverts: Vec<Revert>,
     /// The keystrokes typing a `z` made since the last quiet, each `(device, block)`, and those
@@ -2568,6 +2582,8 @@ impl Rooms {
             kept: Default::default(),
             pins: Default::default(),
             savepoints: Vec::new(),
+            removals: Vec::new(),
+            unrefuses: BTreeSet::new(),
             reverts: Vec::new(),
             typed: Vec::new(),
             closed: Vec::new(),
@@ -3193,6 +3209,18 @@ impl Rooms {
                 let Ok(value) = Value::decode(&value) else {
                     return Ok(None);
                 };
+                // A removal's device run returns before the deployment decides it, so it is
+                // judged once quiet (docs/spec/mutations/revisions.yaml, Refused).
+                if let Then::Unrefused { row, rev, next } = then {
+                    self.removals.push(Unrefused {
+                        at,
+                        mutation,
+                        row,
+                        rev,
+                        next,
+                    });
+                    return Ok(Some(value));
+                }
                 self.made(at, then, value.clone())?;
                 return Ok(Some(value));
             }
@@ -4133,18 +4161,6 @@ impl Rooms {
                 self.dismissed.insert((at, refusal));
                 self.dismissed.insert((at, Refusal::Card(rev)));
             }
-            // A dismissed card stays dismissed when its refusal goes: the notice it cleared names
-            // none of the older ones (docs/spec/mutations/revisions.yaml, Refused).
-            Then::Unrefused { row, rev, next } => {
-                for kept in self.kept[at].values_mut() {
-                    kept.rows.remove(&rev);
-                }
-                self.dismissed.insert((at, Refusal::Row(row)));
-                if self.dismissed.contains(&(at, Refusal::Card(rev))) {
-                    self.dismissed
-                        .extend(next.into_iter().map(|rev| (at, Refusal::Card(rev))));
-                }
-            }
             Then::Saved { page } => {
                 if let Some(Value::String(rev)) = value.get("revId") {
                     self.savepoints.push((at, page, rev.clone()));
@@ -4334,6 +4350,7 @@ impl Rooms {
                 }
             }
             Then::Reverted
+            | Then::Unrefused { .. }
             | Then::Intruded
             | Then::Dragged { .. }
             | Then::Seated
@@ -4645,6 +4662,67 @@ impl Rooms {
                     .and_then(Option::as_ref)
                     .is_some_and(|list| list.rows.contains(&(table.to_owned(), id.to_owned())))
         })
+    }
+
+    /// Each removal of a refusal judged once its call settled: one the deployment applied leaves
+    /// its refusal gone, a dismissed card staying dismissed since the notice it cleared names none
+    /// of the older ones; one it refused undoes its whole run, so its device holds the refusal
+    /// again (**kept**; docs/spec/mutations/revisions.yaml, Refused, Kept; principles.NoLoss).
+    fn unrefused(&mut self) -> Result<(), String> {
+        let removals = std::mem::take(&mut self.removals);
+        if removals.is_empty() {
+            return Ok(());
+        }
+        let rejected = self.world.socket.rejected()?;
+        for Unrefused {
+            at,
+            mutation,
+            row,
+            rev,
+            next,
+        } in removals
+        {
+            // A call made offline has no durable id yet: its push's record names its seat.
+            let seat = u64::from(self.world.peer(at)?.session);
+            let refused = rejected.iter().find_map(|record| {
+                let named = record["mutation"].as_str()?;
+                (record["path"].as_str() == Some("rev:remove")
+                    && record["seat"].as_u64() == Some(seat)
+                    && mutation.as_deref().is_none_or(|mutation| mutation == named)
+                    && !self.unrefuses.contains(named))
+                .then(|| named.to_owned())
+            });
+            if let Some(named) = refused {
+                self.unrefuses.insert(named);
+                let held = self
+                    .world
+                    .peer(at)?
+                    .driven
+                    .core
+                    .refused_all()
+                    .map_err(|error| format!("device {at}'s refusals do not read: {error}"))?
+                    .iter()
+                    .any(|revision| revision.get("revId").and_then(Value::as_str) == Some(&rev));
+                if !held {
+                    self.failed.push((
+                        "kept",
+                        format!(
+                            "device {at}'s removal of a refusal was refused, and its device no longer holds the refusal\n  {rev}"
+                        ),
+                    ));
+                }
+                continue;
+            }
+            for kept in self.kept[at].values_mut() {
+                kept.rows.remove(&rev);
+            }
+            self.dismissed.insert((at, Refusal::Row(row)));
+            if self.dismissed.contains(&(at, Refusal::Card(rev))) {
+                self.dismissed
+                    .extend(next.into_iter().map(|rev| (at, Refusal::Card(rev))));
+            }
+        }
+        Ok(())
     }
 
     /// The newest refusal of a page row device `at` keeps, as its row and revision, with the
@@ -7409,6 +7487,7 @@ impl Rooms {
                 }
                 self.identified()?;
                 self.outboxed()?;
+                self.unrefused()?;
                 self.closed
                     .extend(std::mem::take(&mut self.outboxes.released));
                 let mut credits = std::mem::take(&mut self.outboxes);
