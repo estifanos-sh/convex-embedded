@@ -3,10 +3,13 @@ import type { Doc, Id, QueryCtx } from "../server";
 import { Cells } from "../../lib/cells";
 import { Rows } from "../../lib/rows";
 import { Controls } from "../sequenced/controls";
+import { Meter } from "../meter";
 import type { Chunked, Reads } from "./store";
 import type { Address } from "../../sequence/chunk/fold";
 import { type Cursor, UNFOLDED } from "./version";
 import type { Hold, Slice } from "../../../../../docs/spec/fields/log.yaml";
+import type { Floor } from "../../../../../docs/spec/fields/merge.yaml";
+import type { Ranged } from "../../../../../docs/spec/runtime/limits/transactions.yaml";
 
 type Ranges<T> = Rows<Promise<Map<string, T[]>>>;
 
@@ -111,8 +114,27 @@ export class ConvexReads implements Reads {
       .collect();
   }
 
-  kept(field: string): AsyncIterable<Doc<"chunkFolds">> {
-    return this.ctx.db.query("chunkFolds").withIndex("by_counter", (q) => q.eq("field", field));
+  /** {@link Floor} */
+  kept(field: string, from: number): AsyncIterable<Doc<"chunkFolds">> {
+    return this.ctx.db
+      .query("chunkFolds")
+      .withIndex("by_counter", (q) => q.eq("field", field).gte("counter", from));
+  }
+
+  /** {@link Floor} */
+  retiring(field: string, least: number | undefined): AsyncIterable<Doc<"chunkMaps">> {
+    return this.ctx.db
+      .query("chunkMaps")
+      .withIndex("by_inc", (q) =>
+        least === undefined
+          ? q.eq("field", field).eq("address", undefined)
+          : q.eq("field", field).eq("address", undefined).gte("inc", least),
+      );
+  }
+
+  /** {@link Ranged} */
+  async room(): Promise<number> {
+    return await new Meter(this.ctx).room(Number.MAX_SAFE_INTEGER);
   }
 
   parts(

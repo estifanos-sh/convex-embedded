@@ -18,6 +18,12 @@ import type { Follow } from "../../../../../docs/spec/fields/log.yaml";
 import type { Floor } from "../../../../../docs/spec/fields/merge.yaml";
 import type { Patch } from "../../../../../docs/spec/mutations/revisions.yaml";
 
+/** {@link Floor} */
+export interface Kept {
+  readonly weight: number;
+  readonly oldest: number;
+}
+
 export interface Landed {
   readonly writer: string;
   readonly index: number;
@@ -55,8 +61,8 @@ export class Folds {
       entries,
     }: { from: Version; version: Version; next: number; digest: string; entries: Uint8Array },
     landed: readonly Landed[],
-    { kept, weight }: { kept: number; weight: number },
-  ): Promise<number> {
+    { kept, weight }: { kept: Kept | undefined; weight: number },
+  ): Promise<Kept | undefined> {
     const doc = {
       field,
       counter: version.counter,
@@ -76,16 +82,18 @@ export class Folds {
     const records = out.finish();
     if (records.length > room) return kept;
     await this.store.insert("chunkFolds", { ...doc, records: stored(records) });
-    const held = kept + records.length;
-    if (held <= weight) return held;
+    const start = kept?.oldest ?? version.counter;
+    const held = (kept?.weight ?? 0) + records.length;
+    if (held <= weight) return { weight: held, oldest: start };
     let oldest: Doc<"chunkFolds"> | undefined;
-    for await (const doc of this.store.kept(field)) {
+    for await (const doc of this.store.kept(field, start)) {
       oldest = doc;
       break;
     }
-    if (oldest === undefined || oldest.counter === version.counter) return held;
+    if (oldest === undefined || oldest.counter === version.counter)
+      return { weight: held, oldest: start };
     await this.store.delete("chunkFolds", oldest._id);
-    return held - Folds.#size(oldest);
+    return { weight: held - Folds.#size(oldest), oldest: oldest.counter + 1 };
   }
 
   /** {@link Floor} */

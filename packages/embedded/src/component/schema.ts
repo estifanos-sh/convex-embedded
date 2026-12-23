@@ -419,7 +419,8 @@ export default defineSchema({
     seeded: v.optional(versionValidator()),
     /** docs/spec/fields/merge.yaml, Assigned */
     adopted: v.optional(v.number()),
-    kept: v.optional(v.number()),
+    /** docs/spec/fields/merge.yaml, Floor */
+    kept: v.optional(v.object({ weight: v.number(), oldest: v.number() })),
     /** docs/spec/fields/merge.yaml, Floor */
     mapped: v.optional(
       v.object({

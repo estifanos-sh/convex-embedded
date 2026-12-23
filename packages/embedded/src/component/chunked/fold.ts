@@ -316,31 +316,38 @@ export class Folder {
     field: Field,
     prior: Mapped | undefined,
     { weight, counter, cursor }: { weight: number; counter: number; cursor: Cursor },
-  ): Promise<Mapped | undefined> {
+  ): Promise<{ mapped: Mapped | undefined; retired: boolean }> {
     const added = this.#mapped;
-    if (added === undefined) return prior;
-    let held = (prior?.weight ?? 0) + added.weight;
-    let collected = prior?.collected;
+    if (added === undefined && prior === undefined) return { mapped: undefined, retired: false };
+    const held = (prior?.weight ?? 0) + (added?.weight ?? 0);
+    const least =
+      added === undefined ? prior?.least : Math.min(prior?.least ?? added.least, added.least);
+    const kept = { weight: held, least, collected: prior?.collected };
     if (
       held <= weight ||
       field.kind.kind !== "text" ||
       (await this.store.oldest(field.field, cursor)) !== null
     )
-      return { weight: held, least: Math.min(prior?.least ?? added.least, added.least), collected };
-    const maps = (await this.store.maps(field.field, ALL))
-      .filter((doc) => doc.address === undefined)
-      .sort((a, b) => a.inc - b.inc);
-    let least: number | undefined;
-    for (const doc of maps) {
-      if (held <= weight || doc.version === counter) {
-        least = doc.inc;
+      return { mapped: kept, retired: false };
+    const room = await this.store.room();
+    if (room === 0) return { mapped: kept, retired: false };
+    const gone: Doc<"chunkMaps">[] = [];
+    let left = held;
+    let next: number | undefined;
+    for await (const doc of this.store.retiring(field.field, least)) {
+      if (left <= weight || doc.version === counter || gone.length === room - 1) {
+        next = doc.inc;
         break;
       }
+      gone.push(doc);
+      left -= doc.map.byteLength;
+    }
+    let collected = prior?.collected;
+    for (const doc of gone) {
       await this.store.delete("chunkMaps", doc._id);
-      held -= doc.map.byteLength;
       collected = Math.max(collected ?? doc.version, doc.version);
     }
-    return { weight: held, least, collected };
+    return { mapped: { weight: left, least: next, collected }, retired: gone.length > 0 };
   }
 
   /** {@link Reseeded} */
@@ -563,29 +570,30 @@ export class Folder {
     const folds = new Folds(this.store);
     const starting = sameVersion(control.version, FIRST);
     const followed = (starting || chain.length === 0) && !field.raw && field.next === control.next;
-    const kept = followed
-      ? await folds.write(
-          asked.field,
-          {
-            from: control.version,
-            version,
-            next: control.next,
-            digest: starting ? field.digest(from) : control.digest,
-            entries: Folds.entries(
-              field.kind.kind === "text"
-                ? (folded.find((each) => each.address.length === 0)?.folded.chunks ?? [])
-                : [],
-            ),
-          },
-          this.#landed,
-          { kept: control.kept ?? 0, weight },
-        )
-      : control.kept;
-    const mapped = await this.#retire(
+    const { mapped, retired } = await this.#retire(
       field,
       stored === null || first !== undefined ? undefined : stored.mapped,
       { weight, counter, cursor },
     );
+    const kept =
+      followed && !retired
+        ? await folds.write(
+            asked.field,
+            {
+              from: control.version,
+              version,
+              next: control.next,
+              digest: starting ? field.digest(from) : control.digest,
+              entries: Folds.entries(
+                field.kind.kind === "text"
+                  ? (folded.find((each) => each.address.length === 0)?.folded.chunks ?? [])
+                  : [],
+              ),
+            },
+            this.#landed,
+            { kept: control.kept, weight },
+          )
+        : control.kept;
     const patch = {
       version,
       ...(entered ? { row: version, at: this.store.commit } : {}),

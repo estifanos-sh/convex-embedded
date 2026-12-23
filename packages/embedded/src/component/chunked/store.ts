@@ -73,7 +73,11 @@ export interface Writes {
 export interface Store extends Reads, Writes {
   folds(field: string, after: number): Promise<Doc<"chunkFolds">[]>;
   /** {@link Floor} */
-  kept(field: string): AsyncIterable<Doc<"chunkFolds">>;
+  kept(field: string, from: number): AsyncIterable<Doc<"chunkFolds">>;
+  /** {@link Floor} */
+  retiring(field: string, least: number | undefined): AsyncIterable<Doc<"chunkMaps">>;
+  /** docs/spec/runtime/limits/transactions.yaml, Ranged */
+  room(): Promise<number>;
   /** {@link Hold} */
   narrowed(table: string, rowId: string): Promise<boolean>;
   /** {@link Flipped} */

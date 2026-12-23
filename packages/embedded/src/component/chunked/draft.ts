@@ -434,11 +434,39 @@ export class Draft extends ConvexReads implements Store {
     return this.#folded(field, await super.folds(field, after), after);
   }
 
-  override async *kept(field: string): AsyncIterable<Doc<"chunkFolds">> {
-    const key = (doc: Doc<"chunkFolds">) => IndexKey.encode([doc.field, doc.counter, doc._id]);
-    const drafted = this.#folded(field, [], Number.NEGATIVE_INFINITY);
+  override kept(field: string, from: number): AsyncIterable<Doc<"chunkFolds">> {
+    return this.#merged(
+      "chunkFolds",
+      super.kept(field, from),
+      (doc) => doc.field === field && doc.counter >= from,
+      (doc) => [doc.field, doc.counter],
+    );
+  }
+
+  override retiring(field: string, least: number | undefined): AsyncIterable<Doc<"chunkMaps">> {
+    return this.#merged(
+      "chunkMaps",
+      super.retiring(field, least),
+      (doc) => doc.field === field && doc.address === undefined && doc.inc >= (least ?? doc.inc),
+      (doc) => [doc.field, doc.address, doc.inc],
+    );
+  }
+
+  /** docs/spec/runtime/limits/transactions.yaml, Ranged */
+  override async room(): Promise<number> {
+    return Math.max(0, (await super.room()) - this.#documents);
+  }
+
+  async *#merged<T extends Chunked>(
+    table: T,
+    found: AsyncIterable<Document<T>>,
+    kept: (doc: Document<T>) => boolean,
+    order: (doc: Document<T>) => readonly unknown[],
+  ): AsyncIterable<Document<T>> {
+    const key = (doc: Document<T>) => IndexKey.encode([...order(doc), doc._id]);
+    const drafted = this.#over(table, [], kept, order);
     let at = 0;
-    for await (const doc of super.kept(field)) {
+    for await (const doc of found) {
       const stored = key(doc);
       while (at < drafted.length) {
         const next = drafted[at];
