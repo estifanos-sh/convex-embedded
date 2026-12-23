@@ -289,20 +289,26 @@ pub fn queue(
     mutation_id: &str,
     unresolved: Option<&str>,
 ) -> Result<(), storage::StorageError> {
-    inserting(
-        store,
-        mutation_id,
-        unresolved,
-        Value::String("x".to_owned()),
-    )
+    let mut row = Object::new();
+    row.insert("body", Value::String("x".to_owned()));
+    inserting(store, mutation_id, unresolved, row)
 }
 
-/// [`queue`], inserting `body`.
+/// [`queue`] under [`tagging`]'s schema, whose `notes` require their held `tags`, as Convex
+/// refuses an insert that leaves out a required field.
+pub fn queue_tagged(store: &EmbeddedStore, mutation_id: &str) -> Result<(), storage::StorageError> {
+    let mut row = Object::new();
+    row.insert("body", Value::String("x".to_owned()));
+    row.insert("tags", Value::Array(Vec::new()));
+    inserting(store, mutation_id, None, row)
+}
+
+/// [`queue`], inserting `row`.
 pub fn inserting(
     store: &EmbeddedStore,
     mutation_id: &str,
     unresolved: Option<&str>,
-    body: Value,
+    row: Object,
 ) -> Result<(), storage::StorageError> {
     let mut args = Object::new();
     if let Some(id) = unresolved {
@@ -323,8 +329,6 @@ pub fn inserting(
             parked: false,
         }),
     })?;
-    let mut row = Object::new();
-    row.insert("body", body);
     store.run().write(
         &RunWrite::Insert {
             table: "notes".to_owned(),
@@ -3019,7 +3023,7 @@ fn reopened(dir: &Path, queued: bool) -> Result<usize, String> {
     let writer = sequence::Writer([2; sequence::WRITER]);
     roomed(&store, &row, writer)?;
     if queued {
-        queue(&store, "q0", None).map_err(|error| error.to_string())?;
+        queue_tagged(&store, "q0").map_err(|error| error.to_string())?;
     }
     let mut deployment = carrying(
         store,

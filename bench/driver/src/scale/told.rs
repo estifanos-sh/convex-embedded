@@ -135,7 +135,7 @@ fn refused(dir: &Path, unread: Unread, resumes: Resumes) -> Result<Told, String>
     let relaxed = std::sync::atomic::Ordering::Relaxed;
     let (store, pages, row) = tagged(dir, &format!("refused-{resumes:?}"))?;
     match resumes {
-        Resumes::Turn => queue(&store, "q0", None),
+        Resumes::Turn => super::driver::queue_tagged(&store, "q0"),
         Resumes::Push => tails::patched(&store, &row, &relist("m")),
     }
     .map_err(|error| error.to_string())?;
@@ -298,7 +298,9 @@ fn uploaded(dir: &Path, unread: Unread) -> Result<Told, String> {
                 },
             )?;
         }
-        super::driver::inserting(&store, "q0", Some(&id(1)), Value::String(id(1)))
+        let mut row = Object::new();
+        row.insert("body", Value::String(id(1)));
+        super::driver::inserting(&store, "q0", Some(&id(1)), row)
     })()
     .map_err(|error: storage::StorageError| error.to_string())?;
     let mut deployment = carrying(Arc::clone(&store), entropy, 0, Operations::default())?;
