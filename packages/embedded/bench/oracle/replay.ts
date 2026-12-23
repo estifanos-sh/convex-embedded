@@ -5311,10 +5311,14 @@ export class Replay {
           await this.#store.write(async (ctx) => {
             await ctx.app.delete("notes", gone.id);
           });
-          const known = this.#store.docs("mints").find(({ rowId }) => rowId === id);
-          if (typeof known?.counter !== "number")
+          /** docs/spec/fields/lineage.yaml, Filed */
+          const block = this.#store
+            .docs("mints")
+            .find(({ ids }) => Array.isArray(ids) && ids.includes(id));
+          if (!Array.isArray(block?.ids) || typeof block.last !== "number")
             this.#fail("threw", `the insert of ${id} filed no minted id`);
-          const lineage = Replay.#minted(App.TABLE, REPLICA, known.counter);
+          const first = block.last - block.ids.length + 1;
+          const lineage = Replay.#minted(App.TABLE, REPLICA, first + block.ids.indexOf(id));
           const wrong: string[] = [];
           const called = async (run: () => Promise<string>): Promise<[string, string]> => {
             const before = new Map(this.#registry.entered);
