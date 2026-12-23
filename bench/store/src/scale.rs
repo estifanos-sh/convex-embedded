@@ -14,6 +14,8 @@ pub mod corrupt;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod counted;
 #[cfg(not(target_arch = "wasm32"))]
+pub mod dropped;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod late;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod lsm;

@@ -48,8 +48,8 @@ Delete:
   rule: >-
     `delete` applies at commit, reads answer `null` at once, and a row delete leaves the file; a file
     deleted with its upload held still uploads, so earlier replays reach it and the delete's own
-    replay removes it on the deployment, its bytes leaving once mapped.
-  from: [principles.Convex, principles.NoLoss]
+    replay removes it on the deployment, its bytes leaving as the upload ends, bound or dropped.
+  from: [principles.Convex, principles.NoLoss, files/upload.Bind]
 
 Url:
   rule: >-

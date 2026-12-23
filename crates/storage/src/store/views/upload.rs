@@ -153,6 +153,17 @@ impl Upload<'_> {
                 let held = txn
                     .driver
                     .keys(&mut |keys| keys.upload_complete(&identity, local_storage_id, owner))?;
+                drop(identity);
+                // docs/spec/files/storage.yaml, Delete
+                if held
+                    && txn
+                        .id_read("_storage", local_storage_id)?
+                        .is_some_and(|mapping| {
+                            matches!(mapping.mapping, IdMappingContent::Deleted { .. })
+                        })
+                {
+                    txn.file_release_here(local_storage_id)?;
+                }
                 Ok(held)
             })
         })
