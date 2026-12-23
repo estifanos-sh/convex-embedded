@@ -770,6 +770,7 @@ fn run(
     n: usize,
     rounds: usize,
 ) -> Result<BTreeMap<&'static str, Vec<Sample>>, String> {
+    let began = Instant::now();
     let (history, labels) = history(kind, axis, n, rounds);
     let mut system = System::new(&history, kind.schema(), model, false);
     system.growth = Some(Meter {
@@ -777,6 +778,10 @@ fn run(
         samples: BTreeMap::new(),
     });
     let ran = system.run();
+    // Each size printed as it ends, so a slow sweep shows where it is; wall time is reported,
+    // never judged.
+    let (kind, axis, wall) = (kind.name(), axis.name(), began.elapsed().as_secs_f64());
+    println!("growth: ran device {kind} {axis} at {n} in {wall:.1} s");
     if let Some(failure) = ran.failure {
         return Err(format!(
             "{} at step {}: {}",
