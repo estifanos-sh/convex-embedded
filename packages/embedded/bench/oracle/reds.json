@@ -8405,10 +8405,10 @@
   },
   {
     "side": "scale",
-    "harness": "core forwarded writer",
-    "gate": "a member whose device never held a text field types their own mark into their own paragraph of the text they were shown, after another member's mark landed there: the deployment runs the forwarded call from the base its caller was shown and keeps both marks (fields/hosted.yaml, Write; sync/push.yaml, Forward; principles.yaml, Lost)",
+    "harness": "core forwarded holder",
+    "gate": "a member whose device was handed a text field's document types their own mark into their own paragraph of the text they were shown, their call forwarded after another member's mark landed there: the deployment compiles the forwarded call from the view its capability names and keeps both marks (fields/disclosure.yaml, Capability; sync/push.yaml, Forward; principles.yaml, Lost)",
     "owner": "oracle (T-01a29263-1ba9)",
-    "cause": "the member's keystroke is refused unheld (crates/storage/src/store/held.rs, the held read) and forwarded without the base its page showed (crates/kernel/src/dispatch.rs, decides); the deployment runs it at head through the hosted write, which diffs the whole value against a head holding the other member's landed mark and deletes it (packages/embedded/src/component/chunked/hosted.ts; docs/spec/fields/hosted.yaml, Write)"
+    "cause": "the member's call reads a note their device was never handed, so it is forwarded (fields/disclosure.yaml, Withheld) without the base its page showed; it returns and its own mark lands, but the deployment runs it at head through the hosted write, which diffs the whole value against a head holding the other member's landed mark and deletes that mark (packages/embedded/src/component/chunked/hosted.ts; docs/spec/fields/hosted.yaml, Write)"
   },
   {
     "side": "oracle",

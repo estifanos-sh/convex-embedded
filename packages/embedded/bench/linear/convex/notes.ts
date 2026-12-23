@@ -95,6 +95,19 @@ export const retitle = replicated.mutation({
   },
 });
 
+/**
+ * `retitle` from a handler that also reads the note `other`: a device that was not handed `other`
+ * cannot run it, so it forwards the call (docs/spec/fields/disclosure.yaml, Withheld).
+ */
+export const retitleWith = replicated.mutation({
+  args: { id: v.id("notes"), title: e.text(), other: v.id("notes") },
+  handler: async (ctx, { id, title, other }) => {
+    if ((await ctx.db.get(other)) === null) throw new Error(`note ${other} not found`);
+    await ctx.db.patch(id, { plain: title });
+    return null;
+  },
+});
+
 /** Write a note's plain text whole: the `large` check's pastes. */
 export const set = replicated.mutation({
   args: { id: v.id("notes"), plain: v.string() },
