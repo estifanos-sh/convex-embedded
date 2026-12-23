@@ -627,6 +627,9 @@ const entries = {
     later: { kind: "mutation", placement: "replicated", visibility: "public" },
     ledger: { kind: "mutation", placement: "replicated", visibility: "public" },
     ledgerCaught: { kind: "query", placement: "replicated", visibility: "public" },
+    ledgerHeld: { kind: "query", placement: "replicated", visibility: "public" },
+    ledgerRevisions: { kind: "query", placement: "replicated", visibility: "public" },
+    ledgers: { kind: "mutation", placement: "replicated", visibility: "public" },
     ledgersCaught: { kind: "mutation", placement: "replicated", visibility: "public" },
     ledgersRead: { kind: "query", placement: "replicated", visibility: "public" },
     lines: { kind: "query", placement: "replicated", visibility: "public" },
@@ -671,6 +674,7 @@ const entries = {
     paid: { kind: "query", placement: "replicated", visibility: "public" },
     place: { kind: "mutation", placement: "replicated", visibility: "internal" },
     placed: { kind: "query", placement: "replicated", visibility: "public" },
+    referenced: { kind: "mutation", placement: "replicated", visibility: "public" },
     relabel: { kind: "mutation", placement: "replicated", visibility: "public" },
     remove: { kind: "mutation", placement: "replicated", visibility: "public" },
     repad: { kind: "mutation", placement: "replicated", visibility: "public" },
@@ -742,9 +746,9 @@ const entries = {
 
 export const embeddedManifest = /* @__PURE__ */ stampManifest(entries, analysis, contexts);
 
-export const moduleGraphHash = "08c3d285ae109d022aaf8fbbbdf3a4153275480f5a58e5b3e535efde69937924";
+export const moduleGraphHash = "207b3d7ca4a0d7d1b5e0e0a54aa3cc21f56e9cf22bf9587bb49d82abedd23b19";
 
-export const schemaHash = "8fe7186fa6067df5a0b337f43dea8c8d901fdafca7d7af01bbb2cf84c3c064c0";
+export const schemaHash = "a0f754efc8b8a6088d64d9cc7f67d4ad5d4cbea716a6bb0ebffdac26775a70a7";
 
 // Device-only modules by their specifiers from this module, never as `import()`: a bundler
 // follows a literal `import()` even where nothing calls it, and this module is in the

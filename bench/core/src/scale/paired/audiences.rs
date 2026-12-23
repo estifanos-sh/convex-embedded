@@ -760,6 +760,7 @@ pub(in super::super) fn run(args: &[String]) -> ExitCode {
     let read = read_limits(at);
     let [caught, queried] = catches(at);
     let forged = super::forged::forgeries(at);
+    let referenced = references(at);
     std::fs::remove_dir_all(&dir).ok();
     let ((n, answered, ended), small, large, both) = match (padded, small, large, both) {
         (Ok(padded), Ok(small), Ok(large), Ok(both)) => (padded, small, large, both),
@@ -808,7 +809,7 @@ pub(in super::super) fn run(args: &[String]) -> ExitCode {
         counted(unit, (name, count, if unit == "vaults" { NINE as u64 } else { 1 }))
     })
     .to_vec();
-    passes.extend(edged);
+    passes.extend(edged.into_iter().chain(referenced));
     passes.extend([
         stamped, serial, moved, limited, unioned, read, caught, queried, forged,
     ]);
@@ -1375,6 +1376,129 @@ fn catches(at: (&str, &str, &Path)) -> [bool; 2] {
 const CAUGHT_MUTATION: &str = "a mutation reading past Convex's read limit catches Convex's own words, its limit named, and its insert after the catch lands, as plain Convex's handler does";
 
 const CAUGHT_QUERY: &str = "a query reading past Convex's read limit catches Convex's own words, its limit named 16777216, as plain Convex's handler does";
+
+/// A pad plain Convex stores in a ledger row naming 1,000 ids, one id 1,000 times or 1,000
+/// distinct ids: plain Convex on a local backend stores such a row up to a pad of 1,014,447, at this
+/// pad a row of 1,034,129 bytes, and refuses it at 1,014,448
+/// (docs/spec/runtime/limits/documents.yaml, Measured).
+const STORED: u32 = 1_000_000;
+
+/// What Alice's device answers other than plain Convex does of two ledger rows she inserts
+/// offline beside a pad of [`STORED`], one naming vault B [`NAMED`] times, one naming 1,000 ledger
+/// rows she inserted before it: each is shown saved offline, lands on the deployment, read once
+/// online, and stays on her device, read offline after. A row that left the device is kept there as a `rejected` revision
+/// or the write is lost (docs/spec/mutations/revisions.yaml, Archive), the third list.
+fn referenced((pack, program, dir): (&str, &str, &Path)) -> Result<[Vec<String>; 3], String> {
+    let (mut world, pay) = opened(pack, program, dir)?;
+    let (rounds, also) = ledgered(&mut world, &pay, 1, "referenced")?;
+    let [vault] = rounds.as_slice() else {
+        return Err("no vault".to_owned());
+    };
+    let vault = Value::String(vault.clone());
+    let named = world.call(
+        0,
+        CallKind::Mutation,
+        "vaults:ledgers",
+        &object(&[
+            ("vault", vault.clone()),
+            ("n", Value::Float64(0.0)),
+            ("count", Value::Float64(1000.0)),
+        ]),
+    )?;
+    let mut ids = Vec::new();
+    for (n, also, named) in [
+        (2000.0, also, Value::Array(Vec::new())),
+        (2001.0, Value::Array(Vec::new()), named),
+    ] {
+        ids.push(world.call(
+            0,
+            CallKind::Mutation,
+            "vaults:referenced",
+            &object(&[
+                ("vault", vault.clone()),
+                ("n", Value::Float64(n)),
+                ("length", Value::Float64(f64::from(STORED))),
+                ("also", also),
+                ("named", named),
+            ]),
+        )?);
+    }
+    let mut wrong = [Vec::new(), Vec::new(), Vec::new()];
+    for (at, id) in ids.iter().enumerate() {
+        let ledger = object(&[("ledger", id.clone())]);
+        let held = world.loaded(0, CallKind::Query, "vaults:ledgerHeld", &ledger);
+        if !matches!(held, Ok(Some(Value::Float64(length))) if length.total_cmp(&f64::from(STORED)).is_eq())
+        {
+            wrong[at].push(format!(
+                "the device answered {held:?} before it went online"
+            ));
+        }
+    }
+    world.network(0, true)?;
+    world.settle()?;
+    for online in [true, false] {
+        world.network(0, online)?;
+        for (at, id) in ids.iter().enumerate() {
+            let ledger = object(&[("ledger", id.clone())]);
+            let held = world.loaded(0, CallKind::Query, "vaults:ledgerHeld", &ledger);
+            if matches!(held, Ok(Some(Value::Float64(length))) if length.total_cmp(&f64::from(STORED)).is_eq())
+            {
+                continue;
+            }
+            let side = if online {
+                "the deployment"
+            } else {
+                "the device"
+            };
+            wrong[at].push(format!("{side} answered {held:?}"));
+            if online {
+                continue;
+            }
+            let revisions = world.loaded(0, CallKind::Query, "vaults:ledgerRevisions", &ledger);
+            let kept = matches!(&revisions, Ok(Some(Value::Array(items)))
+                if items.iter().any(|item| matches!(item, Value::String(text) if text.starts_with("rejected:"))));
+            if !kept {
+                wrong[2].push(format!(
+                    "ledger row {at} left its device with revisions {revisions:?}"
+                ));
+            }
+        }
+    }
+    world.network(0, true)?;
+    world.settle()?;
+    Ok(wrong)
+}
+
+/// [`referenced`], gated: the row naming one vault, the row naming 1,000 rows, the rows kept.
+fn references(at: (&str, &str, &Path)) -> [bool; 3] {
+    let wrong = referenced((at.0, at.1, &at.2.join("referenced")));
+    let gated = |at: usize, gate: &str| {
+        let count = match &wrong {
+            Ok(wrong) => {
+                for wrong in &wrong[at] {
+                    eprintln!("referenced: {wrong}");
+                }
+                u64::try_from(wrong[at].len()).unwrap_or(u64::MAX)
+            }
+            Err(error) => {
+                eprintln!("referenced: {error}");
+                u64::MAX
+            }
+        };
+        bench_trace::exact("", gate, "checks", count, 0)
+    };
+    [
+        gated(0, REFERENCED_ONE),
+        gated(1, REFERENCED_MANY),
+        gated(2, REFERENCED_KEPT),
+    ]
+}
+
+const REFERENCED_ONE: &str = "a ledger row plain Convex stores, naming one vault 1,000 times beside a pad of 1,000,000, inserted offline lands on the deployment and stays on its device";
+
+const REFERENCED_MANY: &str = "a ledger row plain Convex stores, naming 1,000 distinct ledger rows beside a pad of 1,000,000, inserted offline lands on the deployment and stays on its device";
+
+const REFERENCED_KEPT: &str = "a ledger row the deployment refuses stays on the device that inserted it as a rejected revision";
 
 /// [`read_limited`], gated.
 fn read_limits(at: (&str, &str, &Path)) -> bool {

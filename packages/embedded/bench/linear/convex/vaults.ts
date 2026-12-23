@@ -266,6 +266,52 @@ export const ledgerCaught = replicated.query({
     ).length,
 });
 
+/** `count` ledger rows of `vault` numbered from `n`, no pad: their ids. */
+export const ledgers = replicated.mutation({
+  args: { vault: v.id("vaults"), n: v.number(), count: v.number() },
+  handler: async (ctx, { vault, n, count }) => {
+    const ids = [];
+    for (let at = 0; at < count; at += 1)
+      ids.push(await ctx.db.insert("ledgers", { vault, n: n + at, pay: { owner: "", salary: 0 } }));
+    return ids;
+  },
+});
+
+/** Ledger row `n` of `vault` beside a pad of `length`, naming `also` and `named`: its id. */
+export const referenced = replicated.mutation({
+  args: {
+    vault: v.id("vaults"),
+    n: v.number(),
+    length: v.number(),
+    also: v.array(v.id("vaults")),
+    named: v.array(v.id("ledgers")),
+  },
+  handler: async (ctx, { vault, n, length, also, named }) =>
+    await ctx.db.insert("ledgers", {
+      vault,
+      n,
+      pay: { owner: "", salary: 0 },
+      pad: "p".repeat(length),
+      also,
+      named,
+    }),
+});
+
+/** The length of ledger row `ledger`'s pad, or null where no such row is held. */
+export const ledgerHeld = replicated.query({
+  args: { ledger: v.id("ledgers") },
+  handler: async (ctx, { ledger }) => (await ctx.db.get(ledger))?.pad?.length ?? null,
+});
+
+/** The origin and code of each of ledger row `ledger`'s revisions, newest first. */
+export const ledgerRevisions = replicated.query({
+  args: { ledger: v.id("ledgers") },
+  handler: async (ctx, { ledger }) =>
+    (await revisions("ledgers").list(ctx, ledger, { numItems: 10, cursor: null })).page.map(
+      (revision) => `${revision.origin}:${revision.code ?? ""}`,
+    ),
+});
+
 /** `vault`'s memos, which only its member may list. */
 export const memos = replicated.query({
   args: { vault: v.id("vaults") },
