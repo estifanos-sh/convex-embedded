@@ -444,6 +444,12 @@ pub static RETAINED: AtomicU64 = AtomicU64::new(0);
 /// docs/spec/storage/lsm.yaml, Built
 pub static WRITTEN: AtomicU64 = AtomicU64::new(0);
 
+/// docs/spec/storage/lsm.yaml, Bounded
+pub static FILTERED: AtomicU64 = AtomicU64::new(0);
+
+/// docs/spec/storage/lsm.yaml, Bounded
+pub static WAITED: AtomicU64 = AtomicU64::new(0);
+
 /// docs/spec/storage/lsm.yaml, Counted
 pub static SPANS: Spans = Spans::new(&SLOTS_HELD);
 

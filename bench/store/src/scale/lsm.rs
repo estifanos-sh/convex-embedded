@@ -48,6 +48,9 @@
 //! - A close (docs/spec/storage/close.md, Steps): its syncs, time and every cut of it, and every
 //!   cut of a clear's fold and merge, each `Scripted` one, its commits in a spool the cuts
 //!   tear as they tear the outbox (docs/spec/storage/outbox.md, Tail).
+//! - The file bound (docs/spec/storage/lsm.yaml, Bounded): a writer streams `n` and `10n` scattered
+//!   rows into a pooled store with no idle wake, and no fold waits on a merge; its files stay
+//!   within the pool's bound, and a point read's filter probes and misses are reported.
 use std::collections::BTreeMap;
 use std::ops::{Bound, ControlFlow};
 use std::process::ExitCode;
@@ -686,6 +689,129 @@ pub fn backlog() -> ExitCode {
             ExitCode::FAILURE
         }
     }
+}
+
+/// `bench-store scale lsm bound`: the file bound's rows alone (docs/spec/storage/lsm.yaml, Bounded).
+pub fn bound() -> ExitCode {
+    match bounds(60_000) {
+        Ok(true) => ExitCode::SUCCESS,
+        Ok(false) => ExitCode::FAILURE,
+        Err(error) => {
+            eprintln!("scale: {error}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+/// docs/spec/storage/lsm.yaml, Bounded: a writer streams `n` and `10n` scattered rows with no
+/// idle wake, so merges lag as far as the engine's payments let them, and a fold waits on none of
+/// them, the store's files staying within its pool. Reported: the most files held, and the
+/// filter probes and block misses a point read of a written row makes.
+fn bounds(n: u32) -> Result<bool, Error> {
+    let (small, large) = (bounded(n)?, bounded(10 * n)?);
+    for (n, out) in [(n, &small), (10 * n, &large)] {
+        println!(
+            "bound n={n} files={} levels={} bound={} probes/read={:.2} most probes/read={:.2} misses/read={:.3}",
+            out.files, out.levels, out.bound, out.probes, out.most, out.misses,
+        );
+    }
+    let mut pass = bench_trace::none(
+        "P7",
+        "a fold waits on no merge while a writer streams",
+        "steps a fold waited",
+        u64::from(n),
+        small.waited,
+        large.waited,
+    );
+    pass &= bench_trace::within(
+        "P7",
+        "a streaming writer's store holds files within its pool's bound",
+        "files",
+        u64::from(n),
+        small.bound.max(large.bound) as u64,
+        small.files as u64,
+        large.files as u64,
+    );
+    Ok(pass)
+}
+
+struct Bounded {
+    files: usize,
+    levels: usize,
+    bound: usize,
+    probes: f64,
+    most: f64,
+    misses: f64,
+    waited: u64,
+}
+
+fn scattered(at: u32) -> Vec<u8> {
+    (u64::from(at).wrapping_mul(0x9e37_79b9_7f4a_7c15))
+        .to_be_bytes()
+        .to_vec()
+}
+
+fn bounded(n: u32) -> Result<Bounded, Error> {
+    let memory: Arc<dyn Io> = Arc::new(MemoryIo::new());
+    let slots = (0..48)
+        .map(|slot| memory.open(&format!("slot-{slot}")))
+        .collect::<Result<Vec<_>, Error>>()?;
+    let io: Arc<dyn Io> = Arc::new(lsm::PoolIo::open(slots)?);
+    let options = Options {
+        backlog: 64 * 1024,
+        ..Options::default()
+    };
+    let engine = Arc::new(Engine::spooled(io, "bound", options)?);
+    lsm::counted::WAITED.store(0, Ordering::Relaxed);
+    let mut out = Bounded {
+        files: 0,
+        levels: 0,
+        bound: 0,
+        probes: 0.0,
+        most: 0.0,
+        misses: 0.0,
+        waited: 0,
+    };
+    let (mut probes, mut misses, mut reads) = (0_u64, 0_u64, 0_u64);
+    let samples = 40;
+    let every = (n / BATCH / samples).max(1);
+    let mut random = 0x2545_f491_4f6c_dd1d_u64;
+    for (commit, start) in (0..n).step_by(BATCH as usize).enumerate() {
+        let mut txn = engine.transaction();
+        for at in start..(start + BATCH).min(n) {
+            txn.write(scattered(at), vec![(at % 251) as u8; VALUE]);
+        }
+        txn.commit(false)?;
+        host(&engine, Wake::Commit)?;
+        let [files, levels, bound] = engine.files()?;
+        out.files = out.files.max(files);
+        out.levels = out.levels.max(levels);
+        out.bound = out.bound.max(bound);
+        if u32::try_from(commit).unwrap_or(u32::MAX) % every == every - 1 {
+            let written = start + BATCH;
+            let (filtered, missed) = (
+                lsm::counted::FILTERED.load(Ordering::Relaxed),
+                engine.counters().misses,
+            );
+            for _ in 0..200 {
+                random ^= random << 13;
+                random ^= random >> 7;
+                random ^= random << 17;
+                let at = u32::try_from(random % u64::from(written)).unwrap_or(0);
+                let txn = engine.transaction();
+                txn.read_as(&scattered(at), lsm::Admit::Cache, &mut |_| {})?;
+            }
+            let here = lsm::counted::FILTERED.load(Ordering::Relaxed) - filtered;
+            probes += here;
+            misses += engine.counters().misses - missed;
+            reads += 200;
+            out.most = out.most.max(here as f64 / 200.0);
+        }
+    }
+    out.probes = probes as f64 / reads.max(1) as f64;
+    out.misses = misses as f64 / reads.max(1) as f64;
+    out.waited = lsm::counted::WAITED.load(Ordering::Relaxed);
+    Ok(out)
 }
 
 /// Folds one incompressible value larger than the builder's write alone and answers the times
@@ -2606,6 +2732,7 @@ pub fn run() -> ExitCode {
     flat &= reheld(2_000).unwrap_or_else(|error| (eprintln!("scale: {error}"), false).1);
     flat &= resurfaced().unwrap_or_else(|error| (eprintln!("scale: {error}"), false).1);
     flat &= backlogs().unwrap_or_else(|error| (eprintln!("scale: {error}"), false).1);
+    flat &= bounds(60_000).unwrap_or_else(|error| (eprintln!("scale: {error}"), false).1);
     match (walked(20_000), walked(200_000)) {
         (Ok(small), Ok(large)) => {
             let most = 64 + (lsm::STEP / VALUE) as u64;

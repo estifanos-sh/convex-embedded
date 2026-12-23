@@ -923,6 +923,17 @@ impl Engine {
         ])
     }
 
+    /// docs/spec/storage/lsm.yaml, Bounded: the files the bound counts, the levels and the bound.
+    #[cfg(feature = "counters")]
+    pub fn files(&self) -> Result<[usize; 3], Error> {
+        let state = self.state()?;
+        Ok([
+            state.segments.len() + state.merges.len() + state.retired.len(),
+            Self::levels(&state),
+            self.bound(&state),
+        ])
+    }
+
     /// docs/spec/storage/lsm.yaml, Counted, Backlog
     #[cfg(feature = "counters")]
     pub fn logged(&self) -> Result<(), Error> {

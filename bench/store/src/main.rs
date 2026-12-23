@@ -37,6 +37,7 @@ fn scale(args: &[String]) -> ExitCode {
         Some("seal") => lines(seal::run()),
         Some("lsm") => match args.get(1).map(String::as_str) {
             Some("backlog") => lsm::backlog(),
+            Some("bound") => lsm::bound(),
             _ => lsm::run(),
         },
         Some("memtable") => memtable::run(),

@@ -148,6 +148,8 @@ impl Engine {
             if frozen.fold != Fold::Unplanned {
                 None
             } else if self.held(&state) {
+                #[cfg(feature = "counters")]
+                crate::counted::WAITED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                 return Ok((0, Progress::Held));
             } else {
                 Self::fold_plan(&mut state)
