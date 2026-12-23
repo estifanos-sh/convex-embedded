@@ -1300,7 +1300,12 @@ impl RemoteDriver {
                 .map(Some),
             Next::Held(dispatch) => self
                 .pushes
-                .held_turn(&mut self.session, &mut self.pulls.paged, tick)
+                .held_turn(
+                    &mut self.session,
+                    &mut self.pulls.paged,
+                    tick,
+                    &mut self.rows.seats,
+                )
                 .map(|()| Some(Next::Keyed(dispatch))),
             Next::Keyed(dispatch) => self.keyed(tick).map(|()| Some(Next::Fields(dispatch))),
             Next::Fields(dispatch) => self
@@ -2523,8 +2528,12 @@ impl RemoteDriver {
         }
         // docs/spec/fields/merge.yaml, Holds
         if !mismatched && !self.authenticating() && self.pushes.withholding() {
-            self.pushes
-                .held_turn(&mut self.session, &mut self.pulls.paged, tick)?;
+            self.pushes.held_turn(
+                &mut self.session,
+                &mut self.pulls.paged,
+                tick,
+                &mut self.rows.seats,
+            )?;
             if self.pushes.keys.keyed() && !self.replay.fenced() {
                 self.pushes.dispatch(&mut self.session, tick)?;
             }

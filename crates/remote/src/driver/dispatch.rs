@@ -1012,6 +1012,7 @@ impl PushLane {
         session: &mut Session,
         paged: &mut super::held::Paged,
         tick: &mut RemoteTick,
+        seats: &mut super::rows::Seats,
     ) -> RemoteResult<()> {
         let Some(replica) = ReplicaId::decode(session.store.replica()?) else {
             return Ok(());
@@ -1030,7 +1031,7 @@ impl PushLane {
             held.left(std::mem::take(&mut self.left), ts);
         }
         let transitions = self.watch.transitions;
-        let turned = self.watch.turn(session, held, paged, tick);
+        let turned = self.watch.turn(session, held, paged, tick, seats);
         if self.watch.transitions != transitions && matches!(self.keys, Keys::Keyless { .. }) {
             self.keys = Keys::Keyed;
         }

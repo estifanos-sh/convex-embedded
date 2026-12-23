@@ -128,6 +128,16 @@ impl Prints {
         })
     }
 
+    /// docs/spec/sync/driver.yaml, Follow; docs/spec/sync/pages.yaml, Rewritten
+    pub(crate) fn members<'a>(
+        &'a self,
+        names: &'a dyn Namer,
+    ) -> impl Iterator<Item = (&'a Arc<str>, &'a Arc<str>)> + 'a {
+        self.0
+            .iter()
+            .filter_map(|held| Some((names.table(held.name)?, names.id(held.name)?)))
+    }
+
     /// docs/spec/sync/pages.yaml, Fingerprint
     pub(crate) fn spell(&self, names: &dyn Namer) -> RemoteResult<Arc<[RemotePrint]>> {
         self.0.iter().map(|print| print.spell(names)).collect()

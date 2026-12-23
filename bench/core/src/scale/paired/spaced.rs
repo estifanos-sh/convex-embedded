@@ -72,7 +72,7 @@ const SEEDED_RED: &str = "a member reads a text, goes offline, and types their o
 /// The outside part's verdict text.
 const OUTSIDE_RED: &str = "a member reads a text, goes offline, and types their own mark into the text they were shown while a plain write outside any device puts another mark into it: once back, the deployment and the member's device keep both marks (fields/log.yaml, Unlanded; principles.yaml, Lost)";
 /// The unnamed part's verdict text.
-const UNNAMED_RED: &str = "a device whose notes, each disclosed by its own watch, were retitled and settled so none wants a name, keeps no follow of any once every watch is dropped, at 10 notes and at 100 (sync/driver.yaml, Follow)";
+const UNNAMED_RED: &str = "a device whose notes, each disclosed by its own watch, were retitled and settled so none wants a name, keeps no follow of any once every watch is dropped, at 10, 100 and 1,000 notes, and the seeks that find whether a row keeps an active discloser grow at most twofold a note (sync/driver.yaml, Follow; principles.yaml, Cost)";
 /// The unnamed part's first watch, one a note.
 const UNNAMED: u32 = 1_000;
 /// The two part's watch of the block row.
@@ -1451,7 +1451,12 @@ fn moved(pack: &str, program: &str, dir: &Path, mover: Mover) -> Result<Vec<Stri
 /// The follows Alice's driver keeps of `n` notes once each was disclosed by its own watch of
 /// `notes:whole`, retitled and settled so it wants no name, and once every watch is then dropped
 /// (sync/driver.yaml, Follow).
-fn unnamed_at(pack: &str, program: &str, dir: &Path, n: u32) -> Result<(usize, usize), String> {
+fn unnamed_at(
+    pack: &str,
+    program: &str,
+    dir: &Path,
+    n: u32,
+) -> Result<(usize, usize, u64), String> {
     let mut world = World::open(program)?;
     let mut alice = Peer::new(
         "alice",
@@ -1512,27 +1517,41 @@ fn unnamed_at(pack: &str, program: &str, dir: &Path, n: u32) -> Result<(usize, u
         return Err(format!("{held} follows formed of {n} retitled notes"));
     }
     let peer = world.peers.first_mut().ok_or("no alice")?;
+    let before = remote::SEEKS.load(std::sync::atomic::Ordering::Relaxed);
     peer.driven
         .drive(watches.map(|watch| CoreInput::Unwatch { watch }).collect())?;
     world.settle_within(ROUNDS)?;
+    let seeks = remote::SEEKS.load(std::sync::atomic::Ordering::Relaxed) - before;
     let dropped = world.peers.first().ok_or("no alice")?.driven.core.follows();
     world.socket.close();
-    Ok((held, dropped))
+    Ok((held, dropped, seeks))
 }
 
-/// The faults of [`unnamed_at`] at 10 and 100 notes: none when no follow outlives the watches
-/// that disclosed its row.
+/// The faults of [`unnamed_at`] at 10, 100 and 1,000 notes: none when no follow outlives the watches
+/// that disclosed its row, and the seeks that judge whether a row has an active discloser left,
+/// a note, grow at most twofold from each size to the next.
 fn unnamed(pack: &str, program: &str, dir: &Path) -> Result<Vec<String>, String> {
     let mut faults = Vec::new();
-    for n in [10, 100] {
-        let (held, dropped) = unnamed_at(pack, program, dir, n)?;
+    let mut per = Vec::new();
+    for n in [10, 100, 1_000] {
+        let (held, dropped, seeks) = unnamed_at(pack, program, dir, n)?;
         eprintln!(
             "{}",
-            serde_json::json!({ "notes": n, "follows while watched": held, "follows once dropped": dropped })
+            serde_json::json!({ "notes": n, "follows while watched": held, "follows once dropped": dropped, "seeks": seeks })
         );
+        per.push((n, seeks));
         if dropped != 0 {
             faults.push(format!(
                 "{n} notes: {dropped} follows outlive every watch that disclosed their rows ({held} while watched)"
+            ));
+        }
+    }
+    for pair in per.windows(2) {
+        if let [(small, few), (large, many)] = *pair
+            && many * u64::from(small) > 2 * few * u64::from(large)
+        {
+            faults.push(format!(
+                "dropping the watches took {few} seeks at {small} notes and {many} at {large}, more than twice as many a note"
             ));
         }
     }

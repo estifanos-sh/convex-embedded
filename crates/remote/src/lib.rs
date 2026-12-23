@@ -47,6 +47,10 @@ pub static CUT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::n
 #[cfg(feature = "counters")]
 pub static ROOMED_VISITED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
+/// docs/spec/sync/driver.yaml, Follow
+#[cfg(feature = "counters")]
+pub static SEEKS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
 /// docs/spec/sync/link.yaml, Counted; docs/spec/storage/ids.md, Behind
 #[cfg(feature = "counters")]
 pub static PLACES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);

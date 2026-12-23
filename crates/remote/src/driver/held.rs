@@ -647,6 +647,9 @@ impl Watch {
             && let Ok(at) = followed.names.binary_search(&name)
         {
             followed.names.remove(at);
+            if followed.names.is_empty() {
+                self.reasked.insert(row);
+            }
         }
     }
 
@@ -870,6 +873,7 @@ impl Watch {
         held: &mut Held,
         paged: &mut Paged,
         tick: &mut RemoteTick,
+        seats: &mut super::rows::Seats,
     ) -> RemoteResult<()> {
         let ts = u64::try_from(session.base.version().ts.nanos()).unwrap_or(0);
         if let Some(taken) = self.take(session, held, paged, ts)? {
@@ -877,7 +881,7 @@ impl Watch {
         }
         #[cfg(feature = "counters")]
         let _resolutions = crate::Resolutions::open();
-        let mut placements = self.hold(session, held, paged)?;
+        let mut placements = self.hold(session, held, paged, seats)?;
         self.tell(session, tick, &mut placements)
     }
 
@@ -1331,6 +1335,7 @@ impl Watch {
         session: &mut Session,
         held: &mut Held,
         paged: &mut Paged,
+        seats: &mut super::rows::Seats,
     ) -> RemoteResult<Placements> {
         #[cfg(feature = "counters")]
         crate::PLACED.with_borrow_mut(|placed| placed.0.clear());
@@ -1369,6 +1374,14 @@ impl Watch {
                 self.reasked.insert(std::sync::Arc::clone(row));
             }
             names.insert(name);
+        }
+        // docs/spec/sync/driver.yaml, Follow
+        for row in seats.released() {
+            if let Some((row, followed)) = self.follows.get_key_value(&row)
+                && followed.names.is_empty()
+            {
+                self.reasked.insert(std::sync::Arc::clone(row));
+            }
         }
         // docs/spec/fields/feeds.yaml, Reasked
         let (stored, plain): (Vec<Name>, Vec<Name>) = names.into_iter().partition(|name| {
@@ -1544,6 +1557,7 @@ impl Watch {
                 held.writer,
                 std::sync::Arc::clone(&row),
                 &mut placements,
+                seats,
             )? {
                 disclosed
                     .entry((asking.page.clone(), unreached))
@@ -1836,6 +1850,7 @@ impl Watch {
         writer: Writer,
         row: Row,
         placements: &mut Placements,
+        seats: &super::rows::Seats,
     ) -> RemoteResult<Option<Ask>> {
         let chunked: Vec<(Name, Option<Version>)> = self
             .names(&row)
@@ -1865,7 +1880,7 @@ impl Watch {
             })
             .collect();
         // docs/spec/fields/feeds.yaml, Renewed
-        if self.renewed(&row) && self.undisclosed(session, &row, placements)? {
+        if self.renewed(&row) && !seats.holds(&row) {
             self.unread(session, &row);
             self.unfollow(paged, &row);
             return Ok(None);
@@ -1906,7 +1921,7 @@ impl Watch {
         self.unread(session, &row);
         if versions.is_empty() {
             // docs/spec/sync/driver.yaml, Follow
-            if self.undisclosed(session, &row, placements)? {
+            if !seats.holds(&row) {
                 self.unfollow(paged, &row);
             } else if let Some(followed) = self.follows.get_mut(&row) {
                 followed.follow = Follow::Unasked;
@@ -2080,27 +2095,6 @@ impl Watch {
             self.follows.get(row).map(|followed| &followed.follow),
             Some(Follow::Renewed { .. })
         )
-    }
-
-    /// docs/spec/fields/feeds.yaml, Renewed
-    fn undisclosed(
-        &self,
-        session: &Session,
-        row: &Row,
-        placements: &mut Placements,
-    ) -> RemoteResult<bool> {
-        let names: Vec<Name> = self.names(row).collect();
-        session.store.step(Partition, |store| {
-            for name in names {
-                if let Some(place) = Self::located(store, placements, name)? {
-                    return Ok(store
-                        .fields()
-                        .disclosers(&place.table, &place.row)?
-                        .is_empty());
-                }
-            }
-            Ok(false)
-        })
     }
 
     /// docs/spec/sync/driver.yaml, Follow; docs/spec/fields/feeds.yaml, Renewed

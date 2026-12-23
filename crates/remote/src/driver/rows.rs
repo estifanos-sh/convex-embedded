@@ -872,12 +872,83 @@ enum Mark {
     Reasked,
 }
 
+/// docs/spec/sync/driver.yaml, Follow
+pub(crate) type Seat = Arc<(String, String)>;
+
+/// docs/spec/sync/driver.yaml, Follow; docs/spec/sync/pages.yaml, Closed
+#[derive(Debug, Default)]
+pub(crate) struct Seats {
+    pages: BTreeMap<Arc<str>, Vec<Seat>>,
+    rows: BTreeMap<Seat, BTreeSet<Arc<str>>>,
+    released: Vec<Seat>,
+}
+
+impl Seats {
+    /// docs/spec/sync/driver.yaml, Follow
+    fn seat(&mut self, page_id: &Arc<str>, mut rows: Vec<Seat>) {
+        rows.sort_unstable();
+        rows.dedup();
+        for row in &rows {
+            self.rows
+                .entry(Arc::clone(row))
+                .or_default()
+                .insert(Arc::clone(page_id));
+        }
+        let was = if rows.is_empty() {
+            self.pages.remove(page_id)
+        } else {
+            self.pages.insert(Arc::clone(page_id), rows)
+        };
+        let now = self.pages.get(page_id).map_or(&[][..], Vec::as_slice);
+        let left: Vec<Seat> = was
+            .into_iter()
+            .flatten()
+            .filter(|row| now.binary_search(row).is_err())
+            .collect();
+        for row in left {
+            self.leave(row, page_id);
+        }
+    }
+
+    /// docs/spec/sync/driver.yaml, Follow
+    fn unseat(&mut self, page_id: &str) {
+        for row in self.pages.remove(page_id).into_iter().flatten() {
+            self.leave(row, page_id);
+        }
+    }
+
+    fn leave(&mut self, row: Seat, page_id: &str) {
+        if let Some(pages) = self.rows.get_mut(&row) {
+            pages.remove(page_id);
+            if pages.is_empty() {
+                self.rows.remove(&row);
+                self.released.push(row);
+            }
+        }
+    }
+
+    /// docs/spec/sync/driver.yaml, Follow
+    #[must_use]
+    pub(crate) fn holds(&self, row: &Seat) -> bool {
+        #[cfg(feature = "counters")]
+        crate::SEEKS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        self.rows.contains_key(row)
+    }
+
+    /// docs/spec/sync/driver.yaml, Follow
+    pub(crate) fn released(&mut self) -> Vec<Seat> {
+        std::mem::take(&mut self.released)
+    }
+}
+
 #[derive(Default)]
 #[expect(
     clippy::struct_excessive_bools,
     reason = "independent lifecycle facts: restored, scoped, and what a turn owes"
 )]
 pub(crate) struct RowsLane {
+    /// docs/spec/sync/driver.yaml, Follow
+    pub(crate) seats: Seats,
     /// docs/spec/principles.yaml, Cost
     pub pages: BTreeMap<Arc<str>, Box<HeldPage>>,
     /// docs/spec/sync/peers.yaml, Ranked
@@ -1184,8 +1255,23 @@ impl RowsLane {
         };
         held.stage.keep(names, before);
         let scope = held.scope.clone();
+        let key = Arc::clone(&page_id);
         self.pages.insert(page_id, held);
+        self.reseat(names, &key);
         self.refresh_scope(&scope);
+    }
+
+    /// docs/spec/sync/driver.yaml, Follow; docs/spec/sync/pages.yaml, Closed
+    fn reseat(&mut self, names: &dyn Namer, page_id: &Arc<str>) {
+        let rows = match self.pages.get(page_id) {
+            Some(page) if self.subscribed.contains(&page.scope) => page
+                .prints
+                .members(names)
+                .map(|(table, id)| Arc::new((table.to_string(), id.to_string())))
+                .collect(),
+            _ => Vec::new(),
+        };
+        self.seats.seat(page_id, rows);
     }
 
     /// docs/spec/sync/remote.yaml, Restored
@@ -1350,6 +1436,7 @@ impl RowsLane {
 
     /// docs/spec/sync/remote.yaml, Opened
     fn forget(&mut self, page_id: &str) -> Option<HeldPage> {
+        self.seats.unseat(page_id);
         self.dormant.remove(page_id);
         self.lingering.remove(page_id);
         self.unsettled.remove(page_id);
@@ -1472,6 +1559,13 @@ impl RowsLane {
     }
 
     fn linger(&mut self, page_id: &Arc<str>) {
+        if self
+            .pages
+            .get(page_id)
+            .is_none_or(|page| !self.subscribed.contains(&page.scope))
+        {
+            self.seats.unseat(page_id);
+        }
         self.lingering.entry(Arc::clone(page_id)).or_default();
         self.unsettled.insert(Arc::clone(page_id));
     }
@@ -1727,6 +1821,14 @@ impl RowsLane {
                 self.land(&page_id, false);
                 self.hold(names, page_id, page);
             }
+        }
+        let awake: Vec<Arc<str>> = self
+            .entry_pages(key)
+            .map(|(_, page_id)| Arc::clone(page_id))
+            .filter(|page_id| !self.dormant.contains(page_id))
+            .collect();
+        for page_id in awake {
+            self.reseat(names, &page_id);
         }
         Ok(())
     }
