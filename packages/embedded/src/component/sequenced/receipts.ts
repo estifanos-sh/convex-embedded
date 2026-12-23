@@ -682,6 +682,19 @@ export class Receipts {
   }
 
   /** {@link Amended} */
+  static #later(
+    this: void,
+    a: RetiredAmends | undefined,
+    b: RetiredAmends | undefined,
+  ): RetiredAmends | undefined {
+    if (a === undefined || b === undefined) return a ?? b;
+    if (a.counter !== b.counter) return a.counter > b.counter ? a : b;
+    if (a.kind === "above") return a;
+    if (b.kind === "above") return b;
+    return a.at >= b.at ? a : b;
+  }
+
+  /** {@link Amended} */
   static amended(
     this: void,
     at: Collection,
@@ -695,11 +708,7 @@ export class Receipts {
         ? { kind: "past", counter: next.past.counter, at: next.past.at }
         : { kind: "above", counter: row.acked ?? -1 };
     const bound = row.retiredAmends;
-    if (bound === undefined) return reached;
-    if (reached.counter !== bound.counter)
-      return reached.counter > bound.counter ? reached : undefined;
-    if (bound.kind === "above") return undefined;
-    return reached.kind === "above" || reached.at > bound.at ? reached : undefined;
+    return Receipts.#later(bound, reached) === bound ? undefined : reached;
   }
 
   /** {@link Twice} */
@@ -848,12 +857,13 @@ export class Receipts {
     if (at.kind !== "receipts") {
       const above = at.kind === "forwards" ? at.above?.counter : at.above;
       const past = at.kind === "amends" ? at.past : undefined;
-      const from: RetiredAmends | undefined =
-        past !== undefined
-          ? { kind: "past", ...past }
-          : above === undefined || (below !== undefined && below.counter > above)
-            ? below
-            : { kind: "above", counter: above };
+      const from = Receipts.#later(
+        Receipts.#later(
+          past === undefined ? undefined : { kind: "past", ...past },
+          above === undefined ? undefined : { kind: "above", counter: above },
+        ),
+        below,
+      );
       const stopped = await walk.delete(
         "amends",
         walk.ranges("amends", "by_writer_and_counter", Receipts.#amends(writer, from, acked)),

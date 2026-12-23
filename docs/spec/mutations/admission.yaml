@@ -271,8 +271,9 @@ Amended:
     has. An amend at or below its writer's `acked` names no receipt any resend reads and goes as its
     pages go (Retired), each retire and each collection step taking the amends by counter strictly
     past the exact key its writer's admission row holds (`retiredAmends`: the last amend deleted,
-    or a counter through which none is left) and raising it past what it deleted, so none walks an
-    amend one before it deleted. A fold files no amend at or below that bound, which it seeks among
+    or a counter through which none is left) and raising it past what it deleted, a step resuming
+    from the later of its own place and that key (the counter-only key winning a tie), so none walks
+    an amend one before it deleted. A fold files no amend at or below that bound, which it seeks among
     the rows whose bound reaches the counter, so no amend lands behind it. A fold amending a record
     of a writer sealed (sync/reclaim.yaml, Sealed) or retired (Retired) writes nothing, as a sealed writer's push writes nothing, for no resend of it
     is answered from a receipt again, so no amend outlives its writer's collection. A fold asks
