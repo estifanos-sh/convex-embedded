@@ -417,6 +417,46 @@ fn own(world: &mut World, vault: &Vault, files: &[Value]) -> Result<bool, String
     Ok(own & added)
 }
 
+/// Bob, offline, names the vault's first file in its last row before any push of his carried the rows
+/// his list that catches the refusal now reads and returns none of: the list keeps the deployment's
+/// copy, its last file the old one, until the write lands (docs/spec/queries/watches.yaml,
+/// Unreturned).
+fn unpushed(pack: &str, program: &str, dir: &Path) -> Result<bool, String> {
+    let (mut world, vault, _) = world(pack, program, dir, Tamper::Suite)?;
+    let files = alone(&mut world, &vault)?;
+    let first = files.first().ok_or("the vault lists no file")?.clone();
+    world.network(1, false)?;
+    swap(&mut world, 1, &vault, 2)?;
+    let kept = shown(&world, CAUGHT);
+    world.network(1, true)?;
+    world.settle()?;
+    let landed = shown(&world, CAUGHT);
+    world.socket.close();
+    eprintln!("tampered: unpushed {kept:?}, landed {landed:?}");
+    let copied = matches!(
+        &kept,
+        Shown::Returned(Value::Array(urls))
+            if matches!(urls.as_slice(), [head, Value::Null, Value::String(_)] if *head == first)
+                && urls.last() != Some(&first)
+    );
+    let copied = exact(
+        ITEM,
+        "a list that catches a refusal keeps the deployment's copy over the device's own offline write while no push has carried what it reads and does not return",
+        "lists showing the write",
+        u64::from(!copied),
+        0,
+    );
+    let answer = Shown::Returned(Value::Array(vec![first.clone(), Value::Null, first]));
+    let landed = exact(
+        ITEM,
+        "the same list answers the write once it lands",
+        "lists left",
+        u64::from(landed != answer),
+        0,
+    );
+    Ok(copied & landed)
+}
+
 /// A row of the vault naming a forged file, which another query of Bob's returns, and his queries
 /// that catch its refusal and then return the row, or throw it: the deployment's run, which refuses
 /// no file, returns no row, so neither does his, the refused file's URL null in its answer.
@@ -1011,6 +1051,7 @@ pub(in super::super) fn run(args: &[String]) -> ExitCode {
     );
     let played = [
         apart(&dir, "listed", |dir| listed(pack, program, dir)),
+        apart(&dir, "unpushed", |dir| unpushed(pack, program, dir)),
         apart(&dir, "swapped", |dir| swapped(pack, program, dir)),
         apart(&dir, "partial", |dir| partial(pack, program, dir)),
         apart(&dir, "unopened", |dir| unopened(pack, program, dir)),
