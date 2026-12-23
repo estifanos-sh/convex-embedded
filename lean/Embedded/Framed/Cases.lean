@@ -18,6 +18,7 @@ def Metric.kind : Metric → Flat.Kind
   | .documentsWritten => .write
   | .filesWritten => .file
   | .functionsScheduled => .job
+  | .databaseQueries => .range
 
 def Metric.of : Flat.Kind → Metric
   | .read => .documentsRead
@@ -25,6 +26,7 @@ def Metric.of : Flat.Kind → Metric
   | .write => .documentsWritten
   | .file => .filesWritten
   | .job => .functionsScheduled
+  | .range => .databaseQueries
 
 def Amount.flat (a : Amount) : List (Flat.Kind × Nat) :=
   (Metric.all.map fun m => (m.kind, a m)).filter (·.2 != 0)
@@ -53,29 +55,32 @@ def Tree.flat : Tree → Flat.Tree
   | .op o caught rest => .step o.flat caught rest.flat
   | .call c body rest => .call {
       handed := Metric.all.filterMap fun m => (c.handed m).map (m.kind, ·)
+      loads := c.loads
       load := c.load.flat
       context := c.context.flat
       answer := c.crossing.flat
       fate := c.fate.flat
       caught := c.caught } body.flat rest.flat
 
-/-- What a record came to: what it spent of each metric, what its push then owes of each, and how it
-ended. A run that is lost is the deployment's whole, and spends nothing here. -/
-abbrev Verdict := List Nat × List Nat × Flat.End
+/-- What a record came to: what it spent of each metric, what its push then owes of each, what the
+application asked, and how it ended. A run that is lost is the deployment's whole, and spends nothing
+here. -/
+abbrev Verdict := List Nat × List Nat × List Nat × Flat.End
 
 /-- The verdict of the frames. -/
 def Tree.design (convex : Metric → Option Nat) (t : Tree) : Verdict :=
   let e := run convex t
   let owed := Metric.all.map fun m => e.state.reserved m - e.state.released m
+  let ended (e' : Flat.End) := (Metric.all.map e.state.spent, owed, Metric.all.map e.state.asked, e')
   match e.outcome with
-  | .lost => ([], [], .lost)
-  | .answered => (Metric.all.map e.state.spent, owed, .answered)
-  | _ => (Metric.all.map e.state.spent, owed, .threw)
+  | .lost => ([], [], [], .lost)
+  | .answered => ended .answered
+  | _ => ended .threw
 
 /-- The verdict of the log. -/
 def Tree.reference (convex : Metric → Option Nat) (t : Tree) : Verdict :=
   match Flat.run (fun k => convex (.of k)) t.flat with
-  | (_, _, .lost) => ([], [], .lost)
+  | (_, _, _, .lost) => ([], [], [], .lost)
   | verdict => verdict
 
 /-- Acts none of whose refusals the handler catches. -/
@@ -90,6 +95,11 @@ def thrown (n : Nat) : Tree := many n {} (acts [.hold 1 1 1, .patch 1] .throw) .
 
 def oneJob : Amount
   | .functionsScheduled => 1
+  | _ => 0
+
+/-- A schedule, the transaction's first, which reads its index range. -/
+def firstJob : Amount
+  | .functionsScheduled | .databaseQueries => 1
   | _ => 0
 
 def oneFile : Amount
@@ -109,8 +119,9 @@ structure Case where
   ending : Flat.End := .answered
 
 def Case.right (c : Case) : Bool :=
-  let verdict := (c.spent, c.owed, c.ending)
-  c.tree.design c.convex == verdict && c.tree.reference c.convex == verdict
+  let (spent, owed, asked, ending) := c.tree.design c.convex
+  (spent.take 5, owed.take 5, ending) == (c.spent, c.owed, c.ending) &&
+    c.tree.reference c.convex == (spent, owed, asked, ending)
 
 /-- How a call ends, and what that keeps. -/
 def endings : List Case := [
@@ -187,8 +198,16 @@ def seats : List Case := [
     owed := [5, 36, 10, 0, 1]
     ending := .threw },
   /- A seat refused is tried once, for one call after it as for nine. -/
-  { tree := oneOnly (acts [.hold 1 1 1] (many 1 {} .done .done)), spent := [2, 2, 0, 0, 0] },
-  { tree := oneOnly (acts [.hold 1 1 1] (many 9 {} .done .done)), spent := [2, 2, 0, 0, 0] }]
+  { tree := acts [.hold 1 1 1] (many 1 {} .done .done)
+    convex := upto .documentsWritten 6
+    spent := [1, 1, 1, 0, 0]
+    owed := [2, 17, 6, 0, 1]
+    ending := .threw },
+  { tree := acts [.hold 1 1 1] (many 9 {} .done .done)
+    convex := upto .documentsWritten 6
+    spent := [1, 1, 1, 0, 0]
+    owed := [2, 17, 6, 0, 1]
+    ending := .threw }]
 
 /-- Each metric held to its own limit, one charge at a time. -/
 def metrics : List Case := [
@@ -205,14 +224,16 @@ def metrics : List Case := [
     convex := upto .documentsRead 2
     spent := [3, 10, 0, 0, 0]
     ending := .threw },
-  /- A call past the one read it was handed, which it caught, inserts a row and holds it: both only
-  reserve reads, so neither is refused, and its seat then spends one more. -/
+  /- A call past the one read it was handed, which it caught, inserts a row, and it answers: its write
+  stays. One that then holds the row asks for a read of it, and throws. -/
+  { tree := oneOnly (.op (.spend [oneRead 1, oneRead 2]) true (acts [.insert 10 1 false] .done))
+    spent := [2, 3, 1, 0, 0]
+    owed := [2, 11, 2, 0, 0] },
   { tree := oneOnly (.op (.spend [oneRead 1, oneRead 2]) true
       (acts [.insert 10 1 false, .hold 10 1 1] .done))
-    spent := [3, 13, 0, 0, 0] }]
+    spent := [2, 3, 0, 0, 0] }]
 
-/-- What a call takes to start: a load of one read, spent before what it is handed, and a context of
-one inside it. -/
+/-- What a call takes to start: a load and a context of one read each, neither the application's. -/
 def loads (handed : Metric → Option Nat) : Tree :=
   .call { handed, load := oneRead 5, context := oneRead 6 } .done .done
 
@@ -220,7 +241,7 @@ def loads (handed : Metric → Option Nat) : Tree :=
 def starts : List Case := [
   { tree := loads fun _ => none, convex := upto .documentsRead 1, spent := [0, 0, 0, 0, 0] },
   { tree := loads fun _ => none, convex := upto .documentsRead 2, spent := [2, 11, 0, 0, 0] },
-  { tree := loads (upto .documentsRead 0), spent := [0, 0, 0, 0, 0] },
+  { tree := loads (upto .documentsRead 0), spent := [2, 11, 0, 0, 0] },
   { tree := loads (upto .documentsRead 1), spent := [2, 11, 0, 0, 0] }]
 
 /-- What the push owes, and from when. -/
@@ -319,6 +340,106 @@ theorem right :
     (endings ++ reservations ++ memories ++ seats ++ metrics ++ starts ++ debts).all Case.right =
       true := by decide
 
+/-- A call handed `amount` more of a metric on a local plain Convex backend
+(`convex-local-backend` `precompiled-2026-12-21`), which caught each refusal: what it used of the
+metric then, by its own `getTransactionMetrics`; and which of its acts, and calls of its own, by
+their place, were refused. -/
+structure Plain where
+  acts : List (Op ⊕ Call × List Op)
+  metric : Metric
+  amount : Nat
+  used : Nat
+  refused : List Nat
+
+/-- The acts one after another, each caught, but for the one at `bare`. -/
+def Plain.body (bare : Nat) : Nat → List (Op ⊕ Call × List Op) → Tree
+  | _, [] => .done
+  | n, .inl o :: rest => .op o (n != bare) (body bare (n + 1) rest)
+  | n, .inr (c, inside) :: rest =>
+    .call { c with caught := n != bare } (Framed.acts inside .done) (body bare (n + 1) rest)
+
+/-- The frames refuse what plain Convex refused, for an act not caught there ends the call; count
+what it counted, caught; and answer. What Embedded spends to start each call
+and answer it is not seen. -/
+def Plain.right (p : Plain) : Bool :=
+  let within (bare : Nat) : End :=
+    framed { handed := upto p.metric p.amount, convex := fun _ => none } [] { own := { nested := true } }
+      (Plain.body bare 0 (p.acts.map fun
+        | .inl o => .inl o
+        | .inr (c, inside) => .inr ({ c with load := oneRead 8, context := (oneRead 9).and oneWrite
+                                             crossing := (oneRead 7).and oneWrite }, inside)))
+  let caught := within p.acts.length
+  caught.outcome == .answered && caught.state.asked p.metric == p.used &&
+    (List.range p.acts.length).all fun n =>
+      ((within n).outcome != .answered) == p.refused.contains n
+
+/-- A call of the same module, of another the transaction had not loaded, and what each does. -/
+def own (os : List Op) : Op ⊕ Call × List Op := .inr ({}, os)
+def other (os : List Op) : Op ⊕ Call × List Op := .inr ({ loads := 1 }, os)
+def scheduled : Op ⊕ Call × List Op := .inl (.spend [oneJob])
+def firstScheduled : Op ⊕ Call × List Op := .inl (.spend [firstJob])
+def wrote : Op ⊕ Call × List Op := .inl (.insert 10 1 false)
+/-- A call handed one index range, which reads one and patches a row. -/
+def oneRange : Op ⊕ Call × List Op :=
+  .inr ({ handed := upto .databaseQueries 1 }, [.spend [ranges 1], .patch 1])
+
+def plain : List Plain := [
+  /- A row read twice: two documents and one index range, each counted where it is refused. -/
+  ⟨[.inl (.get 1), .inl (.get 1)], .documentsRead, 2, 2, []⟩,
+  ⟨[.inl (.get 1), .inl (.get 1)], .documentsRead, 1, 2, [1]⟩,
+  ⟨[.inl (.get 1), .inl (.get 1)], .databaseQueries, 1, 1, []⟩,
+  ⟨[.inl (.get 1), .inl (.get 1)], .databaseQueries, 0, 1, [0, 1]⟩,
+  /- A row patched, whole or in a collaborative field: read, then written. -/
+  ⟨[.inl (.patch 1)], .documentsRead, 1, 1, []⟩,
+  ⟨[.inl (.patch 1)], .documentsRead, 0, 1, [0]⟩,
+  ⟨[.inl (.patch 1)], .documentsWritten, 1, 1, []⟩,
+  ⟨[.inl (.patch 1)], .documentsWritten, 0, 1, [0]⟩,
+  ⟨[.inl (.patch 1)], .databaseQueries, 0, 1, [0]⟩,
+  ⟨[.inl (.hold 1 1 1)], .documentsRead, 1, 1, []⟩,
+  ⟨[.inl (.hold 1 1 1)], .documentsRead, 0, 1, [0]⟩,
+  ⟨[.inl (.hold 1 1 1)], .documentsWritten, 1, 1, []⟩,
+  ⟨[.inl (.place 1 1 1)], .documentsWritten, 0, 1, [0]⟩,
+  ⟨[.inl (.get 1), .inl (.patch 1)], .documentsRead, 2, 2, []⟩,
+  ⟨[.inl (.get 1), .inl (.patch 1)], .documentsRead, 1, 2, [1]⟩,
+  ⟨[.inl (.get 1), .inl (.hold 1 1 1)], .documentsRead, 1, 2, [1]⟩,
+  /- Rows inserted. -/
+  ⟨[wrote, .inl (.insert 11 1 false)], .documentsWritten, 2, 2, []⟩,
+  ⟨[wrote, .inl (.insert 11 1 false)], .documentsWritten, 1, 2, [1]⟩,
+  /- A schedule is checked before it is counted, and looks at the index ranges every time. -/
+  ⟨[firstScheduled], .functionsScheduled, 1, 1, []⟩,
+  ⟨[firstScheduled], .functionsScheduled, 0, 0, [0]⟩,
+  ⟨[firstScheduled, scheduled, own [], wrote], .functionsScheduled, 1, 1, [1]⟩,
+  ⟨[firstScheduled, scheduled, own [], wrote], .databaseQueries, 1, 1, []⟩,
+  ⟨[firstScheduled, scheduled, own [], wrote], .databaseQueries, 0, 1, [0, 1, 2]⟩,
+  ⟨[firstScheduled, scheduled, own [], wrote], .documentsWritten, 0, 1, [3]⟩,
+  /- A nested call: its module's first load is one index range, and what it does counts for both. -/
+  ⟨[own [], own []], .databaseQueries, 0, 0, []⟩,
+  ⟨[other [], own []], .databaseQueries, 1, 1, []⟩,
+  ⟨[other [], own []], .databaseQueries, 0, 1, [0, 1]⟩,
+  ⟨[own [.get 1]], .databaseQueries, 0, 1, [0]⟩,
+  ⟨[own [.get 1]], .documentsRead, 1, 1, []⟩,
+  ⟨[own [.get 1]], .documentsRead, 0, 1, [0]⟩,
+  ⟨[other [.get 2]], .databaseQueries, 2, 2, []⟩,
+  ⟨[other [.get 2]], .databaseQueries, 1, 2, [0]⟩,
+  /- A write refused within one goes with its throw. -/
+  ⟨[own [.insert 10 1 false]], .documentsWritten, 1, 1, []⟩,
+  ⟨[own [.insert 10 1 false]], .documentsWritten, 0, 0, [0]⟩,
+  /- Past the documents read, a call starts, an insert lands and an index is read for no row. -/
+  ⟨[.inl (.get 1), .inl (.get 1), own [], .inl (.spend [ranges 1])], .documentsRead, 1, 2, [1]⟩,
+  ⟨[.inl (.get 1), .inl (.get 1), own [], .inl (.spend [ranges 1])], .databaseQueries, 1, 2, [3]⟩,
+  ⟨[wrote, own [], .inl (.insert 11 1 false), own []], .documentsWritten, 1, 2, [2]⟩,
+  /- A call handed more than its caller has left is held to that. -/
+  ⟨[.inl (.get 1), .inr ({ handed := upto .databaseQueries 9 }, [.spend [ranges 1], .get 2]),
+      own [], wrote], .databaseQueries, 3, 3, []⟩,
+  ⟨[.inl (.get 1), .inr ({ handed := upto .databaseQueries 9 }, [.spend [ranges 1], .get 2]),
+      own [], wrote], .databaseQueries, 2, 3, [1, 2]⟩,
+  /- A row its caller read is no new index range to a call that patches it. -/
+  ⟨[.inl (.get 1), oneRange], .databaseQueries, 2, 2, []⟩,
+  ⟨[.inl (.get 1), oneRange], .databaseQueries, 1, 2, [1]⟩,
+  ⟨[oneRange], .databaseQueries, 2, 2, [0]⟩]
+
+theorem plainly : plain.all Plain.right = true := by decide
+
 /-- A whole push on the bench deployment (`core brimmed answer`, `nests`): the documents it read and
 wrote past what the push of an empty record does. -/
 structure Push where
@@ -380,7 +501,7 @@ theorem counted :
     let held (n : Nat) := oneOnly (acts [.hold 1 1 1] (many n {} .done .done))
     let touched (n : Nat) := acts ((List.range n).map .get) (many n {} .done .done)
     [1, 10, 20].map (fun n => cost (acts [.spend (.replicate n (oneRead 1))] .done)) = [2, 11, 21] ∧
-      [1, 10, 20].map (fun n => cost (touched n)) = [12, 120, 240] ∧
-      [1, 10, 20].map (fun n => cost (held n)) = [59, 131, 211] := by decide
+      [1, 10, 20].map (fun n => cost (touched n)) = [13, 130, 260] ∧
+      [1, 10, 20].map (fun n => cost (held n)) = [71, 170, 280] := by decide
 
 end Embedded.Framed

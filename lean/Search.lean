@@ -36,6 +36,7 @@ def showTree : Tree → String
   | .op o caught rest => (if caught then "?" else "") ++ showOp o ++ "; " ++ showTree rest
   | .call c body rest =>
     let handed := Metric.all.filterMap fun m => (c.handed m).map fun n => s!"{Metric.name m}<={n} "
+    let handed := if c.loads = 0 then handed else s!"loads {c.loads} " :: handed
     let costs := reprStr ([c.load, c.context, c.crossing].map fun a => Metric.all.map a)
     (if c.caught then "?" else "") ++ s!"({String.join handed}{reprStr c.fate} {costs}: " ++
       showTree body ++ ") " ++ showTree rest
@@ -106,8 +107,8 @@ def judge (limits : Nat → IO (List Nat)) (tally : IO.Ref Tally) (t : Tree) : I
     let reference := t.reference convex
     tally.modify fun y => { y with
       runs := y.runs + 1
-      answered := y.answered + once (reference.2.2 = .answered)
-      threw := y.threw + once (reference.2.2 = .threw) }
+      answered := y.answered + once (reference.2.2.2 = .answered)
+      threw := y.threw + once (reference.2.2.2 = .threw) }
     if design ≠ reference then
       if (← tally.get).apart < 12 then
         IO.println s!"APART {limit} {showTree t} design {repr design} reference {repr reference}"
@@ -138,14 +139,15 @@ def allOps : List Op := [
   .get 1, .get 9, .patch 1, .patch 9, .hold 1 1 1, .hold 1 1 0, .hold 9 2 1, .hold 9 2 0,
   .hold 2 1 1, .place 1 3 1, .place 1 4 1, .insert 0 1 false, .insert 0 1 true, .insert 0 2 false, .sit 1, .fence 1, .fence 9,
   .spend [oneRead 1, oneRead 2], .spend [oneRead 3, oneWrite, oneJob], .spend [oneJob],
-  .spend [file, oneJob]]
+  .spend [file, oneJob], .spend [firstJob], .spend [ranges 1]]
 
 def allCalls : List Call :=
   [({} : Call), { caught := false }, { fate := .value }, { fate := .invalid },
     { fate := .carried }, { fate := .start },
     { load := oneRead 5, context := oneRead 6, crossing := (oneRead 7).and oneWrite },
-    { handed := upto .documentsRead 0, context := oneRead 6 }] ++
-  [Metric.documentsRead, .documentsWritten].flatMap (fun m =>
+    { handed := upto .documentsRead 0, context := oneRead 6 }, { loads := 1 },
+    { loads := 1, handed := upto .databaseQueries 0 }] ++
+  [Metric.documentsRead, .documentsWritten, .databaseQueries].flatMap (fun m =>
     [0, 1, 2].map fun n => { handed := upto m n }) ++
   [{ handed := upto .functionsScheduled 0 }, { handed := upto .bytesRead 2 },
     { handed := upto .documentsRead 1, load := oneRead 5, context := oneRead 6
@@ -158,16 +160,17 @@ def someOps : List Op := [
 
 def someCalls : List Call := [
   {}, { caught := false }, { handed := upto .documentsRead 1 },
-  { handed := upto .documentsWritten 1 }]
+  { handed := upto .documentsWritten 1 }, { loads := 1, handed := upto .databaseQueries 1 }]
 
 def fewOps : List Op := [.get 1, .patch 1, .hold 1 1 1, .hold 9 1 1, .hold 9 1 0, .insert 0 1 true]
 
 def fewCalls : List Call := [
   {}, { handed := upto .documentsRead 1 }, { handed := upto .documentsWritten 1 }]
 
-/-- What gives the last row inserted a value, and takes it back, and a row whose seat a limit may
-refuse before it. -/
-def lastOps : List Op := [.hold 9 1 1, .hold 9 1 0, .hold 9 2 1, .place 9 3 1, .hold 2 1 1]
+/-- What gives the last row inserted a value, and takes it back, a row whose seat a limit may refuse
+before it, and a write, which Convex counts where it refuses it, so that no seat then writes. -/
+def lastOps : List Op := [
+  .hold 9 1 1, .hold 9 1 0, .hold 9 2 1, .place 9 3 1, .hold 2 1 1, .spend [oneWrite]]
 
 /-- A linear congruential draw, so that a seed names its trees. -/
 def draw (seed : IO.Ref UInt64) (n : Nat) : IO Nat := do
@@ -188,7 +191,9 @@ partial def random (seed : IO.Ref UInt64) (depth size : Nat) : IO Tree := do
   if kind < 35 && depth < 7 then
     let c ← pick seed {} allCalls
     let c := { c with caught := (← draw seed 4) != 0 }
-    let metric ← pick seed .documentsRead [.documentsWritten, .bytesRead, .functionsScheduled]
+    let metric ← pick seed .documentsRead [.documentsWritten, .bytesRead,
+      .functionsScheduled, .databaseQueries]
+    let c := { c with loads := (← draw seed 2) }
     let most ← draw seed 9
     let c := if (← draw seed 2) = 0 then c else { c with handed := upto metric most }
     let inside ← draw seed size
@@ -200,7 +205,7 @@ partial def random (seed : IO.Ref UInt64) (depth size : Nat) : IO Tree := do
   let o ← pick seed (.get row) [
     .patch row, .hold row field value, .hold row field value, .place row (field + 2) value,
     .insert 0 field filed, .sit field, .fence row, .spend [oneRead 1, oneRead 2, oneWrite],
-    .spend [oneJob, oneRead 1], .spend [file, oneJob]]
+    .spend [oneJob, oneRead 1], .spend [file, oneJob], .spend [firstJob, ranges 1]]
   return .op o ((← draw seed 3) = 0) (← random seed depth (size - 1))
 
 def main : List String → IO Unit
@@ -213,10 +218,10 @@ def main : List String → IO Unit
       report s!"every tree of {n}, {allOps.length} acts and {allCalls.length} calls"
         (each ends allOps allCalls n)
     let state ← IO.mkRef 1
-    report "every tree of 4 past an insert, 5 acts and 1 call, 4 limits of each metric"
+    report "every tree of 4 past an insert, 6 acts and 1 call, 4 limits of each metric"
       (limits := some state 4) fun visit =>
         each [.done] lastOps [{}] 4 fun t => visit (.op (.insert 0 1 false) false t)
-    report "every tree of 3, 11 acts and 4 calls" (each [.done, .throw] someOps someCalls 3)
+    report "every tree of 3, 11 acts and 5 calls" (each [.done, .throw] someOps someCalls 3)
     if args = ["all"] then
       report "every tree of 3, whole alphabet, 3 limits of each metric" (limits := some state 3)
         (each ends allOps allCalls 3)
