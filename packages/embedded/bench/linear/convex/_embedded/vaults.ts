@@ -547,6 +547,8 @@ export const { replicated, revisions } = new Module<typeof schema>({
       holds: "query",
       later: "mutation",
       ledger: "mutation",
+      ledgerCaught: "query",
+      ledgersCaught: "mutation",
       ledgersRead: "query",
       lines: "query",
       link: "query",

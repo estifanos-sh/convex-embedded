@@ -219,6 +219,38 @@ export const relabel = replicated.mutation({
   },
 });
 
+/**
+ * Reads `vault`'s ledger rows, and once the read is refused, catches it and inserts a ledger row
+ * of `vault`: the rows it read, or the error it caught and whether the insert after it ran.
+ */
+export const ledgersCaught = replicated.mutation({
+  args: { vault: v.id("vaults") },
+  handler: async (ctx, { vault }) => {
+    try {
+      const rows = await ctx.db
+        .query("ledgers")
+        .withIndex("by_vault", (q) => q.eq("vault", vault))
+        .collect();
+      return String(rows.length);
+    } catch (error) {
+      await ctx.db.insert("ledgers", { vault, n: -1, pay: { owner: "", salary: 0 } });
+      return `${String(error)} | inserted`;
+    }
+  },
+});
+
+/** How many ledger rows of `vault` a caught read's insert wrote (vaults:ledgersCaught). */
+export const ledgerCaught = replicated.query({
+  args: { vault: v.id("vaults") },
+  handler: async (ctx, { vault }) =>
+    (
+      await ctx.db
+        .query("ledgers")
+        .withIndex("by_vault", (q) => q.eq("vault", vault).eq("n", -1))
+        .collect()
+    ).length,
+});
+
 /** `vault`'s memos, which only its member may list. */
 export const memos = replicated.query({
   args: { vault: v.id("vaults") },

@@ -758,6 +758,7 @@ pub(in super::super) fn run(args: &[String]) -> ExitCode {
     let limited = limits(at, &PADS, "limited", LIMITED);
     let unioned = limits(at, &UNIONS, "unioned", UNIONED);
     let read = read_limits(at);
+    let [caught, queried] = catches(at);
     let forged = super::forged::forgeries(at);
     std::fs::remove_dir_all(&dir).ok();
     let ((n, answered, ended), small, large, both) = match (padded, small, large, both) {
@@ -808,7 +809,9 @@ pub(in super::super) fn run(args: &[String]) -> ExitCode {
     })
     .to_vec();
     passes.extend(edged);
-    passes.extend([stamped, serial, moved, limited, unioned, read, forged]);
+    passes.extend([
+        stamped, serial, moved, limited, unioned, read, caught, queried, forged,
+    ]);
     passes.push(one(
         "",
         "reads of each vault the nine-vault call writes, by the bytes its push reads over theirs",
@@ -1223,46 +1226,10 @@ const READS: [(u32, bool); 2] = [(952_690, true), (952_691, false)];
 /// (docs/spec/runtime/limits/documents.yaml, Learned).
 fn read_limited((pack, program, dir): (&str, &str, &Path)) -> Result<Vec<String>, String> {
     let (mut world, pay) = opened(pack, program, dir)?;
-    let vaults = vaults(&mut world, &pay, (3, 1), "read")?;
-    let [b, rounds @ ..] = vaults.as_slice() else {
-        return Err("no vaults".to_owned());
-    };
-    let vault = || Value::String(b.clone());
-    world.loaded(
-        0,
-        CallKind::Mutation,
-        "vaults:ledger",
-        &object(&[
-            ("vault", vault()),
-            ("n", Value::Float64(0.0)),
-            ("length", Value::Float64(0.0)),
-            ("also", Value::Array(Vec::new())),
-        ]),
-    )?;
-    world.settle()?;
-    world.loaded(
-        0,
-        CallKind::Query,
-        "vaults:ledgersRead",
-        &object(&[("vault", vault())]),
-    )?;
-    world.network(0, false)?;
-    let also = Value::Array(vec![vault(); NAMED]);
+    let (rounds, also) = ledgered(&mut world, &pay, READS.len(), "read")?;
     let mut wrong = Vec::new();
-    for ((length, read), vault) in READS.into_iter().zip(rounds) {
-        for n in 0..ROWS {
-            world.loaded(
-                0,
-                CallKind::Mutation,
-                "vaults:ledger",
-                &object(&[
-                    ("vault", Value::String(vault.clone())),
-                    ("n", Value::Float64(f64::from(n))),
-                    ("length", Value::Float64(f64::from(length))),
-                    ("also", also.clone()),
-                ]),
-            )?;
-        }
+    for ((length, read), vault) in READS.into_iter().zip(&rounds) {
+        filled(&mut world, vault, length, &also)?;
         let answered = world.loaded(
             0,
             CallKind::Query,
@@ -1287,6 +1254,127 @@ fn read_limited((pack, program, dir): (&str, &str, &Path)) -> Result<Vec<String>
     world.settle()?;
     Ok(wrong)
 }
+
+/// `count` vaults of their own for Alice's ledger rounds and the `also` each row names, vault B
+/// [`NAMED`] times, once a ledger row she wrote and read online taught her device the table's id
+/// length (docs/spec/runtime/limits/documents.yaml, Learned); she is then offline.
+fn ledgered(
+    world: &mut World,
+    pay: &Value,
+    count: usize,
+    run: &str,
+) -> Result<(Vec<String>, Value), String> {
+    let vaults = vaults(world, pay, (count + 1, 1), run)?;
+    let [b, rounds @ ..] = vaults.as_slice() else {
+        return Err("no vaults".to_owned());
+    };
+    let vault = || Value::String(b.clone());
+    world.loaded(
+        0,
+        CallKind::Mutation,
+        "vaults:ledger",
+        &object(&[
+            ("vault", vault()),
+            ("n", Value::Float64(0.0)),
+            ("length", Value::Float64(0.0)),
+            ("also", Value::Array(Vec::new())),
+        ]),
+    )?;
+    world.settle()?;
+    world.loaded(
+        0,
+        CallKind::Query,
+        "vaults:ledgersRead",
+        &object(&[("vault", vault())]),
+    )?;
+    world.network(0, false)?;
+    Ok((rounds.to_vec(), Value::Array(vec![vault(); NAMED])))
+}
+
+/// [`ROWS`] ledger rows of `vault` beside a pad of `length`, each naming `also`, written offline.
+fn filled(world: &mut World, vault: &str, length: u32, also: &Value) -> Result<(), String> {
+    for n in 0..ROWS {
+        world.loaded(
+            0,
+            CallKind::Mutation,
+            "vaults:ledger",
+            &object(&[
+                ("vault", Value::String(vault.to_owned())),
+                ("n", Value::Float64(f64::from(n))),
+                ("length", Value::Float64(f64::from(length))),
+                ("also", also.clone()),
+            ]),
+        )?;
+    }
+    Ok(())
+}
+
+/// A pad past Convex's read limit for [`ROWS`] ledger rows, on the device and plain Convex alike.
+const OVER: u32 = 960_000;
+
+/// What Alice's device answers other than plain Convex on a local backend does, named, to a
+/// mutation and to a query that catch the read limit over [`ROWS`] ledger rows beside [`OVER`]:
+/// plain Convex's handler catches `Too many bytes read in a single function execution (limit:
+/// 16777216 bytes)`, and the mutation's insert after it commits, its row read once online
+/// (docs/spec/runtime/limits/transactions.yaml, Convex).
+fn caught((pack, program, dir): (&str, &str, &Path)) -> Result<[Vec<String>; 2], String> {
+    let (mut world, pay) = opened(pack, program, dir)?;
+    let (rounds, also) = ledgered(&mut world, &pay, 1, "caught")?;
+    let [vault] = rounds.as_slice() else {
+        return Err("no vault".to_owned());
+    };
+    filled(&mut world, vault, OVER, &also)?;
+    let args = object(&[("vault", Value::String(vault.clone()))]);
+    let words = "Too many bytes read in a single function execution (limit: 16777216 bytes)";
+    let mut wrong = [
+        (CallKind::Mutation, "vaults:ledgersCaught", " | inserted"),
+        (CallKind::Query, "vaults:ledgersRead", ""),
+    ]
+    .map(|(kind, name, after)| {
+        let answered = world.loaded(0, kind, name, &args);
+        let right = matches!(&answered, Ok(Some(Value::String(text)))
+            if text.contains(words) && text.ends_with(after));
+        if right {
+            Vec::new()
+        } else {
+            vec![format!("{name} answered {answered:?}")]
+        }
+    });
+    world.network(0, true)?;
+    world.settle()?;
+    let landed = world.loaded(0, CallKind::Query, "vaults:ledgerCaught", &args);
+    if !matches!(&landed, Ok(Some(rows)) if *rows == Value::Float64(1.0)) {
+        wrong[0].push(format!(
+            "vaults:ledgerCaught answered {landed:?} once online"
+        ));
+    }
+    Ok(wrong)
+}
+
+/// [`caught`], gated: the mutation's row, then the query's.
+fn catches(at: (&str, &str, &Path)) -> [bool; 2] {
+    let wrong = caught((at.0, at.1, &at.2.join("caught")));
+    let gated = |at: usize, gate: &str| {
+        let count = match &wrong {
+            Ok(wrong) => {
+                for wrong in &wrong[at] {
+                    eprintln!("caught: {wrong}");
+                }
+                u64::try_from(wrong[at].len()).unwrap_or(u64::MAX)
+            }
+            Err(error) => {
+                eprintln!("caught: {error}");
+                u64::MAX
+            }
+        };
+        bench_trace::exact("", gate, "checks", count, 0)
+    };
+    [gated(0, CAUGHT_MUTATION), gated(1, CAUGHT_QUERY)]
+}
+
+const CAUGHT_MUTATION: &str = "a mutation reading past Convex's read limit catches Convex's own words, its limit named, and its insert after the catch lands, as plain Convex's handler does";
+
+const CAUGHT_QUERY: &str = "a query reading past Convex's read limit catches Convex's own words, its limit named 16777216, as plain Convex's handler does";
 
 /// [`read_limited`], gated.
 fn read_limits(at: (&str, &str, &Path)) -> bool {

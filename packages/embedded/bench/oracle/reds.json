@@ -9835,5 +9835,19 @@
     "gate": "a line the deployment refused leaves a memo another member moved meanwhile to a vault its writer is not in",
     "owner": "moved-rows (T-01a2a249-f6f1-77e2-97cf-e1a0c3486c48)",
     "cause": "3 wrong reads: a refused frame's list record leaves its field only as the row renders in that frame's room (crates/storage/src/store/room/render.rs, showing), which a row moved out of it never does, so the refused line stays on the mover's device while her move waits and, where she wrote the field too, after both are answered (docs/spec/sync/peers.yaml, Released)"
+  },
+  {
+    "side": "scale",
+    "harness": "core audience rows",
+    "gate": "a mutation reading past Convex's read limit catches Convex's own words, its limit named, and its insert after the catch lands, as plain Convex's handler does",
+    "owner": "redesign (T-01a2a0bd-8e42-7582-bbac-fd9ca0b8656e)",
+    "cause": "plain Convex's handler catches \"Too many bytes read in a single function execution (limit: 16777216 bytes)\" and its insert after the catch commits; Embedded refuses the run whole: Convex's read counts never fall, and the deployment's own end-of-step reads (verdicts, admits, writes, settles) share the replayed handler's transaction (packages/embedded/src/server/runs.ts, run), so once a handler read is refused every later read throws and the step is refused; the device refuses alike, so no write it shows succeeds and returns rejected (docs/spec/runtime/limits/transactions.yaml, Convex)"
+  },
+  {
+    "side": "scale",
+    "harness": "core audience rows",
+    "gate": "a query reading past Convex's read limit catches Convex's own words, its limit named 16777216, as plain Convex's handler does",
+    "owner": "homes (T-01a29998-b77a-7530-a9e1-783a41e62e75)",
+    "cause": "a replicated query's meter narrows its limit by its page's reads (crates/kernel/src/handlers/meter.rs, pages), so the refusal its handler catches names 16,776,407, Convex's limit less 809, not Convex's 16777216 (docs/spec/runtime/limits/transactions.yaml, Convex)"
   }
 ]
