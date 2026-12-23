@@ -138,6 +138,40 @@ impl Txn<'_> {
         Ok((entered, held.into_values().map(member).collect(), moved))
     }
 
+    /// docs/spec/sync/pages.yaml, Lent
+    pub(in super::super) fn membership_lent(
+        &self,
+        pull: &crate::types::RemotePageWrite,
+        lender: Option<&str>,
+    ) -> Result<bool, StorageError> {
+        let Some(lender) = lender else {
+            return Ok(true);
+        };
+        let staged = pull
+            .projections
+            .iter()
+            .map(|row| (row.table.as_str(), row.server_document_id.as_str()))
+            .collect::<FxHashSet<_>>();
+        let identity = self.identity_key.read();
+        let held = self
+            .driver
+            .keys(&mut |keys| keys.held_prints(&identity, lender))?;
+        let lent = held
+            .iter()
+            .filter(|print| !print.rewritten)
+            .map(|print| ((&*print.table, &*print.id), print.print))
+            .collect::<FxHashMap<_, _>>();
+        let (listed, moved): (&[RemotePrint], &[RemotePrint]) = match &pull.members {
+            Membership::Whole(members) => (members, &[]),
+            Membership::Changed { entered, moved, .. } => (entered, moved),
+        };
+        Ok(listed
+            .iter()
+            .chain(moved)
+            .filter(|member| !staged.contains(&(&*member.table, &*member.id)))
+            .all(|member| lent.get(&(&*member.table, &*member.id)) == Some(&member.print)))
+    }
+
     fn membership_prints_write(
         &self,
         identity: &str,

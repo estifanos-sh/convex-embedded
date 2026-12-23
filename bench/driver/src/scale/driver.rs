@@ -2084,6 +2084,7 @@ fn held_record(
         landed: Vec::new(),
     };
     let write = storage::RemoteHeldWrite {
+        lent: None,
         page,
         receipt: storage::RemotePageReceipt {
             page_id: format!(

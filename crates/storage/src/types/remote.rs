@@ -678,6 +678,8 @@ pub struct RemoteHeldWrite {
     pub page: RemotePageWrite,
     pub receipt: RemotePageReceipt,
     pub record: RemoteHeldPage,
+    /// docs/spec/sync/pages.yaml, Lent
+    pub lent: Option<String>,
 }
 
 /// docs/spec/fields/log.yaml, Prepared

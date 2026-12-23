@@ -483,6 +483,9 @@ impl Txn<'_> {
             for (place, held) in pages.iter().enumerate() {
                 at = place;
                 reached = reached.max(EmbeddedStore::authoritative_clock(&held.page.projections));
+                if !self.membership_lent(&held.page, held.lent.as_deref())? {
+                    return Ok(None);
+                }
                 let result = self.remote_page_write(&held.page, false)?;
                 if result.stale {
                     return Ok(None);
