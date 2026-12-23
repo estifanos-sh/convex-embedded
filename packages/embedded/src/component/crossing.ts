@@ -68,7 +68,7 @@ import {
   type Patch,
   type Pushed as Sent,
   preparedCrossing,
-  type Filing,
+  type Submission,
   steppedCrossing,
 } from "../server/batch";
 import { Inserts } from "../server/inserts";
@@ -412,7 +412,7 @@ const hosting = async (
   };
 };
 
-type Ran = Filing;
+type Ran = Submission;
 type Answer = CrossAnswer["answers"][number];
 type Entry = NonNullable<CrossingArgs["record"]>;
 /** {@link Admitted} {@link Resend} {@link Born} */

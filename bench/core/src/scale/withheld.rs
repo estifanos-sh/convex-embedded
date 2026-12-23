@@ -41,6 +41,10 @@
 //! deployment's run never read, so each watch keeps the deployment's last answer until the next
 //! lands, and online answers a count of 1 (docs/spec/queries/watches.yaml, Unreturned, Holds).
 //!
+//! A client that paid no ask opens `reads:exists`'s page read with no digest, with the digest of
+//! the row its run withholds and with another: it gets one answer for both digests, and the open
+//! naming none is answered (docs/spec/sync/pages.yaml, Unreturned; principles.Authorization).
+//!
 //! One more row counts the edit holds a watch keeps (docs/spec/queries/watches.yaml, Unreturned)
 //! once `reads:thrown`, which reads the newest row of a run and throws, has rerun offline over `n`
 //! and `10n` inserts, each a newer row: a pass's holds go when the next pass ends, so the watch
@@ -68,6 +72,8 @@ const RERUNS: u32 = 100;
 
 /// What the device was handed, none where the control failed: the query never answered `true`.
 struct Withheld {
+    /// The answers a client with no paid ask got naming the withheld set's digest, then another.
+    guessed: [String; 3],
     /// The frames the deployment sent naming the row's id, or its table and id, or a body of it.
     named: Option<usize>,
     /// Whether the projection's watch showed the device's own offline write.
@@ -612,6 +618,54 @@ fn thrown(pack: &str, program: &str, dir: &Path, n: u32) -> Result<u64, String> 
     Ok(driven.core.watch_held())
 }
 
+/// The answers a client with no paid ask gets opening `reads:exists`'s page read over the row `id`
+/// of `RUN`, which the run withholds, naming first the digest of that row and then another.
+fn guessed(socket: &mut Socket, id: &str) -> Result<[String; 3], String> {
+    let mut hasher = value::Hasher::new(value::Domain::UNRETURNED);
+    hasher.bytes(format!("reads|{id}").as_bytes());
+    let right = value::Hex::encode(&hasher.finish());
+    let mut answers = Vec::new();
+    for (query, digest) in [(0, None), (1, Some(right)), (2, Some("00".repeat(32)))] {
+        let mut open = serde_json::json!({ "kind": "open" });
+        if let Some(digest) = digest {
+            open["withheld"] = serde_json::Value::String(digest);
+        }
+        let frame = serde_json::json!({
+            "type": "ModifyQuerySet",
+            "baseVersion": query,
+            "newVersion": query + 1,
+            "modifications": [{
+                "type": "Add",
+                "queryId": query,
+                "udfPath": format!("{}/reads:exists", storage::WIRE_READ_MODULE),
+                "args": [{
+                    (storage::WIRE_READ_ARGUMENT): open,
+                    (storage::WIRE_READ_ARGS): { "run": RUN, "n": 0 },
+                }],
+            }],
+        });
+        let answer = socket
+            .read_as(None, &frame.to_string())?
+            .iter()
+            .filter_map(|text| serde_json::from_str::<serde_json::Value>(text).ok())
+            .find_map(|transition| {
+                transition["modifications"]
+                    .as_array()?
+                    .iter()
+                    .find(|modification| modification["queryId"] == query)
+                    .map(|modification| match modification["type"].as_str() {
+                        Some("QueryUpdated") => modification["value"].to_string(),
+                        _ => "failed".to_owned(),
+                    })
+            })
+            .ok_or("the read answered nothing")?;
+        answers.push(answer);
+    }
+    answers
+        .try_into()
+        .map_err(|_| "the reads answered twice".to_owned())
+}
+
 fn measured(pack: &str, program: &str, dir: &Path) -> Result<Withheld, String> {
     let mut socket = Socket::open(program)?;
     let mut driven = Driven::opened(pack, &dir.join("exists"), true, &|_| Ok(()))?;
@@ -652,6 +706,7 @@ fn measured(pack: &str, program: &str, dir: &Path) -> Result<Withheld, String> {
     let second = answered_true(&driven, watch);
     let heard = socket.heard.take().unwrap_or_default();
     let shown = projected(&mut driven, &mut socket)?;
+    let guessed = guessed(&mut socket, &id)?;
     socket.close();
     let redacted = redacted(pack, program, &dir.join("redacted"))?;
     let mut moved_by = Moved::new();
@@ -667,6 +722,7 @@ fn measured(pack: &str, program: &str, dir: &Path) -> Result<Withheld, String> {
         boxed_by.push((query, held));
     }
     Ok(Withheld {
+        guessed,
         once: onced(pack, program, dir)?,
         hidden: hidden(pack, program, &dir.join("hidden"))?,
         shown,
@@ -682,6 +738,21 @@ fn measured(pack: &str, program: &str, dir: &Path) -> Result<Withheld, String> {
                 .count()
         }),
     })
+}
+
+/// Prints whether a client with no paid ask got one answer whatever digest it named.
+fn blind(guessed: &[String; 3]) -> bool {
+    let [unasked, right, wrong] = guessed;
+    let blind = right == wrong && unasked != "failed" && unasked != "null";
+    println!(
+        "gate {}",
+        serde_json::json!({
+            "gate": "a client that paid no ask gets one answer whatever digest of the withheld set it names (docs/spec/sync/pages.yaml, Unreturned; principles.Authorization)",
+            "pass": blind,
+            "facts": { "unasked": unasked, "right": right, "wrong": wrong },
+        })
+    );
+    blind
 }
 
 pub(super) fn run(args: &[String]) -> ExitCode {
@@ -733,6 +804,7 @@ pub(super) fn run(args: &[String]) -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
+    let blind = blind(&withheld.guessed);
     let pass = withheld.named == Some(0)
         && withheld.shown
         && withheld.redacted
@@ -775,7 +847,7 @@ pub(super) fn run(args: &[String]) -> ExitCode {
             })
         );
     }
-    if pass && kept && covered {
+    if pass && kept && covered && blind {
         ExitCode::SUCCESS
     } else {
         ExitCode::FAILURE

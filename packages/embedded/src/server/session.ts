@@ -78,7 +78,7 @@ export class Session {
     return { ...ctx, runQuery };
   }
 
-  /** {@link Hold}: the call the push's read made, `{ sessionId }` alone and no options. */
+  /** {@link Hold} */
   static #same(this: void, args: readonly unknown[], session: string): boolean {
     const [given, options] = args;
     return (

@@ -733,8 +733,7 @@ export const returnsProxyArgumentCaught = mutationGeneric({
 
 const SPECIES = Object.getOwnPropertyDescriptor(Array, Symbol.species);
 
-/** The builtin `Array[Symbol.species]` back, which `returnsArraySpeciesJoined` replaces in a realm
- * the device keeps between rows. */
+/** docs/spec/runtime/engine.yaml, Encoded */
 const builtinSpecies = (): void => {
   if (SPECIES !== undefined) Object.defineProperty(Array, Symbol.species, SPECIES);
 };

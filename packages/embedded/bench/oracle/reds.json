@@ -6656,5 +6656,12 @@
     "gate": "reads:counting: a device's own offline write that turns a query to an index range the deployment's run never read, where the deployment holds a row the device lacks, keeps the deployment's last answer until the next lands, never a run over the rows the device holds (docs/spec/queries/watches.yaml, Unreturned, Holds; principles.Deterministic)",
     "owner": "homes (T-01a29998-b77a-7530-a9e1-783a41e62e75)",
     "cause": "as reads:counted, and the run's refusal over the uncovered range reaches serve.rs, landed, which keeps no copy for it: reads:counting throws `uncounted` offline where the deployment answers {flag: on, count: 1}"
+  },
+  {
+    "side": "scale",
+    "harness": "core withheld rows",
+    "gate": "a client that paid no ask gets one answer whatever digest of the withheld set it names (docs/spec/sync/pages.yaml, Unreturned; principles.Authorization)",
+    "owner": "homes (T-01a29998-b77a-7530-a9e1-783a41e62e75)",
+    "cause": "an open names its own withheld digest and the deployment compares it with no paid ask (packages/embedded/src/server/bounds.ts, withheld, falls back to the argued digest; answer.ts, unreturned): a client opening reads:exists's page read with the digest of the row the run withholds is answered asked, with another digest withheld, so each guess at the withheld set is free (principles.Authorization)"
   }
 ]

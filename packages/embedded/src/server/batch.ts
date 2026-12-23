@@ -767,8 +767,8 @@ export type Owed = {
   readonly unset: readonly string[];
 };
 /** {@link Hold} */
-export type Filing = Infer<ReturnType<typeof steppedValidator>>;
-export type Stepped = Filing & { readonly owed: readonly Owed[] };
+export type Submission = Infer<ReturnType<typeof steppedValidator>>;
+export type Stepped = Submission & { readonly owed: readonly Owed[] };
 /** {@link Hold} */
 export const steppedCrossing = new Crossed(steppedValidator);
 /** docs/spec/fields/merge.yaml, Cut */

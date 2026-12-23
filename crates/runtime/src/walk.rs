@@ -359,10 +359,9 @@ pub(crate) struct Realm {
 /// docs/spec/runtime/engine.yaml, Encoded
 #[derive(Clone, Copy)]
 pub(crate) enum Pass {
-    /// A value as the handler handed it, which convex-js converts.
+    /// docs/spec/runtime/engine.yaml, Encoded
     Handed,
-    /// A value already taken in Convex's order: the joined whole, or a port call's
-    /// (docs/spec/mutations/nested.yaml, Serial).
+    /// docs/spec/mutations/nested.yaml, Serial
     Captured,
 }
 

@@ -29,14 +29,12 @@ interface Walk {
 }
 
 const VALUES: Walk = { check: convexToJson };
-/** {@link Encoded}: the builtin `Array`, its `map` and its `Symbol.species` getter, read before any
- * application runs. */
+/** {@link Encoded} */
 const ARRAY = Array;
 const MAP = ARRAY.prototype.map;
 const SPECIES = Reflect.getOwnPropertyDescriptor(ARRAY, Symbol.species)?.get;
 
-/** {@link Encoded}: `list` as convex-js converts it at `steps` (innermost first) under `root`, so
- * its errors name the whole value. */
+/** {@link Encoded} */
 export function mapped(list: unknown, root: unknown, steps: readonly (string | number)[]): unknown {
   const placed = steps.reduce<unknown>((held, step) => {
     if (typeof step === "string") return { [step]: held };

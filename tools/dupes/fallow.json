@@ -39,7 +39,7 @@
     "demos/notes/convex/pages.ts:554-557|demos/notes/convex/spaces.ts:175-180",
     "tools/contract/kotlin.ts:329-333|tools/contract/swift.ts:370-375",
     "packages/embedded/src/sequence/chunk/keyed.ts:41-53|packages/embedded/src/sequence/chunk/tree.ts:95-107",
-    "packages/embedded/src/component/chunks.ts:448-452|packages/embedded/src/component/crossing.ts:1183-1187",
+    "packages/embedded/src/component/chunks.ts:448-452|packages/embedded/src/component/crossing.ts:1160-1164",
     "packages/embedded/src/native/blobs.ts:29-38|packages/embedded/src/storage/blobs.ts:30-39",
     "demos/notes/tui/src/note.tsx:148-152|demos/notes/tui/src/note.tsx:83-87",
     "tools/build.ts:1450-1455|tools/build.ts:2831-2836",
