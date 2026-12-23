@@ -1132,6 +1132,147 @@ fn resent(dir: &Path, unread: Unread, thrown: &str) -> Result<Told, String> {
     })
 }
 
+/// A held record queued behind a push that carries none, its field's fold answered as passing it and
+/// one applied before it, and that push then answered: the fold's answer waits on, and is taken up
+/// once the record's own push is answered, both records it folded let go
+/// (docs/spec/sync/reclaim.yaml, Wait).
+fn released(dir: &Path, unread: Unread) -> Result<Told, String> {
+    let (mut deployment, request) = flying(dir, "released")?;
+    let store = Arc::clone(&deployment.store);
+    let failed = |error: storage::StorageError| error.to_string();
+    deployment.feed(&response(request, super::driver::NONE));
+    deployment.drain()?;
+    super::driver::queue_tagged(&store, "q0").map_err(failed)?;
+    tails::woken(&mut deployment, 30)?;
+    let request = *deployment.pushes.last().ok_or("no second push")?;
+    let row = deployment.rows.first().cloned();
+    let row = row.unwrap_or_else(|| crate::fixture::minted("notes", 1));
+    tails::patched_as(&store, "m2", &row, &relist("n")).map_err(failed)?;
+    tails::woken(&mut deployment, 31)?;
+    let kept = store.fields().held(&[], |holds| {
+        Ok(holds
+            .fields
+            .values()
+            .find_map(|field| Some((field.origin()?, field.recorded().last()?.counter))))
+    });
+    let (kept, _) = kept.map_err(|error| error.to_string())?;
+    let (digest, folded) = kept.ok_or("no held field keeps a record")?;
+    let query = deployment
+        .held
+        .iter()
+        .find(|(_, request)| request["kind"] == "follow")
+        .map(|(query, _)| *query)
+        .ok_or("nothing follows the field")?;
+    let fold = serde_json::json!({
+        "kind": "followed",
+        "control": { "counter": 1, "nonce": "1" },
+        "seed": format!("{digest:x}"),
+        "row": { "digest": format!("{digest:x}") },
+        "status": null,
+        "folded": folded,
+        "folds": [],
+    });
+    let answer = serde_json::json!({
+        "follow": [[fold]],
+        "cost": { "databaseQueries": 1, "documentsRead": 1, "bytesRead": 1 },
+    });
+    let set = deployment.version.0;
+    deployment.transition(set, &[(query, answer.to_string())]);
+    deployment.drain()?;
+    let before = recorded(&store)?;
+    if before == 0 {
+        return Err("the fold's answer did not wait on the record's push".to_owned());
+    }
+    let ran = unread.over(&mut deployment, &|| (), |deployment| {
+        deployment.feed(&response(request, super::driver::NONE));
+    });
+    deployment.drain()?;
+    let waited = recorded(&store)? == before;
+    let request = *deployment.pushes.last().ok_or("no third push")?;
+    deployment.feed(&response(
+        request,
+        &super::driver::NONE.replace(r#""readyThrough":0"#, r#""readyThrough":2"#),
+    ));
+    deployment.drain()?;
+    tails::woken(&mut deployment, 34)?;
+    Ok(Told {
+        heard: usize::from(waited) + (before - recorded(&store)?),
+        kept: 3,
+        ran,
+    })
+}
+
+/// A device's own row answered as merged, its field's feed then reaching its bound with that row
+/// shown and unbrought: a page listing the row read again (docs/spec/fields/log.yaml, Reread).
+fn passed(dir: &Path, unread: Unread) -> Result<Told, String> {
+    let store = tails::settled(dir, "passed", 1)?;
+    let mut deployment = tails::held(Arc::clone(&store), 1, "A")?;
+    let row = crate::fixture::minted("notes", 0);
+    tails::patched(&store, &row, &tails::relisted()).map_err(|error| error.to_string())?;
+    tails::woken(&mut deployment, 30)?;
+    let request = *deployment.pushes.last().ok_or("the driver sent no push")?;
+    deployment.feed(&response(
+        request,
+        r#"{"outcome":"merge","readyThrough":1,"rows":[],"effects":{"inserts":[],"schedules":[],"uploads":[],"revisions":[]}}"#,
+    ));
+    deployment.drain()?;
+    let watched = tails::watched(&deployment, 0)?;
+    let updates = tails::answers(&deployment, &|follow| {
+        let mut tail = tails::unread(follow);
+        tail["shown"] = serde_json::json!(9);
+        tail
+    });
+    let set = deployment.version.0;
+    let ran = unread.over(&mut deployment, &|| (), |deployment| {
+        deployment.transition(set, &updates);
+    });
+    deployment.drain()?;
+    tails::woken(&mut deployment, 34)?;
+    Ok(Told {
+        heard: usize::from(tails::watched(&deployment, 0)? != watched),
+        kept: 1,
+        ran,
+    })
+}
+
+/// Two queries subscribed beside one held, the second with a cursor naming no row: the first's page
+/// read and the second refused (docs/spec/sync/remote.yaml, Opened, Refusals).
+fn opened(dir: &Path, unread: Unread) -> Result<Told, String> {
+    const ORPHAN: &str = "notes:list:orphan";
+    let (store, entropy) = store(dir, "opened")?;
+    prepare(&store, &super::counter::schema()).map_err(|error| error.to_string())?;
+    let mut deployment = carrying(Arc::clone(&store), entropy, 1, Operations::default())?;
+    deployment.hold_page(0, &tails::page(0, "A", "h"));
+    deployment.hold_page(1, &tails::page(1, "A", "h"));
+    deployment.drain()?;
+    let (answered, refusals) = (deployment.answered.len(), deployment.refused.len());
+    let orphan = remote::RemoteSubscription {
+        result_cache_key: ORPHAN.into(),
+        cursor: Some(Box::new(remote::RemoteCursor {
+            path: "/cursor".to_owned(),
+            boundary: Value::Null,
+        })),
+        ..(*tails::entry(1)).clone()
+    };
+    let ran = unread.over(&mut deployment, &|| (), |deployment| {
+        deployment.input(Input::Call {
+            call: 31,
+            command: Command::Scope(remote::RemoteScope {
+                hold: vec![tails::entry(1), Arc::new(orphan)],
+                leave: Vec::new(),
+            }),
+        });
+    });
+    deployment.drain()?;
+    tails::woken(&mut deployment, 34)?;
+    Ok(Told {
+        heard: usize::from(deployment.answered[answered..] == ["pg1"])
+            + usize::from(deployment.refused[refusals..] == [ORPHAN]),
+        kept: 2,
+        ran,
+    })
+}
+
 /// A turn, what its store keeps of it, and the times one read of it fails: twice, a read ends the
 /// driver, whose next asks the deployment again for what only its wire answers.
 type Case = (
@@ -1141,7 +1282,25 @@ type Case = (
     fn(&Path, Unread) -> Result<Told, String>,
 );
 
-const CASES: [Case; 30] = [
+const CASES: [Case; 33] = [
+    (
+        "a fold's answer waiting on a record, a push before the record's answered",
+        (3, "answers waiting and records then let go"),
+        &[1],
+        released,
+    ),
+    (
+        "a field's feed past its bound, the device's own row shown and unbrought",
+        (1, "pages read again"),
+        &[1],
+        passed,
+    ),
+    (
+        "two queries subscribed, one with a cursor naming no row",
+        (2, "pages read or refused"),
+        &[1],
+        opened,
+    ),
     (
         "a row brought by a tail, a co-member's write waiting on it",
         (1, "co-member's writes"),

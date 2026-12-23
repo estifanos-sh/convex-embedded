@@ -715,8 +715,8 @@ pub struct Deployment {
     pub printed: usize,
     /// Each printed answer's lines with the client they route to.
     pub logged: Vec<(remote::Route, remote::sync::Logged)>,
-    /// The refusals the driver reported, begun or ended.
-    pub refusals: usize,
+    /// Each query the driver reported refused, by its cache key, in order.
+    pub refused: Vec<String>,
     /// Each diagnostic the driver's ticks reported, in order.
     pub causes: Vec<remote::RemoteMutationCause>,
     /// Each row the driver's ticks reported changed, by its local id, in order.
@@ -796,6 +796,7 @@ impl Deployment {
             std::mem::take(&mut self.pushes),
             std::mem::take(&mut self.carried),
             std::mem::take(&mut self.answered),
+            std::mem::take(&mut self.refused),
             std::mem::take(&mut self.mints),
         ));
         drop((
@@ -832,7 +833,7 @@ impl Deployment {
             lines: Vec::new(),
             printed: 0,
             logged: Vec::new(),
-            refusals: 0,
+            refused: Vec::new(),
             causes: Vec::new(),
             rows: Vec::new(),
             revisions: 0,
@@ -1227,7 +1228,7 @@ impl Deployment {
                 Effect::Send { frame, .. } => frames.push(frame),
                 Effect::Tick(tick) if tick.pending.is_some() => {
                     self.caused(&tick);
-                    self.refusals += Self::refusals(&tick);
+                    self.refused(&tick);
                     self.revisions += Self::revisions(&tick);
                     self.revised(&tick);
                     self.results += Self::results(&tick);
@@ -1245,7 +1246,7 @@ impl Deployment {
                 Effect::Download { op, .. } => self.downloads.push(op),
                 Effect::Tick(tick) => {
                     self.caused(&tick);
-                    self.refusals += Self::refusals(&tick);
+                    self.refused(&tick);
                     self.revisions += Self::revisions(&tick);
                     self.revised(&tick);
                     self.results += Self::results(&tick);
@@ -1332,11 +1333,12 @@ impl Deployment {
             .count()
     }
 
-    fn refusals(tick: &remote::RemoteTick) -> usize {
-        tick.events
-            .iter()
-            .filter(|event| matches!(event, remote::TickEvent::Refusal(_)))
-            .count()
+    fn refused(&mut self, tick: &remote::RemoteTick) {
+        self.refused
+            .extend(tick.events.iter().filter_map(|event| match event {
+                remote::TickEvent::Refusal(refusal) => Some(refusal.result_cache_key.clone()),
+                _ => None,
+            }));
     }
 
     /// A handler's refusal of a page's run.
