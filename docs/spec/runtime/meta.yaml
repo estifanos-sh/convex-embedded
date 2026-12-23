@@ -3,8 +3,8 @@
 
 Members:
   rule: >-
-    `getFunctionMetadata()` is Convex's; `getTransactionMetrics()` reads each remaining `Infinity`
-    in a local function and counts `ctx.storage.store` and `get` as file metrics (files/storage.yaml, Counted);
+    `getFunctionMetadata()` is Convex's; `getTransactionMetrics()` counts `ctx.storage.store` and
+    `get` as file metrics (files/storage.yaml, Counted);
     `getDeploymentMetadata()` is the deployment's answer at the last connection, kept in the store,
     and `EMBEDDED_OFFLINE` before any; `getRequestMetadata()` has `ip` and `userAgent` null, one
     request id per top-level run shared by its calls (a scheduled run's naming its job), and

@@ -231,7 +231,8 @@ globals and Convex's errors for what Convex refuses. Four differences are delibe
 `ctx.meta.getDeploymentMetadata()` answers what the deployment said when the device last
 connected, so a device that has never connected refuses it `EMBEDDED_OFFLINE`.
 `getRequestMetadata()` has no `ip` or `userAgent` on the device, and a local function's
-`getTransactionMetrics()` reads `Infinity` for each limit.
+`getTransactionMetrics()` reads `Infinity` for each limit nothing binds; a nested call's
+`transactionLimits` binds the metrics it names.
 
 ## What a device holds
 
