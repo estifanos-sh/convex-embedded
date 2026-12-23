@@ -11,6 +11,14 @@ impl Keyrings<'_> {
             .read(|txn| txn.driver.keys(&mut |keys| keys.keyrings_held(principal)))
     }
 
+    /// docs/spec/sync/peers.yaml, Keyrings
+    pub fn rooted(&self, principal: &str, root: &[u8; 32]) -> Result<KeyringsHeld, StorageError> {
+        self.store.read(|txn| {
+            txn.driver
+                .keys(&mut |keys| keys.keyrings_rooted(principal, root))
+        })
+    }
+
     /// docs/spec/sync/keys.yaml, Ordered
     pub fn unsent_roots(
         &self,

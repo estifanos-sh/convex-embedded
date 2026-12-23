@@ -180,8 +180,8 @@ impl Keys {
         root: &[u8; 32],
         far: &[Range],
     ) -> Result<Option<Records>, StorageError> {
-        let held = store.keyrings().held(&self.partition)?;
-        if rooted(&held.logs, root, |(kept, _)| kept).is_empty() {
+        let held = store.keyrings().rooted(&self.partition, root)?;
+        if held.logs.is_empty() {
             return Ok(None);
         }
         let (senders, ranges) = senders(&held, root).answer(far);

@@ -722,7 +722,10 @@ impl Keys<'_> {
         principal: &str,
         visit: &mut Visit<'_>,
     ) -> Result<(), StorageError> {
-        let prefix = self.keyrings(tag, principal);
+        self.keyrings_under(self.keyrings(tag, principal), visit)
+    }
+
+    fn keyrings_under(&self, prefix: Key, visit: &mut Visit<'_>) -> Result<(), StorageError> {
         self.range(
             prefix,
             None,
@@ -757,16 +760,28 @@ impl Keys<'_> {
         Ok(roots)
     }
 
+    /// docs/spec/sync/peers.yaml, Keyrings
+    pub(crate) fn keyrings_rooted(
+        &self,
+        principal: &str,
+        root: &[u8; 32],
+    ) -> Result<KeyringsHeld, StorageError> {
+        let mut held = KeyringsHeld::default();
+        self.keyrings_under(
+            self.keyrings(ENTRIES, principal).fixed(root),
+            &mut |_, bytes| entry_into(&mut held, *root, bytes),
+        )?;
+        self.keyrings_under(
+            self.keyrings(SENDERS, principal).fixed(root),
+            &mut |fields, bytes| sender_into(&mut held, *root, fields, bytes),
+        )?;
+        Ok(held)
+    }
+
     pub(crate) fn keyrings_held(&self, principal: &str) -> Result<KeyringsHeld, StorageError> {
         let mut held = KeyringsHeld::default();
         self.keyrings_visit(ENTRIES, principal, &mut |mut fields, bytes| {
-            let root = root_of(fields.fixed(32)?)?;
-            let entry = entry_of(&mut Values::new(bytes))?;
-            match held.logs.last_mut() {
-                Some((last, entries)) if *last == root => entries.push(entry),
-                _ => held.logs.push((root, vec![entry])),
-            }
-            Ok(())
+            entry_into(&mut held, root_of(fields.fixed(32)?)?, bytes)
         })?;
         self.keyrings_visit(WRAPS, principal, &mut |mut fields, bytes| {
             let root = root_of(fields.fixed(32)?)?;
@@ -785,15 +800,7 @@ impl Keys<'_> {
         })?;
         self.keyrings_visit(SENDERS, principal, &mut |mut fields, bytes| {
             let root = root_of(fields.fixed(32)?)?;
-            let key = <[u8; 16]>::try_from(fields.fixed(16)?).map_err(|_| malformed())?;
-            let sender = fields.text()?;
-            held.senders.push(KeyringSender {
-                root,
-                key,
-                sender,
-                bytes: Values::new(bytes).bytes()?.to_vec(),
-            });
-            Ok(())
+            sender_into(&mut held, root, fields, bytes)
         })?;
         self.keyrings_visit(OWED, principal, &mut |mut fields, bytes| {
             let removed = fields.ordinal()? != 0;
@@ -1046,4 +1053,30 @@ impl Keys<'_> {
         )?;
         Ok(length)
     }
+}
+
+fn entry_into(held: &mut KeyringsHeld, root: [u8; 32], bytes: &[u8]) -> Result<(), StorageError> {
+    let entry = entry_of(&mut Values::new(bytes))?;
+    match held.logs.last_mut() {
+        Some((last, entries)) if *last == root => entries.push(entry),
+        _ => held.logs.push((root, vec![entry])),
+    }
+    Ok(())
+}
+
+fn sender_into(
+    held: &mut KeyringsHeld,
+    root: [u8; 32],
+    mut fields: Fields<'_>,
+    bytes: &[u8],
+) -> Result<(), StorageError> {
+    let key = <[u8; 16]>::try_from(fields.fixed(16)?).map_err(|_| malformed())?;
+    let sender = fields.text()?;
+    held.senders.push(KeyringSender {
+        root,
+        key,
+        sender,
+        bytes: Values::new(bytes).bytes()?.to_vec(),
+    });
+    Ok(())
 }
