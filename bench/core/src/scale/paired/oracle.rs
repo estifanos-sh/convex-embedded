@@ -2239,7 +2239,9 @@ pub(super) struct Rooms {
     /// Each comment [`Act::React`] reacted to, by the deployment's id: the count the deployment
     /// held before the first, and the reactions called since, each once as it is called, since a
     /// relaunch keeps a call the deployment decides (docs/spec/mutations/online.yaml, Offline) and
-    /// [`Self::unrun`] counts those a restart may have ended unrun.
+    /// [`Self::unrun`] counts those a restart may have ended unrun, less each an open ended laid
+    /// naming no account, which never runs (docs/spec/runtime/kernel.yaml, Gated), as
+    /// [`Self::visited`] counts.
     reacted: std::collections::BTreeMap<String, (i64, u32)>,
     /// Each page [`Act::Visit`] visited, by its [`Page::id`] whatever id its device named it by:
     /// the visits called, each once as it is called, as [`Self::reacted`] counts.
@@ -3471,10 +3473,18 @@ impl Rooms {
                     Left::Unread(pending.mutation.clone()),
                 ))
                 .or_default() += 1;
-            if let Then::Visited { page } = &pending.then
-                && let Some(made) = self.visited.get_mut(page)
-            {
-                *made = made.saturating_sub(1);
+            match &pending.then {
+                Then::Visited { page } => {
+                    if let Some(made) = self.visited.get_mut(page) {
+                        *made = made.saturating_sub(1);
+                    }
+                }
+                Then::Reacted { comment } => {
+                    if let Some((_, made)) = self.reacted.get_mut(comment) {
+                        *made = made.saturating_sub(1);
+                    }
+                }
+                _ => {}
             }
         }
         ended
@@ -6932,6 +6942,7 @@ impl Rooms {
                 let mut behind = false;
                 for Unsettled {
                     at: device,
+                    call,
                     then,
                     mutation,
                     ..
@@ -6939,6 +6950,7 @@ impl Rooms {
                 {
                     match then {
                         _ if *device != at => {}
+                        Then::Reacted { .. } | Then::Visited { .. } if unnamed.contains(call) => {}
                         Then::Reacted { comment: id } | Then::Visited { page: id } => {
                             if behind {
                                 *self.unrun.entry(id.clone()).or_default() += 1;
