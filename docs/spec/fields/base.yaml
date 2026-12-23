@@ -43,11 +43,8 @@ Device:
     folds again (principles.Cost). Two tabs, or two clients of
     one store, share the device's writer: a row one wrote after the landing another's call names is
     in that call's `own`, so their writes may still cross. A host reads the landing for a mutation
-    where its client makes it: on a JavaScript host and on Android at the call itself, before any
-    hop; on iOS at the entry of the client's `mutation`, which Swift runs after leaving the
-    caller's actor (SE-0338), so a turn's block the main thread runs in between hands the call a
-    landing its caller did not read at, and the iOS API takes no landing of its own (owner: the
-    official SDK's shape). On iOS and Android a turn's settlements are told once the block that
+    where its client makes it, at the call itself, before any hop (runtime/swift.yaml, Routed).
+    On iOS and Android a turn's settlements are told once the block that
     hands its answers is queued on the main thread, never inside it, so a main thread blocked on a
     call is not needed to settle it: a caller resumed on the main thread runs after the block and
     names its landing, while one resumed off it may run first and name the landing before it, a
