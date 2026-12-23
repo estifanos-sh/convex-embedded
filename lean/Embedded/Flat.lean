@@ -188,18 +188,20 @@ def denied (handed : List Handed) (log : Log) (asks : List (Kind × Nat)) (over 
       !over.isEmpty && Log.wants (over.map Line.wanted ++ log) .range > h.from_ + h.amount
     else asks.any fun (k, n) => h.kind == k && log.wants k + n > h.from_ + h.amount
 
-/-- Where a row stands in its table's index by id, a module in Convex's, and the first schedule. -/
+/-- Where a row stands in its table's index by id, a module in Convex's, and the module a schedule
+reads on the deployment, which a call there never does. -/
 def rowAt (row : Nat) : Stretch := ⟨0, row, row⟩
 /-- What a read of a row by its id adds: Convex counts none of an id the transaction minted, whose
 place its insert already took. -/
 def Log.at (log : Log) (row : Nat) : List Stretch := if log.contains (.minted row) then [] else [rowAt row]
 
 def moduleAt (module : Nat) : Stretch := ⟨1, module, module⟩
-def jobAt : Stretch := ⟨2, 0, 0⟩
+def jobAt (module : Nat) : Stretch := ⟨2, module, module⟩
 
 inductive Step where
-  /-- Amounts spent one after another, each of several kinds at once. -/
-  | spend (all : List (List (Kind × Nat)))
+  /-- Amounts spent one after another, each of several kinds at once; a schedule among them names a
+  function of module `job`. -/
+  | spend (all : List (List (Kind × Nat))) (job : Nat)
   /-- A stretch of an index read that holds no row. -/
   | scan (x : Stretch)
   | get (row : Nat)
@@ -328,11 +330,13 @@ def note (log : Log) (lines : List Line) : Log × Bool :=
 def Run.with (r : Run) (out : Log × Bool) : Run × Bool := ({ r with log := out.1 }, out.2)
 
 def Run.step (r : Run) : Step → Run × Bool
-  | .spend all => r.with (all.foldl (init := (r.log, true)) fun (log, ok) ks =>
+  | .spend all job => r.with (all.foldl (init := (r.log, true)) fun (log, ok) ks =>
       let plain := ks.any fun (k, _) => k == .job || k == .file
-      /- A schedule reads its table's index, whether or not it was read before. -/
-      let reads := if ks.any (·.1 == .job) then [jobAt] else []
-      if ok then spend convex handed log ks (if plain then [.plain] else []) ks reads reads
+      /- A schedule reads the module of the function it names, whether or not it was read before. -/
+      let reads (x : Stretch) := if ks.any (·.1 == .job) then [x] else []
+      if ok then
+        spend convex handed log ks (if plain then [.plain] else []) ks (reads (moduleAt job))
+          (reads (jobAt job))
       else (log, false))
   | .scan x => r.with (spend convex handed r.log [] [] [] [x] [x])
   | .get row =>

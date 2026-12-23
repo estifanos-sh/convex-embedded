@@ -19,7 +19,7 @@ def file : Amount
 def Metric.name (m : Metric) : String := ((reprStr m).splitOn ".").getLast!
 
 def showOp : Op → String
-  | .spend all => "spend" ++ reprStr (all.map fun a => Metric.all.map a)
+  | .spend all job => s!"spend {job} " ++ reprStr (all.map fun a => Metric.all.map a)
   | .scan x => s!"scan {x.index} {x.low}-{x.high}"
   | .get row => s!"get {row}"
   | .insert row pre filed => s!"insert {row} {pre} {filed}"
@@ -81,7 +81,7 @@ partial def each (ends : List Tree) (ops : List Op) (calls : List Call) (n : Nat
 
 /-- The most an act or a call may spend and leave to the push, of any run it is in. -/
 def Embedded.Framed.Op.most : Op → Amount
-  | .spend all => all.foldl (init := nothing) fun sum a =>
+  | .spend all _ => all.foldl (init := nothing) fun sum a =>
       sum.and ((a.and (ranges (a .functionsScheduled))).and
         (push 0 (a .filesWritten) (2 * a .filesWritten) 0))
   | .scan _ => ranges 1
@@ -145,7 +145,7 @@ def allOps : List Op := [
   .get 1, .get 9, .name 1, .name 9, .patch 1, .patch 9, .hold 1 1 1, .hold 1 1 0, .hold 9 2 1, .hold 9 2 0,
   .hold 2 1 1, .place 1 3 1, .place 1 4 1, .insert 0 1 false, .insert 0 1 true, .insert 0 2 false, .sit 1, .fence 1, .fence 9,
   .spend [oneRead 1, oneRead 2], .spend [oneRead 3, oneWrite, oneJob], .spend [oneJob],
-  .spend [file, oneJob], low, high, over]
+  .spend [oneJob] 0, .spend [file, oneJob] 1, low, high, over]
 
 def allCalls : List Call :=
   [({} : Call), { caught := false }, { fate := .value }, { fate := .invalid },
@@ -214,7 +214,7 @@ partial def random (seed : IO.Ref UInt64) (depth size : Nat) : IO Tree := do
   let o ← pick seed (.get row) [
     .name row, .patch row, .hold row field value, .hold row field value, .place row (field + 2) value,
     .insert 0 field filed, .sit field, .fence row, .spend [oneRead 1, oneRead 2, oneWrite],
-    .spend [oneJob, oneRead 1], .spend [file, oneJob],
+    .spend [oneJob, oneRead 1] (← draw seed 3), .spend [file, oneJob] (← draw seed 3),
     .scan ⟨3, lower, lower + (← draw seed 4)⟩]
   return .op o ((← draw seed 3) = 0) (← random seed depth (size - 1))
 

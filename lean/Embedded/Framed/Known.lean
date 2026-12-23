@@ -27,16 +27,18 @@ and never one less. No list of rows crosses to say so. It takes the transaction 
 Convex's (`lent`): that range was read and counted when the row was named, and the whole transaction
 is held to all it read, whatever any call was handed.
 
-The module of a call is not counted so: which modules the transaction loaded each call is told
-(`packages/embedded/src/component/loaded.ts`).
+The module of a call or a schedule is not counted so, for the deployment runs a function in its
+transport's module, and a schedule reads the function's own: which modules the transaction loaded each
+call is told (`packages/embedded/src/component/loaded.ts`).
 
 Not covered: a range over a table's index by id, which plain Convex would join to the rows read there.
 -/
 
 namespace Embedded.Framed.Known
 
-/-- The indexes read one point at a time, by id: a table's rows and the modules. -/
-def pointed (x : Span) : Bool := x.index < 2
+/-- The indexes read one point at a time, by id: a table's rows and the modules, a call's and a
+schedule's. -/
+def pointed (x : Span) : Bool := x.index < 3
 
 /-- Whether a point was read. -/
 def hit (spans : List Span) (x : Span) : Bool := spans.any x.meets
@@ -44,7 +46,7 @@ def hit (spans : List Span) (x : Span) : Bool := spans.any x.meets
 /-- Every range of a pointed index is one point. -/
 def Points (spans : List Span) : Prop := ∀ x ∈ spans, pointed x = true → x.low = x.high
 
-/-- The ranges both sets must agree on: the application's own indexes, and Convex's of jobs. -/
+/-- The ranges both sets must agree on: those of the application's own indexes. -/
 def shared (spans : List Span) : List Span := spans.filter (!pointed ·)
 
 theorem same_index {a b : Span} (meets : a.meets b = true) : a.index = b.index := by
@@ -300,7 +302,7 @@ inductive Act where
   | ask (x : Span) (by_ : Nat)
   /-- A row Embedded reads by its id for itself. -/
   | name (x : Span) (by_ : Nat)
-  /-- A range of one of the application's indexes, or of Convex's jobs. -/
+  /-- A range of one of the application's indexes. -/
   | range (x : Span) (by_ : Nat)
 
 def Act.fair : Act → Prop
@@ -1466,8 +1468,8 @@ def Top (limits : Limits) (s : State) : Prop := s.own.nested = false → ∀ m, 
 section
 variable (limits : Limits) (callers : List Facts) {s : State}
 
-theorem spends_fine {has o : Nat → Prop} {n : Prop} (all : List Amount) : ∀ turn,
-    ∀ c ∈ spends turn all, Fine has o n c := by
+theorem spends_fine {has o : Nat → Prop} {n : Prop} (job : Nat) (all : List Amount) : ∀ turn,
+    ∀ c ∈ spends job turn all, Fine has o n c := by
   induction all with
   | nil => intro _ _ mem; exact absurd mem List.not_mem_nil
   | cons a rest ih =>
@@ -1476,10 +1478,12 @@ theorem spends_fine {has o : Nat → Prop} {n : Prop} (all : List Amount) : ∀ 
     split at mem <;> rcases List.mem_cons.mp mem with rfl | mem
     · exact quiet_fine rfl rfl nofun
     · exact ih _ c mem
-    · have job : ∀ x ∈ (if a .functionsScheduled = 0 then [] else [Span.jobs]), x = Span.jobs := by
+    · have only (y : Span) : ∀ x ∈ (if a .functionsScheduled = 0 then [] else [y]), x = y := by
         intro x mem; split at mem <;> simp_all
-      refine ⟨fun x mem => job x mem ▸ ⟨Nat.le_refl _, fun _ => rfl⟩,
-        fun x mem => job x mem ▸ ⟨Nat.le_refl _, fun _ => rfl⟩, rfl, fun r mem => .inl mem, nofun⟩
+      refine ⟨fun x mem => only _ x mem ▸ ⟨Nat.le_refl _, fun _ => rfl⟩,
+        fun x mem => only _ x mem ▸ ⟨Nat.le_refl _, fun _ => rfl⟩, ?_,
+        fun r mem => absurd (only _ _ mem) (by simp [Span.row, Span.module]), nofun⟩
+      split <;> rfl
     · exact ih _ c mem
 
 /-- What a function's act leaves: every row it asked for the transaction has, or waits to read. -/
@@ -1526,7 +1530,7 @@ theorem op_good (good : Good none_ s) (top : Top limits s) (o : Op) (whole : o.w
       · exact asked_fine row _ true (fetch_fine callers row) (.inr covered) d mem
       · rw [List.mem_singleton.mp mem]; exact last
   cases o with
-  | spend all => exact plain (spends_fine all _)
+  | spend all job => exact plain (spends_fine job all _)
   | scan x =>
     refine plain fun c mem => ?_
     rw [List.mem_singleton.mp mem]

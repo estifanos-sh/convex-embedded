@@ -32,7 +32,7 @@ def Amount.flat (a : Amount) : List (Flat.Kind × Nat) :=
   (Metric.all.map fun m => (m.kind, a m)).filter (·.2 != 0)
 
 def Op.flat : Op → Flat.Step
-  | .spend all => .spend (all.map Amount.flat)
+  | .spend all job => .spend (all.map Amount.flat) job
   | .scan x => .scan ⟨x.index, x.low, x.high⟩
   | .get row => .get row
   | .insert row pre filed => .insert row pre filed
@@ -442,13 +442,22 @@ def plain : List Plain := [
   /- A row a value names is not read, so the read asked for next is a range. -/
   ⟨[.inl (.name 1), .inl (.get 1)], .databaseQueries, 1, 1, []⟩,
   ⟨[.inl (.name 1), .inl (.get 1)], .databaseQueries, 0, 1, [1]⟩,
-  /- A schedule is checked before it is counted, and reads its index every time, refused or not. -/
+  /- A schedule is checked before it is counted, and reads its function's module every time, refused
+  or not. -/
   ⟨[scheduled], .functionsScheduled, 1, 1, []⟩,
   ⟨[scheduled], .functionsScheduled, 0, 0, [0]⟩,
   ⟨[scheduled, scheduled, own [], wrote], .functionsScheduled, 1, 1, [1]⟩,
   ⟨[scheduled, scheduled, own [], wrote], .databaseQueries, 1, 1, []⟩,
   ⟨[scheduled, scheduled, own [], wrote], .databaseQueries, 0, 1, [0, 1, 2]⟩,
   ⟨[scheduled, scheduled, own [], wrote], .documentsWritten, 0, 1, [3]⟩,
+  /- Its function's module is loaded where the caller is of it, or a call or a schedule read it. -/
+  ⟨[.inl (.spend [oneJob] 0)], .databaseQueries, 0, 0, []⟩,
+  ⟨[scheduled, .inl (.spend [oneJob] 1)], .databaseQueries, 2, 2, []⟩,
+  ⟨[scheduled, .inl (.spend [oneJob] 1)], .databaseQueries, 1, 2, [1]⟩,
+  ⟨[other [], .inl (.spend [oneJob] 1)], .databaseQueries, 1, 1, []⟩,
+  ⟨[other [], .inl (.spend [oneJob] 1)], .databaseQueries, 0, 1, [0, 1]⟩,
+  ⟨[.inl (.spend [oneJob] 1), other []], .databaseQueries, 1, 1, []⟩,
+  ⟨[.inl (.spend [oneJob] 1), other []], .databaseQueries, 0, 1, [0, 1]⟩,
   /- A nested call: its module's first load is one index range, and what it does counts for both. -/
   ⟨[own [], own []], .databaseQueries, 0, 0, []⟩,
   ⟨[other [], own []], .databaseQueries, 1, 1, []⟩,

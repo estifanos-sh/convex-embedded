@@ -97,11 +97,12 @@ structure Span where
   high : Nat
 deriving DecidableEq, Repr
 
-/-- A row's place in its table's index by id, and a function's module and the first schedule in
-Convex's own; any index past those is the application's. -/
+/-- A row's place in its table's index by id, a function's module in Convex's own, and the module
+the transaction reads for a schedule, which names the function's own where a call reads its
+transport's; any index past those is the application's. -/
 def Span.row (row : Nat) : Span := ⟨0, row, row⟩
 def Span.module (module : Nat) : Span := ⟨1, module, module⟩
-def Span.jobs : Span := ⟨2, 0, 0⟩
+def Span.job (module : Nat) : Span := ⟨2, module, module⟩
 
 def Span.meets (a b : Span) : Bool := a.index == b.index && a.low ≤ b.high && b.low ≤ a.high
 
@@ -348,8 +349,9 @@ def together (limits : Limits) (s : State) : List Charge → State × Bool
 
 /-- What a handler calls. -/
 inductive Op where
-  /-- Reads, writes, schedules and files that leave no fact here, one after another. -/
-  | spend (all : List Amount)
+  /-- Reads, writes, schedules and files that leave no fact here, one after another, its schedules of
+  functions of module `job`, no function's here by default. -/
+  | spend (all : List Amount) (job : Nat := 9)
   /-- Reads a range of one of the application's indexes, and no row of it. -/
   | scan (span : Span)
   | get (row : Nat)
@@ -456,23 +458,24 @@ def rowSeat (row : Nat) (left : List (Nat × Nat × Bool)) : List Charge :=
 /-- A row that waits with no value to patch: read where the transaction has yet to. -/
 def rowStood (row : Nat) : List Charge := if stands s row then [rowRead callers s row] else []
 
-/-- Amounts spent in order, a schedule reading its index each time, the first to schedule or store
-turning the record mixed, and each file's upload row read by the push. -/
-def spends (turn : Amount) : List Amount → List Charge
+/-- Amounts spent in order, a schedule reading its function's module each time, which plain Convex
+has loaded where a call loaded it or the function is of its caller's module, the first to schedule or
+store turning the record mixed, and each file's upload row read by the push. -/
+def spends (job : Nat) (turn : Amount) : List Amount → List Charge
   | [] => []
   | a :: rest =>
     if a .functionsScheduled == 0 && a .filesWritten == 0 then
-      { asks := a, spends := a } :: spends turn rest
+      { asks := a, spends := a } :: spends job turn rest
     else { asks := a
-           scans := if a .functionsScheduled = 0 then [] else [.jobs]
+           scans := if a .functionsScheduled = 0 then [] else [.module job]
            spends := a
-           reads := if a .functionsScheduled = 0 then [] else [.jobs]
+           reads := if a .functionsScheduled = 0 then [] else [.job job]
            reserves := (push 0 (a .filesWritten) (2 * a .filesWritten) 0).and turn
-           record := some .mixed } :: spends nothing rest
+           record := some .mixed } :: spends job nothing rest
 
 /-- An act's charges. -/
 def Op.charges : Op → List Charge
-  | .spend all => spends (turned callers s) all
+  | .spend all job => spends job (turned callers s) all
   | .scan span => [{ scans := [span], reads := [span] }]
   | .get row =>
     rowAsked s row (if s.own.knows.lookup row = some .read then [] else [rowRead callers s row])
@@ -1026,7 +1029,8 @@ theorem rowSeat_fair (row : Nat) (left : List (Nat × Nat × Bool)) :
   simp only [rowSeat, List.mem_cons, List.not_mem_nil, or_false] at mem
   rcases mem with rfl | rfl <;> exact when_le _ _ _
 
-theorem spends_fair (all : List Amount) : ∀ turn, ∀ c ∈ spends turn all, c.fair := by
+theorem spends_fair (job : Nat) (all : List Amount) :
+    ∀ turn, ∀ c ∈ spends job turn all, c.fair := by
   induction all with
   | nil => intro _ c mem; simp only [spends, List.not_mem_nil] at mem
   | cons a rest ih =>
@@ -1066,7 +1070,7 @@ theorem op_fair (o : Op) (other : ∀ row field value, o ≠ .hold row field val
     rcases mem with mem | mem
     · exact asking_fair _ _ _ _ (fetch_fair _ _ _) _ mem
     · simp only [List.mem_singleton] at mem; subst mem; intro; exact Nat.zero_le _
-  case spend => exact spends_fair _ _ c mem
+  case spend => exact spends_fair _ _ _ c mem
   case name => exact fetch_fair _ _ _ c mem
   case get =>
     refine asking_fair _ _ _ _ (fun c mem => ?_) c mem
@@ -1302,7 +1306,7 @@ def tried (limits : Limits) (s : State) : List Charge → Nat
 
 /-- The entries, index ranges and facts an act looks up, a fact once a frame. -/
 def Op.asks : Op → Nat
-  | .spend _ | .scan _ => 1
+  | .spend _ _ | .scan _ => 1
   | .sit _ => 2
   | .name _ => 2
   | .get _ | .insert _ _ _ | .fence _ => 3
@@ -1353,7 +1357,7 @@ def cost (limits : Limits) (callers : List Facts) (s : State) : Tree → Nat
 
 /-- An act of N charges is N, and every act and call is one more. -/
 def Op.size : Op → Nat
-  | .spend all => 1 + all.length
+  | .spend all _ => 1 + all.length
   | _ => 1
 
 def Tree.size : Tree → Nat
@@ -1481,9 +1485,10 @@ theorem rowSeat_adds (row : Nat) (left : List (Nat × Nat × Bool)) :
   simp only [rowSeat]
   split <;> simp [Charge.adds] <;> omega
 
-theorem spends_adds (all : List Amount) : ∀ turn, (spends turn all).length = all.length ∧
-    ((spends turn all).map Charge.queued).sum = 0 ∧
-      ((spends turn all).map Charge.adds).sum = 0 := by
+theorem spends_adds (job : Nat) (all : List Amount) :
+    ∀ turn, (spends job turn all).length = all.length ∧
+      ((spends job turn all).map Charge.queued).sum = 0 ∧
+        ((spends job turn all).map Charge.adds).sum = 0 := by
   induction all with
   | nil => intro; exact ⟨rfl, rfl, rfl⟩
   | cons a rest ih =>
@@ -1506,8 +1511,8 @@ theorem op_adds (o : Op) :
       ((o.charges callers s).map Charge.queued).sum ≤ 15 ∧
       ((o.charges callers s).map Charge.adds).sum ≤ 22 := by
     cases o
-    case spend all =>
-      have := spends_adds all (turned callers s)
+    case spend all job =>
+      have := spends_adds job all (turned callers s)
       simp only [Op.charges, Op.size]
       omega
     case place row field value =>
@@ -1554,8 +1559,8 @@ theorem op_adds (o : Op) :
   have size : 1 ≤ o.size := by cases o <;> simp [Op.size]
   have few : o.asks + (o.charges callers s).length ≤ 14 * o.size := by
     cases o
-    case spend all =>
-      have := (spends_adds all (turned callers s)).1
+    case spend all job =>
+      have := (spends_adds job all (turned callers s)).1
       simp only [Op.charges, Op.asks, Op.size]; omega
     case place row field value | hold row field value =>
       have := (asking_adds s row _ true (fetch_adds callers s row).1).1
