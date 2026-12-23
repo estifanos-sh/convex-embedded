@@ -201,7 +201,10 @@ pub(super) fn member(world: &mut World, vault: &Value, name: &str) -> Result<Str
         .socket
         .rows("vaultMembers")?
         .into_iter()
-        .filter(|row| row["embedded"]["refs"]["/vault"].as_str() == vault.as_str())
+        .filter(|row| {
+            let hosted = row["vault"].as_str().unwrap_or_default();
+            row["embedded"]["pairs"][hosted].as_str() == vault.as_str()
+        })
         .filter_map(|row| row["user"].as_str().map(str::to_owned))
         .find(|user| user.contains(name))
         .ok_or_else(|| format!("the deployment seats no {name} in the vault"))

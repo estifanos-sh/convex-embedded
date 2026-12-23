@@ -190,19 +190,14 @@ export class Walk {
     }
     const object = record(value);
     if (object === undefined) return;
-    for (const [name, child] of this.#fields) {
-      if (!Object.hasOwn(object, name)) continue;
-      trail.push(name);
-      child.#visit(object[name], trail, found, kept);
-      trail.pop();
-    }
     const values = this.#values;
-    if (values !== undefined) {
-      for (const [key, child] of Object.entries(object)) {
-        trail.push(key);
-        values.#visit(child, trail, found, kept);
-        trail.pop();
-      }
+    for (const name of Object.keys(object)) {
+      const child = this.#fields.get(name);
+      if (child === undefined && values === undefined) continue;
+      trail.push(name);
+      if (child !== undefined) child.#visit(object[name], trail, found, kept);
+      if (values !== undefined) values.#visit(object[name], trail, found, kept);
+      trail.pop();
     }
   }
 }

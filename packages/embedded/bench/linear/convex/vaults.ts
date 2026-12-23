@@ -97,6 +97,21 @@ export const memoPadded = replicated.mutation({
   },
 });
 
+/** `memo`'s plain `pad` rewritten, by itself or by a nested call of this. */
+export const repad = replicated.mutation({
+  args: { memo: v.id("memos"), pad: v.string(), nested: v.boolean() },
+  handler: async (ctx, { memo, pad, nested }) => {
+    if (nested)
+      await ctx.runMutation(makeFunctionReference<"mutation">("vaults:repad"), {
+        memo,
+        pad,
+        nested: false,
+      });
+    else await ctx.db.patch(memo, { pad });
+    return null;
+  },
+});
+
 /** Moves each memo into its vault in one call, which only a member of every vault named may
  * (docs/spec/sync/peers.yaml, Departed). */
 export const moveEach = replicated.mutation({

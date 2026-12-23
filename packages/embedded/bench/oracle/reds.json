@@ -1559,7 +1559,7 @@
   {
     "side": "scale",
     "harness": "core audience rows",
-    "gate": "a memo the deployment stored with its vault forged in its refs, as a minted id spelled with the vault's hosted bytes, lands on the device holding the vault under its lineage and on a member meeting both in one page as the honest memo does: listed in the vault, its vault named as the honest memo's, its text opened, and no frame naming the forged id",
+    "gate": "a memo the deployment stored with its vault forged among its pairs, as a minted id spelled with the vault's hosted bytes, lands on the device holding the vault under its lineage and on a member meeting both in one page as the honest memo does: listed in the vault, its vault named as the honest memo's, its text opened, and no frame naming the forged id",
     "owner": "forged-row (T-01a29997-167a-70db-91d4-1a37c9e865b8)",
     "cause": "a device names each reference of a landed row by the lineage its `refs` carries (docs/spec/fields/lineage.yaml, Inline; crates/remote/src/pull.rs, referenced) even where its store already files the hosted id under another lineage, so the planted memo's vault reads as the forged id: the memo's sealed text takes that id for its room, both the vault's holder and a member joining after ask the deployment for `ring:vaults:<forged id>`, and the memo never opens, so each device's online list of the vault never loads"
   },

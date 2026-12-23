@@ -562,7 +562,7 @@ export class Call {
     const { db } = this.ctx;
     // {@link Inline}
     const lineages = new Rows<Record<string, string>>();
-    for (const { table, rowId, refs } of refiled ?? []) lineages.set(table, rowId, refs);
+    for (const { table, rowId, pairs } of refiled ?? []) lineages.set(table, rowId, pairs);
     const born = new Rows<GenericDocument>();
     for (const { table, rowId, row } of stepped?.born ?? []) {
       born.set(table, rowId, row);
@@ -633,8 +633,8 @@ export class Call {
       const before = Embedded.decode(
         Object.hasOwn(patch, EMBEDDED) ? { [EMBEDDED]: patch[EMBEDDED] } : row,
       );
-      const refs = lineages.get(table, rowId);
-      const held = refs === undefined ? before : before.filed(before.lineage, refs);
+      const pairs = lineages.get(table, rowId);
+      const held = pairs === undefined ? before : before.filed(before.lineage, pairs);
       const embedded =
         Object.keys(versions).length === 0 && written.length === 0
           ? undefined

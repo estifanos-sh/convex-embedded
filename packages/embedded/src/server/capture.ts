@@ -527,7 +527,12 @@ export class Capture implements HostedReader {
       const known = this.inserted.get(id) ?? (await this.known(table, id));
       if (known === null && inserted) continue;
       const current = known === null ? null : Capture.bare(known);
-      const refs = known === null ? {} : Embedded.inline({ refs: Embedded.decode(known).refs });
+      const refs =
+        known === null
+          ? {}
+          : Embedded.inline({
+              refs: this.installation.refs(table, current, Embedded.decode(known)),
+            });
       if (!digests.holds(this.installation, table, id, current, refs)) return true;
     }
     return false;
@@ -843,8 +848,14 @@ export class Capture implements HostedReader {
       const versions = embedded.shown;
       if (versions !== undefined) captured.embedded = versions;
       const units = embedded.units;
-      if (units.length > 0) captured.units = units;
-      Object.assign(captured, Embedded.inline(embedded));
+      if (units.length > 0 && this.#stands(table, rowId, fields, embedded)) captured.units = units;
+      Object.assign(
+        captured,
+        Embedded.inline({
+          lineage: embedded.lineage,
+          refs: this.installation.refs(table, fields, embedded),
+        }),
+      );
       this.#members.set(rowId, captured);
       /** {@link Owned} */
       out.push(watched(this.#lent(table, rowId, declared, fields)));
@@ -1043,6 +1054,20 @@ export class Capture implements HostedReader {
   }
 
   /** {@link Ranked} */
+  #roomed(room: string): ArrayBuffer {
+    let digest = this.#rooms.get(room);
+    if (digest === undefined) this.#rooms.set(room, (digest = UnitRow.room(room)));
+    return digest;
+  }
+
+  /** {@link Inline} */
+  #stands(table: string, rowId: string, row: GenericDocument, embedded: Embedded): boolean {
+    if (this.installation.audiences[table] === undefined) return true;
+    const room = this.installation.room(table, rowId, row, embedded);
+    return typeof room === "string" && Capture.#same(this.#roomed(room), embedded.room);
+  }
+
+  /** {@link Ranked} */
   #unit(
     table: string,
     rowId: string,
@@ -1062,10 +1087,7 @@ export class Capture implements HostedReader {
     const steady = stored.room !== undefined && this.installation.audiences[table] === undefined;
     const digested = (): { room: unknown; digest: ArrayBuffer | undefined } => {
       const room = this.installation.room(table, rowId, row, now);
-      let digest = typeof room === "string" ? this.#rooms.get(room) : undefined;
-      if (typeof room === "string" && digest === undefined)
-        this.#rooms.set(room, (digest = UnitRow.room(room)));
-      return { room, digest };
+      return { room, digest: typeof room === "string" ? this.#roomed(room) : undefined };
     };
     let held = steady ? undefined : digested();
     const moves = held?.digest !== undefined && !Capture.#same(held.digest, stored.room);
@@ -1266,7 +1288,11 @@ export class Capture implements HostedReader {
         id,
         current,
         inserted,
-        known === null ? {} : Embedded.inline({ refs: Embedded.decode(known).refs }),
+        known === null
+          ? {}
+          : Embedded.inline({
+              refs: this.installation.refs(table, current, Embedded.decode(known)),
+            }),
       );
       if (change !== undefined) changes.push(change);
     }

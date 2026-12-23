@@ -1,6 +1,6 @@
 //! docs/spec/storage/ids.md, Behind; docs/spec/fields/lineage.yaml, Inline; docs/spec/fields/sealed.yaml,
 //! Rooted: a memo row the deployment stored before a minted id no replay inserted named no row, its
-//! `refs` naming its vault by a minted id spelled with the vault's own hosted bytes, lands on a
+//! `pairs` naming its vault by a minted id spelled with the vault's own hosted bytes, lands on a
 //! device holding that vault under its real lineage, and on one meeting both lineages in its first
 //! page of the vault: neither names the vault by the forged id, asks or seals anything under it,
 //! or loses the memo.
@@ -161,7 +161,10 @@ fn planted((pack, program, dir): (&str, &str, &Path)) -> Result<Vec<String>, Str
         .and_then(serde_json::Value::as_object_mut)
         .ok_or("a memo row holds no embedded column")?;
     embedded.remove("lineage");
-    embedded.insert("refs".to_owned(), serde_json::json!({ "/vault": forged }));
+    embedded.insert(
+        "pairs".to_owned(),
+        serde_json::json!({ vault.clone(): forged }),
+    );
     world.socket.heard = Some(Vec::new());
     world.socket.insert("memos", &[copy])?;
     world.settle()?;
@@ -212,7 +215,7 @@ fn planted((pack, program, dir): (&str, &str, &Path)) -> Result<Vec<String>, Str
     Ok(wrong)
 }
 
-pub(super) const FORGED: &str = "a memo the deployment stored with its vault forged in its refs, as a minted id spelled with the vault's hosted bytes, lands on the device holding the vault under its lineage and on a member meeting both in one page as the honest memo does: listed in the vault, its vault named as the honest memo's, its text opened, and no frame naming the forged id";
+pub(super) const FORGED: &str = "a memo the deployment stored with its vault forged among its pairs, as a minted id spelled with the vault's hosted bytes, lands on the device holding the vault under its lineage and on a member meeting both in one page as the honest memo does: listed in the vault, its vault named as the honest memo's, its text opened, and no frame naming the forged id";
 
 /// [`planted`], gated: each failed check one red.
 pub(super) fn forgeries(at: (&str, &str, &Path)) -> bool {

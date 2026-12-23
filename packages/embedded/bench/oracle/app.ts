@@ -232,6 +232,7 @@ const schema = defineEmbeddedSchema({
      * with a string, as a block, so one id is walked under two tables. */
     up: v.optional(v.id("parents")),
     alias: v.optional(v.union(v.id("blocks"), v.string())),
+    beside: v.optional(v.id("parents")),
   }).index("by_key", ["key"]),
   /** docs/spec/sync/keys.yaml, Borne: an audience row, keyless while `kind` is shared. */
   rooms: replicatedTable({
@@ -242,6 +243,8 @@ const schema = defineEmbeddedSchema({
   /** docs/spec/sync/peers.yaml, Superseded: a plain count in a room's audience. */
   tallies: replicatedTable({
     room: e.audience(v.id("rooms")),
+    /** docs/spec/fields/lineage.yaml, Inline: a room the tally names and is not placed in. */
+    beside: v.optional(v.id("rooms")),
     /** docs/spec/fields/sealed.yaml, Rooted: plain only while its room is keyless. */
     memo: v.optional(e.sealed(v.string(), "room")),
     n: v.number(),
@@ -392,6 +395,9 @@ const NAMES = [
   "bumped",
   "repointed",
   "orphaned",
+  "besided",
+  "kindred",
+  "housed",
   "restated",
   "dropped",
   "adopted",
@@ -437,6 +443,8 @@ const NAMES = [
   "spelt",
 ] as const;
 const QUERIES: ReadonlySet<string> = new Set([
+  "kindred",
+  "housed",
   "relay",
   "paired",
   "still",
@@ -2589,6 +2597,35 @@ const notes = {
       else await ctx.db.insert("parents", { key, n: 2, up: parent });
       return null;
     },
+  }),
+  /** docs/spec/fields/lineage.yaml, Inline: row `id` names `parent` in `field`, and no longer in
+   * `up` where the call `moves` it. */
+  besided: replicated.mutation({
+    args: {
+      id: v.id("parents"),
+      parent: v.id("parents"),
+      field: v.union(v.literal("beside"), v.literal("alias")),
+      moves: v.boolean(),
+    },
+    handler: async (ctx, { id, parent, field, moves }) => {
+      await ctx.db.patch("parents", id, { [field]: parent, ...(moves ? { up: undefined } : {}) });
+      return null;
+    },
+  }),
+  /** docs/spec/fields/lineage.yaml, Inline: the parents of `key`, whole. */
+  kindred: replicated.query({
+    args: { key: v.string() },
+    handler: async (ctx, { key }) =>
+      await ctx.db
+        .query("parents")
+        .withIndex("by_key", (q) => q.eq("key", key))
+        .collect(),
+  }),
+  /** docs/spec/fields/lineage.yaml, Inline: the tallies of `room`, whole. */
+  housed: replicated.query({
+    args: { room: v.id("rooms") },
+    handler: async (ctx, { room }) =>
+      (await ctx.db.query("tallies").collect()).filter((tally) => tally.room === room),
   }),
   /** docs/spec/fields/lineage.yaml, Inline: the nested write {@link orphaned} calls. */
   adopted: replicated.mutation({

@@ -80,6 +80,17 @@ export const kin = replicated.query({
     (await ctx.db.query("children").collect()).filter((row) => row.run === run),
 });
 
+/** Each child of `run` with the `n` of the parent its field names, `null` where that names none. */
+export const followed = replicated.query({
+  args: { run: v.string() },
+  handler: async (ctx, { run }) => {
+    const rows = [];
+    for (const { _id, run: held, parent } of await ctx.db.query("children").collect())
+      if (held === run) rows.push({ _id, parent, n: (await ctx.db.get(parent))?.n ?? null });
+    return rows;
+  },
+});
+
 /** The parents of `run` in `n` order. */
 export const parents = replicated.query({
   args: { run: v.string() },

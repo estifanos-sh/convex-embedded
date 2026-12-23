@@ -64,10 +64,11 @@ Carried:
 
 Inline:
   rule: >-
-    A replicated row carries, in its embedded field, its lineage and the lineage of each row each
-    of its plain `v.id` fields names, written in the transaction that writes the row, so no row is
-    read without them, and a page's row and a push answer's whole row (sync/push.yaml, Answered)
-    carry them beside the row's fields as `lineage` and `refs`, never in the row, which leaves the
+    A replicated row carries, in its embedded field, its lineage and `pairs`, the lineage of each
+    row its plain `v.id` fields name, keyed by the hosted id the field holds, written in the
+    transaction that writes the row, so no row is read without them, and a page's row and a push
+    answer's whole row (sync/push.yaml, Answered) carry beside the row's fields its `lineage` and,
+    as `refs`, the pair of the id each path typed the lineage's table holds, never in the row, which leaves the
     deployment without its reserved field (runtime/schema.yaml, Versioned), reading nothing more
     (sync/pages.yaml, Stateless); a device names each reference of such a row by the lineage `refs`
     carries for its path, through one resolution for both answers, so a row its own insert settles
@@ -80,7 +81,16 @@ Inline:
     no row carries its id as written. A row no replicated
     write gave them, one plain `ctx.db` wrote or one written before its table carried them, is its
     own lineage and names each reference by the id it holds: nothing rewrites it
-    (principles.NoCompat). The deployment's handlers, and every plain Convex reader, see the row
+    (principles.NoCompat). So does a reference a plain write moved, which holds an id the row has
+    no pair of, and it never names the row it named before. A row's audience is always paired, with
+    its own id where that is its lineage, so one without a pair is one a plain write set: the row is
+    placed in no room and its answers carry no room units until its next replicated write, made
+    directly, replayed or nested, looks that lineage up, once. Until a device lands an answer
+    stating such a move, which the answer of its own push patching the row does not, it holds the
+    row in the old room, whose members its edits reach, sealed under that room's generation; from
+    the commit landing it no frame of the row goes there, one of an edit made before and unsent
+    included. No read answers a client the lineage of a hosted id it asks by, which would tell it
+    whether that row exists. The deployment's handlers, and every plain Convex reader, see the row
     without them (principles.Convex). A lookup at read time would cost a page a read for each
     distinct reference it names.
   from:

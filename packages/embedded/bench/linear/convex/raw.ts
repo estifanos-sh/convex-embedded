@@ -118,3 +118,21 @@ export const owns = mutationGeneric({
   args: { run: v.string(), n: v.number() },
   handler: async (ctx, { run, n }) => await ctx.db.insert("owned", { owner: "outside", run, n }),
 });
+
+/** Memo `id` moved into `vault` around the replicated builders: the `repointed` gate's write. */
+export const rehouse = internalMutationGeneric({
+  args: { id: v.id("memos"), vault: v.id("vaults") },
+  handler: async (ctx, { id, vault }) => {
+    await ctx.db.patch(id, { vault });
+    return null;
+  },
+});
+
+/** Child `id` filed under `parent` around the replicated builders: the `repointed` gate's write. */
+export const reparent = internalMutationGeneric({
+  args: { id: v.id("children"), parent: v.id("parents") },
+  handler: async (ctx, { id, parent }) => {
+    await ctx.db.patch(id, { parent });
+    return null;
+  },
+});

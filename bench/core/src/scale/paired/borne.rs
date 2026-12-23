@@ -31,6 +31,7 @@ fn opened(pack: &str, program: &str, dir: &Path) -> Result<World, String> {
         transmitted: 0,
         keyed: (0, 0),
         sent: BTreeMap::new(),
+        texts: BTreeMap::new(),
         late: None,
     };
     let mut alice = Peer::new("alice", 1, Driven::apart(pack, &dir.join("alice"))?);

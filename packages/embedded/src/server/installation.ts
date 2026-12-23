@@ -2,6 +2,7 @@ import { Loads } from "../component/loads";
 import type { EmbeddedSchemaPlacements, StoreTables } from "../schema/define";
 import type { SealedFieldDef, TableDef } from "../storage/types";
 import type { EmbeddedComponent, MergeFields } from "./define";
+import { Minted } from "../lib/minted";
 import { Lookup } from "./lookup";
 import type { Placements } from "./query";
 import { Walk } from "../schema/id";
@@ -204,12 +205,40 @@ export class Installation {
   known(
     table: string,
     row: Record<string, unknown> | undefined,
-    { lineage, refs }: Embedded,
+    embedded: Embedded,
   ): { room: unknown } | undefined {
     const field = this.audiences[table];
-    if (field !== undefined) return { room: refs[`/${field}`] ?? row?.[field] };
+    if (field !== undefined) {
+      const named = row?.[field];
+      return { room: typeof named === "string" ? embedded.paired(named) : named };
+    }
     if (!this.derived.audienced.has(table)) return { room: undefined };
-    return lineage === undefined ? undefined : { room: lineage };
+    return embedded.lineage === undefined ? undefined : { room: embedded.lineage };
+  }
+
+  /** {@link Inline} */
+  stray(
+    table: string,
+    row: Record<string, unknown> | undefined,
+    embedded: Embedded,
+  ): string | undefined {
+    const field = this.audiences[table];
+    const named = field === undefined ? undefined : row?.[field];
+    return typeof named === "string" && embedded.paired(named) === undefined ? named : undefined;
+  }
+
+  /** {@link Inline} */
+  refs(table: string, row: unknown, embedded: Embedded): Record<string, string> {
+    const refs: Record<string, string> = {};
+    if (Object.keys(embedded.pairs).length === 0) return refs;
+    const held = (id: string) => embedded.paired(id) !== undefined;
+    for (const { path, tables, id } of this.walks.get(table)?.references(row, held) ?? []) {
+      const lineage = embedded.paired(id);
+      if (lineage === undefined) continue;
+      const owner = Minted.owner(lineage);
+      if (tables.some((table) => table === owner)) refs[path] = lineage;
+    }
+    return refs;
   }
 
   get sealed(): ReadonlyMap<string, readonly SealedFieldDef[]> {

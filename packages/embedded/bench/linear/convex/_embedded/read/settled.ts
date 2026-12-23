@@ -9,6 +9,7 @@ export const experimental_reuseContext = true;
 
 const $reads = new Transports($app, "settled").reads([
   "feed",
+  "followed",
   "kin",
   "notes",
   "one",
@@ -16,4 +17,4 @@ const $reads = new Transports($app, "settled").reads([
   "shown",
 ]);
 
-export const { feed, kin, notes, one, parents, shown } = $reads;
+export const { feed, followed, kin, notes, one, parents, shown } = $reads;

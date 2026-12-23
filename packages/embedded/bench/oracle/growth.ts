@@ -15,6 +15,7 @@
  * (`bench/store/src/twin/growth.rs`), over the same histories. JavaScript allocations are not
  * counted here; the device side counts the Rust allocator's.
  */
+import { Walk } from "../../src/schema/id";
 import type { ObjectFieldType, ValidatorJSON, Value } from "convex/values";
 
 import { DocumentSize } from "../../src/lib/size";
@@ -2219,11 +2220,43 @@ export class Growth {
     return { failed };
   }
 
+  /** docs/spec/principles.yaml, Cost: the fields a walk of the references of a row holding one of
+   * the `declared` optional `v.id` fields of its table looks at on the row. */
+  static #sparse(this: void, declared: number): number {
+    const value: Record<string, ObjectFieldType> = {};
+    for (let at = 0; at < declared; at += 1)
+      value[`f${at}`] = { fieldType: { type: "id", tableName: "rooms" }, optional: true };
+    let looked = 0;
+    const row = new Proxy<Record<string, unknown>>(
+      { f0: "held" },
+      {
+        getOwnPropertyDescriptor(held, name) {
+          looked += 1;
+          return Reflect.getOwnPropertyDescriptor(held, name);
+        },
+      },
+    );
+    const found = Walk.compile({ type: "object", value }).references(row);
+    if (found.length !== 1)
+      throw new EmbeddedInvariantError(`growth: a walk found ${found.length} references of one`);
+    return looked;
+  }
+
   static async checked(this: void, print: (line: string) => void): Promise<{ failed: number }> {
-    const { counted, moved, resolved, restated, orphaned } = await new Replay(SEED).checked([
-      100, 1000,
-    ]);
-    let failed = (moved ? 0 : 1) + orphaned.length;
+    const { counted, moved, resolved, restated, orphaned, shared } = await new Replay(SEED).checked(
+      [100, 1000],
+    );
+    let failed = moved.length + orphaned.length + (shared === undefined ? 0 : 1);
+    const [narrow, wide] = [Growth.#sparse(100), Growth.#sparse(1000)];
+    if (wide > SLACK * narrow) failed += 1;
+    print(
+      `growth: ${wide > SLACK * narrow ? "RED " : ""}deployment walked a row holding one of 100 -> 1000 declared references: ${narrow} -> ${wide} fields looked at${wide > SLACK * narrow ? "; replay: sweep checked" : ""}`,
+    );
+    print(
+      shared === undefined
+        ? "growth: deployment checked a parent named in three fields: its lineage at each typed its table"
+        : `growth: RED deployment checked ${shared}; replay: sweep checked`,
+    );
     for (const line of orphaned)
       print(`growth: RED deployment checked: ${line}; replay: sweep checked`);
     if (orphaned.length === 0)
@@ -2244,7 +2277,7 @@ export class Growth {
       `growth: ${unread ? "" : "RED "}deployment checked ${restated.rows} tallies each patched with its own room: ${restated.calls} lineage lookups and ${restated.walks} refs walks, want 0${unread ? "" : "; replay: sweep checked"}`,
     );
     print(
-      `growth: ${moved ? "" : "RED "}deployment checked a tally a plain write moved: ${moved ? "placed in its new room" : "kept its old room"}${moved ? "" : "; replay: sweep checked"}`,
+      `growth: ${moved.length === 0 ? "" : "RED "}deployment checked a tally a plain write moved ${moved.length === 0 ? "between rooms of either name: placed in its new room" : `${moved.join("; ")}; replay: sweep checked`}`,
     );
     for (const { rows, checks } of counted) {
       const each = checks / rows;

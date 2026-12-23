@@ -14,7 +14,7 @@ import { LIMITS } from "../lib/limits";
 import { Minted } from "../lib/minted";
 import { record } from "../lib/record";
 import { TableNumber } from "../lib/table";
-import { pointerPart, type IdReference } from "../schema/id";
+import type { IdReference } from "../schema/id";
 import type { Cut } from "../component/sequenced/cut";
 import { Lineage as Minting, type Named, type Positions } from "../component/sequenced/lineage";
 import type { Installation } from "./installation";
@@ -147,21 +147,28 @@ export class Lineages {
     value: Record<string, unknown>,
     kept: (path: string, id: string) => string | undefined = () => undefined,
   ): Promise<Record<string, string>> {
-    const refs: Record<string, string> = {};
+    const pairs: Record<string, string> = {};
     const walk = this.installation.walks.get(table);
-    if (walk === undefined) return refs;
-    const { replicated } = this.installation;
+    if (walk === undefined) return pairs;
+    const { audiences, replicated } = this.installation;
+    const field = audiences[table];
+    const audience = field === undefined ? undefined : value[field];
+    const fresh = new Set<string>();
     for (const { path, tables, id } of walk.references(value)) {
       const owner = this.#owner(tables, id);
-      if (owner === undefined || !replicated.has(owner)) continue;
+      if (owner === undefined || !replicated.has(owner) || !this.takes(owner, id)) continue;
+      const stood = kept(path, id);
+      if (stood === undefined) fresh.add(id);
+      else if (fresh.has(id)) continue;
       const lineage =
-        kept(path, id) ??
+        stood ??
         (this.#deleted.get(owner)?.has(id) === true
           ? id
           : (this.#known(owner, id) ?? (await this.lineage(owner, id))));
-      if (lineage !== id) refs[path] = lineage;
+      if (lineage !== id || id === audience) pairs[id] = lineage;
+      else delete pairs[id];
     }
-    return refs;
+    return pairs;
   }
 
   /** {@link Inline} */
@@ -170,12 +177,13 @@ export class Lineages {
     field: string,
     value: unknown,
     current: unknown,
-    refs: Readonly<Record<string, string>>,
+    held: Embedded,
   ): Promise<boolean> {
     const owner = this.installation.walks.get(table)?.table(field);
     if (owner === undefined || typeof value !== "string") return false;
     if (value === current) return true;
-    if (Object.hasOwn(refs, `/${pointerPart(field)}`)) return false;
+    for (const id of [current, value])
+      if (typeof id === "string" && (held.paired(id) ?? id) !== id) return false;
     if (!this.installation.replicated.has(owner)) return true;
     if (this.#deleted.get(owner)?.has(value) === true) return true;
     return (this.#known(owner, value) ?? (await this.lineage(owner, value))) === value;
@@ -184,11 +192,6 @@ export class Lineages {
   /** {@link Inline} */
   deleted(table: string, id: string): void {
     Lineages.#add(this.#deleted, table, id);
-  }
-
-  /** {@link Inline} */
-  referenced(row: GenericDocument | null, path: string, id: string): string {
-    return Embedded.decode(row).refs[path] ?? id;
   }
 
   /** {@link Inline} */

@@ -14,12 +14,10 @@ import { fieldValue } from "../schema/field";
 import { EMBEDDED, Embedded, type Placement } from "../schema/embedded";
 import type { UnitPlacement } from "../component/placing";
 import type { RoomUnit } from "../component/room";
-import { pointerPart } from "../schema/id";
 import { root } from "../schema/disclosure";
 import { record } from "../lib/record";
 import { DocumentSize } from "../lib/size";
 import { copied, decodeValue } from "../runtime/context/values";
-import { Pointer } from "../lib/pointer";
 import { Lineage } from "../component/sequenced/lineage";
 import { Field } from "../component/chunked/field";
 import { Value } from "../client/value";
@@ -350,7 +348,10 @@ export class Recorder extends Capture implements HostedWriter {
     const merged = this.installation.mergeFields.get(table);
     const presence = this.#presence(table, value, false, current);
     this.unkeyed(table, id, current, presence);
+    const stored = Embedded.decode(current);
+    const stray = this.installation.stray(table, current ?? undefined, stored);
     if (
+      stray === undefined &&
       presence.size === 0 &&
       Object.keys(value).every(
         (field) => merged?.has(field) === true && Veiled.decode(value[field]) === undefined,
@@ -362,7 +363,6 @@ export class Recorder extends Capture implements HostedWriter {
       return;
     }
     const plain = this.plainValue(table, value);
-    const stored = Embedded.decode(current);
     this.cell(table, id, Object.keys(plain), stored);
     this.#rewrote(table, id);
     this.#keep(
@@ -383,7 +383,9 @@ export class Recorder extends Capture implements HostedWriter {
     const walk = this.installation.walks.get(table);
     const filed =
       current === null ||
-      (kept && (walk === undefined || !Object.keys(plain).some((field) => walk.names(field))))
+      (kept &&
+        stray === undefined &&
+        (walk === undefined || !Object.keys(plain).some((field) => walk.names(field))))
         ? undefined
         : await this.#referenced(table, current, patched, embedded, Object.keys(plain));
     const refiled = filed === undefined ? undefined : decodeValue(filed.value);
@@ -425,51 +427,32 @@ export class Recorder extends Capture implements HostedWriter {
     written?: readonly string[],
   ): Promise<Embedded | undefined> {
     const was = current[EMBEDDED] === next[EMBEDDED] ? embedded : Embedded.decode(current);
-    let value: GenericDocument = next;
-    let roots: Set<string> | undefined;
-    if (written !== undefined) {
-      value = {};
-      roots = new Set();
-      for (const field of written) {
-        if (
-          was === embedded &&
-          (await this.lineages.own(table, field, next[field], current[field], was.refs))
-        )
-          continue;
-        roots.add(pointerPart(field));
-        if (Object.hasOwn(next, field)) value[field] = next[field];
+    const stray = this.installation.stray(table, current, was);
+    if (written !== undefined && was === embedded && stray === undefined) {
+      let own = true;
+      for (const field of written)
+        own &&= await this.lineages.own(table, field, next[field], current[field], was);
+      if (own) {
+        const field = this.installation.audiences[table];
+        const [left, entered] = field === undefined ? [] : [current[field], next[field]];
+        if (typeof left !== "string" || typeof entered !== "string" || left === entered)
+          return undefined;
+        const { [left]: _left, ...pairs } = was.pairs;
+        return embedded.filed(embedded.lineage, { ...pairs, [entered]: entered });
       }
-      if (roots.size === 0 && was === embedded) return undefined;
     }
-    const found = await this.lineages.refs(table, value, (path, id) =>
-      new Pointer(path).read(current) === id ? (was.refs[path] ?? id) : undefined,
+    const walk = this.installation.walks.get(table);
+    const standing = new Map(walk?.references(current).map(({ path, id }) => [path, id]));
+    const pairs = await this.lineages.refs(table, next, (path, id) =>
+      id === stray || standing.get(path) !== id ? undefined : (was.paired(id) ?? id),
     );
-    const kept: [string, string][] = [];
-    for (const [path, lineage] of Object.entries(was.refs)) {
-      const end = path.indexOf("/", 1);
-      if (roots !== undefined && !roots.has(path.slice(1, end === -1 ? undefined : end)))
-        kept.push([path, lineage]);
-    }
-    if (was === embedded && kept.length === Object.keys(was.refs).length) {
-      let same = true;
-      for (const path in found) same &&= embedded.refs[path] === found[path];
-      if (same) return undefined;
-    }
-    const refs =
-      kept.length === 0
-        ? found
-        : Object.fromEntries(
-            [...kept, ...Object.entries(found)].sort(([left], [right]) =>
-              left.localeCompare(right),
-            ),
-          );
-    const held = Object.keys(embedded.refs);
+    const held = Object.keys(embedded.pairs);
     if (
-      held.length === Object.keys(refs).length &&
-      held.every((path) => refs[path] === embedded.refs[path])
+      held.length === Object.keys(pairs).length &&
+      held.every((id) => pairs[id] === embedded.pairs[id])
     )
       return undefined;
-    return embedded.filed(embedded.lineage, refs);
+    return embedded.filed(embedded.lineage, pairs);
   }
 
   #keep(
@@ -722,17 +705,17 @@ export class Recorder extends Capture implements HostedWriter {
 
   /** {@link Inline} */
   #refile(table: string, id: string, embedded: ConvexValue | undefined): void {
-    this.#refiled.set(table, id, { ...Embedded.decode({ [EMBEDDED]: embedded }).refs });
+    this.#refiled.set(table, id, { ...Embedded.decode({ [EMBEDDED]: embedded }).pairs });
   }
 
   /** {@link Inline} */
   refiling(refiled: Refiled): void {
-    for (const { table, rowId, refs } of refiled) this.#refiled.set(table, rowId, refs);
+    for (const { table, rowId, pairs } of refiled) this.#refiled.set(table, rowId, pairs);
   }
 
   /** {@link Inline} */
   refiled(): Refiled {
-    return [...this.#refiled.entries()].map(([table, rowId, refs]) => ({ table, rowId, refs }));
+    return [...this.#refiled.entries()].map(([table, rowId, pairs]) => ({ table, rowId, pairs }));
   }
 
   /** {@link Seated} */

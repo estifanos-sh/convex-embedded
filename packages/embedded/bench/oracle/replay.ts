@@ -1101,13 +1101,15 @@ export class Replay {
 
   /** docs/spec/principles.yaml, Cost: a hosted run patching only the plain `n` of each of `size`
    * roomed tallies its run did not insert: the refs and room checks it runs, a row; and `moved`,
-   * whether such a patch of a tally a plain write moved to another room places it in that room. */
+   * the moves between rooms named by a minted lineage and by their own ids that such a patch of a
+   * tally a plain write moved leaves placed elsewhere than its new room. */
   async checked(sizes: readonly number[]): Promise<{
     counted: { rows: number; checks: number }[];
-    moved: boolean;
+    moved: string[];
     resolved: { rows: number; touched: boolean; calls: number; walks: number }[];
     restated: { rows: number; calls: number; walks: number };
     orphaned: string[];
+    shared: string | undefined;
   }> {
     return await this.#quiet(async () => {
       const counted: { rows: number; checks: number }[] = [];
@@ -1193,53 +1195,97 @@ export class Replay {
         Reflect.set(Lineages.prototype, "refs", refs);
       }
       await this.#registry.drain(JOBS);
-      const from = await this.#registry.mutation("notes:seated", { count: 1 });
-      const into = await this.#registry.mutation("notes:seated", { count: 0 });
-      await this.#registry.drain(JOBS);
-      if (typeof into !== "string") throw new TypeError("notes:seated returned no room");
-      const tally = await this.#store.read(this.#store.now, async (ctx) =>
-        (await ctx.app.query(App.TALLIES).collect()).find((row) => row["room"] === from),
-      );
-      if (tally === undefined) throw new TypeError("notes:seated inserted no tally");
-      await this.#store.write(
-        async (ctx) => await ctx.app.patch(App.TALLIES, tally._id, { room: into }),
-      );
-      await this.#registry.mutation("notes:bumped", { room: into });
-      await this.#registry.drain(JOBS);
-      const placed = await this.#store.read(
-        this.#store.now,
-        async (ctx) => await ctx.app.get(App.TALLIES, tally._id),
-      );
-      const kept = Embedded.decode(placed).room;
-      const want = new Uint8Array(UnitRow.room(into));
-      const moved =
-        kept !== undefined &&
-        kept.byteLength === want.length &&
-        new Uint8Array(kept).every((byte, at) => byte === want[at]);
+      const made = async (table: string, fields: Record<string, unknown>) => {
+        this.#counter += 1;
+        const lineage = Replay.#minted(table, "e4".repeat(16), this.#counter);
+        const split = Minted.split(lineage);
+        const id = await this.#store.write(async (ctx) => {
+          const rowId = await ctx.app.insert(table, { ...fields, [EMBEDDED]: { lineage } });
+          await ctx.db.insert("mints", {
+            table,
+            prefix: lineage.slice(0, split + 17),
+            last: Number.parseInt(lineage.slice(split + 17, split + 33), 16),
+            ids: [rowId],
+          });
+          return rowId;
+        });
+        return { id, lineage };
+      };
+      const housed = async (minted: boolean) => {
+        if (minted) return await made("rooms", { kind: "shared" });
+        const id = await this.#registry.mutation("notes:seated", { count: 0 });
+        await this.#registry.drain(JOBS);
+        if (typeof id !== "string") throw new TypeError("notes:seated returned no room");
+        return { id, lineage: id };
+      };
+      const moved: string[] = [];
+      for (const [left, entered, besides] of [
+        [false, false, false],
+        [true, false, false],
+        [false, true, false],
+        [true, true, false],
+        [true, true, true],
+      ] as const) {
+        const seat = await this.#registry.mutation("notes:seated", { count: 1 });
+        await this.#registry.drain(JOBS);
+        const from = await housed(left);
+        const into = await housed(entered);
+        await this.#registry.mutation("notes:repointed", {
+          from: seat,
+          into: from.id,
+          touched: false,
+        });
+        await this.#registry.drain(JOBS);
+        const tally = await this.#store.read(this.#store.now, async (ctx) =>
+          (await ctx.app.query(App.TALLIES).collect()).find((row) => row["room"] === from.id),
+        );
+        if (tally === undefined) throw new TypeError("notes:repointed moved no tally");
+        const stored = Embedded.decode(tally);
+        const held = stored.filed(stored.lineage, { ...stored.pairs, [into.id]: into.lineage });
+        await this.#store.write(
+          async (ctx) =>
+            await ctx.app.patch(App.TALLIES, tally._id, {
+              room: into.id,
+              ...(besides ? { beside: into.id, [EMBEDDED]: held.value } : {}),
+            }),
+        );
+        const ranked = async () => {
+          const page = await this.#landed(`${Transport.READS}/notes:housed`, {
+            [Transport.READ]: { kind: "open" },
+            [Transport.ARGS]: { room: into.id },
+          });
+          const [change = null, ...more] = valueItems(valueField(page, "changes") ?? []);
+          if (change === null || more.length > 0)
+            throw new TypeError("notes:housed answered other than the tally moved");
+          return valueField(change, "units") !== undefined;
+        };
+        const how = `from a room named by ${left ? "a minted lineage" : "its id"} to one named by ${entered ? "a minted lineage" : "its id"}${besides ? ", which another of its fields names" : ""}`;
+        if (await ranked()) moved.push(`${how}: its page ranks it in its old room`);
+        await this.#registry.mutation("notes:bumped", { room: into.id });
+        await this.#registry.drain(JOBS);
+        if (!(await ranked())) moved.push(`${how}: a page after its next write ranks it in none`);
+        const placed = await this.#store.read(
+          this.#store.now,
+          async (ctx) => await ctx.app.get(App.TALLIES, tally._id),
+        );
+        const kept = new Uint8Array(Embedded.decode(placed).room ?? new ArrayBuffer(0));
+        const under = (room: string) => {
+          const want = new Uint8Array(UnitRow.room(room));
+          return kept.length === want.length && kept.every((byte, at) => byte === want[at]);
+        };
+        if (!under(into.lineage))
+          moved.push(
+            `${how}: placed in ${under(from.lineage) ? "its old room" : under(into.id) ? "its new room's hosted id" : "neither"}`,
+          );
+      }
       const orphaned: string[] = [];
       for (const [nested, adopts] of [
         [false, false],
         [true, false],
         [false, true],
       ] as const) {
-        this.#counter += 1;
         const key = this.#key();
-        const minted = Replay.#minted(App.PARENTS, "e4".repeat(16), this.#counter);
-        const split = Minted.split(minted);
-        const parent = await this.#store.write(async (ctx) => {
-          const id = await ctx.app.insert(App.PARENTS, {
-            key,
-            n: 0,
-            [EMBEDDED]: { lineage: minted },
-          });
-          await ctx.db.insert("mints", {
-            table: App.PARENTS,
-            prefix: minted.slice(0, split + 17),
-            counter: Number.parseInt(minted.slice(split + 17, split + 33), 16),
-            rowId: id,
-          });
-          return id;
-        });
+        const { id: parent, lineage: minted } = await made(App.PARENTS, { key, n: 0 });
         await this.#registry.mutation("notes:orphaned", {
           parent,
           key,
@@ -1257,22 +1303,79 @@ export class Replay {
               ? undefined
               : {
                   up: row["up"],
-                  refs: Embedded.decode(await ctx.app.get(App.PARENTS, row._id)).refs,
+                  pairs: Embedded.decode(await ctx.app.get(App.PARENTS, row._id)).pairs,
                 };
           };
           return [await at(1), await at(2)];
         });
         const how = `${nested ? "a nested call" : "its run"} deleted its parent, and ${adopts ? "a nested call" : "it"} wrote`;
-        if (before?.up !== parent || before.refs["/up"] !== minted)
+        if (before?.up !== parent || before.pairs[parent] !== minted)
           orphaned.push(
-            `the row named before ${how} holds up ${String(before?.up)} refs ${String(before?.refs["/up"])}, not ${parent} by its minted lineage ${minted}`,
+            `the row named before ${how} holds up ${String(before?.up)} paired ${String(before?.pairs[parent])}, not ${parent} by its minted lineage ${minted}`,
           );
-        if (after?.up !== parent || after.refs["/up"] !== undefined)
+        if (after?.up !== parent || after.pairs[parent] !== undefined)
           orphaned.push(
-            `the row named after ${how} holds up ${String(after?.up)} refs ${String(after?.refs["/up"])}, not ${parent} as written`,
+            `the row named after ${how} holds up ${String(after?.up)} paired ${String(after?.pairs[parent])}, not ${parent} as written`,
           );
       }
-      return { counted, moved, resolved, restated, orphaned };
+      for (const [field, moves] of [
+        ["beside", true],
+        ["beside", false],
+        ["alias", false],
+      ] as const) {
+        const { id: parent, lineage: minted } = await made(App.PARENTS, { key: this.#key(), n: 0 });
+        const held = await this.#store.write(async (ctx) => {
+          const row = {
+            key: this.#key(),
+            n: 1,
+            up: parent,
+            [EMBEDDED]: { pairs: { [parent]: minted } },
+          };
+          if (field === "beside") await ctx.app.delete(App.PARENTS, parent);
+          return await ctx.app.insert(App.PARENTS, row);
+        });
+        await this.#registry.mutation("notes:besided", { id: held, parent, field, moves });
+        await this.#registry.drain(JOBS);
+        const { pairs } = Embedded.decode(
+          await this.#store.read(
+            this.#store.now,
+            async (ctx) => await ctx.app.get(App.PARENTS, held),
+          ),
+        );
+        if (field === "alias" && pairs[parent] !== minted)
+          orphaned.push(
+            `a row naming its parent, then the same text in a field typed another table or a string, holds it paired ${String(pairs[parent])}, not by its minted lineage ${minted}`,
+          );
+        if (field === "beside" && pairs[parent] !== undefined)
+          orphaned.push(
+            `a row naming its deleted parent in another field${moves ? ", no longer in the first," : " too"} holds it paired ${pairs[parent]}, not as written`,
+          );
+      }
+      const beside = this.#key();
+      const { id: named, lineage: minted } = await made(App.PARENTS, { key: this.#key(), n: 0 });
+      const holder = await this.#store.write(
+        async (ctx) =>
+          await ctx.app.insert(App.PARENTS, { key: beside, n: 1, up: named, alias: named }),
+      );
+      await this.#registry.mutation("notes:besided", {
+        id: holder,
+        parent: named,
+        field: "beside",
+        moves: false,
+      });
+      await this.#registry.drain(JOBS);
+      const answered = await this.#landed(`${Transport.READS}/notes:kindred`, {
+        [Transport.READ]: { kind: "open" },
+        [Transport.ARGS]: { key: beside },
+      });
+      const spelt = valueField(
+        valueItems(valueField(answered, "changes") ?? [])[0] ?? null,
+        "refs",
+      );
+      const shared = equalValues(spelt ?? null, { "/beside": minted, "/up": minted })
+        ? undefined
+        : `a row a plain write filed under a parent, in one field typed its table and one typed another or a string, then a call named that parent in a third, answers the refs ${JSON.stringify(spelt ?? null)}, not ${minted} at each path typed its table`;
+      return { counted, moved, resolved, restated, orphaned, shared };
     });
   }
 

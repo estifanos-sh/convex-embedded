@@ -713,7 +713,7 @@ export type HeldValue = Infer<ReturnType<typeof heldValueValidator>>;
 /** docs/spec/fields/lineage.yaml, Inline */
 const refiledValidator = () =>
   v.array(
-    v.object({ table: v.string(), rowId: v.string(), refs: v.record(v.string(), v.string()) }),
+    v.object({ table: v.string(), rowId: v.string(), pairs: v.record(v.string(), v.string()) }),
   );
 export type Refiled = Infer<ReturnType<typeof refiledValidator>>;
 

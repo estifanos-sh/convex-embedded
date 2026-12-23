@@ -46,6 +46,7 @@ pub(super) mod parked;
 pub(super) mod recovered;
 pub(super) mod rejoined;
 pub(super) mod reopened;
+pub(super) mod repointed;
 pub(super) mod reserved;
 pub(super) mod resident;
 pub(super) mod restored;
@@ -492,6 +493,8 @@ struct World {
     transmitted: u64,
     /// The bytes each device's streams carried to each other device.
     sent: BTreeMap<(usize, usize), u64>,
+    /// The messages streams carried to a device that hold each text a row looks for.
+    texts: BTreeMap<&'static str, u64>,
     /// The device whose pushes of a kind (`batch`, `forward`) the deployment runs but answers
     /// late, or whose next query set change (`query`) it answers late with every frame after it,
     /// with the answers it kept, as a slow deployment's arrive.
@@ -533,6 +536,7 @@ impl World {
             transmitted: 0,
             keyed: (0, 0),
             sent: BTreeMap::new(),
+            texts: BTreeMap::new(),
             late: None,
         }
     }
@@ -1074,6 +1078,10 @@ impl World {
                     inputs.push(CoreInput::Writable { link, channel });
                     if let Some((other, theirs)) = self.links.get(&(at, link)).copied() {
                         *self.sent.entry((at, other)).or_default() += bytes.len() as u64;
+                        for (text, carried) in &mut self.texts {
+                            let held = bytes.windows(text.len());
+                            *carried += u64::from(held.into_iter().any(|at| at == text.as_bytes()));
+                        }
                         far.push((
                             other,
                             CoreInput::Received {
