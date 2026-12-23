@@ -47,3 +47,4 @@ import Embedded.Vector
 import Embedded.Shelf
 import Embedded.Chunked
 import Embedded.Mints
+import Embedded.Rode
