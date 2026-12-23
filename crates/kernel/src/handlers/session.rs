@@ -2080,6 +2080,17 @@ impl Port for Session<'_, '_> {
             Outcome::Returned(bytes) => Finished::Returned(bytes.to_vec()),
             Outcome::Threw(thrown) => Finished::Threw(Box::new(thrown_failure(&thrown))),
             Outcome::Exceeded(message) => Finished::Exceeded(message.to_owned()),
+            Outcome::Nested => {
+                let name = self
+                    .state
+                    .frames
+                    .first()
+                    .map_or_default(|frame| frame.name.as_str());
+                Finished::Exceeded(super::unbounded_text(
+                    name,
+                    &format!("invalid: {}", value::Large::nested()),
+                ))
+            }
         });
     }
 }

@@ -282,7 +282,9 @@ Encoded:
   rule: >-
     A value the shim hands the engine is read from its Convex JSON text (runtime/shim.yaml,
     Spelled) straight into the value encoding, with no JavaScript value read and no `value::Value`
-    between them: a value nested deeper than Convex admits is refused as too deep, and text that
+    between them: a value nested deeper than Convex admits is refused as too deep (a handler's
+    return so refused ends its run as nested, which the core spells in Convex's text for the
+    function's return value, runtime/kernel.yaml, Bounded), and text that
     reads as no Convex JSON is refused with no message, as Convex's backend answers JSON it cannot
     read.
   from: [runtime/value.Encoded, runtime/limits/documents.Document, runtime/shim.Spelled]

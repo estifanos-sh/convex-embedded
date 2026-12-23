@@ -6520,13 +6520,6 @@
     "cause": "the core measures a nested call's arguments only for a mutation's nested mutation (crates/kernel/src/handlers/meter.rs, called), so a device's nested query takes arguments past Convex's 16 MiB, which Convex refuses as `Arguments for ... are too large`"
   },
   {
-    "side": "compat",
-    "harness": "runtime gate",
-    "gate": "runtime:returnsLongDeep",
-    "owner": "long-return (T-01a29e68-36cd-76c3-a7b0-162f833e14dc)",
-    "cause": "the value encoder (crates/runtime/src/walk.rs, object) refuses a value nested past Convex's 64 levels as it writes it, before the core names the function, so the refusal reads `a value nested deeper than Convex admits`, where Convex's reads `Function ... return value invalid: Value is too nested`"
-  },
-  {
     "side": "scale",
     "harness": "core withheld rows",
     "gate": "reads:flagged: a device's own offline write that turns a query to an index range the deployment's run never read, where the deployment holds a row the device lacks, keeps the deployment's last answer until the next lands, never a run over the rows the device holds (docs/spec/queries/watches.yaml, Unreturned, Holds; principles.Deterministic)",
@@ -6623,7 +6616,11 @@
       }
     ],
     "entropy": 8,
-    "seeds": [8, 39, 283],
+    "seeds": [
+      8,
+      39,
+      283
+    ],
     "owner": "oracle (T-01a29208-74ac)",
     "cause": "a page created after a reset in a space made before it is refused NOT_FOUND for that space (docs/spec/sync/reset.md); drawn by the reset tail, not yet traced, and tested with the blocks:insert row for one cause"
   },
@@ -6645,7 +6642,12 @@
       }
     ],
     "entropy": 12,
-    "seeds": [12, 51, 195, 222],
+    "seeds": [
+      12,
+      51,
+      195,
+      222
+    ],
     "owner": "oracle (T-01a29208-74ac)",
     "cause": "a block inserted after a reset in a space made before it is refused NOT_FOUND for that space (docs/spec/sync/reset.md); drawn by the reset tail, not yet traced, and tested with the pages:create row for one cause"
   },
@@ -6672,7 +6674,9 @@
       }
     ],
     "entropy": 163,
-    "seeds": [163],
+    "seeds": [
+      163
+    ],
     "owner": "kept-roots (T-01a29381-9a89-7236-a7cd-1d2092d50a42)",
     "cause": "seed 163: a corrupt end empties the keyring store that held the root the space's run signed, so the outbox replays the space's insert with no root, the deployment files it unrooted, and the invite waits on a log no act can root (docs/spec/sync/keys.yaml, Borne; the fix is Rode round 4, rift/rode-model-4, lean/Embedded/Rode.lean, Kept.later_unrooted)"
   },
@@ -6747,7 +6751,9 @@
       }
     ],
     "entropy": 163,
-    "seeds": [163],
+    "seeds": [
+      163
+    ],
     "owner": "kept-roots (T-01a29381-9a89-7236-a7cd-1d2092d50a42)",
     "cause": "seed 163 with a sealed space: a corrupt end empties the keyring store that held the root, first Key and sender record the space's run signed, so the replay files the space unrooted and the invite never settles (docs/spec/sync/keys.yaml, Borne; the fix is Rode round 4, rift/rode-model-4, lean/Embedded/Rode.lean, Kept.later_unrooted)"
   },
@@ -6779,7 +6785,9 @@
       }
     ],
     "entropy": 226,
-    "seeds": [226],
+    "seeds": [
+      226
+    ],
     "owner": "sealing (T-01a29208-8234-7692-980d-dcae0bac257d)",
     "cause": "an unslot leaves device 1's borne keyless root unsent, its append in flight when the reset ends the session; the emptying reopen keeps no proposal of it, so no later driver sends the root and the page it roots never shows (docs/spec/sync/keys.yaml, Borne; docs/spec/storage/outbox.md, Kept)"
   },
@@ -9104,7 +9112,9 @@
       }
     ],
     "entropy": 2,
-    "seeds": [2],
+    "seeds": [
+      2
+    ],
     "owner": "durable (T-01a29381-9a89-7236-a7cd-1d2092d50a42), sealing (T-01a29208-8234-7692-980d-dcae0bac257d): format 26",
     "cause": "the private space's keyring root is a borne append (_embedded/keyrings:append carried by spaces:create) its device's held keys sent and the reset's session end answered unanswered; retype and visit keep spaces:create unsent behind them, and after the emptying reopen the outbox replays it with empty seals, since production writes Seals::default() (crates/kernel/src/handlers/state.rs, pushed; crates/kernel/src/hosted.rs) and no driver reads them, so no driver is handed the root again and the space's keyring is never filed (docs/spec/storage/outbox.md, Seals; docs/spec/sync/keys.yaml, Borne)"
   },

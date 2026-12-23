@@ -22,6 +22,19 @@ impl Large {
         (count > Limits::OBJECT_FIELDS).then(|| Self::wide(count))
     }
 
+    /// docs/spec/runtime/limits/documents.yaml, Bounds
+    #[cold]
+    #[optimize(size)]
+    #[inline(never)]
+    #[must_use]
+    pub fn nested() -> String {
+        format!(
+            "Value is too nested (nested {} levels deep > maximum nesting {})",
+            Limits::VALUE_NESTING + 1,
+            Limits::VALUE_NESTING
+        )
+    }
+
     #[cold]
     #[optimize(size)]
     #[inline(never)]

@@ -850,10 +850,18 @@ fn bounded(name: &str, returned: &[u8]) -> Result<(), Fault> {
 #[optimize(size)]
 #[inline(never)]
 fn unbounded(name: &str, crossed: &str) -> Fault {
-    exceeded(&format!(
+    exceeded(&unbounded_text(name, crossed))
+}
+
+/// docs/spec/runtime/kernel.yaml, Bounded
+#[cold]
+#[optimize(size)]
+#[inline(never)]
+fn unbounded_text(name: &str, crossed: &str) -> String {
+    format!(
         "Function {} return value {crossed}",
         registry::path(name).concat()
-    ))
+    )
 }
 
 fn reads_of(state: &mut State, unreached: bool) -> Reads {

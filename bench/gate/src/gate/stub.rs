@@ -646,6 +646,7 @@ impl Port for Stub {
                 data: thrown.data.and_then(|data| Value::decode(data).ok()),
             },
             Outcome::Exceeded(message) => Settled::Exceeded(message.to_owned()),
+            Outcome::Nested => Settled::Exceeded(value::Large::nested()),
         };
         self.settled.push((run, settled));
     }

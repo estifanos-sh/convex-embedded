@@ -1143,7 +1143,8 @@ impl Engine {
         if let Some(port) = self.port() {
             match written {
                 Ok(()) => port.finish(run, Outcome::Returned(&out)),
-                Err(unspelled) => port.finish(
+                Err(Unspelled::Deep) => port.finish(run, Outcome::Nested),
+                Err(unspelled @ Unspelled::Unread) => port.finish(
                     run,
                     Outcome::Threw(Thrown {
                         code: None,

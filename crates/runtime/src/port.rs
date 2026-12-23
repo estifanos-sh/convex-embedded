@@ -70,6 +70,8 @@ pub enum Outcome<'a> {
     Returned(&'a [u8]),
     Threw(Thrown<'a>),
     Exceeded(&'a str),
+    /// docs/spec/runtime/engine.yaml, Encoded
+    Nested,
 }
 
 /// docs/spec/runtime/engine.yaml, Port
