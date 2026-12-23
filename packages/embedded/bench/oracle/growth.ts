@@ -17,6 +17,7 @@
  */
 import { Walk } from "../../src/schema/id";
 import type { ObjectFieldType, ValidatorJSON, Value } from "convex/values";
+import { Seal } from "../../src/lib/seal";
 
 import { DocumentSize } from "../../src/lib/size";
 import { LIMITS } from "../../src/lib/limits";
@@ -1064,6 +1065,65 @@ export class Growth {
           `growth: ${red ? "RED deployment" : "deployment"} a hosted page of ${rows} rows read by notes:${query}: its answer's file walk found ${found} ids, ${plain} of them no file's (want none), ${(plain / rows).toFixed(2)} a row; ${files} files answered of ${want}${red ? "; replay: sweep filed" : ""}`,
         );
       }
+    return { failed };
+  }
+
+  /** docs/spec/fields/disclosure.yaml, Capability; principles.Cost ({@link Replay.identified}): a
+   * hosted read absorbs its reader's identity into its seals once a page, not once a row, at 100
+   * and 1,000 rows, and each capability is the one the seal made before, byte for byte: signed out,
+   * an empty identity, a non-ASCII one, an empty row id and digest, a 2^62 version, and two tags
+   * of one row. */
+  static async identified(this: void, print: (line: string) => void): Promise<{ failed: number }> {
+    let failed = 0;
+    const small = await new Replay(SEED).identified(DERIVED);
+    const large = await new Replay(SEED).identified(10 * DERIVED);
+    const red = large.extra > small.extra || small.capped === 0;
+    if (red) failed += 1;
+    print(
+      `growth: ${red ? "RED deployment" : "deployment"} a hosted page of ${small.capped} -> ${large.capped} sealed rows: ${small.extra} -> ${large.extra} texts sealed past each row's table, id and tags (want one a page, its reader's identity)${red ? "; replay: sweep identified" : ""}`,
+    );
+    const seal = new Seal(new Uint8Array(32).map((_, at) => (at * 7 + 3) & 0xff));
+    const cases: [string | undefined, string, string, string, bigint, string, string][] = [
+      [undefined, "notes", "k57abc", "body", 5n, "d1", "3789c33e1f1b85ba53a3c43f4c90ae61d1"],
+      [undefined, "pages", "", "title", 2n ** 62n, "", "393902f21ffbef7161cb4d77205120a8"],
+      ["", "notes", "k57abc", "body", 5n, "d1", "3789c33e1f1b85ba53a3c43f4c90ae61d1"],
+      ["", "pages", "", "title", 2n ** 62n, "", "393902f21ffbef7161cb4d77205120a8"],
+      [
+        "https://issuer|user-ü",
+        "notes",
+        "k57abc",
+        "body",
+        5n,
+        "d1",
+        "ee7c8bbb4868a4d0813c572799702eefd1",
+      ],
+      [
+        "https://issuer|user-ü",
+        "pages",
+        "",
+        "title",
+        2n ** 62n,
+        "",
+        "d3dfa4adeb6f5b448ab553b13642cfa3",
+      ],
+    ];
+    for (const [identity, table, rowId, name, upTo, disclosed, want] of cases) {
+      const got = seal.cap(identity, { table, rowId, name }, upTo, disclosed);
+      if (got === want) continue;
+      failed += 1;
+      print(
+        `growth: RED deployment the capability of ${identity ?? "a signed-out reader"} on ${table} ${rowId} ${name} is ${got}, not ${want}; replay: sweep identified`,
+      );
+    }
+    const row = seal.row("id", { table: "notes", rowId: "r" });
+    const tags = `${row.tag("a", 1n, "x")} ${row.tag("b", 2n, "y")}`;
+    const want = "c9977974af130e215be556ba35412a5c edc4980019a58decf60fce27e3fb19f1";
+    if (tags !== want) {
+      failed += 1;
+      print(
+        `growth: RED deployment one row's two tags are ${tags}, not ${want}; replay: sweep identified`,
+      );
+    }
     return { failed };
   }
 
@@ -5201,6 +5261,7 @@ export class Growth {
       reds += Growth.packed(print).failed;
       reds += (await Growth.derived(print)).failed;
       reds += (await Growth.filed(print)).failed;
+      reds += (await Growth.identified(print)).failed;
     }
     if (kinds.length === KINDS.length && axes.length === AXES.length) {
       const units = await Growth.units(report);

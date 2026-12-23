@@ -2383,6 +2383,46 @@ export class Replay {
     });
   }
 
+  /** docs/spec/fields/disclosure.yaml, Capability; principles.Cost: the texts a hosted read of a
+   * page of `rows` notes absorbs into its capability seals past the ones each answered row needs,
+   * its table and id and each tag's name and digest. */
+  async identified(rows: number): Promise<{ rows: number; capped: number; extra: number }> {
+    return await this.#quiet(async () => {
+      await this.#registry.mutation(App.PUSH, {
+        request: { kind: "reset", contract: CURRENT_WIRE_CONTRACT_ID },
+      });
+      await this.#registry.drain(JOBS);
+      const key = this.#key();
+      for (let at = 0; at < rows; at += ABSORBED)
+        await this.#registry.mutation("notes:fill", { key, count: Math.min(ABSORBED, rows - at) });
+      await this.#registry.drain(JOBS);
+      // oxlint-disable-next-line typescript/unbound-method -- restored below
+      const text = Hasher.prototype.text;
+      let texts = 0;
+      Hasher.prototype.text = function (this: Hasher, part: string) {
+        if (new Error().stack?.includes("/src/lib/seal.ts") === true) texts += 1;
+        return Reflect.apply(text, this, [part]);
+      };
+      let page: Value;
+      try {
+        page = await this.#landed(`${Transport.READS}/notes:listed`, {
+          [Transport.READ]: { kind: "open" },
+          [Transport.ARGS]: { paginationOpts: { numItems: rows, cursor: null }, fail: false },
+        });
+      } finally {
+        Hasher.prototype.text = text;
+      }
+      let [capped, needed] = [0, 0];
+      for (const change of valueItems(valueField(page, "changes") ?? [])) {
+        const caps = valueItems(valueField(change, "caps") ?? []).length;
+        if (caps === 0) continue;
+        capped += 1;
+        needed += 2 + 2 * caps;
+      }
+      return { rows, capped, extra: texts - needed };
+    });
+  }
+
   /** docs/spec/principles.yaml, Cost: a hosted run patching only the plain `n` of each of `size`
    * roomed tallies its run did not insert: the refs and room checks it runs, a row; and `moved`,
    * the moves between rooms named by a minted lineage and by their own ids that such a patch of a
