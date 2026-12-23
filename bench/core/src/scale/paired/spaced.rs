@@ -216,6 +216,15 @@ const SWITCHED: &str = "T1: a page row whose only foreign write is a co-member's
 /// What T1 holds with this end back before the co-member writes.
 const RETURNED: &str = "T1: a page row whose only foreign write is a co-member's collaborative field made offline after this end's unchanged answer landed shows the deployment's copy, the co-member still away, and that write once it lands (sync/peers.yaml, Released)";
 
+/// What T1 holds of a page the reconnect answers as it stood.
+const REACTED: &str = "T1: a comment list whose first answer after this end's reconnect is the one it held shows the deployment's count, the reactions the co-member made away before that answer, and one it makes after, unshown until they land (sync/peers.yaml, Released; sync/link.yaml, Results)";
+
+/// What T1 holds of a row nothing stood on when its answer landed.
+const UNSTOOD: &str = "T1: a comment no co-member's write stood on when this end's answer landed shows the deployment's count, a reaction the co-member then makes away unshown until it lands (sync/peers.yaml, Released)";
+
+/// What T1 holds of a switch that changes no value.
+const CANCELLED: &str = "T1: that reconnect runs no watch more where two reactions the co-member made offline, one up and one down, stand on the comment than where none does (sync/peers.yaml, Released; principles.Cost)";
+
 /// When Alice returns in T1.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Return {
@@ -2163,12 +2172,12 @@ fn placed(pack: &str, program: &str, dir: &Path) -> Result<bool, String> {
     ran
 }
 
-/// The tags device `at`'s page view shows, by its last publication.
-fn tags(world: &World, at: usize) -> Option<Vec<String>> {
+/// Device `at`'s last answer to its watch `subscriber`.
+fn viewed(world: &World, at: usize, subscriber: u32) -> Option<Value> {
     let published = world.peers.get(at)?.driven.published.as_ref()?;
     let own = published
         .iter()
-        .find(|publication| publication.subscribers.contains(&PAGE))?
+        .find(|publication| publication.subscribers.contains(&subscriber))?
         .watch;
     let last = published
         .iter()
@@ -2177,7 +2186,12 @@ fn tags(world: &World, at: usize) -> Option<Vec<String>> {
     let Some(CoreAnswer::Returned { value }) = &last.answer else {
         return None;
     };
-    let view = Value::decode(value).ok()?;
+    Value::decode(value).ok()
+}
+
+/// The tags device `at`'s page view shows, by its last publication.
+fn tags(world: &World, at: usize) -> Option<Vec<String>> {
+    let view = viewed(world, at, PAGE)?;
     let tags = view.get("meta")?.get("tags")?.as_array()?;
     Some(
         tags.iter()
@@ -2257,6 +2271,108 @@ fn switched(pack: &str, program: &str, dir: &Path, back: Return) -> Result<bool,
             return Err("alice's view never showed the tag bob made away".to_owned());
         }
         Ok(shows(&returned, [one, two]) && shows(&both, [two, two]))
+    })();
+    world.socket.close();
+    std::fs::remove_dir_all(&dir).ok();
+    ran
+}
+
+/// Alice comments on the room's page, and both members watch its comments as the demo's page view
+/// does (`comments:list`), each publication kept: the comment.
+fn discussed(world: &mut World, space: &Value) -> Result<Value, String> {
+    let page = within(&mut world.socket, "pages", "space", space)?;
+    let opts = object(&[("numItems", Value::Float64(256.0)), ("cursor", Value::Null)]);
+    for peer in &mut world.peers {
+        let provider = peer.provider;
+        peer.driven.published = Some(Vec::new());
+        peer.driven.drive(vec![CoreInput::Watch {
+            watch: COMMENTS,
+            provider,
+            request: request(
+                CallKind::Query,
+                "comments:list",
+                &object(&[("page", page.clone()), ("paginationOpts", opts.clone())]),
+            ),
+            hosted: true,
+        }])?;
+    }
+    world.settle()?;
+    within(&mut world.socket, "comments", "space", space)
+}
+
+/// T1 of a count, in a fresh world: both members hold a comment and lose the deployment. Alice's
+/// app is in the background while Bob makes the reactions `made` to it (`comments:react`), so his
+/// link hands her them at once when she is in front again. Alice alone returns, to the answer she
+/// held, and shows its count. Bob, still away, reacts, which her list never shows until he returns
+/// and it lands. Whether it held, and the watches her return ran.
+fn reacted(pack: &str, program: &str, dir: &Path, made: &[f64]) -> Result<(bool, u64), String> {
+    let dir = dir.join("reacted");
+    let (mut world, space, _) = space(pack, program, &dir, 0)?;
+    let ran = (|| -> Result<(bool, u64), String> {
+        let page = within(&mut world.socket, "pages", "space", &space)?;
+        world.socket.write(
+            "comments:create",
+            &serde_json::json!({ "space": json(&space), "page": json(&page), "body": "c" }),
+        )?;
+        world.settle()?;
+        let comment = discussed(&mut world, &space)?;
+        let react =
+            |delta: f64| object(&[("id", comment.clone()), ("delta", Value::Float64(delta))]);
+        let views = |world: &World| {
+            [0, 1].map(
+                |at| match page_rows(viewed(world, at, COMMENTS)?)?.as_slice() {
+                    [row] => match row.get("reactions") {
+                        Some(Value::Float64(reactions)) => Some(*reactions),
+                        _ => None,
+                    },
+                    _ => None,
+                },
+            )
+        };
+        let runs = |world: &World| {
+            world
+                .peers
+                .first()
+                .map_or(0, |peer| peer.driven.core.watch_runs())
+        };
+        for at in 0..2 {
+            world.network(at, false)?;
+        }
+        if !made.is_empty() {
+            world.background(0)?;
+            let peer = world.peers.get_mut(1).ok_or("no such device")?;
+            let calls = made
+                .iter()
+                .map(|delta| CoreInput::Call {
+                    call: peer.driven.next_call(),
+                    request: request(CallKind::Mutation, "comments:react", &react(*delta)),
+                })
+                .collect();
+            peer.driven.drive(calls)?;
+            world.settle()?;
+            world.foreground(0)?;
+            world.settle()?;
+        }
+        let away = views(&world);
+        let before = runs(&world);
+        world.network(0, true)?;
+        let ran = runs(&world) - before;
+        let returned = views(&world);
+        world.loaded(1, CallKind::Mutation, "comments:react", &react(1.0))?;
+        world.settle()?;
+        let still = views(&world);
+        world.network(1, true)?;
+        let both = views(&world);
+        println!(
+            "reacted {}",
+            serde_json::json!({ "made away": made, "alice, bob, away": away, "alice back": returned, "watches her return ran": ran, "bob reacts": still, "both back": both })
+        );
+        let sum: f64 = made.iter().sum();
+        let held = away == [Some(sum); 2]
+            && returned == [Some(0.0), Some(sum)]
+            && still == [Some(0.0), Some(sum + 1.0)]
+            && both == [Some(sum + 1.0); 2];
+        Ok((held, ran))
     })();
     world.socket.close();
     std::fs::remove_dir_all(&dir).ok();
@@ -2417,19 +2533,20 @@ fn commented(pack: &str, program: &str, dir: &Path) -> Result<(bool, bool), Stri
     let dir = dir.join("commented");
     let (mut world, space, _) = space(pack, program, &dir, 0)?;
     let ran = (|| -> Result<(bool, bool), String> {
-        let page = within(&mut world.socket, "pages", "space", &space)?;
         let before = world.socket.pushes()?.len();
+        let page = within(&mut world.socket, "pages", "space", &space)?;
         world.call(
             0,
             CallKind::Mutation,
             "comments:create",
             &object(&[
                 ("space", space.clone()),
-                ("page", page.clone()),
+                ("page", page),
                 ("body", Value::String("c".to_owned())),
             ]),
         )?;
         world.settle()?;
+        let comment = discussed(&mut world, &space)?;
         let inserted = world.socket.pushes()?.split_off(before);
         let (each, crossed) = crossings(&inserted);
         println!(
@@ -2437,22 +2554,6 @@ fn commented(pack: &str, program: &str, dir: &Path) -> Result<(bool, bool), Stri
             serde_json::json!({ "pushes": inserted.len(), "component calls each": each, "by name": crossed })
         );
         let argued = each == [1];
-        let comment = within(&mut world.socket, "comments", "space", &space)?;
-        let opts = object(&[("numItems", Value::Float64(256.0)), ("cursor", Value::Null)]);
-        for peer in &mut world.peers {
-            let provider = peer.provider;
-            peer.driven.drive(vec![CoreInput::Watch {
-                watch: COMMENTS,
-                provider,
-                request: request(
-                    CallKind::Query,
-                    "comments:list",
-                    &object(&[("page", page.clone()), ("paginationOpts", opts.clone())]),
-                ),
-                hosted: true,
-            }])?;
-        }
-        world.settle()?;
         for at in 0..2 {
             world.network(at, false)?;
         }
@@ -3066,19 +3167,30 @@ pub(in crate::scale) fn run(args: &[String]) -> ExitCode {
         || std::env::temp_dir().join("device-harness/spaced"),
         PathBuf::from,
     );
-    let ran = switched(pack, program, &dir, Return::After)
-        .and_then(|after| Ok((after, switched(pack, program, &dir, Return::Before)?)));
-    let (switched, returned) = match ran {
+    let ran = switched(pack, program, &dir, Return::After).and_then(|after| {
+        let before = switched(pack, program, &dir, Return::Before)?;
+        let (unstood, runs) = reacted(pack, program, &dir, &[])?;
+        let (stood, _) = reacted(pack, program, &dir, &[1.0])?;
+        let (summed, again) = reacted(pack, program, &dir, &[1.0, -1.0])?;
+        Ok((after, before, stood && summed, unstood, again == runs))
+    });
+    let (switched, returned, reacted, unstood, cancelled) = match ran {
         Ok(ran) => ran,
         Err(error) => {
             return stopped("switched", &error);
         }
     };
     if only {
-        for (gate, pass) in [(SWITCHED, switched), (RETURNED, returned)] {
+        for (gate, pass) in [
+            (SWITCHED, switched),
+            (RETURNED, returned),
+            (REACTED, reacted),
+            (UNSTOOD, unstood),
+            (CANCELLED, cancelled),
+        ] {
             println!("gate {}", serde_json::json!({ "gate": gate, "pass": pass }));
         }
-        return if switched && returned {
+        return if switched && returned && reacted && unstood && cancelled {
             ExitCode::SUCCESS
         } else {
             ExitCode::FAILURE
@@ -3198,6 +3310,9 @@ pub(in crate::scale) fn run(args: &[String]) -> ExitCode {
         (PLACED, placed),
         (SWITCHED, switched),
         (RETURNED, returned),
+        (REACTED, reacted),
+        (UNSTOOD, unstood),
+        (CANCELLED, cancelled),
         (NESTED, nested),
         (COMMENTED, commented),
         (ARGUED, argued),
@@ -3214,6 +3329,9 @@ pub(in crate::scale) fn run(args: &[String]) -> ExitCode {
         && placed
         && switched
         && returned
+        && reacted
+        && unstood
+        && cancelled
         && nested
         && archived
         && commented
