@@ -302,15 +302,16 @@ export class Room {
   ): Promise<number> {
     const held = await this.ctx.db
       .query("claims")
-      .withIndex("by_digest_and_cell", (q) =>
+      .withIndex("by_digest_and_cell_and_state", (q) =>
         q
           .eq("digest", row.digest)
           .eq("table", row.table)
           .eq("rowId", row.rowId)
-          .eq("cell", row.cell),
+          .eq("cell", row.cell)
+          .eq("state", "superseded"),
       )
-      .collect();
-    if (held.some(({ state }) => state === "superseded")) return 0;
+      .first();
+    if (held !== null) return 0;
     await this.ctx.db.insert("claims", { state: "superseded", ...row, ...by });
     return 1;
   }
@@ -326,7 +327,7 @@ export class Room {
     for (const { digest } of frames)
       for (const row of await this.ctx.db
         .query("claims")
-        .withIndex("by_digest_and_cell", (q) => q.eq("digest", digest))
+        .withIndex("by_digest_and_cell_and_state", (q) => q.eq("digest", digest))
         .collect()) {
         if (row.state === "superseded") claimed.add(row.table, row.rowId, row.cell);
         rows.push(row._id);

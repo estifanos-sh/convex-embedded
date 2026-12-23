@@ -582,7 +582,7 @@ export default defineSchema({
       }),
     ),
   )
-    .index("by_digest_and_cell", ["digest", "table", "rowId", "cell"])
+    .index("by_digest_and_cell_and_state", ["digest", "table", "rowId", "cell", "state"])
     .index("by_state_and_writer", ["state", "writer", "table", "rowId", "cell"])
     .index("by_claimed", ["claimed", "at"]),
   /** docs/spec/sync/pages.yaml, Unreturned */
