@@ -6972,5 +6972,38 @@
     "seeds": [282],
     "owner": "unowned",
     "cause": "a keystroke whose call was still pending, so never reported saved, goes with its app's close (unslot) and a reauth as another account: the deployment never holds it and the device keeps no rejected revision of it (Principle 5, docs/spec/mutations/revisions.yaml, Called); no reset in the shrunk tape, not yet traced"
+  },
+  {
+    "side": "oracle",
+    "class": "written | device # _embedded/keys:invite: EMBEDDED_INVALID_ARGUMENT keys.invite: the audience is no row of a table a membership table names",
+    "steps": [
+      {
+        "op": "invite",
+        "at": 0,
+        "sealed": true
+      },
+      {
+        "op": "stall",
+        "at": 0
+      },
+      {
+        "op": "serve",
+        "at": 0
+      },
+      {
+        "op": "empty",
+        "at": 0
+      },
+      {
+        "op": "quiet"
+      },
+      {
+        "op": "invite",
+        "at": 0,
+        "sealed": true
+      }
+    ],
+    "owner": "sealing (T-01a29208-8234-7692-980d-dcae0bac257d)",
+    "cause": "the root commits and settles without its first Key, so a write reported saved is stranded: a private space's root rides its carrier's replay and settles, the stall holds the log read that releases the trailing first Key, and the emptied store loses the staging, so no Key for that root ever lands and its sealed name opens for no one (docs/spec/sync/keys.yaml, Borne); rift/rode-model is the design that removes it"
   }
 ]
