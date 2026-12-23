@@ -35,6 +35,19 @@ fn decoded(bytes: &[u8]) -> Option<Entry> {
     seal::read(bytes, Entry::decode).ok()
 }
 
+/// docs/spec/sync/peers.yaml, Keyrings
+fn rooted<'h, T>(held: &'h [T], root: &[u8; 32], of: fn(&T) -> &[u8; 32]) -> &'h [T] {
+    let start = held.partition_point(|each| of(each) < root);
+    let end = held.partition_point(|each| of(each) <= root);
+    held.get(start..end).unwrap_or_default()
+}
+
+fn senders<'h>(held: &'h KeyringsHeld, root: &[u8; 32]) -> Senders<'h> {
+    let rooted = rooted(&held.senders, root, |sender| &sender.root);
+    tipped(rooted.len());
+    Senders::new(rooted, root)
+}
+
 fn logs(held: &KeyringsHeld) -> BTreeMap<[u8; 32], Held<'_>> {
     let mut logs = BTreeMap::new();
     for (root, entries) in &held.logs {
@@ -56,7 +69,6 @@ fn logs(held: &KeyringsHeld) -> BTreeMap<[u8; 32], Held<'_>> {
                     }
                 )
             });
-        tipped(held.senders.len());
         logs.insert(
             *root,
             Held {
@@ -66,7 +78,7 @@ fn logs(held: &KeyringsHeld) -> BTreeMap<[u8; 32], Held<'_>> {
                     root: *root,
                     length: entries.len() as u64,
                     tip,
-                    senders: Senders::new(&held.senders, root).whole(),
+                    senders: senders(held, root).whole(),
                 },
             },
         );
@@ -85,11 +97,11 @@ fn newest(held: &KeyringsHeld, root: &[u8; 32], log: &Held<'_>) -> Option<Keyrin
             Op::Key { id, .. } => Some(id),
             _ => None,
         })?;
-    held.wraps
+    rooted(&held.wraps, root, |wrap| &wrap.root)
         .iter()
         .rev()
         .inspect(|_| tipped(1))
-        .find(|wrap| wrap.root == *root && wrap.key == id)
+        .find(|wrap| wrap.key == id)
         .cloned()
 }
 
@@ -144,9 +156,8 @@ impl Keys {
             let wrap = (!entries.is_empty() && mine.audience)
                 .then(|| newest(&held, &theirs.root, mine))
                 .flatten();
-            tipped(held.senders.len());
-            let (senders, ranges) = Senders::new(&held.senders, &theirs.root)
-                .answer(std::slice::from_ref(&theirs.senders));
+            let (senders, ranges) =
+                senders(&held, &theirs.root).answer(std::slice::from_ref(&theirs.senders));
             if entries.is_empty() && senders.is_empty() && ranges.is_empty() {
                 continue;
             }
@@ -170,10 +181,10 @@ impl Keys {
         far: &[Range],
     ) -> Result<Option<Records>, StorageError> {
         let held = store.keyrings().held(&self.partition)?;
-        if !held.logs.iter().any(|(kept, _)| kept == root) {
+        if rooted(&held.logs, root, |(kept, _)| kept).is_empty() {
             return Ok(None);
         }
-        let (senders, ranges) = Senders::new(&held.senders, root).answer(far);
+        let (senders, ranges) = senders(&held, root).answer(far);
         Ok(
             (!senders.is_empty() || !ranges.is_empty()).then_some(Records {
                 root: *root,
