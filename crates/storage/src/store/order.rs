@@ -76,6 +76,22 @@ pub struct Order<'o, 't> {
     pub facts: Facts<'o, 't>,
 }
 
+/// docs/spec/storage/ids.md, First
+pub struct Rowed<'r> {
+    pub(super) filed: Cow<'r, str>,
+    pub(super) document: Cow<'r, str>,
+}
+
+impl<'r> Rowed<'r> {
+    /// docs/spec/storage/ids.md, First
+    pub(super) const fn unread(row: &'r str) -> Self {
+        Self {
+            filed: Cow::Borrowed(row),
+            document: Cow::Borrowed(row),
+        }
+    }
+}
+
 pub struct Facts<'o, 't> {
     txn: &'o Txn<'t>,
     room: &'o str,
@@ -206,6 +222,28 @@ impl Facts<'_, '_> {
     #[must_use]
     pub fn unit(&self, table: &str, row: &str, field: Option<&str>, mint: bool) -> Option<UnitKey> {
         let row = self.filed(table, row);
+        self.unit_filed(table, &row, field, mint)
+    }
+
+    /// docs/spec/storage/ids.md, First
+    #[must_use]
+    pub(crate) fn unit_in(
+        &self,
+        table: &str,
+        row: &Rowed<'_>,
+        field: Option<&str>,
+        mint: bool,
+    ) -> Option<UnitKey> {
+        self.unit_filed(table, &row.filed, field, mint)
+    }
+
+    fn unit_filed(
+        &self,
+        table: &str,
+        row: &str,
+        field: Option<&str>,
+        mint: bool,
+    ) -> Option<UnitKey> {
         let table = self.ordinal(Kind::Table, table, mint)?;
         let field = match field {
             Some(field) => Some(self.ordinal(Kind::Field, field, mint)?),
@@ -213,7 +251,7 @@ impl Facts<'_, '_> {
         };
         Some(UnitKey {
             table,
-            row: row_key(&row),
+            row: row_key(row),
             field,
         })
     }
@@ -230,6 +268,21 @@ impl Facts<'_, '_> {
         }
     }
 
+    /// docs/spec/storage/ids.md, First
+    #[must_use]
+    pub(crate) fn rowed<'r>(&self, table: &str, row: &'r str) -> Rowed<'r> {
+        self.held(self.txn.rowed(table, row))
+            .unwrap_or_else(|| Rowed::unread(row))
+    }
+
+    pub(super) fn located<'r>(row: &'r str, locus: Option<&crate::Locus<'_>>) -> Cow<'r, str> {
+        match locus {
+            Some(crate::Locus::Hosted(hosted)) => Cow::Owned(hosted.clone()),
+            Some(crate::Locus::Minted { id, .. }) => Cow::Owned(id.clone().into_owned()),
+            Some(crate::Locus::Unbound(_)) | None => Cow::Borrowed(row),
+        }
+    }
+
     #[must_use]
     pub fn cell(
         &self,
@@ -238,7 +291,30 @@ impl Facts<'_, '_> {
         epoch: Option<Epoch>,
         mint: bool,
     ) -> Option<CellKey> {
-        let unit = self.unit(table, row, own.then_some(field), mint)?;
+        let row = self.filed(table, row);
+        self.cell_filed((table, &row, field), own, epoch, mint)
+    }
+
+    /// docs/spec/storage/ids.md, First
+    #[must_use]
+    pub(crate) fn cell_in(
+        &self,
+        (table, row, field): (&str, &Rowed<'_>, &str),
+        own: bool,
+        epoch: Option<Epoch>,
+        mint: bool,
+    ) -> Option<CellKey> {
+        self.cell_filed((table, &row.filed, field), own, epoch, mint)
+    }
+
+    fn cell_filed(
+        &self,
+        (table, row, field): (&str, &str, &str),
+        own: bool,
+        epoch: Option<Epoch>,
+        mint: bool,
+    ) -> Option<CellKey> {
+        let unit = self.unit_filed(table, row, own.then_some(field), mint)?;
         let field = match (own, unit.field) {
             (true, Some(field)) => field,
             _ => self.ordinal(Kind::Field, field, mint)?,
@@ -285,21 +361,24 @@ impl Facts<'_, '_> {
         let Some(id) = value::RowId::decode(row) else {
             return Cow::Borrowed(row);
         };
-        match self.held(self.txn.id_resolve(table, id)) {
-            Some(crate::Locus::Hosted(hosted)) => Cow::Owned(hosted),
-            Some(crate::Locus::Minted { id, .. }) => Cow::Owned(id.into_owned()),
-            Some(crate::Locus::Unbound(_)) | None => Cow::Borrowed(row),
-        }
+        let locus = self.held(self.txn.id_resolve(table, id));
+        Self::located(row, locus.as_ref())
     }
 
     /// docs/spec/sync/peers.yaml, Ranked; docs/spec/storage/ids.md, First
     #[must_use]
     pub fn landing(&self, table: &str, row: &str, unit: &str) -> Option<Vec<u8>> {
-        let key = (
-            table.to_owned(),
-            self.document(table, row).into_owned(),
-            unit.to_owned(),
-        );
+        self.landing_of(table, self.document(table, row).into_owned(), unit)
+    }
+
+    /// docs/spec/sync/peers.yaml, Ranked; docs/spec/storage/ids.md, First
+    #[must_use]
+    pub(crate) fn landing_in(&self, table: &str, row: &Rowed<'_>, unit: &str) -> Option<Vec<u8>> {
+        self.landing_of(table, row.document.clone().into_owned(), unit)
+    }
+
+    fn landing_of(&self, table: &str, document: String, unit: &str) -> Option<Vec<u8>> {
+        let key = (table.to_owned(), document, unit.to_owned());
         if let Some(held) = self.landings.borrow().get(&key) {
             return held.clone();
         }
@@ -311,20 +390,28 @@ impl Facts<'_, '_> {
 
     /// docs/spec/sync/peers.yaml, Ranked; docs/spec/storage/ids.md, First
     pub fn land(&self, (table, row, unit): (&str, &str, &str), entry: Vec<u8>) {
-        let row = self.document(table, row);
+        self.land_of((table, &self.document(table, row), unit), entry);
+    }
+
+    /// docs/spec/sync/peers.yaml, Ranked; docs/spec/storage/ids.md, First
+    pub(crate) fn land_in(&self, (table, row, unit): (&str, &Rowed<'_>, &str), entry: Vec<u8>) {
+        self.land_of((table, &row.document, unit), entry);
+    }
+
+    fn land_of(&self, (table, row, unit): (&str, &str, &str), entry: Vec<u8>) {
         let done = self
             .txn
-            .origin_unit_write((table, &row, unit), entry.clone());
+            .origin_unit_write((table, row, unit), entry.clone());
         self.held(done);
         let identity = self.txn.identity_key.read();
         let done = self
             .txn
             .driver
-            .keys(&mut |keys| keys.room_rowed(&identity, self.room, (table, &row), true));
+            .keys(&mut |keys| keys.room_rowed(&identity, self.room, (table, row), true));
         drop(identity);
         self.held(done);
         self.landings.borrow_mut().insert(
-            (table.to_owned(), row.into_owned(), unit.to_owned()),
+            (table.to_owned(), row.to_owned(), unit.to_owned()),
             Some(entry),
         );
     }

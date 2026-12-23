@@ -644,9 +644,11 @@ impl Order<'_, '_> {
         if !tables.contains_key(table) {
             return false;
         }
+        // docs/spec/storage/ids.md, First
+        let row = self.facts.rowed(table, row);
         self.facts
-            .unit(table, row, None, false)
+            .unit_in(table, &row, None, false)
             .is_some_and(|unit| self.room.row_cells(unit.table, &unit.row).next().is_some())
-            || self.facts.landed(table, row, "").is_some()
+            || self.facts.landed_in(table, &row, "").is_some()
     }
 }

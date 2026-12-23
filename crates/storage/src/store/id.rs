@@ -558,6 +558,29 @@ impl Txn<'_> {
         Ok(Some(local))
     }
 
+    /// docs/spec/storage/ids.md, First
+    pub(super) fn rowed<'r>(
+        &self,
+        table: &str,
+        row: &'r str,
+    ) -> Result<super::order::Rowed<'r>, StorageError> {
+        let Some(id) = value::RowId::decode(row) else {
+            return Ok(super::order::Rowed::unread(row));
+        };
+        let hosted = matches!(id, value::RowId::Hosted { .. });
+        let locus = self.id_resolve(table, id)?;
+        let document = super::order::Facts::located(row, Some(&locus));
+        let filed = match locus {
+            _ if !hosted => std::borrow::Cow::Borrowed(row),
+            Locus::Minted { id, .. } => std::borrow::Cow::Owned(id.into_owned()),
+            Locus::Hosted(_) | Locus::Unbound(_) => match self.lineage_read(table, row)? {
+                Some(minted) => std::borrow::Cow::Owned(minted),
+                None => std::borrow::Cow::Borrowed(row),
+            },
+        };
+        Ok(super::order::Rowed { filed, document })
+    }
+
     pub(super) fn id_hosted(
         &self,
         table: &str,

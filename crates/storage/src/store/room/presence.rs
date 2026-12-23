@@ -5,7 +5,9 @@ use std::collections::BTreeSet;
 use sequence::room::{Author, Marks, Rank, Reference};
 
 use crate::error::StorageError;
-use crate::room::{CellKey, Epoch, Facts, Motion, Order, Room, Snapshots, UnitKey, UnitLanded};
+use crate::room::{
+    CellKey, Epoch, Facts, Motion, Order, Room, Rowed, Snapshots, UnitKey, UnitLanded,
+};
 
 /// docs/spec/sync/peers.yaml, Departed
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -41,8 +43,17 @@ impl Facts<'_, '_> {
     /// docs/spec/sync/peers.yaml, Ranked
     #[must_use]
     pub fn landed(&self, table: &str, row: &str, unit: &str) -> Option<UnitLanded> {
-        let entry = self.landing(table, row, unit)?;
-        match UnitLanded::decode(&entry) {
+        self.unit_landed(&self.landing(table, row, unit)?)
+    }
+
+    /// docs/spec/sync/peers.yaml, Ranked; docs/spec/storage/ids.md, First
+    #[must_use]
+    pub(crate) fn landed_in(&self, table: &str, row: &Rowed<'_>, unit: &str) -> Option<UnitLanded> {
+        self.unit_landed(&self.landing_in(table, row, unit)?)
+    }
+
+    fn unit_landed(&self, entry: &[u8]) -> Option<UnitLanded> {
+        match UnitLanded::decode(entry) {
             Ok(landed) => Some(landed),
             Err(refusal) => {
                 self.fail(StorageError::unread("a kept room landing", &refusal));
@@ -55,6 +66,12 @@ impl Facts<'_, '_> {
     #[must_use]
     pub fn epoch(&self, table: &str, row: &str) -> Option<Epoch> {
         self.landed(table, row, "")?.epoch
+    }
+
+    /// docs/spec/sync/peers.yaml, Departed; docs/spec/storage/ids.md, First
+    #[must_use]
+    pub(crate) fn epoch_in(&self, table: &str, row: &Rowed<'_>) -> Option<Epoch> {
+        self.landed_in(table, row, "")?.epoch
     }
 }
 

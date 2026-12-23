@@ -34,4 +34,4 @@ pub use self::records::{
 pub use self::render::{
     Change, Framed, Placed, Render, Rendered, RowState, Shown, Tables, projected,
 };
-pub use crate::store::order::{Event, Facts, Order};
+pub use crate::store::order::{Event, Facts, Order, Rowed};

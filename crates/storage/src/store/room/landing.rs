@@ -5,7 +5,7 @@ use std::collections::BTreeSet;
 use sequence::room::{Marks, Reference};
 use value::Value;
 
-use crate::room::{CellKey, Epoch, Motion, Order};
+use crate::room::{CellKey, Epoch, Motion, Order, Rowed};
 use crate::types::{Paired, RemoteIdMap};
 
 /// docs/spec/sync/peers.yaml, Ranked
@@ -25,9 +25,16 @@ impl Order<'_, '_> {
                 .iter()
                 .find(|(unit, ..)| unit.is_empty())
                 .and_then(|(.., epoch)| *epoch);
+            let rowed = self.facts.rowed(table, row);
             for (unit, marks, cells, epoch) in *units {
                 let epoch = plain.or(*epoch);
-                paired.extend(self.landing((table, row, unit), cells, marks.clone(), epoch));
+                paired.extend(self.landing(
+                    (table, row, unit),
+                    &rowed,
+                    cells,
+                    marks.clone(),
+                    epoch,
+                ));
             }
         }
         self.filed(&paired)
@@ -49,7 +56,14 @@ impl Order<'_, '_> {
                 .landed(&table, &row, "")
                 .is_some_and(|kept| kept.ts.is_some())
             {
-                paired.extend(self.landing((&table, &row, ""), &[], Marks::default(), None));
+                let rowed = self.facts.rowed(&table, &row);
+                paired.extend(self.landing(
+                    (&table, &row, ""),
+                    &rowed,
+                    &[],
+                    Marks::default(),
+                    None,
+                ));
             }
             self.facts.source(&reference.digest, (&table, &row), false);
         }
@@ -65,11 +79,12 @@ impl Order<'_, '_> {
     fn landing(
         &mut self,
         (table, row, unit): (&str, &str, &str),
+        rowed: &Rowed<'_>,
         cells: &[(String, Option<Reference>)],
         marks: Marks,
         epoch: Option<Epoch>,
     ) -> Vec<RemoteIdMap> {
-        let kept = self.facts.landed(table, row, unit);
+        let kept = self.facts.landed_in(table, rowed, unit);
         let (ts, marks, cells, epoch) = match &kept {
             Some(kept) if kept.ts.is_some() => (
                 kept.ts,
@@ -89,7 +104,7 @@ impl Order<'_, '_> {
                 let source = source.map(|reference| {
                     let op = self
                         .facts
-                        .cell((table, row, name), own, epoch, false)
+                        .cell_in((table, rowed, name), own, epoch, false)
                         .map_or_default(|cell| self.room.op(&reference, &cell));
                     (reference, op)
                 });
@@ -127,9 +142,9 @@ impl Order<'_, '_> {
             epoch,
         };
         if kept.as_ref() != Some(&landing) {
-            self.facts.land((table, row, unit), landing.encode());
+            self.facts.land_in((table, rowed, unit), landing.encode());
         }
-        self.landed((table, row, unit), &landing);
+        self.landed((table, rowed, unit), &landing);
         landing
             .minted
             .iter()
@@ -142,7 +157,7 @@ impl Order<'_, '_> {
     }
 
     /// docs/spec/sync/peers.yaml, Departed
-    fn landed(&mut self, (table, row, unit): (&str, &str, &str), landing: &UnitLanded) {
+    fn landed(&mut self, (table, row, unit): (&str, &Rowed<'_>, &str), landing: &UnitLanded) {
         let UnitLanded {
             marks,
             cells,
@@ -151,18 +166,18 @@ impl Order<'_, '_> {
         } = landing;
         let own = !unit.is_empty();
         let epoch = if own {
-            self.facts.epoch(table, row)
+            self.facts.epoch_in(table, row)
         } else {
             *epoch
         };
-        let Some(number) = self.facts.unit(table, row, own.then_some(unit), true) else {
+        let Some(number) = self.facts.unit_in(table, row, own.then_some(unit), true) else {
             return;
         };
         let landed: Vec<(CellKey, Option<(Reference, u32)>)> = cells
             .iter()
             .filter_map(|(name, source)| {
                 Some((
-                    self.facts.cell((table, row, name), own, epoch, true)?,
+                    self.facts.cell_in((table, row, name), own, epoch, true)?,
                     *source,
                 ))
             })
