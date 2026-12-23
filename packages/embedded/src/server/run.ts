@@ -216,6 +216,7 @@ export class Run {
   /** {@link Seated} */
   async answer(): Promise<Omit<Joined, "value" | "unmetered" | "refused">> {
     await this.#settled();
+    this.#refuse();
     await this.#collect();
     await this.capture.seat();
     await this.capture.flush();
@@ -273,7 +274,7 @@ export class Run {
   }
 
   /** {@link Serial} */
-  #fail(error: Error): Error {
+  #fail(error: unknown): unknown {
     if (this.opened.state.kind === "open") this.opened.state = { kind: "failed", error };
     return this.opened.state.error;
   }
@@ -354,11 +355,23 @@ export class Run {
 
   /** {@link Seated} */
   async #seat(): Promise<void> {
-    const views =
-      (await this.source?.seat(async (table, rowId) => await this.capture.base(table, rowId))) ??
-      [];
-    await this.capture.seat(views);
-    await this.capture.flush();
+    try {
+      const views =
+        (await this.source?.seat(async (table, rowId) => await this.capture.base(table, rowId))) ??
+        [];
+      await this.capture.seat(views);
+      await this.capture.flush();
+    } catch (error) {
+      throw this.#fail(error);
+    }
+  }
+
+  /** {@link Seated}, {@link Serial} */
+  #start<T>(begin: () => Promise<T>): Promise<T> {
+    return this.capture.turn.queue(async () => {
+      this.#refuse();
+      return await begin();
+    });
   }
 
   #hold(counters: Counters): void {
@@ -371,7 +384,7 @@ export class Run {
 
   /** {@link Forged}, {@link Uncharged} */
   #embedded<T>(reference: unknown, call: () => Promise<T>, stale = false): Promise<T> {
-    return this.capture.turn.queue(async () => {
+    return this.#start(async () => {
       if (!stale) await this.#guard(reference);
       return await call().catch((error: unknown) => {
         throw vouched(error);
@@ -413,7 +426,7 @@ export class Run {
           return this.#embedded(reference, () => ctx.runQuery(reference, args, options), stale);
         const application = applicationName(reference) !== undefined;
         const reads = application && !stale;
-        return this.capture.turn.queue(async () => {
+        return this.#start(async () => {
           if (reads) await this.#seat();
           if (reads) this.#joined = true;
           if (!stale)
@@ -491,7 +504,6 @@ export class Run {
           `ctx.runMutation(${getFunctionName(reference)}) was called after the mutation's handler returned and its nested calls settled.`,
         ),
       );
-    if (this.opened.state.kind === "failed") return Promise.reject(this.opened.state.error);
     const entropy = application === undefined ? undefined : this.#evaluation?.stream.word();
     try {
       ensureReplicated(this.installation.manifest, reference, "mutation");
@@ -499,9 +511,7 @@ export class Run {
       return Promise.reject(error);
     }
     this.#joined = true;
-    return this.capture.turn.queue(
-      async () => await this.#call(reference, args, handed, entropy, key),
-    );
+    return this.#start(async () => await this.#call(reference, args, handed, entropy, key));
   }
 
   /** {@link Framed} */

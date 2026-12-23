@@ -25,8 +25,10 @@ Seated:
     seed and the files and revision checkpoints its frame made (Framed), the deployment never
     holding a write it denied; its answer names the rows, schedules, upload URLs and checkpoints it
     and its own calls wrote. An argument or answer past a function's bytes refuses the record
-    `EMBEDDED_INADMISSIBLE` `limitExceeded`, as Convex refuses it.
-  from: [Staged, principles.Convex, principles.Cost]
+    `EMBEDDED_INADMISSIBLE` `limitExceeded`, as Convex refuses it. A run whose transaction refuses
+    to seat a value it wrote starts no later nested call and answers nothing: each fails as the seat
+    did.
+  from: [Staged, principles.Convex, principles.Cost, principles.NoLoss]
 
 Framed:
   rule: >-

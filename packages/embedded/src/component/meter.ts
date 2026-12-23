@@ -70,7 +70,7 @@ export interface Bodied extends Counted {
 /** {@link System} */
 export interface Opened {
   count: number;
-  state: { kind: "open" } | { kind: "failed"; error: Error };
+  state: { kind: "open" } | { kind: "failed"; error: unknown };
   /** {@link Guarded} */
   covered?: Set<string>;
 }
