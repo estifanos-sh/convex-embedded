@@ -668,49 +668,65 @@ const made = async (count: number, read: (n: number) => Promise<unknown>): Promi
   }
   return n;
 };
-type Ranges = { key: string; count: number };
-const ranges = { key: v.string(), count: v.number() };
+type Ranges = { key: string; count: number; row?: GenericId<"nests"> };
+const ranges = { key: v.string(), count: v.number(), row: v.optional(v.id("nests")) };
 const rangesMutation = makeFunctionReference<
   "mutation",
-  Ranges & { next?: "insert" | "call" },
+  Ranges & { next?: "insert" | "call" | "patch"; owner?: GenericId<"parents"> },
   number
 >("nests:ranged");
 const rangesQuery = makeFunctionReference<"query", Ranges, number>("nests:rangedQuery");
 
 /**
- * The nested calls of `handed`: `count` index ranges read, and how many were; the
- * mutation's `next` then inserts a row with a text or makes a nested call that reads nothing, and
- * plain Convex counts no range for either.
+ * The nested calls of `handed`: `row` read by its id, then `count` index ranges, and how many of
+ * those were; the mutation's `next` then patches the row's text, inserts a row with a text, which
+ * names `owner`, or makes a nested call that reads nothing, and plain Convex counts no range for
+ * any of them.
  */
 export const ranged = replicated.internalMutation({
-  args: { ...ranges, next: v.optional(v.union(v.literal("insert"), v.literal("call"))) },
-  handler: async (ctx, { key, count, next }): Promise<number> => {
+  args: {
+    ...ranges,
+    next: v.optional(v.union(v.literal("insert"), v.literal("call"), v.literal("patch"))),
+    owner: v.optional(v.id("parents")),
+  },
+  handler: async (ctx, { key, count, row, next, owner }): Promise<number> => {
+    if (row !== undefined && next !== "patch") await ctx.db.get(row);
     const answered = await made(count, (n) =>
       ctx.db
         .query("nests")
         .withIndex("by_run", (q) => q.eq("run", key).eq("n", n))
         .first(),
     );
-    if (next === "insert") await ctx.db.insert("nests", { run: "handed", n: count, body: "a" });
+    if (next === "insert")
+      await ctx.db.insert("nests", {
+        run: "handed",
+        n: count,
+        body: "a",
+        ...(owner === undefined ? {} : { owner }),
+      });
+    if (next === "patch" && row !== undefined) await ctx.db.patch(row, { body: `${count}` });
     if (next === "call") await ctx.runMutation(rangesMutation, { key, count: 0 });
     return answered;
   },
 });
 export const rangedQuery = replicated.query({
   args: ranges,
-  handler: async (ctx, { key, count }) =>
-    await made(count, (n) =>
+  handler: async (ctx, { key, count, row }) => {
+    if (row !== undefined) await ctx.db.get(row);
+    return await made(count, (n) =>
       ctx.db
         .query("nests")
         .withIndex("by_run", (q) => q.eq("run", key).eq("n", n))
         .first(),
-    ),
+    );
+  },
 });
 
 /**
  * `before` index ranges read, then a nested call handed 20 that asks for `count`, the first
  * `before` of them those its caller read where `again`; a row says how many it made, or -1 where it
- * was refused.
+ * was refused. `kept` first gives the call the row its caller read by its id or patched to the text
+ * it holds, or one a nested call before it inserted a row naming.
  */
 export const handed = replicated.mutation({
   args: {
@@ -719,19 +735,48 @@ export const handed = replicated.mutation({
     before: v.number(),
     again: v.boolean(),
     count: v.number(),
-    next: v.optional(v.union(v.literal("insert"), v.literal("call"))),
+    next: v.optional(v.union(v.literal("insert"), v.literal("call"), v.literal("patch"))),
+    kept: v.optional(v.union(v.literal("read"), v.literal("patched"), v.literal("named"))),
   },
-  handler: async (ctx, { n, query, before, again, count, next }) => {
+  handler: async (ctx, { n, query, before, again, count, next, kept }) => {
     for (let at = 0; at < before; at++)
       await ctx.db
         .query("nests")
         .withIndex("by_run", (q) => q.eq("run", "caller").eq("n", at))
         .first();
-    const args = { key: again ? "caller" : "called", count };
+    const held =
+      kept === undefined
+        ? null
+        : await ctx.db
+            .query("nests")
+            .withIndex("by_run", (q) => q.eq("run", "kept"))
+            .first();
+    const owner =
+      kept === "named"
+        ? await ctx.db
+            .query("parents")
+            .withIndex("by_run", (q) => q.eq("run", "handed"))
+            .first()
+        : null;
+    if (held !== null && kept === "read") await ctx.db.get(held._id);
+    if (held !== null && kept === "patched") await ctx.db.patch(held._id, { body: held.body });
+    const args = {
+      key: again ? "caller" : "called",
+      count,
+      ...(held === null || kept === "named" ? {} : { row: held._id }),
+    };
     const options = { transactionLimits: { databaseQueries: 20 } };
     const call = query
       ? ctx.runQuery(rangesQuery, args, options)
-      : ctx.runMutation(rangesMutation, next === undefined ? args : { ...args, next }, options);
+      : ctx.runMutation(
+          rangesMutation,
+          {
+            ...args,
+            ...(next === undefined ? {} : { next }),
+            ...(owner === null ? {} : { owner: owner._id }),
+          },
+          options,
+        );
     const ranges = await call.catch(() => -1);
     await ctx.db.insert("parents", { run: "handed", n, status: `${ranges}` });
     return ranges;

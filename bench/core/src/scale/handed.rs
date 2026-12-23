@@ -21,6 +21,17 @@ use crate::scale::scratch;
 /// many ranges a local plain Convex backend (`convex-local-backend`
 /// `precompiled-2026-12-21`) let it make and answer.
 type Case = (bool, u32, bool, u32, Option<&'static str>, u32);
+/// A call given a row besides: how it came by it, whether it is a query, the ranges it asks for,
+/// what it then does, and how many ranges plain Convex let it make and answer.
+type Kept = (&'static str, bool, u32, Option<&'static str>, u32);
+const KEPT: [Kept; 6] = [
+    ("read", false, 20, Some("patch"), 20),
+    ("patched", false, 20, None, 20),
+    ("patched", false, 21, None, 20),
+    ("patched", true, 20, None, 20),
+    ("patched", false, 20, Some("patch"), 20),
+    ("named", false, 20, Some("insert"), 20),
+];
 const CASES: [Case; 15] = [
     (false, 0, false, 20, None, 20),
     (false, 0, false, 21, None, 20),
@@ -53,6 +64,14 @@ fn handed(pack: &str, program: &str, dir: &Path) -> Result<Vec<(String, String)>
     let mut socket = Socket::open(program)?;
     let ran = (|| -> Result<Vec<(String, String)>, String> {
         held(&mut driven, &mut socket)?;
+        let seed = object(&[
+            ("run", Value::String("kept".to_owned())),
+            ("from", Value::Float64(0.0)),
+            ("count", Value::Float64(1.0)),
+            ("body", Value::String("a".to_owned())),
+        ]);
+        driven.call(CallKind::Mutation, "nests:seed", &seed)?;
+        socket.answer(&mut driven)?;
         driven.drive(vec![CoreInput::Network { online: false }])?;
         socket.answer(&mut driven)?;
         let mut made = Vec::new();
@@ -71,10 +90,28 @@ fn handed(pack: &str, program: &str, dir: &Path) -> Result<Vec<(String, String)>
                 _ => return Err(format!("nests:handed {n} did not run offline")),
             }
         }
+        for (n, (kept, query, count, next, _)) in (100_u32..).zip(KEPT) {
+            let number = |n: u32| Value::Float64(f64::from(n));
+            let mut args = vec![
+                ("n", number(n)),
+                ("query", Value::Boolean(query)),
+                ("before", number(0)),
+                ("again", Value::Boolean(false)),
+                ("count", number(count)),
+                ("kept", Value::String(kept.to_owned())),
+            ];
+            args.extend(next.map(|next| ("next", Value::String(next.to_owned()))));
+            match driven.call(CallKind::Mutation, "nests:handed", &object(&args))? {
+                Some(Value::Float64(ranges)) => made.push(ranges.to_string()),
+                _ => return Err(format!("nests:handed {n} did not run offline")),
+            }
+        }
         driven.drive(vec![CoreInput::Network { online: true }])?;
         socket.answer(&mut driven)?;
         let rows = socket.rows("parents")?;
         (0_u32..)
+            .take(CASES.len())
+            .chain((100_u32..).take(KEPT.len()))
             .zip(made)
             .map(|(n, device)| {
                 rows.iter()
@@ -111,7 +148,7 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    let mut apart = [[0_u64; 2]; 3];
+    let mut apart = [[0_u64; 2]; 4];
     for ((query, before, again, count, next, plain), (device, deployment)) in
         CASES.into_iter().zip(&made)
     {
@@ -130,10 +167,23 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
             *apart += u64::from(*made != plain.to_string());
         }
     }
+    for ((kept, query, count, next, plain), (device, deployment)) in
+        KEPT.into_iter().zip(&made[CASES.len()..])
+    {
+        println!(
+            "handed: a {} asks {count}, given a row {kept} before{}: plain Convex {plain}, the device {device}, the deployment {deployment}",
+            if query { "query" } else { "mutation" },
+            next.map_or_else(String::new, |next| format!(", then an act: {next}")),
+        );
+        for (apart, made) in apart[3].iter_mut().zip([device, deployment]) {
+            *apart += u64::from(*made != plain.to_string());
+        }
+    }
     for (calls, apart) in [
         "handed: nested calls handed 20 index ranges",
         "handed: nested calls handed 20 index ranges, which then insert a text,",
         "handed: nested calls handed 20 index ranges, which then make a nested call,",
+        "handed: nested calls handed 20 index ranges and a row,",
     ]
     .into_iter()
     .zip(apart)
