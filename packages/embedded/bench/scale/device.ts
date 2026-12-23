@@ -144,7 +144,7 @@ class Device {
       this.spans.set(span.name, total);
     });
     if (this.tokens !== undefined) {
-      const url = this.url;
+      const url = plug.url;
       client.setAuth(async ({ forceRefreshToken }) => {
         if (forceRefreshToken) {
           this.fetched += 1;
