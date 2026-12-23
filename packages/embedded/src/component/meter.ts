@@ -597,8 +597,22 @@ export class Meter {
     Meter.held(await this.ctx.meta.getTransactionMetrics(), reserve);
   }
 
-  static held(this: void, metrics: TransactionMetrics, reserve: Partial<Usage>): void {
-    const message = Meter.short(metrics, reserve);
+  /** {@link Guarded} */
+  static admit(this: void, metrics: TransactionMetrics, reserve: Partial<Usage>): void {
+    Meter.held(
+      metrics,
+      reserve,
+      Limit.METRICS.filter((metric) => (reserve[metric] ?? 0) > 0),
+    );
+  }
+
+  static held(
+    this: void,
+    metrics: TransactionMetrics,
+    reserve: Partial<Usage>,
+    over: readonly Metric[] = Limit.METRICS,
+  ): void {
+    const message = Meter.short(metrics, reserve, over);
     if (message === undefined) return;
     throw inadmissible("limitExceeded", message);
   }
@@ -608,9 +622,14 @@ export class Meter {
     return Meter.short(await this.ctx.meta.getTransactionMetrics(), reserve);
   }
 
-  static short(this: void, metrics: TransactionMetrics, reserve: Partial<Usage>) {
+  static short(
+    this: void,
+    metrics: TransactionMetrics,
+    reserve: Partial<Usage>,
+    over: readonly Metric[] = Limit.METRICS,
+  ) {
     const left = Meter.#left(metrics, reserve);
-    const short = Limit.METRICS.find((metric) => left[metric] < 0);
+    const short = over.find((metric) => left[metric] < 0);
     if (short === undefined) return undefined;
     const { used, remaining } = metrics[short];
     return Limit.text(short, used + remaining);

@@ -334,7 +334,7 @@ export class Run {
     const spent = Meter.spent(metrics, this.#standing);
     const load =
       (await Loaded.decode(this.ctx)?.held(called)) ?? this.installation.loads.of(called);
-    Meter.held(spent, Meter.plus(load, this.#owing()));
+    Meter.admit(spent, Meter.plus(load, this.#owing()));
     this.opened.covered?.add(Meter.module(called));
     return metrics;
   }
