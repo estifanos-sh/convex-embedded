@@ -8,7 +8,7 @@
 //! her vaults to the other (`raw:rehouse`), by her call or one nested in it, while Bob holds the
 //! first vault alone (docs/spec/sync/peers.yaml, Projected).
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::ExitCode;
 
 use binding::CallKind;
@@ -16,6 +16,7 @@ use value::Value;
 
 use super::audiences::{joined as invited, opened, vaults};
 use super::{Driven, Peer, World, object};
+use crate::scale::scratch;
 
 const RUN: &str = "repointed";
 /// The parent the plain write files the child under.
@@ -410,13 +411,7 @@ pub(in super::super) fn run(args: &[String]) -> ExitCode {
         eprintln!("usage: bench-core scale repointed <pack> <socket> [dir]");
         return ExitCode::FAILURE;
     };
-    let dir = args
-        .get(2)
-        .map_or_else(
-            || std::env::temp_dir().join("device-harness"),
-            PathBuf::from,
-        )
-        .join(format!("repointed-{}", std::process::id()));
+    let dir = scratch(args.get(2), "repointed");
     let measured = std::fs::create_dir_all(dir.parent().unwrap_or(&dir))
         .and_then(|()| std::fs::create_dir(&dir))
         .map_err(|error| format!("{}: {error}", dir.display()))

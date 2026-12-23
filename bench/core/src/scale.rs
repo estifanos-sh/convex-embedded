@@ -85,6 +85,7 @@ mod tick;
 mod watched;
 mod withheld;
 
+use std::path::PathBuf;
 use std::process::ExitCode;
 
 use bench_driver::scale::driver;
@@ -183,6 +184,15 @@ fn rejoins() -> ExitCode {
     } else {
         ExitCode::FAILURE
     }
+}
+
+/// A run's own directory under the one its caller names, else the harness's.
+fn scratch(dir: Option<&String>, name: &str) -> PathBuf {
+    dir.map_or_else(
+        || std::env::temp_dir().join("device-harness"),
+        PathBuf::from,
+    )
+    .join(format!("{name}-{}", std::process::id()))
 }
 
 pub(crate) fn run(args: &[String]) -> ExitCode {

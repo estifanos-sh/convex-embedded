@@ -7,13 +7,14 @@
 //! row and the deployment's are held to each other (docs/spec/principles.yaml, Convex;
 //! docs/spec/errors/names.yaml, Convex, Embedded).
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::ExitCode;
 
 use binding::{CallKind, CoreInput};
 use value::Value;
 
 use super::{World, object};
+use crate::scale::scratch;
 
 const RUN: &str = "mistaken";
 
@@ -114,13 +115,7 @@ pub(in super::super) fn run(args: &[String]) -> ExitCode {
         eprintln!("usage: bench-core scale mistaken <pack> <socket> [dir]");
         return ExitCode::FAILURE;
     };
-    let dir = args
-        .get(2)
-        .map_or_else(
-            || std::env::temp_dir().join("device-harness"),
-            PathBuf::from,
-        )
-        .join(format!("mistaken-{}", std::process::id()));
+    let dir = scratch(args.get(2), "mistaken");
     let measured = std::fs::create_dir_all(dir.parent().unwrap_or(&dir))
         .and_then(|()| std::fs::create_dir(&dir))
         .map_err(|error| format!("{}: {error}", dir.display()))

@@ -4,7 +4,7 @@
 //! invite and seals a memo at once: his device holds no Key of the vault until his `Invited` is
 //! ordered and wrapped to him, so it refuses the write and draws no record.
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::ExitCode;
 
 use bench_trace::gate;
@@ -13,6 +13,7 @@ use value::Value;
 
 use super::ordered::{apart, booted, opened};
 use super::{URL, object};
+use crate::scale::scratch;
 
 const ITEM: &str = "core unseated record";
 const RUN: &str = "reached";
@@ -60,7 +61,7 @@ fn unseated(pack: &str, program: &str, dir: &Path) -> Result<Option<String>, Str
             CallKind::Mutation,
             "vaults:memo",
             &object(&[
-                ("vault", vault.local.clone()),
+                ("vault", vault.local),
                 ("n", Value::Float64(1.0)),
                 ("text", Value::String("bob's".to_owned())),
             ]),
@@ -75,13 +76,7 @@ pub(in super::super) fn run(args: &[String]) -> ExitCode {
         eprintln!("usage: bench-core scale reached <bench pack> <socket> [dir]");
         return ExitCode::FAILURE;
     };
-    let dir = args
-        .get(2)
-        .map_or_else(
-            || std::env::temp_dir().join("device-harness"),
-            PathBuf::from,
-        )
-        .join(format!("reached-{}", std::process::id()));
+    let dir = scratch(args.get(2), "reached");
     let (at, bound, unseated) = match apart(&dir, "unseated", |dir| unseated(pack, program, dir)) {
         Ok(Some(refused)) => (
             0,

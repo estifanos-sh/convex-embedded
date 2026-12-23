@@ -48,7 +48,7 @@
 //! (principles.yaml, Cost).
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::ExitCode;
 
 use binding::{CallKind, CallRequest, CoreAnswer, CoreInput};
@@ -57,6 +57,7 @@ use value::Value;
 use super::super::queried::modified;
 use super::followed::{alone, seeded};
 use super::{Driven, Peer, World, object, request, token};
+use crate::scale::scratch;
 
 const SEEDED: usize = 1_000;
 const FILL: usize = 250;
@@ -2091,13 +2092,7 @@ pub(in crate::scale) fn run(args: &[String]) -> ExitCode {
         eprintln!("usage: bench-core scale grown <notes pack> <bench pack> <socket.mjs> [dir]");
         return ExitCode::FAILURE;
     };
-    let dir = args
-        .get(3)
-        .map_or_else(
-            || std::env::temp_dir().join("device-harness"),
-            PathBuf::from,
-        )
-        .join(format!("grown-{}", std::process::id()));
+    let dir = scratch(args.get(3), "grown");
     let settled = report("grown", notes, program, &dir, None, Writes::Settled);
     let continuous = report(
         "grown continuous",

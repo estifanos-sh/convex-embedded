@@ -10,7 +10,7 @@
 //! its kept log until reach returns and the read answers, and nothing where a peer carries the
 //! `Remove` (docs/spec/sync/sealer.yaml, Needed).
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::ExitCode;
 
 use bench_trace::gate;
@@ -19,6 +19,7 @@ use value::Value;
 
 use super::ordered::{booted, member, opened};
 use super::{Driven, Peer, World, object, request};
+use crate::scale::scratch;
 
 const ITEM: &str = "core stale room";
 const RUN: &str = "stale";
@@ -243,13 +244,7 @@ pub(in super::super) fn run(args: &[String]) -> ExitCode {
         eprintln!("usage: bench-core scale stale <bench pack> <socket> [dir]");
         return ExitCode::FAILURE;
     };
-    let dir = args
-        .get(2)
-        .map_or_else(
-            || std::env::temp_dir().join("device-harness"),
-            PathBuf::from,
-        )
-        .join(format!("stale-{}", std::process::id()));
+    let dir = scratch(args.get(2), "stale");
     let mut held = true;
     let mut row = |name: &str, unit: &str, at: u64, wanted: u64, seen: &str| {
         held &= at == wanted;

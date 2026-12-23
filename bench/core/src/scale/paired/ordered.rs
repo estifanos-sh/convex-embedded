@@ -9,7 +9,7 @@
 //! once Alice removed him, while a file named after his record was answered goes out with no append
 //! ahead of it. A push sealing nothing reads no sender record to decide its order.
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::ExitCode;
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -18,6 +18,7 @@ use binding::{CallKind, CoreInput};
 use value::Value;
 
 use super::{Driven, Peer, URL, World, object, request};
+use crate::scale::scratch;
 
 const ITEM: &str = "core ordered record";
 /// Alice's watch of the vault's memberships.
@@ -472,13 +473,7 @@ pub(in super::super) fn run(args: &[String]) -> ExitCode {
         return ExitCode::FAILURE;
     };
     storage::PHASES.get_or_init(|| (entered, left));
-    let dir = args
-        .get(2)
-        .map_or_else(
-            || std::env::temp_dir().join("device-harness"),
-            PathBuf::from,
-        )
-        .join(format!("ordered-{}", std::process::id()));
+    let dir = scratch(args.get(2), "ordered");
     let scenarios: [(&str, &str, Scenario); 5] = [
         (
             "first",

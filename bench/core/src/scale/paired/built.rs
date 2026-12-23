@@ -9,13 +9,14 @@
 //! inserted into a table declaring a `v.record` keyed by `v.id`, the field left out.
 
 use std::collections::BTreeSet;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::ExitCode;
 
 use binding::CallKind;
 use value::{Object, Value};
 
 use super::{Driven, Peer, World, object};
+use crate::scale::scratch;
 
 const RUN: &str = "built";
 /// The rows paired with the first, one way round and the other by turns.
@@ -231,13 +232,7 @@ pub(in super::super) fn run(args: &[String]) -> ExitCode {
         eprintln!("usage: bench-core scale built <pack> <socket> [dir]");
         return ExitCode::FAILURE;
     };
-    let dir = args
-        .get(2)
-        .map_or_else(
-            || std::env::temp_dir().join("device-harness"),
-            PathBuf::from,
-        )
-        .join(format!("built-{}", std::process::id()));
+    let dir = scratch(args.get(2), "built");
     let measured = std::fs::create_dir_all(dir.parent().unwrap_or(&dir))
         .and_then(|()| std::fs::create_dir(&dir))
         .map_err(|error| format!("{}: {error}", dir.display()))

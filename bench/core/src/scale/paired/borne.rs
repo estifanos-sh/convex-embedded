@@ -9,7 +9,7 @@
 //! nested call made that threw, caught, holds back nothing.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::ExitCode;
 
 use bench_trace::gate;
@@ -17,6 +17,7 @@ use binding::{CallKind, CoreInput};
 use value::{Limits, Value};
 
 use super::{Driven, Peer, Socket, World, object, request};
+use crate::scale::scratch;
 
 fn opened(pack: &str, program: &str, dir: &Path) -> Result<World, String> {
     let mut world = World {
@@ -210,13 +211,7 @@ pub(in super::super) fn run(args: &[String]) -> ExitCode {
         eprintln!("usage: bench-core scale borne <pack> <socket> [dir]");
         return ExitCode::FAILURE;
     };
-    let dir = args
-        .get(2)
-        .map_or_else(
-            || std::env::temp_dir().join("device-harness"),
-            PathBuf::from,
-        )
-        .join(format!("borne-{}", std::process::id()));
+    let dir = scratch(args.get(2), "borne");
     let measured = std::fs::create_dir_all(dir.parent().unwrap_or(&dir))
         .and_then(|()| std::fs::create_dir(&dir))
         .map_err(|error| format!("{}: {error}", dir.display()))

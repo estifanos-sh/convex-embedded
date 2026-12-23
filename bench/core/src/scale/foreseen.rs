@@ -4,7 +4,7 @@
 //! deployment replays what the device accepted once it comes back: it refuses none of them, since
 //! the device's meter foresees all their push reads (docs/spec/runtime/dispatch.yaml, Foreseen).
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::ExitCode;
 
 use binding::{CallKind, CoreInput};
@@ -13,6 +13,7 @@ use value::{Object, Value};
 use super::answered::held;
 use super::device::Driven;
 use super::heavy::Socket;
+use crate::scale::scratch;
 
 /// The bytes of a row a record reads, and of the row its nested call writes.
 const PAD: u32 = 100_000;
@@ -128,13 +129,7 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
         eprintln!("usage: bench-core scale foreseen <pack> <socket> [dir]");
         return ExitCode::FAILURE;
     };
-    let dir = args
-        .get(2)
-        .map_or_else(
-            || std::env::temp_dir().join("device-harness"),
-            PathBuf::from,
-        )
-        .join(format!("foreseen-{}", std::process::id()));
+    let dir = scratch(args.get(2), "foreseen");
     let ran = std::fs::create_dir_all(dir.parent().unwrap_or(&dir))
         .and_then(|()| std::fs::create_dir(&dir))
         .map_err(|error| format!("{}: {error}", dir.display()))

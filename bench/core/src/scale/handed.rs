@@ -5,7 +5,7 @@
 //! What Embedded reads for a call, of a text it inserts or a nested call it makes, counts for none
 //! (docs/spec/runtime/meta.yaml, Nested).
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::ExitCode;
 
 use binding::{CallKind, CoreInput};
@@ -14,6 +14,7 @@ use value::{Object, Value};
 use super::answered::held;
 use super::device::Driven;
 use super::heavy::Socket;
+use crate::scale::scratch;
 
 /// What a call reads: whether it is a query, the ranges its caller read before, whether the call
 /// reads those again, the ranges it asks for, what it then does that reads none of its own, and how
@@ -94,13 +95,7 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
         eprintln!("usage: bench-core scale handed <pack> <socket> [dir]");
         return ExitCode::FAILURE;
     };
-    let dir = args
-        .get(2)
-        .map_or_else(
-            || std::env::temp_dir().join("device-harness"),
-            PathBuf::from,
-        )
-        .join(format!("handed-{}", std::process::id()));
+    let dir = scratch(args.get(2), "handed");
     let ran = std::fs::create_dir_all(dir.parent().unwrap_or(&dir))
         .and_then(|()| std::fs::create_dir(&dir))
         .map_err(|error| format!("{}: {error}", dir.display()))

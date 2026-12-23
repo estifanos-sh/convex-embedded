@@ -8,7 +8,7 @@
 //! membership moved by Alice offline to a vault he was removed from and deleted there, he sits in
 //! neither; and removed while two of Alice's devices hold the vault, he is removed once.
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::ExitCode;
 
 use bench_trace::gate;
@@ -17,6 +17,7 @@ use value::Value;
 
 use super::ordered::{Vault, apart, booted, member, opened};
 use super::{Driven, Peer, URL, World, object};
+use crate::scale::scratch;
 
 const ITEM: &str = "core reseated removal";
 const RUN: &str = "reseated";
@@ -245,13 +246,7 @@ pub(in super::super) fn run(args: &[String]) -> ExitCode {
         eprintln!("usage: bench-core scale reseated <bench pack> <socket> [dir]");
         return ExitCode::FAILURE;
     };
-    let dir = args
-        .get(2)
-        .map_or_else(
-            || std::env::temp_dir().join("device-harness"),
-            PathBuf::from,
-        )
-        .join(format!("reseated-{}", std::process::id()));
+    let dir = scratch(args.get(2), "reseated");
     let mut held = true;
     let mut line = |name: &str, (at, bound, pass): (u64, String, bool)| {
         held &= pass;
