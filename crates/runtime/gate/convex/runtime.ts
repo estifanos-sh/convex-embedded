@@ -885,6 +885,31 @@ export const returnsArraySpeciesProxied = mutationGeneric({
   },
 });
 
+export const returnsArrayMapReplaced = mutationGeneric({
+  args: {},
+  handler: async (ctx) => {
+    builtinSpecies();
+    const { map } = Array.prototype;
+    Object.defineProperty(Array.prototype, "map", {
+      value: () => [9],
+      writable: true,
+      configurable: true,
+    });
+    try {
+      return await ctx.runMutation(
+        makeFunctionReference<"mutation">("runtime:returnsProxyArgumentsTaken"),
+        { a: [1, 2] },
+      );
+    } finally {
+      Object.defineProperty(Array.prototype, "map", {
+        value: map,
+        writable: true,
+        configurable: true,
+      });
+    }
+  },
+});
+
 export const returnsArraySpeciesJoined = mutationGeneric({
   args: {},
   handler: async () => {

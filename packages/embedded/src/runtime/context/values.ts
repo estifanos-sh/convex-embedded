@@ -29,8 +29,11 @@ interface Walk {
 }
 
 const VALUES: Walk = { check: convexToJson };
-/** {@link Encoded}: the builtin `Array[Symbol.species]` getter, read before any application runs. */
-const SPECIES = Reflect.getOwnPropertyDescriptor(Array, Symbol.species)?.get;
+/** {@link Encoded}: the builtin `Array`, its `map` and its `Symbol.species` getter, read before any
+ * application runs. */
+const ARRAY = Array;
+const MAP = ARRAY.prototype.map;
+const SPECIES = Reflect.getOwnPropertyDescriptor(ARRAY, Symbol.species)?.get;
 
 /** {@link Encoded}: `list` as convex-js converts it at `steps` (innermost first) under `root`, so
  * its errors name the whole value. */
@@ -136,10 +139,10 @@ class Capture {
   /** {@link Serial}, {@link Encoded} */
   #listed(list: unknown[]): unknown {
     if (
-      data(list, "map") === Array.prototype.map &&
-      data(list, "constructor") === Array &&
-      Reflect.getOwnPropertyDescriptor(Array, Symbol.species)?.get === SPECIES &&
-      Reflect.get(list, "map") === Array.prototype.map
+      data(list, "map") === MAP &&
+      data(list, "constructor") === ARRAY &&
+      Reflect.getOwnPropertyDescriptor(ARRAY, Symbol.species)?.get === SPECIES &&
+      Reflect.get(list, "map") === MAP
     ) {
       const out: unknown[] = [];
       const { length } = list;
