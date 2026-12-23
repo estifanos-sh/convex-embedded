@@ -316,7 +316,12 @@ impl Stream {
     }
 
     /// docs/spec/sync/peers.yaml, Ranked
-    pub fn seat(&mut self, me: Author, members: &[Member]) -> Result<Moved, StorageError> {
+    pub fn seat(
+        &mut self,
+        me: Author,
+        members: &[Member],
+        covers: Option<&dyn storage::room::Covers>,
+    ) -> Result<Moved, StorageError> {
         let seats: Vec<Seat> = members
             .iter()
             .map(|member| Seat {
@@ -329,6 +334,7 @@ impl Stream {
         let mut seated_members = self.members.clone();
         seated_members.seat(members);
         let mut reading = Draft::new(self, &seated_members);
+        reading.covers = covers;
         let store = self.store();
         let moved = store.rooms().event(|event| {
             Ok(reading
@@ -392,9 +398,28 @@ impl Stream {
         &mut self,
         work: impl FnOnce(&mut Draft<'_>, &mut Order<'_, '_>) -> T,
     ) -> Result<(T, Moved), StorageError> {
+        self.lend_by(None, work)
+    }
+
+    /// docs/spec/sync/peers.yaml, Room, Released
+    fn lend_by<T>(
+        &mut self,
+        covers: Option<&dyn storage::room::Covers>,
+        work: impl FnOnce(&mut Draft<'_>, &mut Order<'_, '_>) -> T,
+    ) -> Result<(T, Moved), StorageError> {
+        self.stepped(covers, |event, reading| reading.lend_in(event, work))
+    }
+
+    /// docs/spec/sync/peers.yaml, Room; docs/spec/storage/durability.md, Savepoint
+    fn stepped<T>(
+        &mut self,
+        covers: Option<&dyn storage::room::Covers>,
+        work: impl FnOnce(&Event<'_, '_>, &mut Draft<'_>) -> Result<T, StorageError>,
+    ) -> Result<T, StorageError> {
         let store = Arc::clone(&self.store);
         let mut reading = self.reading();
-        let done = store.rooms().event(|event| reading.lend_in(event, work))?;
+        reading.covers = covers;
+        let done = store.rooms().event(|event| work(event, &mut reading))?;
         let landing = reading.finish();
         self.publish(landing);
         Ok(done)
@@ -488,9 +513,10 @@ impl Stream {
     /// docs/spec/sync/peers.yaml, Seat; docs/spec/storage/durability.md, Savepoint
     pub fn order<T>(
         &mut self,
+        covers: Option<&dyn storage::room::Covers>,
         work: impl FnOnce(&mut Room, &mut dyn storage::room::Snapshots) -> T,
     ) -> Result<(T, Moved), StorageError> {
-        self.lend(|_, order| work(order.room, &mut &order.facts))
+        self.lend_by(covers, |_, order| work(order.room, &mut &order.facts))
     }
 
     /// docs/spec/sync/peers.yaml, Forked
@@ -544,7 +570,11 @@ impl Draft<'_> {
         let (mut walked, mut rows, mut cells, mut offered, mut logged) = (0, 0, 0, 0, 0);
         let renders = order.renders(
             (&self.tables, again),
-            &|_, _, switched| switched || closing,
+            &|table, id, switched| match self.covers {
+                _ if closing => Ok(true),
+                Some(covers) => event.switched((table, id), &self.name, switched, covers),
+                None => Ok(switched == storage::room::Switched::Marked),
+            },
             &|table, id, value| Ok(closing || rule(&resolve, table, id, value)?),
             (
                 &mut |render| {
@@ -606,12 +636,7 @@ impl Draft<'_> {
 impl Stream {
     /// docs/spec/sync/peers.yaml, Released
     pub fn again(&mut self, rows: &BTreeSet<(String, String)>) -> Result<Moved, StorageError> {
-        let store = Arc::clone(&self.store);
-        let mut reading = self.reading();
-        let moved = store.rooms().event(|event| reading.again_in(event, rows))?;
-        let landing = reading.finish();
-        self.publish(landing);
-        Ok(moved)
+        self.stepped(None, |event, reading| reading.again_in(event, rows))
     }
 }
 
@@ -808,7 +833,7 @@ impl Stream {
     /// docs/spec/sync/peers.yaml, Superseded
     pub fn settled(&mut self, push: &str, rejected: bool) -> Result<Moved, StorageError> {
         Ok(self
-            .order(|room, _| room.claims_mut().settle(push, rejected))?
+            .order(None, |room, _| room.claims_mut().settle(push, rejected))?
             .1)
     }
 
@@ -858,13 +883,11 @@ impl Stream {
     }
 
     /// docs/spec/storage/durability.md, Savepoint
-    pub fn restore(&mut self) -> Result<(u64, Moved), StorageError> {
-        let store = Arc::clone(&self.store);
-        let mut reading = self.reading();
-        let done = store.rooms().event(|event| reading.seated(event))?;
-        let landing = reading.finish();
-        self.publish(landing);
-        Ok(done)
+    pub fn restore(
+        &mut self,
+        covers: Option<&dyn storage::room::Covers>,
+    ) -> Result<(u64, Moved), StorageError> {
+        self.stepped(covers, |event, reading| reading.seated(event))
     }
 }
 

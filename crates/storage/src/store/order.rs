@@ -628,6 +628,30 @@ impl<'e, 't> Event<'e, 't> {
         self.txn.room_landed(table, id, holds)
     }
 
+    /// docs/spec/sync/peers.yaml, Released
+    pub fn switched(
+        &self,
+        (table, id): (&str, &str),
+        room: &str,
+        switched: crate::room::Switched,
+        covers: &dyn crate::room::Covers,
+    ) -> Result<bool, StorageError> {
+        use crate::room::Switched;
+        match switched {
+            Switched::Marked => {}
+            Switched::Unmarked => return Ok(false),
+            Switched::Asked => {
+                let pages = self.txn.fields_disclosers(table, id)?;
+                #[cfg(feature = "counters")]
+                crate::PAGES.fetch_add(pages.len() as u64, std::sync::atomic::Ordering::Relaxed);
+                if !pages.iter().any(|page| covers.covers(page)) {
+                    return Ok(false);
+                }
+            }
+        }
+        Ok(self.landed(table, id, (true, &[room.to_owned()]))? || switched == Switched::Marked)
+    }
+
     /// docs/spec/sync/peers.yaml, Room, Forked, Released
     pub fn clear(
         &self,

@@ -322,7 +322,7 @@ impl Peers {
     /// docs/spec/sync/peers.yaml, Released
     pub(crate) fn down(&mut self, store: &EmbeddedStore, broken: &mut Broken) -> Moved {
         self.room_work(store, RoomWork::Down);
-        self.drive(store, broken)
+        self.drive(store, None, broken)
     }
 
     /// docs/spec/sync/peers.yaml, Released
@@ -342,7 +342,12 @@ impl Peers {
             .push_back((store.standing().key(), Owed::Fresh(work)));
     }
 
-    pub(crate) fn drive(&mut self, store: &EmbeddedStore, broken: &mut Broken) -> Moved {
+    pub(crate) fn drive(
+        &mut self,
+        store: &EmbeddedStore,
+        covers: Option<&dyn storage::room::Covers>,
+        broken: &mut Broken,
+    ) -> Moved {
         while let Some((key, owed)) = self.work.pop_front() {
             if !store.standing().named(&key) {
                 continue;
@@ -358,7 +363,7 @@ impl Peers {
                 Took::Answer(_) | Took::Broke => return std::mem::take(&mut self.unrendered),
             }
         }
-        self.rooms.drive(store, broken);
+        self.rooms.drive(store, covers, broken);
         std::mem::take(&mut self.unrendered)
     }
 
@@ -400,7 +405,7 @@ impl Peers {
         if !units.is_empty() {
             self.room_work(store, RoomWork::Land(units));
         }
-        self.drive(store, broken)
+        self.drive(store, client.paged(), broken)
     }
 
     /// docs/spec/sync/peers.yaml, Return
@@ -512,7 +517,7 @@ impl Peers {
         (store, step): (&Arc<EmbeddedStore>, &storage::Step<'_>),
         slot: &Slot,
         runtime: Option<(&str, &str)>,
-        (outbox, online): (&mut Outbox, bool),
+        (outbox, covers): (&mut Outbox, Option<&dyn storage::room::Covers>),
     ) -> Result<bool, StorageError> {
         let moved = self.list(slot);
         let derived = self.stale || self.opened;
@@ -521,7 +526,7 @@ impl Peers {
             self.rooms.rehome(step)?;
         }
         self.stand(now, step, slot, runtime, outbox)?;
-        let seated = self.seat((store, step), slot, (outbox, online))?;
+        let seated = self.seat((store, step), slot, (outbox, covers))?;
         self.unrendered.join(seated);
         self.browse(step, outbox)?;
         self.book(step)?;
@@ -556,7 +561,7 @@ impl Peers {
         &mut self,
         (store, step): (&Arc<EmbeddedStore>, &storage::Step<'_>),
         slot: &Slot,
-        (outbox, online): (&Outbox, bool),
+        (outbox, covers): (&Outbox, Option<&dyn storage::room::Covers>),
     ) -> Result<Moved, StorageError> {
         let held = slot
             .listed()
@@ -568,7 +573,7 @@ impl Peers {
         }
         // docs/spec/sync/peers.yaml, Room
         let Some((key, secret)) = held else {
-            let moved = self.rooms.stand((store, step), Vec::new(), None, online)?;
+            let moved = self.rooms.stand((store, step), Vec::new(), None, covers)?;
             self.seated = at;
             return Ok(moved);
         };
@@ -578,7 +583,7 @@ impl Peers {
         }
         let moved = self
             .rooms
-            .stand((store, step), seated, Some((&key, &secret)), online)?;
+            .stand((store, step), seated, Some((&key, &secret)), covers)?;
         self.seated = at;
         Ok(moved)
     }

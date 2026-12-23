@@ -194,7 +194,9 @@ impl Stream {
     /// docs/spec/sync/peers.yaml, Released
     pub fn answered(&mut self, principal: Principal) -> Result<Moved, storage::StorageError> {
         Ok(self
-            .order(|room, _| room.answered(&principal.writer, principal.counter))?
+            .order(None, |room, _| {
+                room.answered(&principal.writer, principal.counter);
+            })?
             .1)
     }
 }

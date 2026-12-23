@@ -309,7 +309,12 @@ impl Rooms {
         Ok(result)
     }
 
-    pub(crate) fn drive(&mut self, store: &EmbeddedStore, broken: &mut Broken) {
+    pub(crate) fn drive(
+        &mut self,
+        store: &EmbeddedStore,
+        covers: Option<&dyn storage::room::Covers>,
+        broken: &mut Broken,
+    ) {
         for scope in self.held.due() {
             let Some(room) = self.held.visit(&scope) else {
                 continue;
@@ -321,7 +326,7 @@ impl Rooms {
                     continue;
                 };
                 match broken.step(store, owed, &mut &room.stream, |input, stream, _| {
-                    stream.read_incoming(link, input)
+                    stream.read_incoming(link, input, covers)
                 }) {
                     Took::Landed(input, (moved, landing)) => {
                         room.stream.returned_incoming(link, Owed::Fresh(input));
@@ -350,7 +355,7 @@ impl Rooms {
         (store, step): (&Arc<EmbeddedStore>, &storage::Step<'_>),
         seated: Vec<Seated>,
         stood: Option<(&[u8; 32], &[u8; 32])>,
-        online: bool,
+        covers: Option<&dyn storage::room::Covers>,
     ) -> Result<Moved, StorageError> {
         self.reported = None;
         self.seat = stood.and_then(Seat::decode);
@@ -366,7 +371,7 @@ impl Rooms {
                 .get(&seat.scope)
                 .is_none_or(|room| room.root != seat.root)
             {
-                let (stream, shown) = self.opened(store, &mut seat, stood)?;
+                let (stream, shown) = self.opened(store, &mut seat, stood, covers)?;
                 self.unshown.join(shown);
                 if let Some(old) = self.held.lend(&seat.scope) {
                     Self::release(
@@ -405,20 +410,20 @@ impl Rooms {
                     .iter()
                     .flat_map(|member| &member.devices)
                     .any(|device| !seated.contains(&device.key));
-                self.unshown.join(room.stream.seat(seat.me, &seat.members)?);
+                self.unshown
+                    .join(room.stream.seat(seat.me, &seat.members, covers)?);
                 room.members = seat.members;
             }
             room.users = seat.users;
             self.unshown.join(Self::follow(
-                self.seat.as_ref().map(|seat| &seat.seed),
+                (self.seat.as_ref().map(|seat| &seat.seed), covers),
                 room,
                 &seat.log,
                 &seat.removed,
                 &seat.withheld,
                 &seat.deleted,
+                seat.read,
             )?);
-            self.unshown
-                .join(room.stream.order(|order, _| order.answer(seat.read))?.1);
             kept.insert(seat.scope);
         }
         let removed: Vec<_> = self
@@ -446,7 +451,7 @@ impl Rooms {
         }
         let moved = self.unpark();
         self.unshown.join(moved);
-        if opened && !online {
+        if opened && covers.is_none() {
             let moved = self.down(step)?;
             self.unshown.join(moved);
         }
@@ -459,6 +464,7 @@ impl Rooms {
         store: &Arc<EmbeddedStore>,
         seat: &mut Seated,
         (key, secret): (&[u8; 32], &[u8; 32]),
+        covers: Option<&dyn storage::room::Covers>,
     ) -> Result<(Stream, Moved), StorageError> {
         let mut stream = Stream::new(
             (Arc::clone(store), seat.scope.ordered()),
@@ -472,8 +478,8 @@ impl Rooms {
                 std::rc::Rc::clone(&seat.rule),
             ),
         );
-        let mut moved = Self::logged(&mut stream, &seat.before, &seat.log)?;
-        moved.join(stream.restore()?.1);
+        let mut moved = Self::logged(&mut stream, &seat.before, &seat.log, covers)?;
+        moved.join(stream.restore(covers)?.1);
         for (handle, carried) in &self.carried {
             if carried.scope == seat.scope
                 && let Some(link) = self.links.get(&carried.link)

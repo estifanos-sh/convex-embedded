@@ -131,6 +131,8 @@ pub struct Draft<'a> {
     greetings: BTreeMap<u32, Greeted>,
     proved: BTreeMap<(u32, Author), u32>,
     removed: BTreeSet<u32>,
+    /// docs/spec/sync/peers.yaml, Released
+    pub(super) covers: Option<&'a dyn storage::room::Covers>,
 }
 
 impl Deref for Draft<'_> {
@@ -162,6 +164,7 @@ impl<'a> Draft<'a> {
             greetings: BTreeMap::new(),
             proved: BTreeMap::new(),
             removed: BTreeSet::new(),
+            covers: None,
         }
     }
 

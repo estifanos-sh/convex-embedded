@@ -1572,13 +1572,6 @@
   },
   {
     "side": "scale",
-    "harness": "core spaced keystroke",
-    "gate": "T1: a comment no co-member's write stood on when this end's answer landed shows the deployment's count, a reaction the co-member then makes away unshown until it lands (sync/peers.yaml, Released)",
-    "owner": "watch-state (T-01a29e86-07e3-7309-86c0-7bb238ef65b7)",
-    "cause": "a landed answer switches only the rows a room's write already stands on (crates/kernel/src/rooms/placed.rs, landed; crates/storage/src/store/overlay.rs, room_landed), so a frame placed after it on a row nothing stood on shows online until the write lands (docs/spec/sync/peers.yaml, Released)"
-  },
-  {
-    "side": "scale",
     "harness": "enterprise scale",
     "gate": "shapes runs: each write's runs, lost attempts and crossings a call beside its plain twin",
     "owner": "engine (T-01a291c9-fad6-7731-b26b-fd0bb6953449)",

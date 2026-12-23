@@ -493,7 +493,7 @@ fn meet(
             store.migration().prepare(&notes())?;
             store.misframed(AUDIENCE)?;
             let mut stream = room(store);
-            store.step(&mut |_| stream.restore().map(drop)).err()
+            store.step(&mut |_| stream.restore(None).map(drop)).err()
         }
         Flaw::Snapshot => {
             store.migration().prepare(&notes())?;
@@ -644,13 +644,13 @@ fn meet(
             store.migration().prepare(&notes())?;
             let mut stream = room(store);
             store.unframed(stream.name(), &[0xff], &[])?;
-            store.step(&mut |_| stream.restore().map(drop)).err()
+            store.step(&mut |_| stream.restore(None).map(drop)).err()
         }
         Flaw::Misroomed => {
             store.migration().prepare(&notes())?;
             let mut stream = room(store);
             store.misroomed(stream.name(), b"misroomed")?;
-            store.step(&mut |_| stream.restore().map(drop)).err()
+            store.step(&mut |_| stream.restore(None).map(drop)).err()
         }
         Flaw::Unheadered => {
             store.migration().prepare(&notes())?;

@@ -173,7 +173,11 @@ impl Core {
     #[inline(never)]
     fn prepare(&mut self, now: Time) {
         self.then(|core| {
-            let moved = core.peers.drive(&core.store, &mut core.broken);
+            let moved = core.peers.drive(
+                &core.store,
+                core.client.active().and_then(crate::client::Client::paged),
+                &mut core.broken,
+            );
             core.rendered(now, moved);
             core.outbox.sealer.note(&core.store, &mut core.broken);
         });
@@ -603,7 +607,6 @@ impl Core {
         if self.recovery() {
             busy = true;
         }
-        let online = matches!(&self.client, ClientState::Active(client) if client.connected());
         let turned = self
             .decide(
                 |budgets| &mut budgets.peer_turn,
@@ -613,7 +616,10 @@ impl Core {
                         (&core.store, step),
                         &core.slot,
                         core.replication.runtime(),
-                        (&mut core.outbox, online),
+                        (
+                            &mut core.outbox,
+                            core.client.active().and_then(crate::client::Client::paged),
+                        ),
                     )
                 },
             )

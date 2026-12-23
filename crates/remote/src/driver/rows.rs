@@ -184,8 +184,32 @@ struct Slotted {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 enum Switch {
     #[default]
-    Landed,
     Owed,
+    Taken,
+    Landed,
+}
+
+impl Switch {
+    const fn take(&mut self) {
+        if matches!(self, Self::Owed) {
+            *self = Self::Taken;
+        }
+    }
+
+    const fn commit(&mut self) {
+        if matches!(self, Self::Taken) {
+            *self = Self::Landed;
+        }
+    }
+
+    /// docs/spec/sync/peers.yaml, Released
+    const fn stand(&mut self) -> bool {
+        let owed = matches!(self, Self::Owed);
+        if owed {
+            *self = Self::Landed;
+        }
+        owed
+    }
 }
 
 /// docs/spec/queries/watches.yaml, Late
@@ -498,7 +522,7 @@ impl HeldPage {
             lived: false,
             landed: false,
             pace: Pace::Current,
-            switch: Switch::Landed,
+            switch: Switch::Owed,
             currency: Currency::Unread,
             seam: page.seam,
             slot: None,
@@ -1602,6 +1626,17 @@ impl RowsLane {
         Self::page_id(key).is_some_and(|page_id| self.counts(page_id))
     }
 
+    /// docs/spec/sync/peers.yaml, Released
+    pub(crate) fn covers(&self, key: &str) -> bool {
+        Self::page_id(key).is_some_and(|page_id| {
+            !self.dormant.contains(page_id)
+                && self
+                    .pages
+                    .get(page_id)
+                    .is_some_and(|page| page.switch == Switch::Landed)
+        })
+    }
+
     /// docs/spec/queries/watches.yaml, Upgraded
     pub(crate) fn current(&self, key: &str) -> bool {
         self.filed
@@ -2253,6 +2288,9 @@ impl RowsLane {
         };
         let ended = page.stage.end(generation);
         let newest = ended.is_some();
+        if newest {
+            page.switch.commit();
+        }
         if let Some(before) = ended.and_then(Staged::into_before) {
             before.release(names);
         }
@@ -2949,7 +2987,7 @@ impl RowsLane {
             lived: false,
             landed: false,
             pace: Pace::Current,
-            switch: Switch::Landed,
+            switch: Switch::Owed,
             currency: Currency::Unread,
             seam: None,
             slot: Some(Slotted { slot, sent: None }),
@@ -4210,7 +4248,7 @@ impl RowsLane {
                 let stamp = session.base.latest_results().stamp(&watch.subscriber_id);
                 if watch.spans(page)
                     && stamp.and_then(NonZeroU64::new) == watch.taken
-                    && std::mem::take(&mut page.switch) == Switch::Owed
+                    && page.switch.stand()
                 {
                     self.landing.insert(Arc::clone(page_id));
                 }
@@ -4376,7 +4414,7 @@ impl RowsLane {
                     if self
                         .pages
                         .get_mut(&**page_id)
-                        .is_some_and(|page| std::mem::take(&mut page.switch) == Switch::Owed)
+                        .is_some_and(|page| page.switch.stand())
                     {
                         self.landing.insert(Arc::clone(page_id));
                     }
@@ -4393,9 +4431,6 @@ impl RowsLane {
                 }
                 Effect::Settle => settled.push(subscriber_id),
                 Effect::Take => {
-                    if let Some(page) = self.pages.get_mut(&**page_id) {
-                        page.switch = Switch::Landed;
-                    }
                     let (Some(answer), Some(held)) = (answer.take(), self.pages.get(&**page_id))
                     else {
                         return Ok(());
@@ -5134,6 +5169,7 @@ impl RowsLane {
             let id = self.page_key(&page_id);
             if let Some(held) = self.pages.get_mut(&id) {
                 held.stage.queue(generation);
+                held.switch.take();
             }
             let held = self
                 .pages

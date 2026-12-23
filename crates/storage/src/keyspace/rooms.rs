@@ -166,7 +166,9 @@ impl Keys<'_> {
             .ordinal(self.ordinal(Kind::Room, room)?)
             .text(table)
             .text(row);
-        self.write(key, Vec::new());
+        if self.read(&key)?.is_none() {
+            self.write(key, Vec::new());
+        }
         Ok(())
     }
 

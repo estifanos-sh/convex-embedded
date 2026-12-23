@@ -49,7 +49,7 @@ impl Stream {
         let Some(owed) = self.incoming(link) else {
             return Ok(Moved::default());
         };
-        match self.read_incoming(link, owed.input()) {
+        match self.read_incoming(link, owed.input(), None) {
             Ok((moved, landing)) => {
                 self.returned_incoming(link, Owed::Fresh(owed.into_input()));
                 self.publish(landing);
@@ -96,7 +96,13 @@ impl Stream {
         }
     }
 
-    pub fn read_incoming(&self, link: u32, input: &Packet) -> Result<(Moved, Delta), StorageError> {
+    /// docs/spec/sync/peers.yaml, Released
+    pub fn read_incoming(
+        &self,
+        link: u32,
+        input: &Packet,
+        covers: Option<&dyn storage::room::Covers>,
+    ) -> Result<(Moved, Delta), StorageError> {
         let Some(far) = self.links.get(&link) else {
             return Ok((Moved::default(), self.reading().finish()));
         };
@@ -124,6 +130,7 @@ impl Stream {
             }
         }
         let mut reading = self.reading();
+        reading.covers = covers;
         let store = self.store();
         let moved = store.rooms().event(|event| {
             Ok(reading

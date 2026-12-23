@@ -50,27 +50,32 @@ impl Rooms {
         stream: &mut Stream,
         before: &[Vec<(Digest, Era)>],
         log: &[(Digest, Era)],
+        covers: Option<&dyn storage::room::Covers>,
     ) -> Result<Moved, StorageError> {
         let mut moved = Moved::default();
         for (at, held) in before.iter().map(Vec::as_slice).chain([log]).enumerate() {
             if at == 0 {
                 let successions = held.first().map_or_default(|(_, era)| era.successions);
-                moved.join(stream.order(|room, _| room.root(successions))?.1);
+                moved.join(stream.order(covers, |room, _| room.root(successions))?.1);
             } else {
                 let first = held.first().map_or([0; 32], |(digest, _)| *digest);
                 moved.join(
                     stream
-                        .order(|room, landings| room.succeed(first, landings))?
+                        .order(covers, |room, landings| room.succeed(first, landings))?
                         .1,
                 );
             }
-            moved.join(Self::grow(stream, held)?);
+            moved.join(Self::grow(stream, held, covers)?);
         }
         Ok(moved)
     }
 
     /// docs/spec/sync/peers.yaml, Room
-    pub(super) fn grow(stream: &mut Stream, log: &[(Digest, Era)]) -> Result<Moved, StorageError> {
+    pub(super) fn grow(
+        stream: &mut Stream,
+        log: &[(Digest, Era)],
+        covers: Option<&dyn storage::room::Covers>,
+    ) -> Result<Moved, StorageError> {
         let past =
             |length: u32| usize::try_from(length).map_or(log.len(), |held| held.saturating_add(1));
         let grown = match stream.room(super::Order::length) {
@@ -81,7 +86,7 @@ impl Rooms {
             return Ok(Moved::default());
         }
         Ok(stream
-            .order(|room, landings| {
+            .order(covers, |room, landings| {
                 for (digest, era) in log.iter().skip(past(room.length())) {
                     room.extend(*era, *digest, landings);
                 }
@@ -394,14 +399,15 @@ impl Rooms {
 
     /// docs/spec/sync/peers.yaml, Room
     pub(super) fn follow(
-        seed: Option<&seal::Seed>,
+        (seed, covers): (Option<&seal::Seed>, Option<&dyn storage::room::Covers>),
         room: &mut Room,
         log: &[(Digest, Era)],
         removed: &[Digest],
         withheld: &[u32],
         deleted: &[(Digest, u32)],
+        read: bool,
     ) -> Result<Moved, StorageError> {
-        let mut moved = Self::grow(&mut room.stream, log)?;
+        let mut moved = Self::grow(&mut room.stream, log, covers)?;
         for root in removed {
             if let Some(removed) = room.stream.removed_root(root)? {
                 moved.join(removed);
@@ -416,6 +422,7 @@ impl Rooms {
                 );
             }
         }
+        moved.join(room.stream.order(covers, |order, _| order.answer(read))?.1);
         Ok(moved)
     }
 }

@@ -337,7 +337,8 @@ row's:
   and dropped as the fact goes: a membership delete by its statement's digest and an author's
   proof of least cut by the author.
 - switched: `[RoomSwitched][identity][room][table][row]` → nothing, each row whose Origin
-  `RemoteProjection` standing is switched, filed under each room it landed in. Going offline reads
+  `RemoteProjection` standing is switched, filed under each room it landed in or was
+  first shown in while a page that answered held it. Going offline reads
   them in one scan, re-renders each held room's own rows, clears every filed row's switch, and drops
   them all (docs/spec/sync/peers.yaml, Released).
 - rowed: `[RoomRowed][identity][0][table][row][room]` → nothing, each room holding a cell on the

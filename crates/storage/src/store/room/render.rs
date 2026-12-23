@@ -1,7 +1,7 @@
 //! docs/spec/sync/peers.yaml, Released, Ranked
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::ops::Bound::{Excluded, Unbounded};
+use std::ops::Bound::{self, Excluded, Unbounded};
 
 use sequence::room::{Author, Rank};
 use value::Value;
@@ -9,6 +9,19 @@ use value::Value;
 use super::order::{Cell, CellKey, Epoch, Room, RowKey, UnitKey, VISITED, WALKED, count, saturate};
 use crate::StorageError;
 use crate::room::{Motion, Order, Presence};
+
+/// docs/spec/sync/peers.yaml, Released
+pub trait Covers {
+    fn covers(&self, page: &str) -> bool;
+}
+
+/// docs/spec/sync/peers.yaml, Released
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Switched {
+    Marked,
+    Unmarked,
+    Asked,
+}
 
 /// docs/spec/sync/peers.yaml, Checked
 pub type Tables = BTreeMap<String, BTreeSet<String>>;
@@ -118,6 +131,57 @@ impl Room {
         self.moved
             .range(low..)
             .take_while(move |cell| cell.unit.table == table && cell.unit.row == *row)
+    }
+
+    /// docs/spec/sync/peers.yaml, Released
+    fn fresh(&self, table: u32, row: &RowKey) -> bool {
+        let low = UnitKey {
+            table,
+            row: row.clone(),
+            field: None,
+        };
+        let cell = CellKey {
+            unit: low.clone(),
+            field: 0,
+            epoch: None,
+        };
+        let mut placed: BTreeSet<(&UnitKey, Op)> = BTreeSet::new();
+        for (cell, changes) in self
+            .changes
+            .range(cell..)
+            .take_while(|(cell, _)| cell.unit.table == table && cell.unit.row == *row)
+        {
+            for (key, change) in changes {
+                if key.0.account == self.me.account {
+                    continue;
+                }
+                match change {
+                    Change::Placed => placed.insert((&cell.unit, *key)),
+                    Change::Left { .. } => return false,
+                };
+            }
+        }
+        if placed.is_empty() {
+            return false;
+        }
+        let mut from = Bound::Included((low, Author::default(), 0, 0));
+        while let Some((unit, author, turn, op)) = self.index.range((from, Unbounded)).next()
+            && unit.table == table
+            && unit.row == *row
+        {
+            from = if author.account == self.me.account {
+                let last = Author {
+                    account: author.account,
+                    device: u32::MAX,
+                };
+                Excluded((unit.clone(), last, u32::MAX, u32::MAX))
+            } else if placed.contains(&(unit, (*author, *turn, *op))) {
+                Excluded((unit.clone(), *author, *turn, *op))
+            } else {
+                return false;
+            };
+        }
+        true
     }
 
     #[must_use]
@@ -339,7 +403,7 @@ impl Order<'_, '_> {
     pub fn renders(
         &mut self,
         (tables, again): (&Tables, &BTreeSet<(String, String)>),
-        switched: &dyn Fn(&str, &str, bool) -> bool,
+        switched: &dyn Fn(&str, &str, Switched) -> Result<bool, StorageError>,
         ours: &crate::room::Ours<'_>,
         (seen, walked): (&mut dyn FnMut(&Render), &mut u64),
     ) -> Result<Vec<Render>, StorageError> {
@@ -360,7 +424,18 @@ impl Order<'_, '_> {
                 self.unshowing(&table, &row);
                 continue;
             };
-            let shown = switched(&table, &state.id, state.switched);
+            let at = if state.switched {
+                Switched::Marked
+            } else if self
+                .facts
+                .unit(&table, &row, None, false)
+                .is_some_and(|unit| self.room.fresh(unit.table, &unit.row))
+            {
+                Switched::Asked
+            } else {
+                Switched::Unmarked
+            };
+            let shown = switched(&table, &state.id, at)?;
             let cells = self.showing((&table, &row), shown, walked);
             if !projected(&cells, state.image.as_ref(), &|value| {
                 ours(&table, &state.id, value)

@@ -34,6 +34,6 @@ pub use self::records::{
 #[cfg(feature = "counters")]
 pub(crate) use self::records::{framed, proved};
 pub use self::render::{
-    Change, Framed, Placed, Render, Rendered, RowState, Shown, Tables, projected,
+    Change, Covers, Framed, Placed, Render, Rendered, RowState, Shown, Switched, Tables, projected,
 };
 pub use crate::store::order::{Event, Facts, Order, Rowed};

@@ -392,6 +392,11 @@ impl Client {
         self.driver.connected()
     }
 
+    /// docs/spec/sync/peers.yaml, Released
+    pub(crate) fn paged(&self) -> Option<&dyn storage::room::Covers> {
+        self.connected().then_some(self)
+    }
+
     /// docs/spec/sync/driver.yaml, Dial
     pub(crate) const fn renewing(&self) -> bool {
         self.driver.renewing()
@@ -1126,4 +1131,11 @@ fn answered(answer: Result<Answered, RemoteError>) -> CoreAnswer {
 #[inline(never)]
 pub(crate) fn exited(exit: &RemoteExit) -> Failure {
     Failure::coded(exit.code, format!("remote driver exited: {}", exit.message))
+}
+
+impl storage::room::Covers for Client {
+    /// docs/spec/sync/peers.yaml, Released
+    fn covers(&self, page: &str) -> bool {
+        self.driver.covers(page)
+    }
 }

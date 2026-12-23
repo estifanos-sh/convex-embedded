@@ -968,6 +968,12 @@ impl RemoteDriver {
         self.rows.awake(key)
     }
 
+    /// docs/spec/sync/peers.yaml, Released
+    #[must_use]
+    pub fn covers(&self, key: &str) -> bool {
+        self.rows.covers(key)
+    }
+
     /// docs/spec/queries/watches.yaml, Upgraded
     #[must_use]
     pub fn current(&self, key: &str) -> bool {

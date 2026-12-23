@@ -648,7 +648,11 @@ impl Core {
             .reveal(&settlement.mutation_id, &mut self.outbox);
         let rejected = matches!(settlement.outcome, RemoteMutationOutcome::Rejected(_));
         self.peers.settled(&self.store, settlement, rejected);
-        let moved = self.peers.drive(&self.store, &mut self.broken);
+        let moved = self.peers.drive(
+            &self.store,
+            self.client.active().and_then(Client::paged),
+            &mut self.broken,
+        );
         self.rendered(now, moved);
     }
 
@@ -666,7 +670,11 @@ impl Core {
 
     /// docs/spec/sync/peers.yaml, Released
     fn unroomed(&mut self, now: Time) {
-        let moved = self.peers.drive(&self.store, &mut self.broken);
+        let moved = self.peers.drive(
+            &self.store,
+            self.client.active().and_then(Client::paged),
+            &mut self.broken,
+        );
         self.rendered(now, moved);
     }
 

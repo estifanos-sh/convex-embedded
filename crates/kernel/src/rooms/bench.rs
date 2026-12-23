@@ -58,7 +58,7 @@ impl Bench {
             (logs, read),
         );
         let moved = crate::broken::stepped(store, |step| {
-            rooms.stand((store, step), vec![seated], Some((key, secret)), false)
+            rooms.stand((store, step), vec![seated], Some((key, secret)), None)
         })?;
         Ok(Self {
             rooms,
@@ -129,11 +129,16 @@ impl Bench {
                 (store, step),
                 vec![seated],
                 Some((key, secret)),
-                self.connected,
+                self.covers(),
             )
         })?;
         self.moved.join(moved);
         Ok(())
+    }
+
+    /// docs/spec/sync/peers.yaml, Released
+    fn covers(&self) -> Option<&'static dyn storage::room::Covers> {
+        self.connected.then_some(&Unpaged)
     }
 
     /// docs/spec/sync/sealer.yaml, Declared; docs/spec/sync/keys.yaml, Observed
@@ -181,7 +186,7 @@ impl Bench {
                         (store, step),
                         vec![*seated],
                         Some((key, secret)),
-                        self.connected,
+                        self.covers(),
                     )
                 })?;
                 self.moved.join(moved);
@@ -214,7 +219,7 @@ impl Bench {
                 (store, step),
                 Vec::new(),
                 Some((key, secret)),
-                self.connected,
+                self.covers(),
             )
         })?;
         self.moved.join(moved);
@@ -574,5 +579,14 @@ fn seat(
         deleted: Vec::new(),
         tables,
         rule,
+    }
+}
+
+/// docs/spec/sync/peers.yaml, Released
+struct Unpaged;
+
+impl storage::room::Covers for Unpaged {
+    fn covers(&self, _: &str) -> bool {
+        false
     }
 }
