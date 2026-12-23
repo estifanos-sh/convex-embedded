@@ -123,11 +123,10 @@ Withheld:
     nothing of the row, which arrives by a page if a query returns it; with no deployment to answer,
     `EMBEDDED_UNHELD`. No answer names a row a query read and did not return (sync/pages.yaml,
     Unreturned), so a mutation's indexed read runs with such a row missing, and only the
-    deployment's replay of it corrects what it decided from that read. A row a
-    departure an end holds standing in the row's current epoch left (sync/peers.yaml, Departed) is
-    withheld so at that room's ends, decided or not, for once decided the room's queries return it
-    no more: their lists skip it, and a read of it loads online and is refused `EMBEDDED_UNHELD`
-    offline.
+    deployment's replay of it corrects what it decided from that read. A row that
+    left a room is withheld so at that room's ends other than its mover's once a landing states the
+    move (sync/peers.yaml, Departed), for the room's queries return it no more: their lists skip it,
+    and a read of it loads online and is refused `EMBEDDED_UNHELD` offline.
   from:
     [
       Forwarded,

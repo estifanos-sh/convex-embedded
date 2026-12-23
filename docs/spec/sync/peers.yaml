@@ -2032,14 +2032,13 @@ Departed:
     members hear of the row from the deployment once it takes the move; no later write or move of
     the row, on to another room or back, frames in any room until the deployment answers where it
     stands (`lean/Embedded/RoomHome.lean`, `left_silent`). Every such write still reaches the
-    deployment by the outbox. Meanwhile the mover's device shows its own writes over the row, save
-    where a landing of a co-member's write lays the row again, which leaves them off the screen
-    until they are answered. The row's sealed fields are sealed again to B by the mover's device
-    once its handler returned, the replicated wrapper swapping the envelopes in after the handler's
-    replay (the record's `j`), each swap naming the digest of the A-envelope it sealed again, so a
-    move whose row holds another envelope at its admission, an A-sealed edit committed after the
-    mover read the row, is refused `EMBEDDED_REJECTED` with `data.reason` `moved`, writing nothing,
-    and kept as a `rejected` revision, never reverting that edit by a blind swap
+    deployment by the outbox. Meanwhile the mover's device shows its own writes over the row
+    (queries/watches.yaml, OwnWrites). The row's sealed fields are sealed again to B by the mover's
+    device once its handler returned, the replicated wrapper swapping the envelopes in after the
+    handler's replay (the record's `j`), each swap naming the digest of the A-envelope it sealed
+    again, so a move whose row holds another envelope at its admission, an A-sealed edit committed
+    after the mover read the row, is refused `EMBEDDED_REJECTED` with `data.reason` `moved`, writing
+    nothing, and kept as a `rejected` revision, never reverting that edit by a blind swap
     (fields/sealed.yaml, Audience). A's ends, once the landing states the move, hold the row as
     withheld (fields/disclosure.yaml, Withheld): their lists skip it, and a `get` loads online and
     is refused `EMBEDDED_UNHELD` offline; the old room learns only that the row left, and a

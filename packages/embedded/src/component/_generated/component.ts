@@ -618,7 +618,6 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
           table: string;
           units?: Array<{
             cells: Array<{ cell: string; source: number }>;
-            epoch?: ArrayBuffer;
             marks: ArrayBuffer;
             sources: ArrayBuffer;
             unit: string;
@@ -693,7 +692,6 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
             table: string;
             unit: {
               cells: Array<{ cell: string; source: number }>;
-              epoch?: ArrayBuffer;
               marks: ArrayBuffer;
               sources: ArrayBuffer;
               unit: string;
@@ -935,7 +933,6 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                       }>;
                       counter: number;
                       frame: {
-                        arrivals?: Array<{ rowId: string; table: string }>;
                         header: ArrayBuffer;
                         room: string;
                         signature: ArrayBuffer;
@@ -953,7 +950,6 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                         }>;
                         counter: number;
                         frame: {
-                          arrivals?: Array<{ rowId: string; table: string }>;
                           header: ArrayBuffer;
                           room: string;
                           signature: ArrayBuffer;
@@ -985,7 +981,6 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                       storageId: string;
                     }>;
                     frames?: Array<{
-                      arrivals?: Array<{ rowId: string; table: string }>;
                       header: ArrayBuffer;
                       room: string;
                       signature: ArrayBuffer;
@@ -1414,7 +1409,6 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                 table: string;
                 unit: {
                   cells: Array<{ cell: string; source: number }>;
-                  epoch?: ArrayBuffer;
                   marks: ArrayBuffer;
                   sources: ArrayBuffer;
                   unit: string;
