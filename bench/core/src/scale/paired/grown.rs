@@ -30,8 +30,10 @@
 //! once another device moves that row past its end (sync/pages.yaml, Stand).
 //!
 //! Three held pages are gated on tiling the list still once the session they were subscribed in ends
-//! under them, by a reset, a corrupt store, a reopened one or a stopped replication, rows landing
-//! in the first meanwhile (queries/pagination.yaml, Journal).
+//! under them, by a reset, a corrupt store, a reopened one, a stopped replication or a sign-in as
+//! another user, rows landing in the first meanwhile (queries/pagination.yaml, Journal); a list of
+//! withheld rows, on naming the digest of them in no other user's session (sync/pages.yaml,
+//! Unreturned); and a done page closed in a live session, on opening again unpinned.
 //!
 //! A page opened on a device holding none of its rows, the page after it, and the first again
 //! offline over its copy are each gated on one run. A page reopened offline whose handler reads a row
@@ -818,6 +820,9 @@ enum Ends {
     Stopped,
     /// The host stops replicating and starts again with another deployment answering, whose code reads no journal this one sealed (docs/spec/sync/reset.md, Foreign).
     Foreign,
+    /// The application signs in as another user, whose partition the store moves to
+    /// (docs/spec/sync/auth/partitions.yaml, Answered).
+    Switched,
 }
 
 /// Three pages of 4 of `watch:paged`, each started at the end of the one before and held as
@@ -838,6 +843,7 @@ fn tiled(pack: &str, program: &str, dir: &Path) -> Result<Vec<String>, String> {
         Ends::Unsynced,
         Ends::Stopped,
         Ends::Foreign,
+        Ends::Switched,
     ] {
         let mut world = alone(pack, program, "bench", &dir.join(format!("tiled-{ends:?}")))?;
         world.peers.first_mut().ok_or("no device")?.driven.published = Some(Vec::new());
@@ -870,7 +876,7 @@ fn tiled(pack: &str, program: &str, dir: &Path) -> Result<Vec<String>, String> {
         lists(&world, "before the end", [9..14, 14..18, 18..22]);
         let device = driven(&mut world)?;
         match ends {
-            Ends::Reset => {}
+            Ends::Reset | Ends::Switched => {}
             Ends::Corrupt => device.corrupted(),
             Ends::Unsynced => device.unsynced(),
             Ends::Stopped | Ends::Foreign => device.replicate(false)?,
@@ -884,6 +890,7 @@ fn tiled(pack: &str, program: &str, dir: &Path) -> Result<Vec<String>, String> {
                 world.socket.rename("another")?;
                 driven(&mut world)?.replicate(true)?;
             }
+            Ends::Switched => switch(&mut world, "bob")?,
         }
         world.settle()?;
         let first = if matches!(ends, Ends::Foreign) {
@@ -916,6 +923,130 @@ fn tiled(pack: &str, program: &str, dir: &Path) -> Result<Vec<String>, String> {
         world.socket.close();
     }
     Ok(faults)
+}
+
+/// Signs the device's application in as `user`.
+fn switch(world: &mut World, user: &str) -> Result<(), String> {
+    let peer = world.peers.first_mut().ok_or("no device")?;
+    peer.token = token(user);
+    let call = peer.driven.next_call();
+    peer.driven.drive(vec![CoreInput::Auth {
+        call,
+        provider: peer.provider,
+        source: true,
+        fresh: true,
+    }])
+}
+
+/// The first subscription to `path` the device sends as `end` runs, as text: of the session it then
+/// connects, where it connects one.
+fn subscribed(
+    world: &mut World,
+    path: &str,
+    end: &dyn Fn(&mut World) -> Result<(), String>,
+) -> Result<String, String> {
+    world.socket.heard = Some(Vec::new());
+    world.socket.hearing = Some(world.peers.first().ok_or("no device")?.session);
+    end(world)?;
+    world.settle()?;
+    world.socket.hearing = None;
+    let frames: Vec<serde_json::Value> = world
+        .socket
+        .heard
+        .take()
+        .unwrap_or_default()
+        .iter()
+        .filter_map(|text| serde_json::from_str(text).ok())
+        .collect();
+    let connected = frames.iter().position(|frame| frame["type"] == "Connect");
+    frames
+        .iter()
+        .skip(connected.unwrap_or_default())
+        .filter(|frame| frame["type"] == "ModifyQuerySet")
+        .flat_map(|frame| {
+            frame["modifications"]
+                .as_array()
+                .cloned()
+                .unwrap_or_default()
+        })
+        .map(|change| change.to_string())
+        .find(|change| change.contains(path))
+        .ok_or_else(|| format!("the device never subscribed to {path} again"))
+}
+
+/// A page of `watch:heads`, whose rows name their `n` alone and so are withheld, over rows another
+/// watch holds whole, while replication stops and starts and then while the application signs in as
+/// another user: a fault unless the page's first open after the one names the digest its run took
+/// and after the other names no digest and no slot, that digest being of rows the user before was
+/// disclosed (docs/spec/sync/pages.yaml, Unreturned; docs/spec/sync/auth/partitions.yaml, Session).
+fn switched(pack: &str, program: &str, dir: &Path) -> Result<Vec<String>, String> {
+    let mut world = alone(pack, program, "bench", &dir.join("switched"))?;
+    driven(&mut world)?.published = Some(Vec::new());
+    world.socket.write(
+        "watch:seed",
+        &serde_json::json!({ "run": RUN, "count": 12, "bytes": 16, "from": 0 }),
+    )?;
+    let whole = Listed::Watched { filtered: false };
+    opened(&mut world, 7100, &whole, &paging(100, Value::Null, 1))?;
+    opened(&mut world, 7101, &Listed::Heads, &paging(4, Value::Null, 2))?;
+    let mut faults = Vec::new();
+    let kept = subscribed(&mut world, "watch:heads", &|world| {
+        driven(world)?.replicate(false)?;
+        driven(world)?.replicate(true)
+    })?;
+    if !kept.contains("\"withheld\"") {
+        faults.push(format!(
+            "replication started again, the page opened with no digest: {kept}"
+        ));
+    }
+    let crossed = subscribed(&mut world, "watch:heads", &|world| switch(world, "bob"))?;
+    if crossed.contains("\"withheld\"") || crossed.contains("\"slot\"") {
+        faults.push(format!(
+            "signed in as another user, the page opened with the digest of the user before: {crossed}"
+        ));
+    }
+    let listed = numbers(&world, 7101);
+    if listed.as_deref() != Some(&[0, 1, 2, 3]) {
+        faults.push(format!(
+            "signed in as another user, the page listed {listed:?}"
+        ));
+    }
+    world.socket.close();
+    Ok(faults)
+}
+
+/// A done page of 4 over 3 rows, which grows with the rows landing past it, closed while its session
+/// lives and opened again as a new list opens it: a fault unless it subscribes with no journal and
+/// then ends at its 4 (docs/spec/queries/pagination.yaml, Journal).
+fn closed(pack: &str, program: &str, dir: &Path) -> Result<Vec<String>, String> {
+    let mut world = alone(pack, program, "bench", &dir.join("closed"))?;
+    driven(&mut world)?.published = Some(Vec::new());
+    let seed = |from: i32, count: i32| serde_json::json!({ "run": RUN, "count": count, "bytes": 16, "from": from });
+    world.socket.write("watch:seed", &seed(0, 3))?;
+    let whole = Listed::Watched { filtered: false };
+    let page = paging(4, Value::Null, 1);
+    opened(&mut world, 7200, &whole, &page)?;
+    world.socket.write("watch:seed", &seed(3, 4))?;
+    world.settle()?;
+    let grown = numbers(&world, 7200);
+    driven(&mut world)?.drive(vec![CoreInput::Unwatch { watch: 7200 }])?;
+    world.settle()?;
+    let sent = subscribed(&mut world, "watch:paged", &|world| {
+        opened(world, 7201, &whole, &page)
+    })?;
+    let again = numbers(&world, 7201);
+    world.socket.close();
+    if sent.contains("\"journal\"") {
+        return Ok(vec![format!(
+            "a page closed and opened again subscribed with the journal it closed with: {sent}"
+        )]);
+    }
+    if grown.as_deref() == Some(&[0, 1, 2, 3, 4, 5, 6]) && again.as_deref() == Some(&[0, 1, 2, 3]) {
+        return Ok(Vec::new());
+    }
+    Ok(vec![format!(
+        "a done page listed {grown:?} grown and {again:?} closed and opened again, where it lists rows 0 to 6 and then 0 to 3"
+    )])
 }
 
 /// A page of `watch:heads`, whose rows name their `n` alone and so are withheld, over a run of 12
@@ -2315,6 +2446,8 @@ pub(in crate::scale) fn run(args: &[String]) -> ExitCode {
         ("placed", placed as fn(&str, &str, &Path) -> _),
         ("chained", chained),
         ("tiled", tiled),
+        ("switched", switched),
+        ("closed", closed),
         ("withheld", withheld),
         ("passed", passed),
         ("localized", localized),
