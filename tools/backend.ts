@@ -15,6 +15,7 @@ import {
   watch,
 } from "node:fs";
 import { createServer } from "node:net";
+import { setTimeout as pause } from "node:timers/promises";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -25,8 +26,10 @@ const BINARIES = join(homedir(), ".cache/convex/binaries");
  */
 const RELEASE = "precompiled-2026-12-17-eff3605";
 const PINNED = join(BINARIES, RELEASE, "convex-local-backend");
-/** The line the backend logs once its HTTP port is bound. */
+/** The line the backend logs as it starts its HTTP server, which can precede the port's bind. */
 const LISTENING = /\bbackend listening on /;
+/** The harness's pace between asks of a port the backend logged but has not bound yet. */
+const BINDING = 10;
 
 const port = (): Promise<number> =>
   new Promise((resolve, reject) => {
@@ -186,7 +189,8 @@ export class Backend {
   }
 
   /** Ends on the backend's line that it listens and its first `/version` answer, or on its exit
-   * or `signal`'s abort. */
+   * or `signal`'s abort. The line can precede the port's bind, so a refused `/version` is asked
+   * again while the backend lives. */
   async #ready(signal?: AbortSignal): Promise<void> {
     if (this.#state.kind !== "started")
       throw new Error(`convex-local-backend is ${this.#state.kind}, not started`);
@@ -236,7 +240,16 @@ export class Backend {
       signal?.addEventListener("abort", aborted, { once: true });
       heard();
     });
-    const version = await fetch(`${this.url}/version`, { signal });
+    let version: Response | undefined;
+    while (version === undefined) {
+      try {
+        version = await fetch(`${this.url}/version`, { signal });
+      } catch (error) {
+        const refused = Reflect.get(Object(Object(error).cause), "code") === "ECONNREFUSED";
+        if (!refused || child.exitCode !== null || child.signalCode !== null) throw error;
+        await pause(BINDING);
+      }
+    }
     if (!version.ok) throw new Error(`convex-local-backend: /version answered ${version.status}`);
     if (this.#state.kind === "started" && this.#state.process === child)
       this.#state = { kind: "ready", process: child };
