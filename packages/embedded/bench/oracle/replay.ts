@@ -94,6 +94,8 @@ import {
   Ticks,
   unreadable,
   LONG,
+  NOTE,
+  TEXTS,
 } from "./app";
 import type { RoomClaim } from "../../src/component/room";
 import { authSession } from "./auth";
@@ -356,6 +358,9 @@ export interface Split {
   /** What crossed each function call of the device's pushes, by name. */
   readonly crossed: ReadonlyMap<string, { calls: number; args: number; result: number }>;
 }
+
+/** What {@link Replay.jotted} counts. */
+export type Jotted = "rows" | "admission" | "ranges" | "status" | "owed";
 
 export class Replay {
   readonly #app = new App();
@@ -700,6 +705,102 @@ export class Replay {
         return { crossed };
       } catch (error) {
         if (error instanceof Stop) return { failure: error.failure, crossed };
+        throw error;
+      }
+    });
+  }
+
+  /** docs/spec/fields/log.yaml, Slice; docs/spec/principles.yaml, Cost: `n` pure `jot`s of
+   * `held` texts of one row, each pushed and settled, then one more naming the first of them or
+   * all: the dead index entries its push walked in the row's chunk rows and in its writer's
+   * admission, and the ranges it began; then a read of its writer's oldest unfolded chunk row of the
+   * first, and an `owed` of its row at that row's key, each over the rows the settles folded and
+   * deleted ({@link Versions.tombs}). */
+  async jotted(
+    n: number,
+    held: number,
+    naming: "one" | "all",
+  ): Promise<{ failure?: Failure; walked: Record<Jotted, number> }> {
+    const walked = { rows: 0, admission: 0, ranges: 0, status: 0, owed: 0 };
+    const texts = ["body", NOTE, ...TEXTS].slice(0, held);
+    return await this.#quiet(async () => {
+      try {
+        await this.#guard(async () => {
+          const key = this.#key();
+          const local = this.#local();
+          this.#counter += 1;
+          await this.#push([
+            this.#sent("insert", { key }, this.#counter, key, false, [], local, (rows) => {
+              rows.set(key, { ...EMPTY, key });
+            }),
+          ]);
+          await this.#settle();
+          const id = this.#ids.get(key);
+          if (id === undefined) this.#fail("threw", "the insert answered no hosted id");
+          this.#store.tombs = new Map();
+          for (let at = 0; at < n; at += 1) {
+            await this.#push([await this.#jot(key, texts, "x")]);
+            await this.#settle();
+          }
+          const { deadIn, counted } = this.#store;
+          const walk = async (body: () => Promise<unknown>) => {
+            const before = new Map(deadIn);
+            const ranges = counted.ranges;
+            await body();
+            const grew = (table: string): number =>
+              (deadIn.get(table) ?? 0) - (before.get(table) ?? 0);
+            return {
+              rows: grew("chunkRows"),
+              admission: grew("admissions"),
+              ranges: counted.ranges - ranges,
+            };
+          };
+          const pushed = await walk(async () =>
+            this.#push([await this.#jot(key, naming === "one" ? ["body"] : texts, "x")]),
+          );
+          Object.assign(walked, pushed);
+          const field = Lineage.ref(App.TABLE, id, "body");
+          const [row] = this.#store.docs("chunkRows").filter((doc) => doc.field === field);
+          if (
+            row === undefined ||
+            typeof row.rowId !== "string" ||
+            typeof row.ts !== "bigint" ||
+            typeof row.seq !== "number"
+          )
+            this.#fail("threw", `the last of ${n + 1} jots logged no chunk row`);
+          const { rowId, ts, seq } = row;
+          // As a follow's answer reads it: by the row its fields stand in (`chunks.ts`, answer).
+          walked.status = (
+            await walk(() =>
+              this.#store.read(this.#store.now, (ctx) => {
+                const reads: ConvexReads = Reflect.construct(ConvexReads, [
+                  ctx,
+                  new Map([[field, rowId]]),
+                ]);
+                return reads.status(field, WRITER);
+              }),
+            )
+          ).rows;
+          walked.owed = (
+            await walk(() =>
+              this.#registry.query("embedded:pull", {
+                request: { kind: "owed", rows: [], row: { table: App.TABLE, rowId: id, ts, seq } },
+              }),
+            )
+          ).rows;
+          await this.#settle();
+          for (const text of naming === "one" ? ["body"] : texts) {
+            const value = valueText(Registry.value(this.#row(key)[text] ?? ""));
+            if (!value.endsWith("x".repeat(n + 1)))
+              this.#fail(
+                "lost",
+                `${n + 1} jots of x left ${text} ending ${JSON.stringify(value.slice(-8))}, plain Convex appends each`,
+              );
+          }
+        });
+        return { walked };
+      } catch (error) {
+        if (error instanceof Stop) return { failure: error.failure, walked };
         throw error;
       }
     });

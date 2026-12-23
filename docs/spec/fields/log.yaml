@@ -42,7 +42,10 @@ Slice:
     lands those chunks, and judges by it a record whose push answer arrives after them, committed
     at or below their snapshot: a record is never both in the chunks it shows and pending over
     them, which a count's difference would show twice. The fold deletes a folded row by the id its slice's range
-    read holds, so the delete reads nothing more. A fold that takes all of a narrowed slice doubles the
+    read holds, so the delete reads nothing more. A read of a field's chunk rows, a push's check, a
+    status or a pull's passed row, starts at the commit of the field's cursor or of its row control's
+    `through`, before which every row was folded and deleted, so none walks the index entries those
+    deletes left, and a push reads the logs of the fields it names alone. A fold that takes all of a narrowed slice doubles the
     next, and one whose rows ran out inside it ends the narrowing, so a failure no later record
     repeats narrows no fold after it.
   from: [Cursor, Bounded, sync/push.Batch]

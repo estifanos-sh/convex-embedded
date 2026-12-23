@@ -2,7 +2,7 @@
  * `sweep [kind] [axis]`: the deployment's growth sweep ({@link Growth.sweep}) over every kind and
  * axis, or over the one named, each failure printed with the line that replays it. `sweep
  * list:fields` and `sweep tree:fields` are the items axis of a list and a tree whose items declare
- * a collaborative kind; `sweep answered`, `sweep list judged`, `sweep labels`, `sweep forged`, `sweep kept`, `sweep rooted`, `sweep hosted`, `sweep bundled`, `sweep ended`, `sweep nested`, `sweep chunked`, `sweep echoed`, `sweep argued`, `sweep spanned` and `sweep disclosed` the calls of the
+ * a collaborative kind; `sweep answered`, `sweep list judged`, `sweep labels`, `sweep jotted`, `sweep forged`, `sweep kept`, `sweep rooted`, `sweep hosted`, `sweep bundled`, `sweep ended`, `sweep nested`, `sweep chunked`, `sweep echoed`, `sweep argued`, `sweep spanned` and `sweep disclosed` the calls of the
  * whole push path ({@link Replay}), `sweep sourced` a unit's render over many sources, `sweep viewed` a hosted run's view of a field not started, `sweep absorbed` the copies a hosted merge makes of the rows it reads, `sweep allocated` the bytes it allocates a row beside plain Convex's same walk, `sweep owed` a push's reserve over a row's held fields, `sweep stamped` a revision's first read of a row its run inserted, `sweep listed` the JSON a call's lists cross, and `sweep receipted` an ended writer's slot and amends and a resend's refused fields; each covers what the sweep's one line a row would hide.
  */
 import { AXES, Growth, KINDS, type Red } from "./growth";
@@ -62,6 +62,7 @@ if (kind === "listed") {
   kind === "answered" ||
   axis === "judged" ||
   kind === "labels" ||
+  kind === "jotted" ||
   kind === "forged" ||
   kind === "kept" ||
   kind === "rooted" ||
@@ -79,35 +80,37 @@ if (kind === "listed") {
   const run =
     kind === "labels"
       ? Growth.labels
-      : kind === "forged"
-        ? Growth.forged
-        : kind === "kept"
-          ? Growth.kept
-          : kind === "rooted"
-            ? Growth.rooted
-            : kind === "hosted"
-              ? Growth.hosted
-              : kind === "bundled"
-                ? Growth.bundled
-                : kind === "ended"
-                  ? Growth.ended
-                  : kind === "chunked"
-                    ? Growth.chunked
-                    : kind === "echoed"
-                      ? Growth.echoed
-                      : kind === "argued"
-                        ? Growth.argued
-                        : kind === "spanned"
-                          ? Growth.spanned
-                          : kind === "disclosed"
-                            ? Growth.disclosed
-                            : kind === "tallied"
-                              ? Growth.tallied
-                              : kind === "nested"
-                                ? Growth.nested
-                                : axis === "judged"
-                                  ? Growth.judged
-                                  : Growth.answered;
+      : kind === "jotted"
+        ? Growth.jotted
+        : kind === "forged"
+          ? Growth.forged
+          : kind === "kept"
+            ? Growth.kept
+            : kind === "rooted"
+              ? Growth.rooted
+              : kind === "hosted"
+                ? Growth.hosted
+                : kind === "bundled"
+                  ? Growth.bundled
+                  : kind === "ended"
+                    ? Growth.ended
+                    : kind === "chunked"
+                      ? Growth.chunked
+                      : kind === "echoed"
+                        ? Growth.echoed
+                        : kind === "argued"
+                          ? Growth.argued
+                          : kind === "spanned"
+                            ? Growth.spanned
+                            : kind === "disclosed"
+                              ? Growth.disclosed
+                              : kind === "tallied"
+                                ? Growth.tallied
+                                : kind === "nested"
+                                  ? Growth.nested
+                                  : axis === "judged"
+                                    ? Growth.judged
+                                    : Growth.answered;
   const { failed } = await run(found, say);
   process.exitCode = red + failed === 0 ? 0 : 1;
 } else {

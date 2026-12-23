@@ -468,9 +468,15 @@ export const passed = query({
     if (Controls.narrowed(control)) return null;
     if (control !== null && pastOrder(Controls.through(control), { ts, seq }) >= 0)
       return "through";
+    // {@link Slice}
+    const from = control?.through?.ts;
     const first = await ctx.db
       .query("chunkRows")
-      .withIndex("by_row", (q) => q.eq("rowId", rowId).lte("ts", ts))
+      .withIndex("by_row", (q) =>
+        from === undefined
+          ? q.eq("rowId", rowId).lte("ts", ts)
+          : q.eq("rowId", rowId).gte("ts", from).lte("ts", ts),
+      )
       .first();
     return first === null || pastOrder(logPast(first), { ts, seq }) > 0 ? "through" : null;
   },

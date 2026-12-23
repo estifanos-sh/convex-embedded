@@ -5,15 +5,16 @@ import { Rows } from "../../lib/rows";
 import { Controls } from "../sequenced/controls";
 import type { Chunked, Reads } from "./store";
 import type { Address } from "../../sequence/chunk/fold";
-import type { Cursor } from "./version";
-import type { Hold } from "../../../../../docs/spec/fields/log.yaml";
+import { type Cursor, UNFOLDED } from "./version";
+import type { Hold, Slice } from "../../../../../docs/spec/fields/log.yaml";
 
 type Ranges<T> = Rows<Promise<Map<string, T[]>>>;
 
 interface Span {
   readonly rowId: string;
-  readonly first: string;
-  readonly last: string;
+  first: string;
+  last: string;
+  readonly fields: string[];
 }
 
 export class ConvexReads implements Reads {
@@ -33,12 +34,14 @@ export class ConvexReads implements Reads {
   ) {
     this.snapshot = ctx.meta.getSnapshotTs();
     for (const [field, rowId] of rowIds) {
-      const span = this.#rows.get(rowId) ?? { rowId, first: field, last: field };
-      this.#rows.set(rowId, {
-        rowId,
-        first: field < span.first ? field : span.first,
-        last: field > span.last ? field : span.last,
-      });
+      const span = this.#rows.get(rowId);
+      if (span === undefined) {
+        this.#rows.set(rowId, { rowId, first: field, last: field, fields: [field] });
+        continue;
+      }
+      if (field < span.first) span.first = field;
+      if (field > span.last) span.last = field;
+      span.fields.push(field);
     }
   }
 
@@ -220,41 +223,51 @@ export class ConvexReads implements Reads {
       .first();
   }
 
+  /** {@link Slice} */
   #owned(field: string, writer: string): Promise<Doc<"chunkRows">[] | undefined> {
-    return this.#rowed(this.#own, "chunkRows", field, writer, ({ rowId, first, last }) =>
-      this.ctx.db
-        .query("chunkRows")
-        .withIndex("by_writer_row", (q) =>
-          q.eq("writer", writer).eq("rowId", rowId).gte("field", first).lte("field", last),
-        )
-        .collect(),
-    );
+    return this.#rowed(this.#own, "chunkRows", field, writer, async ({ rowId, fields }) => {
+      const docs: Doc<"chunkRows">[] = [];
+      for (const each of fields) {
+        const { ts } = (await this.head(each))?.cursor ?? UNFOLDED;
+        docs.push(
+          ...(await this.ctx.db
+            .query("chunkRows")
+            .withIndex("by_writer_row", (q) =>
+              q.eq("writer", writer).eq("rowId", rowId).eq("field", each).gte("ts", ts),
+            )
+            .collect()),
+        );
+      }
+      return docs;
+    });
   }
 
-  #owner(field: string, writer: string) {
+  /** {@link Slice} */
+  async #owner(field: string, writer: string) {
+    const { ts } = (await this.head(field))?.cursor ?? UNFOLDED;
     return this.ctx.db
       .query("chunkRows")
-      .withIndex("by_own", (q) => q.eq("field", field).eq("writer", writer));
+      .withIndex("by_own", (q) => q.eq("field", field).eq("writer", writer).gte("ts", ts));
   }
 
   async own(field: string, writer: string): Promise<Doc<"chunkRows">[]> {
     const rowed = await this.#owned(field, writer);
     if (rowed !== undefined) return rowed;
-    return await this.#owner(field, writer).collect();
+    return await (await this.#owner(field, writer)).collect();
   }
 
   /** {@link Hold} */
   async status(field: string, writer: string): Promise<Doc<"chunkRows"> | null> {
     const held = await this.#held(field, writer);
     if (held !== undefined) return held[0] ?? null;
-    return await this.#owner(field, writer).first();
+    return await (await this.#owner(field, writer)).first();
   }
 
   /** {@link Hold} */
   async newest(field: string, writer: string): Promise<Doc<"chunkRows"> | null> {
     const held = await this.#held(field, writer);
     if (held !== undefined) return held[held.length - 1] ?? null;
-    return await this.#owner(field, writer).order("desc").first();
+    return await (await this.#owner(field, writer)).order("desc").first();
   }
 
   /** {@link Hold} */

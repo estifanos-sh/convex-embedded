@@ -26,7 +26,7 @@ import { Bundled } from "./bundled";
 import { Carry, type Stand } from "./carry";
 import { Named } from "./named";
 import { Passed } from "./passed";
-import { Replay } from "./replay";
+import { type Jotted, Replay } from "./replay";
 import { MASK } from "./app";
 import { Builders } from "./builders";
 import { Transport } from "../../src/server/transport";
@@ -43,6 +43,7 @@ import type { Receipt } from "../../src/component/sequenced/answers";
 import { Retirement } from "../../src/component/retirement";
 import { Meter as Budget } from "../../src/component/meter";
 import { ConvexStore } from "../../src/component/chunked/store";
+import { ConvexReads } from "../../src/component/chunked/reads";
 import { ReplicaName } from "../../src/component/replicaname";
 import { Capture } from "../../src/server/capture";
 import { Run } from "../../src/server/run";
@@ -118,6 +119,8 @@ const PAGED = 700_000;
 const UNACKED = 100;
 /** {@link Growth.judged}'s chain of records, one a call, at `s`. */
 const CHAINED = 100;
+/** The settled pure records of a row's held texts {@link Growth.jotted} grows tenfold from. */
+const JOTTED = 100;
 /** The transports the records of {@link Growth.answered} run through. */
 const ANSWER = ["_embedded/transport/notes:split", `_embedded/transport/notes:${Transport.RUN}`];
 /** A text's `s` on the items axis, in characters. */
@@ -1619,6 +1622,101 @@ export class Growth {
     return { pairs: 2, failed: 0 };
   }
 
+  /** docs/spec/fields/log.yaml, Slice; docs/spec/principles.yaml, Cost: {@link JOTTED} and `10x`
+   * as many settled pure records of a row's held texts, then one push naming one of them or all:
+   * the dead index entries it walked in the row's chunk rows and its writer's admission, the
+   * ranges it began, its writer's oldest unfolded row (status) and its row's `owed`, each one call
+   * and so its own unit; and a push naming one text of eight begins no more ranges than of one. */
+  static async jotted(
+    this: void,
+    found: (red: Red) => void,
+    print: (line: string) => void,
+  ): Promise<{ pairs: number; failed: number }> {
+    const cases = [
+      [1, "one"],
+      [8, "one"],
+      [8, "all"],
+    ] as const;
+    const big = new Map<string, Record<Jotted, number>>();
+    let pairs = 0;
+    for (const [held, naming] of cases) {
+      const of = `${held} held, naming ${naming}`;
+      const ran = [
+        await new Replay(SEED).jotted(JOTTED, held, naming),
+        await new Replay(SEED).jotted(10 * JOTTED, held, naming),
+      ] as const;
+      const failed = ran.find((each) => each.failure !== undefined)?.failure;
+      if (failed !== undefined) {
+        print(
+          `growth: RED deployment jotted, ${of}: ${failed.check}: ${failed.message}; replay: sweep jotted`,
+        );
+        return { pairs, failed: 1 };
+      }
+      const [small, grown] = [ran[0].walked, ran[1].walked];
+      big.set(of, grown);
+      for (const op of ["rows", "admission", "ranges", "status", "owed"] as const) {
+        const judged = new Judged([[small[op], 1]], [[grown[op], 1]]);
+        pairs += 1;
+        print(
+          `growth: ${judged.red ? "RED deployment" : "deployment"} jotted, ${of}, ${JOTTED} -> ${10 * JOTTED} settled pure records: ${op} ${small[op]} -> ${grown[op]} (${judged.growth.toFixed(2)}x)`,
+        );
+        if (judged.red)
+          found({
+            side: "deployment",
+            kind: "text",
+            axis: `jotted ${of}`,
+            op: "push",
+            counter: op,
+            small: judged.small,
+            big: judged.big,
+            growth: judged.growth,
+            units: judged.units,
+            seed: SEED,
+          });
+      }
+    }
+    const [alone, among] = [big.get("1 held, naming one"), big.get("8 held, naming one")];
+    pairs += 1;
+    if (alone === undefined || among === undefined || among.ranges > alone.ranges) {
+      print(
+        `growth: RED deployment jotted: a push naming one of 8 held texts began ${among?.ranges} ranges, of 1 ${alone?.ranges}; replay: sweep jotted`,
+      );
+      return { pairs, failed: 1 };
+    }
+    print(
+      `growth: deployment jotted: a push naming one of 8 held texts began ${among.ranges} ranges, of 1 ${alone.ranges}`,
+    );
+    // A push's reads hold each row's named fields once, however many of one row it names.
+    const values: unknown = Reflect.get(Array.prototype, "values");
+    if (typeof values !== "function") throw new TypeError("Array.prototype.values is gone");
+    const iterate = Array.prototype[Symbol.iterator];
+    let iterated = 0;
+    const counting = function* (this: unknown[]): ArrayIterator<unknown> {
+      for (const each of Reflect.apply(values, this, [])) {
+        iterated += 1;
+        yield each;
+      }
+    };
+    const named = (n: number): number => {
+      const rowIds = new Map<string, string>();
+      for (let at = 0; at < n; at += 1) rowIds.set(`f${at}`, "row");
+      iterated = 0;
+      Reflect.set(Array.prototype, Symbol.iterator, counting);
+      try {
+        Reflect.construct(ConvexReads, [{ meta: { getSnapshotTs: () => 0n } }, rowIds]);
+      } finally {
+        Reflect.set(Array.prototype, Symbol.iterator, iterate);
+      }
+      return iterated;
+    };
+    const fields = new Judged([[named(JOTTED), JOTTED]], [[named(10 * JOTTED), 10 * JOTTED]]);
+    pairs += 1;
+    print(
+      `growth: ${fields.red ? "RED deployment" : "deployment"} jotted, ${JOTTED} -> ${10 * JOTTED} named fields of one row: elements iterated reading them ${fields.small} -> ${fields.big} (${fields.growth.toFixed(2)}x a field)`,
+    );
+    return { pairs, failed: fields.red ? 1 : 0 };
+  }
+
   /** docs/spec/errors/codes.yaml, Forged: one `forge` record, whose handler throws a
    * `ConvexError` naming Embedded's limit refusal, answered `EMBEDDED_REJECTED` with that data
    * whole, directly and from a nested call, and a page of `listed` answered the application's
@@ -3109,6 +3207,8 @@ export class Growth {
       reds += judged.failed;
       const labels = await Growth.labels(report, print);
       reds += labels.failed;
+      const jotted = await Growth.jotted(report, print);
+      reds += jotted.failed;
       const forged = await Growth.forged(report, print);
       reds += forged.failed;
       const viewed = Growth.viewed(report, print);
