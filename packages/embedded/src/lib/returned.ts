@@ -29,26 +29,27 @@ export class Returned {
     result: unknown,
     handed: (row: object) => { readonly name: string; handed(key: string): boolean } | undefined,
   ): unknown {
+    if (typeof result !== "object") return result;
     if (result instanceof ArrayBuffer) return new Uint8Array(result).slice().buffer;
     if (Array.isArray(result)) {
       const items: readonly unknown[] = result;
       return items.map((item) => this.wrote(item, handed));
     }
     if (!Returned.#plain(result)) return result;
-    const fields: [string, unknown][] = [];
+    const fields = new Map<string, unknown>();
     const original = handed(result);
     for (const key of Reflect.ownKeys(result)) {
-      if (typeof key !== "string") continue;
-      const descriptor = Reflect.getOwnPropertyDescriptor(result, key);
-      if (descriptor?.enumerable !== true) continue;
+      if (typeof key !== "string" || !Object.prototype.propertyIsEnumerable.call(result, key))
+        continue;
       if (original?.handed(key) === true) this.read(original.name, key);
-      fields.push([key, Reflect.get(result, key)]);
+      fields.set(key, Reflect.get(result, key));
     }
-    fields.sort(([one], [other]) => (one === other ? 0 : one < other ? -1 : 1));
-    const copied: [string, unknown][] = [];
-    for (const [key, value] of fields)
-      if (value !== undefined) copied.push([key, this.wrote(value, handed)]);
-    return Object.fromEntries(copied);
+    const copied: Record<string, unknown> = {};
+    for (const key of [...fields.keys()].sort()) {
+      const value = fields.get(key);
+      if (value !== undefined) Value.put(copied, key, this.wrote(value, handed));
+    }
+    return copied;
   }
 
   /** {@link Unreturned} {@link Lazy} */
@@ -70,6 +71,7 @@ export class Returned {
   }
 
   static #objects(value: unknown, visit: (held: Record<string, unknown>) => void): void {
+    if (typeof value !== "object") return;
     if (Array.isArray(value)) {
       for (const child of value) Returned.#objects(child, visit);
       return;
@@ -93,8 +95,8 @@ export class Returned {
   }
 
   static #whole(held: Record<string, unknown>, row: Record<string, unknown>): boolean {
-    return Object.entries(row).every(
-      ([key, child]) => Object.hasOwn(held, key) && Value.equal(held[key], child),
-    );
+    for (const key of Object.keys(row))
+      if (!Object.hasOwn(held, key) || !Value.equal(held[key], row[key])) return false;
+    return true;
   }
 }

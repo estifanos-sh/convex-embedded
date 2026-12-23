@@ -38,11 +38,13 @@ export class Handouts {
       const merged: string[] = [];
       const accessors = new Map<string, unknown>();
       const copied: Record<string, unknown> = {};
-      for (const [name, descriptor] of Object.entries(Object.getOwnPropertyDescriptors(fields)))
-        if (descriptor.get !== undefined) {
+      for (const name of Object.keys(fields)) {
+        const descriptor = Reflect.getOwnPropertyDescriptor(fields, name);
+        if (descriptor?.get !== undefined) {
           merged.push(name);
           accessors.set(name, descriptor.get);
-        } else if (descriptor.value !== undefined) copied[name] = captured(descriptor.value);
+        } else if (descriptor?.value !== undefined) copied[name] = captured(descriptor.value);
+      }
       this.#accessors.set(fields, accessors);
       this.#rows.push({
         id: fields._id,
@@ -89,7 +91,7 @@ export class Handouts {
     for (const held of this.#rows) {
       let first = handed.get(held.name);
       if (first === undefined) {
-        first = { ...held, fields: { ...held.fields } };
+        first = held;
         handed.set(held.name, first);
       }
       for (const root of held.merged) {
