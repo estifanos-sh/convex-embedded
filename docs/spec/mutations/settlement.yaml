@@ -28,9 +28,9 @@ Logged:
   rule: >-
     Every client of a store logs a refused write through its `logger` as Convex logs a failed mutation
     (`[CONVEX M(<function>)]`, the code and words of its `ConvexError` data, which redaction leaves
-    out of the reason, else code and reason). The Swift and Kotlin libraries log those words, and a
-    traced or terminal failure's message, only where a developer is debugging: private on iOS, and
-    on Android in a debuggable app alone.
+    out of the reason, else code and reason). The Swift and Kotlin libraries log an error's message
+    or trace, these words among them, only where a developer is debugging: private on iOS, and on
+    Android in a debuggable app alone.
   from: [principles.Convex]
 
 Answered:

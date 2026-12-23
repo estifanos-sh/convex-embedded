@@ -251,7 +251,7 @@ final class Host: CorePerformer, Owner, @unchecked Sendable {
     guard case .open(let core, .kept(let held)) = state else { return }
     state = .open(core, .suspended)
     core.suspend { error in
-      if let error { Self.log.error("suspend: \(error.localizedDescription, privacy: .public)") }
+      if let error { Self.fault("suspend", error) }
       held.signal()
     }
   }
@@ -265,7 +265,7 @@ final class Host: CorePerformer, Owner, @unchecked Sendable {
       held.signal()
     case .suspended:
       core.resume { error in
-        if let error { Self.log.error("resume: \(error.localizedDescription, privacy: .public)") }
+        if let error { Self.fault("resume", error) }
       }
     }
   }
@@ -323,7 +323,7 @@ final class Host: CorePerformer, Owner, @unchecked Sendable {
     if deployment != nil {
       platform.watch()
       if results.count > 2, case .failure(let error) = results[2] {
-        Self.log.error("\(String(describing: error), privacy: .public)")
+        Self.fault("replication.start", error)
       }
     }
   }
@@ -673,12 +673,12 @@ final class Host: CorePerformer, Owner, @unchecked Sendable {
       // docs/spec/runtime/calls.yaml, Ended
       fail(Wire.Refused(failure: failure))
     case .terminal(let failure):
-      Self.fault("replication.ended", failure)
+      Self.fault("replication.ended", failure.code, failure.message)
     case .connect, .send, .close, .auth, .upload, .download, .cancel, .fetch, .slot, .fill, .empty, .mark:
       guard case .open = state else { return }
       platform(effect)
     case .trace(let span, let failure):
-      Self.fault(span, failure)
+      Self.fault(span, failure.code, failure.message)
     case .span(let span):
       spans?.span(span)
     case .share(let link, _):
@@ -708,8 +708,17 @@ final class Host: CorePerformer, Owner, @unchecked Sendable {
   }
 
   /// docs/spec/mutations/settlement.yaml, Logged
-  private static func fault(_ span: String, _ failure: Wire.Failure) {
-    log.error("\(span, privacy: .public): \(failure.code ?? "", privacy: .public) \(failure.message, privacy: .private)")
+  static func fault(_ span: String, _ code: String?, _ message: String) {
+    log.error("\(span, privacy: .public): \(code ?? "", privacy: .public) \(message, privacy: .private)")
+  }
+
+  /// docs/spec/mutations/settlement.yaml, Logged
+  static func fault(_ span: String, _ error: Error) {
+    switch error {
+    case let refused as Wire.Refused: fault(span, refused.failure.code, refused.failure.message)
+    case ClientError.ConvexError(let data): fault(span, EmbeddedErrorCode(data: data)?.rawValue, data)
+    default: fault(span, "\(type(of: error))", String(describing: error))
+    }
   }
 
   private func platform(_ effect: Wire.CoreEffect) {

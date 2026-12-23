@@ -273,7 +273,7 @@ private final class AuthSession<T>: @unchecked Sendable {
         do {
           try await opening.authorize(nil)
         } catch {
-          dump(error)
+          Host.fault("auth.clear", error)
         }
       }
       return (.settled(.signedOut), .success(()))
@@ -319,7 +319,7 @@ private final class AuthSession<T>: @unchecked Sendable {
         }
         try await opening.authorize(nil)
       } catch {
-        dump(error)
+        Host.fault("auth.token", error)
       }
       return (.settled(.signedOut), {})
     }
@@ -377,7 +377,7 @@ public class ConvexClientWithAuth<T: Sendable>: ConvexClient, @unchecked Sendabl
       try await authProvider.logout()
       try await authSession.clear(on: opening)
     } catch {
-      dump(error)
+      Host.fault("auth.logout", error)
     }
   }
 
@@ -389,7 +389,7 @@ public class ConvexClientWithAuth<T: Sendable>: ConvexClient, @unchecked Sendabl
     do {
       authData = try await strategy(idTokenHandler)
     } catch {
-      dump(error)
+      Host.fault("auth.login", error)
       await authSession.loginFailed(login, on: opening)
       return Result.failure(error)
     }
@@ -408,7 +408,7 @@ public class ConvexClientWithAuth<T: Sendable>: ConvexClient, @unchecked Sendabl
       try await authSession.install(bridge, authData: authData, for: login, on: opening)
       return Result.success(authData)
     } catch {
-      dump(error)
+      Host.fault("auth.install", error)
       return Result.failure(error)
     }
   }

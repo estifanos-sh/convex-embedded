@@ -6611,7 +6611,7 @@ export class Replay {
             left === `${viewed}x` &&
             twin === viewed;
           const said = `doubled, one argument written to two held texts, one grown by a hosted write since its device's view, answered ${first} then ${answered.slice(0, 160)} carrying ${JSON.stringify(cause)}, its body ending ${JSON.stringify(left.slice(-3))} and its other text ${JSON.stringify(twin.slice(-3))}`;
-          const listed = Replay.#listed(DOUBLED) !== undefined;
+          const listed = Replay.listed(DOUBLED) !== undefined;
           if (whole && listed)
             this.#red(
               "refused",

@@ -6,6 +6,8 @@ import sh.estifanos.convex.embedded.wire.Outcome
 import sh.estifanos.convex.embedded.wire.Paused
 import sh.estifanos.convex.embedded.wire.Settlement
 import sh.estifanos.convex.embedded.wire.TickEvent
+import android.content.ContextWrapper
+import android.content.pm.ApplicationInfo
 import android.os.Handler
 import android.os.Looper
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -35,6 +37,8 @@ import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.builtins.serializer
 import kotlinx.serialization.encoding.Decoder
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
 import org.junit.Test
 import org.junit.runner.RunWith
 
@@ -246,6 +250,16 @@ class FailedBench {
         assertEquals("store.reopen: PAGE_LOCKED", release.failed("store.reopen", failure))
         assertEquals("replication.ended: PAGE_LOCKED The page is locked", debuggable.ended(failure))
         assertEquals("replication.ended: PAGE_LOCKED", release.ended(failure))
+
+        val thrown = ClientException.ConvexException(embeddedData("EMBEDDED_CLOSED", "The page is locked"))
+        val shipped = object : ContextWrapper(context) {
+            override fun getApplicationInfo() = ApplicationInfo()
+        }
+        assertEquals("sign-in: EMBEDDED_CLOSED", release.caught("sign-in", thrown))
+        assertEquals("sign-in: IllegalStateException", release.caught("sign-in", IllegalStateException("The page is locked")))
+        assertSame(thrown, Lines(context).whole(thrown))
+        assertNull(Lines(shipped).whole(thrown))
+        assertNull(Lines(null).whole(thrown))
     }
 
     private fun rows(body: suspend CoroutineScope.() -> Unit) = runBlocking {

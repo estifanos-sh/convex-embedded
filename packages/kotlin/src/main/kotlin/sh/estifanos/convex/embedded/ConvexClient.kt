@@ -377,7 +377,7 @@ class ConvexClientWithAuth<T>(
                     try {
                         ffiClient.setAuthCallback(null)
                     } catch (error: Exception) {
-                        Log.e("ConvexClientWithAuth", "Error clearing the previous login", error)
+                        Log.e("ConvexClientWithAuth", lines.caught("Error clearing the previous login", error), lines.whole(error))
                     }
                 }
                 auth = Auth.SignedOut()
@@ -386,6 +386,8 @@ class ConvexClientWithAuth<T>(
         }
         return result
     }
+
+    private val lines by lazy { Lines(EmbeddedContext.applicationOrNull) }
 
     /// docs/spec/runtime/kotlin.yaml, Signed
     private suspend fun fromCache(onIdToken: (String?) -> Unit): Result<T> =
@@ -415,7 +417,7 @@ class ConvexClientWithAuth<T>(
                         _authState.value = AuthState.Unauthenticated()
                     }
                 } catch (e: Exception) {
-                    Log.e("ConvexClientWithAuth", "Error handling token refresh", e)
+                    Log.e("ConvexClientWithAuth", lines.caught("Error handling token refresh", e), lines.whole(e))
                     auth = Auth.SignedOut()
                     _authState.value = AuthState.Unauthenticated()
                 }

@@ -14,6 +14,9 @@ internal object EmbeddedContext {
     val application: Context
         get() = checkNotNull(held.get()) { "the library's context provider has not run" }
 
+    val applicationOrNull: Context?
+        get() = held.get()
+
     fun hold(application: Context) {
         held.compareAndSet(null, application)
     }
