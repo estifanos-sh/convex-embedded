@@ -73,8 +73,7 @@ export class Returned {
     }
     const added: Record<string, true> = CREATE(null);
     const returned: R[] = [];
-    Returned.#objects(result, (held) => {
-      const name = Returned.#own(held, "_id") ?? Returned.#own(held, "revId");
+    const match = (held: Record<string, unknown>, name: unknown): void => {
       const row = typeof name === "string" ? named[name] : undefined;
       if (
         row !== undefined &&
@@ -86,6 +85,10 @@ export class Returned {
         added[row.name] = true;
         returned[returned.length] = row;
       }
+    };
+    Returned.#objects(result, (held) => {
+      match(held, Returned.#own(held, "_id"));
+      match(held, Returned.#own(held, "revId"));
     });
     return returned;
   }
