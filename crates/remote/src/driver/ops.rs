@@ -163,6 +163,8 @@ pub struct Operations {
     pub(crate) reconnect: Reconnect,
     /// docs/spec/queries/pagination.yaml, Journal; docs/spec/sync/pages.yaml, Unreturned
     named: BTreeMap<Key, Named>,
+    /// docs/spec/sync/pages.yaml, Unreturned; docs/spec/sync/auth/partitions.yaml, Session
+    partition: Option<String>,
 }
 
 impl Operations {
@@ -197,8 +199,15 @@ impl Operations {
     }
 
     /// docs/spec/queries/pagination.yaml, Journal; docs/spec/sync/pages.yaml, Unreturned
-    pub(crate) fn scoped(&mut self, holds: &dyn Fn(&Key) -> bool) {
-        self.named.retain(|key, _| holds(key));
+    pub(crate) fn scoped(&mut self, partition: String, holds: &dyn Fn(&Key) -> bool) {
+        let moved = self.partition.as_ref() != Some(&partition);
+        self.named.retain(|key, named| {
+            if moved {
+                named.unreturned = None;
+            }
+            holds(key)
+        });
+        self.partition = Some(partition);
     }
 
     /// docs/spec/sync/reset.md, Foreign

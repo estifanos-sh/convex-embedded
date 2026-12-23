@@ -317,7 +317,8 @@ Unreturned:
     domain `remote/unreturned`, of the sorted set of the `table|id` texts of the hosted rows the
     device's latest run that read such a row read and did not return (`withheld`), absent until one
     did and kept, like the query's journal (queries/pagination.yaml, Journal), past the session
-    that held it while the query stays watched, and, once the device holds that digest, a fresh
+    that held it while the query stays watched and the store stands in the partition the run read
+    (sync/auth/partitions.yaml, Session), and, once the device holds that digest, a fresh
     slot it draws for each subscription of the
     read (`slot`): a read that withheld nothing carries no slot, so equal reads share one run
     (Caller), and the first digest the device holds for a read subscribes each of the read's

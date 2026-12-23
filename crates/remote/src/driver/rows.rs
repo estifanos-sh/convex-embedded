@@ -1827,7 +1827,10 @@ impl RowsLane {
         let scope = &mut pulls.scope;
         // docs/spec/queries/pagination.yaml, Journal; docs/spec/sync/pages.yaml, Unreturned
         if !std::mem::replace(&mut self.scoped, true) {
-            session.ops.scoped(&|key| scope.get(key).is_some());
+            let partition = session.store.partition()?;
+            session
+                .ops
+                .scoped(partition, &|key| scope.get(key).is_some());
         }
         self.unread.append(&mut scope.unread());
         for key in left {

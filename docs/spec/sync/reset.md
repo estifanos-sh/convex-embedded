@@ -328,8 +328,9 @@ another deployment) as a release's store meets a rotated contract: the core keep
 only the store holds (storage/outbox.md, Kept), ends the instance, empties it, and opens it afresh,
 its outbox carrying every write it had not sent and everything it kept (storage/outbox.md, Kept,
 Restored), so no record, page, capability or field seq of the earlier epoch reaches the new one,
-save, on the same deployment (Foreign), the journal and the digest each page still watched is
-subscribed again with (queries/pagination.yaml, Journal; sync/pages.yaml, Unreturned);
+save, on the same deployment (Foreign), the journal each page still watched is subscribed again
+with (queries/pagination.yaml, Journal) and, in the same partition, its digest (sync/pages.yaml,
+Unreturned);
 the pairs of ids it kept come back, since each row's `_id` stands (Ids; storage/ids.md, Reset).
 A keep that fails empties nothing: replication ends with its failure (sync/replication.yaml,
 Terminal).
