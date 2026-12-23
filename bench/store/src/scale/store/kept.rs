@@ -894,10 +894,39 @@ pub enum Fault {
     Read(u64),
     /// A file write, sync or truncate, as `stage_append`'s arena append.
     Write(u64),
+    /// That file operation, and none after it.
+    Once(u64),
+}
+
+impl Fault {
+    fn unread() -> std::sync::MutexGuard<'static, Option<(u64, u64)>> {
+        storage::UNREAD
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    pub(super) fn arm(self) {
+        match self {
+            Self::None => {}
+            Self::Read(skip) => *Self::unread() = Some((skip, 1)),
+            Self::Write(skip) => storage::FILES.fail_after(Some(skip)),
+            Self::Once(skip) => storage::FILES.fail_once(skip),
+        }
+    }
+
+    /// Whether the armed failure was taken.
+    pub(super) fn disarm(self) -> bool {
+        storage::FILES.fail_after(None);
+        match self {
+            Self::Read(_) => Self::unread().take().is_none(),
+            // A write's failure is not counted apart; the sweep stays within the clean run's.
+            Self::None | Self::Write(_) | Self::Once(_) => true,
+        }
+    }
 }
 
 /// The file operations `fail_after` counts.
-fn operations() -> u64 {
+pub(super) fn operations() -> u64 {
     storage::FILES
         .read()
         .iter()
@@ -924,23 +953,9 @@ pub fn faulted(
         storage::TRANSACTIONS.load(std::sync::atomic::Ordering::Relaxed),
         operations(),
     );
-    let unread = || {
-        storage::UNREAD
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-    };
-    match fault {
-        Fault::None => {}
-        Fault::Read(skip) => *unread() = Some((skip, 1)),
-        Fault::Write(skip) => storage::FILES.fail_after(Some(skip)),
-    }
+    fault.arm();
     let reported = stepped(&store);
-    let taken = match fault {
-        Fault::Read(_) => unread().take().is_none(),
-        // A write's failure is not counted apart; the sweep stays within the clean run's.
-        Fault::None | Fault::Write(_) => true,
-    };
-    storage::FILES.fail_after(None);
+    let taken = fault.disarm();
     let began = (
         storage::TRANSACTIONS.load(std::sync::atomic::Ordering::Relaxed) - before,
         operations() - ops,

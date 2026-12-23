@@ -1,7 +1,7 @@
 //! docs/spec/storage/lsm.yaml, Counted; docs/spec/storage/maintenance.md, Growth
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use crate::{Error, File, Io};
 
@@ -110,6 +110,7 @@ pub struct Counts {
     full: AtomicU64,
     refused: AtomicU64,
     failing: AtomicU64,
+    once: AtomicBool,
 }
 
 impl Default for Counts {
@@ -126,6 +127,7 @@ impl Counts {
             full: AtomicU64::new(0),
             refused: AtomicU64::new(0),
             failing: AtomicU64::new(0),
+            once: AtomicBool::new(false),
         }
     }
 
@@ -142,7 +144,14 @@ impl Counts {
         );
     }
 
+    /// docs/spec/storage/end.md, Failed
+    pub fn fail_once(&self, operations: u64) {
+        self.fail_after(Some(operations));
+        self.once.store(true, Ordering::Relaxed);
+    }
+
     pub fn fail_after(&self, operations: Option<u64>) {
+        self.once.store(false, Ordering::Relaxed);
         self.failing.store(
             operations.map_or_default(|operations| operations.saturating_add(1)),
             Ordering::Relaxed,
@@ -152,10 +161,15 @@ impl Counts {
     fn operate(&self, class: Class) -> Result<(), Error> {
         match self.failing.load(Ordering::Relaxed) {
             0 => Ok(()),
-            1 => Err(Error::Io {
-                file: class.label().to_owned(),
-                detail: "the disk failed".to_owned(),
-            }),
+            1 => {
+                if self.once.swap(false, Ordering::Relaxed) {
+                    self.failing.store(0, Ordering::Relaxed);
+                }
+                Err(Error::Io {
+                    file: class.label().to_owned(),
+                    detail: "the disk failed".to_owned(),
+                })
+            }
             left => {
                 self.failing.store(left - 1, Ordering::Relaxed);
                 Ok(())

@@ -358,19 +358,17 @@ impl Txn<'_> {
         }
         arenas.order(tally.active).map_err(failed)?;
         let bytes = Arenas::bytes(body.size);
-        self.atomic(|| {
+        let copy = Body {
+            arena: tally.active,
+            size: body.size,
+            runs: std::mem::take(runs),
+        };
+        let named = self.atomic(|| {
             self.driver.keys(&mut |keys| {
                 if keys.body_read(*content)?.as_ref() != Some(&*body) {
                     return Ok(());
                 }
-                keys.body_write(
-                    *content,
-                    &Body {
-                        arena: tally.active,
-                        size: body.size,
-                        runs: std::mem::take(runs),
-                    },
-                );
+                keys.body_write(*content, &copy);
                 let mut tally = keys.tally_read()?;
                 let from = &mut tally.live[usize::from(body.arena)];
                 *from = from.saturating_sub(bytes);
@@ -378,7 +376,12 @@ impl Txn<'_> {
                 keys.tally_write(tally);
                 Ok(())
             })
-        })?;
+        });
+        // docs/spec/storage/end.md, Failed
+        if let Err(error) = named {
+            *runs = copy.runs;
+            return Err(error);
+        }
         *after = *content;
         *moving = None;
         Ok(true)
@@ -443,7 +446,7 @@ impl Txn<'_> {
         let arenas = self.driver.arenas();
         let (active, sealed) = (tally.active, 1 - tally.active);
         if arenas.end(sealed) == 0 {
-            if !std::mem::take(&mut arenas.cleaning.lock().check) {
+            if !arenas.cleaning.lock().check {
                 return Ok(false);
             }
             let staged: u64 = self
@@ -458,6 +461,7 @@ impl Txn<'_> {
             let held = tally.live[usize::from(active)] + staged;
             let dead = arenas.end(active).saturating_sub(held);
             if dead == 0 || dead < held {
+                arenas.cleaning.lock().check = false;
                 return Ok(false);
             }
             self.atomic(|| {
@@ -469,6 +473,7 @@ impl Txn<'_> {
                     Ok(())
                 })
             })?;
+            arenas.cleaning.lock().check = false;
         }
         *phase = Phase::Sealed {
             after: 0,

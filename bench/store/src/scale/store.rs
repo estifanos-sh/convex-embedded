@@ -6,6 +6,7 @@ use storage::{
 };
 use value::Object;
 
+mod cleaned;
 mod corrupt;
 mod cut;
 mod damage;
@@ -15,6 +16,7 @@ pub(crate) mod notes;
 mod removed;
 #[cfg(feature = "device")]
 pub use bench_trace::fixture::numbered_id;
+pub use cleaned::cleaned;
 pub use corrupt::{Flaw, Recovery, close_held, corrupt, undecodable};
 pub use cut::{cut_held, cut_sent, foreign, resumed};
 pub use damage::{

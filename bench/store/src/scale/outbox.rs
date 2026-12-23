@@ -45,6 +45,10 @@
 //!   carry owes it: the store stands, holds every row and file, and the restore reports each
 //!   one written, so the carry owes replication for what landed (`Reconcile`, `Restored`).
 //!   Alone as `faulted`.
+//! - F77: a cleaning of the file arenas over `n` files and an open stage, each of its transactions
+//!   and file operations failed once, a fresh store each: every file reads back whole, and the
+//!   arenas hold what a cleaning no failure touched leaves (`storage/arenas.md`, Bounded, Untimed).
+//!   Alone as `cleaned`.
 //! - F57: `n` and `10n` live calls beside one settled 64 MiB call, the rows not held: the bytes
 //!   appended while the region a reread begins runs stay within the live bytes it found or a
 //!   reserve (`Compact`). Alone as `paced`.
@@ -114,18 +118,18 @@
 use std::process::ExitCode;
 
 use super::store::{
-    Carry, Ended, Unpaid, carry_failing, cleared as probe_cleared, cut as probe_cut,
-    cut_held as probe_cut_held, cut_sent as probe_cut_sent, doubled as probe_doubled,
-    doubled_full as probe_doubled_full, elsewhere as probe_elsewhere, emptied as probe_emptied,
-    expired as probe_expired, expired_rot as probe_expired_rot, faulted as probe_faulted,
-    filed as probe_filed, foreign as probe_foreign, overtaken as probe_overtaken,
-    parked as probe_parked, reforwarded as probe_reforwarded, regated as probe_regated,
-    relocated as probe_relocated, replicas as probe_replicas, retimed as probe_retimed,
-    retyping as probe_retyping, revived as probe_revived, rotated as probe_rotated,
-    rotted as probe_rotted, runtimes as probe_runtimes, scheduled as probe_scheduled,
-    sealed as probe_sealed, stranded as probe_stranded, uncarried as probe_uncarried,
-    unheaded as probe_unheaded, unkept as probe_unkept, unpaid as probe_unpaid,
-    unwritten as probe_unwritten, wiped as probe_wiped,
+    Carry, Ended, Unpaid, carry_failing, cleaned as probe_cleaned, cleared as probe_cleared,
+    cut as probe_cut, cut_held as probe_cut_held, cut_sent as probe_cut_sent,
+    doubled as probe_doubled, doubled_full as probe_doubled_full, elsewhere as probe_elsewhere,
+    emptied as probe_emptied, expired as probe_expired, expired_rot as probe_expired_rot,
+    faulted as probe_faulted, filed as probe_filed, foreign as probe_foreign,
+    overtaken as probe_overtaken, parked as probe_parked, reforwarded as probe_reforwarded,
+    regated as probe_regated, relocated as probe_relocated, replicas as probe_replicas,
+    retimed as probe_retimed, retyping as probe_retyping, revived as probe_revived,
+    rotated as probe_rotated, rotted as probe_rotted, runtimes as probe_runtimes,
+    scheduled as probe_scheduled, sealed as probe_sealed, stranded as probe_stranded,
+    uncarried as probe_uncarried, unheaded as probe_unheaded, unkept as probe_unkept,
+    unpaid as probe_unpaid, unwritten as probe_unwritten, wiped as probe_wiped,
 };
 
 /// docs/spec/sync/pages.yaml, Rejected
@@ -1293,6 +1297,64 @@ fn faulted(n: usize) -> Result<bool, String> {
                 count,
                 devices,
                 devices,
+            );
+        }
+    }
+    Ok(pass)
+}
+
+/// docs/spec/storage/arenas.md, Bounded, Untimed: F77, a cleaning failed once at each of its
+/// transactions and file operations.
+fn cleaned(n: usize) -> Result<bool, String> {
+    use super::store::Fault;
+    let dir = std::env::temp_dir().join("device-harness");
+    let fail = |error: storage::StorageError| error.to_string();
+    let ((reads, writes), clean) = probe_cleaned(&dir, n, Fault::None).map_err(fail)?;
+    let live = ((n + 1) * (storage::CHUNK_BYTES + 1)) as u64;
+    if clean.lost > 0 || clean.ended || clean.held > live + live / 2 {
+        return Err(format!(
+            "the cleaning no failure touched lost {} files and left {} bytes",
+            clean.lost, clean.held
+        ));
+    }
+    let mut pass = true;
+    for (kind, count, fault) in [
+        ("read", reads, Fault::Read as fn(u64) -> Fault),
+        ("file operation", writes, Fault::Once),
+    ] {
+        let (mut ended, mut lost, mut over, mut untaken) = (0, 0, 0, 0);
+        for skip in 0..count {
+            let (_, one) = probe_cleaned(&dir, n, fault(skip)).map_err(fail)?;
+            ended += u64::from(one.ended);
+            untaken += u64::from(!one.taken);
+            lost += u64::from(one.lost > 0);
+            let unclean = !one.ended && one.held > clean.held;
+            over += u64::from(unclean);
+            if unclean {
+                println!(
+                    "F77: {kind} {skip} of {count} failed once: arenas hold {} bytes, {} with no failure",
+                    one.held, clean.held
+                );
+            }
+        }
+        println!("F77: of {count} {kind}s failed once, a store each, {ended} ended the store");
+        let mut gates = vec![
+            ("cleanings that lost a file", lost),
+            ("cleanings that left more than a clean one", over),
+        ];
+        // docs/spec/storage/end.md, Failed, Sync: a failed read ends nothing; a failed sync does.
+        if kind == "read" {
+            gates.push(("cleanings that ended the store", ended));
+            gates.push(("failures not taken", untaken));
+        }
+        for (name, stores) in gates {
+            pass &= super::none(
+                "F77",
+                &format!("arenas, one {kind} failed once: {name}"),
+                "stores",
+                count,
+                stores,
+                stores,
             );
         }
     }
@@ -2472,6 +2534,7 @@ pub fn run(args: &[String]) -> ExitCode {
         Some("doubled") => Some(doubled(1)),
         Some("relocated") => Some(relocated(10)),
         Some("faulted") => Some(faulted(3)),
+        Some("cleaned") => Some(cleaned(2)),
         Some("unclosed") => Some(unclosed(10)),
         Some("unpaid") => Some(unpaid(1)),
         Some("unheaded") => Some(unheaded(10)),
@@ -2520,6 +2583,7 @@ pub fn run(args: &[String]) -> ExitCode {
         doubled(1),
         relocated(10),
         faulted(3),
+        cleaned(2),
         moves(10),
         damaged(10),
         rebound(10_000),
