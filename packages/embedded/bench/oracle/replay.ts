@@ -4576,6 +4576,9 @@ export class Replay {
           await this.#guard(async () => {
             this.#registry.define("auth/public:getSession", async (args) => {
               const session: unknown = Reflect.get(Object(args), "sessionId");
+              // Convex Auth's `getSession` validates `{ sessionId }` alone.
+              if (Object.keys(Object(args)).some((key) => key !== "sessionId"))
+                throw new EmbeddedInvariantError("oracle: getSession takes its sessionId alone");
               return await Promise.resolve(
                 session === "session-alice" ? { userId: "alice", scopes: ["notes"] } : null,
               );
@@ -4607,7 +4610,7 @@ export class Replay {
             if (typeof outcome !== "string" || !["merge", "head", "none"].includes(outcome))
               this.#fail(
                 "refused",
-                `sessioned, its first session read changed before its second, answered ${JSON.stringify(each, int64s).slice(0, 300)}, where each read is its own value`,
+                `sessioned, its first session read changed before its second and a read Convex Auth refuses, answered ${JSON.stringify(each, int64s).slice(0, 300)}, where each read is its own value and the refused one throws`,
               );
           });
           return undefined;

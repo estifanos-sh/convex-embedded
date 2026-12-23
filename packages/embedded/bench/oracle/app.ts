@@ -2529,7 +2529,8 @@ const notes = {
     },
   }),
   /** docs/spec/fields/log.yaml, Hold: the caller's session read twice, its first answer changed
-   * between them, each read its own value as plain Convex's is. */
+   * between them, each read its own value as plain Convex's is; and read with an argument
+   * Convex Auth's validator refuses, which throws as plain Convex's call does. */
   sessioned: replicated.mutation({
     args: {},
     handler: async (ctx) => {
@@ -2541,6 +2542,11 @@ const notes = {
       const read: unknown = Reflect.get(Object(second), "scopes");
       if (!Array.isArray(read) || read.length !== 1)
         throw new ConvexError("oracle: the second session read is the first one changed");
+      const served = await ctx.runQuery(getSession, { sessionId, extra: 1 }).then(
+        () => true,
+        () => false,
+      );
+      if (served) throw new ConvexError("oracle: a session read Convex Auth refuses was answered");
       return null;
     },
   }),
