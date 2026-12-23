@@ -81,7 +81,6 @@ pub(crate) fn pushed(
                 table,
                 id,
                 unset: Vec::new(),
-                time: None,
                 root,
             }
         };

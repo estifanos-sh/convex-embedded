@@ -155,66 +155,136 @@ fn matches_bounds(document: &Object, fields: &[String], bounds: &[Bound]) -> boo
 }
 
 /// docs/spec/runtime/dispatch.yaml, Streamed
-fn bounds_of(fields: &[String], range: &[Value]) -> Result<Vec<Bound>, Fault> {
-    let mut out = Vec::new();
-    let mut at = 0;
-    for field in fields {
-        let Some(first) = range.get(at) else { break };
-        let path = text(first, "fieldPath").unwrap_or("");
-        if path != field {
-            return Err(invalid(&format!(
-                "index range field {path} does not match index field {field}"
-            )));
-        }
-        if text(first, "type") == Some("Eq") {
-            out.push(Bound::Eq {
-                value: ColValue::of(first.get("value")),
-            });
-            at += 1;
-            continue;
-        }
+struct Range<'a> {
+    index: &'a str,
+    fields: &'a [String],
+}
+
+/// docs/spec/runtime/dispatch.yaml, Streamed
+struct Side<'v> {
+    value: Option<&'v Value>,
+    inclusive: bool,
+}
+
+impl Range<'_> {
+    #[cold]
+    #[optimize(size)]
+    #[inline(never)]
+    fn twice(kind: &str, field: &str, compared: &str, value: Option<&Value>) -> Fault {
+        let value = value.map_or_else(|| "undefined".to_owned(), ToString::to_string);
+        invalid(&format!(
+            "Already defined {kind} bound in index range. Can't add \"{field}\" {compared} {value}."
+        ))
+    }
+
+    #[cold]
+    #[optimize(size)]
+    #[inline(never)]
+    fn apart(&self, first: &str, second: &str) -> Fault {
+        invalid(&format!(
+            "Upper and lower bounds in `range` can only be applied to a single index field. This query against index {} attempted to set a range bound on both \"{first}\" and \"{second}\". Consider using `filter` instead. See https://docs.convex.dev/using/indexes for more info.",
+            self.index
+        ))
+    }
+
+    #[cold]
+    #[optimize(size)]
+    #[inline(never)]
+    fn unindexed(&self, field: &str) -> Fault {
+        invalid(&format!(
+            "The index range included a comparison with \"{field}\", but {} with fields {} doesn't index this field. For more information see https://docs.convex.dev/using/indexes.",
+            self.index,
+            quoted(self.fields.iter().map(String::as_str)),
+        ))
+    }
+
+    #[cold]
+    #[optimize(size)]
+    #[inline(never)]
+    fn unordered(&self, used: &[usize], wrong: usize) -> Fault {
+        invalid(&format!(
+            "Tried to query index {} but the query didn't use the index fields in order.\nIndex fields: {}\nQuery fields: {}\nFirst incorrect field: \"{}\"\nFor more information see https://docs.convex.dev/using/indexes.",
+            self.index,
+            quoted(self.fields.iter().map(String::as_str)),
+            quoted(used.iter().map(|rank| self.fields[*rank].as_str())),
+            self.fields[wrong],
+        ))
+    }
+
+    fn rank(&self, field: &str) -> Result<usize, Fault> {
+        self.fields
+            .iter()
+            .position(|held| held == field)
+            .ok_or_else(|| self.unindexed(field))
+    }
+
+    /// docs/spec/runtime/dispatch.yaml, Streamed
+    fn bounds(&self, range: &[Value]) -> Result<Vec<Bound>, Fault> {
+        let mut equal: Vec<(&str, Option<&Value>)> = Vec::new();
+        let mut ranged: Option<&str> = None;
         let (mut lower, mut upper) = (None, None);
-        while let Some(current) = range.get(at) {
-            if text(current, "fieldPath") != Some(field.as_str()) {
-                break;
-            }
-            let held = ColValue::of(current.get("value"));
-            match text(current, "type") {
-                Some(kind @ ("Gt" | "Gte")) => {
-                    if lower.is_some() {
-                        return Err(invalid(&format!("duplicate lower bound on {field}")));
-                    }
-                    lower = Some((held, kind == "Gte"));
-                }
-                Some(kind @ ("Lt" | "Lte")) => {
-                    if upper.is_some() {
-                        return Err(invalid(&format!("duplicate upper bound on {field}")));
-                    }
-                    upper = Some((held, kind == "Lte"));
-                }
+        for given in range {
+            let field = text(given, "fieldPath").unwrap_or("");
+            let value = given.get("value");
+            let (side, kind, compared, inclusive) = match text(given, "type") {
+                Some("Gt") => (&mut lower, "lower", ">", false),
+                Some("Gte") => (&mut lower, "lower", ">=", true),
+                Some("Lt") => (&mut upper, "upper", "<", false),
+                Some("Lte") => (&mut upper, "upper", "<=", true),
                 _ => {
-                    return Err(invalid(&format!(
-                        "equality bound follows range bound on {field}"
-                    )));
+                    if let Some((_, held)) = equal.iter().find(|(held, _)| *held == field) {
+                        return Err(Self::twice("equality", field, "==", *held));
+                    }
+                    equal.push((field, value));
+                    continue;
                 }
+            };
+            if side.is_some() {
+                return Err(Self::twice(kind, field, compared, value));
             }
-            at += 1;
+            if let Some(first) = ranged.filter(|first| *first != field) {
+                return Err(self.apart(first, field));
+            }
+            ranged = Some(field);
+            *side = Some(Side { value, inclusive });
         }
-        out.push(Bound::Range {
-            lower_inclusive: lower.as_ref().is_some_and(|(_, inclusive)| *inclusive),
-            lower: lower.map(|(held, _)| held),
-            upper_inclusive: upper.as_ref().is_some_and(|(_, inclusive)| *inclusive),
-            upper: upper.map(|(held, _)| held),
-        });
-        break;
+        if let Some((field, held)) = equal.iter().find(|(field, _)| ranged == Some(*field)) {
+            return Err(Self::twice("inequality", field, "==", *held));
+        }
+        equal.sort_by_key(|(field, _)| *field);
+        let mut ranks = Vec::with_capacity(equal.len() + 1);
+        for (field, value) in &equal {
+            ranks.push((self.rank(field)?, *value));
+        }
+        ranks.sort_by_key(|(rank, _)| *rank);
+        let mut used: Vec<usize> = ranks.iter().map(|(rank, _)| *rank).collect();
+        if let Some(field) = ranged {
+            used.push(self.rank(field)?);
+        }
+        if let Some((_, wrong)) = used.iter().enumerate().find(|(at, rank)| at != *rank) {
+            return Err(self.unordered(&used, *wrong));
+        }
+        let mut out: Vec<Bound> = ranks
+            .iter()
+            .map(|(_, value)| Bound::Eq {
+                value: ColValue::of(*value),
+            })
+            .collect();
+        if ranged.is_some() {
+            let column = |side: &Side<'_>| ColValue::of(side.value);
+            out.push(Bound::Range {
+                lower_inclusive: lower.as_ref().is_some_and(|side| side.inclusive),
+                lower: lower.as_ref().map(column),
+                upper_inclusive: upper.as_ref().is_some_and(|side| side.inclusive),
+                upper: upper.as_ref().map(column),
+            });
+        }
+        Ok(out)
     }
-    if let Some(unused) = range.get(at) {
-        let path = text(unused, "fieldPath").unwrap_or("");
-        return Err(invalid(&format!(
-            "index range field {path} is not usable by this index"
-        )));
-    }
-    Ok(out)
+}
+
+fn quoted<'f>(fields: impl Iterator<Item = &'f str>) -> String {
+    format!("{:?}", fields.collect::<Vec<_>>())
 }
 
 fn signature(stream: &Stream) -> String {
@@ -407,25 +477,23 @@ impl Session<'_, '_> {
                 } else {
                     let declared = def.indexes.iter().find(|held| held.name == index);
                     let Some(declared) = declared else {
-                        return Err(invalid(&format!(
-                            "unknown index {index} on table {}",
-                            def.name
-                        )));
+                        return Err(invalid(&format!("Index {}.{index} not found.", def.name)));
                     };
                     stream.index = Some(index.to_owned());
                     stream.index_fields.clone_from(&declared.fields);
                 }
-                stream.bounds = bounds_of(&stream.index_fields, range)?;
+                stream.bounds = Range {
+                    index: text(source, "indexName").unwrap_or(""),
+                    fields: &stream.index_fields,
+                }
+                .bounds(range)?;
             }
             "Search" => {
                 let index = text(source, "indexName")
                     .and_then(|name| name.split_once('.').map(|(_, index)| index))
                     .unwrap_or("");
                 if !def.search_indexes.iter().any(|held| held.name == index) {
-                    return Err(invalid(&format!(
-                        "unknown search index {index} on table {}",
-                        def.name
-                    )));
+                    return Err(invalid(&format!("Index {}.{index} not found.", def.name)));
                 }
                 let mut search = Search {
                     index: index.to_owned(),

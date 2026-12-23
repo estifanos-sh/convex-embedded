@@ -38,7 +38,7 @@ impl Session<'_, '_> {
         let inputs = argument
             .get("inputs")
             .and_then(Value::as_array)
-            .ok_or_else(|| fault("EMBEDDED_INVALID_ARGUMENT", "ctx.open takes an array"))?;
+            .ok_or_else(|| fault("EMBEDDED_INVALID_ARGUMENT", &value::Reach::open("")))?;
         let mut reads = Vec::new();
         let (mut argued, mut enveloped) = (Vec::new(), false);
         let mut opened = Vec::with_capacity(inputs.len());

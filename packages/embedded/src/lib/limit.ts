@@ -110,11 +110,11 @@ export class Limit {
 
   /** {@link Text} */
   static arguments(functionName: string, bytes: number): string {
-    return `Arguments for ${Limit.#path(functionName)} are too large (actual: ${DocumentSize.format(bytes)}, limit: ${DocumentSize.format(LIMITS.functionArgumentBytes)})`;
+    return `Arguments for ${Limit.path(functionName)} are too large (actual: ${DocumentSize.format(bytes)}, limit: ${DocumentSize.format(LIMITS.functionArgumentBytes)})`;
   }
 
   /** {@link Text} */
-  static #path(functionName: string): string {
+  static path(functionName: string): string {
     return functionName.replace(":", ".js:");
   }
 
@@ -125,7 +125,7 @@ export class Limit {
 
   /** {@link Bounded} */
   static returned(functionName: string, crossed: string): string {
-    return `Function ${Limit.#path(functionName)} return value ${crossed}`;
+    return `Function ${Limit.path(functionName)} return value ${crossed}`;
   }
 
   /** {@link Bounded} */

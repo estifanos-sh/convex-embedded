@@ -15,10 +15,12 @@
  * (`bench/store/src/twin/growth.rs`), over the same histories. JavaScript allocations are not
  * counted here; the device side counts the Rust allocator's.
  */
-import type { Value } from "convex/values";
+import type { ObjectFieldType, ValidatorJSON, Value } from "convex/values";
 
 import { DocumentSize } from "../../src/lib/size";
 import { LIMITS } from "../../src/lib/limits";
+import { EmbeddedInvariantError, errorMessage } from "../../src/lib/error";
+import { validateJson } from "../../src/client/validate";
 import { Applies } from "./applies";
 import { Bundled } from "./bundled";
 import { Carry, type Stand } from "./carry";
@@ -842,10 +844,14 @@ export class Growth {
         notes: replicatedTable(Object.fromEntries(names.map((name) => [name, e.list(v.number())]))),
       });
       const installation = new Installation({ component, schema: new Computed(schema) });
-      const store = new Versions();
+      const store = new Versions(undefined, new Map([["notes", 10_001]]));
       let read: unknown;
       await store.write(async (ctx) => {
-        const run: Run = Reflect.construct(Run, [ctx, installation, undefined]);
+        const run: Run = Reflect.construct(Run, [
+          { db: ctx.app, meta: ctx.meta },
+          installation,
+          undefined,
+        ]);
         const id = await run.capture.insert(
           "notes",
           Object.fromEntries(names.map((name) => [name, [0]])),
@@ -894,7 +900,7 @@ export class Growth {
     const component: EmbeddedComponent = Reflect.get(Object(componentsGeneric()), "embedded");
     const schema = defineEmbeddedSchema({ notes: replicatedTable({ n: v.number() }) });
     const installation = new Installation({ component, schema: new Computed(schema) });
-    const store = new Versions();
+    const store = new Versions(undefined, new Map([["notes", 10_001]]));
     const reads: {
       name: string;
       read: (capture: Run["capture"], id: GenericId<string>) => Promise<unknown>[];
@@ -923,7 +929,11 @@ export class Growth {
     let failed = 0;
     let deleted: unknown = "unread";
     await store.write(async (ctx) => {
-      const run: Run = Reflect.construct(Run, [ctx, installation, undefined]);
+      const run: Run = Reflect.construct(Run, [
+        { db: ctx.app, meta: ctx.meta },
+        installation,
+        undefined,
+      ]);
       const id = await run.capture.insert("notes", { n: 0 });
       await run.capture.patch("notes", id, { n: 1 });
       const [, after] = await Promise.all([
@@ -940,7 +950,11 @@ export class Growth {
       let documents = 0;
       let stamps: unknown[] = [];
       await store.write(async (ctx) => {
-        const run: Run = Reflect.construct(Run, [ctx, installation, undefined]);
+        const run: Run = Reflect.construct(Run, [
+          { db: ctx.app, meta: ctx.meta },
+          installation,
+          undefined,
+        ]);
         const id = await run.capture.insert("notes", { n: 0 });
         const before = ctx.used.documentsRead;
         const rows = await Promise.all(read(run.capture, id));
@@ -2578,6 +2592,32 @@ export class Growth {
     return { pairs: 0, failed: 1 };
   }
 
+  /** docs/spec/runtime/client.yaml, Validated: the validators a refusal of an object lacking each of
+   * `fields` required fields reads, declared last name first, its words naming the first. */
+  static #lacking(this: void, fields: number): number {
+    let reads = 0;
+    const value: Record<string, ObjectFieldType> = {};
+    for (let at = fields; at > 0; at -= 1)
+      value[`f${String(at).padStart(4, "0")}`] = {
+        get fieldType(): ValidatorJSON {
+          reads += 1;
+          return { type: "string" };
+        },
+        optional: false,
+      };
+    let words = "";
+    try {
+      validateJson({}, { type: "object", value }, (said) => said, { holds: () => false });
+    } catch (error) {
+      words = errorMessage(error);
+    }
+    if (!words.startsWith("Object is missing the required field `f0001`."))
+      throw new EmbeddedInvariantError(
+        `growth: a refusal named another field: ${words.slice(0, 80)}`,
+      );
+    return reads;
+  }
+
   /** docs/spec/queries/watches.yaml, Arguments; docs/spec/queries/pagination.yaml, Asked: nested
    * queries and reads handed arguments plain Convex takes answer as its controls do. */
   static async argued(
@@ -2585,6 +2625,16 @@ export class Growth {
     _found: (red: Red) => void,
     print: (line: string) => void,
   ): Promise<{ pairs: number; failed: number }> {
+    const [few, many] = [Growth.#lacking(100) / 100, Growth.#lacking(1000) / 1000];
+    print(
+      `growth: device validated an object lacking 100 -> 1000 fields: ${few} -> ${many} validator reads a field`,
+    );
+    if (many > SLACK * few) {
+      print(
+        `growth: RED device validated: an object lacking 1000 required fields, declared last name first, read ${many} validators a field, ${few} at 100; replay: sweep argued`,
+      );
+      return { pairs: 1, failed: 1 };
+    }
     const failure =
       (await new Replay(SEED).argued()) ??
       (await new Replay(SEED).mapped()) ??

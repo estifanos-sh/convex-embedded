@@ -12,7 +12,7 @@
 
 use sequence::fold::Fold;
 use sequence::{Kind, Writer};
-use value::{Object, Validator, Value};
+use value::{Object, Owned, Validator, Value};
 
 use crate::HEAP;
 
@@ -145,11 +145,8 @@ fn union(n: u64) -> Cost {
         "kind",
         Value::String(format!("member {}", n - 1)),
     )]));
-    let (usage, refusal) = HEAP.measure(|| {
-        validator.refusal(&row, "documents", &|_| {
-            Ok::<_, std::convert::Infallible>(None)
-        })
-    });
+    let (usage, refusal) = HEAP
+        .measure(|| validator.refusal(&row, &|_, _| Ok::<_, std::convert::Infallible>(Owned::Own)));
     assert!(matches!(refusal, Ok(None)), "the value holds the union");
     Cost {
         reads: 0,

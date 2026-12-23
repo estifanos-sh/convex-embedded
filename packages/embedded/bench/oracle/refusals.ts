@@ -7,9 +7,10 @@
 import { convexToJson, type Value } from "convex/values";
 
 import { ApplicationError, EmbeddedInvariantError } from "../../src/lib/error";
+import { valueText } from "../../src/client/shown";
 import { LIMITS } from "../../src/lib/limits";
 import { TableNumber } from "../../src/lib/table";
-import { Validator } from "./validator";
+import type { Validator } from "./validator";
 
 /** An index range's bound: the field, the comparison and its operand. */
 interface Bound {
@@ -123,11 +124,11 @@ export class Refusals {
     const { _id: named = id, _creationTime: at = created } = written;
     if (named !== id)
       throw new ApplicationError(
-        `Provided document ID ${Validator.value(id)} doesn't match '_id' field ${Validator.value(named)}`,
+        `Provided document ID ${valueText(id)} doesn't match '_id' field ${valueText(named)}`,
       );
     if (at !== created)
       throw new ApplicationError(
-        `Provided creation time ${created} doesn't match '_creationTime' field in ${Validator.value({ ...written, _id: id })}`,
+        `Provided creation time ${created} doesn't match '_creationTime' field in ${valueText({ ...written, _id: id })}`,
       );
     const system = Object.keys(written)
       .filter((field) => field.startsWith("_") && field !== "_id" && field !== "_creationTime")
@@ -135,7 +136,7 @@ export class Refusals {
       .sort();
     if (system.length > 0)
       throw new ApplicationError(
-        `Document(value: ${Validator.value({ ...written, _id: id, _creationTime: created })}) isn't a valid document: ${system
+        `Document(value: ${valueText({ ...written, _id: id, _creationTime: created })}) isn't a valid document: ${system
           .map(
             (field) =>
               `Field '${field}' starts with an underscore, which is only allowed for system fields like '_id'`,
@@ -171,7 +172,7 @@ export class Refusals {
   ): void {
     const twice = (kind: string, { field, value }: Bound, compared: string): ApplicationError =>
       new ApplicationError(
-        `Already defined ${kind} bound in index range. Can't add "${field}" ${compared} ${value === undefined ? "undefined" : Validator.value(value)}.`,
+        `Already defined ${kind} bound in index range. Can't add "${field}" ${compared} ${value === undefined ? "undefined" : valueText(value)}.`,
       );
     const equal = new Map<string, Bound>();
     let lower: Bound | undefined;

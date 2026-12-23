@@ -115,7 +115,6 @@ export class ProjectedQuery implements HostedQuery {
   filter(predicate: Parameters<HostedQuery["filter"]>[0]): this {
     const target = this.target;
     const { value: encoded, result } = new Forwarded<JSONValue>(
-      "A filter's predicate",
       "A filter's predicate must return an expression or a value.",
     ).call(
       predicate,
@@ -205,7 +204,7 @@ export class ProjectedQuery implements HostedQuery {
       throw hostedError(
         "EMBEDDED_INVALID_ARGUMENT",
         `unique() query returned more than one result from table ${this.table}:
-  [${ids.join(", ")}, ...]`,
+ [${ids.join(", ")}, ...]`,
       );
     }
     const [row = null] = await this.capture.projectRows(

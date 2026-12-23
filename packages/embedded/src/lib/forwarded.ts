@@ -5,10 +5,7 @@ import type { Convex } from "../../../../docs/spec/principles.yaml";
 export class Forwarded<V> {
   #value: V | undefined;
 
-  constructor(
-    private readonly built: string,
-    private readonly refused: string,
-  ) {}
+  constructor(private readonly refused: string) {}
 
   /** {@link Convex} */
   call<B, R, T>(
@@ -18,13 +15,10 @@ export class Forwarded<V> {
   ): { value: V; result: T } {
     const result = into((q) => {
       const built = callback(q);
-      const value = read(built);
-      if (value === undefined) throw hostedError("EMBEDDED_INVALID_ARGUMENT", this.refused);
-      this.#value = value;
+      this.#value = read(built);
       return built;
     });
-    if (this.#value === undefined)
-      throw hostedError("EMBEDDED_INVARIANT", `${this.built} was never built.`);
+    if (this.#value === undefined) throw hostedError("EMBEDDED_INVALID_ARGUMENT", this.refused);
     return { value: this.#value, result };
   }
 }

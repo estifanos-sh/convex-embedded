@@ -362,10 +362,9 @@ Sorted:
 
 Validated:
   rule: >-
-    A value is refused unless it matches its declared validator, as convex-backend validates it,
-    naming its path as Convex's `Path:` does and building that path only for a refusal: a `v.id`
-    holds an id minted for its table, or a hosted id the store says names one of its rows, else
-    `TableNamesDoNotMatch`; a function handle parses as convex-backend parses one
+    A value is refused unless it matches its declared validator, as convex-backend validates it and
+    in its words, built only for a refusal: a `v.id` holds an id minted for its table, or a hosted
+    id the store says names one of its rows; a function handle parses as convex-backend parses one
     (errors/codes.yaml, Handle); a pending commit timestamp is checked as the `Int64(i64::MAX)` it
     orders as (`check_pending_args`, `to_document_with_max_commit_ts`). Object keys are read without
     allocating a key array, which Hermes would make for every object a write checks.

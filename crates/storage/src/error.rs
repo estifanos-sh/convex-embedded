@@ -183,9 +183,10 @@ impl StorageError {
     #[must_use]
     pub fn message(&self) -> String {
         match self {
-            Self::Inadmissible(_, words) | Self::Convex(words) | Self::Exceeded(words) => {
-                words.clone()
-            }
+            Self::Inadmissible(_, words)
+            | Self::InvalidArgument(words)
+            | Self::Convex(words)
+            | Self::Exceeded(words) => words.clone(),
             other => other.to_string(),
         }
     }

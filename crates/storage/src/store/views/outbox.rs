@@ -916,8 +916,8 @@ impl Txn<'_> {
         };
         let time = fields.remove("_creationTime");
         let row = value::Value::Object(fields);
-        let numbers = self.numbers();
-        if validator.refusal(&row, table, &numbers)?.is_some() {
+        let owned = self.owned();
+        if validator.refusal(&row, &owned)?.is_some() {
             return Ok(None);
         }
         let value::Value::Object(mut fields) = row else {

@@ -14,6 +14,7 @@ import { fieldValue } from "../schema/field";
 import { EMBEDDED, Embedded } from "../schema/embedded";
 import { pointerPart } from "../schema/id";
 import { root } from "../schema/disclosure";
+import { record } from "../lib/record";
 import { DocumentSize } from "../lib/size";
 import { copied, decodeValue } from "../runtime/context/values";
 import { Pointer } from "../lib/pointer";
@@ -41,6 +42,7 @@ import type { Gone } from "../../../../docs/spec/sync/keys.yaml";
 import type { Explicit } from "../../../../docs/spec/principles.yaml";
 import type { Born, Inserted, Removed, Rendered } from "../../../../docs/spec/fields/log.yaml";
 import type { Audience, Stated } from "../../../../docs/spec/fields/sealed.yaml";
+import type { Located } from "../../../../docs/spec/runtime/dispatch.yaml";
 import type { Assigned } from "../../../../docs/spec/fields/merge.yaml";
 import type { Inline } from "../../../../docs/spec/fields/lineage.yaml";
 import type { Single } from "../../../../docs/spec/queries/pagination.yaml";
@@ -146,19 +148,19 @@ export class Recorder extends Capture implements HostedWriter {
   }
 
   async insert<T extends string>(table: T, handed: GenericDocument): Promise<GenericId<T>> {
-    if (this.hosts(table)) {
-      const value = copied(handed, "dropped", "hosted");
+    if (handed === undefined) return await this.#refused("insert", [table]);
+    const value = copied(handed, "dropped", "hosted");
+    if (this.hosts(table) || record(value) === undefined)
       return await this.turn.write(() => this.writes.insert(table, value));
-    }
-    const value = Capture.bare(copied(handed, "dropped", "hosted"));
-    return await this.turn.write(() => this.#insert(table, value));
+    return await this.turn.write(() => this.#insert(table, Capture.bare(value)));
   }
 
   async #insert<T extends string>(table: T, value: GenericDocument): Promise<GenericId<T>> {
     const declared = this.installation.mergeFields.get(table);
     if (declared !== undefined)
-      for (const field of declared.keys()) {
+      for (const [field, { optional }] of declared) {
         const held = fieldValue(value, field);
+        Recorder.present(table, field, held, optional === true);
         if (held !== undefined && Veiled.decode(held) === undefined)
           assignField(value, field, await this.#named(table, field, held));
       }
@@ -238,7 +240,9 @@ export class Recorder extends Capture implements HostedWriter {
   }
 
   async patch(...address: Address<PatchValue<GenericDocument>>): Promise<void> {
-    const [table, id, value] = this.write(address, "kept");
+    const written = this.write(address, "kept");
+    if (written === undefined) return await this.#refused("patch", address);
+    const [table, id, value] = written;
     await this.turn.write(
       () => this.committing(table, id, () => this.#patch(table, id, value)),
       false,
@@ -397,7 +401,9 @@ export class Recorder extends Capture implements HostedWriter {
   }
 
   async replace(...address: Address<GenericDocument>): Promise<void> {
-    const [table, id, value] = this.write(address, "dropped");
+    const written = this.write(address, "dropped");
+    if (written === undefined) return await this.#refused("replace", address);
+    const [table, id, value] = written;
     await this.turn.write(() => this.committing(table, id, () => this.#replace(table, id, value)));
   }
 
@@ -682,8 +688,9 @@ export class Recorder extends Capture implements HostedWriter {
     return owed;
   }
 
-  /** {@link Deployment} */
+  /** {@link Deployment}, {@link Located} */
   private located(id: GenericId<string>): [table: string | undefined, id: GenericId<string>] {
+    if (!Capture.spelled(id)) return [undefined, id];
     const [table, known] = this.lineages.address(id, this.installation.addressed);
     if (table !== undefined && known !== undefined) return [table, known];
     if (TableNumber.decode(id) !== undefined) return [undefined, id];
@@ -697,16 +704,21 @@ export class Recorder extends Capture implements HostedWriter {
   private write<V extends PatchValue<GenericDocument>>(
     address: Address<V>,
     absent: "dropped" | "kept",
-  ): [table: string | undefined, id: GenericId<string>, value: V] {
-    if (address.length === 2) {
-      if (typeof address[1] === "string")
-        throw hostedError("EMBEDDED_INVALID_ARGUMENT", "A table write needs the document value.");
-      return [...this.located(address[0]), copied(address[1], absent, "hosted")];
-    }
-    const [table, id, value] = address;
-    if (value === undefined)
-      throw hostedError("EMBEDDED_INVALID_ARGUMENT", "A table write needs the document value.");
-    return [table, id, copied(value, absent, "hosted")];
+  ): [table: string | undefined, id: GenericId<string>, value: V] | undefined {
+    const [table, id, given] = address.length === 2 ? [undefined, ...address] : address;
+    if (given === undefined || !Capture.spelled(id)) return undefined;
+    const value = copied(given, absent, "hosted");
+    if (record(value) === undefined) return undefined;
+    return table === undefined ? [...this.located(id), value] : [table, id, value];
+  }
+
+  /** {@link Located} */
+  async #refused(
+    method: "insert" | "patch" | "replace",
+    address: readonly unknown[],
+  ): Promise<never> {
+    await this.turn.write(() => Reflect.apply(this.writes[method], this.writes, address));
+    throw hostedError("EMBEDDED_INVARIANT", `Convex took a ${method} it refuses.`);
   }
 
   /** {@link Removed} */

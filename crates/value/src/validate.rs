@@ -1,4 +1,5 @@
 use std::cell::Cell;
+use std::fmt;
 
 use crate::{Hosted, Minted, Object, Value};
 
@@ -16,7 +17,8 @@ enum Node {
     Boolean,
     Bytes,
     Null,
-    Function,
+    /// docs/spec/runtime/schema.yaml, Checked
+    Function(Box<str>),
     Id(Box<str>),
     Literal(Literal),
     Array(Box<Node>),
@@ -49,7 +51,47 @@ enum Literal {
 enum Step<'a> {
     Field(&'a str),
     Item(usize),
-    Key(&'a str),
+    Keys,
+    Values,
+}
+
+/// docs/spec/runtime/schema.yaml, Checked
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Owned {
+    Own,
+    Other(String),
+    Nowhere,
+}
+
+/// docs/spec/runtime/schema.yaml, Checked
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Mismatch {
+    pub words: String,
+    /// docs/spec/storage/migration.md, Failure
+    pub field: String,
+}
+
+impl Mismatch {
+    /// docs/spec/runtime/schema.yaml, Checked
+    #[must_use]
+    pub fn argument(&self) -> String {
+        format!("ArgumentValidationError: {}", self.words)
+    }
+
+    /// docs/spec/runtime/schema.yaml, Checked
+    #[must_use]
+    pub fn returned(&self) -> String {
+        format!("ReturnsValidationError: {}", self.words)
+    }
+
+    /// docs/spec/runtime/schema.yaml, Checked
+    #[must_use]
+    pub fn document(&self, table: &str) -> String {
+        format!(
+            "Failed to insert or update a document in table \"{table}\" because it does not match the schema: {}",
+            self.words
+        )
+    }
 }
 
 impl Validator {
@@ -74,7 +116,7 @@ impl Validator {
             "boolean" => Node::Boolean,
             "bytes" => Node::Bytes,
             "null" => Node::Null,
-            "function" => Node::Function,
+            "function" => Node::Function(Self::function(validator).into()),
             "id" => Node::Id(text("tableName").into()),
             "literal" => Node::Literal(validator.get("value").map_or(Literal::Never, Literal::of)),
             "array" => Node::Array(Box::new(
@@ -116,40 +158,62 @@ impl Validator {
     }
 
     /// docs/spec/runtime/schema.yaml, Checked
+    fn function(validator: &Value) -> String {
+        let kind = validator.get("fnType").and_then(Value::as_str);
+        let typed = |name: &str| {
+            let given = validator
+                .get(name)
+                .filter(|given| !matches!(given, Value::Null))?;
+            Some(format!("{name}: {}", Self::node(given)))
+        };
+        let given: Vec<String> = [
+            kind.map(|kind| format!("fnType: \"{kind}\"")),
+            typed("args"),
+            typed("returns"),
+        ]
+        .into_iter()
+        .flatten()
+        .collect();
+        if given.is_empty() {
+            "v.function()".to_owned()
+        } else {
+            format!("v.function({{ {} }})", given.join(", "))
+        }
+    }
+
+    /// docs/spec/runtime/schema.yaml, Checked
     pub fn refusal<E>(
         &self,
         value: &Value,
-        root: &str,
-        numbers: &dyn Fn(&str) -> Result<Option<u32>, E>,
-    ) -> Result<Option<String>, E> {
+        owned: &dyn Fn(&str, u32) -> Result<Owned, E>,
+    ) -> Result<Option<Mismatch>, E> {
         let failed = Cell::new(None);
-        let refusal = self.checked(value, root, &|table| match failed.take() {
+        let refusal = self.checked(value, &|table, number| match failed.take() {
             Some(error) => {
                 failed.set(Some(error));
-                None
+                Owned::Own
             }
-            None => numbers(table).unwrap_or_else(|error| {
+            None => owned(table, number).unwrap_or_else(|error| {
                 failed.set(Some(error));
-                None
+                Owned::Own
             }),
         });
         failed.into_inner().map_or(Ok(refusal), Err)
     }
 
     #[inline(never)]
-    fn checked(
-        &self,
-        value: &Value,
-        root: &str,
-        numbers: &dyn Fn(&str) -> Option<u32>,
-    ) -> Option<String> {
-        Check {
-            root,
+    fn checked(&self, value: &Value, owned: &dyn Fn(&str, u32) -> Owned) -> Option<Mismatch> {
+        let mut check = Check {
             steps: Vec::new(),
             silent: 0,
-            numbers,
-        }
-        .value(value, &self.root)
+            field: None,
+            owned,
+        };
+        let words = check.value(value, &self.root)?;
+        Some(Mismatch {
+            words,
+            field: check.field.unwrap_or_default(),
+        })
     }
 }
 
@@ -168,6 +232,63 @@ impl Node {
         match rest {
             None => field.optional = true,
             Some(rest) => field.node.optional(rest),
+        }
+    }
+}
+
+/// docs/spec/runtime/schema.yaml, Checked
+impl fmt::Display for Node {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Any | Self::Unknown => f.write_str("v.any()"),
+            Self::String => f.write_str("v.string()"),
+            Self::Number => f.write_str("v.float64()"),
+            Self::Bigint => f.write_str("v.int64()"),
+            Self::CommitTs => f.write_str("v.commitTs()"),
+            Self::Boolean => f.write_str("v.boolean()"),
+            Self::Bytes => f.write_str("v.bytes()"),
+            Self::Null => f.write_str("v.null()"),
+            Self::Function(words) => f.write_str(words),
+            Self::Id(table) => write!(f, "v.id(\"{table}\")"),
+            Self::Literal(literal) => write!(f, "v.literal({literal})"),
+            Self::Array(item) => write!(f, "v.array({item})"),
+            Self::Record(pair) => write!(f, "v.record({}, {})", pair.0, pair.1),
+            Self::Object(fields) => {
+                f.write_str("v.object({")?;
+                for (at, field) in fields.iter().enumerate() {
+                    f.write_str(if at > 0 { ", " } else { "" })?;
+                    if field.optional {
+                        write!(f, "{}: v.optional({})", field.name, field.node)?;
+                    } else {
+                        write!(f, "{}: {}", field.name, field.node)?;
+                    }
+                }
+                f.write_str("})")
+            }
+            Self::Union(members) => {
+                f.write_str("v.union(")?;
+                for (at, member) in members.iter().enumerate() {
+                    f.write_str(if at > 0 { ", " } else { "" })?;
+                    write!(f, "{member}")?;
+                }
+                f.write_str(")")
+            }
+        }
+    }
+}
+
+/// docs/spec/runtime/schema.yaml, Checked
+impl fmt::Display for Literal {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Number(number) => match serde_json::Number::from_f64(*number) {
+                Some(number) => write!(f, "{number}"),
+                None => f.write_str("<number>"),
+            },
+            Self::String(text) => write!(f, "{}", serde_json::Value::from(&**text)),
+            Self::Boolean(value) => write!(f, "{value}"),
+            Self::Null | Self::Never => f.write_str("null"),
+            Self::Int64(_) => f.write_str("<bigint>"),
         }
     }
 }
@@ -206,23 +327,38 @@ impl Literal {
 
 /// docs/spec/runtime/schema.yaml, Checked
 struct Check<'a> {
-    root: &'a str,
     steps: Vec<Step<'a>>,
     /// docs/spec/runtime/schema.yaml, Checked
     silent: usize,
-    numbers: &'a dyn Fn(&str) -> Option<u32>,
+    field: Option<String>,
+    owned: &'a dyn Fn(&str, u32) -> Owned,
 }
 
 impl<'a> Check<'a> {
-    fn at(&self) -> String {
-        let mut path = self.root.to_owned();
-        self.path(&mut path);
-        path
+    fn named(&self) -> Vec<&str> {
+        self.steps
+            .iter()
+            .map_while(|step| match step {
+                Step::Field(name) => Some(*name),
+                _ => None,
+            })
+            .collect()
     }
 
     /// docs/spec/runtime/schema.yaml, Checked
-    fn path(&self, path: &mut String) {
+    #[cold]
+    #[optimize(size)]
+    #[inline(never)]
+    fn refused(&mut self, words: impl FnOnce(&str) -> String) -> String {
+        if self.silent > 0 {
+            return String::new();
+        }
+        if self.field.is_none() {
+            self.field = Some(self.named().join("."));
+        }
+        let mut path = String::new();
         for step in &self.steps {
+            path.push_str(if path.is_empty() { "Path: " } else { "" });
             match step {
                 Step::Field(name) => {
                     path.push('.');
@@ -233,39 +369,36 @@ impl<'a> Check<'a> {
                     path.push_str(&index.to_string());
                     path.push(']');
                 }
-                Step::Key(name) => {
-                    path.push('.');
-                    path.push_str(name);
-                    path.push_str(" key");
-                }
+                Step::Keys => path.push_str(".keys()"),
+                Step::Values => path.push_str(".values()"),
             }
         }
+        words(&path)
     }
 
     #[cold]
     #[optimize(size)]
     #[inline(never)]
-    fn refused(&self, what: &str, value: &Value) -> String {
-        if self.silent > 0 {
-            return String::new();
-        }
-        format!("{} {what}{}", self.at(), received(value))
+    fn wrong(&mut self, value: &Value, node: &Node) -> String {
+        self.refused(|path| {
+            format!("Value does not match validator.\n{path}\nValue: {value}\nValidator: {node}")
+        })
     }
 
-    #[cold]
-    #[optimize(size)]
-    #[inline(never)]
-    fn said(&self, words: impl FnOnce(&str) -> String) -> String {
-        if self.silent > 0 {
-            return String::new();
-        }
-        words(&self.at())
+    fn under(&mut self, step: Step<'a>, value: &Value, node: &'a Node) -> Option<String> {
+        self.steps.push(step);
+        let refused = self.value(value, node);
+        self.steps.pop();
+        refused
     }
 
     /// docs/spec/runtime/schema.yaml, Checked
-    fn value(&mut self, value: &'a Value, node: &'a Node) -> Option<String> {
+    fn value(&mut self, value: &Value, node: &'a Node) -> Option<String> {
         match (node, value) {
             (Node::Union(members), _) => {
+                if let [only] = &**members {
+                    return self.value(value, only);
+                }
                 self.silent += 1;
                 let held = members
                     .iter()
@@ -274,20 +407,13 @@ impl<'a> Check<'a> {
                 if held {
                     return None;
                 }
-                Some(self.refused("does not match any union member", value))
+                Some(self.wrong(value, node))
             }
-            (Node::Array(item), Value::Array(items)) => {
-                for (index, entry) in items.iter().enumerate() {
-                    self.steps.push(Step::Item(index));
-                    let refused = self.value(entry, item);
-                    self.steps.pop();
-                    if refused.is_some() {
-                        return refused;
-                    }
-                }
-                None
-            }
-            (Node::Object(fields), Value::Object(object)) => self.object(object, fields),
+            (Node::Array(item), Value::Array(items)) => items
+                .iter()
+                .enumerate()
+                .find_map(|(index, entry)| self.under(Step::Item(index), entry, item)),
+            (Node::Object(fields), Value::Object(object)) => self.object(object, fields, node),
             (Node::Record(pair), Value::Object(object)) => self.record(object, &pair.0, &pair.1),
             (Node::Any | Node::Unknown, _)
             | (Node::String, Value::String(_))
@@ -297,165 +423,97 @@ impl<'a> Check<'a> {
             | (Node::Boolean, Value::Boolean(_))
             | (Node::Bytes, Value::Bytes(_))
             | (Node::Null, Value::Null) => None,
-            (Node::Id(table), Value::String(text)) => (!self.id(text, table)).then(|| {
-                match Minted::decode(text) {
-                    Some(minted) => self.said(|_| {
-                        let mut path = String::new();
-                        self.path(&mut path);
-                        crossed(&path, table, minted.table, text)
-                    }),
-                    None => self.said(|at| foreign(at, table, text)),
-                }
-            }),
-            (Node::Function, Value::String(text)) if handle(text) => None,
-            (Node::Function, _) => Some(self.refused("must be a function handle", value)),
-            (Node::Id(_), _) => Some(self.refused("must be an id", value)),
-            (Node::Literal(literal), _) => {
-                (!literal.holds(value)).then(|| self.refused("must be the literal value", value))
-            }
-            (Node::String, _) => Some(self.refused("must be a string", value)),
-            (Node::Number, _) => Some(self.refused("must be a number", value)),
-            (Node::Bigint, _) => Some(self.refused("must be an int64", value)),
-            (Node::CommitTs, _) => Some(self.refused("must be a commit timestamp", value)),
-            (Node::Boolean, _) => Some(self.refused("must be a boolean", value)),
-            (Node::Bytes, _) => Some(self.refused("must be bytes", value)),
-            (Node::Null, _) => Some(self.refused("must be null", value)),
-            (Node::Array(_), _) => Some(self.refused("must be an array", value)),
-            (Node::Object(_) | Node::Record(_), _) => {
-                Some(self.refused("must be an object", value))
-            }
-        }
-    }
-
-    fn object(&mut self, object: &'a Object, fields: &'a [Field]) -> Option<String> {
-        let mut undeclared: Option<&'a str> = None;
-        let mut first: Option<String> = None;
-        let mut next = 0;
-        for (key, entry) in object.iter() {
-            while let Some(field) = fields.get(next).filter(|field| &*field.name < key) {
-                self.absent(field, undeclared.is_none() && first.is_none(), &mut first);
-                next += 1;
-            }
-            match fields.get(next).filter(|field| &*field.name == key) {
-                Some(field) => {
-                    if undeclared.is_none() && first.is_none() {
-                        self.steps.push(Step::Field(&field.name));
-                        first = self.value(entry, &field.node);
-                        self.steps.pop();
+            (Node::Id(table), Value::String(text)) => {
+                let owned = match Minted::decode(text) {
+                    Some(minted) if minted.table == &**table => Owned::Own,
+                    Some(minted) => Owned::Other(minted.table.to_owned()),
+                    None => Hosted::decode(text)
+                        .map_or(Owned::Nowhere, |id| (self.owned)(table, id.table)),
+                };
+                match owned {
+                    Owned::Own => None,
+                    Owned::Nowhere => Some(self.wrong(value, node)),
+                    Owned::Other(found) => {
+                        Some(self.refused(|path| crossed(path, table, &found, text)))
                     }
-                    next += 1;
                 }
+            }
+            (Node::Function(_), Value::String(text)) if handle(text) => None,
+            (Node::Literal(literal), _) => {
+                if literal.holds(value) {
+                    return None;
+                }
+                Some(self.refused(|path| {
+                    format!("`{value}` does not match literal validator `{node}`.{path}")
+                }))
+            }
+            _ => Some(self.wrong(value, node)),
+        }
+    }
+
+    fn object(&mut self, object: &Object, fields: &'a [Field], node: &'a Node) -> Option<String> {
+        let mut entries = object.iter().peekable();
+        let mut extra = None;
+        for field in fields {
+            while let Some((key, _)) = entries.next_if(|(key, _)| *key < &*field.name) {
+                extra.get_or_insert(key);
+            }
+            match entries.next_if(|(key, _)| *key == &*field.name) {
+                Some((_, entry)) => {
+                    let refused = self.under(Step::Field(&field.name), entry, &field.node);
+                    if refused.is_some() {
+                        return refused;
+                    }
+                }
+                None if field.optional => {}
                 None => {
-                    undeclared.get_or_insert(key);
+                    return Some(self.fields(&field.name, missing, object, node));
                 }
             }
         }
-        for field in &fields[next.min(fields.len())..] {
-            self.absent(field, undeclared.is_none() && first.is_none(), &mut first);
-        }
-        match undeclared {
-            Some(key) => Some(self.said(|at| format!("{at}.{key} is not a declared field"))),
-            None => first,
-        }
+        let key = extra.or_else(|| entries.next().map(|(key, _)| key))?;
+        Some(self.fields(key, surplus, object, node))
     }
 
-    /// docs/spec/runtime/schema.yaml, Checked
-    fn absent(&mut self, field: &'a Field, open: bool, first: &mut Option<String>) {
-        if open && !field.optional {
-            self.steps.push(Step::Field(&field.name));
-            *first = Some(self.said(|at| format!("{at} is required but absent")));
-            self.steps.pop();
+    #[cold]
+    #[optimize(size)]
+    #[inline(never)]
+    fn fields(
+        &mut self,
+        field: &str,
+        what: fn(&str) -> String,
+        object: &Object,
+        node: &Node,
+    ) -> String {
+        if self.silent > 0 {
+            return String::new();
         }
+        let mut named = self.named();
+        named.push(field);
+        self.field = Some(named.join("."));
+        let what = what(field);
+        self.refused(|path| format!("{what}\n{path}\nObject: {object}\nValidator: {node}"))
     }
 
-    fn record(&mut self, object: &'a Object, keys: &'a Node, values: &'a Node) -> Option<String> {
-        for (key, entry) in object.iter() {
-            let mut first = self.record_key(key);
-            if first.is_none() {
-                self.steps.push(Step::Key(key));
-                first = self
-                    .text(key, keys)
-                    .map(|what| self.said(|at| format!("{at} {what}")));
-                if let (None, Node::Id(table)) = (&first, keys)
-                    && !self.id(key, table)
-                {
-                    first = Some(self.said(|at| foreign(at, table, key)));
-                }
-                self.steps.pop();
-            }
-            if first.is_none() {
-                self.steps.push(Step::Field(key));
-                first = self.value(entry, values);
-                self.steps.pop();
-            }
-            if first.is_some() {
-                return first;
-            }
-        }
-        None
-    }
-
-    /// docs/spec/runtime/schema.yaml, Checked
-    fn text(&self, text: &str, node: &Node) -> Option<&'static str> {
-        Some(match node {
-            Node::String | Node::Any | Node::Unknown | Node::Id(_) => return None,
-            Node::Literal(literal) => {
-                if literal.holds(&Value::String(text.to_owned())) {
-                    return None;
-                }
-                "must be the literal value; received a string"
-            }
-            Node::Union(members) => {
-                if members.iter().any(|member| self.member(text, member)) {
-                    return None;
-                }
-                "does not match any union member; received a string"
-            }
-            Node::Number => "must be a number; received a string",
-            Node::Bigint => "must be an int64; received a string",
-            Node::CommitTs => "must be a commit timestamp; received a string",
-            Node::Boolean => "must be a boolean; received a string",
-            Node::Bytes => "must be bytes; received a string",
-            Node::Null => "must be null; received a string",
-            Node::Function => {
-                if handle(text) {
-                    return None;
-                }
-                "must be a function handle; received a string"
-            }
-            Node::Array(_) => "must be an array; received a string",
-            Node::Object(_) | Node::Record(_) => "must be an object; received a string",
+    fn record(&mut self, object: &Object, keys: &'a Node, values: &'a Node) -> Option<String> {
+        object.iter().find_map(|(key, entry)| {
+            let refused = match keys {
+                Node::String | Node::Any => None,
+                _ => self.under(Step::Keys, &Value::String(key.to_owned()), keys),
+            };
+            refused.or_else(|| self.under(Step::Values, entry, values))
         })
     }
+}
 
-    /// docs/spec/runtime/schema.yaml, Checked
-    fn member(&self, text: &str, node: &Node) -> bool {
-        match node {
-            Node::Id(table) => self.id(text, table),
-            _ => self.text(text, node).is_none(),
-        }
-    }
+fn missing(field: &str) -> String {
+    format!(
+        "Object is missing the required field `{field}`. Consider wrapping the field validator in `v.optional(...)` if this is expected."
+    )
+}
 
-    /// docs/spec/runtime/schema.yaml, Checked
-    fn id(&self, text: &str, table: &str) -> bool {
-        Minted::decode(text).is_some_and(|id| id.table == table)
-            || Hosted::decode(text)
-                .is_some_and(|id| (self.numbers)(table).is_none_or(|number| number == id.table))
-    }
-
-    fn record_key(&self, key: &str) -> Option<String> {
-        let what = match key.as_bytes().first() {
-            None => return Some(self.said(|at| format!("{at}: record keys must be nonempty"))),
-            Some(b'$') => "starts with a reserved '$'",
-            Some(b'_') => "starts with a reserved '_'",
-            // docs/spec/runtime/schema.yaml, Checked
-            _ if key.bytes().any(|byte| !(b' '..0x7f).contains(&byte)) => {
-                "must contain only non-control ASCII characters"
-            }
-            _ => return None,
-        };
-        Some(self.said(|at| format!("{at}: record key \"{key}\" {what}")))
-    }
+fn surplus(field: &str) -> String {
+    format!("Object contains extra field `{field}` that is not in the validator.")
 }
 
 /// docs/spec/runtime/schema.yaml, Checked
@@ -467,44 +525,17 @@ fn handle(text: &str) -> bool {
 }
 
 /// docs/spec/runtime/schema.yaml, Checked
-fn received(value: &Value) -> &'static str {
-    match value {
-        Value::Null => "; received null",
-        Value::Array(_) => "; received an array",
-        Value::Bytes(_) => "; received bytes",
-        Value::Object(_) | Value::CommitTs => "; received an object",
-        Value::String(_) => "; received a string",
-        Value::Float64(_) => "; received a number",
-        Value::Int64(_) => "; received a bigint",
-        Value::Boolean(_) => "; received a boolean",
-    }
-}
-
-/// docs/spec/runtime/schema.yaml, Checked
 #[cold]
 #[optimize(size)]
 #[inline(never)]
 fn crossed(path: &str, table: &str, found: &str, text: &str) -> String {
-    let context = if path.is_empty() {
-        String::new()
+    let found = if found.starts_with('_') {
+        "a system table".to_owned()
     } else {
-        format!("Path: {path}")
+        format!("table `{found}`")
     };
     format!(
-        "Found ID {} from table `{found}`, which does not match the table name in validator `v.id({})`.{context}",
-        json(text),
-        json(table)
-    )
-}
-
-/// docs/spec/runtime/schema.yaml, Checked
-#[cold]
-#[optimize(size)]
-#[inline(never)]
-fn foreign(at: &str, table: &str, text: &str) -> String {
-    format!(
-        "{at} must be an id for table {table}; received {}. If this id came from stale local data, clear this application's local embedded data.",
-        json(text)
+        "Found ID \"{text}\" from {found}, which does not match the table name in validator `v.id(\"{table}\")`.{path}"
     )
 }
 
@@ -533,31 +564,4 @@ fn int64(base64: &str) -> Option<i64> {
         }
     }
     (filled == 8).then(|| i64::from_le_bytes(bytes))
-}
-
-/// docs/spec/runtime/schema.yaml, Checked
-fn json(text: &str) -> String {
-    let mut out = String::with_capacity(text.len() + 2);
-    out.push('"');
-    for ch in text.chars() {
-        match ch {
-            '"' => out.push_str("\\\""),
-            '\\' => out.push_str("\\\\"),
-            '\u{08}' => out.push_str("\\b"),
-            '\u{0c}' => out.push_str("\\f"),
-            '\n' => out.push_str("\\n"),
-            '\r' => out.push_str("\\r"),
-            '\t' => out.push_str("\\t"),
-            ch if (ch as u32) < 0x20 => {
-                out.push_str("\\u");
-                let code = ch as u32;
-                for shift in [12, 8, 4, 0] {
-                    out.push(char::from_digit((code >> shift) & 0xf, 16).unwrap_or('0'));
-                }
-            }
-            ch => out.push(ch),
-        }
-    }
-    out.push('"');
-    out
 }

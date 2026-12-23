@@ -89,8 +89,19 @@ impl Txn<'_> {
         Ok(())
     }
 
-    pub(super) fn numbers(&self) -> impl Fn(&str) -> Result<Option<u32>, StorageError> + '_ {
-        |table| self.hosted_number(table)
+    /// docs/spec/runtime/schema.yaml, Checked
+    pub(super) fn owned(&self) -> impl Fn(&str, u32) -> Result<value::Owned, StorageError> + '_ {
+        |table, number| {
+            let held = self.hosted_number(table)?;
+            if held == Some(number) {
+                return Ok(value::Owned::Own);
+            }
+            Ok(match self.hosted_table(number)? {
+                Some(found) => value::Owned::Other(found),
+                None if held.is_none() => value::Owned::Own,
+                None => value::Owned::Nowhere,
+            })
+        }
     }
 
     pub(super) fn hosted_number(&self, table: &str) -> Result<Option<u32>, StorageError> {

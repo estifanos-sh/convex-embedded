@@ -26,6 +26,7 @@ pub mod region;
 mod row;
 mod shape;
 mod shared;
+mod shown;
 mod sip;
 mod tag;
 mod time;
@@ -65,7 +66,7 @@ pub use shared::Shared;
 pub use sip::Sip;
 pub use tag::Tag;
 pub use time::{Mono, Time, Wall};
-pub use validate::Validator;
+pub use validate::{Mismatch, Owned, Validator};
 pub use value::{Names, Path, Value};
 pub use writer::Writer;
 

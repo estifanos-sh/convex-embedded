@@ -4,7 +4,7 @@ import { hashValue } from "../lib/hash";
 import { Domain } from "../lib/domain";
 import { Lineage, type Positions } from "../component/sequenced/lineage";
 import { EmbeddedInadmissibleError, hostedError } from "../lib/error";
-import { validateJson } from "../client/validate";
+import { worded, validateJson } from "../client/validate";
 import { fieldValue } from "../schema/field";
 import { checkFits } from "../sequence/fits";
 import type { Kind } from "../sequence/schema";
@@ -198,23 +198,16 @@ export class Writes {
   /** {@link Schema} */
   #check(table: string, field: string, kind: Kind | undefined, value: Value): void {
     const definition = this.installation.mergeFields.get(table)?.get(field);
-    const path = `${table}.${field}`;
-    if (definition?.kind === "text") {
-      if (typeof value !== "string")
-        throw hostedError("EMBEDDED_INVALID_ARGUMENT", `${path} must be a string`);
-    } else if (definition?.kind === "set") {
-      if (!Array.isArray(value))
-        throw hostedError("EMBEDDED_INVALID_ARGUMENT", `${path} must be an array of members`);
-      for (const [at, member] of value.entries())
-        this.#valid(member, definition.member, `${path}[${at}]`);
-    } else if (
+    const valid = (validator: ValidatorJSON) => this.#valid(value, validator, table, `.${field}`);
+    if (definition?.kind === "text") valid({ type: "string" });
+    else if (definition?.kind === "set") valid({ type: "array", value: definition.member });
+    else if (
       definition?.kind === "object" ||
       definition?.kind === "list" ||
       definition?.kind === "tree"
     )
-      this.#valid(value, definition.validator, path);
-    else if (definition?.kind === "count" && typeof value !== "number")
-      throw hostedError("EMBEDDED_INVALID_ARGUMENT", `${path} must be a number`);
+      valid(definition.validator);
+    else if (definition?.kind === "count") valid({ type: "number" });
     if (kind !== undefined) Writes.#limited(() => checkFits(kind, value));
   }
 
@@ -231,9 +224,9 @@ export class Writes {
     }
   }
 
-  #valid(value: unknown, validator: ValidatorJSON, path: string): void {
+  #valid(value: unknown, validator: ValidatorJSON, table: string, path: string): void {
     try {
-      validateJson(value, validator, path, this.capture);
+      validateJson(value, validator, worded.document(table), this.capture, path);
     } catch (error) {
       throw hostedError(
         "EMBEDDED_INVALID_ARGUMENT",

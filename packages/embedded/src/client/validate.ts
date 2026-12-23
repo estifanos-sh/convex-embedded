@@ -1,9 +1,11 @@
 import type { ValidatorJSON } from "convex/values";
 import { EmbeddedInvalidArgumentError, errorMessage } from "../lib/error";
 import { commitTsPlaceholder } from "../lib/commit";
+import { sortedFields, validatorText, valueText } from "./shown";
 import { Value } from "./value";
 import { Minted } from "../lib/minted";
 import { TableNumber } from "../lib/table";
+import type { Convex } from "../../../../docs/spec/errors/names.yaml";
 import type { Handle } from "../../../../docs/spec/errors/codes.yaml";
 import type { Sorted, Validated } from "../../../../docs/spec/runtime/client.yaml";
 
@@ -15,98 +17,132 @@ export interface HostedIds {
   holds(table: string, id: string): boolean;
 }
 
+/** {@link Convex} */
+export const worded = {
+  argument: (words: string) => `ArgumentValidationError: ${words}`,
+  returned: (words: string) => `ReturnsValidationError: ${words}`,
+  document: (table: string) => (words: string) =>
+    `Failed to insert or update a document in table "${table}" because it does not match the schema: ${words}`,
+};
+
 /** {@link Validated} */
 export function validateJson(
   value: unknown,
   validator: ValidatorJSON,
-  path: string,
+  said: (words: string) => string,
   ids: HostedIds,
+  path = "",
 ): void {
-  const message = check(value, validator, new Trail(path, ids));
-  if (message !== undefined) throw new EmbeddedInvalidArgumentError(message);
+  const fault = check(value, validator, new Trail(path, ids));
+  if (fault !== undefined) throw new EmbeddedInvalidArgumentError(said(fault()));
 }
 
 /** {@link Validated} */
+type Fault = () => string;
+
+/** {@link Validated} */
+const UNSAID: Fault = () => "";
+
+/** {@link Validated} */
 class Trail {
-  readonly steps: (string | number)[] = [];
+  readonly steps: string[] = [];
+  /** {@link Validated} */
+  #silent = 0;
 
   constructor(
     private readonly root: string,
     readonly ids: HostedIds,
   ) {}
 
+  /** {@link Validated} */
   get at(): string {
-    return this.root + this.path;
+    return this.root + this.steps.join("");
   }
 
   /** {@link Validated} */
-  get path(): string {
-    let path = "";
-    for (const step of this.steps) path += typeof step === "number" ? `[${step}]` : `.${step}`;
-    return path;
+  fault(words: (path: string) => string): Fault {
+    if (this.#silent > 0) return UNSAID;
+    const { at } = this;
+    return () => words(at === "" ? "" : `Path: ${at}`);
   }
 
   /** {@link Validated} */
-  under(step: string | number, value: unknown, validator: ValidatorJSON): string | undefined {
-    this.steps.push(step);
-    const message = check(value, validator, this);
-    this.steps.pop();
-    return message;
+  some(value: unknown, members: readonly ValidatorJSON[]): boolean {
+    this.#silent += 1;
+    const held = members.some((member) => check(value, member, this) === undefined);
+    this.#silent -= 1;
+    return held;
+  }
+
+  /** {@link Validated} */
+  under(
+    before: string,
+    step: string | number,
+    after: string,
+    value: unknown,
+    validator: ValidatorJSON,
+  ): Fault | undefined {
+    this.steps.push(before, String(step), after);
+    const fault = check(value, validator, this);
+    this.steps.length -= 3;
+    return fault;
+  }
+
+  /** {@link Validated} */
+  wrong(value: unknown, validator: ValidatorJSON): Fault {
+    return this.fault(
+      (path) =>
+        `Value does not match validator.\n${path}\nValue: ${valueText(value)}\nValidator: ${validatorText(validator)}`,
+    );
+  }
+
+  /** {@link Validated} */
+  fields(what: string, object: Record<string, unknown>, validator: ValidatorJSON): Fault {
+    return this.fault(
+      (path) =>
+        `${what}\n${path}\nObject: ${valueText(object)}\nValidator: ${validatorText(validator)}`,
+    );
   }
 }
 
-function check(value: unknown, validator: ValidatorJSON, path: Trail): string | undefined {
-  if (value === undefined) return `${path.at} is required but absent`;
+function check(value: unknown, validator: ValidatorJSON, path: Trail): Fault | undefined {
+  if (value === undefined) return path.wrong(value, validator);
   switch (validator.type) {
     case "any":
       try {
-        Value.verify(value, path.at);
+        Value.verify(value, `value${path.at}`);
         return undefined;
       } catch (error) {
-        return errorMessage(error);
+        return () => errorMessage(error);
       }
     case "string":
-      return typeof value === "string"
-        ? undefined
-        : `${path.at} must be a string${received(value)}`;
     case "number":
-      return typeof value === "number"
-        ? undefined
-        : `${path.at} must be a number${received(value)}`;
+    case "boolean":
+      return typeof value === validator.type ? undefined : path.wrong(value, validator);
     // docs/spec/runtime/client.yaml, Validated
     case "bigint":
-      return typeof value === "bigint" || value === commitTsPlaceholder
-        ? undefined
-        : `${path.at} must be an int64${received(value)}`;
     case "commitTs":
       return typeof value === "bigint" || value === commitTsPlaceholder
         ? undefined
-        : `${path.at} must be a commit timestamp${received(value)}`;
-    case "boolean":
-      return typeof value === "boolean"
-        ? undefined
-        : `${path.at} must be a boolean${received(value)}`;
+        : path.wrong(value, validator);
     case "bytes":
-      return value instanceof ArrayBuffer
-        ? undefined
-        : `${path.at} must be bytes${received(value)}`;
+      return value instanceof ArrayBuffer ? undefined : path.wrong(value, validator);
     case "null":
-      return value === null ? undefined : `${path.at} must be null${received(value)}`;
+      return value === null ? undefined : path.wrong(value, validator);
     case "function":
-      return typeof value === "string" && handle(value)
-        ? undefined
-        : `${path.at} must be a function handle${received(value)}`;
+      return typeof value === "string" && handle(value) ? undefined : path.wrong(value, validator);
     case "id": {
-      if (typeof value !== "string") return `${path.at} must be an id${received(value)}`;
+      if (typeof value !== "string") return path.wrong(value, validator);
       const minted = Minted.owner(value);
       // docs/spec/runtime/client.yaml, Validated
       if (minted !== undefined && minted !== validator.tableName) {
-        const context = path.path === "" ? "" : `Path: ${path.path}`;
-        return `Found ID ${JSON.stringify(value)} from table \`${minted}\`, which does not match the table name in validator \`v.id(${JSON.stringify(validator.tableName)})\`.${context}`;
+        const found = minted.startsWith("_") ? "a system table" : `table \`${minted}\``;
+        return path.fault(
+          (at) =>
+            `Found ID "${value}" from ${found}, which does not match the table name in validator \`v.id("${validator.tableName}")\`.${at}`,
+        );
       }
-      return path.ids.holds(validator.tableName, value)
-        ? undefined
-        : `${path.at} must be an id for table ${validator.tableName}; received ${JSON.stringify(value)}. If this id came from stale local data, clear this application's local embedded data.`;
+      return path.ids.holds(validator.tableName, value) ? undefined : path.wrong(value, validator);
     }
     case "literal":
       return Value.equal(
@@ -114,50 +150,82 @@ function check(value: unknown, validator: ValidatorJSON, path: Trail): string | 
         Value.convex(validator.value),
       )
         ? undefined
-        : `${path.at} must be the literal value${received(value)}`;
+        : path.fault(
+            (at) =>
+              `\`${valueText(value)}\` does not match literal validator \`${validatorText(validator)}\`.${at}`,
+          );
     case "array": {
-      if (!Array.isArray(value)) return `${path.at} must be an array${received(value)}`;
+      if (!Array.isArray(value)) return path.wrong(value, validator);
       for (let i = 0; i < value.length; i += 1) {
-        const error = path.under(i, i in value ? value[i] : null, validator.value);
-        if (error !== undefined) return error;
+        const fault = path.under("[", i, "]", i in value ? value[i] : null, validator.value);
+        if (fault !== undefined) return fault;
       }
       return undefined;
     }
     case "object": {
       const fields = Value.plain(value);
-      if (fields === undefined) return `${path.at} must be an object${received(value)}`;
+      if (fields === undefined) return path.wrong(value, validator);
       // docs/spec/runtime/client.yaml, Validated
-      for (const key in fields) {
-        if (!Object.hasOwn(validator.value, key))
-          return `${path.at}.${key} is not a declared field`;
-      }
+      let refusal: Refusal | undefined;
       for (const key in validator.value) {
-        const field = validator.value[key];
+        if (refusal !== undefined && refusal.key < key) continue;
+        const { fieldType, optional } = validator.value[key];
         const held = Object.hasOwn(fields, key) ? fields[key] : undefined;
-        if (held === undefined && field.optional) continue;
-        const error = path.under(key, held, field.fieldType);
-        if (error !== undefined) return error;
+        if (held === undefined) {
+          if (!optional)
+            refusal = {
+              key,
+              fault: path.fields(
+                `Object is missing the required field \`${key}\`. Consider wrapping the field validator in \`v.optional(...)\` if this is expected.`,
+                fields,
+                validator,
+              ),
+            };
+          continue;
+        }
+        const fault = path.under(".", key, "", held, fieldType);
+        if (fault !== undefined) refusal = { key, fault };
       }
-      return undefined;
+      if (refusal !== undefined) return refusal.fault;
+      let extra: string | undefined;
+      for (const key in fields)
+        if (
+          fields[key] !== undefined &&
+          !Object.hasOwn(validator.value, key) &&
+          (extra === undefined || key < extra)
+        )
+          extra = key;
+      return extra === undefined
+        ? undefined
+        : path.fields(
+            `Object contains extra field \`${extra}\` that is not in the validator.`,
+            fields,
+            validator,
+          );
     }
     case "record": {
       const fields = Value.plain(value);
-      if (fields === undefined) return `${path.at} must be an object${received(value)}`;
-      for (const [key, entry] of Object.entries(fields)) {
-        const error =
-          recordKey(key, path) ??
-          path.under(`${key} key`, key, validator.keys) ??
-          path.under(key, entry, validator.values.fieldType);
-        if (error !== undefined) return error;
+      if (fields === undefined) return path.wrong(value, validator);
+      for (const [key, entry] of sortedFields(fields)) {
+        const fault =
+          path.under(".", "keys", "()", key, validator.keys) ??
+          path.under(".", "values", "()", entry, validator.values.fieldType);
+        if (fault !== undefined) return fault;
       }
       return undefined;
     }
-    case "union":
-      for (const member of validator.value) {
-        if (check(value, member, path) === undefined) return undefined;
-      }
-      return `${path.at} does not match any union member${received(value)}`;
+    case "union": {
+      const [only] = validator.value;
+      if (validator.value.length === 1 && only !== undefined) return check(value, only, path);
+      return path.some(value, validator.value) ? undefined : path.wrong(value, validator);
+    }
   }
+}
+
+/** {@link Validated} */
+interface Refusal {
+  readonly key: string;
+  readonly fault: Fault;
 }
 
 /** {@link Handle} */
@@ -165,25 +233,4 @@ function handle(text: string): boolean {
   if (!text.startsWith("function://")) return false;
   const [id = ""] = text.slice("function://".length).split("#", 1);
   return TableNumber.decode(id) !== undefined;
-}
-
-function recordKey(key: string, path: Trail): string | undefined {
-  if (key.length === 0) return `${path.at}: record keys must be nonempty`;
-  if (key.startsWith("$")) return `${path.at}: record key "${key}" starts with a reserved '$'`;
-  if (key.startsWith("_")) return `${path.at}: record key "${key}" starts with a reserved '_'`;
-  for (let i = 0; i < key.length; i += 1) {
-    const code = key.charCodeAt(i);
-    if (code < 32 || code >= 127) {
-      return `${path.at}: record key "${key}" must contain only non-control ASCII characters`;
-    }
-  }
-  return undefined;
-}
-
-function received(value: unknown): string {
-  if (value === null) return "; received null";
-  if (Array.isArray(value)) return "; received an array";
-  if (value instanceof ArrayBuffer) return "; received bytes";
-  const kind = typeof value;
-  return kind === "object" ? "; received an object" : `; received a ${kind}`;
 }

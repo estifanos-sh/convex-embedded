@@ -6,6 +6,11 @@ export const REACH = {
   local: ["Local functions cannot access ", "."],
   table: ["non-replicated table ", ""],
   revisions: ["revisions for non-replicated table ", ""],
+  called: ["Embedded replicated functions cannot call ", "."],
+  absent: ["Could not find public function for '", "'."],
+  required: ["A row holds every required collaborative field, and ", " is missing."],
+  nulled: ["A collaborative field holds no null, and ", " is null."],
+  open: ["ctx.open takes an array of values and a function over them", "."],
 } as const;
 
 /** {@link Deployment} */

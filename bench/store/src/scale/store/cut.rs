@@ -310,7 +310,6 @@ pub(super) fn typed(
                     table: NOTES.to_owned(),
                     id: note(at),
                     unset: Vec::new(),
-                    time: None,
                     root: true,
                 },
                 format!("typed {at}"),

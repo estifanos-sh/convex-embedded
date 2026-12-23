@@ -255,13 +255,15 @@ export class Context {
 
 /** {@link Opened} */
 async function open(port: Port, inputs: unknown, compute: unknown): Promise<unknown> {
-  if (!Array.isArray(inputs) || typeof compute !== "function")
-    throw new TypeError("ctx.open takes an array of values and a function over them.");
+  const listed = Array.isArray(inputs) && typeof compute === "function";
   const answered: unknown = port.sync(Op.open, {
-    inputs: Array.from(inputs, (input: unknown) =>
-      input instanceof ArrayBuffer ? captured(input) : null,
-    ),
+    inputs: listed
+      ? Array.from(inputs, (input: unknown) =>
+          input instanceof ArrayBuffer ? captured(input) : null,
+        )
+      : null,
   });
+  if (!listed) return answered;
   const opened: unknown = Reflect.get(Object(answered), "opened");
   const sealed = Reflect.get(Object(answered), "sealed") === true;
   const handed = inputs.some((input: unknown) => input instanceof ArrayBuffer)

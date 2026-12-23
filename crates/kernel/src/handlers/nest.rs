@@ -38,14 +38,6 @@ fn deep() -> Fault {
     ))
 }
 
-fn describe(kind: Kind) -> &'static str {
-    match kind {
-        Kind::Query => "query",
-        Kind::Mutation => "mutation",
-        Kind::Action => "action",
-    }
-}
-
 /// docs/spec/runtime/dispatch.yaml, Nested
 fn named(argument: &Value) -> Result<String, Fault> {
     if let Some(named) = text(argument, "name") {
@@ -65,11 +57,11 @@ impl Session<'_, '_> {
         &self,
         validator: Option<&value::Validator>,
         checked: &Value,
-        root: &str,
+        words: fn(&value::Mismatch) -> String,
     ) -> Result<(), Fault> {
-        let number = |table: &str| self.env.store.id().hosted().number(table);
-        match validator.map(|validator| validator.refusal(checked, root, &number)) {
-            Some(Ok(Some(refusal))) => Err(invalid(&refusal)),
+        let hosted = self.env.store.id().hosted();
+        match validator.map(|validator| hosted.refusal(validator, checked)) {
+            Some(Ok(Some(refusal))) => Err(invalid(&words(&refusal))),
             Some(Err(error)) => Err(authored(error)),
             Some(Ok(None)) | None => Ok(()),
         }
@@ -84,38 +76,24 @@ impl Session<'_, '_> {
         wanted: Kind,
     ) -> Result<(), Fault> {
         if kind != wanted {
-            return Err(fault(
-                "EMBEDDED_INVALID_ARGUMENT",
-                &if placement == Placement::Local {
-                    format!(
-                        "{name} is a local {} and cannot be wanted as a {}.",
-                        describe(kind),
-                        describe(wanted)
-                    )
-                } else {
-                    format!("{name} is not a {}", describe(wanted))
-                },
-            ));
+            return Err(super::wanted(name, kind, wanted));
         }
         let Some(caller) = self.state.top().map(|frame| frame.placement) else {
             return Ok(());
         };
         if caller != placement {
-            let word = |placement| {
-                if placement == Placement::Local {
-                    "local"
-                } else {
-                    "replicated"
-                }
+            let word = if placement == Placement::Local {
+                "local"
+            } else {
+                "replicated"
             };
-            return Err(fault(
-                "EMBEDDED_INVALID_ARGUMENT",
-                &format!(
-                    "Embedded {} functions cannot call {} function {name}.",
-                    word(caller),
-                    word(placement),
-                ),
-            ));
+            let function = format!("{word} function {name}");
+            let refused = if caller == Placement::Local {
+                format!("Embedded local functions cannot call {function}.")
+            } else {
+                value::Reach::called(&function)
+            };
+            return Err(fault("EMBEDDED_INVALID_ARGUMENT", &refused));
         }
         Ok(())
     }
@@ -157,7 +135,7 @@ impl Session<'_, '_> {
             self.lineage(&mut args)?;
         }
         let declared = self.env.registry.declared(function).map_err(authored)?;
-        self.validated(declared.args.as_ref(), &args, "args")?;
+        self.validated(declared.args.as_ref(), &args, value::Mismatch::argument)?;
         // docs/spec/runtime/meta.yaml, Uncharged
         let stale = stale.then(|| self.enter());
         let (arguments, limits) = match Self::budget(argument).and_then(|budget| {
@@ -229,7 +207,11 @@ impl Session<'_, '_> {
         // docs/spec/sync/auth/partitions.yaml, Principal
         let shape = Value::parse(SESSION_ARGS)
             .map_err(|_| fault("EMBEDDED_INVARIANT", "Convex Auth's getSession validator"))?;
-        self.validated(Some(&value::Validator::compile(&shape, &[])), args, "args")?;
+        self.validated(
+            Some(&value::Validator::compile(&shape, &[])),
+            args,
+            value::Mismatch::argument,
+        )?;
         let asked = args.get("sessionId").and_then(Value::as_str);
         let own = self
             .state
@@ -476,7 +458,11 @@ impl Session<'_, '_> {
             let declared = self.env.registry.declared(function).map_err(authored)?;
             if declared.returns.is_some() {
                 let result = Value::decode(result).map_err(|_| super::unread())?;
-                self.validated(declared.returns.as_ref(), &result, "return value")?;
+                self.validated(
+                    declared.returns.as_ref(),
+                    &result,
+                    value::Mismatch::returned,
+                )?;
             }
         }
         if frame.paged == Some(true) {

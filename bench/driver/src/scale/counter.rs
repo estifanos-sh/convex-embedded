@@ -107,7 +107,6 @@ fn record(store: &EmbeddedStore, at: usize) -> Result<(), StorageError> {
             table,
             id,
             unset: Vec::new(),
-            time: None,
             root: true,
         }
     };

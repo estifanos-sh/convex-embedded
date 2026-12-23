@@ -21,7 +21,6 @@ export class Range {
   ): { range: Range; result: T } {
     if (callback === undefined) return { range: new Range(), result: into(undefined) };
     const { value, result } = new Forwarded<Range>(
-      "An index range",
       "Index range callback must return its range builder.",
     ).call(callback, into, Range.decode);
     return { range: value, result };

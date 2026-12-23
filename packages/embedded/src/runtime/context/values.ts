@@ -220,6 +220,9 @@ export function staled(
 export function limited<Limits extends object>(
   limits: Limits | undefined,
 ): { transactionLimits?: Limits } {
+  for (const [name, limit] of Object.entries(limits ?? {}))
+    if (limit !== undefined && !(Number.isInteger(limit) && Number(limit) >= 0))
+      throw new Error(`transactionLimits.${name} must be a non-negative integer`);
   return limits ? { transactionLimits: { ...limits } } : {};
 }
 

@@ -1,3 +1,4 @@
+import { reach } from "../contract/reach";
 import { hostedError } from "../lib/error";
 import { Hasher } from "../lib/digest";
 import { Domain } from "../lib/domain";
@@ -28,12 +29,7 @@ export class Opens {
   /** {@link Opened} */
   open(inputs: unknown, compute: unknown): Promise<unknown> {
     if (!Array.isArray(inputs) || typeof compute !== "function")
-      return Promise.reject(
-        hostedError(
-          "EMBEDDED_INVALID_ARGUMENT",
-          "ctx.open takes an array of values and a function.",
-        ),
-      );
+      return Promise.reject(hostedError("EMBEDDED_INVALID_ARGUMENT", reach("open", "")));
     if (!inputs.some((input) => input instanceof ArrayBuffer)) {
       const value: unknown = Reflect.apply(compute, undefined, [inputs]);
       return Promise.resolve(value === undefined ? null : value);

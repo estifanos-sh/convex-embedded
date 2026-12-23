@@ -18,7 +18,7 @@ import { routedAnswerCrossing } from "./batch";
 import { Call } from "./call";
 import { Evaluation } from "./evaluation";
 import { Meter } from "../component/meter";
-import { validateJson } from "../client/validate";
+import { worded, validateJson } from "../client/validate";
 import { Value } from "../client/value";
 import { Mutation } from "./mutation";
 import { Chunks, chunkValidator, type Chunk } from "./chunks";
@@ -258,7 +258,7 @@ export class Transports<App extends Readonly<Record<string, unknown>>> {
             throw inadmissible("limitExceeded", Limit.returned(name, crossed));
           const json = Value.json(value);
           const { returns } = run.declared;
-          if (returns !== undefined) validateJson(value, returns, "return value", ran.capture);
+          if (returns !== undefined) validateJson(value, returns, worded.returned, ran.capture);
           const rows = transport === undefined ? [] : ran.capture.read(value);
           const read = Watched.listed(ran.capture.fields);
           const minted = transport === undefined ? [] : ran.capture.minted;

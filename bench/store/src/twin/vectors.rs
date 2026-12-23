@@ -335,7 +335,6 @@ fn wrote(
                 table: ROWS.to_owned(),
                 id,
                 unset,
-                time: None,
                 root: true,
             };
             run(store, None, &write, &Value::Object(patch).encode())?;
@@ -349,7 +348,6 @@ fn wrote(
             let write = RunWrite::Replace {
                 table: ROWS.to_owned(),
                 id: id.clone(),
-                time: None,
                 root: true,
             };
             run(store, None, &write, &Value::Object(row.object()).encode())?;

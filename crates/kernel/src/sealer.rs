@@ -378,9 +378,10 @@ fn admitted(
     (table, field): (&str, &str),
     plain: &Value,
 ) -> Result<(), Failure> {
-    if declared
-        .validator
-        .refusal(plain, field, &|table| store.id().hosted().number(table))?
+    if store
+        .id()
+        .hosted()
+        .refusal(&declared.validator, plain)?
         .is_some()
     {
         return Err(refused(
@@ -958,8 +959,10 @@ impl Sealer {
                 continue;
             };
             let (validator, table, placed, file) = self.veiled(arg)?;
-            if validator
-                .refusal(plain, argument, &|table| store.id().hosted().number(table))
+            if store
+                .id()
+                .hosted()
+                .refusal(validator, plain)
                 .map_err(Failure::from)?
                 .is_some()
             {
@@ -1503,11 +1506,10 @@ impl Sealer {
                     &format!("{table}.{} holds no value", field.name),
                 ));
             };
-            if field
-                .validator
-                .refusal(&opened, &field.name, &|table| {
-                    store.id().hosted().number(table)
-                })?
+            if store
+                .id()
+                .hosted()
+                .refusal(&field.validator, &opened)?
                 .is_some()
             {
                 self.shape = self.shape.saturating_add(1);

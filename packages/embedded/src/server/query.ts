@@ -32,7 +32,7 @@ import {
   type PropertyValidators,
 } from "convex/values";
 
-import { validateJson } from "../client/validate";
+import { validateJson, worded } from "../client/validate";
 import { Value } from "../client/value";
 import type { Readings } from "./readings";
 import { pinned } from "../runtime/context/scheduler";
@@ -333,7 +333,7 @@ export class QueryRun {
       const bound = await capture.lineages.bind(Value.clone(authored));
       /** {@link Arguments}, {@link Behind} */
       if (transport?.page === true)
-        validateJson(bound, this.declared.authored, "args", capture.lineages);
+        validateJson(bound, this.declared.authored, worded.argument, capture.lineages);
       const from = transport?.page === true ? await meter.used() : undefined;
       const handled = async (): Promise<unknown> => {
         const answered: unknown = await this.handler(appCtx, bound);
@@ -548,31 +548,32 @@ export function unplaced(
   const moduleId = separator < 0 ? name : name.slice(0, separator);
   const exportName = separator < 0 ? "default" : name.slice(separator + 1);
   const declared = manifest?.[moduleId]?.[exportName];
-  if (declared === undefined) {
-    if (typeof target === "string")
-      return manifest === undefined
-        ? undefined
-        : {
-            code: "EMBEDDED_INVALID_ARGUMENT",
-            message: `Could not find public function for '${name}'.`,
-          };
+  const code = "EMBEDDED_INVALID_ARGUMENT";
+  if (declared === undefined && manifest === undefined)
+    return typeof target === "string"
+      ? undefined
+      : {
+          code: "EMBEDDED_UNSUPPORTED",
+          message: `Embedded replicated functions cannot call app function ${name} without trusted placement metadata.`,
+        };
+  if (declared === undefined && typeof target !== "string" && name.startsWith("local/"))
+    return { code, message: reach("called", `local function ${name}`) };
+  if (declared === undefined || (typeof target === "string" && declared.visibility === "internal"))
+    return { code, message: reach("absent", name) };
+  if (typeof target !== "string" && declared.kind !== kind) {
+    const word = { query: "Query", mutation: "Mutation", action: "Action" } as const;
     return {
-      code: "EMBEDDED_UNSUPPORTED",
-      message: `Embedded replicated functions cannot call app function ${name} without trusted placement metadata.`,
+      code,
+      message: `Trying to execute ${Limit.path(name)} as ${word[kind]}, but it is defined as ${word[declared.kind]}.`,
     };
   }
-  if (typeof target === "string" && declared.visibility === "internal")
-    return {
-      code: "EMBEDDED_INVALID_ARGUMENT",
-      message: `Could not find public function for '${name}'.`,
-    };
   if (declared.kind !== kind || declared.placement !== "replicated")
     return {
       code: "EMBEDDED_UNSUPPORTED",
       message:
         typeof target === "string"
           ? `Embedded ${kind} replication cannot invoke ${declared.placement} ${declared.kind} ${name}.`
-          : `Embedded replicated functions cannot call ${declared.placement} ${declared.kind} ${name}.`,
+          : reach("called", `${declared.placement} ${declared.kind} ${name}`),
     };
   return undefined;
 }

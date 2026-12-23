@@ -498,7 +498,6 @@ pub(super) fn drafted(
                 table: DRAFTS.to_owned(),
                 id,
                 unset: Vec::new(),
-                time: None,
                 root: true,
             }
         };

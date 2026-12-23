@@ -89,7 +89,8 @@ Streamed:
     so a handler that stops early is charged at most twice what it took; a read that consumes all it
     asks for (`collect`, `take`, a search's page) asks its limit at once. A read naming no index
     walks `by_creation_time`; every index's order ends in the creation time and id, a total order;
-    its bounds are equalities on leading fields then at most one range. A stream files the keys it
+    its bounds are equalities on leading fields, given in any order, then at most one range, and any
+    other is refused in convex-backend `IndexRange::compile`'s words. A stream files the keys it
     walked as it ends, and the handler's return ends every stream it left open. A count of a table's
     rows charges nothing.
   from: [Port, principles.Convex, principles.Cost]

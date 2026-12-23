@@ -220,8 +220,8 @@ export class Rust {
     );
   }
 
-  /** `Reach`, `crates/value/src/reach.rs`: what a refused reach says, each text cut at what it
-   * names, declared once for the device and the deployment. */
+  /** `Reach`, `crates/value/src/reach.rs`: what a refusal the device and the deployment both make
+   * says, each text cut at what it names, declared once. */
   static reach(header: string, declared: Record<string, readonly [string, string]>): string {
     const texts = Object.entries(declared)
       .map(
@@ -231,7 +231,7 @@ export class Rust {
       )
       .join("");
     return (
-      `${header}/// What a refused reach says, declared once\n` +
+      `${header}/// What a refusal the device and the deployment both make says, declared once\n` +
       "/// (`packages/embedded/src/contract/reach.ts`).\n" +
       `pub struct Reach;\n\nimpl Reach {\n${texts}}\n`
     );

@@ -107,7 +107,7 @@ impl Target {
     pub(crate) fn admits(
         &self,
         push: &Push,
-        numbers: &dyn Fn(&str) -> Result<Option<u32>, StorageError>,
+        owned: &dyn Fn(&str, u32) -> Result<value::Owned, StorageError>,
     ) -> Result<bool, StorageError> {
         let tables = self.tables()?;
         let replicated = |name: &str| {
@@ -127,7 +127,7 @@ impl Target {
                         return Ok(false);
                     };
                     if let Some(wire) = &held.wire
-                        && wire.refusal(value, &held.def.name, numbers)?.is_some()
+                        && wire.refusal(value, owned)?.is_some()
                     {
                         return Ok(false);
                     }
@@ -186,8 +186,8 @@ impl Txn<'_> {
                 };
                 let id = row.remove("_id");
                 row.remove("_creationTime");
-                let numbers = self.numbers();
-                if let Some(detail) = whole.refusal(&Value::Object(row), &def.name, &numbers)? {
+                let owned = self.owned();
+                if let Some(detail) = whole.refusal(&Value::Object(row), &owned)? {
                     let id = match id {
                         Some(Value::String(id)) => id,
                         _ => String::new(),
@@ -227,27 +227,27 @@ fn held(what: &str) -> StorageError {
 #[cold]
 #[optimize(size)]
 #[inline(never)]
-fn rejected(table: &TableDef, id: &str, generation: i64, detail: &str) -> StorageError {
+fn rejected(table: &TableDef, id: &str, generation: i64, detail: &value::Mismatch) -> StorageError {
     let mut quoted = String::new();
     crate::json::write_text(id, &mut quoted);
     StorageError::Rejected(format!(
-        "Candidate migration generation {generation} rejected {} row {quoted}: {detail}. {}; the active generation was preserved.",
+        "Candidate migration generation {generation} rejected {} row {quoted}: {} {}; the active generation was preserved.",
         table.name,
-        remedy(table, detail)
+        detail.words,
+        remedy(table, &detail.field)
     ))
 }
 
-fn remedy(table: &TableDef, detail: &str) -> String {
+fn remedy(table: &TableDef, refused: &str) -> String {
     let replicated = table.placement == TablePlacement::Replicated;
     let merge = table
         .merge_fields
         .iter()
         .filter(|_| replicated)
         .find(|field| {
-            let path = format!("{}.{}", table.name, field.field);
-            detail
-                .strip_prefix(path.as_str())
-                .is_some_and(|rest| rest.is_empty() || rest.starts_with([' ', '.']))
+            refused
+                .strip_prefix(field.field.as_str())
+                .is_some_and(|rest| rest.is_empty() || rest.starts_with('.'))
         });
     let name = &table.name;
     if let Some(merge) = merge {

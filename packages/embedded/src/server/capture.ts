@@ -42,6 +42,9 @@ import { Turn } from "./turn";
 import { Cached } from "./cached";
 import { Views } from "./views";
 import { Lent } from "./lent";
+import { reach } from "../contract/reach";
+import { Minted as MintedId } from "../lib/minted";
+import { TableNumber } from "../lib/table";
 import type {
   Collected,
   Faithful,
@@ -59,6 +62,7 @@ import type { Ranked, Superseded as SupersededLaw } from "../../../../docs/spec/
 import type { Rooted, Stated } from "../../../../docs/spec/fields/sealed.yaml";
 import type { Written } from "../../../../docs/spec/mutations/settlement.yaml";
 import type { Answered } from "../../../../docs/spec/sync/push.yaml";
+import type { Located } from "../../../../docs/spec/runtime/dispatch.yaml";
 import type { Deployment, Owned } from "../../../../docs/spec/mutations/replay.yaml";
 import type { Seated, Serial } from "../../../../docs/spec/mutations/nested.yaml";
 import type { Grown, Single } from "../../../../docs/spec/queries/pagination.yaml";
@@ -221,16 +225,25 @@ export class Capture implements HostedReader {
     ...address: [id: GenericId<string>] | [table: string, id: GenericId<string>]
   ): Promise<GenericDocument | null> {
     if (address.length === 1) {
-      const [table, id] = this.lineages.address(address[0], this.installation.addressed);
+      const [given] = address;
+      // docs/spec/runtime/dispatch.yaml, Located
+      if (!Capture.spelled(given)) return await this.turn.after(() => this.real.get(given));
+      const [table, id] = this.lineages.address(given, this.installation.addressed);
       return table === undefined || id === undefined
-        ? await this.unnamed(address[0])
+        ? await this.unnamed(given)
         : await this.get(table, id);
     }
     const [table, id] = address;
     if (this.hosts(table)) return await this.turn.after(() => this.real.get(table, id));
-    const [held = null] = await this.turn.after(
-      async () => await this.#held(table, await this.#joined(table, id)),
-    );
+    const [held = null] = await this.turn.after(async () => {
+      const joined = await this.#joined(table, id);
+      // docs/spec/runtime/dispatch.yaml, Located
+      return joined === null &&
+        MintedId.owner(id) === undefined &&
+        this.normalized(table, id) === null
+        ? [await this.real.get(table, id)]
+        : await this.#held(table, joined);
+    });
     return this.hand(table, held);
   }
 
@@ -918,6 +931,26 @@ export class Capture implements HostedReader {
         });
   }
 
+  /** {@link Located} */
+  protected static spelled(this: void, id: string): boolean {
+    return MintedId.owner(id) !== undefined || TableNumber.decode(id) !== undefined;
+  }
+
+  /** {@link Removed} */
+  protected static present(
+    this: void,
+    table: string,
+    field: string,
+    held: unknown,
+    optional: boolean,
+  ): void {
+    if (held === null || (held === undefined && !optional))
+      throw hostedError(
+        "EMBEDDED_INVALID_ARGUMENT",
+        reach(held === null ? "nulled" : "required", `${table}.${field}`),
+      );
+  }
+
   /** {@link Versioned} */
   protected static bare(this: void, row: GenericDocument): GenericDocument {
     if (!Object.hasOwn(row, EMBEDDED)) return row;
@@ -1257,16 +1290,7 @@ export class Capture implements HostedReader {
       const named = Object.hasOwn(value, field) && value[field] !== undefined;
       const removed = !named && (whole || Object.hasOwn(value, field));
       if (!named && !removed) continue;
-      if (removed && definition.optional !== true)
-        throw hostedError(
-          "EMBEDDED_INVALID_ARGUMENT",
-          `${whole ? "replace names" : "patch removes"} a required collaborative field; ${table}.${field} is missing`,
-        );
-      if (named && value[field] === null)
-        throw hostedError(
-          "EMBEDDED_INVALID_ARGUMENT",
-          `${table}.${field} is a collaborative field, which holds no null`,
-        );
+      Capture.present(table, field, value[field], definition.optional === true);
       this.ledger.write(table, id, field, named ? (value[field] ?? null) : null);
       if (restoring) this.#restores.add(table, id, field);
       else this.#restores.delete(table, id, field);

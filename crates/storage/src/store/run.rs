@@ -965,13 +965,13 @@ impl Txn<'_> {
                 let fields = decode(value, &mut self.store().names.lock())?;
                 self.run_insert(run, &target, fields)
             }
-            RunWrite::Patch { unset, time, .. } => {
+            RunWrite::Patch { unset, .. } => {
                 let fields = decode(value, &mut self.store().names.lock())?;
-                self.run_patch(run, &target, unset, *time, fields)
+                self.run_patch(run, &target, unset, fields)
             }
-            RunWrite::Replace { time, .. } => {
+            RunWrite::Replace { .. } => {
                 let fields = decode(value, &mut self.store().names.lock())?;
-                self.run_replace(run, &target, *time, fields)
+                self.run_replace(run, &target, fields)
             }
             RunWrite::Delete { .. } => self.run_delete(run, &target),
         }?;
@@ -988,15 +988,17 @@ impl Txn<'_> {
         &self,
         run: &mut Run,
         target: &Target<'_>,
-        fields: Object,
+        mut fields: Object,
     ) -> Result<RunWritten, StorageError> {
         let def = &target.runtime.def;
-        initial(target.runtime, &fields)?;
         let clock = self.store().clock.lock().next();
         let creation_time = run.creation(clock);
+        timed(target.id, creation_time, &mut fields, None)?;
+        present(target.runtime, &fields, |_| true)?;
+        initial(target.runtime, &fields)?;
         let written = top(def, &fields);
         let merged = placed(target.runtime, &written);
-        let (fields, size) = stage_check(target.runtime, fields, target.hosted, &self.numbers())?;
+        let (fields, size) = stage_check(target.runtime, fields, target.hosted, &self.owned())?;
         if size > target.room.written {
             return Ok(RunWritten {
                 read: 0,
@@ -1048,8 +1050,7 @@ impl Txn<'_> {
         run: &mut Run,
         target: &Target<'_>,
         unset: &[String],
-        time: Option<f64>,
-        partial: Object,
+        mut partial: Object,
     ) -> Result<RunWritten, StorageError> {
         let (table, id) = (target.table, target.id);
         let Some((current, creation_time, stored_doc)) =
@@ -1058,14 +1059,15 @@ impl Txn<'_> {
             return Err(refused(format!("Update on nonexistent document ID {id}")));
         };
         let read = DocumentSize::fields(&current, target.hosted);
-        same_time("patch", time, creation_time)?;
+        timed(id, creation_time, &mut partial, Some((&current, unset)))?;
         let names: Vec<String> = partial
             .keys()
             .map(str::to_owned)
             .chain(unset.iter().cloned())
             .collect();
         let keys: Vec<&str> = names.iter().map(String::as_str).collect();
-        let written = collaborative(target.runtime, &keys, &partial, &self.numbers())?;
+        present(target.runtime, &partial, |field| keys.contains(&field))?;
+        let written = collaborative(target.runtime, &keys, &partial, &self.owned())?;
         let merge_only = !written.is_empty() && written.len() == keys.len();
         let collaborative = merge_only;
         let touched = run.touched(table, id);
@@ -1117,7 +1119,7 @@ impl Txn<'_> {
                 cleared.push(Arc::clone(field));
             }
         }
-        let (merged, size) = stage_check(target.runtime, merged, target.hosted, &self.numbers())?;
+        let (merged, size) = stage_check(target.runtime, merged, target.hosted, &self.owned())?;
         // docs/spec/runtime/limits/transactions.yaml, Replay
         let read = if collaborative && !presence { 0 } else { read };
         let answer = RunWritten {
@@ -1154,25 +1156,19 @@ impl Txn<'_> {
         &self,
         run: &mut Run,
         target: &Target<'_>,
-        time: Option<f64>,
-        replaced: Object,
+        mut replaced: Object,
     ) -> Result<RunWritten, StorageError> {
         let (table, id, def) = (target.table, target.id, &target.runtime.def);
         let Some((current, creation_time, _)) = self.run_current(run, target.runtime, id)? else {
             return Err(refused(format!("Replace on nonexistent document ID {id}")));
         };
         let read = DocumentSize::fields(&current, target.hosted);
-        same_time("replace", time, creation_time)?;
+        timed(id, creation_time, &mut replaced, None)?;
         let mut cleared = Vec::new();
+        present(target.runtime, &replaced, |_| true)?;
         for merge in &def.merge_fields {
             if replaced.contains_key(&merge.field) {
                 continue;
-            }
-            if !merge.optional {
-                return Err(refused(format!(
-                    "replace names every required collaborative field; {}.{} is missing",
-                    def.name, merge.field
-                )));
             }
             cleared.push(Arc::from(merge.field.as_str()));
         }
@@ -1195,13 +1191,12 @@ impl Txn<'_> {
             Set::Untracked
         };
         let keys: Vec<&str> = replaced.keys().collect();
-        let written = collaborative(target.runtime, &keys, &replaced, &self.numbers())?;
+        let written = collaborative(target.runtime, &keys, &replaced, &self.owned())?;
         let merged = placed(target.runtime, &written);
         if fresh {
             cleared.clear();
         }
-        let (replaced, size) =
-            stage_check(target.runtime, replaced, target.hosted, &self.numbers())?;
+        let (replaced, size) = stage_check(target.runtime, replaced, target.hosted, &self.owned())?;
         let answer = RunWritten {
             read,
             written: size,
@@ -1760,20 +1755,38 @@ pub(crate) const fn veiled(value: Option<&Value>) -> bool {
     matches!(value, Some(Value::Bytes(_)))
 }
 
-fn same_time(method: &str, time: Option<f64>, held: f64) -> Result<(), StorageError> {
-    match time {
-        Some(time) if time.to_bits() != held.to_bits() => Err(refused(format!(
-            "{method}: \"_creationTime\" does not match the stored document"
-        ))),
-        _ => Ok(()),
+/// docs/spec/runtime/dispatch.yaml, Located
+fn timed(
+    id: &str,
+    held: f64,
+    written: &mut Object,
+    patched: Option<(&Object, &[String])>,
+) -> Result<(), StorageError> {
+    let created = "_creationTime";
+    let Some(time) = written.remove(created) else {
+        return Ok(());
+    };
+    if time.same(&Value::Float64(held)) {
+        return Ok(());
     }
+    let (current, unset) = patched.unwrap_or((written, &[]));
+    let mut document = current.clone();
+    document.extend(written.iter().map(|(name, value)| (name, value.clone())));
+    for name in unset {
+        document.remove(name);
+    }
+    document.insert(created, time);
+    document.insert("_id", Value::String(id.to_owned()));
+    Err(refused(format!(
+        "Provided creation time {held} doesn't match '_creationTime' field in {document}"
+    )))
 }
 
 fn collaborative(
     runtime: &TableRuntime,
     keys: &[&str],
     value: &Object,
-    numbers: &dyn Fn(&str) -> Result<Option<u32>, StorageError>,
+    owned: &dyn Fn(&str, u32) -> Result<value::Owned, StorageError>,
 ) -> Result<Vec<Arc<str>>, StorageError> {
     let mut written = Vec::new();
     for key in keys {
@@ -1816,7 +1829,7 @@ fn collaborative(
             continue;
         };
         if members.iter().try_fold(false, |refused, entry| {
-            Ok::<_, StorageError>(refused || member.refusal(entry, "value", numbers)?.is_some())
+            Ok::<_, StorageError>(refused || member.refusal(entry, owned)?.is_some())
         })? {
             return Err(refused(format!(
                 "{}.{key} holds a member its set's validator refuses",
@@ -1825,6 +1838,29 @@ fn collaborative(
         }
     }
     Ok(written)
+}
+
+/// docs/spec/fields/log.yaml, Removed
+fn present(
+    runtime: &TableRuntime,
+    written: &Object,
+    named: impl Fn(&str) -> bool,
+) -> Result<(), StorageError> {
+    for merge in &runtime.def.merge_fields {
+        if !named(&merge.field) {
+            continue;
+        }
+        let refusal = match at_path(written, &merge.field) {
+            Some(Value::Null) => value::Reach::nulled,
+            None if !merge.optional => value::Reach::required,
+            _ => continue,
+        };
+        return Err(StorageError::InvalidArgument(refusal(&format!(
+            "{}.{}",
+            runtime.def.name, merge.field
+        ))));
+    }
+    Ok(())
 }
 
 fn initial(runtime: &TableRuntime, fields: &Object) -> Result<(), StorageError> {
@@ -1867,7 +1903,7 @@ fn stage_check(
     runtime: &TableRuntime,
     fields: Object,
     hosted: usize,
-    numbers: &dyn Fn(&str) -> Result<Option<u32>, StorageError>,
+    owned: &dyn Fn(&str, u32) -> Result<value::Owned, StorageError>,
 ) -> Result<(Object, usize), StorageError> {
     if fields.len() + 2 > Limits::OBJECT_FIELDS {
         return Err(exceeded(format!(
@@ -1882,9 +1918,9 @@ fn stage_check(
         return Err(exceeded(nested));
     }
     if let Some(validator) = &runtime.validator
-        && let Some(refusal) = validator.refusal(&row, &runtime.def.name, numbers)?
+        && let Some(refusal) = validator.refusal(&row, owned)?
     {
-        return Err(refused(refusal));
+        return Err(refused(refusal.document(&runtime.def.name)));
     }
     let Value::Object(fields) = row else {
         return Err(not_object());

@@ -136,6 +136,17 @@ impl Hosted<'_> {
         }))
     }
 
+    /// docs/spec/runtime/schema.yaml, Checked
+    pub fn refusal(
+        &self,
+        validator: &value::Validator,
+        value: &value::Value,
+    ) -> Result<Option<value::Mismatch>, StorageError> {
+        validator.refusal(value, &|table, number| {
+            self.store.snapshot(|txn| txn.owned()(table, number))
+        })
+    }
+
     pub fn number(&self, table: &str) -> Result<Option<u32>, StorageError> {
         self.store.snapshot(|txn| {
             Ident::decode(table)?;

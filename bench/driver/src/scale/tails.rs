@@ -1010,7 +1010,6 @@ pub(super) fn patched(
             table: TABLE.to_owned(),
             id: row.to_owned(),
             unset: Vec::new(),
-            time: None,
             root: true,
         },
         RunRoom {

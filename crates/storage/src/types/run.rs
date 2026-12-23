@@ -54,13 +54,11 @@ pub enum RunWrite {
         table: String,
         id: String,
         unset: Vec<String>,
-        time: Option<f64>,
         root: bool,
     },
     Replace {
         table: String,
         id: String,
-        time: Option<f64>,
         root: bool,
     },
     Delete {

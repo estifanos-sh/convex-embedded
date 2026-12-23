@@ -4,8 +4,6 @@ use std::borrow::Cow;
 use std::cmp::Ordering;
 use std::fmt;
 
-use base64::Engine as _;
-use base64::engine::general_purpose::STANDARD;
 use value::{Object, Value};
 
 use crate::StorageError;
@@ -434,44 +432,7 @@ impl fmt::Display for Shown<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self.0 {
             None => f.write_str("undefined"),
-            Some(value) => show(value, f),
-        }
-    }
-}
-
-#[expect(
-    clippy::use_debug,
-    reason = "convex-backend's Display writes floats, strings and bytes with Debug, and a refusal keeps its words"
-)]
-fn show(value: &Value, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-    match value {
-        Value::Null => f.write_str("null"),
-        Value::Int64(n) => write!(f, "{n}"),
-        Value::CommitTs => write!(f, "{}", i64::MAX),
-        Value::Float64(n) => write!(f, "{n:?}"),
-        Value::Boolean(b) => write!(f, "{b}"),
-        Value::String(s) => write!(f, "{s:?}"),
-        Value::Bytes(b) => write!(f, "b{:?}", STANDARD.encode(b)),
-        Value::Array(items) => {
-            f.write_str("[")?;
-            for (at, item) in items.iter().enumerate() {
-                if at > 0 {
-                    f.write_str(", ")?;
-                }
-                show(item, f)?;
-            }
-            f.write_str("]")
-        }
-        Value::Object(fields) => {
-            f.write_str("{")?;
-            for (at, (name, item)) in fields.iter().enumerate() {
-                if at > 0 {
-                    f.write_str(", ")?;
-                }
-                write!(f, "{name}: ")?;
-                show(item, f)?;
-            }
-            f.write_str("}")
+            Some(value) => value.fmt(f),
         }
     }
 }

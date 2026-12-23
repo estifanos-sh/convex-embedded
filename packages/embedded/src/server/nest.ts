@@ -141,6 +141,10 @@ export class Nest {
   static readonly TOKEN = "embeddedToken";
   /** {@link Forged} */
   static readonly #FRAMES = "__frameData";
+  /** {@link Nested} */
+  static readonly #PATH = new RegExp(
+    `^((?:Uncaught Error: )?ArgumentValidationError: [^\\n]*[\\n.])Path: \\.${Transport.ARGS}((?:[.[][^\\n]*)?)(?=\\n|$)`,
+  );
 
   /** {@link Forged} */
   static token(this: void): string {
@@ -389,7 +393,7 @@ export class Nest {
   }
 
   static answered(this: void, error: unknown, token: string, capture: Capture): unknown {
-    if (!(error instanceof ConvexError)) return error;
+    if (!(error instanceof ConvexError)) return Nest.#refused(error);
     const data = record(error.data);
     if (data?.[Nest.TOKEN] !== token) return error;
     capture.bounds.absorb(data.caller === true);
@@ -399,6 +403,16 @@ export class Nest {
     const rethrown = new ConvexError(Value.check(data.data));
     rethrown.message = error.message;
     return rethrown;
+  }
+
+  /** {@link Nested} */
+  static #refused(this: void, error: unknown): unknown {
+    if (!(error instanceof Error)) return error;
+    const words = error.message.replace(
+      Nest.#PATH,
+      (_, before: string, within: string) => `${before}${within === "" ? "" : `Path: ${within}`}`,
+    );
+    return words === error.message ? error : new ApplicationError(words, error.name);
   }
 
   /** {@link Forged} */

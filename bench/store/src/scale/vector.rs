@@ -142,7 +142,6 @@ fn rewrite(store: &EmbeddedStore, at: usize, dimensions: usize) -> Result<u64, S
     let write = RunWrite::Replace {
         table: ROWS.to_owned(),
         id: crate::fixture::minted(ROWS, at),
-        time: None,
         root: true,
     };
     store

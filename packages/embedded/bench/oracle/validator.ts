@@ -5,22 +5,9 @@
  * field holding `undefined` standing absent as `convexToJson` drops it; a function declaring no
  * validator admits anything.
  */
-import { convexToJson, type Value } from "convex/values";
+import { convexToJson, type ValidatorJSON, type Value } from "convex/values";
 
-type Shape =
-  | { readonly type: "any" | "null" | "boolean" | "string" | "bytes" | "commitTs" }
-  | { readonly type: "id"; readonly tableName: string }
-  | { readonly type: "number" | "bigint" }
-  | { readonly type: "literal"; readonly value: unknown }
-  | { readonly type: "array"; readonly value: Shape }
-  | { readonly type: "object"; readonly value: Readonly<Record<string, Field>> }
-  | { readonly type: "record"; readonly keys: Shape; readonly values: Field }
-  | { readonly type: "union"; readonly value: readonly Shape[] };
-
-interface Field {
-  readonly fieldType: Shape;
-  readonly optional: boolean;
-}
+import { sortedFields, validatorText, valueText } from "../../src/client/shown";
 
 const decodeObject = (value: unknown): Readonly<Record<string, unknown>> | undefined =>
   typeof value === "object" &&
@@ -33,14 +20,8 @@ const decodeObject = (value: unknown): Readonly<Record<string, unknown>> | undef
 /** The table a hosted id's number names, or none. */
 export type Owner = (id: string) => string | undefined;
 
-/** Convex's order of an object's fields, its names being ASCII (`ConvexObject`, a `BTreeMap`). */
-const fields = <T>(object: Readonly<Record<string, T>>): [string, T][] =>
-  Object.entries(object)
-    .filter(([, held]) => held !== undefined)
-    .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
-
 export class Validator {
-  readonly #shape: Shape | null;
+  readonly #shape: ValidatorJSON | null;
 
   /** `owner` answers the table of an id, whose `v.id` Convex holds to its table; without one the
    * validator is the component's own, whose ids the oracle spells by their table's name. */
@@ -58,10 +39,10 @@ export class Validator {
     return this.#walk(this.#shape, value === undefined ? null : value, []);
   }
 
-  #walk(shape: Shape, value: unknown, path: readonly string[]): string | undefined {
+  #walk(shape: ValidatorJSON, value: unknown, path: readonly string[]): string | undefined {
     const context = path.length === 0 ? "" : `Path: ${path.join("")}`;
     const wrong = (): string =>
-      `Value does not match validator.\n${context}\nValue: ${Validator.value(value)}\nValidator: ${Validator.#shown(shape)}`;
+      `Value does not match validator.\n${context}\nValue: ${valueText(value)}\nValidator: ${validatorText(shape)}`;
     switch (shape.type) {
       case "any":
         return undefined;
@@ -88,7 +69,7 @@ export class Validator {
       case "literal":
         return JSON.stringify(convexToJson(Validator.#held(value))) === JSON.stringify(shape.value)
           ? undefined
-          : `\`${Validator.value(value)}\` does not match literal validator \`${Validator.#shown(shape)}\`.${context}`;
+          : `\`${valueText(value)}\` does not match literal validator \`${validatorText(shape)}\`.${context}`;
       case "array": {
         if (!Array.isArray(value)) return wrong();
         for (const [index, item] of value.entries()) {
@@ -101,8 +82,8 @@ export class Validator {
         const object = decodeObject(value);
         if (object === undefined) return wrong();
         const shown = (): string =>
-          `${context}\nObject: ${Validator.value(object)}\nValidator: ${Validator.#shown(shape)}`;
-        for (const [key, field] of fields(shape.value)) {
+          `${context}\nObject: ${valueText(object)}\nValidator: ${validatorText(shape)}`;
+        for (const [key, field] of sortedFields(shape.value)) {
           const held = Object.hasOwn(object, key) ? object[key] : undefined;
           if (held === undefined) {
             if (field.optional) continue;
@@ -111,7 +92,7 @@ export class Validator {
           const refused = this.#walk(field.fieldType, held, [...path, `.${key}`]);
           if (refused !== undefined) return refused;
         }
-        for (const [key] of fields(object))
+        for (const [key] of sortedFields(object))
           if (!Object.hasOwn(shape.value, key))
             return `Object contains extra field \`${key}\` that is not in the validator.\n${shown()}`;
         return undefined;
@@ -119,7 +100,7 @@ export class Validator {
       case "record": {
         const object = decodeObject(value);
         if (object === undefined) return wrong();
-        for (const [key, held] of fields(object)) {
+        for (const [key, held] of sortedFields(object)) {
           const refused =
             this.#walk(shape.keys, key, [...path, ".keys()"]) ??
             this.#walk(shape.values.fieldType, held, [...path, ".values()"]);
@@ -139,63 +120,5 @@ export class Validator {
 
   static #held(this: void, value: unknown): Value {
     return Reflect.apply((held: Value) => held, undefined, [value]);
-  }
-
-  /** A value as convex-backend displays it (`value/src/lib.rs`, `Display for ConvexValue`). */
-  static value(this: void, value: unknown): string {
-    if (typeof value === "string") return JSON.stringify(value);
-    if (typeof value === "number") return Validator.#float(value);
-    if (value instanceof ArrayBuffer)
-      return `b${JSON.stringify(Buffer.from(value).toString("base64"))}`;
-    if (Array.isArray(value)) return `[${value.map(Validator.value).join(", ")}]`;
-    const object = decodeObject(value);
-    return object === undefined
-      ? String(value)
-      : `{${fields(object)
-          .map(([key, held]) => `${key}: ${Validator.value(held)}`)
-          .join(", ")}}`;
-  }
-
-  /** A float as Rust's `{:?}` writes it. */
-  static #float(this: void, value: number): string {
-    if (!Number.isFinite(value)) return String(value).replace("Infinity", "inf");
-    if (Object.is(value, -0)) return "-0.0";
-    const size = Math.abs(value);
-    if (size !== 0 && (size >= 1e16 || size < 1e-5))
-      return value.toExponential().replace("e+", "e");
-    return Number.isInteger(value) ? `${value}.0` : String(value);
-  }
-
-  /** A validator as convex-backend displays it (`Display for Validator`). */
-  static #shown(this: void, shape: Shape): string {
-    const field = ({ fieldType, optional }: Field): string =>
-      optional ? `v.optional(${Validator.#shown(fieldType)})` : Validator.#shown(fieldType);
-    switch (shape.type) {
-      case "id":
-        return `v.id("${shape.tableName}")`;
-      case "number":
-        return "v.float64()";
-      case "bigint":
-        return "v.int64()";
-      case "literal":
-        return `v.literal(${typeof shape.value === "object" ? "<bigint>" : JSON.stringify(shape.value)})`;
-      case "array":
-        return `v.array(${Validator.#shown(shape.value)})`;
-      case "record":
-        return `v.record(${Validator.#shown(shape.keys)}, ${field(shape.values)})`;
-      case "union":
-        return `v.union(${shape.value.map(Validator.#shown).join(", ")})`;
-      case "object":
-        return `v.object({${fields(shape.value)
-          .map(([key, held]) => `${key}: ${field(held)}`)
-          .join(", ")}})`;
-      case "any":
-      case "null":
-      case "boolean":
-      case "string":
-      case "bytes":
-      case "commitTs":
-        return `v.${shape.type}()`;
-    }
   }
 }

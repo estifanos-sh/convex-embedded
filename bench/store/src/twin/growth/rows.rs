@@ -222,7 +222,6 @@ fn editing(store: &EmbeddedStore, n: usize) -> Result<i64, StorageError> {
                 table: NOTES.to_owned(),
                 id: note(at),
                 unset: Vec::new(),
-                time: None,
                 root: true,
             },
             ROOM,
@@ -344,7 +343,6 @@ pub(super) fn probe(n: usize) -> Result<BTreeMap<&'static str, Vec<Sample>>, Str
                 table: NOTES.to_owned(),
                 id: note(0),
                 unset: Vec::new(),
-                time: None,
                 root: true,
             }
         };

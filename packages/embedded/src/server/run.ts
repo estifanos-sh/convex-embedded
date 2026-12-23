@@ -17,7 +17,7 @@ import { DocumentSize } from "../lib/size";
 import { LIMITS } from "../lib/limits";
 import { Value } from "../client/value";
 import { delayed, due, handed } from "../runtime/context/scheduler";
-import { argsOf } from "../runtime/context/values";
+import { argsOf, limited } from "../runtime/context/values";
 import type { Usage } from "../lib/limit";
 import { Allocations } from "./allocation";
 import { Meter, type Opened, type Read } from "../component/meter";
@@ -444,7 +444,7 @@ export class Run {
           return this.#embedded(reference, () => this.revisions.call(path, reference, args));
         if (installedPath(reference) !== undefined)
           return this.#embedded(reference, () => ctx.runMutation(reference, args, options));
-        return this.#nested(reference, args, options?.transactionLimits);
+        return this.#nested(reference, args, limited(options?.transactionLimits).transactionLimits);
       }),
       /** {@link Serial} */
       scheduler: {

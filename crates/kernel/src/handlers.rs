@@ -82,8 +82,26 @@ pub(crate) use self::state::{End, Ends, Pins, Split};
 pub(crate) fn missing(name: &str) -> Fault {
     fault(
         "EMBEDDED_INVALID_ARGUMENT",
-        &format!("Could not find public function for '{}'.", canonical(name)),
+        &value::Reach::absent(canonical(name)),
     )
+}
+
+/// docs/spec/runtime/dispatch.yaml, Nested
+#[cold]
+#[optimize(size)]
+#[inline(never)]
+pub(crate) fn wanted(name: &str, held: Kind, wanted: Kind) -> Fault {
+    let word = |kind| match kind {
+        Kind::Query => "Query",
+        Kind::Mutation => "Mutation",
+        Kind::Action => "Action",
+    };
+    session::invalid(&format!(
+        "Trying to execute {} as {}, but it is defined as {}.",
+        registry::path(name).concat(),
+        word(wanted),
+        word(held)
+    ))
 }
 
 /// docs/spec/runtime/kernel.yaml, Pushed
@@ -1074,24 +1092,8 @@ impl Handlers {
     /// docs/spec/runtime/kernel.yaml, Validated
     fn callable(name: &str, function: &Function, call: &Call<'_>) -> Result<(), Fault> {
         let local = function.placement == Placement::Local;
-        let kind = |kind: Kind| match kind {
-            Kind::Query => "query",
-            Kind::Mutation => "mutation",
-            Kind::Action => "action",
-        };
         if function.kind != call.kind {
-            return Err(fault(
-                "EMBEDDED_INVALID_ARGUMENT",
-                &if local {
-                    format!(
-                        "{name} is a local {} and cannot be called as a {}.",
-                        kind(function.kind),
-                        kind(call.kind)
-                    )
-                } else {
-                    format!("{name} is not a {}", kind(call.kind))
-                },
-            ));
+            return Err(wanted(name, function.kind, call.kind));
         }
         if function.internal && !call.options.internal {
             // docs/spec/runtime/meta.yaml, Internal
@@ -1105,6 +1107,19 @@ impl Handlers {
             });
         }
         Ok(())
+    }
+
+    /// docs/spec/runtime/kernel.yaml, Validated
+    fn validated(
+        store: &storage::Step<'_>,
+        validator: &value::Validator,
+        args: &Value,
+    ) -> Result<(), Fault> {
+        let refusal = store.id().hosted().refusal(validator, args);
+        match refusal.map_err(authored)? {
+            Some(refusal) => Err(fault("EMBEDDED_INVALID_ARGUMENT", &refusal.argument())),
+            None => Ok(()),
+        }
     }
 
     /// docs/spec/runtime/kernel.yaml, Validated
@@ -1206,12 +1221,8 @@ impl Handlers {
                 .collect();
             naming = cx.sealer.name(store, &sealed, &args).map_err(refused)?;
         }
-        if let Some(validator) = &declared.args
-            && let Some(refusal) = validator
-                .refusal(&args, "args", &|table| store.id().hosted().number(table))
-                .map_err(authored)?
-        {
-            return Err(fault("EMBEDDED_INVALID_ARGUMENT", &refusal).into());
+        if let Some(validator) = &declared.args {
+            Self::validated(store, validator, &args)?;
         }
         // docs/spec/fields/sealed.yaml, Attached
         cx.sealer
@@ -1594,13 +1605,16 @@ impl Handlers {
             let Ok(value) = Value::decode(bytes) else {
                 return Err(invariant());
             };
-            if let Some(refusal) = validator
-                .refusal(&value, "return value", &|table| {
-                    store.id().hosted().number(table)
-                })
+            if let Some(refusal) = store
+                .id()
+                .hosted()
+                .refusal(validator, &value)
                 .map_err(|error| Done::Failed(authored(error)))?
             {
-                return Err(Done::Failed(fault("EMBEDDED_INVALID_ARGUMENT", &refusal)));
+                return Err(Done::Failed(fault(
+                    "EMBEDDED_INVALID_ARGUMENT",
+                    &refusal.returned(),
+                )));
             }
             decoded = Some(value);
         }
@@ -1623,7 +1637,6 @@ impl Handlers {
                     table: table.to_owned(),
                     id: id.to_owned(),
                     unset: Vec::new(),
-                    time: None,
                     root,
                 },
                 RunRoom {

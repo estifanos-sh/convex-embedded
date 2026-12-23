@@ -164,10 +164,6 @@ impl<'a> Document<'a> {
         }
     }
 
-    fn has(&self, name: &str) -> bool {
-        self.fields.iter().any(|(held, _)| *held == name)
-    }
-
     fn first(&self) -> Option<&str> {
         self.fields.first().map(|(name, _)| *name)
     }
@@ -238,6 +234,15 @@ fn pending_file(storage_id: &str) -> Fault {
 #[inline(never)]
 pub(crate) fn unsupported(message: &str) -> Fault {
     fault("EMBEDDED_UNSUPPORTED", message)
+}
+
+/// docs/spec/runtime/dispatch.yaml, Located
+fn uuid(text: &str) -> bool {
+    text.len() == 36
+        && text.bytes().enumerate().all(|(at, byte)| match at {
+            8 | 13 | 18 | 23 => byte == b'-',
+            _ => byte.is_ascii_hexdigit(),
+        })
 }
 
 /// docs/spec/runtime/dispatch.yaml, Located
@@ -1428,19 +1433,9 @@ impl<'a, 'e> Session<'a, 'e> {
         if system(table) {
             return Err(invalid("System tables (prefixed with `_`) are read-only."));
         }
-        let fields = Document::object("insert", document)?;
+        let mut fields = Document::object("insert", document)?;
         let def = self.def(table)?;
         self.view(&def)?;
-        if fields.has("_id") {
-            return Err(invalid(
-                "insert: document must not contain the system field \"_id\"",
-            ));
-        }
-        if fields.has("_creationTime") {
-            return Err(invalid(
-                "insert: document must not contain the system field \"_creationTime\"",
-            ));
-        }
         if self.state.device && def.placement == TablePlacement::Replicated {
             return Err(unsupported(&format!(
                 "Local functions cannot insert replicated table {table}."
@@ -1454,6 +1449,7 @@ impl<'a, 'e> Session<'a, 'e> {
             .ids
             .fresh(self.env.store, table)
             .map_err(authored)?;
+        Self::own(&mut fields, &id)?;
         self.sealed_writes(&def.name, &id, &fields)?;
         let write = RunWrite::Insert {
             table: def.name.clone(),
@@ -1529,23 +1525,17 @@ impl<'a, 'e> Session<'a, 'e> {
     }
 
     /// docs/spec/runtime/dispatch.yaml, Located
-    fn system(method: &str, fields: &mut Document<'_>, id: &str) -> Result<Option<f64>, Fault> {
-        if let Some(named) = fields.remove("_id") {
-            let named = Value::decode(named).unwrap_or(Value::Null);
-            if named.as_str() != Some(id) {
-                let shown = named.as_str().unwrap_or("");
-                return Err(invalid(&format!(
-                    "{method}: \"_id\" ({shown}) does not match the document id {id}"
-                )));
-            }
+    fn own(fields: &mut Document<'_>, id: &str) -> Result<(), Fault> {
+        let Some(named) = fields.remove("_id") else {
+            return Ok(());
+        };
+        let named = Value::decode(named).map_err(|_| super::unread())?;
+        if named.as_str() == Some(id) {
+            return Ok(());
         }
-        match fields.remove("_creationTime").map(Value::decode) {
-            None => Ok(None),
-            Some(Ok(Value::Float64(time))) => Ok(Some(time)),
-            Some(_) => Err(invalid(&format!(
-                "{method}: \"_creationTime\" does not match the stored document"
-            ))),
-        }
+        Err(invalid(&format!(
+            "Provided document ID \"{id}\" doesn't match '_id' field {named}"
+        )))
     }
 
     #[inline(never)]
@@ -1576,7 +1566,7 @@ impl<'a, 'e> Session<'a, 'e> {
             return Err(mismatch("patch", &table, row.table().unwrap_or_default()));
         }
         let mut fields = Document::object("patch", document)?;
-        let time = Self::system("patch", &mut fields, &id)?;
+        Self::own(&mut fields, &id)?;
         if self.state.device && def.placement == TablePlacement::Replicated {
             let field = fields.first().unwrap_or("");
             return Err(unsupported(&format!(
@@ -1603,12 +1593,12 @@ impl<'a, 'e> Session<'a, 'e> {
             .iter()
             .map(|(name, _)| *name)
             .chain(unset.iter().map(String::as_str))
+            .filter(|name| *name != "_creationTime")
             .all(|name| def.merge_fields.iter().any(|merged| merged.field == name));
         let write = RunWrite::Patch {
             table: def.name.clone(),
             id,
             unset,
-            time,
             root: self.root(),
         };
         self.stage(&def, &write, &fields.encode(), true, deferred)?;
@@ -1638,7 +1628,7 @@ impl<'a, 'e> Session<'a, 'e> {
             return Err(mismatch("replace", &table, row.table().unwrap_or_default()));
         }
         let mut fields = Document::object("replace", document)?;
-        let time = Self::system("replace", &mut fields, &id)?;
+        Self::own(&mut fields, &id)?;
         if self.state.device && def.placement == TablePlacement::Replicated {
             return Err(unsupported(&format!(
                 "Local functions cannot replace replicated table {table}."
@@ -1651,7 +1641,6 @@ impl<'a, 'e> Session<'a, 'e> {
         let write = RunWrite::Replace {
             table: def.name.clone(),
             id,
-            time,
             root: self.root(),
         };
         self.stage(&def, &write, &fields.encode(), true, false)?;
@@ -1800,6 +1789,9 @@ impl<'a, 'e> Session<'a, 'e> {
     #[inline(never)]
     fn cancel(&mut self, argument: &Value) -> Result<Value, Fault> {
         let id = text(argument, "id").ok_or_else(|| invalid("cancel names a job"))?;
+        if value::RowId::decode(id).is_none() {
+            return Err(undecodable("cancel_job", id));
+        }
         if self.state.mutation && self.state.job.as_deref() == Some(id) {
             return Err(invalid("A mutation cannot cancel itself"));
         }
@@ -1929,8 +1921,14 @@ impl<'a, 'e> Session<'a, 'e> {
                 .push(storage_id, storage_id.to_owned());
             return Ok(Value::Null);
         }
+        let row = value::RowId::decode(storage_id);
+        if row.is_none() && !uuid(storage_id) {
+            return Err(invalid(&format!(
+                "Invalid argument `storageId` for `storage.delete`: Invalid storage ID: \"{storage_id}\". Storage ID should be an\n                    Id of '_storage' table, or a UUID string."
+            )));
+        }
         let local = self
-            .local_file(value::RowId::decode(storage_id))?
+            .local_file(row)?
             .map_or_else(|| storage_id.to_owned(), Locus::into_id);
         let gone = self.state.effects.deletes.contains(&local)
             || self

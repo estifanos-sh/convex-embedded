@@ -157,7 +157,6 @@ fn patched(dir: &Path, words: usize) -> Result<u64, StorageError> {
         table: NOTES.to_owned(),
         id: note(0),
         unset: Vec::new(),
-        time: None,
         root: true,
     };
     let before = work(&store);

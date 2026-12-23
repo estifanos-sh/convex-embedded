@@ -1,6 +1,6 @@
 import type { PropertyValidators, ValidatorJSON } from "convex/values";
 
-import { validateJson } from "../client/validate";
+import { worded, validateJson } from "../client/validate";
 import { EmbeddedError, hostedError, unsuited } from "../lib/error";
 import { Minted } from "../lib/minted";
 import { Reader } from "../lib/reader";
@@ -53,19 +53,18 @@ export class SealedArgs {
       const value = authored[name];
       if (value === undefined && this.fields[name]?.isOptional === "optional") continue;
       if (SealedArgs.#envelope(value)) continue;
-      const refused = `Argument ${name} is a sealed field: an Embedded client seals it at the call, and any other value is refused unread.`;
+      const unsealed = `Argument ${name} is a sealed field: an Embedded client seals it at the call, and any other value is refused unread.`;
       const validator = this.fields[audience];
       if (
         validator !== undefined &&
         (validator.kind !== "id" || typeof authored[audience] !== "string")
       )
-        throw hostedError("EMBEDDED_INVALID_ARGUMENT", refused);
+        throw hostedError("EMBEDDED_INVALID_ARGUMENT", unsealed);
       let invalid: unknown;
       try {
-        validateJson(value, inner, name, {
-          holds: (table, id) =>
-            Minted.owner(id) === table || capture.normalized(table, id) !== null,
-        });
+        const holds = (table: string, id: string) =>
+          Minted.owner(id) === table || capture.normalized(table, id) !== null;
+        validateJson(value, inner, worded.argument, { holds }, `.${name}`);
       } catch (error) {
         invalid =
           error instanceof EmbeddedError ? hostedError(error.data.code, error.message) : error;
@@ -77,12 +76,12 @@ export class SealedArgs {
       const { named } = await capture.lineages.bind({ named: authored[audience] });
       const id = capture.normalized(validator.tableName, String(named));
       if (invalid === undefined) {
-        await capture.argued(validator.tableName, id, refused);
+        await capture.argued(validator.tableName, id, unsealed);
         continue;
       }
       throw id !== null && (await capture.keyless(validator.tableName, id))
         ? invalid
-        : hostedError("EMBEDDED_INVALID_ARGUMENT", refused);
+        : hostedError("EMBEDDED_INVALID_ARGUMENT", unsealed);
     }
   }
 
@@ -95,7 +94,7 @@ export class SealedArgs {
       const value = authored[name];
       if (value === undefined || SealedArgs.#envelope(value)) return false;
       try {
-        validateJson(value, inner, name, { holds });
+        validateJson(value, inner, worded.argument, { holds });
         return false;
       } catch (error) {
         if (error instanceof EmbeddedError) return true;

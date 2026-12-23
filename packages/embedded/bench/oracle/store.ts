@@ -18,7 +18,7 @@ import { Limit } from "../../src/lib/limit";
 import { LIMITS } from "../../src/lib/limits";
 import { DocumentSize } from "../../src/lib/size";
 import { TableNumber } from "../../src/lib/table";
-import { validateJson, type HostedIds } from "../../src/client/validate";
+import { worded, validateJson, type HostedIds } from "../../src/client/validate";
 import { encodeValidator } from "../../src/schema/meta";
 import schema from "../../src/component/schema";
 import { Refusals } from "./refusals";
@@ -1529,7 +1529,12 @@ export class Versions implements HostedIds {
     const declared = DECLARED.get(table);
     if (declared !== undefined) {
       const fields = Object.entries(doc).filter(([key]) => !key.startsWith("_"));
-      validateJson(resolved(Object.fromEntries(fields), 0n), declared, table, this);
+      validateJson(
+        resolved(Object.fromEntries(fields), 0n),
+        declared,
+        worded.document(table),
+        this,
+      );
     }
     if (this.applied(table)) {
       const validator = this.#documents.get(Versions.named(table));

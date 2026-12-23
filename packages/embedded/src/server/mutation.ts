@@ -17,7 +17,7 @@ import { type Cut, applyCuts } from "../component/sequenced/cut";
 import { Domain } from "../lib/domain";
 import { EmbeddedDefinitionError, errorMessage, hostedError } from "../lib/error";
 import { hashValue } from "../lib/hash";
-import { type HostedIds, validateJson } from "../client/validate";
+import { type HostedIds, validateJson, worded } from "../client/validate";
 import { fieldValue } from "../schema/field";
 import { sealedAudiences } from "../schema/meta";
 import type { Handles } from "../component/handles";
@@ -353,7 +353,7 @@ export class Mutation {
     const { returns } = this.declaration;
     if (returns === undefined) return undefined;
     try {
-      validateJson(value, returns, "return value", ids);
+      validateJson(value, returns, worded.returned, ids);
       return undefined;
     } catch (error) {
       return errorMessage(error);

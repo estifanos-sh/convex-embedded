@@ -25,7 +25,7 @@ import { LIMITS } from "../lib/limits";
 import { Minted } from "../lib/minted";
 import { DocumentSize } from "../lib/size";
 import { hashValue } from "../lib/hash";
-import { validateJson } from "../client/validate";
+import { worded, validateJson } from "../client/validate";
 import { Returned } from "../lib/returned";
 import { EMBEDDED, Embedded } from "../schema/embedded";
 import { Roots } from "./roots";
@@ -406,7 +406,7 @@ export class Replays {
       prepared?.argued ?? [],
       await Replays.#authored(run.source, pushed.fields),
     );
-    validateJson(handed, this.mutation.args, "args", run.capture);
+    validateJson(handed, this.mutation.args, worded.argument, run.capture);
     run.opens.argue(this.mutation.declaration.sealed.envelopes(handed));
     try {
       await new Tagged(pushed.randomSeed).run(async () => {
