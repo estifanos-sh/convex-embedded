@@ -13,8 +13,8 @@ use storage::{ColValue, StorageError};
 use value::{Object, Value};
 
 use super::{
-    Asked, Boundary, Cover, Formed, Kept, Landed, Lens, Returned, Run, Served, Shown, answer_of,
-    boundary, failed, kept, ranged, sealed_boundary,
+    Asked, Boundary, Cover, Formed, Kept, Landed, Lens, Returned, Run, Served, Shown, Writes,
+    answer_of, boundary, failed, kept, ranged, sealed_boundary,
 };
 
 impl Watches {
@@ -370,7 +370,7 @@ impl Watches {
                         Served::Run(Run {
                             cache: Some(cache),
                             complete: true,
-                            local: false,
+                            writes: Writes::Unread,
                             pins: true,
                         }),
                         outbox,
@@ -398,6 +398,7 @@ impl Watches {
         let mut withheld = false;
         let mut halved = false;
         let mut local = Own::Not;
+        let mut owed = false;
         if scoped {
             let key = self.scoping(step, watch, lens);
             let (own, archived) = if reads.waiting {
@@ -416,8 +417,9 @@ impl Watches {
                 .watched
                 .get(&watch)
                 .is_some_and(|entry| entry.split != self.split(watch));
-            local = if !(own || archived) || withheld || reads.unpinned() || self.hides(&reads.set)
-            {
+            let stands = (own || archived) && !withheld && !self.hides(&reads.set);
+            owed = stands && reads.unpinned();
+            local = if !stands || owed {
                 Own::Not
             } else if archived || !self.online() {
                 Own::Local
@@ -442,10 +444,17 @@ impl Watches {
             Own::Not | Own::Read => {}
         }
         let own = matches!(local, Own::Read);
-        let served = self.serve(step, watch, returned, reads, (scoped, own), lens)?;
+        let mut served = self.serve(step, watch, returned, reads, (scoped, own), lens)?;
         // docs/spec/queries/pagination.yaml, Halved
         if halved && !matches!(&served, Served::Run(Run { cache: Some(_), .. })) {
             return Ok(Ok(self.halved(watch)));
+        }
+        // docs/spec/runtime/dispatch.yaml, Pinned
+        if owed
+            && let Served::Run(run) = &mut served
+            && run.cache.is_some()
+        {
+            run.writes = Writes::Owed;
         }
         Ok(Ok(served))
     }

@@ -30,7 +30,8 @@
 //! once another device moves that row past its end (sync/pages.yaml, Stand).
 //!
 //! A page opened on a device holding none of its rows, the page after it, and the first again
-//! offline over its copy are each gated on one run.
+//! offline over its copy are each gated on one run. A page reopened offline whose handler reads a row
+//! the device inserted since is gated on showing it, though its copy ends where its own run does.
 //!
 //! Four rows of what a watch asks for: a text naming another device's row by its hosted id is gated
 //! on naming it as it is filed once it lands; a call naming two cursors, on asking the
@@ -88,6 +89,8 @@ enum Listed {
     Heads,
     /// The bench application's `watch:brief` of [`RUN`].
     Brief,
+    /// The bench application's `watch:marked` of [`RUN`].
+    Marked,
 }
 
 impl Listed {
@@ -98,12 +101,13 @@ impl Listed {
                 "pages:list",
                 &object(&[("space", space.clone()), ("paginationOpts", opts)]),
             ),
-            Self::Watched { .. } | Self::Heads | Self::Brief => request(
+            Self::Watched { .. } | Self::Heads | Self::Brief | Self::Marked => request(
                 CallKind::Query,
                 match self {
                     Self::Watched { filtered: true } => "watch:shown",
                     Self::Heads => "watch:heads",
                     Self::Brief => "watch:brief",
+                    Self::Marked => "watch:marked",
                     _ => "watch:paged",
                 },
                 &object(&[
@@ -471,7 +475,7 @@ fn grown(
                     &serde_json::json!({ "space": id, "from": SEEDED + fill * FILL, "count": FILL }),
                 )?;
             }
-            Listed::Watched { .. } | Listed::Heads | Listed::Brief => {
+            Listed::Watched { .. } | Listed::Heads | Listed::Brief | Listed::Marked => {
                 written(&mut world, filled(fill)?, FILL)?;
             }
         }
@@ -559,7 +563,7 @@ fn expected(world: &mut World, source: &Listed, fills: usize) -> Result<Vec<Stri
             listed(world, id, PAGE as usize + FILL * fills)
         }
         Listed::Watched { filtered } => shown(world, *filtered),
-        Listed::Heads | Listed::Brief => shown(world, false),
+        Listed::Heads | Listed::Brief | Listed::Marked => shown(world, false),
     }
 }
 
@@ -1315,6 +1319,58 @@ fn once(pack: &str, program: &str, dir: &Path) -> Result<Vec<String>, String> {
     ran(&mut world, 6702, 0, Value::Null)?;
     world.socket.close();
     Ok(faults)
+}
+
+/// `watch:marked`'s first page, opened online while the run has no mark row, then again offline once
+/// the device inserted one, which the handler reads and returns nothing of: a fault unless it answers
+/// the run marked, for the pin the copy gives stands where the run ended and still leaves the write to
+/// show (docs/spec/runtime/dispatch.yaml, Pinned; docs/spec/queries/watches.yaml, `OwnWrites`).
+fn marked(pack: &str, program: &str, dir: &Path) -> Result<Vec<String>, String> {
+    let mut world = alone(pack, program, "bench", &dir.join("marked"))?;
+    driven(&mut world)?.published = Some(Vec::new());
+    world.socket.write(
+        "watch:seed",
+        &serde_json::json!({ "run": RUN, "count": 250, "bytes": 16, "from": 0 }),
+    )?;
+    world.settle()?;
+    opened(
+        &mut world,
+        6800,
+        &Listed::Marked,
+        &paging(100, Value::Null, 1),
+    )?;
+    let end = continued(&world, 6800)?;
+    opened(&mut world, 6801, &Listed::Marked, &paging(100, end, 1))?;
+    driven(&mut world)?.drive(vec![CoreInput::Unwatch { watch: 6800 }])?;
+    world.settle()?;
+    world.network(0, false)?;
+    world.loaded(
+        0,
+        CallKind::Mutation,
+        "watch:seed",
+        &object(&[
+            ("run", Value::String(format!("{RUN}:mark"))),
+            ("count", Value::Float64(1.0)),
+            ("bytes", Value::Float64(16.0)),
+        ]),
+    )?;
+    opened(
+        &mut world,
+        6802,
+        &Listed::Marked,
+        &paging(100, Value::Null, 1),
+    )?;
+    let page = answer(&world, 6802).ok_or("the page never answered offline")?;
+    let listed = numbered(&page).unwrap_or_default().len();
+    let shown = page.get("marked").cloned();
+    world.socket.close();
+    Ok(if listed == 100 && shown == Some(Value::Boolean(true)) {
+        Vec::new()
+    } else {
+        vec![format!(
+            "a page reopened offline over its copy listed {listed} rows and answered marked {shown:?}, where the device inserted the mark row its run reads"
+        )]
+    })
 }
 
 /// The page [`placed`] opens at the shown list's split with no `endCursor`, as an application
@@ -2082,6 +2138,7 @@ pub(in crate::scale) fn run(args: &[String]) -> ExitCode {
         ("omitted", omitted),
         ("decoded", decoded),
         ("once", once),
+        ("marked", marked),
     ] {
         let faults = scenario(bench, program, &dir).unwrap_or_else(|error| vec![error]);
         println!(

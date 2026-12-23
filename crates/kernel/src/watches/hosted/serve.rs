@@ -9,8 +9,8 @@ use storage::StorageError;
 use value::Value;
 
 use super::{
-    Cover, Kept, Landed, Last, Lens, Returned, Run, Served, Shown, kept, refused, retained, unheld,
-    untouched,
+    Cover, Kept, Landed, Last, Lens, Returned, Run, Served, Shown, Writes, kept, refused, retained,
+    unheld, untouched,
 };
 
 impl Watches {
@@ -194,10 +194,10 @@ impl Watches {
             return Shown::Unloaded;
         };
         entry.view.healing = false;
-        entry.view.cover = match (served.local, entry.view.cover) {
-            (true, _) => Cover::Answered,
-            (false, Cover::Uncovered) => Cover::Uncovered,
-            (false, _) => Cover::Covered,
+        entry.view.cover = match (served.writes, entry.view.cover) {
+            (Writes::Shown, _) => Cover::Answered,
+            (Writes::Unread | Writes::Owed, Cover::Uncovered) => Cover::Uncovered,
+            (Writes::Unread | Writes::Owed, _) => Cover::Covered,
         };
         if online
             && (reads.waiting
@@ -457,7 +457,7 @@ impl Watches {
             Some(cache) => Served::Run(Run {
                 cache: Some(cache),
                 complete: true,
-                local: false,
+                writes: Writes::Unread,
                 pins: true,
             }),
         })

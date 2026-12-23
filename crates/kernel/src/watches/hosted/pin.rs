@@ -14,8 +14,8 @@ use storage::StorageError;
 use value::{Digest, Value};
 
 use super::{
-    Asked, Cover, Kept, Lens, Localized, Run, Stand, Start, View, ends_at, keyed, last, past, ran,
-    same, seam, withheld,
+    Asked, Cover, Kept, Lens, Localized, Run, Stand, Start, View, Writes, ends_at, keyed, last,
+    past, ran, same, seam, withheld,
 };
 
 impl Watches {
@@ -287,7 +287,7 @@ impl Watches {
         }
         self.ended(watch, &before, outbox);
         // docs/spec/runtime/dispatch.yaml, Pinned
-        if !self.online() && moved {
+        if !self.online() && (moved || served.writes == Writes::Owed) {
             self.again(watch);
         }
     }

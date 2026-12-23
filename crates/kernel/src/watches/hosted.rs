@@ -539,8 +539,17 @@ struct Roster {
 struct Run {
     cache: Option<Cache>,
     complete: bool,
-    local: bool,
+    writes: Writes,
     pins: bool,
+}
+
+/// docs/spec/queries/watches.yaml, `OwnWrites`
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Writes {
+    Unread,
+    Shown,
+    /// docs/spec/runtime/dispatch.yaml, Pinned
+    Owed,
 }
 
 /// docs/spec/runtime/dispatch.yaml, Served; docs/spec/queries/watches.yaml, Holds
@@ -555,7 +564,7 @@ impl Run {
     const LOCAL: Self = Self {
         cache: None,
         complete: true,
-        local: true,
+        writes: Writes::Shown,
         pins: true,
     };
 
@@ -563,7 +572,7 @@ impl Run {
         Self {
             cache: None,
             complete,
-            local: false,
+            writes: Writes::Unread,
             pins: true,
         }
     }

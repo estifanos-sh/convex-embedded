@@ -272,6 +272,22 @@ export const brief = replicated.query({
   },
 });
 
+/** `paged`, beside whether the run's mark row `${run}:mark` exists, which it reads and never returns. */
+export const marked = replicated.query({
+  args: { run: v.string(), paginationOpts: paginationOptsValidator },
+  handler: async (ctx, { run, paginationOpts }) => {
+    const mark = await ctx.db
+      .query("watch")
+      .withIndex("by_run", (q) => q.eq("run", `${run}:mark`).eq("n", 0))
+      .unique();
+    const result = await ctx.db
+      .query("watch")
+      .withIndex("by_run", (q) => q.eq("run", run))
+      .paginate(paginationOpts);
+    return { ...result, marked: mark !== null };
+  },
+});
+
 /** `paged`, each row wrapped in an object of its own, as a list that shapes its items returns. */
 export const wrapped = replicated.query({
   args: { run: v.string(), paginationOpts: paginationOptsValidator },
