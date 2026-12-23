@@ -2189,6 +2189,100 @@ export class Replay {
     });
   }
 
+  /** docs/spec/sync/pages.yaml, Unreturned; docs/spec/fields/lineage.yaml, Inline: a row its
+   * handler returns with a key added in place is returned with its stored row's fields,
+   * capabilities and refs, and one whose field it changed in place is withheld, for the run's
+   * capture is its own copy; a block split into is the control the capabilities are held to, and a
+   * parent naming a device-minted parent by its pairs the one its refs are. */
+  async sent(): Promise<string[]> {
+    return await this.#quiet(async () => {
+      await this.#registry.mutation(App.PUSH, {
+        request: { kind: "reset", contract: CURRENT_WIRE_CONTRACT_ID },
+      });
+      await this.#registry.drain(JOBS);
+      const failed: string[] = [];
+      const changed = async (query: string, args: Record<string, unknown>) => {
+        const page = await this.#landed(`${Transport.READS}/notes:${query}`, {
+          [Transport.READ]: { kind: "open" },
+          [Transport.ARGS]: args,
+        });
+        const changes = valueItems(valueField(page, "changes") ?? []);
+        const [change = null] = changes;
+        return {
+          said: JSON.stringify(
+            convexToJson({
+              fields: valueField(change, "fields") ?? null,
+              caps: valueField(change, "caps") ?? null,
+              refs: valueField(change, "refs") ?? null,
+            }),
+          ),
+          changes: changes.length,
+          caps: valueItems(valueField(change, "caps") ?? []).length,
+          refs: valueField(change, "refs"),
+        };
+      };
+      const held = async (
+        query: string,
+        args: Record<string, unknown>,
+        what: string,
+      ): Promise<{ said: string; caps: number; refs: Value | undefined }> => {
+        const stored = await changed(query, { ...args, mutate: "none" });
+        const keyed = await changed(query, { ...args, mutate: "key" });
+        const fielded = await changed(query, { ...args, mutate: "field" });
+        if (stored.changes !== 1)
+          failed.push(`notes:${query} answered ${stored.changes} changes of ${what}, not 1`);
+        if (keyed.said !== stored.said)
+          failed.push(
+            `notes:${query} adding a key to ${what} in place answered ${keyed.said}, not the stored row's ${stored.said}`,
+          );
+        if (fielded.changes !== 0)
+          failed.push(
+            `notes:${query} changing a field of ${what} in place answered ${fielded.said}, not the row withheld`,
+          );
+        return stored;
+      };
+      const block = this.#key();
+      await this.#registry.mutation("notes:block", { key: block });
+      for (const child of [this.#key(), this.#key()])
+        await this.#registry.mutation("notes:split", { key: child, into: block });
+      await this.#registry.drain(JOBS);
+      const ordered = await held("ordered", { key: block }, "its block");
+      if (ordered.caps === 0) failed.push("notes:ordered answered its block no capability");
+      await this.#registry.mutation("notes:split", { key: this.#key(), into: block });
+      await this.#registry.drain(JOBS);
+      if ((await changed("ordered", { key: block, mutate: "none" })).said === ordered.said)
+        failed.push("notes:ordered answered a block split into as before it was");
+      this.#counter += 1;
+      const minted = Replay.#minted(App.PARENTS, "e5".repeat(16), this.#counter);
+      const split = Minted.split(minted);
+      const child = await this.#store.write(async (ctx) => {
+        const parent = await ctx.app.insert(App.PARENTS, {
+          key: this.#key(),
+          n: 0,
+          [EMBEDDED]: { lineage: minted },
+        });
+        await ctx.db.insert("mints", {
+          table: App.PARENTS,
+          prefix: minted.slice(0, split + 17),
+          last: Number.parseInt(minted.slice(split + 17, split + 33), 16),
+          ids: [parent],
+        });
+        return await ctx.app.insert(App.PARENTS, {
+          key: this.#key(),
+          n: 1,
+          up: parent,
+          [EMBEDDED]: {
+            pairs: Pairs.encode([{ table: App.PARENTS, id: parent, lineage: minted }]).bytes,
+          },
+        });
+      });
+      const { refs } = await held("upped", { id: child }, "a row naming a device-minted parent");
+      if (!(refs instanceof ArrayBuffer) || refs.byteLength === 0)
+        failed.push("notes:upped answered a row naming a device-minted parent no refs");
+      return failed;
+    });
+  }
+
   /** docs/spec/principles.yaml, Cost: a hosted run patching only the plain `n` of each of `size`
    * roomed tallies its run did not insert: the refs and room checks it runs, a row; and `moved`,
    * the moves between rooms named by a minted lineage and by their own ids that such a patch of a

@@ -264,6 +264,8 @@ const MODULE = "notes";
 const NAMES = [
   "listed",
   "summed",
+  "ordered",
+  "upped",
   "padded",
   "wrapped",
   "bulky",
@@ -463,6 +465,8 @@ const NAMES = [
 ] as const;
 const QUERIES: ReadonlySet<string> = new Set([
   "summed",
+  "ordered",
+  "upped",
   "kindred",
   "housed",
   "relay",
@@ -1375,6 +1379,41 @@ const notes = {
     handler: async (ctx, { paginationOpts }) => {
       const { page } = await ctx.db.query("notes").paginate(paginationOpts);
       return page.reduce((sum, row) => sum + row.n, 0);
+    },
+  }),
+  /** docs/spec/sync/pages.yaml, Unreturned: the block `key` returned, its handler first, in place,
+   * reversing its held `order` and naming the block itself in it (`field`) or adding a key the
+   * row lacks (`key`). */
+  ordered: replicated.query({
+    args: {
+      key: v.string(),
+      mutate: v.union(v.literal("none"), v.literal("field"), v.literal("key")),
+    },
+    handler: async (ctx, { key, mutate }) => {
+      const row = await ctx.db
+        .query("blocks")
+        .withIndex("by_key", (q) => q.eq("key", key))
+        .unique();
+      if (row === null) throw new ConvexError("oracle: no block");
+      if (mutate === "field") {
+        row.order.reverse();
+        row.order.push(row._id);
+      }
+      return mutate === "key" ? Object.assign(row, { added: 1 }) : row;
+    },
+  }),
+  /** docs/spec/fields/lineage.yaml, Inline: the parent `id` returned, its handler first, in place,
+   * naming the row itself as its `up` (`field`) or adding a key the row lacks (`key`). */
+  upped: replicated.query({
+    args: {
+      id: v.id("parents"),
+      mutate: v.union(v.literal("none"), v.literal("field"), v.literal("key")),
+    },
+    handler: async (ctx, { id, mutate }) => {
+      const row = await ctx.db.get("parents", id);
+      if (row === null) throw new ConvexError("oracle: no parent");
+      if (mutate === "field") row.up = row._id;
+      return mutate === "key" ? Object.assign(row, { added: 1 }) : row;
     },
   }),
   /** docs/spec/queries/pagination.yaml, Grown: one row returned `times` times, so the answer holds

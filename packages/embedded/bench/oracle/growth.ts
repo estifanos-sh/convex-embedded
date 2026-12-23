@@ -1038,6 +1038,13 @@ export class Growth {
         );
       }
     }
+    const sent = await new Replay(SEED).sent();
+    failed += sent.length;
+    for (const line of sent) print(`growth: RED deployment ${line}; replay: sweep derived`);
+    if (sent.length === 0)
+      print(
+        "growth: deployment a row its handler returns with a key added in place answers its stored row's fields, capabilities and refs, and one with a field changed in place is withheld",
+      );
     return { failed };
   }
 
