@@ -708,6 +708,17 @@ impl Txn<'_> {
         }
     }
 
+    pub(in super::super) fn queued_push_stands(
+        &self,
+        mutation_id: &str,
+    ) -> Result<bool, StorageError> {
+        let identity = self.identity_key.read();
+        let kind = OriginKind::PushEnvelope as i64;
+        self.driver.keys(&mut |keys| {
+            keys.origin_payload(&identity, kind, mutation_id.as_bytes(), &mut |_| Ok(()))
+        })
+    }
+
     pub(in super::super) fn queued_push_held(
         &self,
         mutation_id: &str,

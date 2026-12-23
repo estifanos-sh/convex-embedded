@@ -29,6 +29,8 @@
 //!   sibling's tail; the page then answers without the sibling. Gated: the page holds it no more.
 //! - `swapped`: a query swapped for another listing the same rows, back and again. Gated: the store
 //!   holds both rows' fields as read after each swap, as the standing tail read names them.
+//! - `undeleted`: a member's delete of a row the device wrote a field of, taken back. Gated: the
+//!   row shows the write again.
 //! - `failed`: a tail read the deployment fails whole. Gated: the driver reports it.
 //! - `rotated`: two pages of two fields each; each round answers every tail `more` with its cursor
 //!   moved, then both pages again in one transition. Gated: each tail read a page sends over the
@@ -907,7 +909,6 @@ pub(super) fn opens(deployment: &Deployment, cap: &str) -> usize {
 /// handed to the driver, as the kernel hands them (docs/spec/sync/pages.yaml, Rewritten); or that
 /// frame `taken` back, a verdict naming its record rejected (docs/spec/fields/log.yaml, Spent).
 pub(super) fn placed(deployment: &mut Deployment, row: &str, taken: bool) -> Result<(), String> {
-    let store = Arc::clone(&deployment.store);
     let kind = sequence::Kind::List(Box::new(sequence::Kind::Map(vec![(
         "title".to_owned(),
         sequence::Kind::List(Box::new(sequence::Kind::Value)),
@@ -938,14 +939,22 @@ pub(super) fn placed(deployment: &mut Deployment, row: &str, taken: bool) -> Res
     } else {
         (vec![logged], Vec::new())
     };
+    let shown = storage::room::Shown::Logged { rows, taken };
+    roomed(deployment, row, vec![(FIELD.to_owned(), shown)])
+}
+
+/// A room's render of `row` as `cells`, the prints it dropped handed to the driver.
+fn roomed(
+    deployment: &mut Deployment,
+    row: &str,
+    cells: Vec<(String, storage::room::Shown)>,
+) -> Result<(), String> {
+    let store = Arc::clone(&deployment.store);
     let render = storage::room::Render {
         table: TABLE.to_owned(),
         row: row.to_owned(),
         id: row.to_owned(),
-        cells: vec![(
-            FIELD.to_owned(),
-            storage::room::Shown::Logged { rows, taken },
-        )],
+        cells,
     };
     let me = sequence::room::Author {
         account: 1,
@@ -1123,6 +1132,124 @@ fn edited(store: &EmbeddedStore, id: &str, rows: &[(&str, &Value)]) -> Result<()
     Ok(())
 }
 
+/// A room's cells of a row it shows as `row`, and of the row's `field` as the room holds nothing
+/// of it.
+fn beside(row: storage::room::Shown, field: &str) -> Vec<(String, storage::room::Shown)> {
+    vec![
+        (String::new(), row),
+        (field.to_owned(), storage::room::Shown::Summed(0)),
+    ]
+}
+
+/// `n` writes to a field nothing followed, each one item longer than the last, its row deleted by a
+/// member and the delete taken back: the items the row then shows, and the renders of the field
+/// that took (docs/spec/principles.yaml, Cost).
+fn regrown(dir: &Path, n: usize) -> Result<[usize; 2], String> {
+    let (store, _) = store(dir, &format!("regrown-{n}"))?;
+    prepare(&store, &super::counter::schema()).map_err(failed)?;
+    let mut deployment = held(Arc::clone(&store), 1, "A")?;
+    let row = deployment.rows.first().cloned();
+    let row = row.ok_or("the page changed no row")?;
+    for at in 1..=n {
+        let mut written = relisted();
+        if let Value::Object(fields) = &mut written
+            && let Some(Value::Array(items)) = fields.get_mut(FIELD)
+        {
+            *items = vec![items[0].clone(); at];
+        }
+        patched_as(&store, &format!("m{at}"), &row, &written).map_err(failed)?;
+    }
+    roomed(
+        &mut deployment,
+        &row,
+        beside(storage::room::Shown::Deleted, FIELD),
+    )?;
+    let before = store.fields().rendered();
+    roomed(
+        &mut deployment,
+        &row,
+        beside(storage::room::Shown::Landed, FIELD),
+    )?;
+    let renders = store.fields().rendered() - before;
+    let image = store.doc().image(TABLE, &row).map_err(failed)?;
+    let items = match image.as_ref().and_then(|image| image.get(FIELD)) {
+        Some(Value::Array(items)) => items.len(),
+        _ => 0,
+    };
+    Ok([items, usize::try_from(renders).unwrap_or(usize::MAX)])
+}
+
+/// The device's own write to a field of a row a member then deletes, the delete taken back: the
+/// field as the row then shows it, the write `answered` or not while the row was hidden, and as it
+/// showed before (docs/spec/sync/peers.yaml, Released).
+fn undeleted(
+    dir: &Path,
+    (field, followed): (&str, bool),
+    answered: bool,
+) -> Result<[Option<Value>; 2], String> {
+    let name = format!("undeleted-{field}-{followed}-{answered}");
+    let (mut deployment, row, written) = if field == FIELD {
+        let store = if followed {
+            settled(dir, &name, 1)?
+        } else {
+            let (store, _) = store(dir, &name)?;
+            prepare(&store, &super::counter::schema()).map_err(failed)?;
+            store
+        };
+        let mut deployment = held(store, 1, "A")?;
+        let row = if followed {
+            crate::fixture::minted(TABLE, 0)
+        } else {
+            let row = deployment.rows.first().cloned();
+            deployment.drain()?;
+            row.ok_or("the page changed no row")?
+        };
+        (deployment, row, relisted())
+    } else {
+        let (store, pages, row) = super::driver::tagged(dir, &name)?;
+        let deployment = carrying(
+            store,
+            value::Entropy::new([5; 32]),
+            1,
+            Operations::default(),
+        )?
+        .holding(pages);
+        let tags = Value::Array(vec![Value::String("m".to_owned())]);
+        let written = std::iter::once((field.to_owned(), tags)).collect();
+        (deployment, row, Value::Object(written))
+    };
+    deployment.drain()?;
+    let store = Arc::clone(&deployment.store);
+    let shows = || {
+        let image = store.doc().image(TABLE, &row).map_err(failed)?;
+        Ok::<_, String>(image.and_then(|image| image.get(field).cloned()))
+    };
+    patched(&store, &row, &written).map_err(failed)?;
+    woken(&mut deployment, 9)?;
+    let before = shows()?;
+    let own = |row| beside(row, field);
+    roomed(&mut deployment, &row, own(storage::room::Shown::Deleted))?;
+    if answered {
+        deployment.commit(if field == FIELD { MERGED } else { APPLIED });
+        deployment.drain()?;
+        roomed(&mut deployment, &row, own(storage::room::Shown::Deleted))?;
+    }
+    if shows()?.is_some() {
+        return Err("the deleted row shows".to_owned());
+    }
+    if let Some(code) = deployment.exit {
+        return Err(format!("{name}: the driver ended {code}"));
+    }
+    roomed(&mut deployment, &row, own(storage::room::Shown::Landed))?;
+    Ok([before, shows()?])
+}
+
+/// A push's record merged into the fields it writes, its row yet to come.
+const MERGED: &str = r#"{"outcome":"merge","readyThrough":1,"rows":[],"effects":{"inserts":[],"schedules":[],"uploads":[],"revisions":[]}}"#;
+
+/// A push's held record applied.
+const APPLIED: &str = r#"{"outcome":"none","readyThrough":0,"rows":[],"held":[[{"verdict":"applied"}]],"effects":{"inserts":[],"schedules":[],"uploads":[],"revisions":[]}}"#;
+
 type Verdict = (&'static str, String, bool);
 
 fn refusals(dir: &Path) -> Result<Vec<Verdict>, String> {
@@ -1134,6 +1261,13 @@ fn refusals(dir: &Path) -> Result<Vec<Verdict>, String> {
     let members = left(dir)?;
     let reports = failing(dir)?;
     let reads = swapped(dir, 3)?;
+    let mut back = Vec::new();
+    for field in [(FIELD, true), (FIELD, false), ("tags", true)] {
+        for answered in [false, true] {
+            back.push(undeleted(dir, field, answered)?);
+        }
+    }
+    let grown = [regrown(dir, 10)?, regrown(dir, 100)?];
     Ok(vec![
         (
             "a tail read's refused entries: refusals reported, capabilities kept, reads standing on them, reads under the capability handed next",
@@ -1171,6 +1305,17 @@ fn refusals(dir: &Path) -> Result<Vec<Verdict>, String> {
             "a query swapped for another listing the same rows, back and again: fields the store holds as read after each",
             format!("{reads:?}"),
             reads == [2; 4],
+        ),
+        (
+            "a row a member deletes over the device's own write to a logged field, one nothing followed and a held one, each unanswered and answered, the delete taken back: the field before and after",
+            format!("{back:?}"),
+            back.iter()
+                .all(|[before, after]| before.is_some() && before == after),
+        ),
+        (
+            "10 and 100 writes growing a field nothing followed, its row deleted by a member and the delete taken back: items shown, renders of the field",
+            format!("{grown:?}"),
+            grown[0][0] == 10 && grown[1][0] == 100 && grown[0][1] == grown[1][1],
         ),
         (
             "a tail read the deployment failed: diagnostics reported",

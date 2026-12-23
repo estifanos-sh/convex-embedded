@@ -281,6 +281,15 @@ impl Txn<'_> {
                 );
                 // docs/spec/storage/ids.md, First
                 self.local_bind(table, &mut fields)?;
+                // docs/spec/sync/peers.yaml, Released
+                if held.is_none() && !inserted {
+                    let mut row = value::Shared::from(&Value::Object(fields));
+                    self.fields_overlay(table, id, &mut row)?;
+                    let Ok(Value::Object(overlaid)) = row.value() else {
+                        return Err(StorageError::corrupt("an overlaid row", id.to_owned()));
+                    };
+                    fields = overlaid;
+                }
                 Some((fields, created))
             }
             Base::Hidden | Base::Absent => None,

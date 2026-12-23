@@ -751,6 +751,8 @@ pub struct Deployment {
     pub feeds: Vec<String>,
     /// The ends the driver reported.
     pub ended: usize,
+    /// The code of the failure the driver last ended with.
+    pub exit: Option<&'static str>,
     /// The reconnect clock's fires [`Self::retry`] and [`Self::reopen`] played.
     pub clocked: usize,
     /// The body the pages it opens carry.
@@ -852,6 +854,7 @@ impl Deployment {
             mints: BTreeMap::new(),
             feeds: Vec::new(),
             ended: 0,
+            exit: None,
             clocked: 0,
             body: Body::Text,
             held: BTreeMap::new(),
@@ -1235,7 +1238,10 @@ impl Deployment {
                     self.printed += logged.lines.len();
                     self.logged.push((route, logged));
                 }
-                Effect::Ended(_) => self.ended += 1,
+                Effect::Ended(ended) => {
+                    self.ended += 1;
+                    self.exit = ended.err().map(|exit| exit.code);
+                }
                 Effect::Download { op, .. } => self.downloads.push(op),
                 Effect::Tick(tick) => {
                     self.caused(&tick);

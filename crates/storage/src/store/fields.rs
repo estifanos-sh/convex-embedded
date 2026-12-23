@@ -1525,6 +1525,41 @@ impl Txn<'_> {
         Ok(true)
     }
 
+    /// docs/spec/fields/log.yaml, Unlanded
+    fn fields_typed_last(&self, place: &FieldPlace) -> Result<Option<Value>, StorageError> {
+        let identity = self.fields_identity();
+        let local = local_place(place);
+        let there = at_place(&identity, &local);
+        let mut rows = self.fields_local_rows(there)?;
+        while let Some(last) = rows.len().checked_sub(1) {
+            if matches!(rows[last], Logged::Held(_))
+                && let Some(typed) = self
+                    .driver
+                    .keys(&mut |keys| keys.field_typed_read(there, last as u64))?
+                && self.queued_push_stands(&typed.mutation_id)?
+            {
+                break;
+            }
+            rows.pop();
+        }
+        if rows.is_empty() {
+            return Ok(None);
+        }
+        let kind = self.fields_kind(&place.0, &place.2)?;
+        let mut shadow = Fold::new(kind.clone(), Fold::TOP);
+        for logged in rows {
+            Self::shadowed(&mut shadow, logged)?;
+        }
+        self.fields_rendering();
+        let mut value = shadow.value(None).map_err(engine)?;
+        self.driver
+            .keys(&mut |keys| keys.field_names_read(there))?
+            .real(&kind, &mut value);
+        let runtime = self.store().runtime(&place.0)?;
+        self.localize_ids(&runtime.def, &place.2, &mut value)?;
+        Ok(Some(value))
+    }
+
     fn shadowed(shadow: &mut Fold, logged: Logged) -> Result<Option<Row>, StorageError> {
         match logged {
             Logged::Held(row) => {
@@ -4203,7 +4238,14 @@ impl Txn<'_> {
                     let kind = self.fields_kind(table, &def.field)?;
                     stays(self.fields_value(&place, &kind)?)
                 }
-                None => None,
+                // docs/spec/fields/log.yaml, Unlanded
+                None => {
+                    let place = (table.to_owned(), id.to_owned(), def.field.clone());
+                    let Some(value) = self.fields_typed_last(&place)? else {
+                        continue;
+                    };
+                    stays(value)
+                }
             };
             edits.push((def.field.as_str(), kept));
         }
