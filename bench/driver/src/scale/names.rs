@@ -128,6 +128,12 @@ impl Driven {
         driver.due(turn);
     }
 
+    /// The step a failed read interrupted, taken up again as the kernel does.
+    pub fn resume(&mut self, now: value::Time) {
+        let (driver, turn) = self.turn(now);
+        driver.resume(turn);
+    }
+
     pub fn list(&mut self, now: value::Time, listing: Option<&Card>) {
         let (driver, turn) = self.turn(now);
         driver.list(turn, listing);

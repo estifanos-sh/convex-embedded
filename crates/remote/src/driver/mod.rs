@@ -1293,11 +1293,8 @@ impl RemoteDriver {
                 .map(Some),
             Next::Held(dispatch) => self
                 .pushes
-                .held_turn(&mut self.session, &mut self.pulls.paged)
-                .map(|written| {
-                    tick.merge(written);
-                    Some(Next::Keyed(dispatch))
-                }),
+                .held_turn(&mut self.session, &mut self.pulls.paged, tick)
+                .map(|()| Some(Next::Keyed(dispatch))),
             Next::Keyed(dispatch) => self.keyed(tick).map(|()| Some(Next::Fields(dispatch))),
             Next::Fields(dispatch) => self
                 .fields(names, tick, dispatch)
@@ -2505,12 +2502,10 @@ impl RemoteDriver {
         }
         // docs/spec/fields/merge.yaml, Holds
         if !mismatched && !self.authenticating() && self.pushes.withholding() {
-            tick.merge(
-                self.pushes
-                    .held_turn(&mut self.session, &mut self.pulls.paged)?,
-            );
+            self.pushes
+                .held_turn(&mut self.session, &mut self.pulls.paged, tick)?;
             if self.pushes.keys.keyed() && !self.replay.fenced() {
-                tick.merge(self.pushes.dispatch(&mut self.session)?);
+                self.pushes.dispatch(&mut self.session, tick)?;
             }
             if self.fields_turn(names)? {
                 self.settle_and_dispatch(names, tick)?;
@@ -2570,13 +2565,9 @@ impl RemoteDriver {
             );
             self.rows.tell(&self.pulls.scope, tick);
             if !matches!(self.identity, Identity::Unaccepted { .. }) {
-                let answered = self.pushes.answered;
-                tick.merge(self.pushes.settle(&mut self.session)?);
-                if self.pushes.answered != answered {
-                    self.rows.unpark(&mut self.session, names)?;
-                }
+                self.settle(names, tick)?;
                 if !self.replay.fenced() {
-                    tick.merge(self.pushes.dispatch(&mut self.session)?);
+                    self.pushes.dispatch(&mut self.session, tick)?;
                     if self.uploads.owed() && !self.session.refused() {
                         tick.merge(self.uploads.drain(&mut self.session)?);
                     }
@@ -2592,7 +2583,7 @@ impl RemoteDriver {
 
     fn keyed(&mut self, tick: &mut RemoteTick) -> RemoteResult<()> {
         if self.pushes.keys.keyed() && !self.replay.fenced() {
-            tick.merge(self.pushes.dispatch(&mut self.session)?);
+            self.pushes.dispatch(&mut self.session, tick)?;
         }
         if let Some(through) = self
             .session
@@ -2838,18 +2829,23 @@ impl RemoteDriver {
         }
     }
 
+    /// docs/spec/sync/remote.yaml, Settled
+    fn settle(&mut self, names: &mut dyn Namer, tick: &mut RemoteTick) -> RemoteResult<()> {
+        let answered = self.pushes.answered;
+        self.pushes.settle(&mut self.session, tick)?;
+        if self.pushes.answered != answered {
+            self.rows.unpark(&mut self.session, names)?;
+        }
+        Ok(())
+    }
+
     /// docs/spec/sync/remote.yaml, Turn
     fn settle_and_dispatch(
         &mut self,
         names: &mut dyn Namer,
         tick: &mut RemoteTick,
     ) -> RemoteResult<()> {
-        let answered = self.pushes.answered;
-        let pushed = self.pushes.settle(&mut self.session)?;
-        tick.merge(pushed);
-        if self.pushes.answered != answered {
-            self.rows.unpark(&mut self.session, names)?;
-        }
+        self.settle(names, tick)?;
         if self
             .owed
             .passed(&mut self.session, self.pushes.waits().as_ref())?
@@ -2858,7 +2854,7 @@ impl RemoteDriver {
         }
         self.pushes.alone(&mut self.session)?;
         if !self.replay.fenced() {
-            tick.merge(self.pushes.dispatch(&mut self.session)?);
+            self.pushes.dispatch(&mut self.session, tick)?;
         }
         tick.merge(self.unlogged.turn(&mut self.session)?);
         let reached = self.rows.reaches(&self.session);

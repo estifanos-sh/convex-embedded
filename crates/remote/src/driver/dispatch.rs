@@ -988,17 +988,13 @@ impl PushLane {
         &mut self,
         session: &mut Session,
         paged: &mut super::held::Paged,
-    ) -> RemoteResult<RemoteTick> {
-        let mut tick = RemoteTick::default();
+        tick: &mut RemoteTick,
+    ) -> RemoteResult<()> {
         let Some(replica) = ReplicaId::decode(session.store.replica()?) else {
-            return Ok(tick);
+            return Ok(());
         };
         let writer = replica.writer();
-        let held = match Self::resumed((&mut self.held, &mut self.gone, &mut tick), session, writer)
-        {
-            Ok(held) => held,
-            Err(error) => return self.failed(tick, error),
-        };
+        let held = Self::resumed((&mut self.held, &mut self.gone, tick), session, writer)?;
         for name in self.followed.drain(..) {
             held.hold(&name);
         }
@@ -1011,7 +1007,7 @@ impl PushLane {
             held.left(std::mem::take(&mut self.left), ts);
         }
         let transitions = self.watch.transitions;
-        let turned = self.watch.turn(session, held, paged, &mut tick);
+        let turned = self.watch.turn(session, held, paged, tick);
         if self.watch.transitions != transitions && matches!(self.keys, Keys::Keyless { .. }) {
             self.keys = Keys::Keyed;
         }
@@ -1019,10 +1015,7 @@ impl PushLane {
         if self.watch.transitions != transitions {
             crate::keyless(false);
         }
-        match turned {
-            Ok(()) => Ok(tick),
-            Err(error) => self.failed(tick, error),
-        }
+        turned
     }
 
     /// docs/spec/fields/log.yaml, Prepared; docs/spec/sync/remote.yaml, Batched
@@ -1235,21 +1228,24 @@ impl PushLane {
         clippy::too_many_lines,
         reason = "each answer's outcome taken up in counter order, one effect at a time"
     )]
-    pub(crate) fn settle(&mut self, session: &mut Session) -> RemoteResult<RemoteTick> {
+    pub(crate) fn settle(
+        &mut self,
+        session: &mut Session,
+        tick: &mut RemoteTick,
+    ) -> RemoteResult<()> {
         #[cfg(feature = "counters")]
         let _dispatch = storage::Phase::enter("dispatch");
-        let mut tick = RemoteTick::default();
-        if !self.receive(session, &mut tick)? {
-            return Ok(tick);
+        if !self.receive(session, tick)? {
+            return Ok(());
         }
         let Some(call) = self.call.as_mut() else {
-            return Ok(tick);
+            return Ok(());
         };
         let Reply::Read {
             at: committed_at, ..
         } = call.reply
         else {
-            return Ok(tick);
+            return Ok(());
         };
         let hosted_ms = session.clock.monotonic_ms().saturating_sub(call.sent_at);
         tick.push_hosted_ms_max = tick.push_hosted_ms_max.max(hosted_ms);
@@ -1295,11 +1291,9 @@ impl PushLane {
                     }
                     Effect::Reclock => {
                         let clock = answer.clock.unwrap_or(0);
-                        if let Err(error) = session.store.step(Partition, move |store| {
+                        session.store.step(Partition, move |store| {
                             Ok(store.fields().reclock(wire, clock)?)
-                        }) {
-                            return self.failed(tick, error);
-                        }
+                        })?;
                         self.answered = self.answered.wrapping_add(1);
                         self.keys.keyable();
                         #[cfg(feature = "counters")]
@@ -1360,20 +1354,16 @@ impl PushLane {
                         .map(|verdicts| verdicts as &mut dyn storage::RemoteVerdicts),
                 );
                 let settled = verdicts.map_or_default(|verdicts| verdicts.settled);
-                match written {
-                    Ok((written, answered, unkeyed)) => {
-                        self.answered = self.answered.wrapping_add(1);
-                        self.keys.keyable();
-                        #[cfg(feature = "counters")]
-                        crate::keyless(false);
-                        if let Some(held) = self.held.as_mut() {
-                            held.respelled(unkeyed);
-                        }
-                        tick.merge(written);
-                        told(&mut tick, (settled, answered));
-                    }
-                    Err(error) => return self.failed(tick, error),
+                let (written, answered, unkeyed) = written?;
+                self.answered = self.answered.wrapping_add(1);
+                self.keys.keyable();
+                #[cfg(feature = "counters")]
+                crate::keyless(false);
+                if let Some(held) = self.held.as_mut() {
+                    held.respelled(unkeyed);
                 }
+                tick.merge(written);
+                told(tick, (settled, answered));
             }
             first = false;
             self.resent.answered(wire);
@@ -1386,12 +1376,9 @@ impl PushLane {
         #[cfg(feature = "counters")]
         if call.held && crate::CUT.swap(false, std::sync::atomic::Ordering::Relaxed) {
             self.call = None;
-            return Ok(tick);
+            return Ok(());
         }
-        match self.ended(session, &mut tick, reclaimed, committed_at) {
-            Ok(()) => Ok(tick),
-            Err(error) => self.failed(tick, error),
-        }
+        self.ended(session, tick, reclaimed, committed_at)
     }
 
     /// docs/spec/sync/remote.yaml, Settled
@@ -1566,14 +1553,8 @@ impl PushLane {
         Ok(true)
     }
 
-    /// docs/spec/storage/durability.md, Cached
-    fn failed(&mut self, tick: RemoteTick, error: RemoteError) -> RemoteResult<RemoteTick> {
-        self.carried.merge(tick);
-        Err(error)
-    }
-
     /// docs/spec/sync/reclaim.yaml, Rotate, Taken
-    fn reclaim(&mut self, session: &Session) -> RemoteResult<Option<storage::Written>> {
+    fn reclaim(&mut self, session: &Session, tick: &mut RemoteTick) -> RemoteResult<bool> {
         self.reclaimed = session
             .store
             .step(Partition, |store| Ok(store.fields().reclaim()?))?;
@@ -1581,7 +1562,7 @@ impl PushLane {
         let through = match (self.reclaimed, self.taken.take()) {
             (_, Some(_)) => None,
             (Some(through), None) => Some(through),
-            (None, None) => return Ok(None),
+            (None, None) => return Ok(false),
         };
         let rotated = session.store.step(Partition, move |store| {
             let front = store.remote().envelope().after(None)?;
@@ -1600,8 +1581,9 @@ impl PushLane {
             written,
         }) = rotated
         else {
-            return Ok(None);
+            return Ok(false);
         };
+        told(tick, (Vec::new(), written));
         session
             .store
             .step(Partition, |store| Ok(store.wal().fence_write()?))?;
@@ -1615,7 +1597,7 @@ impl PushLane {
         self.answers = Answers::default();
         self.replica = None;
         self.unasked = None;
-        Ok(Some(written))
+        Ok(true)
     }
 
     /// docs/spec/sync/remote.yaml, Batched
@@ -1682,8 +1664,7 @@ impl PushLane {
             crate::KEYLESS.with_borrow_mut(|keyless| keyless.read += 1);
         }
         self.load(session)?;
-        if let Some(written) = self.reclaim(session)? {
-            told(tick, (Vec::new(), written));
+        if self.reclaim(session, tick)? {
             told(tick, self.rotated(session)?);
             self.load(session)?;
             session.follow(false)?;
@@ -1714,8 +1695,11 @@ impl PushLane {
         clippy::too_many_lines,
         reason = "one call's parts, measured and then sent in the order the wire carries them"
     )]
-    pub(crate) fn dispatch(&mut self, session: &mut Session) -> RemoteResult<RemoteTick> {
-        let mut tick = RemoteTick::default();
+    pub(crate) fn dispatch(
+        &mut self,
+        session: &mut Session,
+        tick: &mut RemoteTick,
+    ) -> RemoteResult<()> {
         #[cfg(feature = "counters")]
         crate::KEYLESS.with_borrow_mut(|keyless| keyless.entered += 1);
         if self.call.is_some()
@@ -1724,14 +1708,14 @@ impl PushLane {
             || self.waits().is_some()
             || matches!(self.keys, Keys::Keyless { .. })
         {
-            return Ok(tick);
+            return Ok(());
         }
         // docs/spec/sync/reset.md, Pushed
         let Some(epoch) = session.epoch()? else {
-            return Ok(tick);
+            return Ok(());
         };
-        if !self.due(session, &mut tick)? {
-            return Ok(tick);
+        if !self.due(session, tick)? {
+            return Ok(());
         }
         let current_replica = session.replica()?;
         let root = session.root()?;
@@ -1801,15 +1785,15 @@ impl PushLane {
                 limit,
             )
         })? {
-            Next::Hold => return Ok(tick),
+            Next::Hold => return Ok(()),
             Next::Keyless { field, counter } => {
                 self.keys = Keys::Keyless { field, counter };
-                return Ok(tick);
+                return Ok(());
             }
             Next::Drained if !sealing.is_empty() => (Vec::new(), None, None),
             Next::Drained => {
                 self.drained();
-                return Ok(tick);
+                return Ok(());
             }
             Next::Send {
                 asked,
@@ -1872,7 +1856,7 @@ impl PushLane {
         );
         call.asks = carry.map_or_default(super::asks::Request::Handed);
         self.call = Some(call);
-        Ok(tick)
+        Ok(())
     }
 
     /// docs/spec/sync/remote.yaml, Batched

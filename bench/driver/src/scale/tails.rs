@@ -624,7 +624,7 @@ fn unfollowed(dir: &Path) -> Result<(usize, bool), String> {
         .cloned()
         .ok_or("the page changed no row")?;
     handed(&mut deployment, 0, ("B", 2))?;
-    patched(&store, &row).map_err(failed)?;
+    patched(&store, &row, &relisted()).map_err(failed)?;
     woken(&mut deployment, 9)?;
     let refused = foreign(&mut deployment)?;
     let held = store.fields().grant(TABLE, &row, FIELD).map_err(failed)?;
@@ -757,7 +757,7 @@ fn raced(dir: &Path) -> Result<(bool, usize, usize), String> {
         .first()
         .cloned()
         .ok_or("the page changed no row")?;
-    patched(&store, &row).map_err(failed)?;
+    patched(&store, &row, &relisted()).map_err(failed)?;
     woken(&mut deployment, 9)?;
     answer(&mut deployment, &unread)?;
     if sent(&deployment, "open", "fields") != 1 {
@@ -960,8 +960,21 @@ fn reversed(dir: &Path, late: Late, by: By) -> Result<(usize, usize, bool), Stri
     ))
 }
 
-/// One record the device runs, patching `row`'s `items` to one other item.
-fn patched(store: &EmbeddedStore, row: &str) -> Result<(), StorageError> {
+/// `items` patched to one other item.
+fn relisted() -> Value {
+    let mut item = Object::new();
+    item.insert("title", Value::Array(vec![Value::String("y".to_owned())]));
+    let mut written = Object::new();
+    written.insert(FIELD, Value::Array(vec![Value::Object(item)]));
+    Value::Object(written)
+}
+
+/// One record the device runs, patching `row` with `written`.
+pub(super) fn patched(
+    store: &EmbeddedStore,
+    row: &str,
+    written: &Value,
+) -> Result<(), StorageError> {
     store.run().start(RunStart {
         device: false,
         args: Some(Value::Object(Object::new())),
@@ -977,10 +990,6 @@ fn patched(store: &EmbeddedStore, row: &str) -> Result<(), StorageError> {
             parked: false,
         }),
     })?;
-    let mut item = Object::new();
-    item.insert("title", Value::Array(vec![Value::String("y".to_owned())]));
-    let mut written = Object::new();
-    written.insert(FIELD, Value::Array(vec![Value::Object(item)]));
     store.run().write(
         &RunWrite::Patch {
             table: TABLE.to_owned(),
@@ -993,7 +1002,7 @@ fn patched(store: &EmbeddedStore, row: &str) -> Result<(), StorageError> {
             read: usize::MAX,
             written: usize::MAX,
         },
-        &Value::Object(written).encode(),
+        &written.encode(),
     )?;
     store.run().finish(RunFinish::Returned {
         result: None,

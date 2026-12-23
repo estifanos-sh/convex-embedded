@@ -2893,6 +2893,8 @@ fn dispatches(dir: &Path) -> Result<bool, String> {
         "1 each",
         idle == 1 && queued == 1,
     );
+    held &= untold(dir, Resumes::Turn)?;
+    held &= untold(dir, Resumes::Push)?;
     Ok(held)
 }
 
@@ -2968,9 +2970,9 @@ fn roomed(store: &EmbeddedStore, id: &str, writer: sequence::Writer) -> Result<(
     }
 }
 
-/// The status reads naming a placed record's writer once its store is opened again, `queued` with a
-/// push unsent.
-fn reopened(dir: &Path, queued: bool) -> Result<usize, String> {
+/// A store closed holding one row the device minted, whose held `tags` its page disclosed, the row
+/// and the pages.
+fn tagged(dir: &Path, name: &str) -> Result<(Arc<EmbeddedStore>, Pages, String), String> {
     let mut schema = schema();
     for table in &mut schema.tables {
         let table = Arc::make_mut(table);
@@ -2985,9 +2987,14 @@ fn reopened(dir: &Path, queued: bool) -> Result<usize, String> {
             member: None,
         });
     }
-    let page = r#"{"changes":[[{"table":"notes","rowId":"r0","fields":{"body":"x","tags":["x"]},"caps":[{"field":"tags","tag":"A"}]}]],"files":[],"result":{"page":[null],"isDone":true,"continueCursor":"c"},"resultRows":[{"path":"/page/0","table":"notes","rowId":"r0"}],"resultHash":"h","upTo":1}"#;
-    let mut deployment = entries_under(dir, &format!("reopened-{queued}"), 1, None, &schema)?;
-    deployment.hold_page(0, page);
+    schema
+        .tables
+        .push(bench_trace::fixture::device::revisions());
+    let page = r#"{"changes":[[{"table":"notes","rowId":"ROW","lineage":"MINTED","fields":{"body":"x","tags":["x"]},"caps":[{"field":"tags","tag":"A"}]}]],"files":[],"result":{"page":[null],"isDone":true,"continueCursor":"c"},"resultRows":[{"path":"/page/0","table":"notes","rowId":"ROW"}],"resultHash":"h","upTo":1}"#
+        .replace("ROW", &super::store::convex_id(1))
+        .replace("MINTED", &crate::fixture::minted("notes", 1));
+    let mut deployment = entries_under(dir, name, 1, None, &schema)?;
+    deployment.hold_page(0, &page);
     deployment.drain()?;
     let row = deployment
         .rows
@@ -2995,6 +3002,13 @@ fn reopened(dir: &Path, queued: bool) -> Result<usize, String> {
         .cloned()
         .ok_or("the page changed no row")?;
     let (store, pages) = deployment.close();
+    Ok((store, pages, row))
+}
+
+/// The status reads naming a placed record's writer once its store is opened again, `queued` with a
+/// push unsent.
+fn reopened(dir: &Path, queued: bool) -> Result<usize, String> {
+    let (store, pages, row) = tagged(dir, &format!("reopened-{queued}"))?;
     let writer = sequence::Writer([2; sequence::WRITER]);
     roomed(&store, &row, writer)?;
     if queued {
@@ -3020,6 +3034,149 @@ fn reopened(dir: &Path, queued: bool) -> Result<usize, String> {
         .values()
         .filter(|request| request["kind"] == "status" && request["writer"] == named.as_str())
         .count())
+}
+
+/// Which of the driver's resumes takes over the held record its store then refuses
+/// (docs/spec/sync/reclaim.yaml, Rotate).
+#[derive(Clone, Copy, Debug)]
+enum Resumes {
+    /// The held turn's, another push in flight and a page having granted the record's row.
+    Turn,
+    /// The push lane's, the deployment answering that the push's writer is taken.
+    Push,
+}
+
+/// What a turn that refuses a held record told and what its store kept, store read `skip` of it
+/// failing `failures` times, and whether the turn reached that read.
+struct Refused {
+    told: usize,
+    kept: usize,
+    reached: bool,
+}
+
+fn refusing(dir: &Path, resumes: Resumes, skip: u64, failures: u64) -> Result<Refused, String> {
+    let failed = |error: storage::StorageError| error.to_string();
+    let relaxed = std::sync::atomic::Ordering::Relaxed;
+    let arm = |read: Option<(u64, u64)>| {
+        std::mem::replace(
+            &mut *storage::UNREAD
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner),
+            read,
+        )
+    };
+    let (store, pages, row) = tagged(dir, &format!("refusing-{resumes:?}"))?;
+    let mut tags = Object::new();
+    tags.insert("tags", Value::Array(vec![Value::String("m".to_owned())]));
+    let tags = Value::Object(tags);
+    match resumes {
+        Resumes::Turn => queue(&store, "q0", None),
+        Resumes::Push => super::tails::patched(&store, &row, &tags),
+    }
+    .map_err(failed)?;
+    let mut deployment = carrying(
+        Arc::clone(&store),
+        value::Entropy::new([5; 32]),
+        1,
+        Operations::default(),
+    )?
+    .holding(pages);
+    deployment.drain()?;
+    let request = *deployment.pushes.first().ok_or("the driver sent no push")?;
+    let answer = response(request, r#"{"outcome":"taken","readyThrough":0}"#);
+    let input = match resumes {
+        Resumes::Turn => {
+            super::tails::patched(&store, &row, &tags).map_err(failed)?;
+            storage::UNTAKEN.store(true, relaxed);
+            store.replica().rotate(None).map_err(failed)?;
+            let caps = vec![("tags".to_owned(), "B".to_owned(), 1)];
+            store
+                .fields()
+                .grants(&[("notes".to_owned(), super::store::convex_id(1), caps)])
+                .map_err(failed)?;
+            Input::Call {
+                call: 3,
+                command: Command::Pull {
+                    local_progress: false,
+                },
+            }
+        }
+        Resumes::Push => Input::Frame {
+            socket: deployment.socket,
+            text: &answer,
+        },
+    };
+    let (driver, now) = (&mut deployment.driver, value::Time::ZERO);
+    storage::REFUSE.store(true, relaxed);
+    arm(Some((skip, failures)));
+    driver.input(now, input);
+    while driver.unread().is_some() {
+        // A take-over the failed read rolled back is refused again.
+        storage::REFUSE.store(true, relaxed);
+        driver.resume(now);
+    }
+    storage::REFUSE.store(false, relaxed);
+    let reached = arm(None).is_none();
+    let told = driver
+        .effects()
+        .iter()
+        .map(|effect| match effect {
+            Effect::Tick(tick) => Deployment::revisions(tick),
+            _ => 0,
+        })
+        .sum();
+    let kept = store
+        .doc()
+        .count()
+        .read(crate::fixture::device::REVISIONS)
+        .map_err(failed)?;
+    Ok(Refused {
+        told,
+        kept: usize::try_from(kept).unwrap_or(usize::MAX),
+        reached,
+    })
+}
+
+/// Every store read of a turn that refuses a held record failed once, and failed again so that the
+/// driver ends: the reads after which the store kept a refusal the driver did not tell
+/// (docs/spec/storage/durability.md, Cached; docs/spec/principles.yaml, `NoLoss`).
+fn untold(dir: &Path, resumes: Resumes) -> Result<bool, String> {
+    let clean = refusing(dir, resumes, u64::MAX, 1)?;
+    if (clean.told, clean.kept) != (1, 1) {
+        return Err(format!(
+            "{resumes:?}: a turn with no failed read told {} refusals of {} kept",
+            clean.told, clean.kept
+        ));
+    }
+    let gate = format!(
+        "a held record refused as its writer resumes ({resumes:?}), each store read failed"
+    );
+    let (mut reads, mut lost) = (0, Vec::new());
+    for failures in [1, 2] {
+        for skip in 0.. {
+            let turn = refusing(dir, resumes, skip, failures)?;
+            if !turn.reached {
+                break;
+            }
+            reads += 1;
+            if turn.told != turn.kept {
+                lost.push(format!("{skip}x{failures}"));
+            }
+        }
+    }
+    println!(
+        "{gate}: {reads} reads, refusals kept and not told at [{}]",
+        lost.join(", ")
+    );
+    Ok(report(
+        &gate,
+        "refusals kept, not told",
+        1,
+        as_i64(lost.len()),
+        as_i64(lost.len()),
+        "0",
+        lost.is_empty() && reads > 0,
+    ))
 }
 
 /// The gates of the turn that settles one push while `n` other fields are followed, and its

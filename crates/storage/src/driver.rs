@@ -1476,18 +1476,25 @@ impl Driver {
         out.ok_or_else(not_run)
     }
 
-    fn keys_run(
-        &self,
-        work: &mut dyn FnMut(&mut Keys<'_>) -> Result<(), StorageError>,
-    ) -> Result<(), StorageError> {
-        self.live()?;
-        #[cfg(feature = "counters")]
+    /// docs/spec/storage/end.md, Failed
+    #[cfg(feature = "counters")]
+    fn unread(&self) -> Result<(), StorageError> {
         if crate::unread() {
             return Err(self.failed(lsm::Error::Io {
                 file: "segment".to_owned(),
                 detail: "the bench failed this read".to_owned(),
             }));
         }
+        Ok(())
+    }
+
+    fn keys_run(
+        &self,
+        work: &mut dyn FnMut(&mut Keys<'_>) -> Result<(), StorageError>,
+    ) -> Result<(), StorageError> {
+        self.live()?;
+        #[cfg(feature = "counters")]
+        self.unread()?;
         let mut open = self.open.lock();
         let generation = self.generation();
         let writable = self.writable();
@@ -1594,6 +1601,8 @@ impl Driver {
         (snapshot, stamp): (&mut lsm::Transaction, Option<u64>),
         work: &mut dyn FnMut(&mut Keys<'_>) -> Result<T, StorageError>,
     ) -> Result<T, StorageError> {
+        #[cfg(feature = "counters")]
+        self.unread()?;
         let Spare { keys: spare, scans } = std::mem::take(&mut *self.spare.lock());
         snapshot.lend(scans);
         let mut keys = Keys::reading(
