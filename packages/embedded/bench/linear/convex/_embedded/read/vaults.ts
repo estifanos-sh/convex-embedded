@@ -13,11 +13,13 @@ const $reads = new Transports($app, "vaults").reads([
   "history",
   "holds",
   "ledgersRead",
+  "lines",
   "link",
   "members",
   "memos",
   "named",
   "paid",
+  "placed",
   "secret",
 ]);
 
@@ -27,10 +29,12 @@ export const {
   history,
   holds,
   ledgersRead,
+  lines,
   link,
   members,
   memos,
   named,
   paid,
+  placed,
   secret,
 } = $reads;

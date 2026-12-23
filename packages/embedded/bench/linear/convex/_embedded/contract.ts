@@ -607,6 +607,7 @@ const entries = {
     refuse: { kind: "mutation", placement: "replicated", visibility: "public" },
   },
   vaults: {
+    addLine: { kind: "mutation", placement: "replicated", visibility: "public" },
     attach: { kind: "mutation", placement: "replicated", visibility: "public" },
     born: { kind: "mutation", placement: "replicated", visibility: "public" },
     both: { kind: "mutation", placement: "replicated", visibility: "public" },
@@ -622,6 +623,7 @@ const entries = {
     later: { kind: "mutation", placement: "replicated", visibility: "public" },
     ledger: { kind: "mutation", placement: "replicated", visibility: "public" },
     ledgersRead: { kind: "query", placement: "replicated", visibility: "public" },
+    lines: { kind: "query", placement: "replicated", visibility: "public" },
     link: { kind: "query", placement: "replicated", visibility: "public" },
     members: { kind: "query", placement: "replicated", visibility: "public" },
     memo: {
@@ -635,6 +637,7 @@ const entries = {
     move: { kind: "mutation", placement: "replicated", visibility: "public" },
     moveEach: { kind: "mutation", placement: "replicated", visibility: "public" },
     moveNested: { kind: "mutation", placement: "replicated", visibility: "public" },
+    moveUnless: { kind: "mutation", placement: "replicated", visibility: "public" },
     named: { kind: "query", placement: "replicated", visibility: "public" },
     nine: {
       kind: "mutation",
@@ -660,6 +663,9 @@ const entries = {
       audiences: { vault: "vaults" },
     },
     paid: { kind: "query", placement: "replicated", visibility: "public" },
+    place: { kind: "mutation", placement: "replicated", visibility: "internal" },
+    placed: { kind: "query", placement: "replicated", visibility: "public" },
+    relabel: { kind: "mutation", placement: "replicated", visibility: "public" },
     remove: { kind: "mutation", placement: "replicated", visibility: "public" },
     repay: {
       kind: "mutation",
@@ -729,9 +735,9 @@ const entries = {
 
 export const embeddedManifest = /* @__PURE__ */ stampManifest(entries, analysis, contexts);
 
-export const moduleGraphHash = "077dd8b7a2c09eafa4aee8f8183e72d3d4037d33a6f468cd55d2c889db558c05";
+export const moduleGraphHash = "177926e8519cf172c1f673adac8bdd5276e91639d51e4cec883f1fe15e52d077";
 
-export const schemaHash = "e249e9e11fedb54732965f40572ab287adbcf7594ebb1fda561addc7f64a8ec9";
+export const schemaHash = "bf22b589e58f8b36445d3396b13cdcb77c3d88b61e8180645414a7f0ff88fcd4";
 
 // Device-only modules by their specifiers from this module, never as `import()`: a bundler
 // follows a literal `import()` even where nothing calls it, and this module is in the

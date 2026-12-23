@@ -9814,5 +9814,33 @@
     "gate": "W1: a member away moves a page after a co-member's page, the order its run reads the co-member's move made away and shown by its frame, and returns alone: it does not push that move before its reconnect's answers land (sync/peers.yaml, Waited, Released)",
     "owner": "watch-state (T-01a29e86-07e3-7309-86c0-7bb238ef65b7)",
     "cause": "Alice's offline pages:move of the second page after the first reads the first page's order from Bob's offline move, placed by his frame. At her reconnect her core sends the push in the same batch as its ModifyQuerySet, before any answer of that socket lands and with no by-id read of the first page among the queries it asks; Bob is away, so his record is neither admitted nor refused (sync/peers.yaml, Waited). The deployment commits her move against the first page where it stood (second's order a2 -> a1a1) while her reconnect's answers are still held (bench-core scale spaced waited)"
+  },
+  {
+    "side": "scale",
+    "harness": "core moved rows",
+    "gate": "a memo labelled in a vault as it left, labelled again elsewhere and returned, shows the later label to a member offline",
+    "owner": "moved-rows (T-01a2a249-f6f1-77e2-97cf-e1a0c3486c48)",
+    "cause": "2 wrong labels, moved by a device and by the deployment: a push marks its frame decided only in the room its row stands in as it commits (packages/embedded/src/component/placing.ts, UnitPlacement), so a label framed in a vault its memo left first is marked nowhere, and once the memo returns it stands there undecided over the landed one (docs/spec/sync/peers.yaml, Ranked)"
+  },
+  {
+    "side": "scale",
+    "harness": "core moved rows",
+    "gate": "a co-member's label of a memo in the vault it moved to shows over the one it moved there with, offline",
+    "owner": "moved-rows (T-01a2a249-f6f1-77e2-97cf-e1a0c3486c48)",
+    "cause": "2 wrong labels, with and without a removal in the vault it left: a move gives a source of the room it enters only to the cells it writes (packages/embedded/src/server/capture.ts, unit; packages/embedded/src/component/unitrow.ts), so every other cell keeps the rank it had in the room it left, which outranks a first frame in the new one (docs/spec/sync/peers.yaml, Ranked)"
+  },
+  {
+    "side": "scale",
+    "harness": "core moved rows",
+    "gate": "a memo whose second move is refused stands where its first left it under the label its mover's device still waits on",
+    "owner": "moved-rows (T-01a2a249-f6f1-77e2-97cf-e1a0c3486c48)",
+    "cause": "2 wrong labels, offline and once returned: the refusal of a write under a later one leaves the row in the refused vault (crates/storage/src/store/remote/settle.rs, remote_settle_rejected_dirty), and that vault's next render, its refused frame gone, lays the landed row without the label still waiting (docs/spec/sync/pages.yaml, Rejected)"
+  },
+  {
+    "side": "scale",
+    "harness": "core moved rows",
+    "gate": "a line the deployment refused leaves a memo another member moved meanwhile to a vault its writer is not in",
+    "owner": "moved-rows (T-01a2a249-f6f1-77e2-97cf-e1a0c3486c48)",
+    "cause": "3 wrong reads: a refused frame's list record leaves its field only as the row renders in that frame's room (crates/storage/src/store/room/render.rs, showing), which a row moved out of it never does, so the refused line stays on the mover's device while her move waits and, where she wrote the field too, after both are answered (docs/spec/sync/peers.yaml, Released)"
   }
 ]

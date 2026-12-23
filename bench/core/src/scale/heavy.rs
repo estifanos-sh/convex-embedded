@@ -783,7 +783,11 @@ impl Socket {
                         text: text.into(),
                     };
                     match late.as_mut() {
-                        Some((_, kept)) if response || holds => kept.push(input),
+                        Some((late, kept))
+                            if response || holds || (!kept.is_empty() && late("query")) =>
+                        {
+                            kept.push(input);
+                        }
                         _ => replies.push(input),
                     }
                 }

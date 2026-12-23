@@ -8,6 +8,7 @@ import * as $app from "../../vaults.js";
 export const experimental_reuseContext = true;
 
 const $transports = new Transports($app, "vaults").register([
+  "addLine",
   "attach",
   "born",
   "both",
@@ -23,6 +24,7 @@ const $transports = new Transports($app, "vaults").register([
   "later",
   "ledger",
   "ledgersRead",
+  "lines",
   "link",
   "members",
   "memo",
@@ -31,11 +33,15 @@ const $transports = new Transports($app, "vaults").register([
   "move",
   "moveEach",
   "moveNested",
+  "moveUnless",
   "named",
   "nine",
   "open",
   "padded",
   "paid",
+  "place",
+  "placed",
+  "relabel",
   "remove",
   "repay",
   "retry",
@@ -54,6 +60,7 @@ const $transports = new Transports($app, "vaults").register([
 ]);
 
 export const {
+  addLine,
   attach,
   born,
   both,
@@ -69,6 +76,7 @@ export const {
   later,
   ledger,
   ledgersRead,
+  lines,
   link,
   members,
   memo,
@@ -77,11 +85,15 @@ export const {
   move,
   moveEach,
   moveNested,
+  moveUnless,
   named,
   nine,
   open,
   padded,
   paid,
+  place,
+  placed,
+  relabel,
   remove,
   repay,
   retry,

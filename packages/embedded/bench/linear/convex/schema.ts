@@ -424,6 +424,7 @@ export default defineEmbeddedSchema({
       v.union(v.object({ vault: v.id("vaults") }), v.record(v.string(), v.id("vaults"))),
     ),
     label: v.optional(v.union(v.string(), v.id("_storage"))),
+    lines: v.optional(e.list(v.object({ text: v.string() }))),
   }).index("by_vault", ["vault", "n"]),
   /** The `sealed` check's control: the same pay, plain. */
   ledgers: replicatedTable({

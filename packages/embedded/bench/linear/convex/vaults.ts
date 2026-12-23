@@ -144,6 +144,81 @@ export const ledgersRead = replicated.query({
   },
 });
 
+/** Moves `memo` into `vault`, refused once the deployment flagged `run`
+ * (docs/spec/sync/pages.yaml, Rejected). */
+export const moveUnless = replicated.mutation({
+  args: { memo: v.id("memos"), vault: v.id("vaults"), run: v.string() },
+  handler: async (ctx, { memo, vault, run }) => {
+    if (await flagged(ctx, run)) throw new ConvexError({ code: "REFUSED", run });
+    const row = await ctx.db.get(memo);
+    if (row === null) throw new ConvexError({ code: "NOT_FOUND", id: memo });
+    await member(ctx, row.vault);
+    await member(ctx, vault);
+    await ctx.db.patch(memo, { vault });
+    return null;
+  },
+});
+
+/** Moves `memo` into `vault` as the deployment's own mutation, which no device frames
+ * (docs/spec/sync/peers.yaml, Ranked). */
+export const place = replicated.internalMutation({
+  args: { memo: v.id("memos"), vault: v.id("vaults") },
+  handler: async (ctx, { memo, vault }) => {
+    await ctx.db.patch(memo, { vault });
+    return null;
+  },
+});
+
+/** `memo`'s `label` where it stands in `vault`, `none` where it has none and `elsewhere` where it
+ * stands in another, which only a member of its vault may read: `read` numbers the `moved` row's
+ * reads, so each is a query its device never asked the deployment. */
+export const placed = replicated.query({
+  args: { memo: v.id("memos"), vault: v.id("vaults"), read: v.number() },
+  handler: async (ctx, { memo, vault }) => {
+    const row = await ctx.db.get(memo);
+    if (row === null) return "absent";
+    await member(ctx, row.vault);
+    return row.vault === vault ? (row.label ?? "none") : "elsewhere";
+  },
+});
+
+/** {@link placed}, of `memo`'s `lines`, joined by commas. */
+export const lines = replicated.query({
+  args: { memo: v.id("memos"), vault: v.id("vaults"), read: v.number() },
+  handler: async (ctx, { memo, vault }) => {
+    const row = await ctx.db.get(memo);
+    if (row === null) return "absent";
+    await member(ctx, row.vault);
+    return row.vault === vault ? (row.lines ?? []).map(({ text }) => text).join(",") : "elsewhere";
+  },
+});
+
+/** `line` added to `memo`'s `lines`, a list merged with other writes of it, which only a member of
+ * its vault may, refused once the deployment flagged `run`. */
+export const addLine = replicated.mutation({
+  args: { memo: v.id("memos"), line: v.string(), run: v.string() },
+  handler: async (ctx, { memo, line, run }) => {
+    if (await flagged(ctx, run)) throw new ConvexError({ code: "REFUSED", run });
+    const row = await ctx.db.get(memo);
+    if (row === null) throw new ConvexError({ code: "NOT_FOUND", id: memo });
+    await member(ctx, row.vault);
+    await ctx.db.patch(memo, { lines: [...(row.lines ?? []), { text: line }] });
+    return null;
+  },
+});
+
+/** `memo`'s plain `label` written, which only a member of its vault may. */
+export const relabel = replicated.mutation({
+  args: { memo: v.id("memos"), label: v.string() },
+  handler: async (ctx, { memo, label }) => {
+    const row = await ctx.db.get(memo);
+    if (row === null) throw new ConvexError({ code: "NOT_FOUND", id: memo });
+    await member(ctx, row.vault);
+    await ctx.db.patch(memo, { label });
+    return null;
+  },
+});
+
 /** `vault`'s memos, which only its member may list. */
 export const memos = replicated.query({
   args: { vault: v.id("vaults") },
