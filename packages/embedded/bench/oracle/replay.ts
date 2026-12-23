@@ -106,6 +106,8 @@ const REPLICA = "d1".repeat(16);
 /** {@link Replay.spent}'s row in `reds.json`, naming each spend whose transaction a first call's
  * module loads lose, leaving its context too little room. */
 const SPENT_LOST = "ended spend lost";
+/** {@link Replay.asked}'s row in `reds.json`: a push at no room that still pays asks. */
+const ASKED_ROOM = "ended asked no room";
 /** Arguments a query declaring none never named. */
 const ECHOED = { extra: "x", n: 1 };
 /** The writer the replica's held rows go under. */
@@ -2519,8 +2521,14 @@ export class Replay {
             "lost",
             `the push of ${key} answered ${String(written)} of ${backlog} asks paid`,
           );
-        if (room === 0 && written !== 0)
+        const listed = Replay.#listed(ASKED_ROOM) !== undefined;
+        if (room === 0 && written !== 0 && !listed)
           this.#red("lost", `the push of ${key} paid ${String(written)} asks at no room`);
+        if (room === 0 && written === 0 && listed)
+          this.#red(
+            "lost",
+            `the push of ${key} paid no ask at no room: delete its row ${ASKED_ROOM} in bench/oracle/reds.json`,
+          );
         if (room === widest && written !== backlog)
           this.#red("lost", `the push of ${key} paid ${String(written)} asks at the widest room`);
         if (room === widest && answered.asks?.swept !== true)
