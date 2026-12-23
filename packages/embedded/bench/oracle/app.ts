@@ -288,6 +288,8 @@ const NAMES = [
   "staled",
   "unseating",
   "unseated",
+  "overspending",
+  "overspent",
   "deferring",
   "known",
   "knownOver",
@@ -569,6 +571,7 @@ const several = makeFunctionReference<"query", { s?: string }, number>("notes:se
 const unseating = makeFunctionReference<"mutation", { ids: string[]; gone: string }, null>(
   "notes:unseating",
 );
+const overspending = makeFunctionReference<"mutation", { key: string }, null>("notes:overspending");
 const gauged = makeFunctionReference<"query", { id: string }, number[]>("notes:gauged");
 const staler = makeFunctionReference<"mutation", { id: string }, number[]>("notes:staler");
 const known = makeFunctionReference<"query", { thrown: boolean }, null>("notes:known");
@@ -1886,6 +1889,29 @@ const notes = {
         () => true,
         () => false,
       ),
+  }),
+  /** docs/spec/runtime/limits/transactions.yaml, Guarded: two rows inserted and then `idle`, each
+   * throw caught. */
+  overspending: replicated.mutation({
+    args: { key: v.string() },
+    handler: async (ctx, { key }) => {
+      for (const _ of [0, 1])
+        await ctx.db.insert("notes", { key, ...FIRST }).catch(() => undefined);
+      await ctx.runMutation(idle, {}).catch(() => undefined);
+      return null;
+    },
+  }),
+  /** docs/spec/runtime/limits/transactions.yaml, Guarded: whether `overspending` answers handed one
+   * write. */
+  overspent: replicated.mutation({
+    args: { key: v.string() },
+    handler: async (ctx, args) =>
+      await ctx
+        .runMutation(overspending, args, { transactionLimits: { documentsWritten: 1 } })
+        .then(
+          () => true,
+          () => false,
+        ),
   }),
   /** docs/spec/sync/pages.yaml, Caller: reads the caller's identity and answers nothing of it, or
    * throws. */

@@ -3262,6 +3262,25 @@ export class Replay {
     });
   }
 
+  /** docs/spec/runtime/limits/transactions.yaml, Guarded: a call that caught a write past the one it
+   * was handed starts another, which writes nothing, as plain Convex starts it, and answers nothing
+   * itself. */
+  async overspent(): Promise<Failure[]> {
+    return await this.#judged(async () => {
+      const idle = `${Transport.MODULE}/notes:idle`;
+      const before = this.#registry.called.get(idle) ?? 0;
+      const answered = Registry.value(
+        await this.#registry.mutation("notes:overspent", { key: this.#key() }),
+      );
+      const ran = (this.#registry.called.get(idle) ?? 0) - before;
+      if (ran !== 1 || answered !== false)
+        this.#red(
+          "refused",
+          `a call past a caught write its limit refused started idle ${ran} time(s) and ${answered === true ? "answered" : "threw"}, where plain Convex starts it once and the call throws`,
+        );
+    });
+  }
+
   /** docs/spec/runtime/meta.yaml, Stale, Uncharged: a watched `staled`'s stale calls each count
    * from none to their caller's limits, which the run's hold a settle's reserve below Convex's,
    * whatever their caller read or has left. */
