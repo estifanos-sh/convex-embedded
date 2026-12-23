@@ -1,5 +1,6 @@
 import Std.Data.HashMap
 import Std.Data.HashSet
+import Std.Data.TreeMap
 
 /-!
 # The token model: one row's field as plain Convex holds it
@@ -86,6 +87,8 @@ def Observed.part (o : Observed) (name : String) : Seen :=
 
 structure Tok where
   present : Bool := true
+  /-- Its place in `Flat.minted`. -/
+  rank : Nat := 0
   v : Option Int := none
   parent : Option (Option String) := none
 deriving Inhabited
@@ -96,6 +99,8 @@ structure Flat where
   tokens : Std.HashMap String Tok := {}
   /-- The tokens in the order first minted: the order a check reports them in. -/
   minted : Array String := #[]
+  /-- A text's standing tokens by the character each shows, keyed by mint rank. -/
+  shows : Std.HashMap String (Std.TreeMap Nat String) := {}
   keys : Std.HashMap String String := {}
   /-- Pairs `(x, y)`: x before y wherever both stand. -/
   before : Array (String × String) := #[]
@@ -112,44 +117,72 @@ deriving Inhabited
 
 namespace Flat
 
-def put (m : Flat) (t : String) (tok : Tok) : Flat :=
-  { m with tokens := m.tokens.insert t tok,
-           minted := if m.tokens.contains t then m.minted else m.minted.push t }
-
 def first (t : String) : String := (t.toList.headD ' ').toString
+
+/-- `t` held as `held`, a text's standing index kept with it. Each field is taken out of `m`
+before it changes, so one `m` no other value shares changes in place. -/
+def stand (m : Flat) (t : String) (held : Tok) : Flat :=
+  let ⟨kind, tokens, minted, shows, keys, before, rendered, plain, adopted, reminted⟩ := m
+  let tokens := tokens.insert t held
+  if kind != .text then ⟨kind, tokens, minted, shows, keys, before, rendered, plain, adopted, reminted⟩
+  else
+    let c := first t
+    let bucket := shows.getD c {}
+    let shows := shows.erase c
+    let bucket := if held.present then bucket.insert held.rank t else bucket.erase held.rank
+    ⟨kind, tokens, minted, shows.insert c bucket, keys, before, rendered, plain, adopted, reminted⟩
+
+/-- `x` before `y` wherever both stand, `before` taken out of `m` as it grows. -/
+def order (m : Flat) (x y : String) : Flat :=
+  let ⟨kind, tokens, minted, shows, keys, before, rendered, plain, adopted, reminted⟩ := m
+  ⟨kind, tokens, minted, shows, keys, before.push (x, y), rendered, plain, adopted, reminted⟩
+
+/-- Key `k` set to `value`, or erased where none, `keys` taken out of `m` as it changes. -/
+def assign (m : Flat) (k : String) (value : Option String) : Flat :=
+  let ⟨kind, tokens, minted, shows, keys, before, rendered, plain, adopted, reminted⟩ := m
+  let keys := match value with
+    | some value => keys.insert k value
+    | none => keys.erase k
+  ⟨kind, tokens, minted, shows, keys, before, rendered, plain, adopted, reminted⟩
+
+def put (m : Flat) (t : String) (tok : Tok) : Flat :=
+  match m.tokens.get? t with
+  | some held => m.stand t { tok with rank := held.rank }
+  | none =>
+    let ⟨kind, tokens, minted, shows, keys, before, rendered, plain, adopted, reminted⟩ := m
+    let rank := minted.size
+    let m : Flat := ⟨kind, tokens, minted.push t, shows, keys, before, rendered, plain, adopted, reminted⟩
+    m.stand t { tok with rank }
 
 /-- What a reader sees of a token: a text token's character, any other token itself. -/
 def shown (m : Flat) (t : String) : String := if m.kind == .text then first t else t
 
-/-- A text's standing tokens by character, the last minted winning. -/
-def index (m : Flat) : Std.HashMap String String :=
-  if m.kind != .text then {} else
-    m.minted.foldl (init := {}) fun acc t =>
-      match m.tokens.get? t with
-      | some held => if held.present then acc.insert (first t) t else acc
-      | none => acc
-
-def tokenAt (m : Flat) (idx : Std.HashMap String String) (s : String) : String :=
-  if m.kind == .text then idx.getD s s else s
+/-- The token a text's character `s` names: the last minted of those showing it that stands, else
+`s` itself; any other kind's token is itself. -/
+def tokenAt (m : Flat) (s : String) : String :=
+  if m.kind != .text then s else
+    match (m.shows.get? s).bind (·.maxEntry?) with
+    | some (_, t) => t
+    | none => s
 
 /-- `op` as written over this state: each character it names, the token standing as it. -/
 def ids (m : Flat) (op : Op) : Op :=
   if m.kind != .text then op else
-    let idx := m.index
-    let id : Option String → Option String := fun s => s.map (m.tokenAt idx)
+    let id : Option String → Option String := fun s => s.map m.tokenAt
     match op with
     | .insert ts a b p v => .insert ts (id a) (id b) p v
-    | .delete t => .delete (m.tokenAt idx t)
+    | .delete t => .delete (m.tokenAt t)
     | o => o
 
 def plainWrite (m : Flat) (text : String) (fresh : Array String) : Flat :=
-  let held := (m.plain.map (·.2)).getD {}
-  { m with plain := some (text, fresh.foldl (·.insert ·) held) }
+  let ⟨kind, tokens, minted, shows, keys, before, rendered, plain, adopted, reminted⟩ := m
+  let held := (plain.map (·.2)).getD {}
+  ⟨kind, tokens, minted, shows, keys, before, rendered, some (text, fresh.foldl (·.insert ·) held),
+    adopted, reminted⟩
 
 def base (m : Flat) (o : Seen) : Flat :=
   if m.kind != .text then m else
-    let idx := m.index
-    { m with rendered := o.order.map (m.tokenAt idx), adopted := none }
+    { m with rendered := o.order.map m.tokenAt, adopted := none }
 
 def siblings (m : Flat) (a b : String) : Bool :=
   if m.kind != .tree then true else
@@ -161,28 +194,27 @@ def apply (m : Flat) : Op → Flat
     let mut last := after
     for t in ts do
       m := m.put t { present := true, v := v, parent := parent }
-      if let some l := last then m := { m with before := m.before.push (l, t) }
+      if let some l := last then m := m.order l t
       last := some t
-    if let (some l, some b) := (last, before) then m := { m with before := m.before.push (l, b) }
+    if let (some l, some b) := (last, before) then m := m.order l b
     return m
   | .delete t =>
     match m.tokens.get? t with
     | some held =>
-      { m with tokens := m.tokens.insert t { held with present := false },
-               adopted := m.adopted.map fun (text, minted, out) => (text, minted, out.filter (· != t)) }
+      let adopted := m.adopted.map fun (text, minted, out) => (text, minted, out.filter (· != t))
+      { m.stand t { held with present := false } with adopted }
     | none => m
   | .set t v =>
     match m.tokens.get? t with
     | some held =>
-      { m with tokens := m.tokens.insert t { held with v := some v } }
+      m.stand t { held with v := some v }
     | none => m
-  | .assign k none => { m with keys := m.keys.erase k }
-  | .assign k (some value) => { m with keys := m.keys.insert k value }
+  | .assign k value => m.assign k value
 
 /-- `t` standing or not. -/
 def mark (m : Flat) (present : Bool) (t : String) : Flat :=
   match m.tokens.get? t with
-  | some held => { m with tokens := m.tokens.insert t { held with present } }
+  | some held => m.stand t { held with present }
   | none => m
 
 /-- The adoption of what plain writes left in the row since the last: the head's render taken to
@@ -210,7 +242,7 @@ def adopt (m : Flat) : Flat := Id.run do
   for t in old.extract pre (old.size - suf) do
     if let some held := m.tokens.get? t then
       if held.present then
-        m := { m with tokens := m.tokens.insert t { held with present := false } }
+        m := m.stand t { held with present := false }
         out := out.push t
   let mut ts := #[]
   for s in next.extract pre (next.size - suf) do
@@ -228,9 +260,9 @@ def seed (m : Flat) (o : Seen) : Flat := Id.run do
   for t in o.order do
     m := m.put t { present := true, v := o.v.get? t, parent := o.parent.get? t }
     if let some l := last then
-      if m.siblings l t then m := { m with before := m.before.push (l, t) }
+      if m.siblings l t then m := m.order l t
     last := some t
-  for (k, value) in o.keys.toList do m := { m with keys := m.keys.insert k value }
+  for (k, value) in o.keys.toList do m := m.assign k (some value)
   return { m with rendered := o.order }
 
 def quote (s : String) : String := "\"" ++ s ++ "\""
@@ -267,18 +299,17 @@ where
 
 /-- How `o` differs from the model, or `none` where it does not. -/
 def differs (m : Flat) (o : Seen) : Option String := Id.run do
-  let idx := m.index
   let mut pos : Std.HashMap String Nat := {}
   for i in [0:o.order.size] do
     let s := o.order.getD i ""
-    let t := m.tokenAt idx s
+    let t := m.tokenAt s
     if pos.contains t then return some s!"token {quote s} shown twice"
     pos := pos.insert t i
   let mut missing := #[]
   for t in m.minted do
     if m.stands t && !pos.contains t then missing := missing.push (m.shown t)
   if missing.size > 0 then return some s!"lost {missing.size} token(s): {showAll missing}"
-  let extra := o.order.filter fun s => !m.stands (m.tokenAt idx s)
+  let extra := o.order.filter fun s => !m.stands (m.tokenAt s)
   if extra.size > 0 then return some s!"{extra.size} token(s) shown that no write left: {showAll extra}"
   for (x, y) in m.before do
     if let (some ax, some ay) := (pos.get? x, pos.get? y) then
@@ -316,8 +347,18 @@ def new (kind : Kind) : Model :=
   { flat := { kind },
     parts := if kind == .object then partKinds.map fun (n, k) => (n, { kind := k }) else #[] }
 
+/-- `f` over the field's one container, taken out of `m` as it changes. -/
+def onFlat (m : Model) (f : Flat → Flat) : Model :=
+  let ⟨flat, parts⟩ := m
+  ⟨f flat, parts⟩
+
+/-- `f` over each of an object's parts by name, taken out of `m` as they change. -/
+def onParts (m : Model) (f : String → Flat → Flat) : Model :=
+  let ⟨flat, parts⟩ := m
+  ⟨flat, parts.map fun (n, p) => (n, f n p)⟩
+
 def onPart (m : Model) (name : String) (f : Flat → Flat) : Model :=
-  { m with parts := m.parts.map fun (n, p) => if n == name then (n, f p) else (n, p) }
+  m.onParts fun n p => if n == name then f p else p
 
 def ids (m : Model) : Intent → Intent
   | .flat op => .flat (m.flat.ids op)
@@ -327,22 +368,22 @@ def ids (m : Model) : Intent → Intent
     | none => .part name op
 
 def apply (m : Model) : Intent → Model
-  | .flat op => { m with flat := m.flat.apply op }
+  | .flat op => m.onFlat (·.apply op)
   | .part name op => m.onPart name (·.apply op)
 
 def plainWrite (m : Model) (part : Option String) (text : String) (fresh : Array String) : Model :=
   match part with
   | some name => m.onPart name (·.plainWrite text fresh)
-  | none => { m with flat := m.flat.plainWrite text fresh }
+  | none => m.onFlat (·.plainWrite text fresh)
 
 def base (m : Model) (o : Observed) : Model :=
-  { m with flat := m.flat.base o.flat, parts := m.parts.map fun (n, p) => (n, p.base (o.part n)) }
+  (m.onFlat (·.base o.flat)).onParts fun n p => p.base (o.part n)
 
 def adopt (m : Model) : Model :=
-  { m with flat := m.flat.adopt, parts := m.parts.map fun (n, p) => (n, p.adopt) }
+  (m.onFlat (·.adopt)).onParts fun _ p => p.adopt
 
 def seed (m : Model) (o : Observed) : Model :=
-  { m with flat := m.flat.seed o.flat, parts := m.parts.map fun (n, p) => (n, p.seed (o.part n)) }
+  (m.onFlat (·.seed o.flat)).onParts fun n p => p.seed (o.part n)
 
 /-- Whether `op` writes a register: a key's value or an item's `v`, the ops whose order decides
 what stands. -/
@@ -392,10 +433,13 @@ namespace Slot
 
 def new (kind : Kind) : Slot := { kind, model := Model.new kind }
 
-def seed (s : Slot) (o : Observed) : Slot := { s with seeded := some o, model := s.model.seed o }
+def seed (s : Slot) (o : Observed) : Slot :=
+  let ⟨kind, model, _, journal, refused⟩ := s
+  ⟨kind, model.seed o, some o, journal, refused⟩
 
 def change (s : Slot) (owner : Option String) (c : Change) : Slot :=
-  { s with model := c.run s.model, journal := s.journal.push (owner, c) }
+  let ⟨kind, model, seeded, journal, refused⟩ := s
+  ⟨kind, c.run model, seeded, journal.push (owner, c), refused⟩
 
 /-- The model without every change `owner` made: from the seed, the rest replayed in order. -/
 def refuse (s : Slot) (owner : String) : Slot :=

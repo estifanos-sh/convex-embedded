@@ -92,6 +92,11 @@ def slot (slots : Slots) (name : String) : Except String Slot :=
   | some s => pure s
   | none => throw s!"no slot {name}"
 
+/-- The slot `name` and `slots` without it: a slot the map no longer shares changes in place, where
+one changed while the map holds it copies its journal and model on every command. -/
+def take (slots : Slots) (name : String) : Except String (Slot × Slots) := do
+  return (← slot slots name, slots.erase name)
+
 /-- One command over `slots`: the slots after, and the line it answers, if it answers one. -/
 def step (slots : Slots) (line : String) : Except String (Slots × Option String) := do
   let ws := (line.splitOn " ").toArray
@@ -103,33 +108,33 @@ def step (slots : Slots) (line : String) : Except String (Slots × Option String
     | none => throw s!"no kind {ws.getD 2 ""}"
   | "copy" => return (slots.insert (ws.getD 2 "") (← slot slots name), none)
   | "seed" =>
-    let s ← slot slots name
+    let (s, slots) ← take slots name
     return (slots.insert name (s.seed (← observed s.kind ws 1)), none)
   | "apply" =>
-    let s ← slot slots name
+    let (s, slots) ← take slots name
     let i ← intent ws 3
     let i := s.model.ids i
     return (slots.insert name (s.change (nullable (ws.getD 2 "-")) (.apply i)), none)
   | "ahead" =>
-    let s ← slot slots name
+    let (s, slots) ← take slots name
     let rest := ws.extract 3 ws.size
     let cut := (rest.findIdx? (· == "||")).getD rest.size
     let own := (← intents (rest.extract 0 cut) 0).map s.model.ids
     let outside := (← intents (rest.extract (cut + 1) rest.size) 0).map s.model.ids
     return (slots.insert name (s.change (nullable (ws.getD 2 "-")) (.ahead own outside)), none)
   | "refuse" =>
-    let s ← slot slots name
+    let (s, slots) ← take slots name
     return (slots.insert name (s.refuse (ws.getD 2 "")), none)
   | "plain" =>
-    let s ← slot slots name
+    let (s, slots) ← take slots name
     let text := ws.getD 3 "."
     let c := Change.plain (nullable (ws.getD 2 "-")) (if text == "." then "" else text) (list (ws.getD 4 "."))
     return (slots.insert name (s.change none c), none)
   | "base" =>
-    let s ← slot slots name
+    let (s, slots) ← take slots name
     return (slots.insert name (s.change none (.base (← observed s.kind ws 1))), none)
   | "adopt" =>
-    let s ← slot slots name
+    let (s, slots) ← take slots name
     return (slots.insert name (s.change none .adopt), none)
   | "differs" =>
     let s ← slot slots name
