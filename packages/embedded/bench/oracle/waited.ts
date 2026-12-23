@@ -30,7 +30,7 @@ export class Waited {
       (authenticated) => this.#heard.push(authenticated),
     );
     const source = await promise;
-    await source.token(false);
+    source.take(await source.token(false));
     source.change({ kind: "signed", authenticated: true });
     return source;
   }
