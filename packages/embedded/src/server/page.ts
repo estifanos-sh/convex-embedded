@@ -87,12 +87,7 @@ export class Page {
   ) {}
 
   /** {@link TransportLaw}, {@link Reset}, {@link Chunked}, {@link Pass} */
-  async serve(
-    ctx: Reader,
-    name: string,
-    args: Record<string, unknown>,
-    request: Request,
-  ): Promise<Chunk> {
+  async serve(ctx: Reader, name: string, args: unknown, request: Request): Promise<Chunk> {
     const { page } = this.installation.component.rows;
     const { caps, ask } = await ctx.runQuery(
       page,
@@ -138,7 +133,7 @@ export class Page {
     ctx: Reader,
     bounds: Bounds,
     name: string,
-    args: Record<string, unknown>,
+    args: unknown,
     { chunk: _chunk, drawn: _drawn, ...open }: Request,
     digest: string,
     { seed, clock, upTo, caller }: { seed: string; clock: number; upTo: string; caller: boolean },
@@ -161,7 +156,7 @@ export class Page {
     ctx: Reader,
     bounds: Bounds,
     name: string,
-    args: Record<string, unknown>,
+    args: unknown,
     request: Request,
     { seed, clock, upTo }: { seed: string; clock: number; upTo: bigint },
   ): Promise<Read> {

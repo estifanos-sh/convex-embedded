@@ -124,7 +124,7 @@ export class Transports<App extends Readonly<Record<string, unknown>>> {
           [Transport.ARGS]: authored,
         }: {
           [Transport.READ]: Infer<ReturnType<typeof readRequestValidator>>;
-          [Transport.ARGS]: Record<string, unknown>;
+          [Transport.ARGS]: unknown;
         },
       ) => await page.serve(ctx, name, authored, request),
     });

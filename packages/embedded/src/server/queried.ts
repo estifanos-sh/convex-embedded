@@ -43,7 +43,7 @@ export class Queried {
   async inline(
     called: GenericQueryCtx<GenericDataModel>,
     transport: QueryTransport,
-    authored: Record<string, unknown>,
+    authored: unknown,
     evaluation: Evaluation,
     bounds: Bounds,
   ): Promise<QueryTransportResult> {
@@ -62,7 +62,7 @@ export class Queried {
   async #ran(
     called: GenericQueryCtx<GenericDataModel>,
     transport: QueryTransport,
-    authored: Record<string, unknown>,
+    authored: unknown,
     evaluation: Evaluation,
     bounds: Bounds,
   ): Promise<
@@ -91,7 +91,7 @@ export class Queried {
   async #handle(
     called: GenericQueryCtx<GenericDataModel>,
     transport: QueryTransport,
-    authored: Record<string, unknown>,
+    authored: unknown,
     evaluation: Evaluation,
     bounds: Bounds,
   ): Promise<QueryTransportResult> {

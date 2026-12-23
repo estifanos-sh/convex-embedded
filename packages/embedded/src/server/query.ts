@@ -3,6 +3,7 @@ import {
   EMBEDDED_ERROR_CODES,
   EmbeddedDefinitionError,
   type EmbeddedErrorCode,
+  EmbeddedInvalidArgumentError,
   hostedError,
   unreached,
   vouched,
@@ -32,6 +33,7 @@ import {
   type PropertyValidators,
 } from "convex/values";
 
+import { valueText } from "../client/shown";
 import { validateJson, worded } from "../client/validate";
 import { Value } from "../client/value";
 import type { Readings } from "./readings";
@@ -119,10 +121,7 @@ export type QueryDefinition<Ctx> = {
 
 export type QueryArgs = Extract<ReturnType<typeof asObjectValidator>, { kind: "object" }>;
 
-export type QueryHandler = (
-  ctx: GenericQueryCtx<GenericDataModel>,
-  args: Record<string, unknown>,
-) => unknown;
+export type QueryHandler = (ctx: GenericQueryCtx<GenericDataModel>, args: unknown) => unknown;
 
 /** {@link Stand} */
 export const mintedValidator = () =>
@@ -239,7 +238,7 @@ export class QueryRun {
 
   carried(
     ctx: GenericQueryCtx<GenericDataModel>,
-    authored: Record<string, unknown>,
+    authored: unknown,
     transport: QueryTransport,
     stack: string[],
     evaluation?: Evaluation,
@@ -252,7 +251,7 @@ export class QueryRun {
   /** {@link Caller} */
   async #run(
     called: GenericQueryCtx<GenericDataModel>,
-    authored: Record<string, unknown>,
+    authored: unknown,
     carried: { transport: QueryTransport; stack: string[] } | undefined,
     watched: boolean,
     evaluation: Evaluation | undefined,
@@ -333,10 +332,17 @@ export class QueryRun {
     clones.open();
     syscalls.open();
     try {
-      const bound = await capture.lineages.bind(Value.clone(authored));
+      const { bound } = await capture.lineages.bind({ bound: Value.clone(authored) });
       /** {@link Arguments}, {@link Behind} */
-      if (transport?.page === true)
+      if (transport?.page === true) {
+        if (this.args !== undefined && Value.plain(bound) === undefined)
+          throw new EmbeddedInvalidArgumentError(
+            worded.argument(
+              `Expected to receive an object as the function's argument. Instead received: ${valueText(bound)}`,
+            ),
+          );
         validateJson(bound, this.declared.authored, worded.argument, capture.lineages);
+      }
       const from = transport?.page === true ? await meter.used() : undefined;
       const handled = async (): Promise<unknown> => {
         const answered: unknown = await this.handler(appCtx, bound);
@@ -467,7 +473,7 @@ export async function invokeQueryCapture(
       "EMBEDDED_INVARIANT",
       `${functionName} is placed but its read's module holds no such query.`,
     );
-  const result = await inline.inline(ctx, transport, record(args) ?? {}, evaluation, bounds);
+  const result = await inline.inline(ctx, transport, args, evaluation, bounds);
   if (result.embeddedResult === "ineligible") {
     throw ineligibleQuery(`${result.reason}.`);
   }

@@ -5816,6 +5816,38 @@ export class Replay {
                 `notes:${name} ${JSON.stringify(args)} read ${read.slice(0, 300)}, plain Convex's ${plain.slice(0, 300)}`,
               );
           }
+          // docs/spec/queries/watches.yaml, Arguments: convex-backend's own words for these, run on
+          // its pinned build.
+          const open = async (name: string, args: Value) =>
+            await this.#answer(`${Transport.READS}/notes:${name}`, {
+              [Transport.READ]: { kind: "open" },
+              [Transport.ARGS]: args,
+            });
+          const refusals: [Value, string][] = [
+            [[], "[]"],
+            [null, "null"],
+            ["x", '"x"'],
+            [[1, "b"], '[1.0, "b"]'],
+            [1n, "1"],
+            [new Uint8Array([1]).buffer, 'b"AQ=="'],
+          ];
+          for (const [args, received] of refusals) {
+            const words = `ArgumentValidationError: Expected to receive an object as the function's argument. Instead received: ${received}`;
+            const held = await open("omitted", args);
+            if (!held.includes(`"refused":${JSON.stringify(words)}`))
+              this.#fail(
+                "refused",
+                `notes:omitted handed ${received} read ${held.slice(0, 300)}, where Convex refuses it: ${words}`,
+              );
+          }
+          for (const args of [[], null, "x", [1, "b"]]) {
+            const taken = await open("echoed", args);
+            if (!taken.includes(`"result":${JSON.stringify(args)},`))
+              this.#fail(
+                "refused",
+                `notes:echoed, which declares no arguments, handed ${JSON.stringify(args)} read ${taken.slice(0, 300)}, where Convex hands its handler that value`,
+              );
+          }
           const authored = { embeddedRead: "x", embeddedTransport: 1 };
           const plain = await this.#answer(`${App.PLAIN}:echoed`, authored);
           const read = await this.#answer(`${Transport.READS}/notes:echoed`, {

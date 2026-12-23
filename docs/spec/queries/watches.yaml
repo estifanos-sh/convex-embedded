@@ -389,7 +389,7 @@ Unplaced:
 Arguments:
   rule: >-
     A query whose arguments its validator refuses (an id of another table or none, a missing or
-    extra field) reports `EMBEDDED_INVALID_ARGUMENT` in the words any argument is refused in
+    extra field, a value that is no object) reports `EMBEDDED_INVALID_ARGUMENT` in the words any argument is refused in
     (runtime/client.yaml, Validated), that query's failure alone as Convex's client fails it: the
     page's own read answers it as the page's refusal (sync/pages.yaml, Transport). A
     query that declares no arguments takes any in its read too (runtime/kernel.yaml, Validated).
