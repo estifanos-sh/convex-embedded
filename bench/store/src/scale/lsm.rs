@@ -268,14 +268,16 @@ fn resurfaced() -> Result<bool, Error> {
 /// the default 4 MiB backlog, and answers the most the live and frozen logs reserved, sampled
 /// after each commit and step, before each payment and freeze, and as a sort installs its new run
 /// beside the sealed memtable and the run it replaces (docs/spec/storage/lsm.yaml, Slabs, Backlog),
-/// the logs it froze and the bytes its segments wrote.
-fn backlogged(size: usize, values: u32) -> Result<(u64, u64, u64), Error> {
+/// the logs it froze, the bytes its segments wrote, and the most the logs' backlogs held after a
+/// commit, before its payment.
+fn backlogged(size: usize, values: u32) -> Result<Backlogged, Error> {
     let counts: &'static Counts = Box::leak(Box::default());
     let shared: Arc<dyn Io> = Arc::new(Counted::new(Arc::new(MemoryIo::new()), counts));
     let engine = Arc::new(Engine::spooled(shared, "backlogged", Options::default())?);
     let first = engine.generation()?;
     let mut state = 0x9e37_79b9_7f4a_7c15_u64;
     lsm::counted::REPLACED.store(0, Ordering::Relaxed);
+    lsm::counted::LOGGED.store(0, Ordering::Relaxed);
     for at in 0..values {
         let value = (0..size)
             .map(|_| {
@@ -292,24 +294,40 @@ fn backlogged(size: usize, values: u32) -> Result<(u64, u64, u64), Error> {
         host(&engine, Wake::Commit)?;
         engine.logged()?;
     }
-    let peak = lsm::counted::REPLACED.load(Ordering::Relaxed);
-    let segments = counts.read()[lsm::counted::Class::Segment as usize].bytes;
-    Ok((peak, engine.generation()? - first, segments))
+    Ok(Backlogged {
+        peak: lsm::counted::REPLACED.load(Ordering::Relaxed),
+        frozen: engine.generation()? - first,
+        written: counts.read()[lsm::counted::Class::Segment as usize].bytes,
+        logged: lsm::counted::LOGGED.load(Ordering::Relaxed),
+    })
+}
+
+struct Backlogged {
+    peak: u64,
+    frozen: u64,
+    written: u64,
+    logged: u64,
 }
 
 /// docs/spec/storage/lsm.yaml, Backlog: the logs of a store of small values, of values just over a
 /// span (a shallow store and one whose folds lag) and of values just over half a slab reserve at
-/// most the backlogs the rule states, each a value a commit.
+/// most the backlogs the rule states, and their backlogs reach at most the backlogs it states past
+/// the payment's target of three, each a value a commit.
 fn backlogs() -> Result<bool, Error> {
     let backlog = Options::default().backlog;
     let mut pass = true;
-    for (size, values, most) in [
-        (100, 100_000, 220),
-        (65_600, 400, 220),
-        (65_600, 4_000, 380),
-        (131_072, 200, 300),
+    for (size, values, most, reached) in [
+        (100, 100_000, 220, 300),
+        (65_600, 400, 220, 300),
+        (65_600, 4_000, 380, 307),
+        (131_072, 200, 300, 300),
     ] {
-        let (peak, frozen, written) = backlogged(size, values)?;
+        let Backlogged {
+            peak,
+            frozen,
+            written,
+            logged,
+        } = backlogged(size, values)?;
         let held = peak * 100 <= backlog * most;
         println!(
             "{}",
@@ -325,7 +343,20 @@ fn backlogs() -> Result<bool, Error> {
                 held,
             )
         );
-        pass &= held;
+        let paid = logged * 100 <= backlog * reached;
+        println!(
+            "{}",
+            super::gate(
+                "backlog",
+                &format!("the most the logs' backlogs reach after a commit, {size} B values"),
+                "bytes",
+                (u64::from(values), u64::from(values)),
+                (logged, logged),
+                &format!("<= {}.{:02} backlogs", reached / 100, reached % 100),
+                paid,
+            )
+        );
+        pass &= held && paid;
     }
     Ok(pass)
 }

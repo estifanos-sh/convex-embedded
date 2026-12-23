@@ -279,9 +279,9 @@ impl Mem {
         };
         #[cfg(feature = "counters")]
         crate::counted::REPLACING.store(
-            self.memtables().map(Memtable::reserved).sum::<u64>()
-                + self.sorted.as_deref().map_or_default(Sorted::reserved)
-                + sorted.reserved(),
+            (self.memtables().map(Memtable::held).sum::<usize>()
+                + self.sorted.as_deref().map_or_default(Sorted::held)
+                + sorted.held()) as u64,
             std::sync::atomic::Ordering::Relaxed,
         );
         self.sorted = Some(Arc::new(sorted));
@@ -293,12 +293,23 @@ impl Mem {
     #[cfg(feature = "counters")]
     pub(crate) fn reserved(&self) -> u64 {
         let draft = match &self.sealed {
-            Some(Sealed::Drafted(_, _, draft)) => draft.reserved(),
+            Some(Sealed::Drafted(_, _, draft)) => draft.held(),
             Some(Sealed::Held(..)) | None => 0,
         };
-        self.memtables().map(Memtable::reserved).sum::<u64>()
-            + self.sorted.as_deref().map_or_default(Sorted::reserved)
-            + draft
+        (self.memtables().map(Memtable::held).sum::<usize>()
+            + self.sorted.as_deref().map_or_default(Sorted::held)
+            + draft) as u64
+    }
+
+    /// docs/spec/storage/lsm.yaml, Backlog
+    pub(crate) fn slack(&self) -> u64 {
+        let draft = match &self.sealed {
+            Some(Sealed::Drafted(_, _, draft)) => draft.slack(),
+            Some(Sealed::Held(..)) | None => 0,
+        };
+        (self.memtables().map(Memtable::slack).sum::<usize>()
+            + self.sorted.as_deref().map_or_default(Sorted::slack)
+            + draft) as u64
     }
 
     /// docs/spec/storage/maintenance.md, Owed

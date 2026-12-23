@@ -97,7 +97,6 @@ const fn place(at: usize) -> Option<(usize, usize)> {
 }
 
 /// docs/spec/storage/segments.md, Memtable
-#[cfg(feature = "counters")]
 const fn made(taken: usize) -> usize {
     match taken.checked_sub(1) {
         Some(last) => (1 << (last + 1).ilog2() << 1) - 1,
@@ -778,11 +777,18 @@ impl Memtable {
         self.len() == 0
     }
 
-    /// docs/spec/storage/lsm.yaml, Counted
+    /// docs/spec/storage/lsm.yaml, Counted, Backlog
     pub(crate) fn held(&self) -> usize {
         let cursor = self.writer();
-        let filled = cursor.words - (cursor.room - cursor.used);
-        filled * size_of::<AtomicU32>() + cursor.slots * size_of::<Slot>() + cursor.shelved
+        cursor.words * size_of::<AtomicU32>()
+            + made(cursor.slots) * size_of::<Slot>()
+            + cursor.shelved
+            + cursor.slack
+    }
+
+    /// docs/spec/storage/lsm.yaml, Backlog
+    pub(crate) fn slack(&self) -> usize {
+        self.writer().slack
     }
 
     /// docs/spec/storage/lsm.yaml, Counted
@@ -795,16 +801,6 @@ impl Memtable {
         [(cursor.words, shelves), (filled, cursor.slots)].map(|(words, slots)| {
             (words * size_of::<AtomicU32>() + slots * size_of::<Slot>()) as u64 + values
         })
-    }
-
-    /// docs/spec/storage/lsm.yaml, Counted, Backlog
-    #[cfg(feature = "counters")]
-    pub(crate) fn reserved(&self) -> u64 {
-        let cursor = self.writer();
-        (cursor.words * size_of::<AtomicU32>()
-            + made(cursor.slots) * size_of::<Slot>()
-            + cursor.shelved
-            + cursor.slack) as u64
     }
 
     /// docs/spec/storage/lsm.yaml, Counted

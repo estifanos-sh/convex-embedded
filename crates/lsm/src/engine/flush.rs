@@ -84,10 +84,15 @@ impl Engine {
         Ok(true)
     }
 
+    /// docs/spec/storage/lsm.yaml, Backlog
+    pub(crate) fn backlog(state: &State) -> u64 {
+        state.log.size() + state.live.slack()
+    }
+
     /// docs/spec/storage/maintenance.md, Called
     pub(super) fn folds(&self, state: &State) -> bool {
         match state.stage {
-            Stage::Open => state.log.size() > self.options.backlog,
+            Stage::Open => Self::backlog(state) > self.options.backlog,
             Stage::Fenced { .. } => !state.live.is_empty(),
             Stage::Closed | Stage::Ended => false,
         }

@@ -96,7 +96,7 @@ impl Engine {
         }
         // docs/spec/storage/lsm.yaml, Versioned
         state.commits += 1;
-        let before = state.log.size();
+        let backlog = Self::backlog(&state);
         let deleted = state.live.memtable.deleted();
         let held = state.live.memtable.held();
         if let Err(error) = state.log.append(&batch.ops, size, durable) {
@@ -127,10 +127,10 @@ impl Engine {
         }
         #[cfg(feature = "counters")]
         state.logged();
-        let appended = state.log.size().saturating_sub(before);
+        let appended = Self::backlog(&state).saturating_sub(backlog);
         let owed = Self::owed(&state);
         let accrued = state.debt.min(owed);
-        let room = self.options.backlog.saturating_sub(before);
+        let room = self.options.backlog.saturating_sub(backlog);
         let paced = if fresh > 0 && state.clear != Clear::Idle {
             fresh.saturating_mul(Self::stored(&state).mean().saturating_mul(PACE))
         } else {
@@ -140,11 +140,20 @@ impl Engine {
             + Self::share(owed - accrued, appended, room)
                 .max(paced)
                 .min(owed - accrued);
-        let pay = if state.log.size() <= self.options.backlog || state.asked.failed() {
+        let frozen = state
+            .frozen
+            .as_ref()
+            .map(|frozen| frozen.log.as_ref().map_or_default(Log::size) + frozen.mem.slack());
+        #[cfg(feature = "counters")]
+        crate::counted::LOGGED.fetch_max(
+            frozen.unwrap_or_default() + Self::backlog(&state),
+            std::sync::atomic::Ordering::Relaxed,
+        );
+        let pay = if Self::backlog(&state) <= self.options.backlog || state.asked.failed() {
             None
-        } else if let Some(frozen) = &state.frozen {
-            let frozen = frozen.log.as_ref().map_or_default(Log::size);
-            let room = (REPLAYED * self.options.backlog).saturating_sub(frozen + before);
+        } else if let Some(frozen) = frozen {
+            // docs/spec/storage/lsm.yaml, Backlog
+            let room = (REPLAYED * self.options.backlog).saturating_sub(frozen + backlog);
             Some(Self::share(self.due(&state), appended, room)).filter(|pay| *pay > 0)
         } else {
             // docs/spec/storage/maintenance.md, Backpressure

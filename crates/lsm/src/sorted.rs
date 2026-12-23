@@ -23,6 +23,10 @@ pub(crate) struct Sorted {
     /// docs/spec/storage/lsm.yaml, Slabs
     pub(crate) stamp: u64,
     tally: Tally,
+    /// docs/spec/storage/lsm.yaml, Slabs, Backlog
+    held: usize,
+    /// docs/spec/storage/lsm.yaml, Backlog
+    slack: usize,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -67,6 +71,10 @@ struct Writer {
     entries: usize,
     open: Tally,
     tally: Tally,
+    /// docs/spec/storage/lsm.yaml, Backlog
+    reserved: usize,
+    /// docs/spec/storage/lsm.yaml, Backlog
+    laid: usize,
 }
 
 impl Writer {
@@ -177,8 +185,12 @@ impl Writer {
             .is_some_and(|slab| slab.capacity() - slab.len() >= bytes.len());
         if !fits {
             let made = Vec::with_capacity(self.left.min(SLAB).max(bytes.len()));
+            self.reserved += value::region::reserved(made.capacity());
             match self.slabs.last_mut() {
-                Some(slab) if slab.is_empty() => *slab = made,
+                Some(slab) if slab.is_empty() => {
+                    self.reserved -= value::region::reserved(slab.capacity());
+                    *slab = made;
+                }
                 _ => self.slabs.push(made),
             }
         }
@@ -188,15 +200,27 @@ impl Writer {
             laid.extend_from_slice(bytes);
         }
         self.tally.add(tally);
+        self.laid += bytes.len();
         self.left = self.left.saturating_sub(bytes.len());
+    }
+
+    /// docs/spec/storage/lsm.yaml, Slabs, Backlog
+    fn held(&self) -> usize {
+        self.reserved
+            + self.blocks.len() * size_of::<(u32, u32)>()
+            + self.index.len() * size_of::<Restart>()
     }
 
     fn finish(mut self, stamp: u64) -> Sorted {
         self.close();
         if let Some(last) = self.slabs.last_mut() {
+            self.reserved -= value::region::reserved(last.capacity());
             last.shrink_to_fit();
+            self.reserved += value::region::reserved(last.capacity());
         }
         Sorted {
+            held: self.held(),
+            slack: self.reserved - self.laid,
             slabs: self.slabs.into_boxed_slice(),
             blocks: self.blocks.into_boxed_slice(),
             restarts: self.index.into_boxed_slice(),
@@ -233,15 +257,13 @@ impl Draft {
 
     /// docs/spec/storage/lsm.yaml, Counted, Backlog
     #[cfg(feature = "counters")]
-    pub(crate) fn reserved(&self) -> u64 {
-        let writer = &self.writer;
-        (writer
-            .slabs
-            .iter()
-            .map(|slab| value::region::reserved(slab.capacity()))
-            .sum::<usize>()
-            + writer.blocks.len() * size_of::<(u32, u32)>()
-            + writer.index.len() * size_of::<Restart>()) as u64
+    pub(crate) fn held(&self) -> usize {
+        self.writer.held()
+    }
+
+    /// docs/spec/storage/lsm.yaml, Backlog
+    pub(crate) const fn slack(&self) -> usize {
+        self.writer.reserved - self.writer.laid
     }
 
     /// docs/spec/storage/maintenance.md, Debt
@@ -481,23 +503,14 @@ impl Sorted {
         self.tally.deleted_work
     }
 
-    /// docs/spec/storage/lsm.yaml, Slabs
-    pub(crate) fn held(&self) -> usize {
-        self.slabs.iter().map(Vec::capacity).sum::<usize>()
-            + self.blocks.len() * size_of::<(u32, u32)>()
-            + self.restarts.len() * size_of::<Restart>()
+    /// docs/spec/storage/lsm.yaml, Slabs, Backlog
+    pub(crate) const fn held(&self) -> usize {
+        self.held
     }
 
-    /// docs/spec/storage/lsm.yaml, Counted, Backlog
-    #[cfg(feature = "counters")]
-    pub(crate) fn reserved(&self) -> u64 {
-        (self
-            .slabs
-            .iter()
-            .map(|slab| value::region::reserved(slab.capacity()))
-            .sum::<usize>()
-            + self.blocks.len() * size_of::<(u32, u32)>()
-            + self.restarts.len() * size_of::<Restart>()) as u64
+    /// docs/spec/storage/lsm.yaml, Backlog
+    pub(crate) const fn slack(&self) -> usize {
+        self.slack
     }
 
     /// docs/spec/storage/lsm.yaml, Counted

@@ -95,7 +95,7 @@ impl<'e> Maintenance<'e> {
         let backlog = self.engine.options().backlog;
         let log = state.log.size();
         let extent = self.engine.pending(state);
-        let pressure = if log > backlog {
+        let pressure = if Engine::backlog(state) > backlog {
             Pressure::Hard
         } else if (state.debt > 0 && extent > 0) || Engine::clearing(state) {
             Pressure::Soft
