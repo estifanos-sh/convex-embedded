@@ -99,7 +99,10 @@ Filed:
     may name the row: a table some replicated table's collaborative field types `v.id` of, which
     the device and the deployment each derive from the schema alike. Any other row's lineage is
     read off the row (Inline), and a replicated insert into it writes beside its row only its `mints`
-    row and reads none, as plain Convex's insert writes the row alone. Within the call that inserted it, and
+    row. A record's inserts read one `mints` range a run of consecutive counters they claim under one
+    table and prefix, which holds only their own keys, so a row it finds names another row and the
+    record is refused, as one point read a key would decide (`lean/Embedded/Mints.lean`,
+    `runs_exact`, `runs_read_total`). Within the call that inserted it, and
     in a call that binds its minted id from an argument, the call's pairs name it by that id, as
     the device that minted it does while the row is filed under it.
     Whether a collaborative field of any replicated table types an id of a table is read from each
