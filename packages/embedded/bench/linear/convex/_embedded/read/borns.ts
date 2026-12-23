@@ -7,6 +7,6 @@ import * as $app from "../../borns.js";
 
 export const experimental_reuseContext = true;
 
-const $reads = new Transports($app, "borns").reads(["history", "row", "rows", "shown"]);
+const $reads = new Transports($app, "borns").reads(["history", "masked", "row", "rows", "shown"]);
 
-export const { history, row, rows, shown } = $reads;
+export const { history, masked, row, rows, shown } = $reads;

@@ -171,6 +171,16 @@ export const shown = replicated.query({
   },
 });
 
+/** Row `id` with its text shown in capitals: a handler returning another value at a held field's path. */
+export const masked = replicated.query({
+  args: { id: v.id("borns") },
+  handler: async (ctx, { id }) => {
+    const held = await ctx.db.get(id);
+    if (held === null || typeof held.text !== "string") return held;
+    return { ...held, text: held.text.toUpperCase() };
+  },
+});
+
 export const rows = replicated.query({
   args: { run: v.string() },
   handler: (ctx, { run }) =>

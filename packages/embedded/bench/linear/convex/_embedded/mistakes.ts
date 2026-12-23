@@ -50,6 +50,7 @@ export const { replicated, revisions } = new Module<typeof schema>({
       history: "query",
       insert: "mutation",
       insertUnset: "mutation",
+      masked: "query",
       pad: "mutation",
       put: "mutation",
       row: "query",

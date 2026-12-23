@@ -10649,6 +10649,13 @@
   },
   {
     "side": "scale",
+    "harness": "core stuck follows",
+    "gate": "her read of the row showing what its query returns, a page returning another value at the text's path",
+    "owner": "coverage (T-01a29381-9a89-7236-a7cd-1d2092d50a42)",
+    "cause": "a page returning the text in capitals hands a capability whose digest is of a value the row never stores; after Bob writes the text the device's follow ends unasked and its row is reported caught, so no answer is held, but the device keeps `seed` and shows `SEED` for good where Convex's client shows `HIS` (docs/spec/fields/disclosure.yaml, Capability; docs/spec/sync/driver.yaml, Follow; docs/spec/principles.yaml, Deterministic)"
+  },
+  {
+    "side": "scale",
     "harness": "core moved rows",
     "gate": "P5 and under a co-member's later label heard by their link before that list answers",
     "owner": "moved-rows (T-01a2a249-f6f1-77e2-97cf-e1a0c3486c48)",

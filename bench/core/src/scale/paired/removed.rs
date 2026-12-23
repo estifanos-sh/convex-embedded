@@ -457,6 +457,113 @@ fn followed(pack: &str, program: &str, dir: &Path, case: Case) -> Result<[u64; 7
     ])
 }
 
+/// A follow answered `renew` that no page Alice subscribes to hands another capability for, its row
+/// standing with its field (docs/spec/fields/feeds.yaml, Renewed).
+#[derive(Clone, Copy)]
+enum Stuck {
+    /// `borns:row` let go of, so it sleeps, beside `borns:shown` hiding the text; then Bob writes it.
+    Dormant,
+    /// `borns:masked` returning the text in capitals, never the value the row stores; then Bob
+    /// writes it.
+    Masked,
+}
+
+impl Stuck {
+    const ALL: [Self; 2] = [Self::Dormant, Self::Masked];
+
+    const fn name(self) -> &'static str {
+        match self {
+            Self::Dormant => "the page returning the text asleep beside one hiding it",
+            Self::Masked => "a page returning another value at the text's path",
+        }
+    }
+
+    /// The query Alice reads the row through last, and the text it ends showing.
+    const fn read(self) -> (&'static str, Option<&'static str>) {
+        match self {
+            Self::Dormant => ("borns:shown", None),
+            Self::Masked => ("borns:masked", Some("HIS")),
+        }
+    }
+}
+
+/// Inserts a `borns` row with text `seed` on device `at`: its id.
+fn inserted(world: &mut World, at: usize, run: &str) -> Result<Value, String> {
+    world.call(
+        at,
+        CallKind::Mutation,
+        "borns:insert",
+        &object(&[
+            ("run", Value::String(run.to_owned())),
+            ("how", Value::String("replace".to_owned())),
+            ("field", Value::String("text".to_owned())),
+            ("last", Value::String("seed".to_owned())),
+        ]),
+    )
+}
+
+/// One case: whether Alice's write and read of another row settle after it, and whether her read
+/// of the row through the case's query settles and shows what the case says.
+fn stuck(pack: &str, program: &str, dir: &Path, case: Stuck) -> Result<[u64; 4], String> {
+    let mut world = World::open(program)?;
+    world.alice(pack, dir)?;
+    let mut bob = super::Peer::new("bob", 2, super::Driven::apart(pack, &dir.join("bob"))?);
+    bob.boot()?;
+    world.peers.push(bob);
+    world.settle()?;
+    let id = inserted(&mut world, 0, "stuck")?;
+    let other = inserted(&mut world, 0, "other")?;
+    let watched = |query: &str, watch: u32, world: &mut World| -> Result<(), String> {
+        let alice = world.peers.first_mut().ok_or("no device")?;
+        let provider = alice.provider;
+        alice.driven.drive(vec![CoreInput::Watch {
+            watch,
+            provider,
+            request: request(CallKind::Query, query, &object(&[("id", id.clone())])),
+            hosted: true,
+        }])?;
+        world.settle()
+    };
+    match case {
+        Stuck::Dormant => {
+            watched("borns:row", 100, &mut world)?;
+            watched("borns:shown", 101, &mut world)?;
+            put(&mut world, 0, &id, "tag", "hidden")?;
+            let alice = world.peers.first_mut().ok_or("no device")?;
+            alice
+                .driven
+                .drive(vec![CoreInput::Unwatch { watch: 100 }])?;
+            world.settle()?;
+        }
+        Stuck::Masked => watched("borns:masked", 100, &mut world)?,
+    }
+    let bob = world.peers.get_mut(1).ok_or("no second device")?;
+    let provider = bob.provider;
+    bob.driven.drive(vec![CoreInput::Watch {
+        watch: 100,
+        provider,
+        request: request(CallKind::Query, "borns:row", &object(&[("id", id.clone())])),
+        hosted: true,
+    }])?;
+    world.settle()?;
+    put(&mut world, 1, &id, "text", "his")?;
+    world.settle()?;
+    let wrote = put(&mut world, 0, &other, "tag", "after")?;
+    let read = read_at(&mut world, 0, "borns:row", &other)?.is_some();
+    let (query, returns) = case.read();
+    let row = read_at(&mut world, 0, query, &id)?;
+    let shown = row.as_ref().is_some_and(|row| {
+        row.get("text") == returns.map(|text| Value::String(text.to_owned())).as_ref()
+    });
+    world.socket.close();
+    Ok([
+        u64::from(wrote),
+        u64::from(read),
+        u64::from(row.is_some()),
+        u64::from(shown),
+    ])
+}
+
 pub(in super::super) fn run(args: &[String]) -> ExitCode {
     let (Some(pack), Some(program)) = (args.first(), args.get(1)) else {
         eprintln!("usage: bench-core scale removed <pack> <socket> [dir]");
@@ -514,6 +621,34 @@ pub(in super::super) fn run(args: &[String]) -> ExitCode {
                 "calls",
                 count,
                 bound,
+            );
+        }
+    }
+    for case in Stuck::ALL {
+        let at = dir.join("stuck");
+        std::fs::remove_dir_all(&at).ok();
+        let counted = stuck(pack, program, &at, case);
+        std::fs::remove_dir_all(&at).ok();
+        let [wrote, read, row, shown] = match counted {
+            Ok(counted) => counted,
+            Err(error) => {
+                eprintln!("removed: {}: {error}", case.name());
+                return ExitCode::FAILURE;
+            }
+        };
+        let name = case.name();
+        for (what, count) in [
+            ("her write of another row that settled", wrote),
+            ("her read of another row that settled", read),
+            ("her read of the row that settled", row),
+            ("her read of the row showing what its query returns", shown),
+        ] {
+            pass &= bench_trace::exact(
+                "core stuck follows",
+                &format!("{what}, {name}"),
+                "calls",
+                count,
+                1,
             );
         }
     }
