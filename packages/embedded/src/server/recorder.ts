@@ -664,39 +664,79 @@ export class Recorder extends Capture implements HostedWriter {
       if (id === null || current === null) continue;
       const held = this.before.get(table, id) ?? new Map<string, ConvexValue | undefined>();
       if (holding) this.before.set(table, id, held);
-      const stored: GenericDocument = { ...current };
-      const tops = new Set<string>();
-      for (const [field, value] of fields) {
-        const before = fieldValue(current, field);
-        if (holding && !held.has(field)) held.set(field, before);
-        const known = compared.get(table, id, field);
-        if (
-          known !== undefined && known.held === before
-            ? known.unmoved
-            : Value.equal(before ?? null, value ?? null)
-        )
-          continue;
-        assignField(stored, field, value === undefined ? DELETE_FIELD : value);
-        tops.add(root(field));
+      const moved = await this.#moved(table, id, current, fields, compared);
+      if (holding) {
+        for (const field of fields.keys())
+          if (!held.has(field)) held.set(field, fieldValue(current, field));
+        if (moved?.filed !== undefined && !held.has(EMBEDDED))
+          held.set(EMBEDDED, fieldValue(current, EMBEDDED));
       }
-      if (tops.size === 0) continue;
-      const filed = await this.#referenced(table, current, stored, Embedded.decode(stored));
-      const refiled = filed === undefined ? undefined : decodeValue(filed.value);
-      if (filed !== undefined) {
-        if (holding && !held.has(EMBEDDED)) held.set(EMBEDDED, fieldValue(current, EMBEDDED));
-        assignField(stored, EMBEDDED, refiled ?? DELETE_FIELD);
-        tops.add(EMBEDDED);
-      }
+      if (moved === undefined) continue;
+      const { stored, tops, filed } = moved;
       if (this.#owed !== undefined) bounded(stored, id.length);
       await this.#write(table, id, Object.fromEntries([...tops].map((top) => [top, stored[top]])), {
         current,
         patched: stored,
       });
-      if (filed !== undefined) this.#refile(table, id, refiled);
+      if (filed !== undefined) this.#refile(table, id, filed.value);
       this.wrote(table, id, stored);
       put++;
     }
     return put;
+  }
+
+  /** {@link Seated}, {@link Inline} */
+  async #moved(
+    table: string,
+    id: GenericId<string>,
+    current: GenericDocument,
+    fields: ReadonlyMap<string, unknown>,
+    compared: Cells<Compared>,
+  ): Promise<
+    | {
+        readonly stored: GenericDocument;
+        readonly tops: ReadonlySet<string>;
+        readonly filed: { readonly value: ConvexValue | undefined } | undefined;
+      }
+    | undefined
+  > {
+    const stored: GenericDocument = { ...current };
+    const tops = new Set<string>();
+    for (const [field, value] of fields) {
+      const before = fieldValue(current, field);
+      const known = compared.get(table, id, field);
+      if (
+        known !== undefined && known.held === before
+          ? known.unmoved
+          : Value.equal(before ?? null, value ?? null)
+      )
+        continue;
+      assignField(stored, field, value === undefined ? DELETE_FIELD : value);
+      tops.add(root(field));
+    }
+    if (tops.size === 0) return undefined;
+    const referenced = await this.#referenced(table, current, stored, Embedded.decode(stored));
+    if (referenced === undefined) return { stored, tops, filed: undefined };
+    const filed = { value: decodeValue(referenced.value) };
+    assignField(stored, EMBEDDED, filed.value ?? DELETE_FIELD);
+    tops.add(EMBEDDED);
+    return { stored, tops, filed };
+  }
+
+  /** docs/spec/runtime/limits/transactions.yaml, Ranged */
+  async due(writes: readonly Render[]): Promise<Rows<GenericDocument>> {
+    const rows: Written = new Rows();
+    for (const { table, rowId, field, value } of writes)
+      fieldsOf(rows, table, rowId).set(field, value);
+    const out = new Rows<GenericDocument>();
+    for (const [table, rowId, fields] of rows.entries()) {
+      const id = this.real.normalizeId(table, rowId);
+      const current = id === null ? null : await this.row(table, id);
+      if (id === null || current === null) continue;
+      const moved = await this.#moved(table, id, current, fields, new Cells());
+      if (moved !== undefined) out.set(table, rowId, moved.stored);
+    }
+    return out;
   }
 
   /** {@link Seated}, {@link Inserted} */

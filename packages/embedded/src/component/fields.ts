@@ -56,7 +56,9 @@ import {
   type Positions,
   positionsValidator,
 } from "./sequenced/lineage";
+import { Mentions } from "./sequenced/mentions";
 import { Meter, readValidator } from "./meter";
+import { DocumentSize } from "../lib/size";
 import {
   type Logged,
   ORIGIN,
@@ -888,6 +890,9 @@ export const hosted = mutation({
     }
     const named = steps.flatMap((step) => step.named ?? []);
     const hostedOf = new Map(named.map(({ id, lineage }) => [lineage, id]));
+    const meter = new Meter(ctx);
+    // docs/spec/runtime/limits/transactions.yaml, Ranged
+    let later: Partial<Usage> = owed;
     for (const { field, adopted, written, cuts } of steps) {
       const owner = (): Owner => {
         const named = hosting.get(field)?.owner;
@@ -904,10 +909,10 @@ export const hosted = mutation({
         );
       else if (adopted !== undefined) await writing.shown(field, adopted.digest, snapshot);
       if (written?.row !== undefined) {
-        const digest = hashValue(
-          Domain.PLAIN,
-          Lineage.hosting(applyCuts(based.get(field), cuts), hostedOf) ?? null,
-        );
+        const rendered = applyCuts(based.get(field), cuts);
+        const shown = Lineage.hosting(rendered, hostedOf) ?? null;
+        const digest = hashValue(Domain.PLAIN, shown);
+        const before = await meter.used();
         const log = await writing.hosted(
           field,
           owner(),
@@ -915,12 +920,24 @@ export const hosted = mutation({
           digest,
         );
         logged.push({ field, log, digest, cuts });
+        const value = hosting.get(field)?.written;
+        later = Meter.plus(later, {
+          bytesWritten: DocumentSize.value(rendered ?? null) - DocumentSize.value(value ?? null),
+        });
+        // docs/spec/fields/log.yaml, Shown
+        if (new Mentions(shown).minted.size > 0) {
+          const { bytesWritten, documentsWritten } = await meter.used();
+          later = Meter.plus(later, {
+            bytesWritten: bytesWritten - before.bytesWritten,
+            documentsWritten: documentsWritten - before.documentsWritten,
+          });
+        }
       } else if (written !== undefined) await writing.shown(field, written.digest);
       if (adopted?.row !== undefined || written?.row !== undefined) woken.add(field);
     }
     return {
       kind: "hosted",
-      held: await hostedFields(ctx, held, owed),
+      held: await hostedFields(ctx, held, later),
       logged,
       named,
       woken: [...woken],
