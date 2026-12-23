@@ -2378,6 +2378,7 @@ impl Sealer {
             )?;
             swaps.push((field, envelope, sealed));
         }
+        keys.drawn(store).map_err(Failure::from)?;
         Ok(swaps)
     }
 
