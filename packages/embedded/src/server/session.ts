@@ -72,11 +72,21 @@ export class Session {
       query: Query,
       ...args: ArgsAndOptions<Query, AdvancedRunQueryOptions>
     ): Promise<FunctionReturnType<Query>> =>
-      referencePath(query) === named &&
-      Reflect.get(Object(args[0]), "sessionId") === read.session &&
-      Reflect.get(Object(args[1]), "useStaleSnapshot") !== true
+      referencePath(query) === named && Session.#same(args, read.session)
         ? Promise.resolve(Value.clone(answer))
         : ctx.runQuery(query, ...args);
     return { ...ctx, runQuery };
+  }
+
+  /** {@link Hold}: the call the push's read made, `{ sessionId }` alone and no options. */
+  static #same(this: void, args: readonly unknown[], session: string): boolean {
+    const [given, options] = args;
+    return (
+      options === undefined &&
+      typeof given === "object" &&
+      given !== null &&
+      Object.keys(given).length === 1 &&
+      Reflect.get(given, "sessionId") === session
+    );
   }
 }

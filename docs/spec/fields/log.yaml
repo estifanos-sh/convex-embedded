@@ -536,8 +536,10 @@ Hold:
     wake, and settles a mixed record's rows inline; the component never calls back into the
     application, and the crossing carries nothing of the run it does not judge: the run's plain
     writes and the rows it inserted, removed fields of or deleted stay with the push, which writes
-    them once the crossing answers that it filed the run. Before the nested call the push reads the caller's session once, which every later
-    read of it in the push answers, the handler's own too, and binds the ids the record names to
+    them once the crossing answers that it filed the run. Before the nested call the push reads the
+    caller's session once, which answers every
+    later call in the push that names that session alone with no options, the handler's own too,
+    any other call going to the auth component as plain Convex's does, and binds the ids the record names to
     their lineages and its roots once; it hands the nested call that session and those facts with
     the push as its device sent it, and the nested call hands back the push's answer, never a row
     or field state the crossing reads or renders: the push's reads of the application's rows, its
