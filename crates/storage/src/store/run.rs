@@ -305,6 +305,8 @@ pub(crate) struct Run {
     doc_writes: Vec<DocWrite<'static>>,
     /// docs/spec/sync/reclaim.yaml, Fresh
     replica: Option<crate::keyspace::replicas::ReplicaRecord>,
+    /// docs/spec/sync/peers.yaml, Waited
+    shown: std::collections::BTreeSet<(String, String)>,
 }
 
 /// docs/spec/storage/segments.md, Staged
@@ -418,6 +420,7 @@ impl Run {
             delta: spare.delta,
             doc_writes: spare.doc_writes,
             replica: None,
+            shown: std::collections::BTreeSet::new(),
         }
     }
 
@@ -720,6 +723,7 @@ impl Run {
             handed: push.handed,
             declared: push.declared.clone(),
             reads: Vec::new(),
+            shown: Vec::new(),
             written: crate::types::Writes::default(),
             sealed,
             seals,
@@ -762,6 +766,29 @@ impl Txn<'_> {
             );
         }
         Ok(out)
+    }
+
+    /// docs/spec/sync/peers.yaml, Waited
+    #[inline(never)]
+    fn run_shown(
+        &self,
+        run: &mut Run,
+        read: &BTreeMap<String, std::collections::BTreeSet<Arc<str>>>,
+    ) -> Result<Vec<(String, String)>, StorageError> {
+        for (table, ids) in read {
+            for id in ids {
+                self.run_show(run, table, id)?;
+            }
+        }
+        Ok(std::mem::take(&mut run.shown).into_iter().collect())
+    }
+
+    /// docs/spec/sync/peers.yaml, Waited
+    fn run_show(&self, run: &mut Run, table: &str, id: &str) -> Result<(), StorageError> {
+        if run.push.is_some() && self.origin_standing(table, id)?.foreign() {
+            run.shown.insert((table.to_owned(), id.to_owned()));
+        }
+        Ok(())
     }
 
     pub(super) fn run_start(&self, start: RunStart) -> Result<RunStarted, StorageError> {
@@ -925,6 +952,7 @@ impl Txn<'_> {
             (row, size - self.weigh(&mut measure, &ids)?)
         } else {
             let Some(doc) = self.documents(&runtime, |documents| documents.read(id))? else {
+                self.run_show(run, table, id)?;
                 return Ok(None);
             };
             let (row, size) = data.object(id, doc.creation_time(), doc.data(), &[])?;
@@ -982,6 +1010,9 @@ impl Txn<'_> {
         let runtime = self.store().runtime(table)?;
         let mut run = self.store().run.lock();
         let run = run.as_mut().ok_or_else(no_run)?;
+        if !matches!(write, RunWrite::Insert { .. }) && run.touched(table, id).is_none() {
+            self.run_show(run, table, id)?;
+        }
         let target = Target {
             hosted: self.run_hosted(run, &runtime.def)?,
             table,
@@ -1392,11 +1423,17 @@ impl Txn<'_> {
             (rowed, project.as_ref().map(|(_, audience)| *audience)),
         )?;
         batch.id_mappings = std::mem::take(&mut run.mappings);
+        let shown = if rowed {
+            self.run_shown(run, &effects.read)?
+        } else {
+            Vec::new()
+        };
         run.spent();
         let mut push = run.envelope(&mut effects, inserts, images, images_pending);
         let mut queued = None;
         if let Some(push) = push.as_mut() {
             push.reads = self.run_reads(&effects.read, &push.record.inserted())?;
+            push.shown = shown;
             if let Some(written) = written {
                 if rowed {
                     push.written = written.clone();

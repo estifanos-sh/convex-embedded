@@ -2982,6 +2982,7 @@ fn roomed(store: &EmbeddedStore, id: &str, writer: sequence::Writer) -> Result<(
         .ok_or("the co-member's record frames no rows")?;
     let author = |account| sequence::room::Author { account, device: 1 };
     let render = storage::room::Render {
+        whose: storage::room::Whose::Own,
         table: "notes".to_owned(),
         row: id.to_owned(),
         id: id.to_owned(),

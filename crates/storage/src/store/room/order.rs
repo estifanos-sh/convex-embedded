@@ -500,6 +500,13 @@ impl Cell {
         (live.max(whole), walked)
     }
 
+    /// docs/spec/sync/peers.yaml, Ranked, Waited
+    pub(super) fn under(&self, rank: Rank) -> Option<Rank> {
+        let live = self.live.range(..rank).next_back().copied();
+        let live = live.filter(|under| self.floor().is_none_or(|floor| *under > floor));
+        live.max(self.whole.range(..rank).next_back().copied())
+    }
+
     pub(super) fn placed(&self) -> BTreeSet<(Author, u32, u32)> {
         self.resets
             .iter()

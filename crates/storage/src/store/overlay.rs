@@ -11,7 +11,7 @@ use super::{
     WriteBatch,
 };
 use crate::keyspace::counts::Count;
-use crate::room::{Shown, Unswitched};
+use crate::room::{Shown, Unswitched, Whose};
 use crate::types::{Locus, MergeFieldKind, Residue, Rowed};
 
 const CREATED: &str = "_creationTime";
@@ -40,7 +40,7 @@ impl Txn<'_> {
         let mut moved = Vec::new();
         let mut rendered = Rendered::default();
         for row in rows {
-            let shown = self.room_show(room, (&row.table, &row.id), &row.cells, &mut written)?;
+            let shown = self.room_show(room, row, &mut written)?;
             rendered.placed.extend(shown.placed);
             rendered.left.extend(shown.left);
             rendered.unlanded.extend(shown.unlanded);
@@ -94,10 +94,10 @@ impl Txn<'_> {
     fn room_show(
         &self,
         room: &str,
-        (table, id): (&str, &str),
-        cells: &[(String, Shown)],
+        render: &crate::room::Render,
         written: &mut Vec<RowKey>,
     ) -> Result<Rendered, StorageError> {
+        let (table, id, cells) = (&*render.table, &*render.id, &render.cells);
         let mut logged: Vec<Roomed<'_>> = Vec::new();
         let mut held: Vec<(&str, &Shown)> = Vec::new();
         let mut own = &Shown::Landed;
@@ -129,7 +129,7 @@ impl Txn<'_> {
                 (table, id),
                 own,
                 &plain,
-                (layered, projection.as_ref()),
+                (layered.then_some(render.whose), projection.as_ref()),
                 written,
             )?
         } else {
@@ -223,7 +223,7 @@ impl Txn<'_> {
         (table, id): (&str, &str),
         own: &Shown,
         plain: &[(&str, &Shown)],
-        (layered, projection): (bool, Option<&Projection>),
+        (layer, projection): (Option<Whose>, Option<&Projection>),
         written: &mut Vec<RowKey>,
     ) -> Result<Lodged, StorageError> {
         let runtime = self.store().runtime(table)?;
@@ -236,14 +236,15 @@ impl Txn<'_> {
             Shown::Value(Some(Value::Object(image))) => Some(image),
             _ => None,
         };
-        let hidden = match own {
-            Shown::Deleted => Some(Rowed::Deleted),
-            Shown::Withheld => Some(Rowed::Withheld),
-            _ => None,
-        };
+        let layered = layer.is_some();
+        let hidden = matches!(own, Shown::Deleted | Shown::Withheld);
         let before = projection.map_or_else(Residue::default, |projection| projection.standing);
         let standing = Residue {
-            rowed: layered.then(|| hidden.unwrap_or(Rowed::Shown)),
+            rowed: layer.map(|whose| match own {
+                Shown::Deleted => Rowed::Deleted(whose),
+                Shown::Withheld => Rowed::Withheld,
+                _ => Rowed::Shown(whose),
+            }),
             ..before
         };
         let (landed, kept) = self.room_landed_copy(
@@ -254,16 +255,16 @@ impl Txn<'_> {
         )?;
         let inserted = landed.is_none() && image.is_some();
         let base = match (&landed, image, hidden) {
-            (_, _, Some(_)) => Base::Hidden,
+            (_, _, true) => Base::Hidden,
             (Some(landed), ..) => Base::Landed(landed.clone()),
-            (None, Some(image), None) => {
+            (None, Some(image), false) => {
                 Base::Inserted(imaged(image, held.as_ref().map_or(0.0, |(_, at)| *at)))
             }
             // docs/spec/sync/peers.yaml, Placed
-            (None, None, None) if held.is_none() && before.rowed.is_none() => {
+            (None, None, false) if held.is_none() && before.rowed.is_none() => {
                 return Ok(Lodged::Unlanded);
             }
-            (None, None, None) => Base::Absent,
+            (None, None, false) => Base::Absent,
         };
         let rendered = match base {
             Base::Landed((mut fields, created)) | Base::Inserted((mut fields, created)) => {
@@ -440,7 +441,7 @@ impl Txn<'_> {
     /// docs/spec/sync/peers.yaml, Scope, Released
     pub(super) fn room_stands(&self, table: &str, row: &str) -> Result<bool, StorageError> {
         self.room_filed(table, row, &|id| {
-            Ok(self.origin_room(table, id)?.0.stands() || self.room_kept(table, id)?)
+            Ok(self.origin_standing(table, id)?.stands() || self.room_kept(table, id)?)
         })
     }
 

@@ -32,10 +32,12 @@ pub(crate) enum OriginKind {
     PushSeals = 27,
     /// docs/spec/storage/outbox.md, Crossed
     PushLaid = 28,
+    /// docs/spec/sync/peers.yaml, Waited
+    PushShown = 29,
 }
 
 impl OriginKind {
-    pub(crate) const ALL: [Self; 16] = [
+    pub(crate) const ALL: [Self; 17] = [
         Self::PushEnvelope,
         Self::CandidatePolicy,
         Self::RemoteProjection,
@@ -52,6 +54,7 @@ impl OriginKind {
         Self::PushRooms,
         Self::PushSeals,
         Self::PushLaid,
+        Self::PushShown,
     ];
 
     /// docs/spec/storage/layout.md, `OriginLog`
@@ -68,6 +71,7 @@ impl OriginKind {
                 | Self::PushAllocated
                 | Self::PushSeals
                 | Self::PushLaid
+                | Self::PushShown
         )
     }
 
@@ -99,6 +103,7 @@ impl OriginKind {
             26 => Ok(Self::PushRooms),
             27 => Ok(Self::PushSeals),
             28 => Ok(Self::PushLaid),
+            29 => Ok(Self::PushShown),
             _ => Err(StorageError::corrupt(
                 "an origin record",
                 format!("unknown kind {value}"),
@@ -269,6 +274,7 @@ fn origin_structural_encoding(kind: OriginKind) -> &'static str {
         OriginKind::QueuedRuntimes => "queued-runtimes-record",
         OriginKind::PushAuthor => "push-author-record",
         OriginKind::PushReads => "push-reads-record",
+        OriginKind::PushShown => "push-shown-record",
         OriginKind::PushFrames => "push-frames-record",
         OriginKind::PushWritten => "push-written-record",
         OriginKind::PushSealed => "push-sealed-record",

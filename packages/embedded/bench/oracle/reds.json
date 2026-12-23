@@ -9723,20 +9723,6 @@
   },
   {
     "side": "scale",
-    "harness": "core waited writer",
-    "gate": "W1: a member away moves a page after a co-member's page, the order its run reads the co-member's move made away and shown by its frame, and returns alone: it does not push that move before its reconnect's answers land (sync/peers.yaml, Waited, Released)",
-    "owner": "watch-state (T-01a29e86-07e3-7309-86c0-7bb238ef65b7)",
-    "cause": "Alice's offline pages:move of the second page after the first reads the first page's order from Bob's offline move, placed by his frame. At her reconnect her core sends the push in the same batch as its ModifyQuerySet, before any answer of that socket lands and with no by-id read of the first page among the queries it asks; Bob is away, so his record is neither admitted nor refused (sync/peers.yaml, Waited). The deployment commits her move against the first page where it stood (second's order a2 -> a1a1) while her reconnect's answers are still held (bench-core scale spaced waited)"
-  },
-  {
-    "side": "scale",
-    "harness": "core unseen writer",
-    "gate": "W2: a member away whose run finds a row a co-member deleted gone, or writes one the co-member wrote with no read of it, and who returns alone does not push that write before its reconnect's answers land (sync/peers.yaml, Waited)",
-    "owner": "watch-state (T-01a29e86-07e3-7309-86c0-7bb238ef65b7)",
-    "cause": "No push waits: Alice's vaults:noted, whose get finds the memo Bob deleted away gone, and her vaults:given, which patches a memo he padded away with no read of it, each leave at her reconnect before any answer of that socket lands (sync/peers.yaml, Waited; bench-core scale spaced unseen)"
-  },
-  {
-    "side": "scale",
     "harness": "core moved rows",
     "gate": "a memo labelled in a vault as it left, labelled again elsewhere and returned, shows the later label to a member offline",
     "owner": "moved-rows (T-01a2a249-f6f1-77e2-97cf-e1a0c3486c48)",

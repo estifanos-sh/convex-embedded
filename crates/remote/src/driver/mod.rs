@@ -645,6 +645,19 @@ impl RemoteDriver {
         }
     }
 
+    /// docs/spec/sync/peers.yaml, Waited
+    pub fn waited(&mut self, turn: Turn<'_>) -> bool {
+        let Turn { now, names } = turn;
+        let released = self
+            .pushes
+            .released(&self.session, &self.rows)
+            .unwrap_or(true);
+        if released {
+            self.event(names, now, Event::Listed);
+        }
+        released
+    }
+
     /// docs/spec/sync/peers.yaml, Ranked
     pub fn followed(&mut self, turn: Turn<'_>, followed: Vec<String>) {
         let Turn { now, names } = turn;
@@ -2525,7 +2538,10 @@ impl RemoteDriver {
         dispatch: bool,
     ) -> RemoteResult<()> {
         let mismatched = self.mismatched();
-        if dispatch {
+        let released = !mismatched
+            && !self.authenticating()
+            && self.pushes.released(&self.session, &self.rows)?;
+        if dispatch || released {
             self.settle_and_dispatch(names, tick)?;
         }
         self.unreachable();
@@ -2541,7 +2557,7 @@ impl RemoteDriver {
                 &mut self.rows.seats,
             )?;
             if self.pushes.keys.keyed() && !self.replay.fenced() {
-                self.pushes.dispatch(&mut self.session, tick)?;
+                self.pushes.dispatch(&mut self.session, &self.rows, tick)?;
             }
             if self.fields_turn(names)? {
                 self.settle_and_dispatch(names, tick)?;
@@ -2601,7 +2617,7 @@ impl RemoteDriver {
             if !matches!(self.identity, Identity::Unaccepted { .. }) {
                 self.settle(names, tick)?;
                 if !self.replay.fenced() {
-                    self.pushes.dispatch(&mut self.session, tick)?;
+                    self.pushes.dispatch(&mut self.session, &self.rows, tick)?;
                     if self.uploads.owed() && !self.session.refused() {
                         self.uploads.drain(&mut self.session, tick)?;
                     }
@@ -2617,7 +2633,7 @@ impl RemoteDriver {
 
     fn keyed(&mut self, tick: &mut RemoteTick) -> RemoteResult<()> {
         if self.pushes.keys.keyed() && !self.replay.fenced() {
-            self.pushes.dispatch(&mut self.session, tick)?;
+            self.pushes.dispatch(&mut self.session, &self.rows, tick)?;
         }
         if let Some(through) = self
             .session
@@ -2886,7 +2902,7 @@ impl RemoteDriver {
         }
         self.pushes.alone(&mut self.session)?;
         if !self.replay.fenced() {
-            self.pushes.dispatch(&mut self.session, tick)?;
+            self.pushes.dispatch(&mut self.session, &self.rows, tick)?;
         }
         self.unlogged.turn(&mut self.session, tick)?;
         let reached = self.rows.reaches(&self.session);

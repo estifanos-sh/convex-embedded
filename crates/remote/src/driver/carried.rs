@@ -196,6 +196,7 @@ impl Carries {
                 QueuedPush {
                     push: record.push.clone(),
                     reads: Vec::new(),
+                    shown: Vec::new(),
                     unfolded: Vec::new(),
                     frames: record.frames.clone(),
                     sealed: Vec::new(),

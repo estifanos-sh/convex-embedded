@@ -134,6 +134,12 @@ impl Rooms<'_> {
         })
     }
 
+    /// docs/spec/sync/peers.yaml, Waited
+    pub fn foreign(&self, table: &str, id: &str) -> Result<bool, StorageError> {
+        self.store
+            .read(|txn| Ok(txn.origin_standing(table, id)?.foreign()))
+    }
+
     /// docs/spec/sync/peers.yaml, Scope, Released
     pub fn stands(&self, table: &str, row: &str) -> Result<bool, StorageError> {
         self.store.read(|txn| txn.room_stands(table, row))

@@ -15,6 +15,13 @@ pub trait Covers {
     fn covers(&self, page: &str) -> bool;
 }
 
+/// docs/spec/sync/peers.yaml, Waited
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Whose {
+    Own,
+    Foreign,
+}
+
 /// docs/spec/sync/peers.yaml, Released
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Switched {
@@ -97,6 +104,8 @@ pub struct Render {
     pub table: String,
     pub row: String,
     pub id: String,
+    /// docs/spec/sync/peers.yaml, Waited
+    pub whose: Whose,
     pub cells: Vec<(String, Shown)>,
 }
 
@@ -210,9 +219,18 @@ impl Room {
         self.moved.clear();
     }
 
-    /// docs/spec/sync/peers.yaml, Released
+    /// docs/spec/sync/peers.yaml, Released, Waited
     pub fn own(&mut self, cell: &CellKey, key: (Author, u32, u32)) {
-        if self.render(cell).standing == Some(key) {
+        let Some(held) = self.cells.get(cell) else {
+            return;
+        };
+        let (standing, walked) = held.standing(&|_| true);
+        count(WALKED, walked);
+        let stands = standing.filter(|rank| (rank.author, rank.turn, rank.op) == key);
+        if stands.is_some_and(|rank| {
+            held.under(rank)
+                .is_none_or(|under| under.author.account == self.me.account)
+        }) {
             self.moved.remove(cell);
         }
     }
@@ -436,7 +454,7 @@ impl Order<'_, '_> {
                 Switched::Unmarked
             };
             let shown = switched(&table, &state.id, at)?;
-            let cells = self.showing((&table, &row), shown, walked);
+            let (cells, whose) = self.showing((&table, &row), shown, walked);
             if !projected(&cells, state.image.as_ref(), &|value| {
                 ours(&table, &state.id, value)
             })? {
@@ -447,6 +465,7 @@ impl Order<'_, '_> {
                 table,
                 row,
                 id: state.id,
+                whose,
                 cells,
             };
             seen(&render);
@@ -456,13 +475,13 @@ impl Order<'_, '_> {
         Ok(renders)
     }
 
-    /// docs/spec/sync/peers.yaml, Released, Departed
+    /// docs/spec/sync/peers.yaml, Released, Departed, Waited
     pub fn showing(
         &mut self,
         (table, row): (&str, &str),
         switched: bool,
         walked: &mut u64,
-    ) -> Vec<(String, Shown)> {
+    ) -> (Vec<(String, Shown)>, Whose) {
         let (presence, epoch) = self.stands(table, row);
         if !matches!(presence, Presence::Here(_)) {
             let shown = if switched {
@@ -470,10 +489,12 @@ impl Order<'_, '_> {
             } else {
                 Shown::Withheld
             };
-            return vec![(String::new(), shown)];
+            return (vec![(String::new(), shown)], Whose::Own);
         }
         let me = self.room.me();
         let mut shown = Vec::new();
+        let mut deleted = None;
+        let mut foreign = false;
         for (field, cell, own) in self.named_cells(table, row, epoch) {
             if own {
                 let at = self.field_shown(&cell, switched, walked);
@@ -496,17 +517,29 @@ impl Order<'_, '_> {
                 Some((author, turn, op)) => {
                     let moved = self.room.motion(author, turn, op) != Motion::Stay;
                     let value = self.room.value(author, turn, op).cloned();
-                    match (field.is_empty(), moved, value) {
+                    let at = match (field.is_empty(), moved, value) {
                         (true, true, _) => Shown::Landed,
                         (true, false, Some(image)) => Shown::Value(Some(image)),
                         (true, false, None) => Shown::Deleted,
                         (false, _, value) => Shown::Value(value),
+                    };
+                    let theirs = author.account != me.account;
+                    match at {
+                        Shown::Landed => {}
+                        Shown::Deleted => deleted = Some(theirs),
+                        _ => foreign |= theirs,
                     }
+                    at
                 }
             };
             shown.push((field, at));
         }
-        shown
+        let whose = if deleted.unwrap_or(foreign) {
+            Whose::Foreign
+        } else {
+            Whose::Own
+        };
+        (shown, whose)
     }
 
     /// docs/spec/sync/peers.yaml, Released, Ranked; docs/spec/fields/conflicts.yaml, Siblings

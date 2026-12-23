@@ -652,6 +652,7 @@ impl Txn<'_> {
         self.origin_delete(OriginKind::PushEnvelope, op_id.as_bytes())?;
         self.origin_delete_held(OriginKind::PushAuthor, op_id.as_bytes())?;
         self.origin_delete_held(OriginKind::PushReads, op_id.as_bytes())?;
+        self.origin_delete_held(OriginKind::PushShown, op_id.as_bytes())?;
         self.push_frames_settle(op_id)?;
         self.origin_delete_held(OriginKind::PushWritten, op_id.as_bytes())?;
         self.origin_delete_held(OriginKind::PushSealed, op_id.as_bytes())?;

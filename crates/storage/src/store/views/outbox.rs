@@ -483,6 +483,7 @@ impl Outbox<'_> {
                         handed: None,
                         declared: Vec::new(),
                         reads: Vec::new(),
+                        shown: Vec::new(),
                         written,
                         sealed,
                         seals: call.seals,

@@ -6,7 +6,7 @@ use super::names::Kind;
 use super::record::{Record, Values};
 use super::table::Table;
 use crate::error::StorageError;
-use crate::types::{OriginKind, OriginRecord};
+use crate::types::{OriginKind, OriginRecord, Residue};
 
 fn record_decode(
     identity_key: String,
@@ -261,6 +261,23 @@ impl Keys<'_> {
         let key = self.origin_key(generation, identity, kind, record_key)?;
         self.decoded(key, |bytes| {
             record_decode(identity.to_owned(), kind, record_key.to_vec(), bytes)
+        })
+    }
+
+    /// docs/spec/sync/peers.yaml, Released
+    pub(crate) fn origin_standing(
+        &mut self,
+        identity: &str,
+        record_key: &[u8],
+    ) -> Result<Option<Residue>, StorageError> {
+        #[cfg(feature = "counters")]
+        crate::Walked::read();
+        let kind = OriginKind::RemoteProjection as i64;
+        let key = self.origin_key(self.generation, identity, kind, record_key)?;
+        self.decoded(key, |record| {
+            let mut values = Values::new(record);
+            values.int()?;
+            Residue::leading(values.bytes()?)
         })
     }
 

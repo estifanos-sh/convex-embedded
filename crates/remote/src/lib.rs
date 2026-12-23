@@ -55,6 +55,25 @@ pub static HOLDERS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64:
 #[cfg(feature = "counters")]
 pub static STANDINGS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
+/// docs/spec/sync/peers.yaml, Waited
+#[cfg(feature = "counters")]
+struct Projected(u64);
+
+#[cfg(feature = "counters")]
+impl Projected {
+    fn open() -> Self {
+        Self(storage::PROJECTED.load(std::sync::atomic::Ordering::Relaxed))
+    }
+}
+
+#[cfg(feature = "counters")]
+impl Drop for Projected {
+    fn drop(&mut self) {
+        let read = storage::PROJECTED.load(std::sync::atomic::Ordering::Relaxed) - self.0;
+        STANDINGS.fetch_add(read, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
 /// docs/spec/sync/link.yaml, Counted; docs/spec/storage/ids.md, Behind
 #[cfg(feature = "counters")]
 pub static PLACES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);

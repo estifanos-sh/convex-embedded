@@ -3,6 +3,7 @@
 use super::{OriginKind, RowHead};
 use crate::error::StorageError;
 use crate::keyspace::record::{Record, Values};
+use crate::room::Whose;
 
 /// docs/spec/sync/auth/partitions.yaml, Principal
 #[derive(Debug, Clone, PartialEq)]
@@ -37,8 +38,8 @@ impl IdentityState {
 /// docs/spec/sync/peers.yaml, Released
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Rowed {
-    Shown,
-    Deleted,
+    Shown(Whose),
+    Deleted(Whose),
     Withheld,
 }
 
@@ -54,29 +55,52 @@ impl Residue {
         self.rowed.is_some() || self.switched
     }
 
+    /// docs/spec/sync/peers.yaml, Waited
+    pub(crate) const fn foreign(self) -> bool {
+        !self.switched
+            && matches!(
+                self.rowed,
+                Some(Rowed::Shown(Whose::Foreign) | Rowed::Deleted(Whose::Foreign))
+            )
+    }
+
     const fn byte(self) -> i64 {
         let rowed = match self.rowed {
             None => 0,
-            Some(Rowed::Shown) => 1,
-            Some(Rowed::Deleted) => 2,
-            Some(Rowed::Withheld) => 3,
+            Some(Rowed::Shown(Whose::Own)) => 1,
+            Some(Rowed::Shown(Whose::Foreign)) => 2,
+            Some(Rowed::Deleted(Whose::Own)) => 3,
+            Some(Rowed::Deleted(Whose::Foreign)) => 4,
+            Some(Rowed::Withheld) => 5,
         };
-        rowed | if self.switched { 4 } else { 0 }
+        rowed | if self.switched { 8 } else { 0 }
+    }
+
+    /// docs/spec/storage/layout.md, `OriginPayloads`
+    pub(crate) fn leading(projection: &[u8]) -> Result<Self, StorageError> {
+        let mut values = Values::new(projection);
+        let standing = Self::decode(values.int()?)?;
+        #[cfg(feature = "counters")]
+        crate::PROJECTED.fetch_add(
+            (projection.len() - values.remaining()) as u64,
+            std::sync::atomic::Ordering::Relaxed,
+        );
+        Ok(standing)
     }
 
     fn decode(byte: i64) -> Result<Self, StorageError> {
-        let rowed = match byte & 3 {
+        let rowed = match byte & !8 {
             0 => None,
-            1 => Some(Rowed::Shown),
-            2 => Some(Rowed::Deleted),
-            _ => Some(Rowed::Withheld),
+            1 => Some(Rowed::Shown(Whose::Own)),
+            2 => Some(Rowed::Shown(Whose::Foreign)),
+            3 => Some(Rowed::Deleted(Whose::Own)),
+            4 => Some(Rowed::Deleted(Whose::Foreign)),
+            5 => Some(Rowed::Withheld),
+            _ => return Err(unframed()),
         };
-        if byte & !7 != 0 {
-            return Err(unframed());
-        }
         Ok(Self {
             rowed,
-            switched: byte & 4 != 0,
+            switched: byte & 8 != 0,
         })
     }
 }
@@ -99,6 +123,15 @@ fn units_read(values: &mut Values<'_>) -> Result<Units, StorageError> {
         units.push((values.text()?, values.bytes()?.to_vec()));
     }
     Ok(units)
+}
+
+fn pushed_rows(values: &mut Values<'_>) -> Result<Vec<(String, String)>, StorageError> {
+    let count = values.count()?;
+    let mut rows = Vec::with_capacity(count.min(values.remaining()));
+    for _ in 0..count {
+        rows.push((values.text()?, values.text()?));
+    }
+    Ok(rows)
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -124,6 +157,8 @@ pub(crate) enum Origin {
     QueuedRuntimes(Vec<crate::push::Runtime>),
     PushAuthor(String),
     PushReads(Vec<(String, String)>),
+    /// docs/spec/sync/peers.yaml, Waited
+    PushShown(Vec<(String, String)>),
     PushFrames(Vec<crate::room::Pushed>),
     /// docs/spec/sync/peers.yaml, Ranked
     PushRooms(Vec<String>),
@@ -150,6 +185,7 @@ impl Origin {
             Self::QueuedRuntimes(_) => OriginKind::QueuedRuntimes,
             Self::PushAuthor(_) => OriginKind::PushAuthor,
             Self::PushReads(_) => OriginKind::PushReads,
+            Self::PushShown(_) => OriginKind::PushShown,
             Self::PushFrames(_) => OriginKind::PushFrames,
             Self::PushRooms(_) => OriginKind::PushRooms,
             Self::PushWritten(_) => OriginKind::PushWritten,
@@ -224,7 +260,7 @@ impl Origin {
             Self::PushRooms(rooms) => rooms
                 .iter()
                 .fold(record.count(rooms.len()), |record, room| record.text(room)),
-            Self::PushReads(rows) => rows
+            Self::PushReads(rows) | Self::PushShown(rows) => rows
                 .iter()
                 .fold(record.count(rows.len()), |record, (table, id)| {
                     record.text(table).text(id)
@@ -402,14 +438,8 @@ impl Origin {
                 }
                 Self::PushRooms(rooms)
             }
-            OriginKind::PushReads => {
-                let count = values.count()?;
-                let mut rows = Vec::with_capacity(count.min(values.remaining()));
-                for _ in 0..count {
-                    rows.push((values.text()?, values.text()?));
-                }
-                Self::PushReads(rows)
-            }
+            OriginKind::PushReads => Self::PushReads(pushed_rows(&mut values)?),
+            OriginKind::PushShown => Self::PushShown(pushed_rows(&mut values)?),
             OriginKind::PushFrames => Self::PushFrames(pushed_frames(&mut values)?),
         };
         values.end()?;

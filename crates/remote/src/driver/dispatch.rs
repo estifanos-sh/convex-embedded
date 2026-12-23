@@ -13,6 +13,7 @@ use super::{
     held::Taken,
     ops::Waiter,
     outcome::{Effect, Entry, Event, Refusal, State, Wire},
+    rows::RowsLane,
     session::{Session, function_result_error},
     settle::Settlement,
 };
@@ -168,12 +169,98 @@ pub(crate) enum Keys {
     Keyless { field: String, counter: i64 },
     /// docs/spec/sync/remote.yaml, Keyless
     Keyed,
+    /// docs/spec/sync/peers.yaml, Waited
+    Unanswered(Unanswered),
+}
+
+/// docs/spec/sync/peers.yaml, Waited
+#[derive(PartialEq, Eq)]
+struct Shown {
+    table: String,
+    id: String,
+    pages: Vec<String>,
+    asleep: Vec<String>,
+}
+
+impl Shown {
+    fn owed(&mut self, rows: &RowsLane) -> bool {
+        for _ in 0..2 {
+            while let Some(page) = self.pages.pop() {
+                if rows.owes(&page) {
+                    self.pages.push(page);
+                    return true;
+                }
+                if rows.unanswered(&page) {
+                    self.asleep.push(page);
+                }
+            }
+            std::mem::swap(&mut self.pages, &mut self.asleep);
+        }
+        false
+    }
+}
+
+/// docs/spec/sync/peers.yaml, Waited
+#[derive(Default, PartialEq, Eq)]
+pub(crate) struct Unanswered {
+    ahead: Vec<Shown>,
+    /// docs/spec/sync/peers.yaml, Waited
+    passed: Vec<Shown>,
+}
+
+impl Unanswered {
+    fn read(store: &storage::Step<'_>, shown: Vec<(String, String)>) -> RemoteResult<Self> {
+        let mut ahead = Vec::with_capacity(shown.len());
+        for (table, id) in shown {
+            let pages = store.fields().disclosers(&table, &id)?;
+            #[cfg(feature = "counters")]
+            crate::HOLDERS.fetch_add(pages.len() as u64, std::sync::atomic::Ordering::Relaxed);
+            ahead.push(Shown {
+                table,
+                id,
+                pages,
+                asleep: Vec::new(),
+            });
+        }
+        Ok(Self {
+            ahead,
+            passed: Vec::new(),
+        })
+    }
+
+    fn stands(&mut self, store: &storage::Step<'_>, rows: &RowsLane) -> RemoteResult<bool> {
+        #[cfg(feature = "counters")]
+        let _projected = crate::Projected::open();
+        let mut passed = Vec::new();
+        for _ in 0..2 {
+            while let Some(mut row) = self.ahead.pop() {
+                if row.owed(rows) && store.rooms().foreign(&row.table, &row.id)? {
+                    self.ahead.push(row);
+                    self.passed.append(&mut passed);
+                    return Ok(true);
+                }
+                if !row.pages.is_empty() {
+                    passed.push(row);
+                }
+            }
+            std::mem::swap(&mut self.ahead, &mut self.passed);
+        }
+        self.passed = passed;
+        Ok(false)
+    }
 }
 
 impl Keys {
     /// docs/spec/sync/remote.yaml, Keyless
     pub(crate) fn keyable(&mut self) {
         if matches!(self, Self::Keyless { .. }) {
+            *self = Self::Free;
+        }
+    }
+
+    /// docs/spec/sync/remote.yaml, Keyless; docs/spec/sync/peers.yaml, Waited
+    fn settled(&mut self) {
+        if matches!(self, Self::Keyless { .. } | Self::Unanswered(_)) {
             *self = Self::Free;
         }
     }
@@ -360,8 +447,8 @@ const UNKEYED: &str =
 enum Next {
     /// docs/spec/sync/remote.yaml, Batched
     Hold,
-    /// docs/spec/sync/remote.yaml, Keyless
-    Keyless { field: String, counter: i64 },
+    /// docs/spec/sync/remote.yaml, Keyless; docs/spec/sync/peers.yaml, Waited
+    Wait(Keys),
     /// docs/spec/sync/reclaim.yaml, Sealed
     Drained,
     /// docs/spec/fields/log.yaml, Prepared; docs/spec/sync/push.yaml, Batch; docs/spec/mutations/admission.yaml, Asked
@@ -1314,7 +1401,7 @@ impl PushLane {
                             Ok(store.fields().reclock(wire, clock)?)
                         })?;
                         self.answered = self.answered.wrapping_add(1);
-                        self.keys.keyable();
+                        self.keys.settled();
                         #[cfg(feature = "counters")]
                         crate::keyless(false);
                         continue;
@@ -1378,7 +1465,7 @@ impl PushLane {
                     verdicts.map_or_default(|verdicts| (verdicts.settled, verdicts.decided));
                 let (answered, unkeyed) = written?;
                 self.answered = self.answered.wrapping_add(1);
-                self.keys.keyable();
+                self.keys.settled();
                 #[cfg(feature = "counters")]
                 crate::keyless(false);
                 if let Some(held) = self.held.as_mut() {
@@ -1734,6 +1821,7 @@ impl PushLane {
     pub(crate) fn dispatch(
         &mut self,
         session: &mut Session,
+        rows: &RowsLane,
         tick: &mut RemoteTick,
     ) -> RemoteResult<()> {
         #[cfg(feature = "counters")]
@@ -1743,6 +1831,7 @@ impl PushLane {
             || session.refused()
             || self.waits().is_some()
             || matches!(self.keys, Keys::Keyless { .. })
+            || self.awaits(session, rows)?
         {
             return Ok(());
         }
@@ -1811,15 +1900,15 @@ impl PushLane {
             Self::next(
                 store,
                 (writer, batch, held),
-                (&session.config.runtime, &session.borne),
+                (&session.config.runtime, &session.borne, rows),
                 frame,
                 &failed,
                 limit,
             )
         })? {
             Next::Hold => return Ok(()),
-            Next::Keyless { field, counter } => {
-                self.keys = Keys::Keyless { field, counter };
+            Next::Wait(keys) => {
+                self.keys = keys;
                 return Ok(());
             }
             Next::Drained if !sealing.is_empty() => (Vec::new(), None, None),
@@ -1889,6 +1978,25 @@ impl PushLane {
         call.asks = carry.map_or_default(super::asks::Request::Handed);
         self.call = Some(call);
         Ok(())
+    }
+
+    /// docs/spec/sync/peers.yaml, Waited
+    fn awaits(&mut self, session: &Session, rows: &RowsLane) -> RemoteResult<bool> {
+        let Keys::Unanswered(waited) = &mut self.keys else {
+            return Ok(false);
+        };
+        let stands = session
+            .store
+            .step(Partition, |store| waited.stands(store, rows))?;
+        if !stands {
+            self.keys = Keys::Free;
+        }
+        Ok(stands)
+    }
+
+    /// docs/spec/sync/peers.yaml, Waited
+    pub(crate) fn released(&mut self, session: &Session, rows: &RowsLane) -> RemoteResult<bool> {
+        Ok(matches!(self.keys, Keys::Unanswered(_)) && !self.awaits(session, rows)?)
     }
 
     /// docs/spec/sync/remote.yaml, Batched
@@ -1964,7 +2072,7 @@ impl PushLane {
     fn next(
         store: &storage::Step<'_>,
         (writer, batch, held): (Writer, Writer, &mut Held),
-        (runtime, borne): (&RuntimeWireIdentity, &super::keyrings::Borne),
+        (runtime, borne, rows): (&RuntimeWireIdentity, &super::keyrings::Borne, &RowsLane),
         frame: usize,
         failed: &Resent,
         limit: Limit,
@@ -1991,8 +2099,8 @@ impl PushLane {
         let mut record = None;
         let mut minting = Mints::default();
         let mut queued = Some(front);
-        let mut keyless = None;
-        while let Some(item) = queued.take() {
+        let mut waits = None;
+        while let Some(mut item) = queued.take() {
             if fields.landing(&item.push)? {
                 break;
             }
@@ -2005,6 +2113,7 @@ impl PushLane {
             }
             #[cfg(feature = "counters")]
             let bound = storage::Phase::enter("dispatch: envelope bound");
+            let shown = std::mem::take(&mut item.shown);
             let mut envelope = PushEnvelope::decode(&fields, item)?;
             if envelope.runtime.contract_id != runtime.contract_id {
                 return Err(RemoteError::foreign(format!(
@@ -2038,15 +2147,22 @@ impl PushLane {
             let Some(went) = failed.state(&envelope).step(event).0.entry() else {
                 break;
             };
+            if went != Entry::Asked && !shown.is_empty() {
+                let mut waited = Unanswered::read(store, shown)?;
+                if waited.stands(store, rows)? {
+                    waits = Some(Keys::Unanswered(waited));
+                    break;
+                }
+            }
             // docs/spec/sync/keys.yaml, Borne
             if matches!(went, Entry::Pushed | Entry::Prepared) {
                 envelope.roots = borne.carried(&envelope.inserts);
             }
             let mut unkeyed = false;
             if went != Entry::Asked {
-                if let Some(unkeyed) = Mints::keys(&mut ids, held, &envelope)? {
+                if let Some((field, counter)) = Mints::keys(&mut ids, held, &envelope)? {
                     Mints::behind(store, held)?;
-                    keyless = Some(unkeyed);
+                    waits = Some(Keys::Keyless { field, counter });
                     break;
                 }
                 unkeyed = Mints::unkeyed(store, &mut envelope)?;
@@ -2103,13 +2219,8 @@ impl PushLane {
         }
         if asked.is_empty() && record.is_none() {
             #[cfg(feature = "counters")]
-            crate::keyless(keyless.is_some());
-            return Ok(
-                keyless.map_or(Next::Hold, |(field, counter)| Next::Keyless {
-                    field,
-                    counter,
-                }),
-            );
+            crate::keyless(matches!(waits, Some(Keys::Keyless { .. })));
+            return Ok(waits.map_or(Next::Hold, Next::Wait));
         }
         let held = if minting.entries.is_empty() {
             // docs/spec/fields/log.yaml, Prepared

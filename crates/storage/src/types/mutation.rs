@@ -5,6 +5,8 @@ pub struct QueuedPush {
     pub push: super::push::Push,
     /// docs/spec/fields/log.yaml, Reads
     pub reads: Vec<(String, String)>,
+    /// docs/spec/sync/peers.yaml, Waited
+    pub shown: Vec<(String, String)>,
     /// docs/spec/fields/log.yaml, Prepared
     pub unfolded: Vec<(String, String, String)>,
     /// docs/spec/sync/peers.yaml, Ranked
@@ -121,6 +123,8 @@ pub struct CommitPush {
     pub(crate) declared: Vec<(String, String)>,
     /// docs/spec/fields/log.yaml, Reads
     pub(crate) reads: Vec<(String, String)>,
+    /// docs/spec/sync/peers.yaml, Waited
+    pub(crate) shown: Vec<(String, String)>,
     pub(crate) written: Writes,
     /// docs/spec/fields/sealed.yaml, Image
     pub(crate) sealed: Vec<SealedImage>,

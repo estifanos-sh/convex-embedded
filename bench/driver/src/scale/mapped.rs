@@ -336,6 +336,7 @@ fn listing(before: Before, n: usize, clock: i64) -> storage::RemotePageWrite {
 fn frames(store: &storage::EmbeddedStore, n: usize) -> Result<(), String> {
     let renders = (0..n)
         .map(|at| storage::room::Render {
+            whose: storage::room::Whose::Foreign,
             table: TABLE.to_owned(),
             row: minted(TABLE, at),
             id: minted(TABLE, at),

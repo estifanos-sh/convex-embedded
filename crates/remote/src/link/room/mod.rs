@@ -540,7 +540,7 @@ impl Stream {
                     .rows(again)
                     .into_iter()
                     .map(|(table, row)| {
-                        let cells =
+                        let (cells, _) =
                             order.showing((&table, &row), switched(&table, &row), &mut walked);
                         (table, row, cells)
                     })
@@ -684,7 +684,7 @@ impl Stream {
         Ok(self
             .lend(|stream, order| {
                 let mut walked = 0;
-                let shown = order.showing((table, row), switched, &mut walked);
+                let (shown, _) = order.showing((table, row), switched, &mut walked);
                 stream.counts.rendered += walked;
                 shown
             })?

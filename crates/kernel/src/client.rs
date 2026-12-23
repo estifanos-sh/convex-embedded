@@ -265,11 +265,13 @@ impl Client {
         watches.paired(moved.paired.iter().map(String::as_str), outbox);
         watches.placed(&moved.rows, outbox, broken);
         self.driver.unprint(watches.turn(now), &moved.unprinted);
+        let released = self.driver.waited(watches.turn(now));
         let asked = watches.asks();
         if moved.placed.is_empty()
             && moved.left.is_empty()
             && moved.followed.is_empty()
             && asked.is_empty()
+            && !released
         {
             return;
         }

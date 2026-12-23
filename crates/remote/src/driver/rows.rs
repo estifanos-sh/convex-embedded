@@ -1665,14 +1665,25 @@ impl RowsLane {
     }
 
     /// docs/spec/sync/peers.yaml, Released
+    fn switch(&self, key: &str) -> Option<Switch> {
+        let page = self.pages.get(Self::page_id(key)?)?;
+        Some(page.switch)
+    }
+
+    /// docs/spec/sync/peers.yaml, Released
     pub(crate) fn covers(&self, key: &str) -> bool {
-        Self::page_id(key).is_some_and(|page_id| {
-            !self.dormant.contains(page_id)
-                && self
-                    .pages
-                    .get(page_id)
-                    .is_some_and(|page| page.switch == Switch::Landed)
-        })
+        self.switch(key) == Some(Switch::Landed) && !self.dormant(key)
+    }
+
+    /// docs/spec/sync/peers.yaml, Waited
+    pub(crate) fn unanswered(&self, key: &str) -> bool {
+        self.switch(key)
+            .is_some_and(|switch| switch != Switch::Landed)
+    }
+
+    /// docs/spec/sync/peers.yaml, Waited
+    pub(crate) fn owes(&self, key: &str) -> bool {
+        self.unanswered(key) && !self.dormant(key)
     }
 
     /// docs/spec/queries/watches.yaml, Upgraded

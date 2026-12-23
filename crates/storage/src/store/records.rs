@@ -519,6 +519,20 @@ fn landed() -> Vec<u8> {
     .encode()
 }
 
+fn read() -> (String, String) {
+    ("notes".to_owned(), "notes:1".to_owned())
+}
+
+fn sealed() -> crate::types::SealedImage {
+    crate::types::SealedImage {
+        table: "notes".to_owned(),
+        row: "notes:1".to_owned(),
+        field: "secret".to_owned(),
+        reads: vec![[3; 32]],
+        envelope: vec![1, 2, 3],
+    }
+}
+
 fn origin(kind: OriginKind) -> Vec<Origin> {
     match kind {
         OriginKind::PushEnvelope => vec![Origin::PushEnvelope(queued())],
@@ -544,7 +558,7 @@ fn origin(kind: OriginKind) -> Vec<Origin> {
                 row: None,
                 applied: None,
                 standing: crate::types::Residue {
-                    rowed: Some(crate::types::Rowed::Shown),
+                    rowed: Some(crate::types::Rowed::Shown(crate::room::Whose::Foreign)),
                     switched: false,
                 },
                 units: vec![("title".to_owned(), vec![3])],
@@ -602,18 +616,13 @@ fn origin(kind: OriginKind) -> Vec<Origin> {
         ],
         OriginKind::PushSealed => vec![
             Origin::PushSealed(Vec::new()),
-            Origin::PushSealed(vec![crate::types::SealedImage {
-                table: "notes".to_owned(),
-                row: "notes:1".to_owned(),
-                field: "secret".to_owned(),
-                reads: vec![[3; 32]],
-                envelope: vec![1, 2, 3],
-            }]),
+            Origin::PushSealed(vec![sealed()]),
         ],
         OriginKind::PushReads => vec![
             Origin::PushReads(Vec::new()),
-            Origin::PushReads(vec![("notes".to_owned(), "notes:1".to_owned())]),
+            Origin::PushReads(vec![read()]),
         ],
+        OriginKind::PushShown => vec![Origin::PushShown(vec![read()])],
         OriginKind::QueuedRuntimes => vec![Origin::QueuedRuntimes(vec![crate::push::Runtime {
             schema_hash: "schema".to_owned(),
             module_graph_hash: "graph".to_owned(),

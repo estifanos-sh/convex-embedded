@@ -341,7 +341,15 @@ impl Txn<'_> {
         table: &str,
         local_id: &str,
     ) -> Result<Residue, StorageError> {
-        Ok(self.origin_room(table, local_id)?.0)
+        if !self.rooms_rowed()? {
+            return Ok(Residue::default());
+        }
+        let identity = self.identity_key.read();
+        let key = origin_key(&[table.as_bytes(), local_id.as_bytes()]);
+        let standing = self
+            .driver
+            .keys(&mut |keys| keys.origin_standing(&identity, &key))?;
+        Ok(standing.unwrap_or_default())
     }
 
     /// docs/spec/sync/peers.yaml, Released, Ranked
@@ -1021,6 +1029,11 @@ fn encodes(value: &Value, bytes: &[u8], scratch: &mut Vec<u8>) -> bool {
 }
 
 fn projected(record: &OriginRecord) -> Result<Option<Projection>, StorageError> {
+    #[cfg(feature = "counters")]
+    crate::PROJECTED.fetch_add(
+        record.payload.len() as u64,
+        std::sync::atomic::Ordering::Relaxed,
+    );
     let Origin::RemoteProjection {
         head,
         row,

@@ -652,6 +652,7 @@ impl Txn<'_> {
         Ok(Some(crate::types::QueuedPush {
             push,
             reads: records.reads,
+            shown: records.shown,
             unfolded,
             frames: records.frames,
             sealed: records.sealed,

@@ -48,6 +48,7 @@ impl Txn<'_> {
             now_ms,
             author,
             reads,
+            shown,
             written,
             sealed,
             seals,
@@ -119,6 +120,7 @@ impl Txn<'_> {
         let origins = [
             author.map(crate::types::Origin::PushAuthor),
             (!reads.is_empty()).then_some(crate::types::Origin::PushReads(reads)),
+            (!shown.is_empty()).then_some(crate::types::Origin::PushShown(shown)),
             (!written.images.is_empty()).then_some(crate::types::Origin::PushWritten(written)),
             (!sealed.is_empty()).then_some(crate::types::Origin::PushSealed(sealed)),
             // docs/spec/storage/outbox.md, Seals
@@ -583,6 +585,13 @@ impl Txn<'_> {
                                 records.reads = rows;
                             }
                         }
+                        OriginKind::PushShown => {
+                            if let crate::types::Origin::PushShown(rows) =
+                                crate::types::Origin::decode(kind, payload)?
+                            {
+                                records.shown = rows;
+                            }
+                        }
                         OriginKind::PushRooms => {
                             if let crate::types::Origin::PushRooms(rooms) =
                                 crate::types::Origin::decode(kind, payload)?
@@ -856,6 +865,7 @@ fn unroomed(room: &str) -> StorageError {
 pub(in super::super) struct QueuedRecords {
     pub(in super::super) push: Option<Push>,
     pub(in super::super) reads: Vec<(String, String)>,
+    pub(in super::super) shown: Vec<(String, String)>,
     pub(in super::super) frames: Vec<crate::room::Pushed>,
     pub(in super::super) sealed: Vec<crate::types::SealedImage>,
 }
