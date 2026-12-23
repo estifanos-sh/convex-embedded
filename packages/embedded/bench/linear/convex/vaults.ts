@@ -287,6 +287,17 @@ export const lines = replicated.query({
   },
 });
 
+/** {@link placed}, of `memo`'s row, its sealed text opened. */
+export const opened = replicated.query({
+  args: { memo: v.id("memos"), vault: v.id("vaults"), read: v.number() },
+  handler: async (ctx, { memo, vault }) => {
+    const row = await ctx.db.get(memo);
+    if (row === null) return "absent";
+    await member(ctx, row.vault);
+    return row.vault === vault ? row : "elsewhere";
+  },
+});
+
 /** `line` added to `memo`'s `lines`, a list merged with other writes of it, which only a member of
  * its vault may, refused once the deployment flagged `run`. */
 export const addLine = replicated.mutation({
@@ -428,6 +439,18 @@ export const noted = replicated.mutation({
     const label = row === null ? "alone" : "together";
     await ctx.db.patch(beside, { label });
     return label;
+  },
+});
+
+/** `memo`'s sealed text written, which only a member of its vault may, refused once the deployment
+ * flagged `run`. */
+export const rewriteFlagged = replicated.mutation({
+  args: { memo: v.id("memos"), vault: v.id("vaults"), text: sealedMemo, run: v.string() },
+  handler: async (ctx, { memo, vault, text, run }) => {
+    if (await flagged(ctx, run)) throw new ConvexError({ code: "REFUSED", run });
+    await member(ctx, vault);
+    await ctx.db.patch(memo, { memo: text });
+    return null;
   },
 });
 

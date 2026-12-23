@@ -19,6 +19,25 @@ impl Packet {
     }
 }
 
+/// docs/spec/runtime/dispatch.yaml, Harness; docs/spec/sync/link.yaml, Framed
+#[cfg(feature = "counters")]
+#[must_use]
+pub fn told(bytes: &[u8]) -> (Vec<Vec<Named>>, bool) {
+    let mut buffer = Inbound::default();
+    buffer.extend(bytes);
+    let mut frames = Vec::new();
+    let mut at = 0;
+    while let (Next::Whole(body), end) = buffer.peek(at, BOUND) {
+        at = end;
+        match Wired::decode(body, "") {
+            Ok(Wired::Frame { writes, .. }) => frames.extend(writes),
+            Ok(Wired::Message(_)) => {}
+            Err(_) => return (frames, false),
+        }
+    }
+    (frames, at == bytes.len())
+}
+
 impl Stream {
     /// docs/spec/sync/link.yaml, Framed
     #[must_use]

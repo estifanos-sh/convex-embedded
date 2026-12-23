@@ -32,6 +32,8 @@ mod types;
 mod wired;
 
 pub use self::bytes::Packet;
+#[cfg(feature = "counters")]
+pub use self::bytes::told;
 pub use self::reading::{Delta, Draft};
 pub use self::traffic::{Framer, Ours, Stood, frames};
 pub use self::types::{

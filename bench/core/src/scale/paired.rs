@@ -533,6 +533,9 @@ struct World {
     opened: BTreeMap<(usize, usize), u64>,
     /// The messages streams carried to a device that hold each text a row looks for.
     texts: BTreeMap<&'static str, u64>,
+    /// The messages each device's streams carried to each other device, in order, kept only for a
+    /// gate that reads them.
+    streamed: Option<Vec<(usize, usize, Vec<u8>)>>,
     /// The device whose pushes of a kind (`batch`, `forward`) the deployment runs but answers
     /// late, or whose next query set change (`query`) it answers late with every frame after it,
     /// with the answers it kept, as a slow deployment's arrive.
@@ -577,6 +580,7 @@ impl World {
             frames: BTreeMap::new(),
             opened: BTreeMap::new(),
             texts: BTreeMap::new(),
+            streamed: None,
             late: None,
         }
     }
@@ -1146,6 +1150,9 @@ impl World {
                         for (text, carried) in &mut self.texts {
                             let held = bytes.windows(text.len());
                             *carried += u64::from(held.into_iter().any(|at| at == text.as_bytes()));
+                        }
+                        if let Some(streamed) = &mut self.streamed {
+                            streamed.push((at, other, bytes.clone()));
                         }
                         far.push((
                             other,

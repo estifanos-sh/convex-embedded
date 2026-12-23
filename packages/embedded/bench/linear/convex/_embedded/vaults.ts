@@ -596,6 +596,7 @@ export const { replicated, revisions } = new Module<typeof schema>({
       nine: "mutation",
       noted: "mutation",
       open: "mutation",
+      opened: "query",
       padded: "mutation",
       paid: "query",
       place: "internal mutation",

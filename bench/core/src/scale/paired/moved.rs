@@ -21,6 +21,7 @@
 //! Rejected). And a list line the deployment refuses leaves the memo though it moved meanwhile to a
 //! vault its writer is not in (Released).
 
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
@@ -28,6 +29,7 @@ use binding::{CallKind, CallRequest, CoreAnswer, CoreInput, Stand};
 use value::Value;
 
 use super::audiences::{joined, listed, opened, vaults};
+use super::ordered::watch;
 use super::{World, object, request};
 
 /// The labels Bob writes in the vault before its frames fall behind: his next frame there ranks
@@ -150,7 +152,9 @@ fn read(
         ("vault", Value::String(vault.to_owned())),
         ("read", Value::Float64(f64::from(read))),
     ]);
-    Ok(match world.loaded(at, CallKind::Query, query, &args)? {
+    let answer = world.loaded(at, CallKind::Query, query, &args)?;
+    let text = answer.as_ref().and_then(|row| row.get("memo")).cloned();
+    Ok(match text.or(answer) {
         Some(Value::String(label)) => label,
         Some(other) => return Err(format!("{query} answered {other:?}")),
         None => "loading".to_owned(),
@@ -492,6 +496,348 @@ fn refused((pack, program, dir): (&str, &str, &Path), later: bool) -> Result<usi
     Ok(offline + returned)
 }
 
+/// What device `from`, or every device, told device `to` of `memo` since the world kept its streams:
+/// each write once, and the messages naming it that are no room frame.
+fn told(
+    world: &World,
+    (from, to): (Option<usize>, usize),
+    memo: &str,
+) -> (Vec<remote::link::room::Named>, usize) {
+    let mut writes: Vec<remote::link::room::Named> = Vec::new();
+    let mut unread = 0;
+    for (by, at, bytes) in world.streamed.iter().flatten() {
+        if *at != to || from.is_some_and(|from| from != *by) {
+            continue;
+        }
+        let (frames, whole) = remote::link::room::told(bytes);
+        let named = |part: &[u8]| part == memo.as_bytes();
+        unread += usize::from(!whole && bytes.windows(memo.len()).any(named));
+        for write in frames.into_iter().flatten() {
+            if write.row == memo && !writes.contains(&write) {
+                writes.push(write);
+            }
+        }
+    }
+    (writes, unread)
+}
+
+/// Whether `write` says only that its row left the room.
+fn left(write: &remote::link::room::Named) -> bool {
+    write.motion == remote::link::room::Motion::Depart
+        && write.field.is_empty()
+        && write.value.is_none()
+}
+
+/// How the deployment ends the move of a memo Alice wrote before and after.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Ends {
+    Taken,
+    Refused,
+}
+
+/// Alice adds a memo of A a line and moves it to B out of the deployment's reach, adds it another
+/// and opens her app again; the deployment then ends the move as `ends`. What any device tells Bob, in
+/// A alone, past the memo leaving, or Carol, in B alone; the lines the deployment lacks once all are
+/// sent; and the reads wrong on her device, and on a member's of the vault it ends in as she labels
+/// it by their link.
+fn waiting(
+    (pack, program, dir): (&str, &str, &Path),
+    ends: Ends,
+) -> Result<(usize, usize, usize), String> {
+    const RUN: &str = "moved-waiting";
+    let name = match ends {
+        Ends::Taken => "waiting, taken",
+        Ends::Refused => "waiting, refused",
+    };
+    let dir = dir.join(name.replace([',', ' '], "-"));
+    let (mut world, [a, b], [memo, _]) = apart((pack, program), &dir)?;
+    if ends == Ends::Refused {
+        world
+            .socket
+            .write("notes:flag", &serde_json::json!({ "run": RUN }))?;
+        world.settle()?;
+    }
+    world.refuse(0, true)?;
+    let add = |world: &mut World, line: &str| {
+        let args = object(&[
+            ("memo", Value::String(memo.clone())),
+            ("line", Value::String(line.to_owned())),
+            ("run", Value::String("moved-lines".to_owned())),
+        ]);
+        world.call(0, CallKind::Mutation, "vaults:addLine", &args)?;
+        world.settle()
+    };
+    let into = |world: &mut World, vault: &str, run: &str| {
+        let args = object(&[
+            ("memo", Value::String(memo.clone())),
+            ("vault", Value::String(vault.to_owned())),
+            ("run", Value::String(run.to_owned())),
+        ]);
+        world.call(0, CallKind::Mutation, "vaults:moveUnless", &args)?;
+        world.settle()
+    };
+    let lined = |world: &mut World, when: &str, vault: &str, wanted: &[&str]| {
+        let shown = read(world, 0, "vaults:lines", (vault, &memo))?;
+        println!("moved {name}, {when}: {shown}, wanted {}", wanted.join(","));
+        Ok::<_, String>(usize::from(
+            shown.split(',').collect::<BTreeSet<_>>() != wanted.iter().copied().collect(),
+        ))
+    };
+    world.streamed = Some(Vec::new());
+    add(&mut world, "before")?;
+    if told(&world, (Some(0), BOB), &memo).0.is_empty() {
+        return Err("bob heard nothing of the memo alice wrote".to_owned());
+    }
+    world.streamed = Some(Vec::new());
+    into(&mut world, &b, RUN)?;
+    add(&mut world, "moved")?;
+    let wrote = vec!["before", "moved"];
+    let mut wrong = lined(&mut world, "moved", &b, &wrote)?;
+    world.restart_between(0, true, &|_| Ok(()))?;
+    wrong += lined(&mut world, "reopened", &b, &wrote)?;
+    let mut early = 0;
+    for at in [BOB, CAROL, DAVE] {
+        let (heard, unread) = told(&world, (None, at), &memo);
+        early += unread
+            + heard
+                .iter()
+                .filter(|write| at == CAROL || !left(write))
+                .count();
+    }
+    world.streamed = None;
+    world.refuse(0, false)?;
+    let (home, member) = if ends == Ends::Taken {
+        (&b, CAROL)
+    } else {
+        (&a, BOB)
+    };
+    wrong += lined(&mut world, "answered", home, &wrote)?;
+    let held = world.socket.rows("memos")?;
+    let row = held
+        .iter()
+        .find(|row| row["n"] == 0.0)
+        .ok_or("the deployment holds no memo")?;
+    let theirs = row["_id"].as_str().ok_or("a memo of no id")?.to_owned();
+    let text = row["lines"].to_string();
+    let unsent = wrote.iter().filter(|line| !text.contains(**line)).count()
+        + usize::from(row["vault"] != home.as_str());
+    if listed(&mut world, member, (home, &memo))? != Some(true) {
+        return Err("a member does not hold the memo where it ended".to_owned());
+    }
+    world.refuse(member, true)?;
+    world.refuse(0, true)?;
+    relabel(&mut world, 0, &memo, "after")?;
+    world.settle()?;
+    for (at, id) in [(0, &memo), (member, &theirs)] {
+        wrong += mislabelled(&mut world, (at, name), (home, id), "after")?;
+    }
+    println!("moved {name}: {early} told early, {unsent} unsent, {wrong} wrong");
+    Ok((early, unsent, wrong))
+}
+
+/// The members of the vaults a memo moves between, by their device.
+const BOB: usize = 1;
+const CAROL: usize = 2;
+const DAVE: usize = 3;
+
+/// Alice's world with Bob in vault A alone, Carol in vault B alone and Dave, who relays, in both,
+/// and two memos of hers, the first in A and the second in B.
+fn apart(
+    (pack, program): (&str, &str),
+    dir: &Path,
+) -> Result<(World, [String; 2], [String; 2]), String> {
+    let (mut world, pay) = opened(pack, program, dir)?;
+    for (user, session) in [("bob", 2), ("carol", 3), ("dave", 4)] {
+        let driven = super::Driven::apart(pack, &dir.join(user))?;
+        let mut peer = super::Peer::new(user, session, driven);
+        peer.token = super::token(user);
+        peer.boot()?;
+        world.peers.push(peer);
+    }
+    world.settle()?;
+    let [a, b] = <[String; 2]>::try_from(vaults(&mut world, &pay, (2, 1), "moved")?)
+        .map_err(|_| "not two vaults".to_owned())?;
+    for (member, vault, watch) in [(BOB, &a, 1), (CAROL, &b, 1), (DAVE, &a, 1), (DAVE, &b, 2)] {
+        joined(&mut world, member, (vault, watch))?;
+    }
+    let memos = memos(&mut world, [&a, &b])?;
+    if listed(&mut world, BOB, (&a, &memos[0]))? != Some(true)
+        || listed(&mut world, CAROL, (&b, &memos[1]))? != Some(true)
+    {
+        return Err("a member does not hold its vault's memo".to_owned());
+    }
+    Ok((world, [a, b], memos))
+}
+
+/// Bob labels a memo of vault A, adds it a line and rewrites its sealed text, which Alice hears by
+/// their link alone; she moves the memo to B and labels it again. The writes of the memo any device
+/// tells Carol, and those it tells Bob past the memo's leaving, until the deployment takes the move:
+/// Carol gets the memo from the deployment then, later than a peer would have brought it. And the
+/// reads of it by id on Alice's own device that miss what she did.
+fn arrived((pack, program, dir): (&str, &str, &Path)) -> Result<(usize, usize), String> {
+    const RUN: &str = "moved-arrived";
+    let (mut world, [a, b], [memo, beside]) = apart((pack, program), &dir.join("arrived"))?;
+    let first = object(&[
+        ("memo", Value::String(memo.clone())),
+        ("line", Value::String("alices-line".to_owned())),
+        ("run", Value::String(RUN.to_owned())),
+    ]);
+    world.call(0, CallKind::Mutation, "vaults:addLine", &first)?;
+    world.settle()?;
+    for at in [0, BOB] {
+        if listed(&mut world, at, (&a, &memo))? != Some(true) {
+            return Err(format!("device {at} does not hold the memo"));
+        }
+    }
+    world.refuse(0, true)?;
+    world.refuse(BOB, true)?;
+    relabel(&mut world, BOB, &memo, "bobs-label")?;
+    for (name, field, text) in [
+        ("vaults:addLine", "line", "bobs-line"),
+        ("vaults:rewriteFlagged", "text", "bobs-text"),
+    ] {
+        let mut args = vec![
+            ("memo", Value::String(memo.clone())),
+            (field, Value::String(text.to_owned())),
+            ("run", Value::String(RUN.to_owned())),
+        ];
+        if field == "text" {
+            args.push(("vault", Value::String(a.clone())));
+        }
+        world.call(BOB, CallKind::Mutation, name, &object(&args))?;
+    }
+    world.settle()?;
+    let heard = [
+        labelled(&mut world, 0, (&a, &memo))?,
+        read(&mut world, 0, "vaults:lines", (&a, &memo))?,
+        read(&mut world, 0, "vaults:opened", (&a, &memo))?,
+    ];
+    if [&heard[0], &heard[2]] != ["bobs-label", "bobs-text"]
+        || !heard[1].split(',').any(|line| line == "bobs-line")
+    {
+        return Err(format!("alice heard of bob's writes only {heard:?}"));
+    }
+    world.streamed = Some(Vec::new());
+    world.call(
+        0,
+        CallKind::Mutation,
+        "vaults:moveEach",
+        &each(&[(&memo, &b)]),
+    )?;
+    world.settle()?;
+    let entered = labelled(&mut world, 0, (&b, &memo))?;
+    relabel(&mut world, 0, &memo, "alices-label")?;
+    relabel(&mut world, 0, &beside, "beside")?;
+    world.settle()?;
+    let label = labelled(&mut world, 0, (&b, &memo))?;
+    println!("moved arrived: its mover reads it in B: {entered}, then {label}");
+    if told(&world, (None, CAROL), &beside).0.is_empty() {
+        return Err("carol heard nothing of the vault alice wrote in".to_owned());
+    }
+    let (carol, carol_unread) = told(&world, (None, CAROL), &memo);
+    let (bob, bob_unread) = told(&world, (None, BOB), &memo);
+    let holds = listed(&mut world, CAROL, (&b, &memo))? != Some(false);
+    let departed = bob.iter().any(left);
+    let past: Vec<&str> = (bob.iter().filter(|write| !left(write)))
+        .map(|write| write.field.as_str())
+        .collect();
+    let fields: Vec<&str> = carol.iter().map(|write| write.field.as_str()).collect();
+    println!(
+        "moved arrived: carol told {} and {carol_unread} unread, holds it: {holds}; bob told it left: {departed}, and {} and {bob_unread} unread",
+        fields.join(","),
+        past.join(","),
+    );
+    if !departed {
+        return Err("bob was not told the memo left".to_owned());
+    }
+    let unseen = usize::from(["absent", "elsewhere", "loading"].contains(&entered.as_str()))
+        + usize::from(label != "alices-label");
+    Ok((
+        carol.len() + carol_unread + usize::from(holds) + past.len() + bob_unread,
+        unseen,
+    ))
+}
+
+/// Alice moves a memo from A to B and labels it before the move's answer reaches her; her device
+/// takes that answer and drops, the label unsent. Carol, in B, then rewrites the memo's text out of
+/// the deployment's reach, which Alice hears by their link: the reads of the memo on Alice's device
+/// that miss her label, before Carol's frame, after it and once reopened.
+fn crossed((pack, program, dir): (&str, &str, &Path)) -> Result<usize, String> {
+    let dir = dir.join("crossed");
+    let (mut world, pay) = opened(pack, program, &dir)?;
+    let mut carol = super::Peer::new("carol", 2, super::Driven::apart(pack, &dir.join("carol"))?);
+    carol.token = super::token("carol");
+    carol.boot()?;
+    world.peers.push(carol);
+    world.settle()?;
+    let [a, b] = <[String; 2]>::try_from(vaults(&mut world, &pay, (2, 1), "moved")?)
+        .map_err(|_| "not two vaults".to_owned())?;
+    joined(&mut world, 1, (&b, 1))?;
+    let [memo, _] = memos(&mut world, [&a, &a])?;
+    ran(world.peer_mut(0)?, "vaults:moveEach", &each(&[(&memo, &b)]))?;
+    world.socket.seat(world.peer(0)?.session);
+    let peer = world.peers.first_mut().ok_or("no such device")?;
+    let answers = world
+        .socket
+        .answering_late(&mut peer.driven, &|asked| matches!(asked, "push" | "query"))?;
+    if answers.is_empty() {
+        return Err("the deployment answered no move".to_owned());
+    }
+    let label = object(&[
+        ("memo", Value::String(memo.clone())),
+        ("label", Value::String("alices-label".to_owned())),
+    ]);
+    ran(world.peer_mut(0)?, "vaults:relabel", &label)?;
+    world.peer_mut(0)?.driven.drive(answers)?;
+    world.peer_mut(0)?.driven.wire.clear();
+    world.refuse(0, true)?;
+    if listed(&mut world, 1, (&b, &memo))? != Some(true) {
+        return Err("carol does not hold the memo the deployment moved".to_owned());
+    }
+    let landed = mislabelled(
+        &mut world,
+        (0, "crossed, landed"),
+        (&b, &memo),
+        "alices-label",
+    )?;
+    world.refuse(1, true)?;
+    world.streamed = Some(Vec::new());
+    let text = object(&[
+        ("memo", Value::String(memo.clone())),
+        ("vault", Value::String(b.clone())),
+        ("text", Value::String("carols-text".to_owned())),
+        ("run", Value::String("moved-crossed".to_owned())),
+    ]);
+    world.call(1, CallKind::Mutation, "vaults:rewriteFlagged", &text)?;
+    world.settle()?;
+    let told = world.streamed.take().unwrap_or_default();
+    let names = |bytes: &[u8]| {
+        bytes
+            .windows(memo.len())
+            .any(|part| part == memo.as_bytes())
+    };
+    if !told
+        .iter()
+        .any(|(from, to, bytes)| (*from, *to) == (1, 0) && names(bytes))
+    {
+        return Err("alice did not hear carol's text".to_owned());
+    }
+    let heard = mislabelled(
+        &mut world,
+        (0, "crossed, heard"),
+        (&b, &memo),
+        "alices-label",
+    )?;
+    world.restart_between(0, true, &|_| Ok(()))?;
+    let reopened = mislabelled(
+        &mut world,
+        (0, "crossed, reopened"),
+        (&b, &memo),
+        "alices-label",
+    )?;
+    Ok(landed + heard + reopened)
+}
+
 /// Mutation `name` run on `peer`, which takes no turn: what it sends stays on its wire.
 fn ran(peer: &mut super::Peer, name: &str, args: &Value) -> Result<(), String> {
     let call = peer.driven.next_call();
@@ -532,6 +878,92 @@ fn alone(world: &mut World, at: usize, args: &Value) -> Result<(), String> {
         Some(_) => Err("a move was refused".to_owned()),
         None => Err("a move never settled".to_owned()),
     }
+}
+
+/// Alice labels a memo of the vault she lists, once for each of `labels`, then moves it where
+/// `refused`, as the deployment moves it to a vault she does not list: her list's answer drops the
+/// memo while her writes wait. The deployment then takes the labels and refuses the move, on a
+/// socket that has carried no list's answer since. One if the memo does not stand on her device as
+/// it did, under the last label, or once a move is refused stands there at all; and one if it is
+/// still there once her list answers again.
+fn dropped(
+    (pack, program, dir): (&str, &str, &Path),
+    labels: &[&str],
+    refused: bool,
+) -> Result<(usize, usize), String> {
+    const RUN: &str = "moved-dropped";
+    let name = format!("dropped, {} labels, refused {refused}", labels.len());
+    let (mut world, pay) = opened(pack, program, &dir.join(name.replace([',', ' '], "-")))?;
+    let [a, b] = <[String; 2]>::try_from(vaults(&mut world, &pay, (2, 1), "moved")?)
+        .map_err(|_| "not two vaults".to_owned())?;
+    let [memo, _] = memos(&mut world, [&a, &a])?;
+    watch(
+        &mut world,
+        0,
+        1,
+        "vaults:memos",
+        &object(&[("vault", Value::String(a.clone()))]),
+    )?;
+    let hosted = world
+        .socket
+        .rows("memos")?
+        .iter()
+        .find(|row| row["n"] == 0.0)
+        .and_then(|row| row["_id"].as_str().map(str::to_owned))
+        .ok_or("the deployment holds no memo")?;
+    let named = |field: &'static str, value: &str| {
+        [
+            ("memo", Value::String(memo.clone())),
+            (field, Value::String(value.to_owned())),
+            ("run", Value::String(RUN.to_owned())),
+        ]
+    };
+    for label in labels {
+        let args = object(&named("label", label)[..2]);
+        ran(world.peer_mut(0)?, "vaults:relabel", &args)?;
+    }
+    if refused {
+        world
+            .socket
+            .write("notes:flag", &serde_json::json!({ "run": RUN }))?;
+        ran(
+            world.peer_mut(0)?,
+            "vaults:moveUnless",
+            &object(&named("vault", &b)),
+        )?;
+    }
+    world.socket.write(
+        "vaults:place",
+        &serde_json::json!({ "memo": hosted, "vault": b }),
+    )?;
+    let session = world.peer(0)?.session;
+    world.socket.seat(session);
+    let peer = world.peers.first_mut().ok_or("no such device")?;
+    world.socket.moved(&mut peer.driven)?;
+    world.socket.stalled.insert(session);
+    world.settle()?;
+    let last = labels.last().copied().unwrap_or("none");
+    let held = world.socket.rows("memos")?;
+    if !held.iter().any(|row| {
+        row["n"] == 0.0
+            && row["vault"] == b.as_str()
+            && row["label"].as_str().unwrap_or("none") == last
+    }) {
+        return Err("the deployment did not take the move and the labels".to_owned());
+    }
+    let wanted = if refused { "absent" } else { last };
+    let mut wrong = [0, 0];
+    for (slot, when, wanted) in [(0, "lagging", wanted), (1, "listed again", "absent")] {
+        world.network(0, false)?;
+        // A row laid without its vault fails the read's membership check.
+        let shown = labelled(&mut world, 0, (&a, &memo)).unwrap_or_else(|error| error);
+        println!("moved {name}, {when}: shown {shown}, wanted {wanted}");
+        wrong[slot] += usize::from(shown != wanted);
+        world.refuse(0, true)?;
+        world.refuse(0, false)?;
+        world.network(0, true)?;
+    }
+    Ok((wrong[0], wrong[1]))
 }
 
 /// Alice's move of two memos and Bob's of the one `contested` names, at once and out of the
@@ -589,6 +1021,146 @@ fn contested(
     Ok((wrong, visited))
 }
 
+/// A gate's item, name and unit, and what was measured of it.
+type Measured = (&'static str, &'static str, &'static str, u64);
+
+/// The gates of moves the deployment decides at once, several in a call or against a co-member's.
+fn decided(at: (&str, &str, &Path)) -> Result<Vec<Measured>, String> {
+    let swapped = swapped(at)?;
+    let first = contested(at, 0, HELD)?;
+    let second = contested(at, 1, HELD)?;
+    let grown = contested(at, 0, 10 * HELD)?;
+    let returned = returned(at, Mover::Device)? + returned(at, Mover::Deployment)?;
+    let outranked = outranked(at, Before::Stayed)?
+        + outranked(at, Before::Moved)?
+        + outranked(at, Before::Removed)?;
+    let refused = refused(at, false)? + refused(at, true)?;
+    let mut dropped = (0, 0, 0);
+    for (labels, refused) in [
+        (&["first"][..], false),
+        (&["first", "second"], false),
+        (&[], true),
+        (&["first"], true),
+    ] {
+        let (lagging, after) = self::dropped(at, labels, refused)?;
+        if refused {
+            dropped.1 += lagging;
+        } else {
+            dropped.0 += lagging;
+        }
+        dropped.2 += after;
+    }
+    let merged = merged(at, Meanwhile::Stays)?
+        + merged(at, Meanwhile::Moves)?
+        + merged(at, Meanwhile::MovesAndWrites)?;
+    Ok(vec![
+        (
+            "",
+            "two memos one call swaps between two vaults, then swaps back, each list where the call put it on their mover's device, offline, reopened offline and once returned",
+            "wrong lists",
+            count(swapped),
+        ),
+        (
+            "",
+            "a memo moved in one call with another, whose own move alone lost to a co-member's, still lists in the vault it entered on its mover's device",
+            "wrong lists",
+            count(first.0 + second.0),
+        ),
+        (
+            "P7",
+            "rooms: a lost move's withdrawal visits only the rooms its row moved between",
+            "rooms more the devices visit as one of two moves loses, for ten times the vaults beside",
+            grown.1.saturating_sub(first.1),
+        ),
+        (
+            "",
+            "a memo labelled in a vault as it left, labelled again elsewhere and returned, shows the later label to a member offline",
+            "wrong labels",
+            count(returned),
+        ),
+        (
+            "",
+            "a co-member's label of a memo in the vault it moved to shows over the one it moved there with, offline",
+            "wrong labels",
+            count(outranked),
+        ),
+        (
+            "",
+            "a memo whose second move is refused stands where its first left it under the label its mover's device still waits on",
+            "wrong labels",
+            count(refused),
+        ),
+        (
+            "P5",
+            "a memo its device's list dropped while labels of it waited stands whole under the last of them once the deployment took them, until a list answers",
+            "wrong labels",
+            count(dropped.0),
+        ),
+        (
+            "P5",
+            "and leaves the device where the deployment refused a move of it behind them",
+            "wrong reads",
+            count(dropped.1),
+        ),
+        (
+            "P5",
+            "and once that list answers without it",
+            "wrong reads",
+            count(dropped.2),
+        ),
+        (
+            "",
+            "a line the deployment refused leaves a memo another member moved meanwhile to a vault its writer is not in",
+            "wrong reads",
+            count(merged),
+        ),
+    ])
+}
+
+/// The gates of moves that wait for the deployment: what they tell the vaults' members, and what
+/// their mover's device shows and sends.
+fn undecided(at: (&str, &str, &Path)) -> Result<Vec<Measured>, String> {
+    let mut waiting = (0, 0, 0);
+    for ends in [Ends::Taken, Ends::Refused] {
+        let (early, unsent, wrong) = self::waiting(at, ends)?;
+        waiting = (waiting.0 + early, waiting.1 + unsent, waiting.2 + wrong);
+    }
+    let arrived = arrived(at)?;
+    let crossed = crossed(at)?;
+    Ok(vec![
+        (
+            "P6",
+            "a memo's mover tells the members of the vault it leaves only that it left, and those of the vault it enters nothing, until the deployment takes the move",
+            "writes of a memo told a peer",
+            count(arrived.0),
+        ),
+        (
+            "P6",
+            "and no more as it moves on or back while the first move waits, is written before and after, and its mover's app opens again",
+            "writes of a memo told a peer",
+            count(waiting.0),
+        ),
+        (
+            "P5",
+            "every write of a moved memo, sent before its move was or after, reaches the deployment as the move is taken, refused or undone",
+            "writes the deployment lacks",
+            count(waiting.1),
+        ),
+        (
+            "P5",
+            "a moved memo shows where its mover put it under what they wrote on their device, reopened too, and where the deployment left it once answered, there and on a member's",
+            "wrong reads",
+            count(waiting.2 + arrived.1),
+        ),
+        (
+            "P5",
+            "a label its writer's device waits on stays on it as a co-member's write of the moved memo arrives over their link, and once reopened",
+            "wrong labels",
+            count(crossed),
+        ),
+    ])
+}
+
 pub(in crate::scale) fn run(args: &[String]) -> ExitCode {
     let (Some(pack), Some(program)) = (args.first(), args.get(1)) else {
         eprintln!("usage: bench-core scale moved <pack> <socket.mjs> [dir]");
@@ -599,73 +1171,22 @@ pub(in crate::scale) fn run(args: &[String]) -> ExitCode {
         PathBuf::from,
     );
     let at = (pack.as_str(), program.as_str(), dir.as_path());
-    let ran = swapped(at).and_then(|swapped| {
-        Ok((
-            swapped,
-            contested(at, 0, HELD)?,
-            contested(at, 1, HELD)?,
-            contested(at, 0, 10 * HELD)?,
-            returned(at, Mover::Device)? + returned(at, Mover::Deployment)?,
-            outranked(at, Before::Stayed)?
-                + outranked(at, Before::Moved)?
-                + outranked(at, Before::Removed)?,
-            refused(at, false)? + refused(at, true)?,
-            merged(at, Meanwhile::Stays)?
-                + merged(at, Meanwhile::Moves)?
-                + merged(at, Meanwhile::MovesAndWrites)?,
-        ))
+    let ran = decided(at).and_then(|mut gates| {
+        gates.extend(undecided(at)?);
+        Ok(gates)
     });
     std::fs::remove_dir_all(&dir).ok();
-    let (swapped, first, second, grown, returned, outranked, refused, merged) = match ran {
-        Ok(ran) => ran,
+    let gates = match ran {
+        Ok(gates) => gates,
         Err(error) => {
             eprintln!("RED moved: {error}");
             return ExitCode::FAILURE;
         }
     };
-    let pass = bench_trace::exact(
-        "",
-        "two memos one call swaps between two vaults, then swaps back, each list where the call put it on their mover's device, offline, reopened offline and once returned",
-        "wrong lists",
-        count(swapped),
-        0,
-    ) & bench_trace::exact(
-        "",
-        "a memo moved in one call with another, whose own move alone lost to a co-member's, still lists in the vault it entered on its mover's device",
-        "wrong lists",
-        count(first.0 + second.0),
-        0,
-    ) & bench_trace::exact(
-        "P7",
-        "rooms: a lost move's withdrawal visits only the rooms its row moved between",
-        "rooms more the devices visit as one of two moves loses, for ten times the vaults beside",
-        grown.1.saturating_sub(first.1),
-        0,
-    ) & bench_trace::exact(
-        "",
-        "a memo labelled in a vault as it left, labelled again elsewhere and returned, shows the later label to a member offline",
-        "wrong labels",
-        count(returned),
-        0,
-    ) & bench_trace::exact(
-        "",
-        "a co-member's label of a memo in the vault it moved to shows over the one it moved there with, offline",
-        "wrong labels",
-        count(outranked),
-        0,
-    ) & bench_trace::exact(
-        "",
-        "a memo whose second move is refused stands where its first left it under the label its mover's device still waits on",
-        "wrong labels",
-        count(refused),
-        0,
-    ) & bench_trace::exact(
-        "",
-        "a line the deployment refused leaves a memo another member moved meanwhile to a vault its writer is not in",
-        "wrong reads",
-        count(merged),
-        0,
-    );
+    let mut pass = true;
+    for (item, gate, unit, found) in gates {
+        pass &= bench_trace::exact(item, gate, unit, found, 0);
+    }
     if pass {
         ExitCode::SUCCESS
     } else {
