@@ -813,9 +813,6 @@ class Socket {
     return [text];
   }
 
-  /** `frame`'s mutation, and each job it scheduled, answered to the session that sent it: the
-   * core's session is handed each commit's transition, another client's session its response
-   * alone. */
   /** An action the core's session asked, answered as Convex's sync worker answers one: its
    * response alone, no transition, since an action commits nothing of its own. */
   async #action(frame: Record<string, unknown>): Promise<string[]> {
@@ -839,6 +836,9 @@ class Socket {
     return [JSON.stringify({ type: "ActionResponse", requestId, ...response, logLines: [] })];
   }
 
+  /** `frame`'s mutation, and each job it scheduled, answered to the session that sent it: the
+   * core's session is handed each commit's transition, another client's session its response
+   * alone. */
   async #mutation(frame: Record<string, unknown>, own: boolean): Promise<string[]> {
     const requestId = counted(frame, "requestId");
     const args: unknown = frame.args;
