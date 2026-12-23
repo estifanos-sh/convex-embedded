@@ -6498,19 +6498,19 @@
   {
     "side": "replay",
     "check": "ended handing hosted",
-    "owner": "protocol (transport; ruling (a) of T-01a26161-4f3f-73e9-bb87-7b4523bf3ea7)",
+    "owner": "protocol (T-01a291cd-debc-75cf-8d45-9fa9e3ef3f85)",
     "cause": "Embedded's transport framing, a red Principle 1 counts: a nested query's call carries its unforgeable token beside the application's arguments, so it is refused typed limitExceeded where plain Convex answers only when the application's own arguments already sit within those 67 bytes of Convex's 16,777,216-byte argument limit (docs/spec/sync/pages.yaml, Nested)"
   },
   {
     "side": "replay",
     "check": "ended handing open",
-    "owner": "protocol (transport; ruling (a) of T-01a26161-4f3f-73e9-bb87-7b4523bf3ea7)",
+    "owner": "protocol (T-01a291cd-debc-75cf-8d45-9fa9e3ef3f85)",
     "cause": "Embedded's transport framing, a red Principle 1 counts: a page's nested query's call carries its token, seed, chunk, transport and its caller's counted metrics beside the application's arguments, and a run again also its first run's counts, so it is refused typed limitExceeded where plain Convex answers only when the application's own arguments already sit within those 532 bytes of Convex's 16,777,216-byte argument limit (docs/spec/sync/pages.yaml, Nested)"
   },
   {
     "side": "replay",
     "check": "ended weighs",
-    "owner": "protocol (transport; ruling (a) of T-01a26161-4f3f-73e9-bb87-7b4523bf3ea7)",
+    "owner": "protocol (T-01a291cd-debc-75cf-8d45-9fa9e3ef3f85)",
     "cause": "Embedded's transport framing, a red Principle 1 counts: a framed nested answer past one return crosses by running its query again, and Convex charges the run again's reads, so it is refused typed limitExceeded where plain Convex answers only when the application's own return already passes one return beside the framing and its first run spent more than half the room its transaction had (docs/spec/sync/pages.yaml, Nested)"
   },
   {
