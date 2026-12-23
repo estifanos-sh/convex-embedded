@@ -1,7 +1,9 @@
 import { makeFunctionReference } from "convex/server";
 import { ConvexError, v } from "convex/values";
 
-import { replicated } from "./_embedded/reads";
+import { type QueryCtx, replicated, revisions } from "./_embedded/reads";
+
+const history = revisions("children");
 
 /** Row `n` of `run` holding `body`. */
 export const insert = replicated.mutation({
@@ -444,4 +446,280 @@ export const heavy = replicated.query({
         .withIndex("by_run", (q) => q.eq("run", run))
         .take(count)
     ).length,
+});
+
+/** Parent `n` of `run`, `status` its own, and its first child holding `body`: a space and its name. */
+export const place = replicated.mutation({
+  args: { run: v.string(), n: v.number(), status: v.string(), body: v.string() },
+  handler: async (ctx, { run, n, status, body }) => {
+    const parent = await ctx.db.insert("parents", { run, n, status });
+    await ctx.db.insert("children", { run, parent, body });
+    return parent;
+  },
+});
+
+/** As `place`, refused where the run holds parent 0. */
+export const lone = replicated.mutation({
+  args: { run: v.string(), n: v.number(), status: v.string(), body: v.string() },
+  handler: async (ctx, { run, n, status, body }) => {
+    const first = await ctx.db
+      .query("parents")
+      .withIndex("by_run", (q) => q.eq("run", run).eq("n", 0))
+      .unique();
+    if (first !== null) throw new ConvexError("held");
+    const parent = await ctx.db.insert("parents", { run, n, status });
+    await ctx.db.insert("children", { run, parent, body });
+    return parent;
+  },
+});
+
+/** One more child of `parent`, its newest: a block written last. */
+export const put = replicated.mutation({
+  args: { run: v.string(), parent: v.id("parents"), body: v.string() },
+  handler: async (ctx, { run, parent, body }) =>
+    await ctx.db.insert("children", { run, parent, body }),
+});
+
+/** Deletes parent `n` of `run`. */
+export const unplace = replicated.mutation({
+  args: { run: v.string(), n: v.number() },
+  handler: async (ctx, { run, n }) => {
+    const row = await ctx.db
+      .query("parents")
+      .withIndex("by_run", (q) => q.eq("run", run).eq("n", n))
+      .unique();
+    if (row !== null) await ctx.db.delete(row._id);
+    return null;
+  },
+});
+
+/** Parent `n` of `run` given `status`. */
+export const turn = replicated.mutation({
+  args: { run: v.string(), n: v.number(), status: v.string() },
+  handler: async (ctx, { run, n, status }) => {
+    const row = await ctx.db
+      .query("parents")
+      .withIndex("by_run", (q) => q.eq("run", run).eq("n", n))
+      .unique();
+    if (row !== null) await ctx.db.patch(row._id, { status });
+    return null;
+  },
+});
+
+/** Each parent of `run` whole beside its children whole: a person's spaces and their names. */
+export const spaced = replicated.query({
+  args: { run: v.string() },
+  handler: async (ctx, { run }) => {
+    const parents = await ctx.db
+      .query("parents")
+      .withIndex("by_run", (q) => q.eq("run", run))
+      .take(16);
+    return await Promise.all(
+      parents.map(async (row) => ({
+        row,
+        under: await ctx.db
+          .query("children")
+          .withIndex("by_parent", (q) => q.eq("parent", row._id))
+          .take(16),
+      })),
+    );
+  },
+});
+
+/** Each parent of `run` whole beside its newest child's body, the child never returned: a page and its last edit. */
+export const labelled = replicated.query({
+  args: { run: v.string() },
+  handler: async (ctx, { run }) => {
+    const parents = await ctx.db
+      .query("parents")
+      .withIndex("by_run", (q) => q.eq("run", run))
+      .take(16);
+    return await Promise.all(
+      parents.map(async (row) => {
+        const last = await ctx.db
+          .query("children")
+          .withIndex("by_parent", (q) => q.eq("parent", row._id))
+          .order("desc")
+          .first();
+        return { row, under: last?.body ?? null };
+      }),
+    );
+  },
+});
+
+/** Parents 0 and 1 of `run` and, once 0 is `on`, the children under 1. */
+async function pointing(ctx: QueryCtx, run: string) {
+  const parent = async (n: number) =>
+    await ctx.db
+      .query("parents")
+      .withIndex("by_run", (q) => q.eq("run", run).eq("n", n))
+      .unique();
+  const [flag, row] = [await parent(0), await parent(1)];
+  if (flag?.status !== "on" || row === null) return { flag, row, under: [] };
+  const under = await ctx.db
+    .query("children")
+    .withIndex("by_parent", (q) => q.eq("parent", row._id))
+    .take(16);
+  return { flag, row, under };
+}
+
+/** Parents 0 and 1 of `run`, and how many children the second has once the first is `on`, 0 before: a
+ * write of the first turns the run to a range under the second's id. */
+export const pointed = replicated.query({
+  args: { run: v.string() },
+  handler: async (ctx, { run }) => {
+    const { under, ...rest } = await pointing(ctx, run);
+    return { ...rest, under: under.length };
+  },
+});
+
+/** As `pointed`, the children whole. */
+export const opened = replicated.query({
+  args: { run: v.string() },
+  handler: async (ctx, { run }) => await pointing(ctx, run),
+});
+
+/** Parent `parent` whole and its children whole, none read where it is gone: a page and its blocks. */
+export const nested = replicated.query({
+  args: { run: v.string(), parent: v.id("parents") },
+  handler: async (ctx, { parent }) => {
+    const row = await ctx.db.get(parent);
+    if (row === null) return null;
+    const under = await ctx.db
+      .query("children")
+      .withIndex("by_parent", (q) => q.eq("parent", parent))
+      .take(16);
+    return { row, under };
+  },
+});
+
+/** As `nested`, its parent found by `n`. */
+export const found = replicated.query({
+  args: { run: v.string(), n: v.number() },
+  handler: async (ctx, { run, n }) => {
+    const row = await ctx.db
+      .query("parents")
+      .withIndex("by_run", (q) => q.eq("run", run).eq("n", n))
+      .unique();
+    if (row === null) return null;
+    const under = await ctx.db
+      .query("children")
+      .withIndex("by_parent", (q) => q.eq("parent", row._id))
+      .take(16);
+    return { row, under };
+  },
+});
+
+/** The titles of `run` that `query` matches, whole. */
+export const matched = replicated.query({
+  args: { run: v.string(), query: v.string() },
+  handler: async (ctx, { run, query }) =>
+    await ctx.db
+      .query("titles")
+      .withSearchIndex("search_title", (q) => q.search("title", query).eq("run", run))
+      .take(16),
+});
+
+/** Every row of `run` whole, 1,000 to an array, since an array holds at most 8,192. */
+export const wide = replicated.query({
+  args: { run: v.string() },
+  handler: async (ctx, { run }) => {
+    const rows = await ctx.db
+      .query("reads")
+      .withIndex("by_run", (q) => q.eq("run", run))
+      .collect();
+    return Array.from({ length: Math.ceil(rows.length / 1_000) }, (_, at) =>
+      rows.slice(at * 1_000, (at + 1) * 1_000),
+    );
+  },
+});
+
+/** The first two rows of `run` whole: a list that ends in `take`. */
+export const topped = replicated.query({
+  args: { run: v.string() },
+  handler: async (ctx, { run }) =>
+    await ctx.db
+      .query("reads")
+      .withIndex("by_run", (q) => q.eq("run", run))
+      .take(2),
+});
+
+/** Each row of `run` whole up to the first whose body is `done`: a stream its handler leaves. */
+export const streamed = replicated.query({
+  args: { run: v.string() },
+  handler: async (ctx, { run }) => {
+    const rows = [];
+    for await (const row of ctx.db.query("reads").withIndex("by_run", (q) => q.eq("run", run))) {
+      rows.push(row);
+      if (row.body === "done") break;
+    }
+    return rows;
+  },
+});
+
+/** As `put`, refused where the run holds a title, which no device query returns. */
+export const shut = replicated.mutation({
+  args: { run: v.string(), parent: v.id("parents"), body: v.string() },
+  handler: async (ctx, { run, parent, body }) => {
+    const title = await ctx.db
+      .query("titles")
+      .withIndex("by_run", (q) => q.eq("run", run))
+      .first();
+    if (title !== null) throw new ConvexError("shut");
+    return await ctx.db.insert("children", { run, parent, body });
+  },
+});
+
+/** The refused writes of child `row` the device keeps, by origin. */
+export const refusals = replicated.query({
+  args: { row: v.id("children") },
+  handler: async (ctx, { row }) =>
+    (await history.list(ctx, row, { numItems: 16, cursor: null })).page.map(({ origin }) => origin),
+});
+
+/** Parents 0 and 1 of `run`: with 0 `on` the children under 1, and otherwise row `row` as a list of
+ * the run and as a `get` hold it, those children too where only one of the two does. */
+export const agreed = replicated.query({
+  args: { run: v.string(), row: v.id("reads") },
+  handler: async (ctx, { run, row }) => {
+    const parent = async (n: number) =>
+      await ctx.db
+        .query("parents")
+        .withIndex("by_run", (q) => q.eq("run", run).eq("n", n))
+        .unique();
+    const [flag, over] = [await parent(0), await parent(1)];
+    const listed =
+      flag?.status === "on"
+        ? []
+        : await ctx.db
+            .query("reads")
+            .withIndex("by_run", (q) => q.eq("run", run))
+            .take(16);
+    const got = flag?.status === "on" ? null : await ctx.db.get(row);
+    const same = listed.some(({ _id }) => _id === row) === (got !== null);
+    if (over === null || (flag?.status !== "on" && same)) return { flag, over, listed, got };
+    const under = await ctx.db
+      .query("children")
+      .withIndex("by_parent", (q) => q.eq("parent", over._id))
+      .take(16);
+    return { flag, over, under };
+  },
+});
+
+/** A savepoint of child `row`. */
+export const save = replicated.mutation({
+  args: { run: v.string(), row: v.id("children") },
+  handler: async (ctx, { row }) => {
+    await history.create(ctx, row);
+    return null;
+  },
+});
+
+/** As `opened`, beside child `row` and its revisions, whole. */
+export const saved = replicated.query({
+  args: { run: v.string(), row: v.id("children") },
+  handler: async (ctx, { run, row }) => {
+    const { page } = await history.list(ctx, row, { numItems: 16, cursor: null });
+    return { child: await ctx.db.get(row), ...(await pointing(ctx, run)), saved: page };
+  },
 });

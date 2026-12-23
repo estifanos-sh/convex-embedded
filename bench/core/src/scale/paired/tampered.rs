@@ -58,6 +58,8 @@ const REOPENED: [u32; 2] = [9_117, 9_118];
 const FORGIVEN: u32 = 9_119;
 /// Bob's watches of a file's URL and of a pay, each sealed under a generation not yet ordered.
 const UNORDERED: [u32; 2] = [9_120, 9_121];
+/// Bob's watch of the list of file rows that catches a refusal and then throws.
+const RACKED: u32 = 9_122;
 
 /// Where a sealed file's header names its sender's handle.
 const HANDLE: usize = 2;
@@ -469,6 +471,44 @@ fn unpushed(pack: &str, program: &str, dir: &Path) -> Result<bool, String> {
         0,
     );
     Ok(copied & landed)
+}
+
+/// Bob, offline, deletes the vault's first file row while his list of the rows catches the refusal of
+/// another and throws: the deployment's copy stands offline as it was sent, and the row leaves once
+/// the delete lands (docs/spec/queries/watches.yaml, Unreturned).
+fn dropped(pack: &str, program: &str, dir: &Path) -> Result<bool, String> {
+    let (mut world, vault, _) = world(pack, program, dir, Tamper::Suite)?;
+    let args = object(&[("vault", vault.hosted)]);
+    watch(&mut world, 1, RACKED, "vaults:racked", &args)?;
+    let rows = |world: &World| match shown(world, RACKED) {
+        Shown::Returned(Value::Array(items)) => (items.iter())
+            .map(|item| item.get("row").and_then(|row| row.get("_id")).cloned())
+            .collect(),
+        other => {
+            eprintln!("tampered: dropped {other:?}");
+            Vec::new()
+        }
+    };
+    let before = rows(&world);
+    let [Some(first), left @ ..] = before.as_slice() else {
+        return Err("bob's list returns no row".to_owned());
+    };
+    world.network(1, false)?;
+    let args = object(&[("id", first.clone())]);
+    world.call(1, CallKind::Mutation, "vaults:unfile", &args)?;
+    let offline = rows(&world);
+    world.network(1, true)?;
+    world.settle()?;
+    let landed = rows(&world);
+    world.socket.close();
+    eprintln!("tampered: dropped {before:?}, offline {offline:?}, landed {landed:?}");
+    Ok(exact(
+        ITEM,
+        "a list whose run catches a refusal and then throws keeps the deployment's copy offline over a row of it the device deleted, until the delete lands",
+        "lists left",
+        u64::from(offline != before) + u64::from(landed != left),
+        0,
+    ))
 }
 
 /// A row of the vault naming a forged file, which another query of Bob's returns, and his queries
@@ -1173,6 +1213,7 @@ pub(in super::super) fn run(args: &[String]) -> ExitCode {
     let played = [
         apart(&dir, "listed", |dir| listed(pack, program, dir)),
         apart(&dir, "unpushed", |dir| unpushed(pack, program, dir)),
+        apart(&dir, "dropped", |dir| dropped(pack, program, dir)),
         apart(&dir, "swapped", |dir| swapped(pack, program, dir)),
         apart(&dir, "partial", |dir| partial(pack, program, dir)),
         apart(&dir, "unopened", |dir| unopened(pack, program, dir)),

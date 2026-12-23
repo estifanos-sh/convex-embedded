@@ -1078,6 +1078,12 @@ export const rename = replicated.mutation({
   handler: async (ctx, { id, file }) => await ctx.db.patch(id, { file }),
 });
 
+/** The file row `id` deleted. */
+export const unfile = replicated.mutation({
+  args: { id: v.id("sealedFiles") },
+  handler: async (ctx, { id }) => await ctx.db.delete(id),
+});
+
 /** The URL of the stored file `id`, read as a query watches it. */
 export const link = replicated.query({
   args: { id: v.id("_storage") },
@@ -1199,6 +1205,27 @@ export const linked = replicated.query({
         urls.push(null);
       }
     return urls;
+  },
+});
+
+/** `linked`'s list, each file's row whole beside its URL, a refused file caught and an error of its
+ * own thrown, which the deployment's run, opening no file, never throws. */
+export const racked = replicated.query({
+  args: { vault: v.id("vaults") },
+  handler: async (ctx, { vault }) => {
+    const rows = await ctx.db
+      .query("sealedFiles")
+      .withIndex("by_vault", (q) => q.eq("vault", vault))
+      .take(10);
+    return await Promise.all(
+      rows.map(async (row) => {
+        try {
+          return { row, url: await ctx.storage.getUrl(row.file) };
+        } catch {
+          throw new ConvexError({ code: "UNOPENED" });
+        }
+      }),
+    );
   },
 });
 

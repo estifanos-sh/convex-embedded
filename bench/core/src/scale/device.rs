@@ -296,6 +296,15 @@ impl Driven {
         Ok(())
     }
 
+    /// The host answers the slot reads it collected since the relaunch, and each one after as it is
+    /// asked: a relaunched core runs no mutation before (docs/spec/runtime/kernel.yaml, Slotted).
+    pub(super) fn unlocked(&mut self) -> Result<(), String> {
+        for effect in self.peered.take().into_iter().flatten() {
+            answer(effect, &mut self.host.slots, &mut self.owed);
+        }
+        self.drive(Vec::new())
+    }
+
     /// A second core over the store copied to `db` while this one was closed, as a backup restored
     /// on another device holds it (docs/spec/mutations/admission.yaml, Clone).
     pub(super) fn copy(&self, db: &Path) -> Result<Self, String> {

@@ -61,6 +61,8 @@
 //! and `10n` inserts, each a newer row: a pass's holds go when the next pass ends, so the watch
 //! keeps at most twice as many at `10n`.
 
+mod ranged;
+
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
@@ -70,7 +72,7 @@ use binding::{CallKind, CoreAnswer, CoreInput};
 use value::{Object, Value};
 
 use super::device::{Driven, request};
-use super::heavy::Socket;
+use super::heavy::{Severs, Socket};
 
 const RUN: &str = "withheld-exists";
 const BODY: &str = "withheld-body";
@@ -323,6 +325,7 @@ fn reopened(pack: &str, program: &str, dir: &Path) -> Result<[String; 7], String
     };
     let restart = |driven: &mut Driven| {
         driven.relaunch_between(true, &|_| Ok(()))?;
+        driven.unlocked()?;
         driven.drive(vec![CoreInput::Network { online: false }])?;
         watch(driven)
     };
@@ -332,15 +335,13 @@ fn reopened(pack: &str, program: &str, dir: &Path) -> Result<[String; 7], String
     restart(&mut driven)?;
     let unwritten = headed(&driven);
     let write = |driven: &mut Driven, name: &str, n: f64| {
-        driven.call(
-            CallKind::Mutation,
-            name,
-            &object(&[
-                ("run", Value::String(REOPENED.to_owned())),
-                ("n", Value::Float64(n)),
-                ("body", Value::String("mine".to_owned())),
-            ]),
-        )
+        let args = object(&[
+            ("run", Value::String(REOPENED.to_owned())),
+            ("n", Value::Float64(n)),
+            ("body", Value::String("mine".to_owned())),
+        ]);
+        (driven.call(CallKind::Mutation, name, &args)?)
+            .ok_or_else(|| format!("{name} never settled"))
     };
     write(&mut driven, "reads:bump", 1.0)?;
     let rewritten = headed(&driven);
@@ -999,6 +1000,7 @@ pub(super) fn run(args: &[String]) -> ExitCode {
         })
         .collect();
     let read_back = read_back(pack, program, &dir.join("reopened"));
+    let ranged = ranged::run(pack, program, &dir);
     let held = thrown(pack, program, &dir, RERUNS)
         .and_then(|small| Ok((small, thrown(pack, program, &dir, 10 * RERUNS)?)));
     std::fs::remove_dir_all(&dir).ok();
@@ -1072,7 +1074,7 @@ pub(super) fn run(args: &[String]) -> ExitCode {
             })
         );
     }
-    if pass && kept && covered && blind && returned && read_back {
+    if pass && kept && covered && blind && returned && read_back && ranged {
         ExitCode::SUCCESS
     } else {
         ExitCode::FAILURE
