@@ -2306,6 +2306,7 @@ impl RowsLane {
         !self.backlog.is_empty()
             || results
                 .since(self.seen)
+                .chain(results.stood().iter().copied())
                 .any(|query| Self::queried(&self.watching, query).next().is_some())
             || !self.fenced.is_empty()
             || self.failing.values().any(|failing| {
@@ -2853,6 +2854,7 @@ impl RowsLane {
         }
         self.sweep(session, pulls)?;
         self.changed(session);
+        self.stands_again(session);
         // docs/spec/storage/durability.md, Cached
         self.tail_answers(session, names, pulls, tick)?;
         let ((watched, results), fault) = self.watch_answers(session, names);
@@ -4056,6 +4058,26 @@ impl RowsLane {
             self.tails.changed(query);
         }
         self.seen = results.latest();
+    }
+
+    /// docs/spec/sync/peers.yaml, Released; docs/spec/sync/link.yaml, Results
+    fn stands_again(&mut self, session: &mut Session) {
+        for query in session.base.take_stood() {
+            for page_id in Self::queried(&self.watching, query) {
+                let (Some(watch), Some(page)) =
+                    (self.watches.get(page_id), self.pages.get_mut(&**page_id))
+                else {
+                    continue;
+                };
+                let stamp = session.base.latest_results().stamp(&watch.subscriber_id);
+                if watch.spans(page)
+                    && stamp.and_then(NonZeroU64::new) == watch.taken
+                    && std::mem::take(&mut page.switch) == Switch::Owed
+                {
+                    self.landing.insert(Arc::clone(page_id));
+                }
+            }
+        }
     }
 
     /// docs/spec/sync/remote.yaml, Watched

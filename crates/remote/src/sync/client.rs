@@ -3,7 +3,7 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use crate::{RemoteError, RemoteResult};
 
 use super::{
-    chunks::{Chunks, Settled, Source},
+    chunks::{Chunks, Said, Settled, Source},
     inbound::{ServerMessage, StateModification},
     logged::{Asked, Function, Heard},
     outbound::{ClientMessage, Query, QuerySetModification},
@@ -338,16 +338,19 @@ impl SyncClient {
         for Settled {
             read,
             dropped,
-            result,
+            says,
         } in settled
         {
             for query in dropped {
                 self.drop_query(query);
             }
-            if let Some(result) = result
-                && self.queries.contains_key(&read)
-            {
-                self.results.write(read, result);
+            if !self.queries.contains_key(&read) {
+                continue;
+            }
+            match says {
+                Said::Waits => {}
+                Said::Stands => self.results.stands(read),
+                Said::Lands(result) => self.results.write(read, result),
             }
         }
     }
@@ -748,6 +751,7 @@ impl SyncClient {
     pub fn restart(&mut self, token: Option<AuthenticationToken>) {
         self.outgoing.clear();
         self.taken.clear();
+        self.results.take_stood();
         self.identity_version = 0;
         self.older_auth = false;
         self.authenticated = false;
@@ -1086,6 +1090,11 @@ impl SyncClient {
         {
             self.results.write(query_id, result);
         }
+    }
+
+    /// docs/spec/sync/link.yaml, Results
+    pub(crate) fn take_stood(&mut self) -> BTreeSet<QueryId> {
+        self.results.take_stood()
     }
 
     pub fn take_heard(&mut self) -> Vec<Heard> {

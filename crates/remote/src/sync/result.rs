@@ -138,6 +138,8 @@ pub struct QueryResults {
     stamps: u64,
     /// docs/spec/sync/link.yaml, Results
     stamped: BTreeMap<u64, QueryId>,
+    /// docs/spec/sync/link.yaml, Results
+    stood: BTreeSet<QueryId>,
 }
 
 impl QueryResults {
@@ -202,8 +204,10 @@ impl QueryResults {
             .get(&query)
             .is_some_and(|(_, held)| *held.digest() == digest)
         {
+            self.stands(query);
             return;
         }
+        self.stood.remove(&query);
         self.stamps += 1;
         self.stamped.insert(self.stamps, query);
         if let Some((before, _)) = self
@@ -212,6 +216,21 @@ impl QueryResults {
         {
             self.stamped.remove(&before);
         }
+    }
+
+    /// docs/spec/sync/link.yaml, Results
+    pub(crate) fn stands(&mut self, query: QueryId) {
+        self.stood.insert(query);
+    }
+
+    /// docs/spec/sync/link.yaml, Results
+    pub(crate) const fn stood(&self) -> &BTreeSet<QueryId> {
+        &self.stood
+    }
+
+    /// docs/spec/sync/link.yaml, Results
+    pub(crate) fn take_stood(&mut self) -> BTreeSet<QueryId> {
+        std::mem::take(&mut self.stood)
     }
 
     /// docs/spec/sync/link.yaml, Results
@@ -235,6 +254,7 @@ impl QueryResults {
     pub(crate) fn remove(&mut self, query: QueryId) -> Option<FunctionResult> {
         let (stamp, held) = self.results.remove(&query)?;
         self.stamped.remove(&stamp);
+        self.stood.remove(&query);
         match held {
             Held::Whole(result, _) => Some(Arc::unwrap_or_clone(result)),
             Held::Taken(_) => None,

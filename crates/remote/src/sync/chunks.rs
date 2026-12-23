@@ -269,7 +269,14 @@ impl Default for Read {
 pub(crate) struct Settled {
     pub(crate) read: QueryId,
     pub(crate) dropped: Vec<QueryId>,
-    pub(crate) result: Option<FunctionResult>,
+    pub(crate) says: Said,
+}
+
+/// docs/spec/sync/link.yaml, Results
+pub(crate) enum Said {
+    Waits,
+    Stands,
+    Lands(FunctionResult),
 }
 
 /// docs/spec/sync/pages.yaml, Chunked
@@ -336,15 +343,15 @@ impl Chunks {
             for (source, answer) in staged {
                 dropped.extend(held.hear(source, answer));
             }
-            let result = match Says::of(held.phase.slots()) {
-                Says::Wait => None,
+            let says = match Says::of(held.phase.slots()) {
+                Says::Wait => Said::Waits,
                 Says::Refused(why) => {
                     held.shown = Shown::Refused;
-                    Some(Self::refused(&RemoteError::protocol(&why)))
+                    Said::Lands(Self::refused(&RemoteError::protocol(&why)))
                 }
                 Says::Failed(failed) => {
                     held.shown = Shown::Failed;
-                    Some(failed)
+                    Said::Lands(failed)
                 }
                 Says::Agree(count, digest, drawn) => {
                     let count_held = count == held.phase.count();
@@ -360,17 +367,17 @@ impl Chunks {
                             |slot| matches!(slot, Slot::Held(chunk) if chunk.chunks == 1),
                         );
                     if count_held && kept {
-                        None
+                        Said::Stands
                     } else if count_held && all || count == 1 && first {
-                        let result = match held.phase.joined(count, &digest) {
-                            Ok(_) if held.shown == Shown::Landed(digest.clone()) => None,
+                        let says = match held.phase.joined(count, &digest) {
+                            Ok(_) if held.shown == Shown::Landed(digest.clone()) => Said::Stands,
                             Ok(whole) => {
                                 held.shown = Shown::Landed(digest.clone());
-                                Some(FunctionResult::Value(whole))
+                                Said::Lands(FunctionResult::Value(whole))
                             }
                             Err(error) => {
                                 held.shown = Shown::Refused;
-                                Some(Self::refused(&error))
+                                Said::Lands(Self::refused(&error))
                             }
                         };
                         if count == 1 {
@@ -385,7 +392,7 @@ impl Chunks {
                                 slot.let_go();
                             }
                         }
-                        result
+                        says
                     } else {
                         match together(read, count, drawn.as_ref()) {
                             Ok(queries) => {
@@ -399,11 +406,11 @@ impl Chunks {
                                         .map(|query| (query, Slot::Asked))
                                         .collect(),
                                 );
-                                None
+                                Said::Waits
                             }
                             Err(error) => {
                                 held.shown = Shown::Refused;
-                                Some(Self::refused(&error))
+                                Said::Lands(Self::refused(&error))
                             }
                         }
                     }
@@ -415,7 +422,7 @@ impl Chunks {
             settled.push(Settled {
                 read,
                 dropped,
-                result,
+                says,
             });
         }
         settled
