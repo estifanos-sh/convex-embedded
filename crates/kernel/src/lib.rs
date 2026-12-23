@@ -290,6 +290,12 @@ pub struct Core {
     corrupting: Option<u32>,
     #[cfg(feature = "counters")]
     reending: Option<Reend>,
+    /// docs/spec/storage/outbox.md, Crossed
+    #[cfg(feature = "counters")]
+    empties: u64,
+    /// docs/spec/mutations/online.yaml, Crossed
+    #[cfg(feature = "counters")]
+    replaced: Vec<(calls::CallId, Option<String>)>,
     #[cfg(feature = "counters")]
     panics: bool,
     #[cfg(feature = "counters")]
@@ -500,6 +506,7 @@ impl Core {
         reason = "the store's held fields (`storage::held`) share their runs by `Rc`: the core's \
                   one thread opens the store and alone reaches it"
     )]
+    #[expect(clippy::too_many_lines, reason = "the core's record, one field a line")]
     fn opened(
         path: &str,
         selector_key: &str,
@@ -556,6 +563,10 @@ impl Core {
             corrupting: None,
             #[cfg(feature = "counters")]
             reending: None,
+            #[cfg(feature = "counters")]
+            empties: 0,
+            #[cfg(feature = "counters")]
+            replaced: Vec::new(),
             #[cfg(feature = "counters")]
             panics: false,
             #[cfg(feature = "counters")]

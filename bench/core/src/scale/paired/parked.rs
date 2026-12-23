@@ -70,12 +70,12 @@ impl Close {
 
 /// What [`replaced`] found of Bob's waiting pay.
 #[derive(Default)]
-struct Replaced {
+pub(super) struct Replaced {
     /// The pays pushed, and the call revisions of `vaults:repay` kept, while Carol's token stood
     /// on his provider.
-    foreign: usize,
+    pub(super) foreign: usize,
     /// The pays pushed once his own token stood on it again.
-    returned: usize,
+    pub(super) returned: usize,
 }
 
 /// What Bob's device pushed, and what it kept of the secret.
@@ -93,7 +93,12 @@ struct Pushed {
     plain: usize,
 }
 
-fn drive(world: &mut World, kind: CallKind, name: &str, args: &Value) -> Result<u32, String> {
+pub(super) fn drive(
+    world: &mut World,
+    kind: CallKind,
+    name: &str,
+    args: &Value,
+) -> Result<u32, String> {
     let peer = world.peers.get_mut(1).ok_or("no bob")?;
     let call = peer.driven.next_call();
     peer.driven.drive(vec![CoreInput::Call {
@@ -162,7 +167,7 @@ pub(super) fn plaintext(path: &Path, standing: &str) -> Result<usize, String> {
         .replays
         .iter()
         .chain(requeued.waiting.iter().map(|(carried, ..)| carried))
-        .chain(&requeued.loading)
+        .chain(requeued.loading.iter().map(|(carried, _)| carried))
         .filter(|carried| holds_salary(&carried.args))
         .count();
     store.close().map_err(|error| error.to_string())?;
@@ -227,7 +232,12 @@ fn closed(world: &mut World, close: Close, action: u32) -> Result<(bool, usize),
 /// and the world quiets, and then his own token is installed again. What ran as Carol, the call
 /// revisions her partition keeps and the pays pushed while she stood, and the pays pushed once Bob
 /// was back (docs/spec/runtime/kernel.yaml, Gated).
-fn replaced(world: &mut World, args: &Value) -> Result<Replaced, String> {
+/// `between` reads Bob's closed store at his relaunch, given the partition it stood in.
+pub(super) fn replaced(
+    world: &mut World,
+    args: &Value,
+    between: &dyn Fn(&Path, &str) -> Result<(), String>,
+) -> Result<Replaced, String> {
     world.late = Some((1, "query", Vec::new()));
     while world.serve(1)? {}
     world.late = None;
@@ -269,7 +279,8 @@ fn replaced(world: &mut World, args: &Value) -> Result<Replaced, String> {
         }
     }
     peer.driven.drive(answers)?;
-    world.restart_between(1, true, &|_| Ok(()))?;
+    let standing = peer.driven.core.standing();
+    world.restart_between(1, true, &|path| between(path, &standing))?;
     world.settle()?;
     let (_, carol) = pushes(world);
     let called = world.call(1, CallKind::Query, "vaults:called", &object(&[]))?;
@@ -361,7 +372,7 @@ pub(super) fn booted(pack: &str, program: &str, dir: &Path) -> Result<World, Str
 
 /// Bob's sealed vault and its secret, made and settled, his network dropped and back since, so his
 /// keys answer again only once the deployment does: the vault and the secret.
-fn seated(world: &mut World) -> Result<(Value, Value), String> {
+pub(super) fn seated(world: &mut World) -> Result<(Value, Value), String> {
     let created = world.call(
         1,
         CallKind::Mutation,
@@ -404,6 +415,7 @@ fn swapped(pack: &str, program: &str, dir: &Path) -> Replaced {
                     ("run", text(RUN)),
                     ("pay", pay()),
                 ]),
+                &|_, _| Ok(()),
             )
         });
         world.socket.close();

@@ -135,6 +135,24 @@ account nor its original unread source survives. A surviving source resumes its 
 account waits on a provider naming it, and a run, a throw, a refusal or its account's signout
 settles it.
 
+## Crossed
+
+The store witnesses each waiting call, parked or gated, from its first lay: the transaction that
+first lays it writes the witness, its record riding that commit's frame with its batch (Order),
+crossed for a call an emptying's reopen carried (sync/reset.md, Carried), which the device made
+before the emptying, and uncrossed for every other; a lay of a call already waiting writes none.
+A call that reopen carries and runs before any lay is crossed too, for its run. A lay again in
+another partition (Parked) moves the witness with the call, in its transaction, so the call keeps
+its place and its witness. An open's carry reads the witness of each waiting call it puts back: it
+keeps the witness it finds, and writes one it finds none of crossed, in the carry's transaction.
+Only an emptying (storage/layout.md, Emptied; sync/reset.md, Epoch) loses witnesses, since they are
+the store's, never the outbox's, whose format does not change (Frozen). So a relaunch never crosses
+a call, and the first open after an emptying crosses each call the outbox carried across it,
+whatever power cuts, relaunches and emptyings come between (`lean/Embedded/Crossed.lean`,
+`emptied_crosses`, `unemptied_uncrossed`, `relaid_crosses`, `carried_crosses`). The transaction
+that settles the call deletes its witness. A crossed call runs as Crossed (mutations/online.yaml)
+states.
+
 ## Files
 
 It is four files beside the pool, the store's path plus `-outbox-0` and `-outbox-1`, the files of

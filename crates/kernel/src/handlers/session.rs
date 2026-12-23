@@ -744,6 +744,9 @@ impl<'a, 'e> Session<'a, 'e> {
                     self.state.tracker.paired(id);
                 }
                 self.state.tracker.read_point(false, None);
+                // docs/spec/mutations/online.yaml, Crossed
+                self.state.tracker.unvouched |=
+                    def.placement == storage::TablePlacement::Replicated;
                 self.unnamed(&def.name, id)?;
                 return Ok(Located::Answered(vec![Tag::NULL]));
             };
@@ -858,6 +861,10 @@ impl<'a, 'e> Session<'a, 'e> {
             let read = self.written(def, id)?;
             if read.is_some() {
                 self.state.tracker.doc(&def.name, id);
+            } else {
+                // docs/spec/mutations/online.yaml, Crossed
+                self.state.tracker.unvouched |=
+                    def.placement == storage::TablePlacement::Replicated;
             }
             return Ok(read);
         }
@@ -870,6 +877,8 @@ impl<'a, 'e> Session<'a, 'e> {
             .map_err(|error| self.unread(def, error))?;
         self.state.tracker.read_point(stored.is_some(), Some(id));
         let Some((row, fields)) = stored else {
+            // docs/spec/mutations/online.yaml, Crossed
+            self.state.tracker.unvouched |= def.placement == storage::TablePlacement::Replicated;
             if self.unstored(&def.name, id)? {
                 self.withhold(&def.name, id)?;
             }

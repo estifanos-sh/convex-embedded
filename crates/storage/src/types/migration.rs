@@ -30,10 +30,12 @@ pub(crate) enum OriginKind {
     PushRooms = 26,
     /// docs/spec/storage/outbox.md, Seals
     PushSeals = 27,
+    /// docs/spec/storage/outbox.md, Crossed
+    PushLaid = 28,
 }
 
 impl OriginKind {
-    pub(crate) const ALL: [Self; 15] = [
+    pub(crate) const ALL: [Self; 16] = [
         Self::PushEnvelope,
         Self::CandidatePolicy,
         Self::RemoteProjection,
@@ -49,6 +51,7 @@ impl OriginKind {
         Self::RemovedBase,
         Self::PushRooms,
         Self::PushSeals,
+        Self::PushLaid,
     ];
 
     /// docs/spec/storage/layout.md, `OriginLog`
@@ -64,6 +67,7 @@ impl OriginKind {
                 | Self::PushForwarded
                 | Self::PushAllocated
                 | Self::PushSeals
+                | Self::PushLaid
         )
     }
 
@@ -94,6 +98,7 @@ impl OriginKind {
             25 => Ok(Self::RemovedBase),
             26 => Ok(Self::PushRooms),
             27 => Ok(Self::PushSeals),
+            28 => Ok(Self::PushLaid),
             _ => Err(StorageError::corrupt(
                 "an origin record",
                 format!("unknown kind {value}"),
@@ -272,6 +277,7 @@ fn origin_structural_encoding(kind: OriginKind) -> &'static str {
         OriginKind::RemovedBase => "removed-base-record",
         OriginKind::PushRooms => "push-rooms-record",
         OriginKind::PushSeals => "push-seals-record",
+        OriginKind::PushLaid => "push-laid-witness-record",
     }
 }
 

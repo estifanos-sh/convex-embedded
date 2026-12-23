@@ -1458,6 +1458,9 @@ struct Unsettled {
     /// The durable id its outbox call was laid or forwarded under, once it has one
     /// (docs/spec/storage/outbox.md, Parked, Forwarded).
     mutation: Option<String>,
+    /// Sealed, with the emptyings its device's store had met when it was made: an emptying
+    /// after that crosses it (docs/spec/mutations/online.yaml, Crossed).
+    sealed: Option<u64>,
 }
 
 /// How a call is bound to the account it runs as (docs/spec/runtime/kernel.yaml, Gated;
@@ -1553,7 +1556,7 @@ impl Excuse {
                 let mut allowed = match std::mem::replace(expect, Expect::Returns) {
                     Expect::Returns => Vec::new(),
                     Expect::Refuses { codes, rule } => vec![(codes, rule)],
-                    Expect::Either(allowed) => allowed,
+                    Expect::Either(allowed) | Expect::RefusesAny(allowed) => allowed,
                 };
                 allowed.push((codes, rule));
                 *self = Self::Either(allowed);
@@ -1754,10 +1757,38 @@ enum Expect {
     /// It returns or refuses with one of any allowance's codes, as facts this world does not
     /// order decide.
     Either(Vec<Allowance>),
+    /// It refuses with one of any allowance's codes: a return is red.
+    RefusesAny(Vec<Allowance>),
 }
 
 impl Expect {
+    /// The rule a return breaks, where one does.
+    fn refuses(&self) -> Option<&'static str> {
+        match self {
+            Self::Refuses { rule, .. } => Some(rule),
+            Self::RefusesAny(allowed) => allowed.last().map(|(_, rule)| *rule),
+            Self::Returns | Self::Either(_) => None,
+        }
+    }
+
     /// docs/spec/storage/end.md, Sync
+    /// docs/spec/mutations/online.yaml, Crossed
+    fn crossed(self) -> Self {
+        let crossed = (UNHELD, "docs/spec/mutations/online.yaml, Crossed");
+        match self {
+            Self::Returns => Self::Either(vec![crossed]),
+            Self::Refuses { codes, rule } => Self::RefusesAny(vec![crossed, (codes, rule)]),
+            Self::Either(mut allowed) => {
+                allowed.push(crossed);
+                Self::Either(allowed)
+            }
+            Self::RefusesAny(mut allowed) => {
+                allowed.insert(0, crossed);
+                Self::RefusesAny(allowed)
+            }
+        }
+    }
+
     fn ended(self) -> Self {
         let ended = (ENDED, "docs/spec/storage/end.md, Sync");
         match self {
@@ -1766,6 +1797,10 @@ impl Expect {
             Self::Either(mut allowed) => {
                 allowed.push(ended);
                 Self::Either(allowed)
+            }
+            Self::RefusesAny(mut allowed) => {
+                allowed.insert(0, ended);
+                Self::RefusesAny(allowed)
             }
         }
     }
@@ -1806,6 +1841,14 @@ struct Stood {
     of: String,
 }
 
+/// The emptyings a device's store has met: those its current core counted when last read, and
+/// every one since the world began.
+#[derive(Default)]
+struct Emptied {
+    read: u64,
+    count: u64,
+}
+
 /// How a call left before it settled, so that its device keeps a `rejected` revision of its own
 /// that no refusal of the deployment's names (docs/spec/mutations/revisions.yaml, Called).
 #[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
@@ -1821,6 +1864,10 @@ enum Left {
     /// laid naming no account, it runs as no account (docs/spec/runtime/kernel.yaml, Gated), with
     /// the durable id it was laid under.
     Unread(Option<String>),
+    /// Sealed, laid with no caller left to hear it and carried across its store's emptying, its
+    /// revision refused `EMBEDDED_UNHELD` (docs/spec/mutations/online.yaml, Crossed), with the
+    /// durable id it was laid under.
+    Crossed(Option<String>),
 }
 
 /// The calls that left before they settled, by device, path and how, with how many.
@@ -1854,11 +1901,14 @@ fn left(
 ) -> Option<Left> {
     let path = path.as_ref()?;
     let rejected = code.as_deref() == Some("EMBEDDED_REJECTED");
+    let unheld = code.as_deref() == Some("EMBEDDED_UNHELD");
     [
         (Left::Unread(Some(mutation.to_owned())), rejected),
         (Left::SignedOut(mutation.to_owned()), rejected),
+        (Left::Crossed(Some(mutation.to_owned())), unheld),
         (Left::Went, true),
         (Left::Unread(None), rejected),
+        (Left::Crossed(None), unheld),
     ]
     .into_iter()
     .find_map(|(how, allowed)| {
@@ -2233,6 +2283,18 @@ pub(super) struct Rooms {
     unkept: Vec<usize>,
     /// The calls that left before they settled, each `(device, path)` and how (**called**).
     left: Lefts,
+    /// The emptyings each device's store has met (docs/spec/mutations/online.yaml, Crossed).
+    emptied: BTreeMap<usize, Emptied>,
+    /// The made calls of each device's current core whose throw it refused `EMBEDDED_UNHELD` in
+    /// place, crossed, until their answer is judged (docs/spec/mutations/online.yaml, Crossed).
+    replaced: BTreeMap<usize, BTreeSet<u32>>,
+    /// The durable ids, by device, of crossed calls whose throw a core refused in place that no
+    /// stayed call has claimed yet (docs/spec/mutations/online.yaml, Crossed).
+    unclaimed: BTreeSet<(usize, String)>,
+    /// The sealed calls each device's caller heard indeterminate that stay laid with no caller
+    /// left, by device and durable id, each its path and the emptyings its store had met when it
+    /// was made: an emptying after that crosses it (docs/spec/mutations/online.yaml, Crossed).
+    stayed: BTreeMap<(usize, String), (String, u64)>,
     /// What each device's outbox holds unanswered, by partition.
     outboxes: Outboxes,
     /// The forged inserts that ran ([`Then::Forged`]), each `(device, its block's key)`: once
@@ -2411,6 +2473,10 @@ impl Rooms {
             unkept: Vec::new(),
             foreigners: Vec::new(),
             left: BTreeMap::new(),
+            emptied: BTreeMap::new(),
+            replaced: BTreeMap::new(),
+            unclaimed: BTreeSet::new(),
+            stayed: BTreeMap::new(),
             outboxes: Outboxes::default(),
             forgers: Vec::new(),
             archived: Vec::new(),
@@ -2750,6 +2816,7 @@ impl Rooms {
             .then(|| self.user(at))
             .flatten();
         self.world.foreground(at)?;
+        let emptied = self.emptied(at)?;
         let peer = self.world.peer_mut(at)?;
         let call = peer.driven.next_call();
         let token = match &peer.tab {
@@ -2774,6 +2841,7 @@ impl Rooms {
         let peer = self.world.peer_mut(at)?;
         let mut asked = request(CallKind::Mutation, name, args);
         asked.landed = landed;
+        let sealed = peer.driven.core.seals(name, &asked.args).then_some(emptied);
         // docs/spec/runtime/kernel.yaml, Gated
         asked.stand = Stand::Provider {
             provider: peer.provider,
@@ -2823,6 +2891,7 @@ impl Rooms {
             retired: false,
             unsynced: false,
             mutation,
+            sealed,
         };
         if let Some(answer) = peer.driven.settled(call) {
             return self.answered(pending, answer);
@@ -2882,7 +2951,8 @@ impl Rooms {
     ) {
         let ran = matches!(answer, CoreAnswer::Left)
             && matches!(expect, Expect::Refuses { codes, .. } if *codes == ACCOUNT_ENDED);
-        let refused = if let Expect::Refuses { rule, .. } = expect
+        let rule = expect.refuses();
+        let refused = if let Some(rule) = rule
             && !ran
         {
             self.failed.push((
@@ -2900,6 +2970,56 @@ impl Rooms {
                 self.failed
                     .push(("left", format!("device {at} {name} answered Left")));
             }
+        }
+    }
+
+    /// The emptyings device `at`'s store has met, counting those its core reopened emptied since
+    /// last read, and the throws its core replaced since, each matched to its stayed call
+    /// (docs/spec/mutations/online.yaml, Crossed).
+    fn emptied(&mut self, at: usize) -> Result<u64, String> {
+        let core = &mut self.world.peer_mut(at)?.driven.core;
+        let empties = core.empties();
+        let replaced = core.replaced();
+        let met = self.emptied.entry(at).or_default();
+        met.count += empties.saturating_sub(met.read);
+        met.read = empties;
+        let count = met.count;
+        for (made, durable) in replaced {
+            if let Some(made) = made {
+                self.replaced.entry(at).or_default().insert(made);
+            }
+            if let Some(durable) = durable {
+                self.claim(at, durable, None, count);
+            }
+        }
+        Ok(count)
+    }
+
+    /// A stayed call of device `at` laid under `durable` and a replaced throw of that id, whichever
+    /// arrives second: credited as one that may leave refused `EMBEDDED_UNHELD` once an emptying
+    /// came after the call was made (docs/spec/mutations/online.yaml, Crossed).
+    fn claim(&mut self, at: usize, durable: String, stayed: Option<(String, u64)>, emptied: u64) {
+        let key = (at, durable);
+        let stayed = match stayed {
+            Some(stayed) if self.unclaimed.remove(&key) => stayed,
+            Some(stayed) => {
+                self.stayed.insert(key, stayed);
+                return;
+            }
+            None => {
+                let Some(stayed) = self.stayed.remove(&key) else {
+                    self.unclaimed.insert(key);
+                    return;
+                };
+                stayed
+            }
+        };
+        let (name, made) = stayed;
+        if emptied > made {
+            *self
+                .left
+                .entry((at, name, Left::Crossed(Some(key.1))))
+                .or_default() += 1;
         }
     }
 
@@ -2926,6 +3046,7 @@ impl Rooms {
             tabbed,
             unsynced,
             mutation,
+            sealed,
             ..
         }: Unsettled,
         answer: CoreAnswer,
@@ -2948,9 +3069,19 @@ impl Rooms {
         if unsynced {
             expect = expect.ended();
         }
+        let emptied = self.emptied(at)?;
+        let crossed = sealed.is_some_and(|made| emptied > made)
+            && self
+                .replaced
+                .get_mut(&at)
+                .is_some_and(|replaced| replaced.remove(&call));
+        if crossed {
+            expect = expect.crossed();
+        }
         let (failure, threw) = match answer {
             CoreAnswer::Returned { value } => {
-                if let Expect::Refuses { rule, .. } = &expect {
+                let rule = expect.refuses();
+                if let Some(rule) = rule {
                     self.failed.push((
                         "refused",
                         format!("device {at} {name} returned where {rule} refuses it"),
@@ -2986,6 +3117,18 @@ impl Rooms {
                 .iter()
                 .any(|e| matches!(*e, Refused::Code(e) if code == Some(e)))
             && self.own(at);
+        // docs/spec/mutations/online.yaml, Crossed
+        if laid && let Some(made) = sealed {
+            let mutation = mutation.clone().or_else(|| {
+                self.world
+                    .peer(at)
+                    .ok()
+                    .and_then(|peer| peer.driven.core.durable_of(call).map(str::to_owned))
+            });
+            if let Some(durable) = mutation {
+                self.claim(at, durable, Some((name.to_owned(), made)), emptied);
+            }
+        }
         self.heard_ended(at, &then, ended);
         if let Then::Reacted { comment: ref id } | Then::Visited { page: ref id } = then
             && laid
@@ -3017,7 +3160,7 @@ impl Rooms {
         let allowed = match expect {
             Expect::Returns => Vec::new(),
             Expect::Refuses { codes, rule } => vec![(codes, rule)],
-            Expect::Either(allowed) => allowed,
+            Expect::Either(allowed) | Expect::RefusesAny(allowed) => allowed,
         };
         if !allowed
             .iter()
@@ -5380,7 +5523,9 @@ impl Rooms {
                 )?;
             }
             Act::Elapse => self.world.socket.elapse()?,
-            Act::Rotate => self.world.socket.rotate()?,
+            Act::Rotate => {
+                self.world.socket.rotate()?;
+            }
             Act::Fail => {
                 self.world.socket.fail(Some(TYPED))?;
                 self.handler = Handler::Failed;
@@ -6578,6 +6723,7 @@ impl Rooms {
                 }
                 let backed = matches!(act, Act::Backup { .. });
                 let rewound = matches!(act, Act::Rewind { .. });
+                self.emptied(at)?;
                 // The fresh core starts replicating as a host's open starts it, whatever the
                 // network; the network reaches it as its own input.
                 self.world.relaunched(at, online, &mut |mut driven| {
@@ -6603,6 +6749,11 @@ impl Rooms {
                     self.signed_backup
                         .insert(at, (signed.collect(), dismissed.collect()));
                 }
+                // docs/spec/mutations/online.yaml, Crossed
+                let emptied = self.emptied.entry(at).or_default();
+                emptied.read = 0;
+                emptied.count += u64::from(empty);
+                self.replaced.remove(&at);
                 if rewound {
                     self.forget(at);
                     let (signed, dismissed) =
@@ -7275,6 +7426,7 @@ impl Rooms {
         let refused = self.world.socket.refused()?;
         let pages = self.world.socket.rows("pages")?;
         for at in 0..DEVICES {
+            self.emptied(at)?;
             if self.lock(at) != Lock::Open || self.turned(at) {
                 continue;
             }

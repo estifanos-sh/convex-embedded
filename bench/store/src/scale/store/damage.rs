@@ -139,7 +139,7 @@ pub fn overtaken(dir: &Path, n: usize) -> Result<u64, StorageError> {
     store.outbox().wait(
         "parked",
         ("notes:put", &args),
-        &storage::Outcome::Parked(None),
+        (&storage::Outcome::Parked(None), storage::Witness::Uncrossed),
     )?;
     for at in 0..n {
         put(&store, &format!("held{at}"), at)?;
@@ -165,9 +165,11 @@ pub fn regated(dir: &Path, n: usize) -> Result<u64, StorageError> {
         account: None,
     };
     for at in 0..n {
-        store
-            .outbox()
-            .wait(&format!("held{at}"), ("notes:put", &args), &gated)?;
+        store.outbox().wait(
+            &format!("held{at}"),
+            ("notes:put", &args),
+            (&gated, storage::Witness::Uncrossed),
+        )?;
     }
     store
         .outbox()
@@ -180,7 +182,7 @@ pub fn regated(dir: &Path, n: usize) -> Result<u64, StorageError> {
     store.close()?;
     Ok((0..n.max(loading.len()))
         .filter(|&at| {
-            loading.get(at).map(|call| call.id.as_str()) != Some(format!("held{at}").as_str())
+            loading.get(at).map(|(call, _)| call.id.as_str()) != Some(format!("held{at}").as_str())
         })
         .count() as u64)
 }
@@ -774,7 +776,7 @@ pub fn parked(dir: &Path, held: usize, resident: bool) -> Result<(u64, u64), Sto
     store.outbox().wait(
         "parked",
         ("notes:put", &args),
-        &storage::Outcome::Parked(None),
+        (&storage::Outcome::Parked(None), storage::Witness::Uncrossed),
     )?;
     if resident {
         store.outbox().carry(&[], &[])?;
@@ -795,7 +797,7 @@ pub fn parked(dir: &Path, held: usize, resident: bool) -> Result<(u64, u64), Sto
     let waiting = carried
         .loading
         .iter()
-        .filter(|call| call.id == "parked")
+        .filter(|(call, _)| call.id == "parked")
         .count() as u64;
     Ok((images, waiting))
 }

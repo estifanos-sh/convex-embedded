@@ -70,6 +70,7 @@ impl Txn<'_> {
         if parked {
             self.driver
                 .outbox_stage(crate::outbox::Frame::Settled(mutation_id.to_owned()))?;
+            self.origin_delete(OriginKind::PushLaid, mutation_id.as_bytes())?;
         }
         let bases = self.queued_hold(&mut record)?;
         #[cfg(feature = "counters")]
@@ -420,7 +421,66 @@ impl Txn<'_> {
     pub(in super::super) fn forward_settle(&self, mutation_id: &str) -> Result<(), StorageError> {
         self.driver
             .outbox_stage(crate::outbox::Frame::Settled(mutation_id.to_owned()))?;
-        self.origin_delete(OriginKind::PushForwarded, mutation_id.as_bytes())
+        self.origin_delete(OriginKind::PushForwarded, mutation_id.as_bytes())?;
+        self.origin_delete(OriginKind::PushLaid, mutation_id.as_bytes())
+    }
+
+    /// docs/spec/storage/outbox.md, Crossed
+    pub(in super::super) fn laid_read(
+        &self,
+        identity: &str,
+        mutation_id: &str,
+    ) -> Result<Option<crate::store::views::outbox::Witness>, StorageError> {
+        let kind = OriginKind::PushLaid as i64;
+        let Some(record) = self.driver.keys(&mut |keys| {
+            keys.origin_read(keys.generation, identity, kind, mutation_id.as_bytes())
+        })?
+        else {
+            return Ok(None);
+        };
+        match crate::types::Origin::decode(kind, &record.payload)? {
+            crate::types::Origin::PushLaid(witness) => Ok(Some(witness)),
+            _ => Ok(None),
+        }
+    }
+
+    /// docs/spec/storage/outbox.md, Crossed
+    pub(in super::super) fn laid_write(
+        &self,
+        mutation_id: &str,
+        witness: crate::store::views::outbox::Witness,
+    ) -> Result<(), StorageError> {
+        self.origin_record_put(
+            mutation_id.as_bytes(),
+            &crate::types::Origin::PushLaid(witness),
+        )
+    }
+
+    /// docs/spec/storage/outbox.md, Crossed
+    pub(in super::super) fn laid_carry(
+        &self,
+        identity: &str,
+        mutation_id: &str,
+    ) -> Result<crate::store::views::outbox::Witness, StorageError> {
+        if let Some(witness) = self.laid_read(identity, mutation_id)? {
+            return Ok(witness);
+        }
+        let crossed = crate::store::views::outbox::Witness::Crossed;
+        self.laid_write(mutation_id, crossed)?;
+        Ok(crossed)
+    }
+
+    /// docs/spec/storage/outbox.md, Crossed
+    pub(in super::super) fn laid_delete(
+        &self,
+        identity: &str,
+        mutation_id: &str,
+    ) -> Result<(), StorageError> {
+        let kind = OriginKind::PushLaid as i64;
+        self.driver.keys(&mut |keys| {
+            keys.origin_delete(keys.generation, identity, kind, mutation_id.as_bytes())?;
+            Ok(())
+        })
     }
 
     pub(in super::super) fn queued_push_held_write(

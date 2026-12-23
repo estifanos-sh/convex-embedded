@@ -135,6 +135,8 @@ pub(crate) enum Origin {
     PushAllocated(Vec<super::ScheduledJob>),
     /// docs/spec/storage/outbox.md, Seals
     PushSeals(crate::outbox::Seals),
+    /// docs/spec/storage/outbox.md, Crossed
+    PushLaid(crate::store::views::outbox::Witness),
 }
 
 impl Origin {
@@ -155,6 +157,7 @@ impl Origin {
             Self::PushForwarded(_) => OriginKind::PushForwarded,
             Self::PushAllocated(_) => OriginKind::PushAllocated,
             Self::PushSeals(_) => OriginKind::PushSeals,
+            Self::PushLaid(_) => OriginKind::PushLaid,
         }
     }
 
@@ -188,6 +191,7 @@ impl Origin {
             Self::Removed { landed, deleted } => record.flag(*deleted).opt_value(landed.as_ref()),
             Self::PushAuthor(worker) => record.text(worker),
             Self::PushForwarded(forwarded) => record.int(forwarded.barrier),
+            Self::PushLaid(witness) => record.flag(witness.crossed()),
             Self::PushWritten(written) => record.bytes(&written.encode()),
             Self::PushSeals(seals) => {
                 let mut out = value::Writer::new();
@@ -381,6 +385,11 @@ impl Origin {
                 input.finish().map_err(|_| unframed())?;
                 Self::PushSeals(seals)
             }
+            OriginKind::PushLaid => Self::PushLaid(if values.flag()? {
+                crate::store::views::outbox::Witness::Crossed
+            } else {
+                crate::store::views::outbox::Witness::Uncrossed
+            }),
             OriginKind::PushForwarded => {
                 let barrier = values.int()?;
                 Self::PushForwarded(super::Forwarded { barrier })

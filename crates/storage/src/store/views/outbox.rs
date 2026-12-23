@@ -24,13 +24,26 @@ scoped! {
 }
 
 /// docs/spec/storage/outbox.md, Reconcile
+/// docs/spec/storage/outbox.md, Crossed
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Witness {
+    Uncrossed,
+    Crossed,
+}
+
+impl Witness {
+    pub(crate) const fn crossed(self) -> bool {
+        matches!(self, Self::Crossed)
+    }
+}
+
 pub struct Requeued {
     /// docs/spec/storage/outbox.md, Reconcile
     pub replays: Vec<Carried>,
     /// docs/spec/mutations/online.yaml, Offline
     pub waiting: Vec<(Carried, Forward, Forwarded)>,
-    /// docs/spec/runtime/kernel.yaml, Loaded; docs/spec/storage/outbox.md, Parked
-    pub loading: Vec<Carried>,
+    /// docs/spec/runtime/kernel.yaml, Loaded; docs/spec/storage/outbox.md, Parked, Crossed
+    pub loading: Vec<(Carried, Witness)>,
     /// docs/spec/runtime/kernel.yaml, Gated; docs/spec/storage/end.md, Reopen
     pub gone: Vec<String>,
 }
@@ -181,10 +194,19 @@ impl Outbox<'_> {
         &self,
         mutation_id: &str,
         call: (&str, &Value),
-        parked: &crate::outbox::Outcome,
+        (parked, witness): (&crate::outbox::Outcome, Witness),
     ) -> Result<(), StorageError> {
-        self.store
-            .read(|txn| txn.atomic(|| txn.forward_queue(mutation_id, call, parked)))
+        self.store.read(|txn| {
+            txn.atomic(|| {
+                txn.forward_queue(mutation_id, call, parked)?;
+                // docs/spec/storage/outbox.md, Crossed
+                let identity = txn.identity_key.read();
+                if txn.laid_read(&identity, mutation_id)?.is_none() {
+                    txn.laid_write(mutation_id, witness)?;
+                }
+                Ok(())
+            })
+        })
     }
 
     /// docs/spec/runtime/kernel.yaml, Gated; docs/spec/storage/outbox.md, Parked
@@ -196,9 +218,21 @@ impl Outbox<'_> {
     ) -> Result<(), StorageError> {
         self.store.read(|txn| {
             txn.atomic(|| {
+                let from = txn
+                    .driver
+                    .outbox_read(&mut |outbox| outbox.identity(mutation_id))?;
                 txn.driver
                     .outbox_stage(Frame::Settled(mutation_id.to_owned()))?;
-                txn.forward_queue(mutation_id, call, gated)
+                txn.forward_queue(mutation_id, call, gated)?;
+                // docs/spec/storage/outbox.md, Crossed
+                let Some(from) = from else {
+                    return Ok(());
+                };
+                if let Some(witness) = txn.laid_read(&from, mutation_id)? {
+                    txn.laid_delete(&from, mutation_id)?;
+                    txn.laid_write(mutation_id, witness)?;
+                }
+                Ok(())
             })
         })
     }
@@ -292,13 +326,14 @@ impl Outbox<'_> {
                         txn.driver.outbox_stage(Frame::Settled(id))?;
                     }
                 }
-                txn.driver.outbox_read(&mut |outbox| {
+                let (mut requeued, loading) = txn.driver.outbox_read(&mut |outbox| {
                     let mut requeued = Requeued {
                         replays: Vec::with_capacity(replays.len()),
                         waiting: Vec::with_capacity(waiting.len()),
                         loading: Vec::new(),
                         gone: Vec::new(),
                     };
+                    let mut loading = Vec::new();
                     for id in given {
                         if !outbox.holds(id)? {
                             requeued.gone.push((*id).to_owned());
@@ -309,9 +344,7 @@ impl Outbox<'_> {
                             continue;
                         };
                         match call.outcome {
-                            Outcome::Parked(_) | Outcome::Gated { .. } => {
-                                requeued.loading.push(call);
-                            }
+                            Outcome::Parked(_) | Outcome::Gated { .. } => loading.push(call),
                             _ => requeued.replays.push(call),
                         }
                     }
@@ -329,8 +362,14 @@ impl Outbox<'_> {
                         let forward = forward.clone();
                         requeued.waiting.push((call, forward, forwarded));
                     }
-                    Ok(requeued)
-                })
+                    Ok((requeued, loading))
+                })?;
+                // docs/spec/storage/outbox.md, Crossed
+                for call in loading {
+                    let witness = txn.laid_carry(&identity, &call.id)?;
+                    requeued.loading.push((call, witness));
+                }
+                Ok(requeued)
             })
         })
     }

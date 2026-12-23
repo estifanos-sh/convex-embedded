@@ -28,6 +28,8 @@
 //!   and 1,000 (`paired/spaced.rs`).
 //! - `answers <pack> <socket> [dir]`: the component calls and documents a held page's answer of
 //!   plain rows makes, untouched and rendered by its account scope (`paired/answers.rs`).
+//! - `crossed <pack> <socket> [dir]`: a sealed call waiting on keys, put back after a relaunch, a
+//!   lay again in another partition and an emptying (`paired/crossed.rs`).
 //! - `dormant <pack> <socket> [dir]`: a reopened query's answers while a row it reads is held only
 //!   by a dormant page or a page roused and not yet answered, and a page array's answer
 //!   (`paired/dormant.rs`).
@@ -216,6 +218,7 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
         Some("closed") => paired::closed::run(&args[1..]),
         Some("mistaken") => paired::mistaken::run(&args[1..]),
         Some("dormant") => paired::dormant::run(&args[1..]),
+        Some("crossed") => paired::crossed::run(&args[1..]),
         Some("reopened") => paired::reopened::run(&args[1..]),
         Some("resident") => paired::resident::run(&args[1..]),
         Some("audiences") => paired::audiences::run(&args[1..]),
@@ -247,7 +250,7 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
         Some("host") => host::run(),
         _ => {
             eprintln!(
-                "usage: bench-core scale sealer | layouts | rejoins | auth | sign | keystrokes | bounded | inserts | exhausted | grown | spaced | downed | devices | reserved | known | created | followed | scrolled | oracle | answers | left | parked | keyed | lost | stored | laid | closed | mistaken | dormant | reopened | audiences | borne | ordered | reseated | looked | recovered | restored | pushed | queried | answered | searched | sized | foreseen | handed | watched | withheld | revised | tick | host"
+                "usage: bench-core scale sealer | layouts | rejoins | auth | sign | keystrokes | bounded | inserts | exhausted | grown | spaced | downed | devices | reserved | known | created | followed | scrolled | oracle | answers | left | parked | keyed | lost | stored | laid | closed | mistaken | dormant | crossed | reopened | audiences | borne | ordered | reseated | looked | recovered | restored | pushed | queried | answered | searched | sized | foreseen | handed | watched | withheld | revised | tick | host"
             );
             ExitCode::FAILURE
         }

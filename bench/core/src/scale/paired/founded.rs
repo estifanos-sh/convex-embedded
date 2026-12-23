@@ -970,7 +970,7 @@ fn waiting(path: &Path, standing: &str) -> Result<Vec<bool>, String> {
         .replays
         .iter()
         .chain(requeued.waiting.iter().map(|(carried, ..)| carried))
-        .chain(&requeued.loading)
+        .chain(requeued.loading.iter().map(|(carried, _)| carried))
         .filter(|carried| {
             carried.path == "vaults:create"
                 && carried.args.get("run").and_then(Value::as_str) == Some(RUN)

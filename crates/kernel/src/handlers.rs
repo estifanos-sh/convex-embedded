@@ -299,6 +299,8 @@ pub(crate) struct Ran {
     pub(crate) unready: Option<Unready>,
     /// docs/spec/runtime/kernel.yaml, Decided
     pub(crate) members: bool,
+    /// docs/spec/mutations/online.yaml, Crossed
+    pub(crate) unvouched: bool,
 }
 
 /// docs/spec/runtime/kernel.yaml, Recorded; docs/spec/fields/disclosure.yaml, Unlanded; docs/spec/fields/sealed.yaml, Unkeyed
@@ -381,6 +383,15 @@ impl Ran {
         }
     }
 
+    /// docs/spec/mutations/online.yaml, Crossed
+    pub(crate) fn crossed(&mut self) {
+        if self.unvouched && matches!(self.done, Done::Threw(_)) {
+            self.done = Done::Threw(authored(StorageError::Unheld(
+                "what this call read, made before its store was emptied,".to_owned(),
+            )));
+        }
+    }
+
     const fn done(done: Done) -> Self {
         Self {
             done,
@@ -389,6 +400,7 @@ impl Ran {
             value: None,
             unready: None,
             members: false,
+            unvouched: false,
         }
     }
 
@@ -1559,6 +1571,7 @@ impl Handlers {
             value,
             unready: None,
             members: false,
+            unvouched: false,
         }
     }
 
@@ -1922,7 +1935,10 @@ impl Handlers {
             }
             Some(Finished::Threw(failed)) => {
                 failure(cx);
-                return Ran::threw(failed, state.members);
+                return Ran {
+                    unvouched: state.tracker.unvouched,
+                    ..Ran::threw(failed, state.members)
+                };
             }
             Some(Finished::Exceeded(message)) => {
                 failure(cx);
@@ -2052,6 +2068,7 @@ impl Handlers {
             value: (!resolved).then_some(value),
             unready: None,
             members: false,
+            unvouched: false,
         }
     }
 }

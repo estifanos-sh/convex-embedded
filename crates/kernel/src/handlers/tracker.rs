@@ -365,6 +365,10 @@ impl PartialEq for Match {
 }
 
 #[derive(Default)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "each is an independent fact one run reports, not a state"
+)]
 pub(crate) struct Tracker {
     whole: BTreeSet<String>,
     docs: Docs,
@@ -383,6 +387,8 @@ pub(crate) struct Tracker {
     /// docs/spec/runtime/dispatch.yaml, Tracked; docs/spec/fields/sealed.yaml, Served
     pub(crate) opened: super::Opened,
     pub(crate) misses: BTreeSet<String>,
+    /// docs/spec/mutations/online.yaml, Crossed
+    pub(crate) unvouched: bool,
 }
 
 impl Tracker {

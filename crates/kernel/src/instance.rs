@@ -184,6 +184,8 @@ impl Core {
         #[cfg(feature = "counters")]
         {
             fresh.reending = reending;
+            fresh.empties = self.empties + u64::from(emptied);
+            fresh.replaced = std::mem::take(&mut self.replaced);
         }
         let owed = self.owed_install();
         #[cfg(unix)]
@@ -226,8 +228,15 @@ impl Core {
             let replicated = self.replicated(&request);
             self.calls.carried(call, request, (account, replicated));
         }
+        // docs/spec/storage/outbox.md, Crossed; docs/spec/sync/reset.md, Carried
+        for (call, ..) in &reloaded {
+            self.outbox.cross(*call);
+        }
         self.reseat(reloaded);
         for input in carried {
+            if let CoreInput::Call { call, .. } = &input {
+                self.outbox.cross(CallId::Made(*call));
+            }
             self.order(input);
         }
     }

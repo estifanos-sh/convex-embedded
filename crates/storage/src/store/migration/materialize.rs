@@ -141,6 +141,7 @@ impl Txn<'_> {
             | Origin::PushAllocated(_)
             | Origin::PushSeals(_)
             | Origin::PushForwarded(_)
+            | Origin::PushLaid(_)
             | Origin::RemoteProjection { head: None, .. } => Ok(()),
             Origin::RemoteProjection {
                 head: Some(head),

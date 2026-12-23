@@ -778,6 +778,11 @@ impl Txn<'_> {
                 }) {
                     self.driver
                         .outbox_stage(crate::outbox::Frame::Settled(laid.mutation_id.clone()))?;
+                    // docs/spec/storage/outbox.md, Crossed
+                    self.origin_delete(
+                        crate::types::OriginKind::PushLaid,
+                        laid.mutation_id.as_bytes(),
+                    )?;
                 }
                 Ok(receipt)
             })?,

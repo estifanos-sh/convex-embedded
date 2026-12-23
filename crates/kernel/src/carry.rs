@@ -349,9 +349,9 @@ impl Core {
     }
 
     /// docs/spec/runtime/kernel.yaml, Loaded; docs/spec/storage/outbox.md, Parked, Reconcile
-    fn reload(&mut self, loading: Vec<Carried>) {
+    fn reload(&mut self, loading: Vec<(Carried, storage::Witness)>) {
         let (mut reloaded, mut regated) = (Vec::new(), Vec::new());
-        for carried in loading {
+        for (carried, witness) in loading {
             let given = self.outbox.given(&carried.id);
             let account = given.and_then(|given| given.account.clone());
             let (args, stand) = given.map_or_else(
@@ -379,7 +379,7 @@ impl Core {
                 _ => continue,
             };
             let call = self.hosted.relaunched();
-            self.outbox.relaid(call, carried.id, carried.args);
+            self.outbox.relaid(call, carried.id, carried.args, witness);
             if let Some(receipt) = &receipt {
                 self.scope.relaunched(call, receipt.clone());
             }

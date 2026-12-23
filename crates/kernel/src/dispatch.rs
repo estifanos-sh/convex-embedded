@@ -191,10 +191,13 @@ impl Core {
             None,
         );
         if request.kind == CallKind::Mutation && self.phase == crate::Phase::Open {
-            let settled = advanced
+            let mut settled = advanced
                 .settled
                 .iter_mut()
                 .find(|settled| settled.runner == Runner::Call(call));
+            if let Some(settled) = settled.as_mut() {
+                self.crossed(call, &request, &mut settled.ran);
+            }
             let verdict = settled
                 .as_ref()
                 .and_then(|settled| settled.ran.unready.as_ref())
@@ -306,6 +309,24 @@ impl Core {
         self.lay_under((call, account), request, durable, &parked)
     }
 
+    /// docs/spec/mutations/online.yaml, Crossed
+    fn crossed(&mut self, call: CallId, request: &binding::CallRequest, ran: &mut Ran) {
+        if !self.outbox.crossed(call)
+            || !self
+                .handlers
+                .as_ref()
+                .is_some_and(|handlers| handlers.seals(&request.name, &request.args))
+        {
+            return;
+        }
+        #[cfg(feature = "counters")]
+        if ran.unvouched && matches!(ran.done, Done::Threw(_)) {
+            let durable = self.outbox.durable_of(call).map(str::to_owned);
+            self.replaced.push((call, durable));
+        }
+        ran.crossed();
+    }
+
     /// docs/spec/storage/outbox.md, Parked; docs/spec/runtime/kernel.yaml, Gated
     fn lay_under(
         &mut self,
@@ -317,6 +338,7 @@ impl Core {
         let Some(mut args) = self.objected(call, request) else {
             return false;
         };
+        let witness = self.outbox.witness(call);
         let store = std::sync::Arc::clone(&self.store);
         let (handlers, sealer, entropy) = (
             self.handlers.as_ref(),
@@ -335,7 +357,7 @@ impl Core {
                     })
                     .and_then(|()| {
                         step.outbox()
-                            .wait(&durable, (&request.name, &args), parked)
+                            .wait(&durable, (&request.name, &args), (parked, witness))
                             .map_err(binding::Failure::from)
                     });
                 Ok(())

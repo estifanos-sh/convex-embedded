@@ -547,6 +547,9 @@ impl Session<'_, '_> {
                 stream.limit = Some(stream.limit.map_or(limit, |held| held.min(limit)));
             }
         }
+        // docs/spec/mutations/online.yaml, Crossed
+        self.state.tracker.unvouched |=
+            !stream.system && stream.def.placement == storage::TablePlacement::Replicated;
         Ok(stream)
     }
 
@@ -808,6 +811,8 @@ impl Session<'_, '_> {
         self.view(&def)?;
         self.state.tracker.table(&def.name);
         self.state.tracker.foreign = true;
+        // docs/spec/mutations/online.yaml, Crossed
+        self.state.tracker.unvouched |= def.placement == storage::TablePlacement::Replicated;
         let mut total = self
             .env
             .store

@@ -25,6 +25,7 @@ pub(super) mod built;
 pub(super) mod closed;
 pub(super) mod copied;
 pub(super) mod created;
+pub(super) mod crossed;
 pub(super) mod devices;
 pub(super) mod dormant;
 pub(super) mod downed;

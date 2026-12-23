@@ -378,6 +378,34 @@ impl Core {
         self.watches.shown_refiled()
     }
 
+    /// docs/spec/storage/outbox.md, Crossed
+    #[cfg(feature = "counters")]
+    #[must_use]
+    pub const fn empties(&self) -> u64 {
+        self.empties
+    }
+
+    /// docs/spec/mutations/online.yaml, Crossed
+    #[cfg(feature = "counters")]
+    pub fn replaced(&mut self) -> Vec<(Option<u32>, Option<String>)> {
+        std::mem::take(&mut self.replaced)
+            .into_iter()
+            .map(|(call, durable)| match call {
+                crate::calls::CallId::Made(call) => (Some(call), durable),
+                crate::calls::CallId::Relaunched(_) => (None, durable),
+            })
+            .collect()
+    }
+
+    /// docs/spec/mutations/online.yaml, Crossed; docs/spec/fields/sealed.yaml, Unkeyed
+    #[cfg(feature = "counters")]
+    #[must_use]
+    pub fn seals(&self, name: &str, args: &[u8]) -> bool {
+        self.handlers
+            .as_ref()
+            .is_some_and(|handlers| handlers.seals(name, args))
+    }
+
     /// docs/spec/runtime/kernel.yaml, Gauged
     #[cfg(feature = "counters")]
     #[must_use]
