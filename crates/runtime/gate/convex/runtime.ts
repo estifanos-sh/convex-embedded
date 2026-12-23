@@ -293,23 +293,59 @@ export const returnsLargeTaken = queryGeneric({ handler: async () => null });
 
 export const returnsLargeWritten = mutationGeneric({ handler: async () => null });
 
+const oversent = (call: (args: { text: string }) => Promise<unknown>) =>
+  ended(() => call({ text: "x".repeat(FULL + 1) }));
+
 export const returnsLargeArguments = mutationGeneric({
   args: {},
   handler: async (ctx) =>
-    await ended(() =>
-      ctx.runMutation(makeFunctionReference<"mutation">("runtime:returnsLargeWritten"), {
-        text: "x".repeat(FULL + 1),
-      }),
+    await oversent((args) =>
+      ctx.runMutation(makeFunctionReference<"mutation">("runtime:returnsLargeWritten"), args),
     ),
 });
 
 export const returnsLargeQueried = queryGeneric({
   args: {},
   handler: async (ctx) =>
-    await ended(() =>
-      ctx.runQuery(makeFunctionReference<"query">("runtime:returnsLargeTaken"), {
-        text: "x".repeat(FULL + 1),
-      }),
+    await oversent((args) =>
+      ctx.runQuery(makeFunctionReference<"query">("runtime:returnsLargeTaken"), args),
+    ),
+});
+
+export const returnsLargeNumbered = queryGeneric({
+  args: { text: v.optional(v.number()) },
+  handler: async () => null,
+});
+
+export const returnsLargeNumberedWritten = mutationGeneric({
+  args: { text: v.optional(v.number()) },
+  handler: async () => null,
+});
+
+export const returnsLargeTyped = queryGeneric({
+  args: {},
+  handler: async (ctx) =>
+    await oversent((args) =>
+      ctx.runQuery(makeFunctionReference<"query">("runtime:returnsLargeNumbered"), args),
+    ),
+});
+
+export const returnsLargeTypedQueried = mutationGeneric({
+  args: {},
+  handler: async (ctx) =>
+    await oversent((args) =>
+      ctx.runQuery(makeFunctionReference<"query">("runtime:returnsLargeNumbered"), args),
+    ),
+});
+
+export const returnsLargeTypedMutation = mutationGeneric({
+  args: {},
+  handler: async (ctx) =>
+    await oversent((args) =>
+      ctx.runMutation(
+        makeFunctionReference<"mutation">("runtime:returnsLargeNumberedWritten"),
+        args,
+      ),
     ),
 });
 

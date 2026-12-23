@@ -1943,33 +1943,42 @@ const notes = {
           () => false,
         ),
   }),
-  /** docs/spec/runtime/limits/transactions.yaml, Carried: what it catches of a call whose arguments
-   * alone pass Convex's limit. */
+  /** docs/spec/runtime/limits/transactions.yaml, Carried: what it catches of a call, a query's where
+   * `query`, whose arguments alone pass Convex's limit. */
   oversent: replicated.mutation({
-    args: {},
-    handler: async (ctx) =>
-      await ctx.runMutation(stamp, { key: "x".repeat(LIMITS.functionArgumentBytes) }).then(
+    args: { query: v.boolean() },
+    handler: async (ctx, { query }) => {
+      const sent = { key: "x".repeat(LIMITS.functionArgumentBytes) };
+      return await (query ? ctx.runQuery(echoedRef, sent) : ctx.runMutation(stamp, sent)).then(
         () => "answered",
         (error: unknown) =>
           error instanceof ConvexError ? String(record(error.data)?.message) : "untyped",
-      ),
+      );
+    },
   }),
   /** docs/spec/runtime/limits/transactions.yaml, Carried: a held body and the label of each of
-   * `ids` written, then, where `sent`, `oversent`'s call; it throws where it catches anything but
+   * `ids` written, then, where `sent`, `oversent`'s call, a query's where `query`; it throws where it catches anything but
    * that call's own refusal. */
   oversending: replicated.mutation({
-    args: { id: v.id("notes"), body: v.string(), ids: v.array(v.id("notes")), sent: v.boolean() },
-    handler: async (ctx, { id, body, ids, sent }) => {
+    args: {
+      id: v.id("notes"),
+      body: v.string(),
+      ids: v.array(v.id("notes")),
+      sent: v.boolean(),
+      query: v.boolean(),
+    },
+    handler: async (ctx, { id, body, ids, sent, query }) => {
       await ctx.db.patch("notes", id, { body });
       for (const each of ids) await ctx.db.patch("notes", each, { label: "deferred" });
       if (!sent) return null;
-      const caught = await ctx
-        .runMutation(stamp, { key: "x".repeat(LIMITS.functionArgumentBytes) })
-        .then(
-          () => "answered",
-          (error: unknown) =>
-            error instanceof ConvexError ? String(record(error.data)?.message) : String(error),
-        );
+      const big = { key: "x".repeat(LIMITS.functionArgumentBytes) };
+      const caught = await (
+        query ? ctx.runQuery(echoedRef, big) : ctx.runMutation(stamp, big)
+      ).then(
+        () => "answered",
+        (error: unknown) =>
+          error instanceof ConvexError ? String(record(error.data)?.message) : String(error),
+      );
       if (!caught.startsWith("Arguments for ")) throw new ConvexError(`oracle: caught ${caught}`);
       return null;
     },

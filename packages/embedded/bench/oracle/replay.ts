@@ -3589,40 +3589,44 @@ export class Replay {
    * limit is refused to its caller, which catches it and goes on, as plain Convex's does. */
   async oversent(): Promise<Failure[]> {
     return await this.#judged(async () => {
-      const sent = DocumentSize.value([{ key: "x".repeat(LIMITS.functionArgumentBytes) }]);
-      const expect = Limit.arguments("notes:stamp", sent);
-      const answered = await this.#registry.mutation("notes:oversent", {}).then(
-        (caught) => Registry.value(caught),
-        (error: unknown) => `its caller failed: ${String(error)}`,
-      );
-      if (answered !== expect)
-        this.#red(
-          "refused",
-          `a call sent more than Convex's arguments answered ${JSON.stringify(answered)}, where plain Convex's handler catches ${JSON.stringify(expect)}`,
+      for (const query of [false, true]) {
+        const called = query ? "query" : "mutation";
+        const sent = DocumentSize.value([{ key: "x".repeat(LIMITS.functionArgumentBytes) }]);
+        const expect = Limit.arguments(query ? "notes:echoed" : "notes:stamp", sent);
+        const answered = await this.#registry.mutation("notes:oversent", { query }).then(
+          (caught) => Registry.value(caught),
+          (error: unknown) => `its caller failed: ${String(error)}`,
         );
-      const [without, past] = [
-        await new Replay(this.seed).#oversending(false, false),
-        await new Replay(this.seed).#oversending(true, false),
-      ];
-      if (!equalValues(without, past))
-        this.#red(
-          "refused",
-          `a pushed record that caught a call sent too much came to ${JSON.stringify(past)}, where one that never made it came to ${JSON.stringify(without)}`,
-        );
-      const deferred = await new Replay(this.seed).#oversending(true, true);
-      if (deferred.answered !== "nothing")
-        this.#red(
-          "refused",
-          `a call sent too much, made past a deferred patch the deployment refuses, had its record answered ${deferred.answered}, where the call is refused for its arguments with the patch still owed`,
-        );
+        if (answered !== expect)
+          this.#red(
+            "refused",
+            `a nested ${called} sent more than Convex's arguments answered ${JSON.stringify(answered)}, where plain Convex's handler catches ${JSON.stringify(expect)}`,
+          );
+        const [without, past] = [
+          await new Replay(this.seed).#oversending(false, false, query),
+          await new Replay(this.seed).#oversending(true, false, query),
+        ];
+        if (!equalValues(without, past))
+          this.#red(
+            "refused",
+            `a pushed record that caught a nested ${called} sent too much came to ${JSON.stringify(past)}, where one that never made it came to ${JSON.stringify(without)}`,
+          );
+        const deferred = await new Replay(this.seed).#oversending(true, true, query);
+        if (deferred.answered !== "nothing")
+          this.#red(
+            "refused",
+            `a nested ${called} sent too much, made past a deferred patch the deployment refuses, had its record answered ${deferred.answered}, where the call is refused for its arguments with the patch still owed`,
+          );
+      }
     });
   }
 
   /** What a pushed `oversending` was answered and spent, one plain patch deferred before its call
-   * and refused by the deployment's validator where `refused`. */
+   * and refused by the deployment's validator where `refused`, its call a query's where `query`. */
   async #oversending(
     sent: boolean,
     refused: boolean,
+    query: boolean,
   ): Promise<{ answered: string; read: number; written: number; ranges: number }> {
     const { key, id, viewed } = await this.#grown();
     const other = this.#key();
@@ -3634,7 +3638,7 @@ export class Replay {
     const pushed = {
       ...this.#sent(
         "oversending",
-        { id, body, ids, sent },
+        { id, body, ids, sent, query },
         this.#counter,
         key,
         false,
