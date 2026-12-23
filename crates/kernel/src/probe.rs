@@ -359,6 +359,13 @@ impl Core {
     /// docs/spec/runtime/kernel.yaml, Gauged
     #[cfg(feature = "counters")]
     #[must_use]
+    pub const fn based_runs(&self) -> u64 {
+        self.watches.based_runs()
+    }
+
+    /// docs/spec/runtime/kernel.yaml, Gauged
+    #[cfg(feature = "counters")]
+    #[must_use]
     pub const fn watch_runs(&self) -> u64 {
         self.watches.runs()
     }

@@ -5,7 +5,7 @@ use super::key::Key;
 use super::record::{Record, Values};
 use super::table::Table;
 use crate::error::StorageError;
-use crate::store::REVISIONS;
+use crate::store::{REVISIONS, SETTLED};
 use crate::types::{RevKey, RevLifecycle, RevState, RowChangeOp, RowKey};
 
 #[derive(Clone, Debug)]
@@ -235,6 +235,35 @@ impl Keys<'_> {
         Ok(held)
     }
 
+    /// docs/spec/queries/watches.yaml, Stood
+    pub(crate) fn dirty_newest(
+        &mut self,
+        identity: &str,
+        table: &str,
+    ) -> Result<Option<i64>, StorageError> {
+        let mut newest = None;
+        if table == REVISIONS {
+            let prefix = self.scoped(Table::DirtyRevisionsBySeq, identity)?;
+            self.range(prefix, None, lsm::Order::Desc, 1, &mut |mut fields, _| {
+                newest = Some(fields.ordinal()?.cast_signed());
+                Ok(false)
+            })?;
+            return Ok(newest.filter(|&seq| seq != SETTLED));
+        }
+        let prefix = self.table_named(self.scoped(Table::DirtyHeads, identity)?, table)?;
+        self.range(
+            &prefix,
+            None,
+            lsm::Order::Asc,
+            usize::MAX,
+            &mut |_, value| {
+                newest = newest.max(Some(Dirty::updated(value)?));
+                Ok(true)
+            },
+        )?;
+        Ok(newest)
+    }
+
     #[expect(clippy::too_many_arguments, reason = "one dirty-head upsert")]
     pub(crate) fn dirty_write(
         &mut self,
@@ -422,6 +451,15 @@ impl Keys<'_> {
             },
         )?;
         Ok(rows)
+    }
+
+    /// docs/spec/queries/watches.yaml, Stood
+    pub(crate) fn dirty_committed_last(
+        &mut self,
+        identity: &str,
+    ) -> Result<Option<i64>, StorageError> {
+        let queue = self.committed(identity)?;
+        self.queue_last(queue)
     }
 
     pub(crate) fn dirty_committed_any(&mut self, identity: &str) -> Result<bool, StorageError> {

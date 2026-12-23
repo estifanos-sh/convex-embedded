@@ -556,7 +556,7 @@ impl Identity {
         if moved {
             stage.outbox.effect(&CoreEffect::Moved { key });
             self.verify(stage);
-            let rereads = stage.watches.reread(None, stage.outbox);
+            let rereads = stage.watches.switched(stage.outbox);
             stage.tally.reread(rereads);
         }
         Ok(())

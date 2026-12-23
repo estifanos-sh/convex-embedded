@@ -12,7 +12,7 @@ use storage::{IdMappingContent, Locus, ResultEntry, RowKey, StorageError, TableP
 use value::{Object, Tag, Value, Writer};
 
 use crate::handlers::rows;
-use crate::handlers::tracker::{Copied, Ids};
+use crate::handlers::tracker::{Copied, Ids, Owned};
 
 use super::readers::Reader;
 use super::records::Records;
@@ -243,6 +243,29 @@ impl Readback {
             }
         }
         Some(ids)
+    }
+
+    /// docs/spec/queries/watches.yaml, Rebuilt
+    pub(super) fn owned(
+        &self,
+        store: &storage::Step<'_>,
+        edits: &mut Heard<'_>,
+        read: &Ids,
+        entry: &ResultEntry,
+    ) -> Result<Owned, StorageError> {
+        let locals = self
+            .locals
+            .iter()
+            .map(|local| local.as_ref().map(|local| &local.id));
+        let copied = (entry.rows.iter().map(|row| &row.table)).zip(locals);
+        let read = (read.iter()).flat_map(|(table, ids)| ids.iter().map(move |id| (table, id)));
+        let mut owned = Owned::new();
+        for (table, id) in read.chain(copied.filter_map(|(table, id)| Some((table, id?)))) {
+            if edits.held(store, (id, Some(id)), false)? != Hold::Free {
+                owned.push((table.clone(), Arc::clone(id)));
+            }
+        }
+        Ok(owned)
     }
 
     /// docs/spec/queries/pagination.yaml, Short
@@ -936,6 +959,30 @@ impl Hold {
             Self::Applied(newest) if newest >= at => self,
             _ => Self::Applied(at),
         }
+    }
+}
+
+/// docs/spec/queries/watches.yaml, Rebuilt; docs/spec/mutations/revisions.yaml, Called
+pub(super) fn alone(
+    store: &storage::Step<'_>,
+    table: &str,
+    first: Option<&storage::ColValue>,
+) -> Result<bool, StorageError> {
+    if !replicated(store, table) {
+        return Ok(true);
+    }
+    let Some(storage::ColValue::Text(first)) = first else {
+        return Ok(false);
+    };
+    if table == storage::REVISIONS && first == storage::CALLED {
+        return Ok(true);
+    }
+    let Some(row) = value::RowId::decode(first) else {
+        return Ok(false);
+    };
+    match store.id().owner(row)? {
+        Some(table) => store.id().made(&table, first),
+        None => Ok(false),
     }
 }
 

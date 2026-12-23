@@ -165,8 +165,8 @@ Ahead:
     A query stream's port call answers every row the core has read for it, and the next asks past
     them in a chunk that doubles, while `collect`, `take`, `first` and `unique` ask for the rest at
     once, as Convex's executor reads ahead of `queryStreamNext`: no row costs a crossing of its
-    own, the rows one call answered are disclosed together, the stream closes once the core says it
-    ended, and `paginate` reads its page in one call.
+    own, the rows one call answered are disclosed together, a stream iterated closes by a call
+    saying whether its handler heard its end or how many rows of the last answer it left, and `paginate` reads its page in one call.
   from: [Asked, principles.Cost, fields/disclosure.Accessors]
 
 Checked:

@@ -15,7 +15,7 @@ use crate::few::Few;
 use crate::handlers::cursor::{self, Answer, Cursor, Place};
 use crate::handlers::registry::Registry;
 use crate::handlers::tracker::{Copied, Paged};
-use crate::handlers::{Done, End, ReadSet, Reads, Split};
+use crate::handlers::{Base, Done, End, ReadSet, Reads, Split};
 use crate::outbox::Outbox;
 
 use super::Watches;
@@ -156,6 +156,39 @@ struct Kept {
     reading: Option<Readback>,
     /// docs/spec/runtime/dispatch.yaml, Readback
     turn: Option<u64>,
+    /// docs/spec/queries/watches.yaml, Rebuilt
+    proved: Proved,
+}
+
+/// docs/spec/queries/watches.yaml, Rebuilt
+enum Proved {
+    Runs(crate::handlers::Walked),
+    /// docs/spec/queries/watches.yaml, Rebuilt
+    Based(crate::handlers::Walked),
+}
+
+impl Default for Proved {
+    fn default() -> Self {
+        Self::Runs(crate::handlers::Walked::default())
+    }
+}
+
+/// docs/spec/queries/watches.yaml, Stood
+#[derive(Clone, Copy)]
+enum Newest {
+    At(i64),
+    /// docs/spec/queries/watches.yaml, Stood
+    Last,
+}
+
+/// docs/spec/queries/watches.yaml, Stood
+#[derive(Clone, Copy)]
+enum Record {
+    Nothing,
+    Queued(i64),
+    /// docs/spec/queries/watches.yaml, Stood
+    Settled,
+    Applied(i64),
 }
 
 /// docs/spec/runtime/dispatch.yaml, Formed, Pinned
@@ -223,6 +256,7 @@ pub(super) struct View {
     /// docs/spec/runtime/dispatch.yaml, Served
     healing: bool,
     last: Last,
+    record: Record,
     ran: Ran,
     /// docs/spec/runtime/dispatch.yaml, Pinned
     pub(super) ends: crate::handlers::Ends,
@@ -311,6 +345,7 @@ impl View {
             faulted: None,
             healing: false,
             last: Last::None,
+            record: Record::Nothing,
             ran: Ran::Answered,
             ends: crate::handlers::Ends::Unpinned,
             id,
@@ -413,6 +448,8 @@ pub(super) struct Hosts {
     faults: Vec<(&'static str, binding::Failure)>,
     /// docs/spec/runtime/dispatch.yaml, Readback
     turns: u64,
+    /// docs/spec/queries/watches.yaml, Stood
+    newest: BTreeMap<String, Newest>,
     /// docs/spec/runtime/dispatch.yaml, Formed
     uploads: usize,
     /// docs/spec/storage/outbox.md, Hidden
@@ -557,6 +594,8 @@ enum Served {
     Run(Run),
     /// docs/spec/queries/watches.yaml, Holds
     Kept,
+    /// docs/spec/queries/watches.yaml, Rebuilt
+    Based(Base),
 }
 
 impl Run {
@@ -588,6 +627,8 @@ impl Served {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Cover {
     Uncovered,
+    /// docs/spec/queries/watches.yaml, Stood
+    Sent,
     /// docs/spec/runtime/dispatch.yaml, Served
     Covered,
     /// docs/spec/runtime/dispatch.yaml, Served
@@ -601,18 +642,52 @@ pub(super) enum Shown {
     Error(binding::CoreAnswer),
     /// docs/spec/queries/watches.yaml, Holds
     Kept,
+    /// docs/spec/queries/watches.yaml, Rebuilt
+    Based(Base, Box<(Done, Option<Value>)>),
 }
 
 /// docs/spec/runtime/dispatch.yaml, Served
 enum Landed {
     Copy(Cache),
     Run(bool),
+    /// docs/spec/queries/watches.yaml, Rebuilt
+    Kept,
+    /// docs/spec/queries/watches.yaml, Rebuilt
+    Based(Base),
+}
+
+/// docs/spec/queries/watches.yaml, Rebuilt
+enum Rows {
+    Whole,
+    Withheld,
+    Kept,
+    Based(Base),
+}
+
+impl Rows {
+    const fn of(withheld: bool) -> Self {
+        if withheld {
+            Self::Withheld
+        } else {
+            Self::Whole
+        }
+    }
 }
 
 impl Watches {
     /// docs/spec/runtime/dispatch.yaml, Reach
     pub(crate) const fn online(&self) -> bool {
         self.hosts.reach.online()
+    }
+
+    /// docs/spec/queries/watches.yaml, Stood
+    pub(super) fn wrote(&mut self, change: &WatchChange) {
+        let rows = change.rows.iter().map(|row| &row.table);
+        for table in change.tables.iter().chain(rows) {
+            if let Some(newest) = self.hosts.newest.get_mut(table) {
+                *newest = Newest::Last;
+            }
+        }
     }
 
     /// docs/spec/storage/outbox.md, Hidden
@@ -693,6 +768,18 @@ impl Watches {
             }
             self.hosts.uploads = pending.uploads;
         }
+        // docs/spec/queries/watches.yaml, Stood
+        let settled = (tick.events.iter()).filter_map(|event| match event {
+            TickEvent::Settlement(settlement) => Some(settlement.commit_seq),
+            _ => None,
+        });
+        if let Some(through) = settled.max() {
+            for entry in self.watched.values_mut() {
+                if matches!(entry.view.record, Record::Queued(seq) if seq <= through) {
+                    entry.view.record = Record::Settled;
+                }
+            }
+        }
         for event in &tick.events {
             match event {
                 TickEvent::Row(row) => {
@@ -714,6 +801,9 @@ impl Watches {
                     let holders: Vec<Watch> = self.hosts.scope.holders(key).collect();
                     for watch in holders {
                         if let Some(entry) = self.watched.get_mut(&watch) {
+                            if let Some(kept) = &mut entry.view.retained {
+                                kept.proved = Proved::default();
+                            }
                             entry.view.unprove(watch, &mut self.readers.records);
                         }
                     }
@@ -1214,6 +1304,7 @@ fn retained(store: &storage::Step<'_>, view: &mut View, key: &str) -> Result<boo
         split,
         reading: None,
         turn: None,
+        proved: Proved::default(),
     });
     Ok(true)
 }

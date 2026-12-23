@@ -14,9 +14,10 @@ import { record } from "../../lib/record";
 import { Op } from "./port";
 import { captured, present } from "./values";
 import type { Turn } from "./turn";
+import type { Rebuilt } from "../../../../../docs/spec/queries/watches.yaml";
 import type { Ahead, Built } from "../../../../../docs/spec/runtime/shim.yaml";
 
-/** {@link Built} {@link Ahead} */
+/** {@link Built} {@link Ahead} {@link Rebuilt} */
 
 const MAX_QUERY_OPERATORS = 256;
 const FILTERS = new FilterBuilder(Expression.serialize);
@@ -198,7 +199,8 @@ export class Query implements AsyncIterableIterator<unknown> {
     if (executing.at === executing.rows.length && !executing.ended)
       await this.read(executing, false);
     if (executing.at === executing.rows.length) {
-      this.close();
+      this.port.sync(Op.cleanup, { stream: executing.stream });
+      this.state = { kind: "consumed" };
       return { done: true, value: undefined };
     }
     const value = executing.rows[executing.at];
@@ -247,7 +249,7 @@ export class Query implements AsyncIterableIterator<unknown> {
       await this.read(executing, true);
       for (const row of executing.rows) out.push(row);
     }
-    this.close();
+    this.state = { kind: "consumed" };
     return out;
   }
 
@@ -305,8 +307,10 @@ export class Query implements AsyncIterableIterator<unknown> {
   }
 
   private close(): void {
-    if (this.state.kind === "streamed" && !this.state.ended)
-      this.port.sync(Op.cleanup, { stream: this.state.stream });
+    if (this.state.kind === "streamed") {
+      const { stream, rows, at } = this.state;
+      this.port.sync(Op.cleanup, { stream, unread: rows.length - at });
+    }
     this.state = { kind: "consumed" };
   }
 }

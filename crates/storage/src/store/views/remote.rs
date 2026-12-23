@@ -999,6 +999,81 @@ impl Settled<'_> {
         })
     }
 
+    /// docs/spec/queries/watches.yaml, Stood
+    pub fn newest(&self, tables: &[&str]) -> Result<Option<i64>, StorageError> {
+        self.store.read(|txn| {
+            let identity = txn.identity_key.read();
+            txn.driver.keys(&mut |keys| {
+                let mut newest = None;
+                for table in tables {
+                    newest = newest.max(keys.settled_newest(&identity, table)?);
+                    if *table == crate::store::REVISIONS {
+                        newest = newest.max(keys.dirty_committed_last(&identity)?);
+                    }
+                }
+                Ok(newest)
+            })
+        })
+    }
+
+    /// docs/spec/queries/watches.yaml, Stood
+    pub fn last(&self) -> Result<Option<i64>, StorageError> {
+        self.store.read(|txn| {
+            let identity = txn.identity_key.read();
+            txn.driver.keys(&mut |keys| {
+                Ok((keys.settled_last(&identity)?).max(keys.dirty_committed_last(&identity)?))
+            })
+        })
+    }
+
+    /// docs/spec/queries/watches.yaml, Stood
+    pub fn holds(&self, at: i64) -> Result<bool, StorageError> {
+        self.store.read(|txn| {
+            let identity = txn.identity_key.read();
+            txn.driver.keys(&mut |keys| {
+                Ok(!keys.settled_through(&identity, at, 1)?.is_empty()
+                    || !keys.dirty_committed_through(&identity, at, 1)?.is_empty())
+            })
+        })
+    }
+
+    /// docs/spec/queries/watches.yaml, Stood
+    pub fn pending(&self, table: &str) -> Result<bool, StorageError> {
+        self.store.read(|txn| {
+            let identity = txn.identity_key.read();
+            txn.driver.keys(&mut |keys| {
+                if table == crate::store::REVISIONS {
+                    return Ok(keys.dirty_newest(&identity, table)?.is_some());
+                }
+                keys.dirty_in(&identity, table)
+            })
+        })
+    }
+
+    /// docs/spec/queries/watches.yaml, Stood
+    pub fn high(&self) -> Result<i64, StorageError> {
+        self.store.read(|txn| {
+            let identity = txn.identity_key.read();
+            txn.driver.keys(&mut |keys| keys.remote_seq_high(&identity))
+        })
+    }
+
+    /// docs/spec/queries/watches.yaml, Stood
+    pub fn queued(&self, table: &str) -> Result<Option<i64>, StorageError> {
+        self.store.read(|txn| {
+            let identity = txn.identity_key.read();
+            txn.driver
+                .keys(&mut |keys| keys.dirty_newest(&identity, table))
+        })
+    }
+
+    /// docs/spec/queries/watches.yaml, Rebuilt
+    pub fn unreleased(&self, tables: &[&str]) -> Result<bool, StorageError> {
+        self.store.read(|txn| {
+            Ok(txn.remote_settled_written(tables, i64::MIN)? || txn.room_rowed_in(tables)?)
+        })
+    }
+
     /// docs/spec/sync/pages.yaml, Applied
     pub fn at(&self, table: &str, hosted: &str) -> Result<Option<i64>, StorageError> {
         self.store.read(|txn| {

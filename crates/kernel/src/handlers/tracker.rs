@@ -151,6 +151,15 @@ impl ReadShown {
 pub(crate) type Docs = BTreeMap<String, BTreeSet<Arc<str>>>;
 /// docs/spec/runtime/dispatch.yaml, Tracked
 pub(crate) type Ids = BTreeMap<String, Box<[Arc<str>]>>;
+/// docs/spec/queries/watches.yaml, Rebuilt
+pub(crate) type Owned = Vec<(String, Arc<str>)>;
+
+/// docs/spec/queries/watches.yaml, Rebuilt
+#[derive(Clone)]
+pub(crate) struct Base {
+    pub(crate) owned: Owned,
+    pub(crate) read: Ids,
+}
 
 #[derive(Clone, PartialEq)]
 pub(crate) struct ReadFields {

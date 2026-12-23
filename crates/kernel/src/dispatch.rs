@@ -38,7 +38,7 @@ fn options_of(
     partition: String,
     token: Option<String>,
     (push, laid, crossed): (Option<(Pushed, Push)>, bool, bool),
-    pins: Pins,
+    (pins, base): (Pins, Option<crate::handlers::Base>),
 ) -> Options {
     // docs/spec/fields/base.yaml, Restart; docs/spec/storage/outbox.md, Crossed
     let handed = match request.landed.and_then(|landed| u64::try_from(landed).ok()) {
@@ -61,6 +61,7 @@ fn options_of(
         identity,
         handed,
         laid,
+        base,
     }
 }
 
@@ -170,7 +171,7 @@ impl Core {
             &request,
             identity,
             partition,
-            Pins::default(),
+            (Pins::default(), None),
             None,
         );
         if request.kind == CallKind::Mutation && self.phase == crate::Phase::Open {
@@ -601,7 +602,7 @@ impl Core {
         request: &CallRequest,
         identity: Option<Value>,
         partition: String,
-        pins: Pins,
+        (pins, base): (Pins, Option<crate::handlers::Base>),
         given: Option<Value>,
     ) -> Advanced {
         let Some(handlers) = self.handlers.as_mut() else {
@@ -635,7 +636,7 @@ impl Core {
             partition,
             token,
             (push, laid, crossed),
-            pins,
+            (pins, base),
         );
         let mut cx = Context {
             store: &*self.store,
@@ -999,7 +1000,7 @@ impl Core {
                     &due.request,
                     identity,
                     partition,
-                    due.pins,
+                    (due.pins, None),
                     due.args,
                 );
                 advanced.settled.pop().map(|settled| {
@@ -1014,12 +1015,40 @@ impl Core {
             } else {
                 None
             };
-            let lens = lens(self.handlers.as_ref(), &self.calls, self.client.active());
-            self.watches.ran(
+            let lent = lens(self.handlers.as_ref(), &self.calls, self.client.active());
+            let Some(based) = self.watches.ran(
                 due.watch,
                 due.run,
                 outcome,
-                &lens,
+                &lent,
+                &mut self.outbox,
+                &mut self.broken,
+            ) else {
+                continue;
+            };
+            let identity = self.calls.identity();
+            let partition = self.calls.partition().to_owned();
+            let mut advanced = self.start_call(
+                now,
+                Runner::Watch,
+                &based.request,
+                identity,
+                partition,
+                (based.pins, Some(based.rows)),
+                None,
+            );
+            let reads = advanced
+                .settled
+                .pop()
+                .and_then(|settled| settled.ran.reads)
+                .unwrap_or_else(Reads::empty);
+            self.watches.based(due.watch, reads.walked);
+            let lent = lens(self.handlers.as_ref(), &self.calls, self.client.active());
+            self.watches.ran(
+                due.watch,
+                due.run,
+                Some(based.outcome),
+                &lent,
                 &mut self.outbox,
                 &mut self.broken,
             );
@@ -1086,7 +1115,7 @@ impl Core {
             &request,
             identity,
             partition,
-            Pins::default(),
+            (Pins::default(), None),
             None,
         );
         self.absorb(now, advanced);

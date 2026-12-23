@@ -39,6 +39,20 @@ impl Run<'_> {
         self.store.read(|txn| txn.run_overlay(table))
     }
 
+    /// docs/spec/queries/watches.yaml, Rebuilt
+    pub fn base(
+        &self,
+        owned: &[(String, std::sync::Arc<str>)],
+        read: &[&std::sync::Arc<str>],
+    ) -> Result<(), StorageError> {
+        self.store.read(|txn| txn.run_base(owned, read))
+    }
+
+    /// docs/spec/queries/watches.yaml, Rebuilt
+    pub fn unwritten(&self, table: &str, id: &str) -> Result<(), StorageError> {
+        self.store.read(|txn| txn.run_unwritten(table, id))
+    }
+
     pub fn delta(&self, table: &str) -> Result<i64, StorageError> {
         self.store.read(|txn| txn.run_delta(table))
     }

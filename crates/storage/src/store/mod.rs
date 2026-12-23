@@ -70,9 +70,10 @@ pub use held::{LeftHeld, PlacedHeld, Rendered};
 pub use migration::target::Target;
 #[cfg(feature = "counters")]
 pub use records::Samples;
-pub use revision::REVISIONS;
+pub(crate) use revision::SETTLED;
 #[cfg(feature = "counters")]
 pub use revision::archived_nested;
+pub use revision::{CALLED, REVISIONS};
 pub(crate) use txn::Txn;
 pub use views::{FieldAt, doc::Builds, doc::Built, doc::Documents, maintenance::MaintenanceStep};
 

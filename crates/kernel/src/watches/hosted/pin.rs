@@ -40,12 +40,9 @@ impl Watches {
             None => kept.reading.insert(Readback::new(result, step)?),
         };
         let past = past(result);
-        let mut retained = Retained::new(
-            result,
-            step,
-            reading,
-            self.hosts.withheld.contains(&watch) && !self.online(),
-        );
+        let sent = (self.watched.get(&watch)).is_some_and(|entry| entry.view.cover == Cover::Sent)
+            || self.hosts.withheld.contains(&watch) && !self.online();
+        let mut retained = Retained::new(result, step, reading, sent);
         let Some(entry) = self.watched.get_mut(&watch) else {
             return Ok(None);
         };

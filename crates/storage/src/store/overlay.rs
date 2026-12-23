@@ -424,6 +424,19 @@ impl Txn<'_> {
         Ok(self.origin_standing(table, id)?.rowed.is_some())
     }
 
+    /// docs/spec/queries/watches.yaml, Rebuilt
+    pub(super) fn room_rowed_in(&self, tables: &[&str]) -> Result<bool, StorageError> {
+        let identity = self.identity_key.read();
+        self.driver.keys(&mut |keys| {
+            for table in tables {
+                if keys.room_rowed_in(&identity, table)? {
+                    return Ok(true);
+                }
+            }
+            Ok(false)
+        })
+    }
+
     /// docs/spec/sync/peers.yaml, Scope; docs/spec/storage/ids.md, Bound
     pub(super) fn room_projected(
         &self,

@@ -215,6 +215,15 @@ impl Watches {
         for entry in self.watched.values_mut() {
             entry.view.last = Last::None;
         }
+        self.switched(outbox)
+    }
+
+    /// docs/spec/queries/watches.yaml, Stood; docs/spec/sync/auth/partitions.yaml, Partition
+    pub(crate) fn switched(&mut self, outbox: &mut Outbox) -> u64 {
+        self.hosts.newest.clear();
+        for entry in self.watched.values_mut() {
+            entry.view.record = super::Record::Nothing;
+        }
         self.reread(None, outbox)
     }
 
@@ -235,7 +244,7 @@ impl Watches {
             return None;
         }
         let (last, answer) = match shown {
-            Shown::Unloaded | Shown::Kept => (Last::Unloaded, None),
+            Shown::Unloaded | Shown::Kept | Shown::Based(..) => (Last::Unloaded, None),
             Shown::Value(bytes) => (
                 Last::Value {
                     digest: Domain::VALUE.hash(&bytes),

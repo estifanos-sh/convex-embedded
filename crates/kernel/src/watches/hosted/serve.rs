@@ -1,16 +1,16 @@
 //! docs/spec/runtime/dispatch.yaml, Served
 
 use super::super::Watches;
-use super::super::retained::{Edits, Readback, Stands};
+use super::super::retained::{Edits, Readback, Stands, alone};
 use super::super::scope::Watch;
-use crate::handlers::Reads;
+use crate::handlers::{Base, Done, Reads, Walked};
 use crate::outbox::Outbox;
 use storage::StorageError;
 use value::Value;
 
 use super::{
-    Cover, Kept, Landed, Last, Lens, Returned, Run, Served, Shown, Writes, kept, refused, retained,
-    unheld, untouched,
+    Cover, Kept, Landed, Last, Lens, Newest, Proved, Record, Returned, Rows, Run, Served, Shown,
+    Writes, kept, refused, retained, unheld, untouched,
 };
 
 impl Watches {
@@ -51,7 +51,7 @@ impl Watches {
         (watch, reads): (Watch, &Reads),
         (key, lens): (&str, &Lens<'_>),
         (own, archived): (bool, bool),
-    ) -> Result<bool, StorageError> {
+    ) -> Result<Rows, StorageError> {
         let online = self.online();
         let spans = (!online).then_some(self.hosts.turns);
         let awake = |page: &str| lens.client.is_some_and(|client| client.awake(page));
@@ -96,24 +96,41 @@ impl Watches {
             Some(_) | None => unreturned,
         };
         let copied = kept.is_some();
+        if let Some(entry) = self.watched.get_mut(&watch)
+            && entry.view.cover == Cover::Sent
+        {
+            entry.view.cover = Cover::Uncovered;
+        }
+        if copied && !withheld {
+            match self.rebuilt(step, watch, reads)? {
+                Rows::Whole => {}
+                rows => return Ok(rows),
+            }
+        }
+        if !withheld {
+            let record = self.record(step, reads)?;
+            if let Some(entry) = self.watched.get_mut(&watch) {
+                entry.view.record = record;
+            }
+        }
         if withheld {
             self.hosts.withheld.insert(watch);
         } else {
             self.hosts.withheld.remove(&watch);
         }
         if !withheld || !copied {
-            return Ok(withheld);
+            return Ok(Rows::of(withheld));
         }
         let Some(entry) = self.watched.get_mut(&watch) else {
-            return Ok(true);
+            return Ok(Rows::Withheld);
         };
         let view = &mut entry.view;
         let Some(kept) = view.retained.as_mut() else {
-            return Ok(true);
+            return Ok(Rows::Withheld);
         };
         view.cover = Cover::Uncovered;
         if !online {
-            return Ok(true);
+            return Ok(Rows::Withheld);
         }
         let reading = match &mut kept.reading {
             Some(reading) => reading,
@@ -124,7 +141,108 @@ impl Watches {
         if own || reading.moved() {
             return Err(StorageError::Unheld(entry.request.name.clone()));
         }
-        Ok(true)
+        Ok(Rows::Withheld)
+    }
+
+    /// docs/spec/queries/watches.yaml, Rebuilt
+    fn rebuilt(
+        &mut self,
+        step: &storage::Step<'_>,
+        watch: Watch,
+        reads: &Reads,
+    ) -> Result<Rows, StorageError> {
+        let Some(view) = self.watched.get_mut(&watch).map(|entry| &mut entry.view) else {
+            return Ok(Rows::Whole);
+        };
+        let Some(kept) = view.retained.as_mut() else {
+            return Ok(Rows::Whole);
+        };
+        let (Proved::Runs(proved) | Proved::Based(proved)) = &mut kept.proved;
+        proved.join(reads.proved.clone());
+        if !(step.remote().settled()).unreleased(&reads.walked.tables())?
+            || (reads.walked).within(proved, &mut |table, first| alone(step, table, first))?
+        {
+            return Ok(Rows::Whole);
+        }
+        if matches!(kept.proved, Proved::Based(_)) {
+            return self.stood(step, watch);
+        }
+        let entry = kept.held.decode()?;
+        let reading = match &mut kept.reading {
+            Some(reading) => reading,
+            None => kept.reading.insert(Readback::new(&entry, step)?),
+        };
+        let edits = &mut view.edits.hearing(&mut self.readers.records, watch);
+        Ok(Rows::Based(Base {
+            owned: reading.owned(step, edits, &reads.set.docs, &entry)?,
+            read: reads.set.docs.clone(),
+        }))
+    }
+
+    /// docs/spec/queries/watches.yaml, Stood
+    fn stood(&mut self, step: &storage::Step<'_>, watch: Watch) -> Result<Rows, StorageError> {
+        let settled = step.remote().settled();
+        let Some(view) = self.watched.get_mut(&watch).map(|entry| &mut entry.view) else {
+            return Ok(Rows::Withheld);
+        };
+        if matches!(view.record, Record::Settled) {
+            view.record = settled.last()?.map_or(Record::Nothing, Record::Applied);
+        }
+        let stands = match view.record {
+            Record::Nothing | Record::Settled => false,
+            Record::Queued(_) => true,
+            Record::Applied(at) => settled.holds(at)?,
+        };
+        if stands && matches!(view.last, Last::Value { .. }) {
+            return Ok(Rows::Kept);
+        }
+        view.record = Record::Nothing;
+        view.cover = Cover::Sent;
+        self.hosts.withheld.insert(watch);
+        Ok(Rows::Withheld)
+    }
+
+    /// docs/spec/queries/watches.yaml, Stood
+    fn record(&mut self, step: &storage::Step<'_>, reads: &Reads) -> Result<Record, StorageError> {
+        let settled = step.remote().settled();
+        let mut tables: Vec<&str> = super::super::readers::tables(&reads.set).collect();
+        tables.sort_unstable();
+        tables.dedup();
+        let mut queued = None;
+        for &table in &tables {
+            if !settled.pending(table)? {
+                self.hosts.newest.remove(table);
+                continue;
+            }
+            let newest = match self.hosts.newest.get(table) {
+                Some(Newest::At(newest)) => Some(*newest),
+                Some(Newest::Last) => Some(settled.high()?),
+                None => settled.queued(table)?,
+            };
+            if let Some(newest) = newest {
+                (self.hosts.newest).insert(table.to_owned(), Newest::At(newest));
+            }
+            queued = queued.max(newest);
+        }
+        if let Some(queued) = queued {
+            return Ok(Record::Queued(queued));
+        }
+        Ok((settled.newest(&tables)?).map_or(Record::Nothing, Record::Applied))
+    }
+
+    /// docs/spec/queries/watches.yaml, Rebuilt
+    pub(crate) fn based(&mut self, watch: Watch, walked: Walked) {
+        #[cfg(feature = "counters")]
+        {
+            self.based += 1;
+        }
+        if let Some(kept) =
+            (self.watched.get_mut(&watch)).and_then(|entry| entry.view.retained.as_mut())
+        {
+            let (Proved::Runs(proved) | Proved::Based(proved)) = &mut kept.proved;
+            proved.join(walked);
+            kept.proved = Proved::Based(std::mem::take(proved));
+        }
     }
 
     /// docs/spec/runtime/dispatch.yaml, Formed
@@ -180,8 +298,13 @@ impl Watches {
     ) -> Shown {
         let online = self.online();
         // docs/spec/queries/watches.yaml, Holds
-        let Served::Run(served) = served else {
-            return Shown::Kept;
+        let served = match served {
+            Served::Run(served) => served,
+            Served::Kept => return Shown::Kept,
+            Served::Based(rows) => {
+                let Returned { bytes, value } = returned;
+                return Shown::Based(rows, Box::new((Done::Returned(bytes), value)));
+            }
         };
         // docs/spec/queries/watches.yaml, Online
         let held = self
@@ -196,7 +319,7 @@ impl Watches {
         entry.view.healing = false;
         entry.view.cover = match (served.writes, entry.view.cover) {
             (Writes::Shown, _) => Cover::Answered,
-            (Writes::Unread | Writes::Owed, Cover::Uncovered) => Cover::Uncovered,
+            (Writes::Unread | Writes::Owed, Cover::Uncovered | Cover::Sent) => Cover::Uncovered,
             (Writes::Unread | Writes::Owed, _) => Cover::Covered,
         };
         if online
@@ -256,8 +379,19 @@ impl Watches {
             return Ok(Ok(Landed::Run(true)));
         };
         let (own, archived) = self.own(step, watch, reads, (Some(&key), lens))?;
-        let withheld = self.unreturned(step, (watch, reads), (&key, lens), (own, archived))?
-            || !reads.refusals.is_empty();
+        let withheld = match self.unreturned(step, (watch, reads), (&key, lens), (own, archived))? {
+            Rows::Based(rows) => return Ok(Ok(Landed::Based(rows))),
+            Rows::Kept => return Ok(Ok(Landed::Kept)),
+            Rows::Whole if reads.refusals.is_empty() => false,
+            Rows::Whole => {
+                if let Some(entry) = self.watched.get_mut(&watch) {
+                    entry.view.record = Record::Nothing;
+                }
+                self.hosts.withheld.insert(watch);
+                true
+            }
+            Rows::Withheld => true,
+        };
         if (own || archived) && !withheld && !reads.unpinned() {
             return Ok(Ok(Landed::Run(true)));
         }
@@ -331,7 +465,7 @@ impl Watches {
         let covered = self
             .watched
             .get(&watch)
-            .is_some_and(|entry| entry.view.cover != Cover::Uncovered);
+            .is_some_and(|entry| entry.view.cover == Cover::Covered);
         if covered
             && !own
             && !hidden
@@ -424,8 +558,11 @@ impl Watches {
         let Some(entry) = self.watched.get_mut(&watch) else {
             return Ok(Served::run(true));
         };
+        let sent = entry.view.cover == Cover::Sent;
         // docs/spec/runtime/dispatch.yaml, Readback
-        entry.view.cover = if standing.covered
+        entry.view.cover = if sent {
+            Cover::Sent
+        } else if standing.covered
             && standing.stands == Stands::Run
             && !short
             && !withheld
@@ -451,7 +588,7 @@ impl Watches {
             .get(&watch)
             .is_some_and(|entry| matches!(entry.view.last, Last::Value { .. }));
         // docs/spec/queries/watches.yaml, Unreturned
-        let reopened = withheld && !answered && !self.online();
+        let reopened = sent || withheld && !answered && !self.online();
         let copy = if held && !reopened {
             None
         } else {

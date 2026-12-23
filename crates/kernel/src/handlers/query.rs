@@ -10,7 +10,7 @@ use value::{Limits, Minted, Object, Tag, Value, Writer};
 
 use super::convert::{at, expression};
 use super::cursor::{self, Answer, Cursor, Journal, Options, Position};
-use super::meter::{End, Interval, JOBS};
+use super::meter::{End, Interval, JOBS, Proves};
 use super::session::{Fault, Session, authored, count, given, invalid, page_fault, system, text};
 use super::state::{Buffer, Search, SearchInputs, Stream, SystemRead};
 use super::tracker::Match;
@@ -59,6 +59,15 @@ pub(crate) fn stored_key(
     row.map(|(row, _)| key_in(&row, fields))
         .transpose()
         .map_err(|refusal| storage::StorageError::corrupt("a stored row", refusal.to_string()))
+}
+
+/// docs/spec/queries/watches.yaml, Rebuilt
+#[derive(Clone, Copy)]
+enum Took {
+    All,
+    /// docs/spec/queries/watches.yaml, Rebuilt
+    Left(usize),
+    Unsaid,
 }
 
 /// docs/spec/sync/pages.yaml, Stand
@@ -450,6 +459,10 @@ impl Session<'_, '_> {
             bounds: Vec::new(),
             order: order_of(text(source, "order")),
             filters: Vec::new(),
+            filtered: String::new(),
+            proves: None,
+            given: Buffer::default(),
+            before: None,
             limit: None,
             search: None,
             after: None,
@@ -541,6 +554,7 @@ impl Session<'_, '_> {
         {
             if let Some(filter) = operator.get("filter") {
                 stream.filters.push(expression(filter).map_err(authored)?);
+                storage::json::write(filter, &mut stream.filtered);
             } else if let Some(limit) = operator.get("limit") {
                 let limit = count(Some(limit))
                     .ok_or_else(|| invalid("limit: n must be a non-negative integer"))?;
@@ -612,11 +626,18 @@ impl Session<'_, '_> {
             .streams
             .remove(&id)
             .ok_or_else(|| invalid("This query is closed and can't emit any more values."))?;
-        if argument.get("all").and_then(Value::as_bool) == Some(true) {
+        let all = argument.get("all").and_then(Value::as_bool) == Some(true);
+        if all {
             stream.hint = usize::MAX;
         }
+        // docs/spec/queries/watches.yaml, Rebuilt
+        stream.before.clone_from(&stream.last);
         let filled = self.fill(&mut stream);
         let done = filled.is_err() || stream.exhausted;
+        let ended = match &filled {
+            Err(_) => Some(Took::Unsaid),
+            Ok(()) => (all && stream.exhausted).then_some(Took::All),
+        };
         let answer = filled.map(|()| {
             let rows = &stream.buffer;
             let write = |out: &mut Writer| {
@@ -632,11 +653,11 @@ impl Session<'_, '_> {
             let mut out = Writer::with_capacity(measure.size());
             write(&mut out);
             let handed = rows.handing();
-            stream.buffer.clear();
+            stream.given = std::mem::take(&mut stream.buffer);
             (out.finish(), handed)
         });
-        if done {
-            self.finish_stream(&stream)?;
+        if let Some(took) = ended {
+            self.finish_stream(&stream, took)?;
         } else {
             self.state.streams.insert(id, stream);
         }
@@ -647,7 +668,11 @@ impl Session<'_, '_> {
     pub(super) fn cleanup(&mut self, argument: &Value) -> Result<Value, Fault> {
         let id = count(argument.get("stream")).ok_or_else(|| invalid("names its stream"))? as u64;
         if let Some(stream) = self.state.streams.remove(&id) {
-            self.finish_stream(&stream)?;
+            let took = match count(argument.get("unread")) {
+                None => Took::All,
+                Some(unread) => Took::Left(unread),
+            };
+            self.finish_stream(&stream, took)?;
         }
         Ok(Value::Null)
     }
@@ -661,13 +686,13 @@ impl Session<'_, '_> {
             .map(|(_, stream)| stream)
             .collect();
         for stream in &open {
-            self.finish_stream(stream)?;
+            self.finish_stream(stream, Took::Unsaid)?;
         }
         Ok(())
     }
 
     /// docs/spec/runtime/dispatch.yaml, Tracked
-    fn finish_stream(&mut self, stream: &Stream) -> Result<(), Fault> {
+    fn finish_stream(&mut self, stream: &Stream, took: Took) -> Result<(), Fault> {
         if stream.system || stream.search.is_some() {
             return Ok(());
         }
@@ -680,6 +705,53 @@ impl Session<'_, '_> {
                 &stream.def.name,
                 stream.index.as_deref().unwrap_or(CREATION_INDEX),
                 &interval,
+            )
+            .map_err(authored)?;
+        let through = |key: Option<Vec<ColValue>>| key.map(|key| between(stream, None, Some(key)));
+        // docs/spec/queries/watches.yaml, Rebuilt
+        let ended = stream.exhausted && stream.limit.is_none_or(|limit| stream.emitted < limit);
+        let Some(interval) = walked(stream, None, ended) else {
+            return Ok(());
+        };
+        let (walk, proved) = match took {
+            Took::All => (interval.clone(), Some(interval)),
+            Took::Unsaid => (interval, through(stream.before.clone())),
+            Took::Left(unread) => {
+                let last = (stream.given.len().checked_sub(unread + 1))
+                    .and_then(|at| stream.given.rows().nth(at));
+                let taken = last
+                    .map(|row| key_in(row, &order_fields(&stream.index_fields)))
+                    .transpose()
+                    .map_err(|refusal| page_fault(&refusal))?;
+                match through(taken.or_else(|| stream.before.clone())) {
+                    Some(taken) => (taken.clone(), Some(taken)),
+                    None => return Ok(()),
+                }
+            }
+        };
+        self.walk(
+            stream,
+            &walk,
+            proved.as_ref(),
+            stream.proves.unwrap_or(Proves::Nothing),
+        )
+    }
+
+    /// docs/spec/queries/watches.yaml, Rebuilt
+    fn walk(
+        &mut self,
+        stream: &Stream,
+        walk: &Interval,
+        covers: Option<&Interval>,
+        proves: Proves,
+    ) -> Result<(), Fault> {
+        let index = stream.index.as_deref().unwrap_or(CREATION_INDEX);
+        (self.state.meter)
+            .walk(
+                &stream.def.name,
+                (index, &stream.filtered),
+                walk,
+                covers.map(|covers| (covers, proves)),
             )
             .map_err(authored)
     }
@@ -698,7 +770,20 @@ impl Session<'_, '_> {
         }
     }
 
+    /// docs/spec/queries/watches.yaml, Rebuilt
+    pub(super) fn meet(&mut self, def: &TableDef, whole: bool) -> Result<Proves, Fault> {
+        if self.state.mutation || self.state.based {
+            return Ok(Proves::Whole);
+        }
+        let written = &mut |table: &str| {
+            Ok(def.placement == storage::TablePlacement::Replicated
+                && (self.env.store.remote().settled()).unreleased(&[table])?)
+        };
+        (self.state.meter.meet(&def.name, whole, written)).map_err(authored)
+    }
+
     fn plan_of(&mut self, stream: &Stream, take: usize) -> Result<Plan, Fault> {
+        let staged = self.state.mutation || self.state.based;
         let (rows, bytes) = self.state.meter.residual();
         Ok(Plan {
             table: stream.def.name.clone(),
@@ -713,10 +798,7 @@ impl Session<'_, '_> {
                 .iter()
                 .map(|field| field.field.clone())
                 .collect(),
-            run: self
-                .state
-                .mutation
-                .then(|| order_fields(&stream.index_fields)),
+            run: staged.then(|| order_fields(&stream.index_fields)),
             take,
             page: None,
             end: None,
@@ -734,6 +816,10 @@ impl Session<'_, '_> {
         }
         if stream.search.is_some() {
             return self.fetch_search(stream);
+        }
+        if stream.proves.is_none() {
+            let whole = stream.limit.is_none() && stream.hint == usize::MAX;
+            stream.proves = Some(self.meet(&stream.def, whole)?);
         }
         let limit = stream.limit.unwrap_or(usize::MAX);
         let take = stream.hint.min(limit - stream.emitted).max(1);
@@ -1173,6 +1259,8 @@ impl Session<'_, '_> {
         } else {
             stream.limit.unwrap_or(usize::MAX)
         };
+        let whole = answer.end.is_some() && stream.limit.is_none();
+        let proves = self.meet(&stream.def, whole)?;
         let mut plan = self.plan_of(&stream, take)?;
         let (rows, bytes) = self.state.meter.paged_residual();
         plan.budget = Budget { rows, bytes };
@@ -1231,6 +1319,7 @@ impl Session<'_, '_> {
                     interval,
                 )
                 .map_err(authored)?;
+            self.walk(&stream, interval, (!cut).then_some(interval), proves)?;
         }
         let window = (self.state.tracker.windows(), stream.order == Order::Desc);
         self.track_window(

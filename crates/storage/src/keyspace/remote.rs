@@ -933,19 +933,39 @@ impl Keys<'_> {
         Ok(out)
     }
 
-    pub(crate) fn settled_after(
+    pub(crate) fn settled_newest(
         &mut self,
         identity: &str,
         table: &str,
-        after: i64,
-    ) -> Result<bool, StorageError> {
+    ) -> Result<Option<i64>, StorageError> {
         let prefix = self.table_named(self.scoped(Table::RemoteSettledTables, identity)?, table)?;
-        let mut found = false;
+        let mut newest = None;
         self.range(&prefix, None, lsm::Order::Desc, 1, &mut |mut fields, _| {
-            found = fields.int()? > after;
+            newest = Some(fields.int()?);
             Ok(false)
         })?;
-        Ok(found)
+        Ok(newest)
+    }
+
+    /// docs/spec/queries/watches.yaml, Stood
+    pub(crate) fn settled_last(&mut self, identity: &str) -> Result<Option<i64>, StorageError> {
+        let queue = self.settled(identity)?;
+        self.queue_last(queue)
+    }
+
+    /// docs/spec/queries/watches.yaml, Stood
+    pub(super) fn queue_last(
+        &mut self,
+        queue: super::fronts::Queue,
+    ) -> Result<Option<i64>, StorageError> {
+        let mut last = None;
+        let ranged = self.queue_range(&queue, None, lsm::Order::Desc, 1, &mut |mut fields, _| {
+            last = Some(fields.int()?);
+            Ok(false)
+        });
+        self.queue_done(queue);
+        ranged?;
+        Ok(last)
     }
 
     pub(crate) fn settled_any(&mut self, identity: &str) -> Result<bool, StorageError> {

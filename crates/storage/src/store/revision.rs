@@ -12,7 +12,8 @@ use crate::types::{Bound, ColValue};
 /// docs/spec/sync/retention.yaml, Revisions
 pub const REVISIONS: &str = "__e_revisions";
 
-const SETTLED: i64 = 0;
+/// docs/spec/sync/pages.yaml, Applied
+pub(crate) const SETTLED: i64 = 0;
 
 /// docs/spec/mutations/revisions.yaml, Called; docs/spec/fields/sealed.yaml, Laid, Delivered
 fn delivered(args: value::Value) -> value::Value {
@@ -97,6 +98,9 @@ impl<'a> Images<'a> {
 
 #[derive(Default)]
 pub(super) struct Left(Vec<((String, String, String), value::Value)>);
+
+/// docs/spec/mutations/revisions.yaml, Called
+pub const CALLED: &str = "call";
 
 impl Left {
     pub(super) fn new(mut left: Vec<((String, String, String), value::Value)>) -> Self {
@@ -389,7 +393,7 @@ impl Txn<'_> {
         let mut row = Fields::new();
         row.insert("revId".to_owned(), text(&rev_id));
         row.insert("mutationId".to_owned(), text(mutation_id));
-        row.insert("subject".to_owned(), text("call"));
+        row.insert("subject".to_owned(), text(CALLED));
         row.insert("path".to_owned(), text(path));
         // docs/spec/mutations/revisions.yaml, Refused
         row.insert("place".to_owned(), text(path));

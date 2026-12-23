@@ -181,6 +181,14 @@ pub(crate) struct Stream {
     pub(crate) bounds: Vec<Bound>,
     pub(crate) order: Order,
     pub(crate) filters: Vec<storage::query::Expression>,
+    /// docs/spec/queries/watches.yaml, Rebuilt
+    pub(crate) filtered: String,
+    /// docs/spec/queries/watches.yaml, Rebuilt
+    pub(crate) proves: Option<super::Proves>,
+    /// docs/spec/queries/watches.yaml, Rebuilt
+    pub(crate) given: Buffer,
+    /// docs/spec/queries/watches.yaml, Rebuilt
+    pub(crate) before: Option<Vec<ColValue>>,
     pub(crate) limit: Option<usize>,
     pub(crate) search: Option<Search>,
     pub(crate) after: Option<Vec<ColValue>>,
@@ -284,12 +292,6 @@ impl Buffer {
     /// docs/spec/fields/disclosure.yaml, Accessors
     pub(crate) fn handing(&self) -> Option<runtime::Handed> {
         (!self.handed.roots.is_empty()).then(|| self.handed.clone())
-    }
-
-    pub(crate) fn clear(&mut self) {
-        self.bytes.clear();
-        self.ends.clear();
-        self.handed.stands.clear();
     }
 }
 
@@ -431,6 +433,8 @@ pub(crate) struct State {
     pub(crate) partition: String,
     /// docs/spec/runtime/dispatch.yaml, Run
     pub(crate) mutation: bool,
+    /// docs/spec/queries/watches.yaml, Rebuilt
+    pub(crate) based: bool,
     /// docs/spec/fields/disclosure.yaml, Withheld
     pub(crate) forwarded: bool,
     /// docs/spec/sync/keys.yaml, Added
@@ -503,6 +507,7 @@ impl State {
             identity: grant.identity,
             partition: grant.partition,
             mutation: false,
+            based: false,
             forwarded: false,
             members: false,
             removed: Vec::new(),

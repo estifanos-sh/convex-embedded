@@ -290,7 +290,6 @@ pub fn operated(
     }
     Ok(out)
 }
-pub use store::REVISIONS;
 #[cfg(feature = "counters")]
 pub use store::Samples;
 #[cfg(feature = "counters")]
@@ -306,6 +305,7 @@ pub use store::{
     MaintenanceStep, Moved, Passed, PlacedHeld, Rejected, Rendered, Retaken, SEALED, Step, Target,
     Written, reference,
 };
+pub use store::{CALLED, REVISIONS};
 pub use types::push;
 pub use types::{
     AuthoritativeApplyResult, AuthoritativeRow, Borne, Bound, Budget, ColValue, ColumnDef,

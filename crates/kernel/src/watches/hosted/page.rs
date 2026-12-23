@@ -35,13 +35,15 @@ impl Watches {
                     && !kept.reads.set.reaches(&self.sealing)
                     && (!written || self.whole(watch, broken))
             });
-        let Some(kept) = kept else {
+        let Some(mut kept) = kept else {
             #[cfg(feature = "counters")]
             self.because(watch, super::super::Queued::Landed);
             self.again(watch);
             return;
         };
-        self.finished(
+        // docs/spec/queries/watches.yaml, Rebuilt
+        kept.reads.proved = crate::handlers::Walked::default();
+        let based = self.finished(
             watch,
             kept.run,
             Some((Done::Returned(kept.bytes), kept.value, kept.reads)),
@@ -49,6 +51,9 @@ impl Watches {
             lens,
             (outbox, broken),
         );
+        if based.is_some() {
+            self.again(watch);
+        }
     }
 
     /// docs/spec/queries/pagination.yaml, Reached
@@ -197,6 +202,7 @@ impl Watches {
         self.watched.get(&watch).is_some_and(|entry| {
             !matches!(entry.view.last, Last::Value { .. })
                 || entry.view.ran == Ran::Held
+                || !matches!(entry.view.record, super::Record::Nothing)
                 || entry
                     .view
                     .described

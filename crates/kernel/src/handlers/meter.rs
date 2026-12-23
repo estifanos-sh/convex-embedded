@@ -1,5 +1,6 @@
 //! docs/spec/runtime/dispatch.yaml, Metered, Foreseen; docs/spec/runtime/meta.yaml, Members; docs/spec/runtime/limits/local.yaml, Metered
 
+use std::borrow::Cow;
 use std::cmp::Ordering;
 use std::collections::BTreeMap;
 use std::collections::hash_map::Entry;
@@ -702,6 +703,96 @@ impl Mode {
     }
 }
 
+/// docs/spec/runtime/dispatch.yaml, Ends
+fn joined(spans: &mut BTreeMap<End, End>, interval: &Interval) -> i64 {
+    let mut lower = interval.lower.clone();
+    let mut upper = interval.upper.clone();
+    let start = match spans.range(..=&lower).next_back() {
+        Some((at, ends)) if ends.order(&lower) != Ordering::Less => at.clone(),
+        _ => lower.clone(),
+    };
+    let absorbed: Vec<End> = spans
+        .range(&start..)
+        .take_while(|(at, _)| at.order(&upper) != Ordering::Greater)
+        .map(|(at, _)| at.clone())
+        .collect();
+    let merged = i64::try_from(absorbed.len()).unwrap_or(i64::MAX);
+    for at in absorbed {
+        if let Some(ends) = spans.remove(&at)
+            && ends.order(&upper) == Ordering::Greater
+        {
+            upper = ends;
+        }
+        if at.order(&lower) == Ordering::Less {
+            lower = at;
+        }
+    }
+    spans.insert(lower, upper);
+    merged
+}
+
+/// docs/spec/queries/watches.yaml, Rebuilt
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Proves {
+    Whole,
+    /// docs/spec/queries/watches.yaml, Rebuilt
+    Unmet,
+    Nothing,
+}
+
+/// docs/spec/queries/watches.yaml, Rebuilt
+enum Met {
+    Free(FxHashSet<String>),
+    Written,
+}
+
+/// docs/spec/queries/watches.yaml, Rebuilt
+type Alone<'a> = &'a mut dyn FnMut(&str, Option<&ColValue>) -> Result<bool, StorageError>;
+
+/// docs/spec/queries/watches.yaml, Rebuilt
+#[derive(Clone, Default)]
+pub(crate) struct Walked(FxHashMap<String, FxHashMap<String, BTreeMap<End, End>>>);
+
+impl Walked {
+    pub(crate) fn join(&mut self, other: Self) {
+        for (table, indexes) in other.0 {
+            let held = self.0.entry(table).or_default();
+            for (index, spans) in indexes {
+                let held = held.entry(index).or_default();
+                for (lower, upper) in spans {
+                    joined(held, &Interval { lower, upper });
+                }
+            }
+        }
+    }
+
+    pub(crate) fn tables(&self) -> Vec<&str> {
+        self.0.keys().map(String::as_str).collect()
+    }
+
+    /// docs/spec/queries/watches.yaml, Rebuilt
+    pub(crate) fn within(&self, base: &Self, alone: Alone<'_>) -> Result<bool, StorageError> {
+        for (table, indexes) in &self.0 {
+            for (index, spans) in indexes {
+                let base = (base.0.get(table)).and_then(|base| base.get(index));
+                for (lower, upper) in spans {
+                    let covered = base
+                        .and_then(|base| base.range(..=lower).next_back())
+                        .is_some_and(|(_, ends)| ends >= upper);
+                    let first = lower
+                        .key
+                        .first()
+                        .filter(|first| upper.key.first() == Some(first));
+                    if !covered && !alone(table, first)? {
+                        return Ok(false);
+                    }
+                }
+            }
+        }
+        Ok(true)
+    }
+}
+
 pub(crate) struct Meter {
     /// docs/spec/runtime/meta.yaml, Nested
     used: [u64; COUNT],
@@ -710,6 +801,10 @@ pub(crate) struct Meter {
     limited: bool,
     points: FxHashMap<String, FxHashSet<String>>,
     spans: FxHashMap<String, FxHashMap<String, BTreeMap<End, End>>>,
+    /// docs/spec/queries/watches.yaml, Rebuilt
+    walked: Walked,
+    proved: Walked,
+    met: Met,
     mode: Mode,
     /// docs/spec/runtime/dispatch.yaml, Foreseen
     predicted: [u64; COUNT],
@@ -737,6 +832,9 @@ impl Meter {
             limited,
             points: FxHashMap::default(),
             spans: FxHashMap::default(),
+            walked: Walked::default(),
+            proved: Walked::default(),
+            met: Met::Free(FxHashSet::default()),
             mode: Mode::Plain,
             predicted: [0; COUNT],
             paged: [0; 2],
@@ -2065,6 +2163,35 @@ impl Meter {
         Ok(new)
     }
 
+    /// docs/spec/queries/watches.yaml, Rebuilt
+    pub(crate) fn walked(&mut self) -> (Walked, Walked) {
+        (
+            std::mem::take(&mut self.walked),
+            std::mem::take(&mut self.proved),
+        )
+    }
+
+    /// docs/spec/queries/watches.yaml, Rebuilt
+    pub(crate) fn meet(
+        &mut self,
+        table: &str,
+        whole: bool,
+        written: &mut dyn FnMut(&str) -> Result<bool, StorageError>,
+    ) -> Result<Proves, StorageError> {
+        let Met::Free(free) = &mut self.met else {
+            return Ok(Proves::Nothing);
+        };
+        let free = free.contains(table) || !written(table)? && free.insert(table.to_owned());
+        if !free {
+            self.met = Met::Written;
+        }
+        Ok(match (whole, free) {
+            (true, _) => Proves::Whole,
+            (false, true) => Proves::Unmet,
+            (false, false) => Proves::Nothing,
+        })
+    }
+
     /// docs/spec/runtime/dispatch.yaml, Metered
     pub(crate) fn range(
         &mut self,
@@ -2072,31 +2199,31 @@ impl Meter {
         index: &str,
         interval: &Interval,
     ) -> Result<(), StorageError> {
-        let spans = slot(slot(&mut self.spans, table)?, index)?;
-        let mut lower = interval.lower.clone();
-        let mut upper = interval.upper.clone();
-        let start = match spans.range(..=&lower).next_back() {
-            Some((at, ends)) if ends.order(&lower) != Ordering::Less => at.clone(),
-            _ => lower.clone(),
-        };
-        let absorbed: Vec<End> = spans
-            .range(&start..)
-            .take_while(|(at, _)| at.order(&upper) != Ordering::Greater)
-            .map(|(at, _)| at.clone())
-            .collect();
-        let merged = i64::try_from(absorbed.len()).unwrap_or(i64::MAX);
-        for at in absorbed {
-            if let Some(ends) = spans.remove(&at)
-                && ends.order(&upper) == Ordering::Greater
-            {
-                upper = ends;
-            }
-            if at.order(&lower) == Ordering::Less {
-                lower = at;
-            }
-        }
-        spans.insert(lower, upper);
+        let merged = joined(slot(slot(&mut self.spans, table)?, index)?, interval);
         self.charge(&[(Metric::DatabaseQueries, 1 - merged)])
+    }
+
+    /// docs/spec/queries/watches.yaml, Rebuilt
+    pub(crate) fn walk(
+        &mut self,
+        table: &str,
+        (index, filter): (&str, &str),
+        interval: &Interval,
+        proved: Option<(&Interval, Proves)>,
+    ) -> Result<(), StorageError> {
+        let walk = if filter.is_empty() {
+            Cow::Borrowed(index)
+        } else {
+            Cow::Owned(format!("{index}\0{filter}"))
+        };
+        joined(slot(slot(&mut self.walked.0, table)?, &walk)?, interval);
+        if let Some((proved, proves)) = proved
+            && (proves == Proves::Whole
+                || proves == Proves::Unmet && matches!(self.met, Met::Free(_)))
+        {
+            joined(slot(slot(&mut self.proved.0, table)?, &walk)?, proved);
+        }
+        Ok(())
     }
 
     /// docs/spec/runtime/dispatch.yaml, Metered

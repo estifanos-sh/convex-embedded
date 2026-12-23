@@ -13,7 +13,7 @@ use storage::{ColValue, StorageError};
 use value::{Object, Value};
 
 use super::{
-    Asked, Boundary, Cover, Formed, Kept, Landed, Lens, Returned, Run, Served, Shown, Writes,
+    Asked, Boundary, Cover, Formed, Kept, Landed, Lens, Returned, Rows, Run, Served, Shown, Writes,
     answer_of, boundary, failed, kept, ranged, sealed_boundary,
 };
 
@@ -377,6 +377,8 @@ impl Watches {
                         }),
                         outbox,
                     ),
+                    Ok(Ok(Landed::Kept)) => Shown::Kept,
+                    Ok(Ok(Landed::Based(rows))) => Shown::Based(rows, Box::new((done, None))),
                     Ok(Ok(Landed::Run(landed))) => {
                         self.failed(watch, reads, answer_of(done), landed)
                     }
@@ -409,7 +411,13 @@ impl Watches {
                 self.own(step, watch, reads, (key.as_deref(), lens))?
             };
             if let Some(key) = key.as_deref().filter(|_| !reads.waiting) {
-                withheld = self.unreturned(step, (watch, reads), (key, lens), (own, archived))?;
+                withheld =
+                    match self.unreturned(step, (watch, reads), (key, lens), (own, archived))? {
+                        Rows::Based(rows) => return Ok(Ok(Served::Based(rows))),
+                        Rows::Kept => return Ok(Ok(Served::Kept)),
+                        Rows::Whole => false,
+                        Rows::Withheld => true,
+                    };
             }
             // docs/spec/queries/pagination.yaml, Halved
             if let Some(key) = key.as_deref().filter(|key| self.current(key)) {

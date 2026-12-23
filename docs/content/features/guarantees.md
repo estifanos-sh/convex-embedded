@@ -213,7 +213,15 @@ of the set of such rows. An optional field no write has
 started is absent, as Convex holds an optional field no write set: no page discloses it, and every
 read, online or offline, answers the row without it. A query whose result withheld rows runs on the device, its
 own writes included, while the rows its own run read and did not return have the same digest, and
-otherwise shows the deployment's answer, online and offline. A query that read by id a row the device does not hold,
+otherwise shows the deployment's answer, online and offline. A write of the device's
+that turns a query to rows it did not read before, such as the pages of another space, does not
+show there until the deployment answers: the device cannot tell which rows it lacks, so the query
+keeps the answer it last showed while a write in it waits, and otherwise shows the deployment's.
+Under a page or space made on the device nothing is missing, so what is written there shows at once.
+Two cases differ from Convex. Where one write in a kept answer is refused, its caller hears at once,
+but what it showed leaves the screen only with the other writes in that answer. Where the push of a
+page made here ran and its reply was lost, a count under that page leaves out what other clients
+wrote there until the reply comes. A query that read by id a row the device does not hold,
 or a field it holds only as a manifest, loads while connected and is refused `EMBEDDED_UNHELD` offline. A mutation writing a row
 the device does not hold commits nothing on the device: the deployment runs it, once it is reached
 where the device is offline. One reading a field not yet landed commits nothing

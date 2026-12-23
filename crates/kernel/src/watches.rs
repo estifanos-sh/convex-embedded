@@ -92,6 +92,8 @@ pub(crate) struct Watches {
     sealing: BTreeSet<String>,
     /// docs/spec/runtime/kernel.yaml, Gauged
     runs: u64,
+    #[cfg(feature = "counters")]
+    based: u64,
     /// docs/spec/queries/watches.yaml, Late
     behind: BTreeMap<RowKey, Vec<String>>,
     /// docs/spec/queries/watches.yaml, Late
@@ -129,6 +131,14 @@ pub(crate) struct Due {
     pub(crate) pins: Pins,
 }
 
+/// docs/spec/queries/watches.yaml, Rebuilt
+pub(crate) struct Based {
+    pub(crate) request: Arc<CallRequest>,
+    pub(crate) pins: Pins,
+    pub(crate) rows: crate::handlers::Base,
+    pub(crate) outcome: (Done, Option<Value>, Reads),
+}
+
 impl Watches {
     /// docs/spec/sync/remote.yaml, Turn
     pub(crate) fn turn(&mut self, now: value::Time) -> remote::Turn<'_> {
@@ -160,6 +170,8 @@ impl Watches {
             hosts: Hosts::default(),
             sealing: BTreeSet::new(),
             runs: 0,
+            #[cfg(feature = "counters")]
+            based: 0,
             behind: BTreeMap::new(),
             late: BTreeSet::new(),
             answered: Answered::default(),
@@ -285,6 +297,11 @@ impl Watches {
     }
 
     #[cfg(feature = "counters")]
+    pub(crate) const fn based_runs(&self) -> u64 {
+        self.based
+    }
+
+    #[cfg(feature = "counters")]
     pub(crate) const fn kept_visits(&self) -> u64 {
         self.kept_visits
     }
@@ -371,8 +388,24 @@ impl Watches {
         lens: &Lens<'_>,
         outbox: &mut Outbox,
         broken: &mut Broken,
-    ) {
-        self.finished(watch, run, outcome, false, lens, (outbox, broken));
+    ) -> Option<Box<Based>> {
+        self.finished(watch, run, outcome, false, lens, (outbox, broken))
+    }
+
+    /// docs/spec/queries/watches.yaml, Rebuilt
+    fn basing(
+        &self,
+        watch: Watch,
+        rows: crate::handlers::Base,
+        (done, value): (Done, Option<Value>),
+        reads: Reads,
+    ) -> Option<Box<Based>> {
+        Some(Box::new(Based {
+            request: Arc::clone(&self.watched.get(&watch)?.request),
+            pins: self.pins(watch)?,
+            rows,
+            outcome: (done, value, reads),
+        }))
     }
 
     /// docs/spec/queries/watches.yaml, Kept
@@ -384,13 +417,13 @@ impl Watches {
         replayed: bool,
         lens: &Lens<'_>,
         (outbox, broken): (&mut Outbox, &mut Broken),
-    ) {
+    ) -> Option<Box<Based>> {
         if self
             .watched
             .get(&watch)
             .is_none_or(|entry| entry.run != run)
         {
-            return;
+            return None;
         }
         let awaits = outcome.as_ref().is_some_and(|(_, _, reads)| !reads.waiting);
         let (shown, reads, kept) = match outcome {
@@ -410,6 +443,9 @@ impl Watches {
                     self.evaluated(watch, Some((done, value, &reads)), lens, outbox, broken);
                 #[cfg(feature = "counters")]
                 drop(evaluating);
+                if let hosted::Shown::Based(rows, ran) = shown {
+                    return self.basing(watch, rows, *ran, reads);
+                }
                 let mut set = reads.set;
                 if !reads.asked.is_empty() {
                     set.join(reads.asked);
@@ -427,9 +463,7 @@ impl Watches {
                 None,
             ),
         };
-        let Some(entry) = self.watched.get_mut(&watch) else {
-            return;
-        };
+        let entry = self.watched.get_mut(&watch)?;
         let mut reads = reads;
         let Localized {
             unnamed,
@@ -479,6 +513,7 @@ impl Watches {
             }
         }
         self.report(outbox);
+        None
     }
 
     /// docs/spec/runtime/kernel.yaml, Watched
@@ -509,6 +544,7 @@ impl Watches {
         if let Some(mut trace) = outbox.traced() {
             trace.committed("local", change);
         }
+        self.wrote(change);
         self.reached(
             change
                 .rows

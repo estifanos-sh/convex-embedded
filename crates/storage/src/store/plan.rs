@@ -4,6 +4,8 @@ use std::cmp::Ordering;
 use std::collections::btree_map;
 use std::ops::Bound as Edge;
 
+use rustc_hash::FxHashSet;
+
 use super::documents::{TableRuntime, doc_scan, doc_scan_run};
 use super::run::{Ordered, Run, no_run};
 use super::{ColValue, DEFAULT_READ_PAGE, READ_CAP, StorageError, Txn};
@@ -91,12 +93,16 @@ enum Next {
 struct Scanner<'r> {
     runtime: &'r TableRuntime,
     run: Option<&'r Run>,
+    /// docs/spec/queries/watches.yaml, Rebuilt
+    owned: &'r FxHashSet<String>,
 }
 
 impl Scanner<'_> {
     fn shadowed(&self, id: &str) -> bool {
-        self.run
-            .is_some_and(|run| run.stands_in(&self.runtime.def.name, id))
+        self.owned.contains(id)
+            || self
+                .run
+                .is_some_and(|run| run.stands_in(&self.runtime.def.name, id))
     }
 }
 
@@ -413,10 +419,8 @@ impl Txn<'_> {
             (Some(_), _) => return Err(no_run()),
             (None, _) => None,
         };
-        let reading = Scanner {
-            runtime: &runtime,
-            run: run.map(|(_, run)| run),
-        };
+        let known = run.and_then(|(_, run)| run.known());
+        let mut owned = FxHashSet::default();
         let staging = match run {
             Some((at, run)) => match (
                 run.order(at),
@@ -441,6 +445,14 @@ impl Txn<'_> {
         loop {
             scan.after.clone_from(&walk.after);
             let place = kept.len();
+            if let Some(known) = known {
+                self.plan_owned((&runtime, known), &scan, chunk, &mut owned)?;
+            }
+            let reading = Scanner {
+                runtime: &runtime,
+                run: run.map(|(_, run)| run),
+                owned: &owned,
+            };
             let (found, done) =
                 self.plan_chunk(&reading, &mut walk, (&scan, &read), chunk, place)?;
             let bodies = found.read;
@@ -480,6 +492,26 @@ impl Txn<'_> {
             };
         }
         Self::plan_answer(walk, &kept)
+    }
+
+    /// docs/spec/queries/watches.yaml, Rebuilt
+    fn plan_owned(
+        &self,
+        (runtime, known): (&TableRuntime, &FxHashSet<std::sync::Arc<str>>),
+        scan: &crate::keyspace::documents::Scan,
+        chunk: usize,
+        owned: &mut FxHashSet<String>,
+    ) -> Result<(), StorageError> {
+        let met = doc_scan_run(self, runtime, scan.clone(), chunk + 1, 0, &mut |_, _, _| {
+            Ok(true)
+        })?;
+        for hit in &met.hits {
+            let id = met.id(hit);
+            if !known.contains(id) && self.run_owns(&runtime.def.name, id)? {
+                owned.insert(id.to_owned());
+            }
+        }
+        Ok(())
     }
 
     /// docs/spec/runtime/limits/documents.yaml, Measured

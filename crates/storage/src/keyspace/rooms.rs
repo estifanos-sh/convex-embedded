@@ -172,6 +172,18 @@ impl Keys<'_> {
         Ok(())
     }
 
+    /// docs/spec/queries/watches.yaml, Rebuilt
+    pub(crate) fn room_rowed_in(
+        &mut self,
+        identity: &str,
+        table: &str,
+    ) -> Result<bool, StorageError> {
+        let prefix = (self.scoped(Table::RoomRowed, identity)?)
+            .tag(BY_ROW)
+            .text(table);
+        self.held(&prefix)
+    }
+
     /// docs/spec/storage/layout.md, `RoomKeys`; docs/spec/sync/peers.yaml, Released
     pub(crate) fn room_rowed(
         &mut self,

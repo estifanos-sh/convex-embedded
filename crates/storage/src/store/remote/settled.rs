@@ -127,7 +127,9 @@ impl Txn<'_> {
         self.driver.keys(&mut |keys| {
             for table in tables {
                 if keys.dirty_in(&identity, table)?
-                    || keys.settled_after(&identity, table, after)?
+                    || keys
+                        .settled_newest(&identity, table)?
+                        .is_some_and(|at| at > after)
                 {
                     return Ok(true);
                 }
