@@ -1324,6 +1324,51 @@ export class Growth {
     return { failed: red ? 1 : 0 };
   }
 
+  /** docs/spec/mutations/admission.yaml, Amended: as a writer's acked moves past 100 and 1,000
+   * amended counters one at a time, each retire deletes the amend it reaches and walks none of the
+   * amends the retires before it deleted. */
+  static async amended(this: void, print: (line: string) => void): Promise<{ failed: number }> {
+    const writer = ReplicaName.held("c3".repeat(16)).writer.hex;
+    const walked = async (amends: number): Promise<{ most: number; left: number }> => {
+      const store = new Versions();
+      store.unlimited = true;
+      await store.write(async (ctx) => {
+        for (let counter = 0; counter < amends; counter += 1)
+          await ctx.db.insert("amends", {
+            writer,
+            counter,
+            kind: "flipped",
+            code: "EMBEDDED_REJECTED",
+          });
+      });
+      store.unlimited = false;
+      store.tombs = new Map();
+      let most = 0;
+      for (let acked = 0; acked < amends; acked += 1) {
+        const before = store.counted.dead;
+        await store.write(async (ctx) => {
+          const { receipts }: Awaited<ReturnType<typeof Receipts.open>> = await Reflect.apply(
+            Receipts.open,
+            undefined,
+            [ctx.db, writer],
+          );
+          await receipts.retire(-1, acked, undefined);
+        });
+        most = Math.max(most, store.counted.dead - before);
+      }
+      const left = await store.write(
+        async (ctx) => (await ctx.db.query("amends").collect()).length,
+      );
+      return { most, left };
+    };
+    const [small, big] = [await walked(100), await walked(1000)];
+    const red = big.most > 2 * small.most + SLACK || small.left + big.left > 0;
+    print(
+      `growth: ${red ? "RED deployment" : "deployment"} retires as acked passes 100 -> 1000 amended counters: the most dead amends one retire walked ${small.most} -> ${big.most}, amends left ${small.left + big.left}`,
+    );
+    return { failed: red ? 1 : 0 };
+  }
+
   /** docs/spec/mutations/admission.yaml, Slot, Amended: a writer's slot is empty once a seal or a
    * retirement's step ends it, so no resend finds its receipt there; a fold's amend of a sealed or
    * retired writer files nothing; a fold's amends of a live writer read none of its slot; and a
