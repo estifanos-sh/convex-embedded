@@ -39,15 +39,18 @@ const entries = {
   borns: {
     born: { kind: "mutation", placement: "replicated", visibility: "internal" },
     clear: { kind: "mutation", placement: "replicated", visibility: "public" },
+    history: { kind: "query", placement: "replicated", visibility: "public" },
     insert: { kind: "mutation", placement: "replicated", visibility: "public" },
     insertUnset: { kind: "mutation", placement: "replicated", visibility: "public" },
     pad: { kind: "mutation", placement: "replicated", visibility: "public" },
     put: { kind: "mutation", placement: "replicated", visibility: "public" },
     row: { kind: "query", placement: "replicated", visibility: "public" },
     rows: { kind: "query", placement: "replicated", visibility: "public" },
+    shown: { kind: "query", placement: "replicated", visibility: "public" },
     spend: { kind: "mutation", placement: "replicated", visibility: "public" },
     spread: { kind: "mutation", placement: "replicated", visibility: "public" },
     spreadIn: { kind: "mutation", placement: "replicated", visibility: "internal" },
+    typed: { kind: "mutation", placement: "replicated", visibility: "public" },
     unset: { kind: "mutation", placement: "replicated", visibility: "public" },
     unsetRequired: { kind: "mutation", placement: "replicated", visibility: "public" },
     write: { kind: "mutation", placement: "replicated", visibility: "internal" },
@@ -810,7 +813,7 @@ const entries = {
 
 export const embeddedManifest = /* @__PURE__ */ stampManifest(entries, analysis, contexts);
 
-export const moduleGraphHash = "70a9445c707be6b87bef6368685193bebf9552190b018ed61fa6428a2a0bdb0c";
+export const moduleGraphHash = "2b1233a1d295e0b4e2ae531028ef12b204e0a69d9230cfb1fd3cf6dd680ca07e";
 
 export const schemaHash = "41de72343d2afd6700da9cccdf2637c445c410d50d7f9a94bbdfc026c7850d04";
 

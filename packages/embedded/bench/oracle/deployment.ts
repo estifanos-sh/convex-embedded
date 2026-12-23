@@ -162,9 +162,14 @@ export class Deployment {
           ),
         };
       }
-      const folded = await holds.log(admissions);
+      const { landed, woken, entered } = await holds.log(admissions);
       await admissions.close();
-      return { ...(answered === undefined ? {} : { record: answered }), ...folded };
+      return {
+        ...(answered === undefined ? {} : { record: answered }),
+        landed,
+        woken,
+        entered,
+      };
     },
   });
 
@@ -373,7 +378,7 @@ export class Deployment {
   async hosted(ctx: Ctx, stale: number, args: Record<string, unknown>): Promise<unknown> {
     const answer: unknown = await this.#handler(makeFunctionReference<"mutation">("chunks:hosted"))(
       this.ctx(ctx, stale),
-      { fields: [args], owed: {} },
+      { fields: [args] },
     );
     return Array.isArray(answer) ? answer[0] : answer;
   }
