@@ -1,3 +1,4 @@
+import { Carried } from "../lib/carried";
 import type { Usage } from "../lib/limit";
 import { LIMITS } from "../lib/limits";
 import { Hex } from "../lib/hex";
@@ -12,7 +13,7 @@ type Masks = { readonly bits: Uint8Array; readonly learned: Uint8Array };
 
 /** {@link Guarded}, {@link Nested} */
 export class Loaded {
-  static readonly #KEY = Symbol("embeddedLoaded");
+  static readonly #carried = new Carried("embeddedLoaded", Loaded);
 
   constructor(
     private readonly meta: Meta,
@@ -26,12 +27,11 @@ export class Loaded {
 
   /** {@link Guarded} */
   static decode(this: void, ctx: object): Loaded | undefined {
-    const held: unknown = Reflect.get(ctx, Loaded.#KEY);
-    return held instanceof Loaded ? held : undefined;
+    return Loaded.#carried.decode(ctx);
   }
 
   on<Ctx extends object>(ctx: Ctx): Ctx {
-    return Object.assign(ctx, { [Loaded.#KEY]: this });
+    return Loaded.#carried.on(ctx, this);
   }
 
   async held(reference: unknown): Promise<Partial<Usage>> {

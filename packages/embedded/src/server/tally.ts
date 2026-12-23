@@ -6,6 +6,7 @@ import type {
   TransactionMetrics,
 } from "convex/server";
 
+import { Carried } from "../lib/carried";
 import { inadmissible } from "../lib/error";
 import { Limit } from "../lib/limit";
 import { Rows } from "../lib/rows";
@@ -31,7 +32,7 @@ export interface Looked {
 /** {@link Nested} */
 export class Tally {
   static readonly #JOBS = "_scheduled_functions";
-  static readonly #KEY = Symbol("embeddedTally");
+  static readonly #carried = new Carried("embeddedTally", Tally);
 
   /** {@link Nested} */
   readonly #named = new Rows<true>();
@@ -56,12 +57,11 @@ export class Tally {
   }
 
   static decode(this: void, ctx: object): Tally | undefined {
-    const held: unknown = Reflect.get(ctx, Tally.#KEY);
-    return held instanceof Tally ? held : undefined;
+    return Tally.#carried.decode(ctx);
   }
 
   on<Ctx extends object>(ctx: Ctx): Ctx {
-    return Object.assign(ctx, { [Tally.#KEY]: this });
+    return Tally.#carried.on(ctx, this);
   }
 
   get asked(): number {
