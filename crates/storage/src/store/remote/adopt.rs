@@ -1,11 +1,10 @@
-use super::super::refs::Landed;
 use super::super::{
     AuthoritativeApplyResult, AuthoritativeRow, CommitOptions, CommitResult, CommitSource,
     DeleteIn, DocWrite, FxHashMap, FxHashSet, IdMap, IdMappingContent, MapEntry, RemoteMember,
     StorageError, Txn, WriteBatch,
 };
 use crate::push::Image;
-use crate::types::{KeptIds, RecordOrder, RowKey};
+use crate::types::{BoundIds, KeptIds, RecordOrder, RowKey};
 use std::borrow::Cow;
 use value::Value;
 
@@ -74,7 +73,7 @@ impl Txn<'_> {
                     _ => KeptIds::default(),
                 };
                 let mut row = value::Shared::from(&row);
-                self.fields_overlay(table, local_id, &mut row)?;
+                let bound = self.fields_overlay(table, local_id, &mut row, kept)?;
                 let held = self.doc_read(table, local_id)?;
                 let same = held.is_some_and(|held| held.encode() == row.bytes());
                 let doc_writes = if same {
@@ -90,7 +89,7 @@ impl Txn<'_> {
                 WriteBatch {
                     doc_writes,
                     id_mappings: self.id_revived(table, local_id, now_ms)?,
-                    kept,
+                    bound,
                     ..WriteBatch::default()
                 }
             }
@@ -259,7 +258,7 @@ impl Txn<'_> {
         let mut disclosed = FxHashSet::default();
         let mut delivered = FxHashSet::default();
         let mut resolved = FxHashMap::default();
-        let mut landed = Vec::new();
+        let mut gone = Vec::new();
         for fresh in records {
             let (mut record, found) = fresh?;
             if record.table == super::super::revision::REVISIONS {
@@ -284,13 +283,7 @@ impl Txn<'_> {
             let local_id = mapping.local_id;
             let stale_document_ids = mapping.stale_document_ids;
             let kept = self.localize(&mut record, unfiled.as_ref(), &mut resolved)?;
-            if mapping.hosted && existing.is_none() {
-                landed.push(Landed {
-                    table: record.table.clone(),
-                    hosted: record.server_document_id.clone(),
-                    filed: local_id.clone(),
-                });
-            }
+            let first = existing.is_none();
             for stale_id in &stale_document_ids {
                 self.detach_stale_projection_document(&record, stale_id, &mut reroots)?;
             }
@@ -313,7 +306,7 @@ impl Txn<'_> {
                         &mut resolved,
                     )?;
                     if let Some(member) = lands {
-                        located.insert(member, Stood::Edited(head));
+                        located.insert(member, Stood::Edited { head, first });
                     }
                 }
                 if let Some(commit) =
@@ -366,15 +359,16 @@ impl Txn<'_> {
                     // docs/spec/sync/pages.yaml, Release
                     head.born |= !deleted && from.is_born(&record.table, &local_id);
                     let mut row = record.to_mut().row.take();
-                    if let Some(row) = row.as_mut() {
-                        self.fields_overlay(&record.table, &local_id, row)?;
-                    }
+                    let bound = match row.as_mut() {
+                        Some(row) => self.fields_overlay(&record.table, &local_id, row, kept)?,
+                        None => BoundIds::default(),
+                    };
                     if let Some(mapping) = &unfiled {
                         self.id_landed(mapping, &head)?;
                     }
                     let mut batch =
                         adopt_batch(&table, &record, row, &local_id, &stale_document_ids, filed)?;
-                    batch.kept = kept;
+                    batch.bound = bound;
                     committed.push(self.commit(
                         &mut batch,
                         &CommitOptions {
@@ -402,7 +396,9 @@ impl Txn<'_> {
                         self.origin_base_forget(&record.table, &local_id)?;
                     }
                     if let Some(member) = lands {
-                        located.insert(member, Stood::Landed(head));
+                        located.insert(member, Stood::Landed { head, first });
+                    } else if first && mapping.hosted {
+                        gone.push(head);
                     }
                     continue;
                 }
@@ -413,7 +409,8 @@ impl Txn<'_> {
                 committed.push(commit);
             }
         }
-        committed.extend(self.refs_landed(&landed)?);
+        committed
+            .extend(self.refs_landed(&mut located.values().filter_map(Stood::first).chain(&gone))?);
         Ok(AuthoritativeApplyResult {
             committed,
             reroots,

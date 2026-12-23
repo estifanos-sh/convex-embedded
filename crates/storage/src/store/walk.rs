@@ -267,6 +267,8 @@ impl Walk {
             if child.is_none() && self.values.is_none() {
                 continue;
             }
+            #[cfg(feature = "counters")]
+            crate::REBOUND.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             let mut field = Value::decode(bytes).map_err(unpulled)?;
             let mut moved = false;
             if let Some(child) = child {

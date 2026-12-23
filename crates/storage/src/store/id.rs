@@ -1,5 +1,5 @@
 use crate::store::views::id::{HOSTED_NUMBER_META, HOSTED_TABLE_META};
-use crate::types::{KeptId, KeptIds, LocalDocumentId, Locus};
+use crate::types::{KeptIds, LocalDocumentId, Locus};
 
 use std::collections::hash_map::Entry;
 
@@ -459,8 +459,7 @@ impl Txn<'_> {
                         None => Some(lineage),
                         Some(local_id) if local_id != id => Some(local_id),
                         Some(_) => {
-                            let (sought, unnamed) = (tables.to_vec(), Vec::new());
-                            kept.insert(id.to_owned(), KeptId { sought, unnamed });
+                            kept.keep(id, tables, Vec::new());
                             None
                         }
                     })
@@ -532,8 +531,7 @@ impl Txn<'_> {
             Sought::Filed(local) => Some(local),
             Sought::Unhosted => None,
             Sought::Kept(unnamed) => {
-                let sought = tables.to_vec();
-                kept.insert(id.to_owned(), KeptId { sought, unnamed });
+                kept.keep(id, tables, unnamed);
                 None
             }
         })

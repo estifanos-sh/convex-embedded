@@ -12,7 +12,7 @@ use super::{
 };
 use crate::keyspace::counts::Count;
 use crate::room::{Shown, Unswitched, Whose};
-use crate::types::{KeptIds, Locus, MergeFieldKind, Residue, Rowed};
+use crate::types::{BoundIds, Locus, MergeFieldKind, Residue, Rowed};
 
 const CREATED: &str = "_creationTime";
 
@@ -291,7 +291,7 @@ impl Txn<'_> {
             }
             (None, None, false) => Base::Absent,
         };
-        let mut kept_ids = KeptIds::default();
+        let mut bound = BoundIds::default();
         let rendered = match base {
             Base::Landed((mut fields, created)) | Base::Inserted((mut fields, created)) => {
                 collaborative(
@@ -307,22 +307,24 @@ impl Txn<'_> {
                     landed.as_ref().map(|(landed, _)| landed),
                 );
                 // docs/spec/storage/ids.md, First
-                kept_ids = self.local_bind(table, &mut fields)?;
+                let kept_ids = self.local_bind(table, &mut fields)?;
                 // docs/spec/sync/peers.yaml, Released
                 if held.is_none() && !inserted {
                     let mut row = value::Shared::from(&Value::Object(fields));
-                    self.fields_overlay(table, id, &mut row)?;
+                    bound = self.fields_overlay(table, id, &mut row, kept_ids)?;
                     let Ok(Value::Object(overlaid)) = row.value() else {
                         return Err(StorageError::corrupt("an overlaid row", id.to_owned()));
                     };
                     fields = overlaid;
+                } else {
+                    bound = BoundIds::Row(kept_ids);
                 }
                 Some((fields, created))
             }
             Base::Hidden | Base::Absent => None,
         };
         let present = rendered.is_some();
-        let moved = self.room_written((table, id), held.as_ref(), rendered, kept_ids)?;
+        let moved = self.room_written((table, id), held.as_ref(), rendered, bound)?;
         if moved {
             written.push(RowKey {
                 table: table.to_owned(),
@@ -351,7 +353,7 @@ impl Txn<'_> {
         (table, id): (&str, &str),
         held: Option<&(Object, f64)>,
         rendered: Option<(Object, f64)>,
-        kept: KeptIds,
+        bound: BoundIds,
     ) -> Result<bool, StorageError> {
         let mut batch = match (held, rendered) {
             (Some((now, at)), Some((fields, created)))
@@ -367,7 +369,7 @@ impl Txn<'_> {
                     creation_time: created,
                     insert: held.is_none(),
                 }],
-                kept,
+                bound,
                 ..WriteBatch::default()
             },
             (Some(_), None) => WriteBatch {

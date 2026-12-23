@@ -3,10 +3,13 @@
 //! hosted id, as the deployment's own code writes them. A queued call deletes the third and is
 //! refused, which writes it back; the first two are then edited, and the vault lands while both
 //! edits are pending. One edit is refused, which writes its memo's kept copy back; the other stays
-//! pending. An index asked by the vault's `_id` finds every one, as Convex answers it.
+//! pending. An index asked by the vault's `_id` finds every one, as Convex answers it. A page of memos
+//! decodes each one's vault once, to name it by the id the store files it under and to note the vault
+//! that has not landed (docs/spec/principles.yaml, Cost).
 
 use std::path::Path;
 use std::process::ExitCode;
+use std::sync::atomic::Ordering;
 
 use bench_trace::fixture::numbered_id;
 use storage::{
@@ -22,7 +25,9 @@ use crate::fixture::minted;
 const VAULTS: &str = "vaults";
 const MEMOS: &str = "memos";
 const HOLDERS: usize = 10;
-const VAULT: usize = 100;
+const VAULT: usize = 5_000;
+/// The rows of the page counted, and ten times them.
+const ROWS: [usize; 2] = [200, 2_000];
 
 /// The hosted id of the row `at` of `table`, each table under a number of its own.
 fn hosted(table: &str, at: usize) -> String {
@@ -214,6 +219,54 @@ fn missed(dir: &Path) -> Result<[usize; 2], StorageError> {
     Ok([pending, after])
 }
 
+/// The `v.id` fields a landing page of `rows` memos decodes, each naming a vault that `landed` before.
+fn decoded(dir: &Path, rows: usize, landed: bool) -> Result<u64, StorageError> {
+    let store = open_with(dir, "scale-late-walked", &schema())?;
+    if landed {
+        page(&store, vec![authored(VAULTS, VAULT, &[])])?;
+    }
+    let memo = |at| {
+        let fields = [
+            ("text", "landed".to_owned()),
+            ("vault", hosted(VAULTS, VAULT)),
+        ];
+        authored(MEMOS, at, &fields)
+    };
+    let memos = (0..rows).map(memo).collect();
+    let before = storage::REBOUND.load(Ordering::Relaxed);
+    page(&store, memos)?;
+    let decoded = storage::REBOUND.load(Ordering::Relaxed) - before;
+    store.close()?;
+    Ok(decoded)
+}
+
+/// Whether a page decodes each memo's vault once, at [`ROWS`].
+fn walked(dir: &Path) -> Result<bool, StorageError> {
+    let mut pass = true;
+    for (landed, vault) in [(true, "a vault that landed"), (false, "one that has not")] {
+        let [at, at_m] = [
+            decoded(dir, ROWS[0], landed)?,
+            decoded(dir, ROWS[1], landed)?,
+        ];
+        let sizes = (ROWS[0] as u64, ROWS[1] as u64);
+        let once = (at, at_m) == sizes;
+        pass &= once;
+        println!(
+            "{}",
+            super::gate(
+                "",
+                &format!("id fields a page decodes landing rows that each name {vault}"),
+                "fields",
+                sizes,
+                (at, at_m),
+                "= 1 a row",
+                once
+            )
+        );
+    }
+    Ok(pass)
+}
+
 pub fn run(dir: &Path) -> ExitCode {
     let missed = match missed(dir) {
         Ok(missed) => missed,
@@ -243,6 +296,13 @@ pub fn run(dir: &Path) -> ExitCode {
                 missed == 0
             )
         );
+    }
+    match walked(dir) {
+        Ok(once) => pass &= once,
+        Err(error) => {
+            eprintln!("late: {error}");
+            return ExitCode::FAILURE;
+        }
     }
     if pass {
         ExitCode::SUCCESS

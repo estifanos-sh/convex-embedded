@@ -11,7 +11,7 @@ use super::{
     CommitOptions, CommitResult, CommitSource, FxHashMap, FxHashSet, StorageError, Txn, WriteBatch,
 };
 use crate::keyspace::documents::Doc;
-use crate::types::{DocWrite, FileMetadata, RowKey};
+use crate::types::{BoundIds, DocWrite, FileMetadata, RowHead, RowKey};
 
 const STORAGE: &str = "_storage";
 
@@ -19,13 +19,6 @@ pub(super) struct Settled<'a> {
     pub(super) table: &'a str,
     pub(super) minted: &'a str,
     pub(super) hosted: &'a str,
-}
-
-/// docs/spec/storage/ids.md, Unnamed
-pub(super) struct Landed {
-    pub(super) table: String,
-    pub(super) hosted: String,
-    pub(super) filed: String,
 }
 
 pub(crate) type Moved = Option<CommitResult>;
@@ -102,6 +95,14 @@ impl Txn<'_> {
 
     /// docs/spec/storage/ids.md, Unnamed
     pub(super) fn refs_written(&self, batch: &WriteBatch<'_>) -> Result<(), StorageError> {
+        let kept = match &batch.bound {
+            BoundIds::Part(kept) => kept,
+            BoundIds::Row(kept) => {
+                let notes = kept.notes();
+                return (batch.doc_writes.iter())
+                    .try_for_each(|write| self.refs_unnamed((&write.table, &write.id), &notes));
+            }
+        };
         for run in batch.doc_writes.chunk_by(|a, b| a.table == b.table) {
             let Some(first) = run.first() else { continue };
             let runtime = self.store().runtime(&first.table)?;
@@ -111,9 +112,9 @@ impl Txn<'_> {
             for write in run {
                 let mut unnamed = Vec::new();
                 walk.rebound(&write.data, &mut |tables, id| {
-                    let named = match batch.kept.get(id) {
-                        Some(kept) if kept.sought == tables => kept.unnamed.clone(),
-                        _ => match self.local_sought(tables, id, Alias::Derive)? {
+                    let named = match kept.unnamed(id, tables) {
+                        Some(unnamed) => unnamed.to_vec(),
+                        None => match self.local_sought(tables, id, Alias::Derive)? {
                             Sought::Kept(unnamed) => unnamed,
                             Sought::Unhosted | Sought::Filed(_) => return Ok(None),
                         },
@@ -145,14 +146,18 @@ impl Txn<'_> {
     }
 
     /// docs/spec/storage/ids.md, Unnamed
-    pub(super) fn refs_landed(&self, landed: &[Landed]) -> Result<Moved, StorageError> {
+    pub(super) fn refs_landed(
+        &self,
+        landed: &mut dyn Iterator<Item = &RowHead>,
+    ) -> Result<Moved, StorageError> {
         let identity = self.identity_key.read();
         let mut noted: FxHashMap<&str, bool> = FxHashMap::default();
         let mut rows = Vec::new();
-        for Landed {
+        for RowHead {
             table,
-            hosted,
-            filed,
+            server_document_id: hosted,
+            local_document_id: filed,
+            ..
         } in landed
         {
             let any = if let Some(any) = noted.get(table.as_str()) {

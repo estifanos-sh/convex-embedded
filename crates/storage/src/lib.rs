@@ -84,6 +84,9 @@ pub static GAPS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::ne
 pub static HOSTED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 /// docs/spec/principles.yaml, Cost
 #[cfg(feature = "counters")]
+pub static REBOUND: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+/// docs/spec/principles.yaml, Cost
+#[cfg(feature = "counters")]
 pub static FILED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 #[cfg(feature = "counters")]
 pub static COMPARED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);

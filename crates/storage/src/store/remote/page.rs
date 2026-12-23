@@ -326,10 +326,10 @@ impl Txn<'_> {
             let (table, grants) = (member.table.as_str(), holding.grants.as_slice());
             // docs/spec/storage/ids.md, First
             match located.get(member) {
-                Some(Stood::Landed(head)) => {
+                Some(Stood::Landed { head, .. }) => {
                     self.fields_grants(table, &head.local_document_id, grants)?;
                 }
-                Some(Stood::Edited(head)) => {
+                Some(Stood::Edited { head, .. }) => {
                     self.fields_kept_grants(
                         (table, &head.local_document_id),
                         head.server_base.as_deref(),

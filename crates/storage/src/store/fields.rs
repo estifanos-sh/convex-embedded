@@ -21,7 +21,8 @@ use crate::fields::{
 use crate::keyspace::Keys;
 use crate::keyspace::fields::{FieldPlace, Place};
 use crate::types::{
-    CommitResult, FieldWrite, RemoteMember, RetainedRevision, RowKey, SettledRows, WriteBatch,
+    BoundIds, CommitResult, FieldWrite, KeptIds, RemoteMember, RetainedRevision, RowKey,
+    SettledRows, WriteBatch,
 };
 
 #[derive(Default)]
@@ -4202,16 +4203,18 @@ impl Txn<'_> {
         }))
     }
 
-    /// docs/spec/fields/log.yaml, Feed; docs/spec/fields/base.yaml, Device
+    /// docs/spec/fields/log.yaml, Feed; docs/spec/fields/base.yaml, Device;
+    /// docs/spec/storage/ids.md, Unnamed
     pub(super) fn fields_overlay(
         &self,
         table: &str,
         id: &str,
         row: &mut value::Shared,
-    ) -> Result<(), StorageError> {
+        kept: KeptIds,
+    ) -> Result<BoundIds, StorageError> {
         let runtime = self.store().runtime(table)?;
         if runtime.def.merge_fields.is_empty() {
-            return Ok(());
+            return Ok(BoundIds::Row(kept));
         }
         let identity = self.fields_identity();
         let mut held = None;
@@ -4260,10 +4263,12 @@ impl Txn<'_> {
             };
             edits.push((def.field.as_str(), kept));
         }
+        let overlaid = (runtime.walk.as_ref())
+            .is_some_and(|walk| edits.iter().any(|(field, _)| walk.field(field).is_some()));
         if let Some(patched) = crate::data::put_paths(row, edits)? {
             *row = patched;
         }
-        Ok(())
+        Ok(BoundIds::of(kept, overlaid))
     }
 
     /// docs/spec/sync/reclaim.yaml, Fresh

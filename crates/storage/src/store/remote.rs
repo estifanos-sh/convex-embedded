@@ -234,14 +234,22 @@ pub(super) struct Found {
 /// docs/spec/sync/pages.yaml, Unchanged, Echo
 pub(super) enum Stood {
     Kept(RowHead),
-    Landed(RowHead),
-    Edited(RowHead),
+    Landed { head: RowHead, first: bool },
+    Edited { head: RowHead, first: bool },
 }
 
 impl Stood {
     pub(super) const fn head(&self) -> &RowHead {
         match self {
-            Self::Kept(head) | Self::Landed(head) | Self::Edited(head) => head,
+            Self::Kept(head) | Self::Landed { head, .. } | Self::Edited { head, .. } => head,
+        }
+    }
+
+    /// docs/spec/storage/ids.md, Unnamed
+    pub(super) const fn first(&self) -> Option<&RowHead> {
+        match self {
+            Self::Landed { head, first: true } | Self::Edited { head, first: true } => Some(head),
+            Self::Kept(_) | Self::Landed { .. } | Self::Edited { .. } => None,
         }
     }
 }
