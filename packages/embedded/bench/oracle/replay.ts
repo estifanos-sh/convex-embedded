@@ -1760,6 +1760,9 @@ export class Replay {
                 args: { key, room: LIMITS.bytesWritten, value: ANSWERED },
               },
             });
+          // docs/spec/storage/outbox.md, Twice: the calls' receipts go once a record after them is
+          // acknowledged, which the next push does.
+          await this.#denied(key, 1);
           const before = this.#acked;
           const denied = await this.#denied(key, data);
           out.fitted = this.#admission().bytes;
@@ -1785,15 +1788,17 @@ export class Replay {
   }
 
   /** docs/spec/storage/outbox.md, Twice: two calls forwarded under ids of `bytes` characters, each
-   * inserting a row, then a push acknowledging them and the pass it starts run to its end: what each
-   * call answered, the rows and receipts they wrote, and the most bytes the admission row took. */
+   * inserting a row, then a record after them, a push acknowledging it and the pass that starts run to
+   * its end: what each call answered, the rows and receipts they wrote, the most bytes the admission
+   * row took and the calls' receipts left. */
   async forwarded(bytes: number): Promise<{
     failure?: Failure;
     answers: string[];
     wrote: number;
     most: number;
+    left: number;
   }> {
-    const out = { answers: new Array<string>(), wrote: 0, most: 0 };
+    const out = { answers: new Array<string>(), wrote: 0, most: 0, left: 0 };
     return await this.#quiet(async () => {
       try {
         await this.#guard(async () => {
@@ -1827,13 +1832,14 @@ export class Replay {
                 ),
             );
           out.wrote = count() - before;
-          await this.#denied(key, 1);
+          for (let at = 0; at < 2; at += 1) await this.#denied(key, 1);
           out.most = this.#admission().bytes;
           while (this.#registry.pending) {
             const failed = await this.#registry.step();
             if (failed !== undefined) this.#fail("threw", `a scheduled job failed: ${failed}`);
             out.most = Math.max(out.most, this.#admission().bytes);
           }
+          out.left = this.#store.docs("receipts").filter((doc) => "forwarded" in doc).length;
         });
         return out;
       } catch (error) {

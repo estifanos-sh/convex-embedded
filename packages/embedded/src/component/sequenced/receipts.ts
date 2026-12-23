@@ -298,10 +298,10 @@ export class Receipts {
     this: void,
     db: MutationCtx["db"],
     row: Doc<"admissions"> | null,
-    { writer, forwarded }: { writer: string; forwarded: string },
+    { writer, forwarded, next }: { writer: string; forwarded: string; next: number | undefined },
     answered: { value: Value } | undefined,
-  ): Promise<{ value: Value } | null> {
-    const key = { writer, ready: row?.readyThrough ?? -1, forwarded };
+  ): Promise<{ value: Value } | "reclaimed" | null> {
+    const key = { writer, ready: (row?.readyThrough ?? -1) + 1, forwarded };
     const parts = await db
       .query("receipts")
       .withIndex(FORWARDED, (q) => q.eq("writer", key.writer).eq("forwarded", key.forwarded))
@@ -310,6 +310,9 @@ export class Receipts {
       return {
         value: jsonToConvex(JSON.parse(parts.map((part) => Receipts.#part(part).text).join(""))),
       };
+    // docs/spec/storage/outbox.md, Late
+    if (row?.ended !== undefined || (next !== undefined && next <= (row?.acked ?? -1)))
+      return "reclaimed";
     if (answered === undefined) return null;
     const text = JSON.stringify(convexToJson(answered.value));
     const bare = DocumentSize.measure(
@@ -830,18 +833,16 @@ export class Receipts {
     next: Collection | undefined,
     row: {
       readonly acked?: number;
-      readonly readyThrough?: number;
       readonly retiredForwards?: RetiredForwards;
     },
   ): RetiredForwards | undefined {
     if (at.kind !== "forwards") return undefined;
     const bound = row.retiredForwards;
-    const ready = row.readyThrough ?? -1;
     if (next?.kind === "forwards" && next.past !== undefined) {
       const { past } = next;
       return Receipts.#beyond(past, bound) ? { kind: "past", past } : undefined;
     }
-    const above = Math.min(row.acked ?? -1, ready - 1);
+    const above = row.acked ?? -1;
     return bound === undefined ||
       above > Receipts.#ready(bound) ||
       (bound.kind === "past" && above === bound.past.ready)

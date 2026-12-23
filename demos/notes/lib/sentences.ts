@@ -29,7 +29,8 @@ export const FAILED: Readonly<Record<string, string>> = {
   EMBEDDED_STORAGE: "What this device keeps couldn’t be opened. Close the app and open it again.",
   EMBEDDED_REJECTED: "The server checked it again when it arrived and turned it down.",
   EMBEDDED_INADMISSIBLE: "It was larger than one save can hold.",
-  EMBEDDED_REPLAY_RECLAIMED: "It waited offline longer than the server keeps its place.",
+  EMBEDDED_REPLAY_RECLAIMED:
+    "The server can no longer tell whether it arrived. Check before you make it again.",
   EMBEDDED_PROTOCOL_MISMATCH:
     "This app and its server are on different versions. Update the app to keep saving.",
 };
@@ -79,7 +80,7 @@ export const REFUSED: Readonly<Record<string, string>> = {
     "You were signed out before it reached the server. Sign in, then make the change again.",
   EMBEDDED_INADMISSIBLE: "It was larger than one save can hold. Make it again in smaller parts.",
   EMBEDDED_REPLAY_RECLAIMED:
-    "It waited offline longer than the server keeps its place. Make the change again.",
+    "The server can no longer tell whether it arrived. Check before you make it again.",
   EMBEDDED_PROTOCOL_MISMATCH:
     "This app and its server were on different versions. Update the app, then try this edit again.",
 };

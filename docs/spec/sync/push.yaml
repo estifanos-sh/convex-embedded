@@ -285,7 +285,8 @@ Forward:
     Barrier), held to the partition guard (sync/auth/switch.yaml, PartitionedLane) and answered as a hosted
     mutation is: the deployment runs it as the application's own call (fields/hosted.yaml, Write),
     holds its value to the return validator and answers its value or its failure, which the receipt
-    answers on a resend (storage/outbox.md, Twice); the call's life in the outbox is
+    answers on a resend (storage/outbox.md, Twice), or `reclaimed` where it is late (storage/outbox.md,
+    Late); the call's life in the outbox is
     mutations/online.yaml, Offline and its format storage/outbox.md, Forwarded. A run crossing one of Convex's limits is refused
     `EMBEDDED_INADMISSIBLE` `limitExceeded`, once, for it crosses it again on every socket, and
     the pushes behind its barrier go on.

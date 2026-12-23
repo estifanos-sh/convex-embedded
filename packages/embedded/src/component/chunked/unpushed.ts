@@ -23,7 +23,8 @@ export type Unpush =
   | { readonly kind: "held" }
   | { readonly kind: "unsnapshot" }
   /** docs/spec/storage/outbox.md, Twice */
-  | { readonly kind: "forwarded"; readonly value: Value };
+  | { readonly kind: "forwarded"; readonly value: Value }
+  | { readonly kind: "reclaimed" };
 
 /** {@link Unpush} */
 export class Unpushed {
@@ -55,6 +56,7 @@ export class Unpushed {
     switch (data?.kind) {
       case "held":
       case "unsnapshot":
+      case "reclaimed":
         return { kind: data.kind };
       case "forwarded": {
         const value = decodeValue(data.value);

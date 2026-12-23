@@ -23,7 +23,8 @@ export const EMBEDDED_ERROR_CODES = {
   EMBEDDED_DEFINITION: "a schema or function definition is invalid, or could not be bundled",
   EMBEDDED_REJECTED: "the application's own handler refused the write on the deployment",
   EMBEDDED_INADMISSIBLE: "the write crossed a bound, which its refusal names",
-  EMBEDDED_REPLAY_RECLAIMED: "the deployment already settled and reclaimed the write",
+  EMBEDDED_REPLAY_RECLAIMED:
+    "the deployment no longer holds the write's answer: this device was removed, or a copy of its store used its place; the write may have been applied",
   EMBEDDED_PEER_REFUSED:
     "a peer's link or a carried batch was refused, `data.reason` naming why; nothing was written",
   EMBEDDED_SEALED:

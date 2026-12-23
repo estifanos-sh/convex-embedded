@@ -268,6 +268,16 @@ impl Outbox<'_> {
         })
     }
 
+    /// docs/spec/storage/outbox.md, Late
+    pub fn next(
+        &self,
+        mutation_id: &str,
+        replica: crate::Replica,
+    ) -> Result<Option<u64>, StorageError> {
+        self.store
+            .read(|txn| txn.forward_next(mutation_id, replica))
+    }
+
     /// docs/spec/mutations/online.yaml, Offline; docs/spec/mutations/revisions.yaml, Called
     pub fn forwarded(
         &self,

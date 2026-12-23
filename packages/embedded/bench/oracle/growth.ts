@@ -2261,7 +2261,7 @@ export class Growth {
     for (let at = 0; at < 3; at += 1) await settle(5);
     for (let at = 0; at < 2; at += 1) await settle(6);
     const late = async (
-      ready: number,
+      { ready, passed }: { ready: number; passed: number },
       filing: (ctx: Ctx, row: Doc<"admissions">) => Promise<void>,
     ) => {
       await store.write(async (ctx) => {
@@ -2273,14 +2273,14 @@ export class Growth {
         await ctx.db.patch("admissions", row._id, { readyThrough: ready });
         await filing(ctx, { ...row, readyThrough: ready });
       });
-      for (let at = 0; at < 2; at += 1) await settle(ready);
+      for (let at = 0; at < 2; at += 1) await settle(passed);
       return await store.write(
         async (ctx) =>
           (await ctx.db.query("receipts").collect()).length +
           (await ctx.db.query("amends").collect()).length,
       );
     };
-    const paged = await late(9, async (ctx) => {
+    const paged = await late({ ready: 9, passed: 9 }, async (ctx) => {
       const { receipts, row }: Awaited<ReturnType<typeof Receipts.open>> = await Reflect.apply(
         Receipts.open,
         undefined,
@@ -2289,7 +2289,8 @@ export class Growth {
       for (const counter of [7, 8, 9]) receipts.file({ ...receipt, counter });
       await receipts.kept(row);
     });
-    const forwarded = await late(10, async (ctx, row) => {
+    // docs/spec/storage/outbox.md, Twice: a forward is filed at the counter after `readyThrough`.
+    const forwarded = await late({ ready: 10, passed: 11 }, async (ctx, row) => {
       await Reflect.apply(Receipts.forwarded, undefined, [
         ctx.db,
         row,
@@ -3717,16 +3718,17 @@ export class Growth {
     let failed = 0;
     for (const [short, fits] of IDS) {
       const bytes = LIMITS.documentBytes - short;
-      const { failure, answers, wrote, most } = await new Replay(SEED).forwarded(bytes);
+      const { failure, answers, wrote, most, left } = await new Replay(SEED).forwarded(bytes);
       const answer = fits ? "answered" : "EMBEDDED_INADMISSIBLE limitExceeded";
       const red =
         failure !== undefined ||
         answers.some((each) => each !== answer) ||
         wrote > 0 !== fits ||
+        left > 0 ||
         most > LIMITS.documentBytes;
       if (red) failed += 1;
       print(
-        `growth: ${red ? "RED deployment" : "deployment"} two calls forwarded under ids of ${bytes} B: ${failure === undefined ? `${answers.join(", ")}; ${wrote} documents written, the admission row took ${most} B of ${LIMITS.documentBytes}` : `${failure.check}: ${failure.message}`}; replay: sweep kept`,
+        `growth: ${red ? "RED deployment" : "deployment"} two calls forwarded under ids of ${bytes} B: ${failure === undefined ? `${answers.join(", ")}; ${wrote} documents written, receipts left ${left}, the admission row took ${most} B of ${LIMITS.documentBytes}` : `${failure.check}: ${failure.message}`}; replay: sweep kept`,
       );
     }
     return failed;

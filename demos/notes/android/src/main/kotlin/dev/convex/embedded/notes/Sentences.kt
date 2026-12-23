@@ -25,7 +25,7 @@ object Sentences {
         "EMBEDDED_STORAGE" to "What this device keeps couldn’t be opened. Close the app and open it again.",
         "EMBEDDED_REJECTED" to "The server checked it again when it arrived and turned it down.",
         "EMBEDDED_INADMISSIBLE" to "It was larger than one save can hold.",
-        "EMBEDDED_REPLAY_RECLAIMED" to "It waited offline longer than the server keeps its place.",
+        "EMBEDDED_REPLAY_RECLAIMED" to "The server can no longer tell whether it arrived. Check before you make it again.",
         "EMBEDDED_PROTOCOL_MISMATCH" to "This app and its server are on different versions. Update the app to keep saving.",
     )
     const val REFUSED_OTHER = "The server didn’t accept it. Make the change again, or dismiss this."
@@ -41,7 +41,7 @@ object Sentences {
         "LARGE" to "It was more than one change can hold when it arrived. Make it again in smaller parts.",
         "UNAUTHENTICATED" to "You were signed out before it reached the server. Sign in, then make the change again.",
         "EMBEDDED_INADMISSIBLE" to "It was larger than one save can hold. Make it again in smaller parts.",
-        "EMBEDDED_REPLAY_RECLAIMED" to "It waited offline longer than the server keeps its place. Make the change again.",
+        "EMBEDDED_REPLAY_RECLAIMED" to "The server can no longer tell whether it arrived. Check before you make it again.",
         "EMBEDDED_PROTOCOL_MISMATCH" to "This app and its server were on different versions. Update the app, then try this edit again.",
     )
     const val CALLED_OTHER = "change"

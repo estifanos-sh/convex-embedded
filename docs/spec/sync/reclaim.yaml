@@ -261,7 +261,7 @@ Sealed:
     follows a fence that syncs the answers that drained it (storage/durability.md, Marker), so no
     cut after it sends a record of the writer again. The deployment admits nothing more of a named
     writer filed under the call's root and identity, filing one it never admitted as admitted
-    through no counter, and acknowledges one it admitted through its last admitted counter: a later
+    through no counter, and acknowledges it through the counter after its last admitted: a later
     push of it, one on the wire at the cut or a copy's, is answered `reclaimed` past that counter
     and `acked` at or below it (mutations/admission.yaml, Resend, Bound), and its receipt pages go by a bounded collection pass (mutations/admission.yaml, Retired). The store seals the writer once the answer that named it
     lands, unless it is answered `unbound`, which seals nothing and leaves it named (mutations/admission.yaml, Partitioned), names it no more, and names it again after a cut that took that answer back, which

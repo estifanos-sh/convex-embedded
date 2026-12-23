@@ -23,7 +23,7 @@ enum Sentences {
     "EMBEDDED_STORAGE": "What this device keeps couldn’t be opened. Close the app and open it again.",
     "EMBEDDED_REJECTED": "The server checked it again when it arrived and turned it down.",
     "EMBEDDED_INADMISSIBLE": "It was larger than one save can hold.",
-    "EMBEDDED_REPLAY_RECLAIMED": "It waited offline longer than the server keeps its place.",
+    "EMBEDDED_REPLAY_RECLAIMED": "The server can no longer tell whether it arrived. Check before you make it again.",
     "EMBEDDED_PROTOCOL_MISMATCH": "This app and its server are on different versions. Update the app to keep saving.",
   ]
   static let refusedOther = "The server didn’t accept it. Make the change again, or dismiss this."
@@ -39,7 +39,7 @@ enum Sentences {
     "LARGE": "It was more than one change can hold when it arrived. Make it again in smaller parts.",
     "UNAUTHENTICATED": "You were signed out before it reached the server. Sign in, then make the change again.",
     "EMBEDDED_INADMISSIBLE": "It was larger than one save can hold. Make it again in smaller parts.",
-    "EMBEDDED_REPLAY_RECLAIMED": "It waited offline longer than the server keeps its place. Make the change again.",
+    "EMBEDDED_REPLAY_RECLAIMED": "The server can no longer tell whether it arrived. Check before you make it again.",
     "EMBEDDED_PROTOCOL_MISMATCH": "This app and its server were on different versions. Update the app, then try this edit again.",
   ]
   static let calledOther = "change"

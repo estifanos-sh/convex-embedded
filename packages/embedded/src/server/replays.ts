@@ -287,6 +287,7 @@ export class Replays {
     const receipt = await ctx.runMutation(component.fields.push, { request: { forwarded } });
     if (!("kept" in receipt))
       throw hostedError("EMBEDDED_INVARIANT", "a forwarded call's receipt answered a batch's");
+    if (receipt.kept === "reclaimed") throw Unpushed.encode({ kind: "reclaimed" });
     if (receipt.kept !== null) throw Unpushed.encode({ kind: "forwarded", ...receipt.kept });
     if ("error" in ran) throw ran.error;
     return ran.answered;

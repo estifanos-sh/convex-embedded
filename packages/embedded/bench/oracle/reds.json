@@ -10441,27 +10441,6 @@
   },
   {
     "side": "scale",
-    "harness": "core belated forward",
-    "gate": "runs of a forwarded call whose frame arrives again once its receipt retired",
-    "owner": "encrypted stage (T-01a2a306-1a69-707a-8959-2b712f89d79a)",
-    "cause": "a forward looks only for its receipt (packages/embedded/src/component/fields.ts, push; component/sequenced/receipts.ts, forwarded) and never reads the writer's acknowledgement, so a frame arriving again after the device's later pushes retired the receipt runs the call again, 2 runs where the bound is 1. The fix has a forward name the acknowledgement a push names, and the deployment run none its writer has already acknowledged past (docs/spec/storage/outbox.md, Twice)"
-  },
-  {
-    "side": "scale",
-    "harness": "core belated forward",
-    "gate": "runs of a forwarded call whose frame arrives again once its receipt retired, after a component reset",
-    "owner": "encrypted stage (T-01a2a306-1a69-707a-8959-2b712f89d79a)",
-    "cause": "as the frame arriving again after a component reset: its writer is sealed and its receipt gone, and it runs again, 2 runs where the bound is 1. The fix runs no forward of an ended writer (docs/spec/storage/outbox.md, Twice)"
-  },
-  {
-    "side": "scale",
-    "harness": "core belated forward",
-    "gate": "runs of a forwarded call whose frame arrives again after a component reset",
-    "owner": "encrypted stage (T-01a2a306-1a69-707a-8959-2b712f89d79a)",
-    "cause": "the store the reset emptied seals its writer, whose collection pass deletes its receipts (packages/embedded/src/component/sequenced/replicas.ts, seal; component/steps.ts, retire), and a forward never reads that its writer ended, though the reset keeps the admission row that says so (docs/spec/sync/reset.md, Kept), so its frame arriving again runs the call again, 2 runs where the bound is 1. The fix runs no forward of an ended writer (docs/spec/storage/outbox.md, Twice)"
-  },
-  {
-    "side": "scale",
     "harness": "core forwarded holder",
     "gate": "a member whose device was handed a text field's document types their own mark into their own paragraph of the text they were shown, their call forwarded after another member's mark landed there: the deployment compiles the forwarded call from the view its capability names and keeps both marks (fields/disclosure.yaml, Capability; sync/push.yaml, Forward; principles.yaml, NoLoss)",
     "owner": "watch-state (T-01a29e86-07e3-7309-86c0-7bb238ef65b7)",
@@ -11312,5 +11291,19 @@
     "gate": "a client that paid no ask gets one answer whatever digest of the withheld set it names (docs/spec/sync/pages.yaml, Unreturned; principles.Authorization)",
     "owner": "withheld rows (T-01a2a072-e83a-7381-a4bb-24e29e709768)",
     "cause": "an open names its own withheld digest and the deployment compares it with no paid ask (packages/embedded/src/server/bounds.ts, withheld, falls back to the argued digest; answer.ts, unreturned): a client opening reads:exists's page read with the digest of the row the run withholds is answered asked, with another digest withheld, so each guess at the withheld set is free (principles.Authorization)"
+  },
+  {
+    "side": "scale",
+    "harness": "core belated forward",
+    "gate": "runs of a forwarded call the application refused whose frame arrives again",
+    "owner": "encrypted stage (T-01a2a306-1a69-707a-8959-2b712f89d79a)",
+    "cause": "a refusal unwinds its run and files no receipt (docs/spec/storage/outbox.md, Twice), so a frame of the call that arrives again before it is late (Late) runs it over the rows as they stand then: its caller heard it refused, and it applies, 1 run where the bound is 0. Main 5db4f9d5, before the late check, counts the same 1"
+  },
+  {
+    "side": "scale",
+    "harness": "core belated forward",
+    "gate": "runs of a forwarded call a restored copy of its store sends once the first wrote on",
+    "owner": "encrypted stage (T-01a2a306-1a69-707a-8959-2b712f89d79a)",
+    "cause": "a restored copy opens under a fresh writer, so a waiting call with nothing queued past it names no counter (docs/spec/storage/outbox.md, Late), and once the first device's later writes retired its receipt the deployment runs the copy's forward as a first one: 2 runs where the bound is 1. Main 5db4f9d5, whose forwards name no counter at all, counts the same 2. The fix keeps the counter in the call's outbox entry, a saved format"
   }
 ]

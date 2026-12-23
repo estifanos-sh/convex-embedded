@@ -430,7 +430,12 @@ pub(crate) struct Hosted {
 /// docs/spec/runtime/kernel.yaml, Barred; docs/spec/sync/reset.md, Carried
 enum Anchored {
     Deferred(Asked),
-    Sent { call: CallId, origin: Origin },
+    Sent {
+        call: CallId,
+        origin: Origin,
+        /// docs/spec/storage/outbox.md, Forwarded
+        forwarded: Option<String>,
+    },
 }
 
 impl Anchored {
@@ -438,6 +443,14 @@ impl Anchored {
         match self {
             Self::Deferred(asked) => asked.call,
             Self::Sent { call, .. } => *call,
+        }
+    }
+
+    /// docs/spec/storage/outbox.md, Forwarded
+    fn forwarded(&self) -> Option<&str> {
+        match self {
+            Self::Deferred(asked) => asked.forward().map(|forward| forward.mutation.as_str()),
+            Self::Sent { forwarded, .. } => forwarded.as_deref(),
         }
     }
 
@@ -1141,11 +1154,12 @@ impl Core {
         })?;
         // docs/spec/storage/outbox.md, Forwarded
         for ((_, placing), barrier) in hosted.placing.iter().zip(&placed) {
-            if let Anchored::Deferred(asked) = placing
-                && let Some(forwarding) = &asked.forward
+            let waits = matches!(placing, Anchored::Deferred(_));
+            if (waits || hosted.barred.contains(&placing.call()))
+                && let Some(mutation) = placing.forwarded()
             {
                 let forwarded = storage::Forwarded { barrier: *barrier };
-                store.outbox().placed(&forwarding.mutation, forwarded)?;
+                store.outbox().placed(mutation, forwarded)?;
             }
         }
         // docs/spec/runtime/kernel.yaml, Barred
@@ -1193,9 +1207,14 @@ impl Core {
             .map(|(asked, _)| (asked.call, asked))
             .collect();
         for (call, anchor, origin) in named {
-            let placing = anchored
-                .remove(&call)
-                .map_or(Anchored::Sent { call, origin }, Anchored::Deferred);
+            let placing = anchored.remove(&call).map_or_else(
+                || Anchored::Sent {
+                    call,
+                    origin,
+                    forwarded: self.outbox.durable_of(call).map(str::to_owned),
+                },
+                Anchored::Deferred,
+            );
             self.hosted.placing.push((anchor, placing));
         }
         Ok(())

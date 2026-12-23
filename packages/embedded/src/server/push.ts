@@ -111,6 +111,8 @@ const pushRequestValidator = () =>
       replicaId: v.string(),
       /** docs/spec/storage/outbox.md, Twice */
       mutationId: v.string(),
+      /** docs/spec/storage/outbox.md, Late */
+      next: v.optional(v.number()),
       /** {@link PartitionedLane} */
       partition: v.string(),
       replicaRoot: v.optional(v.string()),
@@ -143,6 +145,7 @@ export const pushReturnsValidator = () =>
     pushAnswerValidator(),
     uploadAnswerValidator(),
     forwardedValidator(),
+    v.object({ reclaimed: v.literal(true) }),
     openAnswerValidator(),
     v.null(),
   );
@@ -155,7 +158,7 @@ export class Push {
   readonly mutation: RegisteredMutation<
     "public",
     { request: Request },
-    Promise<PushAnswer | UploadAnswer | Forwarded | OpenAnswer | null>
+    Promise<PushAnswer | UploadAnswer | Forwarded | { reclaimed: true } | OpenAnswer | null>
   >;
 
   constructor(private readonly installation: Installation) {
@@ -329,12 +332,15 @@ export class Push {
   private async forward(
     ctx: Ctx,
     request: Extract<Request, { kind: "forward" }>,
-  ): Promise<Forwarded | { unbound: true }> {
+  ): Promise<Forwarded | { unbound: true } | { reclaimed: true }> {
     if (
       ReplicaName.decode(request.replicaId) === undefined ||
       ReplicaId.decode(request.replicaRoot ?? request.replicaId) === undefined
     )
       throw replicaRefused();
+    const { next } = request;
+    if (next !== undefined && (!Number.isSafeInteger(next) || next < 0))
+      throw hostedError("EMBEDDED_INVALID_ARGUMENT", "A forward's next record is no counter.");
     wireContractId(request.contract);
     const identity = (await Principal.open(ctx))?.key;
     if (request.partition !== (identity ?? EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY))
@@ -349,6 +355,7 @@ export class Push {
       replicaId: request.replicaId,
       mutationId: request.mutationId,
       crossed: request.crossed,
+      ...(next === undefined ? {} : { next }),
     };
     try {
       return await ctx.runMutation(new Transport(functionName).reference<"mutation">(), {
@@ -359,6 +366,7 @@ export class Push {
       // docs/spec/storage/outbox.md, Twice
       const unpush = Unpushed.decode(error);
       if (unpush?.kind === "forwarded") return { value: unpush.value };
+      if (unpush?.kind === "reclaimed") return { reclaimed: true };
       throw error;
     }
   }

@@ -382,6 +382,35 @@ impl Txn<'_> {
         Ok(Some((forwarded, witness)))
     }
 
+    /// docs/spec/storage/outbox.md, Late
+    pub(in super::super) fn forward_next(
+        &self,
+        mutation_id: &str,
+        replica: crate::store::views::replica::Replica,
+    ) -> Result<Option<u64>, StorageError> {
+        let Some(crate::types::Origin::PushForwarded(crate::types::Forwarded { barrier })) =
+            self.queued_origin(OriginKind::PushForwarded, mutation_id.as_bytes())?
+        else {
+            return Err(StorageError::Invariant(
+                "a forwarded call goes with no barrier kept beside it".to_owned(),
+            ));
+        };
+        let held = self.replica_record()?;
+        let identity = self.identity_key.read();
+        let next = self.driver.keys(&mut |keys| {
+            let Some((commit_seq, _)) = keys.remote_past(&identity, barrier)? else {
+                return Ok(None);
+            };
+            let header = keys.remote_read(&identity, commit_seq)?;
+            Ok(header.map(|header| (commit_seq, header.counter)))
+        })?;
+        Ok(match next {
+            Some((commit_seq, counter)) if held.writer_of(commit_seq) == replica => Some(counter),
+            None if held.replica() == replica => Some(self.fields_replica()?.next),
+            _ => None,
+        })
+    }
+
     /// docs/spec/mutations/revisions.yaml, Called
     pub(in super::super) fn forward_refused(
         &self,

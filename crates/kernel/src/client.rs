@@ -8,6 +8,7 @@ use std::sync::Arc;
 use binding::{
     CoreAnswer, CoreEffect, CoreInput, Failure, HostFailure, RemoteOptions, Upload, UploadReply,
 };
+use remote::push::RejectionCode;
 use remote::{
     AcceptedIdentity, Answered, Command, Effect, Input, Operations, RemoteConfig, RemoteDriver,
     RemoteError, RemoteExit, RemoteScope, RemoteTick, Route, Wake,
@@ -1023,18 +1024,33 @@ impl Client {
             Ok(Answered::Mutation(remote::ActionEnd::Answered(
                 remote::sync::FunctionResult::Value(value),
             ))) if asked.forward().is_some() => {
-                let Some(value) = value.value().ok().and_then(forwarded) else {
-                    let failure = Failure::coded(
-                        "EMBEDDED_INVARIANT",
-                        "the deployment answered a forwarded call with no forwarded answer",
-                    );
-                    return outbox.settle((store, broken), call, CoreAnswer::Failed { failure });
-                };
-                let answer = CoreAnswer::Returned {
-                    value: value.encode(),
-                };
-                self.kept(&asked, &answer);
-                outbox.settle_at((store, broken), call, answer, at, On::Deployment);
+                match value.value().ok().and_then(Forwarded::decode) {
+                    Some(Forwarded::Ran(value)) => {
+                        let answer = CoreAnswer::Returned {
+                            value: value.encode(),
+                        };
+                        self.kept(&asked, &answer);
+                        outbox.settle_at((store, broken), call, answer, at, On::Deployment);
+                    }
+                    // docs/spec/storage/outbox.md, Late
+                    Some(Forwarded::Reclaimed) => {
+                        let code = RejectionCode::Reclaimed;
+                        let failure = Failure {
+                            path: Some(asked.path().to_owned()),
+                            ..Failure::coded(code.as_str(), code.text())
+                        };
+                        let answer = CoreAnswer::Threw { failure };
+                        self.kept(&asked, &answer);
+                        outbox.settle((store, broken), call, answer);
+                    }
+                    None => {
+                        let failure = Failure::coded(
+                            "EMBEDDED_INVARIANT",
+                            "the deployment answered a forwarded call with no forwarded answer",
+                        );
+                        outbox.settle((store, broken), call, CoreAnswer::Failed { failure });
+                    }
+                }
             }
             Ok(Answered::Unanswered { sent, .. }) if self.state.closed() => {
                 let answer = crate::hosted::unanswered(sent, storage::StorageError::Closed);
@@ -1117,11 +1133,22 @@ pub(crate) fn uploaded(
 }
 
 /// docs/spec/sync/push.yaml, Forward
-fn forwarded(answer: Value) -> Option<Value> {
-    let Value::Object(mut answer) = answer else {
-        return None;
-    };
-    answer.remove("value")
+enum Forwarded {
+    Ran(Value),
+    /// docs/spec/storage/outbox.md, Late
+    Reclaimed,
+}
+
+impl Forwarded {
+    fn decode(answer: Value) -> Option<Self> {
+        let Value::Object(mut answer) = answer else {
+            return None;
+        };
+        match answer.get("reclaimed") {
+            Some(Value::Boolean(true)) => Some(Self::Reclaimed),
+            _ => answer.remove("value").map(Self::Ran),
+        }
+    }
 }
 
 fn answered(answer: Result<Answered, RemoteError>) -> CoreAnswer {

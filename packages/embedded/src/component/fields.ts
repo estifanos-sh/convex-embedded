@@ -1039,6 +1039,7 @@ export const push = mutation({
     const forwarded = v.object({
       replicaId: v.string(),
       mutationId: v.string(),
+      next: v.optional(v.number()),
       answered: v.optional(forwardedValidator()),
     });
     return { request: v.union(crossingValidator(), v.object({ forwarded })) };
@@ -1046,18 +1047,18 @@ export const push = mutation({
   get returns() {
     return v.union(
       crossAnswerValidator(),
-      v.object({ kept: v.union(forwardedValidator(), v.null()) }),
+      v.object({ kept: v.union(forwardedValidator(), v.literal("reclaimed"), v.null()) }),
     );
   },
   handler: async (ctx, { request }) => {
     if (!("forwarded" in request)) return await new Cross(ctx, request).run();
     // docs/spec/storage/outbox.md, Twice
-    const { replicaId, mutationId, answered } = request.forwarded;
+    const { replicaId, mutationId, next, answered } = request.forwarded;
     const { hex: writer } = ReplicaName.held(replicaId).writer;
     const kept = await Receipts.forwarded(
       ctx.db,
       await Replicas.row(ctx.db, writer),
-      { writer, forwarded: mutationId },
+      { writer, forwarded: mutationId, next },
       answered,
     );
     return { kept };

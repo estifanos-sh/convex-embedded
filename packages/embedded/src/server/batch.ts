@@ -1107,6 +1107,7 @@ export const mutationTransportValidator = () =>
         mutationId: v.string(),
         /** docs/spec/fields/base.yaml, Restart */
         crossed: v.boolean(),
+        next: v.optional(v.number()),
       }),
     }),
   );

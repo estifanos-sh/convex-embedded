@@ -1841,6 +1841,10 @@ impl RemoteDriver {
     ) -> RemoteResult<(UdfPath, ConvexArgs)> {
         let session = &self.session;
         let replica = crate::push::ReplicaId::held(forwarding.replica)?;
+        let next = session.store.step(Partition, |store| {
+            let outbox = store.outbox();
+            Ok(outbox.next(&forwarding.mutation, forwarding.replica)?)
+        })?;
         let args = crate::push::Forward {
             partition: &forwarding.partition,
             replica: &replica,
@@ -1848,6 +1852,7 @@ impl RemoteDriver {
             runtime: &session.config.runtime,
             mutation: &forwarding.mutation,
             crossed: forwarding.witness.crossed(),
+            next,
             function,
             args: std::mem::take(args),
         }

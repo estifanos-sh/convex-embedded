@@ -732,6 +732,8 @@ pub(crate) struct Forward<'a> {
     pub mutation: &'a str,
     /// docs/spec/fields/base.yaml, Restart
     pub crossed: bool,
+    /// docs/spec/storage/outbox.md, Late
+    pub next: Option<u64>,
     pub function: &'a str,
     pub args: crate::ConvexArgs,
 }
@@ -747,6 +749,10 @@ impl Forward<'_> {
             .value("crossed", Value::Boolean(self.crossed))
             .text("functionName", self.function)
             .value("args", Value::Object(self.args));
+        let forward = match self.next {
+            Some(next) => forward.value("next", count(next)),
+            None => forward,
+        };
         if self.root == self.replica {
             forward
         } else {

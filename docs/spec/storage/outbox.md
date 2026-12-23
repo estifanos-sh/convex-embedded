@@ -951,19 +951,19 @@ under its claim, the record the deployment filed it under (Claim, Reconcile), fo
 mutation id it waits under and the replica its frame names, never the store's current one, which a
 store emptied or redrawn meanwhile replaced (sync/reclaim.yaml, Fresh); its run's one component
 call, the push's `fields.push`, keeps the value it answered as a receipt of that replica's writer
-under that id, found by the writer and the id alone, and records the writer's `readyThrough` beside
-it for its retirement: a copy restored after the writer's pushes moved past the call resends it under
+under that id, found by the writer and the id alone, and records beside it, for its retirement, the
+counter after the writer's `readyThrough`: a copy restored after the writer's pushes moved past the call resends it under
 the same writer and id (sync/reclaim.yaml, Copies), so a resend's identity never depends on a value
 a later push moves. A resend after a close took the answer finds that receipt in
 the same call, which unwinds the run's writes and answers the receipt's value. A refusal commits
-nothing and files no receipt, so its resend runs again. The receipt retires once the writer's
-acknowledgement reaches that `readyThrough`, or the writer is sealed (mutations/admission.yaml,
+nothing and files no receipt, so a resend runs again until it is late (Late). The receipt retires
+once the writer acknowledges that counter, or ends (mutations/admission.yaml,
 Retired), for its device sends no push past the call before it holds the answer (runtime/kernel.yaml,
 Barred): a settle deletes one such receipt and hands any other to the collection pass a sealed
-writer's receipts go by, since calls waiting at one barrier share one `readyThrough`. The writer's
+writer's receipts go by, since calls waiting at one barrier share one counter. The writer's
 admission row keeps the bound past which every such receipt stands: the one a settle deleted while
-another at or below `acked` remains, named by its `readyThrough` and creation time and never by its
-mutation id, so the bound's width is fixed however long the id, or else `acked`, which the settle moves `readyThrough` past. A
+another at or below `acked` remains, named by its counter and creation time and never by its
+mutation id, so the bound's width is fixed however long the id, or else `acked`, which every later one lies past. A
 step starts past the later of its own place and it, and raises it to what the step deleted wherever
 that lies above it, never lowering it, a forward kept later lying past it by its creation, so no
 settle or step walks what another deleted (principles.yaml, Cost). The value is kept as its JSON text in parts of one document each, written in the run's
@@ -975,6 +975,41 @@ Convex limit its run crossed (errors/codes.yaml, Bridged), its transaction and
 every write of its run unwound, so nothing of it is half-written and a resend finds no receipt and
 runs again (principles.yaml, OnePath). So is a run under an id that leaves its receipt no room for
 one character of the value.
+
+## Late
+
+A frame of a waiting call can arrive after its receipt retired, so each `forward` names the counter
+of the first record its writer made after the call: the first queued past the call's barrier, the
+writer's next where it is the store's own and queued none, and none where the store retired it with
+none queued. The deployment reads the call's receipt first, and with none runs no `forward` naming a
+counter the writer acknowledged, or whose writer ended (mutations/admission.yaml, Retired): it
+unwinds the run and answers `reclaimed`, and the call ends `EMBEDDED_REPLAY_RECLAIMED`, its client's
+receipt (runtime/tabs.yaml, Receipt) or, with no caller left, a `rejected` revision
+(mutations/revisions.yaml, Called). A store with one copy whose device was not removed never ends a
+call so: it acknowledges that counter, and names the writer sealed (sync/reclaim.yaml, Sealed), only
+once a sync holds the call's answer (storage/durability.md, Sent; `lean/Embedded/Overdue.lean`,
+`once`, `unrefused`, `ends`).
+
+The call's receipt stands at that first record's counter whether or not a frame names it, for a
+`forward` is sent only once every record up to its barrier is answered (runtime/kernel.yaml,
+Barred), and none past it is sent before the call's own answer.
+
+A frame sent again need not name the counter the first one did. With a record queued past the call
+it does: a reopened store places the call's barrier just before that record, and serves no later
+call until it has (runtime/kernel.yaml, Barred, Stored). With none queued, a relaunched store, whose
+writer is fresh, names none. The call runs once either way, since the deployment still holds its
+receipt: the one copy of the store acknowledges nothing past the call, and seals no writer of it,
+until a sync holds its answer.
+
+A removed device ends so each waiting call the deployment holds no receipt of, for its writer is
+retired (sync/retention.yaml, Retired), and so does a copy of a store whose other copy wrote on
+under the writer (sync/reclaim.yaml, Copies), where its frame names a counter: the deployment cannot
+tell either whether the call ran.
+
+A restored copy of a store can run a waiting call twice. A reopen (sync/reclaim.yaml, Fresh) or a
+rotation (sync/reclaim.yaml, Rotate) retires the call's writer, and with nothing queued past the call
+its frame then names no counter. Once the other copy ran the call and wrote on under that writer, its
+receipt is retired and the deployment runs the copy's `forward` as a first one.
 
 ## Dropped
 

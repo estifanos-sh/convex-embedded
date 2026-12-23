@@ -65,7 +65,7 @@ fn rejected(revision: &Value) -> Option<(String, Option<String>)> {
 }
 
 /// Every file of the store at `db` copied into `to`.
-fn backup(db: &Path, to: &Path) -> Result<(), String> {
+pub(super) fn backup(db: &Path, to: &Path) -> Result<(), String> {
     let (Some(dir), Some(name)) = (db.parent(), db.file_name().and_then(|name| name.to_str()))
     else {
         return Err("a store path names no file".to_owned());

@@ -99,8 +99,9 @@ clock and draws: `Date.now()`, `new Date()` and `Date()` are the time the device
 `crypto.randomUUID` and `crypto.getRandomValues` draw what they drew on the device.
 
 A run the handler throws on settles `EMBEDDED_REJECTED`, one that crosses a Convex limit or a
-record's bound `EMBEDDED_INADMISSIBLE`, and a write a copy of the store already pushed
-`EMBEDDED_REPLAY_RECLAIMED`. None writes anything on the deployment, and the device keeps its
+record's bound `EMBEDDED_INADMISSIBLE`; neither writes anything on the
+deployment. A write of a removed device, or one whose place a copy of the store used, settles
+`EMBEDDED_REPLAY_RECLAIMED`, and the deployment may have applied it before. The device keeps its
 version of each row as a `rejected` revision, which the application reads through
 [revisions](../features/revisions.md#rejected-writes). A refusal is logged through the client's `logger`, as Convex's
 client logs a failed mutation. Collaborative fields merge, and a collaborative write the

@@ -266,6 +266,7 @@ export class Replicas {
           ...(identity === undefined ? {} : { identity }),
           root,
           clock: 0,
+          acked: 0,
           ended: "sealed",
           collection: "started",
         });
@@ -300,9 +301,8 @@ export class Replicas {
     row: Doc<"admissions">,
     ended: "sealed" | "retired",
   ): Partial<Doc<"admissions">> {
-    const last = row.readyThrough;
-    const acked = last === undefined ? row.acked : Math.max(row.acked ?? last, last);
-    return { ended, ...(acked === undefined ? {} : { acked }), slot: undefined };
+    // docs/spec/storage/outbox.md, Twice
+    return { ended, acked: (row.readyThrough ?? -1) + 1, slot: undefined };
   }
 
   /** docs/spec/sync/pages.yaml, Unreturned; docs/spec/mutations/admission.yaml, Bound */

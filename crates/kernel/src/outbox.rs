@@ -603,7 +603,6 @@ impl Outbox {
     }
 
     /// docs/spec/storage/outbox.md, Parked, Forwarded
-    #[cfg(feature = "counters")]
     pub(crate) fn durable_of(&self, call: CallId) -> Option<&str> {
         self.tracked(call)?.durable()
     }

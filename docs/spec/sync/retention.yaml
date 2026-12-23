@@ -13,7 +13,9 @@ Retired:
     transaction holds short of the Line (runtime/limits/transactions.yaml, Line) and scheduling
     the next past the last row it deleted, so no step walks the index entries an earlier one's
     deletes left and a writer that pushed for years retires in transactions of bounded work. The retired rows themselves stay, one a writer and one a key, and so does its
-    admission row: they are what refuses its pushes, its key and its listing for good. Its bound
+    admission row: they are what refuses its pushes, its waiting calls
+    (storage/outbox.md, Late), its key and its listing for good, so a write it still held ends
+    `EMBEDDED_REPLAY_RECLAIMED`. Its bound
     uploads alone stay with their files (files/upload.yaml, Provenance), which rows of other writers
     may name.
   from: [mutations/admission.Retired, principles.Events, principles.Cost]

@@ -4,29 +4,121 @@
 //! Deployment), which inserts a row each time it runs, and hears its answer. The frame it sent then
 //! reaches the deployment again on a connection of his that died since, as a frame in flight when
 //! its socket dies may, its device having resent it on the next: before anything else, once his
-//! later pushes acknowledged the answer and its receipt retired, and each of the two across a reset
-//! of the component. A mutation id runs once, before or after its receipt retires
-//! (docs/spec/storage/outbox.md, Twice), and a reset keeps what the deployment ran
-//! (docs/spec/sync/reset.md, Kept), so the row stands once. And a store that opens under a fresh
-//! writer names the one before it sealed only once no call waits under its name
-//! (docs/spec/sync/reclaim.yaml, Sealed).
+//! later pushes acknowledged the answer and its receipt retired, each of the two across a reset
+//! of the component, and once his device was removed. A mutation id runs once, before or after its
+//! receipt retires (docs/spec/storage/outbox.md, Twice), and a reset keeps what the deployment ran
+//! (docs/spec/sync/reset.md, Kept), so the row stands once. A call his device still holds as it is
+//! removed never runs and ends typed, heard by its caller or, with none, kept `rejected`
+//! (docs/spec/sync/retention.yaml, Retired). And a store that opens under a fresh writer names the
+//! one before it sealed only once no call waits under its name (docs/spec/sync/reclaim.yaml, Sealed).
+//! A forward goes only once every record before it is answered. Sent again after its app relaunched
+//! or its store emptied, it names the counter it first named, or none where the app relaunched with
+//! no write behind it, and runs once either way. A call the application refused runs none of its
+//! later frames, and a restored copy's call none again.
 
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-use binding::CallKind;
+use binding::{CallKind, CoreAnswer};
 use value::Value;
 
 use super::parked::{booted, drive, text};
-use super::{World, object, token};
+use super::{Peer, World, object, token};
 
 const RUN: &str = "belated";
 const LATER: &str = "belated-later";
 const STRAYED: &str = "reads:strayed";
 const CLAIM: &str = "reads:claim";
+const REFUSALS: &str = "vaults:called";
+const RECLAIMED: &str = "EMBEDDED_REPLAY_RECLAIMED";
+/// What a removed device's waiting call gates: its case, its runs and its end.
+const WAITING: [(&str, &str, &str); 2] = [
+    (
+        "waiting",
+        "runs of a forwarded call its removed device still waited on",
+        "forwarded calls of a removed device that end without the reclaimed code their caller hears",
+    ),
+    (
+        "waiting-relaunched",
+        "runs of a forwarded call its removed device relaunched with",
+        "forwarded calls of a removed device, relaunched, kept without the reclaimed code",
+    ),
+];
 const SEALS: &str =
     "calls that seal a writer sent before a forwarded call that waits under its name";
 const WAITED: &str = "runs of a forwarded call whose writer was sealed while it waited";
+const EARLY: &str = "forwards sent while the answer of a record before them is still out";
+const BEHIND: &str =
+    "runs of a forwarded call the answer of the record before it was lost ahead of";
+const REFUSED: &str = "runs of a forwarded call the application refused whose frame arrives again";
+const COPIED: &str =
+    "runs of a forwarded call a restored copy of its store sends once the first wrote on";
+/// What sending a forward again gates: its case, whether a write waits behind the call, what its
+/// store went through between, the counters its later frame names other than its first, and its runs.
+const NAMED: [(&str, bool, Between, &str, &str); 4] = [
+    (
+        "named",
+        false,
+        Between::Relaunched,
+        "forwards naming another counter once their app relaunched, no write behind them",
+        "runs of a forwarded call sent again by its relaunched app, no write behind it",
+    ),
+    (
+        "named-behind",
+        true,
+        Between::Relaunched,
+        "forwards naming another counter once their app relaunched, a write behind them",
+        "runs of a forwarded call sent again by its relaunched app, a write behind it",
+    ),
+    (
+        "named-emptied",
+        false,
+        Between::Emptied,
+        "forwards naming another counter once a reset emptied their store, no write behind them",
+        "runs of a forwarded call sent again from its emptied store, no write behind it",
+    ),
+    (
+        "named-emptied-behind",
+        true,
+        Between::Emptied,
+        "forwards naming another counter once a reset emptied their store, a write behind them",
+        "runs of a forwarded call sent again from its emptied store, a write behind it",
+    ),
+];
+
+/// What a store went through between two frames of one forward.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Between {
+    /// The app died and opened it again.
+    Relaunched,
+    /// The component reset, and the running app emptied it in place
+    /// (docs/spec/sync/reset.md, Carried).
+    Emptied,
+}
+
+/// The rows a case's call stands as, over a world of its own.
+type Measure = fn(&str, &str, &Path) -> Result<u64, String>;
+
+/// What ended the forward's writer before its late frame.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum End {
+    None,
+    /// The component reset, and the store it emptied sealed the writer.
+    Reset,
+    /// `replicas:retire` removed the device.
+    Removed,
+}
+
+impl End {
+    /// What the writer's admission row says of it.
+    const fn named(self) -> Option<&'static str> {
+        match self {
+            Self::None => None,
+            Self::Reset => Some("sealed"),
+            Self::Removed => Some("retired"),
+        }
+    }
+}
 
 /// What the deployment did between the forward's answer and its late frame.
 struct Case {
@@ -34,33 +126,39 @@ struct Case {
     gate: &'static str,
     /// Bob's later pushes acknowledged the answer, so its receipt retired.
     retired: bool,
-    reset: bool,
+    end: End,
 }
 
-const CASES: [Case; 4] = [
+const CASES: [Case; 5] = [
     Case {
         name: "kept",
         gate: "runs of a forwarded call whose frame arrives again",
         retired: false,
-        reset: false,
+        end: End::None,
     },
     Case {
         name: "retired",
         gate: "runs of a forwarded call whose frame arrives again once its receipt retired",
         retired: true,
-        reset: false,
+        end: End::None,
     },
     Case {
         name: "kept-reset",
         gate: "runs of a forwarded call whose frame arrives again after a component reset",
         retired: false,
-        reset: true,
+        end: End::Reset,
     },
     Case {
         name: "retired-reset",
         gate: "runs of a forwarded call whose frame arrives again once its receipt retired, after a component reset",
         retired: true,
-        reset: true,
+        end: End::Reset,
+    },
+    Case {
+        name: "removed",
+        gate: "runs of a forwarded call whose frame arrives again once its device was removed",
+        retired: false,
+        end: End::Removed,
     },
 ];
 
@@ -107,6 +205,79 @@ fn requests(world: &mut World) -> Vec<serde_json::Value> {
         .collect()
 }
 
+/// Bob's device, named by its replica, removed for good.
+fn removed(world: &mut World, replica: &serde_json::Value) -> Result<(), String> {
+    let args = serde_json::json!({ "replica": replica });
+    world.socket.write("replicas:retire", &args)?;
+    world.settle()
+}
+
+/// Bob writes, leaves the deployment and calls [`STRAYED`], which waits. His device is removed and
+/// returns, its app relaunched meanwhile where `relaunched`, so no caller is left: the rows the call
+/// stands as, and the code it ended with, heard or kept on its `rejected` revision.
+fn waiting(
+    pack: &str,
+    program: &str,
+    dir: &Path,
+    relaunched: bool,
+) -> Result<(u64, Option<String>), String> {
+    let mut world = booted(pack, program, dir)?;
+    let ran = (|| -> Result<(u64, Option<String>), String> {
+        let stray = serde_json::json!({ "run": RUN, "body": "stray" });
+        world.socket.write("reads:stray", &stray)?;
+        let strays = world.socket.rows("strays")?;
+        let id = strays.first().and_then(|row| row["_id"].as_str());
+        let id = id.ok_or("the deployment holds no stray row")?.to_owned();
+        world.socket.heard = Some(Vec::new());
+        let later = object(&[
+            ("run", text(LATER)),
+            ("n", Value::Float64(0.0)),
+            ("body", text("later")),
+        ]);
+        world.call(1, CallKind::Mutation, "reads:insert", &later)?;
+        let writer = requests(&mut world)
+            .iter()
+            .find(|request| request["record"]["a"]["run"] == LATER)
+            .map(|request| request["replicaId"].clone())
+            .ok_or("no frame carried the write before the forward")?;
+        world.network(1, false)?;
+        let args = object(&[
+            ("run", text(RUN)),
+            ("n", Value::Float64(0.0)),
+            ("id", text(&id)),
+        ]);
+        let call = drive(&mut world, CallKind::Mutation, STRAYED, &args)?;
+        world.settle()?;
+        if world.peer_mut(1)?.driven.settled(call).is_some() {
+            return Err("the call settled out of the deployment's reach".to_owned());
+        }
+        if relaunched {
+            world.restart(1, false, &mut |driven| driven.relaunch_crashed(true))?;
+        }
+        removed(&mut world, &writer)?;
+        world.network(1, true)?;
+        let code = if relaunched {
+            let none = object(&[]);
+            let kept = world.call(1, CallKind::Query, REFUSALS, &none)?;
+            let Some(Value::Array(kept)) = kept.get("page") else {
+                return Err("the refused calls are no page".to_owned());
+            };
+            kept.first().and_then(super::oracle::rejected)
+        } else {
+            match world.peer_mut(1)?.driven.settled(call) {
+                Some(CoreAnswer::Threw { failure } | CoreAnswer::Failed { failure }) => {
+                    failure.code
+                }
+                Some(_) => Some("answered".to_owned()),
+                None => None,
+            }
+        };
+        Ok((holding(&mut world, "reads", "run", RUN)?, code))
+    })();
+    world.socket.close();
+    ran
+}
+
 /// The rows the call stands as once its frame arrives late.
 fn measured(pack: &str, program: &str, dir: &Path, case: &Case) -> Result<u64, String> {
     let mut world = booted(pack, program, dir)?;
@@ -144,7 +315,7 @@ fn measured(pack: &str, program: &str, dir: &Path, case: &Case) -> Result<u64, S
                 insert(&mut world)?;
             }
         }
-        if case.reset {
+        if case.end == End::Reset {
             let before = epoch(&mut world)?;
             world.socket.rotate()?;
             world.restart(1, true, &mut |driven| driven.relaunch_crashed(true))?;
@@ -153,17 +324,24 @@ fn measured(pack: &str, program: &str, dir: &Path, case: &Case) -> Result<u64, S
                 return Err("the component never reset".to_owned());
             }
         }
+        if case.end == End::Removed {
+            let request = serde_json::from_str::<serde_json::Value>(frame)
+                .map_err(|error| error.to_string())?["args"][0]["request"]
+                .take();
+            removed(&mut world, &request["replicaId"])?;
+        }
         let kept = holding(&mut world, "receipts", "forwarded", mutation)?;
-        if kept != u64::from(!case.retired && !case.reset) {
+        if kept != u64::from(!case.retired && case.end == End::None) {
             return Err(format!("the deployment keeps {kept} receipts of the call"));
         }
         let ended = world
             .socket
             .rows("admissions")?
             .iter()
-            .any(|row| row["readyThrough"].is_number() && row["ended"] == "sealed");
-        if ended != case.reset {
-            return Err(format!("the forward's writer ended: {ended}"));
+            .find(|row| row["readyThrough"].is_number() && !row["ended"].is_null())
+            .and_then(|row| row["ended"].as_str().map(str::to_owned));
+        if ended.as_deref() != case.end.named() {
+            return Err(format!("the forward's writer ended: {ended:?}"));
         }
         let before = holding(&mut world, "reads", "run", RUN)?;
         if before != 1 {
@@ -262,6 +440,256 @@ fn sealed(pack: &str, program: &str, dir: &Path) -> Result<(Vec<&'static str>, u
     ran
 }
 
+/// The write of [`LATER`] and the call of [`STRAYED`] over a stray row the deployment holds.
+fn strayed(world: &mut World) -> Result<(Value, Value), String> {
+    let stray = serde_json::json!({ "run": RUN, "body": "stray" });
+    world.socket.write("reads:stray", &stray)?;
+    let strays = world.socket.rows("strays")?;
+    let id = strays.first().and_then(|row| row["_id"].as_str());
+    let id = id.ok_or("the deployment holds no stray row")?;
+    let later = object(&[
+        ("run", text(LATER)),
+        ("n", Value::Float64(0.0)),
+        ("body", text("later")),
+    ]);
+    let call = object(&[
+        ("run", text(RUN)),
+        ("n", Value::Float64(0.0)),
+        ("id", text(id)),
+    ]);
+    Ok((later, call))
+}
+
+/// Bob writes and calls [`STRAYED`] offline. Online the write runs and its answer never comes, his
+/// app dies, and the relaunched one sends both: the forwards sent before the write was answered,
+/// and the rows the call stands as (docs/spec/runtime/kernel.yaml, Barred).
+fn behind(pack: &str, program: &str, dir: &Path) -> Result<(u64, u64), String> {
+    let mut world = booted(pack, program, dir)?;
+    let ran = (|| -> Result<(u64, u64), String> {
+        let (later, call) = strayed(&mut world)?;
+        world.network(1, false)?;
+        drive(&mut world, CallKind::Mutation, "reads:insert", &later)?;
+        drive(&mut world, CallKind::Mutation, STRAYED, &call)?;
+        world.settle()?;
+        world.socket.heard = Some(Vec::new());
+        world.late = Some((1, "push", Vec::new()));
+        world.network(1, true)?;
+        let kept = world.late.take().map_or(0, |(_, _, kept)| kept.len());
+        if kept == 0 || holding(&mut world, "reads", "run", LATER)? != 1 {
+            return Err(format!(
+                "{kept} answers of the write before the forward withheld"
+            ));
+        }
+        let early = forwards(&mut world, STRAYED).len() as u64;
+        world.socket.heard = Some(Vec::new());
+        world.restart(1, true, &mut |driven| driven.relaunch_crashed(true))?;
+        if forwards(&mut world, STRAYED).is_empty() {
+            return Err("the forward never went".to_owned());
+        }
+        Ok((early, holding(&mut world, "reads", "run", RUN)?))
+    })();
+    world.socket.close();
+    ran
+}
+
+/// Bob's [`STRAYED`] runs and its answer never comes, a write waiting behind it where `queued`. His
+/// store goes through `between` and sends the call again: the counter each frame names, and the rows
+/// the call stands as (docs/spec/storage/outbox.md, Late).
+fn named(
+    pack: &str,
+    program: &str,
+    dir: &Path,
+    (queued, between): (bool, Between),
+) -> Result<([Option<String>; 2], u64), String> {
+    let mut world = booted(pack, program, dir)?;
+    let ran = (|| -> Result<([Option<String>; 2], u64), String> {
+        let (later, call) = strayed(&mut world)?;
+        world.call(1, CallKind::Mutation, "reads:insert", &later)?;
+        world.socket.heard = Some(Vec::new());
+        world.late = Some((1, "forward", Vec::new()));
+        drive(&mut world, CallKind::Mutation, STRAYED, &call)?;
+        world.settle()?;
+        if queued {
+            drive(&mut world, CallKind::Mutation, "reads:insert", &later)?;
+            world.settle()?;
+        }
+        let kept = world.late.take().map_or(0, |(_, _, kept)| kept.len());
+        if kept == 0 || holding(&mut world, "reads", "run", RUN)? != 1 {
+            return Err(format!("{kept} answers of the forward withheld"));
+        }
+        let first = forwards(&mut world, STRAYED);
+        world.socket.heard = Some(Vec::new());
+        match between {
+            Between::Relaunched => {
+                world.restart(1, true, &mut |driven| driven.relaunch_crashed(true))?;
+            }
+            Between::Emptied => {
+                let emptied = world.peer_mut(1)?.emptied.len();
+                world.network(1, false)?;
+                world.socket.rotate()?;
+                world.network(1, true)?;
+                if world.peer_mut(1)?.emptied.len() == emptied {
+                    return Err("the store was never emptied".to_owned());
+                }
+            }
+        }
+        let again = forwards(&mut world, STRAYED);
+        let next = |sent: &[(String, String)]| -> Result<Option<String>, String> {
+            let [(frame, _)] = sent else {
+                return Err(format!("not one forward went: {sent:?}"));
+            };
+            let frame = serde_json::from_str::<serde_json::Value>(frame)
+                .map_err(|error| error.to_string())?;
+            let next = &frame["args"][0]["request"]["next"];
+            Ok((!next.is_null()).then(|| next.to_string()))
+        };
+        let next = [next(&first)?, next(&again)?];
+        Ok((next, holding(&mut world, "reads", "run", RUN)?))
+    })();
+    world.socket.close();
+    ran
+}
+
+/// Bob's [`CLAIM`] of a row that stands is forwarded and refused. The row goes and the call's frame arrives again: the rows the refused call stands as
+/// (docs/spec/storage/outbox.md, Twice).
+fn refused(pack: &str, program: &str, dir: &Path) -> Result<u64, String> {
+    let mut world = booted(pack, program, dir)?;
+    let ran = (|| -> Result<u64, String> {
+        let claim = |body: Value, refuse: bool| {
+            object(&[
+                ("run", text(RUN)),
+                ("n", Value::Float64(0.0)),
+                ("body", body),
+                ("refuse", Value::Boolean(refuse)),
+            ])
+        };
+        world.call(1, CallKind::Mutation, CLAIM, &claim(text("held"), false))?;
+        let bytes = object(&[("bytes", Value::Float64(64.0))]);
+        let file = world.call(1, CallKind::Action, "local/files:fileStore", &bytes)?;
+        world.socket.heard = Some(Vec::new());
+        let call = drive(&mut world, CallKind::Mutation, CLAIM, &claim(file, true))?;
+        world.settle()?;
+        match world.peer_mut(1)?.driven.settled(call) {
+            Some(CoreAnswer::Threw { .. } | CoreAnswer::Failed { .. }) => {}
+            _ => return Err("the claim was not refused".to_owned()),
+        }
+        let sent = forwards(&mut world, CLAIM);
+        let [(frame, _)] = sent.as_slice() else {
+            return Err(format!("not one forward went: {sent:?}"));
+        };
+        let row = serde_json::json!({ "run": RUN, "n": 0.0 });
+        world.socket.write("reads:remove", &row)?;
+        if holding(&mut world, "reads", "run", RUN)? != 0 {
+            return Err("the held row still stands".to_owned());
+        }
+        world.socket.read_as(Some(&token("bob")), frame)?;
+        world.settle()?;
+        holding(&mut world, "reads", "run", RUN)
+    })();
+    world.socket.close();
+    ran
+}
+
+/// Bob writes and calls [`STRAYED`] offline, and his store is backed up. Online both run and three
+/// later writes retire the call's receipt; then a second device opens the backup, which still holds
+/// both: the rows the call stands as (docs/spec/sync/reclaim.yaml, Copies, Rotate).
+fn copied(pack: &str, program: &str, dir: &Path) -> Result<u64, String> {
+    let mut world = booted(pack, program, dir)?;
+    let ran = (|| -> Result<u64, String> {
+        let (later, call) = strayed(&mut world)?;
+        world.call(1, CallKind::Mutation, "reads:insert", &later)?;
+        world.network(1, false)?;
+        drive(&mut world, CallKind::Mutation, "reads:insert", &later)?;
+        drive(&mut world, CallKind::Mutation, STRAYED, &call)?;
+        world.settle()?;
+        let copy = dir.join("copy");
+        world.restart_between(1, false, &|db| super::copied::backup(db, &copy))?;
+        world.network(1, true)?;
+        for _ in 0..3 {
+            world.call(1, CallKind::Mutation, "reads:insert", &later)?;
+        }
+        if holding(&mut world, "reads", "run", RUN)? != 1 {
+            return Err("the first device's call did not run once".to_owned());
+        }
+        world.network(1, false)?;
+        world.socket.heard = Some(Vec::new());
+        let first = world.peers.get(1).ok_or("no bob")?;
+        let mut second = Peer::new("bob", 3, first.driven.copy(&copy.join("device.db"))?);
+        second.token = token("bob");
+        second.boot()?;
+        world.peers.push(second);
+        world.network(2, true)?;
+        let sent = forwards(&mut world, STRAYED);
+        if sent.is_empty() {
+            return Err("the copy never sent the call".to_owned());
+        }
+        holding(&mut world, "reads", "run", RUN)
+    })();
+    world.socket.close();
+    ran
+}
+
+/// The gates of [`behind`], [`named`], [`refused`] and [`copied`]: whether each passed.
+fn ordered(pack: &str, program: &str, dir: &Path) -> bool {
+    let mut passed = true;
+    let failed = |name: &str, error: String| {
+        eprintln!("belated: {name}: {error}");
+        false
+    };
+    let at = dir.join("behind");
+    let measured = behind(pack, program, &at);
+    std::fs::remove_dir_all(&at).ok();
+    passed &= match measured {
+        Ok((early, runs)) => {
+            println!(
+                "belated behind {}",
+                serde_json::json!({ "early": early, "runs": runs })
+            );
+            let first = bench_trace::exact("", EARLY, "forwards", early, 0);
+            bench_trace::exact("", BEHIND, "runs", runs, 1) && first
+        }
+        Err(error) => failed("behind", error),
+    };
+    for (name, queued, between, other, twice) in NAMED {
+        let at = dir.join(name);
+        let measured = named(pack, program, &at, (queued, between));
+        std::fs::remove_dir_all(&at).ok();
+        passed &= match measured {
+            Ok((next, runs)) => {
+                println!(
+                    "belated {name} {}",
+                    serde_json::json!({ "next": next, "runs": runs })
+                );
+                // A store with no record behind the call opens under a fresh writer and names none.
+                let moved = match &next {
+                    [Some(first), Some(again)] => first != again,
+                    [Some(_), None] => queued,
+                    [None, _] => true,
+                };
+                let first = bench_trace::exact("", other, "forwards", u64::from(moved), 0);
+                bench_trace::exact("", twice, "runs", runs, 1) && first
+            }
+            Err(error) => failed(name, error),
+        };
+    }
+    for (name, measure, gate, bound) in [
+        ("refused", refused as Measure, REFUSED, 0),
+        ("copied", copied, COPIED, 1),
+    ] {
+        let at = dir.join(name);
+        let measured = measure(pack, program, &at);
+        std::fs::remove_dir_all(&at).ok();
+        passed &= match measured {
+            Ok(runs) => {
+                println!("belated {name} {}", serde_json::json!({ "runs": runs }));
+                bench_trace::exact("", gate, "runs", runs, bound)
+            }
+            Err(error) => failed(name, error),
+        };
+    }
+    passed
+}
+
 pub(in super::super) fn run(args: &[String]) -> ExitCode {
     let (Some(pack), Some(program)) = (args.first(), args.get(1)) else {
         eprintln!("usage: bench-core scale belated <pack> <socket> [dir]");
@@ -284,6 +712,26 @@ pub(in super::super) fn run(args: &[String]) -> ExitCode {
             }
         }
     }
+    for (at, (name, runs, ends)) in WAITING.into_iter().enumerate() {
+        let dir = dir.join(name);
+        let measured = waiting(pack, program, &dir, at == 1);
+        std::fs::remove_dir_all(&dir).ok();
+        match measured {
+            Ok((ran, code)) => {
+                println!(
+                    "belated {name} {}",
+                    serde_json::json!({ "runs": ran, "code": code })
+                );
+                passed &= bench_trace::exact("", runs, "runs", ran, 0);
+                let untyped = u64::from(code.as_deref() != Some(RECLAIMED));
+                passed &= bench_trace::exact("", ends, "calls", untyped, 0);
+            }
+            Err(error) => {
+                eprintln!("belated: {name}: {error}");
+                passed = false;
+            }
+        }
+    }
     let at = dir.join("sealed");
     let measured = sealed(pack, program, &at);
     std::fs::remove_dir_all(&at).ok();
@@ -302,6 +750,7 @@ pub(in super::super) fn run(args: &[String]) -> ExitCode {
             passed = false;
         }
     }
+    passed &= ordered(pack, program, &dir);
     if passed {
         ExitCode::SUCCESS
     } else {

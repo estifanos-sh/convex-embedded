@@ -68,7 +68,8 @@ it, with origin `rejected` and the write's `mutationId`.
 - A write the deployment refused also carries its `code` (`EMBEDDED_REJECTED`,
   `EMBEDDED_INADMISSIBLE` or `EMBEDDED_REPLAY_RECLAIMED`) and the `ConvexError` `data` the handler
   threw (`{ refusal: "limitExceeded" }` for an inadmissible write). It is kept on its device alone,
-  never stored on the deployment, which would then hold what it denied.
+  never stored on the deployment, which would then hold what it denied. One with
+  `EMBEDDED_REPLAY_RECLAIMED` may have been applied: the deployment no longer holds its answer.
 - A write whose collaborative part the deployment's run wrote differently (a Head, or a `none`) is
   kept the same way, with no code ([the CAS model](../architecture/cas.md)).
 - A call the deployment decides, refused after its app relaunched with no caller left to hear it,
