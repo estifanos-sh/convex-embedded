@@ -1,0 +1,116 @@
+import { ConvexEmbeddedClient } from "@estifanos-sh/convex-embedded/browser";
+import { makeFunctionReference } from "convex/server";
+
+declare global {
+  /** The tab the `browser` row drives (`bench/runner/typists.ts`). */
+  var typist: Typist;
+  /** Each report of the tab, handed to the row. */
+  function typistTold(report: Told): Promise<void>;
+}
+
+/** What a tab reports to the row. */
+export type Told =
+  | { readonly kind: "opened" }
+  | { readonly kind: "failed"; readonly error: string }
+  | { readonly kind: "state"; readonly inflight: number; readonly connected: boolean }
+  | { readonly kind: "answer"; readonly text: string | null }
+  | { readonly kind: "unanswered" }
+  | { readonly kind: "refused"; readonly error: string }
+  | { readonly kind: "invoked"; readonly text: string }
+  | { readonly kind: "staged"; readonly text: string };
+
+/** A refusal as the row reads it: its code (`error.data.code`, as an application reads a
+ * `ConvexError`'s), or `untyped`, its name and message. */
+function described(error: unknown): string {
+  const { data, name, message } = Object(error);
+  const { code } = Object(data);
+  return `${typeof code === "string" ? code : "untyped"} ${String(name)}: ${String(message)}`;
+}
+
+/**
+ * Reports each keystroke's stage frame once the origin's localStorage took it
+ * (docs/spec/storage/stage.yaml, Staged): the write itself is the witness, so no frame is looked
+ * for. A failed write throws as it did, reporting nothing, and a report's own failure never
+ * reaches the stage, which reads any throw of `setItem` as the origin's quota.
+ */
+function witnessed(): void {
+  // The page's only Storage is the origin's localStorage, the stage's area.
+  const write = Storage.prototype.setItem.bind(localStorage);
+  Storage.prototype.setItem = (key: string, value: string): void => {
+    write(key, value);
+    if (!key.includes(":stage:1:") || key.includes(":stage:1:identity:")) return;
+    try {
+      const { path, args } = Object(JSON.parse(value));
+      const { text } = Object(args);
+      if (path === "notes:type" && typeof text === "string")
+        typistTold({ kind: "staged", text }).catch(() => undefined);
+    } catch {
+      // A frame this page cannot read stages no keystroke of the row's.
+    }
+  };
+}
+
+const TYPE = makeFunctionReference<"mutation", { id: string; text: string }, null>("notes:type");
+const TEXT = makeFunctionReference<"query", { id: string }, string | null>("notes:text");
+
+/**
+ * One tab of a browser device: the bench's application through the package's browser client, as
+ * an application's page holds it. Every tab of a device shares its origin's one store, led by one
+ * tab's worker and followed by the others' (docs/spec/runtime/tabs.yaml, Leader).
+ */
+export class Typist {
+  private readonly client: ConvexEmbeddedClient;
+
+  constructor(url: string) {
+    this.client = new ConvexEmbeddedClient(url);
+    const state = (): void => {
+      const { inflightMutations, isWebSocketConnected } = this.client.connectionState();
+      void typistTold({
+        kind: "state",
+        inflight: inflightMutations,
+        connected: isWebSocketConnected,
+      });
+    };
+    this.client.subscribeToConnectionState(state);
+    this.client.open().then(
+      () => {
+        void typistTold({ kind: "opened" });
+        state();
+      },
+      (error: unknown) => void typistTold({ kind: "failed", error: described(error) }),
+    );
+  }
+
+  /**
+   * One keystroke, `text` typed at the end of note `id`: resolves once the mutation does. The row
+   * is told the call was invoked before the client takes it; its stage frame is reported as it is
+   * written ({@link witnessed}).
+   */
+  async type(id: string, text: string): Promise<string> {
+    void typistTold({ kind: "invoked", text });
+    return await this.client.mutation(TYPE, { id, text }).then(
+      () => "resolved",
+      (error: unknown) => `refused ${described(error)}`,
+    );
+  }
+
+  /** Hands each answer of note `id`'s text to the row. */
+  watch(id: string): void {
+    const watch = this.client.watchQuery(TEXT, { id });
+    const answer = (): void => {
+      let text: string | null | undefined;
+      try {
+        text = watch.localQueryResult();
+      } catch (error) {
+        void typistTold({ kind: "refused", error: described(error) });
+        return;
+      }
+      void typistTold(text === undefined ? { kind: "unanswered" } : { kind: "answer", text });
+    };
+    watch.onUpdate(answer);
+    answer();
+  }
+}
+
+witnessed();
+globalThis.typist = new Typist(new URLSearchParams(location.search).get("open") ?? "");

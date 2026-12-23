@@ -12,6 +12,7 @@ import { parseArgs } from "node:util";
 import { signingKey } from "./benchkey.ts";
 import { Folds } from "./runner/merge.ts";
 import { NearbyCheck } from "./runner/nearby.ts";
+import { TypistsCheck } from "./runner/typists.ts";
 import { Oracle, type Port } from "./runner/oracle.ts";
 import { type Ran, Scale } from "./runner/scale.ts";
 import { Workspace } from "./runner/workspace.ts";
@@ -42,6 +43,10 @@ const HELP = `node packages/embedded/bench/run.ts --race oracle|gates [options] 
                                           in each browser's store worker (bench/slot)
                               nearby      a Chromium and a WebKit device linking by key through a
                                           local relay and a gated relay (bench/runner/nearby.ts)
+                              browser     two Chromium devices and a WebKit device typing into one
+                                          note on a private local backend, through going offline,
+                                          a backend restart and the leader tab closed and crashed
+                                          (bench/runner/typists.ts)
                               slow        the fold's gate at 2000 steps and the LSM's scale rows, which
                                           take over 40 CPU-minutes and 8 minutes: the integrator's
                                           scale gates run them once on main
@@ -64,6 +69,7 @@ const GROUPS = [
   "peer",
   "host",
   "nearby",
+  "browser",
   "enterprise",
   "slow",
 ] as const;
@@ -656,6 +662,7 @@ const gatesRace = async (prefix: string, groups: ReadonlySet<Group>): Promise<vo
   if (groups.has("host")) failures.push(...(await hostRace(prefix)));
   if (groups.has("peer")) failures.push(...(await peerRace()));
   if (groups.has("nearby")) failures.push(...(await nearbyRace()));
+  if (groups.has("browser")) failures.push(...(await browserRace()));
   const ran = await tableRows(groups);
   if (groups.has("enterprise")) ran.push(enterpriseRace(prefix));
   if (ran.length > 0) {
@@ -777,6 +784,24 @@ const nearbyRace = async (): Promise<string[]> => {
     join(workspace.target, "heap/wasm"),
   ).run();
   return passed ? [] : ["nearby failed"];
+};
+
+/** Two Chromium devices and a WebKit device typing into one note of the bench's application on a
+ * private local backend (bench/runner/typists.ts). */
+const browserRace = async (): Promise<string[]> => {
+  await workspace.must(workspace.vp, ["pack"], { cwd: workspace.package });
+  await workspace.build("wasm");
+  await deviceArtifacts();
+  await workspace.must(workspace.vp, ["build", "--config", "bench/tabs.config.ts"], {
+    cwd: workspace.package,
+  });
+  const passed = await new TypistsCheck(
+    cached("tabs-build"),
+    workspace.bin("convex"),
+    join(workspace.package, "bench/linear/convex"),
+    cached(""),
+  ).run();
+  return passed ? [] : ["browser failed"];
 };
 
 /**
