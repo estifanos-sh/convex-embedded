@@ -99,9 +99,8 @@ function check(value: unknown, validator: ValidatorJSON, path: Trail): string | 
     case "id": {
       if (typeof value !== "string") return `${path.at} must be an id${received(value)}`;
       const minted = Minted.owner(value);
-      if (minted === validator.tableName) return undefined;
       // docs/spec/runtime/client.yaml, Validated
-      if (minted !== undefined) {
+      if (minted !== undefined && minted !== validator.tableName) {
         const context = path.path === "" ? "" : `Path: ${path.path}`;
         return `Found ID ${JSON.stringify(value)} from table \`${minted}\`, which does not match the table name in validator \`v.id(${JSON.stringify(validator.tableName)})\`.${context}`;
       }

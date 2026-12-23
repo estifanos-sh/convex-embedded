@@ -2,6 +2,7 @@ import type { PropertyValidators, ValidatorJSON } from "convex/values";
 
 import { validateJson } from "../client/validate";
 import { EmbeddedError, hostedError, unsuited } from "../lib/error";
+import { Minted } from "../lib/minted";
 import { Reader } from "../lib/reader";
 import { readHeader, readNamed } from "../lib/sealed";
 import { Suite } from "../lib/suite";
@@ -62,7 +63,8 @@ export class SealedArgs {
       let invalid: unknown;
       try {
         validateJson(value, inner, name, {
-          holds: (table, id) => capture.normalized(table, id) !== null,
+          holds: (table, id) =>
+            Minted.owner(id) === table || capture.normalized(table, id) !== null,
         });
       } catch (error) {
         invalid =

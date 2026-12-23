@@ -15,6 +15,7 @@ export class Declared {
   #sealed: SealedArgs | undefined;
   #kinds: Readonly<Record<string, string>> | undefined;
   #args: ValidatorJSON | undefined;
+  #authored: ValidatorJSON | undefined;
   #returned: GenericValidator | undefined;
   #returns: ValidatorJSON | undefined;
 
@@ -55,6 +56,12 @@ export class Declared {
   get args(): ValidatorJSON {
     this.#args ??= encodeValidator(this.redacted);
     return this.#args;
+  }
+
+  /** {@link Arguments} */
+  get authored(): ValidatorJSON {
+    this.#authored ??= encodeValidator(this.fields === undefined ? v.any() : v.object(this.fields));
+    return this.#authored;
   }
 
   get returned(): GenericValidator | undefined {

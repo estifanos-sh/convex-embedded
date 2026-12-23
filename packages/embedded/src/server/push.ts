@@ -28,6 +28,7 @@ import {
 } from "./batch";
 import type { Unreturned } from "../../../../docs/spec/sync/pages.yaml";
 import type { Installation } from "./installation";
+import { Lineages } from "./lineage";
 import { Settles } from "./settles";
 import { ensureReplicated } from "./query";
 import { Principal } from "./principal";
@@ -40,6 +41,7 @@ import { Partition } from "../lib/partition";
 import { DocumentSize } from "../lib/size";
 import { Unpushed } from "../component/chunked/unpushed";
 import type { Seeded } from "../../../../docs/spec/fields/log.yaml";
+import type { Behind } from "../../../../docs/spec/storage/ids.md";
 import type { Begin } from "../../../../docs/spec/sync/reset.md";
 import type { Forward } from "../../../../docs/spec/sync/push.yaml";
 import type { Carried as CarriedLaw } from "../../../../docs/spec/mutations/admission.yaml";
@@ -316,7 +318,10 @@ export class Push {
       return { unbound: true };
     const { functionName } = request;
     ensureReplicated(this.installation.manifest, functionName, "mutation");
-    const authored = recordOf(request.args) ?? {};
+    /** {@link Behind} */
+    const authored = await new Lineages(ctx, this.installation, {
+      get: async (_table, id) => await ctx.db.get(id),
+    }).bind(recordOf(request.args) ?? {});
     const forward = { replicaId: request.replicaId, mutationId: request.mutationId };
     try {
       return await ctx.runMutation(new Transport(functionName).reference<"mutation">(), {

@@ -1879,30 +1879,18 @@ pub(crate) fn contract_failure(
 /// docs/spec/sync/remote.yaml, Refusals
 pub(crate) type FailureParts = (String, Option<String>, Option<String>, Option<Value>);
 
-/// docs/spec/queries/watches.yaml, Arguments; docs/spec/sync/replication.yaml, Mismatch
+/// docs/spec/sync/replication.yaml, Mismatch
 #[cold]
 #[optimize(size)]
 #[inline(never)]
 pub(crate) fn read_failure(result: &FunctionResult) -> RemoteResult<FailureParts> {
-    if let FunctionResult::ErrorMessage(message) = result {
-        if message.contains("Could not find public function") {
-            return Err(RemoteError::mismatch(
-                format!("{WIRE_READ_MODULE} serves no read this build places: {message}"),
-                Said::Refusal,
-            ));
-        }
-        if let Some(start) = message.find("ArgumentValidationError") {
-            let text = &message[start..];
-            let text = text
-                .split_once("\n\n  Called by")
-                .map_or(text, |(text, _)| text);
-            return Ok((
-                text.to_owned(),
-                Some("EMBEDDED_INVALID_ARGUMENT".to_owned()),
-                None,
-                None,
-            ));
-        }
+    if let FunctionResult::ErrorMessage(message) = result
+        && message.contains("Could not find public function")
+    {
+        return Err(RemoteError::mismatch(
+            format!("{WIRE_READ_MODULE} serves no read this build places: {message}"),
+            Said::Refusal,
+        ));
     }
     match contract_failure(WIRE_READ_MODULE, result) {
         Some(error) => Err(error),

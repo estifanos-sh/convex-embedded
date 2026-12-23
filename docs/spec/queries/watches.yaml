@@ -389,13 +389,19 @@ Unplaced:
 Arguments:
   rule: >-
     A query whose arguments its validator refuses (an id of another table or none, a missing or
-    extra field) reports `EMBEDDED_INVALID_ARGUMENT` with Convex's `ArgumentValidationError` text,
-    that query's failure alone as Convex's client fails it: Convex refuses the page's own read
-    (sync/pages.yaml, Transport), which carries no other, and the device reads it as the page's
-    refusal, never as the endpoint refusing its own arguments (sync/replication.yaml, Answers). A
+    extra field) reports `EMBEDDED_INVALID_ARGUMENT` in the words any argument is refused in
+    (runtime/client.yaml, Validated), that query's failure alone as Convex's client fails it: the
+    page's own read answers it as the page's refusal (sync/pages.yaml, Transport). A
     query that declares no arguments takes any in its read too (runtime/kernel.yaml, Validated).
   from:
-    [Unplaced, sync/pages.Transport, runtime/kernel.Validated, principles.Convex, principles.Typed]
+    [
+      Unplaced,
+      sync/pages.Transport,
+      runtime/client.Validated,
+      runtime/kernel.Validated,
+      principles.Convex,
+      principles.Typed,
+    ]
 
 StoreRefused:
   rule: >-

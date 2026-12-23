@@ -86,7 +86,7 @@ export class Transports<App extends Readonly<Record<string, unknown>>> {
         if (!(held instanceof QueryRun) || Transport.visibility(value) !== "public") return [];
         const page = new Page(held.installation, queries);
         const spelled = name === "default" ? this.module : `${this.module}:${name}`;
-        return [[name, Transports.#read(held, page, spelled)] as const];
+        return [[name, Transports.#read(page, spelled)] as const];
       }),
     );
     this.#current(Transport.READS, read, generated);
@@ -107,13 +107,12 @@ export class Transports<App extends Readonly<Record<string, unknown>>> {
   /** {@link TransportLaw} {@link Arguments} */
   static #read(
     this: void,
-    run: QueryRun,
     page: Page,
     name: string,
   ): RegisteredQuery<"public", Record<string, unknown>, unknown> {
     return queryGeneric({
       get args() {
-        return run.within(Transport.READ, readRequestValidator());
+        return { [Transport.READ]: readRequestValidator(), [Transport.ARGS]: v.any() };
       },
       get returns() {
         return chunkValidator();
@@ -187,7 +186,7 @@ export class Transports<App extends Readonly<Record<string, unknown>>> {
   ): RegisteredQuery<"internal", Record<string, unknown>, unknown> {
     return internalQueryGeneric({
       get args() {
-        return run.within(Transport.FIELD, v.any());
+        return run.transport;
       },
       handler: async (
         ctx,

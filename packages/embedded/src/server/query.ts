@@ -32,6 +32,7 @@ import {
   type PropertyValidators,
 } from "convex/values";
 
+import { validateJson } from "../client/validate";
 import { Value } from "../client/value";
 import type { Readings } from "./readings";
 import { pinned } from "../runtime/context/scheduler";
@@ -61,6 +62,7 @@ import type { Nested, Reduced, Stand, Unreturned } from "../../../../docs/spec/s
 import type { Arguments, Unplaced, RefusalCodes } from "../../../../docs/spec/queries/watches.yaml";
 import type { Query as PageLimits } from "../../../../docs/spec/runtime/limits/transactions.yaml";
 import type { Hosted } from "../../../../docs/spec/sync/reset.md";
+import type { Behind } from "../../../../docs/spec/storage/ids.md";
 import type { Replicas, Bound } from "../../../../docs/spec/mutations/revisions.yaml";
 import type { Rooted } from "../../../../docs/spec/fields/sealed.yaml";
 import type { Random, Serial } from "../../../../docs/spec/mutations/nested.yaml";
@@ -217,8 +219,8 @@ export class QueryRun {
   ) {}
 
   /** {@link Arguments} */
-  within(field: string, validator: GenericValidator): GenericValidator {
-    return v.object({ [field]: validator, [Transport.ARGS]: this.args ?? v.any() });
+  get transport(): GenericValidator {
+    return v.object({ [Transport.FIELD]: v.any(), [Transport.ARGS]: this.args ?? v.any() });
   }
 
   /** {@link Hosted} */
@@ -259,7 +261,6 @@ export class QueryRun {
     const bounds = given ?? new Bounds(called, installation.component.rows.span, transport?.keys);
     const ctx = bounds.observe(called);
     const meter = new Meter(ctx);
-    const from = transport?.page === true ? await meter.used() : undefined;
     const capture = new Capture(
       ctx,
       installation,
@@ -330,6 +331,10 @@ export class QueryRun {
     syscalls.open();
     try {
       const bound = await capture.lineages.bind(Value.clone(authored));
+      /** {@link Arguments}, {@link Behind} */
+      if (transport?.page === true)
+        validateJson(bound, this.declared.authored, "args", capture.lineages);
+      const from = transport?.page === true ? await meter.used() : undefined;
       const handled = async (): Promise<unknown> => {
         const answered: unknown = await this.handler(appCtx, bound);
         await turn.settle();

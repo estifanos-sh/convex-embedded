@@ -22,6 +22,7 @@ import { Domain } from "../lib/domain";
 import { hostedError, inadmissible } from "../lib/error";
 import { Limit } from "../lib/limit";
 import { LIMITS } from "../lib/limits";
+import { Minted } from "../lib/minted";
 import { DocumentSize } from "../lib/size";
 import { hashValue } from "../lib/hash";
 import { validateJson } from "../client/validate";
@@ -146,7 +147,7 @@ export class Replays {
   invalid(ctx: Ctx, authored: unknown): boolean {
     return this.mutation.declaration.sealed.invalid(
       recordOf(authored) ?? {},
-      (table, id) => ctx.db.normalizeId(table, id) !== null,
+      (table, id) => Minted.owner(id) === table || ctx.db.normalizeId(table, id) !== null,
     );
   }
 

@@ -509,6 +509,11 @@ export class Lineages {
     return learned === number;
   }
 
+  /** {@link Behind} */
+  takes(table: string, id: string): boolean {
+    return Minted.owner(id) === table || this.holds(table, id);
+  }
+
   /** {@link Addressed} */
   address(
     id: GenericId<string>,

@@ -203,7 +203,7 @@ export class Capture implements HostedReader {
   }
 
   holds(table: string, id: string): boolean {
-    return this.lineages.holds(table, id);
+    return this.lineages.takes(table, id);
   }
 
   /** {@link Deployment} */
