@@ -131,6 +131,27 @@ Counted:
     (mutations/revisions.yaml, Called).
   from: [Packed, runtime/limits/documents.Document, principles.NoLoss, principles.Cost]
 
+Given:
+  rule: >-
+    Only a replicated write gives a pair its lineage (Inline, runtime/schema.yaml Reserved), and a
+    call a device sends names each lineage that device files by its hosted id at its one argument
+    binding (storage/ids.md, Behind), so such a call's plain mutation stores a hosted id, which
+    answers no ref.
+  from: [Inline, runtime/schema.Reserved, principles.OnePath]
+
+Planted:
+  rule: >-
+    A minted lineage a pair holds that no replicated write gave it (Given), which a direct write of
+    the deployment or the application's own plain code handing a caller's value to `ctx.db` stores,
+    is a stated limit, not defended against, since whoever can store it can move the row openly: a
+    device holding no row of the row the reference names names it by that lineage while the
+    deployment's row still names its old row, so a value that device seals to the row's room is
+    sealed to the room of the row the lineage names (fields/sealed.yaml, Call, Image), and a later
+    edit there by a member of both rooms lands sealed to the pair's room, which the old room's
+    members cannot open and nothing shows them why; where that device files no row by the lineage,
+    a sealed argument naming it names no audience (fields/sealed.yaml, Call).
+  from: [Given, fields/sealed.Call, fields/sealed.Image, principles.OnePath]
+
 Filed:
   rule: >-
     A record files the minted ids it inserts in `mints` documents, each a block of at most 32

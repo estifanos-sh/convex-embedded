@@ -107,6 +107,22 @@ export const edit = replicated.mutation({
   },
 });
 
+/**
+ * `memo`'s text replaced by `text`, which the run seals itself by a `ctx.open` over the memo's own
+ * envelope, as an app seals a value it makes; only a member of the memo's vault may: the `forged`
+ * check's.
+ */
+export const rewrite = replicated.mutation({
+  args: { memo: v.id("memos"), text: v.string() },
+  handler: async (ctx, { memo, text }) => {
+    const row = await ctx.db.get(memo);
+    if (row === null) throw new ConvexError({ code: "NOT_FOUND", id: memo });
+    await member(ctx, row.vault);
+    await ctx.db.patch(memo, { memo: await ctx.open([row.memo], () => text) });
+    return null;
+  },
+});
+
 /** Moves `memo` into `vault` by a nested call of {@link move}, writing nothing itself. */
 export const moveNested = replicated.mutation({
   args: { memo: v.id("memos"), vault: v.id("vaults") },

@@ -7,7 +7,7 @@
 
 use std::path::Path;
 
-use binding::CallKind;
+use binding::{CallKind, CoreAnswer};
 use value::Value;
 
 use super::audiences::{joined, opened, vaults};
@@ -119,6 +119,15 @@ fn named(heard: &[String], forged: &str) -> Vec<String> {
         })
         .map(|frame| frame.chars().take(300).collect())
         .collect()
+}
+
+/// Whether a reply the deployment sent device sessions since `heard` was reset names `needle`.
+fn replied(heard: &[String], needle: &str) -> bool {
+    heard.iter().any(|frame| {
+        frame.contains(needle)
+            && serde_json::from_str::<serde_json::Value>(frame)
+                .is_ok_and(|frame| frame["type"] == "MutationResponse")
+    })
 }
 
 /// A device of `user` booted beside the world's, as its session `session`.
@@ -449,7 +458,7 @@ fn lineage_of(world: &mut World, table: &str, id: &str) -> Result<String, String
 fn crossed(
     (pack, program, dir): (&str, &str, &Path),
     how: &str,
-) -> Result<(Vec<String>, Vec<String>), String> {
+) -> Result<(Vec<String>, Vec<String>, bool), String> {
     let dir = dir.join(format!("crossed-{how}"));
     let (mut world, pay) = opened(pack, program, &dir)?;
     booted(&mut world, (pack, &dir), ("bob", 2))?;
@@ -487,6 +496,16 @@ fn crossed(
             "raw:spread",
             &object(&[("memo", Value::String(hosted)), ("row", embedded)]),
         ),
+        "direct" => world
+            .socket
+            .write(
+                "raw:spread",
+                &serde_json::json!({
+                    "memo": hosted,
+                    "row": { "embedded": { "lineage": memo, "pairs": { seven.as_str(): forged } } },
+                }),
+            )
+            .map(|_| Value::Null),
         _ => world.call(
             0,
             CallKind::Mutation,
@@ -503,33 +522,41 @@ fn crossed(
     };
     world.settle()?;
     let mut wrong = Vec::new();
-    if how != "plain" {
-        match &answered {
-            Err(error) if error.contains(REFUSED) => {}
-            Err(error) => wrong.push(format!("{how}: failed otherwise: {error}")),
-            Ok(_) => wrong.push(format!("{how}: was not refused")),
-        }
+    if how == "direct" {
+        answered?;
+        booted(&mut world, (pack, &dir), ("bob", 4))?;
+        let mut unended = false;
+        let reach = reached(&mut world, (seven, eight, &forged), &mut unended)?;
+        world.socket.close();
+        return Ok((Vec::new(), reach, unended));
+    }
+    match (how, &answered) {
+        ("plain", Ok(_)) => {}
+        (_, Err(error)) if how != "plain" && error.contains(REFUSED) => {}
+        (_, Err(error)) => wrong.push(format!("{how}: failed otherwise: {error}")),
+        (_, Ok(_)) => wrong.push(format!("{how}: was not refused")),
     }
     let stored = world.socket.rows("memos")?;
+    let paired = |row: &serde_json::Value| row["embedded"]["pairs"][seven.as_str()].clone();
+    let zero = stored.iter().find(|row| row["n"] == 0.0).map(paired);
+    if how == "plain" && zero.as_ref().and_then(serde_json::Value::as_str) != Some(eight) {
+        wrong.push(format!(
+            "plain: memo 0 pairs vault 7 with {zero:?}, not vault 8's hosted id"
+        ));
+    }
     for row in &stored {
         let named = &row["embedded"]["pairs"][seven.as_str()];
-        if *named == forged.as_str() || *named == eight.as_str() {
+        if *named == forged.as_str() {
             wrong.push(format!(
-                "{how}: memo {} stored vault 8 as the lineage of vault 7",
+                "{how}: memo {} stored vault 8's lineage for vault 7",
                 row["n"]
             ));
         }
     }
     booted(&mut world, (pack, &dir), ("bob", 4))?;
     wrong.extend(misled(&mut world, how, (seven, eight, &forged))?);
-    let reach = if how == "plain" {
-        booted(&mut world, (pack, &dir), ("bob", 5))?;
-        reached(&mut world, (eight, &forged))?
-    } else {
-        Vec::new()
-    };
     world.socket.close();
-    Ok((wrong, reach))
+    Ok((wrong, Vec::new(), false))
 }
 
 /// Memo 0 as device `at` reads it by `query` of `args`, `vaults:memoAt` naming no vault or
@@ -545,21 +572,40 @@ fn memo_read(
     Ok(["_id", "memo", "vault"].map(|name| row.get(name).cloned().unwrap_or(Value::Null)))
 }
 
-/// What a device holding vault 8 and room 8's key and no row of vault 7 got wrong after the
-/// plain forgery: Bob's third device, then Dave online and offline, read memo 0 by a query naming
-/// no vault and Dave by its id, each naming its vault as vault 8 a red, and each edits memo 0
-/// sealed to the vault it names: an edit answered, or Bob's first device or Dave opening it, is a
-/// red.
-fn reached(world: &mut World, (eight, forged): (&str, &str)) -> Result<Vec<String>, String> {
+/// What a pair written directly on the deployment, naming vault 7 by vault 8's lineage, did
+/// otherwise than its limit states (docs/spec/fields/lineage.yaml, Planted): each device holding
+/// vault 8 and no row of vault 7 (Bob's third device, which holds no key, and Dave, online and
+/// offline) names memo 0's vault as vault 8; Bob's edit there, its audience argument naming that
+/// lineage, which his device files no row by, is refused on the device and sent nowhere; Dave's
+/// edits, of vault 8 alone, are each kept on his device as a `rejected` revision the deployment's
+/// `NOT_A_MEMBER` refusal leaves, the deployment's memo 0 as it was; no device but its author opens
+/// those edits; and Dave's edit once he is a member of vault 7 too lands sealed to vault 8, which
+/// he opens and Alice and Bob's first device, reading memo 0 in vault 7, do not. Bob's rewrite by a
+/// `ctx.open` sets `unended` while it loads once the world settled, nothing sent.
+fn reached(
+    world: &mut World,
+    (seven, eight, forged): (&str, &str, &str),
+    unended: &mut bool,
+) -> Result<Vec<String>, String> {
     let scan = object(&[("n", Value::Float64(0.0))]);
     let edit = Value::String("for seven, from a device misled".to_owned());
     let eight_named = Value::String(forged.to_owned());
     let mut wrong = Vec::new();
-    memos(world, 4, eight)?.ok_or("bob's third device never listed vault 8")?;
+    let mut edits = 0;
+    memos(world, 3, eight)?.ok_or("bob's third device never listed vault 8")?;
+    world
+        .loaded(
+            3,
+            CallKind::Query,
+            "vaults:members",
+            &object(&[("vault", Value::String(eight.to_owned()))]),
+        )?
+        .ok_or("bob's third device never listed vault 8's members")?;
+    let stored = memo_text(world)?;
     let [dave, ..] = memo_read(world, 2, ("vaults:memoAt", &scan))?;
     let by_id = object(&[("memo", dave)]);
     let reads = [
-        (4, "vaults:memoAt", &scan, true),
+        (3, "vaults:memoAt", &scan, true),
         (2, "vaults:memoAt", &scan, true),
         (2, "vaults:memoGet", &by_id, true),
         (2, "vaults:memoGet", &by_id, false),
@@ -567,29 +613,226 @@ fn reached(world: &mut World, (eight, forged): (&str, &str)) -> Result<Vec<Strin
     for (at, query, args, online) in reads {
         world.network(at, online)?;
         let [id, _, vault] = memo_read(world, at, (query, args))?;
-        if vault == eight_named {
+        if vault != eight_named {
             wrong.push(format!(
-                "device {at} (online {online}) names memo 0's vault as vault 8 by {query}"
+                "device {at} (online {online}) did not name memo 0's vault as vault 8 by {query}"
             ));
         }
-        let fields = [("memo", id), ("vault", vault), ("text", edit.clone())];
-        match world.call(at, CallKind::Mutation, "vaults:edit", &object(&fields)) {
-            Err(error) if error.contains("EMBEDDED_UNHELD") => {}
-            Err(error) => wrong.push(format!(
-                "device {at} (online {online}) refused its edit of memo 0 otherwise: {error}"
-            )),
-            Ok(_) => wrong.push(format!("device {at} (online {online}) edited memo 0")),
+        let fields = [
+            ("memo", id.clone()),
+            ("vault", vault),
+            ("text", edit.clone()),
+        ];
+        world.socket.heard = Some(Vec::new());
+        let answered = world.call(at, CallKind::Mutation, "vaults:edit", &object(&fields));
+        if at == 3 {
+            wrong.extend(unaudienced(world, (&id, &edit, eight), &answered, unended)?);
+        } else {
+            edits += 1;
+            wrong.extend(kept(world, (at, online), &id, (&answered, edits))?);
         }
         world.network(at, true)?;
+        if memo_text(world)? != stored {
+            wrong.push(format!(
+                "device {at}'s edit (online {online}) changed the deployment's memo 0"
+            ));
+        }
         let [_, opened, _] = memo_read(world, 1, ("vaults:memoAt", &scan))?;
-        let [_, read, _] = memo_read(world, 2, ("vaults:memoAt", &scan))?;
-        for (who, text) in [("bob's first device", opened), ("dave", read)] {
+        let mut readers = vec![("bob's first device", opened)];
+        if at != 2 {
+            let [_, read, _] = memo_read(world, 2, ("vaults:memoAt", &scan))?;
+            readers.push(("dave", read));
+        }
+        for (who, text) in readers {
             if text == edit {
-                wrong.push(format!(
-                    "{who} opens device {at}'s edit of memo 0 of vault 7"
-                ));
+                wrong.push(format!("{who} opens device {at}'s edit of memo 0"));
             }
         }
+    }
+    wrong.extend(seated(world, (seven, eight), &stored)?);
+    Ok(wrong)
+}
+
+/// Memo 0's stored text as the deployment holds it, empty while it holds no memo 0.
+fn memo_text(world: &mut World) -> Result<String, String> {
+    Ok(world
+        .socket
+        .rows("memos")?
+        .into_iter()
+        .find(|row| row["n"] == 0.0)
+        .map_or_else(String::new, |row| row["memo"].to_string()))
+}
+
+/// What Bob's third device got wrong of his edit of memo 0 `id`, `answered`, its audience argument
+/// naming the pair's lineage, which the device files no row by: answered otherwise than
+/// [`UNAUDIENCED`], or sent; and of his rewrite of it by a `ctx.open` over memo 0's envelope:
+/// `unended` set while it still loads once the world settles, and wrong unless it is refused
+/// [`UNHELD`] then or, once his read of vault 8's row reruns it, forwarded, refused
+/// [`FORWARD_REFUSED`] by the deployment and its caller told [`UNHELD`].
+fn unaudienced(
+    world: &mut World,
+    (id, edit, eight): (&Value, &Value, &str),
+    answered: &Result<Value, String>,
+    unended: &mut bool,
+) -> Result<Vec<String>, String> {
+    let mut wrong = Vec::new();
+    if !answered
+        .as_ref()
+        .is_err_and(|error| error.contains(UNAUDIENCED))
+    {
+        wrong.push(format!(
+            "bob's edit of memo 0 on a device misled was not refused {UNAUDIENCED}: {answered:?}"
+        ));
+    }
+    let rewrite = object(&[("memo", id.clone()), ("text", edit.clone())]);
+    let call = world
+        .peers
+        .get_mut(3)
+        .ok_or("no bob's third device")?
+        .driven
+        .next_call()
+        + 1;
+    let waiting = world.loaded(3, CallKind::Mutation, "vaults:rewrite", &rewrite);
+    world
+        .loaded(
+            3,
+            CallKind::Query,
+            "vaults:named",
+            &object(&[("vault", Value::String(eight.to_owned()))]),
+        )?
+        .ok_or("bob's third device never read vault 8's row")?;
+    world.settle()?;
+    let heard = world.socket.heard.take().unwrap_or_default();
+    let sent = named(&heard, "vaults:edit");
+    if !sent.is_empty() {
+        wrong.push(format!(
+            "bob's device misled sent its refused edit: {sent:?}"
+        ));
+    }
+    let refused = replied(&heard, FORWARD_REFUSED);
+    let peer = world.peers.get_mut(3).ok_or("no bob's third device")?;
+    let rewritten = peer.driven.settled(call);
+    let heard_unheld = matches!(
+        &rewritten,
+        Some(CoreAnswer::Threw { failure } | CoreAnswer::Failed { failure })
+            if failure.code.as_deref() == Some(UNHELD)
+                || failure.data.as_ref().and_then(|data| data.get("code"))
+                    == Some(&Value::String(UNHELD.to_owned()))
+    );
+    match &waiting {
+        Ok(None) if refused && heard_unheld => *unended = true,
+        Err(error) if error.contains(UNHELD) => {}
+        _ => wrong.push(format!(
+            "bob's rewrite of memo 0 by ctx.open answered {waiting:?} once the world settled and, after his read of vault 8's row, {rewritten:?}, its forward refused {FORWARD_REFUSED} {refused}"
+        )),
+    }
+    Ok(wrong)
+}
+
+/// What Dave's device `at` got wrong of his `edits`th edit of memo 0 `id`, `answered`: answered
+/// otherwise than by its local run's success, no frame of it sent, no [`NOT_MEMBER`] reply heard
+/// from the deployment, or other than one [`KEPT`] revision of memo 0 kept for each of his edits.
+fn kept(
+    world: &mut World,
+    (at, online): (usize, bool),
+    id: &Value,
+    (answered, edits): (&Result<Value, String>, usize),
+) -> Result<Vec<String>, String> {
+    let mut wrong = Vec::new();
+    if answered.is_err() {
+        wrong.push(format!(
+            "dave's edit (online {online}) was not answered by its local run: {answered:?}"
+        ));
+    }
+    world.network(at, true)?;
+    world.settle()?;
+    let heard = world.socket.heard.take().unwrap_or_default();
+    if named(&heard, "vaults:edit").is_empty() {
+        wrong.push(format!(
+            "dave's edit (online {online}) sent no frame naming it, so bob's unsent edit proves nothing"
+        ));
+    }
+    if !replied(&heard, NOT_MEMBER) {
+        wrong.push(format!(
+            "the deployment's reply to dave's edit (online {online}) named no {NOT_MEMBER}"
+        ));
+    }
+    let revisions = world.call(
+        at,
+        CallKind::Query,
+        "vaults:memoRevisions",
+        &object(&[("memo", id.clone())]),
+    )?;
+    let kept = match &revisions {
+        Value::Array(items) => items
+            .iter()
+            .filter(|item| **item == Value::String(KEPT.to_owned()))
+            .count(),
+        _ => 0,
+    };
+    if kept != edits {
+        wrong.push(format!(
+            "dave's device keeps {kept} {KEPT} revisions of memo 0 after {edits} edits: {revisions:?}"
+        ));
+    }
+    Ok(wrong)
+}
+
+/// What went otherwise than the limit states once Dave, whose device holds vault 8 and no row of
+/// vault 7, is seated in vault 7 on the deployment alone: his edit of memo 0 not landing on the
+/// deployment's `stored` memo, or landing other than sealed to vault 8, which he opens and Alice and
+/// Bob's first device, reading memo 0 in vault 7, do not.
+fn seated(
+    world: &mut World,
+    (seven, eight): (&str, &str),
+    stored: &str,
+) -> Result<Vec<String>, String> {
+    let scan = object(&[("n", Value::Float64(0.0))]);
+    let members = world.socket.rows("vaultMembers")?;
+    let sevens: Vec<&serde_json::Value> = members
+        .iter()
+        .filter(|row| row["vault"] == seven)
+        .map(|row| &row["user"])
+        .collect();
+    let mut seat = members
+        .iter()
+        .find(|row| row["vault"] == eight && !sevens.contains(&&row["user"]))
+        .cloned()
+        .ok_or("dave holds no membership row of vault 8 alone")?;
+    let doc = seat
+        .as_object_mut()
+        .ok_or("a membership row is no object")?;
+    doc.remove("_id");
+    doc.remove("_creationTime");
+    doc.insert("vault".to_owned(), serde_json::json!(seven));
+    if let Some(embedded) = doc
+        .get_mut("embedded")
+        .and_then(serde_json::Value::as_object_mut)
+    {
+        embedded.remove("lineage");
+    }
+    world.socket.insert("vaultMembers", &[seat])?;
+    world.settle()?;
+    let [id, _, vault] = memo_read(world, 2, ("vaults:memoAt", &scan))?;
+    let edit = Value::String("for seven, from a member misled".to_owned());
+    let fields = [("memo", id), ("vault", vault), ("text", edit.clone())];
+    let answered = world.call(2, CallKind::Mutation, "vaults:edit", &object(&fields));
+    world.settle()?;
+    let landed = memo_text(world)? != stored;
+    let opened = [0, 1, 2]
+        .map(|at| memo_read(world, at, ("vaults:memoAt", &scan)).map(|[_, text, _]| text == edit));
+    let [alice, bob, dave] = opened;
+    let (alice, bob, dave) = (alice?, bob?, dave?);
+    let mut wrong = Vec::new();
+    if answered.is_err() || !landed {
+        wrong.push(format!(
+            "dave's edit as a member of both vaults did not land: {answered:?}, landed {landed}"
+        ));
+    }
+    if !dave || alice || bob {
+        wrong.push(format!(
+            "dave's landed edit is not sealed to vault 8: dave opens it {dave}, alice {alice}, bob's first device {bob}"
+        ));
     }
     Ok(wrong)
 }
@@ -651,18 +894,40 @@ fn misled(
     Ok(wrong)
 }
 
-pub(super) const CROSSED: &str = "a client's object naming `embedded`, its pairs naming vault 7 by vault 8's lineage, reaching memo 0 by a plain Convex mutation's patch or a replicated mutation's patch, replace or insert, leaves no such pair stored, Bob's second device naming vault 7 as itself, his memo for vault 7 in vault 7, and Dave, of vault 8 alone, unable to open it";
+/// The device's refusal of a sealed argument naming an audience row it does not file
+/// (docs/spec/fields/sealed.yaml, Call).
+const UNAUDIENCED: &str = "EMBEDDED_INVALID_ARGUMENT sealed argument text names no audience, and its run wrote no sealed value to a row of one";
 
-/// [`crossed`] by each way, gated: each of what went wrong one red.
+/// The deployment's refusal of a forwarded `ctx.open` over sealed values, which no device sealed
+/// (docs/spec/fields/sealed.yaml, Opened).
+const UNHELD: &str = "EMBEDDED_UNHELD";
+
+/// The deployment's reply to that forward.
+const FORWARD_REFUSED: &str = "ctx.open computes over sealed values on a member's device";
+
+/// `vaults:edit`'s refusal of a caller who is no member of the memo's own vault.
+const NOT_MEMBER: &str = "NOT_A_MEMBER";
+
+/// That refusal as the deployment answers a pushed edit and the device keeps it, a `rejected`
+/// revision of the row the edit wrote (docs/spec/mutations/revisions.yaml, Origin).
+const KEPT: &str = "rejected:EMBEDDED_REJECTED";
+
+pub(super) const CROSSED: &str = "a client's object naming `embedded`, its pairs naming vault 7 by vault 8's lineage, reaching memo 0 through Embedded by a plain Convex mutation's patch or a replicated mutation's patch, replace or insert, stores no minted lineage in any pair, the argument binding having named each lineage by its hosted id, and leaves Bob's second device naming vault 7 as itself, his memo for vault 7 in vault 7, and Dave, of vault 8 alone, unable to open it";
+
+/// [`crossed`] by each way through Embedded, gated as [`CROSSED`], and the direct write, gated as
+/// [`REACHED`]: each of what went wrong one red.
 fn crossings(at: (&str, &str, &Path)) -> bool {
     let mut wrong = Vec::new();
     let mut reach = Vec::new();
-    for how in ["plain", "patch", "replace", "insert"] {
+    let mut unended = false;
+    for how in ["plain", "patch", "replace", "insert", "direct"] {
         match crossed(at, how) {
-            Ok((each, reached)) => {
+            Ok((each, reached, waits)) => {
                 wrong.extend(each);
                 reach.extend(reached);
+                unended |= waits;
             }
+            Err(error) if how == "direct" => reach.push(format!("{how}: {error}")),
             Err(error) => wrong.push(format!("{how}: {error}")),
         }
     }
@@ -672,6 +937,9 @@ fn crossings(at: (&str, &str, &Path)) -> bool {
     let count = |wrong: &[String]| u64::try_from(wrong.len()).unwrap_or(u64::MAX);
     bench_trace::exact("", CROSSED, "checks", count(&wrong), 0)
         & bench_trace::exact("", REACHED, "checks", count(&reach), 0)
+        & bench_trace::exact("", UNENDED, "calls", u64::from(unended), 0)
 }
 
-pub(super) const REACHED: &str = "after a plain Convex mutation stored memo 0's pair naming vault 7 by vault 8's lineage, a device holding vault 8 and room 8's key and no row of vault 7, reading memo 0 by a query naming no vault or by its id, online or offline, never names its vault as vault 8, its edit of memo 0 is refused, and neither Dave nor Bob's first device opens one";
+pub(super) const UNENDED: &str = "a member of both vaults rewriting memo 0 by a `ctx.open` over its envelope on a device that files no row of the vault its pair names has the call answered on its own events, never left loading with nothing sent until another call of the device reruns it";
+
+pub(super) const REACHED: &str = "a pair written directly on the deployment, naming vault 7 by vault 8's lineage, places memo 0 in vault 8 on every device holding vault 8 and no row of vault 7, online and offline, as its limit states: an edit there whose audience argument names that lineage, which the device files no row by, is refused on the device and sent nowhere; an edit by a member of vault 8 alone is kept on the device as the rejected revision the deployment's refusal leaves, its memo 0 as it was and opened by no other device; and an edit by a member of both vaults lands sealed to vault 8, opened by its author and not by the devices reading memo 0 in vault 7";

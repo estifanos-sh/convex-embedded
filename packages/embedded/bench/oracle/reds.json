@@ -1566,9 +1566,9 @@
   {
     "side": "scale",
     "harness": "core audience rows",
-    "gate": "a client's object naming `embedded`, its pairs naming vault 7 by vault 8's lineage, reaching memo 0 by a plain Convex mutation's patch or a replicated mutation's patch, replace or insert, leaves no such pair stored, Bob's second device naming vault 7 as itself, his memo for vault 7 in vault 7, and Dave, of vault 8 alone, unable to open it",
-    "owner": "forged-row (T-01a29997-167a-70db-91d4-1a37c9e865b8)",
-    "cause": "a plain Convex mutation patching a memo with a client's unvalidated object writes the `embedded` field `replicatedTable` declares, so a pair naming vault 7 by vault 8's lineage is stored and the deployment computes memo 0's room from it; no device holding vault 8 and no row of vault 7, reading memo 0 by any query, names its vault other than by vault 7's hosted id, and its write naming it is refused EMBEDDED_UNHELD (the `reached` gate row) (docs/spec/runtime/schema.yaml, Reserved)"
+    "gate": "a member of both vaults rewriting memo 0 by a `ctx.open` over its envelope on a device that files no row of the vault its pair names has the call answered on its own events, never left loading with nothing sent until another call of the device reruns it",
+    "owner": "durable-calls (T-01a29381-9a89-7236-a7cd-1d2092d50a42)",
+    "cause": "the device's run of vaults:rewrite opens memo 0's envelope under an audience row the device does not file, which crates/kernel/src/sealer.rs (open_placed) answers unheld and loading while online, and nothing that wait names is asked: once the world settles the call still loads and no frame of it was sent; a later read on the same device, vaults:named, reruns it, the device forwards it with its plain argument, the deployment refuses it EMBEDDED_UNHELD (\"ctx.open computes over sealed values on a member's device, which seals its result\") and the caller hears that, so the wait ended on an unrelated event (principles.Events)"
   },
   {
     "side": "scale",
