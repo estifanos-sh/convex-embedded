@@ -1357,6 +1357,7 @@ impl World {
             held.clear();
         }
         peer.driven = relaunch(peer.driven)?;
+        peer.tab = None;
         peer.app = App::Foreground;
         peer.online = online;
         peer.boot()?;

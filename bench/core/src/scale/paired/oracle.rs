@@ -9525,8 +9525,10 @@ impl Rooms {
             .iter()
             .flat_map(|row| [text(&row["_id"]), text(&row["embedded"]["lineage"])])
             .collect();
+        // docs/spec/sync/auth/partitions.yaml, Unpushed: a space made in a partition its store
+        // has left waits in its device's outbox for that partition's next session.
         for (id, at) in &self.spaces {
-            if !held.contains(id) {
+            if !held.contains(id) && !credits.inserted(*at, Some(id)) {
                 self.failed.push((
                     "lost",
                     format!(
