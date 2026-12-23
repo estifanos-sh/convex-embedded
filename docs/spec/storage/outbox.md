@@ -130,9 +130,9 @@ it waits; the read that names the account, never renamed after, and the turn the
 partition lay it again under the same mutation id in the place it held, the move in the partition
 entered, for a call keeps its place among the calls until it first runs (Named), so an open
 finds every gated call where the store stands, naming its account; an emptying puts each back with
-its account under the same mutation id. An open ends each that names no account `signedOut`, its
-binding lost with the process (runtime/kernel.yaml, Gated), and puts each other back unbound, to
-wait on a provider naming its account, and a run, a throw, a refusal or its account's signout
+its account under the same mutation id. An open ends a gated call `signedOut` only when neither its
+account nor its original unread source survives. A surviving source resumes its read; a named
+account waits on a provider naming it, and a run, a throw, a refusal or its account's signout
 settles it.
 
 ## Files

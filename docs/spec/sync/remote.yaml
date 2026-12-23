@@ -25,7 +25,7 @@ Ended:
     mutation with its result, an unanswered one with its request number and whether a socket took
     it, for the next driver to send again), hands the host what the turn settled before it failed,
     and never connects again; the client started in its place waits for the backoff.
-  from: [sync/driver.Post, sync/auth/switch.Ends, sync/hosted.Session, principles.NoLoss]
+  from: [files/upload.Answer, sync/auth/switch.Ends, sync/hosted.Session, principles.NoLoss]
 
 Called:
   rule: >-
@@ -169,10 +169,11 @@ Tabled:
     effect a completion answers and every round trip a frame answers by the id the answer carries
     and what that answer continues, once. Each lane holds at most one round trip on the wire;
     identity reads, resets, actions and mutations, directory, keyring and carried calls each have
-    a kind of their own. A POST outlives the driver that issued it and only its answer ends it; a
-    transfer the host asked for holds what the host moves bytes of until it lets go; a token the
-    core reads to admit an identity outside any session is the core's, which a driver ending leaves.
-  from: [sync/driver.Operations, sync/driver.Post, sync/pages.Cost, principles.Explicit]
+    a kind of their own. A POST's entry outlives the driver that issued it and ends once its answer
+    has settled; a transfer the host asked for holds what the host moves bytes of until it lets go; a
+    token the core reads to admit an identity outside any session is the core's, which a driver
+    ending leaves.
+  from: [sync/driver.Operations, files/upload.Answer, sync/pages.Cost, principles.Explicit]
 
 Scoped:
   rule: >-
@@ -375,7 +376,7 @@ Uploaded:
     reconnect clock. A POST's answer settles in the partition its claim was taken in, whichever
     driver takes it, and the deployment refuses an upload only as `EMBEDDED_INVALID_ARGUMENT` and a
     bound file only as `EMBEDDED_REJECTED`.
-  from: [files/upload.Reserve, files/upload.Bind, files/upload.Orphan, sync/driver.Post, Retried]
+  from: [files/upload.Reserve, files/upload.Bind, files/upload.Orphan, files/upload.Answer, Retried]
 
 Owed:
   rule: >-

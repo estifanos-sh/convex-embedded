@@ -68,8 +68,10 @@ Bind:
 
 Answer:
   rule: >-
-    Only its answer ends a POST: socket loss, driver end, partition move or shutdown abort
-    downloads, never an upload or its response, and a closing driver takes its POSTs' answers.
+    A POST survives socket loss, driver end, partition move and store reopen. Its host answer ends
+    the network wait; the operation retains that answer until the store records its settlement.
+    Close waits for settlement; reopen does not. Shutdown aborts downloads, never an upload or its
+    response.
   from: [principles.Events]
 
 Receipt:

@@ -366,7 +366,7 @@ pub enum Effect {
     Ended(Result<(), RemoteExit>),
 }
 
-/// docs/spec/sync/driver.yaml, Post; docs/spec/sync/auth/switch.yaml, Ends; docs/spec/sync/remote.yaml, Ended
+/// docs/spec/files/upload.yaml, Answer; docs/spec/sync/auth/switch.yaml, Ends; docs/spec/sync/remote.yaml, Ended
 enum Run {
     Live,
     /// docs/spec/storage/end.md, Failed; docs/spec/principles.yaml, Explicit

@@ -24,12 +24,6 @@ Operations:
     stale.
   from: [Inputs, principles.Typed]
 
-Post:
-  rule: >-
-    An upload's POST ends only on its answer, which outlives its driver, whose close settles once
-    every POST it issued answered.
-  from: [Ends]
-
 Lost:
   rule: A connect failing before its socket opens is a lost socket.
   from: [Ends]
