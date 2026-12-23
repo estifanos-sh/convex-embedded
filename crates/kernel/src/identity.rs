@@ -2,7 +2,7 @@
 
 mod token;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use binding::{CoreEffect, Reported};
 use remote::{AcceptedIdentity, Claims, Operations};
@@ -134,8 +134,17 @@ pub(crate) struct Identity {
     claims: Claims,
     /// docs/spec/runtime/kernel.yaml, Admitted
     signed_out: String,
+    reports: Reports,
     #[cfg(feature = "counters")]
     visits: u64,
+}
+
+/// docs/spec/sync/status.yaml, Paused; docs/spec/runtime/kernel.yaml, Admitted
+#[derive(Default)]
+struct Reports {
+    moved: BTreeSet<u32>,
+    admitted: BTreeSet<u32>,
+    judged: Option<(String, Option<Value>)>,
 }
 
 impl Identity {
@@ -146,6 +155,7 @@ impl Identity {
             next: 0,
             claims: Claims::default(),
             signed_out,
+            reports: Reports::default(),
             #[cfg(feature = "counters")]
             visits: 0,
         }
@@ -179,6 +189,7 @@ impl Identity {
                 source: Source::default(),
             },
         );
+        self.reports.moved.insert(provider);
         self.claims.arrive(provider, hosted);
         gate(&mut self.claims, provider, Gate::Admitted, stage);
     }
@@ -193,6 +204,7 @@ impl Identity {
         stage: &mut Stage<'_>,
     ) -> Option<u32> {
         let entry = self.providers.get_mut(&provider)?;
+        self.reports.moved.insert(provider);
         entry.source = Source {
             generation: generation.unwrap_or_else(|| entry.source.generation.wrapping_add(1)),
             named: if source {
@@ -255,6 +267,7 @@ impl Identity {
         outbox: &mut Outbox,
     ) -> bool {
         if self.providers.remove(&provider).is_some() {
+            self.reports.moved.insert(provider);
             calls.forget(provider, &self.named(), store, outbox);
         }
         self.claims.leave(provider)
@@ -346,6 +359,7 @@ impl Identity {
         if reading != op {
             return;
         }
+        self.reports.moved.insert(provider);
         match result {
             Ok(None) if !forced => {
                 entry.state = Self::ask(provider, true, stage)
@@ -391,6 +405,7 @@ impl Identity {
         let Some(entry) = self.providers.get_mut(&provider) else {
             return;
         };
+        self.reports.moved.insert(provider);
         let named = stage
             .calls
             .standing()
@@ -427,6 +442,7 @@ impl Identity {
                 continue;
             }
             entry.state = to;
+            self.reports.moved.insert(provider);
             gate(&mut self.claims, provider, judged, stage);
             let rereads = stage.watches.reread(Some(provider), stage.outbox);
             stage.tally.reread(rereads);
@@ -440,7 +456,12 @@ impl Identity {
                 .get(provider)
                 .is_some_and(|entry| entry.source.generation == *generation)
         });
-        if let Some(entry) = session.and_then(|(provider, _)| self.providers.get_mut(&provider)) {
+        if let Some((provider, entry)) = session.and_then(|(provider, _)| {
+            self.providers
+                .get_mut(&provider)
+                .map(|entry| (provider, entry))
+        }) {
+            self.reports.moved.insert(provider);
             if accepted.identity.is_none() {
                 entry.source.named.refuse();
             }
@@ -592,6 +613,7 @@ impl Identity {
                 && entry.state == State::Admitted
             {
                 entry.state = State::Awaited;
+                self.reports.moved.insert(provider);
                 gate(&mut self.claims, provider, Gate::Awaited, stage);
             }
         }
@@ -609,6 +631,7 @@ impl Identity {
         }
         let was = entry.state == State::Admitted;
         entry.state = State::Admitted;
+        self.reports.moved.insert(provider);
         gate(&mut self.claims, provider, Gate::Admitted, stage);
         if reread && !was {
             let rereads = stage.watches.reread(Some(provider), stage.outbox);
@@ -634,23 +657,38 @@ impl Identity {
 
     /// docs/spec/runtime/kernel.yaml, Admitted; docs/spec/sync/status.yaml, Paused
     pub(crate) fn waits(&mut self, stage: &mut Stage<'_>) {
-        let key = stage.calls.standing().key.clone();
-        let identity = stage.calls.identity();
-        let admitted = self
-            .providers
-            .values()
-            .position(|entry| entry.state == State::Admitted);
-        let held = admitted.is_some();
+        let standing = (stage.calls.standing().key.clone(), stage.calls.identity());
+        let moved = std::mem::take(&mut self.reports.moved);
+        let was = !self.reports.admitted.is_empty();
+        for provider in &moved {
+            if self
+                .providers
+                .get(provider)
+                .is_some_and(|entry| entry.state == State::Admitted)
+            {
+                self.reports.admitted.insert(*provider);
+            } else {
+                self.reports.admitted.remove(provider);
+            }
+        }
+        let held = !self.reports.admitted.is_empty();
+        let every = held != was || self.reports.judged.as_ref() != Some(&standing);
         #[cfg(feature = "counters")]
-        self.visit(
-            u64::try_from(
-                admitted.map_or(self.providers.len(), |at| at + 1) + self.providers.len(),
-            )
-            .unwrap_or(u64::MAX),
-        );
-        for (&provider, entry) in &mut self.providers {
+        let examined = moved.len();
+        let revisit = if every {
+            self.providers.keys().copied().collect()
+        } else {
+            moved
+        };
+        #[cfg(feature = "counters")]
+        self.visit(u64::try_from(examined + revisit.len()).unwrap_or(u64::MAX));
+        let (key, identity) = self.reports.judged.insert(standing);
+        for provider in revisit {
+            let Some(entry) = self.providers.get_mut(&provider) else {
+                continue;
+            };
             let account =
-                held && entry.state == State::Awaited && !entry.owns(&key, identity.as_ref());
+                held && entry.state == State::Awaited && !entry.owns(key, identity.as_ref());
             let Named::Named { waits, .. } = &mut entry.source.named else {
                 continue;
             };
