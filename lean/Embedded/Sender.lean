@@ -28,7 +28,10 @@ online until the read answered without a new one, `pending` after.
 
 One read of an audience's log is in flight at a time (`Ask`). Whether it was asked after the value was
 met is what the state held as it was asked, never what its answer says of itself, and a value met
-while an earlier read is in flight waits for the next, which that read's answer asks.
+while an earlier read is in flight waits for the next, which that read's answer asks. The deployment
+may refuse a read of the audience: that ends the read in flight, and a value waiting on it is
+unheld until the deployment next answers the audience, which asks for the value again. So a value
+loads for a missing generation only while a read that ends its wait is in flight (`loads_reading`).
 
 A generation the log lacks may be ordered later: by the deployment's own order racing the read, or by
 a writer that sealed under a generation before its `Key` was ordered, which no honest device does.
@@ -42,7 +45,7 @@ value opens (`opens_after`); a value is never refused forged before its signer's
 generation (`uncovered_waits`) nor while no decoded record names it (`unnamed_waits`); bytes that
 are no envelope are forged for good (`forged_final`), and a missing generation only once a read asked
 after the value was met lacks it (`forged_iff`, `unread_waits`, `stale_waits`, `read_ends`,
-`queued_ends`, `forged_follows`), until a
+`queued_ends`, `refused_ends`, `forged_follows`), until a
 log that holds it lands (`forged_stands`, `ordered_opens`); that landing alone, once each, keeps a
 watch's answer the one a run would give (`watched_current`, `landing_opens`, `retried_bounded`);
 wherever a record could still admit the value, it opens the value once it and the log are held
@@ -89,6 +92,7 @@ structure State where
   named : Named
   met : Bool
   ask : Ask
+  refused : Bool
 deriving DecidableEq, Repr
 
 inductive Outcome where
@@ -100,29 +104,41 @@ def opener (r : Rec) : Bool := r.decodes && r.admitted && r.signed && r.opens
 /-- The open of the value, online or not. -/
 def outcome (s : State) (online : Bool) : Outcome :=
   if s.named = .bare ∨ s.named = .absent then .forged
-  else if s.named = .unread then (if online then .awaited else .unheld)
+  else if s.named = .unread then (if online && !s.refused then .awaited else .unheld)
   else if s.covered && s.held.any opener then .opened
   else if !s.covered && s.held.any Rec.decodes && online then .awaited
   else if s.exhausted || !online then .unheld
   else .awaited
 
-/-- The open marks the handle waiting unless it opened. -/
+/-- The open marks the handle waiting unless it opened, and online asks the log where it lacks the
+generation and no read is in flight. -/
 def meet (s : State) (online : Bool) : State :=
   if outcome s online = .opened then { s with waiting := false, exhausted := false, met := true }
-  else { s with waiting := true, met := true }
+  else
+    { s with
+      waiting := true
+      met := true
+      ask := if online && s.named = .unread && !s.refused && s.ask = .idle then .after else s.ask }
+
+/-- The deployment answers the audience after it refused it: a value still waiting is run again, and
+asks. -/
+def recover (s : State) : State :=
+  if s.refused then
+    { s with refused := false, ask := if s.met && s.named = .unread then .after else .idle }
+  else s
 
 /-- An answer carrying `rs`, the records of the handle it holds that the device did not: new
 records end the exhaustion, and an answer of a waiting handle carrying none marks it. -/
 def answer (s : State) (rs : List Rec) : State :=
-  { s with held := s.held ++ rs, exhausted := rs.isEmpty && (s.exhausted || s.waiting) }
+  recover { s with held := s.held ++ rs, exhausted := rs.isEmpty && (s.exhausted || s.waiting) }
 
 /-- The signer's log lands as far as the generation: a later entry admits no other signer. -/
 def land (s : State) : State := { s with covered := true }
 
 /-- Whether a read of the log is asked after the value was met is what the state says as it is asked.
-A read in flight is not asked again. -/
+A read in flight is not asked again, nor one of an audience the deployment refused. -/
 def ask (s : State) : State :=
-  if s.ask = .idle then { s with ask := if s.met then .after else .early } else s
+  if s.ask = .idle ∧ s.refused = false then { s with ask := if s.met then .after else .early } else s
 
 /-- What a log that holds the generation or not makes of what is known of it. A held generation stays
 held: a log only grows. -/
@@ -136,12 +152,16 @@ def settle (n : Named) (holds after : Bool) : Named :=
 before. Where the value was met past the asking and still waits, the next read is asked at once. -/
 def log (s : State) (holds : Bool) : State :=
   let named := settle s.named holds (s.ask = .after)
-  { s with
+  recover { s with
     named
     ask := if s.ask = .early && s.met && named = .unread then .after else .idle }
 
 /-- The log lands otherwise than by that answer: a link's entries, or another read's. -/
-def heard (s : State) (holds : Bool) : State := { s with named := settle s.named holds false }
+def heard (s : State) (holds : Bool) : State :=
+  recover { s with named := settle s.named holds false }
+
+/-- The deployment refuses a read of the audience, which ends the one in flight. -/
+def refuse (s : State) : State := { s with ask := .idle, refused := true }
 
 inductive Event where
   | meet (online : Bool)
@@ -150,6 +170,7 @@ inductive Event where
   | ask
   | log (holds : Bool)
   | heard (holds : Bool)
+  | refuse
 deriving DecidableEq, Repr
 
 def step (s : State) : Event → State
@@ -159,8 +180,25 @@ def step (s : State) : Event → State
   | .ask => ask s
   | .log holds => log s holds
   | .heard holds => heard s holds
+  | .refuse => refuse s
 
 def run (s : State) (es : List Event) : State := es.foldl step s
+
+def start : State := ⟨[], false, false, false, .held, false, .idle, false⟩
+
+def unnamed : State := { start with named := .unread }
+
+@[simp] theorem recover_held (s : State) : (recover s).held = s.held := by
+  unfold recover; split <;> rfl
+
+@[simp] theorem recover_covered (s : State) : (recover s).covered = s.covered := by
+  unfold recover; split <;> rfl
+
+@[simp] theorem recover_named (s : State) : (recover s).named = s.named := by
+  unfold recover; split <;> rfl
+
+@[simp] theorem recover_met (s : State) : (recover s).met = s.met := by
+  unfold recover; split <;> rfl
 
 theorem step_held (s : State) (e : Event) (r : Rec) (h : r ∈ s.held) : r ∈ (step s e).held := by
   cases e with
@@ -172,8 +210,9 @@ theorem step_held (s : State) (e : Event) (r : Rec) (h : r ∈ s.held) : r ∈ (
   | ask =>
     simp only [step, ask]
     split <;> exact h
-  | log holds => exact h
-  | heard holds => exact h
+  | log holds => simpa [step, log] using h
+  | heard holds => simpa [step, heard] using h
+  | refuse => exact h
 
 theorem step_covered (s : State) (e : Event) (h : s.covered = true) :
     (step s e).covered = true := by
@@ -181,26 +220,28 @@ theorem step_covered (s : State) (e : Event) (h : s.covered = true) :
   | meet online =>
     simp only [step, meet]
     split <;> exact h
-  | answer rs => exact h
+  | answer rs => simpa [step, answer] using h
   | land => rfl
   | ask =>
     simp only [step, ask]
     split <;> exact h
-  | log holds => exact h
-  | heard holds => exact h
+  | log holds => simpa [step, log] using h
+  | heard holds => simpa [step, heard] using h
+  | refuse => exact h
 
 theorem step_named (s : State) (e : Event) (h : s.named = .held) : (step s e).named = .held := by
   cases e with
   | meet online =>
     simp only [step, meet]
     split <;> exact h
-  | answer rs => exact h
+  | answer rs => simpa [step, answer] using h
   | land => exact h
   | ask =>
     simp only [step, ask]
     split <;> exact h
   | log holds => simp [step, log, settle, h]
   | heard holds => simp [step, heard, settle, h]
+  | refuse => exact h
 
 theorem run_named (s : State) (es : List Event) (h : s.named = .held) :
     (run s es).named = .held := by
@@ -276,27 +317,33 @@ theorem forged_iff (s : State) (online : Bool) :
     outcome s online = .forged ↔ s.named = .bare ∨ s.named = .absent := by
   unfold outcome
   cases s.named <;> cases s.covered <;> cases s.held.any opener <;>
-    cases s.held.any Rec.decodes <;> cases s.exhausted <;> cases online <;> simp
+    cases s.held.any Rec.decodes <;> cases s.exhausted <;> cases s.refused <;> cases online <;>
+    simp
 
-/-- A generation the held log lacks waits: loading online, pending offline. -/
+/-- A generation the held log lacks waits: loading online unless the deployment refused the audience,
+pending there and offline. -/
 theorem unread_waits (s : State) (h : s.named = .unread) :
-    outcome s true = .awaited ∧ outcome s false = .unheld := by
-  simp [outcome, h]
+    outcome s true = (if s.refused then .unheld else .awaited) ∧ outcome s false = .unheld := by
+  cases f : s.refused <;> simp [outcome, h, f]
 
-/-- A read asked before the value was met stays so until it is answered. -/
-theorem early_stays (s : State) (es : List Event) (a : s.ask = .early)
-    (n : ∀ e ∈ es, ∀ holds, e ≠ .log holds) : (run s es).ask = .early := by
+/-- A read asked before the value was met stays so until it is answered or refused. -/
+theorem early_stays (s : State) (es : List Event) (a : s.ask = .early) (f : s.refused = false)
+    (n : ∀ e ∈ es, e ≠ .refuse ∧ ∀ holds, e ≠ .log holds) : (run s es).ask = .early := by
   induction es generalizing s with
   | nil => exact a
   | cons e t ih =>
-    refine ih (step s e) ?_ fun x m => n x (List.mem_cons_of_mem _ m)
+    have n' := fun x m => n x (List.mem_cons_of_mem e m)
     cases e with
-    | meet online => simp only [step, meet]; split <;> exact a
-    | answer rs => exact a
-    | land => exact a
-    | ask => simp [step, ask, a]
-    | log holds => exact absurd rfl (n _ List.mem_cons_self holds)
-    | heard holds => exact a
+    | meet online =>
+      refine ih (step s _) ?_ ?_ n' <;> simp only [step, meet] <;> split <;> simp [a, f]
+    | answer rs =>
+      refine ih (step s (.answer rs)) ?_ ?_ n' <;> simp [step, answer, recover, f, a]
+    | land => exact ih (step s .land) a f n'
+    | ask => exact ih (step s .ask) (by simp [step, ask, a]) (by simp [step, ask, a, f]) n'
+    | log holds => exact absurd rfl ((n _ List.mem_cons_self).2 holds)
+    | heard holds =>
+      refine ih (step s (.heard holds)) ?_ ?_ n' <;> simp [step, heard, recover, f, a]
+    | refuse => exact absurd rfl (n _ List.mem_cons_self).1
 
 theorem quiet (s : State) (es : List Event) (h : s.named ≠ .absent)
     (n : ∀ e ∈ es, ∀ holds, e ≠ .log holds) : (run s es).named ≠ .absent := by
@@ -306,48 +353,120 @@ theorem quiet (s : State) (es : List Event) (h : s.named ≠ .absent)
     refine ih (step s e) ?_ fun x m => n x (List.mem_cons_of_mem _ m)
     cases e with
     | meet online => simp only [step, meet]; split <;> exact h
-    | answer rs => exact h
+    | answer rs => simpa [step, answer] using h
     | land => exact h
     | ask => simp only [step, ask]; split <;> exact h
     | log holds => exact absurd rfl (n _ List.mem_cons_self holds)
     | heard holds => cases holds <;> cases m : s.named <;> simp_all [step, heard, settle]
+    | refuse => exact h
 
 /-- A read asked before the value was met never refuses it, whatever comes between the asking and
 the answer, the meeting included, and whatever it answers. -/
 theorem stale_waits (s : State) (es : List Event) (holds : Bool) (m : s.met = false)
-    (i : s.ask = .idle) (h : s.named ≠ .absent) (n : ∀ e ∈ es, ∀ holds, e ≠ .log holds) :
+    (i : s.ask = .idle) (f : s.refused = false) (h : s.named ≠ .absent)
+    (n : ∀ e ∈ es, e ≠ .refuse ∧ ∀ holds, e ≠ .log holds) :
     (run s (.ask :: es ++ [.log holds])).named ≠ .absent := by
-  have a : (step s .ask).ask = .early := by simp [step, ask, i, m]
-  have d : (step s .ask).named ≠ .absent := by simpa [step, ask, i] using h
-  have a' := early_stays _ es a n
-  have d' := quiet _ es d n
+  have a : (step s .ask).ask = .early := by simp [step, ask, i, m, f]
+  have d : (step s .ask).named ≠ .absent := by simpa [step, ask, i, f] using h
+  have g : (step s .ask).refused = false := by simp [step, ask, i, f]
+  have a' := early_stays _ es a g n
+  have d' := quiet _ es d fun e m => (n e m).2
   rw [List.cons_append, run_cons, run_append]
   generalize run (step s .ask) es = t at a' d'
   cases holds <;> cases k : t.named <;> simp_all [run, step, log, settle]
 
 /-- A read asked once the value was met ends its wait, whatever it answers. -/
-theorem read_ends (s : State) (holds : Bool) (m : s.met = true) (i : s.ask = .idle) :
+theorem read_ends (s : State) (holds : Bool) (m : s.met = true) (i : s.ask = .idle)
+    (f : s.refused = false) :
     (log (ask s) holds).named ≠ .unread := by
-  cases holds <;> cases h : s.named <;> simp [log, ask, settle, h, m, i]
+  cases holds <;> cases h : s.named <;> simp [log, ask, settle, h, m, i, f]
 
 /-- Met while an earlier read is in flight, a value waits for one read more and no longer: that
 read's answer asks the next. -/
 theorem queued_ends (s : State) (first second : Bool) (m : s.met = true) (a : s.ask = .early) :
     (log (log s first) second).named ≠ .unread := by
-  cases first <;> cases second <;> cases h : s.named <;> simp [log, settle, h, m, a]
+  cases first <;> cases second <;> cases h : s.named <;> cases f : s.refused <;>
+    simp [log, settle, recover, h, m, a, f]
+
+/-- A refused read ends the loading; the next answer of the audience, a record's or a log's, asks
+again for a value still waiting, and that read ends its wait whatever it answers. -/
+theorem refused_ends (s : State) (rs : List Rec) (holds : Bool) (m : s.met = true)
+    (h : s.named = .unread) :
+    outcome (refuse s) true = .unheld ∧
+      (log (answer (refuse s) rs) holds).named ≠ .unread ∧
+      (log (heard (refuse s) false) holds).named ≠ .unread := by
+  cases holds <;> simp [outcome, refuse, answer, heard, log, settle, recover, h, m]
+
+/-- A value waiting on the log has a read in flight, or the deployment refused the audience. -/
+def Asked (s : State) : Prop :=
+  s.met = true → s.named = .unread → s.refused = true ∨ s.ask ≠ .idle
+
+theorem meet_reading (s : State) : Asked (meet s true) := by
+  intro _ n
+  have u : s.named = .unread := by unfold meet at n; split at n <;> exact n
+  have o : outcome s true ≠ .opened := by
+    unfold outcome
+    cases s.refused <;> simp [u]
+  cases f : s.refused <;> cases a : s.ask <;> simp [meet, o, u, f, a]
+
+theorem step_reading (s : State) (e : Event) (n : e ≠ .meet false) (h : Asked s) :
+    Asked (step s e) := by
+  cases e with
+  | meet online =>
+    cases online
+    · exact absurd rfl n
+    · exact meet_reading s
+  | answer rs =>
+    cases f : s.refused <;> simp_all [Asked, step, answer, recover]
+  | land => exact h
+  | ask =>
+    cases a : s.ask <;> cases f : s.refused <;> cases m : s.met <;>
+      simp_all [Asked, step, ask]
+  | log holds =>
+    cases holds <;> cases a : s.ask <;> cases f : s.refused <;> cases m : s.met <;>
+      cases k : s.named <;> simp_all [Asked, step, log, settle, recover]
+  | heard holds =>
+    cases holds <;> cases f : s.refused <;> cases k : s.named <;>
+      simp_all [Asked, step, heard, settle, recover]
+  | refuse => intro _ _; exact .inl rfl
+
+/-- Once a value was met online, it loads for a generation the log lacks only while a read that ends
+its wait is in flight, whatever was answered or refused since. -/
+theorem loads_reading (s : State) (es : List Event) (n : ∀ e ∈ es, e ≠ .meet false) :
+    let t := run (meet s true) es
+    t.met = true → t.named = .unread → outcome t true = .awaited → t.ask ≠ .idle := by
+  have inv : ∀ (t : State), Asked t → Asked (run t es) := by
+    induction es with
+    | nil => exact fun _ h => h
+    | cons e t ih =>
+      exact fun s h => ih (fun x m => n x (List.mem_cons_of_mem _ m)) _
+        (step_reading s e (n e List.mem_cons_self) h)
+  intro t m u o
+  rcases inv _ (meet_reading s) m u with f | a
+  · have : t.refused = true := f
+    simp [outcome, u, this] at o
+  · exact a
+
+/-- The wait that nothing ended: a refusal that left its read as one in flight. Once the audience is
+answered again the value loads, and no event asks the read that would end it. -/
+example : ((([Event.heard false, .answer [], .land, .meet true, .ask] : List Event).flatMap fun a =>
+    [Event.heard false, .answer [], .land, .meet true, .ask].map fun b => [a, b]).all fun es =>
+      outcome (run { unnamed with met := true, ask := .after } es) true == .awaited) = true := by
+  decide
 
 theorem step_bare (s : State) (e : Event) (h : s.named = .bare) : (step s e).named = .bare := by
   cases e with
   | meet online =>
     simp only [step, meet]
     split <;> exact h
-  | answer rs => exact h
+  | answer rs => simpa [step, answer] using h
   | land => exact h
   | ask =>
     simp only [step, ask]
     split <;> exact h
   | log holds => simp [step, log, settle, h]
   | heard holds => simp [step, heard, settle, h]
+  | refuse => exact h
 
 /-- Bytes that are no envelope are forged for good: no answer or landing names them a generation. -/
 theorem forged_final (s : State) (online : Bool) (h : s.named = .bare) (es : List Event) :
@@ -368,7 +487,7 @@ theorem forged_step (s : State) (online : Bool) (e : Event) (h : outcome s onlin
   rw [forged_iff] at h ⊢
   cases e with
   | meet online => simp only [step, meet]; split <;> exact h
-  | answer rs => exact h
+  | answer rs => simpa [step, answer] using h
   | land => exact h
   | ask =>
     simp only [step, ask]
@@ -381,6 +500,7 @@ theorem forged_step (s : State) (online : Bool) (e : Event) (h : outcome s onlin
     simp only [Event.orders] at n
     subst n
     rcases h with h | h <;> simp [step, heard, settle, h]
+  | refuse => exact h
 
 /-- Forged stands under every event but the landing of a log that holds the generation. -/
 theorem forged_stands (s : State) (online : Bool) (h : outcome s online = .forged)
@@ -464,7 +584,7 @@ theorem retried_bounded (online : Bool) (w : Watch) (es : List Event) :
 its arrival and the log's landing open the value, whatever was held before. -/
 theorem admitting_opens (s : State) (online : Bool) (r : Rec) (o : opener r = true)
     (f : s.named = .held) : outcome (land (answer s [r])) online = .opened :=
-  opened_of _ _ r (by simp [land, answer]) o rfl f
+  opened_of _ _ r (by simp [land, answer]) o (by simp [land]) (by simpa [land, answer] using f)
 
 /-- A record its handle names that the covered log admits, whose signature holds and whose key
 does not open the value, a colliding writer's, waits for the record that could still open it,
@@ -485,11 +605,12 @@ theorem answered_pending (s : State) (h : ∀ r ∈ s.held, r.decodes = false) (
     rw [List.any_eq_false]; intro r m; simp [opener, h r m]
   have hno : outcome s true ≠ .opened := by
     unfold outcome
-    rw [ho, hd]
-    cases s.named <;> cases s.covered <;> cases s.exhausted <;> simp
-  have hmeet : meet s true = { s with waiting := true, met := true } := by simp [meet, hno]
+    rw [ho, hd, f]
+    cases s.covered <;> cases s.exhausted <;> simp
+  have hmeet : meet s true = { s with waiting := true, met := true } := by
+    simp [meet, hno, f]
   rw [hmeet]
-  simp [answer, outcome, ho, hd, f]
+  cases g : s.refused <;> simp [answer, outcome, recover, ho, hd, f]
 
 def bools : List Bool := [false, true]
 
@@ -505,8 +626,6 @@ def orders3 (online : Bool) (r : Rec) : List (List Event) :=
   let l := Event.land
   [[m, a, l], [m, l, a], [a, m, l], [a, l, m], [l, m, a], [l, a, m]]
 
-def start : State := ⟨[], false, false, false, .held, false, .idle⟩
-
 /-- The outcome after each prefix of `es`, the value read at each. -/
 def trace (online : Bool) (es : List Event) : List Outcome :=
   (List.range (es.length + 1)).map fun k => outcome (run start (es.take k)) online
@@ -521,8 +640,6 @@ def agrees (online : Bool) (r : Rec) : Bool :=
 
 theorem orders : (bools.all fun online => records.all (agrees online)) = true := by
   decide
-
-def unnamed : State := { start with named := .unread }
 
 def inserts (x : Event) : List Event → List (List Event)
   | [] => [[x]]
@@ -578,21 +695,23 @@ theorem races : (bools.all fun online => (records.filter Rec.decodes).all (raced
 /-- Every run of at most `n` events that carry neither the generation nor a record. -/
 def words : Nat → List (List Event)
   | 0 => [[]]
-  | n + 1 => [] :: [Event.meet true, .ask, .log false, .heard false].flatMap fun e =>
+  | n + 1 => [] :: [Event.meet true, .ask, .log false, .heard false, .refuse].flatMap fun e =>
       (words n).map (e :: ·)
 
-/-- Read from the events alone: a read asked, or asked next by an answer, past the meeting, and
-answered past that. -/
+/-- Read from the events alone: an answer past the meeting, and past it another where a read asked
+before the meeting was still in flight at it, none refused. -/
 def follows (es : List Event) : Bool :=
-  [Event.meet true, .ask, .log false].isSublist es ||
-    [Event.meet true, .log false, .log false].isSublist es
+  let before := es.takeWhile (· != .meet true)
+  let early := !es.contains .refuse && (before.reverse.takeWhile (· != .log false)).contains .ask
+  (if early then [Event.meet true, .log false, .log false] else [.meet true, .log false]).isSublist es
 
 /-- In every such run the value is forged only where a read asked after it was met has answered, and
-a value met is forged once a read is asked and two have answered. -/
+a value met is forged once the audience is answered and two reads after. -/
 theorem forged_follows : ((words 5).all fun es =>
     (outcome (run unnamed es) true != .forged || follows es) &&
       (!es.contains (.meet true) ||
-        outcome (run unnamed (es ++ [.ask, .log false, .log false])) true == .forged)) = true := by
+        outcome (run unnamed (es ++ [.heard false, .log false, .log false])) true == .forged))
+      = true := by
   decide +kernel
 
 /-- The run that went red live: the value met online, the deployment's read answering without the
@@ -627,10 +746,10 @@ refuses, wait as a value no record names does: a record that opens it could stil
 the log covers the generation, a decoded record's signer is a wait on the log. An envelope naming
 a generation a read asked after it lacks is forged. -/
 example :
-    outcome ⟨[⟨true, true, true, false⟩], true, true, true, .held, true, .idle⟩ true = .unheld ∧
-    outcome ⟨[⟨true, false, true, true⟩], true, false, true, .held, true, .idle⟩ true = .awaited ∧
-    outcome ⟨[⟨true, false, true, true⟩], true, false, false, .held, true, .idle⟩ true = .awaited ∧
-    outcome ⟨[], true, false, true, .absent, true, .idle⟩ true = .forged := by
+    outcome ⟨[⟨true, true, true, false⟩], true, true, true, .held, true, .idle, false⟩ true = .unheld ∧
+    outcome ⟨[⟨true, false, true, true⟩], true, false, true, .held, true, .idle, false⟩ true = .awaited ∧
+    outcome ⟨[⟨true, false, true, true⟩], true, false, false, .held, true, .idle, false⟩ true = .awaited ∧
+    outcome ⟨[], true, false, true, .absent, true, .idle, false⟩ true = .forged := by
   decide
 
 end Embedded.Sender

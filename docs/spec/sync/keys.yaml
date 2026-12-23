@@ -191,9 +191,12 @@ Sender:
     That read asks the log's entries past the head the device holds, one in flight a log whatever
     generations its values name, only online and while a value waits on it: a value met while one is
     in flight waits for the next, which its answer asks, so a value waits on two answers at most and a
-    member naming many generations costs a reader one read at a time (`stale_waits`, `queued_ends`). That
-    forgery ends with the landing of a log that holds the generation, by the deployment or a link, and
-    with nothing else: the landing runs each watch that answered it again, once, so a device that read
+    member naming many generations costs a reader one read at a time (`stale_waits`, `queued_ends`). Any
+    refused read of the audience ends the one in flight and leaves its values Unkeyed until the
+    deployment next answers the audience, when each asks again (`refused_ends`), so none loads with no
+    such read in flight (`loads_reading`). A value
+    so forged stays so until the landing of a log that holds the generation, by the deployment or a
+    link, and no other event ends it: the landing runs each watch that answered it again, once, so a device that read
     before the `Key` and one that read after end alike, though an honest device seals under no
     generation not yet ordered (`forged_stands`, `watched_current`,
     `retried_bounded`, `races`). A record whose signer the held logs do not yet cover is a wait on
