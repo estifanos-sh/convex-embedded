@@ -396,14 +396,21 @@ impl<'a, 'e> Session<'a, 'e> {
         )
     }
 
-    /// docs/spec/runtime/dispatch.yaml, Reached
+    /// docs/spec/runtime/dispatch.yaml, Reached; docs/spec/runtime/limits/documents.yaml, Measured
     pub(crate) fn measure(&mut self, def: &TableDef, document: &Object) -> Result<usize, Fault> {
         let hosted = self.hosted(def)?;
         let id_length = document
             .get("_id")
             .and_then(Value::as_str)
             .map_or(hosted, str::len);
-        Ok((document.size() + hosted).saturating_sub(id_length))
+        let excess = self
+            .env
+            .store
+            .id()
+            .hosted()
+            .excess(&def.name, document)
+            .map_err(authored)?;
+        Ok((document.size() + hosted).saturating_sub(id_length + excess))
     }
 
     /// docs/spec/queries/watches.yaml, Fields

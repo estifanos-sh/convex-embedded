@@ -173,6 +173,22 @@ impl Walk {
         Self::named(&[self], fields, out);
     }
 
+    fn stored<'w>(
+        &'w self,
+        fields: value::Fields<'_>,
+        out: &mut Vec<(usize, &'w str)>,
+    ) -> Result<(), value::Refusal> {
+        let mut inner = Vec::new();
+        for (name, bytes) in fields {
+            inner.clear();
+            self.inside(Some(name), &mut inner);
+            if !inner.is_empty() {
+                Self::found(&inner, &Value::decode(bytes)?, out);
+            }
+        }
+        Ok(())
+    }
+
     fn named<'w>(walks: &[&'w Self], object: &value::Object, out: &mut Vec<(usize, &'w str)>) {
         let mut inner = Vec::new();
         for (name, field) in object.iter() {
@@ -284,6 +300,64 @@ impl Walk {
             _ => {}
         }
         Ok(changed)
+    }
+}
+
+/// docs/spec/runtime/limits/documents.yaml, Measured
+pub(crate) struct Measure<'w> {
+    walk: Option<&'w Walk>,
+    lengths: std::collections::BTreeMap<&'w str, usize>,
+}
+
+impl<'w> Measure<'w> {
+    pub(crate) const fn new(walk: Option<&'w Walk>) -> Self {
+        Self {
+            walk,
+            lengths: std::collections::BTreeMap::new(),
+        }
+    }
+
+    pub(crate) fn object(&self, fields: &value::Object) -> Vec<(usize, &'w str)> {
+        let mut ids = Vec::new();
+        if let Some(walk) = self.walk {
+            walk.ids(fields, &mut ids);
+        }
+        ids
+    }
+
+    pub(crate) fn stored(
+        &self,
+        fields: value::Fields<'_>,
+    ) -> Result<Vec<(usize, &'w str)>, value::Refusal> {
+        let mut ids = Vec::new();
+        if let Some(walk) = self.walk {
+            walk.stored(fields, &mut ids)?;
+        }
+        Ok(ids)
+    }
+
+    pub(crate) fn unknown(&self, ids: &[(usize, &'w str)]) -> Vec<&'w str> {
+        let mut unknown: Vec<&'w str> = ids
+            .iter()
+            .map(|&(_, table)| table)
+            .filter(|table| !self.lengths.contains_key(table))
+            .collect();
+        unknown.sort_unstable();
+        unknown.dedup();
+        unknown
+    }
+
+    pub(crate) fn learn(&mut self, table: &'w str, length: usize) {
+        self.lengths.entry(table).or_insert(length);
+    }
+
+    pub(crate) fn excess(&self, ids: &[(usize, &str)]) -> usize {
+        ids.iter()
+            .map(|&(length, table)| {
+                let hosted = self.lengths.get(table).copied().unwrap_or(length);
+                length.saturating_sub(hosted)
+            })
+            .sum()
     }
 }
 

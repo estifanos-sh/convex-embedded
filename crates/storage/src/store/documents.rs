@@ -540,14 +540,19 @@ impl Txn<'_> {
     ) -> Result<Option<(Vec<u8>, usize)>, StorageError> {
         let runtime = self.store().runtime(table)?;
         let data = &runtime.layout.data;
+        let mut measure = super::walk::Measure::new(runtime.walk.as_deref());
         let mut row = None;
         self.documents(&runtime, |documents| {
             documents.visit(&mut std::iter::once(id), &mut |id, creation_time, bytes| {
-                row = Some(data.object(id, creation_time, bytes, &[])?);
+                let (object, size) = data.object(id, creation_time, bytes, &[])?;
+                row = Some((object, size, data.references(bytes, &measure)?));
                 Ok(())
             })
         })?;
-        Ok(row)
+        let Some((object, size, ids)) = row else {
+            return Ok(None);
+        };
+        Ok(Some((object, size - self.weigh(&mut measure, &ids)?)))
     }
 
     /// docs/spec/fields/disclosure.yaml, Manifest

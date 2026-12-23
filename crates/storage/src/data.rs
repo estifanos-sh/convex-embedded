@@ -422,6 +422,17 @@ impl Data {
         self.shape.decode(bytes).map_err(unread)
     }
 
+    /// docs/spec/runtime/limits/documents.yaml, Measured
+    pub(crate) fn references<'w>(
+        &self,
+        bytes: &[u8],
+        measure: &crate::store::walk::Measure<'w>,
+    ) -> Result<Vec<(usize, &'w str)>, StorageError> {
+        measure
+            .stored(self.shape.fields(bytes).map_err(unread)?)
+            .map_err(unread)
+    }
+
     pub(crate) fn pick(
         &self,
         bytes: &[u8],

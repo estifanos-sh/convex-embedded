@@ -198,10 +198,17 @@ struct Walk<'p> {
     after: Option<Vec<ColValue>>,
     after_at: Option<usize>,
     last: Option<Place>,
+    measure: super::walk::Measure<'p>,
+    /// docs/spec/runtime/limits/documents.yaml, Measured
+    unknown: Vec<&'p str>,
 }
 
 impl<'p> Walk<'p> {
-    fn new(plan: &'p Plan, staging: Option<Buffered<'p>>) -> Self {
+    fn new(
+        plan: &'p Plan,
+        staging: Option<Buffered<'p>>,
+        measure: super::walk::Measure<'p>,
+    ) -> Self {
         Self {
             plan,
             staging,
@@ -219,6 +226,8 @@ impl<'p> Walk<'p> {
             after: plan.after.clone(),
             after_at: None,
             last: None,
+            measure,
+            unknown: Vec::new(),
         }
     }
 
@@ -316,13 +325,21 @@ impl<'p> Walk<'p> {
         let Some((id, creation_time, fields)) = run.staged(index) else {
             return Ok(Next::Go);
         };
+        let ids = self.measure.object(fields);
+        self.unknown = self.measure.unknown(&ids);
+        if !self.unknown.is_empty() {
+            if let Some(staging) = &mut self.staging {
+                staging.next = Some((key, index));
+            }
+            return Ok(Next::Stop);
+        }
         let read = self.answer.read;
         self.at = Place::Staged(self.staged.len());
         let next = self.visit(
             Some(key),
             id,
             creation_time,
-            fields.size(),
+            fields.size() - self.measure.excess(&ids),
             Some(fields),
             |walk| walk.rows.staged(id, creation_time, fields),
         )?;
@@ -389,7 +406,8 @@ impl Txn<'_> {
             },
             None => None,
         };
-        let mut walk = Walk::new(plan, staging);
+        let measure = super::walk::Measure::new(runtime.walk.as_deref());
+        let mut walk = Walk::new(plan, staging, measure);
         let mut chunk = plan.take.clamp(1, DEFAULT_READ_PAGE);
         let mut kept: Vec<Found> = Vec::new();
         loop {
@@ -401,12 +419,17 @@ impl Txn<'_> {
                 walk.after = Some(found.columns(&found.hits[at])?);
             }
             kept.push(found);
+            if self.learned(&mut walk)? {
+                continue;
+            }
             if done {
                 break;
             }
             if !more {
                 while walk.ahead().is_some() {
-                    if let Next::Stop = walk.staged()? {
+                    if let Next::Stop = walk.staged()?
+                        && !self.learned(&mut walk)?
+                    {
                         break;
                     }
                 }
@@ -419,6 +442,15 @@ impl Txn<'_> {
             };
         }
         Self::plan_answer(walk, &kept)
+    }
+
+    /// docs/spec/runtime/limits/documents.yaml, Measured
+    fn learned(&self, walk: &mut Walk<'_>) -> Result<bool, StorageError> {
+        let unknown = std::mem::take(&mut walk.unknown);
+        for table in &unknown {
+            walk.measure.learn(table, self.hosted_length(table)?);
+        }
+        Ok(!unknown.is_empty())
     }
 
     fn plan_chunk(
@@ -452,8 +484,9 @@ impl Txn<'_> {
                     Some((fields, size)) => Body::Picked(fields, *size),
                     None => Body::Stored,
                 };
-                done = Self::plan_row(reading, walk, found, (place, index), stored, body)?;
-                Ok(!done)
+                let stop = Self::plan_row(reading, walk, found, (place, index), stored, body)?;
+                done = stop && walk.unknown.is_empty();
+                Ok(!stop)
             },
         )?;
         Ok((found, done))
@@ -485,6 +518,12 @@ impl Txn<'_> {
             walk.after_at = Some(index);
             return Ok(false);
         }
+        let ids = data.references(stored, &walk.measure)?;
+        walk.unknown = walk.measure.unknown(&ids);
+        if !walk.unknown.is_empty() {
+            walk.probe = probe;
+            return Ok(true);
+        }
         let mark = walk.rows.mark();
         let (size, copied, fields) = match body {
             Body::Picked(fields, size) => (size, false, Some(fields)),
@@ -494,6 +533,7 @@ impl Txn<'_> {
                 None,
             ),
         };
+        let size = size - walk.measure.excess(&ids);
         let read = walk.answer.read;
         let mut written = Ok(());
         let mut handed = false;

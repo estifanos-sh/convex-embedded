@@ -855,17 +855,22 @@ impl Txn<'_> {
     }
 
     /// docs/spec/runtime/limits/documents.yaml, Measured
-    fn measured(&self, target: &Target<'_>, fields: &Object) -> Result<usize, StorageError> {
-        let mut size = DocumentSize::fields(fields, target.hosted);
-        let Some(walk) = &target.runtime.walk else {
-            return Ok(size);
-        };
-        let mut ids = Vec::new();
-        walk.ids(fields, &mut ids);
-        for (length, table) in ids {
-            size = size + self.hosted_length(table)? - length;
+    pub(super) fn weigh<'w>(
+        &self,
+        measure: &mut super::walk::Measure<'w>,
+        ids: &[(usize, &'w str)],
+    ) -> Result<usize, StorageError> {
+        for table in measure.unknown(ids) {
+            measure.learn(table, self.hosted_length(table)?);
         }
-        Ok(size)
+        Ok(measure.excess(ids))
+    }
+
+    /// docs/spec/runtime/limits/documents.yaml, Measured
+    fn measured(&self, target: &Target<'_>, fields: &Object) -> Result<usize, StorageError> {
+        let mut measure = super::walk::Measure::new(target.runtime.walk.as_deref());
+        let ids = measure.object(fields);
+        Ok(DocumentSize::fields(fields, target.hosted) - self.weigh(&mut measure, &ids)?)
     }
 
     fn run_hosted(
@@ -899,21 +904,26 @@ impl Txn<'_> {
         let run = run.as_mut().ok_or_else(no_run)?;
         let hosted = self.run_hosted(run, &runtime.def)?;
         let data = &runtime.layout.data;
+        let mut measure = super::walk::Measure::new(runtime.walk.as_deref());
         let (row, size) = if let Some(touched) = run.touched(table, id) {
             let Change::Written(write) = &touched.change else {
                 return Ok(None);
             };
-            Data::object_in(
+            let (row, size) = Data::object_in(
                 id,
                 write.creation_time,
                 &encode_without(&write.data, &[]),
                 &[],
-            )?
+            )?;
+            let ids = measure.object(&write.data);
+            (row, size - self.weigh(&mut measure, &ids)?)
         } else {
             let Some(doc) = self.documents(&runtime, |documents| documents.read(id))? else {
                 return Ok(None);
             };
-            data.object(id, doc.creation_time(), doc.data(), &[])?
+            let (row, size) = data.object(id, doc.creation_time(), doc.data(), &[])?;
+            let ids = data.references(doc.data(), &measure)?;
+            (row, size - self.weigh(&mut measure, &ids)?)
         };
         Ok(Some(RunRow {
             row,
@@ -1074,7 +1084,7 @@ impl Txn<'_> {
         else {
             return Err(refused(format!("Update on nonexistent document ID {id}")));
         };
-        let read = DocumentSize::fields(&current, target.hosted);
+        let read = self.measured(target, &current)?;
         timed(id, creation_time, &mut partial, Some((&current, unset)))?;
         let names: Vec<String> = partial
             .keys()
@@ -1180,7 +1190,7 @@ impl Txn<'_> {
         let Some((current, creation_time, _)) = self.run_current(run, target.runtime, id)? else {
             return Err(refused(format!("Replace on nonexistent document ID {id}")));
         };
-        let read = DocumentSize::fields(&current, target.hosted);
+        let read = self.measured(target, &current)?;
         timed(id, creation_time, &mut replaced, None)?;
         let mut cleared = Vec::new();
         present(target.runtime, &replaced, |_| true)?;
@@ -1249,7 +1259,7 @@ impl Txn<'_> {
         let Some((current, creation_time, _)) = self.run_current(run, target.runtime, id)? else {
             return Err(refused(format!("Delete on nonexistent document ID {id}")));
         };
-        let read = DocumentSize::fields(&current, target.hosted);
+        let read = self.measured(target, &current)?;
         let answer = RunWritten {
             read,
             written: 0,
