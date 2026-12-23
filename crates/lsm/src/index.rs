@@ -48,6 +48,12 @@ impl Keys {
         });
     }
 
+    /// docs/spec/storage/lsm.yaml, Built
+    fn hold(&mut self, bytes: usize) {
+        self.places.hold(bytes);
+        Pages::first(&mut self.pages, bytes.min(KEY_PAGE));
+    }
+
     pub(crate) fn get(&self, number: usize) -> &[u8] {
         let place = &self.places[number];
         let start = place.start as usize;
@@ -89,6 +95,12 @@ impl<P> Default for Closed<P> {
 }
 
 impl<P> Closed<P> {
+    /// docs/spec/storage/lsm.yaml, Built
+    pub(crate) fn hold(&mut self, bytes: usize) {
+        self.places.hold(bytes);
+        self.firsts.hold(bytes);
+    }
+
     pub(crate) fn push(&mut self, first: &[u8], place: P) {
         self.firsts.push(first);
         self.bytes += first.len();

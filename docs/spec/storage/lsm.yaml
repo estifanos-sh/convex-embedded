@@ -271,11 +271,11 @@ Built:
   rule: >-
     A builder writes a segment one sorted, unique entry at a time across many calls, holding the
     open block, the open partition's block ends and key hashes, and its partitions' first keys and
-    places in lists of fixed pages that never move, so a list grows by a bounded amount in any one
-    step. It writes closed blocks 256 KiB at a time (an OPFS write costs about 4 µs a call, so 16
+    places in lists of pages, so a list grows by a bounded amount in any one step: only a list's
+    first page grows, doubling up to a whole page, and a whole page never moves. It writes closed blocks 256 KiB at a time (an OPFS write costs about 4 µs a call, so 16
     KiB writes move 3.5 GB/s in Chromium where 256 KiB move 12) and syncs every 8 MiB of entries,
-    so the sync that finishes a large segment covers only its tail. Its write, open block and packed
-    block each start with room for no more than the entries it folds hold, a write growing, once
+    so the sync that finishes a large segment covers only its tail. Its write, open block, packed
+    block and each list's first page start with room for no more than the entries it folds hold, a write growing, once
     what it appends outgrows that room, to the whole write or that append, whichever is larger, so
     a fold allocates what it folds; the write, the page lists and the packer's table are kept from
     one builder to the next. Its seal writes the open block,

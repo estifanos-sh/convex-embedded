@@ -136,13 +136,15 @@ impl Builder {
         file.truncate(0)?;
         let Scratch {
             mut out,
-            blocks,
-            parts,
+            mut blocks,
+            mut parts,
             packer,
         } = scratch;
         out.clear();
         let writes = usize::try_from(writes).unwrap_or(usize::MAX);
         Self::hold(&mut out, writes.min(WRITE) + BLOCK + HEADER + TAG);
+        blocks.hold(writes);
+        parts.hold(writes);
         Ok(Self {
             id,
             file,

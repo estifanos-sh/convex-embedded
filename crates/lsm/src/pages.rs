@@ -22,9 +22,28 @@ impl<T> Pages<T> {
     /// docs/spec/storage/lsm.yaml, Built
     const PER: usize = PAGE_BYTES / std::mem::size_of::<T>();
 
+    /// docs/spec/storage/lsm.yaml, Built
+    pub(crate) fn hold(&mut self, bytes: usize) {
+        let room = (bytes.min(PAGE_BYTES) / std::mem::size_of::<T>()).max(1);
+        Self::first(&mut self.pages, room);
+    }
+
+    /// docs/spec/storage/lsm.yaml, Built
+    pub(crate) fn first(pages: &mut Vec<Vec<T>>, room: usize) {
+        match pages.first_mut() {
+            Some(page) => page.reserve_exact(room.saturating_sub(page.len())),
+            None => pages.push(Vec::with_capacity(room)),
+        }
+    }
+
     pub(crate) fn push(&mut self, item: T) {
         match self.pages.last_mut() {
-            Some(page) if page.len() < page.capacity() => page.push(item),
+            Some(page) if page.len() < Self::PER => {
+                if page.len() == page.capacity() {
+                    page.reserve_exact(page.len().clamp(1, Self::PER - page.len()));
+                }
+                page.push(item);
+            }
             _ => {
                 let mut page = Vec::with_capacity(Self::PER);
                 page.push(item);
