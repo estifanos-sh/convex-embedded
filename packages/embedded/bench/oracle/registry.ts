@@ -193,7 +193,7 @@ class Unrun extends ApplicationError {}
 
 /** A function by its handler, and its kind but where another component's stands in for it. */
 interface Registered {
-  readonly kind?: "Query" | "Mutation";
+  readonly kind?: "Query" | "Mutation" | "Action";
   readonly run: Handler;
 }
 
@@ -385,7 +385,7 @@ export class Registry {
    * validator refuses are refused before its handler runs, as Convex refuses them. */
   add(name: string, registration: unknown): void {
     const held: unknown = Reflect.get(Object(registration), "_handler");
-    const kind = (["Query", "Mutation"] as const).find(
+    const kind = (["Query", "Mutation", "Action"] as const).find(
       (each) => Reflect.get(Object(registration), `is${each}`) === true,
     );
     if (typeof held !== "function" || kind === undefined) return;
@@ -827,6 +827,19 @@ export class Registry {
       async (ctx) => crossed(await run(this.ctx(ctx, name, false), crossed(args))),
       subscribed,
     );
+  }
+
+  /** The action `name` run as Convex runs one, outside any transaction: each query or mutation it
+   * runs is a root call of its own. */
+  async action(name: string, args: unknown): Promise<unknown> {
+    const { run } = this.#handler(Registry.reference(name), "Action");
+    const ctx = {
+      runQuery: async (reference: unknown, given: unknown) =>
+        await this.query(named(reference), given ?? {}),
+      runMutation: async (reference: unknown, given: unknown) =>
+        await this.mutation(named(reference), given ?? {}),
+    };
+    return crossed(await run(ctx, crossed(args)));
   }
 
   static reference(this: void, name: string): object {

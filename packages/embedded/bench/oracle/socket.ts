@@ -1,12 +1,12 @@
 /**
  * `socket.mjs`: the bench application's deployment behind one sync socket, in process, for a
  * device core a Rust gate drives (`bench-core scale`). Its functions are the bench
- * application's own (`bench/linear/convex`: the `reads`, `borns`, `ceilings`, `mistakes`, `notes`, `history`, `joined`, `kinds`, `nests`,
+ * application's own (`bench/linear/convex`: the `actions`, `reads`, `borns`, `ceilings`, `mistakes`, `notes`, `history`, `joined`, `kinds`, `nests`,
  * `papers`, `parts`, `settled`, `spreads`, `structured`, `titles`, `vaults` and `watch` modules and `settledJobs`, the job `settled:approve` schedules, their transports and run, the settle module, `embedded:push`,
  * `embedded:pull` and `_embedded/keyrings`), each run by its registered handler over a
  * {@link Versions} store by the {@link Registry}, so every answer the device reads is the one the
  * deployment's code makes, not a stand-in. The socket answers as Convex's sync worker does: a
- * query set's change with a transition holding each added query's value, a mutation with its
+ * query set's change with a transition holding each added query's value, an action with its response alone, a mutation with its
  * response at its commit's timestamp and a transition to that commit, then each job it scheduled
  * run in a mutation of its own and a transition to its commit, each holding every subscribed query
  * whose value it moved. A session's `Authenticate` sets the identity every function it calls
@@ -100,6 +100,7 @@ import { Installation } from "../../src/server/installation";
 import { EntropyStream } from "../../src/lib/entropy";
 import { EmbeddedInvariantError } from "../../src/lib/error";
 import { record } from "../../src/lib/record";
+import * as actions from "../linear/convex/actions";
 import * as attachments from "../linear/convex/attachments";
 import * as borns from "../linear/convex/borns";
 import * as ceilings from "../linear/convex/ceilings";
@@ -296,6 +297,7 @@ const APPLICATIONS: Readonly<Record<string, Application>> = {
     ],
     others: [
       ["_embedded/transport/_settle", settled],
+      ["actions", actions],
       ["raw", raw],
       ["mistakesPlain", mistakesPlain],
       ["settledJobs", settledJobs],
@@ -814,6 +816,29 @@ class Socket {
   /** `frame`'s mutation, and each job it scheduled, answered to the session that sent it: the
    * core's session is handed each commit's transition, another client's session its response
    * alone. */
+  /** An action the core's session asked, answered as Convex's sync worker answers one: its
+   * response alone, no transition, since an action commits nothing of its own. */
+  async #action(frame: Record<string, unknown>): Promise<string[]> {
+    const requestId = counted(frame, "requestId");
+    const args: unknown = frame.args;
+    let response: Record<string, JSONValue>;
+    try {
+      const value = await this.#registry.action(
+        String(frame.udfPath),
+        jsonToConvex(Array.isArray(args) ? (args[0] ?? {}) : {}),
+      );
+      response = { success: true, result: convexToJson(Registry.value(value)) };
+    } catch (error) {
+      const data: unknown = Reflect.get(Object(error), "data");
+      response = {
+        success: false,
+        result: error instanceof Error ? error.message : String(error),
+        ...(data === undefined ? {} : { errorData: convexToJson(Registry.value(data)) }),
+      };
+    }
+    return [JSON.stringify({ type: "ActionResponse", requestId, ...response, logLines: [] })];
+  }
+
   async #mutation(frame: Record<string, unknown>, own: boolean): Promise<string[]> {
     const requestId = counted(frame, "requestId");
     const args: unknown = frame.args;
@@ -1292,6 +1317,8 @@ class Socket {
         return await this.#modified(record);
       case "Mutation":
         return await this.#mutation(record, true);
+      case "Action":
+        return await this.#action(record);
       case "Authenticate":
         return await this.#authenticated(record);
       default:

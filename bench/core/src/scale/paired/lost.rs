@@ -29,11 +29,16 @@
 //!   admitted, then a call the deployment decides that reads its row, forwarded offline, the store
 //!   emptied twice before either was sent: the call replays before the forward, which the
 //!   deployment refuses over the call's row (docs/spec/storage/outbox.md, Reconcile).
+//! - `core lost action`: a deployment action (`actions:echo`) the deployment runs and whose
+//!   socket dies before the device hears its answer: the device dials again and answers its caller
+//!   `Connection lost while action was in flight`, never sending it again, as Convex's client
+//!   does (`convex/src/browser/sync/request_manager.ts`, `restart`); one asked offline is refused
+//!   `EMBEDDED_OFFLINE` and never sent once the device is back (docs/spec/sync/hosted.yaml, Action).
 
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-use binding::{CallKind, CallRequest, CoreInput, Stand};
+use binding::{CallKind, CallRequest, CoreAnswer, CoreInput, Stand};
 use value::Value;
 
 use super::{Cut, Dies, Severs, World, object, request};
@@ -372,6 +377,87 @@ fn reordered(pack: &str, program: &str, dir: &Path) -> Result<Counted, String> {
     ])
 }
 
+/// Device 0 asks the action `name` with `args`: its call.
+fn act(world: &mut World, name: &str, args: &Value) -> Result<u32, String> {
+    let peer = world.peers.first_mut().ok_or("no device")?;
+    let call = peer.driven.next_call();
+    let stand = Stand::Provider {
+        provider: peer.provider,
+    };
+    peer.driven.drive(vec![CoreInput::Call {
+        call,
+        request: CallRequest {
+            stand,
+            ..request(CallKind::Action, name, args)
+        },
+    }])?;
+    world.socket.seat(peer.session);
+    Ok(call)
+}
+
+/// Whether device 0 answered `call` failed with `code` or a message holding `words`.
+fn refused(world: &mut World, call: u32, code: Option<&str>, words: &str) -> Result<bool, String> {
+    let peer = world.peers.first_mut().ok_or("no device")?;
+    Ok(match peer.driven.settled(call) {
+        Some(CoreAnswer::Failed { failure } | CoreAnswer::Threw { failure }) => {
+            failure.code.as_deref() == code && failure.message.contains(words)
+        }
+        _ => false,
+    })
+}
+
+/// `core lost action`
+fn action(pack: &str, program: &str, dir: &Path) -> Result<Counted, String> {
+    let mut world = World::open(program)?;
+    world.alice(pack, dir)?;
+    let args = object(&[("text", Value::String(RUN.to_owned()))]);
+    let call = act(&mut world, "actions:echo", &args)?;
+    let peer = world.peers.first_mut().ok_or("no device")?;
+    if !world.socket.severed(&mut peer.driven, Severs::Action)? {
+        return Err("actions:echo was never sent".to_owned());
+    }
+    let socket = peer.socket.take().ok_or("no socket")?;
+    peer.driven.drive(vec![CoreInput::Closed {
+        socket,
+        reason: "lost".to_owned(),
+        code: None,
+    }])?;
+    world.settle()?;
+    let lost = refused(
+        &mut world,
+        call,
+        None,
+        "Connection lost while action was in flight",
+    )?;
+    world.network(0, false)?;
+    let offline = act(&mut world, "actions:echo", &args)?;
+    world.settle()?;
+    let unsent = refused(&mut world, offline, Some("EMBEDDED_OFFLINE"), "")?;
+    world.network(0, true)?;
+    let runs = world.socket.sent.get("Action").copied().unwrap_or(0);
+    world.socket.close();
+    Ok(vec![
+        (
+            "runs the deployment made of the actions asked",
+            "runs",
+            runs,
+            1,
+        ),
+        (
+            "actions whose socket died answered lost in flight",
+            "answers",
+            u64::from(lost),
+            1,
+        ),
+        (
+            "actions asked offline refused EMBEDDED_OFFLINE",
+            "answers",
+            u64::from(unsent),
+            1,
+        ),
+    ])
+}
+
 pub(in super::super) fn run(args: &[String]) -> ExitCode {
     let (Some(pack), Some(program)) = (args.first(), args.get(1)) else {
         eprintln!("usage: bench-core scale lost <pack> <socket> [dir]");
@@ -381,13 +467,14 @@ pub(in super::super) fn run(args: &[String]) -> ExitCode {
         || std::env::temp_dir().join("device-harness").join("lost"),
         PathBuf::from,
     );
-    let cases: [Case; 6] = [
+    let cases: [Case; 7] = [
         ("core lost answer", answer),
         ("core lost forward", forward),
         ("core lost relaunched", relaunched),
         ("core lost renamed", renamed),
         ("core lost reforwarded", reforwarded),
         ("core lost reordered", reordered),
+        ("core lost action", action),
     ];
     let mut pass = true;
     for (item, case) in cases {

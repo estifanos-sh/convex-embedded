@@ -543,8 +543,8 @@ impl Socket {
         self.exchange(r#"{"elapse":true}"#).map(drop)
     }
 
-    /// Answers as [`Self::answer`] does until the core sends a push `severs` names, which the
-    /// deployment runs; the core hears nothing from it on. Whether such a push was sent.
+    /// Answers as [`Self::answer`] does until the core sends a frame `severs` names, which the
+    /// deployment runs; the core hears nothing from it on. Whether such a frame was sent.
     pub(super) fn severed(&mut self, driven: &mut Driven, severs: Severs) -> Result<bool, String> {
         self.cut = Cut::Armed {
             severs,
@@ -561,10 +561,16 @@ impl Socket {
         matches!(effect, CoreEffect::Send { socket, message }
         if *socket == self.current
             && serde_json::from_str::<serde_json::Value>(message).is_ok_and(|frame| {
-                pushed_kind(&frame) == Some("forward")
-                    || (severs == Severs::Carried
-                        && pushed_kind(&frame).is_some()
-                        && frame["args"][0]["request"].get("record").is_some())
+                let forward = pushed_kind(&frame) == Some("forward");
+                match severs {
+                    Severs::Forward => forward,
+                    Severs::Carried => {
+                        forward
+                            || (pushed_kind(&frame).is_some()
+                                && frame["args"][0]["request"].get("record").is_some())
+                    }
+                    Severs::Action => frame["type"] == "Action",
+                }
             }))
     }
 
@@ -895,16 +901,18 @@ fn doubled(value: &mut serde_json::Value) -> bool {
     }
 }
 
-/// The request kind of an `embedded:push` frame, none for any other frame.
-/// The pushes [`Socket::severed`] cuts the socket after.
+/// The frames [`Socket::severed`] cuts the socket after.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Severs {
-    /// The first carrying a record or a forward.
+    /// The first push carrying a record or a forward.
     Carried,
-    /// The first carrying a forward.
+    /// The first push carrying a forward.
     Forward,
+    /// The first action.
+    Action,
 }
 
+/// The request kind of an `embedded:push` frame, none for any other frame.
 fn pushed_kind(frame: &serde_json::Value) -> Option<&str> {
     if frame["type"] != "Mutation" {
         return None;
