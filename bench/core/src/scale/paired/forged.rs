@@ -667,7 +667,8 @@ fn memo_text(world: &mut World) -> Result<String, String> {
 /// naming the pair's lineage, which the device files no row by: answered otherwise than
 /// [`UNAUDIENCED`], or sent; and of his rewrite of it by a `ctx.open` over memo 0's envelope:
 /// `unended` set while it still loads once the world settles, and wrong unless it is refused
-/// [`UNHELD`] then or, once his read of vault 8's row reruns it, forwarded, refused
+/// [`UNHELD`] then, forwarded before then and its caller told the deployment's
+/// [`FORWARD_REFUSED`], or, once his read of vault 8's row reruns it, forwarded, refused
 /// [`FORWARD_REFUSED`] by the deployment and its caller told [`UNHELD`].
 fn unaudienced(
     world: &mut World,
@@ -722,6 +723,7 @@ fn unaudienced(
     match &waiting {
         Ok(None) if refused && heard_unheld => *unended = true,
         Err(error) if error.contains(UNHELD) => {}
+        Err(error) if refused && error.contains(FORWARD_REFUSED) => {}
         _ => wrong.push(format!(
             "bob's rewrite of memo 0 by ctx.open answered {waiting:?} once the world settled and, after his read of vault 8's row, {rewritten:?}, its forward refused {FORWARD_REFUSED} {refused}"
         )),
