@@ -7125,7 +7125,8 @@ impl Rooms {
             Handler::Sound => (Act::Fail, 1),
             Handler::Failed => (Act::Mend, 2),
         });
-        // Offered unweighted: a draw never takes it, so a seed's history stays what it was.
+        // Offered unweighted: a history's draw never takes it, so a seed's history stays what it
+        // was; its reset tape appends it after the history (tape.rs, `drawn`).
         choices.push((Act::Rotate, 0));
         if self.world.peers.len() == DEVICES {
             choices.push((Act::Launch, 1));

@@ -5268,7 +5268,7 @@
       }
     ],
     "entropy": 0,
-    "owner": "rotate-kept-2 (T-01a299e6-1b2b-7653-b025-e0793fc723bc)",
+    "owner": "oracle (T-01a29208-74ac)",
     "cause": "a block push the reset refused replays from the emptied store's outbox under its claim, and the reset had cleared its writer's admission, so the deployment answered it out of order, met as Forgotten, which emptied the store again each round; a reset keeps each writer's admission, receipts and ancestry (docs/spec/sync/reset.md, Kept; docs/spec/storage/outbox.md, Reconcile)"
   },
   {
@@ -5296,7 +5296,7 @@
       }
     ],
     "entropy": 1,
-    "owner": "rotate-kept-2 (T-01a299e6-1b2b-7653-b025-e0793fc723bc)",
+    "owner": "oracle (T-01a29208-74ac)",
     "cause": "a push the deployment ran whose answer was lost before a reset replays under its claim after the epoch moves; the reset had cleared its admission and receipt, so the replay met Forgotten and the store emptied each round; the kept receipt answers the replay once (docs/spec/sync/reset.md, Kept; docs/spec/storage/outbox.md, Reconcile)"
   },
   {
@@ -5333,7 +5333,7 @@
       }
     ],
     "entropy": 7,
-    "owner": "rotate-kept-2 (T-01a299e6-1b2b-7653-b025-e0793fc723bc)",
+    "owner": "oracle (T-01a29208-74ac)",
     "cause": "two offline drags claim counters n and n+1; a rot takes n's base, so the reopened store settles n locally and replays n+1 under its retired writer while the deployment's admission stands at n-1; the deployment answered it out of order, met as Forgotten, which emptied the store and restored the same claim each round; a replay whose writer's earlier counters its store holds settled is admitted at its own counter (docs/spec/mutations/admission.yaml, Gap; docs/spec/sync/reset.md, Forgotten)"
   },
   {
@@ -6726,5 +6726,245 @@
     "gate": "calls whose push writes a row its handler inserted and patched after its handler, landing where one read of that row fits and refused typed where the deployment grew a read past it, as plain Convex reads it once",
     "owner": "push redesign (T-01a2a0bd-8e42-7582-bbac-fd9ca0b8656e)",
     "cause": "0 of 2: plain Convex's run reads 16,543,306 bytes, which fits; red since dc78f189, a cost the push redesign replaces: a record's run holds back, for the crossing that would file its judgment outside its nested call, the one read that call's transaction counts past its cap, a whole document's bytes (1 MiB of bytesRead: crates/kernel/src/handlers/meter.rs, Meter::file; packages/embedded/src/component/meter.ts, Meter.file), on the device and the deployment alike (docs/spec/runtime/limits/transactions.yaml, Replay), so every run is held 1 MiB short of Convex's 16 MiB and the device refuses EMBEDDED_INADMISSIBLE limitExceeded before its push; with that term dropped on both sides all 15 of the row's gates pass, on the device alone the deployment refuses the same call limitExceeded; the current protocol has no fix, since a rolled-back run is filed by a second crossing of its own transaction and dropping the holdback could lose that refusal"
+  },
+  {
+    "side": "oracle",
+    "class": "written | device # pages:create:  {\"code\":\"NOT_FOUND\",\"id\":\"#\"}",
+    "steps": [
+      {
+        "op": "reauth",
+        "at": 0
+      },
+      {
+        "op": "rotate"
+      },
+      {
+        "op": "page",
+        "at": 0
+      },
+      {
+        "op": "quiet"
+      }
+    ],
+    "entropy": 8,
+    "seeds": [8, 39, 283],
+    "owner": "oracle (T-01a29208-74ac)",
+    "cause": "a page created after a reset in a space made before it is refused NOT_FOUND for that space (docs/spec/sync/reset.md); drawn by the reset tail, not yet traced, and tested with the blocks:insert row for one cause"
+  },
+  {
+    "side": "oracle",
+    "class": "written | device # blocks:insert:  {\"code\":\"NOT_FOUND\",\"id\":\"#\"}",
+    "steps": [
+      {
+        "op": "tab",
+        "at": 0,
+        "page": 0,
+        "other": false
+      },
+      {
+        "op": "rotate"
+      },
+      {
+        "op": "quiet"
+      }
+    ],
+    "entropy": 12,
+    "seeds": [12, 51, 195, 222],
+    "owner": "oracle (T-01a29208-74ac)",
+    "cause": "a block inserted after a reset in a space made before it is refused NOT_FOUND for that space (docs/spec/sync/reset.md); drawn by the reset tail, not yet traced, and tested with the pages:create row for one cause"
+  },
+  {
+    "side": "oracle",
+    "class": "act | the core never idled",
+    "steps": [
+      {
+        "op": "invite",
+        "at": 1,
+        "sealed": false
+      },
+      {
+        "op": "unslot",
+        "at": 1
+      },
+      {
+        "op": "rotate"
+      },
+      {
+        "op": "quiet"
+      }
+    ],
+    "entropy": 226,
+    "seeds": [226],
+    "owner": "oracle (T-01a29208-74ac)",
+    "cause": "after an unsealed invite and an unslot, a reset leaves the core never idling (docs/spec/sync/reset.md); drawn by the reset tail, not yet traced"
+  },
+  {
+    "side": "oracle",
+    "class": "keyed | the deployment holds no keyring of private space \"#\"",
+    "steps": [
+      {
+        "op": "unmark",
+        "at": 0
+      },
+      {
+        "op": "retype",
+        "at": 0,
+        "block": 1
+      },
+      {
+        "op": "visit",
+        "at": 0,
+        "page": 0
+      },
+      {
+        "op": "invite",
+        "at": 0,
+        "sealed": true
+      },
+      {
+        "op": "rotate"
+      },
+      {
+        "op": "quiet"
+      }
+    ],
+    "entropy": 2,
+    "seeds": [2],
+    "owner": "oracle (T-01a29208-74ac)",
+    "cause": "after a reset (Act::Rotate, docs/spec/sync/reset.md) a private space a sealed invite was made in holds no keyring on the deployment once the world is quiet; drawn by the reset tail, not yet traced"
+  },
+  {
+    "side": "oracle",
+    "class": "settled | device # _embedded/keys:invite never settled once the world is quiet",
+    "steps": [
+      {
+        "op": "visit",
+        "at": 0,
+        "page": 0
+      },
+      {
+        "op": "invite",
+        "at": 0,
+        "sealed": false
+      },
+      {
+        "op": "corrupt",
+        "at": 0
+      },
+      {
+        "op": "quiet"
+      }
+    ],
+    "entropy": 163,
+    "seeds": [163],
+    "owner": "durable (T-01a29381-9a89-7236-a7cd-1d2092d50a42)",
+    "cause": "an unsealed invite on a device whose store is then corrupted never settles once the world is quiet; no reset in the shrunk tape"
+  },
+  {
+    "side": "oracle",
+    "class": "lost | the deployment holds # untrashed pages of the # made and # whose app went before they settled",
+    "steps": [
+      {
+        "op": "empty",
+        "at": 1
+      },
+      {
+        "op": "page",
+        "at": 1
+      },
+      {
+        "op": "unsync",
+        "at": 1
+      },
+      {
+        "op": "quiet"
+      }
+    ],
+    "entropy": 143,
+    "seeds": [143],
+    "owner": "unowned",
+    "cause": "a page created on a device whose store was emptied, then unsynced, is counted lost: the deployment holds 1 untrashed page of the 1 made and 1 whose app went before they settled; no reset in the shrunk tape, not yet traced"
+  },
+  {
+    "side": "oracle",
+    "class": "landed | page #'s title holds # of the # keystrokes its devices typed once the world is quiet",
+    "steps": [
+      {
+        "op": "title",
+        "at": 0,
+        "page": 0
+      },
+      {
+        "op": "reauth",
+        "at": 0,
+        "other": true
+      },
+      {
+        "op": "quiet"
+      }
+    ],
+    "entropy": 166,
+    "seeds": [166],
+    "owner": "unowned",
+    "cause": "a title keystroke whose call had returned to the app, so reported saved, is missing from the deployment's title after a reauth as another account once the world is quiet (Principle 5); no reset in the shrunk tape, not yet traced"
+  },
+  {
+    "side": "oracle",
+    "class": "act | the store instance ended after a durable sync failed or a store job panicked; reopen it",
+    "steps": [
+      {
+        "op": "attach",
+        "at": 1,
+        "page": 0
+      },
+      {
+        "op": "hold",
+        "at": 1,
+        "held": true
+      },
+      {
+        "op": "unmark",
+        "at": 1
+      },
+      {
+        "op": "split",
+        "at": 1,
+        "block": 1
+      },
+      {
+        "op": "quiet"
+      }
+    ],
+    "entropy": 202,
+    "seeds": [202],
+    "owner": "durable (T-01a29381-9a89-7236-a7cd-1d2092d50a42)",
+    "cause": "an attach, hold, unmark and split on one device end its store instance (a durable sync failed or a store job panicked); no reset in the shrunk tape, not yet traced"
+  },
+  {
+    "side": "oracle",
+    "class": "closed | device #'s keystroke in block # went with its app's close or its record's failure: the deployment holds Some(\"\") and its view's rev:newest shows Some(Null)",
+    "steps": [
+      {
+        "op": "type",
+        "at": 0,
+        "block": 1
+      },
+      {
+        "op": "unslot",
+        "at": 0
+      },
+      {
+        "op": "reauth",
+        "at": 0,
+        "other": true
+      },
+      {
+        "op": "quiet"
+      }
+    ],
+    "entropy": 282,
+    "seeds": [282],
+    "owner": "unowned",
+    "cause": "a keystroke whose call was still pending, so never reported saved, goes with its app's close (unslot) and a reauth as another account: the deployment never holds it and the device keeps no rejected revision of it (Principle 5, docs/spec/mutations/revisions.yaml, Called); no reset in the shrunk tape, not yet traced"
   }
 ]

@@ -23,7 +23,9 @@ commands"); the code is `run.ts` and `runner/*`, each report lands under `target
   Lean token model (`bench-store twin`), with its growth sweep and its tail gate (an operation's
   most expensive round of counted work over four times its p50);
 - the notes demo's room world drawn on two members' real cores over the deployment's own code in
-  process (`bench-core scale oracle`, `oracle/socket.ts`), each failure class shrunk to its replay.
+  process (`bench-core scale oracle`, `oracle/socket.ts`), each failure class shrunk to its replay;
+  one seed in four, after its history, resets its store (`docs/spec/sync/reset.md`), takes a few
+  steps more and ends quiet, its history unchanged as their prefix.
 
 `--side deployment` or `--side device` runs one half. A class `oracle/reds.json` lists is reported
 and not failed; a listed row no longer red fails, so its owner's fix deletes it.

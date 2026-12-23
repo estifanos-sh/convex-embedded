@@ -107,7 +107,12 @@ impl Plan {
     }
 }
 
-/// One history drawn from `seed`, checked after every step.
+/// The salt of a seed's reset tape, which draws apart from its history's own tape.
+const RESET: u64 = 0x5245_5345_545F_5441;
+
+/// One history drawn from `seed`, checked after every step; one in four seeds, drawn from the reset
+/// tape, then resets its store (`Act::Rotate`, docs/spec/sync/reset.md), takes up to `STEPS / 4`
+/// steps more and ends quiet, so every history the seed drew before stands as its prefix.
 fn drawn(notes: &Notes, seed: u64) -> Result<Ran, String> {
     let mut rooms = notes.open(seed)?;
     let mut tape = Tape(seed);
@@ -122,6 +127,34 @@ fn drawn(notes: &Notes, seed: u64) -> Result<Ran, String> {
             .collect();
         let Some((act, _)) = choices.into_iter().nth(tape.draw(&weights)) else {
             break;
+        };
+        last = act.kind();
+        let failed = stepped(&mut rooms, &act);
+        steps.push(act);
+        if failed.is_some() {
+            return Ok((steps, failed));
+        }
+    }
+    let mut reset = Tape(seed ^ RESET);
+    if reset.next() % 4 != 0 {
+        return Ok((steps, None));
+    }
+    let after = reset.next() % u64::from(STEPS / 4);
+    for index in 0..after + 2 {
+        let act = if index == 0 {
+            Act::Rotate
+        } else if index == after + 1 {
+            Act::Quiet
+        } else {
+            let choices = rooms.choices();
+            let weights: Vec<u32> = choices
+                .iter()
+                .map(|(act, weight)| plan.weight(last, act.kind(), *weight))
+                .collect();
+            let Some((act, _)) = choices.into_iter().nth(reset.draw(&weights)) else {
+                break;
+            };
+            act
         };
         last = act.kind();
         let failed = stepped(&mut rooms, &act);
