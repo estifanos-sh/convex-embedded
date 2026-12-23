@@ -378,10 +378,22 @@ impl Driven {
     /// As [`Self::relaunch_between`], the core ended with no close, as a host's crash or a power
     /// cut ends it, so its store keeps its marker (docs/spec/storage/durability.md, Marker).
     pub(super) fn relaunch_crashed(self, online: bool) -> Result<Self, String> {
+        self.relaunch_cut(online, &|_| Ok(()))
+    }
+
+    /// As [`Self::relaunch_crashed`], `between` handed the store's path once the core is gone and
+    /// before the fresh one opens it: a power cut leaves what the disk held.
+    pub(super) fn relaunch_cut(
+        self,
+        online: bool,
+        between: &dyn Fn(&Path) -> Result<(), String>,
+    ) -> Result<Self, String> {
         let root = self.root.clone().ok_or("a core that installed no root")?;
         self.core.crash();
         let (db, plays, step) = (self.db.clone(), self.plays, self.step);
-        Self::relaunched(self.ended(), &db, (plays, step), root, online)
+        let host = self.ended();
+        between(Path::new(&db))?;
+        Self::relaunched(host, &db, (plays, step), root, online)
     }
 
     fn relaunched(

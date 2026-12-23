@@ -1,17 +1,18 @@
-//! `undone <pack> <socket> [dir]`: a waiting call whose run a power cut takes back after its push
-//! landed, over the bench application's deployment in process as `paired.rs` plays it. Bob seats
-//! himself in a sealed vault, his host flushes, and his network drops and returns. Before his keys
-//! answer again he calls `spreads:seed`, which runs at once, then `vaults:stock` with a sealed
-//! argument, which waits on his keys, then `spreads:seed` with no sealed argument, which waits
-//! behind it (docs/spec/runtime/kernel.yaml, Loaded). The first call's push follows the one fence
-//! of the stretch (docs/spec/storage/durability.md, Marker), which holds both waiting calls. His
-//! keys answer, both run, and their pushes land. The power goes: his store is what it was once that
-//! fence returned, both calls waiting, and it opens again. Each call inserts once on the
-//! deployment (docs/spec/storage/outbox.md, Twice). The control's cut takes back nothing: its store
-//! is what it was once both runs were answered. And where Bob's page makes a write that waits on
-//! nothing, its run and its client's receipt taken back alike, the page's next worker hands the
-//! write over again under the same receipt key, for its stage still holds it
-//! (docs/spec/runtime/tabs.yaml, Receipt, Stranded): that write inserts once too.
+//! `undone <pack> <socket> [dir]`: a call whose run a power cut takes back, over the bench
+//! application's deployment in process as `paired.rs` plays it. Bob seats himself in a sealed
+//! vault, his host flushes, and his network drops and returns. Before his keys answer again he
+//! calls `spreads:seed`, which runs at once, then `vaults:stock` with a sealed argument, which
+//! waits on his keys, then `spreads:seed` with no sealed argument, which waits behind it
+//! (docs/spec/runtime/kernel.yaml, Loaded). The first call's push follows the one fence of the
+//! stretch (docs/spec/storage/durability.md, Marker), which holds both waiting calls. From then on
+//! the disk finishes no sync. His keys answer, both run, and their callers hear them. The power
+//! goes and leaves his store as it was when the last sync had returned, both calls waiting, and it
+//! opens again. Each call inserts once on the deployment, whatever went before the cut
+//! (docs/spec/storage/outbox.md, Twice). The control's cut takes back nothing: its store is what it
+//! was once both runs were answered. And where Bob's page makes a write that waits on nothing, its
+//! run and its client's receipt taken back alike, the page's next worker hands the write over again
+//! under the same receipt key, for its stage still holds it (docs/spec/runtime/tabs.yaml, Receipt,
+//! Stranded): that write inserts once too.
 
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -44,7 +45,7 @@ struct Undone {
     early: usize,
     sealed: u64,
     plain: u64,
-    /// Each call's inserts once its first push landed, before the cut.
+    /// Each call's inserts before the cut.
     landed: [u64; 2],
     pushed: Vec<serde_json::Value>,
     replayed: Vec<serde_json::Value>,
@@ -88,6 +89,29 @@ fn seeds(world: &mut World, run: &str) -> Result<u64, String> {
         .count() as u64)
 }
 
+/// Bob's store as the disk holds it: every sync it was asked has returned, and none does from now on.
+fn frozen(world: &mut World, db: &Path) -> Result<u64, String> {
+    let peer = world.peers.get(1).ok_or("no bob")?;
+    peer.driven.slow();
+    backup(db, false)?;
+    Ok(syncs())
+}
+
+/// The syncs every store of the process finished, on its core's thread or its sync thread.
+fn syncs() -> u64 {
+    storage::FILES.read().iter().map(|files| files.syncs).sum()
+}
+
+/// The power goes and Bob's store opens again on what [`frozen`] saw, no sync having returned since.
+fn cut(world: &mut World, synced: u64) -> Result<(), String> {
+    if syncs() != synced {
+        return Err("a sync returned after the store's image was taken".to_owned());
+    }
+    world.restart(1, true, &mut |driven| {
+        driven.relaunch_cut(true, &|db| backup(db, true))
+    })
+}
+
 /// Bob's host flushes, then he writes once and its push follows the stretch's one fence.
 fn armed(world: &mut World) -> Result<(), String> {
     let peer = world.peers.get_mut(1).ok_or("no bob")?;
@@ -121,7 +145,7 @@ fn paged(pack: &str, program: &str, dir: &Path) -> Result<Paged, String> {
         world.socket.heard = Some(Vec::new());
         armed(&mut world)?;
         world.settle()?;
-        backup(&db, false)?;
+        let synced = frozen(&mut world, &db)?;
         let write = |world: &mut World, provider: u32| -> Result<u64, String> {
             let peer = world.peers.get_mut(1).ok_or("no bob")?;
             let call = peer.driven.next_call();
@@ -135,7 +159,7 @@ fn paged(pack: &str, program: &str, dir: &Path) -> Result<Paged, String> {
         let own = world.peers.get(1).ok_or("no bob")?.provider;
         let landed = write(&mut world, own)?;
         let pushed = records(&mut world);
-        world.restart_between(1, true, &|db| backup(db, true))?;
+        cut(&mut world, synced)?;
         let next = rejoined::attached(&mut world, "second", 2, &[KEY.to_owned()])?;
         let runs = write(&mut world, next)?;
         Ok(Paged {
@@ -149,7 +173,7 @@ fn paged(pack: &str, program: &str, dir: &Path) -> Result<Paged, String> {
     ran
 }
 
-fn measured(pack: &str, program: &str, dir: &Path, cut: Cut) -> Result<Undone, String> {
+fn measured(pack: &str, program: &str, dir: &Path, image: Cut) -> Result<Undone, String> {
     let mut world = booted(pack, program, dir)?;
     let db = dir.join("bob").join("device.db");
     let ran = (|| -> Result<Undone, String> {
@@ -170,9 +194,10 @@ fn measured(pack: &str, program: &str, dir: &Path, cut: Cut) -> Result<Undone, S
         world.late = Some((1, "query", Vec::new()));
         while world.serve(1)? {}
         let early = records(&mut world).len();
-        if cut == Cut::Before {
-            backup(&db, false)?;
-        }
+        let mut synced = match image {
+            Cut::Before => Some(frozen(&mut world, &db)?),
+            Cut::After => None,
+        };
         let kept = world.late.take().map_or_else(Vec::new, |(.., kept)| kept);
         world.peers.get_mut(1).ok_or("no bob")?.driven.drive(kept)?;
         world.settle()?;
@@ -184,11 +209,10 @@ fn measured(pack: &str, program: &str, dir: &Path, cut: Cut) -> Result<Undone, S
         }
         let landed = applied(&mut world)?;
         let pushed = records(&mut world);
-        if cut == Cut::After {
-            backup(&db, false)?;
+        if image == Cut::After {
+            synced = Some(frozen(&mut world, &db)?);
         }
-        world.restart_between(1, true, &|db| backup(db, true))?;
-        world.settle()?;
+        cut(&mut world, synced.ok_or("no image of the store")?)?;
         let [sealed, plain] = applied(&mut world)?;
         Ok(Undone {
             early,
@@ -213,9 +237,9 @@ pub(in super::super) fn run(args: &[String]) -> ExitCode {
         PathBuf::from,
     );
     let mut passed = true;
-    for (name, cut) in [("before", Cut::Before), ("after", Cut::After)] {
+    for (name, image) in [("before", Cut::Before), ("after", Cut::After)] {
         let at = dir.join(name);
-        let measured = measured(pack, program, &at, cut);
+        let measured = measured(pack, program, &at, image);
         std::fs::remove_dir_all(&at).ok();
         let undone = match measured {
             Ok(undone) => undone,
@@ -233,10 +257,10 @@ pub(in super::super) fn run(args: &[String]) -> ExitCode {
                 "pushed": undone.pushed, "replayed": undone.replayed,
             })
         );
-        let gates = match cut {
+        let gates = match image {
             Cut::Before => [
-                "runs of a waiting call with a sealed argument, its run taken back by a power cut once its push landed",
-                "runs of a waiting call with no sealed argument, its run taken back by a power cut once its push landed",
+                "runs of a waiting call with a sealed argument, its run taken back by a power cut",
+                "runs of a waiting call with no sealed argument, its run taken back by a power cut",
             ],
             Cut::After => [
                 "runs of a waiting call with a sealed argument, a power cut taking nothing back",
@@ -246,7 +270,7 @@ pub(in super::super) fn run(args: &[String]) -> ExitCode {
         for (gate, count) in gates.into_iter().zip([undone.sealed, undone.plain]) {
             passed &= bench_trace::exact("", gate, "runs", count, 1);
         }
-        passed &= undone.early == 0 && undone.landed == [1, 1];
+        passed &= undone.early == 0;
     }
     let at = dir.join("paged");
     let paged = paged(pack, program, &at);
@@ -260,14 +284,13 @@ pub(in super::super) fn run(args: &[String]) -> ExitCode {
                     "pushed": paged.pushed, "replayed": paged.replayed,
                 })
             );
-            passed &= paged.landed == 1
-                && bench_trace::exact(
-                    "",
-                    "runs of a page's write its next worker hands over again, its run taken back by a power cut once its push landed",
-                    "runs",
-                    paged.runs,
-                    1,
-                );
+            passed &= bench_trace::exact(
+                "",
+                "runs of a page's write its next worker hands over again, its run taken back by a power cut",
+                "runs",
+                paged.runs,
+                1,
+            );
         }
         Err(error) => {
             eprintln!("undone: paged: {error}");
