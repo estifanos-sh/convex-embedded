@@ -4387,7 +4387,10 @@ impl RowsLane {
         }
         let landed = session.store.step(Partition, |store| {
             let mut landed = Vec::new();
-            for print in store.rooms().projected(&prints)? {
+            for print in &prints {
+                if !store.rooms().stands(&print.table, &print.id)? {
+                    continue;
+                }
                 let Some(id) = value::RowId::decode(&print.id) else {
                     continue;
                 };

@@ -391,7 +391,10 @@ impl Txn<'_> {
     ) -> Result<Vec<crate::RemotePrint>, StorageError> {
         let mut projected = Vec::new();
         for row in rows {
-            if self.room_stands(&row.table, &row.id)? {
+            if self.room_filed(&row.table, &row.id, &|id| {
+                let (standing, units) = self.origin_room(&row.table, id)?;
+                Ok(standing.stands() || !units.is_empty())
+            })? {
                 projected.push(row.clone());
             }
         }
@@ -424,17 +427,27 @@ impl Txn<'_> {
         self.driver
             .keys(&mut |keys| keys.room_kept(&identity, (table, id)))
     }
+
     /// docs/spec/sync/peers.yaml, Scope, Released
     pub(super) fn room_stands(&self, table: &str, row: &str) -> Result<bool, StorageError> {
-        let stands = |id: &str| -> Result<bool, StorageError> {
+        self.room_filed(table, row, &|id| {
             Ok(self.origin_room(table, id)?.0.stands() || self.room_kept(table, id)?)
-        };
-        Ok(stands(row)?
+        })
+    }
+
+    /// docs/spec/storage/ids.md, Bound
+    fn room_filed(
+        &self,
+        table: &str,
+        row: &str,
+        holds: &dyn Fn(&str) -> Result<bool, StorageError>,
+    ) -> Result<bool, StorageError> {
+        Ok(holds(row)?
             || match value::RowId::decode(row)
                 .map(|id| self.id_resolve(table, id))
                 .transpose()?
             {
-                Some(Locus::Minted { id, .. }) => stands(&id)?,
+                Some(Locus::Minted { id, .. }) => holds(&id)?,
                 Some(Locus::Hosted(_) | Locus::Unbound(_)) | None => false,
             })
     }
