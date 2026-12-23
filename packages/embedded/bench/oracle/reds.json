@@ -7067,6 +7067,46 @@
   },
   {
     "side": "oracle",
+    "class": "lost | the deployment holds # untrashed pages of the # made",
+    "steps": [
+      {
+        "op": "invite",
+        "at": 0,
+        "sealed": true
+      },
+      {
+        "op": "quiet"
+      },
+      {
+        "op": "join",
+        "at": 1
+      },
+      {
+        "op": "quiet"
+      },
+      {
+        "op": "network",
+        "at": 1,
+        "online": false
+      },
+      {
+        "op": "page",
+        "at": 1,
+        "into": "joined"
+      },
+      {
+        "op": "expel",
+        "at": 0
+      },
+      {
+        "op": "quiet"
+      }
+    ],
+    "owner": "sealing (T-01a29208-8234-7692-980d-dcae0bac257d)",
+    "cause": "a page the removed member made offline, before he hears of his removal, is neither applied nor kept: now that the expel orders a real Remove and a fresh generation (rift/expel-held), his device never pushes it (the deployment applies no pages:create of his), and his rev:newest answers null and rev:unsaved nothing, where it was refused by the app and kept (Principle 5); no oracle expel ordered a Remove before, so this path ran for the first time; not yet traced"
+  },
+  {
+    "side": "planted",
     "class": "excluded | device #, removed from private space #, opens block # device # made there after its removal",
     "steps": [
       {
@@ -7119,46 +7159,6 @@
       }
     ],
     "owner": "sealing (T-01a29208-8234-7692-980d-dcae0bac257d)",
-    "cause": "the expelling device's sends do not withhold before the deployment orders its Remove: its own run deleted the readers row (rift/expel-held), yet its peers report still seats the removed member in the sealed space's room and the keystroke it writes next crosses to him, whose core opens it; docs/spec/sync/peers.yaml, Room and docs/spec/sync/keys.yaml, Added say every frame of a device holding the delete withholds; not yet traced"
-  },
-  {
-    "side": "oracle",
-    "class": "lost | the deployment holds # untrashed pages of the # made",
-    "steps": [
-      {
-        "op": "invite",
-        "at": 0,
-        "sealed": true
-      },
-      {
-        "op": "quiet"
-      },
-      {
-        "op": "join",
-        "at": 1
-      },
-      {
-        "op": "quiet"
-      },
-      {
-        "op": "network",
-        "at": 1,
-        "online": false
-      },
-      {
-        "op": "page",
-        "at": 1,
-        "into": "joined"
-      },
-      {
-        "op": "expel",
-        "at": 0
-      },
-      {
-        "op": "quiet"
-      }
-    ],
-    "owner": "sealing (T-01a29208-8234-7692-980d-dcae0bac257d)",
-    "cause": "a page the removed member made offline, before he hears of his removal, is neither applied nor kept: now that the expel orders a real Remove and a fresh generation (rift/expel-held), his device never pushes it (the deployment applies no pages:create of his), and his rev:newest answers null and rev:unsaved nothing, where it was refused by the app and kept (Principle 5); no oracle expel ordered a Remove before, so this path ran for the first time; not yet traced"
+    "cause": "fixed: a removal the device owes, lodged or in its in-flight or ordered proposal, reseats its room in the turn that keeps it and withholds the removed account until the deployment orders the Remove (docs/spec/sync/peers.yaml, Room). Before: the owe left the ledger for its proposal, so own_deletes saw none, and keeping it moved nothing, so the room never reseated: the expelling device's sends do not withhold before the deployment orders its Remove: its own run deleted the readers row (rift/expel-held), yet its peers report still seats the removed member in the sealed space's room and the keystroke it writes next crosses to him, whose core opens it; docs/spec/sync/peers.yaml, Room and docs/spec/sync/keys.yaml, Added say every frame of a device holding the delete withholds; not yet traced"
   }
 ]

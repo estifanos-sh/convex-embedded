@@ -391,9 +391,18 @@ impl Keys {
         name: &(String, String),
         places: &BTreeMap<Digest, u32>,
     ) -> Vec<(Digest, u32)> {
+        let flying = self.audiences.get(name).into_iter().flat_map(|held| {
+            let proposed = held
+                .ring
+                .proposed
+                .iter()
+                .flat_map(|proposed| &proposed.owed);
+            proposed.chain(held.ring.ordered.iter().flat_map(|ordered| &ordered.owed))
+        });
         let deleted: BTreeMap<Digest, u32> = self
             .owed
             .values()
+            .chain(flying)
             .filter(|owed| {
                 owed.removed && !owed.settled && owed.table == name.0 && owed.row == name.1
             })

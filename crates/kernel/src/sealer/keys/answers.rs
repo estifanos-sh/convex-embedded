@@ -688,7 +688,13 @@ impl Keys {
         }
         store.keyrings().keep(&self.partition, &self.unkept)?;
         let kept = std::mem::take(&mut self.unkept);
-        if !kept.logs.is_empty() || !kept.wraps.is_empty() || !kept.senders.is_empty() {
+        // docs/spec/sync/peers.yaml, Room
+        if !kept.logs.is_empty()
+            || !kept.wraps.is_empty()
+            || !kept.senders.is_empty()
+            || !kept.deleted.is_empty()
+            || kept.owed.iter().any(|owed| owed.removed)
+        {
             self.moves += 1;
         }
         Ok(())
