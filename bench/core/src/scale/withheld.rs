@@ -58,7 +58,7 @@
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-use bench_trace::gate;
+use bench_trace::{exact, gate};
 
 use binding::{CallKind, CoreAnswer, CoreInput};
 use value::{Object, Value};
@@ -623,6 +623,66 @@ fn thrown(pack: &str, program: &str, dir: &Path, n: u32) -> Result<u64, String> 
     Ok(driven.core.watch_held())
 }
 
+/// docs/spec/sync/pages.yaml, Unreturned: a revision returned whole is returned by its `revId`,
+/// whatever `_id` the handler added beside it, so the device holds it: how many revisions of a note
+/// with one savepoint another query of the device lists offline, once it watched `history:whole`.
+fn revised(pack: &str, program: &str, dir: &Path, annotated: bool) -> Result<usize, String> {
+    let mut driven = Driven::opened(pack, dir, true, &|_| Ok(()))?;
+    let mut socket = Socket::open(program)?;
+    let id = super::answered::held(&mut driven, &mut socket)?;
+    socket.write("history:save", &serde_json::json!({ "id": id }))?;
+    let mut args = Object::new();
+    args.insert("id", Value::String(id.clone()));
+    if annotated {
+        args.insert("annotated", Value::Boolean(true));
+    }
+    driven.drive(vec![CoreInput::Watch {
+        watch: 2,
+        provider: 0,
+        request: request(CallKind::Query, "history:whole", &Value::Object(args)),
+        hosted: true,
+    }])?;
+    socket.answer(&mut driven)?;
+    driven.drive(vec![CoreInput::Network { online: false }])?;
+    socket.answer(&mut driven)?;
+    let listed = driven.call(
+        CallKind::Query,
+        "history:list",
+        &object(&[("id", Value::String(id))]),
+    )?;
+    socket.close();
+    match listed {
+        Some(Value::Array(revisions)) => Ok(revisions.len()),
+        other => Err(format!("history:list answered {other:?}")),
+    }
+}
+
+/// Prints, for a note's revision watched as returned and beside an added `_id`, whether the device
+/// lists it offline.
+fn listed(pack: &str, program: &str, dir: &Path) -> bool {
+    let mut passed = true;
+    for (held, annotated) in [("whole", false), ("whole beside an added _id", true)] {
+        let dir = dir.join(format!("revised-{annotated}"));
+        let listed = match revised(pack, program, &dir, annotated) {
+            Ok(listed) => listed as u64,
+            Err(error) => {
+                eprintln!("withheld revised: {error}");
+                return false;
+            }
+        };
+        passed &= exact(
+            "withheld",
+            &format!(
+                "revisions a device lists offline once it watched them returned {held} (docs/spec/sync/pages.yaml, Unreturned)"
+            ),
+            "revisions",
+            listed,
+            1,
+        );
+    }
+    passed
+}
+
 /// The answers a client with no paid ask gets opening `reads:exists`'s page read over the row `id`
 /// of `RUN`, which the run withholds, naming first the digest of that row and then another.
 fn guessed(socket: &mut Socket, id: &str) -> Result<[String; 3], String> {
@@ -777,6 +837,7 @@ pub(super) fn run(args: &[String]) -> ExitCode {
         PathBuf::from,
     );
     let measured = measured(pack, program, &dir);
+    let returned = listed(pack, program, &dir);
     let uncovered: Result<Vec<_>, String> = ["reads:flagged", "reads:counted", "reads:counting"]
         .iter()
         .map(|query| {
@@ -859,7 +920,7 @@ pub(super) fn run(args: &[String]) -> ExitCode {
             })
         );
     }
-    if pass && kept && covered && blind {
+    if pass && kept && covered && blind && returned {
         ExitCode::SUCCESS
     } else {
         ExitCode::FAILURE
