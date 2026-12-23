@@ -958,6 +958,17 @@ class Txn {
       throw new Error(Limit.text("databaseQueries"));
   }
 
+  /** The intervals a read of the system document `id` records, as a local Convex backend counts
+   * them: its row, and a job's arguments, which a cancel reads none of. */
+  static #system(this: void, table: string, id: string): string[] {
+    const row = `${table}\0_id\0${id}`;
+    return table === "_scheduled_functions" ? [row, `${table}\0args\0${id}`] : [row];
+  }
+
+  looked(table: string, id: string): void {
+    for (const key of Txn.#system(table, id)) this.interval(key);
+  }
+
   /**
    * A nested call starting, whose module's reused context adds `context` reads at every call,
    * first or later, as Convex applies the reads that built it to the transaction by count
@@ -1157,6 +1168,8 @@ class Txn {
       this.#put(table, _id, doc);
       this.written.add(doc);
       this.writes.push({ table, id: _id, before: undefined, after: doc, by: this.versions.by });
+      if (table.startsWith("_"))
+        for (const key of Txn.#system(table, _id)) this.#intervals.add(key);
       return _id;
     },
     patch: async (...args: unknown[]) => {
@@ -1224,6 +1237,7 @@ class Txn {
       get: async (table: string, id?: string) => {
         const name = id === undefined ? this.#owner(table) : table;
         const key = id ?? table;
+        this.looked(name, key);
         this.reads.push({ table: name, id: key, by: this.versions.by, site: this.versions.site() });
         return this.table(name).get(key) ?? null;
       },
@@ -1360,6 +1374,8 @@ export interface Ctx {
   readonly scheduled: (caller: string, called: string) => void;
   /** {@link Txn.load} */
   readonly load: (context: number) => void;
+  /** {@link Txn.interval} */
+  readonly interval: (key: string) => void;
   /** {@link Txn.validate} */
   readonly validate: (caller: string, called: string) => void;
   /** {@link Txn.bound} */
@@ -1691,6 +1707,7 @@ export class Versions implements HostedIds {
       mark: () => txn.mark(),
       scheduled: (caller, called) => txn.scheduled(caller, called),
       load: (context) => txn.load(context),
+      interval: (key) => txn.interval(key),
       validate: (caller, called) => txn.validate(caller, called),
       bound: async (handed, body) => await txn.bound(handed, body),
       journaled: async (body) => await txn.journaled(body),

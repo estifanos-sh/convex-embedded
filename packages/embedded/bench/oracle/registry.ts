@@ -532,6 +532,7 @@ export class Registry {
                   throw new ApplicationError(
                     `Invalid argument \`id\` for \`db.cancel_job\`: ${undecoded}`,
                   );
+                ctx.interval(`${JOBS}\0_id\0${id}`);
                 await ctx.db.patch(JOBS, id, { state: { kind: "canceled" } });
               },
             },

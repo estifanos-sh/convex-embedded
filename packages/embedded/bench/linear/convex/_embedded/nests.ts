@@ -36,6 +36,7 @@ export const { replicated, revisions } = new Module<typeof schema>({
       get: "query",
       handed: "mutation",
       heavy: "internal mutation",
+      job: "mutation",
       keeps: "mutation",
       kept: "internal mutation",
       large: "mutation",

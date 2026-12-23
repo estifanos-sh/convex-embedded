@@ -681,6 +681,12 @@ type Next =
   | "stale"
   | "staleNone"
   | "staleAt"
+  | "job"
+  | "url"
+  | "cancel"
+  | "cancelTwice"
+  | "cancelOwn"
+  | "delete"
   | "pair"
   | "twice"
   | "named";
@@ -695,6 +701,12 @@ const next = v.optional(
     v.literal("stale"),
     v.literal("staleNone"),
     v.literal("staleAt"),
+    v.literal("job"),
+    v.literal("url"),
+    v.literal("cancel"),
+    v.literal("cancelTwice"),
+    v.literal("cancelOwn"),
+    v.literal("delete"),
     v.literal("pair"),
     v.literal("twice"),
     v.literal("named"),
@@ -702,7 +714,13 @@ const next = v.optional(
 );
 const rangesMutation = makeFunctionReference<
   "mutation",
-  Ranges & { next?: Next; owner?: GenericId<"parents">; limit?: number },
+  Ranges & {
+    next?: Next;
+    owner?: GenericId<"parents">;
+    limit?: number;
+    job?: GenericId<"_scheduled_functions">;
+    file?: GenericId<"_storage">;
+  },
   number
 >("nests:ranged");
 const kindQuery = makeFunctionReference<"query", { run: string }>("kinds:get");
@@ -717,7 +735,9 @@ const rangesQuery = makeFunctionReference<"query", Ranges, number>("nests:ranged
  * function of another module, one range, or calls a query of one that makes one range, two; or hands a
  * stale call no range, whose refusal it catches ({@link Load}); or gets `row` and `owner` together,
  * two ranges, `row` twice together, one, or `owner` alone, one; or answers instead how many of `count`
- * ranges a stale call makes, handed `limit` where there is one, or -1 where it is refused.
+ * ranges a stale call makes, handed `limit` where there is one, or -1 where it is refused; or
+ * reads `job` or cancels it, once or twice, or one it scheduled, or reads the URL of `file` or
+ * deletes it, and answers 100 more where it caught a refusal of that.
  */
 export const ranged = replicated.internalMutation({
   args: {
@@ -725,8 +745,10 @@ export const ranged = replicated.internalMutation({
     next,
     owner: v.optional(v.id("parents")),
     limit: v.optional(v.number()),
+    job: v.optional(v.id("_scheduled_functions")),
+    file: v.optional(v.id("_storage")),
   },
-  handler: async (ctx, { key, count, row, next, owner, limit }): Promise<number> => {
+  handler: async (ctx, { key, count, row, next, owner, limit, job, file }): Promise<number> => {
     if (next === "staleAt")
       return await ctx
         .runQuery(
@@ -746,6 +768,28 @@ export const ranged = replicated.internalMutation({
         .withIndex("by_run", (q) => q.eq("run", key).eq("n", n))
         .first(),
     );
+    if (
+      next === "job" ||
+      next === "url" ||
+      next === "cancel" ||
+      next === "cancelTwice" ||
+      next === "cancelOwn" ||
+      next === "delete"
+    ) {
+      const own = next === "cancelOwn" ? await ctx.scheduler.runAfter(3_600_000, drawing, {}) : job;
+      try {
+        if (next === "url" && file !== undefined) await ctx.storage.getUrl(file);
+        else if (next === "delete" && file !== undefined) await ctx.storage.delete(file);
+        else if (next === "job" && own !== undefined) await ctx.db.system.get(own);
+        else if (own !== undefined)
+          for (let at = 0; at < (next === "cancelTwice" ? 2 : 1); at++)
+            await ctx.scheduler.cancel(own);
+        else throw new Error("handed no job and no file");
+      } catch (error) {
+        if (!String(error).includes("Too many reads in a single function execution")) throw error;
+        return answered + 100;
+      }
+    }
     if (next === "insert")
       await ctx.db.insert("nests", {
         run: "handed",
@@ -795,12 +839,19 @@ export const rangedQuery = replicated.query({
   },
 });
 
+/** A function scheduled an hour out: its job, which a call of `handed` cancels. */
+export const job = replicated.mutation({
+  args: {},
+  handler: async (ctx) => await ctx.scheduler.runAfter(3_600_000, drawing, {}),
+});
+
 /**
  * `before` index ranges read, then a nested call handed 20 that asks for `count`, the first
  * `before` of them those its caller read where `again`; a row says how many it made, or -1 where it
  * was refused. `kept` first gives the call the row its caller read by its id or patched to the text
  * it holds, one it inserts a row naming, one a nested call before it inserted a row naming, or two
  * its caller found by an index alone, and throws where there is none. `limit` is the stale call's.
+ * A call given `job` or `file` answers 1,000 more where it left the job canceled or the file gone.
  */
 export const handed = replicated.mutation({
   args: {
@@ -820,8 +871,10 @@ export const handed = replicated.mutation({
       ),
     ),
     limit: v.optional(v.number()),
+    job: v.optional(v.id("_scheduled_functions")),
+    file: v.optional(v.id("_storage")),
   },
-  handler: async (ctx, { n, query, before, again, count, next, kept, limit }) => {
+  handler: async (ctx, { n, query, before, again, count, next, kept, limit, job, file }) => {
     for (let at = 0; at < before; at++)
       await ctx.db
         .query("nests")
@@ -867,10 +920,16 @@ export const handed = replicated.mutation({
             ...(next === undefined ? {} : { next }),
             ...(owner === null ? {} : { owner: owner._id }),
             ...(limit === undefined ? {} : { limit }),
+            ...(job === undefined ? {} : { job }),
+            ...(file === undefined ? {} : { file }),
           },
           options,
         );
-    const ranges = await call.catch(() => -1);
+    const answered = await call.catch(() => -1);
+    const gone =
+      (job !== undefined && (await ctx.db.system.get(job))?.state.kind === "canceled") ||
+      (file !== undefined && (await ctx.db.system.get(file)) === null);
+    const ranges = answered + (gone ? 1000 : 0);
     await ctx.db.insert("parents", { run: "handed", n, status: `${ranges}` });
     return ranges;
   },

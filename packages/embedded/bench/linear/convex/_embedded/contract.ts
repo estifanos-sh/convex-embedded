@@ -248,6 +248,7 @@ const entries = {
     get: { kind: "query", placement: "replicated", visibility: "public" },
     handed: { kind: "mutation", placement: "replicated", visibility: "public" },
     heavy: { kind: "mutation", placement: "replicated", visibility: "internal" },
+    job: { kind: "mutation", placement: "replicated", visibility: "public" },
     keeps: { kind: "mutation", placement: "replicated", visibility: "public" },
     kept: { kind: "mutation", placement: "replicated", visibility: "internal" },
     large: { kind: "mutation", placement: "replicated", visibility: "public" },

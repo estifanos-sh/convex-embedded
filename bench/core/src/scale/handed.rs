@@ -8,7 +8,7 @@
 use std::path::Path;
 use std::process::ExitCode;
 
-use binding::{CallKind, CoreInput};
+use binding::{CallKind, CoreEffect, CoreInput};
 use value::{Object, Value};
 
 use super::answered::held;
@@ -77,6 +77,71 @@ const LOADED: [(i32, u32, i32); 4] = [(-1, 2, -1), (0, 2, 0), (1, 2, 1), (2, 2, 
 /// Convex let it make, the transaction's count so far and those 20 less its load.
 const UNHANDED: (u32, i32) = (40, 22);
 
+/// What a call does once it asked for its ranges with a job or a file it is given: a cancel and a
+/// delete read one range and change it, a file's URL reads one and a job two, and a job it cancelled
+/// or scheduled before reads none to cancel. The ranges it asks for, and what it answers on plain
+/// Convex, how many it made, 100 more where it caught a refusal of the act and 1,000 more where the
+/// job is canceled or the file gone.
+const EFFECTS: [(&str, u32, i32); 12] = [
+    ("job", 18, 18),
+    ("job", 19, 119),
+    ("url", 19, 19),
+    ("url", 20, 120),
+    ("cancel", 19, 1019),
+    ("cancel", 20, 120),
+    ("cancel", 21, 120),
+    ("cancelTwice", 19, 1019),
+    ("cancelOwn", 20, 20),
+    ("delete", 19, 1019),
+    ("delete", 20, 120),
+    ("delete", 21, 120),
+];
+
+/// A file of 16 bytes the device stored and row `n` names, uploaded to the deployment.
+fn stored(driven: &mut Driven, socket: &mut Socket, n: u32) -> Result<Value, String> {
+    driven.heard = Some(Vec::new());
+    let file = driven
+        .call(
+            CallKind::Action,
+            "local/files:fileStore",
+            &object(&[("bytes", Value::Float64(16.0))]),
+        )?
+        .ok_or("fileStore did not settle")?;
+    driven.call(
+        CallKind::Mutation,
+        "attachments:attach",
+        &object(&[
+            ("run", Value::String("handed".to_owned())),
+            ("n", Value::Float64(f64::from(n))),
+            ("file", file.clone()),
+        ]),
+    )?;
+    socket.answer(driven)?;
+    let mut posts = 0;
+    for effect in driven.heard.take().unwrap_or_default() {
+        let CoreEffect::Upload { op, upload } = effect else {
+            continue;
+        };
+        let size = usize::try_from(upload.size).map_err(|error| error.to_string())?;
+        let bytes = driven.posted(op, size)?;
+        let id = socket.upload(upload.content_type.as_deref(), &bytes)?;
+        driven.drive(vec![CoreInput::Uploaded {
+            op,
+            failure: None,
+            reply: Some(binding::UploadReply {
+                status: 200,
+                body: serde_json::json!({ "storageId": id }).to_string(),
+            }),
+        }])?;
+        posts += 1;
+    }
+    if posts == 1 {
+        Ok(file)
+    } else {
+        Err(format!("the device posted a file {posts} times"))
+    }
+}
+
 /// The index ranges the build counted a load of `nests` to read.
 fn load() -> Result<i32, String> {
     let path = Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -117,6 +182,11 @@ fn calls() -> Vec<(u32, Case, Option<&'static str>)> {
                 .into_iter()
                 .map(|(n, _, count)| (n, (false, 0, false, count, Some("staleAt"), 0), None)),
         )
+        .chain(
+            (500_u32..)
+                .zip(EFFECTS)
+                .map(|(n, (next, count, _))| (n, (false, 0, false, count, Some(next), 0), None)),
+        )
         .collect()
 }
 
@@ -143,6 +213,12 @@ fn handed(pack: &str, program: &str, dir: &Path) -> Result<Vec<(String, String)>
         ]);
         driven.call(CallKind::Mutation, "nests:seed", &seed)?;
         socket.answer(&mut driven)?;
+        let mut files = Vec::new();
+        for (n, (next, ..)) in (500_u32..).zip(EFFECTS) {
+            if matches!(next, "url" | "delete") {
+                files.push((n, stored(&mut driven, &mut socket, n)?));
+            }
+        }
         driven.drive(vec![CoreInput::Network { online: false }])?;
         socket.answer(&mut driven)?;
         let mut made = Vec::new();
@@ -161,6 +237,15 @@ fn handed(pack: &str, program: &str, dir: &Path) -> Result<Vec<(String, String)>
                 .iter()
                 .find_map(|(at, limit, _)| limit.filter(|_| *at == n));
             args.extend(limit.map(|limit| ("limit", Value::Float64(f64::from(limit)))));
+            if let Some((_, file)) = files.iter().find(|(at, _)| *at == n) {
+                args.push(("file", file.clone()));
+            }
+            if matches!(next, Some("job" | "cancel" | "cancelTwice")) {
+                let job = driven
+                    .call(CallKind::Mutation, "nests:job", &object(&[]))?
+                    .ok_or("nests:job did not run offline")?;
+                args.push(("job", job));
+            }
             match driven
                 .call(CallKind::Mutation, "nests:handed", &object(&args))
                 .map_err(|error| format!("call {n}: {error}"))?
@@ -233,7 +318,7 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
     };
     let mut apart = [[0_u64; 2]; 7];
     let mut unloaded = [0_u64; 2];
-    let mut stale = [[0_u64; 2]; 2];
+    let mut stale = [[0_u64; 2]; 3];
     for ((query, before, again, count, next, plain), (device, deployment)) in
         CASES.into_iter().zip(&made)
     {
@@ -293,6 +378,7 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
             *apart += u64::from(*made != plain.to_string());
         }
     }
+    stale[2] = effects(&made[made.len() - EFFECTS.len()..]);
     if gated(apart, unloaded, stale) {
         ExitCode::SUCCESS
     } else {
@@ -300,8 +386,22 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
     }
 }
 
+/// The calls of `EFFECTS` that answered other than plain Convex, on the device and the deployment.
+fn effects(made: &[(String, String)]) -> [u64; 2] {
+    let mut apart = [0_u64; 2];
+    for ((next, count, plain), (device, deployment)) in EFFECTS.into_iter().zip(made) {
+        println!(
+            "handed: a mutation asks {count}, then an act: {next}: plain Convex {plain}, the device {device}, the deployment {deployment}",
+        );
+        for (apart, made) in apart.iter_mut().zip([device, deployment]) {
+            *apart += u64::from(*made != plain.to_string());
+        }
+    }
+    apart
+}
+
 /// The gates' verdicts printed, and whether every one holds.
-fn gated(apart: [[u64; 2]; 7], unloaded: [u64; 2], stale: [[u64; 2]; 2]) -> bool {
+fn gated(apart: [[u64; 2]; 7], unloaded: [u64; 2], stale: [[u64; 2]; 3]) -> bool {
     for (calls, apart) in [
         "handed: nested calls handed 20 index ranges",
         "handed: nested calls handed 20 index ranges, which then insert a text,",
@@ -312,6 +412,7 @@ fn gated(apart: [[u64; 2]; 7], unloaded: [u64; 2], stale: [[u64; 2]; 2]) -> bool
         "handed: nested calls handed 20 index ranges, which then get a row another only named,",
         "handed: stale calls handed about their module's load of index ranges",
         "handed: stale calls handed no limit by a call handed 20 index ranges",
+        "handed: nested calls handed 20 index ranges, which then read, cancel or delete a job or a file,",
     ]
     .into_iter()
     .zip(apart.into_iter().chain(stale))
