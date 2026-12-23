@@ -2509,7 +2509,7 @@ const notes = {
     },
   }),
   /** docs/spec/mutations/replay.yaml, Owned: a replaced row reads back as Convex stores it, with
-   * no symbol key and no object the handler can still change. */
+   * no symbol key and no object the handler can still change, and so does a patched one. */
   isolated: replicated.mutation({
     args: { key: v.string() },
     handler: async (ctx, { key }) => {
@@ -2532,6 +2532,14 @@ const notes = {
       if (read?.detail?.n !== 1 || symbols.length > 0)
         throw new ConvexError(
           `oracle: a replaced row read back detail ${JSON.stringify(read?.detail)} and ${symbols.length} symbol keys`,
+        );
+      const patched = { n: 3 };
+      await ctx.db.patch("notes", _id, { detail: patched });
+      patched.n = 4;
+      const after = await ctx.db.get("notes", _id);
+      if (after?.detail?.n !== 3)
+        throw new ConvexError(
+          `oracle: a patched row read back detail ${JSON.stringify(after?.detail)}, changed after its patch`,
         );
       return null;
     },
