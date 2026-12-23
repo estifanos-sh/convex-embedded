@@ -1374,9 +1374,82 @@ export class Growth {
       return { most, left };
     };
     const [small, big] = [await walked(100), await walked(1000)];
-    const red = big.most > 2 * small.most + SLACK || small.left !== 0 || big.left !== 0;
+    let red = big.most > 2 * small.most + SLACK || small.left !== 0 || big.left !== 0;
     print(
       `growth: ${red ? "RED deployment" : "deployment"} retires as acked passes 100 -> 1000 amended counters: the most dead amends one retire walked ${small.most} -> ${big.most}, amends left past the live one ${small.left} -> ${big.left}`,
+    );
+    // A collection step paused at an amend, then settles that retire past it, then the step
+    // resuming: it seeks from the later of its own place and the row's bound.
+    const store = new Versions();
+    store.tombs = new Map();
+    const paused = await store.write(async (ctx) => {
+      await ctx.db.insert("admissions", {
+        writer,
+        clock: 0,
+        acked: 2,
+        collection: "started",
+        retiredAmends: { kind: "above", counter: 2 },
+      });
+      let at = 0;
+      for (let counter = 0; counter <= 11; counter += 1) {
+        const id = await ctx.db.insert("amends", {
+          writer,
+          counter,
+          kind: "flipped",
+          code: "EMBEDDED_REJECTED",
+        });
+        if (counter <= 2) {
+          const doc = await ctx.db.get(id);
+          at = typeof doc?._creationTime === "number" ? doc._creationTime : at;
+          await ctx.db.delete(id);
+        }
+      }
+      return at;
+    });
+    const admission = async (db: Ctx["db"]): Promise<Doc<"admissions">> => {
+      const row: Doc<"admissions"> | null = await Reflect.apply(Replicas.row, undefined, [
+        db,
+        writer,
+      ]);
+      if (row === null) throw new TypeError("the writer's admission row is gone");
+      return row;
+    };
+    for (let acked = 3; acked <= 9; acked += 1)
+      await store.write(async (ctx) => {
+        const row = await admission(ctx.db);
+        const { receipts }: Awaited<ReturnType<typeof Receipts.open>> = await Reflect.apply(
+          Receipts.open,
+          undefined,
+          [ctx.db, writer],
+        );
+        const retired = await receipts.retire(-1, acked, undefined, row.retiredAmends);
+        await ctx.db.patch("admissions", row._id, { acked, retiredAmends: retired.amends });
+      });
+    let dead = 0;
+    const survivors = await store.write(async (ctx) => {
+      const before = store.counted.dead;
+      const row = await admission(ctx.db);
+      const resumed: Collection = {
+        kind: "amends",
+        after: -1,
+        covered: -1,
+        past: { counter: 2, at: paused },
+      };
+      await Reflect.apply(Receipts.collect, undefined, [
+        ctx,
+        writer,
+        resumed,
+        10,
+        row.retiredForwards,
+        row.retiredAmends,
+      ]);
+      dead = store.counted.dead - before;
+      return (await ctx.db.query("amends").collect()).map((doc) => doc.counter);
+    });
+    const resumedRed = dead > 0 || survivors.join(",") !== "11";
+    red ||= resumedRed;
+    print(
+      `growth: ${resumedRed ? "RED deployment" : "deployment"} a collection step paused at amend 2 resumes once settles retired through 9: dead amends it walked ${dead}, amends left ${survivors.join(",")} (11 alone)`,
     );
     return { failed: red ? 1 : 0 };
   }
