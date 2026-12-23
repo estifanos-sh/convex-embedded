@@ -255,15 +255,19 @@ impl Containers {
     /// docs/spec/sync/reclaim.yaml, Owners
     pub(super) fn retire_spent(&mut self) {
         let records = &self.records;
-        let left = self
-            .owners
-            .retire_unheld(&|from, through| records.range(from..=through).next().is_some());
+        let left = self.owners.retire_unheld(
+            self.unsaved_records
+                .iter()
+                .filter(|dot| dot.place == crate::held::record::Place::Own)
+                .map(|dot| dot.counter),
+            &|from, through| records.range(from..=through).next().is_some(),
+        );
         self.unsaved_owners |= left;
     }
 
     /// docs/spec/sync/reclaim.yaml, Owners
     pub(crate) fn unlist(&mut self, writer: Writer) {
-        self.unsaved_owners |= self.owners.spend(&|_, retired| retired.writer != writer);
+        self.unsaved_owners |= self.owners.spend(writer);
     }
 
     /// docs/spec/sync/reclaim.yaml, Rotate

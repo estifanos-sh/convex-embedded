@@ -614,12 +614,11 @@ impl Containers {
 
     /// docs/spec/sync/peers.yaml, Indexed
     pub(super) fn followed(&self, written: &Value) -> Result<Option<Value>, StorageError> {
-        let retired = self.owners.retired();
         let own = |held: u32| {
             held == super::UNINDEXED
                 || held == self.own_index()
                 || self.members.ties(held, self.tie)
-                || retired.iter().any(|each| {
+                || self.owners.retired().any(|each| {
                     each.held == held
                         || each.index == Some(held)
                         || self.members.ties(held, each.writer.tie())

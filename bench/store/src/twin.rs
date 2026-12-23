@@ -2631,6 +2631,63 @@ fn retired() -> bool {
         && ties()
         && cursor()
         && flushes()
+        && spends()
+}
+
+/// docs/spec/sync/reclaim.yaml, Owners; docs/spec/principles.yaml, Cost: spending a writer that
+/// retired `n` ranges between another writer's, at `n` 100 and 1000, reads its own ranges once.
+fn spends() -> bool {
+    let mut read = Vec::new();
+    for n in [100_u64, 1000] {
+        match spent(n) {
+            Ok(owned) => {
+                println!(
+                    "retired spends: n {n}: {owned} owners read spending a writer of {n} ranges"
+                );
+                read.push(owned / n);
+            }
+            Err(error) => {
+                println!("retired spends: RED n {n}: {error}");
+                return false;
+            }
+        }
+    }
+    let [small, large] = read.as_slice() else {
+        return false;
+    };
+    let held = *large <= 2 * small.max(&1);
+    if !held {
+        println!(
+            "retired spends: RED the owners read a range grew more than 2x as one writer's ranges grew from 100 to 1000"
+        );
+    }
+    held
+}
+
+/// The owners read as a writer that retired `n` unnamed ranges, each between two of another
+/// writer's, is spent.
+fn spent(n: u64) -> Out<u64> {
+    let (a, b) = (
+        Writer::replica("twin spent a"),
+        Writer::replica("twin spent b"),
+    );
+    let mut owners = storage::held::Owners::default();
+    for at in 0..n {
+        let at = i64::try_from(at).map_err(|error| error.to_string())?;
+        for (writer, through) in [(a, 2 * at), (b, 2 * at + 1)] {
+            owners.writer = Some(writer);
+            owners.retire(None, through, i64::MIN).map_err(held)?;
+        }
+    }
+    let before = storage::held::OWNED.load(std::sync::atomic::Ordering::Relaxed);
+    if !owners.spend(a) || owners.retires(a) {
+        return Err("the writer stays retired".to_owned());
+    }
+    let owned = storage::held::OWNED.load(std::sync::atomic::Ordering::Relaxed) - before;
+    if owners.unnamed_writers().count() as u64 != n || owners.unnamed_tie(b.tie()) != Some(b) {
+        return Err("the other writer's unnamed ranges changed".to_owned());
+    }
+    Ok(owned)
 }
 
 /// docs/spec/fields/held.yaml, Flushed: an edit's flush on a field `n` writers retired from

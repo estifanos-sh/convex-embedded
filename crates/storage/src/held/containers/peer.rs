@@ -237,7 +237,6 @@ impl Containers {
             .chain(
                 self.owners
                     .retired()
-                    .iter()
                     .map(|retired| (retired.holds(), retired.writer.tie())),
             )
             .collect();

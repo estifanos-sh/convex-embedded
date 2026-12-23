@@ -279,18 +279,20 @@ impl Field {
 
     /// docs/spec/sync/reclaim.yaml, Rotate
     pub fn retake(&mut self, sealed: Writer) -> Result<(Vec<i64>, Vec<Unkeyed>), StorageError> {
-        let retired = self.owners().retired();
-        let Some(at) = retired.iter().position(|retired| retired.writer == sealed) else {
-            return Ok((Vec::new(), Vec::new()));
+        let (floor, last) = {
+            let owners = self.owners();
+            if !owners.retires(sealed) {
+                return Ok((Vec::new(), Vec::new()));
+            }
+            let mut retired = owners.retired().rev();
+            match retired.next() {
+                Some(last) if last.writer == sealed && owners.ranges(sealed).nth(1).is_none() => (
+                    retired.next().map_or(i64::MIN, |before| before.through),
+                    last.through,
+                ),
+                _ => return Err(unretaken()),
+            }
         };
-        if at + 1 != retired.len() {
-            return Err(unretaken());
-        }
-        let floor = at
-            .checked_sub(1)
-            .and_then(|before| retired.get(before))
-            .map_or(i64::MIN, |before| before.through);
-        let last = retired.get(at).map_or(floor, |retired| retired.through);
         let through = self
             .recorded()
             .filter(|record| record.counter > floor && record.counter <= last)
@@ -333,7 +335,7 @@ impl Field {
     #[must_use]
     pub fn stranding(&self, sealed: &[Writer]) -> Vec<(i64, Option<Writer>)> {
         let owners = self.owners();
-        let mut retired = owners.retired().iter().peekable();
+        let mut retired = owners.retired().peekable();
         let mut under = None;
         let mut stranding = Vec::new();
         for record in self.recorded() {

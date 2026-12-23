@@ -2,8 +2,8 @@
 
 use crate::error::StorageError;
 use crate::held::flush::{
-    Doc, Flush, Stored, Tip, addressed, laid, landing_number, mapped, relaid, shape, shown_doc,
-    shown_of, token_doc, token_of, unaddressed, unlaid, unmapped, unshape,
+    Doc, Flush, Stored, Tip, addressed, laid, landing_number, mapped, relaid, retired, shape,
+    shown_doc, shown_of, token_doc, token_of, unaddressed, unlaid, unmapped, unshape,
 };
 use crate::held::record::{Answer, Dot, Mutation};
 use crate::held::view::lost;
@@ -354,6 +354,7 @@ impl Containers {
             && self.unsaved_landings.is_empty()
             && !self.unsaved_raw
             && !self.unsaved_owners
+            && self.owners.flushed()
             && !self.unsaved_shown
             && !self.unsaved_token
             && self.seed != Seed::Stood
@@ -374,7 +375,7 @@ impl Containers {
             head: Tip {
                 containers: true,
                 own: self.own,
-                owners: self.owners.clone(),
+                owners: self.owners.head(),
                 members: self.members.clone(),
                 counter: self.counter,
                 offs: self.offs,
@@ -388,6 +389,7 @@ impl Containers {
             .encode(),
             ..Flush::default()
         };
+        self.owners.flush(&mut flush.docs)?;
         while let Some(at) = self.unsaved_shapes.pop_first() {
             let Some(held) = self.containers.get(&at) else {
                 for doc in [Doc::Container, Doc::Values, Doc::Address] {
@@ -453,7 +455,8 @@ impl Containers {
                 | Doc::Landed
                 | Doc::Shown
                 | Doc::Token
-                | Doc::Address => {
+                | Doc::Address
+                | Doc::Retired => {
                     vec![(doc, number, None)]
                 }
             };
@@ -541,7 +544,8 @@ impl Containers {
         reason = "docs/spec/fields/kinds.yaml, Composed"
     )]
     pub fn open(kind: Kind, stored: &Stored) -> Result<Self, StorageError> {
-        let writing = Tip::decode(&stored.head)?;
+        let mut writing = Tip::decode(&stored.head)?;
+        writing.owners.restore(retired(stored))?;
         let mut field = Self::empty(kind)?;
         field.own = writing.own;
         field.writes(&writing.owners, writing.members);
@@ -585,7 +589,7 @@ impl Containers {
             let unread = |refusal: Refusal| StorageError::unread("a held doc", &refusal);
             let held = pages.get(&at).unwrap_or(&unpaged);
             match doc {
-                Doc::Page | Doc::Address => continue,
+                Doc::Page | Doc::Address | Doc::Retired => continue,
                 Doc::Landed => {
                     let landing = Landed::decode(bytes, &field)?;
                     field.retained.insert(u64::from(*number), landing);
@@ -634,7 +638,13 @@ impl Containers {
                         .map_err(unread)?;
                     docs.ids.insert(*number, ids);
                 }
-                Doc::Page | Doc::Address | Doc::Landed | Doc::Shown | Doc::Token | Doc::Raw => {}
+                Doc::Page
+                | Doc::Address
+                | Doc::Landed
+                | Doc::Shown
+                | Doc::Token
+                | Doc::Raw
+                | Doc::Retired => {}
                 Doc::Slots => {
                     docs.slots
                         .insert(*number, Slots::decode(bytes, *number).map_err(unread)?);

@@ -196,15 +196,17 @@ Reranked:
 
 Flushed:
   rule: >-
-    A flush writes what changed since the last one, so it costs what it touched: the header, the
-    pages and nodes a fold changed, the path from each page it wrote up to its root, and it takes
-    out the ones they replaced, never the chunk whole. A page or node the last flush wrote keeps its
-    id until a write changes it. A record that leaves the field takes its row out and writes again
-    each row that names its local chars; a landing kept no more takes its copy out, and one put since
-    the last flush is written not at all. A container's directory is written only when a fold lays
-    its chunks out anew, never for a write inside one, and a read of a paged document refuses an id
-    it read twice, so a cycle is refused and the read costs the documents it names. A reopen reads
-    the head's chunks as the answer carried them and folds nothing.
+    A flush writes what changed since the last one, so it costs what it touched: the header, each
+    retired owner that changed, under the order it retired in, the pages and nodes a fold changed,
+    the path from each page it wrote up to its root, and it takes out the ones they replaced, never
+    the chunk whole. A retired owner comes to hold no record only when it changes or a record in its
+    range leaves, so a flush looks for spent owners among those alone. A page or node the last flush
+    wrote keeps its id until a write changes it. A record that leaves the field takes its row out
+    and writes again each row that names its local chars; a landing kept no more takes its copy out,
+    and one put since the last flush is written not at all. A container's directory is written only
+    when a fold lays its chunks out anew, never for a write inside one, and a read of a paged
+    document refuses an id it read twice, so a cycle is refused and the read costs the documents it
+    names. A reopen reads the head's chunks as the answer carried them and folds nothing.
   from: [fields/log.Paged, principles.Cost]
 
 Paired:

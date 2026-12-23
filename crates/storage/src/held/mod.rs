@@ -475,12 +475,14 @@ impl Chars {
     /// docs/spec/sync/reclaim.yaml, Owners
     pub(super) fn retire_spent(&mut self) {
         let records = &self.records;
-        let left = self.owners.retire_unheld(&|from, through| {
-            records
-                .range(from..)
-                .next()
-                .is_some_and(|(counter, _)| counter <= through)
-        });
+        let left = self
+            .owners
+            .retire_unheld(self.unsaved.records(), &|from, through| {
+                records
+                    .range(from..)
+                    .next()
+                    .is_some_and(|(counter, _)| counter <= through)
+            });
         if left {
             self.unsaved.owned();
         }
@@ -488,7 +490,7 @@ impl Chars {
 
     /// docs/spec/sync/reclaim.yaml, Owners
     pub(super) fn unlist(&mut self, writer: Writer) {
-        if self.owners.spend(&|_, retired| retired.writer != writer) {
+        if self.owners.spend(writer) {
             self.unsaved.owned();
         }
     }
@@ -501,7 +503,6 @@ impl Chars {
             }
             self.owners
                 .retired()
-                .iter()
                 .find(|retired| retired.writer.tie() == tie)
                 .and_then(|retired| retired.index)
         };
@@ -534,7 +535,6 @@ impl Chars {
         match writer.and_then(|writer| {
             self.owners
                 .retired()
-                .iter()
                 .find(|retired| retired.writer == writer)
         }) {
             Some(retired) => (

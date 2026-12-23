@@ -1453,6 +1453,7 @@ fn held_samples(keys: &mut Keys<'_>) -> Result<(), StorageError> {
     field.show(Some(1))?;
     retiring(&mut field)?;
     let mut flush = field.flush()?;
+    retired(&flush)?;
     let map = Map {
         inc: 1,
         at: 1,
@@ -1550,6 +1551,21 @@ fn retiring(field: &mut crate::held::Chars) -> Result<(), StorageError> {
     field.write_as(writer(3))?;
     field.owners.spent.insert(3, 4);
     Ok(())
+}
+
+/// docs/spec/storage/layout.md, Samples
+fn retired(flush: &crate::held::Flush) -> Result<(), StorageError> {
+    let retired = flush
+        .docs
+        .iter()
+        .filter(|doc| doc.1 == crate::held::Doc::Retired)
+        .count();
+    if retired == 2 {
+        return Ok(());
+    }
+    Err(StorageError::Invariant(format!(
+        "the held sample retires {retired} owners, not a named framed one and an unnamed unframed one"
+    )))
 }
 
 /// docs/spec/sync/peers.yaml, Ranked

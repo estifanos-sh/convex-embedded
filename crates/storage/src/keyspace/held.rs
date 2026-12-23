@@ -221,13 +221,29 @@ impl Keys<'_> {
                 continue;
             };
             let tip = Tip::decode(&head)?;
+            let mut owners = tip.owners;
+            let mut retired = Vec::new();
+            self.range(
+                self.scoped(Table::FieldHeldDocs, identity)?
+                    .fixed(&place)
+                    .ordinal(0)
+                    .tag(Doc::Retired as u8),
+                None,
+                lsm::Order::Asc,
+                usize::MAX,
+                &mut |_, bytes| {
+                    retired.push(bytes.to_vec());
+                    Ok(true)
+                },
+            )?;
+            owners.restore(retired.iter().map(Vec::as_slice))?;
             let mut ranges = Vec::new();
             let mut from = i64::MIN;
-            for retired in tip.owners.retired() {
+            for retired in owners.retired() {
                 ranges.push((from, retired.through, retired.writer));
                 from = retired.through;
             }
-            if let Some(writer) = tip.owners.writer {
+            if let Some(writer) = owners.writer {
                 ranges.push((from, i64::MAX, writer));
             }
             for (from, through, owner) in ranges {

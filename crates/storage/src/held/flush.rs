@@ -40,6 +40,8 @@ pub enum Doc {
     Token = 11,
     /// docs/spec/fields/kinds.yaml, Composed
     Address = 12,
+    /// docs/spec/fields/held.yaml, Flushed; docs/spec/sync/reclaim.yaml, Owners
+    Retired = 13,
 }
 
 impl Doc {
@@ -59,9 +61,19 @@ impl Doc {
             10 => Some(Self::Shown),
             11 => Some(Self::Token),
             12 => Some(Self::Address),
+            13 => Some(Self::Retired),
             _ => None,
         }
     }
+}
+
+/// docs/spec/fields/held.yaml, Flushed
+pub(super) fn retired(stored: &Stored) -> impl Iterator<Item = &[u8]> {
+    stored
+        .docs
+        .iter()
+        .filter(|doc| doc.1 == Doc::Retired)
+        .map(|doc| doc.3.as_slice())
 }
 
 pub(super) fn shown_doc(shown: Option<u64>) -> (u32, Doc, Inc, Option<Vec<u8>>) {
@@ -391,6 +403,11 @@ impl Unsaved {
         }
     }
 
+    /// docs/spec/fields/held.yaml, Flushed
+    pub(super) fn records(&self) -> impl Iterator<Item = i64> + '_ {
+        self.records.iter().copied()
+    }
+
     pub(super) fn clean(
         &self,
         counter: i64,
@@ -442,7 +459,7 @@ impl Chars {
         Tip {
             containers: false,
             own: self.own,
-            owners: self.owners.clone(),
+            owners: self.owners.head(),
             members: Members::default(),
             counter: self.counter,
             offs: self.offs,
@@ -461,6 +478,7 @@ impl Chars {
     pub fn flushed(&self) -> bool {
         self.unsaved
             .clean(self.counter, (self.shown_at, self.token, self.control))
+            && self.owners.flushed()
     }
 
     /// docs/spec/fields/held.yaml, Flushed
@@ -470,6 +488,7 @@ impl Chars {
             head: self.head_bytes(),
             ..Flush::default()
         };
+        self.owners.flush(&mut flush.docs)?;
         self.unsaved.owned = false;
         if (
             std::mem::replace(&mut self.unsaved.token, self.token),
@@ -548,7 +567,8 @@ impl Chars {
 
 impl Saved {
     pub fn decode(stored: &Stored) -> Result<Self, StorageError> {
-        let writing = Tip::decode(&stored.head)?;
+        let mut writing = Tip::decode(&stored.head)?;
+        writing.owners.restore(retired(stored))?;
         let mut router = Router::default();
         let mut maps = Maps::default();
         let mut by_inc: FxHashMap<Inc, Chunk> = FxHashMap::default();
@@ -578,6 +598,7 @@ impl Saved {
                     by_inc.insert(*number, chunk);
                 }
                 Doc::Map => maps.insert(unmapped(bytes)?),
+                Doc::Retired => {}
                 Doc::Ids | Doc::Slots | Doc::Page | Doc::Directory | Doc::Values | Doc::Address => {
                     return Err(lost("text field's index"));
                 }

@@ -598,7 +598,7 @@ The device's held fields (docs/spec/storage/fields/cost.md, Resident), each unde
 - head: `[FieldHeld]…` → the writer's index and counters;
 - docs: `[FieldHeldDocs]…[container][doc][number]` → each container's router, index and directory,
   and its chunks, maps, id index chunks and keyed chunks, each in the codec as the deployment sent
-  it;
+  it, and each retired owner under container 0 by the order it retired in;
 - records: `[FieldHeldRecords]…[place][counter]` → a pending record as its row holds it, by its
   dot: place 0 this device's own, `1 + m` session member `m`'s.
 
