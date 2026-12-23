@@ -148,9 +148,11 @@ const CROWDED = 8;
 /** {@link Growth.trailing}: the rooms a push's run leaves. */
 const TRAILING = 4;
 /** {@link Growth.widened}: the characters its first run's refusal holds, and the bytes its second
- * leaves the admission row under a document's. */
+ * leaves the admission row under a document's: past what the slot's fit keeps for the row's widest
+ * retirement bounds, by less than a logged counter adds, so the call that logs one pages the
+ * receipt. */
 const DENIED = 1000;
-const SHORT = 10;
+const SHORT = 50;
 /** The settled pure records of a row's held texts {@link Growth.jotted} grows tenfold from. */
 const JOTTED = 100;
 /** The transports the records of {@link Growth.answered} run through. */
@@ -3432,11 +3434,10 @@ export class Growth {
       ],
       [
         "a logged counter",
-        async (data: number) => ({
-          ...(await new Replay(SEED).logged(data)),
-          ended: true,
-          said: "",
-        }),
+        async (data: number) => {
+          const ran = await new Replay(SEED).logged(data);
+          return { ...ran, ended: ran.most < ran.fitted, said: "" };
+        },
       ],
     ] as const) {
       const trial = await run(DENIED);
