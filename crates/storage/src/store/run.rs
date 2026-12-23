@@ -174,7 +174,7 @@ struct Target<'a> {
     root: bool,
     runtime: &'a TableRuntime,
     hosted: usize,
-    room: RunRoom,
+    room: RunRoom<'a>,
 }
 
 #[derive(Default)]
@@ -891,7 +891,7 @@ impl Txn<'_> {
     pub(super) fn weigh<'w>(
         &self,
         measure: &mut super::walk::Measure<'w>,
-        ids: &[(usize, &'w str)],
+        ids: &[super::walk::Named<'w>],
     ) -> Result<usize, StorageError> {
         for table in measure.unknown(ids) {
             measure.learn(table, self.hosted_length(table)?);
@@ -904,6 +904,41 @@ impl Txn<'_> {
         let mut measure = super::walk::Measure::new(target.runtime.walk.as_deref());
         let ids = measure.object(fields);
         Ok(DocumentSize::fields(fields, target.hosted) - self.weigh(&mut measure, &ids)?)
+    }
+
+    /// docs/spec/fields/lineage.yaml, Counted
+    fn inlined(&self, target: &Target<'_>, fields: &Object) -> Result<usize, StorageError> {
+        if target.runtime.def.placement != TablePlacement::Replicated {
+            return Ok(0);
+        }
+        let (ids, numbered) = super::walk::Measure::new(target.runtime.walk.as_deref()).plain(
+            fields,
+            &target.runtime.merged,
+            target.room.audience,
+        );
+        let mut named: Vec<(&str, Option<u32>, usize)> = Vec::new();
+        for same in ids.chunk_by(|a, b| a.table == b.table) {
+            let Some(id) = same.first() else { continue };
+            if !super::EmbeddedStore::system(id.table)
+                && self.store().def(id.table)?.placement == TablePlacement::Replicated
+            {
+                let number = match numbered {
+                    Some((table, number)) if table == id.table => Some(number),
+                    _ => self.hosted_number(id.table)?,
+                };
+                named.push((id.table, number, same.len()));
+            }
+        }
+        let lineage = value::Minted::decode(target.id).map(|minted| minted.length());
+        Ok(crate::types::Packed::inlined(lineage, &named))
+    }
+
+    /// docs/spec/runtime/limits/documents.yaml, Measured; docs/spec/fields/lineage.yaml, Counted
+    fn sized(&self, target: &Target<'_>, fields: &Object) -> Result<[usize; 2], StorageError> {
+        Ok([
+            self.measured(target, fields)?,
+            self.inlined(target, fields)?,
+        ])
     }
 
     fn run_hosted(
@@ -996,7 +1031,7 @@ impl Txn<'_> {
     pub(super) fn run_write(
         &self,
         write: &RunWrite,
-        room: RunRoom,
+        room: RunRoom<'_>,
         value: &[u8],
     ) -> Result<RunWritten, StorageError> {
         let (RunWrite::Insert { table, id, root }
@@ -1060,7 +1095,7 @@ impl Txn<'_> {
         let written = top(def, &fields);
         let merged = placed(target.runtime, &written);
         let (fields, size) = stage_check(target.runtime, fields, &self.owned(), &|fields| {
-            self.measured(target, fields)
+            self.sized(target, fields)
         })?;
         if size > target.room.written {
             return Ok(RunWritten {
@@ -1184,7 +1219,7 @@ impl Txn<'_> {
             }
         }
         let (merged, size) = stage_check(target.runtime, merged, &self.owned(), &|fields| {
-            self.measured(target, fields)
+            self.sized(target, fields)
         })?;
         // docs/spec/runtime/limits/transactions.yaml, Replay
         let read = if collaborative && !presence { 0 } else { read };
@@ -1263,7 +1298,7 @@ impl Txn<'_> {
             cleared.clear();
         }
         let (replaced, size) = stage_check(target.runtime, replaced, &self.owned(), &|fields| {
-            self.measured(target, fields)
+            self.sized(target, fields)
         })?;
         let answer = RunWritten {
             read,
@@ -1992,7 +2027,7 @@ fn stage_check(
     runtime: &TableRuntime,
     fields: Object,
     owned: &dyn Fn(&str, u32) -> Result<value::Owned, StorageError>,
-    measure: &dyn Fn(&Object) -> Result<usize, StorageError>,
+    measure: &dyn Fn(&Object) -> Result<[usize; 2], StorageError>,
 ) -> Result<(Object, usize), StorageError> {
     if fields.len() + 2 > Limits::OBJECT_FIELDS {
         return Err(exceeded(format!(
@@ -2014,8 +2049,8 @@ fn stage_check(
     let Value::Object(fields) = row else {
         return Err(not_object());
     };
-    let size = measure(&fields)?;
-    if let Some(refusal) = value::Large::refusal(size) {
+    let [size, inlined] = measure(&fields)?;
+    if let Some(refusal) = value::Large::refusal(size + inlined) {
         return Err(exceeded(refusal));
     }
     Ok((fields, size))

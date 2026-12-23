@@ -1686,6 +1686,7 @@ impl Handlers {
                 RunRoom {
                     read: usize::MAX,
                     written: usize::MAX,
+                    audience: cx.sealer.audienced(table),
                 },
                 &Value::Object(fields).encode(),
             )

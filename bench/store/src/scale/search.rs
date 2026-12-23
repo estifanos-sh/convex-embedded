@@ -34,6 +34,7 @@ const INDEX: &str = "search_title";
 const ROOM: RunRoom = RunRoom {
     read: usize::MAX,
     written: usize::MAX,
+    audience: None,
 };
 
 fn notes() -> StoreSchema {

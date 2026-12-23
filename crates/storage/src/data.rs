@@ -427,7 +427,7 @@ impl Data {
         &self,
         bytes: &[u8],
         measure: &crate::store::walk::Measure<'w>,
-    ) -> Result<Vec<(usize, &'w str)>, StorageError> {
+    ) -> Result<Vec<crate::store::walk::Named<'w>>, StorageError> {
         measure
             .stored(self.shape.fields(bytes).map_err(unread)?)
             .map_err(unread)

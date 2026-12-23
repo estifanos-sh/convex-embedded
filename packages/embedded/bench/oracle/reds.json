@@ -9772,13 +9772,6 @@
   },
   {
     "side": "scale",
-    "harness": "core audience rows",
-    "gate": "a ledger row plain Convex stores, naming 1,000 distinct ledger rows beside a pad of 1,000,000, inserted offline lands on the deployment and stays on its device",
-    "owner": "ids (T-01a2a24a-0a56-7061-8f46-a79699173016)",
-    "cause": "the device shows the write saved: its insert returns an id offline and vaults:ledgerHeld reads the pad of 1,000,000 before the device goes online; it then drops it from its reads: the deployment refuses the push as too large, as the socket showed it refuse vaults:ledger's rows EMBEDDED_INADMISSIBLE \"Value is too large (1.00 MiB > maximum size 1 MiB)\", because capture.ts's oversized check counts the row's embedded refs, one path-to-lineage entry for each of the 1,000 distinct ids, so the deployment and, after it settles, the device answer null; the write is not lost, the device keeping it as a rejected revision (the third gate, green). Plain-Convex control (local backend, .amp/in/orb-backup/sizes/run-refs.ts): the same row naming 1,000 distinct ids stores up to a pad of 1,014,447, as with one id, and is refused at 1,014,448, so a pad of 1,000,000 inserts"
-  },
-  {
-    "side": "scale",
     "harness": "core unshown writer",
     "gate": "a member reads a text, goes offline and types their own mark into it while another member's mark lands, and once back no open query returns the row: a page they closed merges both marks, a row that left the query is refused and kept as one rejected revision over the other's text, and a note they make next lands, their core reopened meanwhile or not (fields/log.yaml, Unlanded; principles.yaml, NoLoss)",
     "owner": "read cost (T-01a2a0a8-b627-72af-85cf-d0ecd6ca2ec4)",

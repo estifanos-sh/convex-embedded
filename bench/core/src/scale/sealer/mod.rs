@@ -731,12 +731,12 @@ fn delivered(table: &str, id: &str, fields: &[(&str, &str)]) -> AuthoritativeRow
         row.insert(*name, Value::String((*text).to_owned()));
     }
     AuthoritativeRow {
+        pairs: storage::Packed::default(),
         table: table.to_owned(),
         local_document_id: None,
         server_document_id: id.to_owned(),
         plain_hash: "h".to_owned(),
         row: Some(value::Shared::from(&Value::Object(row))),
-        named: Box::default(),
         logical_clock: Some(1),
         received_time: 1,
     }
@@ -834,6 +834,7 @@ fn member_write(store: &EmbeddedStore, row: &str) -> Result<(), StorageError> {
     let room = RunRoom {
         read: usize::MAX,
         written: usize::MAX,
+        audience: None,
     };
     store.run().write(
         &RunWrite::Delete {

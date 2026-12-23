@@ -71,6 +71,7 @@ import { Installation } from "../../src/server/installation";
 import { nestedQueryCrossing } from "../../src/server/nest";
 import { UnitRow } from "../../src/component/unitrow";
 import { EMBEDDED, Embedded } from "../../src/schema/embedded";
+import { Pairs } from "../../src/schema/pairs";
 import { Paged } from "../../src/server/paged";
 import { Transport } from "../../src/server/transport";
 import { Rows } from "../../src/lib/rows";
@@ -1931,7 +1932,10 @@ export class Replay {
         );
         if (tally === undefined) throw new TypeError("notes:repointed moved no tally");
         const stored = Embedded.decode(tally);
-        const held = stored.filed(stored.lineage, { ...stored.pairs, [into.id]: into.lineage });
+        const held = stored.filed(
+          stored.lineage,
+          Pairs.encode([...stored.pairs, { table: "rooms", ...into }]),
+        );
         await this.#store.write(
           async (ctx) =>
             await ctx.app.patch(App.TALLIES, tally._id, {
@@ -1993,19 +1997,19 @@ export class Replay {
               ? undefined
               : {
                   up: row["up"],
-                  pairs: Embedded.decode(await ctx.app.get(App.PARENTS, row._id)).pairs,
+                  named: Embedded.decode(await ctx.app.get(App.PARENTS, row._id)).paired(parent),
                 };
           };
           return [await at(1), await at(2)];
         });
         const how = `${nested ? "a nested call" : "its run"} deleted its parent, and ${adopts ? "a nested call" : "it"} wrote`;
-        if (before?.up !== parent || before.pairs[parent] !== minted)
+        if (before?.up !== parent || before.named !== minted)
           orphaned.push(
-            `the row named before ${how} holds up ${String(before?.up)} paired ${String(before?.pairs[parent])}, not ${parent} by its minted lineage ${minted}`,
+            `the row named before ${how} holds up ${String(before?.up)} paired ${String(before?.named)}, not ${parent} by its minted lineage ${minted}`,
           );
-        if (after?.up !== parent || after.pairs[parent] !== undefined)
+        if (after?.up !== parent || after.named !== undefined)
           orphaned.push(
-            `the row named after ${how} holds up ${String(after?.up)} paired ${String(after?.pairs[parent])}, not ${parent} as written`,
+            `the row named after ${how} holds up ${String(after?.up)} paired ${String(after?.named)}, not ${parent} as written`,
           );
       }
       for (const [field, moves] of [
@@ -2019,26 +2023,28 @@ export class Replay {
             key: this.#key(),
             n: 1,
             up: parent,
-            [EMBEDDED]: { pairs: { [parent]: minted } },
+            [EMBEDDED]: {
+              pairs: Pairs.encode([{ table: App.PARENTS, id: parent, lineage: minted }]).bytes,
+            },
           };
           if (field === "beside") await ctx.app.delete(App.PARENTS, parent);
           return await ctx.app.insert(App.PARENTS, row);
         });
         await this.#registry.mutation("notes:besided", { id: held, parent, field, moves });
         await this.#registry.drain(JOBS);
-        const { pairs } = Embedded.decode(
+        const paired = Embedded.decode(
           await this.#store.read(
             this.#store.now,
             async (ctx) => await ctx.app.get(App.PARENTS, held),
           ),
-        );
-        if (field === "alias" && pairs[parent] !== minted)
+        ).paired(parent);
+        if (field === "alias" && paired !== minted)
           orphaned.push(
-            `a row naming its parent, then the same text in a field typed another table or a string, holds it paired ${String(pairs[parent])}, not by its minted lineage ${minted}`,
+            `a row naming its parent, then the same text in a field typed another table or a string, holds it paired ${String(paired)}, not by its minted lineage ${minted}`,
           );
-        if (field === "beside" && pairs[parent] !== undefined)
+        if (field === "beside" && paired !== undefined)
           orphaned.push(
-            `a row naming its deleted parent in another field${moves ? ", no longer in the first," : " too"} holds it paired ${pairs[parent]}, not as written`,
+            `a row naming its deleted parent in another field${moves ? ", no longer in the first," : " too"} holds it paired ${paired}, not as written`,
           );
       }
       const beside = this.#key();
@@ -2062,9 +2068,13 @@ export class Replay {
         valueItems(valueField(answered, "changes") ?? [])[0] ?? null,
         "refs",
       );
-      const shared = equalValues(spelt ?? null, { "/beside": minted, "/up": minted })
+      const pairs = [...Pairs.decode(spelt)];
+      const shared = equalValues(
+        pairs.map((pair) => ({ ...pair })),
+        [{ table: App.PARENTS, id: named, lineage: minted }],
+      )
         ? undefined
-        : `a row a plain write filed under a parent, in one field typed its table and one typed another or a string, then a call named that parent in a third, answers the refs ${JSON.stringify(spelt ?? null)}, not ${minted} at each path typed its table`;
+        : `a row a plain write filed under a parent, in one field typed its table and one typed another or a string, then a call named that parent in a third, answers the pairs ${JSON.stringify(pairs)}, not its parent's alone, as a parent named ${minted}`;
       return { counted, moved, resolved, restated, orphaned, shared };
     });
   }

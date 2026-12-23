@@ -14,6 +14,7 @@ import type {
 import { ensureReplicatedTable } from "../schema/define";
 import { fieldValue } from "../schema/field";
 import { EMBEDDED, Embedded, type Placement, type Written as Placed } from "../schema/embedded";
+import { Pairs } from "../schema/pairs";
 import { root } from "../schema/disclosure";
 import { ProjectedQuery } from "./hosted";
 import { DocumentSize } from "../lib/size";
@@ -534,13 +535,8 @@ export class Capture implements HostedReader {
       const known = this.inserted.get(id) ?? (await this.known(table, id));
       if (known === null && inserted) continue;
       const current = known === null ? null : Capture.bare(known);
-      const refs =
-        known === null
-          ? {}
-          : Embedded.inline({
-              refs: this.installation.refs(table, current, Embedded.decode(known)),
-            });
-      if (!digests.holds(this.installation, table, id, current, refs)) return true;
+      const { pairs } = Embedded.decode(known);
+      if (!digests.holds(this.installation, table, id, current, pairs)) return true;
     }
     return false;
   }
@@ -861,7 +857,7 @@ export class Capture implements HostedReader {
         captured,
         Embedded.inline({
           lineage: embedded.lineage,
-          refs: this.installation.refs(table, fields, embedded),
+          refs: Pairs.encode(this.installation.refs(table, fields, embedded.pairs)).bytes,
         }),
       );
       this.#members.set(rowId, captured);
@@ -1299,11 +1295,7 @@ export class Capture implements HostedReader {
         id,
         current,
         inserted,
-        known === null
-          ? {}
-          : Embedded.inline({
-              refs: this.installation.refs(table, current, Embedded.decode(known)),
-            }),
+        Embedded.decode(known).pairs,
       );
       if (change !== undefined) changes.push(change);
     }

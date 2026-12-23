@@ -17,8 +17,8 @@ use super::{World, object};
 const PLANTED: &str = "planted";
 
 /// The minted id of `table` spelled with the 16 bytes of `hosted`, the id the deployment once
-/// mapped to `hosted` itself.
-fn forged(table: &str, hosted: &str) -> Option<String> {
+/// mapped to `hosted` itself, and the pairs that name `hosted` by it.
+fn forged(table: &str, hosted: &str) -> Option<(String, Vec<u8>)> {
     const BASE32: &[u8; 32] = b"0123456789abcdefghjkmnpqrstvwxyz";
     let mut bytes = Vec::new();
     let (mut held, mut bits) = (0_u32, 0_u32);
@@ -33,7 +33,14 @@ fn forged(table: &str, hosted: &str) -> Option<String> {
     }
     let table_bytes = bytes.iter().position(|byte| byte & 0x80 == 0)? + 1;
     let bits: [u8; 16] = bytes.get(table_bytes..table_bytes + 16)?.try_into().ok()?;
-    Some(value::Minted { table, bits }.text())
+    let mut pairs = value::Writer::new();
+    pairs.count(1);
+    pairs.str(table);
+    pairs.u32(value::Hosted::decode(hosted)?.table);
+    pairs.count(1);
+    pairs.raw(&bits);
+    pairs.raw(&bits);
+    Some((value::Minted { table, bits }.text(), pairs.finish()))
 }
 
 /// The memos device `at` lists in `vault`, none while the list loads.
@@ -161,7 +168,7 @@ fn planted(
         .first()
         .cloned()
         .ok_or("no vault")?;
-    let forged = forged("vaults", &vault).ok_or("the vault's id spells no bytes")?;
+    let (forged, pairs) = forged("vaults", &vault).ok_or("the vault's id spells no bytes")?;
     let honest = sealed(&mut world, &vault, (0.0, PLANTED))?;
     if memos(&mut world, 0, &vault)?.is_none_or(|rows| rows.len() != 1) {
         return Err("alice's list of the vault holds no honest memo before the plant".to_owned());
@@ -182,7 +189,7 @@ fn planted(
     embedded.remove("lineage");
     embedded.insert(
         "pairs".to_owned(),
-        serde_json::json!({ vault.clone(): forged }),
+        serde_json::json!({ "$bytes": super::base64(&pairs) }),
     );
     world.socket.heard = Some(Vec::new());
     world.socket.insert("memos", &[copy])?;

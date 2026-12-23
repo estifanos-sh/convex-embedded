@@ -12,6 +12,8 @@ pub mod cipher;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod corrupt;
 #[cfg(not(target_arch = "wasm32"))]
+pub mod counted;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod lsm;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod memtable;

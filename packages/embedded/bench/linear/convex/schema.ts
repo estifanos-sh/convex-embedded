@@ -141,10 +141,12 @@ export default defineEmbeddedSchema({
     touched: v.optional(v.number()),
   }).index("by_run", ["run", "n"]),
   feeds: replicatedTable({ run: v.string(), token: v.string() }).index("by_run", ["run"]),
-  children: replicatedTable({ run: v.string(), parent: v.id("parents"), body: v.string() }).index(
-    "by_parent",
-    ["parent"],
-  ),
+  children: replicatedTable({
+    run: v.string(),
+    parent: v.id("parents"),
+    body: v.string(),
+    also: v.optional(v.array(v.id("parents"))),
+  }).index("by_parent", ["parent"]),
   // The `watch` check's rows (`bench/watch.ts`): one page of plain rows, each changed once.
   watch: replicatedTable({ run: v.string(), n: v.number(), body: v.string() }).index("by_run", [
     "run",

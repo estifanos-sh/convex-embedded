@@ -63,6 +63,7 @@ pub(super) fn queued(
             RunRoom {
                 read: usize::MAX,
                 written: usize::MAX,
+                audience: None,
             },
             &Value::Object(row).encode(),
         )?;

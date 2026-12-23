@@ -17,6 +17,7 @@ import { fieldValue } from "../schema/field";
 import { EMBEDDED, Embedded, type Placement } from "../schema/embedded";
 import type { UnitPlacement } from "../component/placing";
 import type { RoomUnit } from "../component/room";
+import { Pairs } from "../schema/pairs";
 import { root } from "../schema/disclosure";
 import { record } from "../lib/record";
 import { DocumentSize } from "../lib/size";
@@ -123,7 +124,7 @@ export class Recorder extends Capture implements HostedWriter {
   /** {@link Nested} */
   readonly #unread = new Rows<GenericId<string>>();
   /** {@link Inline} */
-  readonly #refiled = new Rows<Record<string, string>>();
+  readonly #refiled = new Rows<ArrayBuffer>();
 
   constructor(
     ctx: Pick<GenericQueryCtx<GenericDataModel>, "db" | "runQuery" | "meta">,
@@ -515,20 +516,17 @@ export class Recorder extends Capture implements HostedWriter {
         const [left, entered] = audience === undefined ? [] : [current[audience], next[audience]];
         if (typeof left !== "string" || typeof entered !== "string" || left === entered)
           return undefined;
-        const { [left]: _left, ...pairs } = was.pairs;
-        return embedded.filed(embedded.lineage, { ...pairs, [entered]: entered });
+        const owner = walk?.table(audience ?? "");
+        const kept = [...was.pairs].filter(({ id }) => id !== left);
+        if (owner !== undefined) kept.push({ table: owner, id: entered, lineage: entered });
+        return embedded.filed(embedded.lineage, Pairs.encode(kept));
       }
     }
     const standing = new Map(walk?.references(current).map(({ path, id }) => [path, id]));
     const pairs = await this.lineages.refs(table, next, (path, id) =>
       id === stray || standing.get(path) !== id ? undefined : (was.paired(id) ?? id),
     );
-    const held = Object.keys(embedded.pairs);
-    if (
-      held.length === Object.keys(pairs).length &&
-      held.every((id) => pairs[id] === embedded.pairs[id])
-    )
-      return undefined;
+    if (pairs.same(embedded.pairs)) return undefined;
     return embedded.filed(embedded.lineage, pairs);
   }
 
@@ -768,7 +766,7 @@ export class Recorder extends Capture implements HostedWriter {
 
   /** {@link Inline} */
   #refile(table: string, id: string, embedded: ConvexValue | undefined): void {
-    this.#refiled.set(table, id, { ...Embedded.decode({ [EMBEDDED]: embedded }).pairs });
+    this.#refiled.set(table, id, Embedded.decode({ [EMBEDDED]: embedded }).pairs.bytes);
   }
 
   /** {@link Inline} */

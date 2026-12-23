@@ -2,6 +2,7 @@ import { type Infer, v, type Value as ConvexValue } from "convex/values";
 
 import { type Version, versionValidator } from "../component/chunked/version";
 import { Reader } from "../lib/reader";
+import { Pairs } from "./pairs";
 import { record } from "../lib/record";
 import { decodeValue } from "../runtime/context/values";
 import { Writer } from "../lib/writer";
@@ -44,7 +45,7 @@ export const heldFields = () => ({
 /** {@link Inline} */
 export const inlineFields = () => ({
   lineage: v.optional(v.string()),
-  refs: v.optional(v.record(v.string(), v.string())),
+  refs: v.optional(v.bytes()),
 });
 
 /** {@link Versioned} */
@@ -54,7 +55,7 @@ export const embeddedValidator = () =>
     units: v.optional(v.bytes()),
     room: v.optional(v.bytes()),
     lineage: v.optional(v.string()),
-    pairs: v.optional(v.record(v.string(), v.string())),
+    pairs: v.optional(v.bytes()),
   });
 
 const REFERENCE = 60;
@@ -73,7 +74,7 @@ export class Embedded {
     /** {@link Inline} */
     readonly lineage: string | undefined,
     /** {@link Inline} */
-    readonly pairs: Readonly<Record<string, string>>,
+    readonly pairs: Pairs,
   ) {}
 
   static decode(this: void, row: unknown): Embedded {
@@ -81,15 +82,12 @@ export class Embedded {
     const units = held?.["units"];
     const room = held?.["room"];
     const lineage = held?.["lineage"];
-    const pairs: Record<string, string> = {};
-    for (const [id, named] of Object.entries(record(held?.["pairs"]) ?? {}))
-      if (typeof named === "string") pairs[id] = named;
     return new Embedded(
       record(held?.["versions"]) ?? {},
       units instanceof ArrayBuffer ? units : undefined,
       room instanceof ArrayBuffer && room.byteLength === ROOM ? room : undefined,
       typeof lineage === "string" ? lineage : undefined,
-      pairs,
+      Pairs.decode(held?.["pairs"]),
     );
   }
 
@@ -138,7 +136,7 @@ export class Embedded {
     if (this.held !== undefined) value["units"] = this.held;
     if (this.room !== undefined) value["room"] = this.room;
     if (this.lineage !== undefined) value["lineage"] = this.lineage;
-    if (Object.keys(this.pairs).length > 0) value["pairs"] = { ...this.pairs };
+    if (!this.pairs.empty) value["pairs"] = this.pairs.bytes;
     return Object.keys(value).length === 0 ? undefined : value;
   }
 
@@ -156,23 +154,23 @@ export class Embedded {
     this: void,
     row: {
       readonly lineage?: string | undefined;
-      readonly refs?: Readonly<Record<string, string>> | undefined;
+      readonly refs?: ArrayBuffer | undefined;
     },
-  ): { lineage?: string; refs?: Record<string, string> } {
-    const { lineage, refs = {} } = row;
+  ): { lineage?: string; refs?: ArrayBuffer } {
+    const { lineage, refs } = row;
     return {
       ...(lineage === undefined ? {} : { lineage }),
-      ...(Object.keys(refs).length === 0 ? {} : { refs: { ...refs } }),
+      ...(refs === undefined || refs.byteLength === 0 ? {} : { refs }),
     };
   }
 
   /** {@link Inline} */
   paired(id: string): string | undefined {
-    return Object.hasOwn(this.pairs, id) ? this.pairs[id] : undefined;
+    return this.pairs.of(id)?.lineage;
   }
 
   /** {@link Inline} */
-  filed(lineage: string | undefined, pairs: Readonly<Record<string, string>>): Embedded {
+  filed(lineage: string | undefined, pairs: Pairs): Embedded {
     return new Embedded(this.versions, this.held, this.room, lineage, pairs);
   }
 

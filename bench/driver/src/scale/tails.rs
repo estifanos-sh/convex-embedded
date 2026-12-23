@@ -125,6 +125,7 @@ fn inserted(store: &EmbeddedStore, rows: usize, fields: usize) -> Result<(), Sto
             RunRoom {
                 read: usize::MAX,
                 written: usize::MAX,
+                audience: None,
             },
             &Value::Object(written).encode(),
         )?;
@@ -1277,6 +1278,7 @@ fn edited(store: &EmbeddedStore, id: &str, rows: &[(&str, &Value)]) -> Result<()
             RunRoom {
                 read: usize::MAX,
                 written: usize::MAX,
+                audience: None,
             },
             &written.encode(),
         )?;

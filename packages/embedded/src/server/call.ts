@@ -21,11 +21,12 @@ import { Hex } from "../lib/digest";
 import { Reader } from "../lib/reader";
 import { readEntry } from "../lib/sealed";
 import { Seal } from "../lib/seal";
-import { hostedError, inadmissible } from "../lib/error";
+import { hostedError, inadmissible, limited } from "../lib/error";
 import { Limit } from "../lib/limit";
 import { DocumentSize } from "../lib/size";
 import { LIMITS } from "../lib/limits";
 import { EMBEDDED, Embedded, type Placement } from "../schema/embedded";
+import { Pairs } from "../schema/pairs";
 import { decodeValue } from "../runtime/context/values";
 import { ReplicaName } from "../component/replicaname";
 import { emptyValue } from "../sequence/schema";
@@ -561,7 +562,7 @@ export class Call {
   ): Promise<void> {
     const { db } = this.ctx;
     // {@link Inline}
-    const lineages = new Rows<Record<string, string>>();
+    const lineages = new Rows<ArrayBuffer>();
     for (const { table, rowId, pairs } of refiled ?? []) lineages.set(table, rowId, pairs);
     const born = new Rows<GenericDocument>();
     for (const { table, rowId, row } of stepped?.born ?? []) {
@@ -634,13 +635,21 @@ export class Call {
         Object.hasOwn(patch, EMBEDDED) ? { [EMBEDDED]: patch[EMBEDDED] } : row,
       );
       const pairs = lineages.get(table, rowId);
-      const held = pairs === undefined ? before : before.filed(before.lineage, pairs);
+      const held = pairs === undefined ? before : before.filed(before.lineage, Pairs.decode(pairs));
       const embedded =
         Object.keys(versions).length === 0 && written.length === 0
           ? undefined
           : decodeValue(held.with({ ...held.versions, ...versions }).placing(written).value ?? {});
       const patched = { ...patch, ...(embedded === undefined ? {} : { embedded }) };
-      await db.patch(table, id, patched);
+      await db.patch(table, id, patched).catch(async (error: unknown) => {
+        const limit = await Runs.limit(new Meter(this.ctx), limited(error));
+        throw limit === undefined
+          ? error
+          : Unfiled.encode({
+              kind: "judged",
+              judgment: { kind: "refused", error: Runs.limited(limit) },
+            });
+      });
       if (read !== undefined && read !== null) continue;
       const entered: GenericDocument = { ...row };
       for (const [name, value] of Object.entries(patched))
@@ -769,7 +778,7 @@ export class Call {
               change.rowId,
               change.fields ?? null,
               taken.has(change.rowId),
-              change.refs === undefined ? {} : { refs: change.refs },
+              Pairs.decode(change.refs),
             );
       if (named !== undefined) rows.push(named);
     }

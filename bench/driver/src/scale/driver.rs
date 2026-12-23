@@ -338,6 +338,7 @@ pub fn inserting(
         RunRoom {
             read: usize::MAX,
             written: usize::MAX,
+            audience: None,
         },
         &Value::Object(row).encode(),
     )?;
@@ -428,6 +429,7 @@ pub(super) fn queued(
         let room = RunRoom {
             read: usize::MAX,
             written: usize::MAX,
+            audience: None,
         };
         for at in 0..n {
             let mut call = Object::new();
@@ -2046,12 +2048,12 @@ fn held_record(
                 let mut row = Object::new();
                 row.insert("_creationTime", Value::Float64(1.0));
                 storage::AuthoritativeRow {
+                    pairs: storage::Packed::default(),
                     table: "notes".to_owned(),
                     local_document_id: None,
                     server_document_id: (*id).to_owned(),
                     plain_hash: hash.to_string().repeat(64),
                     row: Some(value::Shared::from(&Value::Object(row))),
-                    named: Box::default(),
                     logical_clock: Some(1),
                     received_time: 1,
                 }
@@ -3279,12 +3281,12 @@ pub fn granted(store: &EmbeddedStore, n: usize) -> Result<(), storage::StorageEr
                 let mut row = Object::new();
                 row.insert("_creationTime", Value::Float64(1.0));
                 storage::AuthoritativeRow {
+                    pairs: storage::Packed::default(),
                     table: "notes".to_owned(),
                     local_document_id: None,
                     server_document_id: id.clone(),
                     plain_hash: "0".repeat(64),
                     row: Some(value::Shared::from(&Value::Object(row))),
-                    named: Box::default(),
                     logical_clock: Some(1),
                     received_time: 1,
                 }
@@ -4894,6 +4896,7 @@ fn places(dir: &Path, n: usize) -> Result<(u64, u64), String> {
         let room = RunRoom {
             read: usize::MAX,
             written: usize::MAX,
+            audience: None,
         };
         store.run().start(RunStart {
             device: false,
@@ -4991,12 +4994,12 @@ fn paired(dir: &Path) -> Result<bool, String> {
                     let mut row = Object::new();
                     row.insert("_creationTime", Value::Float64(1.0));
                     storage::AuthoritativeRow {
+                        pairs: storage::Packed::default(),
                         table: "notes".to_owned(),
                         local_document_id: Some(lineage.clone()),
                         server_document_id: hosted.clone(),
                         plain_hash: "0".repeat(64),
                         row: Some(value::Shared::from(&Value::Object(row))),
-                        named: Box::default(),
                         logical_clock: Some(1),
                         received_time: 1,
                     }
@@ -5335,12 +5338,7 @@ fn named(dir: &Path) -> Result<bool, String> {
 fn located(n: usize) -> bool {
     let mut held = true;
     let width = |n: usize| u32::try_from(n).unwrap_or(u32::MAX);
-    let decoded: [(&str, &str, Walked); 5] = [
-        (
-            "names: a page row's lineages, one ref an item of one long array",
-            "values walked a field",
-            |width| remote::pull::Located::new(width).refs(),
-        ),
+    let decoded: [(&str, &str, Walked); 4] = [
         (
             "names: a page row's capped fields, one cap a field of one wide row",
             "values walked a field",

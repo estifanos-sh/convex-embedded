@@ -21,6 +21,7 @@ import { Inserts } from "./inserts";
 import { Numbers } from "./numbers";
 import { Value } from "../client/value";
 import { Embedded } from "../schema/embedded";
+import { type Pair, Pairs } from "../schema/pairs";
 import { Mentions } from "../component/sequenced/mentions";
 import { claimedMints, type Envelope } from "../component/sequenced/claim";
 import type {
@@ -145,10 +146,10 @@ export class Lineages {
     table: string,
     value: Record<string, unknown>,
     kept: (path: string, id: string) => string | undefined = () => undefined,
-  ): Promise<Record<string, string>> {
-    const pairs: Record<string, string> = {};
+  ): Promise<Pairs> {
+    const pairs = new Map<string, Pair>();
     const walk = this.installation.walks.get(table);
-    if (walk === undefined) return pairs;
+    if (walk === undefined) return Pairs.NONE;
     const { audiences, replicated } = this.installation;
     const field = audiences[table];
     const audience = field === undefined ? undefined : value[field];
@@ -164,10 +165,10 @@ export class Lineages {
         (this.#deleted.get(owner)?.has(id) === true
           ? id
           : (this.#known(owner, id) ?? (await this.lineage(owner, id))));
-      if (lineage !== id || id === audience) pairs[id] = lineage;
-      else delete pairs[id];
+      if (lineage !== id || id === audience) pairs.set(id, { table: owner, id, lineage });
+      else pairs.delete(id);
     }
-    return pairs;
+    return Pairs.encode(pairs.values());
   }
 
   /** {@link Inline} */

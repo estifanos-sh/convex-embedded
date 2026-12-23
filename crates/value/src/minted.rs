@@ -27,6 +27,12 @@ impl<'a> Minted<'a> {
 
     /// docs/spec/storage/ids.md, Minted
     #[must_use]
+    pub const fn length(&self) -> usize {
+        self.table.len() + 1 + Self::DIGITS
+    }
+
+    /// docs/spec/storage/ids.md, Minted
+    #[must_use]
     pub fn check(&self) -> [u8; 2] {
         let (mut low, mut high) = (0u8, 0u8);
         for &byte in self.table.as_bytes().iter().chain(&self.bits) {

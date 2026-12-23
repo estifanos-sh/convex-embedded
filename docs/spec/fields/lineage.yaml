@@ -68,10 +68,10 @@ Inline:
     row its plain `v.id` fields name, keyed by the hosted id the field holds, written in the
     transaction that writes the row, so no row is read without them, and a page's row and a push
     answer's whole row (sync/push.yaml, Answered) carry beside the row's fields its `lineage` and,
-    as `refs`, the pair of the id each path typed the lineage's table holds, never in the row, which leaves the
+    as `refs`, the pairs of the ids it holds at paths typed their table (Packed), never in the row, which leaves the
     deployment without its reserved field (runtime/schema.yaml, Versioned), reading nothing more
     (sync/pages.yaml, Stateless); a device names each reference of such a row by the lineage `refs`
-    carries for its path, save one whose hosted id its store already files under a lineage, which
+    pairs it with, save one whose hosted id its store already files under a lineage, which
     keeps that lineage, through one resolution for both answers, so a row its own insert settles
     reads as the device wrote it and no answer renames a row the store holds. A device's write fills them from the lineages it holds, reading
     nothing; a replay and a hosted write resolve each distinct reference the write sets from
@@ -103,6 +103,33 @@ Inline:
       principles.Deterministic,
       principles.NoCompat,
     ]
+
+Packed:
+  rule: >-
+    `pairs` and `refs` are one byte string of one form: for each table named, in name order, its
+    name, its table number and its entries, each the sixteen bytes of a hosted id (storage/ids.md,
+    Spelled) then the sixteen of the lineage paired with it, in hosted order and one for each
+    distinct id, no two tables sharing a number, equal halves meaning the row is its own lineage. `refs` holds the pairs of the ids
+    the row holds and no other, so an answer names no id its row no longer shows. A device binds an
+    id by the entry of its table and number where its field is typed that table.
+  from: [Inline, principles.Cost, principles.Authorization]
+
+Counted:
+  rule: >-
+    A device's insert, patch or replace of a replicated row is refused as past the document limit
+    (runtime/limits/documents.yaml, Document) by the row's own size and what its lineage and pairs
+    add to it on the deployment: 11 bytes for the embedded field where it holds either; 10 and the
+    lineage's length for a lineage the device minted; and, where the row's plain fields name a row
+    by an id a device minted or its audience is its own lineage, 9 for `pairs` and, for each table
+    so named, its name, the varints of the name's length, of its number and of its count of
+    distinct rows, and 32 bytes for each of those rows. A table's number is the one its audience's
+    hosted id holds or the store has learnt, and one byte where it has neither. The device counts
+    no other byte of the field: the units and room its placement writes and a collaborative field's
+    version and pairs hold what other members wrote or only the deployment decides. A row that they
+    or the rest of an unlearnt number alone carry past the limit is refused by the replayed write
+    that crosses it, as `limitExceeded`, and kept as a `rejected` revision
+    (mutations/revisions.yaml, Called).
+  from: [Packed, runtime/limits/documents.Document, principles.NoLoss, principles.Cost]
 
 Filed:
   rule: >-

@@ -41,6 +41,7 @@ const ITEMS: &str = "items";
 const ROOM: RunRoom = RunRoom {
     read: usize::MAX,
     written: usize::MAX,
+    audience: None,
 };
 
 /// A device table of rows each holding a `rank`, which `by_rank` orders.

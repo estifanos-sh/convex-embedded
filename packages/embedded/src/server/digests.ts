@@ -5,6 +5,7 @@ import { Value } from "../client/value";
 import { Pointer } from "../lib/pointer";
 import { Prints } from "../lib/prints";
 import { Sip } from "../lib/sip";
+import { Pairs } from "../schema/pairs";
 import { Veiled } from "./veiled";
 import type { changeValidator } from "../component/model";
 import type { Installation } from "./installation";
@@ -61,11 +62,11 @@ export class Digests {
   static #named(
     this: void,
     row: GenericDocument | null,
-    refs: Readonly<Record<string, string>> | undefined,
+    refs: ReturnType<Installation["refs"]>,
   ): GenericDocument | null {
-    if (row === null || refs === undefined) return row;
+    if (row === null || refs.length === 0) return row;
     const named = Value.clone(row);
-    for (const [path, lineage] of Object.entries(refs)) new Pointer(path).write(named, lineage);
+    for (const { path, lineage } of refs) new Pointer(path).write(named, lineage);
     return named;
   }
 
@@ -87,7 +88,7 @@ export class Digests {
     rowId: string,
     row: GenericDocument | null,
     omitted: readonly string[],
-    refs: Readonly<Record<string, string>> | undefined,
+    refs: ReturnType<Installation["refs"]>,
   ): string {
     return Digests.#key(this.digest(rowId, Digests.#named(row, refs), omitted), 0);
   }
@@ -98,10 +99,11 @@ export class Digests {
     table: string,
     rowId: string,
     row: GenericDocument | null,
-    refs: { refs?: Record<string, string> },
+    pairs: Pairs,
   ): boolean {
     const omitted = Digests.#omitted(installation, table, row);
-    return this.#at.has(this.#keyed(rowId, row, omitted, refs.refs));
+    const refs = installation.refs(table, row, pairs);
+    return this.#at.has(this.#keyed(rowId, row, omitted, refs));
   }
 
   /** {@link Answered} */
@@ -111,16 +113,18 @@ export class Digests {
     rowId: string,
     row: GenericDocument | null,
     inserted: boolean,
-    refs: { refs?: Record<string, string> } = {},
+    pairs: Pairs = Pairs.NONE,
   ): Change | undefined {
     const omitted = Digests.#omitted(installation, table, row);
-    const key = this.#keyed(rowId, row, omitted, refs.refs);
+    const refs = installation.refs(table, row, pairs);
+    const key = this.#keyed(rowId, row, omitted, refs);
     const at = this.#at.get(key);
     if (at === undefined) {
       if (row === null) return { table, rowId };
-      if (!inserted) return { table, rowId, fields: row, ...refs };
+      const named = refs.length === 0 ? {} : { refs: Pairs.encode(refs).bytes };
+      if (!inserted) return { table, rowId, fields: row, ...named };
       const { _creationTime: _created, ...made } = row;
-      return { table, rowId, fields: { ...made, _id: rowId }, ...refs };
+      return { table, rowId, fields: { ...made, _id: rowId }, ...named };
     }
     this.#at.delete(key);
     if (row === null) {

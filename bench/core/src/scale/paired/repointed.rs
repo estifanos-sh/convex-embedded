@@ -254,11 +254,12 @@ fn rehoused(pack: &str, program: &str, dir: &Path, nested: bool) -> Result<Rehou
         found.left += carried;
         found.read.push(read);
         if found.read.len() == 1 {
-            let embedded = row(&mut world, 0.0)?["embedded"].clone();
-            let beside = row(&mut world, 2.0)?["embedded"].clone();
-            found.paired = embedded["pairs"][entered] == beside["pairs"][entered]
-                && beside["pairs"][entered].is_string();
-            found.placed = embedded["room"] == beside["room"] && !beside["room"].is_null();
+            let moved = row(&mut world, 0.0)?;
+            let beside = row(&mut world, 2.0)?;
+            let named = super::lineage(&beside, "vaults", entered);
+            found.paired = named.is_some() && super::lineage(&moved, "vaults", entered) == named;
+            let room = &beside["embedded"]["room"];
+            found.placed = moved["embedded"]["room"] == *room && !room.is_null();
         }
     }
     world.socket.close();

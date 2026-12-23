@@ -16,6 +16,7 @@ const INDEX: &str = "by_embedding";
 const ROOM: RunRoom = RunRoom {
     read: usize::MAX,
     written: usize::MAX,
+    audience: None,
 };
 
 fn schema(dimensions: usize) -> StoreSchema {

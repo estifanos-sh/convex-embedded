@@ -29,7 +29,7 @@ impl Run<'_> {
     pub fn write(
         &self,
         write: &RunWrite,
-        room: RunRoom,
+        room: RunRoom<'_>,
         value: &[u8],
     ) -> Result<RunWritten, StorageError> {
         self.store.read(|txn| txn.run_write(write, room, value))

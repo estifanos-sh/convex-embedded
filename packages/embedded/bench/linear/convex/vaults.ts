@@ -142,6 +142,24 @@ export const memoPadded = replicated.mutation({
   },
 });
 
+/** `memo`'s plain `pad` and its merged `lines`, written by one patch. */
+export const memoLined = replicated.mutation({
+  args: { memo: v.id("memos"), length: v.number(), line: v.string() },
+  handler: async (ctx, { memo, length, line }) => {
+    await ctx.db.patch(memo, { pad: "p".repeat(length), lines: [{ text: line }] });
+    return null;
+  },
+});
+
+/** The origin and code of each of `memo`'s revisions, newest first. */
+export const memoRevisions = replicated.query({
+  args: { memo: v.id("memos") },
+  handler: async (ctx, { memo }) =>
+    (await revisions("memos").list(ctx, memo, { numItems: 10, cursor: null })).page.map(
+      (revision) => `${revision.origin}:${revision.code ?? ""}`,
+    ),
+});
+
 /** `memo`'s plain `pad` rewritten, by itself or by a nested call of this. */
 export const repad = replicated.mutation({
   args: { memo: v.id("memos"), pad: v.string(), nested: v.boolean() },

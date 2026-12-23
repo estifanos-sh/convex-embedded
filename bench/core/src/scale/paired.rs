@@ -26,6 +26,7 @@ pub(super) mod closed;
 pub(super) mod copied;
 pub(super) mod created;
 pub(super) mod crossed;
+pub(super) mod crowded;
 pub(super) mod devices;
 pub(super) mod dormant;
 pub(super) mod downed;
@@ -61,6 +62,19 @@ pub(super) mod spaced;
 pub(super) mod stale;
 pub(super) mod stored;
 pub(super) mod twice;
+
+/// The lineage the deployment's `row` pairs `hosted`, an id of `table`, with
+/// (docs/spec/fields/lineage.yaml, Packed).
+fn lineage(row: &serde_json::Value, table: &str, hosted: &str) -> Option<String> {
+    let pairs = storage::json::value(&row["embedded"]["pairs"].to_string()).ok()?;
+    let Value::Bytes(pairs) = pairs else {
+        return None;
+    };
+    storage::Packed::decode(&pairs)
+        .ok()?
+        .lineage(&[table.to_owned()], hosted)
+        .map(|(_, lineage)| lineage)
+}
 
 const URL: &str = "https://notes.example/join";
 /// Convex Auth's core under the socket's deployment: its tokens' issuer (`socket.ts`).

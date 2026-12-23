@@ -47,6 +47,25 @@ export const note = replicated.mutation({
   },
 });
 
+/** A child of `run` under its first parent, its body the status that parent holds, naming as `also`
+ * its first `count` parents, or the first alone `count` times. */
+export const crowd = replicated.mutation({
+  args: { run: v.string(), count: v.number(), distinct: v.boolean() },
+  handler: async (ctx, { run, count, distinct }) => {
+    const held = await ctx.db
+      .query("parents")
+      .withIndex("by_run", (q) => q.eq("run", run))
+      .take(distinct ? count : 1);
+    const [first] = held;
+    if (first === undefined) throw new ConvexError({ code: "NOT_FOUND", run });
+    const also = distinct
+      ? held.map((row) => row._id)
+      : Array.from({ length: count }, () => first._id);
+    await ctx.db.insert("children", { run, parent: first._id, body: first.status, also });
+    return null;
+  },
+});
+
 /** Files child `child` under a new parent, row `n` of its run, inserted in the same mutation. */
 export const adopt = replicated.mutation({
   args: { child: v.id("children"), n: v.number() },

@@ -187,7 +187,7 @@ impl PullLane {
                 server_document_id: change.row.id.into(),
                 plain_hash: ::value::Hex::encode(&change.plain),
                 row: change.row.row,
-                named: change.named,
+                pairs: change.pairs,
                 local_document_id: change.lineage.map(Into::into),
                 logical_clock: authoritative_at.map(i64::from),
                 received_time: pulled_at,

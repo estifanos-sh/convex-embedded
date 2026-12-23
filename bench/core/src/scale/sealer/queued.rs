@@ -50,6 +50,7 @@ fn inserted(dir: &Path, inserts: u64) -> Result<storage::EmbeddedStore, StorageE
             RunRoom {
                 read: usize::MAX,
                 written: usize::MAX,
+                audience: None,
             },
             &Value::Object(row).encode(),
         )?;

@@ -51,14 +51,11 @@ pub struct AuthoritativeRow {
     pub server_document_id: String,
     pub plain_hash: String,
     pub row: Option<value::Shared>,
-    /// docs/spec/fields/lineage.yaml, Inline
-    pub named: Named,
+    /// docs/spec/fields/lineage.yaml, Packed
+    pub pairs: super::Packed,
     pub logical_clock: Option<i64>,
     pub received_time: i64,
 }
-
-/// docs/spec/fields/lineage.yaml, Inline
-pub type Named = Box<[(Box<str>, Box<str>, Box<str>)]>;
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct RemoteMember {
@@ -1159,7 +1156,7 @@ impl AuthoritativeRow {
             server_document_id: self.server_document_id.clone(),
             plain_hash: self.plain_hash.clone(),
             row,
-            named: self.named.clone(),
+            pairs: self.pairs.clone(),
             logical_clock: self.logical_clock,
             received_time: self.received_time,
         }

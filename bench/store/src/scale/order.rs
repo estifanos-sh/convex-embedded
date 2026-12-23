@@ -42,6 +42,7 @@ const PAGE: usize = 7;
 const ROOM: RunRoom = RunRoom {
     read: usize::MAX,
     written: usize::MAX,
+    audience: None,
 };
 
 pub fn run(dir: &Path) -> Result<bool, StorageError> {

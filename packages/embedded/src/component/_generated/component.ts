@@ -1291,7 +1291,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                 | { at: number; fields: any }
                 | {
                     fields?: any;
-                    refs?: Record<string, string>;
+                    refs?: ArrayBuffer;
                     rowId: string;
                     table: string;
                   }

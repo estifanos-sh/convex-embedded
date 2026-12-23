@@ -19,6 +19,7 @@ const fn dimensions(seed: u32) -> usize {
 const ROOM: RunRoom = RunRoom {
     read: usize::MAX,
     written: usize::MAX,
+    audience: None,
 };
 /// docs/spec/storage/layout.md, Tagged
 const NAN: u32 = 0x7fc0_0000;
@@ -415,12 +416,12 @@ fn landed(store: &EmbeddedStore, rows: &[(usize, Row)]) -> Result<(), StorageErr
             let mut object = row.object();
             object.insert("_creationTime", Value::Float64(1.0));
             storage::AuthoritativeRow {
+                pairs: storage::Packed::default(),
                 table: ROWS.to_owned(),
                 local_document_id: None,
                 server_document_id: format!("{at:032x}"),
                 plain_hash: format!("h{at}"),
                 row: Some(value::Shared::from(&Value::Object(object))),
-                named: Box::default(),
                 logical_clock: Some(1),
                 received_time: 1,
             }

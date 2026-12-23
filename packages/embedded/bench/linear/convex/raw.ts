@@ -127,6 +127,16 @@ export const rehouse = internalMutationGeneric({
   },
 });
 
+/** Parent `id`'s `status` around the replicated builders: the `crowded` gate's write, which makes a
+ * run that read the parent before it write another row than the device showed. */
+export const status = internalMutationGeneric({
+  args: { id: v.id("parents"), status: v.string() },
+  handler: async (ctx, { id, status }) => {
+    await ctx.db.patch(id, { status });
+    return null;
+  },
+});
+
 /** Child `id` filed under `parent` around the replicated builders: the `repointed` gate's write. */
 export const reparent = internalMutationGeneric({
   args: { id: v.id("children"), parent: v.id("parents") },

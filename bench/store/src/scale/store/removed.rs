@@ -39,12 +39,12 @@ pub fn removed(dir: &Path) -> Result<Removed, StorageError> {
     let page = |listed: bool, row: Option<value::Shared>, hash: &str| {
         let projections = row
             .map(|row| AuthoritativeRow {
+                pairs: storage::Packed::default(),
                 table: NOTES.to_owned(),
                 local_document_id: Some(note(0)),
                 server_document_id: convex_id(0),
                 plain_hash: hash.to_owned(),
                 row: Some(row),
-                named: Box::default(),
                 logical_clock: Some(1),
                 received_time: 1,
             })
@@ -99,12 +99,12 @@ pub fn removed(dir: &Path) -> Result<Removed, StorageError> {
             dropped: Vec::new(),
             schedules: Vec::new(),
             projections: vec![AuthoritativeRow {
+                pairs: storage::Packed::default(),
                 table: NOTES.to_owned(),
                 local_document_id: Some(note(0)),
                 server_document_id: convex_id(0),
                 plain_hash: "h3".to_owned(),
                 row: None,
-                named: Box::default(),
                 logical_clock: Some(2),
                 received_time: 2,
             }],

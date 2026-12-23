@@ -31,6 +31,7 @@ pub(super) const STORE: &str = "store";
 const ROOM: storage::RunRoom = storage::RunRoom {
     read: usize::MAX,
     written: usize::MAX,
+    audience: None,
 };
 
 /// `notes` with a held list `items` whose items are plain maps.

@@ -204,7 +204,7 @@ pub(super) fn member(world: &mut World, vault: &Value, name: &str) -> Result<Str
         .into_iter()
         .filter(|row| {
             let hosted = row["vault"].as_str().unwrap_or_default();
-            row["embedded"]["pairs"][hosted].as_str() == vault.as_str()
+            super::lineage(row, "vaults", hosted).as_deref() == vault.as_str()
         })
         .filter_map(|row| row["user"].as_str().map(str::to_owned))
         .find(|user| user.contains(name))

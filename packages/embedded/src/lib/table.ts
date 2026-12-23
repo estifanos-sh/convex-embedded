@@ -19,6 +19,11 @@ export class TableNumber {
 
   /** {@link Spelled} */
   static decode(id: string): number | undefined {
+    return TableNumber.parts(id)?.number;
+  }
+
+  /** {@link Spelled} */
+  static parts(id: string): { number: number; internal: Uint8Array } | undefined {
     if (id.length < LIMITS.shortestId || id.length > LIMITS.longestId) return undefined;
     const bytes: number[] = [];
     let held = 0;
@@ -44,7 +49,9 @@ export class TableNumber {
     const at = bytes.length - reader.rest.length;
     if (table === 0 || bytes.length !== at + 18) return undefined;
     const [low, high] = TableNumber.checksum(bytes.slice(0, at + 16));
-    return bytes[at + 16] === low && bytes[at + 17] === high ? table : undefined;
+    return bytes[at + 16] === low && bytes[at + 17] === high
+      ? { number: table, internal: Uint8Array.from(bytes.slice(at, at + 16)) }
+      : undefined;
   }
 
   /** {@link Spelled} */

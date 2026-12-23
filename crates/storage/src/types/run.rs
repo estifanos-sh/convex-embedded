@@ -69,9 +69,11 @@ pub enum RunWrite {
 }
 
 #[derive(Debug, Clone, Copy)]
-pub struct RunRoom {
+pub struct RunRoom<'a> {
     pub read: usize,
     pub written: usize,
+    /// docs/spec/fields/lineage.yaml, Counted
+    pub audience: Option<&'a str>,
 }
 
 #[derive(Debug, Clone)]

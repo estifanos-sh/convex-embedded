@@ -169,14 +169,14 @@ impl Walk {
     }
 
     /// docs/spec/runtime/limits/documents.yaml, Measured
-    pub(crate) fn ids<'w>(&'w self, fields: &value::Object, out: &mut Vec<(usize, &'w str)>) {
-        Self::named(&[self], fields, out);
+    pub(crate) fn ids<'w>(&'w self, fields: &value::Object, out: &mut Vec<Named<'w>>) {
+        Self::named(&[self], fields.iter(), out);
     }
 
     fn stored<'w>(
         &'w self,
         fields: value::Fields<'_>,
-        out: &mut Vec<(usize, &'w str)>,
+        out: &mut Vec<Named<'w>>,
     ) -> Result<(), value::Refusal> {
         let mut inner = Vec::new();
         for (name, bytes) in fields {
@@ -189,9 +189,13 @@ impl Walk {
         Ok(())
     }
 
-    fn named<'w>(walks: &[&'w Self], object: &value::Object, out: &mut Vec<(usize, &'w str)>) {
+    fn named<'w, 'v>(
+        walks: &[&'w Self],
+        fields: impl Iterator<Item = (&'v str, &'v Value)>,
+        out: &mut Vec<Named<'w>>,
+    ) {
         let mut inner = Vec::new();
-        for (name, field) in object.iter() {
+        for (name, field) in fields {
             inner.clear();
             for walk in walks {
                 walk.inside(Some(name), &mut inner);
@@ -200,7 +204,7 @@ impl Walk {
         }
     }
 
-    fn found<'w>(walks: &[&'w Self], value: &Value, out: &mut Vec<(usize, &'w str)>) {
+    fn found<'w>(walks: &[&'w Self], value: &Value, out: &mut Vec<Named<'w>>) {
         if walks.is_empty() {
             return;
         }
@@ -214,10 +218,13 @@ impl Walk {
                         .iter()
                         .flat_map(|walk| &walk.tables)
                         .find(|table| **table == minted.table)
-                        .map(|table| (text.len(), table.as_str())),
+                        .map(|table| Named {
+                            table,
+                            bits: minted.bits,
+                        }),
                 );
             }
-            Value::Object(object) => Self::named(walks, object, out),
+            Value::Object(object) => Self::named(walks, object.iter(), out),
             Value::Array(items) => {
                 let mut inner = Vec::new();
                 for walk in walks {
@@ -303,6 +310,23 @@ impl Walk {
     }
 }
 
+/// docs/spec/runtime/limits/documents.yaml, Measured; docs/spec/fields/lineage.yaml, Packed
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) struct Named<'w> {
+    pub(crate) table: &'w str,
+    bits: [u8; 16],
+}
+
+impl Named<'_> {
+    const fn length(&self) -> usize {
+        value::Minted {
+            table: self.table,
+            bits: self.bits,
+        }
+        .length()
+    }
+}
+
 /// docs/spec/runtime/limits/documents.yaml, Measured
 pub(crate) struct Measure<'w> {
     walk: Option<&'w Walk>,
@@ -317,7 +341,7 @@ impl<'w> Measure<'w> {
         }
     }
 
-    pub(crate) fn object(&self, fields: &value::Object) -> Vec<(usize, &'w str)> {
+    pub(crate) fn object(&self, fields: &value::Object) -> Vec<Named<'w>> {
         let mut ids = Vec::new();
         if let Some(walk) = self.walk {
             walk.ids(fields, &mut ids);
@@ -325,10 +349,42 @@ impl<'w> Measure<'w> {
         ids
     }
 
+    /// docs/spec/fields/lineage.yaml, Counted
+    pub(crate) fn plain(
+        &self,
+        fields: &value::Object,
+        merged: &[std::sync::Arc<str>],
+        audience: Option<&str>,
+    ) -> (Vec<Named<'w>>, Option<(&'w str, u32)>) {
+        let mut ids = Vec::new();
+        let mut numbered = None;
+        if let Some(walk) = self.walk {
+            let plain = fields
+                .iter()
+                .filter(|(name, _)| merged.binary_search_by(|held| (**held).cmp(name)).is_err());
+            Walk::named(&[walk], plain, &mut ids);
+            let own = audience.and_then(|field| {
+                let table = walk.field(field)?.tables.first()?;
+                let hosted = crate::keyspace::hosted::Hosted::decode(fields.get(field)?.as_str()?)?;
+                Some((table, hosted))
+            });
+            if let Some((table, hosted)) = own {
+                numbered = Some((&**table, hosted.table));
+                ids.push(Named {
+                    table,
+                    bits: hosted.internal,
+                });
+            }
+        }
+        ids.sort_unstable();
+        ids.dedup();
+        (ids, numbered)
+    }
+
     pub(crate) fn stored(
         &self,
         fields: value::Fields<'_>,
-    ) -> Result<Vec<(usize, &'w str)>, value::Refusal> {
+    ) -> Result<Vec<Named<'w>>, value::Refusal> {
         let mut ids = Vec::new();
         if let Some(walk) = self.walk {
             walk.stored(fields, &mut ids)?;
@@ -336,10 +392,10 @@ impl<'w> Measure<'w> {
         Ok(ids)
     }
 
-    pub(crate) fn unknown(&self, ids: &[(usize, &'w str)]) -> Vec<&'w str> {
+    pub(crate) fn unknown(&self, ids: &[Named<'w>]) -> Vec<&'w str> {
         let mut unknown: Vec<&'w str> = ids
             .iter()
-            .map(|&(_, table)| table)
+            .map(|id| id.table)
             .filter(|table| !self.lengths.contains_key(table))
             .collect();
         unknown.sort_unstable();
@@ -351,10 +407,11 @@ impl<'w> Measure<'w> {
         self.lengths.entry(table).or_insert(length);
     }
 
-    pub(crate) fn excess(&self, ids: &[(usize, &str)]) -> usize {
+    pub(crate) fn excess(&self, ids: &[Named<'_>]) -> usize {
         ids.iter()
-            .map(|&(length, table)| {
-                let hosted = self.lengths.get(table).copied().unwrap_or(length);
+            .map(|id| {
+                let length = id.length();
+                let hosted = self.lengths.get(id.table).copied().unwrap_or(length);
                 length.saturating_sub(hosted)
             })
             .sum()

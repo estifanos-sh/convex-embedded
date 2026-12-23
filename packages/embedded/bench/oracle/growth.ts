@@ -87,6 +87,7 @@ import {
   type Unit,
   type Written,
 } from "../../src/schema/embedded";
+import { Pairs } from "../../src/schema/pairs";
 import type { Respelled } from "../../../../docs/spec/fields/lineage.yaml";
 import type { Runs } from "../../../../docs/spec/mutations/replay.yaml";
 import type { Ranked } from "../../../../docs/spec/sync/peers.yaml";
@@ -3432,7 +3433,9 @@ export class Growth {
           `the deployment's write of x named one digest in rows whose eras differ (${after})`,
         );
       if (three !== undefined) {
-        const placed = new Embedded({}, undefined, undefined, undefined, {}).placing([three]);
+        const placed = new Embedded({}, undefined, undefined, undefined, Pairs.NONE).placing([
+          three,
+        ]);
         const [stored] = Embedded.decode({ [EMBEDDED]: placed.value }).units;
         const spelled = (unit: Unit | undefined): string =>
           unit === undefined
@@ -3452,7 +3455,13 @@ export class Growth {
         sources: new Uint8Array([0]).buffer,
         cells: [],
       };
-      const doubled = new Embedded({}, Embedded.encode([plain, plain]), undefined, undefined, {});
+      const doubled = new Embedded(
+        {},
+        Embedded.encode([plain, plain]),
+        undefined,
+        undefined,
+        Pairs.NONE,
+      );
       for (const read of ["units", "named", "sourced"] as const) {
         let refused = false;
         try {

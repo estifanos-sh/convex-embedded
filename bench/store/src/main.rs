@@ -6,7 +6,8 @@
 use std::process::ExitCode;
 
 use bench_store::scale::{
-    archived, asks, cipher, lsm, memtable, order, outbox, seal, search, store, tails, vector,
+    archived, asks, cipher, counted, lsm, memtable, order, outbox, seal, search, store, tails,
+    vector,
 };
 use bench_store::twin;
 use bench_trace::{lines, stores, verdict};
@@ -18,7 +19,7 @@ fn main() -> ExitCode {
         Some((measure, rest)) if measure == "twin" => twin::run(rest),
         _ => {
             eprintln!(
-                "usage: bench-store scale idle | cipher | search | vector | order | seal | lsm [backlog] | memtable | asks | archived | outbox | tails | bench-store twin growth [kind] [axis] | tails [kind] [rounds] | vectors [from] [count]"
+                "usage: bench-store scale idle | cipher | search | vector | order | seal | lsm [backlog] | memtable | asks | archived | counted | outbox | tails | bench-store twin growth [kind] [axis] | tails [kind] [rounds] | vectors [from] [count]"
             );
             ExitCode::FAILURE
         }
@@ -43,11 +44,12 @@ fn scale(args: &[String]) -> ExitCode {
         Some("memtable") => memtable::run(),
         Some("asks") => asks::run(),
         Some("archived") => archived::run(&std::env::temp_dir().join("device-harness")),
+        Some("counted") => counted::run(&std::env::temp_dir().join("device-harness")),
         Some("tails") => tails::run(),
         Some("outbox") => outbox::run(&args[1..]),
         _ => {
             eprintln!(
-                "usage: bench-store scale idle | cipher | search | vector | order | seal | lsm [backlog] | memtable | asks | archived | outbox | tails"
+                "usage: bench-store scale idle | cipher | search | vector | order | seal | lsm [backlog] | memtable | asks | archived | counted | outbox | tails"
             );
             ExitCode::FAILURE
         }

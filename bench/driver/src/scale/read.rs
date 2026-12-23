@@ -51,6 +51,7 @@ fn queued(store: &EmbeddedStore, rows: usize) -> Result<(), storage::StorageErro
         RunRoom {
             read: usize::MAX,
             written: usize::MAX,
+            audience: None,
         },
         &Value::Object(row).encode(),
     )?;

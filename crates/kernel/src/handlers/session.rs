@@ -1364,6 +1364,7 @@ impl<'a, 'e> Session<'a, 'e> {
                 storage::RunRoom {
                     read: room.read,
                     written: room.written,
+                    audience: self.env.sealer.audienced(&def.name),
                 },
                 value,
             )

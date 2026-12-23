@@ -31,8 +31,8 @@ pub struct PullChange {
     pub embedded: Option<Shared>,
     /// docs/spec/fields/lineage.yaml, Inline
     pub lineage: Option<Box<str>>,
-    /// docs/spec/fields/lineage.yaml, Inline
-    pub named: storage::Named,
+    /// docs/spec/fields/lineage.yaml, Packed
+    pub pairs: storage::Packed,
     /// docs/spec/sync/peers.yaml, Ranked
     pub units: Option<Box<[u8]>>,
 }
@@ -61,12 +61,6 @@ impl PullChange {
                 held(caps, fields, up_to, scratch)?
             }
         };
-        let (row, named) = match wire.optional("refs") {
-            None => (row, Box::default()),
-            Some(refs) if refs.first() == Some(&Tag::OBJECT) => referenced(&row, refs)
-                .ok_or_else(|| wire.invalid("refs", "lineages by a reference's path"))?,
-            Some(_) => return Err(wire.invalid("refs", "an object")),
-        };
         let embedded = wire
             .optional("embedded")
             .map(|embedded| {
@@ -87,7 +81,7 @@ impl PullChange {
             caps,
             embedded,
             lineage: wire.optional_string("lineage")?.map(Into::into),
-            named,
+            pairs: paired_with(wire)?,
             units: wire
                 .present("units")
                 .map(|_| wire.bytes("units").map(Into::into))
@@ -96,27 +90,13 @@ impl PullChange {
     }
 }
 
-/// docs/spec/fields/lineage.yaml, Inline
-pub(crate) fn referenced(row: &Shared, refs: &[u8]) -> Option<(Shared, storage::Named)> {
-    let bytes = row.bytes();
-    let (paths, lineages): (Vec<&str>, Vec<&[u8]>) = ::value::Entries::new(refs).ok()?.unzip();
-    let mut named = Vec::with_capacity(paths.len());
-    let mut parts = Value::located(bytes, &paths, ::value::Path::Pointer)?
-        .into_iter()
-        .zip(lineages)
-        .zip(&paths)
-        .map(|((held, lineage), path)| {
-            let (Ok(Some(hosted)), Ok(Some(spliced))) =
-                (Value::spelled(held), Value::spelled(lineage))
-            else {
-                return None;
-            };
-            named.push(((*path).into(), spliced.into(), hosted.into()));
-            Some((held, lineage))
-        })
-        .collect::<Option<Vec<_>>>()?;
-    let row = Value::spliced(bytes, &mut parts).map(Shared::new)?;
-    Some((row, named.into()))
+/// docs/spec/fields/lineage.yaml, Packed
+pub(crate) fn paired_with(row: &Spans<'_>) -> RemoteResult<storage::Packed> {
+    if row.present("refs").is_none() {
+        return Ok(storage::Packed::default());
+    }
+    storage::Packed::decode(&row.bytes("refs")?)
+        .map_err(|_| row.invalid("refs", "a row's packed pairs"))
 }
 
 /// docs/spec/sync/pages.yaml, Lean
@@ -754,23 +734,6 @@ impl Located {
         run()?;
         let walked = ::value::WALKED.load(std::sync::atomic::Ordering::Relaxed) - before;
         Some(walked / u64::from(self.0.max(1)))
-    }
-
-    /// docs/spec/fields/lineage.yaml, Inline
-    #[must_use]
-    pub fn refs(&self) -> Option<u64> {
-        let items = (0..self.0)
-            .map(|at| Value::String(format!("r{at}")))
-            .collect();
-        let mut row = ::value::Object::new();
-        row.insert("list", Value::Array(items));
-        let row = Shared::new(Value::Object(row).encode());
-        let mut refs = ::value::Object::new();
-        for at in 0..self.0 {
-            refs.insert(format!("/list/{at}"), Value::String(format!("l{at}")));
-        }
-        let refs = Value::Object(refs).encode();
-        self.walked(|| referenced(&row, &refs).map(drop))
     }
 
     /// docs/spec/fields/disclosure.yaml, Capability

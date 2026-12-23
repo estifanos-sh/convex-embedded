@@ -4,13 +4,13 @@ import type { SealedFieldDef, TableDef } from "../storage/types";
 import type { ValidatorJSON } from "convex/values";
 import type { Reserved } from "../../../../docs/spec/runtime/schema.yaml";
 import type { EmbeddedComponent, MergeFields } from "./define";
-import { Minted } from "../lib/minted";
 import { Lookup } from "./lookup";
 import type { Placements } from "./query";
 import { Walk } from "../schema/id";
 import type { Kind } from "../sequence/schema";
 import { Kinds } from "./kinds";
 import { EMBEDDED, Embedded } from "../schema/embedded";
+import type { Pair, Pairs } from "../schema/pairs";
 import type { Filed, Inline } from "../../../../docs/spec/fields/lineage.yaml";
 import type { Projected, Ranked } from "../../../../docs/spec/sync/peers.yaml";
 import type { Scope } from "../../../../docs/spec/mutations/revisions.yaml";
@@ -237,17 +237,21 @@ export class Installation {
   }
 
   /** {@link Inline} */
-  refs(table: string, row: unknown, embedded: Embedded): Record<string, string> {
-    const refs: Record<string, string> = {};
-    if (Object.keys(embedded.pairs).length === 0) return refs;
-    const held = (id: string) => embedded.paired(id) !== undefined;
-    for (const { path, tables, id } of this.walks.get(table)?.references(row, held) ?? []) {
-      const lineage = embedded.paired(id);
-      if (lineage === undefined) continue;
-      const owner = Minted.owner(lineage);
-      if (tables.some((table) => table === owner)) refs[path] = lineage;
-    }
-    return refs;
+  refs(table: string, row: unknown, pairs: Pairs): (Pair & { readonly path: string })[] {
+    if (pairs.empty) return [];
+    const found = new Map<string, Pair>();
+    const held = (id: string) => {
+      if (found.has(id)) return true;
+      const pair = pairs.of(id);
+      if (pair === undefined || pair.lineage === id) return false;
+      found.set(id, pair);
+      return true;
+    };
+    const references = this.walks.get(table)?.references(row, held) ?? [];
+    return references.flatMap(({ path, tables, id }) => {
+      const pair = found.get(id);
+      return pair !== undefined && tables.includes(pair.table) ? [{ ...pair, path }] : [];
+    });
   }
 
   get sealed(): ReadonlyMap<string, readonly SealedFieldDef[]> {

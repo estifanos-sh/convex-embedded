@@ -11,7 +11,7 @@ export const changeValidator = () =>
       table: v.string(),
       rowId: v.string(),
       fields: v.optional(v.any()),
-      refs: v.optional(v.record(v.string(), v.string())),
+      refs: v.optional(v.bytes()),
     }),
   );
 

@@ -115,6 +115,7 @@ fn record(store: &EmbeddedStore, at: usize) -> Result<(), StorageError> {
         RunRoom {
             read: usize::MAX,
             written: usize::MAX,
+            audience: None,
         },
         &Value::Object(row).encode(),
     )?;

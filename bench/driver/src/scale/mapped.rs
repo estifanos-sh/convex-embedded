@@ -303,12 +303,12 @@ fn listing(before: Before, n: usize, clock: i64) -> storage::RemotePageWrite {
         members: storage::Membership::whole(ids.iter().map(|id| (TABLE, &**id, &*plain))),
         projections: (0..n)
             .map(|at| storage::AuthoritativeRow {
+                pairs: storage::Packed::default(),
                 table: TABLE.to_owned(),
                 local_document_id: (before != Before::Hosted).then(|| minted(TABLE, at)),
                 server_document_id: convex_id(at),
                 plain_hash: plain.clone(),
                 row: Some(value::Shared::from(&titled("landed"))),
-                named: Box::default(),
                 logical_clock: Some(clock),
                 received_time: 1,
             })
@@ -440,6 +440,7 @@ fn shared(dir: &Path) -> Result<u64, String> {
                 server_document_id: ids[*row].clone(),
             };
             page.projections[at] = storage::AuthoritativeRow {
+                pairs: storage::Packed::default(),
                 local_document_id: Some(lineage.clone()),
                 server_document_id: ids[*row].clone(),
                 plain_hash: plain(*row),
