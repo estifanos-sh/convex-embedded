@@ -742,6 +742,12 @@ impl Txn<'_> {
             push.record.minted = authored.minted;
             push.record.fields = authored.fields;
             push.record.held = held;
+            // docs/spec/mutations/commit/timestamps.yaml, Creation
+            for image in &push.record.after_images {
+                if let crate::push::Image::Value { creation_time, .. } = image {
+                    self.creation_time_note(*creation_time);
+                }
+            }
             self.write_push_envelope(push, &options.mutation, &result)?;
         }
         result.commit_ts = timestamp;
