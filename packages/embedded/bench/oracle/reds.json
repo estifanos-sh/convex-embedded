@@ -10304,14 +10304,14 @@
   {
     "side": "scale",
     "harness": "core founded",
-    "gate": "the same, with bob's third device starting him over online before the second is reopened: the second's start-over, replacing a root no longer his newest, is refused and ends, never replacing the third's root it did not choose, and the second stands locked, and its retry of the same invite then answers, starting him over from the root it shows and joining him by that invite, so it reads alice's space by name (sync/keys.yaml, Unlock, Appended, Unlocked, Invited; lean/Embedded/OneRoot.lean, redraw, retry_admitted)",
+    "gate": "the same, with bob's third device starting him over online before the second is reopened: the second's start-over, replacing a root no longer his newest, is refused and ends, never replacing the third's root it did not choose, and the second stands locked, and its retry of the same invite then answers once its device runs the application's join, starting him over from the root it shows and joining him by that invite, so it reads alice's space by name (sync/keys.yaml, Unlock, Appended, Unlocked, Invited; lean/Embedded/OneRoot.lean, redraw, retry_admitted)",
     "owner": "kept roots (T-01a29381-9a89-7236-a7cd-1d2092d50a42)",
     "cause": "the deployment's keyrings:append admits an account root whatever roots its user holds, so a start-over naming a root no longer its user's newest is admitted (sync/keys.yaml, Appended), the device stands unlocked under a third root, and its retry joins under that root, not the invite's"
   },
   {
     "side": "scale",
     "harness": "core founded",
-    "gate": "the same, with the second device retrying the same invite once the deployment handed it the invite's escrow and while its stale start-over's append is unanswered: the retry answers, starting him over from the root it shows, its caller never hearing the stale one's refusal, and the escrow handed before it files his join, so it reads alice's space by name (sync/keys.yaml, Unlock, Appended, Invited; lean/Embedded/OneRoot.lean, retry_admitted, escrow_stays)",
+    "gate": "the same, with the second device retrying the same invite once the deployment handed it the invite's escrow and while its stale start-over's append is unanswered: the retry answers once its device runs the application's join, starting him over from the root it shows, its caller never hearing the stale one's refusal, and the escrow handed before it files his join, so it reads alice's space by name (sync/keys.yaml, Unlock, Appended, Invited; lean/Embedded/OneRoot.lean, retry_admitted, escrow_stays)",
     "owner": "kept roots (T-01a29381-9a89-7236-a7cd-1d2092d50a42)",
     "cause": "the deployment admits a stale start-over whatever roots its user holds (sync/keys.yaml, Appended), and a retry of the same invite neither replaces it nor answers: the join keeps the stale start-over and the escrow it was handed, so the retry's caller waits and its device never reads the space (lean/Embedded/OneRoot.lean, retry_admitted)"
   },
