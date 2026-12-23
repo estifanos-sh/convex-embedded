@@ -74,7 +74,10 @@ Inline:
     reads as the device wrote it. A device's write fills them from the lineages it holds, reading
     nothing; a replay and a hosted write resolve each distinct reference the write sets from
     the row it names, in the writing transaction, and a write that changes a reference
-    rewrites its lineage. A reference naming no row carries its id as written. A row no replicated
+    rewrites its lineage, which the push's own later write of that row's embedded field takes from
+    the run and the nested calls it joined, never from the row it read before the run, reading
+    nothing more. A reference naming
+    no row carries its id as written. A row no replicated
     write gave them, one plain `ctx.db` wrote or one written before its table carried them, is its
     own lineage and names each reference by the id it holds: nothing rewrites it
     (principles.NoCompat). The deployment's handlers, and every plain Convex reader, see the row

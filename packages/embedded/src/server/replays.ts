@@ -773,6 +773,7 @@ export class Replays {
         ? (pushed.held ?? []).map(({ table, rowId }) => ({ table, rowId: names(table, rowId) }))
         : [],
     );
+    const refiled = capture.refiled();
     return {
       push: args,
       kinds: verdicts.map(({ ref, kind }) => ({ field: ref, kind })),
@@ -791,6 +792,7 @@ export class Replays {
         );
         return [{ table, rowId: id, row }];
       }),
+      ...(refiled.length === 0 ? {} : { refiled }),
       owed,
       argued: [...argued].map(([argument, digest]) => ({ argument, digest })),
       files: run.files.claims,

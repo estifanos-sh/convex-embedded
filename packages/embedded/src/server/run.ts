@@ -224,6 +224,7 @@ export class Run {
     const { rows, fields } = this.capture.ledger.answer;
     const { restores, admitted, deferrals, cancels } = this.capture;
     const loaded = (await Loaded.decode(this.ctx)?.delta()) ?? "";
+    const refiled = this.capture.refiled();
     return {
       embeddedJoined: this.counters,
       named: this.capture.lineages.learned(this.#handed),
@@ -242,6 +243,7 @@ export class Run {
       ...(cancels.length === 0 ? {} : { cancelled: cancels }),
       loaded,
       ...(this.files.claims.length === 0 ? {} : { files: this.files.claims }),
+      ...(refiled.length === 0 ? {} : { refiled }),
     };
   }
 
@@ -591,6 +593,7 @@ export class Run {
       cancelled,
       loaded: learned,
       files,
+      refiled,
       value,
       refused,
       unmetered,
@@ -604,6 +607,7 @@ export class Run {
     for (const { table, rowId, deleted } of rows)
       if (deleted === true) this.capture.lineages.deleted(table, rowId);
     this.capture.clearMaterialized([...rows, ...fields]);
+    this.capture.refiling(refiled ?? []);
     this.capture.ledger.absorb(rows, fields, embeddedJoined);
     this.capture.took(fields, restored ?? []);
     this.capture.hold(held);

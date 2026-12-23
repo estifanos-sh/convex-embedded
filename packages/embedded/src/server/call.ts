@@ -249,7 +249,7 @@ export class Call {
         ? { crossed: await this.#cross(crossing) }
         : await this.#ran(crossing, sized, record, ran);
     this.#bound = crossed.bound;
-    await this.#enter(crossed.final, crossed.final.owes ? stepped : undefined);
+    await this.#enter(crossed.final, crossed.final.owes ? stepped : undefined, stepped?.refiled);
     await new Settles(ctx.scheduler).rows(Paged.decode(crossed.final.woken));
     return await this.#answers(crossed);
   }
@@ -331,7 +331,7 @@ export class Call {
     { pushed }: Crossed,
     ran: Stepped,
   ): Promise<Filed> {
-    const { owed: _, ...filed } = ran;
+    const { owed: _, refiled: _refiled, ...filed } = ran;
     const run = { kind: "ran" as const, ran: steppedCrossing.encode(filed) };
     const filing = { ...crossing, run };
     const size = sized + DocumentSize.value({ run }) - DocumentSize.value({});
@@ -553,8 +553,15 @@ export class Call {
   }
 
   /** {@link Prepared}, {@link Versioned}, {@link Seated} */
-  async #enter(final: Final, stepped: Stepped | undefined): Promise<void> {
+  async #enter(
+    final: Final,
+    stepped: Stepped | undefined,
+    refiled: Stepped["refiled"],
+  ): Promise<void> {
     const { db } = this.ctx;
+    // {@link Inline}
+    const lineages = new Rows<Record<string, string>>();
+    for (const { table, rowId, refs } of refiled ?? []) lineages.set(table, rowId, refs);
     const born = new Rows<GenericDocument>();
     for (const { table, rowId, row } of stepped?.born ?? []) {
       born.set(table, rowId, row);
@@ -615,9 +622,11 @@ export class Call {
       if (row === null) continue;
       // {@link Versioned}
       const written = units.get(table, rowId) ?? [];
-      const held = Embedded.decode(
+      const before = Embedded.decode(
         Object.hasOwn(patch, EMBEDDED) ? { [EMBEDDED]: patch[EMBEDDED] } : row,
       );
+      const refs = lineages.get(table, rowId);
+      const held = refs === undefined ? before : before.filed(before.lineage, refs);
       const embedded =
         Object.keys(versions).length === 0 && written.length === 0
           ? undefined

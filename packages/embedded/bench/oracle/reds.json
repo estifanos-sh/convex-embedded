@@ -7313,13 +7313,6 @@
   {
     "side": "scale",
     "harness": "core audience rows",
-    "gate": "a memo moved between vaults, directly or by a nested call, lists to the vault it entered, not the one it left, and refuses a non-member",
-    "owner": "homes (T-01a29998-b77a-7530-a9e1-783a41e62e75)",
-    "cause": "the deployment's push writes a row's embedded from the image it read before the record ran (packages/embedded/src/server/call.ts, #enter), so the move's refs, refiled under B's lineage by the run, revert to A's: Bob's device files the memo under A, whose key he never holds, and his list of B stays loading"
-  },
-  {
-    "side": "scale",
-    "harness": "core audience rows",
     "gate": "a second memo moved offline between the same vaults leaves the list of the vault it left on that vault's member's device",
     "owner": "homes (T-01a29998-b77a-7530-a9e1-783a41e62e75)",
     "cause": "of two memos Alice moves from vault A to vault B in one offline session, Carol (A's member) lists the second still in A, whichever of the direct or nested move comes second, though the deployment holds both rows alike in B, refs and sealed memo included; Alice's device frames neither move into A (traffic.rs frames concerns only B), so what tells Carol's device the first left is unknown (docs/spec/sync/peers.yaml, Departed)"

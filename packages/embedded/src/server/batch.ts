@@ -710,6 +710,13 @@ const heldValueValidator = () =>
   v.object({ table: v.string(), rowId: v.string(), name: v.string(), value: v.any() });
 export type HeldValue = Infer<ReturnType<typeof heldValueValidator>>;
 
+/** docs/spec/fields/lineage.yaml, Inline */
+const refiledValidator = () =>
+  v.array(
+    v.object({ table: v.string(), rowId: v.string(), refs: v.record(v.string(), v.string()) }),
+  );
+export type Refiled = Infer<ReturnType<typeof refiledValidator>>;
+
 /** {@link Hold} */
 export const steppedValidator = () =>
   v.object({
@@ -752,6 +759,8 @@ export const steppedValidator = () =>
     ),
     /** docs/spec/fields/log.yaml, Prepared */
     born: v.array(bornValidator()),
+    /** docs/spec/fields/lineage.yaml, Inline */
+    refiled: v.optional(refiledValidator()),
     /** docs/spec/fields/log.yaml, Prepared */
     argued: arguedValidator(),
     /** {@link Files} */
@@ -1041,6 +1050,8 @@ export const joinedValidator = () =>
     loaded: loadedValidator(),
     /** docs/spec/files/storage.yaml, Replayed */
     files: v.optional(v.array(claimValidator())),
+    /** docs/spec/fields/lineage.yaml, Inline */
+    refiled: v.optional(refiledValidator()),
     value: v.any(),
     refused: v.optional(v.string()),
   });

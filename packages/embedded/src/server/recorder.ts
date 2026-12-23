@@ -28,6 +28,7 @@ import type { Usage } from "../lib/limit";
 import type { Views } from "./views";
 import type { Bases } from "./bases";
 import type { Installation } from "./installation";
+import type { Refiled } from "./batch";
 import {
   Capture,
   DELETE_FIELD,
@@ -89,6 +90,8 @@ function fieldsOf(rows: Written, table: string, id: string): Map<string, unknown
 export class Recorder extends Capture implements HostedWriter {
   /** {@link Seated} */
   #owed: Rows<Owed> | undefined;
+  /** {@link Inline} */
+  readonly #refiled = new Rows<Record<string, string>>();
 
   constructor(
     ctx: Pick<GenericQueryCtx<GenericDataModel>, "db" | "runQuery" | "meta">,
@@ -290,11 +293,11 @@ export class Recorder extends Capture implements HostedWriter {
       (kept && (walk === undefined || !Object.keys(plain).some((field) => walk.names(field))))
         ? undefined
         : await this.#referenced(table, current, patched, embedded, Object.keys(plain));
+    const refiled = filed === undefined ? undefined : decodeValue(filed.value);
     if (filed !== undefined) {
-      const value = decodeValue(filed.value);
-      plain[EMBEDDED] = value;
-      if (value === undefined) delete patched[EMBEDDED];
-      else patched[EMBEDDED] = value;
+      plain[EMBEDDED] = refiled;
+      if (refiled === undefined) delete patched[EMBEDDED];
+      else patched[EMBEDDED] = refiled;
     }
     this.ledger.track(
       table,
@@ -316,6 +319,7 @@ export class Recorder extends Capture implements HostedWriter {
     }
     this.move(table, id, current, patched);
     await this.#write(table, id, plain, { current, patched });
+    if (filed !== undefined) this.#refile(table, id, refiled);
     this.wrote(table, id, current === null ? undefined : patched);
   }
 
@@ -445,6 +449,7 @@ export class Recorder extends Capture implements HostedWriter {
     await this.writes.replace(table, id, next).catch((error: unknown) => {
       throw limited(error);
     });
+    if (filed !== undefined) this.#refile(table, id, refiled);
     this.wrote(
       table,
       id,
@@ -535,9 +540,10 @@ export class Recorder extends Capture implements HostedWriter {
       }
       if (tops.size === 0) continue;
       const filed = await this.#referenced(table, current, stored, Embedded.decode(stored));
+      const refiled = filed === undefined ? undefined : decodeValue(filed.value);
       if (filed !== undefined) {
         if (holding && !held.has(EMBEDDED)) held.set(EMBEDDED, fieldValue(current, EMBEDDED));
-        assignField(stored, EMBEDDED, decodeValue(filed.value) ?? DELETE_FIELD);
+        assignField(stored, EMBEDDED, refiled ?? DELETE_FIELD);
         tops.add(EMBEDDED);
       }
       if (this.#owed !== undefined) bounded(stored, id.length);
@@ -545,6 +551,7 @@ export class Recorder extends Capture implements HostedWriter {
         current,
         patched: stored,
       });
+      if (filed !== undefined) this.#refile(table, id, refiled);
       this.wrote(table, id, stored);
       put++;
     }
@@ -615,6 +622,21 @@ export class Recorder extends Capture implements HostedWriter {
       bytesWritten += bytes;
     }
     return { documentsWritten, bytesWritten };
+  }
+
+  /** {@link Inline} */
+  #refile(table: string, id: string, embedded: ConvexValue | undefined): void {
+    this.#refiled.set(table, id, { ...Embedded.decode({ [EMBEDDED]: embedded }).refs });
+  }
+
+  /** {@link Inline} */
+  refiling(refiled: Refiled): void {
+    for (const { table, rowId, refs } of refiled) this.#refiled.set(table, rowId, refs);
+  }
+
+  /** {@link Inline} */
+  refiled(): Refiled {
+    return [...this.#refiled.entries()].map(([table, rowId, refs]) => ({ table, rowId, refs }));
   }
 
   /** {@link Seated} */
