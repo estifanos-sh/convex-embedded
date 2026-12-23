@@ -756,7 +756,7 @@ pub(in super::super) fn run(args: &[String]) -> ExitCode {
     let serial = serial(at);
     let moved = moves(at);
     let limited = limits(at, &PADS, "limited", LIMITED);
-    let unioned = limits(at, &UNIONS, "unioned", UNIONED) & limits(at, &OWNS, "owned", OWNED);
+    let unioned = limits(at, &UNIONS, "unioned", UNIONED) & owned(at);
     let read = read_limits(at);
     let [caught, queried] = catches(at);
     let forged = super::forged::forgeries(at);
@@ -1099,7 +1099,24 @@ struct Pad {
     references: usize,
     beside: Beside,
     length: u32,
-    written: bool,
+    fate: Fate,
+}
+
+/// What becomes of a pad the device's call writes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Fate {
+    /// The device writes it and the deployment's row holds it.
+    Lands,
+    /// The device writes it, and the deployment's replay refuses it `limitExceeded` past the units
+    /// and room its placement stores, which the device does not count: the call is kept as a
+    /// `rejected` revision, its client logs the refusal, and the device's row is the deployment's
+    /// again (docs/spec/fields/lineage.yaml, Counted).
+    Kept,
+    /// The device refuses it.
+    Refused,
+    /// The device writes it, and it lands or is kept, as [`stripped`] searches for which; its other
+    /// facts agree with the one it came to.
+    Searched,
 }
 
 /// What a memo's pad stands beside besides its references.
@@ -1110,6 +1127,9 @@ enum Beside {
     Label,
     /// The memo's vault is one the deployment made, its own lineage.
     Own,
+    /// [`Beside::Own`], the move at the limit her first seal in that vault (docs/spec/sync/keys.yaml,
+    /// Ordered).
+    First,
 }
 
 const fn pad(references: usize, length: u32, written: bool) -> Pad {
@@ -1117,7 +1137,7 @@ const fn pad(references: usize, length: u32, written: bool) -> Pad {
         references,
         beside: Beside::Nothing,
         length,
-        written,
+        fate: if written { Fate::Lands } else { Fate::Refused },
     }
 }
 
@@ -1128,18 +1148,16 @@ const PADS: [Pad; 4] = [
     pad(5, 1_048_053, false),
 ];
 
-/// A memo's audience is paired with its own id where that is its lineage, 43 bytes as one a device
-/// made.
-const OWNS: [Pad; 2] = [
-    Pad {
-        beside: Beside::Own,
-        ..pad(1, 1_048_291, true)
-    },
-    Pad {
-        beside: Beside::Own,
-        ..pad(1, 1_048_292, false)
-    },
-];
+/// The watch of the first vault [`rooted`] opens, each later one the next id.
+const ROOTED: u32 = 6;
+
+/// The largest pad the device writes beside a memo moved into a vault that is its own lineage, 43
+/// bytes as one a device made, by its own count (docs/spec/fields/lineage.yaml, Counted).
+const LIMIT: u32 = 1_048_291;
+
+/// A bench bound, not a spec number: the widest strip the deployment's placement may store past
+/// the device's count, so a pad this far below [`LIMIT`] lands.
+const MARGIN: u32 = 4_096;
 
 const UNIONS: [Pad; 4] = [
     Pad {
@@ -1161,9 +1179,9 @@ const UNIONS: [Pad; 4] = [
 ];
 
 /// A vault the deployment inserted, so its hosted id is its lineage, whose root Alice's device
-/// carries with her own seat once it holds the vault (docs/spec/sync/keys.yaml, Borne), and a memo
-/// she seals there, so her sender stands in its keyring before she moves one in.
-fn rooted(world: &mut World) -> Result<String, String> {
+/// carries with her own seat once it holds the vault (docs/spec/sync/keys.yaml, Borne), and, where
+/// `sealed`, a memo she seals there, so her sender stands in its keyring before she moves one in.
+fn rooted(world: &mut World, sealed: bool, watch: u32) -> Result<String, String> {
     let vault = world
         .socket
         .write("vaults:open", &serde_json::json!({ "run": "own" }))?;
@@ -1174,7 +1192,7 @@ fn rooted(world: &mut World) -> Result<String, String> {
     let alice = world.peers.first_mut().ok_or("no such device")?;
     let provider = alice.provider;
     alice.driven.drive(vec![binding::CoreInput::Watch {
-        watch: 6,
+        watch,
         provider,
         request: super::request(
             CallKind::Query,
@@ -1195,42 +1213,140 @@ fn rooted(world: &mut World) -> Result<String, String> {
         ]),
     )?;
     world.settle()?;
-    world.call(
-        0,
-        CallKind::Mutation,
-        "vaults:memo",
-        &object(&[
-            ("vault", Value::String(vault.clone())),
-            ("n", Value::Float64(9.0)),
-            ("text", Value::String("memo".to_owned())),
-        ]),
-    )?;
-    world.settle()?;
+    if sealed {
+        world.call(
+            0,
+            CallKind::Mutation,
+            "vaults:memo",
+            &object(&[
+                ("vault", Value::String(vault.clone())),
+                ("n", Value::Float64(9.0)),
+                ("text", Value::String("memo".to_owned())),
+            ]),
+        )?;
+        world.settle()?;
+    }
     Ok(vault)
 }
 
 /// Each of `pads` Alice's device decides other than the deployment's own count does, named: a memo of vault A
 /// she moves offline into vault B beside its pad.
-fn limited((pack, program, dir): (&str, &str, &Path), pads: &[Pad]) -> Result<Vec<String>, String> {
-    let (mut world, pay) = opened(pack, program, dir)?;
-    let vaults = vaults(&mut world, &pay, (5, 1), "limited")?;
-    let (Some(a), Some(b)) = (vaults.first().cloned(), vaults.get(1).cloned()) else {
-        return Err("fewer than two vaults".to_owned());
-    };
-    let own = if pads.iter().any(|pad| pad.beside == Beside::Own) {
-        rooted(&mut world)?
-    } else {
-        String::new()
-    };
+fn limited(at: (&str, &str, &Path), pads: &[Pad]) -> Result<Vec<String>, String> {
+    let mut limited = Limited::open(at, pads.first().map_or(Beside::Nothing, |pad| pad.beside))?;
     let mut wrong = Vec::new();
-    for (n, pad) in (0_u32..).zip(pads) {
-        let b = if pad.beside == Beside::Own { &own } else { &b };
-        let memo = match world.loaded(
+    for pad in pads {
+        wrong.extend(limited.decide(pad)?.0);
+    }
+    Ok(wrong)
+}
+
+/// The world Alice's device decides [`Pad`]s in: vaults A and B and the vaults `also` adds, and for
+/// [`Beside::Own`] a vault that is its own lineage where a memo of hers sealed her sender first.
+struct Limited {
+    world: World,
+    vaults: Vec<String>,
+    own: String,
+    memos: u32,
+    /// The vaults of their own opened for [`Beside::First`] moves, each watched under its own id.
+    rooted: u32,
+}
+
+impl Limited {
+    fn open((pack, program, dir): (&str, &str, &Path), beside: Beside) -> Result<Self, String> {
+        let (mut world, pay) = opened(pack, program, dir)?;
+        let vaults = vaults(&mut world, &pay, (5, 1), "limited")?;
+        if vaults.len() < 2 {
+            return Err("fewer than two vaults".to_owned());
+        }
+        let own = if beside == Beside::Own {
+            rooted(&mut world, true, ROOTED)?
+        } else {
+            String::new()
+        };
+        Ok(Self {
+            world,
+            vaults,
+            own,
+            memos: 0,
+            rooted: 0,
+        })
+    }
+
+    /// A memo of vault A moved offline into the vault `pad` names beside its pad: where that
+    /// differs from its fate, and whether the deployment's row holds the pad. A [`Beside::First`]
+    /// move is her first seal in a vault of its own.
+    fn decide(&mut self, pad: &Pad) -> Result<(Vec<String>, bool), String> {
+        let into = match pad.beside {
+            Beside::Own => self.own.clone(),
+            Beside::First => {
+                self.rooted += 1;
+                rooted(&mut self.world, false, ROOTED + self.rooted)?
+            }
+            _ => self.vaults.get(1).cloned().unwrap_or_default(),
+        };
+        let memo = self.memo()?;
+        let world = &mut self.world;
+        if pad.beside == Beside::Own {
+            let moved = object(&[
+                ("memo", Value::String(memo.clone())),
+                ("vault", Value::String(into.clone())),
+                ("length", Value::Float64(0.0)),
+            ]);
+            world.loaded(0, CallKind::Mutation, "vaults:memoPadded", &moved)?;
+            world.settle()?;
+        }
+        world.network(0, false)?;
+        let heard = world.peer(0)?.rejections.len();
+        let moved = matches!(pad.beside, Beside::Own | Beside::First);
+        let mutation = if moved {
+            "vaults:memoMoved"
+        } else {
+            "vaults:memoPadded"
+        };
+        let args = object(&self.args(&memo, &into, pad));
+        let world = &mut self.world;
+        let answered = world
+            .loaded(0, CallKind::Mutation, mutation, &args)
+            .map(|answer| match answer {
+                Some(Value::String(text)) => text,
+                other => format!("{other:?}"),
+            });
+        let patched = matches!(&answered, Ok(text) if text == "patched");
+        let refused = match &answered {
+            Ok(text) | Err(text) => text.contains("Value is too large"),
+        };
+        let written = pad.fate != Fate::Refused;
+        let mut wrong = Vec::new();
+        if (written && !patched) || (!written && !refused) {
+            wrong.push(format!(
+                "a pad of {} with {} reference(s) beside {:?}, which the device's count {}: {answered:?}",
+                pad.length,
+                pad.references,
+                pad.beside,
+                if written { "writes" } else { "refuses" }
+            ));
+        }
+        world.network(0, true)?;
+        world.settle()?;
+        if !(written && moved) {
+            return Ok((wrong, false));
+        }
+        let (ended, landed) = ended(world, &memo, pad, heard)?;
+        wrong.extend(ended);
+        Ok((wrong, landed))
+    }
+
+    /// A fresh memo of vault A, settled.
+    fn memo(&mut self) -> Result<String, String> {
+        let a = self.vaults.first().cloned().unwrap_or_default();
+        let n = self.memos;
+        self.memos += 1;
+        let memo = match self.world.loaded(
             0,
             CallKind::Mutation,
             "vaults:memo",
             &object(&[
-                ("vault", Value::String(a.clone())),
+                ("vault", Value::String(a)),
                 ("n", Value::Float64(f64::from(n))),
                 ("text", Value::String("memo".to_owned())),
             ]),
@@ -1238,18 +1354,14 @@ fn limited((pack, program, dir): (&str, &str, &Path), pads: &[Pad]) -> Result<Ve
             Some(Value::String(memo)) => memo,
             other => return Err(format!("vaults:memo answered {other:?}")),
         };
-        world.settle()?;
-        if pad.beside == Beside::Own {
-            let moved = object(&[
-                ("memo", Value::String(memo.clone())),
-                ("vault", Value::String(b.clone())),
-                ("length", Value::Float64(0.0)),
-            ]);
-            world.loaded(0, CallKind::Mutation, "vaults:memoPadded", &moved)?;
-            world.settle()?;
-        }
-        world.network(0, false)?;
-        let also: Vec<Value> = vaults
+        self.world.settle()?;
+        Ok(memo)
+    }
+
+    /// The arguments that move `memo` into `into` beside `pad`.
+    fn args(&self, memo: &str, into: &str, pad: &Pad) -> Vec<(&'static str, Value)> {
+        let also: Vec<Value> = self
+            .vaults
             .iter()
             .skip(1)
             .take(pad.references - 1)
@@ -1257,15 +1369,18 @@ fn limited((pack, program, dir): (&str, &str, &Path), pads: &[Pad]) -> Result<Ve
             .map(Value::String)
             .collect();
         let mut args = vec![
-            ("memo", Value::String(memo)),
-            ("vault", Value::String(b.clone())),
+            ("memo", Value::String(memo.to_owned())),
+            ("vault", Value::String(into.to_owned())),
             ("length", Value::Float64(f64::from(pad.length))),
         ];
         if !also.is_empty() {
             args.push(("also", Value::Array(also)));
         }
         if pad.beside == Beside::Keyed {
-            args.push(("keyed", object(&[("vault", Value::String(b.clone()))])));
+            args.push((
+                "keyed",
+                object(&[("vault", Value::String(into.to_owned()))]),
+            ));
         }
         if pad.beside == Beside::Label {
             let lineage = value::Minted {
@@ -1274,23 +1389,130 @@ fn limited((pack, program, dir): (&str, &str, &Path), pads: &[Pad]) -> Result<Ve
             };
             args.push(("label", Value::String(lineage.text())));
         }
-        let answered = world.loaded(0, CallKind::Mutation, "vaults:memoPadded", &object(&args))?;
-        let patched = matches!(&answered, Some(Value::String(text)) if text == "patched");
-        let refused =
-            matches!(&answered, Some(Value::String(text)) if text.contains("Value is too large"));
-        if (pad.written && !patched) || (!pad.written && !refused) {
+        args
+    }
+}
+
+/// The strip a move `beside` a vault that is its own lineage leaves, between the last pad the
+/// deployment lands and [`LIMIT`], found by bisection from [`MARGIN`] below it: where any pad's end
+/// differs from its fate, and the strip's width. A pad [`MARGIN`] below lands, one in the strip's
+/// middle and [`LIMIT`] itself are kept, and one past [`LIMIT`] is refused on the device; the
+/// width is the placement encoding's and is reported, never gated (docs/spec/fields/lineage.yaml,
+/// Counted).
+fn stripped(at: (&str, &str, &Path), beside: Beside) -> Result<(Vec<String>, u32), String> {
+    let mut limited = Limited::open(at, beside)?;
+    let mut wrong = Vec::new();
+    let mut decide = |length: u32, fate: Fate| -> Result<bool, String> {
+        let (ended, landed) = limited.decide(&Pad {
+            references: 1,
+            beside,
+            length,
+            fate,
+        })?;
+        wrong.extend(ended);
+        Ok(landed)
+    };
+    let (mut lands, mut kept) = (LIMIT - MARGIN, LIMIT);
+    let outside = decide(lands, Fate::Lands)?;
+    let inside = !decide(kept, Fate::Kept)?;
+    decide(LIMIT + 1, Fate::Refused)?;
+    if outside && inside {
+        while kept - lands > 1 {
+            let mid = lands + (kept - lands) / 2;
+            if decide(mid, Fate::Searched)? {
+                lands = mid;
+            } else {
+                kept = mid;
+            }
+        }
+        decide(kept + (LIMIT - kept) / 2, Fate::Kept)?;
+    }
+    Ok((wrong, LIMIT - lands))
+}
+
+/// [`stripped`] `beside`, gated, its width printed.
+fn strips(at: (&str, &str, &Path), beside: Beside, name: &str, gate: &str) -> bool {
+    match stripped((at.0, at.1, &at.2.join(name)), beside) {
+        Ok((wrong, width)) => {
+            println!("audiences strip {name} {width}");
+            for wrong in &wrong {
+                eprintln!("{name}: {wrong}");
+            }
+            bench_trace::exact(
+                "",
+                gate,
+                "checks",
+                u64::try_from(wrong.len()).unwrap_or(u64::MAX),
+                0,
+            )
+        }
+        Err(error) => {
+            eprintln!("{name}: {error}");
+            false
+        }
+    }
+}
+
+/// What a pad the device wrote came to, where it differs from its [`Fate`]: whether the
+/// deployment's row holds it, the call's `rejected` revision, the refusal its client logs since
+/// `heard`, and whether the device's row is the deployment's.
+fn ended(
+    world: &mut World,
+    memo: &str,
+    pad: &Pad,
+    heard: usize,
+) -> Result<(Vec<String>, bool), String> {
+    let rows = world.socket.rows("memos")?;
+    let row = rows
+        .iter()
+        .find(|row| row["embedded"]["lineage"].as_str() == Some(memo))
+        .ok_or("the deployment holds no memo")?;
+    let stored = row["pad"].as_str().map(str::len);
+    let memo = object(&[("memo", Value::String(memo.to_owned()))]);
+    let revisions = world.loaded(0, CallKind::Query, "vaults:memoRevisions", &memo);
+    let shown = world.loaded(0, CallKind::Query, "vaults:memoGet", &memo)?;
+    let shown = shown
+        .as_ref()
+        .map(|row| row.get("pad").and_then(Value::as_str).map(str::len));
+    let logged = world
+        .peer(0)?
+        .rejections
+        .get(heard..)
+        .unwrap_or_default()
+        .iter()
+        .any(|line| line == "vaults:memoMoved EMBEDDED_INADMISSIBLE limitExceeded");
+    let landed = stored == Some(pad.length as usize);
+    let kept = match pad.fate {
+        Fate::Searched => !landed,
+        fate => fate == Fate::Kept,
+    };
+    let mut wrong = Vec::new();
+    let mut check = |holds: bool, what: &str| {
+        if !holds {
             wrong.push(format!(
-                "a pad of {} with {} reference(s) beside {:?}, which the deployment's count {}: {answered:?}",
-                pad.length,
-                pad.references,
-                pad.beside,
-                if pad.written { "writes" } else { "refuses" }
+                "a pad of {} beside {:?} {what}",
+                pad.length, pad.beside
             ));
         }
-        world.network(0, true)?;
-        world.settle()?;
-    }
-    Ok(wrong)
+    };
+    check(
+        landed != kept,
+        if kept {
+            "landed on the deployment"
+        } else {
+            "never landed on the deployment"
+        },
+    );
+    check(
+        rejected(&revisions) == kept,
+        &format!("left the revisions {revisions:?}"),
+    );
+    check(logged == kept, &format!("logged a refusal {logged}"));
+    check(
+        shown.as_ref() == Some(&stored),
+        &format!("shows a pad of {shown:?} on the device, the deployment's {stored:?}"),
+    );
+    Ok((wrong, landed))
 }
 
 /// Ledger rows one query reads, each naming vault B [`NAMED`] times beside a pad. Plain Convex on a
@@ -1628,7 +1850,7 @@ fn ledger_held(world: &mut World, id: &Value) -> Result<Option<Value>, String> {
 /// Whether a list of revisions holds one the deployment refused at a limit.
 fn rejected(revisions: &Result<Option<Value>, String>) -> bool {
     matches!(revisions, Ok(Some(Value::Array(items)))
-        if items.iter().any(|item| matches!(item, Value::String(text) if text == "rejected:EMBEDDED_INADMISSIBLE")))
+        if items.iter().any(|item| matches!(item, Value::String(text) if text == "rejected:EMBEDDED_INADMISSIBLE:limitExceeded")))
 }
 
 /// [`referenced`], gated, a gate each of [`LEDGERS`].
@@ -1770,9 +1992,17 @@ const READ: &str = "ledger rows naming a vault a thousand times each, read offli
 
 const LIMITED: &str = "a memo row at Convex's document limit, with one reference and with five, is written on the device exactly where its lineage and pairs leave the deployment room for it";
 
-const OWNED: &str = "a memo row at the document limit, moved into a vault that is its own lineage, is written on the device exactly where its lineage and its audience's pair leave the deployment room for it";
+const OWNED: &str = "a memo row at the document limit, moved into a vault that is its own lineage, lands where the units and room the deployment stores leave it room, and past that up to where its lineage and its audience's pair leave the device room is written on the device, kept as a rejected limitExceeded revision whose refusal its client logs, and shown as the deployment's row again";
+
+const FIRST: &str = "a memo row at the document limit, moved into a vault that is its own lineage as her first seal there, lands where the units and room the deployment stores leave it room, and past that up to where its lineage and its audience's pair leave the device room is written on the device, kept as a rejected limitExceeded revision whose refusal its client logs, and shown as the deployment's row again";
 
 const UNIONED: &str = "a memo row at Convex's document limit, with a reference both arms of a union name, or another table's id in a string field, is written on the device exactly where its lineage and pairs leave the deployment room for it";
+
+/// [`strips`] beside her earlier move into the vault, then as her first seal there: whether both
+/// passed.
+fn owned(at: (&str, &str, &Path)) -> bool {
+    strips(at, Beside::Own, "owned", OWNED) & strips(at, Beside::First, "first", FIRST)
+}
 
 /// [`limited`], gated.
 fn limits(at: (&str, &str, &Path), pads: &[Pad], name: &str, gate: &str) -> bool {

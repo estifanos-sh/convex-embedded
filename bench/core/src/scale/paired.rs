@@ -243,6 +243,9 @@ struct Peer {
     traces: Vec<String>,
     /// The words of each push failure a tick, which the client logs, or its span told its host.
     unpushed: Vec<String>,
+    /// Each refused call a tick settled, as its client logs it: its function, code and refusal
+    /// (docs/spec/mutations/settlement.yaml, Logged).
+    rejections: Vec<String>,
     /// The code and message of each failure that ended its replication.
     ended: Vec<String>,
     /// The token the host answers the core's auth with; none while it is empty, as a host whose
@@ -345,6 +348,7 @@ impl Peer {
             reach: String::new(),
             traces: Vec::new(),
             unpushed: Vec::new(),
+            rejections: Vec::new(),
             ended: Vec::new(),
             token: token(user),
             lapse: Lapse::Valid,
@@ -925,6 +929,20 @@ impl World {
                     peer.traces.push(format!("{span}: {}", failure.message));
                 }
                 CoreEffect::Tick { tick } => {
+                    peer.rejections
+                        .extend(tick.events.iter().filter_map(|event| match event {
+                            binding::TickEvent::Settlement { settlement }
+                                if settlement.outcome == binding::Outcome::Rejected =>
+                            {
+                                Some(format!(
+                                    "{} {} {}",
+                                    settlement.function_name,
+                                    settlement.code.as_deref().unwrap_or(""),
+                                    settlement.refusal.as_deref().unwrap_or("")
+                                ))
+                            }
+                            _ => None,
+                        }));
                     peer.unpushed
                         .extend(tick.events.iter().filter_map(|event| match event {
                             binding::TickEvent::Settlement { settlement } => {

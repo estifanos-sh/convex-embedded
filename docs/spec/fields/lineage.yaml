@@ -126,9 +126,12 @@ Counted:
     hosted id holds or the store has learnt, and one byte where it has neither. The device counts
     no other byte of the field: the units and room its placement writes and a collaborative field's
     version and pairs hold what other members wrote or only the deployment decides. A row that they
-    or the rest of an unlearnt number alone carry past the limit is refused by the replayed write
-    that crosses it, as `limitExceeded`, and kept as a `rejected` revision
-    (mutations/revisions.yaml, Called).
+    or the rest of an unlearnt number alone carry past the limit, within the strip the units and
+    room of a move into an audience take, is written on the device and refused by the replayed
+    write that crosses it, as `limitExceeded`: a handler that catches the refusal answers as its
+    replay does, and one that leaves it to fail the call is kept as a `rejected` revision
+    (mutations/revisions.yaml, Called) whose refusal its client logs (mutations/settlement.yaml,
+    Logged), its device holding the deployment's row again.
   from: [Packed, runtime/limits/documents.Document, principles.NoLoss, principles.Cost]
 
 Given:

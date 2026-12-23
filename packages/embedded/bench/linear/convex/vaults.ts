@@ -158,6 +158,15 @@ export const memoPadded = replicated.mutation({
   },
 });
 
+/** `memo` moved to `vault` beside a plain `pad` of `length`, a refusal of the patch left to fail the call. */
+export const memoMoved = replicated.mutation({
+  args: { memo: v.id("memos"), vault: v.id("vaults"), length: v.number() },
+  handler: async (ctx, { memo, vault, length }) => {
+    await ctx.db.patch(memo, { vault, pad: "p".repeat(length) });
+    return "patched";
+  },
+});
+
 /** `memo`'s plain `pad` and its merged `lines`, written by one patch. */
 export const memoLined = replicated.mutation({
   args: { memo: v.id("memos"), length: v.number(), line: v.string() },
@@ -182,13 +191,17 @@ export const reline = replicated.mutation({
   },
 });
 
-/** The origin and code of each of `memo`'s revisions, newest first. */
+/** A revision's origin, code and the refusal its data names, as the revision queries spell it. */
+const spelled = ({ origin, code, data }: { origin: string; code?: string; data?: unknown }) => {
+  const refusal: unknown = Reflect.get(Object(data), "refusal");
+  return `${origin}:${code ?? ""}${typeof refusal === "string" ? `:${refusal}` : ""}`;
+};
+
+/** Each of `memo`'s revisions, newest first, {@link spelled}. */
 export const memoRevisions = replicated.query({
   args: { memo: v.id("memos") },
   handler: async (ctx, { memo }) =>
-    (await revisions("memos").list(ctx, memo, { numItems: 10, cursor: null })).page.map(
-      (revision) => `${revision.origin}:${revision.code ?? ""}`,
-    ),
+    (await revisions("memos").list(ctx, memo, { numItems: 10, cursor: null })).page.map(spelled),
 });
 
 /** `memo`'s plain `pad` rewritten, by itself or by a nested call of this. */
@@ -408,12 +421,12 @@ export const ledgerHeld = replicated.query({
   handler: async (ctx, { ledger }) => (await ctx.db.get(ledger))?.pad?.length ?? null,
 });
 
-/** The origin and code of each of ledger row `ledger`'s revisions, newest first. */
+/** Each of ledger row `ledger`'s revisions, newest first, {@link spelled}. */
 export const ledgerRevisions = replicated.query({
   args: { ledger: v.id("ledgers") },
   handler: async (ctx, { ledger }) =>
     (await revisions("ledgers").list(ctx, ledger, { numItems: 10, cursor: null })).page.map(
-      (revision) => `${revision.origin}:${revision.code ?? ""}`,
+      spelled,
     ),
 });
 

@@ -594,6 +594,7 @@ export const { replicated, revisions } = new Module<typeof schema>({
       memoAt: "query",
       memoGet: "query",
       memoLined: "mutation",
+      memoMoved: "mutation",
       memoPadded: "mutation",
       memoRevisions: "query",
       memos: "query",
