@@ -62,6 +62,7 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use binding::{CallKind, CallRequest, CoreAnswer, CoreEffect, CoreInput, Stand};
+use seal::Invitation;
 use value::Value;
 
 use super::parked::{booted, text};
@@ -80,7 +81,6 @@ const REMOVED: &str = "alice's first device owes bob's Add when her second devic
 const HEARD: &str = "a sealed vault created while its keys load on a device holding no key of its account, locked, which then goes offline with its app alive: the call waits, its caller unanswered, its outbox holding it once with its run, and the device keeps no revision of it, and no vault lands (runtime/kernel.yaml, Loaded; storage/outbox.md, Parked; mutations/revisions.yaml, Called)";
 const HALTED: &str = "proposed, changing fields/sealed.yaml, Laid: the same call with its app killed and opened offline still waits as it waited with the app alive, for a relaunch moves no fact it waits on, its outbox holding it once with its run and its sealed pay as an envelope its rerun can open, never a stand-in, which would lose the pay the user gave (runtime/kernel.yaml, Loaded; storage/outbox.md, Parked; principles.NoLoss)";
 const NAME: &str = "Founded";
-const READS: &str = "_embedded/keyrings:reads";
 const APPEND: &str = "_embedded/keyrings:append";
 /// The words the bench deployment fails a function with (`packages/embedded/bench/oracle/socket.ts`,
 /// `fail`).
@@ -727,6 +727,13 @@ fn resumed(pack: &str, program: &str, dir: &Path, over: Over) -> Result<Vec<Stri
     let mut world = World::on(Socket::serving(program, "notes", 0)?);
     let ran = (|| -> Result<Vec<String>, String> {
         let (first, id) = started(&mut world, pack, dir, over)?;
+        let session = world.peers.get(2).ok_or("no second device of bob")?.session;
+        let invite = Invitation::decode(&first)
+            .ok_or("the first link is no invite")?
+            .1
+            .token()
+            .map_err(|error| format!("{error:?}"))?;
+        let escrowed = world.socket.escrowed(session, &invite)?;
         if over == Over::Retried {
             world.socket.withhold(APPEND);
         }
@@ -769,17 +776,15 @@ fn resumed(pack: &str, program: &str, dir: &Path, over: Over) -> Result<Vec<Stri
                 call
             }
             Over::Retried => {
-                let session = world.peers.get(2).ok_or("no second device of bob")?.session;
-                if world
-                    .socket
-                    .handed(session)?
-                    .get(READS)
-                    .copied()
-                    .unwrap_or(0)
-                    == 0
-                {
+                if world.socket.withholds() == 0 {
                     faults.push(
-                        "the deployment answered bob's second device no keyring read, its invite's escrow among them, before its retry"
+                        "the deployment withheld no stale start-over append of bob's second device before its retry"
+                            .to_owned(),
+                    );
+                }
+                if world.socket.escrowed(session, &invite)? <= escrowed {
+                    faults.push(
+                        "the deployment handed bob's second device no escrow of the first invite after its relaunch and before its retry"
                             .to_owned(),
                     );
                 }

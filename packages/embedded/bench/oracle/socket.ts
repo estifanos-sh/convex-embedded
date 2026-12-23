@@ -61,7 +61,8 @@
  * so far by its request's kind (`{"frames": [], "pulls": {kind: {runs, ranges, most, failed, gets,
  * named, read, components, invalidated, diverged, cached, error}}, "handed": {seat: {kind: bytes}}}`, `diverged` the runs that
  * answered it, `cached` the runs Convex's query cache answers, keyed by function, arguments and
- * journal and by identity where a run observed it, no commit since its run touching what it read, `handed` the bytes of the values each seated session was handed);
+ * journal and by identity where a run observed it, no commit since its run touching what it read, `handed` the bytes of the values each seated session was handed, `escrowed` the escrow answers
+ * naming a root and invite each was handed, by token);
  * `{"rows": table}` the documents the table holds (`{"frames": [], "rows": [doc]}`);
  * `{"relays": text}` the deployment's `CONVEX_EMBEDDED_RELAYS` from then on (`{"frames": []}`);
  * `{"insert": {table, docs}}` the Convex JSON documents inserted into the table as one commit past
@@ -526,6 +527,9 @@ class Socket {
   readonly #cache = new Map<string, Cached>();
   /** The bytes of the values each seated session was handed, by the request's kind. */
   readonly handed = new Map<number, Map<string, number>>();
+  /** The `escrow` answers each seated session was handed naming an invite's root and invite, by
+   * the invite's token (`_embedded/keyrings:reads`). */
+  readonly escrowed = new Map<number, Map<string, number>>();
   #seat = 0;
   /** Every table as `{"snapshot": true}` found it, which `{"restore": true}` imports. */
   #snapshot: Tables | undefined;
@@ -742,6 +746,25 @@ class Socket {
     this.handed.set(this.#seat, kinds);
     const kind = query.kind ?? query.udfPath;
     kinds.set(kind, (kinds.get(kind) ?? 0) + (query.value?.length ?? 0));
+    const asked: unknown = Reflect.get(Object(query.args), "reads");
+    const answers: unknown = ran.value;
+    if (Array.isArray(asked) && Array.isArray(answers)) {
+      const tokens = this.escrowed.get(this.#seat) ?? new Map<string, number>();
+      this.escrowed.set(this.#seat, tokens);
+      for (const answer of answers) {
+        const value: unknown = Reflect.get(Object(answer), "value");
+        if (typeof Reflect.get(Object(value), "root") !== "string") continue;
+        if (typeof Reflect.get(Object(value), "invite") !== "string") continue;
+        const read: unknown = asked.find(
+          (each: unknown) =>
+            Reflect.get(Object(each), "key") === Reflect.get(Object(answer), "key"),
+        );
+        const named: unknown = Reflect.get(Object(read), "read");
+        if (Reflect.get(Object(named), "kind") !== "escrow") continue;
+        const token: unknown = Reflect.get(Object(Reflect.get(Object(named), "args")), "token");
+        if (typeof token === "string") tokens.set(token, (tokens.get(token) ?? 0) + 1);
+      }
+    }
     return ran;
   }
 
@@ -1592,6 +1615,9 @@ for await (const line of createInterface({ input: process.stdin })) {
         pulls: Object.fromEntries(socket.pulls),
         handed: Object.fromEntries(
           [...socket.handed].map(([seat, kinds]) => [seat, Object.fromEntries(kinds)]),
+        ),
+        escrowed: Object.fromEntries(
+          [...socket.escrowed].map(([seat, tokens]) => [seat, Object.fromEntries(tokens)]),
         ),
       })}\n`,
     );

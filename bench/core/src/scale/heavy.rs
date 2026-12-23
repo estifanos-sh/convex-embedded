@@ -211,6 +211,15 @@ impl Socket {
             .collect())
     }
 
+    /// The `escrow` answers naming an invite's root and invite the deployment handed session
+    /// `seat` so far for the invite `token`.
+    pub(super) fn escrowed(&mut self, seat: u32, token: &str) -> Result<u64, String> {
+        let answer = self.line(r#"{"pulls":true}"#)?;
+        Ok(answer["escrowed"][seat.to_string()][token]
+            .as_u64()
+            .unwrap_or(0))
+    }
+
     /// Each `embedded:push` a device core ran so far, in commit order, as the socket counted it.
     pub(super) fn pushes(&mut self) -> Result<Vec<serde_json::Value>, String> {
         let answer = self.line(r#"{"pushes":true}"#)?;
