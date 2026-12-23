@@ -222,27 +222,39 @@ class Scan implements AsyncIterable<Doc> {
     const next = this.#chain();
     next.#index = index;
     const bounds = next.#bounds;
-    const builder = {
-      eq: (field: string, value: unknown) => (bounds.push(Scan.bound(field, "eq", value)), builder),
-      gt: (field: string, value: unknown) => (bounds.push(Scan.bound(field, "gt", value)), builder),
-      gte: (field: string, value: unknown) => (
-        bounds.push(Scan.bound(field, "gte", value)),
-        builder
-      ),
-      lt: (field: string, value: unknown) => (bounds.push(Scan.bound(field, "lt", value)), builder),
-      lte: (field: string, value: unknown) => (
-        bounds.push(Scan.bound(field, "lte", value)),
-        builder
-      ),
-      /** convex-js `IndexRangeBuilderImpl`'s record of the range it built. */
-      get rangeExpressions() {
-        return bounds.map(({ field, op, json }) => ({
-          type: `${op.charAt(0).toUpperCase()}${op.slice(1)}`,
-          fieldPath: field,
-          value: json,
-        }));
-      },
+    // convex-js `IndexRangeBuilderImpl`: each step consumes its builder and hands on a fresh one,
+    // and a step on a consumed one throws.
+    type Step = (field: string, value: unknown) => unknown;
+    const fresh = () => {
+      let used = false;
+      const step =
+        (op: "eq" | "gt" | "gte" | "lt" | "lte"): Step =>
+        (field, value) => {
+          if (used)
+            throw new ApplicationError(
+              "IndexRangeBuilder has already been used! Chain your method calls like `q => q.eq(...).eq(...)`. See https://docs.convex.dev/using/indexes",
+            );
+          used = true;
+          bounds.push(Scan.bound(field, op, value));
+          return fresh();
+        };
+      return {
+        eq: step("eq"),
+        gt: step("gt"),
+        gte: step("gte"),
+        lt: step("lt"),
+        lte: step("lte"),
+        /** convex-js `IndexRangeBuilderImpl`'s record of the range it built. */
+        get rangeExpressions() {
+          return bounds.map(({ field, op, json }) => ({
+            type: `${op.charAt(0).toUpperCase()}${op.slice(1)}`,
+            fieldPath: field,
+            value: json,
+          }));
+        },
+      };
     };
+    const builder = fresh();
     range?.(builder);
     return next;
   }

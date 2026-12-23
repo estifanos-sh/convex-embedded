@@ -30,10 +30,19 @@ const SMALL = 100;
 const HEADS = LIMITS.indexRanges;
 /** Entries of these bytes, 2,048 of them past the bytes a transaction reads. */
 const WIDE = 10_000;
+/** Entries no transaction reads ten of, so a reap of 100 spans steps. */
+const DEEP = 100_000;
 /** No pass here takes as many steps: one that does repeats itself. */
 const STEPS = 1000;
 
-type Spent = { readonly ranges: number; readonly read: number };
+/** Index ranges begun and documents read; and the most one step walked, the documents it read and
+ * the dead index entries it stepped past ({@link Versions.tombs}). */
+type Spent = {
+  readonly ranges: number;
+  readonly read: number;
+  readonly most: number;
+  readonly dead: number;
+};
 type Ran = (Spent & { readonly steps: number }) | { readonly failed: string };
 type State = "live" | "tainted";
 
@@ -46,6 +55,12 @@ const WRAP = Writer.encode((out) => {
 class Keyring {
   readonly store = new Versions();
   #scheduled: unknown[] = [];
+  #most = 0;
+  #dead = 0;
+
+  constructor() {
+    this.store.tombs = new Map();
+  }
 
   async seed<T>(body: (ctx: Ctx) => Promise<T>): Promise<T> {
     this.store.unlimited = true;
@@ -126,6 +141,17 @@ class Keyring {
 
   /** `body` in a transaction whose scheduled calls are counted as Convex counts them. */
   async #step<T>(body: (ctx: Ctx) => Promise<T>): Promise<T> {
+    const { read, dead } = this.store.counted;
+    try {
+      return await this.#stepped(body);
+    } finally {
+      const stepped = this.store.counted.dead - dead;
+      this.#most = Math.max(this.#most, this.store.counted.read - read + stepped);
+      this.#dead = Math.max(this.#dead, stepped);
+    }
+  }
+
+  async #stepped<T>(body: (ctx: Ctx) => Promise<T>): Promise<T> {
     return await this.store.write(async (ctx) => {
       const scheduled: unknown[] = [];
       const scheduler = {
@@ -145,17 +171,26 @@ class Keyring {
 
   async #counted(body: () => Promise<number>): Promise<Ran> {
     const before = { ...this.store.counted };
+    this.#most = 0;
+    this.#dead = 0;
     try {
       const steps = await body();
       const { ranges, read } = this.store.counted;
-      return { ranges: ranges - before.ranges, read: read - before.read, steps };
+      return {
+        ranges: ranges - before.ranges,
+        read: read - before.read,
+        most: this.#most,
+        dead: this.#dead,
+        steps,
+      };
     } catch (error) {
       return { failed: said(error) };
     }
   }
 
   /** {@link Retained}: the pass over `keyring`, each step it schedules run in turn. */
-  async reap(keyring: string): Promise<Ran> {
+  /** `keyring`'s reap to its end, `between` run after each step but the last. */
+  async reap(keyring: string, between?: (step: number) => Promise<void>): Promise<Ran> {
     const handler: unknown = Reflect.get(reap, "_handler");
     if (typeof handler !== "function") return { failed: "no reap handler" };
     return await this.#counted(async () => {
@@ -166,6 +201,7 @@ class Keyring {
         });
         if (this.#scheduled.length === 0) return step;
         [args] = this.#scheduled;
+        await between?.(step);
       }
       throw new Error(`the pass did not end in ${STEPS} steps`);
     });
@@ -261,13 +297,14 @@ const tainted = async (heads: number): Promise<Ran> => {
 };
 
 /** One tainted staging of `entries` wide entries, beside the log's own. */
-const wide = async (entries: number): Promise<Ran> => {
+const wide = async (entries: number, bytes = WIDE): Promise<Ran> => {
   const held = new Keyring();
   const keyring = await held.seed(async (ctx) => {
     const id = await Keyring.root(ctx, "row");
     const staged = await Keyring.staging(ctx, id, 0, "tainted", 1);
     await Keyring.entry(ctx, id, 0, {});
-    for (let at = 0; at < entries; at++) await Keyring.entry(ctx, id, at, { staged, run: 1 }, WIDE);
+    for (let at = 0; at < entries; at++)
+      await Keyring.entry(ctx, id, at, { staged, run: 1 }, bytes);
     return id;
   });
   const ran = await held.reap(keyring);
@@ -275,9 +312,59 @@ const wide = async (entries: number): Promise<Ran> => {
   return judged(ran, left === 1 ? undefined : `${left} entries left, not the log's one`);
 };
 
+/** A live staging whose `entries` earlier runs, one entry each, span steps, so a step resumes
+ * inside the runs below its own, which stays. */
+const runs = async (entries: number): Promise<Ran> => {
+  const held = new Keyring();
+  const keyring = await held.seed(async (ctx) => {
+    const id = await Keyring.root(ctx, "row");
+    const staged = await Keyring.staging(ctx, id, 0, "live", entries + 1);
+    for (let at = 0; at < entries; at++)
+      await Keyring.entry(ctx, id, at, { staged, run: at + 1 }, DEEP);
+    await Keyring.entry(ctx, id, entries, { staged, run: entries + 1 });
+    return id;
+  });
+  const ran = await held.reap(keyring);
+  const left = held.store.docs("entries").map(({ run }) => run);
+  return judged(
+    ran,
+    left.length === 1 && left[0] === entries + 1 && held.states["live"] === 1
+      ? undefined
+      : `runs ${left.join()} left`,
+  );
+};
+
+/** A reap that stopped inside one tainted staging's `entries` entries, which another reap then
+ * finishes, while a second tainted staging with a wrap arrives past it: the resumed reap deletes the
+ * second's wrap with it, never applying the first's cursor to it. */
+const elsewhere = async (entries: number): Promise<Ran> => {
+  const held = new Keyring();
+  const keyring = await held.seed(async (ctx) => {
+    const id = await Keyring.root(ctx, "row");
+    const staged = await Keyring.staging(ctx, id, 0, "tainted", 1);
+    for (let at = 0; at < entries; at++) await Keyring.entry(ctx, id, at, { staged, run: 1 }, DEEP);
+    return id;
+  });
+  const ran = await held.reap(keyring, async (step) => {
+    if (step !== 1) return;
+    await held.seed(async (ctx) => {
+      for (const doc of held.store.docs("entries")) await ctx.db.delete(String(doc._id));
+      for (const doc of held.store.docs("stagings")) await ctx.db.delete(String(doc._id));
+      const key = await Keyring.staging(ctx, keyring, 1, "tainted", 1);
+      await ctx.db.insert("wraps", { keyring, generations: 0, ...wrap(key, hex(9)) });
+      await Keyring.entry(ctx, keyring, 0, { staged: key, run: 2 });
+    });
+  });
+  const left = ["stagings", "wraps", "entries"].map((table) => held.store.count(table));
+  return judged(
+    ran,
+    left.join() === "0,0,0" ? undefined : `${left.join()} stagings, wraps, entries left`,
+  );
+};
+
 /** A reaped root's `rows` entries, seats, sender records, stagings and invites, beside a
  * keyring that stands. */
-const dropped = async (rows: number): Promise<Ran> => {
+const dropped = async (rows: number, bytes = WIDE): Promise<Ran> => {
   const held = new Keyring();
   const keyring = await held.seed(async (ctx) => {
     const other = await Keyring.root(ctx, "other");
@@ -285,7 +372,7 @@ const dropped = async (rows: number): Promise<Ran> => {
     const id = await Keyring.root(ctx, "row", true);
     await ctx.db.insert("accounts", { user: "u", root: "root row", keyring: id });
     for (let at = 0; at < rows; at++) {
-      await Keyring.entry(ctx, id, at, {}, WIDE);
+      await Keyring.entry(ctx, id, at, {}, bytes);
       await Keyring.staging(ctx, id, at, "tainted", 0);
       await ctx.db.insert("seats", { keyring: id, member: hex(at), joined: true });
       await ctx.db.insert("senders", {
@@ -399,15 +486,20 @@ const refiled = async (count: number): Promise<Ran> => {
   );
 };
 
-/** Each case at a size and tenfold it, and what of it a count is judged against. */
+/** Each case at a size and tenfold it, what of it a count is judged against, and whether its pass
+ * spans steps at both sizes, so one step's walk is judged too. */
 const CASES = [
-  ["live heads", live, SMALL, (n: number) => n],
-  ["tainted stagings", tainted, SMALL, (n: number) => n],
-  ["wide entries", wide, SMALL, (n: number) => n],
-  ["reaped root", dropped, SMALL, (n: number) => n],
-  ["dropped rows", gone, SMALL, (n: number) => n],
-  ["removals", beside, SMALL, (n: number) => n],
-  ["refiled member", refiled, SMALL, () => 1],
+  ["live heads", live, SMALL, (n: number) => n, false],
+  ["tainted stagings", tainted, SMALL, (n: number) => n, false],
+  ["wide entries", wide, SMALL, (n: number) => n, false],
+  ["reaped root", dropped, SMALL, (n: number) => n, false],
+  ["dropped rows", gone, SMALL, (n: number) => n, false],
+  ["removals", beside, SMALL, (n: number) => n, false],
+  ["refiled member", refiled, SMALL, () => 1, false],
+  ["deep entries", (n: number) => wide(n, DEEP), SMALL, (n: number) => n, true],
+  ["deep reaped root", (n: number) => dropped(n, DEEP), SMALL, (n: number) => n, true],
+  ["deep live runs", runs, SMALL, (n: number) => n, true],
+  ["resumed elsewhere", elsewhere, SMALL, (n: number) => n, true],
 ] as const;
 const PAST = [
   ["live heads", live, HEADS],
@@ -416,29 +508,36 @@ const PAST = [
   ["dropped rows", gone, LIMITS.functionsScheduled + 1],
 ] as const;
 
-const rows: { of: string; n: number; small: Ran; big: Ran; growth: number }[] = [];
+const rows: { of: string; n: number; small: Ran; big: Ran; growth: number; stepped: number }[] = [];
 /** A case that throws, its seed included, fails as itself and leaves the others to run. */
 const tried = (run: (n: number) => Promise<Ran>, n: number): Promise<Ran> =>
   run(n).catch((error: unknown) => ({ failed: said(error) }));
-for (const [of, run, n, units] of CASES) {
+for (const [of, run, n, units, spans] of CASES) {
   const small = await tried(run, n);
   const big = await tried(run, 10 * n);
   const growth =
     "failed" in small || "failed" in big
       ? Number.POSITIVE_INFINITY
       : Math.max(big.ranges / small.ranges, big.read / small.read) / (units(10 * n) / units(n));
-  rows.push({ of, n, small, big, growth });
+  // docs/spec/sync/keys.yaml, Retained: a step resumes where the last stopped, so the dead index
+  // entries one steps past are its own, whatever the pass's size; what it reads is its budget's.
+  const stepped = !spans
+    ? 1
+    : "failed" in small || "failed" in big
+      ? Number.POSITIVE_INFINITY
+      : big.dead / Math.max(small.dead, 1);
+  rows.push({ of, n, small, big, growth, stepped });
 }
 const past: { of: string; n: number; ran: Ran }[] = [];
 for (const [of, run, n] of PAST) past.push({ of, n, ran: await tried(run, n) });
 
-const worst = Math.max(...rows.map(({ growth }) => growth));
+const worst = Math.max(...rows.map(({ growth, stepped }) => Math.max(growth, stepped)));
 const pass = worst <= 2 && past.every(({ ran }) => !("failed" in ran));
 process.stdout.write(
   `gate ${JSON.stringify({
     item: "P7",
     gate: "reaped: every step of a keyring's reap fits Convex's limits and resumes where the last stopped, over 4,096 live stagings and past each limit, and a removal touches its own member's stagings alone",
-    unit: "index ranges or documents read a row walked, at 1,000 over 100",
+    unit: "index ranges or documents read a row walked, or dead index entries one step stepped past, at 1,000 over 100",
     n: SMALL,
     m: 10 * SMALL,
     // A failed case grows without bound: JSON has no Infinity, so the count is spelled.

@@ -125,7 +125,10 @@ export class Admissions implements Admitted<Logged> {
     const { through, owed } = await (await this.receipts(writer)).retire(retired, acked);
     if (owed && (await this.#merged(writer))?.collection === "idle") {
       this.settle({ collection: "started" });
-      await this.ctx.scheduler.runAfter(0, internal.steps.retire, { writer, after: retired });
+      await this.ctx.scheduler.runAfter(0, internal.steps.retire, {
+        writer,
+        at: { kind: "forwards", after: retired },
+      });
     }
     return through;
   }

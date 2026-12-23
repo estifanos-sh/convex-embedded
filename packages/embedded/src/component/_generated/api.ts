@@ -149,6 +149,7 @@ import type * as unfiled from "../unfiled.js";
 import type * as unitrow from "../unitrow.js";
 import type * as uploads from "../uploads.js";
 import type * as viewed from "../viewed.js";
+import type * as walk from "../walk.js";
 
 import type {
   ApiFromModules,
@@ -299,6 +300,7 @@ const fullApi: ApiFromModules<{
   unitrow: typeof unitrow;
   uploads: typeof uploads;
   viewed: typeof viewed;
+  walk: typeof walk;
 }> = anyApi as any;
 
 /**

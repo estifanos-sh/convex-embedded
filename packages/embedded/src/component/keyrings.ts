@@ -11,7 +11,7 @@ import {
 } from "./keyring";
 import { Meter } from "./meter";
 import { Reserved } from "./reserved";
-import { Reaper } from "./reaper";
+import { Reaper, reapValidator } from "./reaper";
 import { Stamp } from "./stamp";
 import { mutation, query, step } from "./server";
 import type { Appended, Invited, Retained } from "../../../../docs/spec/sync/keys.yaml";
@@ -35,10 +35,10 @@ export const append = mutation({
 /** {@link Retained} */
 export const reap = step({
   get args() {
-    return { keyring: v.id("keyrings"), from: v.optional(v.string()) };
+    return { keyring: v.id("keyrings"), at: v.optional(reapValidator) };
   },
-  handler: async (ctx, { keyring, from }) => {
-    await new Reaper(ctx).step(keyring, from);
+  handler: async (ctx, { keyring, at }) => {
+    await new Reaper(ctx).step(keyring, at);
   },
 });
 

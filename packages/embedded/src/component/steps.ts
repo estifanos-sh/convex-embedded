@@ -5,9 +5,9 @@ import type { internal } from "./_generated/api";
 import { Pass } from "./pass";
 import { Reaper } from "./reaper";
 import { Reset } from "./reset";
-import { Retirement } from "./retirement";
+import { releaseValidator, Retirement } from "./retirement";
 import { Collect } from "./sequenced/collect";
-import { Receipts } from "./sequenced/receipts";
+import { collectionValidator, Receipts } from "./sequenced/receipts";
 import { Replicas } from "./sequenced/replicas";
 import { step } from "./server";
 import type { Retired } from "../../../../docs/spec/mutations/admission.yaml";
@@ -59,13 +59,13 @@ export const reset = step({
 /** {@link Retired} */
 export const retire = step({
   get args() {
-    return { writer: v.string(), after: v.number() };
+    return { writer: v.string(), at: collectionValidator };
   },
-  handler: async (ctx, { writer, after }) => {
+  handler: async (ctx, { writer, at }) => {
     const row = await Replicas.row(ctx.db, writer);
     if (row === null) return;
-    const next = await Receipts.collect(ctx, writer, after, row.acked ?? -1);
-    if (next !== undefined) await ctx.scheduler.runAfter(0, RETIRE, { writer, after: next });
+    const next = await Receipts.collect(ctx, writer, at, row.acked ?? -1);
+    if (next !== undefined) await ctx.scheduler.runAfter(0, RETIRE, { writer, at: next });
     else await ctx.db.patch("admissions", row._id, { collection: "idle" });
   },
 });
@@ -73,10 +73,10 @@ export const retire = step({
 /** docs/spec/sync/retention.yaml, Retired */
 export const release = step({
   get args() {
-    return { writer: v.string(), replica: v.string() };
+    return { writer: v.string(), replica: v.string(), at: releaseValidator };
   },
-  handler: async (ctx, { writer, replica }) => {
-    if (await new Retirement(ctx).step(writer, replica))
-      await ctx.scheduler.runAfter(0, RELEASE, { writer, replica });
+  handler: async (ctx, { writer, replica, at }) => {
+    const next = await new Retirement(ctx).step(writer, replica, at);
+    if (next !== undefined) await ctx.scheduler.runAfter(0, RELEASE, { writer, replica, at: next });
   },
 });

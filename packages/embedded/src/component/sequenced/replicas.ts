@@ -270,7 +270,7 @@ export class Replicas {
           collection: "started",
         });
         // docs/spec/storage/outbox.md, Twice
-        await scheduler.runAfter(0, RETIRE, { writer, after: -1 });
+        await scheduler.runAfter(0, RETIRE, { writer, at: { kind: "forwards", after: -1 } });
         continue;
       }
       if (row.ended !== undefined || row.root !== root || row.identity !== identity) continue;
@@ -279,7 +279,10 @@ export class Replicas {
         collection: "started",
       });
       if (row.collection === "idle")
-        await scheduler.runAfter(0, RETIRE, { writer, after: row.retiredThrough ?? -1 });
+        await scheduler.runAfter(0, RETIRE, {
+          writer,
+          at: { kind: "forwards", after: row.retiredThrough ?? -1 },
+        });
     }
   }
 

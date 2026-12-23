@@ -1,9 +1,9 @@
-import { ConvexError, convexToJson, jsonToConvex, type Value } from "convex/values";
+import { ConvexError, convexToJson, jsonToConvex, type Infer, type Value, v } from "convex/values";
 
 import { hostedError } from "../../lib/error";
 import { LIMITS } from "../../lib/limits";
 import { DocumentSize } from "../../lib/size";
-import { Meter } from "../meter";
+import { type Bound, Walk } from "../walk";
 import type { Doc, MutationCtx } from "../server";
 import type { Fields } from "../chunked/store";
 import type { Bare, Committed, HeldVerdicts, Receipt } from "./answers";
@@ -38,6 +38,33 @@ const SLOT = 2;
 
 /** {@link Twice} */
 type Batched = Extract<Doc<"receipts">, { entries: unknown }>;
+
+/** {@link Retired} */
+const covered = v.object({ ready: v.number(), counter: v.number() });
+export const collectionValidator = v.union(
+  v.object({
+    kind: v.literal("forwards"),
+    after: v.number(),
+    above: v.optional(covered),
+    past: v.optional(
+      v.object({ ready: v.number(), forwarded: v.string(), part: v.number(), at: v.number() }),
+    ),
+  }),
+  v.object({
+    kind: v.literal("amends"),
+    after: v.number(),
+    covered: v.number(),
+    above: v.optional(v.number()),
+    past: v.optional(v.object({ counter: v.number(), at: v.number() })),
+  }),
+  v.object({
+    kind: v.literal("receipts"),
+    after: v.number(),
+    covered,
+    past: v.optional(v.object({ through: v.number(), from: v.number(), at: v.number() })),
+  }),
+);
+export type Collection = Infer<typeof collectionValidator>;
 
 interface Stored {
   readonly kind: "stored";
@@ -155,12 +182,7 @@ export class Receipts {
     const read = this.#read;
     if (read !== null && read.from <= counter && counter - read.from < read.entries.length)
       return read;
-    const first = Receipts.#batched(
-      await this.db
-        .query("receipts")
-        .withIndex(INDEX, (q) => q.eq("writer", this.writer).gte("through", counter))
-        .first(),
-    );
+    const first = await this.#first((q) => q.eq("writer", this.writer).gte("through", counter));
     const doc =
       first === null || first.from > counter || counter - first.from < first.entries.length
         ? first
@@ -180,6 +202,10 @@ export class Receipts {
     };
     this.#read = filed;
     return filed;
+  }
+
+  async #first(bound: Bound<"receipts", typeof INDEX>): Promise<Batched | null> {
+    return Receipts.#batched(await this.db.query("receipts").withIndex(INDEX, bound).first());
   }
 
   async #slice(through: number, counter: number): Promise<Batched | null> {
@@ -223,6 +249,14 @@ export class Receipts {
     throw new ConvexError({
       code: "EMBEDDED_INVARIANT",
       message: "a forwarded call's receipt read as a batch's",
+    });
+  }
+
+  static #forwarded(this: void, doc: Doc<"receipts">): Exclude<Doc<"receipts">, Batched> {
+    if (!("entries" in doc)) return doc;
+    throw new ConvexError({
+      code: "EMBEDDED_INVARIANT",
+      message: "a batch's receipt read as a forwarded call's",
     });
   }
 
@@ -591,12 +625,7 @@ export class Receipts {
       .take(2);
     if (amend !== undefined) await this.db.delete("amends", amend._id);
     const behind = owed !== undefined || amended !== undefined;
-    const first = Receipts.#batched(
-      await this.db
-        .query("receipts")
-        .withIndex(INDEX, (q) => q.eq("writer", this.writer).gt("through", retired))
-        .first(),
-    );
+    const first = await this.#first((q) => q.eq("writer", this.writer).gt("through", retired));
     if (first === null || first.through > acked) return { through: retired, owed: behind };
     for (const { _id } of await this.#parted(first)) await this.db.delete("receipts", _id);
     return { through: first.through, owed: behind };
@@ -607,31 +636,133 @@ export class Receipts {
     this: void,
     ctx: MutationCtx,
     writer: string,
-    after: number,
+    at: Collection,
     acked: number,
-  ): Promise<number | undefined> {
-    const meter = new Meter(ctx);
-    const line = Meter.plus(Meter.STEP, Meter.LINE);
+  ): Promise<Collection | undefined> {
+    const walk = new Walk(ctx);
+    const { after } = at;
+    const ready =
+      at.kind === "forwards" ? acked : at.kind === "amends" ? at.covered : at.covered.ready;
+    const counter = at.kind === "receipts" ? at.covered.counter : acked;
     // {@link Twice}
-    for await (const { _id } of ctx.db
-      .query("receipts")
-      .withIndex(FORWARDS, (q) => q.eq("writer", writer).gte("ready", -1).lte("ready", acked))) {
-      await ctx.db.delete("receipts", _id);
-      if ((await meter.shortfall(line)) !== undefined) return after;
+    if (at.kind === "forwards") {
+      const { past, above } = at;
+      const stopped = await walk.delete(
+        "receipts",
+        walk.ranges("receipts", FORWARDS, [
+          past &&
+            ((q) =>
+              q
+                .eq("writer", writer)
+                .eq("ready", past.ready)
+                .eq("forwarded", past.forwarded)
+                .eq("part", past.part)
+                .gt("_creationTime", past.at)),
+          past &&
+            ((q) =>
+              q
+                .eq("writer", writer)
+                .eq("ready", past.ready)
+                .eq("forwarded", past.forwarded)
+                .gt("part", past.part)),
+          past &&
+            ((q) => q.eq("writer", writer).eq("ready", past.ready).gt("forwarded", past.forwarded)),
+          (q) =>
+            (past !== undefined
+              ? q.eq("writer", writer).gt("ready", past.ready)
+              : above === undefined
+                ? q.eq("writer", writer).gte("ready", -1)
+                : q.eq("writer", writer).gt("ready", above.ready)
+            ).lte("ready", acked),
+        ]),
+        (doc): Collection => {
+          const { ready: key, forwarded, part, _creationTime } = Receipts.#forwarded(doc);
+          return {
+            kind: "forwards",
+            after,
+            ...(above === undefined ? {} : { above }),
+            past: { ready: key, forwarded, part, at: _creationTime },
+          };
+        },
+      );
+      if (stopped !== undefined) return stopped;
     }
     // {@link Amended}
-    for await (const { _id } of ctx.db
-      .query("amends")
-      .withIndex("by_writer_and_counter", (q) => q.eq("writer", writer).lte("counter", acked))) {
-      await ctx.db.delete("amends", _id);
-      if ((await meter.shortfall(line)) !== undefined) return after;
+    if (at.kind !== "receipts") {
+      const above = at.kind === "forwards" ? at.above?.counter : at.above;
+      const past = at.kind === "amends" ? at.past : undefined;
+      const from = past?.counter ?? above;
+      const stopped = await walk.delete(
+        "amends",
+        walk.ranges("amends", "by_writer_and_counter", [
+          past &&
+            ((q) =>
+              q.eq("writer", writer).eq("counter", past.counter).gt("_creationTime", past.at)),
+          (q) =>
+            (from === undefined
+              ? q.eq("writer", writer)
+              : q.eq("writer", writer).gt("counter", from)
+            ).lte("counter", acked),
+        ]),
+        (doc): Collection => ({
+          kind: "amends",
+          after,
+          covered: ready,
+          ...(above === undefined ? {} : { above }),
+          past: { counter: doc.counter, at: doc._creationTime },
+        }),
+      );
+      if (stopped !== undefined) return stopped;
     }
-    for await (const doc of ctx.db
-      .query("receipts")
-      .withIndex(INDEX, (q) => q.eq("writer", writer).gt("through", after).lte("through", acked))) {
-      await ctx.db.delete("receipts", Receipts.#batched(doc)._id);
-      if ((await meter.shortfall(line)) !== undefined) return after;
-    }
-    return undefined;
+    const past = at.kind === "receipts" ? at.past : undefined;
+    const stopped = await walk.delete(
+      "receipts",
+      Receipts.batches(
+        walk,
+        writer,
+        past && { through: past.through, from: past.from, created: past.at },
+        (q) =>
+          q
+            .eq("writer", writer)
+            .gt("through", past === undefined ? after : past.through)
+            .lte("through", acked),
+      ),
+      (doc): Collection => {
+        const { through, from, _creationTime } = Receipts.#batched(doc);
+        return {
+          kind: "receipts",
+          after,
+          covered: { ready, counter },
+          past: { through, from, at: _creationTime },
+        };
+      },
+    );
+    if (stopped !== undefined) return stopped;
+    return acked > ready
+      ? { kind: "forwards", after: acked, above: { ready, counter } }
+      : undefined;
+  }
+
+  /** {@link Retired} */
+  static batches(
+    this: void,
+    walk: Walk,
+    writer: string,
+    past:
+      | { readonly through?: number; readonly from?: number; readonly created: number }
+      | undefined,
+    rest: Bound<"receipts", typeof INDEX>,
+  ): AsyncIterable<Doc<"receipts">> {
+    return walk.ranges("receipts", INDEX, [
+      past &&
+        ((q) =>
+          q
+            .eq("writer", writer)
+            .eq("through", past.through)
+            .eq("from", past.from)
+            .gt("_creationTime", past.created)),
+      past && ((q) => q.eq("writer", writer).eq("through", past.through).gt("from", past.from)),
+      rest,
+    ]);
   }
 }

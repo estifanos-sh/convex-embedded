@@ -111,6 +111,10 @@ const ALLOCATED = 300;
 const AMENDS = 100;
 /** docs/spec/mutations/admission.yaml, Amended: the bytes a live writer's slot holds. */
 const SLOTTED = 800;
+/** docs/spec/sync/retention.yaml, Retired: the rows a collection or release deletes, at `n`, each
+ * of bytes no step deletes a hundred of, so each pass spans steps. */
+const RESUMED = 100;
+const STEPPED = 100_000;
 /** docs/spec/mutations/admission.yaml, Slot: the bytes of a slot receipt, and what a verdict adds. */
 const GROWN = 400_000;
 /** docs/spec/runtime/limits/fields.yaml, Batch: a receipt the verdict {@link GROWN} grows past a page. */
@@ -1100,7 +1104,7 @@ export class Growth {
         else {
           await ctx.db.insert("retired", { writer });
           await Reflect.apply(Replicas.retire, undefined, [ctx.db, writer]);
-          await Reflect.construct(Retirement, [ctx]).step(writer, replica);
+          await Reflect.construct(Retirement, [ctx]).step(writer, replica, { kind: "superseded" });
         }
         return { ...(await opened(ctx.db)), amends: await amends(ctx) };
       });
@@ -1325,10 +1329,10 @@ export class Growth {
       const reserve = Budget.plus(Budget.STEP, Budget.LINE).documentsWritten ?? 0;
       while (LIMITS.documentsWritten - ctx.used.documentsWritten > reserve)
         await ctx.db.insert("amends", { writer: "other", counter: 0, kind: "refused", field: "f" });
-      const step: number | undefined = await Reflect.apply(Receipts.collect, undefined, [
+      const step: unknown = await Reflect.apply(Receipts.collect, undefined, [
         ctx,
         writer,
-        -1,
+        { kind: "forwards", after: -1 },
         0,
       ]);
       return step;
@@ -1389,6 +1393,171 @@ export class Growth {
     print(
       `growth: ${filing.red ? "RED deployment" : "deployment"} a fold's amends ${AMENDS} -> ${10 * AMENDS} beside a live slot of ${SLOTTED} -> ${10 * SLOTTED} B: read ${filing.small} -> ${filing.big} B, ${filing.growth.toFixed(2)}x an amend`,
     );
+    // docs/spec/mutations/admission.yaml, Retired; docs/spec/sync/retention.yaml, Retired: a
+    // collection or release step resumes where the last stopped, so what one step walks, the
+    // documents it reads and the dead index entries it steps past, is its own budget's.
+    const resumed = async (
+      rows: number,
+      step: (ctx: Ctx, at: unknown) => Promise<unknown>,
+    ): Promise<{ most: number; steps: number; left: number }> => {
+      const store = new Versions();
+      store.unlimited = true;
+      await store.write(async (ctx) => {
+        for (let at = 0; at < rows; at += 1)
+          await ctx.db.insert("receipts", {
+            writer,
+            ready: 0,
+            forwarded: `call ${at}`,
+            part: 0,
+            text: "x".repeat(STEPPED),
+          });
+      });
+      store.unlimited = false;
+      store.tombs = new Map();
+      let at: unknown = undefined;
+      let most = 0;
+      for (let steps = 1; steps <= 1000; steps += 1) {
+        const { read, dead } = store.counted;
+        at = await store.write(async (ctx) => await step(ctx, at));
+        most = Math.max(most, store.counted.read - read + store.counted.dead - dead);
+        if (at === undefined)
+          return {
+            most,
+            steps,
+            left: (await store.write(async (ctx) => await ctx.db.query("receipts").collect()))
+              .length,
+          };
+      }
+      throw new TypeError(`a pass over ${rows} rows did not end in 1000 steps`);
+    };
+    for (const [name, step] of [
+      [
+        "a sealed writer's collection",
+        async (ctx: Ctx, at: unknown): Promise<unknown> =>
+          await Reflect.apply(Receipts.collect, undefined, [
+            ctx,
+            writer,
+            at ?? { kind: "forwards", after: -1 },
+            0,
+          ]),
+      ],
+      [
+        "a retired writer's release",
+        async (ctx: Ctx, at: unknown): Promise<unknown> =>
+          await Reflect.construct(Retirement, [ctx]).step(
+            writer,
+            "replica",
+            at ?? { kind: "superseded" },
+          ),
+      ],
+    ] as const) {
+      const small = await resumed(RESUMED, step);
+      const big = await resumed(10 * RESUMED, step);
+      const red = big.most > 2 * small.most || small.left + big.left > 0 || small.steps < 2;
+      if (red) failed += 1;
+      print(
+        `growth: ${red ? "RED deployment" : "deployment"} ${name} over ${RESUMED} -> ${10 * RESUMED} forwarded receipts of ${STEPPED} B: the most one step walked ${small.most} -> ${big.most} over ${small.steps} -> ${big.steps} steps, rows left ${small.left + big.left}`,
+      );
+    }
+    // docs/spec/mutations/admission.yaml, Retired: a pass collects through the `acked` its first
+    // step read, and one that finds `acked` advanced as it ends collects what it newly covers.
+    {
+      const store = new Versions();
+      store.unlimited = true;
+      await store.write(async (ctx) => {
+        await ctx.db.insert("receipts", {
+          writer,
+          ready: 5,
+          forwarded: "late",
+          part: 0,
+          text: "x",
+        });
+        await ctx.db.insert("amends", {
+          writer,
+          counter: 5,
+          kind: "flipped",
+          code: "EMBEDDED_REJECTED",
+        });
+        for (let at = 0; at < 200; at += 1)
+          await ctx.db.insert("receipts", {
+            writer,
+            from: at,
+            through: 0,
+            entries: [
+              { ...receipt, effects: { ...receipt.effects, inserts: "i".repeat(STEPPED) } },
+            ],
+          });
+      });
+      store.unlimited = false;
+      let at: unknown = { kind: "forwards", after: -1 };
+      let steps = 0;
+      while (at !== undefined && steps < 1000) {
+        const acked = steps === 0 ? 0 : 30;
+        steps += 1;
+        at = await store.write(
+          async (ctx) => await Reflect.apply(Receipts.collect, undefined, [ctx, writer, at, acked]),
+        );
+      }
+      const left = await store.write(
+        async (ctx) =>
+          (await ctx.db.query("receipts").collect()).length +
+          (await ctx.db.query("amends").collect()).length,
+      );
+      if (left > 0 || steps < 2) failed += 1;
+      print(
+        `growth: ${left > 0 || steps < 2 ? "RED deployment" : "deployment"} a sealed writer's collection whose acked advances from 0 to 30 after its first of ${steps} steps, its forward and amend at 5 covered only then: rows left ${left}`,
+      );
+    }
+    // The same, `acked` advancing while the pass stands in its amends: the forwards it newly covers
+    // are collected, and the catch-up starts past what each range already collected, so it walks
+    // none of the index entries the earlier steps' deletes left.
+    {
+      const store = new Versions();
+      store.unlimited = true;
+      await store.write(async (ctx) => {
+        await ctx.db.insert("receipts", {
+          writer,
+          ready: 20_005,
+          forwarded: "late",
+          part: 0,
+          text: "x",
+        });
+        for (let counter = 0; counter < 10_000; counter += 1)
+          await ctx.db.insert("amends", {
+            writer,
+            counter,
+            kind: "flipped",
+            code: "EMBEDDED_REJECTED",
+          });
+      });
+      store.unlimited = false;
+      store.tombs = new Map();
+      let at: unknown = { kind: "forwards", after: -1 };
+      let paused: unknown;
+      let steps = 0;
+      let dead = 0;
+      while (at !== undefined && steps < 1000) {
+        const acked = steps === 0 ? 20_000 : 20_030;
+        const before = store.counted.dead;
+        steps += 1;
+        at = await store.write(
+          async (ctx) => await Reflect.apply(Receipts.collect, undefined, [ctx, writer, at, acked]),
+        );
+        if (steps === 1) paused = at;
+        else dead += store.counted.dead - before;
+      }
+      const left = await store.write(
+        async (ctx) =>
+          (await ctx.db.query("receipts").collect()).length +
+          (await ctx.db.query("amends").collect()).length,
+      );
+      const kind = typeof paused === "object" && paused !== null ? Reflect.get(paused, "kind") : "";
+      const red = left > 0 || kind !== "amends" || dead >= steps;
+      if (red) failed += 1;
+      print(
+        `growth: ${red ? "RED deployment" : "deployment"} a sealed writer's collection whose acked advances from 20000 to 30 past it while its first step stood in 10000 amends (${String(kind)}), its forward at 20005 covered only then: rows left ${left}, dead index entries walked after the first step ${dead} over ${steps} steps`,
+      );
+    }
     const array: unknown = Reflect.get(Array.prototype, "values");
     if (typeof array !== "function") throw new TypeError("Array.prototype.values is gone");
     const iterate = Array.prototype[Symbol.iterator];
