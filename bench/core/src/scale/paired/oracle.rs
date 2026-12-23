@@ -189,9 +189,12 @@ pub(super) enum Act {
     },
     /// Device `at` removes its co-member from the space it shared with them (`members:remove`
     /// from its Members sheet), keyless or sealed as it made it (docs/spec/sync/keys.yaml,
-    /// Added).
+    /// Added). Where `named`, the co-member's id comes from `members:named`, as a removal
+    /// offered beside a mention finds it, which returns no `readers` row, so the device holds none.
     Expel {
         at: usize,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        named: bool,
     },
     /// Device `at`, removed from a space, makes a page in it (`pages:create`), whether or not it
     /// has heard of its removal.
@@ -3833,31 +3836,42 @@ impl Rooms {
     /// device holds the row its run deletes (docs/spec/sync/pages.yaml, Unreturned;
     /// docs/spec/sync/keys.yaml, Added). None while the sheet lists no such row, as a sheet still
     /// loading offers no Remove.
-    fn sheeted(&mut self, at: usize, of: usize, space: &Value) -> Result<Option<Value>, String> {
+    fn sheeted(
+        &mut self,
+        at: usize,
+        of: usize,
+        space: &Value,
+        named: bool,
+    ) -> Result<Option<Value>, String> {
         let watch = self.watches;
         self.watches += 1;
+        let user = self.world.peer(of)?.user;
+        let (name, args) = if named {
+            let users = Value::Array(vec![Value::String(user.to_owned())]);
+            (
+                "members:named",
+                object(&[("space", space.clone()), ("users", users)]),
+            )
+        } else {
+            (
+                "members:list",
+                super::paginated(&[("space", space.clone())]),
+            )
+        };
         let peer = self.world.peer_mut(at)?;
         let provider = peer.provider;
         peer.driven.drive(vec![CoreInput::Watch {
             watch,
             provider,
-            request: stood(
-                provider,
-                request(
-                    CallKind::Query,
-                    "members:list",
-                    &super::paginated(&[("space", space.clone())]),
-                ),
-            ),
+            request: stood(provider, request(CallKind::Query, name, &args)),
             hosted: true,
         }])?;
         self.settle()?;
-        let user = self.world.peer(of)?.user;
         let Some(CoreAnswer::Returned { value }) = self.answer(at, watch) else {
             return Ok(None);
         };
         Ok(Value::decode(value).ok().and_then(|list| {
-            list.get("page")?
+            if named { Some(&list) } else { list.get("page") }?
                 .as_array()?
                 .iter()
                 .find(|row| row.get("user").and_then(Value::as_str) == Some(user))?
@@ -4657,14 +4671,14 @@ impl Rooms {
                     Then::Left,
                 )?;
             }
-            Act::Expel { at } => {
+            Act::Expel { at, named } => {
                 // The co-member is inside the space `at` shared, the only one it is sent links to.
                 let other = self.co(at);
                 let Some(space) = self.inside.get(other).cloned().flatten() else {
                     self.untaken(act, "its co-member joined no space");
                     return Ok(());
                 };
-                let Some(id) = self.sheeted(at, other, &space)? else {
+                let Some(id) = self.sheeted(at, other, &space, named)? else {
                     self.untaken(act, "its sheet lists no co-member");
                     return Ok(());
                 };
@@ -6894,7 +6908,8 @@ impl Rooms {
             && self.inside.get(other).is_some_and(Option::is_some)
             && !self.inviting(other)
         {
-            offered.push((Act::Expel { at }, 2));
+            offered.push((Act::Expel { at, named: false }, 2));
+            offered.push((Act::Expel { at, named: true }, 1));
         }
         // docs/spec/fields/sealed.yaml, Unkeyed; docs/spec/sync/keys.yaml, Unlocked
         if self.own(at)
@@ -7661,10 +7676,22 @@ impl Rooms {
                 .map(|expelled| expelled.space.clone())
                 && self.membership(at, &space)?.is_some()
             {
-                self.failed.push((
-                    "removed",
-                    format!("the deployment holds device {at}'s membership of a space its owner removed it from"),
-                ));
+                // A removal the deployment refused stays visible to its owner: the Members sheet's
+                // `members:refused` names it (docs/spec/mutations/revisions.yaml, Archive; Principle 5).
+                let owner = self.co(at);
+                let card = self.world.call(
+                    owner,
+                    CallKind::Query,
+                    "members:refused",
+                    &object(&[("space", space.clone())]),
+                )?;
+                let kept = card.get("revision").and_then(rejected);
+                if kept.is_none() {
+                    self.failed.push((
+                        "removed",
+                        format!("the deployment holds device {at}'s membership of a space its owner removed it from, and its owner's Members sheet shows {card:?}"),
+                    ));
+                }
             }
         }
         // A device answers its own local ids, which the deployment's rows do not carry: the
@@ -7890,11 +7917,18 @@ impl Rooms {
             self.world.socket.rows("wraps")?,
         );
         let spaces = self.world.socket.rows("spaces")?;
-        for (at, removed) in self.removed.iter().enumerate() {
-            let Some(removed) = removed
-                .as_ref()
-                .and_then(|expelled| expelled.space.as_str())
-            else {
+        let removals: Vec<(usize, Value)> = self
+            .removed
+            .iter()
+            .enumerate()
+            .filter_map(|(at, removed)| Some((at, removed.as_ref()?.space.clone())))
+            .collect();
+        for (at, named) in removals {
+            // A removal the deployment refused leaves a member, which **removed** judges.
+            if self.membership(at, &named)?.is_some() {
+                continue;
+            }
+            let Some(removed) = named.as_str() else {
                 continue;
             };
             let user = self.world.peer(at)?.user;

@@ -1329,7 +1329,7 @@ Added:
     Answered), every such row of a call a device forwarded (its arguments naming a
     row the device did not hold, or its handler having thrown there) or the deployment's own run
     made, and one a device's run missed for a range it read without holding the row, refuses
-    `EMBEDDED_UNHELD` on the deployment, writing nothing, so the
+    `EMBEDDED_UNHELD` on the deployment, writing nothing, the device keeping it `rejected`, so the
     deployment never chooses whom a device wraps or re-keys away. The component keeps the first `Add` of an account to a keyring and
     answers a later one as already added, writing nothing (Ordered), deciding against the log as the
     call leaves it: an `Add` of a member the call's own staged run removes is no later one. A
