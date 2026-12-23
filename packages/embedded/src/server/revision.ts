@@ -56,13 +56,8 @@ export class RevisionCapture {
     args: Record<string, unknown>,
   ) => Promise<unknown> = (ref, args) => this.ctx.runQuery(ref, args);
 
-  private readonly invoked = async (ref: MutationRef, args: Record<string, unknown>) => {
-    try {
-      return await this.ctx.runMutation(ref, args);
-    } finally {
-      this.capture.clearMaterialized();
-    }
-  };
+  private readonly invoked = async (ref: MutationRef, args: Record<string, unknown>) =>
+    await this.ctx.runMutation(ref, args);
 
   async call(path: string, ref: MutationRef, args: Record<string, unknown>): Promise<unknown> {
     const operation = /\/rev\/(\w+)$/.exec(path)?.[1];

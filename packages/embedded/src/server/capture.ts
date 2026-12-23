@@ -1188,16 +1188,12 @@ export class Capture implements HostedReader {
   }
 
   /** {@link Seated} */
-  clearMaterialized(rows?: readonly { table: string; rowId: string }[]): void {
+  clearMaterialized(rows: readonly { table: string; rowId: string }[]): void {
     this.source?.forget(rows);
-    if (rows === undefined) {
-      this.#rows.clear();
-      this.inserted.clear();
-    } else
-      for (const { table, rowId } of rows) {
-        this.#rows.delete(table, rowId);
-        this.inserted.delete(rowId);
-      }
+    for (const { table, rowId } of rows) {
+      this.#rows.delete(table, rowId);
+      this.inserted.delete(rowId);
+    }
   }
 
   /** {@link Written} */

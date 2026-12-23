@@ -106,8 +106,4 @@ export class Cached {
   delete(table: string, rowId: string): void {
     this.#entries.delete(table, rowId);
   }
-
-  clear(): void {
-    this.#entries.clear();
-  }
 }

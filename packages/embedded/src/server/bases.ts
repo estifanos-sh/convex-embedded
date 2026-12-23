@@ -106,10 +106,7 @@ export class Bases {
   /** {@link Snapshot} */
   readonly #snapped = new Rows<GenericDocument | null>();
   /** {@link Snapshot} */
-  #written: { kind: "rows"; rows: Rows<true> } | { kind: "every" } = {
-    kind: "rows",
-    rows: new Rows(),
-  };
+  readonly #written = new Rows<true>();
   #seated = false;
   #unmetered = Meter.UNREAD;
 
@@ -259,15 +256,10 @@ export class Bases {
   }
 
   /** {@link Snapshot} */
-  forget(rows?: readonly { table: string; rowId: string }[]): void {
-    if (rows === undefined) {
-      this.#snapped.clear();
-      this.#written = { kind: "every" };
-      return;
-    }
+  forget(rows: readonly { table: string; rowId: string }[]): void {
     for (const { table, rowId } of rows) {
       this.#snapped.delete(table, rowId);
-      if (this.#written.kind === "rows") this.#written.rows.set(table, rowId, true);
+      this.#written.set(table, rowId, true);
     }
   }
 
@@ -279,7 +271,7 @@ export class Bases {
   async read(table: string, rowId: string): Promise<GenericDocument | null | undefined> {
     const held = this.#snapped.get(table, rowId);
     if (held !== undefined) return held;
-    if (this.#written.kind === "every" || this.#written.rows.has(table, rowId)) return undefined;
+    if (this.#written.has(table, rowId)) return undefined;
     const id = this.ctx.db.normalizeId(table, rowId);
     if (id === null) return null;
     const read = await Settles.read(this.ctx, [{ table, id }]);
