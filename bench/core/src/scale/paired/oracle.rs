@@ -1806,20 +1806,20 @@ enum Left {
     /// Its app went, or its caller heard it indeterminate as its store ended: the revision keeps
     /// whatever code its device refused it with.
     Went,
-    /// Ended `signedOut` before a token named anyone: laid naming no account, it runs as no
-    /// account (docs/spec/runtime/kernel.yaml, Gated).
-    Unnamed,
+    /// Ended `signedOut`, its revision refused `EMBEDDED_REJECTED`: before a token named anyone,
+    /// or by the signout of the account it was laid naming (docs/spec/runtime/kernel.yaml, Gated).
+    SignedOut,
 }
 
 /// The calls that left before they settled, by device, path and how, with how many.
 type Lefts = BTreeMap<(usize, String, Left), usize>;
 
 /// Whether a call revision of device `at` refusing `(path, code)` that no forward names is a call
-/// of `left`, counting it: one whose app went first, else one an open ended for its `rejected`.
+/// of `left`, counting it: one ended `signedOut` where it is `rejected`, else one whose app went.
 fn left(left: &mut Lefts, at: usize, (path, code): &(Option<String>, Option<String>)) -> bool {
     let rejected = code.as_deref() == Some("EMBEDDED_REJECTED");
     path.as_ref().is_some_and(|path| {
-        [Left::Went, Left::Unnamed]
+        [Left::SignedOut, Left::Went]
             .into_iter()
             .filter(|how| *how == Left::Went || rejected)
             .any(|how| {
@@ -3173,7 +3173,7 @@ impl Rooms {
             pending.excuse = Excuse::Ended;
             *self
                 .left
-                .entry((at, pending.name.clone(), Left::Unnamed))
+                .entry((at, pending.name.clone(), Left::SignedOut))
                 .or_default() += 1;
             if let Then::Visited { page } = &pending.then
                 && let Some(made) = self.visited.get_mut(page)
@@ -5996,7 +5996,7 @@ impl Rooms {
                         pending.excuse = Excuse::Ended;
                         *self
                             .left
-                            .entry((at, pending.name.clone(), Left::Went))
+                            .entry((at, pending.name.clone(), Left::SignedOut))
                             .or_default() += 1;
                     }
                 }
