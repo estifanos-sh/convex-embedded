@@ -155,6 +155,11 @@ export class Device {
     await this.until("signed true");
   }
 
+  /** Takes the browser off the network, or puts it back: its sockets and requests fail while off. */
+  offline(off: boolean): Promise<void> {
+    return this.context.setOffline(off);
+  }
+
   signOut(): Promise<void> {
     return this.page.evaluate(() => globalThis.typist.sign(false));
   }

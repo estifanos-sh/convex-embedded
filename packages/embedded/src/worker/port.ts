@@ -109,7 +109,8 @@ interface PendingRequest<L> {
   mutationId: string | undefined;
   /** {@link Taken} */
   took: (() => void) | undefined;
-  posted: boolean;
+  /** {@link Quota} */
+  phase: "unstaged" | "staged" | "posted";
   request: WorkerRequest;
   resolve(value: unknown): void;
   /** {@link Plain} */
@@ -190,11 +191,11 @@ export abstract class PortRunner<L extends TypedLink<L> = Link> implements Embed
     set: (source) => {
       this.ensureOpen();
       this.installed = { source, taken: false };
-      this.installing(source);
       const link = this.serving;
       const waiting = Promise.withResolvers<void>();
       if (link === undefined) this.park(waiting);
       else this.post(this.installation(link, true, waiting));
+      this.installing(source);
       return waiting.promise;
     },
   };
@@ -229,7 +230,7 @@ export abstract class PortRunner<L extends TypedLink<L> = Link> implements Embed
     return this.keep(
       { args: [path, args, options], op: "call", path: "mutation" },
       mutationId,
-      (refuse) => this.stage(mutationId, path, args, refuse),
+      (staged) => this.stage(mutationId, path, args, staged),
       false,
       settled,
       took,
@@ -241,8 +242,10 @@ export abstract class PortRunner<L extends TypedLink<L> = Link> implements Embed
     _mutationId: string,
     _path: string,
     _args: Record<string, unknown>,
-    _refuse: (error: Error) => void,
-  ): void {}
+    staged: (refused: Error | undefined) => void,
+  ): void {
+    staged(undefined);
+  }
 
   protected unstage(_mutationId: string): void {}
 
@@ -264,7 +267,7 @@ export abstract class PortRunner<L extends TypedLink<L> = Link> implements Embed
   private keep(
     frame: Frame,
     mutationId?: string,
-    staging?: (refuse: (error: Error) => void) => void,
+    staging?: (staged: (refused: Error | undefined) => void) => void,
     sent = false,
     settled?: Settled,
     took?: () => void,
@@ -279,12 +282,6 @@ export abstract class PortRunner<L extends TypedLink<L> = Link> implements Embed
         throw error;
       }
       const request: WorkerRequest = { ...frame, id: this.nextId++ };
-      staging?.((error) => {
-        const refused = this.pending.get(request.id);
-        if (refused === undefined) return;
-        this.forget(refused);
-        refused.reject(error);
-      });
       const link =
         state.kind === "live" && this.ended(state.link) === undefined ? state.link : undefined;
       const pending: PendingRequest<L> = {
@@ -292,7 +289,7 @@ export abstract class PortRunner<L extends TypedLink<L> = Link> implements Embed
         link,
         mutationId,
         took,
-        posted: sent,
+        phase: sent ? "posted" : staging === undefined ? "staged" : "unstaged",
         reject: (error: unknown) => {
           PortRunner.hear(pending, { error });
           reject(error);
@@ -305,7 +302,18 @@ export abstract class PortRunner<L extends TypedLink<L> = Link> implements Embed
         settled,
       };
       this.pending.set(request.id, pending);
-      if (link !== undefined && link === this.serving) this.post(pending);
+      staging?.((refused) => {
+        if (this.pending.get(request.id) !== pending) return;
+        if (refused !== undefined) {
+          this.forget(pending);
+          pending.reject(refused);
+          return;
+        }
+        pending.phase = "staged";
+        if (pending.link !== undefined && pending.link === this.serving) this.post(pending);
+      });
+      if (pending.phase === "staged" && link !== undefined && link === this.serving)
+        this.post(pending);
     });
   }
 
@@ -515,7 +523,7 @@ export abstract class PortRunner<L extends TypedLink<L> = Link> implements Embed
         link,
         mutationId: undefined,
         took: undefined,
-        posted: false,
+        phase: "staged",
         reject,
         request,
         resolve,
@@ -526,7 +534,7 @@ export abstract class PortRunner<L extends TypedLink<L> = Link> implements Embed
   }
 
   private post(pending: PendingRequest<L>): void {
-    pending.posted = true;
+    pending.phase = "posted";
     if (pending.mutationId !== undefined) this.untaken.add(pending);
     try {
       if (pending.link !== undefined) this.deliver(pending.link, pending.request);
@@ -614,13 +622,15 @@ export abstract class PortRunner<L extends TypedLink<L> = Link> implements Embed
     this.forget(pending);
     if (
       pending.mutationId !== undefined &&
-      !pending.posted &&
+      pending.phase !== "posted" &&
       error instanceof EmbeddedError &&
       error.data.code === "EMBEDDED_CLOSED"
     )
       this.unstage(pending.mutationId);
     pending.reject(
-      pending.mutationId !== undefined && pending.posted ? new IndeterminateMutationError() : error,
+      pending.mutationId !== undefined && pending.phase === "posted"
+        ? new IndeterminateMutationError()
+        : error,
       carried,
     );
   }
@@ -640,14 +650,19 @@ export abstract class PortRunner<L extends TypedLink<L> = Link> implements Embed
     const held: Held[] = [];
     const install = this.reinstall(link, fresh);
     if (install !== undefined) {
-      install.posted = true;
+      install.phase = "posted";
       held.push({ request: install.request, sent: false });
     }
     for (const pending of this.pending.values()) {
       const { op } = pending.request;
-      if (pending.link !== link || !(pending.kept || op === "reset" || op === "call")) continue;
-      held.push({ request: pending.request, sent: pending.posted });
-      pending.posted = true;
+      if (
+        pending.link !== link ||
+        pending.phase === "unstaged" ||
+        !(pending.kept || op === "reset" || op === "call")
+      )
+        continue;
+      held.push({ request: pending.request, sent: pending.phase === "posted" });
+      pending.phase = "posted";
       if (pending.mutationId !== undefined) this.untaken.add(pending);
     }
     return held;
@@ -662,7 +677,7 @@ export abstract class PortRunner<L extends TypedLink<L> = Link> implements Embed
     }
     if (link.state.kind === "unsent") link.state = { kind: "sent" };
     for (const pending of this.pending.values())
-      if (pending.link === link && !pending.posted) this.post(pending);
+      if (pending.link === link && pending.phase === "staged") this.post(pending);
   }
 
   /** {@link Tokens} */
@@ -690,7 +705,7 @@ export abstract class PortRunner<L extends TypedLink<L> = Link> implements Embed
       link,
       mutationId: undefined,
       took: undefined,
-      posted: false,
+      phase: "staged",
       reject: (error: unknown, carried?: boolean) => {
         const { state } = this;
         if (
@@ -786,6 +801,9 @@ export abstract class PortRunner<L extends TypedLink<L> = Link> implements Embed
 
   /** {@link Signed} */
   protected tokened(_token: string | null): void {}
+
+  /** {@link Stamped} */
+  protected untokened(_error: Error): void {}
 
   /** {@link Signed} */
   protected get source(): AuthSource | undefined {
@@ -1017,7 +1035,10 @@ export abstract class PortRunner<L extends TypedLink<L> = Link> implements Embed
           if (source === this.installed?.source) this.tokened(token);
           answer({ authRequestId, op: "auth", token });
         },
-        (error) => answer({ authRequestId, error: serializeError(error), op: "auth" }),
+        (error) => {
+          if (source === this.installed?.source) this.untokened(asError(error));
+          answer({ authRequestId, error: serializeError(error), op: "auth" });
+        },
       );
   }
 }

@@ -164,6 +164,7 @@ export class WorkerRunner extends PortRunner<Link> {
   /** {@link Stamped} {@link Quota} */
   private stance:
     | { kind: "unstamped"; epoch: number }
+    | { kind: "unfetched"; epoch: number; error: Error }
     | { kind: "unwritten"; epoch: number; stamp: Stamp }
     | { kind: "refused"; epoch: number; stamp: Stamp; error: Error }
     | { kind: "stamped"; epoch: number; stamp: Stamp } = { kind: "unstamped", epoch: 0 };
@@ -212,7 +213,7 @@ export class WorkerRunner extends PortRunner<Link> {
     mutationId: string,
     path: string,
     args: Record<string, unknown>,
-    refuse: (error: Error) => void,
+    staged: (refused: Error | undefined) => void,
   ): void {
     const { client } = this;
     const write = () => {
@@ -222,6 +223,8 @@ export class WorkerRunner extends PortRunner<Link> {
       switch (stance.kind) {
         case "unstamped":
           throw new EmbeddedInvariantError("ConvexEmbeddedClient stage epoch is unstamped.");
+        case "unfetched":
+          throw stance.error;
         case "unwritten":
         case "refused": {
           const refused = this.record(staging, stance.epoch, stance.stamp);
@@ -234,14 +237,17 @@ export class WorkerRunner extends PortRunner<Link> {
       if (client !== this.client) staging.stamp(client, stance.epoch, stance.stamp);
       staging.write({ mutationId, path, args, epoch: stance.epoch });
     };
-    if (this.unwaited) return write();
-    this.waiting.set(mutationId, () => {
+    const settle = () => {
       try {
         write();
       } catch (error) {
-        refuse(asError(error));
+        staged(asError(error));
+        return;
       }
-    });
+      staged(undefined);
+    };
+    if (this.unwaited) settle();
+    else this.waiting.set(mutationId, settle);
   }
 
   protected override unstage(mutationId: string): void {
@@ -254,7 +260,27 @@ export class WorkerRunner extends PortRunner<Link> {
     if (!this.unwaited) return;
     const waiting = [...this.waiting.values()];
     this.waiting.clear();
-    for (const write of waiting) write();
+    for (const settle of waiting) settle();
+  }
+
+  /** {@link Stamped} */
+  protected override untokened(error: Error): void {
+    const { stance } = this;
+    if (stance.kind !== "unstamped") return;
+    const unfetched = () => {
+      this.stance = { kind: "unfetched", epoch: stance.epoch, error };
+      this.unwait();
+    };
+    void this.identity.read().then(
+      (read) => {
+        if (this.stance !== stance) return;
+        if (read === undefined || read.identity === null) unfetched();
+        else this.stamp({ store: read.identityKey });
+      },
+      () => {
+        if (this.stance === stance) unfetched();
+      },
+    );
   }
 
   /** {@link Receipt} */
@@ -280,7 +306,7 @@ export class WorkerRunner extends PortRunner<Link> {
     const stamp = (token === null ? undefined : Stage.bearer(token)) ?? { out: true as const };
     const { stance } = this;
     if (stance.kind !== "stamped" || !Stage.same(stance.stamp, stamp)) {
-      if (stance.kind !== "unstamped" && !Stage.same(stance.stamp, stamp))
+      if ("stamp" in stance && !Stage.same(stance.stamp, stamp))
         this.stance = { kind: "unstamped", epoch: stance.epoch + 1 };
       this.stamp(stamp);
     }
@@ -432,7 +458,7 @@ export class WorkerRunner extends PortRunner<Link> {
       if ("out" in stamp) runnable.set(epoch, { source: undefined, stamp });
       else if ("store" in stamp) {
         if (stamp.store === this.store) runnable.set(epoch, undefined);
-      } else if (this.stance.kind !== "unstamped" && Stage.same(stamp, this.stance.stamp))
+      } else if ("stamp" in this.stance && Stage.same(stamp, this.stance.stamp))
         runnable.set(epoch, { source: this.source, stamp });
     }
     return runnable;
@@ -490,7 +516,7 @@ export class WorkerRunner extends PortRunner<Link> {
     this.grant = { kind: "unasked" };
     const old = this.client;
     const orphans = this.rotate();
-    if (this.stance.kind !== "unstamped") this.stamp(this.stance.stamp);
+    if ("stamp" in this.stance) this.stamp(this.stance.stamp);
     this.take(old, orphans);
   }
 

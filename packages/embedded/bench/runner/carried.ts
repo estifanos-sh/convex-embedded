@@ -246,8 +246,236 @@ export class CarriedCheck {
         await device.close();
         gate(
           "call refused for a full stage never lands",
-          answered.includes("EMBEDDED_INADMISSIBLE") && answered.includes("stageBytes") && rows === 0,
+          answered.includes("EMBEDDED_INADMISSIBLE") &&
+            answered.includes("stageBytes") &&
+            rows === 0,
           `${answered}, landed ${rows}`,
+        );
+      }
+      // Ada's page calls while its token is held, its worker stops reading, and the token lands:
+      // the call is staged and handed to a worker that never takes it before the tab dies
+      // (docs/spec/storage/stage.yaml, Stamped; docs/spec/runtime/tabs.yaml, Stranded).
+      {
+        const run = "died";
+        const profile = mkdtempSync(join(tmpdir(), "carried-"));
+        scratch.push(profile);
+        let release = (): void => undefined;
+        let held: Promise<void> = Promise.resolve();
+        const device = await Device.open(profile, origin.url, backend.url, async () => {
+          await held;
+          return await ada.token();
+        });
+        await device.sign();
+        held = new Promise((done) => {
+          release = done;
+        });
+        await device.page.evaluate(() => globalThis.typist.sign(true));
+        device.page.evaluate((to) => globalThis.typist.add(to), run).catch(() => undefined);
+        await pause(500);
+        device.kill(2_000);
+        await pause(500);
+        release();
+        await pause(500);
+        const staged = await device.stages(run);
+        await device.close();
+        const early = await landed(ada, run);
+        const again = await Device.open(profile, origin.url, backend.url, () => ada.token());
+        await again.sign();
+        await pause(SETTLE);
+        const [rows, kept] = [await landed(ada, run), await again.stages(run)];
+        await again.close();
+        gate(
+          "call staged before its tab dies lands once",
+          staged === 1 && early === 0 && rows === 1 && kept === 0,
+          `staged ${staged} at the death, landed ${early} then ${rows}, staged ${kept}`,
+        );
+      }
+      // A source whose every read fails, a call made before and after the first failure
+      // (docs/spec/storage/stage.yaml, Stamped; docs/spec/sync/auth/switch.yaml, Paused).
+      {
+        const run = "unfetched";
+        const profile = mkdtempSync(join(tmpdir(), "carried-"));
+        scratch.push(profile);
+        let release = (): void => undefined;
+        const held = new Promise<void>((done) => {
+          release = done;
+        });
+        const device = await Device.open(profile, origin.url, backend.url, async () => {
+          await held;
+          throw new Error("the source cannot read a token");
+        });
+        const unanswered = pause(SETTLE).then(() => "unanswered");
+        await device.page.evaluate(() => globalThis.typist.sign(true));
+        const before = device.page.evaluate((to) => globalThis.typist.add(to), run);
+        await pause(500);
+        release();
+        await pause(500);
+        const after = device.page.evaluate((to) => globalThis.typist.add(to), run);
+        const answered = [
+          await Promise.race([before, unanswered]),
+          await Promise.race([after, unanswered]),
+        ];
+        const staged = await device.stages(run);
+        await device.close();
+        gate(
+          "calls of an epoch whose source fails are refused with its error",
+          answered.every((one) => one.includes("the source cannot read a token")) && staged === 0,
+          `${answered.join("; ")}, staged ${staged}`,
+        );
+      }
+      // Ada signed in on this profile, which opens again offline: its source fails to read a token
+      // until the network comes back, and the page writes meanwhile
+      // (docs/spec/storage/stage.yaml, Stamped; docs/spec/sync/auth/switch.yaml, Paused).
+      {
+        const run = "offline";
+        const profile = mkdtempSync(join(tmpdir(), "carried-"));
+        scratch.push(profile);
+        let online = true;
+        const token = async (): Promise<string> => {
+          if (!online) throw new Error("the source cannot reach its issuer");
+          return await ada.token();
+        };
+        const first = await Device.open(profile, origin.url, backend.url, token);
+        await first.sign();
+        await first.close();
+        online = false;
+        const device = await Device.open(profile, origin.url, backend.url, token);
+        await device.offline(true);
+        await device.page.evaluate(() => globalThis.typist.sign(true));
+        await pause(500);
+        const answer = device.page.evaluate((to) => globalThis.typist.add(to), run);
+        await pause(500);
+        online = true;
+        await device.offline(false);
+        const answered = await Promise.race([answer, pause(SETTLE).then(() => "unanswered")]);
+        await pause(SETTLE);
+        const [rows, staged] = [await landed(ada, run), await device.stages(run)];
+        await device.close();
+        gate(
+          "call made offline while its source fails lands once as the store's account",
+          rows === 1 && staged === 0,
+          `${answered}, landed ${rows}, staged ${staged}`,
+        );
+      }
+      // A store that never stood for an account, opened offline: its source fails to read a token
+      // until the network comes back, and the page writes meanwhile
+      // (docs/spec/storage/stage.yaml, Stamped).
+      {
+        const run = "fresh";
+        const profile = mkdtempSync(join(tmpdir(), "carried-"));
+        scratch.push(profile);
+        let online = false;
+        const device = await Device.open(profile, origin.url, backend.url, async () => {
+          if (!online) throw new Error("the source cannot reach its issuer");
+          return await ada.token();
+        });
+        await device.offline(true);
+        await device.page.evaluate(() => globalThis.typist.sign(true));
+        await pause(500);
+        const answer = device.page.evaluate((to) => globalThis.typist.add(to), run);
+        await pause(500);
+        online = true;
+        await device.offline(false);
+        const answered = await Promise.race([answer, pause(SETTLE).then(() => "unanswered")]);
+        await pause(SETTLE);
+        const [rows, staged] = [await landed(ada, run), await device.stages(run)];
+        await device.close();
+        gate(
+          "call of a store that knows no account is refused with its failing source's error",
+          answered.includes("the source cannot reach its issuer") && rows === 0 && staged === 0,
+          `${answered}, landed ${rows}, staged ${staged}`,
+        );
+      }
+      // A source that answers no token, offline: the page keeps the call signed out, and it runs
+      // once the network comes back (docs/spec/storage/stage.yaml, Stamped).
+      {
+        const run = "empty";
+        const profile = mkdtempSync(join(tmpdir(), "carried-"));
+        scratch.push(profile);
+        const device = await Device.open(profile, origin.url, backend.url, async () => "");
+        await device.offline(true);
+        await device.page.evaluate(() => globalThis.typist.sign(true));
+        await pause(500);
+        const answer = device.page.evaluate((to) => globalThis.typist.add(to), run);
+        await pause(1_000);
+        const staged = await device.stages(run);
+        await device.offline(false);
+        const answered = await Promise.race([answer, pause(SETTLE).then(() => "unanswered")]);
+        await device.close();
+        gate(
+          "call of a source that answers no token is kept offline and runs signed out",
+          staged === 1 && answered.includes("NOT_SIGNED_IN"),
+          `staged ${staged} offline, then ${answered}`,
+        );
+      }
+      // Ada signed in on this profile, which opens again offline and writes while its source fails;
+      // Bob's token comes when the network does, then Ada signs in again
+      // (docs/spec/storage/stage.yaml, Stamped; docs/spec/sync/auth/partitions.yaml, Unpushed).
+      {
+        const run = "rebound";
+        const profile = mkdtempSync(join(tmpdir(), "carried-"));
+        scratch.push(profile);
+        let online = true;
+        let session = ada;
+        const token = async (): Promise<string> => {
+          if (!online) throw new Error("the source cannot reach its issuer");
+          return await session.token();
+        };
+        const first = await Device.open(profile, origin.url, backend.url, token);
+        await first.sign();
+        await first.close();
+        online = false;
+        const device = await Device.open(profile, origin.url, backend.url, token);
+        await device.offline(true);
+        await device.page.evaluate(() => globalThis.typist.sign(true));
+        await pause(500);
+        device.page.evaluate((to) => globalThis.typist.add(to), run).catch(() => undefined);
+        await pause(500);
+        session = bob;
+        online = true;
+        await device.offline(false);
+        await pause(SETTLE);
+        const others = await landed(bob, run);
+        const early = await landed(ada, run);
+        const kept = await device.stages(run);
+        gate(
+          "call kept for the store's account stays while another account signs in",
+          others === 0 && early === 0 && kept === 1,
+          `landed as the other ${others}, as its own ${early}, staged ${kept}`,
+        );
+        session = ada;
+        await device.sign();
+        await pause(SETTLE);
+        const [rows, staged] = [await landed(ada, run), await device.stages(run)];
+        await device.close();
+        gate(
+          "that call lands once when its account signs in again",
+          rows === 1 && staged === 0 && (await landed(bob, run)) === 0,
+          `landed ${rows}, staged ${staged}`,
+        );
+      }
+      // Ada's page calls while its token is held, then signs out before the token comes: the call
+      // is stamped signed out and runs behind the signed-out install
+      // (docs/spec/storage/stage.yaml, Stamped; docs/spec/runtime/tabs.yaml, Suspended).
+      {
+        const run = "cleared";
+        const profile = mkdtempSync(join(tmpdir(), "carried-"));
+        scratch.push(profile);
+        const device = await Device.open(profile, origin.url, backend.url, async () => {
+          await new Promise(() => undefined);
+          return "";
+        });
+        await device.page.evaluate(() => globalThis.typist.sign(true));
+        const answer = device.page.evaluate((to) => globalThis.typist.add(to), run);
+        await pause(500);
+        await device.signOut();
+        const answered = await Promise.race([answer, pause(SETTLE).then(() => "unanswered")]);
+        const [rows, staged] = [await landed(ada, run), await device.stages(run)];
+        await device.close();
+        gate(
+          "call made before a sign-out runs signed out behind its install",
+          answered.includes("NOT_SIGNED_IN") && rows === 0 && staged === 0,
+          `${answered}, landed ${rows}, staged ${staged}`,
         );
       }
       // A source that names Bob in each refreshed token, its page's own included.

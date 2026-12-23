@@ -110,10 +110,11 @@ Stranded:
     gone, as the store's unsynced commits are (storage/durability.md). The page still warns of a
     mutation from its call until the deployment settles it, a write the device committed included,
     as Convex's `unsavedChangesWarning` warns while a mutation it sent is incomplete. Who runs a
-    function is its build's to say, so a page holds it, and a write awaits nothing before it
-    posts: it reaches the page's worker in its call's own task, behind what the page queued
-    before it (its open, reset and token source), or, while no worker can take it, is held for
-    the next, as Convex's client puts a mutation on its socket's queue in the call.
+    function is its build's to say, so a page holds it, and a write awaits only its staging
+    before it posts (storage/stage.yaml, Stamped): it reaches the page's worker in the task that
+    stages it, behind what the page queued before it (its open, reset and token source), or,
+    while no worker can take it, is held for the next, as Convex's client puts a mutation on its
+    socket's queue in the call.
   from: [Suspended, principles.Convex, principles.NoLoss]
   source:
     - name: Convex sync worker
