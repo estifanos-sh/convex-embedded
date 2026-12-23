@@ -1578,7 +1578,7 @@ export class Replay {
 
   /** docs/spec/runtime/limits/transactions.yaml, Ranged: a run writing a text of {@link GROWN}
    * characters, then a short one of the same row whose {@link TRAILING} re-key maps outweigh it,
-   * leaving `room` bytes to write: the maps its fold retired, and the bytes the commit wrote. The
+   * leaving `room` bytes to write: the maps its fold read and retired, and the bytes the commit wrote. The
    * run is a push that holds both texts (`held`), one that holds neither (`unheld`), one that
    * holds the first alone, then a short one, and writes another row's label of {@link GROWN}
    * characters (`beside`), one that holds both, the short one first (`before`), the application's
@@ -1586,13 +1586,20 @@ export class Replay {
    * (`logged`), half as long beside the short text (`same`), another row's held one as long
    * (`later`), or another row's naming {@link PAIRED} rows devices minted (`paired`).
    * In `kept` both texts are short and outweighed and hold no kept fold, and the second, its maps
-   * written at the version this fold takes, retires none and keeps its first:
-   * `spare` is what its id falls short of Convex's longest, which a fold reserves. */
+   * written at the version this fold takes, retires none and keeps its first. `spare` is what the
+   * id of the fold the other text keeps, unminted while the maps are read, falls short of
+   * Convex's longest, which a fold reserves. */
   async trailing(
     room: number,
     run: Trailed,
-  ): Promise<{ failure?: Failure; retired: number; written: number; spare: number }> {
-    const out = { retired: 0, written: 0, spare: 0 };
+  ): Promise<{
+    failure?: Failure;
+    read: number;
+    retired: number;
+    written: number;
+    spare: number;
+  }> {
+    const out = { read: 0, retired: 0, written: 0, spare: 0 };
     return await this.#quiet(async () => {
       try {
         await this.#guard(async () => {
@@ -1600,7 +1607,8 @@ export class Replay {
             run === "beside" || run === "kept" ? await this.#inserted() : await this.#grown();
           await this.#push([await this.#jot(key, ["body", NOTE], "seed")]);
           await this.#settle();
-          const field = Lineage.ref(App.TABLE, id, run === "kept" ? "body" : NOTE);
+          const body = Lineage.ref(App.TABLE, id, "body");
+          const field = run === "kept" ? body : Lineage.ref(App.TABLE, id, NOTE);
           const maps = () =>
             this.#store.docs("chunkMaps").filter((doc) => doc.field === field).length;
           await this.#outweigh(field, TRAILING);
@@ -1648,11 +1656,15 @@ export class Replay {
               },
             ]);
           out.retired = before - maps();
+          out.read = this.#store.tabled.read["chunkMaps"] ?? 0;
           out.written = this.#store.spent?.bytesWritten ?? 0;
-          if (run === "kept") {
-            const note = Lineage.ref(App.TABLE, id, NOTE);
-            const fold = this.#store.docs("chunkFolds").find((doc) => doc.field === note);
-            if (fold === undefined) this.#fail("threw", "the second text kept no fold");
+          if (run === "kept" || run === "held" || run === "before") {
+            const folded = run === "kept" ? Lineage.ref(App.TABLE, id, NOTE) : body;
+            const fold = this.#store
+              .docs("chunkFolds")
+              .filter((doc) => doc.field === folded)
+              .at(-1);
+            if (fold === undefined) this.#fail("threw", "the text folded beside kept no fold");
             out.spare = LIMITS.longestId - fold._id.length;
           }
         });

@@ -147,17 +147,17 @@ const SHRUNK = 20_000;
 const CROWDED = 8;
 /** {@link Growth.trailing}: each run, and the rooms it is given: a `paired` run's pairs are about
  * 32 KB, so its rooms stand closer than that. */
-const TRAILINGS: readonly (readonly [run: Trailed, rooms: number, exact: boolean])[] = [
-  ["held", 4, false],
-  ["unheld", 4, false],
-  ["beside", 4, false],
-  ["before", 4, false],
-  ["hosted", 4, true],
-  ["logged", 4, true],
-  ["same", 4, true],
-  ["later", 4, true],
-  ["paired", 64, true],
-  ["kept", 4, true],
+const TRAILINGS: readonly (readonly [run: Trailed, rooms: number])[] = [
+  ["held", 4],
+  ["unheld", 4],
+  ["beside", 4],
+  ["before", 4],
+  ["hosted", 4],
+  ["logged", 4],
+  ["same", 4],
+  ["later", 4],
+  ["paired", 64],
+  ["kept", 4],
 ];
 /** {@link Growth.widened}: the characters its first run's refusal holds, and the bytes its second
  * leaves the admission row under a document's: past what the slot's fit keeps for the row's widest
@@ -3400,8 +3400,9 @@ export class Growth {
   /** docs/spec/runtime/limits/transactions.yaml, Ranged ({@link Replay.trailing}): a fold after a
    * patch its run owes reads the maps it retires, and the one past them, each as large as a document, only
    * as they fit what the whole commit and the step's reserve leave, and one more would not, at
-   * the rooms {@link TRAILINGS} spreads over a document; and, where it asks for it, at the last byte
-   * that leaves one map more no room and the first that does. */
+   * the rooms {@link TRAILINGS} spreads over a document; at the last byte that leaves one map more
+   * no room and the first that does; at the last byte that leaves the first map none and the first
+   * that does; and a document under that, where a map read would fit nothing. */
   static async trailing(this: void, print: (line: string) => void): Promise<number> {
     let failed = 0;
     const step = Budget.STEP.bytesWritten ?? 0;
@@ -3409,28 +3410,32 @@ export class Growth {
     const ran = async (
       run: Trailed,
       room: number,
-      fits: (left: number, spare: number) => boolean,
+      fits: (left: number, spare: number, retired: number) => boolean,
     ) => {
-      const { failure, retired, written, spare } = await new Replay(SEED).trailing(room, run);
+      const { failure, read, retired, written, spare } = await new Replay(SEED).trailing(room, run);
       const left = LIMITS.bytesWritten - step - written - (retired + 1) * bytes;
-      const red = failure !== undefined || !fits(left, spare);
+      const red = failure !== undefined || !fits(left, spare, retired) || (read > 0 && left < 0);
       if (red) failed += 1;
       print(
-        `growth: ${red ? "RED deployment" : "deployment"} retired, a text written after a patch its run owes (${run}), ${room} B left: ${failure === undefined ? `${retired} maps retired, ${left} B left past them, the step and a commit of ${written} B` : `${failure.check}: ${failure.message}`}; replay: sweep retired`,
+        `growth: ${red ? "RED deployment" : "deployment"} retired, a text written after a patch its run owes (${run}), ${room} B left: ${failure === undefined ? `${read} maps read and ${retired} retired, ${left} B left past them, the step and a commit of ${written} B` : `${failure.check}: ${failure.message}`}; replay: sweep retired`,
       );
-      return room + bytes + spare - left;
+      return { edge: room + bytes + spare - left, retired };
     };
-    for (const [run, rooms, exact] of TRAILINGS) {
-      let edge = 0;
+    for (const [run, rooms] of TRAILINGS) {
+      let ended = { edge: 0, retired: 0 };
       for (let at = 0; at < rooms; at += 1)
-        edge = await ran(
+        ended = await ran(
           run,
           step + 3 * bytes + (at * bytes) / rooms,
           (left, spare) => left >= 0 && left < bytes + spare,
         );
-      if (!exact) continue;
-      await ran(run, edge - 1, (left, spare) => left === bytes + spare - 1);
-      await ran(run, edge, (left, spare) => left === spare);
+      const { edge, retired } = ended;
+      for (const more of [retired + 1, 1]) {
+        const at = edge - (retired + 1 - more) * bytes;
+        await ran(run, at - 1, (_left, _spare, held) => held === more - 1);
+        await ran(run, at, (left, spare, held) => held === more && left === spare);
+      }
+      await ran(run, edge - (retired + 1) * bytes, (_left, _spare, held) => held === 0);
     }
     return failed;
   }
