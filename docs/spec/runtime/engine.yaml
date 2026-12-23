@@ -283,8 +283,9 @@ Encoded:
     own enumerable string-keyed fields, `undefined` ones left out, in ascending UTF-8 order of their
     names, the layout read once a shape when that shape holds only data properties, every field read
     in the object's own order before one is converted, as `Object.entries` reads them. A proxy, and
-    an array whose `map` is not the builtin one (read by its descriptors, so a getter is left for
-    convex-js to run), is written as Convex writes it: convex-js converts
+    an array whose `map`, `constructor` or `Array[Symbol.species]` is not the builtin one (read by
+    their descriptors, so a getter is left for convex-js to run, as the builtin `map`'s species
+    lookup reads the last two), is written as Convex writes it: convex-js converts
     it at its place in the whole value, which its errors name, asking a proxy for its prototype as
     often as convex-js does and calling an array's own `map`; what each answers is kept as it is
     until the whole value is converted, then the whole is spelled as JSON text once, each answer at

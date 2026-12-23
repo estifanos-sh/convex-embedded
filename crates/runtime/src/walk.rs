@@ -350,6 +350,9 @@ pub(crate) struct Realm {
     pub(crate) placeholder: JSValue,
     pub(crate) object_prototype: JSValue,
     pub(crate) array_map: JSValue,
+    pub(crate) array: JSValue,
+    pub(crate) species: JSAtom,
+    pub(crate) array_species: JSValue,
 }
 
 /// docs/spec/runtime/engine.yaml, Encoded
@@ -560,18 +563,44 @@ impl Encoder {
 
     /// docs/spec/runtime/engine.yaml, Encoded
     fn mapping(realm: Realm, value: JSValue) -> Result<bool, Unencodable> {
-        let ctx = realm.ctx;
         // SAFETY: docs/spec/runtime/engine.yaml, Freed
-        let (name, mut at) = unsafe {
+        let (map, constructor) = unsafe {
             (
-                sys::JS_NewAtom(ctx, c"map".as_ptr()),
-                sys::JS_DupValue(ctx, value),
+                sys::JS_NewAtom(realm.ctx, c"map".as_ptr()),
+                sys::JS_NewAtom(realm.ctx, c"constructor".as_ptr()),
             )
         };
-        let own = loop {
+        let native = Self::builtin(realm, value, map, realm.array_map, false)
+            .and_then(|held| {
+                Ok(held && Self::builtin(realm, value, constructor, realm.array, false)?)
+            })
+            .and_then(|held| {
+                Ok(held
+                    && Self::builtin(realm, realm.array, realm.species, realm.array_species, true)?)
+            });
+        // SAFETY: docs/spec/runtime/engine.yaml, Freed
+        unsafe {
+            sys::JS_FreeAtom(realm.ctx, map);
+            sys::JS_FreeAtom(realm.ctx, constructor);
+        }
+        Ok(!native?)
+    }
+
+    /// docs/spec/runtime/engine.yaml, Encoded
+    fn builtin(
+        realm: Realm,
+        value: JSValue,
+        name: JSAtom,
+        expected: JSValue,
+        accessor: bool,
+    ) -> Result<bool, Unencodable> {
+        let ctx = realm.ctx;
+        // SAFETY: docs/spec/runtime/engine.yaml, Freed
+        let mut at = unsafe { sys::JS_DupValue(ctx, value) };
+        let held = loop {
             // SAFETY: docs/spec/runtime/engine.yaml, Freed
             if at.tag() == sys::JS_TAG_NULL || unsafe { sys::JS_IsProxy(at) } {
-                break Ok(true);
+                break Ok(false);
             }
             let mut descriptor = std::mem::MaybeUninit::<sys::JSPropertyDescriptor>::uninit();
             // SAFETY: docs/spec/runtime/engine.yaml, Freed
@@ -583,13 +612,17 @@ impl Encoder {
                 // SAFETY: docs/spec/runtime/engine.yaml, Freed
                 break Ok(unsafe {
                     let descriptor = descriptor.assume_init();
-                    let builtin = descriptor.flags & sys::JS_PROP_GETSET == 0
-                        && descriptor.value.is_object()
-                        && descriptor.value.ptr() == realm.array_map.ptr();
+                    let kind = descriptor.flags & sys::JS_PROP_GETSET != 0;
+                    let held = if accessor {
+                        descriptor.getter
+                    } else {
+                        descriptor.value
+                    };
+                    let same = kind == accessor && held.is_object() && held.ptr() == expected.ptr();
                     sys::JS_FreeValue(ctx, descriptor.getter);
                     sys::JS_FreeValue(ctx, descriptor.setter);
                     sys::JS_FreeValue(ctx, descriptor.value);
-                    !builtin
+                    same
                 });
             }
             // SAFETY: docs/spec/runtime/engine.yaml, Freed
@@ -602,11 +635,8 @@ impl Encoder {
             }
         };
         // SAFETY: docs/spec/runtime/engine.yaml, Freed
-        unsafe {
-            sys::JS_FreeValue(ctx, at);
-            sys::JS_FreeAtom(ctx, name);
-        }
-        own
+        unsafe { sys::JS_FreeValue(ctx, at) };
+        held
     }
 
     /// docs/spec/runtime/engine.yaml, Encoded

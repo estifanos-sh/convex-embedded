@@ -118,10 +118,16 @@ class Capture {
   /** {@link Serial} */
   #listed(list: unknown[]): unknown {
     const map: unknown = Reflect.get(list, "map");
-    if (map === Array.prototype.map)
-      return Array.from({ length: list.length }, (_, at) =>
-        at in list ? this.#under(`[${at}]`, at, list[at]) : null,
+    if (map === Array.prototype.map) {
+      const mapped = Object(
+        Reflect.apply(Array.prototype.map, list, [
+          (item: unknown, at: number) => this.#under(`[${at}]`, at, item),
+        ]),
       );
+      return Array.from({ length: list.length }, (_, at) =>
+        at in mapped ? Reflect.get(mapped, at) : null,
+      );
+    }
     const steps = [...this.#steps];
     const answer: unknown = Reflect.apply(Function.prototype.call, map, [
       list,

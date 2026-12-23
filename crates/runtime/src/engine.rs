@@ -13,7 +13,7 @@ use crate::native::{self, Natives, Text};
 use crate::port::{Answered, Effect, Kind, Now, Outcome, Port, Rejected, Run, RunId, Thrown};
 use crate::region;
 use crate::spelling::Speller;
-use crate::sys::{self, JSContext, JSMallocFunctions, JSModuleDef, JSRuntime, JSValue};
+use crate::sys::{self, JSAtom, JSContext, JSMallocFunctions, JSModuleDef, JSRuntime, JSValue};
 use crate::walk::{Builder, Encoder, Realm, Unencodable};
 
 /// docs/spec/runtime/engine.yaml, Warm
@@ -70,6 +70,12 @@ pub(crate) struct State {
     object_prototype: JSValue,
     /// docs/spec/runtime/engine.yaml, Encoded
     array_map: JSValue,
+    /// docs/spec/runtime/engine.yaml, Encoded
+    array: JSValue,
+    /// docs/spec/runtime/engine.yaml, Encoded
+    species: JSAtom,
+    /// docs/spec/runtime/engine.yaml, Encoded
+    array_species: JSValue,
     /// docs/spec/runtime/engine.yaml, Returned
     spelling: Speller,
     date: JSValue,
@@ -403,6 +409,9 @@ impl State {
             placeholder: self.placeholder,
             object_prototype: self.object_prototype,
             array_map: self.array_map,
+            array: self.array,
+            species: self.species,
+            array_species: self.array_species,
         }
     }
 
@@ -482,6 +491,9 @@ impl Engine {
             placeholder: JSValue::UNDEFINED,
             object_prototype: JSValue::UNDEFINED,
             array_map: JSValue::UNDEFINED,
+            array: JSValue::UNDEFINED,
+            species: 0,
+            array_species: JSValue::UNDEFINED,
             spelling: Speller::default(),
             date: JSValue::UNDEFINED,
             entry: JSValue::UNDEFINED,
@@ -580,7 +592,22 @@ impl Engine {
             let prototype = sys::JS_GetPropertyStr(ctx, array, c"prototype".as_ptr());
             state.array_map = sys::JS_GetPropertyStr(ctx, prototype, c"map".as_ptr());
             sys::JS_FreeValue(ctx, prototype);
-            sys::JS_FreeValue(ctx, array);
+            let symbol = sys::JS_GetPropertyStr(ctx, global, c"Symbol".as_ptr());
+            let species = sys::JS_GetPropertyStr(ctx, symbol, c"species".as_ptr());
+            state.species = sys::JS_ValueToAtom(ctx, species);
+            sys::JS_FreeValue(ctx, species);
+            sys::JS_FreeValue(ctx, symbol);
+            let mut descriptor = std::mem::MaybeUninit::<sys::JSPropertyDescriptor>::uninit();
+            state.array_species =
+                if sys::JS_GetOwnProperty(ctx, descriptor.as_mut_ptr(), array, state.species) > 0 {
+                    let descriptor = descriptor.assume_init();
+                    sys::JS_FreeValue(ctx, descriptor.setter);
+                    sys::JS_FreeValue(ctx, descriptor.value);
+                    descriptor.getter
+                } else {
+                    JSValue::UNDEFINED
+                };
+            state.array = array;
             state.spelling = Speller::open(ctx, global);
 
             let original = sys::JS_GetPropertyStr(ctx, global, c"Date".as_ptr());
@@ -1446,6 +1473,8 @@ impl Drop for Engine {
                 state.placeholder,
                 state.object_prototype,
                 state.array_map,
+                state.array,
+                state.array_species,
                 state.date,
                 state.entry,
                 state.invalid,
@@ -1455,6 +1484,7 @@ impl Drop for Engine {
             ] {
                 sys::JS_FreeValue(ctx, value);
             }
+            sys::JS_FreeAtom(ctx, state.species);
             state.spelling.free(ctx);
             #[cfg(feature = "compile")]
             sys::JS_FreeValue(ctx, state.describe);

@@ -731,6 +731,33 @@ export const returnsProxyArgumentCaught = mutationGeneric({
     }),
 });
 
+const speciesRead = (reads: string[], throws: boolean): unknown[] =>
+  Object.defineProperty([0, 1], "constructor", {
+    get: () => {
+      reads.push("constructor");
+      if (throws) throw new Error("constructor read");
+      return Array;
+    },
+  });
+
+export const returnsArraySpeciesArgument = mutationGeneric({
+  args: {},
+  handler: async (ctx) => {
+    const reads: string[] = [];
+    const taken = makeFunctionReference<"mutation">("runtime:returnsProxyArgumentsTaken");
+    return await each([
+      () => ctx.runMutation(taken, { a: speciesRead(reads, true) }),
+      () => ctx.db.insert("items", { n: 1, tag: "kept", nested: { b: speciesRead(reads, true) } }),
+      async () => [await ctx.runMutation(taken, { a: speciesRead(reads, false) }), reads],
+    ]);
+  },
+});
+
+export const returnsArraySpecies = mutationGeneric({
+  args: {},
+  handler: async () => ({ list: speciesRead([], true) }),
+});
+
 export const returnsProxyPatched = mutationGeneric({
   args: {},
   handler: async (ctx) => {
