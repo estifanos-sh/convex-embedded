@@ -2271,6 +2271,7 @@ export class Replay {
           key: this.#key(),
           n: 1,
           up: parent,
+          trail: [parent],
           [EMBEDDED]: {
             pairs: Pairs.encode([{ table: App.PARENTS, id: parent, lineage: minted }]).bytes,
           },

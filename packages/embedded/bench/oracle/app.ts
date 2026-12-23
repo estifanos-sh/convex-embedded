@@ -235,6 +235,8 @@ const schema = defineEmbeddedSchema({
     up: v.optional(v.id("parents")),
     alias: v.optional(v.union(v.id("blocks"), v.string())),
     beside: v.optional(v.id("parents")),
+    /** docs/spec/fields/lineage.yaml, Inline: parents named in a plain array, no capability. */
+    trail: v.optional(v.array(v.id("parents"))),
   }).index("by_key", ["key"]),
   /** docs/spec/sync/keys.yaml, Borne: an audience row, keyless while `kind` is shared. */
   rooms: replicatedTable({
@@ -1403,7 +1405,8 @@ const notes = {
     },
   }),
   /** docs/spec/fields/lineage.yaml, Inline: the parent `id` returned, its handler first, in place,
-   * naming the row itself as its `up` (`field`) or adding a key the row lacks (`key`). */
+   * naming the row itself at the end of its plain `trail` (`field`) or adding a key the row lacks
+   * (`key`). */
   upped: replicated.query({
     args: {
       id: v.id("parents"),
@@ -1412,7 +1415,7 @@ const notes = {
     handler: async (ctx, { id, mutate }) => {
       const row = await ctx.db.get("parents", id);
       if (row === null) throw new ConvexError("oracle: no parent");
-      if (mutate === "field") row.up = row._id;
+      if (mutate === "field") row.trail?.push(row._id);
       return mutate === "key" ? Object.assign(row, { added: 1 }) : row;
     },
   }),
