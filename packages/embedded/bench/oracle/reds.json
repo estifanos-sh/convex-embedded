@@ -10395,5 +10395,40 @@
     "gate": "core tampered file a list that keeps the deployment's copy names the device's own URL for each sealed file the device holds, one its run no longer opens included",
     "owner": "sealed files (T-01a2a2f1-ae4a-7012-b8b9-b43f640e819a)",
     "cause": "a copy's URLs are replaced from the files its own run opened (crates/kernel/src/watches/hosted/pin.rs, copy), and no index finds a held file by its deployment URL, so a file the copy names and the run did not open keeps the URL of its envelope (docs/spec/fields/sealed.yaml, Served)"
+  },
+  {
+    "side": "planted",
+    "class": "written | device # blocks:type:  {\"code\":\"NOT_FOUND\",\"id\":\"#\"}",
+    "steps": [
+      {
+        "op": "save",
+        "at": 0,
+        "page": 0
+      },
+      {
+        "op": "break",
+        "at": 1,
+        "block": 1
+      },
+      {
+        "op": "quiet"
+      },
+      {
+        "op": "revert",
+        "at": 0,
+        "page": 0
+      },
+      {
+        "op": "type",
+        "at": 0,
+        "block": 2
+      },
+      {
+        "op": "quiet"
+      }
+    ],
+    "entropy": 181,
+    "owner": "watch-state (T-01a29e86-07e3-7309-86c0-7bb238ef65b7)",
+    "cause": "seed 181: a keystroke into a block made after the savepoint its page was just put back to, typed before the page showed the restore, is refused NOT_FOUND by the application, as plain Convex refuses it behind that restore; the oracle excused a call only where its block was removed or its page trashed (docs/spec/mutations/revisions.yaml, Restore; Principle 1)"
   }
 ]

@@ -2154,6 +2154,16 @@ impl Removal {
     }
 }
 
+/// A page put back to a savepoint.
+struct Revert {
+    by: usize,
+    page: usize,
+    rev: String,
+    /// How many blocks the world had made by the first quiet its device reached the deployment at,
+    /// none before it: the revert landed by then, so it deletes no block made since.
+    landed: Option<usize>,
+}
+
 struct Made {
     by: usize,
     call: &'static str,
@@ -2354,8 +2364,8 @@ pub(super) struct Rooms {
     pins: [BTreeMap<usize, (bool, Value)>; DEVICES],
     /// Each savepoint taken that returned: the device that took it, its page and its `revId`.
     savepoints: Vec<(usize, usize, String)>,
-    /// Each revert made, landed or not: its page and the savepoint's `revId`.
-    reverts: Vec<(usize, String)>,
+    /// Each revert made, landed or not.
+    reverts: Vec<Revert>,
     /// The keystrokes typing a `z` made since the last quiet, each `(device, block)`, and those
     /// of them made before their device's app closed or while the deployment failed `blocks:type`
     /// ([`Act::Fail`]), with no rewrite of the block since: the outbox sends each again, or the
@@ -2945,7 +2955,13 @@ impl Rooms {
     }
 
     /// What a call made with `excuse` must answer ([`Self::expect`]).
-    fn excused(&self, at: usize, excuse: Excuse, then: &Then) -> Expect {
+    fn excused(
+        &self,
+        at: usize,
+        excuse: Excuse,
+        then: &Then,
+        saved: &[serde_json::Value],
+    ) -> Expect {
         match excuse {
             Excuse::Either(allowed) => Expect::Either(allowed),
             Excuse::Taken => self.expect(at, then, true),
@@ -2973,7 +2989,7 @@ impl Rooms {
                 }
                 Expect::Either(allowed)
             }
-            Excuse::None | Excuse::Unadmitted => self.expect(at, then, self.taken(then)),
+            Excuse::None | Excuse::Unadmitted => self.expect(at, then, self.taken(then, saved)),
             Excuse::Ran(expect) => expect,
         }
     }
@@ -3108,7 +3124,8 @@ impl Rooms {
             self.torn = Torn::Idle;
             Expect::Either(vec![(allowed, "docs/spec/storage/end.md, Sync")])
         } else {
-            self.excused(at, excuse, &then)
+            let saved = self.snapshots()?;
+            self.excused(at, excuse, &then, &saved)
         };
         if unsynced {
             expect = expect.ended();
@@ -3250,8 +3267,9 @@ impl Rooms {
     }
 
     /// Whether the world took a settling call's target away after the call was made: a call that
-    /// waited sees a removal made after it, which its handler's error answers as Convex's does.
-    fn taken(&self, then: &Then) -> bool {
+    /// waited sees a removal made after it, which its handler's error answers as Convex's does, as
+    /// one made after a revert that drops its block does ([`Self::reverted`]).
+    fn taken(&self, then: &Then, saved: &[serde_json::Value]) -> bool {
         match *then {
             Then::Typed { block, .. }
             | Then::Marked { block, .. }
@@ -3260,13 +3278,39 @@ impl Rooms {
             | Then::Block {
                 from: Some((block, _)),
                 ..
-            } => self.away(block),
+            } => {
+                self.away(block)
+                    || (self.blocks.get(block))
+                        .is_some_and(|made| self.reverted((block, made), saved))
+            }
             Then::Block { page, .. }
             | Then::Title { page, .. }
             | Then::Trash { page }
             | Then::Attached { page, .. } => self.trashed(page),
             _ => false,
         }
+    }
+
+    /// The blocks the deployment's savepoints keep, none read while no page was reverted.
+    fn snapshots(&mut self) -> Result<Vec<serde_json::Value>, String> {
+        if self.reverts.is_empty() {
+            return Ok(Vec::new());
+        }
+        self.world.socket.rows("savedBlocks")
+    }
+
+    /// Whether a revert of block `made`'s page, not known to have landed before the block was made,
+    /// names a savepoint that did not keep it, of the deployment's `saved` blocks: it deletes the
+    /// block, whenever the block's making landed before it (docs/spec/mutations/revisions.yaml, Restore).
+    fn reverted(&self, (block, made): (usize, &Block), saved: &[serde_json::Value]) -> bool {
+        self.reverts.iter().any(|revert| {
+            revert.page == made.page
+                && revert.landed.is_none_or(|made_before| block < made_before)
+                && !saved.iter().any(|row| {
+                    row["revId"].as_str() == Some(revert.rev.as_str())
+                        && row["key"].as_str() == Some(made.key.as_str())
+                })
+        })
     }
 
     /// What the rules make of device `at`'s call settling now, its target taken away since it was
@@ -6335,6 +6379,7 @@ impl Rooms {
                 // verdict, whatever the signout ends (docs/spec/runtime/kernel.yaml, Gated,
                 // Released).
                 let held = self.world.peer(at)?.driven.core.held_answers();
+                let saved = self.snapshots()?;
                 let mut ran: BTreeMap<u32, Expect> = self
                     .pending
                     .iter()
@@ -6342,7 +6387,7 @@ impl Rooms {
                     .map(|pending| {
                         (
                             pending.call,
-                            self.excused(at, pending.excuse.clone(), &pending.then),
+                            self.excused(at, pending.excuse.clone(), &pending.then, &saved),
                         )
                     })
                     .collect();
@@ -6695,7 +6740,12 @@ impl Rooms {
                     return Ok(());
                 };
                 let rev = rev.clone();
-                self.reverts.push((page, rev.clone()));
+                self.reverts.push(Revert {
+                    by: at,
+                    page,
+                    rev: rev.clone(),
+                    landed: None,
+                });
                 self.call(
                     at,
                     "rev:restore",
@@ -9242,18 +9292,7 @@ impl Rooms {
                 format!("writer {writer}'s receipts went by two collection passes at once"),
             ));
         }
-        // docs/spec/mutations/revisions.yaml, Restore: a revert deletes each block its savepoint
-        // did not keep, whenever the block's making landed before it.
-        let saved = self.world.socket.rows("savedBlocks")?;
-        let unsaved = |made: &Block| {
-            self.reverts.iter().any(|(page, rev)| {
-                *page == made.page
-                    && !saved.iter().any(|row| {
-                        row["revId"].as_str() == Some(rev.as_str())
-                            && row["key"].as_str() == Some(made.key.as_str())
-                    })
-            })
-        };
+        let saved = self.snapshots()?;
         let missing: Vec<usize> = self
             .blocks
             .iter()
@@ -9276,10 +9315,19 @@ impl Rooms {
                     && !parted
                     && !self.removed(*block)
                     && !self.trashed(made.page)
-                    && !unsaved(made)
+                    && !self.reverted((*block, made), &saved)
             })
             .map(|(block, _)| block)
             .collect();
+        let reached: Vec<bool> = (0..DEVICES)
+            .map(|at| self.own(at) && !self.ousted(at))
+            .collect();
+        let made = self.blocks.len();
+        for revert in &mut self.reverts {
+            if reached.get(revert.by) == Some(&true) {
+                revert.landed.get_or_insert(made);
+            }
+        }
         let records: BTreeMap<(String, String, String), Option<String>> = if missing.is_empty() {
             BTreeMap::new()
         } else {
