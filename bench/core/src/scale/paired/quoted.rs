@@ -1,0 +1,309 @@
+//! `quoted <pack> <socket> [dir]`: `vaults:quoted`, whose handler throws an error quoting its
+//! sealed pay, called on Bob's device over the bench application's deployment in process as
+//! `paired.rs` plays it. It throws a `ConvexError` or a plain `Error`, and Bob's caller hears it
+//! or his device relaunches while the call waits, so none is left (docs/spec/mutations/
+//! revisions.yaml, Called). Each place the pay's text could reach is counted apart: the frames to
+//! the deployment, the frames to Alice's device, the traces and spans of the core, the store's files as they lie
+//! and the call's `rejected` revision. A caller left hears the error as the handler threw it.
+
+use std::path::{Path, PathBuf};
+use std::process::ExitCode;
+
+use binding::{CallKind, CallRequest, CoreAnswer, CoreInput, Stand};
+use value::Value;
+
+use super::parked::{Tab, booted, gated, pay, pushes, text};
+use super::{World, base64, object, request};
+
+const ANY: &str = "vaults:quoted";
+/// The sealed pay's owner, which the handler's error quotes.
+const SAID: &str = "sealed-words-the-error-quotes";
+
+/// Where one run's device put the pay's text.
+#[derive(Default)]
+struct Quoted {
+    deployment: usize,
+    peers: u64,
+    traces: usize,
+    files: usize,
+    revisions: usize,
+    /// The call's `rejected` revisions, quoting or not.
+    kept: usize,
+    /// The call's pushes: one where the handler caught its error and so committed.
+    pushed: usize,
+    /// Those revisions as they read.
+    shown: Vec<String>,
+    /// The error its caller heard, its message and its data.
+    heard: Option<String>,
+}
+
+fn holds(value: &Value) -> bool {
+    match value {
+        Value::String(text) => text.contains(SAID),
+        Value::Bytes(bytes) => within(bytes),
+        Value::Array(items) => items.iter().any(holds),
+        Value::Object(object) => object.iter().any(|(_, value)| holds(value)),
+        _ => false,
+    }
+}
+
+fn within(bytes: &[u8]) -> bool {
+    bytes
+        .windows(SAID.len())
+        .any(|window| window == SAID.as_bytes())
+}
+
+/// Whether `frame` holds the text as itself or inside base64 at any of its three alignments.
+fn sent(frame: &str) -> bool {
+    frame.contains(SAID)
+        || (0..3).any(|skip| {
+            let inner = SAID.as_bytes().get(skip..).unwrap_or_default();
+            let whole = inner.len() / 3 * 3;
+            frame.contains(&base64(inner.get(..whole).unwrap_or_default()))
+        })
+}
+
+/// The files under `dir` whose bytes hold the text.
+fn files(dir: &Path) -> Result<usize, String> {
+    let mut found = 0;
+    for entry in std::fs::read_dir(dir).map_err(|error| error.to_string())? {
+        let path = entry.map_err(|error| error.to_string())?.path();
+        found += if path.is_dir() {
+            files(&path)?
+        } else {
+            usize::from(within(
+                &std::fs::read(&path).map_err(|error| error.to_string())?,
+            ))
+        };
+    }
+    Ok(found)
+}
+
+/// Bob's call of [`ANY`] waiting behind his `vaults:repay` with `ahead`, which waits on his keys:
+/// his network dropping and returning asks them again and the deployment answers late
+/// (docs/spec/runtime/kernel.yaml, Loaded).
+fn waiting(world: &mut World, ahead: &Value, args: &Value) -> Result<u32, String> {
+    let peer = world.peers.get_mut(1).ok_or("no bob")?;
+    peer.driven.drive(vec![
+        CoreInput::Network { online: false },
+        CoreInput::Network { online: true },
+    ])?;
+    world.late = Some((1, "query", Vec::new()));
+    while world.serve(1)? {}
+    world.late = None;
+    let peer = world.peers.get_mut(1).ok_or("no bob")?;
+    let stand = Stand::Provider {
+        provider: peer.provider,
+    };
+    let mut call = 0;
+    for (name, args) in [("vaults:repay", ahead), (ANY, args)] {
+        call = peer.driven.next_call();
+        peer.driven.drive(vec![CoreInput::Call {
+            call,
+            request: CallRequest {
+                stand: stand.clone(),
+                ..request(CallKind::Mutation, name, args)
+            },
+        }])?;
+    }
+    match peer.driven.settled(call) {
+        None => Ok(call),
+        Some(answer) => Err(format!("the call did not wait: {answer:?}")),
+    }
+}
+
+fn measured(
+    pack: &str,
+    program: &str,
+    dir: &Path,
+    (coded, left, caught): (bool, bool, bool),
+) -> Result<Quoted, String> {
+    let mut world = booted(pack, program, dir)?;
+    let ran = (|| -> Result<Quoted, String> {
+        let (vault, secret) = super::laid::vault(&mut world)?;
+        world.settle()?;
+        world.socket.heard = Some(Vec::new());
+        world.texts.insert(SAID, 0);
+        world
+            .peers
+            .get_mut(1)
+            .ok_or("no bob")?
+            .driven
+            .drive(vec![CoreInput::Observe {
+                peers: false,
+                keys: true,
+                spans: true,
+            }])?;
+        let args = object(&[
+            ("vault", vault.clone()),
+            ("run", text("quoted")),
+            ("coded", Value::Boolean(coded)),
+            ("caught", Value::Boolean(caught)),
+            (
+                "pay",
+                object(&[("owner", text(SAID)), ("salary", Value::Float64(1.0))]),
+            ),
+        ]);
+        let call = if left {
+            {
+                let ahead = object(&[
+                    ("secret", secret),
+                    ("vault", vault),
+                    ("run", text("quoted")),
+                    ("pay", pay()),
+                ]);
+                waiting(&mut world, &ahead, &args)?
+            }
+        } else {
+            let call = gated(&mut world, (1, Tab::Host), ANY, &args)?;
+            super::laid::read(&mut world)?;
+            call
+        };
+        let mut heard = None;
+        if left {
+            world.restart_between(1, true, &|_| Ok(()))?;
+        }
+        world.settle()?;
+        if !left {
+            let peer = world.peers.get_mut(1).ok_or("no bob")?;
+            if let Some(CoreAnswer::Threw { failure } | CoreAnswer::Failed { failure }) =
+                peer.driven.settled(call)
+            {
+                heard = Some(format!("{} {:?}", failure.message, failure.data));
+            }
+        }
+        let called = world.call(1, CallKind::Query, "vaults:called", &object(&[]))?;
+        let revisions = called
+            .get("page")
+            .and_then(Value::as_array)
+            .ok_or("vaults:called answered no page")?;
+        let (kept, quoting) = (
+            revisions.len(),
+            revisions.iter().filter(|revision| holds(revision)).count(),
+        );
+        let lying = std::cell::Cell::new(0);
+        world.restart_between(1, true, &|path| {
+            lying.set(files(path.parent().ok_or("a store in no directory")?)?);
+            Ok(())
+        })?;
+        let deployment = world
+            .socket
+            .heard
+            .iter()
+            .flatten()
+            .filter(|frame| sent(frame))
+            .count();
+        let pushed = pushes(&mut world)
+            .0
+            .iter()
+            .filter(|function| *function == ANY)
+            .count();
+        let bob = world.peers.get(1).ok_or("no bob")?;
+        Ok(Quoted {
+            deployment,
+            peers: world.texts.get(SAID).copied().unwrap_or_default(),
+            pushed,
+            traces: bob
+                .traces
+                .iter()
+                .filter(|trace| trace.contains(SAID))
+                .count(),
+            files: lying.get(),
+            revisions: quoting,
+            kept,
+            shown: revisions
+                .iter()
+                .map(|revision| format!("{revision:?}"))
+                .collect(),
+            heard,
+        })
+    })();
+    world.socket.close();
+    ran
+}
+
+pub(in super::super) fn run(args: &[String]) -> ExitCode {
+    let (Some(pack), Some(program)) = (args.first(), args.get(1)) else {
+        eprintln!("usage: bench-core scale quoted <pack> <socket> [dir]");
+        return ExitCode::FAILURE;
+    };
+    let dir = args.get(2).map_or_else(
+        || std::env::temp_dir().join("device-harness").join("quoted"),
+        PathBuf::from,
+    );
+    let mut passed = true;
+    for (name, coded, left, caught) in [
+        ("ConvexError heard", true, false, false),
+        ("Error heard", false, false, false),
+        ("ConvexError unheard", true, true, false),
+        ("Error unheard", false, true, false),
+        ("ConvexError caught", true, false, true),
+        ("Error caught", false, false, true),
+    ] {
+        let at = dir.join(name.replace(' ', "-"));
+        let measured = measured(pack, program, &at, (coded, left, caught));
+        std::fs::remove_dir_all(&at).ok();
+        let quoted = match measured {
+            Ok(quoted) => quoted,
+            Err(error) => {
+                eprintln!("quoted {name}: {error}");
+                passed = false;
+                continue;
+            }
+        };
+        println!(
+            "quoted {}",
+            serde_json::json!({ "run": name, "kept": quoted.shown, "heard": quoted.heard })
+        );
+        let gates = [
+            (
+                "frames to the deployment quoting a sealed argument",
+                quoted.deployment as u64,
+                0,
+            ),
+            (
+                "frames to a peer quoting a sealed argument",
+                quoted.peers,
+                0,
+            ),
+            (
+                "traces and spans quoting a sealed argument",
+                quoted.traces as u64,
+                0,
+            ),
+            (
+                "store files holding a sealed argument's text",
+                quoted.files as u64,
+                0,
+            ),
+            (
+                "rejected revisions quoting a sealed argument",
+                quoted.revisions as u64,
+                0,
+            ),
+            (
+                "rejected revisions of the call",
+                quoted.kept as u64,
+                u64::from(left),
+            ),
+            (
+                "pushes of the call",
+                quoted.pushed as u64,
+                u64::from(caught),
+            ),
+            (
+                "callers who heard the handler's own error",
+                u64::from(quoted.heard.is_some_and(|heard| heard.contains(SAID))),
+                u64::from(!left && !caught),
+            ),
+        ];
+        for (gate, count, bound) in gates {
+            passed &= bench_trace::exact(name, gate, "count", count, bound);
+        }
+    }
+    if passed {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::FAILURE
+    }
+}

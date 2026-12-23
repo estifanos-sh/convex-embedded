@@ -80,7 +80,7 @@ struct Laid {
 }
 
 /// Bob's sealed vault and its secret.
-fn vault(world: &mut World) -> Result<(Value, Value), String> {
+pub(super) fn vault(world: &mut World) -> Result<(Value, Value), String> {
     let created = world.call(
         1,
         CallKind::Mutation,
@@ -296,7 +296,7 @@ fn answered(world: &mut World, call: u32) -> Option<String> {
 /// Bob's host answers the token reads his core asked with his token, and nothing else of his
 /// turn runs: the call is laid naming his account while its provider still waits for the
 /// deployment's admission, which the relaunch keeps (docs/spec/runtime/kernel.yaml, Gated).
-fn read(world: &mut World) -> Result<(), String> {
+pub(super) fn read(world: &mut World) -> Result<(), String> {
     let peer = world.peers.get_mut(1).ok_or("no bob")?;
     let heard = peer
         .driven

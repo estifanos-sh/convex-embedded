@@ -861,6 +861,30 @@ export const repay = replicated.mutation({
   },
 });
 
+/** Throws, inside `ctx.open`, an error quoting its sealed `pay`: a `ConvexError` where `coded`, or a
+ * plain `Error`; where `caught`, the handler catches it and writes it to a plain row of `run`. */
+export const quoted = replicated.mutation({
+  args: {
+    vault: v.id("vaults"),
+    run: v.string(),
+    coded: v.boolean(),
+    caught: v.boolean(),
+    pay: sealedPay,
+  },
+  handler: async (ctx, { run, coded, caught, pay }) => {
+    try {
+      await ctx.open([pay], ([{ owner }]) => {
+        if (coded) throw new ConvexError({ code: "QUOTED", said: owner });
+        throw new Error(`quoted ${owner}`);
+      });
+    } catch (error) {
+      if (!caught) throw error;
+      await ctx.db.insert("reads", { run, n: 0, body: String(error) });
+    }
+    return null;
+  },
+});
+
 /** `count` secrets of `vault`, each paid the one sealed `pay`: the `moved` row's cost run, whose
  * sealed values all name one sender (docs/spec/sync/keys.yaml, Ordered). */
 export const stock = replicated.mutation({

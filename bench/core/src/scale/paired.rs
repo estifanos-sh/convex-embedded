@@ -45,6 +45,7 @@ pub(super) mod oracle;
 pub(super) mod ordered;
 pub(super) mod outboxed;
 pub(super) mod parked;
+pub(super) mod quoted;
 pub(super) mod reached;
 pub(super) mod recovered;
 pub(super) mod rejoined;
@@ -867,6 +868,11 @@ impl World {
                 }
                 CoreEffect::Trace { span, failure } => {
                     peer.traces.push(format!("{span}: {}", failure.message));
+                }
+                CoreEffect::Span { span } => {
+                    if let binding::SpanPhase::Failed { failure, .. } = &span.phase {
+                        peer.traces.push(format!("{}: {failure:?}", span.name));
+                    }
                 }
                 CoreEffect::Ended { failure } | CoreEffect::Terminal { failure } => {
                     eprintln!("ended {}: {}", peer.user, failure.message);

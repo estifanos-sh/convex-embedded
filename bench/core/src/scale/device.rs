@@ -781,6 +781,7 @@ impl Driven {
                     | CoreEffect::Ended { .. }
                     | CoreEffect::Terminal { .. }
                     | CoreEffect::Keys { .. }
+                    | CoreEffect::Span { .. }
                     | CoreEffect::Trace { .. }) => {
                         *ended |= matches!(effect, CoreEffect::Ended { .. });
                         if let CoreEffect::Auth { op, provider, .. } = effect {
