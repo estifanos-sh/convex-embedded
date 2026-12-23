@@ -419,33 +419,41 @@ fn swapped(pack: &str, program: &str, dir: &Path) -> Replaced {
     })
 }
 
+/// Bob's own provider's call, laid while Alice's tab on his device holds the session, and the
+/// providers of both (docs/spec/runtime/kernel.yaml, Admitted).
+fn tabbed(world: &mut World) -> Result<(u32, u32, u32), String> {
+    let flag = object(&[("run", text(RUN))]);
+    let tab = gated(world, (1, Tab::Signed("alice")), "notes:flag", &flag)?;
+    world.settle()?;
+    let peer = world.peers.get_mut(1).ok_or("no bob")?;
+    let (alice, _) = peer.tab.clone().ok_or("no alice tab")?;
+    let own = peer.provider;
+    let call = peer.driven.next_call();
+    peer.driven.drive(vec![CoreInput::Call {
+        call,
+        request: CallRequest {
+            stand: Stand::Provider { provider: own },
+            ..request(CallKind::Mutation, "notes:flag", &flag)
+        },
+    }])?;
+    world.settle()?;
+    let peer = world.peers.get_mut(1).ok_or("no bob")?;
+    if peer.driven.settled(tab).is_none() {
+        return Err("alice's tab call never answered".to_owned());
+    }
+    if peer.driven.settled(call).is_some() {
+        return Err("bob's call answered while alice's tab held the session".to_owned());
+    }
+    Ok((own, alice, call))
+}
+
 /// docs/spec/runtime/kernel.yaml, Admitted; docs/spec/sync/status.yaml, Paused
 fn awaiting(pack: &str, program: &str, dir: &Path) -> Result<Vec<String>, String> {
     let mut world = booted(pack, program, dir)?;
     let ran = (|| -> Result<Vec<String>, String> {
-        let flag = object(&[("run", text(RUN))]);
-        let tab = gated(&mut world, (1, Tab::Signed("alice")), "notes:flag", &flag)?;
-        world.settle()?;
-        let peer = world.peers.get_mut(1).ok_or("no bob")?;
-        let (alice, _) = peer.tab.clone().ok_or("no alice tab")?;
-        let own = peer.provider;
-        let call = peer.driven.next_call();
-        peer.driven.drive(vec![CoreInput::Call {
-            call,
-            request: CallRequest {
-                stand: Stand::Provider { provider: own },
-                ..request(CallKind::Mutation, "notes:flag", &flag)
-            },
-        }])?;
-        world.settle()?;
+        let (own, alice, call) = tabbed(&mut world)?;
         let mut faults = Vec::new();
         let peer = world.peers.get_mut(1).ok_or("no bob")?;
-        if peer.driven.settled(tab).is_none() {
-            return Err("alice's tab call never answered".to_owned());
-        }
-        if peer.driven.settled(call).is_some() {
-            return Err("bob's call answered while alice's tab held the session".to_owned());
-        }
         if peer.driven.accounts.get(&own) != Some(&true) {
             faults.push(format!(
                 "bob's provider {own} waits while alice's tab holds the session, and its client was not told paused account"
@@ -467,6 +475,29 @@ fn awaiting(pack: &str, program: &str, dir: &Path) -> Result<Vec<String>, String
             ));
         }
         Ok(faults)
+    })();
+    world.socket.close();
+    ran
+}
+
+/// A client's source handed to the core that replaced the one it waited under, as a worker's
+/// reconnect or a runner's relaunch hands it, reads where that core's wait stands: no tab holds
+/// the fresh core's session, so its client no longer reads paused account
+/// (docs/spec/runtime/kernel.yaml, Admitted; docs/spec/sync/status.yaml, Paused).
+fn reinstalled(pack: &str, program: &str, dir: &Path) -> Result<Vec<String>, String> {
+    let mut world = booted(pack, program, dir)?;
+    let ran = (|| -> Result<Vec<String>, String> {
+        let (own, ..) = tabbed(&mut world)?;
+        let peer = world.peers.get_mut(1).ok_or("no bob")?;
+        let waited = peer.driven.accounts.get(&own).copied();
+        world.restart_between(1, true, &|_| Ok(()))?;
+        let peer = world.peers.get_mut(1).ok_or("no bob")?;
+        let reads = peer.driven.accounts.get(&peer.provider).copied().or(waited);
+        Ok(if reads == Some(true) {
+            vec!["bob's client, its source handed to a fresh core no tab holds, still reads paused account".to_owned()]
+        } else {
+            Vec::new()
+        })
     })();
     world.socket.close();
     ran
@@ -844,6 +875,12 @@ pub(in super::super) fn run(args: &[String]) -> ExitCode {
         "a tab waiting on another account says why and runs back in view",
         &|at| awaiting(pack, program, at),
     );
+    let reinstated = row(
+        &dir,
+        "reinstalled",
+        "a client handed to a fresh core reads where its wait stands",
+        &|at| reinstalled(pack, program, at),
+    );
     let shown = |pushed: &Pushed| serde_json::json!({ "order": pushed.order, "ids": pushed.ids, "rejected": pushed.rejected, "answered": pushed.answered, "plain": pushed.plain });
     println!(
         "parked {}",
@@ -874,7 +911,7 @@ pub(in super::super) fn run(args: &[String]) -> ExitCode {
         ),
         _ => false,
     };
-    if passes.into_iter().all(|pass| pass) && accounted && listed && awaited {
+    if passes.into_iter().all(|pass| pass) && accounted && listed && awaited && reinstated {
         ExitCode::SUCCESS
     } else {
         ExitCode::FAILURE
