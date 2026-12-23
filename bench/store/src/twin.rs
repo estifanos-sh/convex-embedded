@@ -2630,6 +2630,79 @@ fn retired() -> bool {
         && texts()
         && ties()
         && cursor()
+        && flushes()
+}
+
+/// docs/spec/fields/held.yaml, Flushed: an edit's flush on a field `n` writers retired from
+/// unnamed, at `n` 100 and 1000, writes what the edit touched, never every retired owner.
+fn flushes() -> bool {
+    let mut read = Vec::new();
+    for n in [100_u64, 1000] {
+        match flushed(n) {
+            Ok(bytes) => {
+                println!(
+                    "retired flushes: n {n}: {bytes} bytes an edit's flush writes over {n} unnamed retired writers"
+                );
+                read.push(bytes);
+            }
+            Err(error) => {
+                println!("retired flushes: RED n {n}: {error}");
+                return false;
+            }
+        }
+    }
+    let [small, large] = read.as_slice() else {
+        return false;
+    };
+    let held = *large <= 2 * small.max(&1);
+    if !held {
+        println!(
+            "retired flushes: RED the bytes an edit's flush writes grew more than 2x as the unnamed retired writers grew from 100 to 1000"
+        );
+    }
+    held
+}
+
+/// The bytes each of 10 single edits' flushes writes, on average, once a field `n` writers
+/// retired from unnamed is flushed.
+fn flushed(n: u64) -> Out<u64> {
+    const EDITS: u64 = 10;
+    let mut field = retired_field(n)?;
+    if field.owners().unnamed_writers().count() as u64 != n {
+        return Err("the retired writers are not all unnamed".to_owned());
+    }
+    field.flush().map_err(held)?;
+    let mut bytes = 0;
+    for _ in 0..EDITS {
+        let Value::String(mut text) = field.read().map_err(held)? else {
+            return Err("the field reads no text".to_owned());
+        };
+        text.push('y');
+        let version = field.sequence();
+        field
+            .write(
+                &Value::String(text),
+                version,
+                (0, Mutation::default()),
+                &mut || Ok(true),
+            )
+            .map_err(held)?;
+        let flush = field.flush().map_err(held)?;
+        bytes += flush.head.len()
+            + flush
+                .docs
+                .iter()
+                .filter_map(|doc| doc.3.as_ref())
+                .map(Vec::len)
+                .sum::<usize>()
+            + flush
+                .records
+                .iter()
+                .filter_map(|record| record.1.as_ref())
+                .map(Vec::len)
+                .sum::<usize>();
+    }
+    Ok(bytes as u64 / EDITS)
 }
 
 /// docs/spec/sync/reclaim.yaml, Owners; docs/spec/principles.yaml, Explicit: a writer retired
