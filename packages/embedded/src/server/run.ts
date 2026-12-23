@@ -49,6 +49,7 @@ import { type MutationRef, RevisionCapture } from "./revision";
 import { Checkpoints } from "./checkpoints";
 import { Frames } from "./frames";
 import { Stored } from "./stored";
+import { Syscalls } from "./syscalls";
 import { Opens } from "./opens";
 import { Settles } from "./settles";
 import { Transport } from "./transport";
@@ -226,10 +227,13 @@ export class Run {
   async handle(handler: MutationHandler, authored: unknown): Promise<unknown> {
     const { bound: args } = await this.capture.lineages.bind({ bound: Value.clone(authored) });
     const clones = new Clones();
+    const syscalls = new Syscalls(this.capture.turn);
     clones.open();
+    syscalls.open();
     try {
       return await this.evaluated(() => handler(this.#context(), args));
     } finally {
+      syscalls.close();
       clones.close();
     }
   }
