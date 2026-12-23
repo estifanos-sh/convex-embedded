@@ -261,6 +261,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
             framed: {
               absent?: true;
               base: number;
+              owed?: true;
               row: { id: string; table: string };
               stored: number;
             };
@@ -732,6 +733,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
             framed: {
               absent?: true;
               base: number;
+              owed?: true;
               row: { id: string; table: string };
               stored: number;
             };
@@ -904,6 +906,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                       framed: {
                         absent?: true;
                         base: number;
+                        owed?: true;
                         row: { id: string; table: string };
                         stored: number;
                       };

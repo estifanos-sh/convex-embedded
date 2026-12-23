@@ -15,6 +15,7 @@ export const framedValidator = () =>
     base: v.number(),
     stored: v.number(),
     absent: v.optional(v.literal(true)),
+    owed: v.optional(v.literal(true)),
   });
 export type Framed = Infer<ReturnType<typeof framedValidator>>;
 
@@ -41,7 +42,10 @@ export class Patched {
     folded: { kind: string; shown?: boolean; value?: Value; version?: Version },
   ): { bytesWritten: number; documentsWritten: number } {
     const { table, id } = framed.row;
-    const row = this.#rows.get(table, id) ?? { bytes: framed.base, written: false };
+    const row = this.#rows.get(table, id) ?? {
+      bytes: framed.base,
+      written: framed.owed === true,
+    };
     this.#rows.set(table, id, row);
     const before = row.written ? row.bytes : undefined;
     const key = Patched.#key(name);

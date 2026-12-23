@@ -859,7 +859,6 @@ export const hosted = mutation({
         ? { kind: "reset" }
         : { kind: "owed", index: reminting.index ?? 0 };
     }
-    const hostedHeld = await hostedFields(ctx, held, owed);
     const snapshot = ctx.meta.getSnapshotTs();
     const stale: Infer<ReturnType<typeof compiledValidator>> =
       writes.length === 0
@@ -921,7 +920,7 @@ export const hosted = mutation({
     }
     return {
       kind: "hosted",
-      held: hostedHeld,
+      held: await hostedFields(ctx, held, owed),
       logged,
       named,
       woken: [...woken],

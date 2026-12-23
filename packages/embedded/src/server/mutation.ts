@@ -30,6 +30,9 @@ import type { MutationCtx } from "./replicated";
 import { Run } from "./run";
 import { Declared } from "./declared";
 import { emptyValue, unnamedValue } from "../sequence/schema";
+import { equalValues } from "../sequence/values";
+import { DocumentSize } from "../lib/size";
+import { assignField, DELETE_FIELD } from "./capture";
 import { Folds } from "./folds";
 import { EMBEDDED, Embedded, type Written as Rendered } from "../schema/embedded";
 import { entryOf, Settles, shows, valueOf } from "./settles";
@@ -241,11 +244,29 @@ export class Mutation {
       const row = await capture.found(table, rowId);
       held.push({ table, rowId, field, ref, value, kind, row });
     }
+    // docs/spec/runtime/limits/transactions.yaml, Ranged
+    const due = new Keyed<GenericDocument>();
+    for (const { table, rowId, field, value, kind } of writes) {
+      if (HeldKind.decode(kind) !== undefined) continue;
+      const row = due.get(table, rowId) ?? (await capture.known(table, rowId));
+      if (row === null || equalValues(fieldValue(row, field) ?? null, value ?? null)) continue;
+      const moved = { ...row };
+      assignField(moved, field, value ?? DELETE_FIELD);
+      due.set(table, rowId, moved);
+    }
+    const owing = new Keyed<number>();
+    for (const { table, id, bytes } of capture.owing) owing.set(table, id, bytes);
+    for (const [table, rowId, row] of due.entries())
+      owing.set(table, rowId, DocumentSize.value(row));
     const names = new Keyed<string[]>();
     for (const { table, rowId, field } of held) names.group(table, rowId, field);
     const framed = new Keyed<ReturnType<typeof Folds.framed>>();
-    for (const [table, rowId, fields] of names.entries())
-      framed.set(table, rowId, Folds.framed((await capture.known(table, rowId)) ?? {}, fields));
+    for (const [table, rowId, fields] of names.entries()) {
+      const row = due.get(table, rowId) ?? (await capture.known(table, rowId)) ?? {};
+      const at = Folds.framed(row, fields);
+      framed.set(table, rowId, at);
+      if (owing.has(table, rowId)) owing.set(table, rowId, at.base);
+    }
     const asked = held.map(({ table, rowId, field, ref, value, kind, row }) => {
       const entry = entryOf(row, field);
       const { base = 0, stored } = framed.get(table, rowId) ?? {};
@@ -264,11 +285,11 @@ export class Mutation {
           base,
           stored: stored?.get(field) ?? 0,
           ...(row?.[field] === undefined ? { absent: true as const } : {}),
+          ...(owing.has(table, rowId) ? { owed: true as const } : {}),
         },
       };
     });
-    // docs/spec/runtime/limits/transactions.yaml, Ranged
-    const owed = Recorder.unwritten(capture.owing.filter(({ table, id }) => !names.has(table, id)));
+    const owed = Recorder.unwritten([...owing.entries()].map(([, , bytes]) => ({ bytes })));
     return { held, asked, owed };
   }
 

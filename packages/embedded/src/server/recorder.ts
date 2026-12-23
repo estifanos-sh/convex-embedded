@@ -755,7 +755,7 @@ export class Recorder extends Capture implements HostedWriter {
     return Recorder.unwritten(this.owing);
   }
 
-  static unwritten(this: void, owed: Iterable<Owed>): Partial<Usage> {
+  static unwritten(this: void, owed: Iterable<Pick<Owed, "bytes">>): Partial<Usage> {
     let documentsWritten = 0;
     let bytesWritten = 0;
     for (const { bytes } of owed) {
