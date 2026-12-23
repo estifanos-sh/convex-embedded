@@ -367,16 +367,8 @@ impl Txn<'_> {
         &self,
         mutation_id: &str,
     ) -> Result<Option<crate::types::Forwarded>, StorageError> {
-        let identity = self.identity_key.read();
-        let kind = OriginKind::PushForwarded as i64;
-        let Some(record) = self.driver.keys(&mut |keys| {
-            keys.origin_read(keys.generation, &identity, kind, mutation_id.as_bytes())
-        })?
-        else {
-            return Ok(None);
-        };
-        match crate::types::Origin::decode(kind, &record.payload)? {
-            crate::types::Origin::PushForwarded(forwarded) => Ok(Some(forwarded)),
+        match self.queued_origin(OriginKind::PushForwarded, mutation_id.as_bytes())? {
+            Some(crate::types::Origin::PushForwarded(forwarded)) => Ok(Some(forwarded)),
             _ => Ok(None),
         }
     }
@@ -431,15 +423,8 @@ impl Txn<'_> {
         identity: &str,
         mutation_id: &str,
     ) -> Result<Option<crate::store::views::outbox::Witness>, StorageError> {
-        let kind = OriginKind::PushLaid as i64;
-        let Some(record) = self.driver.keys(&mut |keys| {
-            keys.origin_read(keys.generation, identity, kind, mutation_id.as_bytes())
-        })?
-        else {
-            return Ok(None);
-        };
-        match crate::types::Origin::decode(kind, &record.payload)? {
-            crate::types::Origin::PushLaid(witness) => Ok(Some(witness)),
+        match self.identity_origin(identity, OriginKind::PushLaid, mutation_id.as_bytes())? {
+            Some(crate::types::Origin::PushLaid(witness)) => Ok(Some(witness)),
             _ => Ok(None),
         }
     }
@@ -751,11 +736,17 @@ impl Txn<'_> {
         kind: OriginKind,
         record_key: &[u8],
     ) -> Result<Option<crate::types::Origin>, StorageError> {
-        let identity = self.identity_key.read();
+        self.identity_origin(&self.identity_key.read(), kind, record_key)
+    }
+
+    fn identity_origin(
+        &self,
+        identity: &str,
+        kind: OriginKind,
+        record_key: &[u8],
+    ) -> Result<Option<crate::types::Origin>, StorageError> {
         self.driver
-            .keys(&mut |keys| {
-                keys.origin_read(keys.generation, &identity, kind as i64, record_key)
-            })?
+            .keys(&mut |keys| keys.origin_read(keys.generation, identity, kind as i64, record_key))?
             .map(|record| crate::types::Origin::decode(record.kind, &record.payload))
             .transpose()
     }

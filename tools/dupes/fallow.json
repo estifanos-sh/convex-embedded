@@ -151,7 +151,7 @@
     "packages/embedded/src/sequence/room/header.ts:103-107|packages/embedded/src/sequence/room/reference.ts:33-37",
     "demos/notes/convex/pages.ts:417-429|demos/notes/convex/pages.ts:567-576",
     "packages/embedded/src/component/protocol.ts:20-31|packages/embedded/src/component/protocol.ts:34-45",
-    "packages/embedded/src/component/chunked/reads.ts:100-105|packages/embedded/src/component/chunked/reads.ts:174-180",
+    "packages/embedded/src/component/chunked/reads.ts:102-107|packages/embedded/src/component/chunked/reads.ts:181-187",
     "packages/embedded/src/server/serialized.ts:45-51|packages/embedded/src/server/serialized.ts:55-61",
     "packages/embedded/src/lib/writer.ts:308-313|packages/embedded/src/lib/writer.ts:443-448",
     "packages/embedded/src/component/sequenced/log.ts:300-304|packages/embedded/src/component/sequenced/log.ts:322-326",
