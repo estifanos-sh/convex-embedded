@@ -51,6 +51,10 @@ pub static SEEKS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::n
 #[cfg(feature = "counters")]
 pub static LENDERS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
+/// docs/spec/sync/pages.yaml, Known, Lent
+#[cfg(feature = "counters")]
+pub static LOANED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
 /// docs/spec/sync/peers.yaml, Waited
 #[cfg(feature = "counters")]
 pub static HOLDERS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);

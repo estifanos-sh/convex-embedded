@@ -5209,6 +5209,13 @@ impl RowsLane {
             .get(page_id)
             .map_or(opened, |held| &**held)
             .lacks(names, page);
+        #[cfg(feature = "counters")]
+        if opened.loan.is_some() {
+            let whole = page.members.iter().filter(|member| {
+                member.sent == pull::Sent::Whole && opened.prints.holds(member.print)
+            });
+            crate::LOANED.fetch_add(whole.count() as u64, std::sync::atomic::Ordering::Relaxed);
+        }
         if lacks {
             Err(RemoteError::protocol(
                 "a page answered a row as its member alone that the page does not hold",

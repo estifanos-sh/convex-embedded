@@ -12,7 +12,10 @@
 //! so each fill lands in the first held page. Gated (Principle 8): once the hook settles after each
 //! fill, every page it holds answered, none splitting, together they list the list's first 64
 //! rows and every filled one, in order and once each, and none lists more than twice its 64, so a
-//! page's reads stay the page's and never the list's. The bench lists are held so again offline,
+//! page's reads stay the page's and never the list's, and no half is answered whole a row under a
+//! print it borrowed from its page, a merged row's included (docs/spec/sync/pages.yaml, Known,
+//! Lent).
+//! The bench lists are held so again offline,
 //! after their device writes a row of them, and once the device is back. The notes list is held
 //! once more with a fill every [`EVERY`] turns of the device and the deployment whether or not the
 //! halves the hook opened answered, as the web demo's fill writes every 0.64 s, gated on each split
@@ -306,6 +309,9 @@ struct Grown {
     widest: usize,
     faults: Vec<String>,
     splits: u64,
+    /// The rows a half that borrowed its held page's prints was answered whole under a print it
+    /// borrowed (docs/spec/sync/pages.yaml, Known, Lent).
+    resent: u64,
 }
 
 /// The ids of the first `rows` pages of space `space` outside the trash, in `pages:list`'s order:
@@ -446,6 +452,7 @@ fn grown(
     };
     world.peers.first_mut().ok_or("no device")?.driven.published = Some(Vec::new());
     let provider = world.peers.first().ok_or("no device")?.provider;
+    let loaned = remote::LOANED.load(std::sync::atomic::Ordering::Relaxed);
     let mut list = List {
         next: 1000,
         ..List::default()
@@ -469,6 +476,7 @@ fn grown(
         widest: 0,
         faults: Vec::new(),
         splits: 0,
+        resent: 0,
     };
     let mut resting = vec![false; world.peers.len()];
     for fill in 0..FILLS {
@@ -520,6 +528,7 @@ fn grown(
     grown.read = world.socket.kinds()?["open"]["read"].as_u64().unwrap_or(0);
     grown.held = list.pages.len();
     grown.splits = list.splits;
+    grown.resent = remote::LOANED.load(std::sync::atomic::Ordering::Relaxed) - loaned;
     world.socket.close();
     Ok(grown)
 }
@@ -2389,8 +2398,15 @@ fn report(
     };
     println!(
         "{name} {}",
-        serde_json::json!({ "fills": FILLS, "documents read": grown.read, "pages held": grown.held, "widest page": grown.widest, "faults": grown.faults.len(), "splits": grown.splits })
+        serde_json::json!({ "fills": FILLS, "documents read": grown.read, "pages held": grown.held, "widest page": grown.widest, "faults": grown.faults.len(), "splits": grown.splits, "resent": grown.resent })
     );
+    if grown.resent > 0 {
+        eprintln!(
+            "RED {name}: the halves were answered {} rows whole under a print they borrowed",
+            grown.resent
+        );
+        return false;
+    }
     if grown.faults.is_empty() && grown.widest <= 2 * PAGE as usize {
         println!("{name}: held");
         return true;
