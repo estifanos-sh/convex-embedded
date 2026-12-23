@@ -120,6 +120,12 @@ impl Core {
         self.answer_waiters(now, waiters);
         let mut served = served.into_iter();
         while let Some(mut ready) = served.next() {
+            // docs/spec/fields/sealed.yaml, Quoted
+            if let Some(handlers) = &self.handlers
+                && handlers.seals(&ready.request.name, &ready.request.args)
+            {
+                self.outbox.seal(ready.call);
+            }
             // docs/spec/runtime/kernel.yaml, Loaded; docs/spec/storage/durability.md, Marker
             if ready.request.kind == CallKind::Mutation
                 && (self.calls.loading() || self.slot.unanswered(&self.store))

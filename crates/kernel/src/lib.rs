@@ -666,7 +666,7 @@ impl Core {
     pub(crate) fn answer(&mut self, asker: journal::Asker, answer: CoreAnswer) {
         match asker {
             journal::Asker::Host(call) => self.settle(calls::CallId::Made(call), answer),
-            journal::Asker::Replayed => self.outbox.reopened(answer),
+            journal::Asker::Replayed => self.outbox.reopened(outbox::failure(&answer).cloned()),
         }
     }
 

@@ -166,7 +166,8 @@ Emitted:
   rule: >-
     The core alone produces the spans of what it does, each a `span` effect when it opens and again
     when it ends: its id, its parent's, its name, its start, end and each event's time as the wall
-    reading of the core call it happened in, its attributes, its events, and its failure. It
+    reading of the core call it happened in, its attributes, its events, and its failure
+    (fields/sealed.yaml, Quoted). It
     produces `client.query`, `client.mutation` and `client.action` from a call's taking to its
     answer, a replicated mutation's held open from its local commit (event `applied`), through its
     answer to its caller (event `settled`), to the deployment's settlement, which closes it with its outcome and the revisions it kept

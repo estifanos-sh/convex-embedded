@@ -3,9 +3,8 @@
 use std::collections::BTreeMap;
 
 use binding::{
-    CallKind, CallRequest, CoreAnswer, CoreEffect, CoreInput, Failure, ReplicationPhase,
-    Settlement, Span, SpanAttribute, SpanEvent, SpanPhase, SpanValue, Status, Tick, TickEvent,
-    WatchChange, Writer,
+    CallKind, CallRequest, CoreEffect, CoreInput, Failure, ReplicationPhase, Settlement, Span,
+    SpanAttribute, SpanEvent, SpanPhase, SpanValue, Status, Tick, TickEvent, WatchChange, Writer,
 };
 use value::Time;
 
@@ -161,13 +160,6 @@ fn flag(key: &str, value: bool) -> SpanAttribute {
     }
 }
 
-fn failure(answer: &CoreAnswer) -> Option<Failure> {
-    match answer {
-        CoreAnswer::Threw { failure } | CoreAnswer::Failed { failure } => Some(failure.clone()),
-        _ => None,
-    }
-}
-
 impl Trace<'_> {
     fn emit(&mut self, span: Span) {
         super::outbox::sized(&CoreEffect::Span { span }, self.out);
@@ -285,9 +277,9 @@ impl Trace<'_> {
     }
 
     /// docs/spec/runtime/kernel.yaml, Traced
-    pub(crate) fn settled(&mut self, call: CallId, answer: &CoreAnswer) {
+    pub(crate) fn settled(&mut self, call: CallId, failure: Option<Failure>) {
         match self.traced.calls.remove(&call) {
-            Some(Called::Open(open)) => self.close(open, Vec::new(), failure(answer)),
+            Some(Called::Open(open)) => self.close(open, Vec::new(), failure),
             Some(Called::Applied(mutation)) => {
                 let settled = self.event("settled", Vec::new());
                 if let Some(open) = self.traced.mutations.get_mut(&mutation) {

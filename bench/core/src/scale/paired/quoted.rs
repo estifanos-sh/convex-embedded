@@ -4,7 +4,8 @@
 //! or his device relaunches while the call waits, so none is left (docs/spec/mutations/
 //! revisions.yaml, Called). Each place the pay's text could reach is counted apart: the frames to
 //! the deployment, the frames to Alice's device, the traces and spans of the core, the store's files as they lie
-//! and the call's `rejected` revision. A caller left hears the error as the handler threw it.
+//! and the call's `rejected` revision, which with the core's trace carries the failure's code alone
+//! (docs/spec/fields/sealed.yaml, Quoted). A caller left hears the error as the handler threw it.
 
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -16,6 +17,8 @@ use super::parked::{Tab, booted, gated, pay, pushes, text};
 use super::{World, base64, object, request};
 
 const ANY: &str = "vaults:quoted";
+/// The code of the handler's own error.
+const CODE: &str = "EMBEDDED_REJECTED";
 /// The sealed pay's owner, which the handler's error quotes.
 const SAID: &str = "sealed-words-the-error-quotes";
 
@@ -25,10 +28,14 @@ struct Quoted {
     deployment: usize,
     peers: u64,
     traces: usize,
+    /// The core's traces and spans that carry the failure's code and nothing else of it.
+    coded: usize,
     files: usize,
     revisions: usize,
     /// The call's `rejected` revisions, quoting or not.
     kept: usize,
+    /// Those whose failure is its code alone.
+    bare: usize,
     /// The call's pushes: one where the handler caught its error and so committed.
     pushed: usize,
     /// Those revisions as they read.
@@ -112,6 +119,56 @@ fn waiting(world: &mut World, ahead: &Value, args: &Value) -> Result<u32, String
     }
 }
 
+/// The places `world`'s records of the call put the text, once it settled.
+fn recorded(world: &mut World, heard: Option<String>) -> Result<Quoted, String> {
+    let called = world.call(1, CallKind::Query, "vaults:called", &object(&[]))?;
+    let revisions = called
+        .get("page")
+        .and_then(Value::as_array)
+        .ok_or("vaults:called answered no page")?;
+    let lying = std::cell::Cell::new(0);
+    world.restart_between(1, true, &|path| {
+        lying.set(files(path.parent().ok_or("a store in no directory")?)?);
+        Ok(())
+    })?;
+    let deployment = world
+        .socket
+        .heard
+        .iter()
+        .flatten()
+        .filter(|frame| sent(frame))
+        .count();
+    let pushed = pushes(world)
+        .0
+        .iter()
+        .filter(|function| *function == ANY)
+        .count();
+    let bare = object(&[("message", text(CODE))]);
+    let traces = &world.peers.get(1).ok_or("no bob")?.traces;
+    Ok(Quoted {
+        deployment,
+        peers: world.texts.get(SAID).copied().unwrap_or_default(),
+        pushed,
+        traces: traces.iter().filter(|trace| trace.contains(SAID)).count(),
+        coded: traces.iter().filter(|trace| trace.contains(CODE)).count(),
+        files: lying.get(),
+        revisions: revisions.iter().filter(|revision| holds(revision)).count(),
+        kept: revisions.len(),
+        bare: revisions
+            .iter()
+            .filter(|revision| {
+                revision.get("code") == Some(&text(CODE))
+                    && revision.get("data").and_then(|data| data.get("failure")) == Some(&bare)
+            })
+            .count(),
+        shown: revisions
+            .iter()
+            .map(|revision| format!("{revision:?}"))
+            .collect(),
+        heard,
+    })
+}
+
 fn measured(
     pack: &str,
     program: &str,
@@ -172,51 +229,7 @@ fn measured(
                 heard = Some(format!("{} {:?}", failure.message, failure.data));
             }
         }
-        let called = world.call(1, CallKind::Query, "vaults:called", &object(&[]))?;
-        let revisions = called
-            .get("page")
-            .and_then(Value::as_array)
-            .ok_or("vaults:called answered no page")?;
-        let (kept, quoting) = (
-            revisions.len(),
-            revisions.iter().filter(|revision| holds(revision)).count(),
-        );
-        let lying = std::cell::Cell::new(0);
-        world.restart_between(1, true, &|path| {
-            lying.set(files(path.parent().ok_or("a store in no directory")?)?);
-            Ok(())
-        })?;
-        let deployment = world
-            .socket
-            .heard
-            .iter()
-            .flatten()
-            .filter(|frame| sent(frame))
-            .count();
-        let pushed = pushes(&mut world)
-            .0
-            .iter()
-            .filter(|function| *function == ANY)
-            .count();
-        let bob = world.peers.get(1).ok_or("no bob")?;
-        Ok(Quoted {
-            deployment,
-            peers: world.texts.get(SAID).copied().unwrap_or_default(),
-            pushed,
-            traces: bob
-                .traces
-                .iter()
-                .filter(|trace| trace.contains(SAID))
-                .count(),
-            files: lying.get(),
-            revisions: quoting,
-            kept,
-            shown: revisions
-                .iter()
-                .map(|revision| format!("{revision:?}"))
-                .collect(),
-            heard,
-        })
+        recorded(&mut world, heard)
     })();
     world.socket.close();
     ran
@@ -280,6 +293,16 @@ pub(in super::super) fn run(args: &[String]) -> ExitCode {
                 "rejected revisions quoting a sealed argument",
                 quoted.revisions as u64,
                 0,
+            ),
+            (
+                "traces and spans carrying the failure's code",
+                quoted.coded as u64,
+                u64::from(!caught),
+            ),
+            (
+                "rejected revisions keeping the failure's code alone",
+                quoted.bare as u64,
+                u64::from(left),
             ),
             (
                 "rejected revisions of the call",

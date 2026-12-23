@@ -1,8 +1,8 @@
 //! docs/spec/runtime/kernel.yaml, Released; docs/spec/queries/watches.yaml, Landed
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
-use binding::{CallRequest, CoreAnswer, CoreEffect, HostFailure, Stand, Writer};
+use binding::{CallRequest, CoreAnswer, CoreEffect, Failure, HostFailure, Stand, Writer};
 use storage::EmbeddedStore;
 use value::Value;
 
@@ -157,6 +157,13 @@ enum Hold {
     },
 }
 
+pub(crate) const fn failure(answer: &CoreAnswer) -> Option<&Failure> {
+    match answer {
+        CoreAnswer::Threw { failure } | CoreAnswer::Failed { failure } => Some(failure),
+        _ => None,
+    }
+}
+
 impl Default for Hold {
     fn default() -> Self {
         Self::Free(Box::default())
@@ -195,6 +202,8 @@ pub struct Outbox {
     /// docs/spec/runtime/kernel.yaml, Released; docs/spec/mutations/online.yaml, Offline
     tracked: BTreeMap<CallId, Tracked>,
     ended: Vec<Ended>,
+    /// docs/spec/fields/sealed.yaml, Quoted
+    sealed: BTreeSet<CallId>,
     /// docs/spec/queries/watches.yaml, Taken; docs/spec/runtime/calls.yaml, Took
     settled: Vec<CallId>,
     /// docs/spec/queries/watches.yaml, Taken; docs/spec/runtime/kernel.yaml, Released
@@ -417,7 +426,7 @@ impl Outbox {
     /// docs/spec/runtime/kernel.yaml, Released, Stored
     pub(crate) fn stored(&mut self, call: u32, answer: CoreAnswer) {
         if let Some(mut trace) = self.traced() {
-            trace.settled(CallId::Made(call), &answer);
+            trace.settled(CallId::Made(call), failure(&answer).cloned());
         }
         self.settled.push(CallId::Made(call));
         sized(&CoreEffect::Settle { call, answer }, &mut self.released);
@@ -465,12 +474,14 @@ impl Outbox {
                 }
             }
         }
+        let recorded = self.recorded(call, &answer);
+        self.sealed.remove(&call);
         if let Some(mut trace) = self.traced() {
-            trace.settled(call, &answer);
+            trace.settled(call, recorded.clone());
         }
         // docs/spec/mutations/online.yaml, Offline
         if reopened {
-            return self.reopened(answer);
+            return self.reopened(recorded);
         }
         self.reply(call, answer);
     }
@@ -484,8 +495,8 @@ impl Outbox {
     }
 
     /// docs/spec/storage/outbox.md, Reconcile
-    pub(crate) fn reopened(&mut self, answer: CoreAnswer) {
-        if let CoreAnswer::Failed { failure } | CoreAnswer::Threw { failure } = answer {
+    pub(crate) fn reopened(&mut self, failure: Option<Failure>) {
+        if let Some(failure) = failure {
             CoreEffect::Trace {
                 span: "store.reopen".to_owned(),
                 failure,
@@ -916,6 +927,22 @@ impl Outbox {
                 *caller = Caller::Gone(client);
             }
         }
+    }
+
+    /// docs/spec/fields/sealed.yaml, Quoted
+    pub(crate) fn seal(&mut self, call: CallId) {
+        self.sealed.insert(call);
+    }
+
+    /// docs/spec/fields/sealed.yaml, Quoted
+    pub(crate) fn recorded(&self, call: CallId, answer: &CoreAnswer) -> Option<Failure> {
+        let failure = failure(answer)?;
+        Some(if self.sealed.contains(&call) {
+            let code = failure.code.as_deref().unwrap_or("EMBEDDED_REJECTED");
+            Failure::coded(code, code)
+        } else {
+            failure.clone()
+        })
     }
 
     /// docs/spec/mutations/revisions.yaml, Called

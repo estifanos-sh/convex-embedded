@@ -487,6 +487,15 @@ Opened:
     `compute`'s own value, as the deployment's does, never through the value codec.
   from: [Blind, Unkeyed, principles.Convex, principles.Deterministic]
 
+Quoted:
+  rule: >-
+    A failure of a call with a sealed argument may quote its plaintext, so every record of the call
+    outside its caller, its trace, span and devtools entry and its `rejected` revision
+    (mutations/revisions.yaml, Called), carries the failure's code alone, in the place of its
+    message too: `EMBEDDED_REJECTED` for the handler's own error, never its message, name or data;
+    its caller hears it as thrown.
+  from: [Opened, Laid, principles.Authorization, principles.Typed]
+
 Image:
   rule: >-
     The device seals each sealed value its run wrote from `ctx.open` (Opened) at the run's commit,

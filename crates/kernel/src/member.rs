@@ -140,14 +140,12 @@ impl Core {
                     reopened,
                 } => {
                     // docs/spec/mutations/revisions.yaml, Called
-                    let refused = match &answer {
-                        CoreAnswer::Threw { failure } | CoreAnswer::Failed { failure }
-                            if self.outbox.unheard(call, reopened) =>
-                        {
-                            Some(refusal(failure))
-                        }
-                        _ => None,
-                    };
+                    let recorded = self
+                        .outbox
+                        .unheard(call, reopened)
+                        .then(|| self.outbox.recorded(call, &answer))
+                        .flatten();
+                    let refused = recorded.as_ref().map(refusal);
                     let open = self.phase == Phase::Open;
                     let signed_out = self.identity.signed_out().to_owned();
                     let kept = if open {
