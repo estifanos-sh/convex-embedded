@@ -59,7 +59,7 @@ impl Engine {
     pub fn commit(&self, batch: Batch, durable: bool) -> Result<(), Error> {
         let appended = self.append(&batch, durable);
         self.restage(batch.ops);
-        let Some(budget) = appended? else {
+        let Some(pay) = appended? else {
             return Ok(());
         };
         #[cfg(feature = "counters")]
@@ -68,7 +68,18 @@ impl Engine {
         let mut work = self.work.lock().unwrap_or_else(PoisonError::into_inner);
         #[cfg(feature = "counters")]
         let backpressure = crate::counted::Phase::enter("lsm backpressure");
-        let paid = self.run(&mut work, budget);
+        let paid = match pay {
+            Pay::Share(budget) => self.run(&mut work, budget),
+            // docs/spec/storage/lsm.yaml, Backlog
+            Pay::Whole(budget) => self.standing().and_then(|frozen| {
+                let done = self.run(&mut work, budget)?;
+                if frozen.is_some() && self.standing()? == frozen {
+                    Ok(done + self.fold_step(&mut work, usize::MAX)?.0)
+                } else {
+                    Ok(done)
+                }
+            }),
+        };
         #[cfg(feature = "counters")]
         drop(backpressure);
         let Ok(mut state) = self.state() else {
@@ -88,7 +99,7 @@ impl Engine {
     }
 
     /// docs/spec/storage/maintenance.md, Debt
-    pub(super) fn append(&self, batch: &Batch, durable: bool) -> Result<Option<usize>, Error> {
+    pub(super) fn append(&self, batch: &Batch, durable: bool) -> Result<Option<Pay>, Error> {
         let size = frame::size(batch.ops.ops())?;
         let mut state = self.state()?;
         if state.stage != Stage::Open {
@@ -175,13 +186,27 @@ impl Engine {
         } else if let Some(frozen) = frozen {
             // docs/spec/storage/lsm.yaml, Backlog
             let room = (REPLAYED * self.options.backlog).saturating_sub(frozen + backlog);
-            Some(Self::share(self.due(&state), appended, room)).filter(|pay| *pay > 0)
+            let due = self.due(&state);
+            let whole = appended >= room;
+            Some(Self::share(due, appended, room))
+                .filter(|pay| *pay > 0)
+                .map(|pay| usize::try_from(pay).unwrap_or(usize::MAX))
+                .map(if whole { Pay::Whole } else { Pay::Share })
         } else {
             // docs/spec/storage/maintenance.md, Backpressure
-            state.asked.handed().then_some(0)
+            state.asked.handed().then_some(Pay::Share(0))
         };
         self.publish(&mut state);
-        Ok(pay.map(|pay| usize::try_from(pay).unwrap_or(usize::MAX)))
+        Ok(pay)
+    }
+
+    /// docs/spec/storage/lsm.yaml, Backlog
+    fn standing(&self) -> Result<Option<u64>, Error> {
+        Ok(self
+            .state()?
+            .frozen
+            .as_ref()
+            .map(|frozen| frozen.generation))
     }
 
     /// docs/spec/storage/maintenance.md, Debt
@@ -323,4 +348,10 @@ impl Engine {
         }
         stored
     }
+}
+
+/// docs/spec/storage/maintenance.md, Backpressure
+pub(super) enum Pay {
+    Share(usize),
+    Whole(usize),
 }

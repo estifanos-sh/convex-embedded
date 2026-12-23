@@ -1879,10 +1879,12 @@ fn script(commits: u32, scripted: Scripted, fail: usize) -> Result<Script, Error
         tape: Arc::clone(&tape),
     });
     let options = Options {
-        backlog: if scripted == Scripted::Folded {
-            512
-        } else {
-            BACKLOG
+        // docs/spec/storage/lsm.yaml, Backlog: Merged's commits stay under a whole payment, which
+        // would finish the clear they set up before an idle step meets it.
+        backlog: match scripted {
+            Scripted::Folded => 512,
+            Scripted::Merged => 4 * BACKLOG,
+            _ => BACKLOG,
         },
         ..Options::default()
     };
