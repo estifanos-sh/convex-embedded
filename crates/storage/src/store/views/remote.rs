@@ -76,7 +76,7 @@ impl Subscription<'_> {
                 let mut projection = AuthoritativeApplyResult::default();
                 let membered = txn.membership_snapshot_write(
                     subscription,
-                    Some((&Membership::Whole(Vec::new()), &[])),
+                    Some(&Membership::Whole(std::sync::Arc::from([]))),
                     (false, None),
                     (&ResultDisclosure::default(), &Located::default()),
                     &mut projection,
@@ -488,16 +488,12 @@ impl Txn<'_> {
                     return Ok(None);
                 }
                 let identity = self.identity_key.read();
-                let over = match &held.page.members {
-                    Membership::Changed { over, .. } => Some(&**over),
-                    Membership::Whole(_) => None,
-                };
                 self.driver.keys(&mut |keys| {
                     keys.held_page_land(
                         &identity,
                         &held.record,
                         &held.receipt.page_id,
-                        (over, held.page.kept),
+                        held.page.kept,
                     )
                 })?;
                 written.push(result);

@@ -15,7 +15,7 @@ use super::{
     pages::{self, Effect, Event, Names, Seen},
     scope::{Key, Scope},
     session::{Session, read_failure},
-    subscription::{Changed, PendingRemoteWrite, PullLane, RemoteWrite, Settle, WriteQueue},
+    subscription::{PendingRemoteWrite, PullLane, RemoteWrite, Settle, WriteQueue},
 };
 use storage::Namer;
 
@@ -486,12 +486,17 @@ struct Stash {
     kept: bool,
     part: Option<pull::PullResult>,
     /// docs/spec/sync/pages.yaml, Unchanged
-    removed: Option<Changed>,
+    members: storage::Membership,
 }
 
 impl HeldPage {
     /// docs/spec/sync/remote.yaml, Opened
-    fn stored(names: &mut dyn Namer, page: storage::RemoteHeldPage, scope: Key) -> Self {
+    fn stored(
+        names: &mut dyn Namer,
+        page: storage::RemoteHeldPage,
+        prints: &[storage::RemotePrint],
+        scope: Key,
+    ) -> Self {
         Self {
             query: Arc::new(RemoteSubscription {
                 pull_fn: page.function.into_boxed_str(),
@@ -509,7 +514,7 @@ impl HeldPage {
                     last: page.last,
                 })
             }),
-            prints: Prints::stored(names, &page.prints),
+            prints: Prints::stored(names, prints),
             part: page.part.map(String::into_boxed_str),
             owed: page.owed,
             again: None,
@@ -643,7 +648,7 @@ impl HeldPage {
             names,
             page.members
                 .iter()
-                .map(|member| (member.print, &*member.table, &member.id)),
+                .map(|member| (member.print, &*member.table, &member.id, false)),
         );
         std::mem::replace(&mut self.prints, prints).release(names);
         self.owed = false;
@@ -685,7 +690,7 @@ impl HeldPage {
         names: &dyn Namer,
         prints: &Prints,
         page: &mut pull::PullPage,
-    ) -> RemoteResult<Changed> {
+    ) -> RemoteResult<storage::Membership> {
         page.changes.retain(|change| {
             !self.prints.holds(change.fingerprint.print)
                 || self
@@ -693,7 +698,10 @@ impl HeldPage {
                     .as_ref()
                     .is_some_and(|again| again.names(&change.row.table, &change.row.id))
         });
-        Ok((self.prints.spell_held(names)?, prints.spell(names)?))
+        Ok(storage::Membership::Changed {
+            over: self.prints.spell(names)?,
+            members: prints.spell(names)?,
+        })
     }
 
     /// docs/spec/sync/pages.yaml, Fingerprint
@@ -716,6 +724,26 @@ impl HeldPage {
         if page.members.len() == self.prints.len()
             && page.result.as_ref().and_then(|result| result.hash.as_deref()) == self.part.as_deref()
             && page.members.iter().all(|member| self.prints.holds(member.print)))
+    }
+
+    /// docs/spec/sync/pages.yaml, Untaken; docs/spec/queries/watches.yaml, `StoreRefused`
+    fn restore(&mut self, names: &mut dyn Namer) {
+        if !self.stage.waits() {
+            return;
+        }
+        let before = self
+            .stage
+            .before_mut()
+            .map_or_default(|before| std::mem::take(&mut before.prints));
+        std::mem::replace(&mut self.prints, before).release(names);
+    }
+
+    /// docs/spec/queries/watches.yaml, `StoreRefused`
+    fn kept(&self, names: &mut dyn Namer) -> Self {
+        Self {
+            prints: self.prints.stale(names),
+            ..self.asked()
+        }
     }
 
     /// docs/spec/sync/pages.yaml, Rewritten
@@ -1622,7 +1650,7 @@ impl RowsLane {
             let Some(page) = self.pages.get_mut(&page_id) else {
                 continue;
             };
-            if dormant {
+            if dormant && !page.stage.waits() {
                 std::mem::take(&mut page.prints).release(names);
                 self.unprinted.insert(page_id);
             } else {
@@ -1839,19 +1867,16 @@ impl RowsLane {
             return Ok(());
         }
         // docs/spec/storage/durability.md, Cached
-        let mut dormant = Vec::new();
-        for (_, page_id) in self.entry_pages(key) {
-            if self.dormant.contains(page_id) {
-                let prints = if self.unprinted.contains(page_id) {
-                    Some(Self::stored_prints(session, page_id)?)
-                } else {
-                    None
-                };
-                dormant.push((Arc::clone(page_id), prints));
-            }
+        let dormant = self
+            .entry_pages(key)
+            .map(|(_, page_id)| Arc::clone(page_id))
+            .filter(|page_id| self.dormant.contains(page_id))
+            .collect::<Vec<_>>();
+        for page_id in &dormant {
+            self.reload(session, names, page_id)?;
         }
         self.subscribed.insert(key.clone());
-        for (page_id, prints) in dormant {
+        for page_id in dormant {
             let stage = self.pages.get_mut(&page_id).map(|page| {
                 let settled = Staged::settled(page.stage.answer());
                 std::mem::replace(&mut page.stage, settled)
@@ -1859,11 +1884,6 @@ impl RowsLane {
             if let Some(mut page) = self.pages.get(&page_id).map(|page| page.fork(names)) {
                 if let Some(stage) = stage {
                     page.stage = stage;
-                }
-                if let Some(prints) = prints {
-                    let stored = Prints::stored(names, &prints);
-                    std::mem::replace(&mut page.prints, stored).release(names);
-                    self.unprinted.remove(&page_id);
                 }
                 self.land(&page_id, false);
                 self.hold(names, page_id, page);
@@ -1878,6 +1898,28 @@ impl RowsLane {
             self.reseat(names, &page_id);
         }
         Ok(())
+    }
+
+    /// docs/spec/sync/pages.yaml, `CatchUp`, Untaken
+    fn reload(
+        &mut self,
+        session: &Session,
+        names: &mut dyn Namer,
+        page_id: &str,
+    ) -> RemoteResult<()> {
+        if self.unprinted.contains(page_id) {
+            let prints = Self::stored_prints(session, page_id)?;
+            self.load(names, page_id, &prints);
+        }
+        Ok(())
+    }
+
+    fn load(&mut self, names: &mut dyn Namer, page_id: &str, prints: &[storage::RemotePrint]) {
+        if let Some(page) = self.pages.get_mut(page_id) {
+            let stored = Prints::stored(names, prints);
+            std::mem::replace(&mut page.prints, stored).release(names);
+        }
+        self.unprinted.remove(page_id);
     }
 
     fn stored_prints(
@@ -2083,7 +2125,7 @@ impl RowsLane {
                 pending,
             ))
         })?;
-        for mut page in held {
+        for page in held {
             let Some(page_id) = Self::page_id(&page.subscription) else {
                 continue;
             };
@@ -2103,12 +2145,13 @@ impl RowsLane {
             if lingers {
                 self.linger(&page_id);
             }
-            if lingers || subscribed {
-                page.prints = Self::stored_prints(session, &page_id)?;
+            let prints = if lingers || subscribed {
+                Self::stored_prints(session, &page_id)?
             } else {
                 self.unprinted.insert(Arc::clone(&page_id));
-            }
-            let mut page = HeldPage::stored(names, page, scope);
+                Arc::from([])
+            };
+            let mut page = HeldPage::stored(names, page, &prints, scope);
             page.landed = true;
             self.hold(names, page_id, page);
         }
@@ -2147,18 +2190,21 @@ impl RowsLane {
         page_id: &str,
     ) -> RemoteResult<()> {
         let page_id = self.page_key(page_id);
-        let unit = self.discarded(names, pulls, &page_id);
+        let unit = self.discarded(session, names, pulls, &page_id)?;
         self.stage(session, names, pulls, &mut unit.into_iter(), None)
     }
 
     /// docs/spec/queries/watches.yaml, `StoreRefused`
     fn discarded(
         &mut self,
+        session: &Session,
         names: &mut dyn Namer,
         pulls: &mut PullLane,
         page_id: &Arc<str>,
-    ) -> Option<Stash> {
-        let held = self.pages.get(page_id)?;
+    ) -> RemoteResult<Option<Stash>> {
+        let Some(held) = self.pages.get(page_id) else {
+            return Ok(None);
+        };
         let scope = held.scope.clone();
         if self.entry_pages(&scope).nth(1).is_none() {
             if let Some(held) = self.forget(page_id) {
@@ -2167,19 +2213,36 @@ impl RowsLane {
             self.release(names, pulls, Self::key(page_id));
             // docs/spec/sync/remote.yaml, Opened
             self.reopen(scope);
-            return None;
+            return Ok(None);
         }
-        let mut held = held.asked();
-        held.answer(names, None);
+        self.keep(session, names, page_id, None)
+    }
+
+    /// docs/spec/queries/watches.yaml, `StoreRefused`; docs/spec/sync/pages.yaml, `CatchUp`
+    fn keep(
+        &mut self,
+        session: &Session,
+        names: &mut dyn Namer,
+        page_id: &Arc<str>,
+        part: Option<pull::PullResult>,
+    ) -> RemoteResult<Option<Stash>> {
+        self.reload(session, names, page_id)?;
+        let Some(held) = self.pages.get_mut(page_id) else {
+            return Ok(None);
+        };
+        held.restore(names);
+        let mut held = held.kept(names);
+        held.answer(names, part.as_ref());
+        let scope = held.scope.clone();
         self.hold(names, Arc::clone(page_id), held);
-        Some(Stash {
+        Ok(Some(Stash {
             page_id: page_id.to_string(),
             scope,
             page: Self::empty(None),
             kept: true,
-            part: None,
-            removed: None,
-        })
+            part,
+            members: storage::Membership::Whole(Arc::from([])),
+        }))
     }
 
     /// docs/spec/queries/watches.yaml, `StoreRefused`
@@ -2196,9 +2259,9 @@ impl RowsLane {
             let page_id = self.page_key(page_id);
             self.lapse(&page_id);
             if place == at {
-                unit.extend(self.refused_page(names, pulls, &page_id, error));
+                unit.extend(self.refused_page(session, names, pulls, &page_id, error)?);
             } else if self.respanned(&page_id) {
-                unit.extend(self.discarded(names, pulls, &page_id));
+                unit.extend(self.discarded(session, names, pulls, &page_id)?);
             } else {
                 self.untaken(names, &page_id, generation);
             }
@@ -2217,39 +2280,30 @@ impl RowsLane {
 
     fn refused_page(
         &mut self,
+        session: &Session,
         names: &mut dyn Namer,
         pulls: &mut PullLane,
         page_id: &Arc<str>,
         error: &RemoteError,
-    ) -> Option<Stash> {
-        let held = self.pages.get(page_id)?;
+    ) -> RemoteResult<Option<Stash>> {
+        let Some(held) = self.pages.get(page_id) else {
+            return Ok(None);
+        };
         let scope = held.scope.clone();
         if !self.refusing.contains_key(page_id)
             && self
                 .rereading
                 .insert((scope.clone(), String::from(&*held.position)))
         {
-            return self.discarded(names, pulls, page_id);
+            return self.discarded(session, names, pulls, page_id);
         }
         self.refusing
             .entry(Arc::clone(page_id))
             .or_insert_with(|| (held.printed(names), held.part.as_deref().map(str::to_owned)));
-        let mut held = held.asked();
         if self.mark(&scope, Mark::Failed, true) {
-            self.refusals
-                .insert(scope.clone(), Some(error.cause().into()));
+            self.refusals.insert(scope, Some(error.cause().into()));
         }
-        let nothing = Self::nothing();
-        held.answer(names, Some(&nothing));
-        self.hold(names, Arc::clone(page_id), held);
-        Some(Stash {
-            page_id: page_id.to_string(),
-            scope,
-            page: Self::empty(None),
-            kept: true,
-            part: Some(nothing),
-            removed: None,
-        })
+        self.keep(session, names, page_id, Some(Self::nothing()))
     }
 
     /// docs/spec/sync/pages.yaml, Withheld
@@ -3795,7 +3849,12 @@ impl RowsLane {
                 continue;
             }
             let key = format!("{TAIL_KEY}{page_id}");
-            let (mut write, _) = PullLane::prepare_page(session, Self::empty(None), &key, None)?;
+            let (mut write, _) = PullLane::prepare_page(
+                session,
+                Self::empty(None),
+                &key,
+                storage::Membership::Whole(Arc::from([])),
+            )?;
             write.kept = true;
             write.tails = tails;
             self.queue(
@@ -3915,11 +3974,7 @@ impl RowsLane {
                     if Self::pending_fields(session, &prints)?.is_empty() {
                         continue;
                     }
-                    if let Some(page) = self.pages.get_mut(&page_id) {
-                        let stored = Prints::stored(names, &prints);
-                        std::mem::replace(&mut page.prints, stored).release(names);
-                    }
-                    self.unprinted.remove(&page_id);
+                    self.load(names, &page_id, &prints);
                 } else if !self.answering(session, names, &page_id)? {
                     continue;
                 }
@@ -4929,7 +4984,12 @@ impl RowsLane {
         let page = Self::empty(None);
         let key = format!("{ORPHAN_KEY}{}", scope.hex());
         let part = PullLane::result_part(descriptor, String::new(), Self::nothing(), None);
-        let (mut write, _) = PullLane::prepare_page(session, page, &key, None)?;
+        let (mut write, _) = PullLane::prepare_page(
+            session,
+            page,
+            &key,
+            storage::Membership::Whole(Arc::from([])),
+        )?;
         write.results = vec![part];
         pulls.writes.stage_last(PendingRemoteWrite {
             subscription: key,
@@ -4980,17 +5040,16 @@ impl RowsLane {
                     if held.primary() {
                         self.mark(&held.scope, Mark::Refused, false);
                     }
+                    self.reload(session, names, &page_id)?;
                     self.alone(names, &page_id, &page)?;
                     let part = held.take(names, &mut page);
                     // docs/spec/sync/pages.yaml, Unchanged
-                    let removed = self
-                        .pages
-                        .get(&*page_id)
-                        .filter(|_| printed)
-                        .map(|before| before.unchanged(names, &held.prints, &mut page))
-                        .transpose()?;
+                    let members = match self.pages.get(&*page_id).filter(|_| printed) {
+                        Some(before) => before.unchanged(names, &held.prints, &mut page)?,
+                        None => storage::Membership::Whole(held.prints.spell(names)?),
+                    };
                     self.taken(&page);
-                    Some((page_id, page, false, part, removed))
+                    Some((page_id, page, false, part, members))
                 }
                 PageAnswer::Refused {
                     page_id,
@@ -5000,6 +5059,7 @@ impl RowsLane {
                     data,
                     seam,
                 } => {
+                    self.reload(session, names, &page_id)?;
                     if let Some(seam) = seam {
                         held.seam = Some(seam);
                     }
@@ -5024,12 +5084,12 @@ impl RowsLane {
                         Self::empty(session.results_ts),
                         false,
                         Some(nothing),
-                        None,
+                        storage::Membership::Whole(Arc::from([])),
                     ))
                 }
                 PageAnswer::Withheld { .. } => None,
             };
-            let Some((page_id, page, kept, part, removed)) = page else {
+            let Some((page_id, page, kept, part, members)) = page else {
                 held.release(names);
                 continue;
             };
@@ -5048,7 +5108,7 @@ impl RowsLane {
                     page,
                     kept,
                     part,
-                    removed,
+                    members,
                 });
             }
         }
@@ -5148,7 +5208,7 @@ impl RowsLane {
             page,
             kept,
             part,
-            removed,
+            members,
             ..
         } in unit
         {
@@ -5162,13 +5222,13 @@ impl RowsLane {
                 .pages
                 .get(&id)
                 .ok_or_else(|| RemoteError::protocol("a staged page is held"))?;
-            let record = Self::record(names, &page_id, held)?;
+            let record = Self::record(&page_id, held);
             let listed = (!page.members.is_empty()).then(|| key.clone());
             results.extend(self.part(pulls, held, part, listed));
             let read_at = page.read_at;
             pulls.paged.take(&page.changes)?;
             let carried = page.carried(!held.landed);
-            let (mut write, pull_changes) = PullLane::prepare_page(session, page, &key, removed)?;
+            let (mut write, pull_changes) = PullLane::prepare_page(session, page, &key, members)?;
             if let Some(took) = split.as_mut().and_then(|rows| rows.remove(&page_id)) {
                 write.holdings.extend(took);
             }
@@ -5204,12 +5264,8 @@ impl RowsLane {
     }
 
     /// docs/spec/sync/remote.yaml, Staged
-    fn record(
-        names: &dyn Namer,
-        page_id: &str,
-        held: &HeldPage,
-    ) -> RemoteResult<storage::RemoteHeldPage> {
-        Ok(storage::RemoteHeldPage {
+    fn record(page_id: &str, held: &HeldPage) -> storage::RemoteHeldPage {
+        storage::RemoteHeldPage {
             subscription: Self::key(page_id),
             scope: held.scope.hex(),
             function: held.function().to_owned(),
@@ -5219,11 +5275,10 @@ impl RowsLane {
             cursor: held.end.as_ref().map(|end| end.cursor.clone()),
             last: held.end.as_ref().and_then(|end| end.last.clone()),
             result_key: held.result_key().to_owned(),
-            prints: held.prints.spell(names)?,
             part: held.part.as_deref().map(str::to_owned),
             owed: held.owed,
             seam: held.seam.clone(),
-        })
+        }
     }
 
     /// docs/spec/sync/remote.yaml, Tabled

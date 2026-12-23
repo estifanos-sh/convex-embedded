@@ -13,6 +13,11 @@
 //! - `room`: `n` rows a page landed, then landed again through a seated room with one cell each
 //!   and with ten. Gated: the room's landing resolves each row's id at most once, whatever its
 //!   cells.
+//! - `shared`: one page of two rows naming one lineage, carried in each order over a store holding
+//!   neither row and one holding the first. Gated: the lineage is the last carried row's whole.
+//! - `membered`: a page of `n` and `10n` new rows landed, each row then rewritten, and the page let
+//!   go of. Gated: the entries each writes of the page's membership, a row at most two, one and two
+//!   (docs/spec/storage/layout.md, Memberships).
 //! - `reread`: a page of `n` and `10n` rows landed over each state a device can hold a row in
 //!   before it lands ([`Before`]). Gated: every row reads as that state leaves it, and each row
 //!   added costs the store reads its state needs ([`Before::reads`]).
@@ -21,7 +26,9 @@ use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
-use super::driver::{Deployment, entries_under, laid, queued, roomed_answer, store, watching};
+use super::driver::{
+    Deployment, entries, entries_under, laid, queued, roomed_answer, store, watching,
+};
 use crate::fixture::{convex_id, device, minted};
 use value::{Object, Value};
 
@@ -167,6 +174,62 @@ fn roomed(dir: &Path, n: usize, cells: usize) -> Result<u64, String> {
     Ok(lookups)
 }
 
+/// The store entries `work` reads, ranges and writes in the tables a page's membership and prints
+/// are held in, and in every table.
+fn moved(
+    work: &mut dyn FnMut() -> Result<(), storage::StorageError>,
+) -> Result<[[u64; 3]; 2], String> {
+    let touched = storage::operated(work).map_err(|error| error.to_string())?;
+    let mut sums = [[0; 3]; 2];
+    for (label, [read, wrote, ranged]) in &touched {
+        let paged = label.starts_with("Memberships") || label.starts_with("RemoteHeld");
+        for sum in sums.iter_mut().take(1 + usize::from(paged)) {
+            for (sum, count) in sum.iter_mut().zip([read, ranged, wrote]) {
+                *sum += count;
+            }
+        }
+    }
+    let [every, paged] = sums;
+    Ok([paged, every])
+}
+
+/// A page of `n` new rows landing, each row then rewritten by something other than an answer, and
+/// the page let go of (docs/spec/storage/layout.md, Memberships): what [`moved`] counts of each.
+fn members(dir: &Path, n: usize) -> Result<[[[u64; 3]; 2]; 3], String> {
+    let failed = |error: storage::StorageError| error.to_string();
+    let mut deployment = entries(dir, &format!("mapped-members-{n}"), 1, None)?;
+    deployment.drain()?;
+    let (query, id) = deployment
+        .watching
+        .last()
+        .cloned()
+        .ok_or("no page is watched")?;
+    let ids: Vec<String> = (1..=n).map(convex_id).collect();
+    let query_set = deployment.version.0;
+    let mut drained = Ok(());
+    let landed = moved(&mut || {
+        deployment.transition(query_set, &[(query, roomed_answer(&id, &ids, n, "g"))]);
+        drained = deployment.drain();
+        Ok(())
+    })?;
+    drained?;
+    let store = &deployment.store;
+    let rewritten = moved(&mut || {
+        for id in &ids {
+            store.fields().unprint(TABLE, id)?;
+        }
+        Ok(())
+    })?;
+    let pages = store.remote().subscription().list().map_err(failed)?;
+    let closed = moved(&mut || {
+        for page in &pages {
+            store.remote().subscription().delete(page)?;
+        }
+        Ok(())
+    })?;
+    Ok([landed, rewritten, closed])
+}
+
 /// What the device holds of a row before a page lands it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Before {
@@ -233,15 +296,17 @@ fn listing(before: Before, n: usize, clock: i64) -> storage::RemotePageWrite {
         table: TABLE.to_owned(),
         server_document_id: convex_id(at),
     };
+    let ids = (0..n).map(convex_id).collect::<Vec<_>>();
+    let plain = format!("{clock:064x}");
     storage::RemotePageWrite {
         subscription: "s".to_owned(),
-        members: storage::Membership::Whole((0..n).map(member).collect()),
+        members: storage::Membership::whole(ids.iter().map(|id| (TABLE, &**id, &*plain))),
         projections: (0..n)
             .map(|at| storage::AuthoritativeRow {
                 table: TABLE.to_owned(),
                 local_document_id: (before != Before::Hosted).then(|| minted(TABLE, at)),
                 server_document_id: convex_id(at),
-                plain_hash: format!("{clock:064x}"),
+                plain_hash: plain.clone(),
                 row: Some(value::Shared::from(&titled("landed"))),
                 logical_clock: Some(clock),
                 received_time: 1,
@@ -349,6 +414,107 @@ fn reread(dir: &Path, n: usize, before: Before) -> Result<(u64, u64), String> {
     Ok((read, right))
 }
 
+/// One page of two rows naming one lineage, carried in each order over a store that holds neither
+/// and over one that holds the first: the landings after which the lineage's document, its landed
+/// copy and the hosted id it is named by are all the last carried row's
+/// (docs/spec/storage/ids.md, First).
+fn shared(dir: &Path) -> Result<u64, String> {
+    let failed = |error: storage::StorageError| error.to_string();
+    let lineage = minted(TABLE, 1);
+    let ids = [convex_id(1), convex_id(2)];
+    let page = |rows: &[usize], clock: i64| {
+        let mut page = listing(Before::Hosted, rows.len(), clock);
+        let plain = |row: usize| format!("{:064x}", 2 * clock + i64::from(row == 0));
+        page.members = storage::Membership::whole(rows.iter().map(|row| {
+            (
+                TABLE,
+                &*ids[*row],
+                if *row == 0 { "first" } else { "second" },
+            )
+        }));
+        for (at, row) in rows.iter().enumerate() {
+            let member = storage::RemoteMember {
+                table: TABLE.to_owned(),
+                server_document_id: ids[*row].clone(),
+            };
+            page.projections[at] = storage::AuthoritativeRow {
+                local_document_id: Some(lineage.clone()),
+                server_document_id: ids[*row].clone(),
+                plain_hash: plain(*row),
+                row: Some(value::Shared::from(&titled(&ids[*row]))),
+                ..page.projections[at].clone()
+            };
+            page.holdings[at].member = member;
+        }
+        page
+    };
+    let mut right = 0;
+    for order in [[0, 1], [1, 0]] {
+        for held in [false, true] {
+            let store = laid(dir, &format!("mapped-shared-{}-{held}", order[0]))?.0;
+            if held {
+                store
+                    .remote()
+                    .page()
+                    .write(page(&order[..1], 1))
+                    .map_err(failed)?;
+            }
+            store
+                .remote()
+                .page()
+                .write(page(&order, 2))
+                .map_err(failed)?;
+            let last = ids[order[1]].as_str();
+            let titled = |row: Option<Value>| {
+                row.as_ref()
+                    .and_then(|row| row.get("title"))
+                    .and_then(Value::as_str)
+                    == Some(last)
+            };
+            right += u64::from(
+                titled(store.doc().image(TABLE, &lineage).map_err(failed)?)
+                    && titled(store.remote().doc().base(TABLE, &lineage).map_err(failed)?)
+                    && store.fields().hosted(TABLE, &lineage).map_err(failed)? == last,
+            );
+        }
+    }
+    Ok(right)
+}
+
+/// What a page's membership costs to land, to rewrite row by row and to let go of, a row.
+fn membered(dir: &Path, n: usize) -> Result<bool, String> {
+    let mut held = true;
+    let counts = [members(dir, 1)?, members(dir, n)?, members(dir, 10 * n)?];
+    for (at, (moves, most)) in [
+        ("a page's landing of new rows", 2),
+        ("a rewrite of each row of a page", 1),
+        ("a page let go of", 2),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        for (rows, counts) in [1, n, 10 * n].into_iter().zip(&counts) {
+            let [paged, every] =
+                counts[at].map(|counts| counts.map(|count| count.to_string()).join(", "));
+            println!(
+                "mapped: {moves}, {rows} rows: [entries read, ranges, entries written] {paged} of its membership, {every} of every table"
+            );
+        }
+        let [_, [[_, _, small], _], [[_, _, large], _]] = counts.map(|counts| counts[at]);
+        let fixed = counts[0][at][0][2];
+        held &= line(
+            &format!("mapped: {moves} writes its membership"),
+            "entries written past one row's",
+            (n as u64, 10 * n as u64),
+            (small.saturating_sub(fixed), large.saturating_sub(fixed)),
+            &format!("<= {most} a row"),
+            small.saturating_sub(fixed) <= most * n as u64
+                && large.saturating_sub(fixed) <= 10 * most * n as u64,
+        );
+    }
+    Ok(held)
+}
+
 pub(super) fn mapped(dir: &Path) -> Result<bool, String> {
     let n = 100;
     let (_, _, [small, few, opened]) = paged(dir, "mapped-page-n", n)?;
@@ -403,6 +569,15 @@ pub(super) fn mapped(dir: &Path) -> Result<bool, String> {
         "0",
         few + named + many + all == 0,
     );
+    let right = shared(dir)?;
+    held &= line(
+        "mapped: a page of two rows naming one lineage, each order, one held before or none",
+        "landings leaving the last carried row's whole",
+        (4, 4),
+        (right, right),
+        "4",
+        right == 4,
+    );
     let (one, ten) = (roomed(dir, n, 1)?, roomed(dir, n, 10)?);
     held &= line(
         "mapped: a room's landing of paged rows, one cell a row and ten",
@@ -412,6 +587,7 @@ pub(super) fn mapped(dir: &Path) -> Result<bool, String> {
         &format!("<= {n}, one a row"),
         one <= n as u64 && ten <= n as u64,
     );
+    held &= membered(dir, n)?;
     for before in Before::ALL {
         let ((small, right), (large, all)) =
             (reread(dir, n, before)?, reread(dir, 10 * n, before)?);

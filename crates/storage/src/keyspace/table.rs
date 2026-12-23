@@ -76,7 +76,6 @@ pub(crate) enum Table {
     RemoteSettledRows = 97,
     FieldCaps = 101,
     FieldDeferred = 105,
-    RemoteHeldPrints = 103,
     ResultsLive = 104,
     FieldKept = 108,
     RefsByHolder = 109,
@@ -93,11 +92,9 @@ pub(crate) enum Table {
     RoomFrames = 127,
     RoomFacts = 128,
     FieldWindow = 131,
-    RemoteHeldPrintsByRow = 132,
     Sourced = 134,
     Restores = 135,
     RoomSwitched = 136,
-    RemoteHeldUnprinted = 137,
     RoomRowed = 138,
 }
 
@@ -111,7 +108,7 @@ impl Table {
         Self::FileHolds,
     ];
 
-    pub(crate) const GENERATION: [Self; 66] = [
+    pub(crate) const GENERATION: [Self; 63] = [
         Self::Meta,
         Self::Mutations,
         Self::Revs,
@@ -136,9 +133,6 @@ impl Table {
         Self::UploadsByCreated,
         Self::Counts,
         Self::RemoteHeldPages,
-        Self::RemoteHeldPrints,
-        Self::RemoteHeldPrintsByRow,
-        Self::RemoteHeldUnprinted,
         Self::Sourced,
         Self::ResultsByMember,
         Self::RemoteSettled,

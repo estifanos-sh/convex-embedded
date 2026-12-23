@@ -4,9 +4,8 @@ use std::collections::BTreeMap;
 use std::path::Path;
 
 use storage::{
-    EmbeddedStore, Membership, RemoteMember, RemotePageWrite, RunEffects, RunFinish, RunPush,
-    RunRoom, RunStart, RunWrite, StorageError, StoreSchema, TableDef, TablePlacement,
-    VectorIndexDef, VectorSpec,
+    EmbeddedStore, Membership, RemotePageWrite, RunEffects, RunFinish, RunPush, RunRoom, RunStart,
+    RunWrite, StorageError, StoreSchema, TableDef, TablePlacement, VectorIndexDef, VectorSpec,
 };
 use value::{Object, Value};
 
@@ -428,14 +427,10 @@ fn landed(store: &EmbeddedStore, rows: &[(usize, Row)]) -> Result<(), StorageErr
         .collect();
     store.remote().page().write(RemotePageWrite {
         subscription: "s".to_owned(),
-        members: Membership::Whole(
+        members: Membership::whole(
             projections
                 .iter()
-                .map(|row| RemoteMember {
-                    table: ROWS.to_owned(),
-                    server_document_id: row.server_document_id.clone(),
-                })
-                .collect(),
+                .map(|row| (ROWS, &*row.server_document_id, &*row.plain_hash)),
         ),
         projections,
         holdings: Vec::new(),

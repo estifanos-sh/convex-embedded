@@ -2,8 +2,6 @@
 
 use std::ops::Bound;
 
-use rustc_hash::FxHashSet;
-
 use super::Keys;
 use super::counts::Count;
 use super::fronts::Queue;
@@ -12,7 +10,7 @@ use super::marks::Mark;
 use super::record::{Record, Values};
 use super::table::Table;
 use crate::error::StorageError;
-use crate::types::{Attempt, RemoteHeldPage, RemoteMember, RemotePageAttempt, RemotePrint};
+use crate::types::{Attempt, RemoteHeldPage, RemotePageAttempt};
 
 /// docs/spec/sync/push.yaml, Queued
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -43,35 +41,11 @@ impl Header {
 #[cold]
 #[optimize(size)]
 #[inline(never)]
-fn print_corrupt() -> StorageError {
-    StorageError::corrupt(
-        "a held page record",
-        "a held page's fingerprint is not 8 bytes".to_owned(),
-    )
-}
-
-#[cold]
-#[optimize(size)]
-#[inline(never)]
-fn prints_unordered() -> StorageError {
-    StorageError::Invariant("a held page's fingerprints are not in order".to_owned())
-}
-
-#[cold]
-#[optimize(size)]
-#[inline(never)]
 fn invalid_attempt() -> StorageError {
     StorageError::corrupt(
         "a held page record",
         "invalid remote page attempt".to_owned(),
     )
-}
-
-/// docs/spec/sync/pages.yaml, Fingerprint
-fn printed(prints: &[RemotePrint], print: &RemotePrint) -> bool {
-    prints
-        .binary_search_by(|held| held.print.cmp(&print.print))
-        .is_ok()
 }
 
 const PAGE_ID: usize = 32;
@@ -546,91 +520,6 @@ impl Keys<'_> {
             .packed(subscription))
     }
 
-    fn prints_key(&self, identity: &str, subscription: &str) -> Result<Key, StorageError> {
-        Ok(self
-            .scoped(Table::RemoteHeldPrints, identity)?
-            .packed(subscription))
-    }
-
-    /// docs/spec/sync/pages.yaml, Rewritten
-    fn unprinted_key(
-        &self,
-        identity: &str,
-        subscription: &str,
-        (table, id): (&str, &str),
-    ) -> Result<Key, StorageError> {
-        let key = self
-            .scoped(Table::RemoteHeldUnprinted, identity)?
-            .packed(subscription);
-        Ok(self.table_named(key, table)?.packed(id))
-    }
-
-    /// docs/spec/sync/pages.yaml, Rewritten
-    pub(crate) fn held_unprinted(
-        &self,
-        identity: &str,
-        subscription: &str,
-    ) -> Result<Vec<RemoteMember>, StorageError> {
-        let prefix = self
-            .scoped(Table::RemoteHeldUnprinted, identity)?
-            .packed(subscription);
-        let mut rows = Vec::new();
-        self.range(
-            prefix,
-            None,
-            lsm::Order::Asc,
-            usize::MAX,
-            &mut |mut fields, _| {
-                rows.push(RemoteMember {
-                    table: self.table_of(&mut fields)?,
-                    server_document_id: fields.packed()?,
-                });
-                Ok(true)
-            },
-        )?;
-        Ok(rows)
-    }
-
-    /// docs/spec/sync/pages.yaml, Rewritten, Unchanged; docs/spec/storage/layout.md, Pages
-    pub(crate) fn held_unprinted_settle(
-        &mut self,
-        identity: &str,
-        subscription: &str,
-        unprinted: &[RemoteMember],
-        (over, members): (&[RemotePrint], &[RemotePrint]),
-    ) -> Result<(), StorageError> {
-        if unprinted.is_empty() {
-            return Ok(());
-        }
-        let skipped = members
-            .iter()
-            .filter(|print| printed(over, print))
-            .map(|print| (&*print.table, &*print.id))
-            .collect::<FxHashSet<_>>();
-        for row in unprinted {
-            let row = (row.table.as_str(), row.server_document_id.as_str());
-            if !skipped.contains(&row) {
-                let key = self.unprinted_key(identity, subscription, row)?;
-                self.delete(key.into_bytes());
-            }
-        }
-        Ok(())
-    }
-
-    /// docs/spec/sync/pages.yaml, Rewritten
-    pub(crate) fn held_unprinted_drop(
-        &mut self,
-        identity: &str,
-        subscription: &str,
-    ) -> Result<(), StorageError> {
-        let prefix = self
-            .scoped(Table::RemoteHeldUnprinted, identity)?
-            .packed(subscription);
-        let end = prefix.end();
-        self.delete_range(prefix.into_bytes(), end);
-        Ok(())
-    }
-
     fn page_record(
         &self,
         identity: &str,
@@ -796,14 +685,8 @@ impl Keys<'_> {
         identity: &str,
         page: &RemoteHeldPage,
         page_id: &str,
-        (over, kept): (Option<&[RemotePrint]>, bool),
+        kept: bool,
     ) -> Result<(), StorageError> {
-        let sorted = |prints: &[RemotePrint]| {
-            prints.is_sorted_by(|before, after| before.print < after.print)
-        };
-        if !sorted(&page.prints) || !over.is_none_or(sorted) {
-            return Err(prints_unordered());
-        }
         let receipt = page_bytes(page_id)?;
         let ordinal = self.page_lead(identity, &page.subscription)?.ordinal;
         let key = self.page_key(identity, &page.subscription)?.into_bytes();
@@ -813,99 +696,8 @@ impl Keys<'_> {
             attempt: None,
         };
         self.page_record_write(key, &lead, &Self::held_page_encode(page));
-        let held;
-        let before = if let Some(over) = over {
-            over
-        } else {
-            held = self.held_prints(identity, &page.subscription)?;
-            &held
-        };
-        self.held_prints_write(identity, &page.subscription, (before, &page.prints), kept)?;
-        self.done(self.prints_key(identity, &page.subscription)?.into());
-        Ok(())
-    }
-
-    /// docs/spec/sync/pages.yaml, Rewritten
-    fn print_row_key(&self, identity: &str, table: &str, id: &str) -> Result<Key, StorageError> {
-        Ok(self
-            .tabled(Table::RemoteHeldPrintsByRow, identity, table)?
-            .packed(id))
-    }
-
-    /// docs/spec/sync/pages.yaml, Rewritten
-    pub(crate) fn held_prints_drop(
-        &mut self,
-        identity: &str,
-        (table, id): (&str, &str),
-        drops: &dyn Fn(&str) -> bool,
-        dropped: &mut Vec<(String, [u8; 8])>,
-    ) -> Result<(), StorageError> {
-        let row = self.print_row_key(identity, table, id)?;
-        let mut named = Vec::new();
-        self.range(
-            &row,
-            None,
-            lsm::Order::Asc,
-            usize::MAX,
-            &mut |mut fields, value| {
-                let print: [u8; 8] = value.try_into().map_err(|_| print_corrupt())?;
-                let subscription = fields.packed()?;
-                if drops(&subscription) {
-                    named.push((subscription, print));
-                }
-                Ok(true)
-            },
-        )?;
-        for (subscription, print) in named {
-            let mut key = self.prints_key(identity, &subscription)?.into_bytes();
-            key.extend_from_slice(&print);
-            self.delete(key);
-            self.delete(row.clone().packed(&subscription).into_bytes());
-            let unprinted = self.unprinted_key(identity, &subscription, (table, id))?;
-            self.write(unprinted.into_bytes(), Vec::new());
-            dropped.push((subscription, print));
-        }
-        Ok(())
-    }
-
-    fn held_print(table: &str, id: &str) -> Vec<u8> {
-        let size = |text: &str| value::Writer::width(text.len() as u64) + text.len();
-        Record::with_capacity(size(table) + size(id))
-            .text(table)
-            .text(id)
-            .into_bytes()
-    }
-
-    /// docs/spec/sync/pages.yaml, Unchanged, Rewritten
-    /// docs/spec/sync/pages.yaml, Rewritten; docs/spec/queries/watches.yaml, `StoreRefused`
-    fn held_prints_write(
-        &mut self,
-        identity: &str,
-        subscription: &str,
-        (before, after): (&[RemotePrint], &[RemotePrint]),
-        kept: bool,
-    ) -> Result<(), StorageError> {
-        let prefix = self.prints_key(identity, subscription)?.into_bytes();
-        let key = |print: &[u8; 8]| {
-            let mut key = Vec::with_capacity(prefix.len() + print.len());
-            key.extend_from_slice(&prefix);
-            key.extend_from_slice(print);
-            key
-        };
-        for print in before.iter().filter(|print| !printed(after, print)) {
-            self.delete(key(&print.print));
-            let row = self.print_row_key(identity, &print.table, &print.id)?;
-            self.delete(row.packed(subscription).into_bytes());
-            if kept {
-                let unprinted =
-                    self.unprinted_key(identity, subscription, (&print.table, &print.id))?;
-                self.write(unprinted.into_bytes(), Vec::new());
-            }
-        }
-        for print in after.iter().filter(|print| !printed(before, print)) {
-            self.write(key(&print.print), Self::held_print(&print.table, &print.id));
-            let row = self.print_row_key(identity, &print.table, &print.id)?;
-            self.write(row.packed(subscription).into_bytes(), print.print.to_vec());
+        if kept {
+            self.memberships_unprint(identity, &page.subscription)?;
         }
         Ok(())
     }
@@ -943,7 +735,6 @@ impl Keys<'_> {
                 self.page_record_write(key, &record.lead, &[]);
             }
         }
-        self.prints_delete(identity, subscription)?;
         Ok(held)
     }
 
@@ -962,22 +753,6 @@ impl Keys<'_> {
             },
             &[],
         );
-        self.prints_delete(identity, subscription)
-    }
-
-    fn prints_delete(&mut self, identity: &str, subscription: &str) -> Result<(), StorageError> {
-        self.held_unprinted_drop(identity, subscription)?;
-        let held = self.held_prints(identity, subscription)?;
-        if held.is_empty() {
-            return Ok(());
-        }
-        for print in &*held {
-            let row = self.print_row_key(identity, &print.table, &print.id)?;
-            self.delete(row.packed(subscription).into_bytes());
-        }
-        let prefix = self.prints_key(identity, subscription)?;
-        let end = prefix.end();
-        self.delete_range(prefix.into_bytes(), end);
         Ok(())
     }
 
@@ -1013,32 +788,6 @@ impl Keys<'_> {
         record.map_or(Ok(None), |record| record.held(subscription))
     }
 
-    /// docs/spec/sync/pages.yaml, Fingerprint
-    pub(crate) fn held_prints(
-        &self,
-        identity: &str,
-        subscription: &str,
-    ) -> Result<std::sync::Arc<[RemotePrint]>, StorageError> {
-        let prefix = self.prints_key(identity, subscription)?;
-        let mut prints = Vec::new();
-        self.range(
-            prefix,
-            None,
-            lsm::Order::Asc,
-            usize::MAX,
-            &mut |mut fields, value| {
-                let mut values = Values::new(value);
-                prints.push(RemotePrint {
-                    print: fields.fixed(8)?.try_into().map_err(|_| print_corrupt())?,
-                    table: values.text()?.into(),
-                    id: values.text()?.into(),
-                });
-                Ok(true)
-            },
-        )?;
-        Ok(prints.into())
-    }
-
     fn held_page_decode(
         subscription: String,
         value: &[u8],
@@ -1059,7 +808,6 @@ impl Keys<'_> {
             cursor: values.opt_text()?,
             last: values.opt_text()?,
             result_key: values.text()?,
-            prints: std::sync::Arc::from([]),
             part: values.opt_text()?,
             owed: values.flag()?,
             seam: values.opt_value()?,

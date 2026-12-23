@@ -1,16 +1,23 @@
 use super::super::{
-    AuthoritativeApplyResult, FxHashSet, RemoteMember, ResultEntry, StorageError, Txn,
+    AuthoritativeApplyResult, FxHashMap, FxHashSet, RemoteMember, ResultEntry, StorageError, Txn,
 };
-use crate::types::{Membership, PageRow};
+use crate::types::{Membership, RemotePrint};
 
 use super::{Located, Membered, ResultDisclosure};
+
+/// docs/spec/sync/pages.yaml, Unchanged
+type Moved<'a> = (
+    Vec<RemoteMember>,
+    Vec<RemoteMember>,
+    Vec<(&'a RemotePrint, bool)>,
+);
 
 impl Txn<'_> {
     /// docs/spec/storage/layout.md, Memberships, Parts
     pub(in super::super) fn membership_snapshot_write(
         &self,
         subscription: &str,
-        members: Option<(&Membership, &[PageRow])>,
+        members: Option<&Membership>,
         (stands, read_at): (bool, Option<i64>),
         (disclosure, located): (&ResultDisclosure<'_>, &Located),
         projection: &mut AuthoritativeApplyResult,
@@ -22,51 +29,15 @@ impl Txn<'_> {
         } = disclosure;
         let identity = self.identity_key.read();
         let (mut entered, mut exited) = (Vec::new(), Vec::new());
-        let mut held = Vec::new();
-        match members {
-            None => {}
-            Some((Membership::Changed { over, members }, carried)) => {
-                held.extend(carried);
-                (entered, exited) =
-                    self.membership_changed(&identity, subscription, carried, (over, members))?;
+        if let Some(members) = members {
+            let moved;
+            (entered, exited, moved) = self.membership_moved(&identity, subscription, members)?;
+            for member in &entered {
+                self.store().def(&member.table)?;
+                self.remote_listed_in(member, located)?;
             }
-            Some((Membership::Whole(members), carried)) => {
-                let incoming = members.iter().collect::<FxHashSet<_>>();
-                if incoming.len() != members.len() {
-                    return Err(StorageError::Unsatisfiable(
-                        "remote pull membership contains a duplicate row".to_owned(),
-                    ));
-                }
-                held.extend(
-                    carried
-                        .iter()
-                        .filter(|holding| incoming.contains(&holding.member)),
-                );
-                let stored = self.driver.keys(&mut |keys| {
-                    keys.held_unprinted_drop(&identity, subscription)?;
-                    keys.memberships(&identity, subscription)
-                })?;
-                {
-                    let held = stored.iter().collect::<FxHashSet<_>>();
-                    entered.extend(
-                        members
-                            .iter()
-                            .filter(|member| !held.contains(member))
-                            .cloned(),
-                    );
-                }
-                exited.extend(
-                    stored
-                        .into_iter()
-                        .filter(|member| !incoming.contains(member)),
-                );
-            }
+            self.membership_prints_write(&identity, subscription, &moved)?;
         }
-        for member in &entered {
-            self.store().def(&member.table)?;
-            self.remote_listed_in(member, located)?;
-        }
-        self.membership_holdings_write(&identity, subscription, &held, &entered)?;
         if entered.is_empty() && exited.is_empty() && released.is_empty() {
             return Ok(Membered {
                 deleted: 0,
@@ -82,7 +53,7 @@ impl Txn<'_> {
                     return Ok(());
                 };
                 for member in &exited {
-                    keys.membership_write(&identity, page, member, false)?;
+                    keys.membership_delete(&identity, page, member)?;
                 }
                 keys.membership_leave(&identity, subscription, page)
             })?;
@@ -117,74 +88,57 @@ impl Txn<'_> {
     }
 
     /// docs/spec/sync/pages.yaml, Unchanged, Rewritten
-    pub(super) fn membership_changed(
+    fn membership_moved<'a>(
         &self,
         identity: &str,
         subscription: &str,
-        carried: &[PageRow],
-        (over, members): (&[crate::types::RemotePrint], &[crate::types::RemotePrint]),
-    ) -> Result<(Vec<RemoteMember>, Vec<RemoteMember>), StorageError> {
-        let (mut entered, mut exited) = (Vec::new(), Vec::new());
-        self.driver.keys(&mut |keys| {
-            if keys.membership_page(identity, subscription)?.is_none() {
-                entered.extend(carried.iter().map(|holding| holding.member.clone()));
-                return Ok(());
+        members: &'a Membership,
+    ) -> Result<Moved<'a>, StorageError> {
+        let stored;
+        let over = match members {
+            Membership::Changed { over, .. } => over,
+            Membership::Whole(_) => {
+                stored = self
+                    .driver
+                    .keys(&mut |keys| keys.held_prints(identity, subscription))?;
+                &stored
             }
-            let unprinted = keys.held_unprinted(identity, subscription)?;
-            keys.held_unprinted_settle(identity, subscription, &unprinted, (over, members))?;
-            let mut held = over
-                .iter()
-                .map(|print| (&*print.table, &*print.id))
-                .collect::<FxHashSet<_>>();
-            held.extend(
-                unprinted
-                    .iter()
-                    .map(|row| (row.table.as_str(), row.server_document_id.as_str())),
-            );
-            entered.extend(
-                carried
-                    .iter()
-                    .map(|holding| &holding.member)
-                    .filter(|member| {
-                        !held.contains(&(member.table.as_str(), member.server_document_id.as_str()))
-                    })
-                    .cloned(),
-            );
-            for print in members {
-                held.remove(&(&*print.table, &*print.id));
+        };
+        let member = |print: &RemotePrint| RemoteMember {
+            table: print.table.to_string(),
+            server_document_id: print.id.to_string(),
+        };
+        let mut held = over
+            .iter()
+            .map(|print| ((&*print.table, &*print.id), print))
+            .collect::<FxHashMap<_, _>>();
+        let (mut entered, mut moved) = (Vec::new(), Vec::new());
+        for print in members.members() {
+            match held.remove(&(&*print.table, &*print.id)) {
+                Some(before) if before == print => {}
+                Some(_) => moved.push((print, false)),
+                None => {
+                    entered.push(member(print));
+                    moved.push((print, true));
+                }
             }
-            exited.extend(held.into_iter().map(|(table, id)| RemoteMember {
-                table: table.to_owned(),
-                server_document_id: id.to_owned(),
-            }));
-            Ok(())
-        })?;
-        Ok((entered, exited))
+        }
+        Ok((entered, held.into_values().map(member).collect(), moved))
     }
 
-    pub(super) fn membership_holdings_write(
+    fn membership_prints_write(
         &self,
         identity: &str,
         subscription: &str,
-        held: &[&PageRow],
-        entered: &[RemoteMember],
+        moved: &[(&RemotePrint, bool)],
     ) -> Result<(), StorageError> {
-        if held.is_empty() && entered.is_empty() {
+        if moved.is_empty() {
             return Ok(());
         }
         self.driver.keys(&mut |keys| {
             let page = keys.membership_enter(identity, subscription)?;
-            for holding in held {
-                keys.membership_write(identity, page, &holding.member, true)?;
-            }
-            let carried = held
-                .iter()
-                .map(|holding| &holding.member)
-                .collect::<FxHashSet<_>>();
-            for member in entered {
-                if !carried.contains(member) {
-                    keys.membership_write(identity, page, member, true)?;
-                }
+            for (print, entered) in moved {
+                keys.membership_write(identity, page, print, *entered)?;
             }
             Ok(())
         })

@@ -461,7 +461,7 @@ impl ResultEntry {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Membership {
-    Whole(Vec<RemoteMember>),
+    Whole(std::sync::Arc<[RemotePrint]>),
     /// docs/spec/sync/pages.yaml, Watch
     Changed {
         over: std::sync::Arc<[RemotePrint]>,
@@ -470,22 +470,39 @@ pub enum Membership {
 }
 
 impl Membership {
+    /// docs/spec/storage/layout.md, Member
+    #[cfg(feature = "counters")]
+    pub fn whole<'a>(rows: impl IntoIterator<Item = (&'a str, &'a str, &'a str)>) -> Self {
+        Self::Whole(
+            rows.into_iter()
+                .map(|(table, id, plain)| RemotePrint {
+                    print: Fingerprint::new(table.as_bytes(), id.as_bytes(), plain, &[], None)
+                        .print,
+                    table: table.into(),
+                    id: id.into(),
+                    rewritten: false,
+                })
+                .collect(),
+        )
+    }
+
+    pub(crate) fn members(&self) -> &[RemotePrint] {
+        match self {
+            Self::Whole(members) | Self::Changed { members, .. } => members,
+        }
+    }
+
     /// docs/spec/sync/pages.yaml, Unchanged
     pub(crate) fn left<'a>(
         &'a self,
         entered: &'a [RemoteMember],
         exited: &'a [RemoteMember],
     ) -> FxHashSet<(&'a str, &'a str)> {
-        let mut members = match self {
-            Self::Whole(members) => members
-                .iter()
-                .map(|member| (member.table.as_str(), member.server_document_id.as_str()))
-                .collect::<FxHashSet<_>>(),
-            Self::Changed { members, .. } => members
-                .iter()
-                .map(|print| (&*print.table, &*print.id))
-                .collect(),
-        };
+        let mut members = self
+            .members()
+            .iter()
+            .map(|print| (&*print.table, &*print.id))
+            .collect::<FxHashSet<_>>();
         members.extend(
             entered
                 .iter()
@@ -672,8 +689,6 @@ pub struct RemoteHeldPage {
     pub cursor: Option<String>,
     pub last: Option<String>,
     pub result_key: String,
-    /// docs/spec/sync/pages.yaml, Fingerprint
-    pub prints: std::sync::Arc<[RemotePrint]>,
     pub part: Option<String>,
     /// docs/spec/sync/pages.yaml, Owed
     pub owed: bool,
@@ -720,6 +735,8 @@ pub struct RemotePrint {
     pub print: [u8; 8],
     pub table: std::sync::Arc<str>,
     pub id: std::sync::Arc<str>,
+    /// docs/spec/sync/pages.yaml, Rewritten
+    pub rewritten: bool,
 }
 
 /// docs/spec/sync/pages.yaml, Fingerprint
@@ -737,11 +754,12 @@ pub trait Namer {
     fn table(&self, name: Name) -> Option<&std::sync::Arc<str>>;
     fn id(&self, name: Name) -> Option<&std::sync::Arc<str>>;
 
-    fn spell(&self, print: [u8; 8], name: Name) -> Option<RemotePrint> {
+    fn spell(&self, print: [u8; 8], name: Name, rewritten: bool) -> Option<RemotePrint> {
         Some(RemotePrint {
             print,
             table: std::sync::Arc::clone(self.table(name)?),
             id: std::sync::Arc::clone(self.id(name)?),
+            rewritten,
         })
     }
 }

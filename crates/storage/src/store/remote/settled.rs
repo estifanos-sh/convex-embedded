@@ -2,6 +2,7 @@ use super::super::{
     AuthoritativeApplyResult, AuthoritativeRow, CommitOptions, CommitSource, DeleteIn,
     RemoteMember, StorageError, Txn, WriteBatch,
 };
+use crate::keyspace::memberships::PageNames;
 
 impl Txn<'_> {
     pub(in super::super) fn remote_doc_id_read(
@@ -52,6 +53,7 @@ impl Txn<'_> {
         let due = self
             .driver
             .keys(&mut |keys| keys.settled_through(&identity, through, limit))?;
+        let mut names = PageNames::default();
         for (at, table, hosted) in &due {
             let newer = self.driver.keys(&mut |keys| {
                 keys.settled_delete(&identity, *at, table, hosted)?;
@@ -62,11 +64,11 @@ impl Txn<'_> {
             }
             // docs/spec/sync/pages.yaml, Rewritten
             self.driver.keys(&mut |keys| {
-                keys.held_prints_drop(
+                keys.membership_row_unprint(
                     &identity,
                     (table, hosted),
-                    dormant,
-                    &mut projection.unprinted,
+                    (None, dormant),
+                    (&mut names, &mut projection.unprinted),
                 )
             })?;
             self.remote_settled_member(

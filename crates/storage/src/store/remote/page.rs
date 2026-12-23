@@ -2,6 +2,7 @@ use super::super::{
     AuthoritativeApplyResult, AuthoritativeRow, FxHashSet, Ident, RemoteMember, RemotePageWrite,
     RemotePageWriteResult, ResultEntry, StorageError, Txn,
 };
+use crate::keyspace::memberships::PageNames;
 use crate::types::{HeldRow, Membership, RecordOrder, RowKey};
 use std::borrow::Cow;
 
@@ -25,12 +26,12 @@ impl Txn<'_> {
     ) -> Result<(), StorageError> {
         let mut members = FxHashSet::default();
         let named = match &pull.members {
-            Membership::Whole(members) => members.as_slice(),
+            Membership::Whole(members) => &**members,
             Membership::Changed { .. } => &[],
         };
         for member in named {
             self.store().replicated_def(&member.table)?;
-            if !members.insert((member.table.as_str(), member.server_document_id.as_str())) {
+            if !members.insert((&*member.table, &*member.id)) {
                 return Err(StorageError::Unsatisfiable(
                     "remote pull membership contains a duplicate row".to_owned(),
                 ));
@@ -110,13 +111,20 @@ impl Txn<'_> {
         fresh: &[Fresh<'_>],
     ) -> Result<Vec<(String, [u8; 8])>, StorageError> {
         let mut unprinted = Vec::new();
-        let identity = self.identity_key.read();
-        let other = |held: &str| held != subscription;
-        for (record, _) in fresh {
-            let row = (record.table.as_str(), record.server_document_id.as_str());
-            self.driver
-                .keys(&mut |keys| keys.held_prints_drop(&identity, row, &other, &mut unprinted))?;
+        if fresh.is_empty() {
+            return Ok(unprinted);
         }
+        let identity = self.identity_key.read();
+        self.driver.keys(&mut |keys| {
+            let own = keys.membership_page(&identity, subscription)?;
+            let mut names = PageNames::default();
+            for (record, _) in fresh {
+                let row = (record.table.as_str(), record.server_document_id.as_str());
+                let told = (&mut names, &mut unprinted);
+                keys.membership_row_unprint(&identity, row, (own, &|_| true), told)?;
+            }
+            Ok(())
+        })?;
         Ok(unprinted)
     }
 
@@ -134,7 +142,9 @@ impl Txn<'_> {
             .unwrap_or(local_id);
         let identity = self.identity_key.read();
         self.driver.keys(&mut |keys| {
-            keys.held_prints_drop(&identity, (table, hosted), &|_| true, unprinted)
+            let row = (table, hosted);
+            let told = (&mut PageNames::default(), &mut *unprinted);
+            keys.membership_row_unprint(&identity, row, (None, &|_| true), told)
         })
     }
 
@@ -238,7 +248,7 @@ impl Txn<'_> {
             unlisted,
         } = self.membership_snapshot_write(
             &pull.subscription,
-            (!pull.kept).then_some((&pull.members, pull.holdings.as_slice())),
+            (!pull.kept).then_some(&pull.members),
             (pull.stands, pull.read_at),
             (&disclosure, &located),
             &mut projection,

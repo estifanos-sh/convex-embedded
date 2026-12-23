@@ -17,6 +17,9 @@
 //! - `unfollowed`: a page hands an equal row `B` while nothing follows its field, then a write of
 //!   the device follows it under the stored `A`, which is refused. Gated: the store
 //!   ends holding `B`.
+//! - `lingering`: a query is left while a write of each of its two rows waits, its page then hands
+//!   both `B` equal, and the second row's tail under `A` is refused. Gated: the store ends holding
+//!   `B` for it.
 //! - `burst`: `n` and `10n` equal rows handed `B`, every tail under `A` refused in one answer.
 //!   Gated: the same page reads for both, each row holding `B`; refused under what the page last
 //!   handed, none.
@@ -24,7 +27,8 @@
 //!   whole. Gated: the second turn after it does the same store work for both.
 //! - `crowded`: `n` and `10n` pages listing one row of as many fields, each page having handed
 //!   `B`, every field refused under `A` in one answer. Gated: one page read for both, each field
-//!   holding `B`, and the pages listing the row read once each to choose it.
+//!   holding `B`, and the pages listing the row read at most twice each, to mark the row's print and
+//!   to choose the page asked.
 //! - `left`: one transition answers a page, one row changed and its sibling equal, and refuses the
 //!   sibling's tail, or ends its walk while a write of the sibling waits on it; the page then
 //!   answers without the sibling. Gated: the page holds it no more.
@@ -709,7 +713,9 @@ fn left(dir: &Path, how: Left) -> Result<([usize; 2], [bool; 2]), String> {
             .held()
             .prints(&subscription)
             .map_err(failed)?;
-        *printed = prints.iter().any(|print| *print.id == *row);
+        *printed = prints
+            .iter()
+            .any(|print| *print.id == *row && !print.rewritten);
     }
     Ok((held, printed))
 }
@@ -732,6 +738,63 @@ fn unfollowed(dir: &Path) -> Result<(usize, bool), String> {
     patched(&store, &row, &relisted()).map_err(failed)?;
     woken(&mut deployment, 9)?;
     let refused = foreign(&mut deployment)?;
+    let held = store.fields().grant(TABLE, &row, FIELD).map_err(failed)?;
+    Ok((refused, held == Some((capped("B"), 2))))
+}
+
+/// A query left while a write of each of its two rows waits on the row's field, its page then
+/// handed `B` equal and the second row's tail under `A` refused, the first's write keeping the
+/// page watched. The tails refused, and whether the store then holds `B` for the second row
+/// (docs/spec/sync/pages.yaml, Closed; docs/spec/fields/feeds.yaml, Durable).
+fn lingering(dir: &Path) -> Result<(usize, bool), String> {
+    let (store, mut deployment) = waiting(dir, "lingering")?;
+    let [first, row] = deployment
+        .rows
+        .get(..2)
+        .and_then(|rows| rows.to_vec().try_into().ok())
+        .ok_or("the page changed no two rows")?;
+    patched_as(&store, "m2", &first, &relisted()).map_err(failed)?;
+    woken(&mut deployment, 30)?;
+    deployment.input(remote::Input::Call {
+        call: 31,
+        command: remote::Command::Scope(remote::RemoteScope {
+            hold: Vec::new(),
+            leave: vec![entry(0)],
+        }),
+    });
+    woken(&mut deployment, 32)?;
+    handed(&mut deployment, 0, ("B", 2))?;
+    let second = hosted(1);
+    let older = |follow: &serde_json::Value| {
+        follow["rowId"] == second.as_str() && follow["cap"] == capped("A")
+    };
+    let refused = tails(&deployment)
+        .iter()
+        .flat_map(|(_, follows)| follows)
+        .filter(|follow| older(follow))
+        .count();
+    let updates = tails(&deployment)
+        .into_iter()
+        .map(|(query, follows)| {
+            let tails: Vec<serde_json::Value> = follows
+                .iter()
+                .map(|follow| {
+                    if older(follow) {
+                        serde_json::json!({ "field": follow["field"], "refusal": "capabilityForeign" })
+                    } else {
+                        unread(follow)
+                    }
+                })
+                .collect();
+            (query, serde_json::json!({ "tails": tails }).to_string())
+        })
+        .collect::<Vec<_>>();
+    let set = deployment.version.0;
+    deployment.transition(set, &updates);
+    deployment.drain()?;
+    if deployment.watching.is_empty() {
+        return Err("the page left did not stay watched for the first row's write".to_owned());
+    }
     let held = store.fields().grant(TABLE, &row, FIELD).map_err(failed)?;
     Ok((refused, held == Some((capped("B"), 2))))
 }
@@ -1383,6 +1446,7 @@ fn refusals(dir: &Path) -> Result<Vec<Verdict>, String> {
     let before = restarted(dir, RefusalAt::Before)?;
     let after = restarted(dir, RefusalAt::After)?;
     let (bare, followed) = unfollowed(dir)?;
+    let left_owing = lingering(dir)?;
     let (members, _) = left(dir, Left::Refused)?;
     let (spent, relisted) = (left(dir, Left::Walked)?, left(dir, Left::Relisted)?);
     let reports = failing(dir)?;
@@ -1433,6 +1497,11 @@ fn refusals(dir: &Path) -> Result<Vec<Verdict>, String> {
             "a row handed a newer capability while nothing followed its field, then followed and refused under the older: tails refused, the newer held",
             format!("{bare}, {followed}"),
             bare > 0 && followed,
+        ),
+        (
+            "a query left while a write of each of its rows waits, its page then handed a newer capability equal and one row's older refused: tails refused, the newer held",
+            format!("{left_owing:?}"),
+            left_owing.0 > 0 && left_owing.1,
         ),
         (
             "a row refused in the transition that answers its page, then left out of the page's next answer: rows the page holds after each",
@@ -1530,8 +1599,9 @@ fn batches(dir: &Path) -> Result<Vec<Verdict>, String> {
         (
             "every field of a row of n and 10n fields as many pages list refused in one answer under older capabilities than the pages handed: page reads, reads of the pages listing it, fields holding the newer",
             format!("{near:?} -> {far:?}"),
-            near == [1, CROWD as u64, CROWD as u64]
-                && far == [1, 10 * CROWD as u64, 10 * CROWD as u64],
+            [(near, CROWD as u64), (far, 10 * CROWD as u64)]
+                .iter()
+                .all(|([reads, listing, kept], n)| *reads == 1 && *listing <= 2 * n && kept == n),
         ),
         (
             "tails refused under the capabilities their page last handed: page reads, store operations, rows holding another",

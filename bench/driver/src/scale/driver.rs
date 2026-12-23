@@ -1888,6 +1888,7 @@ fn unprinted(dir: &Path) -> Result<(String, Vec<String>), String> {
         .prints(&subscription)
         .map_err(failed)?
         .iter()
+        .filter(|print| !print.rewritten)
         .map(|print| print.id.to_string())
         .collect::<Vec<_>>();
     let gone = rows(&deployment, &subscription)?
@@ -1973,6 +1974,16 @@ fn membered(dir: &Path) -> Result<bool, String> {
         "0",
         unlisted.is_empty(),
     );
+    let [held_prints, stored_prints] = refused_reopened(dir)?;
+    held &= report(
+        "answer: a page kept by a refused write as its store opens again, then answered as it was",
+        "prints the driver holds, those the store holds not rewritten",
+        4,
+        as_i64(held_prints),
+        as_i64(stored_prints),
+        "4 and 4, both pages'",
+        held_prints == 4 && stored_prints == 4,
+    );
     let reprinted = reprinted(dir)?;
     held &= report(
         "answer: a row reprinted lower loses its print when another page rewrites it",
@@ -1990,25 +2001,44 @@ fn membered(dir: &Path) -> Result<bool, String> {
 static RECEIPTS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
 
 /// One held write of page `subscription`, as the driver lands an answer: `members` its membership,
-/// `rows` the rows it carries, each with its plain hash, and `prints` the record's prints.
+/// and `rows` the rows it carries, each with its plain hash.
 fn held_land(
     store: &EmbeddedStore,
     subscription: &str,
+    members: (storage::Membership, bool),
+    rows: &[(&str, char)],
+) -> Result<(), String> {
+    let record = storage::RemoteHeldPage {
+        subscription: subscription.to_owned(),
+        scope: "scope".to_owned(),
+        function: "notes:list".to_owned(),
+        args: Value::Null,
+        position: String::new(),
+        answered: true,
+        cursor: None,
+        last: None,
+        result_key: String::new(),
+        part: None,
+        owed: false,
+        seam: None,
+    };
+    held_record(store, record, members, rows)
+}
+
+/// As [`held_land`], the page's record written whole.
+fn held_record(
+    store: &EmbeddedStore,
+    record: storage::RemoteHeldPage,
     (members, kept): (storage::Membership, bool),
     rows: &[(&str, char)],
-    prints: &[([u8; 8], &str)],
 ) -> Result<(), String> {
-    let print = |(print, id): &([u8; 8], &str)| storage::RemotePrint {
-        print: *print,
-        table: "notes".into(),
-        id: (*id).into(),
-    };
+    let subscription = record.subscription.clone();
     let member = |id: &str| storage::RemoteMember {
         table: "notes".to_owned(),
         server_document_id: id.to_owned(),
     };
     let page = storage::RemotePageWrite {
-        subscription: subscription.to_owned(),
+        subscription: subscription.clone(),
         members,
         projections: rows
             .iter()
@@ -2044,21 +2074,6 @@ fn held_land(
         tails: Vec::new(),
         landed: Vec::new(),
     };
-    let record = storage::RemoteHeldPage {
-        subscription: subscription.to_owned(),
-        scope: "scope".to_owned(),
-        function: "notes:list".to_owned(),
-        args: Value::Null,
-        position: String::new(),
-        answered: true,
-        cursor: None,
-        last: None,
-        result_key: String::new(),
-        prints: prints.iter().map(print).collect(),
-        part: None,
-        owed: false,
-        seam: None,
-    };
     let write = storage::RemoteHeldWrite {
         page,
         receipt: storage::RemotePageReceipt {
@@ -2088,47 +2103,36 @@ fn refused_kept(dir: &Path) -> Result<Vec<String>, String> {
     let (store, _) = store(dir, "refused-kept")?;
     queued(&store, &schema(), (0, 0, 0))?;
     let (one, two) = (super::store::convex_id(1), super::store::convex_id(2));
-    let changed = |over: &[([u8; 8], &str)], members: &[([u8; 8], &str)]| {
-        let spell = |prints: &[([u8; 8], &str)]| -> Arc<[storage::RemotePrint]> {
-            prints
-                .iter()
-                .map(|(print, id)| storage::RemotePrint {
-                    print: *print,
-                    table: "notes".into(),
-                    id: (*id).into(),
-                })
-                .collect()
-        };
-        storage::Membership::Changed {
-            over: spell(over),
-            members: spell(members),
-        }
+    let spell = |rows: &[(u8, &str)], rewritten| -> Arc<[storage::RemotePrint]> {
+        rows.iter()
+            .map(|(print, id)| storage::RemotePrint {
+                print: [*print; 8],
+                table: "notes".into(),
+                id: (*id).into(),
+                rewritten,
+            })
+            .collect()
     };
-    let whole = |ids: &[&str]| {
-        storage::Membership::Whole(
-            ids.iter()
-                .map(|id| storage::RemoteMember {
-                    table: "notes".to_owned(),
-                    server_document_id: (*id).to_owned(),
-                })
-                .collect(),
-        )
-    };
-    let prints = [([1; 8], one.as_str()), ([2; 8], two.as_str())];
+    let rows = [(1, one.as_str()), (2, two.as_str())];
     held_land(
         &store,
         "s",
-        (whole(&[&one, &two]), false),
+        (storage::Membership::Whole(spell(&rows, false)), false),
         &[(&one, '1'), (&two, '1')],
-        &prints,
     )?;
-    held_land(&store, "s", (whole(&[]), true), &[], &[])?;
+    let none = storage::Membership::Whole(Arc::from([]));
+    held_land(&store, "s", (none, true), &[])?;
     held_land(
         &store,
         "s",
-        (changed(&[], &prints[..1]), false),
+        (
+            storage::Membership::Changed {
+                over: spell(&rows, true),
+                members: spell(&rows[..1], false),
+            },
+            false,
+        ),
         &[],
-        &prints[..1],
     )?;
     let mut held = store
         .remote()
@@ -2146,31 +2150,76 @@ fn refused_kept(dir: &Path) -> Result<Vec<String>, String> {
     Ok(held.into_iter().filter(|id| *id != one).collect())
 }
 
+/// The prints the driver holds, and those the store holds not rewritten, once a store holding a
+/// scope's two pages, the write of the second never taken, opens again, the scope is subscribed
+/// and both pages are answered as they were: the second is kept by a write of no row
+/// (docs/spec/queries/watches.yaml, `StoreRefused`), which marks its fingerprints in the store
+/// and the driver alike (docs/spec/sync/pages.yaml, Rewritten).
+fn refused_reopened(dir: &Path) -> Result<[usize; 2], String> {
+    let failed = |error: storage::StorageError| error.to_string();
+    let (deployment, ..) = grown(dir, "refused-reopened", 1)?;
+    let (store, pages) = deployment.close();
+    let first = store
+        .remote()
+        .held()
+        .list()
+        .map_err(failed)?
+        .pop()
+        .ok_or("the deployment's page is not held")?;
+    let prints = store
+        .remote()
+        .held()
+        .prints(&first.subscription)
+        .map_err(failed)?;
+    let second = storage::RemoteHeldPage {
+        subscription: format!("{}-second", first.subscription),
+        position: "z".to_owned(),
+        ..first
+    };
+    let subscription = second.subscription.clone();
+    held_record(
+        &store,
+        second,
+        (storage::Membership::Whole(prints), false),
+        &[],
+    )?;
+    store
+        .remote()
+        .page()
+        .attempt()
+        .write(&subscription, &"f".repeat(64))
+        .map_err(failed)?;
+    let mut deployment = entered(store, value::Entropy::new([9; 32]), 1)?.holding(pages);
+    deployment.drain()?;
+    let held = deployment.store.remote().held();
+    let mut stored = 0;
+    for page in held.list().map_err(failed)? {
+        let prints = held.prints(&page.subscription).map_err(failed)?;
+        stored += prints.iter().filter(|print| !print.rewritten).count();
+    }
+    Ok([
+        deployment.driver.spelled(&deployment.driver.names).len(),
+        stored,
+    ])
+}
+
 /// The prints page `a` keeps of a row after its print was replaced by one that sorts lower and
 /// another page's answer then rewrote the row (docs/spec/sync/pages.yaml, Rewritten).
 fn reprinted(dir: &Path) -> Result<usize, String> {
     let (store, _) = store(dir, "reprinted")?;
     queued(&store, &schema(), (0, 0, 0))?;
     let one = super::store::convex_id(1);
-    let whole = storage::Membership::Whole(vec![storage::RemoteMember {
-        table: "notes".to_owned(),
-        server_document_id: one.clone(),
-    }]);
-    let (high, low) = ([0x80; 8], [0x10; 8]);
-    held_land(
-        &store,
-        "a",
-        (whole.clone(), false),
-        &[(&one, '1')],
-        &[(high, &one)],
-    )?;
     let spell = |print: [u8; 8]| -> Arc<[storage::RemotePrint]> {
         Arc::from([storage::RemotePrint {
             print,
             table: "notes".into(),
             id: one.as_str().into(),
+            rewritten: false,
         }])
     };
+    let (high, low) = ([0x80; 8], [0x10; 8]);
+    let whole = |print| (storage::Membership::Whole(spell(print)), false);
+    held_land(&store, "a", whole(high), &[(&one, '1')])?;
     held_land(
         &store,
         "a",
@@ -2182,21 +2231,16 @@ fn reprinted(dir: &Path) -> Result<usize, String> {
             false,
         ),
         &[(&one, '2')],
-        &[(low, &one)],
     )?;
-    held_land(
-        &store,
-        "b",
-        (whole, false),
-        &[(&one, '3')],
-        &[([0x40; 8], &one)],
-    )?;
+    held_land(&store, "b", whole([0x40; 8]), &[(&one, '3')])?;
     let kept = store
         .remote()
         .held()
         .prints("a")
         .map_err(|error| error.to_string())?
-        .len();
+        .iter()
+        .filter(|print| !print.rewritten)
+        .count();
     println!("answer: a row reprinted lower, then rewritten by another page, keeps {kept} prints");
     Ok(kept)
 }
@@ -3226,14 +3270,7 @@ pub fn granted(store: &EmbeddedStore, n: usize) -> Result<(), storage::StorageEr
     let ids: Vec<String> = (1..=n).map(super::store::convex_id).collect();
     store.remote().page().write(storage::RemotePageWrite {
         subscription: "s".to_owned(),
-        members: storage::Membership::Whole(
-            ids.iter()
-                .map(|id| storage::RemoteMember {
-                    table: "notes".to_owned(),
-                    server_document_id: id.clone(),
-                })
-                .collect(),
-        ),
+        members: storage::Membership::whole(ids.iter().map(|id| ("notes", &**id, "0"))),
         projections: ids
             .iter()
             .map(|id| {
@@ -4501,6 +4538,8 @@ fn residents(dir: &Path) -> Result<bool, String> {
             hundredths(commits)
         );
     }
+    // A chunk of the memtable counts whole, so the remainder is read past many of them.
+    let (larger, _, most, unfolded_l, _) = subscribed(dir, 100 * n)?;
     let rest =
         |total: i64, parts: [i64; 6], [made, _]: [i64; 2]| total - parts.iter().sum::<i64>() - made;
     for (held, total, harness, parts, memtable) in [
@@ -4568,11 +4607,11 @@ fn residents(dir: &Path) -> Result<bool, String> {
     held &= report(
         "held subscription resident outside the driver's parts and the memtable",
         "live bytes an entry",
-        n,
-        rest(small, few, unfolded),
+        10 * n,
         rest(large, many, unfolded_m),
+        rest(larger, most, unfolded_l),
         "<= 2x",
-        rest(large, many, unfolded_m) <= 2 * rest(small, few, unfolded).max(1),
+        rest(larger, most, unfolded_l) <= 2 * rest(large, many, unfolded_m).max(1),
     );
     Ok(held)
 }
@@ -4940,13 +4979,8 @@ fn paired(dir: &Path) -> Result<bool, String> {
         .page()
         .write(storage::RemotePageWrite {
             subscription: "s".to_owned(),
-            members: storage::Membership::Whole(
-                rows.iter()
-                    .map(|(_, hosted)| storage::RemoteMember {
-                        table: "notes".to_owned(),
-                        server_document_id: hosted.clone(),
-                    })
-                    .collect(),
+            members: storage::Membership::whole(
+                rows.iter().map(|(_, hosted)| ("notes", &**hosted, "0")),
             ),
             projections: rows
                 .iter()

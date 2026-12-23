@@ -19,7 +19,7 @@ struct Print {
 impl Print {
     fn spell(&self, names: &dyn Namer) -> RemoteResult<RemotePrint> {
         names
-            .spell(self.bytes, self.name)
+            .spell(self.bytes, self.name, self.rewritten)
             .ok_or_else(|| RemoteError::protocol("a held print names no row"))
     }
 }
@@ -33,7 +33,7 @@ impl Prints {
     /// docs/spec/sync/pages.yaml, Fingerprint
     pub(crate) fn name<'a>(
         names: &mut dyn Namer,
-        rows: impl Iterator<Item = ([u8; 8], &'a str, &'a Arc<str>)>,
+        rows: impl Iterator<Item = ([u8; 8], &'a str, &'a Arc<str>, bool)>,
     ) -> Self {
         let mut prints = rows.collect::<Vec<_>>();
         prints.sort_unstable_by_key(|(print, ..)| *print);
@@ -41,10 +41,10 @@ impl Prints {
         Self(
             prints
                 .into_iter()
-                .map(|(print, table, id)| Print {
+                .map(|(print, table, id, rewritten)| Print {
                     bytes: print,
                     name: names.name(table, id),
-                    rewritten: false,
+                    rewritten,
                 })
                 .collect(),
         )
@@ -56,7 +56,7 @@ impl Prints {
             names,
             prints
                 .iter()
-                .map(|print| (print.print, &*print.table, &print.id)),
+                .map(|print| (print.print, &*print.table, &print.id, print.rewritten)),
         )
     }
 
@@ -66,6 +66,15 @@ impl Prints {
             names.rename(name);
         }
         Self(self.0.clone())
+    }
+
+    /// docs/spec/queries/watches.yaml, `StoreRefused`
+    pub(crate) fn stale(&self, names: &mut dyn Namer) -> Self {
+        let mut stale = self.fork(names);
+        for print in &mut stale.0 {
+            print.rewritten = true;
+        }
+        stale
     }
 
     fn named(&self) -> impl Iterator<Item = Name> + '_ {
@@ -143,11 +152,6 @@ impl Prints {
         self.0.iter().map(|print| print.spell(names)).collect()
     }
 
-    /// docs/spec/sync/pages.yaml, Unchanged
-    pub(crate) fn spell_held(&self, names: &dyn Namer) -> RemoteResult<Arc<[RemotePrint]>> {
-        self.held().map(|print| print.spell(names)).collect()
-    }
-
     fn held(&self) -> impl Iterator<Item = &Print> {
         self.0.iter().filter(|print| !print.rewritten)
     }
@@ -183,7 +187,9 @@ impl Unprinted {
         };
         let mut page = Prints::name(
             &mut names,
-            (0..self.0).zip(&ids).map(|(at, id)| (prints(at), "t", id)),
+            (0..self.0)
+                .zip(&ids)
+                .map(|(at, id)| (prints(at), "t", id, false)),
         );
         let before = crate::UNPRINTED.load(std::sync::atomic::Ordering::Relaxed);
         for at in 0..self.0 {

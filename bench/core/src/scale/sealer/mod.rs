@@ -12,8 +12,8 @@ use seal::layout::{Anchor, Entry, Kind, Member, Name, Op, Public, Sender, Wrap};
 use seal::{Device, Entropy, Key, Recipient, SealError};
 use storage::{
     AuthoritativeRow, EmbeddedStore, KeyringEntry, KeyringRecipient, KeyringSender, KeyringWrap,
-    KeyringsHeld, Membership, RemoteMember, RemotePageWrite, RunEffects, RunFinish, RunPush,
-    RunRoom, RunStart, RunWrite, StorageError, StoreSchema, TableDef, TablePlacement,
+    KeyringsHeld, Membership, RemotePageWrite, RunEffects, RunFinish, RunPush, RunRoom, RunStart,
+    RunWrite, StorageError, StoreSchema, TableDef, TablePlacement,
 };
 use value::{Digest, Hex, Value, Writer};
 
@@ -1150,13 +1150,9 @@ fn delivered_store(
     let store = blank(dir, name)?;
     store.remote().page().write(RemotePageWrite {
         subscription: "members".to_owned(),
-        members: Membership::Whole(
+        members: Membership::whole(
             rows.iter()
-                .map(|row| RemoteMember {
-                    table: row.table.clone(),
-                    server_document_id: row.server_document_id.clone(),
-                })
-                .collect(),
+                .map(|row| (&*row.table, &*row.server_document_id, &*row.plain_hash)),
         ),
         projections: rows,
         holdings: Vec::new(),

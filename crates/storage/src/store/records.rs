@@ -1493,8 +1493,13 @@ fn write(keys: &mut Keys<'_>, table: Table) -> Result<(), StorageError> {
         Table::Memberships => {
             let page = keys.membership_enter(IDENTITY, "subscription")?;
             for full in BRANCHES {
-                let id = if full { "hosted" } else { "other" };
-                keys.membership_write(IDENTITY, page, &member(id), true)?;
+                let print = RemotePrint {
+                    print: [7; 8],
+                    table: TABLE.into(),
+                    id: if full { "hosted" } else { "other" }.into(),
+                    rewritten: full,
+                };
+                keys.membership_write(IDENTITY, page, &print, true)?;
             }
         }
         Table::Results => {
@@ -1621,32 +1626,6 @@ fn write(keys: &mut Keys<'_>, table: Table) -> Result<(), StorageError> {
             }
         }
         Table::RemoteEnvelopes => keys.remote_write(IDENTITY, 7, "mutation", (2, 3))?,
-        Table::RemoteHeldUnprinted => {
-            let subscription = "subscription:unprinted".to_owned();
-            let held = |prints: Vec<RemotePrint>| RemoteHeldPage {
-                subscription: subscription.clone(),
-                scope: "scope".to_owned(),
-                function: "issues:list".to_owned(),
-                args: value(),
-                position: "position".to_owned(),
-                answered: true,
-                cursor: None,
-                last: None,
-                result_key: "result".to_owned(),
-                prints: prints.into(),
-                part: None,
-                owed: false,
-                seam: None,
-            };
-            let print = RemotePrint {
-                print: [8; 8],
-                table: "issues".into(),
-                id: "unprinted".into(),
-            };
-            let page = "e".repeat(64);
-            keys.held_page_land(IDENTITY, &held(vec![print]), &page, (None, false))?;
-            keys.held_page_land(IDENTITY, &held(Vec::new()), &page, (None, true))?;
-        }
         Table::RemoteHeldPages => {
             let page = |digit: char| digit.to_string().repeat(64);
             for full in BRANCHES {
@@ -1680,22 +1659,12 @@ fn write(keys: &mut Keys<'_>, table: Table) -> Result<(), StorageError> {
                         cursor: text(full, "cursor"),
                         last: text(full, "last"),
                         result_key: "result".to_owned(),
-                        prints: if full {
-                            vec![RemotePrint {
-                                print: [7; 8],
-                                table: "issues".into(),
-                                id: "row".into(),
-                            }]
-                            .into()
-                        } else {
-                            Vec::new().into()
-                        },
                         part: text(full, "part"),
                         owed: full,
                         seam: full.then(value),
                     },
                     &page('c'),
-                    (None, false),
+                    false,
                 )?;
                 keys.page_attempt_write(
                     IDENTITY,
@@ -1830,8 +1799,6 @@ fn write(keys: &mut Keys<'_>, table: Table) -> Result<(), StorageError> {
         | Table::RefsByHolder
         | Table::RemoteSettledRows
         | Table::RemoteSettledTables
-        | Table::RemoteHeldPrints
-        | Table::RemoteHeldPrintsByRow
         | Table::Subscriptions
         | Table::IdMappingsDeletedByConvex
         | Table::UploadsByCreated

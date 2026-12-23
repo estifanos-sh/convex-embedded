@@ -213,15 +213,18 @@ than a text bootstrap row.
 
 ## Memberships
 
-Which rows each subscription holds: `[Memberships][identity][page][table][server id]` → empty,
-and `[MembershipsByRow][identity][table][server id][page]` → empty, so a row finds whether a
-subscription holds it. A server id is a packed field (`Key::packed`); `page` is the
-subscription's ordinal, which the subscription's page record (`super::remote`) holds while the
-subscription holds a row, one past the highest held, and `[Subscriptions][identity][page]` →
-the subscription, packed, names back: a subscription is a 32-byte digest, which every
-membership would otherwise repeat. A schema change carries the names back and not the page
-records, so the candidate writes a record holding the ordinal alone for each
-(`Keys::subscription_carried`). A page's part of its query's result holds no copy of these:
+Which rows each subscription holds: `[Memberships][identity][page][table][server id]` → whether
+the row was rewritten since its page's last answer (docs/spec/sync/pages.yaml, Rewritten) and
+the 8-byte fingerprint that answer gave it (docs/spec/sync/pages.yaml, Fingerprint), so a held
+row always has its print, and a change writes only the rows whose print it changes; and
+`[MembershipsByRow][identity][table][server id][page]` → empty, so a row finds the subscriptions
+holding it, and a rewrite the prints it marks. A server id is a packed field (`Key::packed`);
+`page` is the subscription's ordinal, which the subscription's page record (`super::remote`)
+holds while the subscription holds a row, one past the highest held, and
+`[Subscriptions][identity][page]` → the subscription, packed, names back: a subscription is a
+32-byte digest, which every membership would otherwise repeat. A schema change carries the names
+back and not the page records, so the candidate writes a record holding the ordinal alone for
+each (`Keys::subscription_carried`). A page's part of its query's result holds no copy of these:
 its members are its page's membership. A row a page read and does not return is held nowhere,
 for no answer names it (docs/spec/sync/pages.yaml, Unreturned).
 
@@ -708,18 +711,6 @@ The remote replication state, per identity:
   waits for a repull), each page id as its 32 bytes, then, while the subscription is a held
   page, the scope entry it was opened for, its query and arguments, its position among the
   entry's pages and its own retained result;
-- held prints: `[RemoteHeldPrints][identity][subscription][fingerprint]`, the subscription
-  packed, → the table and id of each row a held page holds (docs/spec/sync/pages.yaml,
-  Fingerprint), so a change writes only the rows whose fingerprint it changes;
-- held prints by row: `[RemoteHeldPrintsByRow][identity][table][hosted id][subscription]` → the
-  fingerprint, one key for each held print and written and deleted with it, a replaced print's
-  deleted before its replacement's is put, as both are one key, so a rewritten row
-  finds the pages naming it and drops their prints of it (docs/spec/sync/pages.yaml, Rewritten);
-- held unprinted: `[RemoteHeldUnprinted][identity][subscription][table][hosted id]` → nothing:
-  a row a page's membership holds whose print a rewrite dropped or a kept write
-  (docs/spec/queries/watches.yaml, `StoreRefused`) let go, written as the print drops and
-  deleted by the landing that prints the row again or lets it go, so the page's membership is its
-  prints and these rows (docs/spec/sync/pages.yaml, Unchanged);
 - settled rows: `[RemoteSettled][identity][at][table][hosted id]` → nothing: a row an applied
   settlement wrote at the deployment's `at` (microseconds), until a held query lists it or
   every held page has answered at or after `at` without it;

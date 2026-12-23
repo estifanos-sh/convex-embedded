@@ -4,8 +4,8 @@
 use std::path::Path;
 
 use storage::{
-    AuthoritativeRow, Membership, Rejection, RemoteIdMap, RemoteMember, RemotePageWrite,
-    RemoteRowTarget, RemoteSettlementOutcome, StorageError, Value,
+    AuthoritativeRow, Membership, Rejection, RemoteIdMap, RemotePageWrite, RemoteRowTarget,
+    RemoteSettlementOutcome, StorageError, Value,
 };
 use value::Object;
 
@@ -51,14 +51,7 @@ pub fn removed(dir: &Path) -> Result<Removed, StorageError> {
             .collect();
         store.remote().page().write(RemotePageWrite {
             subscription: "page:removed".to_owned(),
-            members: Membership::Whole(if listed {
-                vec![RemoteMember {
-                    table: NOTES.to_owned(),
-                    server_document_id: convex_id(0),
-                }]
-            } else {
-                Vec::new()
-            }),
+            members: Membership::whole(listed.then_some((NOTES, &*convex_id(0), hash))),
             projections,
             holdings: Vec::new(),
             files: Vec::new(),

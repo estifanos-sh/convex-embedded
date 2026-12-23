@@ -531,7 +531,7 @@ impl Fields<'_> {
     }
 
     /// docs/spec/sync/pages.yaml, Rewritten
-    pub fn unprint(&self, table: &str, row: &str) -> Result<Vec<(String, [u8; 8])>, StorageError> {
+    pub fn unprint(&self, table: &str, row: &str) -> Result<Unprinted, StorageError> {
         self.unprinted(&mut |txn, unprinted| txn.remote_row_unprint(table, row, unprinted))
     }
 

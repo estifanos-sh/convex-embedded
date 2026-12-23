@@ -141,9 +141,6 @@ impl WriteQueue {
     }
 }
 
-/// docs/spec/sync/pages.yaml, Unchanged
-pub(crate) type Changed = (Arc<[storage::RemotePrint]>, Arc<[storage::RemotePrint]>);
-
 #[derive(Default)]
 pub(crate) struct PullLane {
     pub scope: Scope,
@@ -159,23 +156,8 @@ impl PullLane {
         session: &Session,
         page: pull::PullPage,
         subscription: &str,
-        removed: Option<Changed>,
+        members: storage::Membership,
     ) -> RemoteResult<(storage::RemotePageWrite, usize)> {
-        let rows = |members: &[pull::PullMember]| {
-            members
-                .iter()
-                .map(|member| storage::RemoteMember {
-                    table: member.table.to_string(),
-                    server_document_id: member.id.to_string(),
-                })
-                .collect()
-        };
-        // docs/spec/sync/pages.yaml, Unchanged
-        let members = if let Some((over, members)) = removed {
-            storage::Membership::Changed { over, members }
-        } else {
-            storage::Membership::Whole(rows(&page.members))
-        };
         let pulled_at = session.clock.now_ms();
         // docs/spec/sync/remote.yaml, Staged
         let authoritative_at = page.read_at;
