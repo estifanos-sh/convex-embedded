@@ -635,12 +635,16 @@ impl Keys {
         started: &mut Option<Box<Join>>,
     ) -> Moved {
         if let Some(started) = started.take() {
-            self.unkept.joins.push(KeyringJoin {
-                token: token.to_owned(),
-                text: started.text.clone(),
-                filed: false,
-            });
-            self.entering.entry(token.to_owned()).or_insert(*started);
+            if let std::collections::btree_map::Entry::Vacant(vacant) =
+                self.entering.entry(token.to_owned())
+            {
+                self.unkept.joins.push(KeyringJoin {
+                    token: token.to_owned(),
+                    text: started.text.clone(),
+                    filed: false,
+                });
+                vacant.insert(*started);
+            }
             // docs/spec/sync/keys.yaml, Unlock
             if let Some(old) = over {
                 self.unkept.attempt = Some(KeyringAttempt::Over {
@@ -1099,6 +1103,7 @@ impl Keys {
                     }
                     if let Some(entering) = self.entering.get(&token)
                         && self.attempt.token() == Some(token.as_str())
+                        && matches!(&*self.act, Some(Act::Enter { token: acting, .. }) if *acting == token)
                         && let Some(((_, row), _)) = entering.named()
                     {
                         self.joined.insert(token.clone(), row.clone());

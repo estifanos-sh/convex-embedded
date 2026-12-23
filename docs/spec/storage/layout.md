@@ -693,6 +693,13 @@ The keyrings a device holds, each as the deployment answered it and the device v
   invite whose link this device shared, kept from before the share until its `Invite` is
   ordered or its refusal answered, so a restart registers that link and no other
   (docs/spec/sync/keys.yaml, Invited). Like a join's text, the seed is held unwrapped until then.
+- stops: `[Keyrings][17][principal][root]` → the suite the stop of the log `root` names, kept
+  until a version declaring that suite opens the store (docs/spec/sync/keys.yaml, Split,
+  Condition);
+- splits: `[Keyrings][18][principal][root]` → nothing: the log `root` is split, and under it
+  `[Keyrings][18][principal][root][device]` → nothing for each device its entries are held
+  against; a root holds a stop or a split, never both (docs/spec/sync/keys.yaml, Split,
+  Condition);
 - attempt: `[Keyrings][19][principal]` → the token of the invite this device starts its user over
   by and the account root that start-over replaces, kept from the user's start-over until its
   join ends or a refusal of its root's append names that root, a later start-over replacing it

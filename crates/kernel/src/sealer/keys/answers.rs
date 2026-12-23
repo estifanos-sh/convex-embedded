@@ -170,11 +170,15 @@ impl Keys {
             }
             match (&rooting.name, result) {
                 // docs/spec/sync/keys.yaml, Unlock, Unlocked
-                (Rooter::Account { replaces }, Err(refusal))
-                    if refusal.code == "EMBEDDED_UNHELD" =>
-                {
-                    if let Some(replaced) = replaces {
-                        self.over_refused(*replaced, refusal);
+                (
+                    Rooter::Account {
+                        replaces: Some(replaced),
+                    },
+                    Err(refusal),
+                ) => {
+                    self.over_refused(*replaced, refusal);
+                    if refusal.code != "EMBEDDED_UNHELD" {
+                        *self.unrooted = Some(refused(refusal));
                     }
                 }
                 (Rooter::Account { .. }, _) => {
