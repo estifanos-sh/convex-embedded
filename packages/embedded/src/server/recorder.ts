@@ -11,6 +11,8 @@ import { validateJson, worded } from "../client/validate";
 import { validatorText, valueText } from "../client/shown";
 import type { Reserved } from "../../../../docs/spec/runtime/schema.yaml";
 import { Cells } from "../lib/cells";
+import { Hex } from "../lib/digest";
+import { Reader } from "../lib/reader";
 import { Rows } from "../lib/rows";
 import { TableNumber } from "../lib/table";
 import { fieldValue } from "../schema/field";
@@ -18,6 +20,7 @@ import { EMBEDDED, Embedded, type Placement } from "../schema/embedded";
 import type { UnitPlacement } from "../component/placing";
 import type { RoomUnit } from "../component/room";
 import { Pairs } from "../schema/pairs";
+import type { SealedHandle } from "../component/senders";
 import { root } from "../schema/disclosure";
 import { record } from "../lib/record";
 import { DocumentSize } from "../lib/size";
@@ -60,6 +63,9 @@ import type { Nested } from "../../../../docs/spec/runtime/meta.yaml";
 import type { Seated, Serial } from "../../../../docs/spec/mutations/nested.yaml";
 import type { Overlay } from "./overlay";
 import type { Deployment, Owned } from "../../../../docs/spec/mutations/replay.yaml";
+
+/** The bytes of an envelope's sender handle (fields/sealed.yaml, Envelope). */
+const HANDLE = 8;
 
 /** {@link Removed} */
 const UNCHANGED: ReadonlyMap<string, ConvexValue | undefined> = new Map();
@@ -282,7 +288,8 @@ export class Recorder extends Capture implements HostedWriter {
   readonly #lodged = new Rows<Lodged>();
 
   /** {@link Joined} */
-  lodge(units: readonly RoomUnit[]): void {
+  lodge(units: readonly RoomUnit[], gone: readonly { table: string; rowId: string }[]): void {
+    for (const { table, rowId } of gone) this.#rewrote(table, rowId);
     for (const unit of units) {
       const cells = this.#lodged.get(unit.table, unit.rowId)?.cells ?? new Set<string>();
       for (const cell of unit.cells) cells.add(cell);
@@ -317,19 +324,51 @@ export class Recorder extends Capture implements HostedWriter {
         continue;
       }
       const left = this.left(table, rowId);
-      const room = this.installation.room(table, rowId, left);
-      const { units: held, room: placed } = Embedded.decode(left);
+      const embedded = Embedded.decode(left);
+      const room = this.installation.room(table, rowId, left, embedded);
+      const { units: held, room: placed } = embedded;
+      const sealed = this.#sealed(table, left);
       out.push({
         table,
         rowId,
         unit: "",
         ...(typeof room === "string" ? { room } : {}),
         cells: [...cells],
+        ...(sealed.length === 0 ? {} : { sealed }),
         ...(held.length === 0 ? {} : { units: [...held] }),
         ...(placed === undefined ? {} : { placed }),
       });
     }
     return out;
+  }
+
+  /** {@link Audience} */
+  #sealed(table: string, row: GenericDocument | undefined): SealedHandle[] {
+    const fields = this.installation.sealed.get(table);
+    if (row === undefined || fields === undefined) return [];
+    const sealed: SealedHandle[] = [];
+    for (const [field, value] of Object.entries(row)) {
+      const declared = value instanceof ArrayBuffer ? fields.get(field) : undefined;
+      if (declared === undefined || !(value instanceof ArrayBuffer)) continue;
+      const handle = Recorder.#sender(value);
+      const { table: owner, audience } = declared;
+      if (handle !== undefined) sealed.push({ field, audience, table: owner, handle });
+    }
+    return sealed;
+  }
+
+  /** {@link Audience}: an envelope's sender handle, the 8 bytes after its version and generation,
+   * each a varint (fields/sealed.yaml, Envelope); none for a value too short to be one. */
+  static #sender(this: void, envelope: ArrayBuffer): string | undefined {
+    const input = new Reader(new Uint8Array(envelope));
+    try {
+      input.u32();
+      input.u32();
+      return Hex.encode(input.take(HANDLE));
+    } catch {
+      // A value too short to spell a header and a handle names no sender.
+      return undefined;
+    }
   }
 
   /** {@link Audience}, {@link Stated} */
@@ -339,7 +378,7 @@ export class Recorder extends Capture implements HostedWriter {
     current: GenericDocument | null,
   ): Promise<Map<string, Taken | undefined>> {
     const checks = new Map<string, Taken | undefined>();
-    for (const sealed of this.installation.sealed.get(table) ?? []) {
+    for (const sealed of this.installation.sealed.get(table)?.values() ?? []) {
       const named = Object.hasOwn(value, sealed.field);
       const moved = Object.hasOwn(value, sealed.audience);
       if (!named && !moved) continue;
@@ -616,6 +655,10 @@ export class Recorder extends Capture implements HostedWriter {
   async #delete(table: string | undefined, id: GenericId<string>): Promise<void> {
     if (table === undefined) return await this.writes.delete(id);
     if (this.hosts(table)) return await this.writes.delete(table, id);
+    this.ledger.track(table, id, true);
+    this.ledger.drop(table, id);
+    this.undefer(table, id);
+    this.#rewrote(table, id);
     /** {@link Gone} */
     const audience = this.installation.audienced.has(table)
       ? await this.lineages.lineage(table, id)

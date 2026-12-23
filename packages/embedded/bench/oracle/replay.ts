@@ -703,6 +703,7 @@ interface Sent {
     | "fill"
     | "tally"
     | "lodge"
+    | "enveloped"
     | "thenned"
     | "told"
     | "retally"
@@ -7766,6 +7767,185 @@ export class Replay {
     });
   }
 
+  /** docs/spec/fields/sealed.yaml, Audience; docs/spec/sync/keys.yaml, Ordered, Borne, Succeeded: a
+   * pushed record leaving a tally of room B holding an envelope no sender record of a keyed or
+   * succeeded keyring of B names is refused `moved` and changes nothing, whichever run wrote it,
+   * whatever a later write of the row left standing, and whatever root of B is staged; one that
+   * leaves it B's envelope, B's plain value where B is keyless, or none, is applied, which a record writing no collaborative
+   * field is answered as `none` (docs/spec/mutations/admission.yaml, Empty). */
+  async enveloped(): Promise<Failure[]> {
+    return await this.#judged(async () => {
+      type Write = "memo" | "count" | "clear" | "delete" | "move";
+      type Status = "keyed" | "succeeded" | "staged" | "keyless";
+      type Case = {
+        steps: readonly { nested: boolean; write: Write }[];
+        sealed: "A" | "B" | "unfiled" | "plain";
+        from: "A" | "B";
+        want: "moved" | "applied";
+        roots?: readonly Status[];
+        placed?: "A";
+      };
+      const KEYED: readonly Status[] = ["keyed"];
+      /** What a refusal files: the replica's admission and the record's receipt. */
+      const FILED = ["admissions", "receipts"];
+      const own = (write: Write) => ({ nested: false, write });
+      const nested = (write: Write) => ({ nested: true, write });
+      const cases: readonly Case[] = [
+        // Applied first, so the rows a replica's first push files are no refusal's.
+        { steps: [own("memo")], sealed: "B", from: "B", want: "applied" },
+        { steps: [own("memo")], sealed: "A", from: "B", want: "moved" },
+        { steps: [nested("memo")], sealed: "A", from: "B", want: "moved" },
+        { steps: [nested("memo"), own("count")], sealed: "A", from: "B", want: "moved" },
+        { steps: [own("memo"), nested("count")], sealed: "A", from: "B", want: "moved" },
+        { steps: [nested("memo"), own("move")], sealed: "A", from: "A", want: "moved" },
+        { steps: [own("memo"), nested("move")], sealed: "A", from: "A", want: "moved" },
+        { steps: [own("move")], sealed: "A", from: "A", want: "moved" },
+        { steps: [own("memo")], sealed: "A", from: "B", placed: "A", want: "moved" },
+        { steps: [own("memo")], sealed: "unfiled", from: "B", want: "moved" },
+        {
+          steps: [own("memo")],
+          sealed: "unfiled",
+          from: "B",
+          roots: ["keyed", "staged"],
+          want: "moved",
+        },
+        { steps: [own("memo")], sealed: "unfiled", from: "B", roots: ["staged"], want: "moved" },
+        { steps: [own("memo")], sealed: "A", from: "B", roots: ["keyless"], want: "moved" },
+        { steps: [own("memo")], sealed: "plain", from: "B", roots: ["keyless"], want: "applied" },
+        { steps: [own("memo")], sealed: "B", from: "B", placed: "A", want: "applied" },
+        { steps: [own("memo")], sealed: "B", from: "B", roots: ["succeeded"], want: "applied" },
+        { steps: [nested("memo")], sealed: "B", from: "B", want: "applied" },
+        { steps: [nested("memo"), own("clear")], sealed: "A", from: "B", want: "applied" },
+        { steps: [nested("memo"), own("delete")], sealed: "A", from: "B", want: "applied" },
+        { steps: [nested("memo"), nested("delete")], sealed: "A", from: "B", want: "applied" },
+      ];
+      const wrong: string[] = [];
+      const spelled = (value: unknown) =>
+        value instanceof ArrayBuffer ? Hex.encode(new Uint8Array(value)) : value;
+      const stood = async (id: string) =>
+        await this.#store.read(this.#store.now, async (ctx) => {
+          const row = (await ctx.app.query(App.TALLIES).collect()).find((each) => each._id === id);
+          return row === undefined
+            ? "gone"
+            : JSON.stringify([row["room"], row["n"], spelled(row["memo"]) ?? null]);
+        });
+      for (const { steps, sealed, from, want, roots = KEYED, placed } of cases) {
+        this.#counter += 1;
+        const counter = this.#counter;
+        const memos = {
+          A: Replay.#envelope(counter, 1),
+          B: Replay.#envelope(counter, 2),
+          unfiled: Replay.#envelope(counter, 3),
+          plain: "plain",
+        };
+        const world = await this.#store.write(async (ctx) => {
+          const room = async (handle: number, statuses: readonly Status[]) => {
+            const row = await ctx.app.insert(App.ROOMS, {
+              kind: statuses.includes("keyless") ? "shared" : "private",
+            });
+            for (const kind of statuses) {
+              const root = `${kind}-${row}`;
+              const key = `key-${row}`;
+              const keyring = await ctx.db.insert("keyrings", {
+                root,
+                table: App.ROOMS,
+                row,
+                head: root,
+                length: 2,
+                generations: 1,
+                removals: 0,
+                status:
+                  kind === "keyed"
+                    ? { kind, key }
+                    : kind === "succeeded"
+                      ? { kind, key, successor: `next-${row}` }
+                      : { kind },
+              });
+              if (kind === "keyed" || kind === "succeeded")
+                await ctx.db.insert("senders", {
+                  keyring,
+                  key,
+                  sender: Hex.encode(Replay.#handle(counter, handle)).padEnd(32, "0"),
+                  bytes: new ArrayBuffer(1),
+                });
+            }
+            return row;
+          };
+          const rooms = { A: await room(1, ["keyed"]), B: await room(2, roots) };
+          const held = steps.some(({ write }) => write === "memo") ? {} : { memo: memos.A };
+          const pairs = placed === undefined ? {} : { embedded: { pairs: { [rooms.A]: rooms.A } } };
+          return {
+            rooms,
+            id: await ctx.app.insert(App.TALLIES, { room: rooms[from], n: 0, ...held, ...pairs }),
+          };
+        });
+        const before = await stood(world.id);
+        const pushing = this.#store.now;
+        await this.#push([
+          {
+            ...this.#sent(
+              "enveloped",
+              {
+                room: world.rooms[sealed === "A" ? "A" : "B"],
+                to: world.rooms.B,
+                id: world.id,
+                memo: memos[sealed],
+                steps: steps.map((step) => ({ ...step })),
+              },
+              counter,
+              this.#key(),
+              false,
+              [],
+              undefined,
+              () => undefined,
+            ),
+            asked: true as const,
+          },
+        ]);
+        const data = valueField(this.#forge ?? null, "data") ?? null;
+        const reason = valueText(valueField(data, "reason"));
+        const answered = [this.#answers.get(counter) ?? "nothing", reason]
+          .filter((each) => each !== "")
+          .join(" ");
+        const after = await stood(world.id);
+        const wrote = [...new Set(this.#store.since(pushing).map(({ table }) => table))].filter(
+          (table) => !FILED.some((filed) => table.endsWith(filed)),
+        );
+        const last = steps.at(-1)?.write;
+        const applied =
+          last === "delete"
+            ? "gone"
+            : JSON.stringify([world.rooms.B, 0, last === "clear" ? null : spelled(memos[sealed])]);
+        const holds =
+          want === "moved"
+            ? answered === "rejected EMBEDDED_REJECTED moved" &&
+              after === before &&
+              wrote.length === 0
+            : answered === "none" && after === applied;
+        if (!holds)
+          wrong.push(
+            `${steps.map((step) => `${step.nested ? "nested " : ""}${step.write}`).join(", ")} of a memo sealed ${sealed} on a row of ${from} (${roots.join(" and ")}${placed === undefined ? "" : ", moved there by a plain write"}) answered ${answered}, left ${after} and wrote ${wrote.join(", ")}, wanted ${want}`,
+          );
+      }
+      if (wrong.length > 0) this.#red("refused", `a pushed envelope: ${wrong.join("; ")}`);
+    });
+  }
+
+  /** The sender handle of room `room`'s record in case `at`. */
+  static #handle(this: void, at: number, room: number): Uint8Array {
+    return new Uint8Array([room, at & 255, at >> 8, 0, 0, 0, 0, 1]);
+  }
+
+  /** docs/spec/fields/sealed.yaml, Envelope: a header, a sender handle and a body no key opens. */
+  static #envelope(this: void, at: number, room: number): ArrayBuffer {
+    const out = new Bytes();
+    out.u32(2);
+    out.u32(0);
+    out.raw(Replay.#handle(at, room));
+    out.raw(new Uint8Array(36));
+    return out.finish().slice().buffer;
+  }
+
   async seated(): Promise<Failure[]> {
     return await this.#judged(async () => {
       for (const metric of ["documentsRead", "documentsWritten"]) {
@@ -12347,7 +12527,7 @@ export class Replay {
     );
     if (code.includes("INVARIANT"))
       this.#fail("invariant", `record #${record.counter} answered ${code}`);
-    if (["forge", "forgeNested", "drewLate"].includes(record.name))
+    if (["forge", "forgeNested", "drewLate", "enveloped"].includes(record.name))
       this.#forge = valueField(answer, "error");
     if (record.name === "opened") this.#opened = valueField(answer, "error");
     if (record.name === "doubled") this.#doubled = valueField(answer, "error");

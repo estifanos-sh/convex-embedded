@@ -19,7 +19,9 @@ export const stoodValidator = () =>
 export type Stood = Infer<ReturnType<typeof stoodValidator>>;
 
 /** {@link Borne} */
-export type Decision = { kind: "rooted"; calls: readonly Append[] } | { kind: "denied" };
+export type Decision =
+  | { kind: "rooted"; calls: readonly Append[]; rows: Rows<true> }
+  | { kind: "denied" };
 
 /** {@link Borne} */
 export class Carrier {
@@ -72,6 +74,6 @@ export class Carrier {
         return denied;
       if ((await keyrings.rooted(table, row)) !== "unrooted") return denied;
     }
-    return { kind: "rooted", calls: this.calls };
+    return { kind: "rooted", calls: this.calls, rows };
   }
 }

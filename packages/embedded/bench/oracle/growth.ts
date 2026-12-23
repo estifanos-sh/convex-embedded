@@ -870,7 +870,7 @@ export class Growth {
         };
         try {
           for (let at = 0; at < n; at += 1)
-            run.capture.lodge([{ table: "t0", rowId: "row", unit: "", cells: [`c${at}`] }]);
+            run.capture.lodge([{ table: "t0", rowId: "row", unit: "", cells: [`c${at}`] }], []);
           named = new Set(run.capture.lodging([]).flatMap(({ cells }) => cells)).size;
         } finally {
           Set.prototype.add = add;
@@ -889,6 +889,67 @@ export class Growth {
         }),
       ),
     });
+    const enveloping = async (n: number): Promise<number> => {
+      const store = new Versions(
+        undefined,
+        new Map([
+          ["rooms", 10_001],
+          ["t1", 10_002],
+        ]),
+      );
+      let visited = 0;
+      const schema = new Computed(
+        defineEmbeddedSchema({
+          rooms: replicatedTable({ name: v.string() }),
+          seats: replicatedTable({ room: v.id("rooms"), user: e.readers("room") }),
+          t1: replicatedTable({
+            room: e.audience(v.id("rooms")),
+            ...Object.fromEntries(
+              Array.from({ length: n }, (_, at) => [
+                `s${at}`,
+                v.optional(e.sealed(v.string(), "room")),
+              ]),
+            ),
+          }),
+        }),
+      );
+      const table = schema.table.bind(schema);
+      schema.table = (name) => {
+        const held = table(name);
+        return held?.sealedFields === undefined
+          ? held
+          : {
+              ...held,
+              sealedFields: held.sealedFields.map(
+                (declared) =>
+                  new Proxy(declared, {
+                    get: (target, key) => {
+                      if (key === "field") visited += 1;
+                      return Reflect.get(target, key);
+                    },
+                  }),
+              ),
+            };
+      };
+      const sealing = new Installation({ component, schema });
+      let named = 0;
+      await store.write(async (ctx) => {
+        const run: Run = Reflect.construct(Run, [ctx, sealing, undefined]);
+        const room = await ctx.app.insert("rooms", { name: "" });
+        sealing.sealed.get("t1");
+        for (let at = 0; at < n; at += 1)
+          await run.capture.insert("t1", { room, s0: new ArrayBuffer(64) });
+        visited = 0;
+        named = run.capture.lodging([]).filter(({ sealed }) => sealed?.length === 1).length;
+      });
+      if (named !== n) throw new TypeError(`${named} of ${n} rows named their envelope`);
+      return visited / n;
+    };
+    const [narrow, wide] = [await enveloping(100), await enveloping(1000)];
+    const scanned = wide > 2 * Math.max(narrow, 1);
+    print(
+      `growth: ${scanned ? "RED deployment" : "deployment"} the envelopes a push's rows are left holding, sealed declarations visited a row, 100 -> 1000 rows and declarations: ${narrow.toFixed(1)} -> ${wide.toFixed(1)}`,
+    );
     const [joins, more] = [await lodges(100), await lodges(1000)];
     const copied = more > 2 * Math.max(joins, 1);
     print(
@@ -934,7 +995,12 @@ export class Growth {
       `growth: ${gathered ? "RED deployment" : "deployment"} a run's one-field patches of one row, set entries added a patch 100 -> 1000: ${patched.toFixed(1)} -> ${further.toFixed(1)}`,
     );
     return {
-      failed: (red ? 1 : 0) + (crowded ? 1 : 0) + (copied ? 1 : 0) + (gathered ? 1 : 0),
+      failed:
+        (red ? 1 : 0) +
+        (crowded ? 1 : 0) +
+        (scanned ? 1 : 0) +
+        (copied ? 1 : 0) +
+        (gathered ? 1 : 0),
     };
   }
 
@@ -5525,8 +5591,8 @@ export class Growth {
    * meter a stale one runs on
    * ({@link Replay.staled}), the writes it must seat
    * ({@link Replay.seated}), a write its nested call alone makes ({@link Replay.relayed}), and defer ({@link Replay.deferred}), the room rows it writes alone
-   * ({@link Replay.lodged}), the identity read it hands back
-   * ({@link Replay.knowing}), what it may return ({@link Replay.bounded}), and what a client
+   * ({@link Replay.lodged}), the envelopes it leaves ({@link Replay.enveloped}), the identity read
+   * it hands back ({@link Replay.knowing}), what it may return ({@link Replay.bounded}), and what a client
    * tells its application while its provider waits on another account ({@link Waited}), when a
    * page is told its mutation was taken ({@link Told}), and whom a staged call's stamp names ({@link Bearer}). */
   static async nested(
@@ -5549,6 +5615,7 @@ export class Growth {
       ...(await new Replay(SEED).seated()),
       ...(await new Replay(SEED).relayed()),
       ...(await new Replay(SEED).lodged()),
+      ...(await new Replay(SEED).enveloped()),
       ...(await new Replay(SEED).knowing()),
       ...(await new Replay(SEED).bounded()),
       ...(await new Passed().run()).map((message) => ({ check: "passed", message })),

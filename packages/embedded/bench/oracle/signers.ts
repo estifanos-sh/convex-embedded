@@ -25,6 +25,7 @@ import { Staged } from "../../src/component/staged";
 import { Standings } from "../../src/component/standings";
 import { Signers } from "../../src/component/signers";
 import { ConvexError } from "convex/values";
+import { Rows } from "../../src/lib/rows";
 import { type Ctx, Versions } from "./store";
 import { type Call, OWN, ROW, ROWS } from "./appending";
 import type { Eras } from "../../../../docs/spec/sync/peers.yaml";
@@ -1149,7 +1150,7 @@ class Lookup {
     });
     store.unlimited = false;
     const spent: Spent[] = [];
-    const decided: Decision = { kind: "rooted", calls: [carried] };
+    const decided: Decision = { kind: "rooted", calls: [carried], rows: new Rows() };
     for (const { kind, call } of [{ kind: "root" as const, call: carried }, ...trailing]) {
       try {
         const ranges = await store.write(async (ctx) => {

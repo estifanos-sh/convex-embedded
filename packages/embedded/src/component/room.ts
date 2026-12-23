@@ -17,6 +17,7 @@ import { Ancestry, type Move } from "./sequenced/ancestry";
 import { Replicas } from "./sequenced/replicas";
 import type { Signer } from "./sequenced/admissions";
 import { type Framed, Frames } from "./frames";
+import { sealedHandleValidator } from "./senders";
 import { type Found, type Named, Signers } from "./signers";
 import { internal } from "./_generated/api";
 import { REFERENCE, UnitRow } from "./unitrow";
@@ -44,7 +45,6 @@ import type {
   Housed,
   Headed,
 } from "../../../../docs/spec/sync/peers.yaml";
-import type { Audience } from "../../../../docs/spec/fields/sealed.yaml";
 
 /** {@link Headed} */
 export const roomFrameValidator = () =>
@@ -75,14 +75,11 @@ export const roomUnitValidator = () =>
     unit: v.string(),
     room: v.optional(v.string()),
     cells: v.array(v.string()),
+    /** {@link Audience} */
+    sealed: v.optional(v.array(sealedHandleValidator())),
     ...heldFields(),
   });
 export type RoomUnit = Infer<ReturnType<typeof roomUnitValidator>>;
-
-/** {@link Audience}; docs/spec/fields/sealed.yaml, Envelope */
-export const sealedHandleValidator = () =>
-  v.object({ table: v.string(), row: v.string(), handle: v.string() });
-export type SealedHandle = Infer<ReturnType<typeof sealedHandleValidator>>;
 
 /** {@link Headed} */
 export const roomPushValidator = () =>
@@ -90,7 +87,6 @@ export const roomPushValidator = () =>
     frames: v.optional(v.array(roomFrameValidator())),
     claims: v.optional(v.array(roomClaimValidator())),
     units: v.optional(v.array(roomUnitValidator())),
-    sealed: v.optional(v.array(sealedHandleValidator())),
     /** {@link SupersededLaw} */
     read: v.optional(v.array(readCellValidator())),
     /** {@link SupersededLaw} */
@@ -382,29 +378,6 @@ export class Room {
       .collect();
     for (const { _id } of rows) await this.ctx.db.delete("claims", _id);
     return rows.filter(({ state }) => state === "superseded").length;
-  }
-
-  /** {@link Audience}; docs/spec/sync/keys.yaml, Withheld */
-  async moved(sealed: readonly SealedHandle[]): Promise<void> {
-    for (const { table, row, handle } of sealed) {
-      const current = await this.ctx.db
-        .query("keyrings")
-        .withIndex("by_table_and_row_and_status", (q) =>
-          q.eq("table", table).eq("row", row).eq("status.kind", "keyed"),
-        )
-        .first();
-      if (current === null) continue;
-      const named = await this.ctx.db
-        .query("senders")
-        .withIndex("by_sender", (q) => q.gte("sender", handle).lt("sender", `${handle}g`))
-        .collect();
-      if (!named.some(({ keyring }) => keyring === current._id))
-        throw new ConvexError({
-          code: "EMBEDDED_REJECTED",
-          reason: "moved",
-          message: "A sealed write's envelope is sealed to an audience its row no longer has.",
-        });
-    }
   }
 
   /** {@link Moved} */

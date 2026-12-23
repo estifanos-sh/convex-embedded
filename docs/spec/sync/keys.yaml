@@ -1760,9 +1760,10 @@ Withheld:
     `kept`, `decided_ends`, `drains`, `other_goes`, `refusal_stands`, `crashed`). A store a reopen
     finds holding one unanswered pushes nothing until its append is answered: the record is signed
     and kept already, so a device whose keys are not loaded appends it again from the bytes its
-    store holds, and the answer ends the hold whether or not the keys ever load. So the deployment
-    refuses an envelope whose sender handle names no filed record as `moved` (sync/peers.yaml,
-    Departed; fields/sealed.yaml, Audience) and no honest seal meets that refusal.
+    store holds, and the answer ends the hold whether or not the keys ever load. So the
+    deployment refuses an envelope whose sender handle names no filed record as `moved`
+    (sync/peers.yaml, Departed; fields/sealed.yaml, Audience), unless a root the same push carries
+    names the row's audience (Borne), and no honest seal meets that refusal.
   from:
     [Unfiled, Declined, Borne, fields/sealed.Audience, principles.Deterministic, principles.NoLoss]
 

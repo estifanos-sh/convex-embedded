@@ -137,6 +137,8 @@ impl super::Rooms {
                             .iter()
                             .filter_map(|checkpoint| checkpoint.revision.as_ref()),
                     )?
+                    // docs/spec/sync/keys.yaml, Ordered
+                    || !remote::unfiled(store, &remote::handles(&push.args, &[], &[]))?.is_empty()
                     || !room.stream.hand(replica, &push)
                 {
                     break;

@@ -3061,6 +3061,22 @@ pub fn handles(
         .collect()
 }
 
+/// docs/spec/sync/keys.yaml, Withheld
+pub fn unfiled(
+    store: &storage::Step<'_>,
+    handles: &std::collections::BTreeSet<[u8; seal::HANDLE]>,
+) -> Result<Vec<([u8; 32], storage::SenderState)>, storage::StorageError> {
+    let principal = store.standing().key();
+    let mut roots = Vec::new();
+    for handle in handles {
+        #[cfg(feature = "counters")]
+        let _read = storage::Phase::enter("dispatch: ordered read");
+        let handle = ::value::Hex::encode(handle);
+        roots.extend(store.keyrings().unsent_roots(&principal, &handle)?);
+    }
+    Ok(roots)
+}
+
 /// docs/spec/sync/keys.yaml, Withheld, Stubbed
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Order {
@@ -3100,18 +3116,13 @@ impl Order {
         }
         let carried = borne.roots(&envelope.inserts);
         let mut order = Self::Free;
-        for handle in handles {
-            #[cfg(feature = "counters")]
-            let _read = storage::Phase::enter("dispatch: ordered read");
-            let handle = ::value::Hex::encode(&handle);
-            for (root, standing) in store.keyrings().unsent_roots(&principal, &handle)? {
-                match standing {
-                    storage::SenderState::Refused => return Ok(Self::Refused),
-                    storage::SenderState::Unanswered if !carried.contains(&root) => {
-                        order = Self::Held;
-                    }
-                    storage::SenderState::Unanswered => {}
+        for (root, standing) in unfiled(store, &handles)? {
+            match standing {
+                storage::SenderState::Refused => return Ok(Self::Refused),
+                storage::SenderState::Unanswered if !carried.contains(&root) => {
+                    order = Self::Held;
                 }
+                storage::SenderState::Unanswered => {}
             }
         }
         Ok(order)

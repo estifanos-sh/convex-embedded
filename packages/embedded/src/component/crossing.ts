@@ -58,6 +58,7 @@ import { UnitRow } from "./unitrow";
 import { Hex } from "../lib/digest";
 import { Taken } from "./sequenced/taken";
 import { Room as Rooms } from "./room";
+import { Senders } from "./senders";
 import { Stamp } from "./stamp";
 import { Tail, tailValidator } from "./sequenced/tail";
 import { View } from "./sequenced/view";
@@ -154,7 +155,6 @@ const framing = async (
   const pushed = record.room;
   const writer = new Writer(new Uint8Array(record.writer)).hex;
   const counter = record.envelope.mutationId;
-  await room.moved(pushed?.sealed ?? []);
   const frames = await room.admit(
     {
       writer,
@@ -914,6 +914,31 @@ export class Cross {
     const admissions = this.#admissions;
     const { tails: sent, ...unclaimed } = pending.ran.push;
     const record = { ...unclaimed, envelope: enveloped(this.args.replicaId, pending.pushed) };
+    // docs/spec/sync/keys.yaml, Borne
+    const decided =
+      record.roots === undefined
+        ? undefined
+        : await new Carrier(record.roots, record.stood ?? []).decide(
+            new Keyrings(ctx),
+            record.effects?.inserts ?? "",
+          );
+    if (decided?.kind === "denied") throw hostedError("EMBEDDED_INVALID_ARGUMENT", DENIED);
+    // docs/spec/fields/sealed.yaml, Audience; docs/spec/mutations/admission.yaml, Superseded
+    if (!(await new Senders(ctx.db).hold(record.room?.units ?? [], decided?.rows ?? new Rows())))
+      throw Unfiled.encode(
+        this.#cut({
+          kind: "refused",
+          error: await Runs.refusal(
+            ctx,
+            new ConvexError({
+              code: "EMBEDDED_REJECTED",
+              reason: "moved",
+              message: "A sealed write's envelope is sealed to an audience its row no longer has.",
+            }),
+            undefined,
+          ),
+        }),
+      );
     const handed = new Map<string, Handed>();
     for (const { field, tail } of sent)
       handed.set(field, (handed.get(field) ?? new Handed()).merge(tail));
@@ -941,14 +966,7 @@ export class Cross {
     if (signer !== undefined) admissions.settle({ signer });
     await roomed(this.#room, record, framed);
     // docs/spec/sync/keys.yaml, Borne
-    if (record.roots !== undefined) {
-      const decided = await new Carrier(record.roots, record.stood ?? []).decide(
-        new Keyrings(ctx),
-        record.effects?.inserts ?? "",
-      );
-      if (decided.kind === "denied") throw hostedError("EMBEDDED_INVALID_ARGUMENT", DENIED);
-      await Cross.#root(ctx, decided);
-    }
+    if (decided !== undefined) await Cross.#root(ctx, decided);
     for (const { principal, table, row } of record.admits ?? [])
       await new Keyrings(ctx).admit(ctx, principal, table, row);
     await this.#settled(pending, answered);

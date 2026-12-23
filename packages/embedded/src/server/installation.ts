@@ -32,7 +32,7 @@ class Derived {
   readonly indexes: ReadonlyMap<string, ReadonlyMap<string, string[]>>;
   readonly mergeFields: MergeFields;
   readonly memberships: ReadonlyMap<string, Readers>;
-  readonly sealed: ReadonlyMap<string, readonly SealedFieldDef[]>;
+  readonly sealed: ReadonlyMap<string, ReadonlyMap<string, SealedFieldDef>>;
   readonly kinds: ReadonlyMap<string, ReadonlyMap<string, Kind>>;
   readonly walks: ReadonlyMap<string, Walk>;
   #replicated: ReadonlySet<string> | undefined;
@@ -57,7 +57,12 @@ class Derived {
     });
     this.mergeFields = mergeFields;
     this.memberships = new Lookup(names, (name) => schema.table(name)?.readers);
-    this.sealed = new Lookup(names, (name) => schema.table(name)?.sealedFields);
+    this.sealed = new Lookup(names, (name) => {
+      const fields = schema.table(name)?.sealedFields;
+      return fields === undefined
+        ? undefined
+        : new Map(fields.map((declared) => [declared.field, declared]));
+    });
     const kinds = new Lookup(names, (name) => {
       const fields = mergeFields.get(name);
       return fields === undefined
@@ -258,7 +263,7 @@ export class Installation {
     return { named, packed: pairs.refs(kept.values()) };
   }
 
-  get sealed(): ReadonlyMap<string, readonly SealedFieldDef[]> {
+  get sealed(): ReadonlyMap<string, ReadonlyMap<string, SealedFieldDef>> {
     return this.derived.sealed;
   }
 

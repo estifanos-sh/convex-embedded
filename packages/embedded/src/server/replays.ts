@@ -10,8 +10,6 @@ import type { GenericDataModel, GenericMutationCtx, RegisteredMutation } from "c
 import type { Append } from "../component/keyring";
 import type { Stood } from "../component/carrier";
 import { Meter, type Opened } from "../component/meter";
-import { Hex } from "../lib/digest";
-import { Reader } from "../lib/reader";
 import type { Beyond } from "../component/pushed";
 import { keptRows } from "../component/sequenced/claim";
 import { type Cut } from "../component/sequenced/cut";
@@ -105,9 +103,6 @@ import type {
   Calls,
   Transport as ReplayTransport,
 } from "../../../../docs/spec/mutations/replay.yaml";
-
-/** The bytes of an envelope's sender handle (fields/sealed.yaml, Envelope). */
-const HANDLE = 8;
 
 /** {@link Respelled}: a run's hosted ids spelled as their devices minted them, and those minted ids. */
 interface Unspelled {
@@ -624,7 +619,7 @@ export class Replays {
       ...(pushed.roots === undefined
         ? {}
         : await this.#roots(ctx, capture, pushed.roots, inserts.taken)),
-      ...Replays.#room(this.installation, capture, pushed, verdicts, {
+      ...Replays.#room(capture, pushed, verdicts, {
         plain:
           inserts.taken.length === 0 &&
           run.schedules.list().length === 0 &&
@@ -891,17 +886,16 @@ export class Replays {
   }
 
   /**
-   * {@link Headed}, {@link SupersededLaw}, {@link Audience}: what a record's push carries for its
-   * rooms: its frames and claims, each scope's row it wrote ({@link Scope}) with the plain fields named
-   * (none where it wrote only collaborative fields of it) and the room its audience field leaves it
-   * in, so every unit its push renders takes its marks and its cells' sources, a synthesized one
-   * where no frame made it; the cells its run read; whether every write it made is a plain field
-   * of an existing row; and each sealed write's audience row as the run left it beside its
-   * envelope's sender handle. None for a record that writes no room row.
+   * {@link Headed}, {@link SupersededLaw}: what a record's push carries for its rooms: its frames
+   * and claims, each scope's row it wrote ({@link Scope}) with the plain fields named (none where it
+   * wrote only collaborative fields of it), the room its audience field leaves it in and the
+   * envelopes it is left holding ({@link Audience}), so every unit its push renders takes its marks
+   * and its cells' sources, a synthesized one where no frame made it; the cells its run read; and
+   * whether every write it made is a plain field of an existing row. None for a record that writes
+   * no room row.
    */
   static #room(
     this: void,
-    installation: Installation,
     capture: Recorder,
     pushed: Pick<Pushed, "frames" | "claims">,
     verdicts: readonly Pick<Entry, "table" | "rowId">[],
@@ -909,23 +903,6 @@ export class Replays {
   ): { room?: RoomPush } {
     const { frames, claims } = pushed;
     const units = capture.lodging(verdicts);
-    const sealed = [];
-    for (const [table, rowId, { cells }] of capture.cells.entries()) {
-      if (!installation.roomed(table) && !capture.accounted) continue;
-      const left = capture.left(table, rowId);
-      for (const declared of installation.sealed.get(table) ?? []) {
-        const value = left?.[declared.field];
-        const row = left?.[declared.audience];
-        if (
-          !cells.has(declared.field) ||
-          !(value instanceof ArrayBuffer) ||
-          typeof row !== "string"
-        )
-          continue;
-        const handle = Replays.#sender(value);
-        if (handle !== undefined) sealed.push({ table: declared.table, row, handle });
-      }
-    }
     if (frames === undefined && claims === undefined && units.length === 0) return {};
     return {
       room: {
@@ -937,24 +914,9 @@ export class Replays {
               read: [...capture.fields.entries()].map(([table, id, cell]) => ({ table, id, cell })),
             }),
         ...(units.length === 0 ? {} : { units }),
-        ...(sealed.length === 0 ? {} : { sealed }),
         ...(plain ? { plain: true as const } : {}),
       },
     };
-  }
-
-  /** {@link Audience}: an envelope's sender handle, the 8 bytes after its version and generation,
-   * each a varint (fields/sealed.yaml, Envelope); none for a value too short to be one. */
-  static #sender(this: void, envelope: ArrayBuffer): string | undefined {
-    const input = new Reader(new Uint8Array(envelope));
-    try {
-      input.u32();
-      input.u32();
-      return Hex.encode(input.take(HANDLE));
-    } catch {
-      // A value too short to spell a header and a handle names no sender.
-      return undefined;
-    }
   }
 
   /** {@link Settled}: a field's whole tail where the record compiles it, else what its write reads. */

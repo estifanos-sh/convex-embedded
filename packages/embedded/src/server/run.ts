@@ -788,7 +788,10 @@ export class Run {
     this.capture.precede(priors ?? []);
     await loaded?.learned(learned);
     this.capture.watched(read ?? []);
-    this.capture.lodge(units ?? []);
+    this.capture.lodge(
+      units ?? [],
+      rows.filter(({ deleted }) => deleted === true),
+    );
     this.capture.lineages.hand(named, []);
     for (const { table, rowId, deleted } of rows)
       if (deleted === true) this.capture.lineages.deleted(table, rowId);

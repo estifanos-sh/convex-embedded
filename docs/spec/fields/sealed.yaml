@@ -289,9 +289,13 @@ Audience:
     leaves as it was, for the deployment holds no key to seal it again; each
     `EMBEDDED_REJECTED` with `data.reason` `moved`, writing nothing, its author keeping it as a
     `rejected` revision (mutations/admission.yaml, Superseded), a forwarded call's only where no
-    caller is left to hear it (mutations/revisions.yaml, Called), and a device whose account is no
-    member of the destination refuses a move of a row with a sealed field
-    `EMBEDDED_INVALID_ARGUMENT`, writing nothing. A sealed file (File) is not sealed again, since
+    caller is left to hear it (mutations/revisions.yaml, Called). Bytes too short to hold a sender
+    handle name no keyring and are taken, for they open nowhere, as is any envelope written to the
+    audience a root its own push carries names (sync/keys.yaml, Borne), whose author alone holds it
+    so far. The deployment does not check a sealed file's envelope, since the row holds only its
+    storage id, which names no handle (File). A device whose account is no member of the
+    destination refuses a move of a row with a sealed field `EMBEDDED_INVALID_ARGUMENT`, writing
+    nothing. A sealed file (File) is not sealed again, since
     its bytes would be another file's: a run that leaves a row of a keyed audience naming a file
     sealed to another is refused `EMBEDDED_INVALID_ARGUMENT`, writing nothing, on the device and on
     the deployment, whoever called it. The application attaches the file again, naming in the moving
