@@ -905,6 +905,16 @@ struct Stance {
     pending: u32,
     /// docs/spec/sync/remote.yaml, Opened
     back: Option<Mark>,
+    /// docs/spec/sync/pages.yaml, Lent
+    loan: Loan,
+}
+
+/// docs/spec/sync/pages.yaml, Lent
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+enum Loan {
+    #[default]
+    Borrows,
+    Spent,
 }
 
 impl Stance {
@@ -1067,8 +1077,6 @@ pub(crate) struct RowsLane {
     /// docs/spec/sync/remote.yaml, Opened
     blocked: BTreeMap<Endpoint, Vec<Key>>,
     unblocked: Vec<Key>,
-    /// docs/spec/sync/pages.yaml, Lent
-    unlent: BTreeSet<Key>,
     /// docs/spec/sync/remote.yaml, Restored
     subscribed: BTreeSet<Key>,
     /// docs/spec/sync/pages.yaml, `CatchUp`
@@ -1856,6 +1864,7 @@ impl RowsLane {
                     })
                     .fold(0, |pending, _| pending + 1),
                 back: (!subscription.paged()).then_some(Mark::Invalid),
+                loan: Loan::Borrows,
             };
             self.count(None, Some(standing));
             if standing.landed {
@@ -2508,8 +2517,10 @@ impl RowsLane {
                 if let Some(held) = self.forget(page_id) {
                     let scope = held.scope.clone();
                     // docs/spec/sync/pages.yaml, Lent
-                    if held.loan.is_some() {
-                        self.unlent.insert(scope.clone());
+                    if held.loan.is_some()
+                        && let Some(standing) = self.standings.get_mut(&scope)
+                    {
+                        standing.loan = Loan::Spent;
                     }
                     held.release(names);
                     self.reopen(scope);
@@ -3110,7 +3121,11 @@ impl RowsLane {
             slot: Some(Slotted { slot, sent: None }),
         };
         let mut held = held;
-        if !self.unlent.remove(key)
+        let spent = self
+            .standings
+            .get_mut(key)
+            .map(|standing| std::mem::take(&mut standing.loan));
+        if spent != Some(Loan::Spent)
             && let Some(lender) = self.lender(names, subscription)
             && let Some(lent) = self.pages.get(&lender)
         {
