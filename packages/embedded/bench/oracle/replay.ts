@@ -33,7 +33,9 @@ import { LIMITS } from "../../src/lib/limits";
 import { OWN, ROWS } from "./appending";
 import { Minted } from "../../src/lib/minted";
 import { Partition } from "../../src/lib/partition";
+import { Prints } from "../../src/lib/prints";
 import { record } from "../../src/lib/record";
+import { Sip } from "../../src/lib/sip";
 import { DocumentSize } from "../../src/lib/size";
 import { Writer } from "../../src/sequence/writer";
 import { Row as Logged } from "../../src/sequence/fold/row";
@@ -114,8 +116,6 @@ const ASKED_ROOM = "ended asked no room";
 /** {@link Replay.rewritten}'s row in `reds.json`: two undeclared whole writes of one held text
  * merged where the later stands alone. */
 const REWRITTEN = "ended rewritten merged";
-/** docs/spec/sync/keys.yaml, Added: the listed red of a seating record sent with no row prints. */
-const UNPRINTED = "rooted seat unprinted";
 /** Arguments a query declaring none never named. */
 const ECHOED = { extra: "x", n: 1 };
 /** The writer the replica's held rows go under. */
@@ -1380,6 +1380,7 @@ export class Replay {
               a: Record<string, Value>;
               s?: string;
               i?: string;
+              inserts?: readonly Record<string, Value>[];
               replayed?: true;
             },
             roots?: readonly (Op | Carried)[],
@@ -1401,7 +1402,7 @@ export class Replay {
                     k: record.k ?? record.c,
                     s: record.s ?? "0".repeat(32),
                     t: EPOCH + record.c,
-                    p: new ArrayBuffer(8),
+                    p: printed(record.s ?? "0".repeat(32), record.inserts ?? []),
                     ...(record.i === undefined
                       ? {}
                       : { i: record.i, m: record.i.split(",").length }),
@@ -1423,6 +1424,17 @@ export class Replay {
                 (answer) => JSON.stringify(valueField(Registry.value(answer), "answers"), int64s),
                 (error: unknown) => `threw ${message(error)}`,
               );
+          // docs/spec/sync/push.yaml, Answered: after the record's own eight bytes, the device
+          // prints each row its run inserts by its place among the record's inserts, as the run
+          // leaves it, before its id binds.
+          const printed = (seed: string, rows: readonly Record<string, Value>[]): ArrayBuffer => {
+            const [prints, sip] = [new Prints(), new Sip(seed)];
+            const out = new Uint8Array((rows.length + 1) * 8);
+            rows.forEach((row, place) =>
+              out.set(prints.wrote(sip, place, row, [], new Map()), (place + 1) * 8),
+            );
+            return out.buffer;
+          };
           const resent = { c: 0, n: "parent", a: { key: "resent" } };
           const first = await send(resent);
           const [gone, aliasing] = [
@@ -1593,7 +1605,13 @@ export class Replay {
           const room = await this.#store.write(
             async (ctx) => await ctx.app.insert(App.ROOMS, { kind: "shared" }),
           );
-          const seat = { c: 5, n: "seat", a: { room, user: principal }, i: joined };
+          const seat = {
+            c: 5,
+            n: "seat",
+            a: { room, user: principal },
+            i: joined,
+            inserts: [{ room, user: principal }],
+          };
           await send(seat);
           const changed = await send({ ...seat, a: { room, user: "oracle|eve" }, replayed: true }, [
             keyless(room, App.ROOMS),
@@ -1612,9 +1630,7 @@ export class Replay {
               `a resend claiming membership ${joined}, which another record inserted, rooted ${room}: ${forged}`,
             );
           const reseated = await send(seat, [keyless(room, App.ROOMS)]);
-          const unprinted = Replay.#listed(UNPRINTED) !== undefined;
-          const unheld = (answer: string) => unprinted && answer.includes('"EMBEDDED_UNHELD"');
-          if (!keyrooted(App.ROOMS, room) && !unheld(reseated))
+          if (!keyrooted(App.ROOMS, room))
             this.#fail(
               "refused",
               `a resend of the record that seated its caller in ${room} did not root it: ${reseated}`,
@@ -1626,18 +1642,19 @@ export class Replay {
           );
           const membership = parented(4, App.SEATS);
           const keptSeat = await send(
-            { c: 6, n: "seat", a: { room: kept, user: principal }, i: membership },
+            {
+              c: 6,
+              n: "seat",
+              a: { room: kept, user: principal },
+              i: membership,
+              inserts: [{ room: kept, user: principal }],
+            },
             [row(kept, App.ROOMS)],
           );
-          if (!keyrooted(App.ROOMS, kept) && !unheld(keptSeat))
+          if (!keyrooted(App.ROOMS, kept))
             this.#fail(
               "refused",
               `a record seating its caller in keyed ${kept} did not root it: ${keptSeat}`,
-            );
-          if (unprinted && keyrooted(App.ROOMS, room) && keyrooted(App.ROOMS, kept))
-            this.#fail(
-              "refused",
-              `a seating record's membership insert rooted its room: delete its row ${UNPRINTED} in bench/oracle/reds.json`,
             );
           // docs/spec/fields/sealed.yaml, Rooted
           const memos = await this.#store.write(async (ctx) => {
