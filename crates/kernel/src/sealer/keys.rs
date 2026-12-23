@@ -1059,6 +1059,14 @@ impl Audience {
         self.paged.remove(&(at, handle));
     }
 
+    /// docs/spec/sync/sealer.yaml, Asked; docs/spec/sync/keys.yaml, Sender
+    fn fail(&mut self) {
+        self.failed = true;
+        if let Some(unordered) = self.ring.unordered() {
+            unordered.refused();
+        }
+    }
+
     fn new() -> Self {
         Self {
             ring: Ring::default(),

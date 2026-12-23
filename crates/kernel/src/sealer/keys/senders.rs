@@ -437,25 +437,34 @@ impl Keys {
                     Unopened::Unheld("generation")
                 });
             }
-            // docs/spec/sync/keys.yaml, Anchored
-            if held.unanchored.is_some() {
-                return Err(Unopened::Unheld("verified account log"));
+            // docs/spec/sync/keys.yaml, Succeeded
+            if !seated {
+                return Err(Unopened::Forged);
             }
-            // docs/spec/sync/keys.yaml, Sender, Split
             let named = Under {
                 generation: at,
                 ..under
             };
-            return Err(match held.ring.unordered() {
-                Some(unordered) if !held.failed => {
-                    if unordered.meet(named, asking) {
-                        Unopened::Lacked(under)
-                    } else {
-                        wait("generation")
-                    }
-                }
-                _ => Unopened::Unheld("keyring"),
-            });
+            let (failed, unanchored) = (held.failed, held.unanchored.is_some());
+            // docs/spec/sync/keys.yaml, Split
+            let Some(unordered) = held.ring.unordered() else {
+                return Err(Unopened::Unheld("keyring"));
+            };
+            // docs/spec/sync/keys.yaml, Sender
+            if unordered.forged(&named) {
+                return Err(Unopened::Lacked(under));
+            }
+            // docs/spec/sync/keys.yaml, Anchored
+            if unanchored {
+                return Err(Unopened::Unheld("verified account log"));
+            }
+            if failed {
+                return Err(Unopened::Unheld("keyring"));
+            }
+            if asking {
+                unordered.meet(named);
+            }
+            return Err(wait("generation"));
         };
         let generation_holder = generation_key.holder().map_err(|_| Unopened::Forged)?;
         let log = held.ring.log.as_ref().ok_or(Unopened::Forged)?;

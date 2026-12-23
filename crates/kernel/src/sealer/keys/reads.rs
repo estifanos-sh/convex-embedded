@@ -1029,7 +1029,7 @@ impl Keys {
                 else {
                     return false;
                 };
-                audience.failed = true;
+                audience.fail();
                 true
             }
             "entries" | "past" | "wrap" | "senders" | "recipients" => {
@@ -1062,7 +1062,7 @@ impl Keys {
                 let Some(audience) = self.audience(&root) else {
                     return removed || read;
                 };
-                audience.failed = true;
+                audience.fail();
                 if !audience.wrap.answered() {
                     audience.wrap = Wrapped::Answered(None);
                 }

@@ -5,6 +5,7 @@
 
 use std::collections::BTreeMap;
 
+use remote::link::wire::Records;
 use seal::layout::{Entry, Kind, Member, Op, Sender};
 use seal::{Device, Entropy, Key, Recipient};
 use storage::{KeyringEntry, KeyringSender, KeyringWrap, KeyringsHeld};
@@ -627,6 +628,56 @@ impl Prepared {
         }
         self.device.answer(answers);
         Ok(fresh)
+    }
+
+    /// Hands the device again the answer of every standing read but a value's own of the log, as a
+    /// new socket does.
+    pub(super) fn again(&mut self) {
+        let answers = self
+            .held
+            .iter()
+            .filter(|(key, _)| !key.starts_with("past:"))
+            .filter_map(|(key, (_, answer))| {
+                Some(remote::KeyringAnswer::Read {
+                    key: self.paged.keyed(key),
+                    result: Ok(answer.clone()?),
+                })
+            })
+            .collect();
+        self.device.answer(answers);
+    }
+
+    /// The audience's log.
+    pub(super) fn root(&self) -> Result<Digest, String> {
+        Ok(*self.paged.rows.get("named").ok_or("no audience")?)
+    }
+
+    /// What a link carries of the two entries that order the value's `Key`: the entries alone, or
+    /// beside the reader's wrap of it and the value's sender record.
+    pub(super) fn records(&self, whole: bool) -> Result<Records, String> {
+        let root = self.root()?;
+        let log = self.paged.logs.get(&root).ok_or("no log")?;
+        let from = log.len() - 2;
+        let handle = Hex::encode(&seal::sealed_under(&self.envelope).map_err(fail)?.handle);
+        let member = self.paged.users.get(self.user).ok_or("no reader")?;
+        let wrap = self
+            .paged
+            .wraps
+            .get(&(root, *member))
+            .and_then(|wraps| wraps.last());
+        let senders = self
+            .paged
+            .senders
+            .iter()
+            .filter(|each| each.sender.starts_with(&handle));
+        Ok(Records {
+            root,
+            from: from as u64,
+            entries: log.get(from..).unwrap_or_default().to_vec(),
+            wrap: wrap.filter(|_| whole).cloned(),
+            senders: senders.filter(|_| whole).cloned().collect(),
+            ranges: Vec::new(),
+        })
     }
 
     /// Leaves every member the wraps of the audience's first generation alone, as a member the

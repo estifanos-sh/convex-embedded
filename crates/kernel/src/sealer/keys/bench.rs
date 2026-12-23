@@ -889,6 +889,16 @@ impl Bench {
         .map_err(|error| error.to_string())
     }
 
+    /// docs/spec/sync/peers.yaml, Keyrings
+    pub fn linked(
+        &mut self,
+        store: &EmbeddedStore,
+        records: Vec<remote::link::wire::Records>,
+    ) -> Result<bool, String> {
+        crate::broken::stepped(store, |step| self.keys.linked(step, records))
+            .map_err(|error| error.to_string())
+    }
+
     /// docs/spec/sync/peers.yaml, Room, Keyrings
     pub fn bring(&mut self, wrap: storage::KeyringWrap) -> bool {
         self.keys.brought(wrap)

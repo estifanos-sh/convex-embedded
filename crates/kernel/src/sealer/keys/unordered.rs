@@ -30,11 +30,9 @@ pub(super) struct Unordered {
 
 impl Unordered {
     /// docs/spec/sync/keys.yaml, Sender
-    pub(super) fn meet(&mut self, under: Under, asking: bool) -> bool {
-        match self.named.get(&under) {
-            Some(Named::Forged) => return true,
-            None if asking => {}
-            Some(Named::Until(_)) | None => return false,
+    pub(super) fn meet(&mut self, under: Under) {
+        if self.named.contains_key(&under) {
+            return;
         }
         let until = self.read + 1;
         if matches!(self.past, Past::Idle) {
@@ -42,7 +40,12 @@ impl Unordered {
             self.past = Past::Asked;
         }
         self.named.insert(under, Named::Until(until));
-        false
+    }
+
+    /// docs/spec/sync/keys.yaml, Sender; docs/spec/sync/sealer.yaml, Asked
+    pub(super) fn refused(&mut self) {
+        self.past = Past::Idle;
+        self.named.retain(|_, named| matches!(named, Named::Forged));
     }
 
     /// docs/spec/sync/keys.yaml, Sender

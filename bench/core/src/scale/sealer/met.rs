@@ -5,6 +5,7 @@
 
 use super::opened::{Ended, Fault, Opened, Ordered, Prepared, prepared};
 use super::{FIELD, TABLE};
+use value::{Hex, Value};
 
 /// Where an envelope names its generation, and its nonce past its sender's handle.
 const GENERATION: usize = 1;
@@ -245,6 +246,128 @@ fn left(lines: &mut Vec<String>, left: Left) -> Result<bool, String> {
     Ok(gated(lines, item, &seen, wanted))
 }
 
+/// Which read of the log the deployment refuses while a value waits on it.
+#[derive(Clone, Copy)]
+enum Refused {
+    /// The one asked past the tip for the value.
+    Past,
+    /// The standing one, once the value's own answered a longer log than the device holds.
+    Entries,
+}
+
+/// Two values, the second met while the first's read is in flight, the deployment refusing a read of
+/// the log before either ends, then answering the audience's other reads again, and refusing one more
+/// once both are forged.
+fn refused(lines: &mut Vec<String>, refused: Refused) -> Result<bool, String> {
+    let mut prepared = reader()?;
+    let root = Hex::encode(&prepared.root()?);
+    let values = [1, 2].map(|at| unordered(&prepared.envelope, at));
+    let mut seen = vec![shown(&mut prepared, &values[0], true)];
+    let asked = prepared.device.reads();
+    seen.push(shown(&mut prepared, &values[1], true));
+    let (_, mut answers) = prepared.asked(asked, &mut Opened::default());
+    let refusal = || Err(remote::KeyringRefusal::plain("refused".to_owned()));
+    for answer in &mut answers {
+        let remote::KeyringAnswer::Read { key, result } = answer else {
+            continue;
+        };
+        if !key.starts_with("past:") {
+            continue;
+        }
+        match (refused, result) {
+            (Refused::Past, result) => *result = refusal(),
+            (Refused::Entries, Ok(Value::Object(page))) => {
+                page.insert("length", Value::Float64(1000.0));
+            }
+            (Refused::Entries, _) => {}
+        }
+    }
+    if matches!(refused, Refused::Entries) {
+        answers.push(remote::KeyringAnswer::Read {
+            key: format!("entries:{root}"),
+            result: refusal(),
+        });
+    }
+    prepared.device.answer(answers);
+    let both =
+        |prepared: &mut Prepared| values.each_ref().map(|value| shown(prepared, value, true));
+    seen.extend(both(&mut prepared));
+    seen.push(format!("{} asked", past(&mut prepared)));
+    prepared.again();
+    seen.extend(both(&mut prepared));
+    seen.push(format!("{} asked", past(&mut prepared)));
+    while turn(&mut prepared) > 0 {}
+    seen.extend(both(&mut prepared));
+    seen.push(format!("{} asked", past(&mut prepared)));
+    prepared.device.answer(vec![remote::KeyringAnswer::Read {
+        key: format!("entries:{root}"),
+        result: refusal(),
+    }]);
+    seen.extend(both(&mut prepared));
+    let item = match refused {
+        Refused::Past => {
+            "sealer: values waiting on a read of the log the deployment refuses are unheld, then ask again once it answers the audience"
+        }
+        Refused::Entries => {
+            "sealer: values waiting on entries the deployment refuses are unheld, then ask again once it answers the audience"
+        }
+    };
+    Ok(gated(
+        lines,
+        item,
+        &seen,
+        &[
+            "loading",
+            "loading",
+            "pending keyring",
+            "pending keyring",
+            "0 asked",
+            "loading",
+            "loading",
+            "1 asked",
+            "forged",
+            "forged",
+            "0 asked",
+            "forged",
+            "forged",
+        ],
+    ))
+}
+
+/// A value read forged, the log that holds its generation landing by a link: the entries alone, or
+/// the reader's wrap and the value's record beside them.
+fn linked(lines: &mut Vec<String>, whole: bool) -> Result<bool, String> {
+    let mut prepared = prepared(10, Some(Fault::Rekeyed(Ordered::Before)))?;
+    let value = prepared.envelope.clone();
+    shown(&mut prepared, &value, true);
+    while turn(&mut prepared) > 0 {
+        shown(&mut prepared, &value, true);
+    }
+    let mut seen = vec![shown(&mut prepared, &value, true)];
+    let dir = std::env::temp_dir().join("device-harness");
+    let store = super::blank(&dir, "scale-sealer-linked").map_err(|error| error.to_string())?;
+    let records = prepared.records(whole)?;
+    prepared.device.linked(&store, vec![records])?;
+    seen.push(shown(&mut prepared, &value, true));
+    prepared.paged.fault = Some(Fault::Rekeyed(Ordered::After));
+    while turn(&mut prepared) > 0 {
+        seen.push(shown(&mut prepared, &value, true));
+    }
+    seen.dedup();
+    let (item, wanted): (_, &[&str]) = if whole {
+        (
+            "sealer: a value read forged opens as a link lands the log that holds its generation, its wrap and its record",
+            &["forged", "opened"],
+        )
+    } else {
+        (
+            "sealer: a value read forged loads, then opens, as a link lands the log that holds its generation alone",
+            &["forged", "loading", "opened"],
+        )
+    };
+    Ok(gated(lines, item, &seen, wanted))
+}
+
 /// `n` values naming generations the log lacks, met together: the reads that stand and that are
 /// asked until each has ended.
 fn many(n: usize) -> Result<[u64; 3], String> {
@@ -274,6 +397,8 @@ pub(super) fn run(lines: &mut Vec<String>) -> Result<bool, String> {
         landings &= landed(lines, landing)?;
     }
     let left = left(lines, Left::Opened)? & left(lines, Left::Beside)?;
+    let refused = refused(lines, Refused::Past)? & refused(lines, Refused::Entries)?;
+    let linked = linked(lines, false)? & linked(lines, true)?;
     let (few, large) = (many(10)?, many(1000)?);
     let within = few == [1, 2, 10] && large == [1, 2, 1000];
     lines.push(format!(
@@ -288,5 +413,5 @@ pub(super) fn run(lines: &mut Vec<String>) -> Result<bool, String> {
         "= 2",
         within,
     ));
-    Ok(staled && offline && landings && left && within)
+    Ok(staled && offline && landings && left && refused && linked && within)
 }
