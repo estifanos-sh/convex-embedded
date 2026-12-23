@@ -26,7 +26,7 @@ use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-use binding::{CallKind, CallRequest, CoreAnswer, CoreInput, Stand};
+use binding::{CallKind, CallRequest, CoreAnswer, CoreEffect, CoreInput, Stand};
 use value::Value;
 
 use super::audiences::{joined, listed, opened, vaults};
@@ -497,25 +497,19 @@ fn refused((pack, program, dir): (&str, &str, &Path), later: bool) -> Result<usi
     Ok(offline + returned)
 }
 
-/// Alice labels a memo of the vault she lists, once for each of `labels`, then moves it where
-/// `refused`, as the deployment moves it to a vault she does not list: her list's answer drops the
-/// memo while her writes wait. The deployment then takes the labels and refuses the move, on a
-/// socket that has carried no list's answer since. One if the memo does not stand on her device as
-/// it did, under the last label, or once a move is refused stands there at all; and one if it is
-/// still there once her list answers again.
-fn dropped(
-    (pack, program, dir): (&str, &str, &Path),
-    labels: &[&str],
+/// Alice labels `memo` of vault `a`, which she lists, once for each of `labels`, then moves it where
+/// `refused`, as the deployment moves it to `b`, which she does not list: her list's answer drops
+/// the memo while her writes wait. The deployment then takes the labels and refuses the move, on a
+/// socket that has carried no list's answer since. The last label.
+fn lagging<'l>(
+    world: &mut World,
+    ([a, b], memo): (&[String; 2], &str),
+    labels: &[&'l str],
     refused: bool,
-) -> Result<(usize, usize), String> {
+) -> Result<&'l str, String> {
     const RUN: &str = "moved-dropped";
-    let name = format!("dropped, {} labels, refused {refused}", labels.len());
-    let (mut world, pay) = opened(pack, program, &dir.join(name.replace([',', ' '], "-")))?;
-    let [a, b] = <[String; 2]>::try_from(vaults(&mut world, &pay, (2, 1), "moved")?)
-        .map_err(|_| "not two vaults".to_owned())?;
-    let [memo, _] = memos(&mut world, [&a, &a])?;
     watch(
-        &mut world,
+        world,
         0,
         1,
         "vaults:memos",
@@ -530,7 +524,7 @@ fn dropped(
         .ok_or("the deployment holds no memo")?;
     let named = |field: &'static str, value: &str| {
         [
-            ("memo", Value::String(memo.clone())),
+            ("memo", Value::String(memo.to_owned())),
             (field, Value::String(value.to_owned())),
             ("run", Value::String(RUN.to_owned())),
         ]
@@ -546,7 +540,7 @@ fn dropped(
         ran(
             world.peer_mut(0)?,
             "vaults:moveUnless",
-            &object(&named("vault", &b)),
+            &object(&named("vault", b)),
         )?;
     }
     world.socket.write(
@@ -568,12 +562,29 @@ fn dropped(
     }) {
         return Err("the deployment did not take the move and the labels".to_owned());
     }
+    Ok(last)
+}
+
+/// [`lagging`], alone: one if the memo does not stand on her device as it did, under the last label,
+/// or once a move is refused stands there at all; and one if it is still there once her list answers
+/// again.
+fn dropped(
+    (pack, program, dir): (&str, &str, &Path),
+    labels: &[&str],
+    refused: bool,
+) -> Result<(usize, usize), String> {
+    let name = format!("dropped, {} labels, refused {refused}", labels.len());
+    let (mut world, pay) = opened(pack, program, &dir.join(name.replace([',', ' '], "-")))?;
+    let vaults = <[String; 2]>::try_from(vaults(&mut world, &pay, (2, 1), "moved")?)
+        .map_err(|_| "not two vaults".to_owned())?;
+    let [memo, _] = memos(&mut world, [&vaults[0], &vaults[0]])?;
+    let last = lagging(&mut world, (&vaults, &memo), labels, refused)?;
     let wanted = if refused { "absent" } else { last };
     let mut wrong = [0, 0];
     for (slot, when, wanted) in [(0, "lagging", wanted), (1, "listed again", "absent")] {
         world.network(0, false)?;
         // A row laid without its vault fails the read's membership check.
-        let shown = labelled(&mut world, 0, (&a, &memo)).unwrap_or_else(|error| error);
+        let shown = labelled(&mut world, 0, (&vaults[0], &memo)).unwrap_or_else(|error| error);
         println!("moved {name}, {when}: shown {shown}, wanted {wanted}");
         wrong[slot] += usize::from(shown != wanted);
         world.refuse(0, true)?;
@@ -581,6 +592,34 @@ fn dropped(
         world.network(0, true)?;
     }
     Ok((wrong[0], wrong[1]))
+}
+
+/// [`lagging`] beside Bob, out of the deployment's reach since before the move, who then labels the
+/// memo where he holds it, which Alice hears by their link: one if her device misses his label.
+fn relabelled(at: (&str, &str, &Path)) -> Result<usize, String> {
+    let (mut world, vaults, [memo, _]) = pair(at, "relabelled")?;
+    if listed(&mut world, 1, (&vaults[0], &memo))? != Some(true) {
+        return Err("bob does not list the memo".to_owned());
+    }
+    world.refuse(1, true)?;
+    lagging(&mut world, (&vaults, &memo), &["first"], false)?;
+    world.streamed = Some(Vec::new());
+    relabel(&mut world, 1, &memo, "bobs-label")?;
+    world.settle()?;
+    if !told(&world, (Some(1), 0), &memo)
+        .0
+        .iter()
+        .any(|write| write.field == "label")
+    {
+        return Err("alice did not hear bob's label".to_owned());
+    }
+    world.network(0, false)?;
+    mislabelled(
+        &mut world,
+        (0, "relabelled"),
+        (&vaults[0], &memo),
+        "bobs-label",
+    )
 }
 
 /// Alice, out of the deployment's reach, writes a memo in A, moves it to B, labels it and opens her
@@ -1270,6 +1309,7 @@ fn crossed((pack, program, dir): (&str, &str, &Path)) -> Result<usize, String> {
 }
 
 /// Mutation `name` run on `peer`, which takes no turn: what it sends stays on its wire.
+/// Its answer may wait there behind her lists' (docs/spec/runtime/kernel.yaml, Released).
 fn ran(peer: &mut super::Peer, name: &str, args: &Value) -> Result<(), String> {
     let call = peer.driven.next_call();
     let stand = Stand::Provider {
@@ -1284,7 +1324,14 @@ fn ran(peer: &mut super::Peer, name: &str, args: &Value) -> Result<(), String> {
     }])?;
     match peer.driven.settled(call) {
         Some(CoreAnswer::Returned { .. }) => Ok(()),
-        _ => Err(format!("{name} did not run")),
+        None if peer.driven.wire.iter().any(|effect| {
+            matches!(effect, CoreEffect::Send { message, .. }
+                if message.contains("embedded:push") && message.contains(name))
+        }) =>
+        {
+            Ok(())
+        }
+        other => Err(format!("{name} did not run: {other:?}")),
     }
 }
 
@@ -1395,6 +1442,7 @@ fn decided(at: (&str, &str, &Path)) -> Result<Vec<Measured>, String> {
         }
         dropped.2 += after;
     }
+    let relabelled = relabelled(at)?;
     let merged = merged(at, Meanwhile::Stays)?
         + merged(at, Meanwhile::Moves)?
         + merged(at, Meanwhile::MovesAndWrites)?;
@@ -1452,6 +1500,12 @@ fn decided(at: (&str, &str, &Path)) -> Result<Vec<Measured>, String> {
             "and once that list answers without it",
             "wrong reads",
             count(dropped.2),
+        ),
+        (
+            "P5",
+            "and under a co-member's later label heard by their link before that list answers",
+            "wrong labels",
+            count(relabelled),
         ),
         (
             "",

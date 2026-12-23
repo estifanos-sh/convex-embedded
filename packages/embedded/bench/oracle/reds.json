@@ -10614,5 +10614,12 @@
     "gate": "removed fields absent from the device's read at once, removed offline",
     "owner": "coverage (T-01a29381-9a89-7236-a7cd-1d2092d50a42)",
     "cause": "offline, a replace leaving count out (borns:unset replace writes only run) still reads count 1 on the device: run_replace (crates/storage/src/store/run.rs) lists the omitted held fields as cleared and reports presence false, while run_patch decides presence by presence(), so the count's removal authors nothing its view folds (docs/spec/fields/log.yaml, Removed)"
+  },
+  {
+    "side": "scale",
+    "harness": "core moved rows",
+    "gate": "P5 and under a co-member's later label heard by their link before that list answers",
+    "owner": "moved-rows (T-01a2a249-f6f1-77e2-97cf-e1a0c3486c48)",
+    "cause": "a person who labelled a memo just before it left their vault keeps seeing their own label, not the later one another member wrote, until the vault's list answers and the memo leaves the list; no label is lost. 1 wrong label: a row its list dropped while a write of it waited is left as it is until a list answers, so a co-member's frame heard meanwhile is not drawn (crates/storage/src/store/overlay.rs, room_draws; docs/spec/sync/pages.yaml, Dropped)"
   }
 ]
