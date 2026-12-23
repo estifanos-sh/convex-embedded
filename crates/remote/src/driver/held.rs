@@ -1119,13 +1119,13 @@ impl Watch {
         paged: &Paged,
         plan: &Plan<'_>,
     ) -> RemoteResult<(Taken, crate::held::Delta)> {
-        let mut touched = held.moving(&plan.edits);
-        touched.extend(plan.chunks.iter().map(|read| read.0.owned()));
-        touched.sort_unstable();
-        touched.dedup();
         let heard = session
             .store
             .step(Partition, |store| Ok(store.fields().heard()?))?;
+        let mut touched = held.moving(&plan.edits, heard);
+        touched.extend(plan.chunks.iter().map(|read| read.0.owned()));
+        touched.sort_unstable();
+        touched.dedup();
         let ts = i64::try_from(plan.edits.ts).unwrap_or(i64::MAX);
         session.store.step(Partition, |store| {
             let ((settled, delta), written) = store.fields().transition(&touched, ts, |holds| {

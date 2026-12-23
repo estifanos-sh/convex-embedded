@@ -679,6 +679,158 @@ impl Awaited {
     }
 }
 
+/// docs/spec/principles.yaml, Cost
+#[derive(Clone, Debug)]
+struct Layer<K, V> {
+    base: Arc<BTreeMap<K, V>>,
+    over: Option<BTreeMap<K, Option<V>>>,
+}
+
+impl<K, V> Default for Layer<K, V> {
+    fn default() -> Self {
+        Self {
+            base: Arc::default(),
+            over: None,
+        }
+    }
+}
+
+impl<K: Ord + Clone, V: Clone> Layer<K, V> {
+    fn of(map: BTreeMap<K, V>) -> Self {
+        Self {
+            base: Arc::new(map),
+            over: None,
+        }
+    }
+
+    fn stage(&self) -> Self {
+        Self {
+            base: Arc::clone(&self.base),
+            over: Some(BTreeMap::new()),
+        }
+    }
+
+    fn absorb(&mut self) {
+        let Some(over) = self.over.take() else {
+            return;
+        };
+        crate::visit(over.len());
+        let base = Arc::make_mut(&mut self.base);
+        for (key, value) in over {
+            match value {
+                Some(value) => base.insert(key, value),
+                None => base.remove(&key),
+            };
+        }
+    }
+
+    fn get<Q: Ord + ?Sized>(&self, key: &Q) -> Option<&V>
+    where
+        K: std::borrow::Borrow<Q>,
+    {
+        match self.over.as_ref().and_then(|over| over.get(key)) {
+            Some(value) => value.as_ref(),
+            None => self.base.get(key),
+        }
+    }
+
+    fn contains_key<Q: Ord + ?Sized>(&self, key: &Q) -> bool
+    where
+        K: std::borrow::Borrow<Q>,
+    {
+        self.get(key).is_some()
+    }
+
+    fn get_mut(&mut self, key: &K) -> Option<&mut V> {
+        let Some(over) = &mut self.over else {
+            return Arc::make_mut(&mut self.base).get_mut(key);
+        };
+        if !over.contains_key(key) {
+            let value = self.base.get(key)?.clone();
+            over.insert(key.clone(), Some(value));
+        }
+        over.get_mut(key)?.as_mut()
+    }
+
+    fn insert(&mut self, key: K, value: V) -> Option<V> {
+        let was = self.get(&key).cloned();
+        match &mut self.over {
+            Some(over) => {
+                over.insert(key, Some(value));
+            }
+            None => {
+                Arc::make_mut(&mut self.base).insert(key, value);
+            }
+        }
+        was
+    }
+
+    fn remove<Q: Ord + ToOwned<Owned = K> + ?Sized>(&mut self, key: &Q) -> Option<V>
+    where
+        K: std::borrow::Borrow<Q>,
+    {
+        let was = self.get(key).cloned()?;
+        match &mut self.over {
+            Some(over) if self.base.contains_key(key) => {
+                over.insert(key.to_owned(), None);
+            }
+            Some(over) => {
+                over.remove(key);
+            }
+            None => {
+                Arc::make_mut(&mut self.base).remove(key);
+            }
+        }
+        Some(was)
+    }
+
+    fn is_empty(&self) -> bool {
+        let Some(over) = &self.over else {
+            return self.base.is_empty();
+        };
+        let (added, ended) = over.iter().fold((0, 0), |(added, ended), (key, value)| {
+            match (value.is_some(), self.base.contains_key(key)) {
+                (true, false) => (added + 1, ended),
+                (false, true) => (added, ended + 1),
+                _ => (added, ended),
+            }
+        });
+        self.base.len() + added == ended
+    }
+
+    fn keys(&self) -> Vec<K> {
+        let mut keys: Vec<K> = self
+            .base
+            .keys()
+            .filter(|key| {
+                self.over
+                    .as_ref()
+                    .is_none_or(|over| !over.contains_key(*key))
+            })
+            .cloned()
+            .collect();
+        if let Some(over) = &self.over {
+            keys.extend(
+                over.iter()
+                    .filter(|(_, value)| value.is_some())
+                    .map(|(key, _)| key.clone()),
+            );
+            keys.sort_unstable();
+        }
+        crate::visit(keys.len());
+        keys
+    }
+
+    fn ended(&self) -> Vec<K> {
+        self.over
+            .iter()
+            .flatten()
+            .filter(|(key, value)| value.is_none() && self.base.contains_key(*key))
+            .map(|(key, _)| key.clone())
+            .collect()
+    }
+}
+
 /// docs/spec/sync/link.yaml, Folded
 pub type Fields = BTreeMap<String, Field>;
 
@@ -751,9 +903,9 @@ struct Hold {
     /// docs/spec/sync/peers.yaml, Released
     statused: Vec<(Writer, Option<Status>, Admission)>,
     /// docs/spec/fields/log.yaml, Flipped
-    flips: BTreeMap<i64, (Code, u64)>,
+    flips: Layer<i64, (Code, u64)>,
     /// docs/spec/sync/reclaim.yaml, Owners
-    naming: BTreeSet<Writer>,
+    naming: Layer<Writer, ()>,
     rooms: Roomed,
     /// docs/spec/sync/link.yaml, Folded
     fresh: u64,
@@ -773,7 +925,7 @@ struct Roomed {
     /// docs/spec/sync/peers.yaml, Ranked, Released
     writers: BTreeMap<Writer, usize>,
     /// docs/spec/sync/peers.yaml, Ranked, Released
-    unnamed: BTreeSet<Writer>,
+    unnamed: Layer<Writer, ()>,
 }
 
 impl Roomed {
@@ -793,7 +945,7 @@ impl Roomed {
             None => *self.writers.entry(writer).or_default() += 1,
         }
         if !known {
-            self.unnamed.insert(writer);
+            self.unnamed.insert(writer, ());
         }
     }
 
@@ -1075,16 +1227,15 @@ pub struct Held {
     /// docs/spec/sync/pages.yaml, Applied
     retracting: BTreeSet<(u64, String, i64)>,
     /// docs/spec/sync/reclaim.yaml, Wait
-    deferred: BTreeMap<String, Deferred>,
+    deferred: Layer<String, Deferred>,
     /// docs/spec/fields/log.yaml, Flipped
-    flipping: BTreeMap<u64, usize>,
+    flipping: Layer<u64, usize>,
     pub counts: Counts,
 }
 
 pub(crate) struct Delta {
     edits: Held,
     left: Vec<(String, Dot)>,
-    flipping: BTreeSet<u64>,
 }
 
 impl Held {
@@ -1108,8 +1259,8 @@ impl Held {
             heard: None,
             admitted: BTreeMap::new(),
             retracting: BTreeSet::new(),
-            deferred: BTreeMap::new(),
-            flipping: BTreeMap::new(),
+            deferred: Layer::default(),
+            flipping: Layer::default(),
             counts: Counts::default(),
         }
     }
@@ -1165,8 +1316,8 @@ impl Held {
                 row: None,
                 seeded: Seeded::Landed,
                 statused: Vec::new(),
-                flips: BTreeMap::new(),
-                naming: BTreeSet::new(),
+                flips: Layer::default(),
+                naming: Layer::default(),
                 rooms: Roomed::default(),
                 fresh: 0,
                 framed: 0,
@@ -1259,14 +1410,14 @@ impl Held {
     /// docs/spec/sync/reclaim.yaml, Wait
     #[must_use]
     pub fn deferring(&self) -> Vec<String> {
-        crate::visit(self.deferred.len());
-        self.deferred.keys().cloned().collect()
+        self.deferred.keys()
     }
 
     /// docs/spec/sync/reclaim.yaml, Wait
     pub fn hear(&mut self, fields: &mut Fields, heard: Option<(Writer, u64)>) -> Out<Vec<Settled>> {
         self.heard = heard;
-        self.release(fields, None)
+        let stirred = self.deferred.keys();
+        self.release(fields, None, stirred)
     }
 
     /// docs/spec/sync/reset.md, Denied
@@ -1294,12 +1445,43 @@ impl Held {
 
     /// docs/spec/sync/link.yaml, Folded
     #[must_use]
-    pub fn moving(&self, transition: &Transition) -> Vec<String> {
+    pub fn moving(&self, transition: &Transition, heard: Option<(Writer, u64)>) -> Vec<String> {
         let mut names = Self::touched(transition);
-        names.extend(self.deferring());
+        names.extend(self.stirring(heard));
         names.sort_unstable();
         names.dedup();
         names
+    }
+
+    /// docs/spec/sync/reclaim.yaml, Wait
+    fn stirred(&self, source: &Self) -> Vec<String> {
+        let mut stirred = source.stirring(self.heard);
+        stirred.extend(
+            self.dirty
+                .iter()
+                .flatten()
+                .filter(|name| self.deferred.contains_key(*name))
+                .cloned(),
+        );
+        stirred.sort_unstable();
+        stirred.dedup();
+        stirred
+    }
+
+    /// docs/spec/sync/reclaim.yaml, Wait
+    #[must_use]
+    pub fn stirring(&self, heard: Option<(Writer, u64)>) -> Vec<String> {
+        match &self.dirty {
+            Some(dirty) if heard == self.heard => {
+                crate::visit(dirty.len());
+                dirty
+                    .iter()
+                    .filter(|name| self.deferred.contains_key(*name))
+                    .cloned()
+                    .collect()
+            }
+            _ => self.deferred.keys(),
+        }
     }
 
     /// docs/spec/sync/link.yaml, Folded
@@ -1524,8 +1706,13 @@ impl Held {
         let Some(holding) = self.fields.get_mut(name) else {
             return Ok(());
         };
-        if holding.naming != unnamed {
-            holding.naming = unnamed;
+        if holding
+            .naming
+            .keys()
+            .into_iter()
+            .ne(unnamed.iter().copied())
+        {
+            holding.naming = Layer::of(unnamed.into_iter().map(|writer| (writer, ())).collect());
             mark(&mut self.dirty, name);
         }
         Ok(())
@@ -1878,7 +2065,8 @@ impl Held {
                 settled.extend(forget_folded(&name, holding, held)?);
             }
         }
-        settled.extend(self.release(fields, None)?);
+        let stirred = self.stirring(self.heard);
+        settled.extend(self.release(fields, None, stirred)?);
         Ok(settled)
     }
 
@@ -2029,15 +2217,22 @@ impl Held {
     }
 
     /// docs/spec/sync/reclaim.yaml, Wait
-    fn release(&mut self, fields: &mut Fields, source: Option<&Self>) -> Out<Vec<Settled>> {
+    fn release(
+        &mut self,
+        fields: &mut Fields,
+        source: Option<&Self>,
+        stirred: Vec<String>,
+    ) -> Out<Vec<Settled>> {
         let mut settled = Vec::new();
-        if self.deferred.is_empty() {
+        if stirred.is_empty() {
             return Ok(settled);
         }
-        crate::visit(self.deferred.len());
         self.seen += 1;
         let at = self.seen;
-        for (name, deferred) in std::mem::take(&mut self.deferred) {
+        for name in stirred {
+            let Some(deferred) = self.deferred.remove(&name) else {
+                continue;
+            };
             mark(&mut self.dirty, &name);
             let Deferred { chunks, ts, from } = deferred;
             settled.extend(self.arrive(fields, (&name, chunks, from), (ts, at), source)?);
@@ -2188,7 +2383,8 @@ impl Held {
                     if let Some((_, was)) = holding.flips.insert(*counter, (*code, marker.id)) {
                         unflip(&mut self.flipping, was);
                     }
-                    *self.flipping.entry(marker.id).or_default() += 1;
+                    let count = self.flipping.get(&marker.id).copied().unwrap_or(0);
+                    self.flipping.insert(marker.id, count + 1);
                 }
             }
             if !self.flipping(marker.id) {
@@ -2228,6 +2424,7 @@ impl Held {
     pub fn land(&mut self, fields: &mut Fields, transition: Transition) -> Out<Vec<Settled>> {
         let (settled, delta) = self.transition(fields, transition, &Rows::new(), self.heard)?;
         self.apply(delta);
+        self.changed();
         Ok(settled)
     }
 
@@ -2242,13 +2439,12 @@ impl Held {
         edits.seen = self.seen;
         edits.heard = heard;
         edits.dirty = Some(BTreeSet::new());
-        edits.deferred.clone_from(&self.deferred);
-        let mut flipping: BTreeSet<_> = transition.markers.iter().map(|marker| marker.id).collect();
-        for name in self.moving(&transition) {
+        edits.deferred = self.deferred.stage();
+        edits.flipping = self.flipping.stage();
+        for name in self.moving(&transition, heard) {
             let Some(old) = self.fields.get(&name) else {
                 continue;
             };
-            flipping.extend(old.flips.values().map(|(_, id)| *id));
             edits.fields.insert(
                 name,
                 Hold {
@@ -2263,10 +2459,10 @@ impl Held {
                     row: old.row.clone(),
                     seeded: old.seeded,
                     statused: old.statused.clone(),
-                    flips: old.flips.clone(),
-                    naming: old.naming.clone(),
+                    flips: old.flips.stage(),
+                    naming: old.naming.stage(),
                     rooms: Roomed {
-                        unnamed: old.rooms.unnamed.clone(),
+                        unnamed: old.rooms.unnamed.stage(),
                         ..Roomed::default()
                     },
                     fresh: old.fresh,
@@ -2275,21 +2471,9 @@ impl Held {
                 },
             );
         }
-        for id in &flipping {
-            if let Some(count) = self.flipping.get(id) {
-                edits.flipping.insert(*id, *count);
-            }
-        }
         let mut left = Vec::new();
         let settled = edits.edit(fields, transition, rows, self, &mut left)?;
-        Ok((
-            settled,
-            Delta {
-                edits,
-                left,
-                flipping,
-            },
-        ))
+        Ok((settled, Delta { edits, left }))
     }
 
     /// docs/spec/fields/held.yaml, Unborn
@@ -2310,30 +2494,33 @@ impl Held {
     }
 
     pub(crate) fn apply(&mut self, delta: Delta) {
-        let Delta {
-            edits,
-            left,
-            flipping,
-        } = delta;
+        let Delta { mut edits, left } = delta;
         self.seen = edits.seen;
         self.passed.absorb(edits.passed);
         self.heard = edits.heard;
         self.counts.deferred += edits.counts.deferred;
+        drop(std::mem::take(&mut self.deferred));
+        edits.deferred.absorb();
         self.deferred = edits.deferred;
         self.revised.extend(edits.revised);
         for (writer, ready) in edits.admitted {
             let admitted = self.admitted.entry(writer).or_default();
             *admitted = (*admitted).max(ready);
         }
-        for id in flipping {
-            self.flipping.remove(&id);
-        }
-        self.flipping.extend(edits.flipping);
+        drop(std::mem::take(&mut self.flipping));
+        edits.flipping.absorb();
+        self.flipping = edits.flipping;
         if let (Some(dirty), Some(moved)) = (&mut self.dirty, edits.dirty) {
             dirty.extend(moved);
         }
         for (name, mut change) in edits.fields {
             if let Some(old) = self.fields.get_mut(&name) {
+                drop(std::mem::take(&mut old.rooms.unnamed));
+                drop(std::mem::take(&mut old.flips));
+                drop(std::mem::take(&mut old.naming));
+                change.rooms.unnamed.absorb();
+                change.flips.absorb();
+                change.naming.absorb();
                 std::mem::swap(&mut old.rooms.unnamed, &mut change.rooms.unnamed);
                 change.rooms = std::mem::take(&mut old.rooms);
                 drop(std::mem::take(&mut old.pending));
@@ -2368,13 +2555,13 @@ impl Held {
             let Some(holding) = self.fields.get_mut(name) else {
                 continue;
             };
-            if holding.rooms.unnamed.contains(writer)
+            if holding.rooms.unnamed.contains_key(writer)
                 && let Some(index) = admission.index
             {
                 field(fields, name)?.index(storage::held::ROOMED, *writer, index)?;
                 holding.rooms.unnamed.remove(writer);
             }
-            if holding.naming.contains(writer) {
+            if holding.naming.contains_key(writer) {
                 let held = field(fields, name)?;
                 match admission.index {
                     Some(index) => held.named_as(*writer, index)?,
@@ -2417,10 +2604,11 @@ impl Held {
                 holding.refused = true;
             }
         }
-        settled.extend(self.release(fields, Some(source))?);
-        for name in source.deferred.keys() {
-            if !self.deferred.contains_key(name) && touched.binary_search(name).is_err() {
-                self.leaving(source, fields, name, left)?;
+        let stirred = self.stirred(source);
+        settled.extend(self.release(fields, Some(source), stirred)?);
+        for name in self.deferred.ended() {
+            if touched.binary_search(&name).is_err() {
+                self.leaving(source, fields, &name, left)?;
             }
         }
         for (name, chunks) in transition.chunks {
@@ -2513,8 +2701,13 @@ impl Held {
                 status.entry(writer).or_default();
             }
         }
-        for writer in holding.naming.iter().chain(&holding.rooms.unnamed) {
-            let record = status.entry(*writer).or_default();
+        for writer in holding
+            .naming
+            .keys()
+            .into_iter()
+            .chain(holding.rooms.unnamed.keys())
+        {
+            let record = status.entry(writer).or_default();
             *record = Some(record.unwrap_or(0));
         }
         Wants { chunks, status }
@@ -2611,7 +2804,7 @@ impl Held {
 }
 
 /// docs/spec/fields/log.yaml, Flipped
-fn unflip(flipping: &mut BTreeMap<u64, usize>, id: u64) {
+fn unflip(flipping: &mut Layer<u64, usize>, id: u64) {
     if let Some(count) = flipping.get_mut(&id) {
         *count -= 1;
         if *count == 0 {

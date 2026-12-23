@@ -30,6 +30,11 @@ pub(super) fn rows() -> bool {
             "status naming one of the retired writers being named",
             naming,
         ),
+        grows(
+            "pending waits",
+            "transition paging one field beside the waiting started answers",
+            waits,
+        ),
     ]
     .into_iter()
     .all(|held| held)
@@ -114,21 +119,7 @@ fn landings(n: u64) -> Out<u64> {
     driver.heard = Some((current, 0));
     let before = visits();
     for at in 0..n {
-        let chunks = Chunks::Started {
-            control: Version {
-                counter: 1,
-                nonce: 1,
-            },
-            seed: 1,
-            seeded: None,
-            page: PAGE,
-            writer: current,
-            own: None,
-            members: Vec::new(),
-            status: NONE,
-            folded: Some(i64::MIN),
-            landing: Delivery::Folds(Vec::new()),
-        };
+        let chunks = chunks(current, NONE, Some(i64::MIN));
         driver
             .land(
                 &mut fields,
@@ -195,4 +186,74 @@ fn naming(n: u64) -> Out<u64> {
         return Err("a retired writer stays unnamed".to_owned());
     }
     Ok(read)
+}
+
+/// Visits as `n` transitions each page one field while `n` other fields' started answers wait on a
+/// retired writer: a transition stages and releases only what it moved (docs/spec/sync/reclaim.yaml,
+/// Wait).
+fn waits(n: u64) -> Out<u64> {
+    let shared = Writer::replica("twin pending shared");
+    let current = Writer::replica("twin pending current");
+    let mut driver = Held::new(current);
+    let mut fields = Fields::new();
+    let mut started = Vec::new();
+    let mut admitted = Vec::new();
+    for at in 0..n {
+        let name = format!("twin pending wait {at}");
+        fields.insert(name.clone(), pushed(&[(shared, 1), (current, 1)])?);
+        driver.hold(&name);
+        started.push((
+            name.clone(),
+            chunks(Writer::replica("twin pending other"), None, None),
+        ));
+        admitted.push((shared, name, 1));
+    }
+    let admitted: Vec<(Writer, &str, u64)> = admitted
+        .iter()
+        .map(|(writer, name, ready)| (*writer, name.as_str(), *ready))
+        .collect();
+    driver
+        .land(&mut fields, super::admitting(&admitted, started))
+        .map_err(|error| format!("the started answers: {error}"))?;
+    if driver.deferring().len() as u64 != n {
+        return Err("a started answer does not wait".to_owned());
+    }
+    fields.insert(NAME.to_owned(), pushed(&[(current, 1)])?);
+    driver.hold(NAME);
+    let before = visits();
+    for at in 0..n {
+        driver
+            .land(
+                &mut fields,
+                Transition {
+                    ts: 3 + at,
+                    pages: vec![(NAME.to_owned(), PAGE)],
+                    ..Transition::default()
+                },
+            )
+            .map_err(|error| format!("the page: {error}"))?;
+    }
+    let read = visits() - before;
+    if driver.deferring().len() as u64 != n {
+        return Err("a started answer stopped waiting".to_owned());
+    }
+    Ok(read)
+}
+
+fn chunks(writer: Writer, status: Option<Status>, folded: Option<i64>) -> Chunks {
+    Chunks::Started {
+        control: Version {
+            counter: 1,
+            nonce: 1,
+        },
+        seed: 1,
+        seeded: None,
+        page: PAGE,
+        writer,
+        own: None,
+        members: Vec::new(),
+        status,
+        folded,
+        landing: Delivery::Folds(Vec::new()),
+    }
 }

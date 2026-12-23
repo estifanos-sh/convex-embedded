@@ -1065,11 +1065,16 @@ impl PushLane {
             return Ok(Taken::default());
         };
         Self::took(&mut self.watch, session)?;
-        held.heard = session
+        let heard = session
             .store
             .step(Partition, |store| Ok(store.fields().heard()?))?;
+        let moved = heard != held.heard;
         let mut names = held.flying();
-        names.extend(held.deferring());
+        names.extend(if moved {
+            held.deferring()
+        } else {
+            held.stirring(heard)
+        });
         if let Answer::Ran { chunks, .. } = &answer {
             names.extend(chunks.iter().map(|(name, _)| name.clone()));
         }
@@ -1077,9 +1082,16 @@ impl PushLane {
         names.dedup();
         session.store.step(Partition, |store| {
             Ok(store.fields().settled(&names, |holds| {
-                let settled = held
-                    .answer(&mut holds.fields, answer)
-                    .map_err(storage::StorageError::from)?;
+                let mut settled = Vec::new();
+                if moved {
+                    settled = held
+                        .hear(&mut holds.fields, heard)
+                        .map_err(storage::StorageError::from)?;
+                }
+                settled.extend(
+                    held.answer(&mut holds.fields, answer)
+                        .map_err(storage::StorageError::from)?,
+                );
                 let rejected = super::held::rejected(&settled, None);
                 Ok((settled, rejected))
             })?)
