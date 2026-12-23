@@ -697,11 +697,7 @@ final class Host: CorePerformer, Owner, @unchecked Sendable {
               code: "EMBEDDED_INVARIANT", message: "the core reported an account wait to a store's only client")))
       }
     case .tick(let tick):
-      for event in tick.events {
-        switch event {
-        case .result, .refusal, .revision, .settlement, .diagnostic, .pushError: break
-        }
-      }
+      for line in tick.events.compactMap(\.refusedWrite) { Self.log.error("\(line, privacy: .public)") }
     case .taken, .holder, .attend, .deposed, .moved, .migrated, .log, .browse, .keyed,
       .listen, .unlisten, .dial, .transmit, .channel, .unlink, .advertise, .keys, .urls:
       return
@@ -756,6 +752,22 @@ final class Host: CorePerformer, Owner, @unchecked Sendable {
         input = .token(op: op, failure: Wire.HostFailure(kind: .provider, message: error.localizedDescription))
       }
       self.run { self.give(input) }
+    }
+  }
+}
+
+/// docs/spec/mutations/settlement.yaml, Logged
+extension Wire.TickEvent {
+  var refusedWrite: String? {
+    switch self {
+    case .settlement(let settlement):
+      guard settlement.outcome == .rejected else { return nil }
+      let code = settlement.cause?.code ?? settlement.code ?? "EMBEDDED_REJECTED"
+      // The core puts the code in the cause's message for a sealed argument (docs/spec/fields/sealed.yaml, Quoted).
+      let reason = settlement.cause?.message ?? code
+      return "[CONVEX M(\(settlement.functionName))] \(code): \(reason) (mutation \(settlement.mutationId))"
+    case .result, .refusal, .revision, .diagnostic, .pushError:
+      return nil
     }
   }
 }

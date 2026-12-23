@@ -1,6 +1,10 @@
 package sh.estifanos.convex.embedded
 
+import sh.estifanos.convex.embedded.wire.Cause
+import sh.estifanos.convex.embedded.wire.Outcome
 import sh.estifanos.convex.embedded.wire.Paused
+import sh.estifanos.convex.embedded.wire.Settlement
+import sh.estifanos.convex.embedded.wire.TickEvent
 import android.os.Handler
 import android.os.Looper
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -205,6 +209,27 @@ class FailedBench {
         val results = lifetime.admit(null) { Results(it, lifetime, ListSerializer(String.serializer()), null) }
         results.onUpdate("[\"a\"]")
         return results
+    }
+
+    /// docs/spec/mutations/settlement.yaml, Logged
+    @Test
+    fun aRefusedWriteIsLogged() {
+        fun settled(outcome: Outcome, cause: Cause? = null) = TickEvent.Settlement(
+            Settlement("m1", "pages:add", outcome, emptyList(), 0.0, 1, code = "EMBEDDED_REJECTED", cause = cause),
+        )
+        val events = listOf(
+            settled(Outcome.Applied),
+            settled(Outcome.Rejected, Cause(message = "The page is locked", code = "PAGE_LOCKED")),
+            TickEvent.PushError("socket closed"),
+            settled(Outcome.Rejected),
+        )
+        assertEquals(
+            listOf(
+                "[CONVEX M(pages:add)] PAGE_LOCKED: The page is locked (mutation m1)",
+                "[CONVEX M(pages:add)] EMBEDDED_REJECTED: EMBEDDED_REJECTED (mutation m1)",
+            ),
+            events.mapNotNull { it.refusedWrite },
+        )
     }
 
     private fun rows(body: suspend CoroutineScope.() -> Unit) = runBlocking {

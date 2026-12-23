@@ -160,6 +160,28 @@ final class FailedTests: XCTestCase {
     await fulfillment(of: [done], timeout: 10)
   }
 
+  /// docs/spec/mutations/settlement.yaml, Logged
+  func testARefusedWriteIsLogged() {
+    func settled(_ outcome: Wire.Outcome, cause: Wire.Cause? = nil) -> Wire.TickEvent {
+      .settlement(
+        settlement: Wire.Settlement(
+          mutationId: "m1", functionName: "pages:add", outcome: outcome, code: "EMBEDDED_REJECTED", cause: cause,
+          retainedRevisions: [], hostedMs: 0, rows: 1))
+    }
+    let events = [
+      settled(.applied),
+      settled(.rejected, cause: Wire.Cause(code: "PAGE_LOCKED", message: "The page is locked")),
+      .pushError(cause: "socket closed"),
+      settled(.rejected),
+    ]
+    XCTAssertEqual(
+      events.compactMap(\.refusedWrite),
+      [
+        "[CONVEX M(pages:add)] PAGE_LOCKED: The page is locked (mutation m1)",
+        "[CONVEX M(pages:add)] EMBEDDED_REJECTED: EMBEDDED_REJECTED (mutation m1)",
+      ])
+  }
+
   private func admitted<I: Decodable>(
     _ lifetime: Lifetime, _ type: I.Type, demand: Subscribers.Demand, key: Optimism.Key? = nil
   ) -> (Holder<I>, Subscribed<Holder<I>>) {

@@ -18,6 +18,7 @@ import sh.estifanos.convex.embedded.wire.CoreInput
 import sh.estifanos.convex.embedded.wire.Failure
 import sh.estifanos.convex.embedded.wire.FileStoreInput
 import sh.estifanos.convex.embedded.wire.Minted
+import sh.estifanos.convex.embedded.wire.Outcome
 import sh.estifanos.convex.embedded.wire.KeysReport
 import sh.estifanos.convex.embedded.wire.RemoteOptions
 import sh.estifanos.convex.embedded.wire.Reported
@@ -382,13 +383,7 @@ internal class Device private constructor(
       is CoreEffect.Trace -> Log.e("ConvexEmbedded", "${effect.span}: ${effect.failure.code ?: ""} ${effect.failure.message}")
       is CoreEffect.Span -> spans?.span(effect.span)
       is CoreEffect.Log -> Unit
-      is CoreEffect.Tick ->
-        for (event in effect.tick.events) {
-          when (event) {
-            is TickEvent.Result, is TickEvent.Refusal, is TickEvent.Revision, is TickEvent.Settlement,
-            is TickEvent.Diagnostic, is TickEvent.PushError -> Unit
-          }
-        }
+      is CoreEffect.Tick -> effect.tick.events.mapNotNull { it.refusedWrite }.forEach { Log.e("ConvexEmbedded", it) }
       is CoreEffect.Migrated -> Unit
       is CoreEffect.Status -> {
         status = effect.status
@@ -719,6 +714,21 @@ internal class Device private constructor(
     private val ENDED = Failure(code = "EMBEDDED_CLOSED", message = "method called after shutdown began")
   }
 }
+
+/// docs/spec/mutations/settlement.yaml, Logged
+internal val TickEvent.refusedWrite: String?
+  get() =
+    when (this) {
+      is TickEvent.Settlement ->
+        settlement.takeIf { it.outcome == Outcome.Rejected }?.let {
+          val code = it.cause?.code ?: it.code ?: "EMBEDDED_REJECTED"
+          // The core puts the code in the cause's message for a sealed argument (docs/spec/fields/sealed.yaml, Quoted).
+          val reason = it.cause?.message ?: code
+          "[CONVEX M(${it.functionName})] $code: $reason (mutation ${it.mutationId})"
+        }
+      is TickEvent.Result, is TickEvent.Refusal, is TickEvent.Revision, is TickEvent.Diagnostic,
+      is TickEvent.PushError -> null
+    }
 
 /// docs/spec/runtime/kotlin.yaml, Main; docs/spec/storage/end.md, Unknown
 private enum class Asker { Host, Read, Write }
