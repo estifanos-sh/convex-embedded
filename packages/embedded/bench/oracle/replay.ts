@@ -128,6 +128,8 @@ const ASKED_ROOM = "ended asked no room";
 const REWRITTEN = "ended rewritten merged";
 /** {@link Replay.crossed}'s row in `reds.json`: a refusal's crossing past its transaction's reads. */
 const CROSSED = "nested refusal past a receipt";
+/** {@link Replay.argued}'s row in `reds.json`: a mutation handed arguments that are no object. */
+const ARGUED = "argued mutation no object";
 /** Arguments a query declaring none never named. */
 const ECHOED = { extra: "x", n: 1 };
 /** The writer the replica's held rows go under. */
@@ -6203,6 +6205,7 @@ export class Replay {
                 `notes:echoed, which declares no arguments, handed ${JSON.stringify(args)} read ${taken.slice(0, 300)}, where Convex hands its handler that value`,
               );
           }
+          await this.#unobjected();
           const authored = { embeddedRead: "x", embeddedTransport: 1 };
           const plain = await this.#answer(`${App.PLAIN}:echoed`, authored);
           const read = await this.#answer(`${Transport.READS}/notes:echoed`, {
@@ -7635,6 +7638,97 @@ export class Replay {
       ...(local === undefined ? {} : { local }),
       apply,
     };
+  }
+
+  /** docs/spec/queries/watches.yaml, Arguments: a mutation whose arguments are all optional, pushed
+   * and forwarded a value that is no object, is refused for its arguments and writes nothing, as
+   * convex-backend's pinned build refuses it (`Expected to receive an object as the function's
+   * argument.`), and one declaring none is handed the value itself. The same calls handed `{}` run
+   * and write first, so a refusal is of the arguments. The listed red is a run on `{}` alone: any
+   * other answer fails. */
+  async #unobjected(): Promise<void> {
+    const common = {
+      contract: CURRENT_WIRE_CONTRACT_ID,
+      replicaId: "e7".repeat(16),
+      partition: EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY,
+    };
+    const asked = async (request: Record<string, Value>): Promise<Value | string> =>
+      await this.#registry.mutation(App.PUSH, { request: { ...common, ...request } }).then(
+        (answer) => Registry.value(answer),
+        (error: unknown) => {
+          const told = error instanceof ConvexError ? JSON.stringify(error.data) : String(error);
+          if (/ArgumentValidationError|"code":"EMBEDDED_INVALID_ARGUMENT"/.test(told))
+            return "refused";
+          throw error;
+        },
+      );
+    const written = () =>
+      this.#store.docs(this.#store.scoped(App.PARENTS)).filter(({ key }) => key === "optioned")
+        .length;
+    const wrong: string[] = [];
+    const judge = (what: string, answer: Value | string, right: boolean, ran: boolean): void => {
+      if (right) return;
+      const told = `${what} answered ${JSON.stringify(answer, int64s).slice(0, 160)}`;
+      if (!ran) this.#fail("refused", `${told}, neither Convex's answer nor a run on {}`);
+      wrong.push(told);
+    };
+    for (const [at, args] of [{}, [], null, "x", [1, "b"]].entries()) {
+      const object = at === 0;
+      const forward = (name: string): Record<string, Value> => ({
+        kind: "forward",
+        mutationId: `unobjected-${name}-${at}`,
+        functionName: `notes:${name}`,
+        args,
+      });
+      const handed = `handed ${JSON.stringify(args)}`;
+      let before = written();
+      const pushed = await asked({
+        kind: "push",
+        record: {
+          n: "notes:optioned",
+          a: args,
+          c: at,
+          k: at,
+          s: "0".repeat(32),
+          t: EPOCH + at,
+          p: new ArrayBuffer(8),
+        },
+      });
+      const [answer] = valueItems(valueField(pushed, "answers"));
+      const outcome = valueText(valueField(answer ?? null, "outcome"));
+      let wrote = written() - before;
+      judge(
+        `a push of notes:optioned ${handed}`,
+        pushed,
+        object ? outcome === "none" && wrote === 1 : outcome === "rejected" && wrote === 0,
+        !object && outcome === "none" && wrote === 1,
+      );
+      before = written();
+      const forwarded = await asked(forward("optioned"));
+      wrote = written() - before;
+      judge(
+        `a forward of notes:optioned ${handed}`,
+        forwarded,
+        object
+          ? equalValues(forwarded, { value: null }) && wrote === 1
+          : forwarded === "refused" && wrote === 0,
+        !object && equalValues(forwarded, { value: null }) && wrote === 1,
+      );
+      const echoed = await asked(forward("echo"));
+      judge(
+        `a forward of notes:echo ${handed}`,
+        echoed,
+        equalValues(echoed, { value: args }),
+        equalValues(echoed, { value: {} }),
+      );
+    }
+    const listed = Replay.#listed(ARGUED) !== undefined;
+    if (wrong.length > 0 && !listed) this.#fail("refused", wrong.join("; "));
+    if (wrong.length === 0 && listed)
+      this.#red(
+        "refused",
+        `a mutation handed no object answered as Convex does: delete its row ${ARGUED} in bench/oracle/reds.json`,
+      );
   }
 
   /** The device's view of `key`'s `field`: the one its call's earlier records left, else the

@@ -351,6 +351,7 @@ const NAMES = [
   "weighty",
   "filed",
   "filing",
+  "optioned",
   "stamp",
   "peek",
   "glance",
@@ -2767,6 +2768,14 @@ const notes = {
     args: {},
     handler: async (ctx) => {
       await ctx.storage.store(new Blob(["oracle"]));
+      return null;
+    },
+  }),
+  /** docs/spec/queries/watches.yaml, Arguments: a write whose every argument is optional. */
+  optioned: replicated.mutation({
+    args: { pin: v.optional(v.string()) },
+    handler: async (ctx, { pin = "none" }) => {
+      await ctx.db.insert("parents", { key: "optioned", n: 0, pin });
       return null;
     },
   }),
