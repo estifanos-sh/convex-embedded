@@ -645,10 +645,12 @@ export class Recorder extends Capture implements HostedWriter {
 
   /** {@link Seated} */
   async flush(): Promise<void> {
-    if (this.#owed === undefined) return;
-    const owed = this.owing;
-    this.#owed.clear();
-    for (const { id, plain } of owed) await this.writes.patch(id, plain);
+    const owed = this.#owed;
+    if (owed === undefined) return;
+    for (const [table, , { id, plain }] of owed.entries()) {
+      await this.writes.patch(id, plain);
+      owed.delete(table, id);
+    }
   }
 
   /** {@link Seated} */
