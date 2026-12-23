@@ -1398,8 +1398,8 @@ impl Limited {
 /// differs from its fate, and the strip's width. A pad [`MARGIN`] below lands, one in the strip's
 /// middle and [`LIMIT`] itself are kept, and one past [`LIMIT`] is refused on the device; the
 /// width is the placement encoding's and is reported, never gated (docs/spec/fields/lineage.yaml,
-/// Counted).
-fn stripped(at: (&str, &str, &Path), beside: Beside) -> Result<(Vec<String>, u32), String> {
+/// Counted), and is measured only where both bounds the bisection starts from hold.
+fn stripped(at: (&str, &str, &Path), beside: Beside) -> Result<(Vec<String>, Option<u32>), String> {
     let mut limited = Limited::open(at, beside)?;
     let mut wrong = Vec::new();
     let mut decide = |length: u32, fate: Fate| -> Result<bool, String> {
@@ -1426,15 +1426,19 @@ fn stripped(at: (&str, &str, &Path), beside: Beside) -> Result<(Vec<String>, u32
             }
         }
         decide(kept + (LIMIT - kept) / 2, Fate::Kept)?;
+        return Ok((wrong, Some(LIMIT - lands)));
     }
-    Ok((wrong, LIMIT - lands))
+    Ok((wrong, None))
 }
 
 /// [`stripped`] `beside`, gated, its width printed.
 fn strips(at: (&str, &str, &Path), beside: Beside, name: &str, gate: &str) -> bool {
     match stripped((at.0, at.1, &at.2.join(name)), beside) {
         Ok((wrong, width)) => {
-            println!("audiences strip {name} {width}");
+            match width {
+                Some(width) => println!("audiences strip {name} {width}"),
+                None => println!("audiences strip {name} unmeasured"),
+            }
             for wrong in &wrong {
                 eprintln!("{name}: {wrong}");
             }

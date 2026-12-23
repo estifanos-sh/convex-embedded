@@ -173,11 +173,22 @@ export class Web {
 /** The space view's scroller and its rows: the list a person scrolls (`web/src/page.tsx`, `SpaceView`). */
 export const LIST = `document.querySelector("main .overflow-auto, .overflow-auto")`;
 
+/** Where a scroll pass stands between its evals: at its start, moving down or up, or ended. */
+export type Pass = "top" | "down" | "up" | "ended";
+
 /**
  * Scrolls the element `scroller` (an expression) to its end and back to the top at `step` pixels a
- * frame, as a fast flick does, timing every frame and counting long tasks while it does.
+ * frame, as a fast flick does, timing every frame and counting long tasks while it does, for at
+ * most `frames` frames from `pass`: an eval's length is then the same at any list height, and a
+ * pass is the evals' joined samples. Each frame's time is from the frame that applied a step to
+ * the next one, so the time between evals, in which no step is applied, is never a frame.
  */
-export const SCROLL = (scroller: string, step: number): string => `new Promise((resolve) => {
+export const SCROLL = (
+  scroller: string,
+  step: number,
+  frames: number,
+  pass: Pass,
+): string => `new Promise((resolve) => {
   const el = ${scroller};
   const frames = [];
   const long = [];
@@ -185,26 +196,29 @@ export const SCROLL = (scroller: string, step: number): string => `new Promise((
     for (const entry of list.getEntries()) long.push(entry.duration);
   });
   try { observer.observe({ type: "longtask", buffered: false }); } catch {}
-  el.scrollTop = 0;
-  let last = performance.now();
-  let down = true;
+  let down = ${JSON.stringify(pass)} !== "up";
+  let last;
+  const end = (next) => {
+    observer.disconnect();
+    resolve({ frames, long, next, nodes: document.getElementsByTagName("*").length });
+  };
   const frame = (now) => {
-    frames.push(now - last);
+    if (last !== undefined) frames.push(now - last);
     last = now;
+    if (frames.length >= ${frames}) return end(down ? "down" : "up");
     if (down) {
       el.scrollTop += ${step};
       if (el.scrollTop + el.clientHeight >= el.scrollHeight - 1) down = false;
     } else {
       el.scrollTop -= ${step};
-      if (el.scrollTop <= 0) {
-        observer.disconnect();
-        resolve({ frames: frames.slice(1), long, height: el.scrollHeight, nodes: document.getElementsByTagName("*").length });
-        return;
-      }
+      if (el.scrollTop <= 0) return end("ended");
     }
     requestAnimationFrame(frame);
   };
-  requestAnimationFrame((now) => { last = now; requestAnimationFrame(frame); });
+  if (${JSON.stringify(pass)} !== "top") return requestAnimationFrame(frame);
+  // The jump to the top renders in a frame of its own, before the first step is timed.
+  el.scrollTop = 0;
+  requestAnimationFrame(() => requestAnimationFrame(frame));
 })`;
 
 /**

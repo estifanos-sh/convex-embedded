@@ -68,7 +68,7 @@ import { Passkey, type Tokens } from "./scale/passkey.ts";
 import { Functions, type Window } from "./runner/functions.ts";
 import { PER } from "./runner/scale.ts";
 import { PAGE } from "../../../demos/notes/lib/workspace.ts";
-import { FIRST, MUTATIONS, PAGED, SCROLL, Web } from "./scale/web.ts";
+import { FIRST, MUTATIONS, PAGED, SCROLL, Web, type Pass } from "./scale/web.ts";
 import { WIRE_SURFACE } from "../src/contract/generated.ts";
 import { record, text } from "../src/lib/record.ts";
 import { Bundle, Project } from "@estifanos-sh/convex-embedded/bundler";
@@ -3053,23 +3053,32 @@ const scrolling = async (
     },
   });
   for (const [what, scroller] of scrollers) {
-    const scrolled = await page.eval<{
-      frames: number[];
-      long: number[];
-      nodes: number;
-    }>(SCROLL(scroller, 600));
+    // Evals of a fixed number of frames, each within agent-browser's command timeout at any height.
+    const frames: number[] = [];
+    const long: number[] = [];
+    let nodes = 0;
+    let pass: Pass = "top";
+    while (pass !== "ended") {
+      const part: { frames: number[]; long: number[]; next: Pass; nodes: number } = await page.eval(
+        SCROLL(scroller, 600, 300, pass),
+      );
+      frames.push(...part.frames);
+      long.push(...part.long);
+      nodes = part.nodes;
+      pass = part.next;
+    }
     const heap = await page.heap();
     report({
       axis: "web",
       size,
       operation: `${who}scroll the ${what} top to bottom and back: frame ms`,
-      ms: spread(scrolled.frames),
+      ms: spread(frames),
       counted: {
-        frames: scrolled.frames.length,
-        dropped: scrolled.frames.filter((frame) => frame > 25).length,
-        longTasks: scrolled.long.length,
-        longestTask: Math.round(Math.max(0, ...scrolled.long)),
-        domNodes: scrolled.nodes,
+        frames: frames.length,
+        dropped: frames.filter((frame) => frame > 25).length,
+        longTasks: long.length,
+        longestTask: Math.round(Math.max(0, ...long)),
+        domNodes: nodes,
         heapMiB: Math.round(heap.page / 2 ** 20),
         workerHeapMiB: Math.round(heap.workers / 2 ** 20),
       },
