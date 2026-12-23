@@ -4574,7 +4574,9 @@ export class Replay {
       return await this.#quiet(async () => {
         try {
           await this.#guard(async () => {
+            let asked = 0;
             this.#registry.define("auth/public:getSession", async (args) => {
+              asked += 1;
               const session: unknown = Reflect.get(Object(args), "sessionId");
               // Convex Auth's `getSession` validates `{ sessionId }` alone.
               if (Object.keys(Object(args)).some((key) => key !== "sessionId"))
@@ -4611,6 +4613,12 @@ export class Replay {
               this.#fail(
                 "refused",
                 `sessioned, its first session read changed before its second and a read Convex Auth refuses, answered ${JSON.stringify(each, int64s).slice(0, 300)}, where each read is its own value and the refused one throws`,
+              );
+            // The push's own read and the call Convex Auth refuses; the two plain reads are served.
+            if (asked !== 2)
+              this.#fail(
+                "refused",
+                `sessioned asked Convex Auth ${asked} times, where the push's read serves both plain reads and only the refused call goes to it`,
               );
           });
           return undefined;

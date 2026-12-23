@@ -82,7 +82,8 @@ export class Session {
   static #same(this: void, args: readonly unknown[], session: string): boolean {
     const [given, options] = args;
     return (
-      options === undefined &&
+      (options === undefined ||
+        (typeof options === "object" && options !== null && Object.keys(options).length === 0)) &&
       typeof given === "object" &&
       given !== null &&
       Object.keys(given).length === 1 &&
