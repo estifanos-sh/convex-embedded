@@ -777,6 +777,20 @@ export class Receipts {
   }
 
   /** {@link Twice} */
+  static #further(
+    this: void,
+    a: RetiredForwards | undefined,
+    b: RetiredForwards | undefined,
+  ): RetiredForwards | undefined {
+    if (a === undefined || b === undefined) return a ?? b;
+    const [ready, other] = [Receipts.#ready(a), Receipts.#ready(b)];
+    if (ready !== other) return ready > other ? a : b;
+    if (a.kind === "above") return a;
+    if (b.kind === "above") return b;
+    return a.past.at >= b.past.at ? a : b;
+  }
+
+  /** {@link Twice} */
   static #floor(
     this: void,
     bound: RetiredForwards | undefined,
@@ -819,9 +833,7 @@ export class Receipts {
     const ready = row.readyThrough ?? -1;
     if (next?.kind === "forwards" && next.past !== undefined) {
       const { past } = next;
-      return past.ready < ready && Receipts.#beyond(past, bound)
-        ? { kind: "past", past }
-        : undefined;
+      return Receipts.#beyond(past, bound) ? { kind: "past", past } : undefined;
     }
     const above = Math.min(row.acked ?? -1, ready - 1);
     return bound === undefined ||
@@ -829,6 +841,23 @@ export class Receipts {
       (bound.kind === "past" && above === bound.past.ready)
       ? { kind: "above", ready: above }
       : undefined;
+  }
+
+  /** {@link Retired} */
+  static retired(
+    this: void,
+    next: Collection | undefined,
+    row: { readonly acked?: number; readonly retiredThrough?: number },
+  ): number | undefined {
+    const ended =
+      next === undefined ||
+      (next.kind === "forwards" && next.above !== undefined && next.past === undefined);
+    const reached = ended
+      ? (row.acked ?? -1)
+      : next.kind === "receipts" && next.past !== undefined
+        ? next.past.through - 1
+        : undefined;
+    return reached !== undefined && reached > (row.retiredThrough ?? -1) ? reached : undefined;
   }
 
   /** {@link Twice} */
@@ -864,6 +893,7 @@ export class Receipts {
     acked: number,
     bound: RetiredForwards | undefined,
     below: RetiredAmends | undefined,
+    retired = -1,
   ): Promise<Collection | undefined> {
     const walk = new Walk(ctx);
     const { after } = at;
@@ -880,7 +910,10 @@ export class Receipts {
           FORWARDS,
           Receipts.#forwards(
             writer,
-            past !== undefined ? { kind: "past", past } : Receipts.#floor(bound, above?.ready),
+            Receipts.#further(
+              past === undefined ? undefined : { kind: "past", past },
+              Receipts.#floor(bound, above?.ready),
+            ),
             acked,
           ),
         ),
@@ -917,7 +950,8 @@ export class Receipts {
       );
       if (stopped !== undefined) return stopped;
     }
-    const past = at.kind === "receipts" ? at.past : undefined;
+    const paused = at.kind === "receipts" ? at.past : undefined;
+    const past = paused !== undefined && paused.through > retired ? paused : undefined;
     const stopped = await walk.delete(
       "receipts",
       Receipts.batches(
@@ -927,7 +961,7 @@ export class Receipts {
         (q) =>
           q
             .eq("writer", writer)
-            .gt("through", past === undefined ? after : past.through)
+            .gt("through", past === undefined ? Math.max(after, retired) : past.through)
             .lte("through", acked),
       ),
       (doc): Collection => {

@@ -961,9 +961,9 @@ writer's receipts go by, since calls waiting at one barrier share one `readyThro
 admission row keeps the bound past which every such receipt stands: the one a settle deleted while
 another at or below `acked` remains, named by its `readyThrough` and creation time and never by its
 mutation id, so the bound's width is fixed however long the id, or else `acked`, which the settle moves `readyThrough` past. A
-pass starts from it, and each step raises it to what the step deleted wherever that lies above it and
-below the `readyThrough` a later forward records, never lowering it, so no settle walks what a settle
-or a pass deleted (principles.yaml, Cost). The value is kept as its JSON text in parts of one document each, written in the run's
+step starts past the later of its own place and it, and raises it to what the step deleted wherever
+that lies above it, never lowering it, a forward kept later lying past it by its creation, so no
+settle or step walks what another deleted (principles.yaml, Cost). The value is kept as its JSON text in parts of one document each, written in the run's
 own transaction, so no document bound limits it but Convex's, which the run's own writes share:
 the 16 MiB `bytesWritten` and 16,000 `documentsWritten` of one transaction
 (runtime/limits/transactions.yaml, Declared). A run whose own writes and kept parts together
