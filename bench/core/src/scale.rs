@@ -244,6 +244,7 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
         Some("looked") => paired::looked::run(&args[1..]),
         Some("built") => paired::built::run(&args[1..]),
         Some("crowded") => paired::crowded::run(&args[1..]),
+        Some("guessed") => paired::guessed::run(&args[1..]),
         Some("repointed") => paired::repointed::run(&args[1..]),
         Some("spelled") => paired::spelled::run(&args[1..]),
         Some("twice") => paired::twice::run(&args[1..]),

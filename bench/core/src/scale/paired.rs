@@ -34,6 +34,7 @@ pub(super) mod followed;
 pub(super) mod forged;
 pub(super) mod founded;
 pub(super) mod grown;
+pub(super) mod guessed;
 pub(super) mod keyed;
 pub(super) mod known;
 pub(super) mod laid;

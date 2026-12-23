@@ -9730,6 +9730,13 @@
   },
   {
     "side": "scale",
+    "harness": "core guessed ids",
+    "gate": "ids a member wrote into a v.id field of his own row, of a row no query showed him, that his device reads as the id its maker's device minted",
+    "owner": "server-ids (T-01a2a24a-0a56-7061-8f46-a79699173016)",
+    "cause": "1 of 1: the deployment looks up every id a written v.id field names and stores the row's lineage beside it, whoever wrote the id (packages/embedded/src/server/lineage.ts, refs), so a caller who types another member's hosted id reads back that the row exists, the id its maker's device minted and that device's prefix. Plain Convex shows the id as written, for it checks the id's table alone, and no handler returned the row (docs/spec/principles.yaml, Convex). The fix stores a pair only where the run inserted the row, or the writing device stated the pair and the row's own lineage is the one stated"
+  },
+  {
+    "side": "scale",
     "harness": "core spelled reads",
     "gate": "online reads of a record by a row's `_id`, its key that row's hosted id, apart from the deployment's",
     "owner": "server-ids (T-01a2a24a-0a56-7061-8f46-a79699173016)",
