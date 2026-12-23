@@ -41,11 +41,18 @@ structure Seen where
   cancelled : Bool := false
   raced : Bool := false
   handed : Bool := false
+  valued : Bool := false
   illegal : Bool := false
   deriving DecidableEq, Repr
 
+def Seen.late (s : Seen) (closed : Bool) : Bool :=
+  s.illegal || (!s.raced && (s.cancelled || (closed && s.before)))
+
 def Seen.hand (s : Seen) (closed : Bool) : Seen :=
-  { s with handed := true, illegal := s.illegal || (!s.raced && (s.cancelled || (closed && s.before))) }
+  { s with handed := true, illegal := s.late closed }
+
+def Seen.give (s : Seen) (closed : Bool) : Seen :=
+  { s with valued := true, illegal := s.late closed }
 
 /-- What one subscription, or the client, does. `Main` steps run on the main queue. -/
 inductive Event where
@@ -55,6 +62,9 @@ inductive Event where
   | fail (i : Fin 2)
   | deliver (i : Fin 2)
   | call (i : Fin 2)
+  | update (i : Fin 2)
+  | take (i : Fin 2)
+  | emit (i : Fin 2)
   | cancel (i : Fin 2)
   | cancelMain (i : Fin 2)
   | runMain
@@ -213,35 +223,48 @@ structure State where
   busy : Bool := false
   /-- How many transitions the client published: a block that called a sink publishes one. -/
   transitions : Nat := 0
+  /-- The latest value each subscription holds for its collector, not yet taken. -/
+  buffers : Bool × Bool := (false, false)
+  /-- Whether each collector took a value under the lock and has not yet emitted it. -/
+  takes : Bool × Bool := (false, false)
   deriving DecidableEq, Repr
 
 def State.phase (s : State) (i : Fin 2) : Phase := Fin2.get s.phases i
 def State.saw (s : State) (i : Fin 2) : Seen := Fin2.get s.seen i
 def State.holds (s : State) (i : Fin 2) : Bool := Fin2.get s.client.held i
+def State.buffered (s : State) (i : Fin 2) : Bool := Fin2.get s.buffers i
+def State.drawn (s : State) (i : Fin 2) : Bool := Fin2.get s.takes i
 
 def State.with (s : State) (i : Fin 2) (p : Phase) (v : Seen) (h : Bool) : State :=
   let client := { s.client with held := Fin2.set s.client.held i h }
   { s with client, phases := Fin2.set s.phases i p, seen := Fin2.set s.seen i v }
 
-/-- A cancel or close that lands while `i`'s call is pending races it. -/
+/-- A cancel or close that lands while `i`'s call or emit is pending races it. -/
 def State.race (s : State) (i : Fin 2) : Seen :=
-  if s.phase i = .marked then { s.saw i with raced := true } else s.saw i
+  if s.phase i = .marked || s.drawn i then { s.saw i with raced := true } else s.saw i
 
-def State.cancelled (s : State) (i : Fin 2) : Option State :=
+/-- `fence`: cancel and close discard the values buffered for the collectors they end. -/
+def State.cancelled (fence : Bool) (s : State) (i : Fin 2) : Option State :=
   if s.phase i = .unmade || (s.saw i).cancelled then none
-  else some (s.with i (s.phase i) { s.race i with cancelled := true } false)
+  else
+    let t := s.with i (s.phase i) { s.race i with cancelled := true } false
+    some { t with buffers := if fence then Fin2.set s.buffers i false else s.buffers }
 
-def State.closed (s : State) : Option State :=
+def State.closed (fence : Bool) (s : State) : Option State :=
   if s.client.closed then none
   else
     let client := { closed := true, held := (false, false) }
-    some { s with client, seen := (s.race 0, s.race 1) }
+    some { s with client, seen := (s.race 0, s.race 1),
+                  buffers := if fence then (false, false) else s.buffers }
 
 /-- One transition. An admission against a closed client holds the id as refused and queues its
 `EMBEDDED_CLOSED`; the open's failure queues a block; the block marks only an id the state holds,
 in the transition that drops it, then calls the sink; cancel drops the id; close swaps the open
-state for a closed one holding nothing. Main-queue steps wait while a block runs. -/
-def step (s : State) : Event → Option State
+state for a closed one holding nothing. Main-queue steps wait while a block runs. An update, a main-queue block, buffers
+the latest value only for an id the open state holds; the collector takes it under the lock only
+while the state holds its id, then emits it outside the lock; the failure's call hands a value
+still buffered before the failure, in its one transition. -/
+def step (fence : Bool) (s : State) : Event → Option State
   | .admit i =>
     if s.phase i = .unmade then
       let v := { s.saw i with before := !s.client.closed }
@@ -256,56 +279,81 @@ def step (s : State) : Event → Option State
   | .call i =>
     if s.phase i = .marked then
       let t := s.with i .done ((s.saw i).hand s.client.closed) false
-      some { t with busy := false, transitions := s.transitions + 1 }
+      some { t with busy := false, transitions := s.transitions + 1, buffers := Fin2.set s.buffers i false }
     else none
-  | .cancel i => s.cancelled i
-  | .cancelMain i => if s.busy then none else s.cancelled i
-  | .close => s.closed
-  | .closeMain => if s.busy then none else s.closed
+  | .update i =>
+    if !s.busy && !s.client.closed && s.holds i && (s.phase i = .asked || s.phase i = .queued) then
+      some { s with buffers := Fin2.set s.buffers i true }
+    else none
+  | .take i =>
+    if s.buffered i && !s.drawn i && (!fence || s.holds i) then
+      some { s with buffers := Fin2.set s.buffers i false, takes := Fin2.set s.takes i true }
+    else none
+  | .emit i =>
+    if s.drawn i then
+      some { s with seen := Fin2.set s.seen i ((s.saw i).give s.client.closed),
+                    takes := Fin2.set s.takes i false }
+    else none
+  | .cancel i => s.cancelled fence i
+  | .cancelMain i => if s.busy then none else s.cancelled fence i
+  | .close => s.closed fence
+  | .closeMain => if s.busy then none else s.closed fence
   | _ => none
 
-def run (s : State) : List Event → Option State
+def runWith (fence : Bool) (s : State) : List Event → Option State
   | [] => some s
-  | e :: es => (step s e).bind (run · es)
+  | e :: es => (step fence s e).bind (runWith fence · es)
+
+def run : State → List Event → Option State := runWith true
 
 def events : List Event :=
   [.admit 0, .admit 1, .fail 0, .fail 1, .deliver 0, .deliver 1, .call 0, .call 1,
    .cancel 0, .cancel 1, .cancelMain 0, .cancelMain 1, .close, .closeMain]
 
-/-- Over, yet the client still holds the id (and so the overlay its sink). -/
+/-- One subscription's whole life with its collector's buffer, beside cancel and close from
+either thread. -/
+def buffered : List Event :=
+  [.admit 0, .fail 0, .deliver 0, .call 0, .cancel 0, .cancelMain 0, .close, .closeMain,
+   .update 0, .take 0, .emit 0]
+
+/-- Over, yet the client still holds the id (and so the overlay its sink), or a value buffered
+for it outside the failure's own transition. -/
 def leaks (s : State) (i : Fin 2) : Bool :=
   let v := s.saw i
-  (v.cancelled || v.handed || (s.client.closed && v.before)) && s.holds i
+  (v.cancelled || v.handed || (s.client.closed && v.before)) &&
+    (s.holds i || (s.buffered i && s.phase i ≠ .marked))
 
 def bad (s : State) : Bool :=
   (s.saw 0).illegal || (s.saw 1).illegal || leaks s 0 || leaks s 1
 
 /-- Every state reached from the frontier, once no step reaches a state not yet seen; `none` if
 the fuel ran out first. -/
-def reach : Nat → List State → List State → Option (List State)
+def reach (es : List Event) : Nat → List State → List State → Option (List State)
   | 0, _, _ => none
   | n + 1, frontier, seen =>
-    let next := (frontier.flatMap fun s => events.filterMap (step s)).eraseDups.filter (· ∉ seen)
-    if next.isEmpty then some seen else reach n next (seen ++ next)
+    let next := (frontier.flatMap fun s => es.filterMap (step true s)).eraseDups.filter (· ∉ seen)
+    if next.isEmpty then some seen else reach es n next (seen ++ next)
 
-def reached : List State := (reach 16 [{}] [{}]).getD []
+def reached : List State := (reach events 16 [{}] [{}]).getD []
+
+def reachedBuffered : List State := (reach buffered 16 [{}] [{}]).getD []
 
 /-- Only another thread races a call: a cancel or close on the main queue never lands between a
 delivery's mark and its call. -/
 def mainNeverRaces (s : State) : Bool :=
-  !s.busy || [Event.cancelMain 0, .cancelMain 1, .closeMain, .deliver 0, .deliver 1].all (step s · = none)
+  !s.busy || [Event.cancelMain 0, .cancelMain 1, .closeMain, .deliver 0, .deliver 1].all (step true s · = none)
 
 /-- Closed ends empty: once nothing is queued or being called, a closed client holds no id, so it
 keeps nothing of a subscription that is gone. -/
 def drains (s : State) : Bool :=
   !s.client.closed || [0, 1].any (fun (i : Fin 2) => s.phase i = .queued || s.phase i = .marked) ||
-    s.client.held = (false, false)
+    (s.client.held = (false, false) && s.buffers = (false, false))
 
 /-- Wherever a subscription the client holds has its failure queued, its block marks it and calls
 the sink with one transition, so a list that reads its pages at transitions leaves loading. -/
 def transitions (s : State) : Bool :=
   [0, 1].all fun (i : Fin 2) => !(s.phase i = .queued && s.holds i && !s.busy) ||
-    (((step s (.deliver i)).bind (step · (.call i))).map fun t =>
+    (((step true s (.deliver i)).bind (step true · (.call i))).map fun t =>
       (t.saw i).handed && t.transitions = s.transitions + 1) = some true
 
 /-- Every interleaving: the search closed before its fuel ran out, and every state it reached
@@ -313,7 +361,7 @@ calls no sink after a cancel or a close that did not race it from another thread
 finished subscription, lets no main-queue step into a block between its mark and its call,
 holds no id once closed and idle, and hands a held subscription's queued failure with one
 transition. -/
-theorem new_safe : (reach 16 [{}] [{}]).isSome = true ∧
+theorem new_safe : (reach events 16 [{}] [{}]).isSome = true ∧
     reached.all (fun s => !bad s && mainNeverRaces s && drains s && transitions s) = true := by
   decide +kernel
 
@@ -364,6 +412,38 @@ runs, as the platforms allow, and is the only one. -/
 theorem new_raced :
     ((run {} [.admit 0, .fail 0, .deliver 0, .cancel 0, .call 0]).map fun s =>
       (s.saw 0).handed && (s.saw 0).raced && !(s.saw 0).illegal) = some true := by decide
+
+/-- Every interleaving of one subscription's updates, takes and emits with its failure, cancels
+and closes: no value or failure reaches the application after a cancel or close that did not
+race it from another thread, and no closed, idle client keeps a buffered value. -/
+theorem new_buffered_safe : (reach buffered 16 [{}] [{}]).isSome = true ∧
+    reachedBuffered.all (fun s => !bad s && mainNeverRaces s && drains s && transitions s) = true := by
+  decide +kernel
+
+/-- 859ee39f's Kotlin collector: close leaves a buffered value in place and the collector takes
+it without asking the state, so it emits after close. -/
+theorem stale_buffered :
+    ((runWith false {} [.admit 0, .update 0, .close, .take 0, .emit 0]).map fun s =>
+      (s.saw 0).illegal) = some true := by decide
+
+/-- Close discards the buffered value, and the collector takes nothing after it. -/
+theorem new_buffered_close :
+    ((run {} [.admit 0, .update 0, .close]).map fun s => !s.buffered 0) = some true ∧
+    run {} [.admit 0, .update 0, .close, .take 0] = none := by decide
+
+/-- Cancel discards the buffered value too. -/
+theorem new_buffered_cancel :
+    run {} [.admit 0, .update 0, .cancel 0, .take 0] = none := by decide
+
+/-- A value taken, then a cancel from another thread before its emit: the emit under way runs. -/
+theorem new_take_raced :
+    ((run {} [.admit 0, .update 0, .take 0, .cancel 0, .emit 0]).map fun s =>
+      (s.saw 0).valued && !(s.saw 0).illegal) = some true := by decide
+
+/-- A failure that finds a value buffered hands it before the failure, in its one transition. -/
+theorem new_kept :
+    ((run {} [.admit 0, .update 0, .fail 0, .deliver 0, .call 0]).map fun s =>
+      (s.saw 0).handed && !s.buffered 0 && s.transitions = 1) = some true := by decide
 
 end New
 
