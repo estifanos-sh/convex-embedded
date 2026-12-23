@@ -1935,10 +1935,11 @@ impl<'a> System<'a> {
         self.rekeys += 1;
         let kind = self.history.kind;
         let device = self.devices.get_mut(d).ok_or("no device")?;
-        let settled = device
+        let (settled, delta) = device
             .held
-            .answer(&mut device.fields, Answer::Rekeyed)
+            .answer(&mut device.fields, Answer::Rekeyed, device.held.heard)
             .map_err(|error| format!("its rekey: {error}"))?;
+        device.held.apply(delta);
         let released = device
             .held_back
             .filter(|_| !device.held.deferring().iter().any(|name| name == NAME));
@@ -2004,7 +2005,7 @@ impl<'a> System<'a> {
             .map_err(|error| format!("its markers: {error}"))?;
         let probe = growth::Probe::now(device.store.as_ref());
         let (usage, settled) = bench_trace::HEAP.measure(|| {
-            device.held.answer(
+            let (settled, delta) = device.held.answer(
                 &mut device.fields,
                 Answer::Ran {
                     ts: u64::from(flight.version),
@@ -2017,16 +2018,20 @@ impl<'a> System<'a> {
                         .map(|chunks| (NAME.to_owned(), chunks))
                         .collect(),
                 },
-            )
+                device.held.heard,
+            )?;
+            device.held.apply(delta);
+            Ok::<_, remote::RemoteError>(settled)
         });
         probe.add(device.store.as_ref());
         let settled = settled.map_err(|error| format!("its answer: {error}"))?;
         // The twin holds no rows, so the release a record answered retracted waits on is its
         // answer (docs/spec/fields/log.yaml, Prepared).
-        device
+        let retracted = device
             .held
             .retract(&mut device.fields, u64::MAX)
             .map_err(|error| format!("its retraction: {error}"))?;
+        device.held.unpend(retracted);
         let rekeyed = device.rekeyed() > was;
         self.aligned
             .landed(&mut self.phased, rekeyed, (usage, answer), foreign);
@@ -2644,6 +2649,7 @@ fn retired() -> bool {
         && queue()
         && deferred()
         && readmitted()
+        && left()
         && readmissions()
         && reversed()
         && text()
@@ -3278,6 +3284,193 @@ fn readmitted() -> bool {
     }
 }
 
+/// How the chunks landing past a co-member's record reach the driver.
+#[derive(Clone, Copy)]
+enum Reached {
+    /// By the answer of the device's own push.
+    Answered,
+    /// By a started answer the store's next writer releases.
+    Heard,
+    /// By that started answer, released as a push is answered.
+    Both,
+}
+
+/// A list the store's writer and a co-member each added an item to, the co-member's record placed in
+/// it and told landed at 2: the driver, its field, the writer's own record and the field's page.
+fn beside(current: Writer) -> Out<(Held, Fields, i64, Page)> {
+    let list = |items: &[&str]| {
+        Value::Array(
+            items
+                .iter()
+                .map(|item| Value::String((*item).to_owned()))
+                .collect(),
+        )
+    };
+    let writes = |writer: Writer, item: &str| -> Out<(Field, i64)> {
+        let kind = sequence::Kind::List(Box::new(sequence::Kind::Value));
+        let mut field = Field::seed(&kind, Some(&list(&["x"]))).map_err(held)?;
+        field.write_as(writer).map_err(held)?;
+        let mutation = Mutation {
+            push: Some(1),
+            ..Mutation::default()
+        };
+        let version = field.sequence();
+        let written = field
+            .write(&list(&["x", item]), version, (0, mutation), &mut || {
+                Ok(true)
+            })
+            .map_err(held)?;
+        Ok((field, written.ok_or("a write minted no record")?))
+    };
+    let member = Writer::replica("twin left member");
+    let (mut field, own) = writes(current, "o")?;
+    let (mut theirs, counter) = writes(member, "m")?;
+    let framed = theirs
+        .framed(counter)
+        .map_err(held)?
+        .ok_or("the co-member's record frames no rows")?;
+    let rank = sequence::room::Rank {
+        era: sequence::room::Era {
+            successions: 0,
+            removals: 0,
+        },
+        depth: 1,
+        author: sequence::room::Author {
+            account: 2,
+            device: 1,
+        },
+        turn: 1,
+        op: 0,
+    };
+    let principal = sequence::chunk::rank::Rank::roomed(NAME);
+    let dot = field
+        .place_room(member, counter, (principal, rank), (&framed, None))
+        .map_err(held)?
+        .ok_or("the co-member's record was not placed")?;
+    let page = Page {
+        row: None,
+        digest: field.origin().ok_or("the seeded field names no origin")?,
+    };
+    let mut fields = Fields::new();
+    fields.insert(NAME.to_owned(), field);
+    let mut driver = Held::new(current);
+    driver.hold(NAME);
+    driver.heard = Some((current, 1));
+    driver.placed(vec![storage::PlacedHeld {
+        field: NAME.to_owned(),
+        dot,
+        writer: member,
+    }]);
+    let told = storage::LeftHeld {
+        field: NAME.to_owned(),
+        dot,
+        landed: true,
+    };
+    driver.left(vec![told], 2);
+    Ok((driver, fields, own, page))
+}
+
+/// The co-member's records a field still shows over its chunks, its room having told the one placed
+/// there landed, once chunks read past it land (docs/spec/sync/peers.yaml, Released).
+fn over(reached: Reached) -> Out<usize> {
+    let current = Writer::replica("twin left current");
+    let next = Writer::replica("twin left next");
+    let (mut driver, mut fields, own, page) = beside(current)?;
+    let failed = |error: remote::RemoteError| error.to_string();
+    if !matches!(reached, Reached::Heard) {
+        driver
+            .minted(&mut fields, NAME, own, &mut None)
+            .map_err(failed)?;
+        driver
+            .fly(&mut fields, &[(NAME.to_owned(), own)], false)
+            .map_err(failed)?;
+    }
+    if !matches!(reached, Reached::Answered) {
+        let Chunks::Started {
+            control, landing, ..
+        } = started(page, Vec::new())
+        else {
+            return Err("no started answer".to_owned());
+        };
+        let chunks = Chunks::Started {
+            control,
+            seed: page.digest,
+            seeded: None,
+            page,
+            writer: current,
+            own: None,
+            members: Vec::new(),
+            status: None,
+            folded: Some(own),
+            landing,
+        };
+        let transition = Transition {
+            ts: 3,
+            chunks: vec![(NAME.to_owned(), chunks)],
+            ..Transition::default()
+        };
+        driver.land(&mut fields, transition).map_err(failed)?;
+        if driver.deferring() != [NAME.to_owned()] {
+            return Err("the started answer does not wait on the push".to_owned());
+        }
+    }
+    let shown = |fields: &Fields| fields.get(NAME).map_or(0, |field| field.placed().len());
+    if shown(&fields) != 1 {
+        return Err("the co-member's record left before its chunks landed".to_owned());
+    }
+    let (_, delta) = match reached {
+        Reached::Answered => driver.answer(
+            &mut fields,
+            Answer::Ran {
+                ts: 3,
+                verdicts: vec![Verdict::Applied],
+                chunks: vec![(
+                    NAME.to_owned(),
+                    Chunks::Unstarted {
+                        page,
+                        own: None,
+                        value: None,
+                    },
+                )],
+            },
+            driver.heard,
+        ),
+        Reached::Heard => driver.hear(&mut fields, Some((next, 0))),
+        Reached::Both => driver.answer(&mut fields, Answer::Kept, Some((next, 0))),
+    }
+    .map_err(failed)?;
+    driver.apply(delta);
+    if !driver.deferring().is_empty() {
+        return Err("the started answer still waits".to_owned());
+    }
+    Ok(shown(&fields) + usize::from(driver.placing(NAME)))
+}
+
+/// [`over`] for each way the chunks reach the driver.
+fn left() -> bool {
+    let mut held = true;
+    for (reached, by) in [
+        (Reached::Answered, "a push's answer"),
+        (Reached::Heard, "a hearing"),
+        (Reached::Both, "a hearing as a push is answered"),
+    ] {
+        match over(reached) {
+            Ok(over) => {
+                let red = if over == 0 { "" } else { "RED " };
+                println!(
+                    "retired left: {red}{over} co-member's records over chunks landed by {by}"
+                );
+                held &= over == 0;
+            }
+            Err(error) => {
+                println!("retired left: RED {by}: {error}");
+                held = false;
+            }
+        }
+    }
+    held
+}
+
 type Deferred = (Held, Fields, BTreeMap<Writer, Vec<i64>>);
 
 /// A text the writers wrote in turn, each record riding its own push, each writer but the last
@@ -3386,7 +3579,7 @@ fn answer_each(driver: &mut Held, fields: &mut Fields, counters: &[i64]) -> Out<
         driver
             .fly(fields, &[(NAME.to_owned(), *counter)], false)
             .map_err(|error| format!("the call: {error}"))?;
-        driver
+        let (_, delta) = driver
             .answer(
                 fields,
                 Answer::Ran {
@@ -3394,8 +3587,10 @@ fn answer_each(driver: &mut Held, fields: &mut Fields, counters: &[i64]) -> Out<
                     verdicts: vec![Verdict::Applied],
                     chunks: Vec::new(),
                 },
+                driver.heard,
             )
             .map_err(|error| format!("the answer: {error}"))?;
+        driver.apply(delta);
     }
     Ok(())
 }

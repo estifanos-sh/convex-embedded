@@ -2565,11 +2565,11 @@ impl RemoteDriver {
             .pulls
             .feeds
             .unbound(&self.session, &|key| self.rows.awake(key))?;
-        for (page, table, row) in unbound {
-            self.rows
-                .again(&mut self.session, names, &page, vec![(table, row)])?;
-        }
-        Ok(())
+        let asks = unbound
+            .into_iter()
+            .map(|(page, table, row)| (page, vec![(table, row)]))
+            .collect();
+        self.rows.again(&mut self.session, names, asks)
     }
 
     /// docs/spec/sync/auth/switch.yaml, Paused; docs/spec/fields/feeds.yaml, Tail

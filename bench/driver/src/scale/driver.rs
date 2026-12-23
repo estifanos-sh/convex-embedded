@@ -1589,7 +1589,17 @@ fn answers(probe: &str, id: &str) -> Option<Vec<PageAnswer>> {
 /// member alone, under the print the page holds but another row's id (docs/spec/sync/pages.yaml,
 /// Known): read again, never held.
 fn forged(dir: &Path) -> Result<usize, String> {
-    let mut deployment = watching(dir, "forged", 1, None)?;
+    let (mut deployment, query_set, update) = forging(dir, "forged")?;
+    let before = deployment.answered.len();
+    deployment.transition(query_set, &[update]);
+    deployment.drain()?;
+    Ok(deployment.answered.len() - before)
+}
+
+/// A watched one-row page, its query set, and the watch's answer naming that row as its member
+/// alone under another row's id.
+pub(super) fn forging(dir: &Path, name: &str) -> Result<(Deployment, u32, (u64, String)), String> {
+    let mut deployment = watching(dir, name, 1, None)?;
     let (query, id) = deployment
         .watching
         .first()
@@ -1629,10 +1639,7 @@ fn forged(dir: &Path) -> Result<usize, String> {
         fields.remove("pageId");
     }
     page["changes"] = serde_json::json!([changes]);
-    let before = deployment.answered.len();
-    deployment.transition(query_set, &[(query, page.to_string())]);
-    deployment.drain()?;
-    Ok(deployment.answered.len() - before)
+    Ok((deployment, query_set, (query, page.to_string())))
 }
 
 fn changed(dir: &Path, n: usize) -> Result<Changed, String> {
@@ -2986,7 +2993,7 @@ pub(super) fn tagging() -> StoreSchema {
         table.merge_fields.push(storage::MergeFieldDef {
             field: "tags".to_owned(),
             kind: storage::MergeFieldKind::List,
-            optional: false,
+            optional: true,
             validator: None,
             shape: storage::json::value(r#"{"kind":"list"}"#)
                 .ok()

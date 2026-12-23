@@ -409,7 +409,7 @@ fn foreign(deployment: &mut Deployment) -> Result<usize, String> {
 }
 
 /// The fields the tails standing ask under `cap`.
-fn under(deployment: &Deployment, cap: &str) -> usize {
+pub(super) fn under(deployment: &Deployment, cap: &str) -> usize {
     tails(deployment)
         .iter()
         .flat_map(|(_, follows)| follows)

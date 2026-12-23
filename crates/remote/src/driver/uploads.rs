@@ -47,6 +47,11 @@ enum Step {
     Rest,
     /// docs/spec/sync/remote.yaml, Owed
     Owed,
+    /// docs/spec/sync/remote.yaml, Uploaded; docs/spec/storage/end.md, Failed
+    Open {
+        claimed: Option<Claimed>,
+        pass: Pass,
+    },
     /// docs/spec/sync/remote.yaml, Uploaded
     Reserved {
         upload: PendingUpload,
@@ -168,7 +173,8 @@ impl Uploads {
         match &mut self.step {
             Step::Rest | Step::Owed => self.step = Step::Owed,
             Step::Unbound => {}
-            Step::Reserved { pass, .. }
+            Step::Open { pass, .. }
+            | Step::Reserved { pass, .. }
             | Step::Posted { pass, .. }
             | Step::Bound { pass, .. }
             | Step::Ended { pass } => *pass = Pass::Owed,
@@ -184,7 +190,7 @@ impl Uploads {
 
     /// docs/spec/sync/remote.yaml, Owed
     pub(super) const fn owed(&self) -> bool {
-        matches!(self.step, Step::Owed)
+        matches!(self.step, Step::Owed | Step::Open { .. })
     }
 
     /// docs/spec/sync/remote.yaml, Uploaded, Owed
@@ -196,6 +202,9 @@ impl Uploads {
         // docs/spec/sync/reset.md, Pushed
         if !self.owed() || self.retry.waiting() || session.epoch()?.is_none() {
             return Ok(());
+        }
+        if let Step::Open { .. } = self.step {
+            return self.walking(session, tick);
         }
         if session
             .store
@@ -253,7 +262,6 @@ impl Uploads {
                     }
                     Err(error) => self.failed(tick, upload, error)?,
                 }
-                self.step = Step::Owed;
                 self.walk_on(session, tick, pass)?;
             }
             Step::Bound { upload, pass } => {
@@ -287,7 +295,12 @@ impl Uploads {
                     }
                 }
             }
-            Step::Rest | Step::Owed | Step::Posted { .. } | Step::Ended { .. } | Step::Unbound => {
+            Step::Rest
+            | Step::Owed
+            | Step::Open { .. }
+            | Step::Posted { .. }
+            | Step::Ended { .. }
+            | Step::Unbound => {
                 session.ops.stale = session.ops.stale.saturating_add(1);
             }
         }
@@ -393,12 +406,38 @@ impl Uploads {
         tick: &mut RemoteTick,
         pass: Pass,
     ) -> RemoteResult<()> {
-        while let Some(claimed) = self.claim(session)? {
+        self.step = Step::Open {
+            claimed: None,
+            pass,
+        };
+        self.walking(session, tick)
+    }
+
+    /// docs/spec/sync/remote.yaml, Uploaded
+    fn walking(&mut self, session: &mut Session, tick: &mut RemoteTick) -> RemoteResult<()> {
+        while let Step::Open { claimed, pass } = &self.step {
+            let pass = *pass;
+            let Some(claimed) = claimed.clone() else {
+                let claimed = self.claim(session)?;
+                if claimed.is_none() {
+                    return self.end(session, pass);
+                }
+                self.step = Step::Open { claimed, pass };
+                continue;
+            };
             match claimed {
+                Claimed::Leased(upload) => {
+                    let claimed = Some(Self::read(session, upload)?);
+                    self.step = Step::Open { claimed, pass };
+                    continue;
+                }
                 Claimed::Mapped(upload, storage_id) => {
                     self.complete(session, tick, &upload, (storage_id, None), "mapped")?;
                 }
-                Claimed::Unsendable(reason) => tick.diagnostic(reason),
+                Claimed::Unsendable(upload, reason) => {
+                    self.delete(session, &upload)?;
+                    tick.diagnostic(reason);
+                }
                 Claimed::Posted(upload, receipt) => {
                     return self.bind(session, upload, &receipt, pass);
                 }
@@ -435,8 +474,12 @@ impl Uploads {
                     }
                 }
             }
+            self.step = Step::Open {
+                claimed: None,
+                pass,
+            };
         }
-        self.end(session, pass)
+        Ok(())
     }
 
     /// docs/spec/sync/remote.yaml, Uploaded
@@ -591,44 +634,35 @@ impl Uploads {
 
     /// docs/spec/sync/remote.yaml, Uploaded
     fn claim(&mut self, session: &Session) -> RemoteResult<Option<Claimed>> {
-        let (claimed, place) = Self::next(session, self.walk.after.clone())?;
-        self.walk.after = place;
-        if let Some(
-            Claimed::Mapped(upload, _) | Claimed::Posted(upload, _) | Claimed::Unsent(upload, _),
-        ) = &claimed
-        {
-            self.claimed.insert(upload.local_storage_id.clone());
-        }
-        Ok(claimed)
-    }
-
-    /// docs/spec/sync/remote.yaml, Uploaded
-    fn next(
-        session: &Session,
-        after: Option<UploadPlace>,
-    ) -> RemoteResult<(Option<Claimed>, Option<UploadPlace>)> {
         let now_ms = session.clock.now_ms();
-        let posting = session.ops.posts();
-        session.store.step(Partition, move |store| {
-            let Some(upload) = store.upload().lease().write(UploadLeaseWrite::Claimed {
+        let (after, posting) = (self.walk.after.clone(), session.ops.posts());
+        let leased = session.store.step(Partition, move |store| {
+            Ok(store.upload().lease().write(UploadLeaseWrite::Claimed {
                 now_ms,
                 after,
                 posting,
-            })?
-            else {
-                return Ok((None, None));
-            };
-            let place = Some(upload.place());
+            })?)
+        })?;
+        self.walk.after = leased.as_ref().map(PendingUpload::place);
+        if let Some(upload) = &leased {
+            self.claimed.insert(upload.local_storage_id.clone());
+        }
+        Ok(leased.map(Claimed::Leased))
+    }
+
+    /// docs/spec/sync/remote.yaml, Uploaded
+    fn read(session: &Session, upload: PendingUpload) -> RemoteResult<Claimed> {
+        session.store.step(Partition, move |store| {
             let mapped = value::RowId::decode(&upload.local_storage_id)
                 .map(|id| store.id().mapping("_storage", id))
                 .transpose()?
                 .flatten()
                 .and_then(|mapping| mapping.mapping.hosted().map(str::to_owned));
             if let Some(storage_id) = mapped {
-                return Ok((Some(Claimed::Mapped(upload, storage_id)), place));
+                return Ok(Claimed::Mapped(upload, storage_id));
             }
             if let Some(receipt) = upload.receipt.clone() {
-                return Ok((Some(Claimed::Posted(upload, receipt)), place));
+                return Ok(Claimed::Posted(upload, receipt));
             }
             let unsendable = match store.file().body(&upload.sha256)? {
                 None => format!(
@@ -639,10 +673,9 @@ impl Uploads {
                     "pending upload {} size mismatch: queue={}, blob={}",
                     upload.local_storage_id, upload.size, body.size
                 ),
-                Some(body) => return Ok((Some(Claimed::Unsent(upload, body.content)), place)),
+                Some(body) => return Ok(Claimed::Unsent(upload, body.content)),
             };
-            store.upload().delete(&upload.local_storage_id)?;
-            Ok((Some(Claimed::Unsendable(unsendable)), place))
+            Ok(Claimed::Unsendable(upload, unsendable))
         })
     }
 
@@ -770,11 +803,14 @@ fn lost(local_storage_id: &str) -> RemoteError {
 }
 
 /// docs/spec/sync/remote.yaml, Uploaded
+#[derive(Clone)]
 enum Claimed {
+    /// docs/spec/storage/end.md, Failed
+    Leased(PendingUpload),
     Mapped(PendingUpload, String),
     /// docs/spec/sync/remote.yaml, Uploaded
     Posted(PendingUpload, UploadReceipt),
     Unsent(PendingUpload, u64),
     /// docs/spec/sync/remote.yaml, Uploaded
-    Unsendable(String),
+    Unsendable(PendingUpload, String),
 }

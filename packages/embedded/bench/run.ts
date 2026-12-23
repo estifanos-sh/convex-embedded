@@ -223,7 +223,7 @@ const oracleRace = async (prefix: string): Promise<void> => {
   }
   if (side !== "deployment") {
     await workspace.cargo("-p", "bench-store", "-p", "bench-core", "--profile", "trace");
-    for (const arm of ["growth", "tails", "copies", "vectors"])
+    for (const arm of ["growth", "tails", "copies", "vectors", "retired"])
       judge(
         `twin ${arm}`,
         await workspace.run(built("bench-store"), ["twin", arm], { cwd: workspace.root }),

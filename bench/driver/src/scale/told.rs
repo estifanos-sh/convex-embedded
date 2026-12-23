@@ -270,10 +270,19 @@ fn settled(dir: &Path, unread: Unread) -> Result<Told, String> {
     })
 }
 
+/// What [`uploaded`] counts.
+#[derive(Clone, Copy, Debug)]
+enum Heard {
+    /// The row reported changed as its file's id moved, and the files no longer pending.
+    Told,
+    /// The requests sent, one a file (docs/spec/sync/remote.yaml, Uploaded).
+    Asked,
+}
+
 /// The first of two stored files uploaded, a queued insert naming it, the walk then reading on to
-/// the second: the row reported changed as its file's id moved, and the files no longer pending.
-fn uploaded(dir: &Path, unread: Unread) -> Result<Told, String> {
-    let (store, entropy) = store(dir, "uploaded")?;
+/// the second.
+fn uploaded(dir: &Path, unread: Unread, heard: Heard) -> Result<Told, String> {
+    let (store, entropy) = store(dir, &format!("uploaded-{heard:?}"))?;
     let id = |file| {
         value::Minted {
             table: "_storage",
@@ -315,6 +324,19 @@ fn uploaded(dir: &Path, unread: Unread) -> Result<Told, String> {
             r#"{{"type":"MutationResponse","requestId":{request},"success":true,"result":{{"storageId":"s1","url":"u"}}}}"#
         ));
     });
+    if let Heard::Asked = heard {
+        deployment.drain()?;
+        tails::woken(&mut deployment, 10)?;
+        return Ok(Told {
+            heard: deployment
+                .requests
+                .iter()
+                .filter(|request| request["kind"] == "upload")
+                .count(),
+            kept: 2,
+            ran,
+        });
+    }
     let heard = rows(&events(&mut deployment), "notes");
     let pending = store
         .remote()
@@ -778,6 +800,307 @@ fn denied(dir: &Path, unread: Unread) -> Result<Told, String> {
     })
 }
 
+/// Two rows' tails refused under `A` after their pages handed both `B`: the fields asked under `B`
+/// (docs/spec/fields/feeds.yaml, Unrevoked).
+fn reasked(dir: &Path, unread: Unread, pages: usize) -> Result<Told, String> {
+    let store = tails::settled(dir, &format!("reasked-{pages}"), 2 * pages)?;
+    let mut deployment = tails::held(Arc::clone(&store), pages, "A")?;
+    let mut updates = Vec::new();
+    for at in 0..pages {
+        let again = tails::page_of(2 * at..2 * at + 2, at, ("B", 2), "h", "x");
+        deployment.hold_page(at, &again);
+        updates.push((tails::watched(&deployment, at)?, again));
+    }
+    let set = deployment.version.0;
+    deployment.transition(set, &updates);
+    deployment.drain()?;
+    let updates = tails::answers(
+        &deployment,
+        &|follow| serde_json::json!({ "field": follow["field"], "refusal": "capabilityForeign" }),
+    );
+    let set = deployment.version.0;
+    let ran = unread.over(&mut deployment, &|| (), |deployment| {
+        deployment.transition(set, &updates);
+    });
+    deployment.drain()?;
+    tails::woken(&mut deployment, 34)?;
+    Ok(Told {
+        heard: tails::under(&deployment, "B"),
+        kept: 2 * pages,
+        ran,
+    })
+}
+
+/// A watched page answered with a lone member under another row's id: the page read again
+/// (docs/spec/sync/pages.yaml, Known).
+fn rerun(dir: &Path, unread: Unread) -> Result<Told, String> {
+    let (mut deployment, set, update) = super::driver::forging(dir, "rerun")?;
+    let before = deployment.answered.len();
+    let ran = unread.over(&mut deployment, &|| (), |deployment| {
+        deployment.transition(set, &[update]);
+    });
+    deployment.drain()?;
+    tails::woken(&mut deployment, 34)?;
+    Ok(Told {
+        heard: deployment.answered.len() - before,
+        kept: 1,
+        ran,
+    })
+}
+
+/// A page opened again for an end its query moved to, then answered: the page it replaces dropped
+/// (docs/spec/sync/remote.yaml, Opened).
+fn repinned(dir: &Path, unread: Unread) -> Result<Told, String> {
+    let (store, entropy) = store(dir, "repinned")?;
+    prepare(&store, &super::counter::schema()).map_err(|error| error.to_string())?;
+    let mut deployment = carrying(Arc::clone(&store), entropy, 1, Operations::default())?;
+    deployment.hold_page(0, &tails::page(0, "A", "h"));
+    deployment.drain()?;
+    let held = || {
+        let pages = store.remote().held().list();
+        pages
+            .map(|pages| pages.len())
+            .map_err(|error| error.to_string())
+    };
+    if held()? != 1 {
+        return Err("the store holds no page".to_owned());
+    }
+    deployment.withheld = true;
+    let entry = remote::RemoteSubscription {
+        cursor: None,
+        end: Some(Box::new(Value::String("moved".to_owned()))),
+        ..(*tails::entry(0)).clone()
+    };
+    deployment.input(Input::Call {
+        call: 31,
+        command: Command::Scope(remote::RemoteScope {
+            hold: vec![Arc::new(entry)],
+            leave: Vec::new(),
+        }),
+    });
+    deployment.drain()?;
+    let query = tails::watched(&deployment, 0)?;
+    let set = deployment.version.0;
+    let page = tails::page(0, "A", "h");
+    let ran = unread.over(&mut deployment, &|| (), |deployment| {
+        deployment.transition(set, &[(query, page)]);
+    });
+    deployment.drain()?;
+    tails::woken(&mut deployment, 34)?;
+    Ok(Told {
+        heard: held()?,
+        kept: 1,
+        ran,
+    })
+}
+
+/// A row the deployment answered and may not show yet, a call waiting at its barrier behind it,
+/// then shown: the row ended, which the call waits on (docs/spec/mutations/online.yaml, Barrier).
+fn confirmed(dir: &Path, unread: Unread) -> Result<Told, String> {
+    let store = tails::settled(dir, "confirmed", 1)?;
+    let mut deployment = tails::held(Arc::clone(&store), 1, "A")?;
+    let row = crate::fixture::minted("notes", 0);
+    tails::patched(&store, &row, &tails::relisted()).map_err(|error| error.to_string())?;
+    tails::woken(&mut deployment, 30)?;
+    let request = *deployment.pushes.last().ok_or("the driver sent no push")?;
+    deployment.feed(&response(
+        request,
+        r#"{"outcome":"merge","readyThrough":1,"rows":[],"effects":{"inserts":[],"schedules":[],"uploads":[],"revisions":[]}}"#,
+    ));
+    deployment.drain()?;
+    let owed = || {
+        let rows = store.fields().unshown(2);
+        rows.map(|rows| rows.len())
+            .map_err(|error| error.to_string())
+    };
+    if owed()? != 1 {
+        return Err(format!("the answered push owes {} rows", owed()?));
+    }
+    store.barrier().hold(Some(9));
+    tails::woken(&mut deployment, 31)?;
+    let query = deployment
+        .held
+        .iter()
+        .find(|(_, request)| request["kind"] == "owed")
+        .map(|(query, _)| *query)
+        .ok_or("nothing asked which rows are owed")?;
+    let set = deployment.version.0;
+    let ran = unread.over(&mut deployment, &|| (), |deployment| {
+        deployment.transition(set, &[(query, r#"{"owed":[]}"#.to_owned())]);
+    });
+    deployment.drain()?;
+    tails::woken(&mut deployment, 34)?;
+    Ok(Told {
+        heard: 1 - owed()?,
+        kept: 1,
+        ran,
+    })
+}
+
+/// A held record applied, its field's fold yet to hold it: the settlement the driver counts
+/// pending (docs/spec/sync/status.yaml, Idle).
+fn lagged(dir: &Path, unread: Unread) -> Result<Told, String> {
+    let (store, pages, row) = tagged(dir, "lagged")?;
+    tails::patched(&store, &row, &relist("m")).map_err(|error| error.to_string())?;
+    let mut deployment = carrying(
+        Arc::clone(&store),
+        value::Entropy::new([5; 32]),
+        1,
+        Operations::default(),
+    )?
+    .holding(pages);
+    deployment.drain()?;
+    let request = *deployment.pushes.first().ok_or("the driver sent no push")?;
+    let ran = unread.over(&mut deployment, &|| (), |deployment| {
+        deployment.feed(&response(request, super::driver::NONE));
+    });
+    deployment.drain()?;
+    tails::woken(&mut deployment, 34)?;
+    Ok(Told {
+        heard: deployment
+            .pending
+            .as_ref()
+            .map_or(0, |pending| pending.settlements),
+        kept: 1,
+        ran,
+    })
+}
+
+/// A held record in flight, its field holding the page's text beside it.
+fn flying(dir: &Path, name: &str) -> Result<(Deployment, u64), String> {
+    let (store, pages, row) = tagged(dir, name)?;
+    tails::patched(&store, &row, &relist("m")).map_err(|error| error.to_string())?;
+    let mut deployment = carrying(
+        store,
+        value::Entropy::new([5; 32]),
+        1,
+        Operations::default(),
+    )?
+    .holding(pages);
+    deployment.drain()?;
+    let request = *deployment.pushes.first().ok_or("the driver sent no push")?;
+    Ok((deployment, request))
+}
+
+/// The records every held field of `store` keeps.
+fn recorded(store: &EmbeddedStore) -> Result<usize, String> {
+    let kept = store.fields().held(&[], |holds| {
+        Ok(holds
+            .fields
+            .values()
+            .map(|field| field.recorded().count())
+            .sum())
+    });
+    kept.map(|(kept, _)| kept)
+        .map_err(|error| error.to_string())
+}
+
+/// A held record answered retracted, then the pages read past its commit: the record let go
+/// (docs/spec/sync/pages.yaml, Applied).
+fn retracted(dir: &Path, unread: Unread) -> Result<Told, String> {
+    let (mut deployment, _) = flying(dir, "retracted")?;
+    let at = deployment.version.1 + 5;
+    deployment.commit_at(
+        r#"{"outcome":"none","readyThrough":0,"rows":[],"held":[[{"verdict":"replaced"}]],"effects":{"inserts":[],"schedules":[],"uploads":[],"revisions":[]}}"#,
+        at,
+    );
+    deployment.drain()?;
+    let store = Arc::clone(&deployment.store);
+    let before = recorded(&store)?;
+    let set = deployment.version.0;
+    let ran = unread.over(&mut deployment, &|| (), |deployment| {
+        deployment.transition_to(set, &[], at + 1);
+    });
+    deployment.drain()?;
+    tails::woken(&mut deployment, 34)?;
+    Ok(Told {
+        heard: before - recorded(&store)?,
+        kept: 1,
+        ran,
+    })
+}
+
+/// A push the deployment answers reclaimed: the device's replica moved to a fresh writer
+/// (docs/spec/sync/reclaim.yaml, Rotate).
+fn reclaimed(dir: &Path, unread: Unread) -> Result<Told, String> {
+    let (mut deployment, request) = flying(dir, "reclaimed")?;
+    let store = Arc::clone(&deployment.store);
+    let before = store.replica_held();
+    let ran = unread.over(&mut deployment, &|| (), |deployment| {
+        deployment.feed(&response(
+            request,
+            r#"{"outcome":"reclaimed","readyThrough":1}"#,
+        ));
+    });
+    deployment.drain()?;
+    tails::woken(&mut deployment, 34)?;
+    Ok(Told {
+        heard: usize::from(store.replica_held() != before),
+        kept: 1,
+        ran,
+    })
+}
+
+/// A held record answered retracted at a commit the device has not read, the next one's push then
+/// run under a moved key, then pages read short of that commit and past it: the retracted record
+/// kept at the first and let go at the second (docs/spec/sync/pages.yaml, Applied).
+fn early(dir: &Path, unread: Unread) -> Result<Told, String> {
+    let (mut deployment, _) = flying(dir, "early")?;
+    let store = Arc::clone(&deployment.store);
+    let row = deployment.rows.first().cloned();
+    let row = row.unwrap_or_else(|| crate::fixture::minted("notes", 1));
+    let at = deployment.version.1 + 5;
+    deployment.commit_at(
+        r#"{"outcome":"none","readyThrough":0,"rows":[],"held":[[{"verdict":"replaced"}]],"effects":{"inserts":[],"schedules":[],"uploads":[],"revisions":[]}}"#,
+        at,
+    );
+    deployment.drain()?;
+    deployment.pushes.clear();
+    tails::patched_as(&store, "m2", &row, &relist("n")).map_err(|error| error.to_string())?;
+    tails::woken(&mut deployment, 33)?;
+    let request = *deployment.pushes.last().ok_or("no second push")?;
+    let ran = unread.over(&mut deployment, &|| (), |deployment| {
+        deployment.feed(&rolled(request, "embeddedRekey"));
+    });
+    deployment.drain()?;
+    let before = recorded(&store)?;
+    let set = deployment.version.0;
+    deployment.transition_to(set, &[], at - 2);
+    deployment.drain()?;
+    let short = recorded(&store)?;
+    deployment.transition_to(set, &[], at + 1);
+    deployment.drain()?;
+    let past = recorded(&store)?;
+    Ok(Told {
+        heard: usize::from(short == before) + usize::from(past < short),
+        kept: 2,
+        ran,
+    })
+}
+
+/// A push's answer the deployment threw `thrown` in, its run rolled back.
+fn rolled(request: u64, thrown: &str) -> String {
+    format!(
+        r#"{{"type":"MutationResponse","requestId":{request},"success":false,"result":"again","logLines":[],"errorData":{{"{thrown}":true}}}}"#
+    )
+}
+
+/// A held record's push the deployment ran without reading what it needed, or under a key it had
+/// moved: the pushes sent, the record's among them again (docs/spec/fields/log.yaml, Hold, Flipped).
+fn resent(dir: &Path, unread: Unread, thrown: &str) -> Result<Told, String> {
+    let (mut deployment, request) = flying(dir, thrown)?;
+    let ran = unread.over(&mut deployment, &|| (), |deployment| {
+        deployment.feed(&rolled(request, thrown));
+    });
+    deployment.drain()?;
+    tails::woken(&mut deployment, 34)?;
+    Ok(Told {
+        heard: deployment.pushes.len(),
+        kept: 2,
+        ran,
+    })
+}
+
 /// A turn, what its store keeps of it, and the times one read of it fails: twice, a read ends the
 /// driver, whose next asks the deployment again for what only its wire answers.
 type Case = (
@@ -787,7 +1110,64 @@ type Case = (
     fn(&Path, Unread) -> Result<Told, String>,
 );
 
-const CASES: [Case; 17] = [
+const CASES: [Case; 29] = [
+    (
+        "a push answered reclaimed",
+        (1, "fresh writers"),
+        &[1],
+        reclaimed,
+    ),
+    (
+        "a held record's push run under a moved key, one before it retracted at a commit not yet read",
+        (2, "reads that kept it, then let it go"),
+        &[1],
+        early,
+    ),
+    (
+        "a held record retracted, its commit then read",
+        (1, "records let go"),
+        &[1],
+        retracted,
+    ),
+    (
+        "a held record's push run unread",
+        (2, "pushes"),
+        &[1],
+        |dir, unread| resent(dir, unread, "embeddedUnread"),
+    ),
+    (
+        "a held record's push run under a moved key",
+        (2, "pushes"),
+        &[1],
+        |dir, unread| resent(dir, unread, "embeddedRekey"),
+    ),
+    ("a row owed, then shown", (1, "rows ended"), &[1], confirmed),
+    (
+        "a held record applied",
+        (1, "settlements pending"),
+        &[1],
+        lagged,
+    ),
+    (
+        "a file uploaded, another asked",
+        (2, "requests"),
+        &[1],
+        |dir, unread| uploaded(dir, unread, Heard::Asked),
+    ),
+    (
+        "two tails refused, their page having handed another capability",
+        (2, "fields asked again"),
+        &[1],
+        |dir, unread| reasked(dir, unread, 1),
+    ),
+    (
+        "four tails refused, their two pages having handed another capability",
+        (4, "fields asked again"),
+        &[1],
+        |dir, unread| reasked(dir, unread, 2),
+    ),
+    ("a page to read again", (1, "reads"), &[1], rerun),
+    ("a page replaced", (1, "pages held"), &[1], repinned),
     (
         "a held record refused as its writer resumes in the held turn",
         (1, "refusals"),
@@ -806,7 +1186,7 @@ const CASES: [Case; 17] = [
         "a file uploaded, another to go",
         (1, "files"),
         &[1, 2],
-        uploaded,
+        |dir, unread| uploaded(dir, unread, Heard::Told),
     ),
     ("two pages answered", (2, "rows"), &[1, 2], paged),
     (

@@ -64,7 +64,6 @@ impl Owed {
         if let (true, Some(watch)) = (reached, &mut self.watch) {
             let stamp = session.base.latest_results().stamp(&watch.id);
             if stamp.is_some() && stamp != watch.taken {
-                watch.taken = stamp;
                 if let Some(mut owed) = Self::answer(session, watch.id) {
                     owed.sort_by(f64::total_cmp);
                     let mut owed = owed.into_iter().peekable();
@@ -82,6 +81,7 @@ impl Owed {
                             .step(Partition, |store| Ok(store.fields().confirmed(&shown)?))?;
                     }
                 }
+                watch.taken = stamp;
             }
         }
         self.refresh(session)?;

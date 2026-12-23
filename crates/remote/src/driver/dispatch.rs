@@ -39,6 +39,8 @@ enum Reply {
         answers: VecDeque<RecordAnswer>,
         at: Option<Timestamp>,
     },
+    /// docs/spec/sync/push.yaml, Untyped; docs/spec/fields/log.yaml, Hold, Flipped
+    Rolled(Answer),
 }
 
 /// docs/spec/sync/remote.yaml, Batched
@@ -62,6 +64,8 @@ struct Call {
     sealing: Vec<storage::Replica>,
     /// docs/spec/sync/pages.yaml, Unreturned
     asks: super::asks::Request,
+    /// docs/spec/sync/reclaim.yaml, Reclaimed
+    reclaimed: Option<u64>,
 }
 
 /// docs/spec/sync/push.yaml, Batch; docs/spec/mutations/admission.yaml, Asked
@@ -126,6 +130,7 @@ impl Call {
             retired,
             sealing,
             asks: super::asks::Request::Unasked,
+            reclaimed: None,
         }
     }
 }
@@ -801,7 +806,7 @@ impl PushLane {
                     matches!(call.reply, Reply::Answered(..)),
                     match &call.reply {
                         Reply::Read { answers, .. } => answers.len(),
-                        Reply::Wire | Reply::Answered(..) => 0,
+                        Reply::Wire | Reply::Answered(..) | Reply::Rolled(_) => 0,
                     }
                 )
             },
@@ -1077,34 +1082,18 @@ impl PushLane {
         let heard = session
             .store
             .step(Partition, |store| Ok(store.fields().heard()?))?;
-        let moved = heard != held.heard;
-        let mut names = held.flying();
-        names.extend(if moved {
-            held.deferring()
-        } else {
-            held.stirring(heard)
-        });
-        if let Answer::Ran { chunks, .. } = &answer {
-            names.extend(chunks.iter().map(|(name, _)| name.clone()));
-        }
-        names.sort_unstable();
-        names.dedup();
-        session.store.step(Partition, |store| {
+        let names = held.calling(&answer, heard);
+        let ((settled, delta), written) = session.store.step(Partition, |store| {
             Ok(store.fields().settled(&names, |holds| {
-                let mut settled = Vec::new();
-                if moved {
-                    settled = held
-                        .hear(&mut holds.fields, heard)
-                        .map_err(storage::StorageError::from)?;
-                }
-                settled.extend(
-                    held.answer(&mut holds.fields, answer)
-                        .map_err(storage::StorageError::from)?,
-                );
-                let rejected = super::held::rejected(&settled, None);
-                Ok((settled, rejected))
+                let answered = held
+                    .answer(&mut holds.fields, answer, heard)
+                    .map_err(storage::StorageError::from)?;
+                let rejected = super::held::rejected(&answered.0, None);
+                Ok((answered, rejected))
             })?)
-        })
+        })?;
+        held.apply(delta);
+        Ok((settled, written))
     }
 
     /// docs/spec/sync/pages.yaml, Applied
@@ -1117,13 +1106,14 @@ impl PushLane {
         }
         Self::took(&mut self.watch, session)?;
         let names = held.retracted(through);
-        session.store.step(Partition, |store| {
+        let (retracted, written) = session.store.step(Partition, |store| {
             Ok(store.fields().held(&names, |holds| {
                 held.retract(&mut holds.fields, through)
-                    .map_err(storage::StorageError::from)?;
-                Ok(Vec::new())
+                    .map_err(storage::StorageError::from)
             })?)
-        })
+        })?;
+        held.unpend(retracted);
+        Ok((Vec::new(), written))
     }
 
     /// docs/spec/sync/reclaim.yaml, Wait
@@ -1139,15 +1129,17 @@ impl PushLane {
         let heard = session
             .store
             .step(Partition, |store| Ok(store.fields().heard()?))?;
-        session.store.step(Partition, |store| {
+        let ((settled, delta), written) = session.store.step(Partition, |store| {
             Ok(store.fields().settled(&deferring, |holds| {
-                let settled = held
+                let heard = held
                     .hear(&mut holds.fields, heard)
                     .map_err(storage::StorageError::from)?;
-                let rejected = super::held::rejected(&settled, None);
-                Ok((settled, rejected))
+                let rejected = super::held::rejected(&heard.0, None);
+                Ok((heard, rejected))
             })?)
-        })
+        })?;
+        held.apply(delta);
+        Ok((settled, written))
     }
 
     /// docs/spec/sync/reset.md, Denied
@@ -1281,7 +1273,6 @@ impl PushLane {
             let wal = store.wal();
             Ok((wal.fences()?, wal.begun()?))
         })?;
-        let mut reclaimed = None;
         let mut first = call.carried == call.sent.len();
         'answers: while let Reply::Read { answers, .. } = &mut call.reply
             && let Some(answer) = answers.front_mut()
@@ -1301,8 +1292,8 @@ impl PushLane {
                     Effect::Apply(verdict) => Ok(verdict),
                     Effect::Archive(code) => Err(code),
                     Effect::Reclaim => {
-                        reclaimed =
-                            reclaimed.max(Some(u64::try_from(answer.ready_through).unwrap_or(0)));
+                        let through = u64::try_from(answer.ready_through).unwrap_or(0);
+                        call.reclaimed = call.reclaimed.max(Some(through));
                         continue;
                     }
                     Effect::Remint => {
@@ -1358,7 +1349,7 @@ impl PushLane {
                 let committed_at = answer.at.or(committed_at);
                 let mut verdicts = self
                     .held
-                    .as_mut()
+                    .as_ref()
                     .filter(|held| call.held && held.busy() && !sent.held.is_empty())
                     .map(|held| Verdicts {
                         held,
@@ -1366,6 +1357,7 @@ impl PushLane {
                             .map_or_default(|at| u64::try_from(at.nanos()).unwrap_or(0)),
                         pending: held_verdicts(sent, answer, settled.err()),
                         settled: Vec::new(),
+                        decided: crate::held::Decided::default(),
                         data: answer.data.as_ref().map(Arc::clone),
                     });
                 let written = Settlement {
@@ -1382,13 +1374,15 @@ impl PushLane {
                         .map(|verdicts| verdicts as &mut dyn storage::RemoteVerdicts),
                     tick,
                 );
-                let settled = verdicts.map_or_default(|verdicts| verdicts.settled);
+                let (settled, decided) =
+                    verdicts.map_or_default(|verdicts| (verdicts.settled, verdicts.decided));
                 let (answered, unkeyed) = written?;
                 self.answered = self.answered.wrapping_add(1);
                 self.keys.keyable();
                 #[cfg(feature = "counters")]
                 crate::keyless(false);
                 if let Some(held) = self.held.as_mut() {
+                    held.decide(decided);
                     held.respelled(unkeyed);
                 }
                 told(tick, (settled, answered));
@@ -1406,7 +1400,7 @@ impl PushLane {
             self.call = None;
             return Ok(());
         }
-        self.ended(session, tick, reclaimed, committed_at)
+        self.ended(session, tick, committed_at)
     }
 
     /// docs/spec/sync/remote.yaml, Settled
@@ -1414,7 +1408,6 @@ impl PushLane {
         &mut self,
         session: &mut Session,
         tick: &mut RemoteTick,
-        reclaimed: Option<u64>,
         committed_at: Option<Timestamp>,
     ) -> RemoteResult<()> {
         // docs/spec/sync/pages.yaml, Unreturned
@@ -1472,14 +1465,14 @@ impl PushLane {
                 .store
                 .step(Partition, |store| Ok(store.replica().sealed(&sealing)?))?;
         }
+        // docs/spec/storage/end.md, Failed
+        if let Some(through) = self.call.as_ref().and_then(|call| call.reclaimed) {
+            session.store.step(Partition, move |store| {
+                Ok(store.fields().reclaimed(through)?)
+            })?;
+            self.reclaimed = self.reclaimed.max(Some(through));
+        }
         self.call = None;
-        let Some(through) = reclaimed else {
-            return Ok(());
-        };
-        session.store.step(Partition, move |store| {
-            Ok(store.fields().reclaimed(through)?)
-        })?;
-        self.reclaimed = Some(self.reclaimed.map_or(through, |held| held.max(through)));
         Ok(())
     }
 
@@ -1497,25 +1490,17 @@ impl PushLane {
     }
 
     fn rolled(
-        &mut self,
-        session: &Session,
+        call: &Call,
+        resent: &mut Resent,
         tick: &mut RemoteTick,
         failed: &FunctionResult,
-    ) -> RemoteResult<bool> {
-        let Some(call) = self.call.as_mut() else {
-            return Ok(false);
-        };
-        let carried = call.held;
+    ) -> RemoteResult<Answer> {
         // docs/spec/fields/log.yaml, Hold
-        if carried && !call.whole && unread(failed) {
-            self.call = None;
-            told(tick, self.held_answer(session, true, Answer::Unread)?);
-            return Ok(false);
+        if call.held && !call.whole && unread(failed) {
+            return Ok(Answer::Unread);
         }
-        if carried && rekeyed(failed) {
-            self.call = None;
-            told(tick, self.held_answer(session, true, Answer::Rekeyed)?);
-            return Ok(false);
+        if call.held && rekeyed(failed) {
+            return Ok(Answer::Rekeyed);
         }
         // docs/spec/sync/push.yaml, Untyped
         let Some((front, entry)) = call.sent.front() else {
@@ -1533,12 +1518,27 @@ impl PushLane {
         };
         let reason = crate::tick::bounded_cause(&message);
         let line = format!("{WIRE_ENDPOINT_PUSH} failed: {reason}");
-        if !self.resent.untyped(front, entry, &reason) {
+        if !resent.untyped(front, entry, &reason) {
             return Err(refused(failed));
         }
         tick.push_error(line);
+        Ok(Answer::Kept)
+    }
+
+    /// docs/spec/sync/push.yaml, Untyped; docs/spec/fields/log.yaml, Hold, Flipped
+    fn unrun(
+        &mut self,
+        session: &Session,
+        tick: &mut RemoteTick,
+        answer: Answer,
+    ) -> RemoteResult<bool> {
+        let Some(call) = self.call.as_mut() else {
+            return Ok(false);
+        };
+        call.reply = Reply::Rolled(answer.clone());
+        let carried = call.held;
+        told(tick, self.held_answer(session, carried, answer)?);
         self.call = None;
-        told(tick, self.held_answer(session, carried, Answer::Kept)?);
         Ok(false)
     }
 
@@ -1553,12 +1553,16 @@ impl PushLane {
                 call.reply = read;
                 return Ok(true);
             }
+            Reply::Rolled(answer) => return self.unrun(session, tick, answer),
             Reply::Answered(result, at) => (result, at),
         };
         let value = match result {
             FunctionResult::Value(value) => value,
             // docs/spec/sync/push.yaml, Untyped
-            failed => return self.rolled(session, tick, &failed),
+            failed => {
+                let answer = Self::rolled(call, &mut self.resent, tick, &failed)?;
+                return self.unrun(session, tick, answer);
+            }
         };
         self.committed_at = committed_at;
         let PushAnswer {
@@ -2467,10 +2471,11 @@ fn past<'a>(
 
 /// docs/spec/fields/log.yaml, Prepared; docs/spec/storage/durability.md, Cached
 struct Verdicts<'h> {
-    held: &'h mut Held,
+    held: &'h Held,
     ts: u64,
     pending: Vec<Verdict>,
     settled: Vec<Settled>,
+    decided: crate::held::Decided,
     /// docs/spec/errors/redaction.yaml, Settlement
     data: Option<Arc<value::Value>>,
 }
@@ -2488,6 +2493,7 @@ impl storage::RemoteVerdicts for Verdicts<'_> {
         let verdicted = self.held.verdicts(&mut holds.fields, self.ts, verdicts)?;
         let rejected = super::held::rejected(&verdicted.settled, self.data.as_ref());
         self.settled = verdicted.settled;
+        self.decided = verdicted.decided;
         Ok((verdicted.shown, rejected))
     }
 }

@@ -791,6 +791,7 @@ enum Stage {
 }
 
 /// docs/spec/sync/remote.yaml, Opened
+#[derive(Default)]
 struct Opener {
     ready: VecDeque<Key>,
     waiting: Vec<Key>,
@@ -811,6 +812,7 @@ struct Lapse {
 }
 
 /// docs/spec/sync/remote.yaml, Opened
+#[derive(Default)]
 struct Work {
     rerun: Option<Arc<str>>,
 }
@@ -2668,13 +2670,19 @@ impl RowsLane {
                     self.reopening = false;
                     self.pass = Pass::Reconcile(Stage::Begin);
                 }
-                Pass::Reconcile(stage) => {
-                    if !self.reconcile(session, names, pulls, tick, stage, paused)? {
-                        break;
+                // docs/spec/storage/end.md, Failed
+                Pass::Reconcile(mut stage) => {
+                    match self.reconcile(session, names, pulls, tick, &mut stage, paused) {
+                        Ok(true) => {}
+                        Ok(false) => break,
+                        Err(error) => {
+                            self.pass = Pass::Reconcile(stage);
+                            return Err(error);
+                        }
                     }
                 }
                 Pass::Advance(work) => {
-                    let work = if let Some(work) = work {
+                    let mut work = if let Some(work) = work {
                         work
                     } else if paused {
                         self.advanced(session, names)?;
@@ -2685,10 +2693,13 @@ impl RowsLane {
                         self.advanced(session, names)?;
                         continue;
                     };
-                    if let Some(work) = self.work(session, names, work)? {
-                        self.pass = Pass::Advance(Some(work));
-                    } else {
-                        self.advanced(session, names)?;
+                    match self.work(session, names, &mut work) {
+                        Ok(true) => self.pass = Pass::Advance(Some(work)),
+                        Ok(false) => self.advanced(session, names)?,
+                        Err(error) => {
+                            self.pass = Pass::Advance(Some(work));
+                            return Err(error);
+                        }
                     }
                 }
             }
@@ -2714,7 +2725,7 @@ impl RowsLane {
         names: &mut dyn Namer,
         pulls: &mut PullLane,
         tick: &mut RemoteTick,
-        stage: Stage,
+        stage: &mut Stage,
         paused: bool,
     ) -> RemoteResult<bool> {
         match stage {
@@ -2726,21 +2737,28 @@ impl RowsLane {
                 }
                 self.opens_all(session, names)?;
             }
-            Stage::Open(mut opening) => {
-                let opened = self.open_step(session, pulls, &mut opening)?;
+            Stage::Open(opening) => {
+                let opened = self.open_step(session, pulls, opening)?;
                 if !opened || paused {
-                    self.pass = Pass::Reconcile(Stage::Open(opening));
+                    self.pass = Pass::Reconcile(Stage::Open(std::mem::take(opening)));
                     return Ok(!opened);
                 }
-                match self.take(session, names, pulls, tick)? {
-                    Some(work) => self.pass = Pass::Reconcile(Stage::Take(work)),
-                    None => self.looped(session, names, pulls)?,
+                let work = self.take(session, names, pulls, tick)?;
+                let looping = work.is_none();
+                *stage = Stage::Take(work.unwrap_or_default());
+                if looping {
+                    self.looped(session, names, pulls)?;
+                } else {
+                    self.pass = Pass::Reconcile(std::mem::replace(stage, Stage::Begin));
                 }
             }
-            Stage::Take(work) => match self.work(session, names, work)? {
-                Some(work) => self.pass = Pass::Reconcile(Stage::Take(work)),
-                None => self.looped(session, names, pulls)?,
-            },
+            Stage::Take(work) => {
+                if self.work(session, names, work)? {
+                    self.pass = Pass::Reconcile(Stage::Take(std::mem::take(work)));
+                } else {
+                    self.looped(session, names, pulls)?;
+                }
+            }
         }
         Ok(true)
     }
@@ -2827,7 +2845,12 @@ impl RowsLane {
                 continue;
             }
             match self.start(&subscription) {
-                Start::Orphan => self.abandoned(session, pulls, &key)?,
+                Start::Orphan => {
+                    if let Err(error) = self.abandoned(session, pulls, &key) {
+                        late.push_front(key);
+                        return Err(error);
+                    }
+                }
                 Start::Lone {
                     device: true,
                     wants,
@@ -2999,10 +3022,10 @@ impl RowsLane {
         &mut self,
         session: &mut Session,
         names: &dyn Namer,
-        mut work: Work,
-    ) -> RemoteResult<Option<Work>> {
-        let Some(page_id) = work.rerun.take() else {
-            return Ok(None);
+        work: &mut Work,
+    ) -> RemoteResult<bool> {
+        let Some(page_id) = work.rerun.clone() else {
+            return Ok(false);
         };
         let Some(held) = self.pages.get(&page_id) else {
             return Err(RemoteError::protocol("a re-run page names no query"));
@@ -3024,7 +3047,8 @@ impl RowsLane {
             known,
         };
         self.request(session, &request, Then::Rerun { page_id })?;
-        Ok(Some(work))
+        work.rerun = None;
+        Ok(true)
     }
 
     /// docs/spec/sync/remote.yaml, Opened
@@ -4001,24 +4025,34 @@ impl RowsLane {
         session: &mut Session,
         names: &mut dyn Namer,
     ) -> RemoteResult<()> {
-        let refused = std::mem::take(&mut self.ungranted);
-        let mut asks: BTreeMap<String, Vec<(String, String)>> = BTreeMap::new();
-        let mut unprinted = Vec::new();
-        session.store.step(Partition, |store| {
+        if self.ungranted.is_empty() {
+            return Ok(());
+        }
+        let rows = session.store.step(Partition, |store| {
             let fields = store.fields();
-            let mut rows: BTreeMap<(&str, &str), i64> = BTreeMap::new();
-            for ((table, row, field), grant) in &refused {
+            let mut rows: BTreeMap<(String, String), i64> = BTreeMap::new();
+            for ((table, row, field), grant) in &self.ungranted {
                 if fields
                     .read_grant(table, row, field)?
                     .is_none_or(|held| held == *grant)
                 {
-                    rows.entry((table, row))
+                    rows.entry((table.clone(), row.clone()))
                         .and_modify(|oldest| *oldest = grant.1.min(*oldest))
                         .or_insert(grant.1);
                 }
             }
-            for ((table, row), oldest) in rows {
-                unprinted.extend(fields.unprint(table, row)?);
+            Ok(rows)
+        })?;
+        for (table, row) in rows.keys() {
+            let unprinted = session
+                .store
+                .step(Partition, |store| Ok(store.fields().unprint(table, row)?))?;
+            self.unprint(names, &unprinted);
+        }
+        let asks = session.store.step(Partition, |store| {
+            let fields = store.fields();
+            let mut asks: BTreeMap<String, Vec<(String, String)>> = BTreeMap::new();
+            for ((table, row), oldest) in &rows {
                 let newest = fields
                     .disclosers(table, row)?
                     .into_iter()
@@ -4029,20 +4063,17 @@ impl RowsLane {
                     })
                     .max();
                 if let Some((handed, key)) = newest
-                    && handed > oldest
+                    && handed > *oldest
                 {
                     asks.entry(key)
                         .or_default()
-                        .push((table.to_owned(), fields.hosted(table, row)?));
+                        .push((table.clone(), fields.hosted(table, row)?));
                 }
             }
-            Ok(())
+            Ok(asks)
         })?;
-        self.unprint(names, &unprinted);
-        for (key, rows) in asks {
-            self.again(session, names, &key, rows)?;
-        }
-        Ok(())
+        self.ungranted.clear();
+        self.again(session, names, asks.into_iter().collect())
     }
 
     /// docs/spec/fields/log.yaml, Reread
@@ -4050,23 +4081,28 @@ impl RowsLane {
         &mut self,
         session: &mut Session,
         names: &mut dyn Namer,
-        key: &str,
-        rows: Vec<(String, String)>,
+        asks: Vec<(String, Vec<(String, String)>)>,
     ) -> RemoteResult<()> {
-        let Some(page_id) = Self::page_id(key).and_then(|id| self.pages.get_key_value(id)) else {
-            return Ok(());
-        };
-        let page_id = Arc::clone(page_id.0);
-        let Some(page) = self.pages.get_mut(&page_id) else {
-            return Ok(());
-        };
-        let again = page.again.get_or_insert_default();
-        for (table, row) in rows {
-            again.rows.entry(table).or_default().insert(row);
+        let mut asked = false;
+        for (key, rows) in asks {
+            let page_id = Self::page_id(&key).and_then(|id| self.pages.get_key_value(id));
+            let Some(page_id) = page_id.map(|(page_id, _)| Arc::clone(page_id)) else {
+                continue;
+            };
+            let Some(page) = self.pages.get_mut(&page_id) else {
+                continue;
+            };
+            let again = page.again.get_or_insert_default();
+            for (table, row) in rows {
+                again.rows.entry(table).or_default().insert(row);
+            }
+            self.unheld.insert(Arc::clone(&page_id));
+            self.unwatched.insert(page_id);
+            asked = true;
         }
-        self.unheld.insert(Arc::clone(&page_id));
-        self.unwatched.insert(page_id);
-        self.watched(session, names)?;
+        if asked {
+            self.watched(session, names)?;
+        }
         Ok(())
     }
 
