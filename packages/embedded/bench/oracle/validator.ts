@@ -57,6 +57,10 @@ export class Validator {
         return;
       case "union":
         for (const member of shape.value) Validator.#pushed(member);
+        return;
+      case "function":
+        if (shape.args !== undefined) Validator.#pushed(shape.args);
+        if (shape.returns !== undefined) Validator.#pushed(shape.returns);
     }
   }
 

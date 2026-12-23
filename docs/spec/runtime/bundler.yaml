@@ -49,9 +49,9 @@ Evaluated:
 Finite:
   rule: >-
     A `v.literal` of `Infinity`, `-Infinity` or `NaN` in the validator of a table the deployment
-    holds, or in an evaluated function's arguments or returns, is refused `EMBEDDED_DEFINITION` in
-    convex-backend's words (`Infinite or NaN values are not supported in literal validators.`); `-0`
-    is taken.
+    holds, or in an evaluated function's arguments or returns, a `v.function` signature within them
+    included, is refused `EMBEDDED_DEFINITION` in convex-backend's words
+    (`Infinite or NaN values are not supported in literal validators.`); `-0` is taken.
   from: [Evaluated, principles.Convex]
 
 Reached:

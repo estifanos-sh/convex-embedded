@@ -116,6 +116,10 @@ export function ensureFinite(validator: ValidatorJSON, declared: string): void {
       return;
     case "union":
       for (const member of validator.value) ensureFinite(member, declared);
+      return;
+    case "function":
+      if (validator.args !== undefined) ensureFinite(validator.args, declared);
+      if (validator.returns !== undefined) ensureFinite(validator.returns, declared);
   }
 }
 
