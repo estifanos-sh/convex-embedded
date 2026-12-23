@@ -66,6 +66,7 @@ import { fieldValue } from "../../src/schema/field";
 import { Packed } from "../../src/server/packed";
 import { Lineages } from "../../src/server/lineage";
 import { Installation } from "../../src/server/installation";
+import { nestedQueryCrossing } from "../../src/server/nest";
 import { UnitRow } from "../../src/component/unitrow";
 import { EMBEDDED, Embedded } from "../../src/schema/embedded";
 import { Paged } from "../../src/server/paged";
@@ -98,6 +99,8 @@ import {
   NOTE,
   TEXTS,
   PADDING,
+  INSTALLATION,
+  MASK,
 } from "./app";
 import type { RoomClaim } from "../../src/component/room";
 import { authSession } from "./auth";
@@ -5462,30 +5465,64 @@ export class Replay {
         );
       const value = LIMITS.functionResultBytes - DocumentSize.value("");
       const convex = LIMITS.functionArgumentBytes - DocumentSize.value([{ s: "", size: value }]);
+      const largest = Number.MAX_SAFE_INTEGER;
+      const counts = Limit.METRICS.map(() => largest);
+      /** docs/spec/sync/pages.yaml, Nested: the framing a nested query of `handing` may carry beside
+       * its arguments, every number at its largest: its token, draw, chunk, spare, its caller's
+       * metrics, a run again's tape of the first run's one reading (the page's own, where open),
+       * the deployment's module mask and, where open, its component path, call chain and keyring. */
+      const framing = (open: boolean) =>
+        DocumentSize.value([
+          {
+            [Transport.ARGS]: {},
+            [Transport.FIELD]: nestedQueryCrossing.encode({
+              token: "0".repeat(32),
+              drawn: { seed: largest, clock: largest, upTo: BigInt(largest) },
+              framed: {
+                chunk: largest,
+                spare: largest,
+                seen: { used: counts, remaining: counts },
+                tape: open ? [largest] : [],
+              },
+              ...(open
+                ? {
+                    transport: {
+                      installation: INSTALLATION,
+                      stack: ["notes:handing"],
+                      page: true,
+                      keys: { caps: new ArrayBuffer(32) },
+                    },
+                  }
+                : {}),
+              loaded: "0".repeat(2 * MASK),
+            }),
+          },
+        ]) - DocumentSize.value([{}]);
       for (const open of [false, true]) {
         const path = open ? "open" : "hosted";
-        const handed = async (pad: number) =>
+        const handed = async (pad: number, known?: ArrayBuffer) =>
           open
             ? valueField(
                 await this.#landed(`${Transport.READS}/notes:handing`, {
-                  [Transport.READ]: { kind: "open" },
+                  [Transport.READ]: { kind: "open", ...(known === undefined ? {} : { known }) },
                   [Transport.ARGS]: { pad, size: value },
                 }),
                 "result",
               )
             : Registry.value(await this.#registry.query("notes:handing", { pad, size: value }));
-        this.#bounded(
-          `ended handing ${path}`,
-          await handed(convex),
-          `handing, ${path}, catching a nested query of a value at Convex's return limit handed arguments at Convex's argument limit`,
-        );
+        const edge = await handed(convex);
+        if (edge !== "answered" && edge !== "limitExceeded")
+          this.#red(
+            "refused",
+            `handing, ${path}, catching a nested query of a value at Convex's return limit handed arguments at Convex's argument limit, answered ${JSON.stringify(edge)}, not answered or a typed limitExceeded its handler catches`,
+          );
         const past = await handed(convex + 1);
         if (past !== "limitExceeded")
           this.#red(
             "refused",
             `handing, ${path}, catching a nested query handed arguments one byte past Convex's argument limit, answered ${JSON.stringify(past)}, not a typed limitExceeded`,
           );
-        let [low, high] = [convex - 4096, convex];
+        let [low, high] = [convex - 4096, convex + 1];
         if ((await handed(low)) !== "answered")
           return this.#red(
             "refused",
@@ -5496,11 +5533,23 @@ export class Replay {
           if ((await handed(mid)) === "answered") low = mid;
           else high = mid;
         }
+        const bound = framing(open);
+        this.#bounded(
+          `ended handing framed ${path}`,
+          await handed(convex - bound),
+          `handing, ${path}, catching a nested query of a value whose answer needs more than one return, handed arguments ${bound} bytes within Convex's argument limit, the framing docs/spec/sync/pages.yaml, Nested states (it answers ${convex - low} bytes within),`,
+        );
         const beyond = await handed(low + 1);
         if (beyond !== "limitExceeded")
           this.#red(
             "refused",
             `handing, ${path}, catching a nested query of a value whose answer needs more than one return, handed arguments one byte past the most it answers (${convex - low} bytes within Convex's argument limit), answered ${JSON.stringify(beyond)}, not a typed limitExceeded on every call`,
+          );
+        if (open)
+          this.#bounded(
+            "ended handing asked",
+            await handed(convex - bound, new ArrayBuffer(8000)),
+            `handing, open, a page naming 1,000 rows it holds, its nested query handed arguments ${bound} bytes within Convex's argument limit, as its query's own ask stays with the page (docs/spec/sync/pages.yaml, Nested),`,
           );
       }
       const systemed = await opened("systemed");

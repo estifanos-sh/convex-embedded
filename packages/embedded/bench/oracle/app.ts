@@ -81,6 +81,7 @@ import { e } from "../../src/values";
 import { type EmbeddedComponent, defineEmbedded } from "../../src/server/define";
 import { Computed } from "../../src/server/computed";
 import { Installation } from "../../src/server/installation";
+import { componentIdentity } from "../../src/server/query";
 import { Keyrings } from "../../src/keyrings/keyrings";
 import type { Runs } from "../../src/server/runs";
 import { Settle } from "../../src/server/settle";
@@ -1068,6 +1069,8 @@ const CONTEXTS = Object.fromEntries(
 );
 /** docs/spec/runtime/limits/transactions.yaml, Guarded: the bytes a loaded mask holds. */
 export const MASK = new Loads(CONTEXTS).bytes;
+/** docs/spec/sync/pages.yaml, Nested: the component path a carried nested query names. */
+export const INSTALLATION = componentIdentity(component);
 const embedded = defineEmbedded({
   component,
   manifest: stampManifest(
