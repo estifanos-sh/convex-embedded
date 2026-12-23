@@ -3073,26 +3073,6 @@
   },
   {
     "side": "planted",
-    "class": "online | device # shows no page # once the world is quiet",
-    "steps": [
-      {
-        "op": "space",
-        "at": 1
-      },
-      {
-        "op": "corrupt",
-        "at": 1
-      },
-      {
-        "op": "quiet"
-      }
-    ],
-    "entropy": 154,
-    "owner": "oracle (T-01a29208-74ac-72f1-adfb-35f6109292d6)",
-    "cause": "the outbox's call frame kept no sealed after-images, so a call a corrupt end replayed (Reconcile) was queued with none: the deployment's replay of pages:create stored its own ctx.open mark in pages.title where the device's envelope belonged, and every device then refused the page EMBEDDED_SEALED unsuited (docs/spec/storage/outbox.md, Call; docs/spec/fields/sealed.yaml, Image)"
-  },
-  {
-    "side": "planted",
     "class": "written | device # comments:react: EMBEDDED_UNHELD mutation argument references a hosted comments id that is not disclosed locally is not held on this device; its state has not been loaded",
     "steps": [
       {
@@ -6975,7 +6955,7 @@
   },
   {
     "side": "oracle",
-    "class": "written | device # _embedded/keys:invite: EMBEDDED_INVALID_ARGUMENT keys.invite: the audience is no row of a table a membership table names",
+    "class": "keyed | the deployment holds the keyring of private space \"#\" with no Key once the world is quiet",
     "steps": [
       {
         "op": "invite",
@@ -6996,14 +6976,29 @@
       },
       {
         "op": "quiet"
-      },
-      {
-        "op": "invite",
-        "at": 0,
-        "sealed": true
       }
     ],
     "owner": "sealing (T-01a29208-8234-7692-980d-dcae0bac257d)",
     "cause": "the root commits and settles without its first Key, so a write reported saved is stranded: a private space's root rides its carrier's replay and settles, the stall holds the log read that releases the trailing first Key, and the emptied store loses the staging, so no Key for that root ever lands and its sealed name opens for no one (docs/spec/sync/keys.yaml, Borne); rift/rode-model is the design that removes it"
+  },
+  {
+    "side": "oracle",
+    "class": "keyed | the deployment holds the keyring of private space \"#\" with no Key once the world is quiet",
+    "steps": [
+      {
+        "op": "space",
+        "at": 1
+      },
+      {
+        "op": "corrupt",
+        "at": 1
+      },
+      {
+        "op": "quiet"
+      }
+    ],
+    "entropy": 154,
+    "owner": "sealing (T-01a29208-8234-7692-980d-dcae0bac257d)",
+    "cause": "the root commits and settles without its first Key: Bob's store ends corrupt between his root's replay and his first Key, so the space's only keyring stays staged and its sealed name opens for no one (docs/spec/sync/keys.yaml, Borne); planted before as: the outbox's call frame kept no sealed after-images, so a call a corrupt end replayed (Reconcile) was queued with none: the deployment's replay of pages:create stored its own ctx.open mark in pages.title where the device's envelope belonged, and every device then refused the page EMBEDDED_SEALED unsuited (docs/spec/storage/outbox.md, Call; docs/spec/fields/sealed.yaml, Image)"
   }
 ]

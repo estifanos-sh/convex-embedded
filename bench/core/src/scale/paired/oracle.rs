@@ -7690,24 +7690,96 @@ impl Rooms {
                 ),
             ));
         }
-        // docs/spec/sync/keys.yaml, Borne
+        // docs/spec/sync/keys.yaml, Borne, Retained: a settled root's sealed name opens on every
+        // device of a member the log names, its creator's account first, so each private space
+        // has a current keyed keyring holding a wrap of its generation to each.
         let keyrings = self.world.socket.rows("keyrings")?;
+        let mut rings: BTreeMap<String, Vec<&serde_json::Value>> = BTreeMap::new();
+        for ring in keyrings.iter().filter(|ring| ring["table"] == "spaces") {
+            rings.entry(text(&ring["row"])).or_default().push(ring);
+        }
+        let standings = self.world.socket.rows("standings")?;
+        let mut stood: BTreeMap<String, Vec<&serde_json::Value>> = BTreeMap::new();
+        for standing in &standings {
+            stood
+                .entry(text(&standing["keyring"]))
+                .or_default()
+                .push(standing);
+        }
+        let wrapped: BTreeSet<(String, String, String)> = self
+            .world
+            .socket
+            .rows("wraps")?
+            .iter()
+            .map(|wrap| {
+                (
+                    text(&wrap["keyring"]),
+                    text(&wrap["key"]),
+                    text(&wrap["member"]),
+                )
+            })
+            .collect();
+        // docs/spec/sync/keys.yaml, Staged: the logged entries by position, each naming the staged
+        // run it joined after, as `Named.removed` reads them.
+        let mut logged: BTreeMap<String, BTreeMap<i64, &serde_json::Value>> = BTreeMap::new();
+        let entries = self.world.socket.rows("entries")?;
+        for entry in entries.iter().filter(|entry| entry["staged"].is_null()) {
+            if let Some(at) = entry["at"].as_f64() {
+                #[expect(
+                    clippy::cast_possible_truncation,
+                    reason = "a log position is an integer"
+                )]
+                logged
+                    .entry(text(&entry["keyring"]))
+                    .or_default()
+                    .insert(at as i64, entry);
+            }
+        }
         for space in self.world.socket.rows("spaces")? {
             if space["kind"] != "private" {
                 continue;
             }
-            let ringed = keyrings.iter().any(|ring| {
-                ring["table"] == "spaces"
-                    && (ring["row"] == space["_id"] || ring["row"] == space["embedded"]["lineage"])
-            });
-            if !ringed {
+            let found: Vec<&serde_json::Value> =
+                [text(&space["_id"]), text(&space["embedded"]["lineage"])]
+                    .iter()
+                    .filter_map(|row| rings.get(row))
+                    .flatten()
+                    .copied()
+                    .collect();
+            let keyed: Vec<&serde_json::Value> = found
+                .iter()
+                .copied()
+                .filter(|ring| ring["status"]["kind"] == "keyed")
+                .collect();
+            if let Some(held) = unkeyed(&found) {
                 self.failed.push((
                     "keyed",
                     format!(
-                        "the deployment holds no keyring of private space {}",
-                        space["_id"]
+                        "the deployment holds {}",
+                        held.replace("{}", &space["_id"].to_string())
                     ),
                 ));
+                continue;
+            }
+            for ring in keyed {
+                let id = text(&ring["_id"]);
+                let key = text(&ring["status"]["key"]);
+                let log = logged.get(&id);
+                for standing in stood.get(&id).into_iter().flatten() {
+                    if standing["appended"]["seat"] != "member" || removed(standing, log) {
+                        continue;
+                    }
+                    let member = text(&standing["member"]);
+                    if !wrapped.contains(&(id.clone(), key.clone(), member.clone())) {
+                        self.failed.push((
+                            "keyed",
+                            format!(
+                                "member {member} of private space {} holds no wrap of its newest generation once the world is quiet",
+                                space["_id"]
+                            ),
+                        ));
+                    }
+                }
             }
         }
         let blocks = self.world.socket.rows("blocks")?;
@@ -9706,4 +9778,52 @@ fn rowed(value: &Value, into: &mut Rowed) {
         }
         _ => {}
     }
+}
+
+/// What a private space's keyrings hold where none is current and keyed: none at all, one staged
+/// whose first `Key` never landed, or only reaped or keyless ones (docs/spec/sync/keys.yaml,
+/// Headed).
+fn unkeyed(found: &[&serde_json::Value]) -> Option<&'static str> {
+    if found.iter().any(|ring| ring["status"]["kind"] == "keyed") {
+        None
+    } else if found.is_empty() {
+        Some("no keyring of private space {}")
+    } else if found.iter().any(|ring| ring["status"]["kind"] == "staged") {
+        Some("the keyring of private space {} with no Key once the world is quiet")
+    } else {
+        Some("no current keyed keyring of private space {}")
+    }
+}
+
+/// A JSON value as the key its rows are indexed by: a string's text, anything else's JSON.
+fn text(value: &serde_json::Value) -> String {
+    value
+        .as_str()
+        .map_or_else(|| value.to_string(), str::to_owned)
+}
+
+/// Whether a standing's pending removal joined the log: the first logged entry at or past its
+/// `from` names, as the run it joined after, one of the standing's staged runs
+/// (docs/spec/sync/keys.yaml, Staged; `Named.removed`).
+fn removed(standing: &serde_json::Value, log: Option<&BTreeMap<i64, &serde_json::Value>>) -> bool {
+    let pending = &standing["pending"];
+    let (Some(from), Some(runs), Some(log)) =
+        (pending["from"].as_f64(), pending["runs"].as_array(), log)
+    else {
+        return false;
+    };
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "a log position is an integer"
+    )]
+    let from = from as i64;
+    let Some((&at, next)) = log.range(from..).next() else {
+        return false;
+    };
+    let after = &next["after"];
+    at != from
+        && !after.is_null()
+        && runs
+            .iter()
+            .any(|run| run["key"] == after["staged"] && run["run"] == after["run"])
 }
