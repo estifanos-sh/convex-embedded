@@ -96,6 +96,8 @@ const PUSH = "embedded:push";
 type Ctx = GenericMutationCtx<GenericDataModel>;
 type Crossed = NonNullable<CrossingArgs["record"]>;
 /** {@link Hold} */
+type Filed = { readonly crossed: CrossAnswer; readonly stepped?: Stepped };
+/** {@link Hold} */
 export type Ran =
   | { readonly kind: "run"; readonly runs: Runs }
   | { readonly kind: "judged"; readonly judgment: Judgment };
@@ -242,12 +244,12 @@ export class Call {
       ...(this.installation.kinds.size > 0 ? { caps: true as const } : {}),
     };
     Call.#budgeted(crossing);
-    const crossed =
+    const { crossed, stepped }: Filed =
       record === undefined || record.unrun !== undefined
-        ? await this.#cross(crossing)
+        ? { crossed: await this.#cross(crossing) }
         : await this.#ran(crossing, record, ran);
     this.#bound = crossed.bound;
-    await this.#enter(crossed.final);
+    await this.#enter(crossed.final, crossed.final.owes ? stepped : undefined);
     await new Settles(ctx.scheduler).rows(Paged.decode(crossed.final.woken));
     return await this.#answers(crossed);
   }
@@ -262,7 +264,7 @@ export class Call {
   }
 
   /** {@link Hold}, {@link ResentLaw} */
-  async #ran(crossing: CrossingArgs, record: Crossed, ran: Ran | undefined): Promise<CrossAnswer> {
+  async #ran(crossing: CrossingArgs, record: Crossed, ran: Ran | undefined): Promise<Filed> {
     switch (ran?.kind) {
       case "run":
         try {
@@ -270,13 +272,20 @@ export class Call {
         } catch (error) {
           const unfiled = Unfiled.decode(error);
           if (unfiled?.kind !== "thrown") throw error;
-          return await this.#cross({
-            ...crossing,
-            run: { kind: "thrown", thrown: unfiled.thrown },
-          });
+          return {
+            crossed: await this.#cross({
+              ...crossing,
+              run: { kind: "thrown", thrown: unfiled.thrown },
+            }),
+          };
         }
       case "judged":
-        return await this.#cross({ ...crossing, run: { kind: "judged", judgment: ran.judgment } });
+        return {
+          crossed: await this.#cross({
+            ...crossing,
+            run: { kind: "judged", judgment: ran.judgment },
+          }),
+        };
       case undefined:
         throw hostedError(
           "EMBEDDED_INVARIANT",
@@ -286,14 +295,14 @@ export class Call {
   }
 
   /** {@link Hold}, {@link ResentLaw} */
-  async #stepped(crossing: CrossingArgs, record: Crossed, runs: Runs): Promise<CrossAnswer> {
+  async #stepped(crossing: CrossingArgs, record: Crossed, runs: Runs): Promise<Filed> {
     let prepared: Step["prepared"];
     if (record.pushed.prepared !== true) {
       const first = await runs.run(Runs.step(crossing, undefined));
       if (first.kind === "ran") return await this.#filed(crossing, record, first.ran);
     }
     try {
-      return await this.#cross({ ...crossing, run: { kind: "prepare" } });
+      return { crossed: await this.#cross({ ...crossing, run: { kind: "prepare" } }) };
     } catch (error) {
       const first = Unfiled.decode(error);
       if (first?.kind !== "prepared") throw error;
@@ -306,8 +315,12 @@ export class Call {
   }
 
   /** {@link Hold} */
-  async #filed(crossing: CrossingArgs, { pushed }: Crossed, ran: Stepped): Promise<CrossAnswer> {
-    const filing = { ...crossing, run: { kind: "ran" as const, ran: steppedCrossing.encode(ran) } };
+  async #filed(crossing: CrossingArgs, { pushed }: Crossed, ran: Stepped): Promise<Filed> {
+    const { owed: _, ...filed } = ran;
+    const filing = {
+      ...crossing,
+      run: { kind: "ran" as const, ran: steppedCrossing.encode(filed) },
+    };
     const size = DocumentSize.value([{ request: filing }]);
     if (size > LIMITS.functionArgumentBytes)
       throw Unfiled.encode({
@@ -317,7 +330,7 @@ export class Call {
           error: Runs.limited(Limit.arguments(pushed.functionName, size)),
         },
       });
-    return await this.#cross(filing);
+    return { crossed: await this.#cross(filing), stepped: ran };
   }
 
   /** {@link RefusedLaw}, {@link Untyped} */
@@ -526,19 +539,19 @@ export class Call {
   }
 
   /** {@link Prepared}, {@link Versioned}, {@link Seated} */
-  async #enter(final: Final): Promise<void> {
+  async #enter(final: Final, stepped: Stepped | undefined): Promise<void> {
     const { db } = this.ctx;
     const born = new Rows<GenericDocument>();
-    for (const { table, rowId, row } of final.born) {
+    for (const { table, rowId, row } of stepped?.born ?? []) {
       born.set(table, rowId, row);
       this.#entered.set(table, rowId, row);
     }
     const gone = new Rows<true>();
-    for (const { table, rowId } of final.gone) gone.set(table, rowId, true);
+    for (const { table, rowId } of stepped?.held?.gone ?? []) gone.set(table, rowId, true);
     const removed = Call.#fielded(
-      final.removed.map(({ table, id, name }) => ({ table, rowId: id, name })),
+      (stepped?.held?.held ?? []).filter(({ left }) => left.kind === "removed"),
     );
-    const left = Call.#fielded(final.left);
+    const left = Call.#fielded(stepped?.held?.left ?? []);
     const patches = new Rows<{
       patch: Record<string, Value | undefined>;
       versions: Record<string, Value>;
@@ -548,7 +561,7 @@ export class Call {
       patches.set(table, rowId, patch);
       return patch;
     };
-    for (const { table, id, set, unset } of final.owed) {
+    for (const { table, id, set, unset } of stepped?.owed ?? []) {
       const patch = held(table, id);
       Object.assign(patch.patch, set);
       for (const name of unset) patch.patch[name] = undefined;

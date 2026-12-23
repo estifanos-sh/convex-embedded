@@ -1366,11 +1366,6 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
             >;
             contexts: number;
             final: {
-              born: Array<{
-                row: Record<string, any>;
-                rowId: string;
-                table: string;
-              }>;
               entered: Array<
                 Array<{
                   kind: any;
@@ -1382,20 +1377,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                   version: { counter: number; nonce: string };
                 }>
               >;
-              gone: Array<{ rowId: string; table: string }>;
-              left: Array<{
-                name: string;
-                rowId: string;
-                table: string;
-                value: any;
-              }>;
-              owed: Array<{
-                id: string;
-                set: Record<string, any>;
-                table: string;
-                unset: Array<string>;
-              }>;
-              removed: Array<{ id: string; name: string; table: string }>;
+              owes: boolean;
               rendered: Array<{
                 field: string;
                 rowId: string;

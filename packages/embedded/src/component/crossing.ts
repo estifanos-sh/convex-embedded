@@ -59,13 +59,7 @@ import { Unfiled } from "./unfiled";
 import { digest } from "./chunked/version";
 import type { pushedValidator } from "./pushed";
 import { Row } from "../sequence/fold/row";
-import {
-  type Deferral,
-  type HandedRow,
-  type HeldAnswer,
-  type HeldValue,
-  type Judgment,
-} from "../server/batch";
+import { type Deferral, type HandedRow, type HeldAnswer, type Judgment } from "../server/batch";
 import {
   type CrossAnswer,
   type CrossingArgs,
@@ -74,7 +68,7 @@ import {
   type Patch,
   type Pushed as Sent,
   preparedCrossing,
-  type Stepped,
+  type Filing,
   steppedCrossing,
 } from "../server/batch";
 import { Inserts } from "../server/inserts";
@@ -418,7 +412,7 @@ const hosting = async (
   };
 };
 
-type Ran = Stepped;
+type Ran = Filing;
 type Answer = CrossAnswer["answers"][number];
 type Entry = NonNullable<CrossingArgs["record"]>;
 /** {@link Admitted} {@link Resend} {@link Born} */
@@ -426,7 +420,6 @@ type Admitted =
   | { readonly kind: "unread" }
   | { readonly kind: "asked"; readonly admissions: Admissions }
   | { readonly kind: "viewed"; readonly admissions: Admissions };
-type Owed = Stepped["owed"][number];
 type Render = Patch["rendered"][number];
 
 /** {@link Hold} */
@@ -459,17 +452,13 @@ export class Cross {
   readonly #landed: Landed[] = [];
   readonly #bare = new Map<string, Landed>();
   /** {@link Hold} */
-  readonly #owed = new Rows<Owed>();
   readonly #rendered: Render[] = [];
   #heads: Heads | undefined;
   /** {@link Hold} */
-  readonly #left = new Rows<Map<string, HeldValue>>();
-  readonly #gone = new Rows<{ table: string; rowId: string }>();
   /** {@link Collected} */
   readonly #dropped = new Rows<Dropped>();
-  readonly #bornRows = new Rows<Stepped["born"][number]>();
+  readonly #bornRows = new Rows<Ran["born"][number]>();
   readonly #spelled = new Map<string, string>();
-  readonly #removed = new Cells();
   /** docs/spec/sync/pages.yaml, Unreturned */
   #named: Doc<"admissions"> | null | undefined;
   /** docs/spec/sync/pages.yaml, Unreturned */
@@ -868,20 +857,8 @@ export class Cross {
       if (this.#inserted.has(table, localId)) this.#inserted.set(table, id, true);
     }
     for (const row of ran.dropped) this.#dropped.set(row.table, row.rowId, row);
-    for (const owed of ran.owed) this.#owed.set(owed.table, owed.id, owed);
     for (const row of ran.born) this.#bornRows.set(row.table, row.rowId, row);
-    const { held } = ran;
-    if (held === undefined) return;
-    for (const leaving of held.left) {
-      const names = this.#left.get(leaving.table, leaving.rowId);
-      if (names === undefined)
-        this.#left.set(leaving.table, leaving.rowId, new Map([[leaving.name, leaving]]));
-      else names.set(leaving.name, leaving);
-    }
-    for (const row of held.gone) this.#gone.set(row.table, row.rowId, row);
-    for (const { id, lineage } of held.spelled) this.#spelled.set(lineage, id);
-    for (const { table, rowId, name, left } of held.held)
-      if (left.kind === "removed") this.#removed.add(table, rowId, name);
+    for (const { id, lineage } of ran.held?.spelled ?? []) this.#spelled.set(lineage, id);
   }
 
   /** {@link SettledLaw}, {@link Hold} */
@@ -1217,7 +1194,6 @@ export class Cross {
       [...this.#dropped.entries()].map(([, , row]) => row),
     );
     if (this.#born.size > 0) await this.#birth();
-    const owed = [...this.#owed.entries()].map(([, , row]) => row);
     const landed = [...this.#bare.values(), ...this.#landed];
     const caps =
       this.args.caps === true &&
@@ -1235,14 +1211,10 @@ export class Cross {
       bound: await this.#filed(),
       segments: Object.entries(this.#spent.wire.spent).map(([name, ms]) => ({ name, ms })),
       final: {
-        owed,
+        owes: pending !== undefined,
         rendered: this.#rendered,
         entered: folded?.entered ?? [],
         woken: folded?.woken ?? [],
-        removed: [...this.#removed.entries()].map(([table, id, name]) => ({ table, id, name })),
-        left: [...this.#left.entries()].flatMap(([, , names]) => [...names.values()]),
-        gone: [...this.#gone.entries()].map(([, , row]) => row),
-        born: [...this.#bornRows.entries()].map(([, , row]) => row),
         units: this.#room.written,
       },
     };

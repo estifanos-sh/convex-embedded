@@ -1,4 +1,4 @@
-import { type Infer, v } from "convex/values";
+import { type Infer, type Value, v } from "convex/values";
 import { budgetValidator } from "./nest";
 import { cellValidator } from "./watched";
 
@@ -644,14 +644,6 @@ export const replayValidator = () =>
 export const bornValidator = () =>
   v.object({ table: v.string(), rowId: v.string(), row: v.record(v.string(), v.any()) });
 
-export const owedValidator = () =>
-  v.object({
-    table: v.string(),
-    id: v.string(),
-    set: v.record(v.string(), v.any()),
-    unset: v.array(v.string()),
-  });
-
 /** {@link Hold}, {@link SeatedLaw} */
 export const patchValidator = () =>
   v.object({
@@ -758,7 +750,6 @@ export const steppedValidator = () =>
         ),
       }),
     ),
-    owed: v.array(owedValidator()),
     /** docs/spec/fields/log.yaml, Prepared */
     born: v.array(bornValidator()),
     /** docs/spec/fields/log.yaml, Prepared */
@@ -768,7 +759,16 @@ export const steppedValidator = () =>
     /** {@link Rooted} */
     audiences: v.array(deferralValidator().fields.root),
   });
-export type Stepped = Infer<ReturnType<typeof steppedValidator>>;
+/** {@link Hold} */
+export type Owed = {
+  readonly table: string;
+  readonly id: string;
+  readonly set: Record<string, Value | undefined>;
+  readonly unset: readonly string[];
+};
+/** {@link Hold} */
+export type Filing = Infer<ReturnType<typeof steppedValidator>>;
+export type Stepped = Filing & { readonly owed: readonly Owed[] };
 /** {@link Hold} */
 export const steppedCrossing = new Crossed(steppedValidator);
 /** docs/spec/fields/merge.yaml, Cut */
@@ -841,13 +841,10 @@ export type CrossingArgs = Infer<ReturnType<typeof crossingValidator>>;
 export const finalValidator = () =>
   v.object({
     ...patchValidator().fields,
-    owed: v.array(owedValidator()),
+    /** {@link Hold} */
+    owes: v.boolean(),
     entered: pagedValidator(enteredValidator()),
     woken: pagedValidator(rowValidator()),
-    removed: v.array(v.object({ table: v.string(), id: v.string(), name: v.string() })),
-    left: v.array(heldValueValidator()),
-    gone: v.array(rowValidator()),
-    born: v.array(bornValidator()),
     /** docs/spec/sync/peers.yaml, Ranked */
     units: v.array(writtenValidator()),
   });
