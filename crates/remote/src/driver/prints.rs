@@ -152,6 +152,62 @@ impl Prints {
         self.0.iter().map(|print| print.spell(names)).collect()
     }
 
+    /// docs/spec/sync/pages.yaml, Unchanged
+    pub(crate) fn moved(
+        &self,
+        names: &dyn Namer,
+        after: &Self,
+        items: usize,
+    ) -> RemoteResult<storage::Membership> {
+        fn row(print: &RemotePrint) -> (&str, &str) {
+            (&print.table, &print.id)
+        }
+        let (mut gone, mut came) = (Vec::new(), Vec::new());
+        let (mut before, mut now) = (self.0.iter().peekable(), after.0.iter().peekable());
+        loop {
+            match (before.peek(), now.peek()) {
+                (Some(old), Some(new)) if old.bytes == new.bytes => {
+                    if old.rewritten != new.rewritten {
+                        gone.push(old.spell(names)?);
+                        came.push(new.spell(names)?);
+                    }
+                    before.next();
+                    now.next();
+                }
+                (Some(old), new) if new.is_none_or(|new| old.bytes < new.bytes) => {
+                    gone.push(old.spell(names)?);
+                    before.next();
+                }
+                (_, Some(new)) => {
+                    came.push(new.spell(names)?);
+                    now.next();
+                }
+                (_, None) => break,
+            }
+        }
+        gone.sort_unstable_by(|a, b| row(a).cmp(&row(b)));
+        came.sort_unstable_by(|a, b| row(a).cmp(&row(b)));
+        let listed = |prints: &[RemotePrint], print: &RemotePrint| {
+            prints
+                .binary_search_by(|held| row(held).cmp(&row(print)))
+                .is_ok()
+        };
+        let (moved, entered) = came
+            .iter()
+            .cloned()
+            .partition::<Vec<_>, _>(|print| listed(&gone, print));
+        Ok(storage::Membership::Changed {
+            entered: entered.into(),
+            moved: moved.into(),
+            exited: gone
+                .iter()
+                .filter(|print| !listed(&came, print))
+                .cloned()
+                .collect(),
+            items,
+        })
+    }
+
     fn held(&self) -> impl Iterator<Item = &Print> {
         self.0.iter().filter(|print| !print.rewritten)
     }

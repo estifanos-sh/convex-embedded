@@ -394,6 +394,8 @@ pub struct PullResult {
     pub skeleton: Value,
     pub rows: Vec<PullResultRow>,
     /// docs/spec/sync/pages.yaml, Lean
+    pub items: usize,
+    /// docs/spec/sync/pages.yaml, Lean
     pub hash: Option<String>,
     /// docs/spec/sync/pages.yaml, Unreturned
     pub withheld: Option<storage::Unreturned>,
@@ -638,9 +640,15 @@ impl PullPage {
             }
             None => PullResultRow::paged(&skeleton, &members, &keys),
         };
+        let items = rows
+            .iter()
+            .zip(&members)
+            .take_while(|(row, member)| *row.table == *member.table && *row.row_id == *member.id)
+            .count();
         let result = PullResult {
             skeleton,
             rows,
+            items,
             hash: Some(fields.string("resultHash")?),
             withheld: match (
                 fields.optional_boolean("withheld")?,

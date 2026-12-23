@@ -94,26 +94,38 @@ impl Txn<'_> {
         subscription: &str,
         members: &'a Membership,
     ) -> Result<Moved<'a>, StorageError> {
-        let stored;
-        let over = match members {
-            Membership::Changed { over, .. } => over,
-            Membership::Whole(_) => {
-                stored = self
-                    .driver
-                    .keys(&mut |keys| keys.held_prints(identity, subscription))?;
-                &stored
-            }
-        };
         let member = |print: &RemotePrint| RemoteMember {
             table: print.table.to_string(),
             server_document_id: print.id.to_string(),
         };
+        let members = match members {
+            Membership::Changed {
+                entered,
+                moved,
+                exited,
+                ..
+            } => {
+                return Ok((
+                    entered.iter().map(member).collect(),
+                    exited.iter().map(member).collect(),
+                    entered
+                        .iter()
+                        .map(|print| (print, true))
+                        .chain(moved.iter().map(|print| (print, false)))
+                        .collect(),
+                ));
+            }
+            Membership::Whole(members) => members,
+        };
+        let over = self
+            .driver
+            .keys(&mut |keys| keys.held_prints(identity, subscription))?;
         let mut held = over
             .iter()
             .map(|print| ((&*print.table, &*print.id), print))
             .collect::<FxHashMap<_, _>>();
         let (mut entered, mut moved) = (Vec::new(), Vec::new());
-        for print in members.members() {
+        for print in members.iter() {
             match held.remove(&(&*print.table, &*print.id)) {
                 Some(before) if before == print => {}
                 Some(_) => moved.push((print, false)),

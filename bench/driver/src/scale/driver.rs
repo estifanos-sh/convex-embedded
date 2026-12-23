@@ -2136,8 +2136,10 @@ fn refused_kept(dir: &Path) -> Result<Vec<String>, String> {
         "s",
         (
             storage::Membership::Changed {
-                over: spell(&rows, true),
-                members: spell(&rows[..1], false),
+                entered: Arc::from([]),
+                moved: spell(&rows[..1], false),
+                exited: spell(&rows[1..], true),
+                items: 0,
             },
             false,
         ),
@@ -2234,8 +2236,10 @@ fn reprinted(dir: &Path) -> Result<usize, String> {
         "a",
         (
             storage::Membership::Changed {
-                over: spell(high),
-                members: spell(low),
+                entered: Arc::from([]),
+                moved: spell(low),
+                exited: Arc::from([]),
+                items: 0,
             },
             false,
         ),

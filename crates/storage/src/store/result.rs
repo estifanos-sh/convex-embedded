@@ -7,7 +7,7 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use crate::error::StorageError;
 use crate::keyspace::record::Record;
 use crate::keyspace::results::{Confirmed, Stamp};
-use crate::types::{RemoteMember, ResultEntry, ResultSince};
+use crate::types::{Membership, RemoteMember, ResultEntry, ResultSince};
 
 impl Txn<'_> {
     pub(super) fn result_since(
@@ -47,7 +47,7 @@ impl Txn<'_> {
         &self,
         entry: &ResultEntry,
         landed: Option<i64>,
-        members: Option<&(&str, FxHashSet<(&str, &str)>)>,
+        members: Option<(&str, &Membership)>,
     ) -> Result<bool, StorageError> {
         let identity = self.identity_key.read();
         let holds = self.result_held(entry, members)?;
@@ -131,25 +131,40 @@ impl Txn<'_> {
     fn result_held(
         &self,
         entry: &ResultEntry,
-        members: Option<&(&str, FxHashSet<(&str, &str)>)>,
+        members: Option<(&str, &Membership)>,
     ) -> Result<Vec<bool>, StorageError> {
         let Some(page) = &entry.page else {
             return Ok(Vec::new());
         };
-        if let Some((_, members)) = members.filter(|(written, _)| written == page) {
-            return Ok(entry
-                .rows
-                .iter()
-                .map(|row| members.contains(&(row.table.as_str(), row.row_id.as_str())))
-                .collect());
-        }
         let identity = self.identity_key.read();
-        self.driver.keys(&mut |keys| {
+        let held = |keys: &mut crate::keyspace::Keys<'_>, rows: &[crate::types::ResultRow]| {
             let Some(held) = keys.membership_page(&identity, page)? else {
-                return Ok(vec![false; entry.rows.len()]);
+                return Ok(vec![false; rows.len()]);
             };
-            keys.memberships_hold(&identity, held, &entry.rows)
-        })
+            keys.memberships_hold(&identity, held, rows)
+        };
+        match members.filter(|(written, _)| written == page) {
+            Some((_, Membership::Whole(members))) => {
+                let members = members
+                    .iter()
+                    .map(|print| (&*print.table, &*print.id))
+                    .collect::<FxHashSet<_>>();
+                Ok(entry
+                    .rows
+                    .iter()
+                    .map(|row| members.contains(&(row.table.as_str(), row.row_id.as_str())))
+                    .collect())
+            }
+            Some((_, Membership::Changed { items, .. })) => {
+                let (listed, nested) = entry.rows.split_at((*items).min(entry.rows.len()));
+                let mut holds = vec![true; listed.len()];
+                if !nested.is_empty() {
+                    holds.extend(self.driver.keys(&mut |keys| held(keys, nested))?);
+                }
+                Ok(holds)
+            }
+            None => self.driver.keys(&mut |keys| held(keys, &entry.rows)),
+        }
     }
 
     pub(super) fn result_part_disclosed(

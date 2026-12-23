@@ -464,10 +464,13 @@ impl ResultEntry {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Membership {
     Whole(std::sync::Arc<[RemotePrint]>),
-    /// docs/spec/sync/pages.yaml, Watch
+    /// docs/spec/sync/pages.yaml, Watch, Unchanged
     Changed {
-        over: std::sync::Arc<[RemotePrint]>,
-        members: std::sync::Arc<[RemotePrint]>,
+        entered: std::sync::Arc<[RemotePrint]>,
+        moved: std::sync::Arc<[RemotePrint]>,
+        exited: std::sync::Arc<[RemotePrint]>,
+        /// docs/spec/sync/pages.yaml, Lean
+        items: usize,
     },
 }
 
@@ -486,34 +489,6 @@ impl Membership {
                 })
                 .collect(),
         )
-    }
-
-    pub(crate) fn members(&self) -> &[RemotePrint] {
-        match self {
-            Self::Whole(members) | Self::Changed { members, .. } => members,
-        }
-    }
-
-    /// docs/spec/sync/pages.yaml, Unchanged
-    pub(crate) fn left<'a>(
-        &'a self,
-        entered: &'a [RemoteMember],
-        exited: &'a [RemoteMember],
-    ) -> FxHashSet<(&'a str, &'a str)> {
-        let mut members = self
-            .members()
-            .iter()
-            .map(|print| (&*print.table, &*print.id))
-            .collect::<FxHashSet<_>>();
-        members.extend(
-            entered
-                .iter()
-                .map(|member| (member.table.as_str(), member.server_document_id.as_str())),
-        );
-        for member in exited {
-            members.remove(&(member.table.as_str(), member.server_document_id.as_str()));
-        }
-        members
     }
 }
 

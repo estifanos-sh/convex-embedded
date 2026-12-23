@@ -690,6 +690,7 @@ impl HeldPage {
         names: &dyn Namer,
         prints: &Prints,
         page: &mut pull::PullPage,
+        items: usize,
     ) -> RemoteResult<storage::Membership> {
         page.changes.retain(|change| {
             !self.prints.holds(change.fingerprint.print)
@@ -698,10 +699,7 @@ impl HeldPage {
                     .as_ref()
                     .is_some_and(|again| again.names(&change.row.table, &change.row.id))
         });
-        Ok(storage::Membership::Changed {
-            over: self.prints.spell(names)?,
-            members: prints.spell(names)?,
-        })
+        self.prints.moved(names, prints, items)
     }
 
     /// docs/spec/sync/pages.yaml, Fingerprint
@@ -3806,13 +3804,18 @@ impl RowsLane {
         &self,
         names: &dyn Namer,
         (page_id, printed): (&str, bool),
-        held: &HeldPage,
+        (held, part): (&HeldPage, Option<&pull::PullResult>),
         page: &mut pull::PullPage,
     ) -> RemoteResult<storage::Membership> {
         #[cfg(feature = "counters")]
         let _unchanged = storage::Phase::enter("rows: unchanged");
         match self.pages.get(page_id).filter(|_| printed) {
-            Some(before) => before.unchanged(names, &held.prints, page),
+            Some(before) => before.unchanged(
+                names,
+                &held.prints,
+                page,
+                part.map_or_default(|part| part.items),
+            ),
             None => Ok(storage::Membership::Whole(held.prints.spell(names)?)),
         }
     }
@@ -5070,7 +5073,12 @@ impl RowsLane {
                     self.reload(session, names, &page_id)?;
                     self.alone(names, &page_id, &page)?;
                     let part = held.take(names, &mut page);
-                    let members = self.membership(names, (&page_id, printed), &held, &mut page)?;
+                    let members = self.membership(
+                        names,
+                        (&page_id, printed),
+                        (&held, part.as_ref()),
+                        &mut page,
+                    )?;
                     self.taken(&page);
                     Some((page_id, page, false, part, members))
                 }
@@ -5157,6 +5165,7 @@ impl RowsLane {
         pull::PullResult {
             skeleton: Value::Null,
             rows: Vec::new(),
+            items: 0,
             hash: None,
             withheld: None,
         }

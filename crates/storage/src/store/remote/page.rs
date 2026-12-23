@@ -269,14 +269,8 @@ impl Txn<'_> {
             )?
         };
         self.remote_page_grants(pull, &located)?;
-        let members = (!pull.kept).then(|| {
-            (
-                pull.subscription.as_str(),
-                pull.members.left(&entered, &exited),
-            )
-        });
-        let result_changed =
-            self.remote_results_write(results, &dropped, pull.read_at, members.as_ref())?;
+        let members = (!pull.kept).then_some((pull.subscription.as_str(), &pull.members));
+        let result_changed = self.remote_results_write(results, &dropped, pull.read_at, members)?;
         let mut written = RemotePageWriteResult {
             projection,
             projection_deleted,
@@ -434,7 +428,7 @@ impl Txn<'_> {
         results: &[ResultEntry],
         dropped: &[(String, String)],
         landed: Option<i64>,
-        members: Option<&(&str, FxHashSet<(&str, &str)>)>,
+        members: Option<(&str, &Membership)>,
     ) -> Result<Option<String>, StorageError> {
         let mut changed = None;
         for entry in results {

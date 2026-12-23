@@ -386,19 +386,19 @@ Unchanged:
     An answer whose fingerprints and part the store already holds writes nothing, so a reopened
     store's first run costs the pages that changed while it was closed, never every page it holds.
     The store holds a page's fingerprints as its membership, one key a row, and the result hash
-    names their order, so an answer is matched in any order and a page's write puts and deletes only
-    the fingerprints it changes, never the page's. The device stages of an answer the rows whose
-    fingerprint its page does not hold, whatever the run stamps beside a row, since what the device
-    lost of an earlier answer marked the fingerprint (Rewritten) and a capability it skipped is
-    asked for again once an older one is refused (fields/feeds.yaml, Durable); so a row whose own
-    write is still pending costs the settle of another nothing. The store lets go of the members its
-    page's membership holds that the answer no longer lists, finding them as the page's previous
-    fingerprints, marked (Rewritten) or not, that the answer does not list, so an answer costs the
-    members it moves and never a walk of the membership; and it skips a part whose stored digest
-    matches the answer's and whose rows' held state the write leaves as it was, so it neither
+    names their order, so an answer is matched in any order and a page's write names, puts and
+    deletes only the fingerprints it changes, never the page's. The device stages of an answer the
+    rows whose fingerprint its page does not hold, whatever the run stamps beside a row, since what
+    the device lost of an earlier answer marked the fingerprint (Rewritten) and a capability it
+    skipped is asked for again once an older one is refused (fields/feeds.yaml, Durable); so a row
+    whose own write is still pending costs the settle of another nothing. The store lets go of the
+    members its page's membership holds that the answer no longer lists, finding them as the page's
+    previous fingerprints, marked (Rewritten) or not, that the answer does not list, so an answer
+    costs the members it moves and never a walk of the membership; and it skips a part whose stored
+    digest matches the answer's and whose rows' held state the write leaves as it was, so it neither
     replaces nor releases a row, a row's held state being its stored part's unless the write's
-    membership moves it. So a watch whose one row changed reads and writes that row, whatever its
-    page holds.
+    membership moves it, and a row the answer lists as one of its page's members being held. So a
+    watch whose one row changed reads and writes that row, whatever its page holds.
   from: [Watch, Rewritten, principles.Cost]
 
 Untaken:
