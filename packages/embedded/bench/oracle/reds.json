@@ -4728,7 +4728,7 @@
     "cause": "the oracle allowed no end to a reaction pending at a corrupt end, whose barrier its unreadable store cannot name (docs/spec/sync/reset.md, Carried; docs/spec/mutations/online.yaml, Offline)"
   },
   {
-    "side": "planted",
+    "side": "oracle",
     "class": "online | device # shows no page # once the world is quiet",
     "steps": [
       {
@@ -4747,7 +4747,7 @@
     ],
     "entropy": 1,
     "owner": "trust (T-01a29993-0724-72f2-a033-e5a854aa645a)",
-    "cause": "plant: two accounts open at once on one device take turns, a known limit (docs/spec/runtime/kernel.yaml, Admitted): while the other account's tab holds the session, device 0's own client reports paused account, and the online, answered and called checks excuse its views only then; once that tab leaves its page loads and its calls run unexcused. Without the report the row is red as below. Was: a tab signed in to the co-member's account moves the store to that account, so the device's own provider awaits and its open page's view loads while online until that tab leaves; two Convex clients signed in to two accounts each hold a socket and each get answers, so each live provider identity takes a session of its own (Principle 1; docs/spec/sync/auth/claims.yaml, Holder; ruling 2026-12-23, design and model before code); planted before as \"disclosed | device #'s view answered space # as bob's membership, standing in Some(\\\"alice\\\") then Some(\\\"alice\\\")\" (seed 1: a host's stop judges a provider awaiting while another account's tab holds the store offline, and its spaces:get view, refused as unadmitted, fell back to the landed copy of the store's partition, the other account's membership; red until a refused run publishes its refusal (docs/spec/runtime/kernel.yaml, Admitted; principles.yaml, Authorization)), replanted once this class is fixed"
+    "cause": "a tab signed in to the co-member's account moves the store to that account, so the device's own provider awaits and its open page's view loads while online until that tab leaves; two Convex clients signed in to two accounts each hold a socket and each get answers, so each live provider identity takes a session of its own (Principle 1; docs/spec/sync/auth/claims.yaml, Holder; ruling 2026-12-23, design and model before code); planted before as \"disclosed | device #'s view answered space # as bob's membership, standing in Some(\\\"alice\\\") then Some(\\\"alice\\\")\" (seed 1: a host's stop judges a provider awaiting while another account's tab holds the store offline, and its spaces:get view, refused as unadmitted, fell back to the landed copy of the store's partition, the other account's membership; red until a refused run publishes its refusal (docs/spec/runtime/kernel.yaml, Admitted; principles.yaml, Authorization)), replanted once this class is fixed"
   },
   {
     "side": "planted",
@@ -4908,7 +4908,7 @@
     "cause": "device 0's keystroke renewed device 1's follow of block-0's held field and its remove left the block in no page, while device 1's own pending keystroke kept the row and its grant, so the renewed follow took the same-grant fast path and stood asked with no page to hand a capability: device 1's watches stalled late and kept showing the block; red on main 2f0294e8 and on the first renewed-unreturned fix, holds here (docs/spec/fields/feeds.yaml, Renewed; docs/spec/queries/watches.yaml, Late)"
   },
   {
-    "side": "planted",
+    "side": "oracle",
     "class": "online | device # shows no page # once the world is quiet",
     "steps": [
       {
@@ -4939,10 +4939,10 @@
     ],
     "entropy": 86,
     "owner": "trust (T-01a29993-0724-72f2-a033-e5a854aa645a)",
-    "cause": "plant: two accounts open at once on one device take turns, a known limit (docs/spec/runtime/kernel.yaml, Admitted): while the other account's tab holds the session, device 0's own client reports paused account, and the online, answered and called checks excuse its views only then; once that tab leaves its page loads and its calls run unexcused. Without the report the row is red as below. Was: a tab signed in to the co-member's account moves the store to that account, so the device's own provider awaits and its open page's view loads while online until that tab leaves; two Convex clients signed in to two accounts each hold a socket and each get answers, so each live provider identity takes a session of its own (Principle 1; docs/spec/sync/auth/claims.yaml, Holder; ruling 2026-12-23, design and model before code); planted before as \"written | device # comments:react: EMBEDDED_OFFLINE The token provider names an identity this device has not accepted, and no deployment of this build can accept it now.\" (seed 86: a replicated mutation made as a provider a host's stop judged offline, while a tab signed in to another account held the store, is laid and waits for its account's next admission; red without the lay, holds here (docs/spec/runtime/kernel.yaml, Admitted, Gated)), replanted once this class is fixed"
+    "cause": "a tab signed in to the co-member's account moves the store to that account, so the device's own provider awaits and its open page's view loads while online until that tab leaves; two Convex clients signed in to two accounts each hold a socket and each get answers, so each live provider identity takes a session of its own (Principle 1; docs/spec/sync/auth/claims.yaml, Holder; ruling 2026-12-23, design and model before code); planted before as \"written | device # comments:react: EMBEDDED_OFFLINE The token provider names an identity this device has not accepted, and no deployment of this build can accept it now.\" (seed 86: a replicated mutation made as a provider a host's stop judged offline, while a tab signed in to another account held the store, is laid and waits for its account's next admission; red without the lay, holds here (docs/spec/runtime/kernel.yaml, Admitted, Gated)), replanted once this class is fixed"
   },
   {
-    "side": "planted",
+    "side": "oracle",
     "class": "online | device # shows no page # once the world is quiet",
     "steps": [
       {
@@ -4994,7 +4994,7 @@
     ],
     "entropy": 86,
     "owner": "trust (T-01a29993-0724-72f2-a033-e5a854aa645a)",
-    "cause": "plant: two accounts open at once on one device take turns, a known limit (docs/spec/runtime/kernel.yaml, Admitted): while the other account's tab holds the session, device 0's own client reports paused account, and the online, answered and called checks excuse its views only then; once that tab leaves its page loads and its calls run unexcused. Without the report the row is red as below. Was: a tab signed in to the co-member's account moves the store to that account, so the device's own provider awaits and its open page's view loads while online until that tab leaves; two Convex clients signed in to two accounts each hold a socket and each get answers, so each live provider identity takes a session of its own (Principle 1; docs/spec/sync/auth/claims.yaml, Holder; ruling 2026-12-23, design and model before code); planted before as \"lost | the deployment counts # reactions to a comment of the # made\" (seed 86: a reaction laid as the account a tab's provider named, ready once a start admitted its account and the store's move to that account's partition, is loaded by dispatch already laid while the move's slot read is unanswered; the move's regate re-lays only the blocked, unbound and loading calls, so its frame stays in the partition the store left, and a relaunch before the slot answers recovers only the new partition's outbox; red until the regate re-lays the laid ready calls (docs/spec/runtime/kernel.yaml, Gated, Loaded; docs/spec/storage/outbox.md, Parked)), replanted once this class is fixed"
+    "cause": "a tab signed in to the co-member's account moves the store to that account, so the device's own provider awaits and its open page's view loads while online until that tab leaves; two Convex clients signed in to two accounts each hold a socket and each get answers, so each live provider identity takes a session of its own (Principle 1; docs/spec/sync/auth/claims.yaml, Holder; ruling 2026-12-23, design and model before code); planted before as \"lost | the deployment counts # reactions to a comment of the # made\" (seed 86: a reaction laid as the account a tab's provider named, ready once a start admitted its account and the store's move to that account's partition, is loaded by dispatch already laid while the move's slot read is unanswered; the move's regate re-lays only the blocked, unbound and loading calls, so its frame stays in the partition the store left, and a relaunch before the slot answers recovers only the new partition's outbox; red until the regate re-lays the laid ready calls (docs/spec/runtime/kernel.yaml, Gated, Loaded; docs/spec/storage/outbox.md, Parked)), replanted once this class is fixed"
   },
   {
     "side": "planted",
@@ -5958,7 +5958,7 @@
     "cause": "a call laid naming no account while its source's token was unread was bound by that read and moved to ready in the turn the token admitted its provider; the regate of the calls the read renamed left ready out, so its frame stayed unnamed and the relaunch ended a bound call signedOut. A regate lays the ready calls too (docs/spec/runtime/kernel.yaml, Gated; docs/spec/storage/outbox.md, Parked)"
   },
   {
-    "side": "planted",
+    "side": "oracle",
     "class": "online | device # shows no page # once the world is quiet",
     "steps": [
       {
@@ -5987,7 +5987,7 @@
     ],
     "entropy": 94,
     "owner": "trust (T-01a29993-0724-72f2-a033-e5a854aa645a)",
-    "cause": "plant: two accounts open at once on one device take turns, a known limit (docs/spec/runtime/kernel.yaml, Admitted): while the other account's tab holds the session, device 0's own client reports paused account, and the online, answered and called checks excuse its views only then; once that tab leaves its page loads and its calls run unexcused. Without the report the row is red as below. Was: a tab signed in to the co-member's account moves the store to that account, so the device's own provider awaits and its open page's view loads while online until that tab leaves; two Convex clients signed in to two accounts each hold a socket and each get answers, so each live provider identity takes a session of its own (Principle 1; docs/spec/sync/auth/claims.yaml, Holder; ruling 2026-12-23, design and model before code); planted before as \"act | device #: arrive numbered no provider\" (seed 94: the number a second tab's arrival was given waited in the outbox behind the device's own client, which owed its views' answers to the commit its keystrokes made, so the host never heard which provider to sign in; an arrival's number leaves as it settles, as the store's own answers do (docs/spec/runtime/kernel.yaml, Released, Admitted)), replanted once this class is fixed"
+    "cause": "a tab signed in to the co-member's account moves the store to that account, so the device's own provider awaits and its open page's view loads while online until that tab leaves; two Convex clients signed in to two accounts each hold a socket and each get answers, so each live provider identity takes a session of its own (Principle 1; docs/spec/sync/auth/claims.yaml, Holder; ruling 2026-12-23, design and model before code); planted before as \"act | device #: arrive numbered no provider\" (seed 94: the number a second tab's arrival was given waited in the outbox behind the device's own client, which owed its views' answers to the commit its keystrokes made, so the host never heard which provider to sign in; an arrival's number leaves as it settles, as the store's own answers do (docs/spec/runtime/kernel.yaml, Released, Admitted)), replanted once this class is fixed"
   },
   {
     "side": "planted",
@@ -6595,7 +6595,11 @@
       }
     ],
     "entropy": 8,
-    "seeds": [8, 39, 283],
+    "seeds": [
+      8,
+      39,
+      283
+    ],
     "owner": "oracle (T-01a29208-74ac)",
     "cause": "traced on main 8fbc8134 (tapes of seeds 8 and 12, kernel probes): a sealed pages:create carried across the reset runs after the reset's emptying reopen and before the space's members row lands again, so its `member` check (demos/notes/convex/lib/access.ts) reads members.by_space_and_user empty, where the same read before the reset found the row and the deployment still holds it; the run's NOT_FOUND carries no unready mark, since the store has no evidence the read is uncovered, and a sealed call is never handed to the deployment (crates/kernel/src/dispatch.rs, decides; docs/spec/fields/sealed.yaml, Unkeyed), so the application's throw is taken as final and kept rejected (docs/spec/sync/reset.md; tested with the blocks:insert row for one cause)"
   },
@@ -6617,7 +6621,12 @@
       }
     ],
     "entropy": 12,
-    "seeds": [12, 51, 195, 222],
+    "seeds": [
+      12,
+      51,
+      195,
+      222
+    ],
     "owner": "oracle (T-01a29208-74ac)",
     "cause": "traced on main 8fbc8134 (tapes of seeds 8 and 12, kernel probes): a sealed blocks:insert carried across the reset runs after the reset's emptying reopen and before the space's members row lands again, so its `member` check (demos/notes/convex/lib/access.ts) reads members.by_space_and_user empty, where the same read before the reset found the row and the deployment still holds it; the run's NOT_FOUND carries no unready mark, since the store has no evidence the read is uncovered, and a sealed call is never handed to the deployment (crates/kernel/src/dispatch.rs, decides; docs/spec/fields/sealed.yaml, Unkeyed), so the application's throw is taken as final and kept rejected (docs/spec/sync/reset.md; tested with the pages:create row for one cause)"
   },
@@ -6644,7 +6653,9 @@
       }
     ],
     "entropy": 163,
-    "seeds": [163],
+    "seeds": [
+      163
+    ],
     "owner": "kept-roots (T-01a29381-9a89-7236-a7cd-1d2092d50a42)",
     "cause": "seed 163: a corrupt end empties the keyring store that held the root the space's run signed, so the outbox replays the space's insert with no root, the deployment files it unrooted, and the invite waits on a log no act can root (docs/spec/sync/keys.yaml, Borne; the fix is Rode round 4, rift/rode-model-4, lean/Embedded/Rode.lean, Kept.later_unrooted)"
   },
@@ -6719,7 +6730,9 @@
       }
     ],
     "entropy": 163,
-    "seeds": [163],
+    "seeds": [
+      163
+    ],
     "owner": "kept-roots (T-01a29381-9a89-7236-a7cd-1d2092d50a42)",
     "cause": "seed 163 with a sealed space: a corrupt end empties the keyring store that held the root, first Key and sender record the space's run signed, so the replay files the space unrooted and the invite never settles (docs/spec/sync/keys.yaml, Borne; the fix is Rode round 4, rift/rode-model-4, lean/Embedded/Rode.lean, Kept.later_unrooted)"
   },
@@ -6744,7 +6757,9 @@
       }
     ],
     "entropy": 226,
-    "seeds": [226],
+    "seeds": [
+      226
+    ],
     "owner": "sealing (T-01a29208-8234-7692-980d-dcae0bac257d)",
     "cause": "an unslot leaves device 1's borne keyless root unsent, its append in flight when the reset ends the session; the emptying reopen keeps no proposal of it, so no later driver sends the root and the page it roots never shows (docs/spec/sync/keys.yaml, Borne; docs/spec/storage/outbox.md, Kept)"
   },
@@ -9069,12 +9084,14 @@
       }
     ],
     "entropy": 2,
-    "seeds": [2],
+    "seeds": [
+      2
+    ],
     "owner": "durable (T-01a29381-9a89-7236-a7cd-1d2092d50a42), sealing (T-01a29208-8234-7692-980d-dcae0bac257d): format 26",
     "cause": "the private space's keyring root is a borne append (_embedded/keyrings:append carried by spaces:create) its device's held keys sent and the reset's session end answered unanswered; retype and visit keep spaces:create unsent behind them, and after the emptying reopen the outbox replays it with empty seals, since production writes Seals::default() (crates/kernel/src/handlers/state.rs, pushed; crates/kernel/src/hosted.rs) and no driver reads them, so no driver is handed the root again and the space's keyring is never filed (docs/spec/storage/outbox.md, Seals; docs/spec/sync/keys.yaml, Borne)"
   },
   {
-    "side": "planted",
+    "side": "oracle",
     "class": "online | device # shows no page # once the world is quiet",
     "steps": [
       {
@@ -9089,10 +9106,10 @@
     ],
     "entropy": 7,
     "owner": "trust (T-01a29993-0724-72f2-a033-e5a854aa645a)",
-    "cause": "plant: two accounts open at once on one device take turns, a known limit (docs/spec/runtime/kernel.yaml, Admitted): while the other account's tab holds the session, device 0's own client reports paused account, and the online, answered and called checks excuse its views only then; once that tab leaves its page loads and its calls run unexcused. Without the report the row is red as below. Was: a tab signed in to the co-member's account moves the store to that account, so the device's own provider awaits and its open page's view loads while online until that tab leaves; two Convex clients signed in to two accounts each hold a socket and each get answers, so each live provider identity takes a session of its own (Principle 1; docs/spec/sync/auth/claims.yaml, Holder; ruling 2026-12-23, design and model before code)"
+    "cause": "a tab signed in to the co-member's account moves the store to that account, so the device's own provider awaits and its open page's view loads while online until that tab leaves; two Convex clients signed in to two accounts each hold a socket and each get answers, so each live provider identity takes a session of its own (Principle 1; docs/spec/sync/auth/claims.yaml, Holder; ruling 2026-12-23, design and model before code)"
   },
   {
-    "side": "planted",
+    "side": "oracle",
     "class": "online | device # shows no page # once the world is quiet",
     "steps": [
       {
@@ -9107,7 +9124,7 @@
     ],
     "entropy": 8,
     "owner": "trust (T-01a29993-0724-72f2-a033-e5a854aa645a)",
-    "cause": "plant: two accounts open at once on one device take turns, a known limit (docs/spec/runtime/kernel.yaml, Admitted): while the other account's tab holds the session, device 0's own client reports paused account, and the online, answered and called checks excuse its views only then; once that tab leaves its page loads and its calls run unexcused. Without the report the row is red as below. Was: a tab signed in to the co-member's account moves the store to that account, so the device's own provider awaits and its open page's view loads while online until that tab leaves; two Convex clients signed in to two accounts each hold a socket and each get answers, so each live provider identity takes a session of its own (Principle 1; docs/spec/sync/auth/claims.yaml, Holder; ruling 2026-12-23, design and model before code)"
+    "cause": "a tab signed in to the co-member's account moves the store to that account, so the device's own provider awaits and its open page's view loads while online until that tab leaves; two Convex clients signed in to two accounts each hold a socket and each get answers, so each live provider identity takes a session of its own (Principle 1; docs/spec/sync/auth/claims.yaml, Holder; ruling 2026-12-23, design and model before code)"
   },
   {
     "side": "planted",
@@ -9879,5 +9896,42 @@
     "gate": "two first devices of one new user each create a private space before either's account root append is answered: the deployment holds one account keyring of the user, for a user has one root for life (sync/keys.yaml, Trusted, Recovery)",
     "owner": "kept roots (T-01a29381-9a89-7236-a7cd-1d2092d50a42)",
     "cause": "each first device signs its own account root once find answers none (crates/kernel/src/sealer/keys/answers.rs, advance; roots.rs, root_account) and the deployment's keyrings:append admits an account root whatever roots its user already has, so the user holds two account keyrings, each device a member of its own alone: each reads the other's private space name only as its sealed envelope"
+  },
+  {
+    "side": "oracle",
+    "class": "called | device # lists page call # made under a token the core never read in an account's Not saved list",
+    "steps": [
+      {
+        "op": "empty",
+        "at": 1
+      },
+      {
+        "op": "page",
+        "at": 1
+      },
+      {
+        "op": "unsync",
+        "at": 1
+      },
+      {
+        "op": "refuse",
+        "at": 1,
+        "refused": true
+      },
+      {
+        "op": "signout",
+        "at": 2
+      },
+      {
+        "op": "empty",
+        "at": 1
+      },
+      {
+        "op": "quiet"
+      }
+    ],
+    "entropy": 143,
+    "owner": "trust (T-01a29993-0724-72f2-a033-e5a854aa645a)",
+    "cause": "a page call made unread left with its store's failed sync, and the relaunch read its token, which bound the call still laid to that account, so its UNHELD refusal is filed there (docs/spec/runtime/kernel.yaml, Gated); the oracle bound only pending calls on a delivered token and kept the left call's orphan and credit unread"
   }
 ]
