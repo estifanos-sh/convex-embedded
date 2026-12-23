@@ -477,9 +477,18 @@ impl Bench {
     }
 
     fn read(&mut self) -> Result<(), StorageError> {
-        for room in self.rooms.held.lend_all().map(|(_, room)| room) {
-            let pending: Vec<_> = room.stream.pending().collect();
-            for link in pending {
+        let pending: Vec<(Scope, Vec<u32>)> = self
+            .rooms
+            .held
+            .iter()
+            .map(|(scope, room)| (scope.clone(), room.stream.pending().collect()))
+            .filter(|(_, links): &(Scope, Vec<u32>)| !links.is_empty())
+            .collect();
+        for (scope, links) in pending {
+            let Some(room) = self.rooms.held.lend(&scope) else {
+                continue;
+            };
+            for link in links {
                 self.rooms.reported = None;
                 self.moved.join(room.stream.bytes(link, &[])?);
             }

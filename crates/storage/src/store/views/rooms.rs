@@ -118,6 +118,16 @@ impl Rooms<'_> {
         self.store.read(|txn| txn.room_rowing(table, id))
     }
 
+    /// docs/spec/sync/peers.yaml, Released
+    #[cfg(feature = "counters")]
+    pub fn units(&self, table: &str, row: &str) -> Result<bool, StorageError> {
+        self.store.read(|txn| {
+            Ok(txn
+                .origin_projection(table, row)?
+                .is_some_and(|projection| !projection.units.is_empty()))
+        })
+    }
+
     /// docs/spec/sync/peers.yaml, Scope, Released
     pub fn stands(&self, table: &str, row: &str) -> Result<bool, StorageError> {
         self.store.read(|txn| txn.room_stands(table, row))

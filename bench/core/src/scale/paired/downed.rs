@@ -31,7 +31,10 @@
 //! of its own (docs/spec/mutations/scheduler.yaml, Retention), an offline device steps its clock to
 //! each wake its core asks, and a wake expires every job due by then. And the rooms a fresh page's
 //! creation and update visit stay flat as her rooms grow tenfold: a turn walks only the rooms with
-//! work due (docs/spec/sync/peers.yaml, Room; principles.Cost).
+//! work due (docs/spec/sync/peers.yaml, Room; principles.Cost). And a row 29 or 299 other rooms
+//! land a unit of keeps its units and their links once its first room is cleared of it, as an
+//! unseat passes every row its room met: whether another room still holds a row is the store's own
+//! link of it (Released, Departed).
 
 use std::cell::RefCell;
 use std::collections::BTreeSet;
@@ -480,36 +483,7 @@ fn expiries(world: &World) -> Result<BTreeSet<i64>, String> {
 /// (docs/spec/sync/peers.yaml, Released, Placed, Ranked).
 fn withdrawn(dir: &Path, moves: u64) -> Result<u64, String> {
     let failed = |error: storage::StorageError| error.to_string();
-    let path = crate::fixture::fresh(dir, &format!("withdrawn-{moves}"));
-    let inputs = crate::fixture::inputs::Inputs::open(&path).map_err(failed)?;
-    let store = storage::EmbeddedStore::open(
-        &path,
-        "selector",
-        "identity",
-        inputs.entropy,
-        crate::KEY,
-        inputs.now,
-    )
-    .map_err(failed)?;
-    let table = std::sync::Arc::new(storage::TableDef {
-        name: "pages".to_owned(),
-        placement: storage::TablePlacement::Replicated,
-        columns: Vec::new(),
-        merge_fields: Vec::new(),
-        document: None,
-        indexes: Vec::new(),
-        search_indexes: Vec::new(),
-        vector_indexes: Vec::new(),
-        staged_vectors: Vec::new(),
-        scope: None,
-    });
-    store
-        .migration()
-        .prepare(&storage::StoreSchema {
-            hash: "0".repeat(64),
-            tables: vec![table],
-        })
-        .map_err(failed)?;
+    let store = paged(dir, &format!("withdrawn-{moves}")).map_err(failed)?;
     let row = crate::fixture::convex_id(0);
     let unit = crate::fixture::convex_id(1);
     let landing = storage::room::UnitLanded {
@@ -637,6 +611,7 @@ fn landed(pack: &str, program: &str, dir: &Path) -> Result<bool, String> {
         withdrawn(dir, LANDED)?,
         withdrawn(dir, 10 * LANDED)?,
     );
+    pass &= rehoming(dir);
     Ok(pass)
 }
 
@@ -709,5 +684,102 @@ pub(in crate::scale) fn run(args: &[String]) -> ExitCode {
         ExitCode::SUCCESS
     } else {
         ExitCode::FAILURE
+    }
+}
+
+/// A fresh store under `dir` as `name` holding one replicated table, `pages`.
+fn paged(dir: &Path, name: &str) -> Result<storage::EmbeddedStore, storage::StorageError> {
+    let path = crate::fixture::fresh(dir, name);
+    let inputs = crate::fixture::inputs::Inputs::open(&path)?;
+    let store = storage::EmbeddedStore::open(
+        &path,
+        "selector",
+        "identity",
+        inputs.entropy,
+        crate::KEY,
+        inputs.now,
+    )?;
+    let table = std::sync::Arc::new(storage::TableDef {
+        name: "pages".to_owned(),
+        placement: storage::TablePlacement::Replicated,
+        columns: Vec::new(),
+        merge_fields: Vec::new(),
+        document: None,
+        indexes: Vec::new(),
+        search_indexes: Vec::new(),
+        vector_indexes: Vec::new(),
+        staged_vectors: Vec::new(),
+        scope: None,
+    });
+    store.migration().prepare(&storage::StoreSchema {
+        hash: "0".repeat(64),
+        tables: vec![table],
+    })?;
+    Ok(store)
+}
+
+/// Each of `rooms` rooms lands a unit of one row, then the first is cleared of the row, as an
+/// unseat passes every row its room met: the row's units left and the rooms it no longer links
+/// beside the first, both missed while another room still holds the row
+/// (docs/spec/sync/peers.yaml, Released, Departed).
+fn rehomed(dir: &Path, rooms: u64) -> Result<u64, String> {
+    let failed = |error: storage::StorageError| error.to_string();
+    let store = paged(dir, &format!("rehomed-{rooms}")).map_err(failed)?;
+    let unit = crate::fixture::convex_id(1);
+    let landing = storage::room::UnitLanded {
+        ts: Some(1),
+        marks: sequence::room::Marks::default(),
+        cells: vec![("icon".to_owned(), None)],
+        minted: Vec::new(),
+        epoch: None,
+    }
+    .encode();
+    let me = sequence::room::Author {
+        account: 1,
+        device: 1,
+    };
+    for at in 0..rooms {
+        let name = format!("room-{at}");
+        let scope = sequence::room::Scope::Audience {
+            audience: name.clone(),
+        };
+        let handle = store.rooms().seat(Room::new(me, scope));
+        store
+            .rooms()
+            .event(|event| {
+                event.order((handle, &name), |order| {
+                    order.facts.land(("pages", &unit, ""), landing.clone());
+                })
+            })
+            .map_err(failed)?;
+    }
+    store
+        .rooms()
+        .event(|event| event.clear("room-0", me, &[("pages".to_owned(), unit.clone())]))
+        .map_err(failed)?;
+    let linked = store.rooms().rowing("pages", &unit).map_err(failed)?;
+    let unlinked = (1..rooms)
+        .filter(|at| !linked.contains(&format!("room-{at}")))
+        .count();
+    let dropped = !store.rooms().units("pages", &unit).map_err(failed)?;
+    Ok(u64::try_from(unlinked).unwrap_or(u64::MAX) + u64::from(dropped))
+}
+
+/// Whether a row another room still holds keeps its units and links once its first room lets it
+/// go, as rooms grow tenfold.
+fn rehoming(dir: &Path) -> bool {
+    match (rehomed(dir, LANDED), rehomed(dir, 10 * LANDED)) {
+        (Ok(small), Ok(large)) => bench_trace::none(
+            "P7",
+            "rooms: a row a room lets go of keeps what the rooms still holding it stand on",
+            "units dropped and links lost of a row other rooms hold once its first room is cleared of it",
+            LANDED,
+            small,
+            large,
+        ),
+        (Err(error), _) | (_, Err(error)) => {
+            eprintln!("rehomed: {error}");
+            false
+        }
     }
 }

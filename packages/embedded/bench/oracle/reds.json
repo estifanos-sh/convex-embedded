@@ -7309,5 +7309,12 @@
     ],
     "owner": "reopen-unread (T-01a291c9-fad6-7731-b26b-fd0bb6953449)",
     "cause": "each call laid while its sign-in was read keeps its entry by durable id, so all three bind at the read after the reopen in place (docs/spec/runtime/kernel.yaml, Gated; docs/spec/storage/end.md, Reopen)"
+  },
+  {
+    "side": "scale",
+    "harness": "core rooms down",
+    "gate": "rooms: a row a room lets go of keeps what the rooms still holding it stand on",
+    "owner": "homes (T-01a29998-b77a-7530-a9e1-783a41e62e75)",
+    "cause": "a room's clear drops every named row's units and print with no check that another room still links the row (crates/storage/src/store/order.rs, clear): cleared of a row 29 or 299 other rooms still hold, the row keeps no unit, 1 and 1"
   }
 ]
