@@ -26,6 +26,8 @@ interface Held {
   readonly stop: () => void;
   answers: number;
   last: unknown;
+  /** While recording, each answer's JSON and the wall time it was handed at. */
+  seen?: { at: number; text: string }[];
 }
 
 const now = (): number => performance.now();
@@ -175,6 +177,10 @@ class Device {
               entry.answers += 1;
               entry.last = answer;
               entry.at = now();
+              entry.seen?.push({
+                at: performance.timeOrigin + entry.at,
+                text: JSON.stringify(answer ?? null),
+              });
               const waiting = this.waiting.get(tag);
               this.waiting.delete(tag);
               waiting?.();
@@ -351,6 +357,21 @@ class Device {
     return this.held.get(tag)?.last;
   }
 
+  /** Starts recording the answers held as `tag`: each one's JSON and wall time. */
+  record(tag: string): void {
+    const entry = this.held.get(tag);
+    if (entry === undefined) throw new Error(`nothing held as ${tag}`);
+    entry.seen = [];
+  }
+
+  /** The answers recorded as `tag` since `record`, which ends. */
+  recorded(tag: string): { at: number; text: string }[] {
+    const entry = this.held.get(tag);
+    const seen = entry?.seen ?? [];
+    if (entry !== undefined) delete entry.seen;
+    return seen;
+  }
+
   answers(): Record<string, number> {
     const counted: Record<string, number> = {};
     for (const [tag, entry] of this.held) {
@@ -393,8 +414,15 @@ class Device {
   /**
    * Calls `name` once for each of `list` at once, then waits for the client to have been in flight
    * and to report nothing in flight: the push carrying them answered, timed from the first call.
+   * `beside`: the calls run beside others of this client, so they answer once it resolved them:
+   * the client goes quiet only once every call around them is answered, which is no one call's
+   * time.
    */
-  async burst(name: string, list: readonly Args[]): Promise<{ ms: number; local: number }> {
+  async burst(
+    name: string,
+    list: readonly Args[],
+    beside = false,
+  ): Promise<{ ms: number; local: number }> {
     const client = this.open;
     let flown = false;
     let called = false;
@@ -416,6 +444,10 @@ class Device {
       throw error;
     });
     const local = now() - began;
+    if (beside) {
+      stop();
+      return { ms: local, local };
+    }
     called = true;
     seen(client.connectionState());
     await this.unstuck(`the push of ${list.length} ${name} calls`, quiet.promise).finally(stop);
@@ -527,7 +559,15 @@ const handle = async (request: Record<string, unknown>): Promise<unknown> => {
     case "mutate":
       return device.mutate(String(request.name), args);
     case "burst":
-      return device.burst(String(request.name), Array.isArray(request.list) ? request.list : []);
+      return device.burst(
+        String(request.name),
+        Array.isArray(request.list) ? request.list : [],
+        request.beside === true,
+      );
+    case "record":
+      return device.record(String(request.tag));
+    case "recorded":
+      return device.recorded(String(request.tag));
     case "idle":
       return device.idle();
     case "rounds":

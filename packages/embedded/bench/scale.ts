@@ -63,6 +63,7 @@ import { Backend } from "../../../tools/backend.ts";
 import { signingKey } from "./benchkey.ts";
 import { LogTail } from "./logtail.ts";
 import { exec } from "./scale/exec.ts";
+import { Lag } from "./scale/lag.ts";
 import { Passkey, type Tokens } from "./scale/passkey.ts";
 import { Functions, type Window } from "./runner/functions.ts";
 import { PAGE } from "../../../demos/notes/lib/workspace.ts";
@@ -773,7 +774,8 @@ class Device {
   private next = 0;
   readonly store: string;
 
-  constructor(store: string) {
+  /** `url`: where it reaches the deployment, a relay's where the device is some way from it. */
+  constructor(store: string, url: string) {
     this.store = store;
     this.child = spawn(
       process.execPath,
@@ -782,7 +784,7 @@ class Device {
         join(ROOT, "packages/embedded/bench/scale/hook.ts"),
         join(ROOT, "packages/embedded/bench/scale/device.ts"),
         application,
-        backend.url,
+        url,
         passkeyFile,
         ORIGIN,
         USER,
@@ -861,8 +863,8 @@ class Device {
 
 let stores = 0;
 const started: Device[] = [];
-const device = (): Device => {
-  const made = new Device(join(scratch, `store-${stores++}`));
+const device = (url = backend.url): Device => {
+  const made = new Device(join(scratch, `store-${stores++}`), url);
   started.push(made);
   return made;
 };
@@ -3697,6 +3699,12 @@ interface Shape {
   read?: "page" | "rerun" | "get";
   /** `writers` writers each typing its own mark into its own paragraph of one text at once. */
   typed?: { writers: number };
+  /**
+   * One writer typing into one text every `every` ms, waiting on no answer, each keystroke the
+   * text its own client shows with one mark more, as a controlled input writes it; `lag`: its
+   * device's ms each way from the deployment, where it is some way from it.
+   */
+  typing?: { every: number; lag?: number };
 }
 const SHAPES: readonly Shape[] = [
   { key: "insert", name: "one insert", write: { inserts: 1 } },
@@ -3727,6 +3735,12 @@ const SHAPES: readonly Shape[] = [
     name: "two writers typing into different paragraphs of one text at once",
     typed: { writers: 2 },
   },
+  { key: "typeLone20", name: "one writer typing into one text every 50 ms", typing: { every: 50 } },
+  {
+    key: "typeLag5",
+    name: "one writer typing into one text every 200 ms, 40 ms each way from the deployment",
+    typing: { every: 200, lag: 40 },
+  },
   { key: "pageOpen", name: "100-row page opened", read: "page" },
   { key: "pageRerun", name: "100-row page rerun after a one-row change", read: "rerun" },
   { key: "get", name: "point read by id", read: "get" },
@@ -3736,6 +3750,8 @@ const shapes =
     ? SHAPES
     : SHAPES.filter(({ key }) => values.shapes?.split(",").includes(key));
 const SHAPED_PAGE = 100;
+/** The ms within which a writer's own watch shows a keystroke that waited on no network. */
+const OWN_MS = 20;
 /** Calls of each write shape measured under the call stamps a size. */
 const SHAPES_STAMPED = 5;
 
@@ -3764,6 +3780,8 @@ const shapesAxis = async (size: number): Promise<void> => {
   await owner.ask("drop", { tag: "keys" });
   const plain = new ConvexClient(backend.url, { logger: false });
   const plainOther = new ConvexClient(backend.url, { logger: false });
+  /** The relays of the devices some way from the deployment. */
+  const relays: Lag[] = [];
   try {
     let other: Device | undefined;
     const twin = { device: "shapes", plain: "twins", unreused: "colds" } as const;
@@ -3822,6 +3840,19 @@ const shapesAxis = async (size: number): Promise<void> => {
       });
       return { first: first.promise, stop };
     };
+    /** A text of `paragraphs` paragraphs, two a writer, each with a space past column 40. */
+    const paragraphed = (paragraphs: number): string =>
+      Array.from({ length: paragraphs }, (_, k) => shapedBody(`p${k}`, 200).trimEnd()).join("\n\n");
+    /** `value` with writer `by`'s `at`th mark in the second of its two paragraphs. */
+    const marked = (value: string, by: number, at: number): string =>
+      value
+        .split("\n\n")
+        .map((paragraph, k) => {
+          if (k !== 2 * by + 1) return paragraph;
+          const cut = paragraph.indexOf(" ", 40) + 1;
+          return `${paragraph.slice(0, cut)}[w${by}r${at + 1}] ${paragraph.slice(cut)}`;
+        })
+        .join("\n\n");
     /** Resolves once the deployment's newest scheduled jobs have all run. */
     const settled = (): Promise<void> =>
       new Promise((resolve) => {
@@ -3862,18 +3893,7 @@ const shapesAxis = async (size: number): Promise<void> => {
         // it is the round's text with every mark in its paragraph and nothing else changed.
         const count = shape.typed.writers;
         const paragraphs = 2 * count;
-        const seed = Array.from({ length: paragraphs }, (_, k) =>
-          shapedBody(`p${k}`, 200).trimEnd(),
-        ).join("\n\n");
-        const marked = (value: string, by: number, at: number): string =>
-          value
-            .split("\n\n")
-            .map((paragraph, k) => {
-              if (k !== 2 * by + 1) return paragraph;
-              const cut = paragraph.indexOf(" ", 40) + 1;
-              return `${paragraph.slice(0, cut)}[w${by}r${at + 1}] ${paragraph.slice(cut)}`;
-            })
-            .join("\n\n");
+        const seed = paragraphed(paragraphs);
         // A base each writer can mark: every paragraph there, each with a space past column 40.
         const usable = (value: string): boolean => {
           const split = value.split("\n\n");
@@ -4261,7 +4281,88 @@ const shapesAxis = async (size: number): Promise<void> => {
       }
     };
 
-    for (const shape of shapes)
+    /**
+     * A typing shape's row on a device: `samples` keystrokes, one every `every` ms whatever is
+     * answered, each the text the writer's own watch shows with one mark more. Red unless the
+     * deployment's text keeps every mark and the writer's own watch showed each within
+     * {@link OWN_MS} of its call: a device's own write reads back at once, online, before the
+     * deployment's copy lands (docs/spec/queries/watches.yaml, OwnWrites), so no keystroke waits
+     * on the network and none is written from a text lacking the one before it.
+     */
+    const typing = async (shape: Shape, every: number, lag: number | undefined): Promise<void> => {
+      const window = `shapes ${size} ${shape.name}`;
+      const group = window.replaceAll(" ", "-");
+      await owner.ask("idle");
+      await settled();
+      let each = owner;
+      if (lag !== undefined) {
+        const relay = await Lag.open(backend.url, lag);
+        relays.push(relay);
+        each = device(relay.url);
+        await each.start();
+        await linked(each);
+      }
+      const seed = paragraphed(2);
+      const [id = ""] = ids(
+        (await each.mutate("shapes:write", { ...write, group, inserts: 1, fields: 1, body: seed }))
+          .value,
+      );
+      await each.ask("idle");
+      await settled();
+      await each.hold("typed", "shapes:get", { id });
+      await each.until("typed", `"f0":${JSON.stringify(seed)}`);
+      await each.ask("record", { tag: "typed" });
+      /** Each keystroke's wall time. */
+      const made: number[] = [];
+      const calls: Promise<unknown>[] = [];
+      const began = performance.now();
+      for (let at = 0; at < SAMPLES; at++) {
+        const wait = began + at * every - performance.now();
+        if (wait > 0) await new Promise((resolve) => setTimeout(resolve, wait));
+        const shown = text(record(await each.ask("read", { tag: "typed" }))?.f0) ?? "";
+        made.push(performance.timeOrigin + performance.now());
+        calls.push(
+          each.ask("burst", {
+            name: "shapes:type",
+            list: [{ id, f0: marked(shown, 0, at) }],
+            parallel: true,
+            beside: true,
+          }),
+        );
+      }
+      await Promise.all(calls);
+      await each.ask("idle");
+      await settled();
+      const held = text(await hosted.query("ranges:typed", { table: "shaped", group })) ?? "";
+      const seen = await each.ask<{ at: number; text: string }[]>("recorded", { tag: "typed" });
+      await each.ask("drop", { tag: "typed" });
+      const marks = made.map((_, at) => `[w0r${at + 1}] `);
+      const kept = marks.filter((mark) => held.includes(mark)).length;
+      /** Each keystroke's ms until the writer's own watch showed its mark, of those it showed. */
+      const own = marks.flatMap((mark, at) => {
+        const first = seen.find(({ text: answer }) => answer.includes(mark))?.at;
+        return first === undefined ? [] : [first - (made[at] ?? first)];
+      });
+      const prompt = own.filter((ms) => ms <= OWN_MS).length;
+      report({
+        axis: "shapes",
+        size,
+        operation: `device: ${shape.name}`,
+        ms: spread(own),
+        counted: { keystrokes: SAMPLES, kept, shown: own.length, shownWithinOwnMs: prompt },
+        ...(kept === SAMPLES && prompt === SAMPLES
+          ? {}
+          : {
+              red: `of ${SAMPLES} keystrokes the deployment's text keeps ${kept}, and the writer's own watch showed ${own.length}, ${prompt} of them within ${OWN_MS} ms of the call`,
+            }),
+      });
+    };
+
+    for (const shape of shapes) {
+      if (shape.typing !== undefined) {
+        await typing(shape, shape.typing.every, shape.typing.lag);
+        continue;
+      }
       for (const arm of ["device", "plain", "unreused"] as const) {
         const window = `shapes ${size} ${shape.name} ${arm}`;
         const { ms, local, offline } = await measured(shape, arm, SAMPLES, window);
@@ -4290,6 +4391,7 @@ const shapesAxis = async (size: number): Promise<void> => {
             ms: spread(offline),
           });
       }
+    }
     const written = shapes.filter(({ write }) => write !== undefined);
     // The time until the device's own watch of the row shows its write, apart from the counted
     // windows, since that watch's reruns are no shape's calls. A shape of several writers has no
@@ -4328,6 +4430,7 @@ const shapesAxis = async (size: number): Promise<void> => {
   } finally {
     await plain.close();
     await plainOther.close();
+    for (const relay of relays) relay.close();
   }
 };
 
