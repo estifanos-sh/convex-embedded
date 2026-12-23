@@ -53,6 +53,7 @@ import Embedded.Vector
 import Embedded.Shelf
 import Embedded.Chunked
 import Embedded.Insert
+import Embedded.Shown
 import Embedded.Mints
 import Embedded.Rode
 import Embedded.Released

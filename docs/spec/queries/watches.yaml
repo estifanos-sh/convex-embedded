@@ -162,7 +162,7 @@ Throws:
 Unreturned:
   rule: >-
     A held result a part of which answered for its unreturned rows (sync/pages.yaml, Unreturned)
-    runs on the device, a run over its own writes included, exactly when no part answered
+    runs on the device, a run over its own writes included (Rebuilt), only when no part answered
     `withheld` and every part's asked digest is that of the hosted rows the device's run now reads
     and does not return; a row the device minted is in neither set, and a part that answered
     neither adds no condition, for the run's set is the union of its parts'. The
@@ -190,6 +190,64 @@ Unreturned:
       principles.Deterministic,
       principles.Typed,
     ]
+
+Rebuilt:
+  rule: >-
+    Where a watch holds the deployment's copy and Unreturned lets its run answer, and nowhere else,
+    a run over writes of this device not yet released (sync/pages.yaml, Applied) answers only if
+    each interval it walked (runtime/dispatch.yaml, Tracked) is one the copy's own run covered,
+    through the same encoded filter, or can hold no row but the device's own: a device-only table's,
+    its calls' revisions' (mutations/revisions.yaml, Called), or one whose first field is the id of
+    a row this device made and has not released, which no other client can have written under before
+    its push ran. The covered intervals are those the query walks without those writes. A run proves
+    each it walked before the first read that met a table such a write is in, in the order it issues
+    its reads, and that read's own where the handler cannot stop it: a `collect`, a `get`, or a page
+    whose end is pinned, never a `first`, `unique`, `take` or stream. A read that stops at its limit
+    or that its handler leaves walked no further than the last row it handed over. The covered
+    intervals gather over the runs since one copy landed, and where a run walks another, the query
+    runs once more without those writes, at most once a copy landed or watch opened. A made row is
+    read from the store, so a store opened again knows it: its insert is queued (storage/outbox.md,
+    Reconcile), or applied with no answer of the deployment's holding the row yet.
+  from:
+    [
+      Unreturned,
+      OwnWrites,
+      runtime/dispatch.Tracked,
+      mutations/revisions.Called,
+      sync/pages.Applied,
+      principles.Deterministic,
+      principles.Cost,
+    ]
+
+Stood:
+  rule: >-
+    Where Rebuilt lets no run answer, the watch keeps the answer it last showed while a write at or
+    below that answer's record is unreleased, and otherwise takes the deployment's copy. The record
+    is the newest unreleased write in a table the shown run read, none where it met no such table or
+    the copy was shown, so a queue of writes to other tables holds no answer and a later write
+    extends none. Each write at or below it is released no later than its own, for a replica's
+    writes are admitted in order (mutations/admission.yaml, Counter) and released in commit order
+    (sync/pages.yaml, Applied). A write refused while another in that answer is unreleased is heard
+    by its caller at once, and what it showed leaves at the release of the others, where Convex's
+    client drops it at once. The record is held in memory: a watch opened again, or one whose device
+    moved to another account, has none and takes the copy, so a write the screen showed can leave it
+    until the device is online.
+  from:
+    [
+      Rebuilt,
+      Holds,
+      mutations/admission.Counter,
+      sync/pages.Applied,
+      principles.Convex,
+      principles.NoLoss,
+    ]
+
+Unseen:
+  rule: >-
+    Where the push of a made row ran and the device has not its result, another client may have
+    written under the row or deleted it: a run Rebuilt lets answer then counts only the device's own
+    rows there, until each write in that answer is released.
+  from: [Rebuilt, Stood, principles.Explicit]
 
 Shown:
   rule: >-
