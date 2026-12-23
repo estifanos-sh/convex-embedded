@@ -114,6 +114,8 @@ const ASKED_ROOM = "ended asked no room";
 /** {@link Replay.rewritten}'s row in `reds.json`: two undeclared whole writes of one held text
  * merged where the later stands alone. */
 const REWRITTEN = "ended rewritten merged";
+/** docs/spec/sync/keys.yaml, Added: the listed red of a seating record sent with no row prints. */
+const UNPRINTED = "rooted seat unprinted";
 /** Arguments a query declaring none never named. */
 const ECHOED = { extra: "x", n: 1 };
 /** The writer the replica's held rows go under. */
@@ -1610,7 +1612,9 @@ export class Replay {
               `a resend claiming membership ${joined}, which another record inserted, rooted ${room}: ${forged}`,
             );
           const reseated = await send(seat, [keyless(room, App.ROOMS)]);
-          if (!keyrooted(App.ROOMS, room))
+          const unprinted = Replay.#listed(UNPRINTED) !== undefined;
+          const unheld = (answer: string) => unprinted && answer.includes('"EMBEDDED_UNHELD"');
+          if (!keyrooted(App.ROOMS, room) && !unheld(reseated))
             this.#fail(
               "refused",
               `a resend of the record that seated its caller in ${room} did not root it: ${reseated}`,
@@ -1625,10 +1629,15 @@ export class Replay {
             { c: 6, n: "seat", a: { room: kept, user: principal }, i: membership },
             [row(kept, App.ROOMS)],
           );
-          if (!keyrooted(App.ROOMS, kept))
+          if (!keyrooted(App.ROOMS, kept) && !unheld(keptSeat))
             this.#fail(
               "refused",
               `a record seating its caller in keyed ${kept} did not root it: ${keptSeat}`,
+            );
+          if (unprinted && keyrooted(App.ROOMS, room) && keyrooted(App.ROOMS, kept))
+            this.#fail(
+              "refused",
+              `a seating record's membership insert rooted its room: delete its row ${UNPRINTED} in bench/oracle/reds.json`,
             );
           // docs/spec/fields/sealed.yaml, Rooted
           const memos = await this.#store.write(async (ctx) => {

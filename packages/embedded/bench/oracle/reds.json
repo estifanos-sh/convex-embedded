@@ -9334,5 +9334,11 @@
     "entropy": 256,
     "owner": "one-resume (T-01a2a072-e83a-7381-a4bb-24e29e709768)",
     "cause": "a row whose own edit settled kept its page placement only while the driver had names for its fields (87b7994c, reverted), so a held page's row was unfollowed and the next edit of it refused; a row a held page lists keeps it (docs/spec/sync/driver.yaml, Follow)"
+  },
+  {
+    "side": "replay",
+    "check": "rooted seat unprinted",
+    "owner": "oracle (T-01a29263-1ba9)",
+    "cause": "the check, not the product: since 880b9046 a membership insert is the device's only where its record names the row's digest as its run leaves it (docs/spec/sync/keys.yaml, Added; sync/push.yaml, Answered), and Replay.rooted's hand-built seat records send `p` as 8 zero bytes, so the first push of each seat is refused EMBEDDED_UNHELD and its resend is answered by that rejected receipt, as a resend must be; nothing landed, so no lost reply turns a landed membership into a rejected one. The records need the device's prints of the rows they insert"
   }
 ]
