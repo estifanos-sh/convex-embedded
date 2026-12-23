@@ -259,9 +259,10 @@ Stand:
 Fingerprint:
   rule: >-
     A row's fingerprint is the first 8 bytes of the `member` digest of its table, id, body's plain
-    hash, its fields' manifests without their capability, its room units and its files' digests
-    (`null` for one the deployment holds no longer), so a unit that changes changes its row; an
-    answer carries manifests, units and files exactly with their row, each
+    hash (its held fields' versions among it), its room units and its files' digests (`null` for
+    one the deployment holds no longer), so a unit that changes changes its row, and so does every
+    fold that moves a held field, which writes the field's version into the row
+    (fields/merge.yaml, Versioned); an answer carries units and files exactly with their row, each
     file once, whole, or `null` once the deployment holds none. A withheld row has none, for no
     answer names it (Unreturned).
   from: [Watch, principles.Deterministic, principles.Cost]
@@ -379,13 +380,23 @@ Known:
     that page holds (Lent), and any other page opened names nothing; no page subscribes again to
     name more. The device prints exactly the copy it was handed, and the server prints a row in the
     form the read's scope sends it, units included or not. A row the run returns whose fingerprint
-    the read names, and which carries no capability (fields/disclosure.yaml, Capability), goes as
-    its member alone, its body, manifests, units and files the ones its page holds, and the device
-    stages nothing of it (Unchanged); a row a scoped read sends units the page's copy lacked goes
-    whole, and so does a row whose fingerprint the deployment's copy no longer matches. A watch's
+    the read names goes as its member alone, its body, units and files the ones its page holds and
+    its fields' capabilities the ones the store keeps of the row (fields/feeds.yaml, Durable), since
+    a fingerprint the store holds unmarked means it holds every capability handed with that row
+    (Rewritten), and the device stages nothing of it (Unchanged); a row a scoped read sends units the page's copy
+    lacked goes whole, and so does a row whose fingerprint the deployment's copy no longer matches. A watch's
     answer naming a member alone its page does not hold is read again, as is a half's naming one it
     borrowed and lost (Lent), and any other read's answer naming one is a protocol failure.
-  from: [Fingerprint, Lean, Unchanged, principles.Cost, principles.Events]
+  from:
+    [
+      Fingerprint,
+      Lean,
+      Unchanged,
+      Rewritten,
+      fields/feeds.Durable,
+      principles.Cost,
+      principles.Events,
+    ]
 
 Lent:
   rule: >-
