@@ -57,9 +57,11 @@ impl Queue {
             if !deleted.is_empty() {
                 self.deleted.insert(seq, deleted);
             }
+            // docs/spec/sync/keys.yaml, Borne
             let inserts: Vec<Carrier> = borne
                 .inserts
                 .into_iter()
+                .filter(|insert| owes(&insert.table))
                 .map(|insert| (insert.table, insert.local_id))
                 .collect();
             let unrooted: Vec<Carrier> = inserts
@@ -70,8 +72,10 @@ impl Queue {
             if !unrooted.is_empty() {
                 self.unrooted.insert(seq, unrooted);
             }
-            self.rows.extend(inserts.iter().cloned());
-            self.pushes.insert(seq, inserts);
+            if !inserts.is_empty() {
+                self.rows.extend(inserts.iter().cloned());
+                self.pushes.insert(seq, inserts);
+            }
             previous = Some(seq);
         }
         self.read = previous;
@@ -164,8 +168,10 @@ impl Carriers {
             .map(|(table, row)| (table.as_str(), row.as_str()))
             .collect();
         crate::broken::stepped(store, |step| {
-            self.0
-                .caught(step, (&|table| table == audience, &|_| false))?;
+            self.0.caught(
+                step,
+                (&|table| table == audience, &|table| table == audience),
+            )?;
             self.0.unrooted(step, &prepared)
         })
     }

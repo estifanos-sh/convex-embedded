@@ -764,8 +764,8 @@ impl Bench {
     }
 
     /// docs/spec/sync/keys.yaml, Borne
-    pub fn borne(&mut self, store: &EmbeddedStore) -> Result<bool, String> {
-        self.caught(store, &[])?;
+    pub fn borne(&mut self, store: &EmbeddedStore, owes: &[&str]) -> Result<bool, String> {
+        self.caught(store, owes)?;
         let (keys, queue) = (&self.keys, &self.queue);
         crate::broken::stepped(store, |step| keys.borne(step, queue))
             .map(|barred| barred.is_some())

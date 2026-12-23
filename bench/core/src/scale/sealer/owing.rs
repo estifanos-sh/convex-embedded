@@ -135,9 +135,9 @@ fn bearing(dir: &Path, n: u64) -> Result<u64, String> {
         let member = crate::fixture::minted(MEMBERS, at);
         device.owe((TABLE, "vault"), "owner", (MEMBERS, &member), false);
     }
-    device.borne(&store)?;
+    device.borne(&store, &[MEMBERS])?;
     let before = store.maintenance().counters().operations;
-    if !device.borne(&store)? {
+    if !device.borne(&store, &[MEMBERS])? {
         return Err("no owed membership bars the queue".to_owned());
     }
     Ok(store.maintenance().counters().operations - before)
