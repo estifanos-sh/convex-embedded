@@ -734,8 +734,7 @@ impl Meter {
             (Metric::BytesRead, Limits::PAGE_BYTES_READ),
             (Metric::DatabaseQueries, Limits::PAGE_INDEX_RANGES),
         ] {
-            let held = &mut self.limits[metric.at()];
-            *held = (*held).min(metric.limit().saturating_sub(overhead as u64));
+            self.predicted[metric.at()] = overhead as u64;
         }
         self.mode = Mode::Page;
     }
@@ -1580,7 +1579,7 @@ impl Meter {
         let mut page = Self::new(true);
         page.pages();
         let spent = |meter: &Self, metric: Metric| meter.predicted[metric.at()];
-        let reserved = |metric: Metric| metric.limit().saturating_sub(page.limits[metric.at()]);
+        let reserved = |metric: Metric| page.predicted[metric.at()];
         Ok(crate::Predicted {
             replay: [
                 spent(&replay, Metric::DatabaseQueries),
@@ -1871,7 +1870,7 @@ impl Meter {
         if self.inside(metric) > limit {
             return Err(refuse(metric, limit));
         }
-        if self.mode.replay().is_some()
+        if !matches!(self.mode, Mode::Plain)
             && used.saturating_add(self.predicted[metric.at()]) > metric.limit()
         {
             return Err(refuse(metric, metric.limit()));
@@ -1883,7 +1882,7 @@ impl Meter {
     fn left(&self, metric: Metric) -> u64 {
         let used = self.used[metric.at()];
         let left = self.limits[metric.at()].saturating_sub(self.inside(metric));
-        if self.mode.replay().is_none() {
+        if matches!(self.mode, Mode::Plain) {
             return left;
         }
         left.min(

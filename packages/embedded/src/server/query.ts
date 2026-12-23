@@ -60,7 +60,10 @@ import type { Internal } from "../../../../docs/spec/runtime/meta.yaml";
 import type { Principal } from "../../../../docs/spec/sync/auth/partitions.yaml";
 import type { Nested, Reduced, Stand, Unreturned } from "../../../../docs/spec/sync/pages.yaml";
 import type { Arguments, Unplaced, RefusalCodes } from "../../../../docs/spec/queries/watches.yaml";
-import type { Query as PageLimits } from "../../../../docs/spec/runtime/limits/transactions.yaml";
+import type {
+  Query as PageLimits,
+  Text,
+} from "../../../../docs/spec/runtime/limits/transactions.yaml";
 import type { Hosted } from "../../../../docs/spec/sync/reset.md";
 import type { Behind } from "../../../../docs/spec/storage/ids.md";
 import type { Replicas, Bound } from "../../../../docs/spec/mutations/revisions.yaml";
@@ -353,7 +356,7 @@ export class QueryRun {
     }
   }
 
-  /** {@link PageLimits} */
+  /** {@link PageLimits}, {@link Text} */
   static #held(this: void, from: Usage, to: Usage, paged: Partial<Usage>): void {
     for (const metric of Limit.METRICS) {
       const limit = PAGE_LIMITS[metric];
@@ -362,7 +365,7 @@ export class QueryRun {
         throw new ConvexError({
           code: "EMBEDDED_INADMISSIBLE",
           refusal: "limitExceeded",
-          message: new Limit(metric, limit).text,
+          message: Limit.text(metric),
         });
     }
   }
