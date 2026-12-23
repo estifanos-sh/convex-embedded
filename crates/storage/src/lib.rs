@@ -93,6 +93,9 @@ pub static VECTORED: [std::sync::atomic::AtomicU64; 2] = [
     std::sync::atomic::AtomicU64::new(0),
     std::sync::atomic::AtomicU64::new(0),
 ];
+/// docs/spec/storage/layout.md, `RoomKeys`
+#[cfg(feature = "counters")]
+pub static ROWED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 /// docs/spec/sync/peers.yaml, Superseded
 #[cfg(feature = "counters")]
 pub static FRAMED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);

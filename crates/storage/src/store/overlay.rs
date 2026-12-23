@@ -405,6 +405,19 @@ impl Txn<'_> {
             .keys(&mut |keys| keys.room_rowing(&identity, (table, id)))
     }
 
+    /// docs/spec/storage/layout.md, `RoomKeys`
+    #[cfg(feature = "counters")]
+    pub(super) fn room_links(
+        &self,
+        room: &str,
+        table: &str,
+        id: &str,
+    ) -> Result<bool, StorageError> {
+        let identity = self.identity_key.read();
+        self.driver
+            .keys(&mut |keys| keys.room_links(&identity, room, (table, id)))
+    }
+
     /// docs/spec/sync/peers.yaml, Scope, Released
     pub(super) fn room_stands(&self, table: &str, row: &str) -> Result<bool, StorageError> {
         let stands = |id: &str| -> Result<bool, StorageError> {

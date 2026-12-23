@@ -718,11 +718,12 @@ fn paged(dir: &Path, name: &str) -> Result<storage::EmbeddedStore, storage::Stor
     Ok(store)
 }
 
-/// Each of `rooms` rooms lands a unit of one row, then the first is cleared of the row, as an
-/// unseat passes every row its room met: the row's units left and the rooms it no longer links
-/// beside the first, both missed while another room still holds the row
-/// (docs/spec/sync/peers.yaml, Released, Departed).
-fn rehomed(dir: &Path, rooms: u64) -> Result<u64, String> {
+/// Each of `rooms` rooms lands a unit of one row, then each is cleared of the row in turn, as an
+/// unseat passes every row its room met: after each release, whether the released room still
+/// links the row, whether the next room lost its link, and whether the row's units broke the rule
+/// that they stay while a room holds it and go with the last, each looked up by its key; and the
+/// links the releases' emptiness tests visit (docs/spec/sync/peers.yaml, Released, Departed).
+fn rehomed(dir: &Path, rooms: u64) -> Result<(u64, u64), String> {
     let failed = |error: storage::StorageError| error.to_string();
     let store = paged(dir, &format!("rehomed-{rooms}")).map_err(failed)?;
     let unit = crate::fixture::convex_id(1);
@@ -753,30 +754,51 @@ fn rehomed(dir: &Path, rooms: u64) -> Result<u64, String> {
             })
             .map_err(failed)?;
     }
-    store
-        .rooms()
-        .event(|event| event.clear("room-0", me, &[("pages".to_owned(), unit.clone())]))
-        .map_err(failed)?;
-    let linked = store.rooms().rowing("pages", &unit).map_err(failed)?;
-    let unlinked = (1..rooms)
-        .filter(|at| !linked.contains(&format!("room-{at}")))
-        .count();
-    let dropped = !store.rooms().units("pages", &unit).map_err(failed)?;
-    Ok(u64::try_from(unlinked).unwrap_or(u64::MAX) + u64::from(dropped))
+    let (mut lost, mut visited) = (0, 0);
+    for at in 0..rooms {
+        let rowed = storage::ROWED.load(std::sync::atomic::Ordering::Relaxed);
+        store
+            .rooms()
+            .event(|event| {
+                event.clear(
+                    &format!("room-{at}"),
+                    me,
+                    &[("pages".to_owned(), unit.clone())],
+                )
+            })
+            .map_err(failed)?;
+        visited += storage::ROWED.load(std::sync::atomic::Ordering::Relaxed) - rowed;
+        let links = |room: u64| store.rooms().links(&format!("room-{room}"), "pages", &unit);
+        let released = links(at).map_err(failed)?;
+        let final_release = at + 1 == rooms;
+        let kept = final_release || links(at + 1).map_err(failed)?;
+        let held = store.rooms().units("pages", &unit).map_err(failed)?;
+        lost += u64::from(released) + u64::from(!kept) + u64::from(held == final_release);
+    }
+    Ok((lost, visited))
 }
 
-/// Whether a row another room still holds keeps its units and links once its first room lets it
-/// go, as rooms grow tenfold.
+/// Whether a row its rooms let go of one by one keeps its units and links while any still holds
+/// it, drops its units with the last, and seeks one link per release, as rooms grow tenfold.
 fn rehoming(dir: &Path) -> bool {
     match (rehomed(dir, LANDED), rehomed(dir, 10 * LANDED)) {
-        (Ok(small), Ok(large)) => bench_trace::none(
-            "P7",
-            "rooms: a row a room lets go of keeps what the rooms still holding it stand on",
-            "units dropped and links lost of a row other rooms hold once its first room is cleared of it",
-            LANDED,
-            small,
-            large,
-        ),
+        (Ok((small, small_visited)), Ok((large, large_visited))) => {
+            bench_trace::none(
+                "P7",
+                "rooms: a row a room lets go of keeps what the rooms still holding it stand on",
+                "units and links a row's rooms lose as each lets it go, the units kept past the last",
+                LANDED,
+                small,
+                large,
+            ) & bench_trace::linear(
+                "P7",
+                "rooms: a row's release seeks one link of the rooms still holding it",
+                "links the releases of one row by each of its rooms in turn visit",
+                LANDED,
+                small_visited,
+                large_visited,
+            )
+        }
         (Err(error), _) | (_, Err(error)) => {
             eprintln!("rehomed: {error}");
             false

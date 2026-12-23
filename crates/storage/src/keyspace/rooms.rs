@@ -257,6 +257,8 @@ impl Keys<'_> {
             lsm::Order::Asc,
             usize::MAX,
             &mut |mut fields, _| {
+                #[cfg(feature = "counters")]
+                crate::ROWED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                 ordinals.push(fields.ordinal()?);
                 Ok(true)
             },
@@ -265,6 +267,26 @@ impl Keys<'_> {
             .into_iter()
             .map(|ordinal| self.named(Kind::Room, ordinal))
             .collect()
+    }
+
+    /// docs/spec/storage/layout.md, `RoomKeys`
+    #[cfg(feature = "counters")]
+    pub(crate) fn room_links(
+        &self,
+        identity: &str,
+        room: &str,
+        (table, row): (&str, &str),
+    ) -> Result<bool, StorageError> {
+        let Some(ordinal) = self.name(Kind::Room, room)? else {
+            return Ok(false);
+        };
+        let key = self
+            .scoped(Table::RoomRowed, identity)?
+            .tag(BY_ROW)
+            .text(table)
+            .text(row)
+            .ordinal(ordinal);
+        Ok(self.read(&key)?.is_some())
     }
 
     /// docs/spec/storage/layout.md, `RoomKeys`; docs/spec/sync/peers.yaml, Released

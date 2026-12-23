@@ -118,6 +118,12 @@ impl Rooms<'_> {
         self.store.read(|txn| txn.room_rowing(table, id))
     }
 
+    /// docs/spec/storage/layout.md, `RoomKeys`
+    #[cfg(feature = "counters")]
+    pub fn links(&self, room: &str, table: &str, id: &str) -> Result<bool, StorageError> {
+        self.store.read(|txn| txn.room_links(room, table, id))
+    }
+
     /// docs/spec/sync/peers.yaml, Released
     #[cfg(feature = "counters")]
     pub fn units(&self, table: &str, row: &str) -> Result<bool, StorageError> {
