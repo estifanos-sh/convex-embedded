@@ -16,20 +16,19 @@ export class Seal {
   #work: Hasher | undefined;
   /** {@link Capability} */
   readonly #sealed = new Uint8Array(32);
+  /** {@link Capability} */
+  #reader: { readonly identity: string; readonly hasher: Hasher } | undefined;
 
   constructor(key: Uint8Array | Hasher) {
     this.#hasher = key instanceof Hasher ? key : Hasher.keyed(Keyed.CAPABILITY, key);
   }
 
-  /** {@link Reduced} */
+  /** {@link Reduced}, {@link Capability} */
   row(identity: string | undefined, row: { readonly table: string; readonly rowId: string }): Seal {
-    return new Seal(
-      this.#hasher
-        .copy()
-        .text(identity ?? "")
-        .text(row.table)
-        .text(row.rowId),
-    );
+    const reader = identity ?? "";
+    if (this.#reader?.identity !== reader)
+      this.#reader = { identity: reader, hasher: this.#hasher.copy().text(reader) };
+    return new Seal(this.#reader.hasher.copy().text(row.table).text(row.rowId));
   }
 
   /** {@link Capability} */
