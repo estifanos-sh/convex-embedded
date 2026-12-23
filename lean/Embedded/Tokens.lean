@@ -97,6 +97,9 @@ deriving Inhabited
 structure Flat where
   kind : Kind
   tokens : Std.HashMap String Tok := {}
+  /-- The tokens present by mint rank, kept with `tokens` by `stand`, so a check walks what stands,
+  not every token minted. -/
+  present : Std.TreeMap Nat String := {}
   /-- The tokens in the order first minted: the order a check reports them in. -/
   minted : Array String := #[]
   /-- A text's standing tokens by the character each shows, keyed by mint rank. -/
@@ -122,36 +125,42 @@ def first (t : String) : String := (t.toList.headD ' ').toString
 /-- `t` held as `held`, a text's standing index kept with it. Each field is taken out of `m`
 before it changes, so one `m` no other value shares changes in place. -/
 def stand (m : Flat) (t : String) (held : Tok) : Flat :=
-  let ⟨kind, tokens, minted, shows, keys, before, rendered, plain, adopted, reminted⟩ := m
+  let ⟨kind, tokens, present, minted, shows, keys, before, rendered, plain, adopted, reminted⟩ := m
   let tokens := tokens.insert t held
-  if kind != .text then ⟨kind, tokens, minted, shows, keys, before, rendered, plain, adopted, reminted⟩
+  let present := if held.present then present.insert held.rank t else present.erase held.rank
+  if kind != .text then
+    ⟨kind, tokens, present, minted, shows, keys, before, rendered, plain, adopted, reminted⟩
   else
     let c := first t
     let bucket := shows.getD c {}
     let shows := shows.erase c
     let bucket := if held.present then bucket.insert held.rank t else bucket.erase held.rank
-    ⟨kind, tokens, minted, shows.insert c bucket, keys, before, rendered, plain, adopted, reminted⟩
+    ⟨kind, tokens, present, minted, shows.insert c bucket, keys, before, rendered, plain, adopted,
+      reminted⟩
 
 /-- `x` before `y` wherever both stand, `before` taken out of `m` as it grows. -/
 def order (m : Flat) (x y : String) : Flat :=
-  let ⟨kind, tokens, minted, shows, keys, before, rendered, plain, adopted, reminted⟩ := m
-  ⟨kind, tokens, minted, shows, keys, before.push (x, y), rendered, plain, adopted, reminted⟩
+  let ⟨kind, tokens, present, minted, shows, keys, before, rendered, plain, adopted, reminted⟩ := m
+  ⟨kind, tokens, present, minted, shows, keys, before.push (x, y), rendered, plain, adopted,
+    reminted⟩
 
 /-- Key `k` set to `value`, or erased where none, `keys` taken out of `m` as it changes. -/
 def assign (m : Flat) (k : String) (value : Option String) : Flat :=
-  let ⟨kind, tokens, minted, shows, keys, before, rendered, plain, adopted, reminted⟩ := m
+  let ⟨kind, tokens, present, minted, shows, keys, before, rendered, plain, adopted, reminted⟩ := m
   let keys := match value with
     | some value => keys.insert k value
     | none => keys.erase k
-  ⟨kind, tokens, minted, shows, keys, before, rendered, plain, adopted, reminted⟩
+  ⟨kind, tokens, present, minted, shows, keys, before, rendered, plain, adopted, reminted⟩
 
 def put (m : Flat) (t : String) (tok : Tok) : Flat :=
   match m.tokens.get? t with
   | some held => m.stand t { tok with rank := held.rank }
   | none =>
-    let ⟨kind, tokens, minted, shows, keys, before, rendered, plain, adopted, reminted⟩ := m
+    let ⟨kind, tokens, present, minted, shows, keys, before, rendered, plain, adopted,
+    reminted⟩ := m
     let rank := minted.size
-    let m : Flat := ⟨kind, tokens, minted.push t, shows, keys, before, rendered, plain, adopted, reminted⟩
+    let m : Flat := ⟨kind, tokens, present, minted.push t, shows, keys, before, rendered,
+      plain, adopted, reminted⟩
     m.stand t { tok with rank }
 
 /-- What a reader sees of a token: a text token's character, any other token itself. -/
@@ -175,9 +184,10 @@ def ids (m : Flat) (op : Op) : Op :=
     | o => o
 
 def plainWrite (m : Flat) (text : String) (fresh : Array String) : Flat :=
-  let ⟨kind, tokens, minted, shows, keys, before, rendered, plain, adopted, reminted⟩ := m
+  let ⟨kind, tokens, present, minted, shows, keys, before, rendered, plain, adopted, reminted⟩ := m
   let held := (plain.map (·.2)).getD {}
-  ⟨kind, tokens, minted, shows, keys, before, rendered, some (text, fresh.foldl (·.insert ·) held),
+  ⟨kind, tokens, present, minted, shows, keys, before, rendered,
+    some (text, fresh.foldl (·.insert ·) held),
     adopted, reminted⟩
 
 def base (m : Flat) (o : Seen) : Flat :=
@@ -305,25 +315,35 @@ def differs (m : Flat) (o : Seen) : Option String := Id.run do
     let t := m.tokenAt s
     if pos.contains t then return some s!"token {quote s} shown twice"
     pos := pos.insert t i
-  let mut missing := #[]
-  for t in m.minted do
-    if m.stands t && !pos.contains t then missing := missing.push (m.shown t)
-  if missing.size > 0 then return some s!"lost {missing.size} token(s): {showAll missing}"
+  -- The token checks walk what is present; a failure walks every token once more to report the
+  -- first in the order it was minted.
+  let mut standing := #[]
+  for (_, t) in m.present do
+    if m.stands t then standing := standing.push t
+  if standing.any (!pos.contains ·) then
+    let mut missing := #[]
+    for t in m.minted do
+      if m.stands t && !pos.contains t then missing := missing.push (m.shown t)
+    return some s!"lost {missing.size} token(s): {showAll missing}"
   let extra := o.order.filter fun s => !m.stands (m.tokenAt s)
   if extra.size > 0 then return some s!"{extra.size} token(s) shown that no write left: {showAll extra}"
   for (x, y) in m.before do
     if let (some ax, some ay) := (pos.get? x, pos.get? y) then
       if ax > ay then
         return some s!"order: {quote (m.shown x)} was written before {quote (m.shown y)}, shown after"
-  for t in m.minted do
-    let some held := m.tokens.get? t | continue
-    if !m.stands t then continue
+  let wrong (t : String) (held : Tok) : Option String := Id.run do
     if let some v := held.v then
       if o.v.get? t != some v then
         return some s!"{quote t}.v: {js (o.v.get? t)} shown, {v} last written"
     if let some p := held.parent then
       if o.parent.get? t != some p then
         return some s!"{quote t}.parent: {jsParent (o.parent.get? t)} shown, {jsParent (some p)} written"
+    return none
+  if standing.any (fun t => ((m.tokens.get? t).bind (wrong t)).isSome) then
+    for t in m.minted do
+      let some held := m.tokens.get? t | continue
+      if !m.stands t then continue
+      if let some d := wrong t held then return some d
   let keys := (m.keys.toList.map (·.1) ++ o.keys.toList.map (·.1)).toArray.qsort (· < ·)
   let mut prev : Option String := none
   for k in keys do

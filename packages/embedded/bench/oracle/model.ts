@@ -90,6 +90,9 @@ type Pairs = { readonly pair: readonly [string, string]; readonly rest: Pairs } 
 
 export class Model {
   #tokens = new Rows<Token>();
+  /** The tokens present, kept with `#tokens` by `#put`, so a check walks what stands, not every
+   * token minted. */
+  #present = new Rows<true>();
   #keys = new Rows<string>();
   /** Pairs `[x, y]`: x before y wherever both stand. */
   #before: Pairs;
@@ -126,6 +129,7 @@ export class Model {
     const out = new Model(this.kind);
     for (const [part, model] of this.#parts) out.#parts.set(part, model.copy());
     out.#tokens = this.#tokens;
+    out.#present = this.#present;
     out.#keys = this.#keys;
     out.#before = this.#before;
     out.#rendered = this.#rendered;
@@ -146,8 +150,7 @@ export class Model {
     if (this.kind !== "text") return shown;
     if (this.#index === undefined) {
       this.#index = new Map();
-      for (const [token, held] of this.#tokens.entries())
-        if (held.present) this.#index.set(Array.from(token)[0] ?? "", token);
+      for (const token of this.#present.keys()) this.#index.set(Array.from(token)[0] ?? "", token);
     }
     return this.#index.get(shown);
   }
@@ -200,8 +203,8 @@ export class Model {
     if (plain === undefined) return;
     if (this.#adopted?.text === plain.text) return;
     if (this.#adopted !== undefined) {
-      for (const token of this.#adopted.minted) this.#present(token, false);
-      for (const token of this.#adopted.out) this.#present(token, true);
+      for (const token of this.#adopted.minted) this.#mark(token, false);
+      for (const token of this.#adopted.out) this.#mark(token, true);
     }
     const old = this.#rendered;
     const next = Array.from(plain.text);
@@ -217,7 +220,7 @@ export class Model {
       for (const token of old.slice(window.from, window.to)) {
         const held = this.#tokens.get(token);
         if (held === undefined || !held.present) continue;
-        this.#present(token, false);
+        this.#mark(token, false);
         out.add(token);
       }
       const tokens = next.slice(window.at, window.at + window.len).map((shown) => {
@@ -257,7 +260,7 @@ export class Model {
     for (const [part, model] of this.#parts) model.seed(observed.parts?.get(part) ?? NOTHING);
     let last: string | undefined;
     for (const token of observed.order) {
-      this.#tokens = this.#tokens.with(token, {
+      this.#put(token, {
         present: true,
         ...(observed.v.has(token) ? { v: observed.v.get(token) } : {}),
         ...(observed.parent.has(token) ? { parent: observed.parent.get(token) } : {}),
@@ -269,9 +272,14 @@ export class Model {
     this.#rendered = [...observed.order];
   }
 
-  #present(token: string, present: boolean): void {
+  #mark(token: string, present: boolean): void {
     const held = this.#tokens.get(token);
-    if (held !== undefined) this.#tokens = this.#tokens.with(token, { ...held, present });
+    if (held !== undefined) this.#put(token, { ...held, present });
+  }
+
+  #put(token: string, held: Token): void {
+    this.#tokens = this.#tokens.with(token, held);
+    this.#present = held.present ? this.#present.with(token, true) : this.#present.without(token);
   }
 
   #ordered(x: string, y: string): void {
@@ -289,7 +297,7 @@ export class Model {
       case "insert": {
         let last = intent.after;
         for (const token of intent.tokens) {
-          this.#tokens = this.#tokens.with(token, {
+          this.#put(token, {
             present: true,
             ...(intent.v === undefined ? {} : { v: intent.v }),
             ...(intent.parent === undefined ? {} : { parent: intent.parent }),
@@ -302,14 +310,14 @@ export class Model {
       }
       case "delete": {
         if (!this.#tokens.has(intent.token)) return;
-        this.#present(intent.token, false);
+        this.#mark(intent.token, false);
         this.#adopted?.out.delete(intent.token);
         return;
       }
       case "set": {
         const held = this.#tokens.get(intent.token);
         if (held === undefined) return;
-        this.#tokens = this.#tokens.with(intent.token, { ...held, v: intent.v });
+        this.#put(intent.token, { ...held, v: intent.v });
         return;
       }
       case "assign":
@@ -359,11 +367,15 @@ export class Model {
       if (at.has(token)) return `token ${JSON.stringify(shown)} shown twice`;
       at.set(token, index);
     }
-    const missing: string[] = [];
-    for (const token of this.#tokens.keys())
-      if (this.#stands(token) && !at.has(token)) missing.push(token);
-    if (missing.length > 0)
+    // The token checks walk what is present; a failure walks every token once more to report the
+    // first in the order it was minted.
+    const present = [...this.#present.keys()].filter((token) => this.#stands(token));
+    if (present.some((token) => !at.has(token))) {
+      const missing: string[] = [];
+      for (const token of this.#tokens.keys())
+        if (this.#stands(token) && !at.has(token)) missing.push(token);
       return `lost ${missing.length} token(s): ${show(missing.map((token) => this.#shown(token)))}`;
+    }
     const extra = observed.order.filter((shown) => {
       return !this.#stands(this.#standing(shown) ?? shown);
     });
@@ -376,13 +388,23 @@ export class Model {
       if (ax !== undefined && ay !== undefined && ax > ay)
         return `order: ${JSON.stringify(this.#shown(x))} was written before ${JSON.stringify(this.#shown(y))}, shown after`;
     }
-    for (const [token, held] of this.#tokens.entries()) {
-      if (!this.#stands(token)) continue;
+    const wrong = (token: string, held: Token): string | undefined => {
       if (held.v !== undefined && observed.v.get(token) !== held.v)
         return `${JSON.stringify(token)}.v: ${observed.v.get(token)} shown, ${held.v} last written`;
       if (held.parent !== undefined && observed.parent.get(token) !== held.parent)
         return `${JSON.stringify(token)}.parent: ${observed.parent.get(token)} shown, ${held.parent} written`;
-    }
+      return undefined;
+    };
+    const differing = (token: string): boolean => {
+      const held = this.#tokens.get(token);
+      return held !== undefined && wrong(token, held) !== undefined;
+    };
+    if (present.some(differing))
+      for (const [token, held] of this.#tokens.entries()) {
+        if (!this.#stands(token)) continue;
+        const differs = wrong(token, held);
+        if (differs !== undefined) return differs;
+      }
     const keys = [...new Set([...this.#keys.keys(), ...observed.keys.keys()])].sort();
     for (const key of keys)
       if (this.#keys.get(key) !== observed.keys.get(key))
