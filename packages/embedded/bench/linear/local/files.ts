@@ -40,6 +40,49 @@ export const fileUrl = local.action({
   handler: (ctx, { id }): Promise<string | null> => ctx.storage.getUrl(id),
 });
 
+const renamed = makeFunctionReference<
+  "mutation",
+  { vault: GenericId<"vaults">; id: GenericId<"sealedFiles">; file: GenericId<"_storage"> },
+  null
+>("vaults:rename");
+
+/**
+ * What `getUrl` answers of the stored file `id` before and after the action awaits an effect, a
+ * refusal caught as `null`: `rename` run as a nested mutation where one is given, and otherwise a
+ * `fetch` its host answers when it likes (docs/spec/fields/sealed.yaml, Served).
+ */
+export const fileReread = local.action({
+  args: {
+    id: v.id("_storage"),
+    rename: v.optional(
+      v.object({ vault: v.id("vaults"), id: v.id("sealedFiles"), file: v.id("_storage") }),
+    ),
+  },
+  handler: async (ctx, { id, rename }): Promise<(string | null)[]> => {
+    const read = () => ctx.storage.getUrl(id).catch(() => null);
+    const before = await read();
+    if (rename === undefined) await fetch("https://host.test/");
+    else await ctx.runMutation(renamed, rename);
+    return [before, await read()];
+  },
+});
+
+const rows = makeFunctionReference<"query", { count: number }>("local/linear:rows");
+
+/** How many of `reads` reads of the stored file `id`'s URL are refused, the action awaiting a query
+ * of its own after each (docs/spec/fields/sealed.yaml, Served). */
+export const filePolled = local.action({
+  args: { id: v.id("_storage"), reads: v.number() },
+  handler: async (ctx, { id, reads }): Promise<number> => {
+    let refused = 0;
+    for (let read = 0; read < reads; read += 1) {
+      await ctx.storage.getUrl(id).catch(() => (refused += 1));
+      await ctx.runQuery(rows, { count: 0 });
+    }
+    return refused;
+  },
+});
+
 const attach = makeFunctionReference<
   "mutation",
   { run: string; n: number; file: GenericId<"_storage"> },

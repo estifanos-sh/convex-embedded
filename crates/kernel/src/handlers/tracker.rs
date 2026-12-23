@@ -111,8 +111,8 @@ impl ReadSet {
     }
 }
 
-/// docs/spec/queries/watches.yaml, Copied
-#[derive(Default)]
+/// docs/spec/queries/watches.yaml, Copied; docs/spec/fields/sealed.yaml, Served
+#[derive(Clone, Default)]
 pub(crate) struct Copied {
     rows: BTreeMap<(String, Arc<str>), BTreeSet<String>>,
 }
@@ -386,6 +386,8 @@ pub(crate) struct Tracker {
     pub(crate) returned: Option<rustc_hash::FxHashSet<Arc<str>>>,
     /// docs/spec/runtime/dispatch.yaml, Tracked; docs/spec/fields/sealed.yaml, Served
     pub(crate) opened: super::Opened,
+    /// docs/spec/fields/sealed.yaml, Served
+    pub(crate) asked: Copied,
     pub(crate) misses: BTreeSet<String>,
     /// docs/spec/mutations/online.yaml, Crossed
     pub(crate) unvouched: bool,

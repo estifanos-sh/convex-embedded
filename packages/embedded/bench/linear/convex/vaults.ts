@@ -1044,6 +1044,12 @@ export const file = replicated.mutation({
     await ctx.db.insert("sealedFiles", { vault, n, file }),
 });
 
+/** `file` in place of the one the file row `id` of `vault` seals, its other fields as they were. */
+export const rename = replicated.mutation({
+  args: { vault: v.id("vaults"), id: v.id("sealedFiles"), file: attachment },
+  handler: async (ctx, { id, file }) => await ctx.db.patch(id, { file }),
+});
+
 /** The URL of the stored file `id`, read as a query watches it. */
 export const link = replicated.query({
   args: { id: v.id("_storage") },
@@ -1115,15 +1121,35 @@ export const spread = replicated.mutation({
   },
 });
 
-/** `vault`'s first sealed files, their rows returned, so a member's device downloads each
- * (docs/spec/files/hosted.yaml, Rows). */
+/** `vault`'s first sealed files, `count` of them or ten, their rows returned, so a member's device
+ * downloads each (docs/spec/files/hosted.yaml, Rows). */
 export const attached = replicated.query({
-  args: { vault: v.id("vaults") },
-  handler: async (ctx, { vault }) =>
+  args: { vault: v.id("vaults"), count: v.optional(v.number()) },
+  handler: async (ctx, { vault, count }) =>
     await ctx.db
       .query("sealedFiles")
       .withIndex("by_vault", (q) => q.eq("vault", vault))
-      .take(10),
+      .take(count ?? 10),
+});
+
+/** How many of `vault`'s file rows name in `also` a file whose URL is refused, each row's read by
+ * this one run (docs/spec/fields/sealed.yaml, Served). */
+export const refused = replicated.query({
+  args: { vault: v.id("vaults") },
+  handler: async (ctx, { vault }) => {
+    const rows = await ctx.db
+      .query("sealedFiles")
+      .withIndex("by_vault", (q) => q.eq("vault", vault))
+      .collect();
+    let count = 0;
+    for (const { also } of rows)
+      try {
+        if (also !== undefined) await ctx.storage.getUrl(also);
+      } catch {
+        count += 1;
+      }
+    return count;
+  },
 });
 
 /** The URL of each of `vault`'s first sealed files, every one read by this one run as a list of

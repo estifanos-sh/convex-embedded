@@ -145,8 +145,13 @@ impl File<'_> {
         })
     }
 
-    pub fn holder(&self, file: &str) -> Result<Option<crate::RemoteMember>, StorageError> {
-        self.store.read(|txn| txn.file_holder(file))
+    /// docs/spec/fields/sealed.yaml, Served
+    pub fn holder(
+        &self,
+        file: &str,
+        past: Option<&crate::FileHolder>,
+    ) -> Result<Option<crate::FileHolder>, StorageError> {
+        self.store.read(|txn| txn.file_holder(file, past))
     }
 
     fn stored(

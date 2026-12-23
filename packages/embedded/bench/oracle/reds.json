@@ -10289,13 +10289,6 @@
   },
   {
     "side": "scale",
-    "harness": "core tampered file",
-    "gate": "core tampered file a file stated sealed whose stored bytes are no envelope is refused forged, never served as it is stored",
-    "owner": "sealed files (T-01a2a2f1-ae4a-7012-b8b9-b43f640e819a)",
-    "cause": "a file whose header does not decode reads as no envelope and opens as a plain file (crates/kernel/src/sealer/files.rs, header and opening), so whoever writes the deployment's storage, holding no key, shows a member's device bytes no member sealed as the vault's file (docs/spec/fields/sealed.yaml, Stated, Served; docs/spec/sync/keys.yaml, Sender)"
-  },
-  {
-    "side": "scale",
     "harness": "core undone run",
     "gate": "runs of a waiting call with a sealed argument, its run taken back by a power cut",
     "owner": "encrypted stage (T-01a2a306-1a69-707a-8959-2b712f89d79a)",
@@ -10446,5 +10439,12 @@
     "entropy": 82,
     "cause": "control of entropy 82's red: the same draft made once the reset's reads landed runs and lands (docs/spec/queries/watches.yaml, Holds)",
     "owner": "audit (T-01a29208-74ac-72f1-adfb-35f6109292d6)"
+  },
+  {
+    "side": "scale",
+    "harness": "core tampered file",
+    "gate": "core tampered file a device action that reads such a file's URL once for each of its rows, awaiting an effect after each, asks each row once",
+    "owner": "sealed files (T-01a2a2f1-ae4a-7012-b8b9-b43f640e819a)",
+    "cause": "a file's outcome is kept on the step that read it (crates/kernel/src/handlers/session.rs, Env), since what lands between an action's steps may change it (docs/spec/fields/sealed.yaml, Served), so an action refused one file's URL in n steps asks each of its n rows in every one, though nothing that decides it changed between them"
   }
 ]

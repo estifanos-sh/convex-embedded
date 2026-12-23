@@ -126,12 +126,18 @@ Served:
     `last` holds once the file has landed, and until then loads (files/reads.yaml, Uninstalled). The
     device opens it under the audience whose sender its header names: its own sender of that
     generation, or the audience a held row naming the file in a sealed field names, trying every
-    such audience: one that opens it decides, and the read waits only when none does and one could
-    still. It opens one
-    chunk at a time as the URL is read, so a URL costs the chunks it reads and `last`; a file with
-    a chunk that does not authenticate under the key that opened its `last`, or whose header names
-    no generation of its keyring, is refused `EMBEDDED_SEALED` `forged`, and one whose key the
-    device does not hold, or that no held record of its handle opens, is Unkeyed's. The deployment's
+    such audience once for each field it is named in, and once a step of the run
+    (storage/lifecycle.yaml, Stepped) however often the step reads its URL: nothing lands
+    within a step, which holds the store and the keys the outcome is read from, and an action reads
+    anew after each effect it awaits (runtime/kernel.yaml, Awaited). One that opens it decides, and
+    the read waits only when none does and one could still. It opens one chunk at a time as the URL
+    is read, so a URL costs the chunks it reads and `last`; a file
+    whose bytes are no envelope, that holds a chunk that does not authenticate under the key that opened
+    its `last`, or whose header names no generation of its keyring, is refused `EMBEDDED_SEALED`
+    `forged`, one no held row names in a sealed field `EMBEDDED_UNHELD`, online as offline, since
+    no read the device waits on would name it, until a row that names it so lands or a held row
+    naming it changes, which runs each watch that read the file again, and one whose key the device does not hold, or that
+    no held record of its handle opens, is Unkeyed's. The deployment's
     copy of a query names its URL of the envelope, which the device holds as the file's `url` from
     the answer that bound its upload (files/upload.yaml, Bind) or the download that installed it: a
     watch whose run read sealed files' URLs answers the copy, once landed, with each string that is
@@ -148,6 +154,8 @@ Served:
       files/reads.Uninstalled,
       files/upload.Bind,
       queries/watches.Unreturned,
+      runtime/kernel.Awaited,
+      storage/lifecycle.Stepped,
       principles.Deterministic,
     ]
 

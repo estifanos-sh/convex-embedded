@@ -873,7 +873,6 @@ impl Sealer {
     /// docs/spec/fields/sealed.yaml, Attached
     #[inline(never)]
     pub(crate) fn name(
-        &mut self,
         store: &storage::Step<'_>,
         sealed_args: &[&str],
         args: &Value,
@@ -907,10 +906,8 @@ impl Sealer {
             let Some(metadata) = store.file().read(&id).map_err(Failure::from)? else {
                 continue;
             };
-            if !metadata.sealed {
-                continue;
-            }
-            if let Ok(Some(_)) = self.opening(store, &metadata) {
+            // docs/spec/fields/sealed.yaml, Stated
+            if metadata.sealed {
                 return Err(refused(
                     "EMBEDDED_INVALID_ARGUMENT",
                     &format!(

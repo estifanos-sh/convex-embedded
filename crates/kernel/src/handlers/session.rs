@@ -1,6 +1,7 @@
 //! docs/spec/runtime/dispatch.yaml, Port
 
 use std::borrow::Cow;
+use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::sync::Arc;
 
@@ -30,6 +31,8 @@ pub(crate) struct Env<'a> {
     pub(crate) now: Time,
     /// docs/spec/fields/sealed.yaml, Served
     pub(crate) sealer: &'a mut crate::sealer::Sealer,
+    /// docs/spec/fields/sealed.yaml, Served
+    pub(crate) served: BTreeMap<String, Result<Value, Fault>>,
     /// docs/spec/sync/keys.yaml, Entropy
     pub(crate) sealing: &'a mut seal::Entropy,
     pub(crate) names: &'a mut value::Names,
@@ -1888,7 +1891,32 @@ impl<'a, 'e> Session<'a, 'e> {
         let Some(metadata) = self.file_metadata_of(storage_id)? else {
             return Ok(Value::Null);
         };
-        let opened = self.env.sealer.opening(self.env.store, &metadata);
+        if !metadata.sealed {
+            return self.opened_url(storage_id, &metadata);
+        }
+        if let Some(answered) = self.env.served.get(&metadata.storage_id) {
+            return answered.clone();
+        }
+        let answered = self.opened_url(storage_id, &metadata);
+        self.env
+            .served
+            .insert(metadata.storage_id, answered.clone());
+        answered
+    }
+
+    /// docs/spec/fields/sealed.yaml, Served
+    fn opened_url(
+        &mut self,
+        storage_id: &str,
+        metadata: &storage::FileMetadata,
+    ) -> Result<Value, Fault> {
+        let asked = &mut self.state.tracker.asked;
+        let opened = self
+            .env
+            .sealer
+            .opening(self.env.store, metadata, &mut |table, row| {
+                asked.row(table, row, std::iter::empty());
+            });
         let opening = match opened {
             Ok(opening) => opening,
             Err(Unread::Unloaded) => {
@@ -1902,7 +1930,7 @@ impl<'a, 'e> Session<'a, 'e> {
         };
         let sealed = opening.is_some();
         let url = match self.env.urls.directory() {
-            Some(directory) => exported(self.env.store, directory, &metadata, opening)?,
+            Some(directory) => exported(self.env.store, directory, metadata, opening)?,
             None => Value::String(format!(
                 "http://convex-embedded.local/__convex_embedded/file/{}",
                 metadata.storage_id

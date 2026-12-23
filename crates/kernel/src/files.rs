@@ -221,7 +221,7 @@ impl Core {
             &self.store,
             crate::broken::Asked::Somebody,
             &mut self.budgets.stored,
-            |step| Ok(sealer.opening(step, &metadata)),
+            |step| Ok(sealer.opening(step, &metadata, &mut |_, _| {})),
         ))
         .unwrap_or_else(|error| Err(Unread::Refused(error.unwrap_or(StorageError::Ended).into())));
         let opening = match opened {

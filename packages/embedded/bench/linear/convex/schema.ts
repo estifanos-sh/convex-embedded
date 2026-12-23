@@ -21,6 +21,8 @@ export const memo = e.sealed(e.text(), "vault");
 
 /** The `sealed` check's file (`bench/sealed.ts`): its id plain, its bytes sealed to its vault's members. */
 export const attachment = e.sealed(v.id("_storage"), "vault");
+/** A second file a file row may seal. */
+const also = e.sealed(v.id("_storage"), "vault");
 
 export default defineEmbeddedSchema({
   issues: localTable({
@@ -412,10 +414,13 @@ export default defineEmbeddedSchema({
     "vault",
     "n",
   ]),
-  sealedFiles: replicatedTable({ vault: v.id("vaults"), n: v.number(), file: attachment }).index(
-    "by_vault",
-    ["vault", "n"],
-  ),
+  sealedFiles: replicatedTable({
+    vault: v.id("vaults"),
+    n: v.number(),
+    file: attachment,
+    also: v.optional(also),
+    plain: v.optional(v.id("_storage")),
+  }).index("by_vault", ["vault", "n"]),
   memos: replicatedTable({
     vault: v.id("vaults"),
     n: v.number(),

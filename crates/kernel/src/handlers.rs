@@ -218,6 +218,8 @@ pub(crate) struct Reads {
     pub(crate) returned: Option<rustc_hash::FxHashSet<std::sync::Arc<str>>>,
     /// docs/spec/fields/sealed.yaml, Served
     pub(crate) opened: Opened,
+    /// docs/spec/fields/sealed.yaml, Served
+    pub(crate) asked: tracker::Copied,
     pub(crate) foreign: bool,
     pub(crate) misses: Vec<String>,
 }
@@ -263,6 +265,7 @@ impl Reads {
             unreturned: false,
             returned: None,
             opened: Opened::Unopened,
+            asked: tracker::Copied::default(),
             foreign: false,
             misses: Vec::new(),
         }
@@ -890,6 +893,7 @@ fn reads_of(state: &mut State, unreached: bool) -> Reads {
     let returned = tracker.returned.take();
     let (waiting, foreign, unreturned) = (tracker.waiting, tracker.foreign, tracker.unreturned);
     let opened = tracker.opened.clone();
+    let asked = std::mem::take(&mut tracker.asked);
     let (set, pages, misses) = tracker.wire();
     Reads {
         set,
@@ -899,6 +903,7 @@ fn reads_of(state: &mut State, unreached: bool) -> Reads {
         unreturned,
         returned,
         opened,
+        asked,
         foreign,
         misses,
     }
@@ -1256,7 +1261,7 @@ impl Handlers {
                 .iter()
                 .map(|arg| arg.name.as_str())
                 .collect();
-            naming = cx.sealer.name(store, &sealed, &args).map_err(refused)?;
+            naming = crate::sealer::Sealer::name(store, &sealed, &args).map_err(refused)?;
         }
         if let Some(validator) = &declared.args {
             Self::validated(store, validator, &args)?;
@@ -1509,6 +1514,7 @@ impl Handlers {
             entropy,
             now: cx.now,
             sealer: cx.sealer,
+            served: BTreeMap::new(),
             sealing: cx.sealing,
             names,
         };

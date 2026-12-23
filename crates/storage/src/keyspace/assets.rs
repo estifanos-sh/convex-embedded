@@ -9,8 +9,8 @@ use super::table::Table;
 use crate::error::StorageError;
 use crate::types::Walk;
 use crate::types::{
-    FileMetadata, HostedFile, Lease, PendingDownload, PendingUpload, RemoteMember, UploadPlace,
-    UploadReceipt,
+    FileHolder, FileMetadata, HostedFile, Lease, PendingDownload, PendingUpload, RemoteMember,
+    UploadPlace, UploadReceipt,
 };
 
 fn file_encode(file: &FileMetadata) -> Vec<u8> {
@@ -567,23 +567,41 @@ impl Keys<'_> {
         ])
     }
 
-    pub(crate) fn file_holder_first(
+    pub(crate) fn file_holder_after(
         &mut self,
         identity: &str,
         file: &str,
-    ) -> Result<Option<RemoteMember>, StorageError> {
+        past: Option<&FileHolder>,
+    ) -> Result<Option<FileHolder>, StorageError> {
         let prefix = self.keyed(Table::FileHoldersByFile, identity, &[file])?;
-        let mut first = None;
-        self.range(prefix, None, lsm::Order::Asc, 1, &mut |mut fields, _| {
-            fields.text()?;
-            let table = fields.text()?;
-            first = Some(RemoteMember {
-                table,
-                server_document_id: fields.text()?,
-            });
-            Ok(false)
-        })?;
-        Ok(first)
+        let past = match past {
+            Some(FileHolder {
+                subscription,
+                member,
+            }) => {
+                let [_, key] = self.file_holder_keys(identity, subscription, member, file)?;
+                Some(key)
+            }
+            None => None,
+        };
+        let mut next = None;
+        self.range(
+            prefix,
+            past.as_deref(),
+            lsm::Order::Asc,
+            1,
+            &mut |mut fields, _| {
+                next = Some(FileHolder {
+                    subscription: fields.text()?,
+                    member: RemoteMember {
+                        table: fields.text()?,
+                        server_document_id: fields.text()?,
+                    },
+                });
+                Ok(false)
+            },
+        )?;
+        Ok(next)
     }
 
     pub(crate) fn file_held(&mut self, identity: &str, file: &str) -> Result<bool, StorageError> {

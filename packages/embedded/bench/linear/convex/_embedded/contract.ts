@@ -714,9 +714,11 @@ const entries = {
       audiences: { vault: "vaults" },
     },
     referenced: { kind: "mutation", placement: "replicated", visibility: "public" },
+    refused: { kind: "query", placement: "replicated", visibility: "public" },
     rehome: { kind: "mutation", placement: "replicated", visibility: "public" },
     relabel: { kind: "mutation", placement: "replicated", visibility: "public" },
     remove: { kind: "mutation", placement: "replicated", visibility: "public" },
+    rename: { kind: "mutation", placement: "replicated", visibility: "public" },
     repad: { kind: "mutation", placement: "replicated", visibility: "public" },
     repay: {
       kind: "mutation",
@@ -799,9 +801,9 @@ const entries = {
 
 export const embeddedManifest = /* @__PURE__ */ stampManifest(entries, analysis, contexts);
 
-export const moduleGraphHash = "c922aba685b23d5cc90681d916193e5dbee3be85c28eb75af08d3d3eb371c929";
+export const moduleGraphHash = "8fc33608c3a9549ff56840fbb0abd33c8ea54b5d3cd820a26995d4088048dd9f";
 
-export const schemaHash = "88107caabc40101f5db621b462acb319f03a24e98b7e1008817308d9f60d238a";
+export const schemaHash = "41de72343d2afd6700da9cccdf2637c445c410d50d7f9a94bbdfc026c7850d04";
 
 // Device-only modules by their specifiers from this module, never as `import()`: a bundler
 // follows a literal `import()` even where nothing calls it, and this module is in the

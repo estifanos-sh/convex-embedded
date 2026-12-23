@@ -1,5 +1,7 @@
 //! docs/spec/fields/sealed.yaml, File, Attached, Served
 
+use std::collections::BTreeSet;
+
 use binding::Failure;
 use seal::{Bound, Entropy, HANDLE, Key, Stream};
 use storage::{CHUNK_ROOM, FileMetadata, StorageError};
@@ -11,8 +13,8 @@ use super::{Sealer, Unsealed, refused, sealed, unheld, unsealed_of};
 /// docs/spec/sync/sealer.yaml, Streamed
 const HEADER: usize = 10 + HANDLE + seal::NONCE;
 
-/// docs/spec/fields/sealed.yaml, Served
-type Audiences = Vec<((String, String), Vec<(String, String)>)>;
+/// docs/spec/fields/sealed.yaml, Served, Bound
+type Audience = ((String, String), Vec<(String, String)>);
 
 /// docs/spec/fields/sealed.yaml, Served, Unkeyed
 pub(crate) enum Unread {
@@ -158,19 +160,53 @@ fn forged_chunk() -> StorageError {
 /// docs/spec/fields/sealed.yaml, Served
 type Enveloped = (Envelope, Vec<u8>, (u32, [u8; HANDLE]));
 
+/// docs/spec/fields/sealed.yaml, Served, Unkeyed
+enum Tried {
+    Unnamed,
+    Forged,
+    Unsuited(String),
+    Unheld(String),
+    Unloaded,
+    Opened(Box<Plain>),
+}
+
+impl Tried {
+    const fn rank(&self) -> u8 {
+        match self {
+            Self::Unnamed => 0,
+            Self::Forged => 1,
+            Self::Unsuited(_) => 2,
+            Self::Unheld(_) => 3,
+            Self::Unloaded => 4,
+            Self::Opened(_) => 5,
+        }
+    }
+
+    fn meet(&mut self, next: Self) {
+        if next.rank() > self.rank() {
+            *self = next;
+        }
+    }
+}
+
 /// docs/spec/sync/sealer.yaml, Streamed; docs/spec/fields/sealed.yaml, Suited
-fn header(bytes: &[u8], metadata: &FileMetadata) -> Result<Option<(u32, [u8; HANDLE])>, Unread> {
-    match seal::sealed_under(bytes) {
-        Ok(under) => Ok(Some(under)),
-        Err(seal::SealError::Unsuited(suite)) => Err(Unread::Refused(sealed(
+fn header(bytes: &[u8], metadata: &FileMetadata) -> Result<(u32, [u8; HANDLE]), Unread> {
+    seal::sealed_under(bytes).map_err(|error| match error {
+        seal::SealError::Unsuited(suite) => Unread::Refused(sealed(
             "unsuited",
             &format!(
                 "file {} is sealed under suite {suite}, which this version does not read",
                 metadata.storage_id
             ),
-        ))),
-        Err(_) => Ok(None),
-    }
+        )),
+        _ => Unread::Refused(sealed(
+            "forged",
+            &format!(
+                "file {} is stated sealed and is no envelope",
+                metadata.storage_id
+            ),
+        )),
+    })
 }
 
 /// docs/spec/fields/sealed.yaml, Attached
@@ -238,19 +274,18 @@ impl Sealer {
             if unnamed {
                 return Ok(Attach::Name(local));
             }
-            return match self.opening(store, &metadata) {
-                Ok(None) => Ok(Attach::Held),
-                Err(Unread::Refused(failure)) => Err(failure.into()),
-                Ok(Some(_)) => Err(refused(
+            // docs/spec/fields/sealed.yaml, Stated
+            if metadata.sealed {
+                return Err(refused(
                     "EMBEDDED_INVALID_ARGUMENT",
                     &format!(
                         "file {id} is sealed, so it cannot be named in keyless audience {}",
                         audience.0
                     ),
                 )
-                .into()),
-                Err(Unread::Unloaded) => Err(self.file_unanswered(id)),
-            };
+                .into());
+            }
+            return Ok(Attach::Held);
         }
         if unnamed {
             return self
@@ -404,30 +439,51 @@ impl Sealer {
         store.stage().append(stage, &out)
     }
 
-    /// docs/spec/fields/sealed.yaml, Served
+    /// docs/spec/fields/sealed.yaml, Stated, Served
     pub(crate) fn opening(
         &mut self,
         store: &storage::Step<'_>,
         metadata: &FileMetadata,
+        asked: &mut dyn FnMut(&str, &str),
     ) -> Result<Option<Plain>, Unread> {
-        if !metadata.sealed || !self.filing() {
+        if !metadata.sealed {
             return Ok(None);
         }
-        let Some((mut envelope, prefix, (at, handle))) = self.envelope(store, metadata)? else {
-            return Ok(None);
-        };
-        let audiences = self.audiences(store, metadata, (at, handle))?;
-        if audiences.is_empty() {
-            return Ok(None);
+        let (mut envelope, prefix, found) = self.envelope(store, metadata)?;
+        self.unlocked()?;
+        let mut tried = Tried::Unnamed;
+        let own = self.own_audience(found);
+        if own.is_empty() {
+            let hosted_id = Self::hosted_file(store, metadata)?;
+            let mut past = None;
+            let mut met = BTreeSet::new();
+            while let Some(file) = &hosted_id
+                && let Some(holder) = store
+                    .file()
+                    .holder(file, past.as_ref())
+                    .map_err(|error| Unread::Refused(error.into()))?
+            {
+                #[cfg(feature = "counters")]
+                crate::OPENINGS
+                    .asked
+                    .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                let mut named = self.audiences(store, (metadata, file), &holder.member, asked)?;
+                named.retain(|audience| met.insert(audience.clone()));
+                self.under(store, &mut envelope, &prefix, found, &named, &mut tried)?;
+                if matches!(tried, Tried::Opened(_)) {
+                    break;
+                }
+                past = Some(holder);
+            }
+        } else {
+            self.under(store, &mut envelope, &prefix, found, &own, &mut tried)?;
         }
-        let found = (at, handle);
-        match self.under(store, &mut envelope, &prefix, found, &audiences)? {
-            Some(opening) => Ok(Some(opening)),
-            None => Err(Unread::Refused(sealed(
+        self.tried(tried, metadata)?.map(Some).ok_or_else(|| {
+            Unread::Refused(sealed(
                 "forged",
                 &format!("file {} does not authenticate", metadata.storage_id),
-            ))),
-        }
+            ))
+        })
     }
 
     /// docs/spec/fields/sealed.yaml, Served
@@ -440,14 +496,14 @@ impl Sealer {
         if !metadata.sealed {
             return Ok(None);
         }
-        let Some((mut envelope, prefix, (at, handle))) = self.envelope(store, metadata)? else {
-            return Ok(None);
-        };
+        let (mut envelope, prefix, found) = self.envelope(store, metadata)?;
         let audiences = vec![(
             (audience.0.to_owned(), audience.1.to_owned()),
             vec![(place.0.to_owned(), place.1.to_owned())],
         )];
-        self.under(store, &mut envelope, &prefix, (at, handle), &audiences)
+        let mut tried = Tried::Unnamed;
+        self.under(store, &mut envelope, &prefix, found, &audiences, &mut tried)?;
+        self.tried(tried, metadata)
     }
 
     /// docs/spec/sync/sealer.yaml, Streamed
@@ -459,13 +515,13 @@ impl Sealer {
         &self,
         store: &storage::Step<'_>,
         metadata: &FileMetadata,
-    ) -> Result<Option<Enveloped>, Unread> {
+    ) -> Result<Enveloped, Unread> {
         let Some(body) = store
             .file()
             .body(&metadata.sha256)
             .map_err(|error| Unread::Refused(Failure::from(error)))?
         else {
-            return Ok(None);
+            return Err(Unread::Unloaded);
         };
         let mut envelope = Envelope {
             content: body.content,
@@ -479,51 +535,68 @@ impl Sealer {
             .read(store, 0, length, &mut prefix)
             .map_err(|error| Unread::Refused(Failure::from(error)))?
         {
-            return Ok(None);
+            return Err(Unread::Unloaded);
         }
-        Ok(header(&prefix, metadata)?.map(|found| (envelope, prefix, found)))
+        let found = header(&prefix, metadata)?;
+        Ok((envelope, prefix, found))
     }
 
     /// docs/spec/fields/sealed.yaml, Served
-    fn audiences(
-        &mut self,
+    fn own_audience(&mut self, (at, handle): (u32, [u8; HANDLE])) -> Vec<Audience> {
+        let Some(audience) = self.held.keys_mut().and_then(|keys| keys.own(at, handle)) else {
+            return Vec::new();
+        };
+        let places: Vec<(String, String)> = self
+            .fields
+            .iter()
+            .flat_map(|(table, fields)| {
+                fields
+                    .iter()
+                    .filter(|field| field.file && field.table == audience.0)
+                    .map(move |field| (table.clone(), field.name.clone()))
+            })
+            .collect();
+        if places.is_empty() {
+            return Vec::new();
+        }
+        vec![(audience, places)]
+    }
+
+    /// docs/spec/fields/sealed.yaml, Served
+    fn hosted_file(
         store: &storage::Step<'_>,
         metadata: &FileMetadata,
-        (at, handle): (u32, [u8; HANDLE]),
-    ) -> Result<Audiences, Unread> {
-        let own = self.held.keys_mut().and_then(|keys| keys.own(at, handle));
-        if let Some(audience) = own {
-            let places = self
-                .fields
-                .iter()
-                .flat_map(|(table, fields)| {
-                    fields
-                        .iter()
-                        .filter(|field| field.file && field.table == audience.0)
-                        .map(move |field| (table.clone(), field.name.clone()))
-                })
-                .collect();
-            return Ok(vec![(audience, places)]);
-        }
-        let failed = |error: StorageError| Unread::Refused(error.into());
-        let hosted_id = match RowId::decode(&metadata.storage_id) {
+    ) -> Result<Option<String>, Unread> {
+        Ok(match RowId::decode(&metadata.storage_id) {
             Some(RowId::Hosted { .. }) => Some(metadata.storage_id.clone()),
             Some(row) => store
                 .id()
                 .mapping("_storage", row)
-                .map_err(failed)?
+                .map_err(|error| Unread::Refused(error.into()))?
                 .and_then(|mapping| mapping.mapping.hosted().map(str::to_owned)),
             None => None,
-        };
-        let Some(hosted_id) = hosted_id else {
+        })
+    }
+
+    /// docs/spec/fields/sealed.yaml, Served
+    fn audiences(
+        &self,
+        store: &storage::Step<'_>,
+        (metadata, hosted_id): (&FileMetadata, &str),
+        holder: &storage::RemoteMember,
+        asked: &mut dyn FnMut(&str, &str),
+    ) -> Result<Vec<Audience>, Unread> {
+        let failed = |error: StorageError| Unread::Refused(error.into());
+        let fields: Vec<_> = self
+            .fields
+            .get(&holder.table)
+            .into_iter()
+            .flatten()
+            .filter(|field| field.file)
+            .collect();
+        if fields.is_empty() {
             return Ok(Vec::new());
-        };
-        let Some(holder) = store.file().holder(&hosted_id).map_err(failed)? else {
-            return Ok(Vec::new());
-        };
-        let Some(fields) = self.fields.get(&holder.table) else {
-            return Ok(Vec::new());
-        };
+        }
         let row = RowId::decode(&holder.server_document_id)
             .map(|row| store.id().resolve(&holder.table, row))
             .transpose()
@@ -532,6 +605,7 @@ impl Sealer {
                 || holder.server_document_id.clone(),
                 storage::Locus::into_id,
             );
+        asked(&holder.table, &row);
         let Some(Value::Object(doc)) = store.doc().image(&holder.table, &row).map_err(failed)?
         else {
             return Ok(Vec::new());
@@ -542,7 +616,7 @@ impl Sealer {
                 .is_some_and(|named| named == hosted_id || named == metadata.storage_id)
         };
         let mut audiences = Vec::new();
-        for field in fields.iter().filter(|field| field.file) {
+        for field in fields {
             if !names(doc.get(&field.name)) {
                 continue;
             }
@@ -562,6 +636,20 @@ impl Sealer {
         Ok(audiences)
     }
 
+    /// docs/spec/fields/sealed.yaml, Unkeyed
+    fn unlocked(&mut self) -> Result<&mut super::keys::Keys, Unread> {
+        let keying = self.stance.keying;
+        self.held.keys_mut().ok_or_else(|| {
+            if keying {
+                Unread::Unloaded
+            } else {
+                Unread::Refused(unheld(
+                    "this device holds no key of the signed-in user's account",
+                ))
+            }
+        })
+    }
+
     /// docs/spec/fields/sealed.yaml, Served
     fn under(
         &mut self,
@@ -569,25 +657,19 @@ impl Sealer {
         envelope: &mut Envelope,
         prefix: &[u8],
         (at, handle): (u32, [u8; HANDLE]),
-        audiences: &Audiences,
-    ) -> Result<Option<Plain>, Unread> {
+        audiences: &[Audience],
+        tried: &mut Tried,
+    ) -> Result<(), Unread> {
         let online = self.stance.online();
-        let Some(keys) = self.held.keys_mut() else {
-            return Err(if self.stance.keying {
-                Unread::Unloaded
-            } else {
-                Unread::Refused(unheld(
-                    "this device holds no key of the signed-in user's account",
-                ))
-            });
-        };
+        let keys = self.unlocked()?;
         let mut last = Vec::new();
         let mut opened = None;
         let mut failed = None;
-        let mut loading = false;
-        let mut waiting = None;
-        let mut unsuited = None;
         for ((table, row), places) in audiences {
+            #[cfg(feature = "counters")]
+            crate::OPENINGS
+                .tried
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             let mut opens = |root: &Digest, key: &Key| {
                 for (table, field) in places {
                     let Ok(bound) = Bound::new(root, table, field) else {
@@ -640,35 +722,42 @@ impl Sealer {
             if let Some(error) = failed.take() {
                 return Err(Unread::Refused(Failure::from(error)));
             }
-            match found {
-                Ok(()) => return Ok(opened),
-                Err(Unopened::Unloaded) => loading = true,
-                Err(Unopened::Unheld(what)) => {
-                    waiting.get_or_insert_with(|| {
-                        format!("this device holds no {what} of audience {table}.{row}")
-                    });
-                }
-                Err(Unopened::Unsuited(suite)) => {
-                    unsuited.get_or_insert_with(|| {
-                        format!(
-                            "a file of audience {table}.{row} is sealed under suite {suite}, which this version does not read"
-                        )
-                    });
-                }
-                Err(Unopened::Forged) => {}
+            tried.meet(match found {
+                Ok(()) => opened
+                    .take()
+                    .map_or(Tried::Forged, |opened| Tried::Opened(Box::new(opened))),
+                Err(Unopened::Unloaded) => Tried::Unloaded,
+                Err(Unopened::Unheld(what)) => Tried::Unheld(format!(
+                    "this device holds no {what} of audience {table}.{row}"
+                )),
+                Err(Unopened::Unsuited(suite)) => Tried::Unsuited(format!(
+                    "a file of audience {table}.{row} is sealed under suite {suite}, which this version does not read"
+                )),
+                Err(Unopened::Forged) => Tried::Forged,
+            });
+            if matches!(tried, Tried::Opened(_)) {
+                break;
             }
         }
-        if loading {
-            self.file_waited = true;
-            return Err(Unread::Unloaded);
+        Ok(())
+    }
+
+    /// docs/spec/fields/sealed.yaml, Served, Unkeyed
+    fn tried(&mut self, tried: Tried, metadata: &FileMetadata) -> Result<Option<Plain>, Unread> {
+        match tried {
+            Tried::Unnamed => Err(Unread::Refused(unheld(&format!(
+                "this device holds no row that names file {} in a sealed field",
+                metadata.storage_id
+            )))),
+            Tried::Forged => Ok(None),
+            Tried::Unsuited(what) => Err(Unread::Refused(sealed("unsuited", &what))),
+            Tried::Unheld(what) => Err(Unread::Refused(unheld(&what))),
+            Tried::Unloaded => {
+                self.file_waited = true;
+                Err(Unread::Unloaded)
+            }
+            Tried::Opened(opened) => Ok(Some(*opened)),
         }
-        if let Some(what) = waiting {
-            return Err(Unread::Refused(unheld(&what)));
-        }
-        if let Some(what) = unsuited {
-            return Err(Unread::Refused(sealed("unsuited", &what)));
-        }
-        Ok(None)
     }
 }
 

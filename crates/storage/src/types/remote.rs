@@ -494,6 +494,13 @@ impl Membership {
 }
 
 /// docs/spec/fields/feeds.yaml, Durable
+/// docs/spec/files/hosted.yaml, Leaves
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FileHolder {
+    pub subscription: String,
+    pub member: RemoteMember,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct PageRow {
     pub member: RemoteMember,

@@ -29,6 +29,7 @@ const $reads = new Transports($app, "vaults").reads([
   "opened",
   "paid",
   "placed",
+  "refused",
   "secret",
 ]);
 
@@ -54,5 +55,6 @@ export const {
   opened,
   paid,
   placed,
+  refused,
   secret,
 } = $reads;

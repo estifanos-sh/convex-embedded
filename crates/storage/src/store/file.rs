@@ -1,6 +1,6 @@
 use super::{
-    FileMetadata, FxHashSet, HostedFile, IdMap, IdMappingContent, Lease, PageRow, PendingDownload,
-    PendingUpload, RemoteFile, RemoteFileState, RemoteMember, StorageError, Txn,
+    FileHolder, FileMetadata, FxHashSet, HostedFile, IdMap, IdMappingContent, Lease, PageRow,
+    PendingDownload, PendingUpload, RemoteFile, RemoteFileState, RemoteMember, StorageError, Txn,
 };
 
 /// docs/spec/fields/sealed.yaml, File
@@ -119,10 +119,14 @@ impl Txn<'_> {
         Ok(sealed)
     }
 
-    pub(super) fn file_holder(&self, file: &str) -> Result<Option<RemoteMember>, StorageError> {
+    pub(super) fn file_holder(
+        &self,
+        file: &str,
+        past: Option<&FileHolder>,
+    ) -> Result<Option<FileHolder>, StorageError> {
         let identity = self.identity_key.read();
         self.driver
-            .keys(&mut |keys| keys.file_holder_first(&identity, file))
+            .keys(&mut |keys| keys.file_holder_after(&identity, file, past))
     }
 
     pub(super) fn file_meta_write(&self, metadata: &FileMetadata) -> Result<(), StorageError> {
@@ -142,7 +146,7 @@ impl Txn<'_> {
         now: i64,
     ) -> Result<(Vec<String>, bool), StorageError> {
         let storage = ["_storage".to_owned()];
-        let mut left = self.file_holdings_write(subscription, holdings, exited)?;
+        let (mut moved, entered) = self.file_holdings_write(subscription, holdings, exited)?;
         let mut waiting = false;
         for remote in files {
             let local = match self.id_hosted("_storage", &remote.storage_id)? {
@@ -162,13 +166,18 @@ impl Txn<'_> {
                 RemoteFileState::Gone => {
                     self.file_gone(&local, &remote.storage_id, held.is_some(), now)?;
                     if held.is_some() {
-                        left.push(local);
+                        moved.push(local);
                     }
                 }
                 RemoteFileState::Hosted(file)
                     if held.as_ref().is_some_and(|held| held.sha256 == file.sha256) =>
                 {
                     // docs/spec/fields/sealed.yaml, Served
+                    if held.as_ref().is_some_and(|held| held.sealed)
+                        && entered.contains(remote.storage_id.as_str())
+                    {
+                        moved.push(local.clone());
+                    }
                     let named = held
                         .filter(|held| held.url.as_deref() != Some(file.url.as_str()))
                         .map(|held| FileMetadata {
@@ -197,7 +206,7 @@ impl Txn<'_> {
                 }
             }
         }
-        Ok((left, waiting))
+        Ok((moved, waiting))
     }
 
     pub(super) fn remote_files_drop(
@@ -220,13 +229,14 @@ impl Txn<'_> {
         self.files_let_go(&lost)
     }
 
-    fn file_holdings_write(
+    fn file_holdings_write<'h>(
         &self,
         subscription: &str,
-        holdings: &[PageRow],
+        holdings: &'h [PageRow],
         exited: &[RemoteMember],
-    ) -> Result<Vec<String>, StorageError> {
+    ) -> Result<(Vec<String>, FxHashSet<&'h str>), StorageError> {
         let identity = self.identity_key.read();
+        let mut entered = FxHashSet::default();
         let mut lost = FxHashSet::default();
         self.driver.keys(&mut |keys| {
             for holding in holdings {
@@ -241,6 +251,7 @@ impl Txn<'_> {
                 for file in &holding.files {
                     if !before.contains(file.as_str()) {
                         keys.file_holder_write(&identity, subscription, &holding.member, file)?;
+                        entered.insert(file.as_str());
                     }
                 }
                 for file in &previous {
@@ -259,7 +270,8 @@ impl Txn<'_> {
             Ok(())
         })?;
         drop(identity);
-        self.files_let_go(&lost.iter().map(String::as_str).collect())
+        let left = self.files_let_go(&lost.iter().map(String::as_str).collect())?;
+        Ok((left, entered))
     }
 
     /// docs/spec/files/hosted.yaml, Leaves
