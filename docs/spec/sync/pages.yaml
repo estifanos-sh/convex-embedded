@@ -370,16 +370,34 @@ Unreturned:
 Known:
   rule: >-
     Every subscription of a page names the fingerprints its page holds as it subscribes (`known`,
-    one sorted run of their 8 bytes), absent where it holds none, so a page reopened from its
-    store names what it held and one opened holding none names nothing; no page subscribes again
-    to name more. The device prints exactly the copy it was handed, and the server prints a row in
-    the form the read's scope sends it, units included or not. A row the run returns whose
-    fingerprint the read names, and which carries no capability (fields/disclosure.yaml,
-    Capability), goes as its member alone, its body, manifests, units and files the ones its page
-    holds, and the device stages nothing of it (Unchanged); a row a scoped read sends units the
-    page's copy lacked goes whole. A watch's answer naming a member alone its page does not hold
-    is read again, and any other read's answer naming one is a protocol failure.
+    one sorted run of their 8 bytes), absent where it holds none, so a page reopened from its store
+    names what it held, a half of a held page's split (queries/pagination.yaml, Split) names what
+    that page holds (Lent), and any other page opened names nothing; no page subscribes again to
+    name more. The device prints exactly the copy it was handed, and the server prints a row in the
+    form the read's scope sends it, units included or not. A row the run returns whose fingerprint
+    the read names, and which carries no capability (fields/disclosure.yaml, Capability), goes as
+    its member alone, its body, manifests, units and files the ones its page holds, and the device
+    stages nothing of it (Unchanged); a row a scoped read sends units the page's copy lacked goes
+    whole, and so does a row whose fingerprint the deployment's copy no longer matches. A watch's
+    answer naming a member alone its page does not hold is read again, as is a half's naming one it
+    borrowed and lost (Lent), and any other read's answer naming one is a protocol failure.
   from: [Fingerprint, Lean, Unchanged, principles.Cost, principles.Events]
+
+Lent:
+  rule: >-
+    A page opened with an end borrows the fingerprints of one held page of its query (its function
+    and its arguments but the page's own): of the pages whose fingerprints list the row its end
+    names, the one holding fewest, ties by its key, which no other page's open reuses; none where
+    the end names no row or no page lists it. It names all of that page's unmarked fingerprints,
+    since the device holds a page's fingerprints by their bytes, never in the order a cursor cuts,
+    and holds them unwritten: its first write enters every member it lists, as any first write does,
+    never against the borrowed ones. That write proves the loan as it commits: each member the
+    answer sent alone must be listed unmarked by the lender's membership with the fingerprint the
+    half named, else the write takes nothing (Untaken) and the half drops the whole loan and is read
+    once again naming nothing, its earlier subscription let go, so each half costs at most one read
+    again whatever the lender loses. An answer naming alone a member the half did not borrow, or a
+    borrowed fingerprint under another table or id, is a protocol failure.
+  from: [Known, Rewritten, Untaken, queries/pagination.Split, principles.Cost]
 
 Unchanged:
   rule: >-
