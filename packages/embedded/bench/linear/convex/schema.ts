@@ -414,10 +414,13 @@ export default defineEmbeddedSchema({
     "by_vault",
     ["vault", "n"],
   ),
-  memos: replicatedTable({ vault: v.id("vaults"), n: v.number(), memo }).index("by_vault", [
-    "vault",
-    "n",
-  ]),
+  memos: replicatedTable({
+    vault: v.id("vaults"),
+    n: v.number(),
+    memo,
+    pad: v.optional(v.string()),
+    also: v.optional(v.array(v.id("vaults"))),
+  }).index("by_vault", ["vault", "n"]),
   /** The `sealed` check's control: the same pay, plain. */
   ledgers: replicatedTable({
     vault: v.id("vaults"),

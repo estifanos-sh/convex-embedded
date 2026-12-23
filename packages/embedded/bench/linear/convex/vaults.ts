@@ -71,6 +71,27 @@ export const moveNested = replicated.mutation({
   },
 });
 
+/**
+ * Moves `memo` into `vault` beside a `pad` of `length` characters and the vaults `also` names:
+ * `"patched"`, or the error that refused the patch, which it catches.
+ */
+export const memoPadded = replicated.mutation({
+  args: {
+    memo: v.id("memos"),
+    vault: v.id("vaults"),
+    length: v.number(),
+    also: v.optional(v.array(v.id("vaults"))),
+  },
+  handler: async (ctx, { memo, vault, length, also }) => {
+    try {
+      await ctx.db.patch(memo, { vault, pad: "p".repeat(length), also });
+      return "patched";
+    } catch (error) {
+      return String(error);
+    }
+  },
+});
+
 /** `vault`'s memos, which only its member may list. */
 export const memos = replicated.query({
   args: { vault: v.id("vaults") },
