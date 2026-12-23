@@ -417,6 +417,16 @@ impl Field {
             .any(|record| !record.stage.landed() && self.owners().of(record.counter).is_none())
     }
 
+    /// docs/spec/fields/log.yaml, Unshown
+    #[must_use]
+    pub fn unsent(&self) -> Vec<i64> {
+        self.recorded()
+            .filter(|record| record.stage == Stage::Local)
+            .map(|record| record.counter)
+            .filter(|counter| self.owners().of(*counter).is_none())
+            .collect()
+    }
+
     /// docs/spec/sync/reclaim.yaml, Owners
     pub fn write_as(&mut self, writer: Writer) -> Result<(), StorageError> {
         match self {

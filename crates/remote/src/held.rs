@@ -1413,7 +1413,7 @@ impl Held {
                     && counter <= *folded),
             });
         let keyed = match holding.answered {
-            _ if holding.refused || decided => true,
+            _ if decided => true,
             Some(_) if !held.seeded() => true,
             Some((None, page)) if Self::agrees(holding) || holding.chunked > holding.paged => {
                 if held.origin() == Some(page.digest) {
@@ -1472,6 +1472,28 @@ impl Held {
         let settled = edits.release(fields, self, names)?;
         let left = edits.told(self, fields)?;
         Ok((settled, Delta::called(edits, left, Called::Unanswered)))
+    }
+
+    /// docs/spec/fields/log.yaml, Unshown
+    pub fn unshown(&mut self, fields: &mut Fields, names: &[String]) -> Out<Vec<Settled>> {
+        let mut settled = Vec::new();
+        for name in names {
+            let counters = fields
+                .get(name)
+                .map_or_else(Vec::new, storage::held::Field::unsent);
+            if counters.is_empty() {
+                continue;
+            }
+            mark(&mut self.dirty, name);
+            for counter in &counters {
+                settled.extend(refusal(fields, name, *counter, Code::Rejected)?);
+                if let Some(holding) = self.fields.get_mut(name) {
+                    holding.pending.remove(&Dot::own(*counter));
+                }
+            }
+            field(fields, name)?.refuse(&counters)?;
+        }
+        Ok(settled)
     }
 
     /// docs/spec/sync/reset.md, Denied

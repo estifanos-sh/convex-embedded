@@ -336,9 +336,23 @@ Follow:
     once a push (principles.Cost); a row following a field the device holds no version of asks, for
     that field's records, and every later push of the row's behind them, wait on the landing its
     answer brings (fields/log.yaml, Unlanded); ungranted while a field of the row holds no capability, asked
-    under no query and waiting on its row until a page carrying the row hands one or the device
-    goes offline; unheld once offline refused it (fields/feeds.yaml, Reasked), until a page
-    carrying the row hands a capability. The row leaves (`Left`) once no held page discloses it
+    under no query and waiting on its row until a page carrying the row hands one
+    (fields/feeds.yaml, Reasked). Where a record of this device waits on a refused, renewed or
+    ungranted row's field (sync/remote.yaml, Keyless), the state holds that wait, which begins once
+    the device knows the capability lost: ungranted, at its return online; refused or renewed, at
+    that answer. The
+    device numbers each answer it is owed when it comes to be owed, sent for or not: a page's next
+    landing, and the first landing of a query it holds no page of. A landing ends the number, a page
+    still owing one taking a new one; an answer that needs no landing, the page leaving and the
+    query closing each end it too, so a query opened again is owed anew. The wait records the newest
+    number when it begins and passes once none at or below it stands, so nothing opened later
+    lengthens it, and it costs one look at the oldest number however many pages the device holds
+    (principles.Cost). Then each held page that discloses the row, one asleep woken for it
+    (sync/pages.yaml, Closed), is asked again once naming the row, and the wait passes once each of
+    those has answered or left. A page so asked keeps its number until the ask that names the row
+    is answered, the one exception to a landing ending it, for an ask sent before may land first. A capability any page hands meanwhile, one opened since
+    the wait began included, asks again and ends the wait; with none handed the wait is spent (`Spent`), the record is refused
+    (fields/log.yaml, Unshown) and the row's follow stands where it stood. The row leaves (`Left`) once no held page discloses it
     (fields/feeds.yaml, Durable) and no write of this device waits on one of its fields, read when
     a landed page carries or removes the row, a page closes, or the write settles, so the follows a
     device holds track the rows its held queries return, never the rows it wrote; a page
@@ -368,10 +382,11 @@ Follow:
       Unasked: {}
       Asked: { holds: { query: id, versions: opaque }, ends: [Answered, Refusal, Renewal] }
       Current: { holds: { query: id, versions: opaque }, ends: [Answered, Refusal, Renewal] }
-      Refused: { holds: { query: id, versions: opaque }, ends: [Answered, Refusal, Renewal] }
-      Renewed: { holds: { query: id, versions: opaque }, ends: [Answered, Refusal, Renewal] }
-      Ungranted: { holds: { row: id, versions: opaque }, ends: [Paged] }
-      Unheld: { holds: { row: id }, ends: [Paged] }
+      Refused:
+        { holds: { query: id, versions: opaque, wait: opaque }, ends: [Answered, Refusal, Renewal] }
+      Renewed:
+        { holds: { query: id, versions: opaque, wait: opaque }, ends: [Answered, Refusal, Renewal] }
+      Ungranted: { holds: { row: id, wait: opaque }, ends: [Paged] }
       Queued: { holds: { push: id }, ends: [Pushed] }
     inputs:
       Returned: {}
@@ -381,8 +396,8 @@ Follow:
       Paged: { holds: { row: id } }
       Pushed: { holds: { push: id } }
       Agreed: {}
-      Offline: {}
       Left: {}
+      Spent: {}
     transitions:
       Unasked: { Returned: [Asked, Ungranted, Queued], Left: Unasked }
       Asked:
@@ -408,6 +423,7 @@ Follow:
           Refusal: Refused,
           Renewal: Renewed,
           Returned: [Asked, Queued],
+          Spent: Refused,
           Left: Unasked,
         }
       Renewed:
@@ -416,20 +432,14 @@ Follow:
           Refusal: Refused,
           Renewal: Renewed,
           Returned: [Asked, Queued],
+          Spent: Renewed,
           Left: Unasked,
         }
       Ungranted:
         {
           Paged: [Asked, Ungranted, Queued],
-          Offline: Unheld,
+          Spent: Ungranted,
           Returned: [Asked, Ungranted, Queued],
-          Left: Unasked,
-        }
-      Unheld:
-        {
-          Paged: [Asked, Unheld, Queued],
-          Offline: Unheld,
-          Returned: [Asked, Unheld, Queued],
           Left: Unasked,
         }
       Queued:

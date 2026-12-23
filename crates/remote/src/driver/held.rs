@@ -394,6 +394,21 @@ struct RowFollow {
 type Cost = [u64; 3];
 
 /// docs/spec/sync/driver.yaml, Follow
+pub(crate) type Unhanded<'a> = (Row, &'a mut Waits);
+
+/// docs/spec/sync/remote.yaml, Keyless
+#[derive(Debug, Default)]
+pub(crate) enum Waits {
+    /// docs/spec/sync/remote.yaml, Keyless
+    #[default]
+    Unwaited,
+    /// docs/spec/sync/driver.yaml, Follow
+    Owed(u64),
+    /// docs/spec/sync/driver.yaml, Follow
+    Reasked(u64),
+}
+
+/// docs/spec/sync/driver.yaml, Follow
 struct Zipped<'v> {
     items: BTreeMap<Name, &'v [u8]>,
     costs: BTreeMap<QueryId, Cost>,
@@ -439,14 +454,17 @@ enum Follow {
         query: QueryId,
         versions: Versions,
     },
+    /// docs/spec/fields/feeds.yaml, Unrevoked
     Refused {
         query: QueryId,
         versions: Versions,
+        waits: Waits,
     },
     /// docs/spec/fields/feeds.yaml, Renewed
     Renewed {
         query: QueryId,
         versions: Versions,
+        waits: Waits,
     },
     /// docs/spec/sync/driver.yaml, Follow
     Queued {
@@ -455,11 +473,7 @@ enum Follow {
     /// docs/spec/fields/feeds.yaml, Reasked
     Ungranted {
         row: Row,
-        versions: Versions,
-    },
-    /// docs/spec/fields/feeds.yaml, Reasked
-    Unheld {
-        row: Row,
+        waits: Waits,
     },
 }
 
@@ -485,8 +499,6 @@ pub(crate) struct Watch {
     /// docs/spec/sync/remote.yaml, Transited
     rows: BTreeMap<Name, Row>,
     follows: BTreeMap<Row, RowFollow>,
-    /// docs/spec/fields/feeds.yaml, Reasked
-    waiting: BTreeSet<Row>,
     /// docs/spec/fields/feeds.yaml, Reasked
     reasked: BTreeSet<Row>,
     /// docs/spec/fields/feeds.yaml, Reasked
@@ -536,9 +548,28 @@ enum Response {
     Refused,
     /// docs/spec/fields/feeds.yaml, Renewed
     Renewed,
-    Unheld,
     /// docs/spec/sync/driver.yaml, Follow
     Unreached,
+}
+
+impl Response {
+    /// docs/spec/sync/driver.yaml, Follow
+    fn follow(&self, query: QueryId, versions: Versions, waits: Waits) -> Follow {
+        match self {
+            Self::Current => Follow::Current { query, versions },
+            Self::Refused => Follow::Refused {
+                query,
+                versions,
+                waits,
+            },
+            Self::Renewed => Follow::Renewed {
+                query,
+                versions,
+                waits,
+            },
+            Self::Unreached => Follow::Unasked,
+        }
+    }
 }
 
 /// docs/spec/sync/driver.yaml, Follow
@@ -695,9 +726,6 @@ impl Watch {
             drop(session.base.lift(subscriber));
         }
         for (row, response) in changes.follows {
-            if matches!(response, Response::Unheld) {
-                self.waiting.remove(&row);
-            }
             if let Some(RowFollow { follow, cost, .. }) = self.follows.get_mut(&row)
                 && let Follow::Asked { query, .. } | Follow::Current { query, .. } = follow
                 && let Some(answered) = changes.costs.get(query)
@@ -710,18 +738,19 @@ impl Watch {
             }
             if let Some(RowFollow { follow, .. }) = self.follows.get_mut(&row) {
                 *follow = match std::mem::take(follow) {
-                    Follow::Asked { query, versions }
-                    | Follow::Current { query, versions }
-                    | Follow::Refused { query, versions }
-                    | Follow::Renewed { query, versions } => match response {
-                        Response::Current => Follow::Current { query, versions },
-                        Response::Refused => Follow::Refused { query, versions },
-                        Response::Renewed => Follow::Renewed { query, versions },
-                        Response::Unheld | Response::Unreached => Follow::Unasked,
-                    },
-                    Follow::Ungranted { row, .. } if matches!(response, Response::Unheld) => {
-                        Follow::Unheld { row }
+                    Follow::Asked { query, versions } | Follow::Current { query, versions } => {
+                        response.follow(query, versions, Waits::Unwaited)
                     }
+                    Follow::Refused {
+                        query,
+                        versions,
+                        waits,
+                    }
+                    | Follow::Renewed {
+                        query,
+                        versions,
+                        waits,
+                    } => response.follow(query, versions, waits),
                     other => other,
                 };
             }
@@ -816,8 +845,12 @@ impl Watch {
                 let Some(
                     Follow::Asked { query, versions }
                     | Follow::Current { query, versions }
-                    | Follow::Refused { query, versions }
-                    | Follow::Renewed { query, versions },
+                    | Follow::Refused {
+                        query, versions, ..
+                    }
+                    | Follow::Renewed {
+                        query, versions, ..
+                    },
                 ) = self.follows.get(row).map(|followed| &followed.follow)
                 else {
                     continue;
@@ -1185,7 +1218,6 @@ impl Watch {
                 Want::Markers(..) => {}
             }
         }
-        moved |= self.unheld(session, &mut transition, &mut changes);
         if !moved {
             return Ok((changes, None));
         }
@@ -1251,43 +1283,14 @@ impl Watch {
                 let Some(followed) = self.follows.get_mut(&row) else {
                     continue;
                 };
-                match followed.follow {
-                    Follow::Ungranted { .. } => {
-                        followed.follow = Follow::Unasked;
-                        self.waiting.remove(&row);
+                match std::mem::take(&mut followed.follow) {
+                    Follow::Ungranted { row, .. } => {
+                        self.reasked.insert(row);
                     }
-                    Follow::Unheld { .. } => {}
-                    _ => continue,
+                    follow => followed.follow = follow,
                 }
-                let row = self.row(std::sync::Arc::new(row));
-                self.reasked.insert(row);
             }
         }
-    }
-
-    /// docs/spec/fields/feeds.yaml, Reasked
-    fn unheld(
-        &self,
-        session: &Session,
-        transition: &mut Transition,
-        changes: &mut Changes,
-    ) -> bool {
-        if !session.offline() || self.waiting.is_empty() {
-            return false;
-        }
-        for row in &self.waiting {
-            changes
-                .follows
-                .insert(std::sync::Arc::clone(row), Response::Unheld);
-            if let Some(RowFollow { follow, .. }) = self.follows.get(row)
-                && let Follow::Ungranted { versions, .. } = follow
-            {
-                transition
-                    .refused
-                    .extend(versions.iter().map(|(name, _)| name.owned()));
-            }
-        }
-        true
     }
 
     /// docs/spec/sync/remote.yaml, Transited
@@ -1357,14 +1360,15 @@ impl Watch {
         }
         self.drained(session, &names)?;
         for name in &paged.moved {
-            let name = Name::decode(name)?;
-            // docs/spec/fields/feeds.yaml, Renewed
-            if let Some(row) = self.rows.get(&name)
+            names.insert(Name::decode(name)?);
+        }
+        // docs/spec/fields/feeds.yaml, Renewed; docs/spec/sync/driver.yaml, Follow
+        for name in &names {
+            if let Some(row) = self.rows.get(name)
                 && self.renewed(row)
             {
                 self.reasked.insert(std::sync::Arc::clone(row));
             }
-            names.insert(name);
         }
         // docs/spec/sync/driver.yaml, Follow
         for row in seats.released() {
@@ -1805,16 +1809,17 @@ impl Watch {
     }
 
     /// docs/spec/fields/feeds.yaml, Reasked
-    fn ungranted(&mut self, row: Row, versions: Versions) {
+    fn ungranted(&mut self, row: Row) {
         let followed = self.follows.entry(std::sync::Arc::clone(&row)).or_default();
-        if let Follow::Unheld { row: unheld } = &followed.follow
-            && *unheld == row
-        {
-            return;
-        }
-        self.waiting.insert(std::sync::Arc::clone(&row));
-        self.stirred.insert(std::sync::Arc::clone(&row));
-        followed.follow = Follow::Ungranted { row, versions };
+        let waits = match std::mem::take(&mut followed.follow) {
+            Follow::Ungranted { waits, .. } => waits,
+            _ => Waits::Unwaited,
+        };
+        followed.follow = Follow::Ungranted {
+            row: std::sync::Arc::clone(&row),
+            waits,
+        };
+        self.stirred.insert(row);
     }
 
     /// docs/spec/sync/driver.yaml, Follow
@@ -1855,8 +1860,8 @@ impl Watch {
                 )
             })
             .collect();
-        // docs/spec/fields/feeds.yaml, Renewed
-        if self.renewed(&row) && !seats.holds(&row) {
+        // docs/spec/sync/driver.yaml, Follow; docs/spec/fields/feeds.yaml, Renewed
+        if self.renewed(&row) && !seats.holds(&row) && !self.waited(session, &row)? {
             self.unread(session, &row);
             self.unfollow(paged, &row);
             return Ok(None);
@@ -1883,13 +1888,9 @@ impl Watch {
                 | Follow::Refused { versions: held, .. }
                 | Follow::Renewed { versions: held, .. },
             ) => *held == versions,
-            Some(
-                Follow::Unasked
-                | Follow::Queued { .. }
-                | Follow::Ungranted { .. }
-                | Follow::Unheld { .. },
-            )
-            | None => false,
+            Some(Follow::Unasked | Follow::Queued { .. } | Follow::Ungranted { .. }) | None => {
+                false
+            }
         };
         if asked && wants.iter().all(|want| self.open.contains_key(want)) {
             return Ok(None);
@@ -1973,10 +1974,9 @@ impl Watch {
             grants.push(grant);
         }
         if grants.iter().any(Option::is_none) {
-            self.ungranted(row, versions);
+            self.ungranted(row);
             return Ok(None);
         }
-        self.waiting.remove(&row);
         let asked = Object::default()
             .text("table", &row.0)
             .text("rowId", asked_id.as_deref().unwrap_or(&row.1))
@@ -2073,6 +2073,42 @@ impl Watch {
         )
     }
 
+    /// docs/spec/sync/driver.yaml, Follow
+    fn waited(&self, session: &Session, row: &Row) -> RemoteResult<bool> {
+        let texts = self.fields_of(row);
+        let (waited, _) = session.store.step(Partition, |store| {
+            Ok(store.fields().held(&texts, |holds| {
+                Ok(texts.iter().any(|name| {
+                    holds
+                        .fields
+                        .get(name)
+                        .is_some_and(storage::held::Field::unanswered)
+                }))
+            })?)
+        })?;
+        Ok(waited)
+    }
+
+    /// docs/spec/sync/driver.yaml, Follow
+    pub(crate) fn fields_of(&self, row: &Row) -> Vec<String> {
+        self.names(row).map(Name::owned).collect()
+    }
+
+    /// docs/spec/sync/driver.yaml, Follow; docs/spec/sync/remote.yaml, Keyless
+    pub(crate) fn unhanded(&mut self, field: &str) -> RemoteResult<Option<Unhanded<'_>>> {
+        let Some(row) = self.rows.get(&Name::decode(field)?) else {
+            return Ok(None);
+        };
+        Ok(match self.follows.get_mut(row).map(|row| &mut row.follow) {
+            Some(
+                Follow::Refused { waits, .. }
+                | Follow::Renewed { waits, .. }
+                | Follow::Ungranted { waits, .. },
+            ) => Some((std::sync::Arc::clone(row), waits)),
+            _ => None,
+        })
+    }
+
     /// docs/spec/sync/driver.yaml, Follow; docs/spec/fields/feeds.yaml, Renewed
     fn unfollow(&mut self, paged: &mut Paged, row: &Row) {
         paged.unplace(row);
@@ -2082,7 +2118,6 @@ impl Watch {
                 self.follows.remove(row);
             }
         }
-        self.waiting.remove(row);
     }
 
     /// docs/spec/sync/driver.yaml, Follow

@@ -385,8 +385,9 @@ Known:
     a fingerprint the store holds unmarked means it holds every capability handed with that row
     (Rewritten), and the device stages nothing of it (Unchanged); a row a scoped read sends units the page's copy
     lacked goes whole, and so does a row whose fingerprint the deployment's copy no longer matches. A watch's
-    answer naming a member alone its page does not hold is read again, as is a half's naming one it
-    borrowed and lost (Lent), and any other read's answer naming one is a protocol failure.
+    answer naming a member alone its page does not hold is read again, that reading standing for it,
+    as is a half's naming one it borrowed and lost (Lent), and any other read's answer naming one is
+    a protocol failure.
   from:
     [
       Fingerprint,
@@ -572,7 +573,8 @@ Closed:
     (fields/log.yaml, Followed). Followed on through those, it stops once they
     end; its feed rides its pages' watches (fields/feeds.yaml, Tail), so a page of such a field
     keeps its watch, and a dormant page holding a row whose field a write follows anew is watched
-    again, from the store's reopen where no session ran the write (the store offline), each until a push answer leaves no record of the field unanswered or owed; a lingering page
+    again, from the store's reopen where no session ran the write (the store offline), each until a push answer leaves no record of the field unanswered or owed; a page asked again for a record
+    waiting on its row (sync/driver.yaml, Follow) is watched until it answers; a lingering page
     keeps the fields it names that are still unanswered or owed, exactly: a field moving (a settled
     record's, a local write's, a landed or let-go one, each reported by the store while any page
     names it, a refused capability included) is read once and joins or leaves the set of every

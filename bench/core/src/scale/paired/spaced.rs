@@ -78,7 +78,11 @@ const SEEDED_RED: &str = "a member reads a text, goes offline, and types their o
 /// The outside part's verdict text.
 const OUTSIDE_RED: &str = "a member reads a text, goes offline, and types their own mark into the text they were shown while a plain write outside any device puts another mark into it: once back, the deployment and the member's device keep both marks (fields/log.yaml, Unlanded; principles.yaml, NoLoss)";
 /// The unshown part's verdict text.
-const UNSHOWN_RED: &str = "a member reads a text, goes offline and types their own mark into it while another member's mark lands, and once back no open query returns the row: a page they closed merges both marks, a row that left the query is refused and kept as one rejected revision over the other's text, and a note they make next lands, their core reopened meanwhile or not (fields/log.yaml, Unlanded; principles.yaml, NoLoss)";
+const UNSHOWN_RED: &str = "a member reads a text, goes offline and types their own mark into it while another member's mark lands, and once back no open query returns the row with its text: a page they closed merges both marks, though one still open returns the row without it, a row that left the query, or whose query now throws, is refused and kept as one rejected revision over the other's text, and a note they make next lands, their core open throughout or ended and opened again after any frame of their return, as a device an earlier version left waiting is, or their app opening another query before the last is answered, or closing one and opening it again while it waits, or having paged another list while away whose first page stands or is refused, or beside a page whose last answer was read again; where the capability they held was dropped, or the deployment refuses it, the same holds, the other's text never replaced; and where a query that returns the row opens beside the wait, the write merges if that query opened before the wait began, or is answered while the wait is owed another answer or in one transition with the last, and is otherwise refused before that query answers, whichever way the capability was lost (fields/log.yaml, Unshown; principles.yaml, NoLoss, Events)";
+/// The unanchored part's verdict text.
+const UNANCHORED_RED: &str = "a member pages a list offline past its first page, whose first page is then closed, left with one row, or answers no row whole, and types into a text no open query returns once they are back: the write is merged or refused as it is beside no list, a note they make next lands, and where the first page was closed the second is refused (sync/remote.yaml, Opened; fields/log.yaml, Unshown; principles.yaml, NoLoss, Events)";
+/// The obliged part's verdict text.
+const OBLIGED_RED: &str = "a member types into 10, 100 and 1,000 texts offline whose rows leave every query meanwhile, beside as many settled queries and as many closed: once back each text is refused in turn, a note they make last lands, and what their device counts of the answers it is owed grows at most twofold a text from each size to the next (sync/driver.yaml, Follow; principles.yaml, Cost)";
 /// The unnamed part's verdict text.
 const UNNAMED_RED: &str = "a device whose notes, each disclosed by its own watch, were retitled and settled so none wants a name, keeps no follow of any once every watch is dropped, at 10, 100 and 1,000 notes, and the seeks that find whether a row keeps an active discloser grow at most twofold a note (sync/driver.yaml, Follow; principles.yaml, Cost)";
 /// The backlog part's verdict text.
@@ -1709,39 +1713,183 @@ fn moved(pack: &str, program: &str, dir: &Path, mover: Mover) -> Result<Vec<Stri
 enum Unshown {
     /// He dropped the query's watch before he went.
     Closed,
+    /// He dropped it, and a query he kept returns the row with another value for its text, so it
+    /// hands no capability of the field.
+    Redacted,
     /// The row left the query while he was away.
     Left,
+    /// He dropped it, and the query throws once he is back.
+    Threw,
+    /// He dropped it, and the capability he held was refused.
+    Refused,
+    /// The row left the query while he was away, and the capability he held was refused.
+    Ungranted,
+    /// The row left the query while he was away, and the deployment refuses the capability he holds.
+    Revoked,
 }
 
+impl Unshown {
+    /// Whether the row leaves the run his query reads while he is away.
+    const fn leaves(self) -> bool {
+        matches!(
+            self,
+            Self::Left | Self::Threw | Self::Ungranted | Self::Revoked
+        )
+    }
+
+    /// Whether his query is the one he read the row by, open throughout.
+    const fn open(self) -> bool {
+        matches!(self, Self::Left | Self::Ungranted | Self::Revoked)
+    }
+}
+
+/// How Bob comes back.
+#[derive(Clone, Copy, Debug)]
+enum Back {
+    /// His core open throughout.
+    Open,
+    /// His core ended and opened again after so many frames.
+    Reopened(usize),
+    /// His app opening another query before the last one is answered, so one is always unanswered.
+    Unrelated,
+    /// His app opening two queries, then closing the second and opening it again unanswered, the row
+    /// left, so no page is asked again for it.
+    Swapped,
+    /// Having paged another list while away, its first page then as named.
+    Paged(First),
+    /// His app opening a query that returns the row while his device is owed another's answer.
+    Later(Later),
+    /// His core open throughout, a page beside it having been read again: its last answer named a
+    /// row it had let go of by its fingerprint alone (sync/pages.yaml, Known).
+    Reread,
+}
+
+/// When [`Back::Later`]'s query opens and is answered beside the wait of Bob's write, which begins
+/// once his device knows its capability lost: at his return where it was dropped, at the text's
+/// answer where the deployment answers it `renew` or refuses it (sync/driver.yaml, Follow).
+#[derive(Clone, Copy, Debug)]
+enum Later {
+    /// Opened before the wait began, so what the wait is owed includes it.
+    Owed,
+    /// Opened since, and answered while the wait is still owed a page of a list whose first page he
+    /// closed.
+    Early,
+    /// Opened since, and answered in one transition with the last answer the wait was owed.
+    Together,
+    /// Opened since, and answered after every answer the wait was owed.
+    Behind,
+}
+
+/// What became of the first page of a list Bob paged offline, its second still open.
+#[derive(Clone, Copy, Debug)]
+enum First {
+    /// Open throughout.
+    Kept,
+    /// Closed before he came back.
+    Closed,
+    /// Open, its query refused once he is back.
+    Failed,
+    /// Open, the list left with one row while he was away, so its page ends the list.
+    Short,
+    /// Open, its query answering no whole row, so the page's end names none.
+    Projected,
+}
+
+/// The run Bob pages offline, and its rows.
+const SCROLLED: (&str, usize) = ("paged", 4);
+/// The first of the watches of [`SCROLLED`]'s rows, each its own.
+const WHOLE: u32 = TYPED + 200;
+/// The watches of [`SCROLLED`]: its first page and its second.
+const PAGES: [u32; 2] = [TYPED + 100, TYPED + 101];
+
+/// The watch and the run of the page [`Back::Reread`] reads again.
+const REREAD: (u32, &str) = (TYPED + 103, "reread");
+
+/// The queries [`Back::Unrelated`] opens.
+const OPENED: u32 = 60;
+
 /// [`UNSHOWN_RED`] for each way the row goes unshown, its text started by Alice's first mark or
-/// still its seed, and Bob's core reopened once he is back or open throughout.
+/// still its seed, and Bob's core open throughout, his app opening queries all the while, or his
+/// core ended and opened again after each frame of his return, up to its rest: so once his page
+/// landed without the row and before his write was refused, the store a device of an earlier
+/// version stands stuck on.
 fn unshown(pack: &str, program: &str, dir: &Path) -> Result<Vec<String>, String> {
     let mut faults = Vec::new();
-    for by in [Unshown::Closed, Unshown::Left] {
-        for started in [false, true] {
-            for reopened in [false, true] {
-                let named = format!("{by:?}, started {started}, reopened {reopened}");
-                faults.extend(
-                    apart(dir, "unshown", |dir| {
-                        unshown_by(pack, program, dir, by, (started, reopened))
-                    })
-                    .map_err(|error| format!("{named}: {error}"))?
-                    .into_iter()
-                    .map(|fault| format!("{named}: {fault}")),
-                );
+    for started in [false, true] {
+        for by in [
+            Unshown::Closed,
+            Unshown::Redacted,
+            Unshown::Left,
+            Unshown::Threw,
+            Unshown::Refused,
+            Unshown::Ungranted,
+            Unshown::Revoked,
+        ] {
+            let mut back = Some(match by {
+                Unshown::Left => Back::Swapped,
+                _ => Back::Unrelated,
+            });
+            while let Some(how) = back {
+                let named = format!("{by:?}, started {started}, {how:?}");
+                let (found, rested) = apart(dir, "unshown", |dir| {
+                    unshown_by(pack, program, dir, by, (started, how))
+                })
+                .map_err(|error| format!("{named}: {error}"))?;
+                faults.extend(found.into_iter().map(|fault| format!("{named}: {fault}")));
+                back = match how {
+                    Back::Swapped => Some(Back::Unrelated),
+                    Back::Unrelated => Some(Back::Paged(First::Kept)),
+                    Back::Paged(First::Kept) => Some(Back::Paged(First::Failed)),
+                    Back::Paged(_) if by.open() => Some(Back::Later(match by {
+                        Unshown::Ungranted => Later::Early,
+                        _ => Later::Owed,
+                    })),
+                    Back::Later(Later::Owed) => Some(Back::Later(Later::Early)),
+                    Back::Later(Later::Early) => Some(Back::Later(Later::Together)),
+                    Back::Later(Later::Together) => Some(Back::Later(Later::Behind)),
+                    Back::Paged(_) | Back::Later(Later::Behind) => Some(Back::Reread),
+                    Back::Reread => Some(Back::Open),
+                    Back::Open => Some(Back::Reopened(1)),
+                    Back::Reopened(frames) => (!rested).then_some(Back::Reopened(frames + 1)),
+                };
             }
         }
     }
     Ok(faults)
 }
 
-fn unshown_by(
-    pack: &str,
+/// The faults of [`UNANCHORED_RED`]: Bob's write whose row he dropped, and whose row left, beside a
+/// second page he opened offline that no first page stands before once he is back.
+#[expect(
+    clippy::unnecessary_wraps,
+    reason = "a `Part`; a world that stalls is a fault here, so the gate names its case"
+)]
+fn unanchored(pack: &str, program: &str, dir: &Path) -> Result<Vec<String>, String> {
+    let mut faults = Vec::new();
+    for by in [Unshown::Closed, Unshown::Left] {
+        for first in [First::Closed, First::Short, First::Projected] {
+            let found = apart(dir, "unanchored", |dir| {
+                unshown_by(pack, program, dir, by, (false, Back::Paged(first)))
+            })
+            .map_or_else(|error| vec![error], |(found, _)| found);
+            faults.extend(
+                found
+                    .into_iter()
+                    .map(|fault| format!("{by:?}, {first:?}: {fault}")),
+            );
+        }
+    }
+    Ok(faults)
+}
+
+/// A world of Alice and Bob over one note of four paragraphs in `run`, which Alice reads and, if
+/// `started`, has typed a first mark into.
+fn noted(
     program: &str,
+    pack: &str,
     dir: &Path,
-    by: Unshown,
-    (started, reopened): (bool, bool),
-) -> Result<Vec<String>, String> {
+    (run, started): (&str, bool),
+) -> Result<(World, Value), String> {
     let mut world = World::open(program)?;
     for (user, session) in [("alice", 1), ("bob", 2)] {
         let mut peer = Peer::new(user, session, Driven::apart(pack, &dir.join(user))?);
@@ -1757,85 +1905,630 @@ fn unshown_by(
         .join("\n\n");
     world.socket.write(
         "notes:setRun",
-        &serde_json::json!({ "id": id, "plain": seed, "run": "shown" }),
+        &serde_json::json!({ "id": id, "plain": seed, "run": run }),
     )?;
     let note = Value::String(id.as_str().ok_or("the create returned no id")?.to_owned());
-    let retitle = |title: String| object(&[("id", note.clone()), ("title", Value::String(title))]);
     read_text(&mut world, 0, &note)?;
     world.settle_within(ROUNDS)?;
     if started {
-        let text = shown_text(&world, 0)?;
-        let first = marked(&text, 0, 0).ok_or("the text has no paragraph to mark")?;
-        retitled(&mut world, 0, &retitle(first), None)?;
+        let first = marked(&shown_text(&world, 0)?, 0, 0).ok_or("no paragraph to mark")?;
+        retitled(&mut world, 0, &titled(&note, first), None)?;
         world.settle_within(ROUNDS)?;
     }
+    Ok((world, note))
+}
+
+/// The arguments of `notes:retitle` of `note` to `title`.
+fn titled(note: &Value, title: String) -> Value {
+    object(&[("id", note.clone()), ("title", Value::String(title))])
+}
+
+/// Bob's watch `watch` of `name`, his publications kept.
+fn watched(world: &mut World, watch: u32, name: &str, args: &Value) -> Result<(), String> {
     let bob = world.peers.get_mut(1).ok_or("no bob")?;
     let provider = bob.provider;
-    bob.driven.published = Some(Vec::new());
+    bob.driven.published.get_or_insert_default();
     bob.driven.drive(vec![CoreInput::Watch {
-        watch: TYPED,
+        watch,
         provider,
-        request: request(
-            CallKind::Query,
-            "notes:first",
-            &object(&[("run", Value::String("shown".to_owned()))]),
-        ),
+        request: request(CallKind::Query, name, args),
         hosted: true,
-    }])?;
+    }])
+}
+
+/// Bob's app opens [`OPENED`] queries of nothing his writes touch, each before the deployment
+/// answers the one before it: whether the deployment then holds one note more than `notes`.
+fn opening(world: &mut World, notes: usize) -> Result<bool, String> {
+    for at in 0..OPENED {
+        let asked = wire(world)?.len();
+        let run = object(&[("run", Value::String(format!("opened {at}")))]);
+        watched(world, TYPED + 2 + at, "notes:flagged", &run)?;
+        let mut unanswered = wire(world)?.split_off(asked);
+        for _ in 0..asked {
+            stepped(world, 1)?;
+        }
+        unanswered.append(wire(world)?);
+        world.serve(1)?;
+        unanswered.append(wire(world)?);
+        *wire(world)? = unanswered;
+    }
+    Ok(world.socket.rows("notes")?.len() == notes + 1)
+}
+
+/// Bob's app opens two queries of nothing his writes touch as his device asks for the text its
+/// write waits on, closes the second unanswered and opens it again, and the first alone is
+/// answered: whether his device then sends its queue, the second still unanswered.
+fn swapped(world: &mut World) -> Result<bool, String> {
+    let sent = |effect: &CoreEffect, name: &str| matches!(effect, CoreEffect::Send { message, .. } if message.contains(name));
+    while !wire(world)?
+        .iter()
+        .any(|effect| sent(effect, r#""kind":"follow""#))
+    {
+        if !stepped(world, 1)? {
+            return Err("bob's device never asked for the text".to_owned());
+        }
+    }
+    let asked = wire(world)?.len();
+    let out = TYPED + 2;
+    let runs = ["out", "closed"].map(|run| object(&[("run", Value::String(run.to_owned()))]));
+    for (watch, run) in (out..).zip(&runs) {
+        watched(world, watch, "notes:flagged", run)?;
+    }
+    let mut unanswered = wire(world)?.split_off(asked);
+    for _ in 0..asked {
+        stepped(world, 1)?;
+    }
+    let bob = world.peers.get_mut(1).ok_or("no bob")?;
+    bob.driven
+        .drive(vec![CoreInput::Unwatch { watch: out + 1 }])?;
+    watched(world, out + 2, "notes:flagged", &runs[1])?;
+    unanswered.append(wire(world)?);
+    *wire(world)? = unanswered;
+    stepped(world, 1)?;
+    Ok(wire(world)?
+        .iter()
+        .any(|effect| sent(effect, "embedded:push")))
+}
+
+/// The last answer Bob's watch `watch` published.
+fn answer(world: &World, watch: u32) -> Option<&CoreAnswer> {
+    let published = world.peers.get(1)?.driven.published.as_ref()?;
+    published
+        .iter()
+        .rev()
+        .find(|publication| publication.subscribers.contains(&watch))
+        .and_then(|publication| publication.answer.as_ref())
+}
+
+/// The rows and the end of the page Bob's watch `watch` shows.
+fn page_of(world: &World, watch: u32) -> Option<(usize, Value)> {
+    let Some(CoreAnswer::Returned { value }) = answer(world, watch) else {
+        return None;
+    };
+    let page = Value::decode(value).ok()?;
+    let rows = page.get("page")?.as_array()?.len();
+    Some((rows, page.get("continueCursor")?.clone()))
+}
+
+/// The arguments of a page of `items` rows of [`SCROLLED`] from `cursor`.
+fn paging(items: usize, cursor: Value) -> Value {
+    let items = u32::try_from(items).unwrap_or(u32::MAX);
+    let opts = object(&[
+        ("numItems", Value::Float64(f64::from(items))),
+        ("cursor", cursor),
+    ]);
+    object(&[
+        ("run", Value::String(SCROLLED.0.to_owned())),
+        ("paginationOpts", opts),
+    ])
+}
+
+/// The rows of [`SCROLLED`], each of which Bob holds through a query of it alone.
+fn listed_run(world: &mut World) -> Result<Vec<serde_json::Value>, String> {
+    let mut ids = Vec::new();
+    for _ in 0..SCROLLED.1 {
+        let id = world.socket.write("notes:create", &serde_json::json!({}))?;
+        world.socket.write(
+            "notes:setRun",
+            &serde_json::json!({ "id": id, "plain": "", "run": SCROLLED.0 }),
+        )?;
+        ids.push(id);
+    }
+    for (watch, id) in (WHOLE..).zip(&ids) {
+        let id = Value::String(id.as_str().ok_or("the create returned no id")?.to_owned());
+        watched(world, watch, "notes:whole", &object(&[("id", id)]))?;
+    }
+    world.settle_within(ROUNDS)?;
+    Ok(ids)
+}
+
+/// Bob, offline, opens the first two pages of [`SCROLLED`], and `first` befalls the first.
+fn paged(world: &mut World, ids: &[serde_json::Value], first: First) -> Result<(), String> {
+    let half = SCROLLED.1 / 2;
+    let name = match first {
+        First::Projected => "notes:titled",
+        _ => "notes:rows",
+    };
+    watched(world, PAGES[0], name, &paging(half, Value::Null))?;
+    let (_, end) = page_of(world, PAGES[0]).ok_or("bob's first page answered nothing offline")?;
+    watched(world, PAGES[1], name, &paging(half, end))?;
+    if page_of(world, PAGES[1]).map(|(rows, _)| rows) != Some(half) {
+        return Err("bob's second page did not answer offline".to_owned());
+    }
+    match first {
+        First::Kept | First::Projected => {}
+        First::Closed => {
+            let bob = world.peers.get_mut(1).ok_or("no bob")?;
+            bob.driven
+                .drive(vec![CoreInput::Unwatch { watch: PAGES[0] }])?;
+        }
+        First::Failed => world.socket.fail(Some("notes:rows"))?,
+        First::Short => {
+            for id in ids.iter().skip(1) {
+                world.socket.write(
+                    "notes:rerun",
+                    &serde_json::json!({ "id": id, "run": "unlisted" }),
+                )?;
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Bob opens a page of two rows from his store and writes one of them, then back as it stood: the
+/// page's last answer names it by the fingerprint the answer between them replaced.
+fn reread(world: &mut World) -> Result<(), String> {
+    let (watch, run) = REREAD;
+    world.socket.write(
+        "watch:seed",
+        &serde_json::json!({ "run": run, "count": 2, "bytes": 8 }),
+    )?;
+    let page = object(&[
+        ("run", Value::String(run.to_owned())),
+        ("lo", Value::Float64(0.0)),
+        ("hi", Value::Float64(2.0)),
+    ]);
+    watched(world, watch, "watch:window", &page)?;
+    world.settle_within(ROUNDS)?;
+    world.restart_between(1, true, &|_| Ok(()))?;
+    watched(world, watch, "watch:window", &page)?;
+    world.settle_within(ROUNDS)?;
+    world.network(1, false)?;
+    let stood = format!("{:x<8}", "0:");
+    for body in ["written", &stood] {
+        let write = object(&[
+            ("run", Value::String(run.to_owned())),
+            ("n", Value::Float64(0.0)),
+            ("body", Value::String(body.to_owned())),
+        ]);
+        called(world, 1, "watch:bump", &write, None)?;
+    }
+    world.network(1, true)?;
+    world.settle_within(ROUNDS)?;
+    Ok(())
+}
+
+/// The faults of the second page [`paged`] left open once Bob rests: one refused though its first
+/// page stands, and one not refused though its first page is closed.
+fn repaged(world: &World, first: First) -> Result<Vec<String>, String> {
+    let mut faults = Vec::new();
+    match first {
+        First::Kept => {
+            let half = SCROLLED.1 / 2;
+            let bob = world.peers.get(1).ok_or("no bob")?;
+            let refused = bob.driven.published.iter().flatten().any(|publication| {
+                publication.subscribers.contains(&PAGES[1])
+                    && !matches!(publication.answer, None | Some(CoreAnswer::Returned { .. }))
+            });
+            if refused {
+                faults.push("the second page of a list still open was refused".to_owned());
+            }
+            let rows = page_of(world, PAGES[1]).map(|(rows, _)| rows);
+            if rows != Some(half) {
+                faults.push(format!("the second page shows {rows:?} rows, not {half}"));
+            }
+        }
+        First::Closed => {
+            if page_of(world, PAGES[1]).is_some() {
+                faults.push("a second page no first page stands before was not refused".to_owned());
+            }
+        }
+        First::Failed | First::Short | First::Projected => {}
+    }
+    Ok(faults)
+}
+
+/// What Bob's core asked its socket, unanswered.
+fn wire(world: &mut World) -> Result<&mut Vec<CoreEffect>, String> {
+    Ok(&mut world.peers.get_mut(1).ok_or("no bob")?.driven.wire)
+}
+
+/// Drops the capability of each text Bob's device holds, as a refused read of one leaves it
+/// (docs/spec/fields/feeds.yaml, Unrevoked), or, `forged`, leaves in its place one the deployment
+/// refuses (`CapabilityRefused`).
+fn ungranted(world: &World, forged: bool) -> Result<(), String> {
+    let bob = world.peers.get(1).ok_or("no bob")?;
+    bob.driven
+        .core
+        .store_held(&mut |store| {
+            let fields = store.fields();
+            let (places, _) = fields.held(&[], |holds| {
+                Ok(holds.places.values().cloned().collect::<Vec<_>>())
+            })?;
+            for held in places {
+                let grant = fields.grant(&held.table, &held.row, &held.name)?;
+                let refused = grant.as_ref().map(|(cap, up_to)| (cap.as_str(), *up_to));
+                let place = (held.table, held.row, held.name);
+                fields.ungrant(&place, refused)?;
+                if let Some((cap, up_to)) = grant.filter(|_| forged) {
+                    let (table, row, name) = place;
+                    let forged = cap.chars().rev().collect();
+                    fields.grant_all(&[(table, row, name, forged, up_to)])?;
+                }
+            }
+            Ok(())
+        })
+        .map_err(|error| error.to_string())
+}
+
+/// Whether Bob's device still holds a write of a text it has neither sent nor refused.
+fn unsent(world: &World) -> Result<bool, String> {
+    let bob = world.peers.get(1).ok_or("no bob")?;
+    let mut waits = false;
+    bob.driven
+        .core
+        .store_held(&mut |store| {
+            let fields = store.fields();
+            let (names, _) = fields.held(&[], |holds| {
+                Ok(holds.places.keys().cloned().collect::<Vec<_>>())
+            })?;
+            (waits, _) = fields.held(&names, |holds| {
+                Ok(holds
+                    .fields
+                    .values()
+                    .any(|field| !field.unsent().is_empty()))
+            })?;
+            Ok(())
+        })
+        .map_err(|error| error.to_string())?;
+    Ok(waits)
+}
+
+/// Bob's app opens a query that returns the row as `order` says, and his device hears every answer
+/// before that query's, or, `Together`, both in one transition: whether his write still waited
+/// until the last answer it was owed, and ended with it where the query came behind.
+fn later(world: &mut World, by: Unshown, order: Later) -> Result<bool, String> {
+    let sent = |effect: &CoreEffect, name: &str| matches!(effect, CoreEffect::Send { message, .. } if message.contains(name));
+    let dropped = matches!(by, Unshown::Ungranted);
+    let asks = if dropped || matches!(order, Later::Owed) {
+        "notes:first"
+    } else {
+        r#""kind":"follow""#
+    };
+    while !wire(world)?.iter().any(|effect| sent(effect, asks)) {
+        if !stepped(world, 1)? {
+            return Err(format!("bob's device never sent {asks}"));
+        }
+    }
+    if !dropped && !matches!(order, Later::Owed) {
+        let asked = wire(world)?.len();
+        let out = object(&[("run", Value::String("out".to_owned()))]);
+        watched(world, TYPED + 3, "notes:flagged", &out)?;
+        for _ in 0..asked {
+            stepped(world, 1)?;
+        }
+    }
+    let left = object(&[("run", Value::String("left".to_owned()))]);
+    watched(world, TYPED + 2, "notes:first", &left)?;
+    let mut waited = unsent(world)?;
+    if matches!(order, Later::Together) {
+        joined(wire(world)?)?;
+        return Ok(waited);
+    }
+    let returns = |effect: &CoreEffect| sent(effect, r#""left""#);
+    while !wire(world)?.first().is_none_or(returns) {
+        waited &= unsent(world)?;
+        stepped(world, 1)?;
+    }
+    Ok(waited && unsent(world)? == matches!(order, Later::Owed | Later::Early))
+}
+
+/// The query sets `wire` asks for one after another asked for as one, which the deployment answers
+/// in one transition, as Convex answers those it holds when it runs them.
+fn joined(wire: &mut Vec<CoreEffect>) -> Result<(), String> {
+    let mut last: Option<(usize, serde_json::Value)> = None;
+    let mut merged = Vec::with_capacity(wire.len());
+    for mut effect in wire.drain(..) {
+        if let CoreEffect::Send { message, .. } = &mut effect {
+            let mut asked: serde_json::Value =
+                serde_json::from_str(message).map_err(|error| error.to_string())?;
+            if asked["type"] == "ModifyQuerySet" {
+                if let Some((at, before)) = last.take() {
+                    asked["baseVersion"] = before["baseVersion"].clone();
+                    let mut all = before["modifications"]
+                        .as_array()
+                        .cloned()
+                        .unwrap_or_default();
+                    all.extend(
+                        asked["modifications"]
+                            .as_array()
+                            .into_iter()
+                            .flatten()
+                            .cloned(),
+                    );
+                    asked["modifications"] = serde_json::Value::Array(all);
+                    merged.remove(at);
+                }
+                *message = asked.to_string();
+                last = Some((merged.len(), asked));
+            }
+        }
+        merged.push(effect);
+    }
+    *wire = merged;
+    Ok(())
+}
+
+fn unshown_by(
+    pack: &str,
+    program: &str,
+    dir: &Path,
+    by: Unshown,
+    (started, back): (bool, Back),
+) -> Result<(Vec<String>, bool), String> {
+    let (run, name) = match by {
+        Unshown::Threw => ("session-bob", "guarded:read"),
+        _ => ("shown", "notes:first"),
+    };
+    let (mut world, note) = noted(program, pack, dir, (run, started))?;
+    if matches!(back, Back::Reread) {
+        reread(&mut world)?;
+    }
+    let read = object(&[("id", note.clone())]);
+    let args = match by {
+        Unshown::Threw => read.clone(),
+        _ => object(&[("run", Value::String(run.to_owned()))]),
+    };
+    watched(&mut world, TYPED, name, &args)?;
     world.settle_within(ROUNDS)?;
     let shown = shown_text(&world, 1)?;
-    if matches!(by, Unshown::Closed) {
+    if matches!(by, Unshown::Redacted) {
+        watched(&mut world, TYPED + 1, "notes:redacted", &read)?;
+        world.settle_within(ROUNDS)?;
+    }
+    if !by.open() {
         let bob = world.peers.get_mut(1).ok_or("no bob")?;
         bob.driven
             .drive(vec![CoreInput::Unwatch { watch: TYPED }])?;
         world.settle_within(ROUNDS)?;
     }
+    let paging = match back {
+        Back::Paged(first) => Some((first, listed_run(&mut world)?)),
+        Back::Later(Later::Early) => Some((First::Closed, listed_run(&mut world)?)),
+        _ => None,
+    };
     world.network(1, false)?;
+    if let Some((first, ids)) = &paging {
+        paged(&mut world, ids, *first)?;
+    }
     let hers = marked(&shown, 0, 1).ok_or("the text has no paragraph to mark")?;
-    retitled(&mut world, 0, &retitle(hers), None)?;
+    retitled(&mut world, 0, &titled(&note, hers), None)?;
     world.settle_within(ROUNDS)?;
-    if matches!(by, Unshown::Left) {
+    if by.leaves() {
         world.socket.write(
             "notes:rerun",
-            &serde_json::json!({ "id": id, "run": "left" }),
+            &serde_json::json!({ "id": json(&note), "run": "left" }),
         )?;
         world.settle_within(ROUNDS)?;
     }
     let his = marked(&shown, 1, 1).ok_or("the text has no paragraph to mark")?;
-    let offline = retitled(&mut world, 1, &retitle(his), None)?;
+    let offline = retitled(&mut world, 1, &titled(&note, his), None)?;
     if offline != "returned" {
         return Err(format!(
             "bob's offline write answered {offline} within its turn"
         ));
     }
-    world.network(1, true)?;
-    world.settle_within(ROUNDS)?;
-    if reopened {
-        world.restart_between(1, true, &|_| Ok(()))?;
-        world.settle_within(ROUNDS)?;
+    if matches!(by, Unshown::Refused | Unshown::Ungranted | Unshown::Revoked) {
+        ungranted(&world, matches!(by, Unshown::Revoked))?;
     }
     let notes = world.socket.rows("notes")?.len();
-    world.call(1, CallKind::Mutation, "notes:create", &object(&[]))?;
-    world.settle_within(ROUNDS)?;
+    let (mut faults, rested) = returned(&mut world, (by, back), notes)?;
     let made = world.socket.rows("notes")?.len() - notes;
+    if let (Back::Paged(_), Some((first, _))) = (back, &paging) {
+        faults.extend(repaged(&world, *first)?);
+        world.socket.fail(None)?;
+    }
     let deployment = deployed(&mut world, &note)?;
     let revisions = refusals(&mut world, 1, &note)?;
     world.socket.close();
-    Ok(unshown_faults(by, made, &deployment, &revisions))
+    faults.extend(unshown_faults((by, back), made, &deployment, &revisions));
+    Ok((faults, rested))
 }
 
-/// What a run of [`unshown_by`] left that `by` does not allow: the notes Bob made next, the
+/// Bob back as `back`, the deployment holding `notes` notes, and the note he makes next: the faults
+/// of his return, and whether he rested before his core was opened again.
+fn returned(
+    world: &mut World,
+    (by, back): (Unshown, Back),
+    notes: usize,
+) -> Result<(Vec<String>, bool), String> {
+    let mut faults = Vec::new();
+    let mut rested = false;
+    if !matches!(back, Back::Open | Back::Reread | Back::Paged(_)) {
+        let bob = world.peers.get_mut(1).ok_or("no bob")?;
+        bob.online = true;
+        bob.driven
+            .drive(vec![CoreInput::Network { online: true }])?;
+    }
+    match back {
+        Back::Open | Back::Reread => world.network(1, true)?,
+        Back::Paged(_) => {
+            called(world, 1, "notes:create", &object(&[]), None)?;
+            world.network(1, true)?;
+        }
+        Back::Reopened(frames) => {
+            for _ in 0..frames {
+                if !stepped(world, 1)? {
+                    rested = true;
+                    break;
+                }
+            }
+            world.restart_between(1, true, &|_| Ok(()))?;
+        }
+        Back::Unrelated => {
+            called(world, 1, "notes:create", &object(&[]), None)?;
+            if !opening(world, notes)? {
+                faults.push("the note bob made next waits while his app opens queries".to_owned());
+            }
+        }
+        Back::Later(order) => {
+            called(world, 1, "notes:create", &object(&[]), None)?;
+            if !later(world, by, order)? {
+                faults.push(
+                    "bob's write did not end with the last answer his device was owed".to_owned(),
+                );
+            }
+        }
+        Back::Swapped => {
+            called(world, 1, "notes:create", &object(&[]), None)?;
+            if !swapped(world)? {
+                faults.push("bob's queue waits on a query opened after it did".to_owned());
+            }
+        }
+    }
+    world.settle_within(ROUNDS)?;
+    if !matches!(
+        back,
+        Back::Unrelated | Back::Swapped | Back::Later(_) | Back::Paged(_)
+    ) {
+        world.call(1, CallKind::Mutation, "notes:create", &object(&[]))?;
+        world.settle_within(ROUNDS)?;
+    }
+    Ok((faults, rested))
+}
+
+/// What Bob's device counts of the answers it is owed, until each of `n` texts he typed offline is
+/// refused, its row gone from every query, beside `n` settled queries and `n` he closed.
+fn obliged_at(pack: &str, program: &str, dir: &Path, n: u32) -> Result<u64, String> {
+    let mut world = World::open(program)?;
+    let mut bob = Peer::new(
+        "bob",
+        1,
+        Driven::apart(pack, &dir.join(format!("bob-{n}")))?,
+    );
+    bob.token = token("bob");
+    bob.boot()?;
+    world.peers.push(bob);
+    world.settle_within(ROUNDS)?;
+    let seed = (0..4)
+        .map(|k| format!("p{k} {}", "lorem ipsum ".repeat(16).trim_end()))
+        .collect::<Vec<_>>()
+        .join("\n\n");
+    let provider = world.peers.first().ok_or("no bob")?.provider;
+    let watch = |watch: u32, run: String| CoreInput::Watch {
+        watch,
+        provider,
+        request: request(
+            CallKind::Query,
+            "notes:first",
+            &object(&[("run", Value::String(run))]),
+        ),
+        hosted: true,
+    };
+    let mut notes = Vec::new();
+    let mut opened = Vec::new();
+    for at in 0..3 * n {
+        let run = format!("run {at}");
+        let id = world.socket.write("notes:create", &serde_json::json!({}))?;
+        world.socket.write(
+            "notes:setRun",
+            &serde_json::json!({ "id": id, "plain": seed, "run": run }),
+        )?;
+        opened.push(watch(UNNAMED + at, run));
+        notes.push(id);
+    }
+    notes.truncate(usize::try_from(n).map_err(|error| error.to_string())?);
+    let bob = world.peers.first_mut().ok_or("no bob")?;
+    bob.driven.drive(opened)?;
+    world.settle_within(ROUNDS)?;
+    let bob = world.peers.first_mut().ok_or("no bob")?;
+    let closed = (UNNAMED + 2 * n)..(UNNAMED + 3 * n);
+    bob.driven
+        .drive(closed.map(|watch| CoreInput::Unwatch { watch }).collect())?;
+    world.settle_within(ROUNDS)?;
+    world.network(0, false)?;
+    let hers = marked(&seed, 0, 1).ok_or("the text has no paragraph to mark")?;
+    let his = marked(&seed, 1, 1).ok_or("the text has no paragraph to mark")?;
+    for id in &notes {
+        world.socket.write(
+            "notes:setRun",
+            &serde_json::json!({ "id": id, "plain": hers, "run": "left" }),
+        )?;
+        let note = Value::String(id.as_str().ok_or("the create returned no id")?.to_owned());
+        let answered = retitled(&mut world, 0, &titled(&note, his.clone()), None)?;
+        if answered != "returned" {
+            return Err(format!("bob's offline write answered {answered}"));
+        }
+    }
+    let made = world.socket.rows("notes")?.len();
+    world.call(0, CallKind::Mutation, "notes:create", &object(&[]))?;
+    let before = remote::OBLIGED.load(std::sync::atomic::Ordering::Relaxed);
+    world.network(0, true)?;
+    world.settle_within(ROUNDS)?;
+    let obliged = remote::OBLIGED.load(std::sync::atomic::Ordering::Relaxed) - before;
+    let landed = world.socket.rows("notes")?.len() - made;
+    world.socket.close();
+    if landed == 1 {
+        Ok(obliged)
+    } else {
+        Err(format!(
+            "the note bob made after {n} texts landed {landed} times"
+        ))
+    }
+}
+
+/// The faults of [`obliged_at`] at 10, 100 and 1,000: none when what the device counts grows at
+/// most twofold a text from each size to the next.
+fn obliged(pack: &str, program: &str, dir: &Path) -> Result<Vec<String>, String> {
+    let mut faults = Vec::new();
+    let mut last: Option<(u32, u64)> = None;
+    for n in [10, 100, 1_000] {
+        let counted = obliged_at(pack, program, dir, n)?;
+        eprintln!("{}", serde_json::json!({ "texts": n, "obliged": counted }));
+        if let Some((fewer, few)) = last
+            && counted * u64::from(fewer) > 2 * few * u64::from(n)
+        {
+            faults.push(format!(
+                "the device counted {few} answers owed at {fewer} texts and {counted} at {n}, more than twice as many a text"
+            ));
+        }
+        last = Some((n, counted));
+    }
+    Ok(faults)
+}
+
+/// What a run of [`unshown_by`] left that `by` and `back` do not allow: the notes Bob made next, the
 /// deployment's text, and the revisions his device keeps.
-fn unshown_faults(by: Unshown, made: usize, deployment: &str, revisions: &[String]) -> Vec<String> {
+fn unshown_faults(
+    (by, back): (Unshown, Back),
+    made: usize,
+    deployment: &str,
+    revisions: &[String],
+) -> Vec<String> {
     let mut faults = Vec::new();
     if made != 1 {
         faults.push(format!(
             "the deployment holds {made} of the 1 note bob made next"
         ));
     }
-    let (kept, refused) = match by {
-        Unshown::Closed => (&["[w0r1]", "[w1r1]"][..], 0),
-        Unshown::Left => (&["[w0r1]"][..], 1),
+    let merges = matches!(
+        back,
+        Back::Later(Later::Owed | Later::Early | Later::Together)
+    );
+    let (kept, refused) = if by.leaves() && !merges {
+        (&["[w0r1]"][..], 1)
+    } else {
+        (&["[w0r1]", "[w1r1]"][..], 0)
     };
     let held: Vec<&str> = ["[w0r1]", "[w1r1]"]
         .into_iter()
@@ -1857,6 +2550,21 @@ fn unshown_faults(by: Unshown, made: usize, deployment: &str, revisions: &[Strin
         ));
     }
     faults
+}
+
+/// The next frame or socket device `at` asked for, answered alone: whether it asked for any.
+fn stepped(world: &mut World, at: usize) -> Result<bool, String> {
+    let peer = world.peers.get_mut(at).ok_or("no such device")?;
+    if peer.driven.wire.is_empty() && !world.serve(at)? {
+        return Ok(false);
+    }
+    let peer = world.peers.get_mut(at).ok_or("no such device")?;
+    if let Some(CoreEffect::Connect { socket, .. }) = peer.driven.wire.first() {
+        peer.socket = Some(*socket);
+    }
+    world.socket.seat(peer.session);
+    world.socket.step(&mut peer.driven)?;
+    Ok(true)
 }
 
 /// The text of each `rejected` revision of `note` device `at` keeps, read offline, where its store
@@ -4900,7 +5608,9 @@ pub(in crate::scale) fn run(args: &[String]) -> ExitCode {
         Some("seeded") => Some((seeded as Part, SEEDED_RED)),
         Some("outside") => Some((outside as Part, OUTSIDE_RED)),
         Some("unshown") => Some((unshown as Part, UNSHOWN_RED)),
+        Some("unanchored") => Some((unanchored as Part, UNANCHORED_RED)),
         Some("unnamed") => Some((unnamed as Part, UNNAMED_RED)),
+        Some("obliged") => Some((obliged as Part, OBLIGED_RED)),
         Some("backlog") => Some((backlog as Part, BACKLOG_RED)),
         Some("undeleted") => Some((undeleted as Part, UNDELETED_RED)),
         Some("waited") => Some((waited as Part, WAITED)),
@@ -4910,7 +5620,7 @@ pub(in crate::scale) fn run(args: &[String]) -> ExitCode {
     if let Some((part, gate)) = part {
         let (Some(pack), Some(program)) = (args.get(1), args.get(2)) else {
             eprintln!(
-                "usage: bench-core scale spaced two|holder|projection|reopened|reoffline|alone|own|mixed|parked|behind|emptied|newer|older|stayed|seeded|outside|unshown|unnamed|backlog|undeleted|waited|unseen <pack> <socket.mjs> [dir]"
+                "usage: bench-core scale spaced two|holder|projection|reopened|reoffline|alone|own|mixed|parked|behind|emptied|newer|older|stayed|seeded|outside|unshown|unanchored|unnamed|obliged|backlog|undeleted|waited|unseen <pack> <socket.mjs> [dir]"
             );
             return ExitCode::FAILURE;
         };

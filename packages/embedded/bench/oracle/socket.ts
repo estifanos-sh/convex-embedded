@@ -1,7 +1,7 @@
 /**
  * `socket.mjs`: the bench application's deployment behind one sync socket, in process, for a
  * device core a Rust gate drives (`bench-core scale`). Its functions are the bench
- * application's own (`bench/linear/convex`: the `actions`, `reads`, `borns`, `ceilings`, `mistakes`, `notes`, `history`, `joined`, `kinds`, `nests`,
+ * application's own (`bench/linear/convex`: the `actions`, `reads`, `borns`, `ceilings`, `guarded`, `mistakes`, `notes`, `history`, `joined`, `kinds`, `nests`,
  * `papers`, `parts`, `settled`, `spreads`, `structured`, `titles`, `vaults` and `watch` modules and `settledJobs`, the job `settled:approve` schedules, their transports and run, the settle module, `embedded:push`,
  * `embedded:pull` and `_embedded/keyrings`), each run by its registered handler over a
  * {@link Versions} store by the {@link Registry}, so every answer the device reads is the one the
@@ -106,6 +106,7 @@ import * as actions from "../linear/convex/actions";
 import * as attachments from "../linear/convex/attachments";
 import * as borns from "../linear/convex/borns";
 import * as ceilings from "../linear/convex/ceilings";
+import * as guarded from "../linear/convex/guarded";
 import * as history from "../linear/convex/history";
 import * as joined from "../linear/convex/joined";
 import * as kinds from "../linear/convex/kinds";
@@ -126,6 +127,7 @@ import * as watch from "../linear/convex/watch";
 import * as attachmentsTransport from "../linear/convex/_embedded/transport/attachments";
 import * as bornsTransport from "../linear/convex/_embedded/transport/borns";
 import * as ceilingsTransport from "../linear/convex/_embedded/transport/ceilings";
+import * as guardedTransport from "../linear/convex/_embedded/transport/guarded";
 import * as historyTransport from "../linear/convex/_embedded/transport/history";
 import * as joinedTransport from "../linear/convex/_embedded/transport/joined";
 import * as kindsTransport from "../linear/convex/_embedded/transport/kinds";
@@ -149,6 +151,7 @@ import * as settled from "../linear/convex/_embedded/transport/_settle";
 import * as attachmentsRead from "../linear/convex/_embedded/read/attachments";
 import * as bornsRead from "../linear/convex/_embedded/read/borns";
 import * as ceilingsRead from "../linear/convex/_embedded/read/ceilings";
+import * as guardedRead from "../linear/convex/_embedded/read/guarded";
 import * as historyRead from "../linear/convex/_embedded/read/history";
 import * as joinedRead from "../linear/convex/_embedded/read/joined";
 import * as kindsRead from "../linear/convex/_embedded/read/kinds";
@@ -289,6 +292,7 @@ const APPLICATIONS: Readonly<Record<string, Application>> = {
       ["nests", nests, nestsTransport],
       ["papers", papers, papersTransport],
       ["parts", parts, partsTransport],
+      ["guarded", guarded, guardedTransport],
       ["secrets", secrets, secretsTransport],
       ["settled", parented, settledTransport],
       ["spreads", spreads, spreadsTransport],
@@ -307,6 +311,7 @@ const APPLICATIONS: Readonly<Record<string, Application>> = {
       ["_embedded/read/attachments", attachmentsRead],
       ["_embedded/read/borns", bornsRead],
       ["_embedded/read/ceilings", ceilingsRead],
+      ["_embedded/read/guarded", guardedRead],
       ["_embedded/read/history", historyRead],
       ["_embedded/read/joined", joinedRead],
       ["_embedded/read/kinds", kindsRead],

@@ -29,6 +29,7 @@ mod front;
 mod held;
 mod hosted;
 mod keyrings;
+mod ledger;
 mod ops;
 pub mod outcome;
 mod owed;
@@ -54,6 +55,7 @@ use directory::Directory;
 pub use directory::{Card, Home};
 use dispatch::PushLane;
 use downloads::Downloads;
+use held::Waits;
 use hosted::Hosted;
 pub use keyrings::{
     KeyringAnswer, KeyringAppend, KeyringRead, KeyringReads, KeyringRefusal, KeyringSource, Ridden,
@@ -2547,6 +2549,55 @@ impl RemoteDriver {
         self.rows.reask(&mut self.session, names)
     }
 
+    /// docs/spec/sync/driver.yaml, Follow; docs/spec/fields/log.yaml, Unshown
+    fn unhanded(&mut self, names: &mut dyn Namer, tick: &mut RemoteTick) -> RemoteResult<bool> {
+        if !self.session.open() || !self.rows.scoped() {
+            return Ok(false);
+        }
+        self.rows.reckon(&self.session);
+        let Some((row, waits)) = self.pushes.unhanded()? else {
+            return Ok(false);
+        };
+        if let Waits::Unwaited = waits {
+            let Some(newest) = self.rows.newest(&self.session) else {
+                return Ok(false);
+            };
+            *waits = Waits::Owed(newest);
+        }
+        if let Waits::Owed(through) = *waits {
+            if !self.rows.answered_by(through) {
+                return Ok(false);
+            }
+            let key = (&*row.0, &*row.1);
+            *waits = Waits::Reasked(self.rows.rouse_row(&mut self.session, names, key)?);
+        }
+        if let Waits::Reasked(through) = *waits
+            && !self.rows.heard_by(through)
+        {
+            return Ok(false);
+        }
+        *waits = Waits::Unwaited;
+        self.pushes.unshown(&self.session, tick, &row)?;
+        Ok(true)
+    }
+
+    /// docs/spec/fields/merge.yaml, Holds
+    fn held(&mut self, names: &mut dyn Namer, tick: &mut RemoteTick) -> RemoteResult<()> {
+        self.pushes.held_turn(
+            &mut self.session,
+            &mut self.pulls.paged,
+            tick,
+            &mut self.rows.seats,
+        )?;
+        if self.pushes.keys.keyed() && !self.replay.fenced() {
+            self.pushes.dispatch(&mut self.session, &self.rows, tick)?;
+        }
+        if self.fields_turn(names)? {
+            self.settle_and_dispatch(names, tick)?;
+        }
+        Ok(())
+    }
+
     /// docs/spec/sync/remote.yaml, Turn
     fn turn(&mut self, names: &mut dyn Namer, tick: &mut RemoteTick) -> RemoteResult<Next> {
         self.require_attempts_resolved(names)?;
@@ -2573,20 +2624,15 @@ impl RemoteDriver {
         if !mismatched && self.fields_turn(names)? && !self.authenticating() {
             self.settle_and_dispatch(names, tick)?;
         }
+        if mismatched || self.authenticating() {
+            return Ok(());
+        }
         // docs/spec/fields/merge.yaml, Holds
-        if !mismatched && !self.authenticating() && self.pushes.withholding() {
-            self.pushes.held_turn(
-                &mut self.session,
-                &mut self.pulls.paged,
-                tick,
-                &mut self.rows.seats,
-            )?;
-            if self.pushes.keys.keyed() && !self.replay.fenced() {
-                self.pushes.dispatch(&mut self.session, &self.rows, tick)?;
-            }
-            if self.fields_turn(names)? {
-                self.settle_and_dispatch(names, tick)?;
-            }
+        if self.pushes.withholding() {
+            self.held(names, tick)?;
+        }
+        if self.unhanded(names, tick)? {
+            self.held(names, tick)?;
         }
         Ok(())
     }

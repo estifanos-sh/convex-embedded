@@ -364,7 +364,8 @@ Keyless:
     A queued record whose held fields' keys the store does not yet hold leaves the push lane waiting
     on the first such field and its counter, and no dispatch reads the queue while it waits, its
     reclaim's rotation among them, which waits with it, for a rotation keys no held field; a held
-    turn that moves the held fields, a push's answer and a local write each end the wait.
+    turn that moves the held fields, a push's answer and a local write each end the wait, and a
+    refusal of the record does (fields/log.yaml, Unshown).
   from: [fields/log.Unlanded, principles.Events, principles.Explicit, principles.Cost]
 
 Uploaded:

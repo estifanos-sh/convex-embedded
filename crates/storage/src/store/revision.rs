@@ -758,11 +758,15 @@ impl Txn<'_> {
                 {
                     row.insert("scope".to_owned(), value::Value::String(scope.clone()));
                 }
-                archive_held(
-                    fields,
-                    def.merge_fields.iter().map(|field| field.field.as_str()),
-                    held.as_ref(),
-                );
+                let merge = || def.merge_fields.iter().map(|field| field.field.as_str());
+                // docs/spec/mutations/revisions.yaml, Denial
+                if !archive.whole
+                    && let Some(value::Value::Object(kept)) =
+                        self.rev_refused_value(mutation_id, table, local_id)?
+                {
+                    archive_held(fields, merge(), Some(&kept));
+                }
+                archive_held(fields, merge(), held.as_ref());
             }
             row.insert("value".to_owned(), value::Value::Bytes(value.encode()));
         }

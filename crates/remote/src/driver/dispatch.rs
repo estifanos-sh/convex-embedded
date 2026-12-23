@@ -303,12 +303,13 @@ impl Mints {
         let fields = store.fields();
         for entry in &envelope.held {
             let keyed = fields.minted(&entry.held, |holds| {
-                let minted = holds
+                // docs/spec/fields/log.yaml, Unshown
+                let waits = holds
                     .fields
                     .get(&entry.held)
                     .and_then(|field| field.record(entry.counter))
-                    .is_some_and(|record| record.stage.phase() != storage::held::Phase::Local);
-                if minted {
+                    .is_some_and(|record| record.stage.phase() == storage::held::Phase::Local);
+                if !waits {
                     return Ok(true);
                 }
                 Ok(held
@@ -449,9 +450,8 @@ struct Limit {
     synced: Option<i64>,
 }
 
-/// docs/spec/fields/log.yaml, Unlanded
-const UNKEYED: &str =
-    "a collaborative field's write was refused as it was keyed on the field's first answer";
+/// docs/spec/fields/log.yaml, Unlanded, Unshown
+const UNKEYED: &str = "a collaborative field's write was refused before it was keyed";
 
 /// docs/spec/sync/remote.yaml, Batched
 enum Next {
@@ -1207,6 +1207,49 @@ impl PushLane {
         turned
     }
 
+    /// docs/spec/sync/reset.md, Denied; docs/spec/fields/log.yaml, Unshown
+    fn refused(
+        session: &Session,
+        tick: &mut RemoteTick,
+        names: &[String],
+        refuse: &mut dyn FnMut(&mut crate::held::Fields) -> RemoteResult<Vec<Settled>>,
+    ) -> RemoteResult<()> {
+        let taken = session.store.step(Partition, |store| {
+            Ok(store.fields().settled(names, |holds| {
+                let settled = refuse(&mut holds.fields).map_err(storage::StorageError::from)?;
+                let rejected = super::held::rejected(&settled, None);
+                Ok((settled, rejected))
+            })?)
+        })?;
+        told(tick, taken);
+        Ok(())
+    }
+
+    /// docs/spec/sync/driver.yaml, Follow; docs/spec/sync/remote.yaml, Keyless
+    pub(crate) fn unhanded(&mut self) -> RemoteResult<Option<super::held::Unhanded<'_>>> {
+        let Keys::Keyless { field, .. } = &self.keys else {
+            return Ok(None);
+        };
+        self.watch.unhanded(field)
+    }
+
+    /// docs/spec/fields/log.yaml, Unshown
+    pub(crate) fn unshown(
+        &mut self,
+        session: &Session,
+        tick: &mut RemoteTick,
+        row: &super::rows::Seat,
+    ) -> RemoteResult<()> {
+        let names = self.watch.fields_of(row);
+        let writer = session.replica()?.writer();
+        let held = Self::resumed((&mut self.held, &mut self.gone), session, writer, tick)?;
+        Self::refused(session, tick, &names, &mut |fields| {
+            held.unshown(fields, &names)
+        })?;
+        self.keys = Keys::Keyed;
+        Ok(())
+    }
+
     /// docs/spec/fields/log.yaml, Prepared; docs/spec/sync/remote.yaml, Batched
     pub(crate) fn withholding(&self) -> bool {
         self.watch.withholding()
@@ -1351,16 +1394,9 @@ impl PushLane {
             let mut fields: Vec<String> = records.iter().map(|(name, ..)| name.clone()).collect();
             fields.sort_unstable();
             fields.dedup();
-            let taken = session.store.step(Partition, |store| {
-                Ok(store.fields().settled(&fields, |holds| {
-                    let settled = held
-                        .denied(&mut holds.fields, &records)
-                        .map_err(storage::StorageError::from)?;
-                    let rejected = super::held::rejected(&settled, None);
-                    Ok((settled, rejected))
-                })?)
+            Self::refused(session, tick, &fields, &mut |fields| {
+                held.denied(fields, &records)
             })?;
-            told(tick, taken);
         }
         let logged: Vec<(Writer, String, u64, storage::Rejection)> = logged
             .into_iter()

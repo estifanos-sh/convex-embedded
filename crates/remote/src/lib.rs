@@ -83,6 +83,10 @@ impl Drop for Projected {
     }
 }
 
+/// docs/spec/sync/driver.yaml, Follow
+#[cfg(feature = "counters")]
+pub static OBLIGED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
 /// docs/spec/sync/link.yaml, Counted; docs/spec/storage/ids.md, Behind
 #[cfg(feature = "counters")]
 pub static PLACES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);

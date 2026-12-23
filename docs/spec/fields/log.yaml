@@ -1451,6 +1451,29 @@ Unrendered:
       principles.Cost,
     ]
 
+Unshown:
+  rule: >-
+    A record waiting to be keyed (sync/remote.yaml, Keyless) on a held field whose capability the
+    device lost, dropped, refused or answered `renew`, where no page the device holds hands another
+    once each that discloses the row was asked again (sync/driver.yaml, Follow: none discloses it
+    any more, or none of them runs or returns it with one), is refused `EMBEDDED_REJECTED`, unsent,
+    and every later unsent record of the row's fields with it, each kept as a `rejected` revision
+    of what it showed; its push goes as its stub, and the records behind it go. Plain Convex's
+    handler would run there: this is harsher, for the device may read no more of the row than its
+    queries return (principles.Authorization), and the run at head would replace what others
+    wrote. No answer compares the version the record was made on with the head's, a `renew` carrying
+    nothing of the field's state, so the device cannot tell a text nobody else changed from one
+    somebody did, and a record whose text still stands is refused too. Offline the record waits.
+  from:
+    [
+      Unlanded,
+      Settled,
+      sync/driver.Follow,
+      principles.Authorization,
+      principles.NoLoss,
+      principles.Events,
+    ]
+
 Followed:
   rule: >-
     A device follows a field from its first local write, a run's read of a field it holds no
@@ -1496,7 +1519,8 @@ Unlanded:
     chunks the device has not landed commits on its own seed of the row's value, the first state
     that value is born as (fields/merge.yaml, Born), so the application writes back the ids it read,
     and its record goes at once keyed on that seed, as Convex's client sends a mutation waiting on
-    no query (principles.Convex). At the record's place, a record whose seed is the control's folds
+    no query (principles.Convex); one that waits on chunks no capability reads never runs at head
+    (Unshown). At the record's place, a record whose seed is the control's folds
     as one keyed on the field's first state; one whose seed the control does not hold, a landing or
     an outside write having moved the field since the value the device seeded from, runs at head as
     plain Convex, on the arguments it was sent, and is kept as a revision (fields/merge.yaml, Head), for the deployment keeps no

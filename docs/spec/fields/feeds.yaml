@@ -94,9 +94,10 @@ CapabilityRefused:
 
 Unrevoked:
   rule: >-
-    The device reports such a refusal and drops the capability the refused call named, its writes
-    waiting under it waiting on it no more (fields/log.yaml, Unlanded), until a page discloses the
-    field under another; a field the device was handed another capability for since keeps that one
+    The device reports such a refusal and drops the capability the refused call named, a log
+    field's writes waiting under it waiting on it no more (fields/log.yaml, Unlanded) and a held
+    field's waiting on another (fields/log.yaml, Unshown), until a page discloses the field under
+    another; a field the device was handed another capability for since keeps that one
     and is opened under it again, whatever its `upTo`. The device stays online, the deployment being
     reachable; a page handing back the refused capability costs one refused `open` or tail per
     handing, never a loop of reads.
@@ -112,7 +113,7 @@ Renewed:
     it holds, reports nothing, and asks again under the capability the next page hands (Reasked),
     its read standing asked meanwhile (queries/watches.yaml, Late). That fold or write wrote the row, so
     every held page returning it runs again past `at` and hands one; a row no page returns any
-    more is no longer followed.
+    more is no longer followed, once no record of this device waits on it (sync/driver.yaml, Follow).
   from:
     [
       fields/disclosure.Capability,
@@ -127,23 +128,19 @@ Reasked:
     device inserted grants its collaborative fields to this device by its birth: the push answer
     that settles the insert hands their capabilities, durable in the store like a page's, so this
     device's own writes to that row do not wait for a page before reading its chunks. Before a page
-    or birth settlement handed one, it is not asked: it waits on its row, and one of two events
-    ends the wait. A page or birth settlement carrying the row hands the capability, and the read
-    goes under it. The device going
-    offline (the host reporting the network down, or the session ending) refuses the read unheld, as
-    a field held only as a manifest is refused offline (sync/pages.yaml, Held), and its records wait
-    on it no more (fields/log.yaml, Unlanded); a page later carrying the row asks it under the
-    capability that page handed. A row this device inserted whose insert the deployment refused
+    or birth settlement handed one, it is not asked: it waits on its row, offline and online, until
+    a page or birth settlement carrying the row hands the capability, and the read goes under it.
+    Online, where a record waits on the read and the pages that could hand one answered without it,
+    the record is refused (sync/driver.yaml, Follow; fields/log.yaml, Unshown) and the read waits
+    on. A row this device inserted whose insert the deployment refused
     left the device with that refusal (sync/pages.yaml, Rejected), and no page or settlement will
     carry it: its records wait on it no more and go, where the deployment reads it missing
-    (storage/ids.md, Behind; fields/log.yaml, Reseeded). Online, the page answers, the insert is
-    refused or the session ends, so no other event is waited for and no read goes without a
-    capability. A read the deployment refuses
+    (storage/ids.md, Behind; fields/log.yaml, Reseeded). No other event is waited for and no read goes without a capability. A read the deployment refuses
     (`capabilityForeign`) is asked again under the capability the next page hands, once per
     capability handed, so its answer lands and names the device's writer its index before a fresh
     writer can succeed it (sync/reclaim.yaml, Owners): a read refused for good leaves that writer's
     keys under its name, which no later writer of the device can write beside.
-  from: [CapabilityRefused, Unrevoked, sync/pages.Held, principles.Events, principles.NoLoss]
+  from: [CapabilityRefused, Unrevoked, principles.Events, principles.NoLoss]
 
 Durable:
   rule: >-

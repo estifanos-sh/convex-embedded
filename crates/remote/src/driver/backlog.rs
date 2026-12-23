@@ -21,6 +21,10 @@ impl Backlog {
         self.order.len()
     }
 
+    pub(super) fn holds(&self, page_id: &str) -> bool {
+        self.held.contains(page_id)
+    }
+
     /// docs/spec/sync/remote.yaml, Opened
     pub(super) fn push_back(&mut self, page_id: Arc<str>) {
         if self.held.insert(Arc::clone(&page_id)) {

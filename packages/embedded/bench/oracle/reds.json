@@ -9779,17 +9779,17 @@
   },
   {
     "side": "scale",
+    "harness": "core unanchored writer",
+    "gate": "a member pages a list offline past its first page, whose first page is then closed, left with one row, or answers no row whole, and types into a text no open query returns once they are back: the write is merged or refused as it is beside no list, a note they make next lands, and where the first page was closed the second is refused (sync/remote.yaml, Opened; fields/log.yaml, Unshown; principles.yaml, NoLoss, Events)",
+    "owner": "read cost (T-01a2a0a8-b627-72af-85cf-d0ecd6ca2ec4)",
+    "cause": "a later page opened from the device's own cursor names a row the deployment cannot seek, so it waits for a page of its list ending at that row; where none is asked for or pending it is parked all the same (crates/remote/src/driver/rows.rs, open_step), so it owes an answer no event brings, and the blocked write, which waits for every answer owed when its wait began, waits behind it with every later push of the device; red in all 6 cases, and on the main before core unshown writer turned green"
+  },
+  {
+    "side": "scale",
     "harness": "core founded",
     "gate": "proposed, changing fields/sealed.yaml, Laid: the same call with its app killed and opened offline still waits as it waited with the app alive, for a relaunch moves no fact it waits on, its outbox holding it once with its run and its sealed pay as an envelope its rerun can open, never a stand-in, which would lose the pay the user gave (runtime/kernel.yaml, Loaded; storage/outbox.md, Parked; principles.NoLoss)",
     "owner": "kept roots (T-01a29381-9a89-7236-a7cd-1d2092d50a42)",
     "cause": "proposed rule change: fields/sealed.yaml, Laid lays the sealed pay of a call parked while its keys load as a stand-in, since its audience is the row the call inserts (crates/kernel/src/sealer.rs, seal_laid), so the rerun after a relaunch refuses it EMBEDDED_UNHELD (unlay) and keeps a rejected revision whose pay is null: the pay the user gave is lost"
-  },
-  {
-    "side": "scale",
-    "harness": "core unshown writer",
-    "gate": "a member reads a text, goes offline and types their own mark into it while another member's mark lands, and once back no open query returns the row: a page they closed merges both marks, a row that left the query is refused and kept as one rejected revision over the other's text, and a note they make next lands, their core reopened meanwhile or not (fields/log.yaml, Unlanded; principles.yaml, NoLoss)",
-    "owner": "read cost (T-01a2a0a8-b627-72af-85cf-d0ecd6ca2ec4)",
-    "cause": "the follow a waiting record needs is dropped with nothing ending the record's wait: the deployment answers the follow renew, for another member's fold wrote the row past its capability, no subscribed page discloses the row to hand a newer one, and refollow unfollows the row without asking whether a write of this device waits on it (crates/remote/src/driver/held.rs, refollow), so the record is never keyed and every later push waits behind it; red in all 8 cases, the page closed or the row gone from the query, a core reopened stuck again"
   },
   {
     "side": "scale",

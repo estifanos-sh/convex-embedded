@@ -6,6 +6,7 @@ use std::num::NonZeroU64;
 use std::ops::Bound;
 use std::sync::Arc;
 
+use super::ledger::{Ledger, Obligation};
 use super::prints::Prints;
 use super::{
     RemoteSubscription,
@@ -942,6 +943,11 @@ impl Stance {
         self.back.is_none() && !(self.landed && self.pending == 0)
     }
 
+    /// docs/spec/sync/driver.yaml, Follow
+    fn outstanding(self) -> bool {
+        self.back.map_or(!self.landed, |mark| mark == Mark::Reasked)
+    }
+
     /// docs/spec/sync/remote.yaml, Watched
     fn refuses(self) -> bool {
         self.back.is_some()
@@ -1082,6 +1088,8 @@ pub(crate) struct RowsLane {
     landed: usize,
     /// docs/spec/sync/remote.yaml, Opened
     standings: BTreeMap<Key, Stance>,
+    /// docs/spec/sync/driver.yaml, Follow
+    ledger: Ledger,
     /// docs/spec/sync/remote.yaml, Opened
     waiting: usize,
     refused: usize,
@@ -1370,6 +1378,7 @@ impl RowsLane {
         let scope = held.scope.clone();
         let key = Arc::clone(&page_id);
         self.pages.insert(page_id, held);
+        self.ledger.moved(&key);
         self.reseat(names, &key);
         self.refresh_scope(&scope);
     }
@@ -1560,6 +1569,9 @@ impl RowsLane {
         self.printed.remove(page_id);
         let (page_id, mut held) = self.pages.remove_entry(page_id)?;
         let page_id = &page_id;
+        for owed in [Obligation::Page, Obligation::Named] {
+            self.ledger.end(&owed(Arc::clone(page_id)));
+        }
         self.tally(std::mem::take(&mut held.landed), false);
         self.recount(page_id, held.currency, Currency::Unread);
         held.currency = Currency::Unread;
@@ -1607,11 +1619,12 @@ impl RowsLane {
         // docs/spec/storage/durability.md, Cached
         let mut pages = Vec::new();
         for (_, page_id) in self.entry_pages(key) {
-            let disclosed = if self.answering(session, names, page_id)? {
-                None
-            } else {
-                Some(Self::disclosed(session, page_id)?)
-            };
+            let disclosed =
+                if self.asks_again(page_id) || self.answering(session, names, page_id)? {
+                    None
+                } else {
+                    Some(Self::disclosed(session, page_id)?)
+                };
             pages.push((Arc::clone(page_id), disclosed));
         }
         self.subscribed.remove(key);
@@ -1772,7 +1785,7 @@ impl RowsLane {
         if after.landed && !before.landed {
             self.stood.insert(key.clone());
         }
-        self.count(Some(before), Some(after));
+        self.count(key, Some(before), Some(after));
         if before.refuses() && !after.refuses() {
             self.said.remove(key);
             self.refusals.insert(key.clone(), None);
@@ -1796,10 +1809,16 @@ impl RowsLane {
             standing.pending.saturating_sub(1)
         };
         let after = *standing;
-        self.count(Some(before), Some(after));
+        self.count(key, Some(before), Some(after));
     }
 
-    fn count(&mut self, before: Option<Stance>, after: Option<Stance>) {
+    fn count(&mut self, key: &Key, before: Option<Stance>, after: Option<Stance>) {
+        let owed = |standing: Option<Stance>| standing.is_some_and(Stance::outstanding);
+        match (owed(before), owed(after)) {
+            (false, true) => self.ledger.file(Obligation::Entry(key.clone())),
+            (true, false) => self.ledger.end(&Obligation::Entry(key.clone())),
+            (false, false) | (true, true) => {}
+        }
         for (standing, add) in [(before, false), (after, true)] {
             let Some(standing) = standing else {
                 continue;
@@ -1835,7 +1854,7 @@ impl RowsLane {
         self.unread.append(&mut scope.unread());
         for key in left {
             let standing = self.standings.remove(key);
-            self.count(standing, None);
+            self.count(key, standing, None);
             self.said.remove(key);
             self.opening.remove(key);
             self.front.remove(key);
@@ -1870,6 +1889,7 @@ impl RowsLane {
                 .map(|(_, page_id)| Arc::clone(page_id))
                 .collect();
             for page_id in rekeyed {
+                self.ledger.moved(&page_id);
                 self.backlog.push_back(page_id);
             }
             if self.standings.contains_key(key) {
@@ -1894,7 +1914,7 @@ impl RowsLane {
                 back: (!subscription.paged()).then_some(Mark::Invalid),
                 loan: Loan::Borrows,
             };
-            self.count(None, Some(standing));
+            self.count(key, None, Some(standing));
             if standing.landed {
                 self.stood.insert(key.clone());
             }
@@ -2448,9 +2468,14 @@ impl RowsLane {
 
     /// docs/spec/sync/remote.yaml, Watched
     fn stood(&mut self, page_id: &str, read_at: Option<Timestamp>) {
-        let Some(page) = self.pages.get(page_id) else {
+        let Some((id, page)) = self.pages.get_key_value(page_id) else {
             return;
         };
+        self.ledger.moved(id);
+        self.ledger.end(&Obligation::Page(Arc::clone(id)));
+        if self.heard(page_id) {
+            self.ledger.end(&Obligation::Named(self.page_key(page_id)));
+        }
         let entry = page.scope.clone();
         let scope = page.primary().then(|| page.scope.clone());
         let answered = page.stage.answered();
@@ -2564,6 +2589,7 @@ impl RowsLane {
         self.lapse(page_id);
         if self.pages.contains_key(page_id) {
             self.behind_page(page_id);
+            self.ledger.moved(page_id);
             self.backlog.push_back(Arc::clone(page_id));
         }
     }
@@ -2660,6 +2686,7 @@ impl RowsLane {
             if self.dormant.contains(page_id) {
                 continue;
             }
+            self.ledger.moved(page_id);
             if page.stage.answered() {
                 self.unwatched.insert(Arc::clone(page_id));
             } else {
@@ -2699,6 +2726,7 @@ impl RowsLane {
         }
         self.said.clear();
         for page_id in std::mem::take(&mut self.refusing).into_keys() {
+            self.ledger.moved(&page_id);
             self.backlog.push_back(page_id);
         }
         let mut rekeying = self
@@ -2720,12 +2748,14 @@ impl RowsLane {
             .collect::<Vec<_>>();
         rekeying.sort();
         for (_, _, page_id) in rekeying {
+            self.ledger.moved(&page_id);
             self.backlog.push_back(page_id);
         }
         // docs/spec/sync/remote.yaml, Refusals
         for (key, standing) in &mut self.standings {
             if standing.back == Some(Mark::Withheld) && !self.failing.contains_key(key) {
                 standing.back = Some(Mark::Reasked);
+                self.ledger.file(Obligation::Entry(key.clone()));
                 self.opening.insert(key.clone());
                 self.reopening = true;
                 self.owed = true;
@@ -3678,7 +3708,10 @@ impl RowsLane {
                 }
                 Ok(())
             }
-            Then::Rerun { page_id } => self.rerun(session, names, pulls, (&page_id, read), tick),
+            Then::Rerun { page_id } => {
+                self.ledger.moved(&page_id);
+                self.rerun(session, names, pulls, (&page_id, read), tick)
+            }
         }
     }
 
@@ -3771,7 +3804,24 @@ impl RowsLane {
             }
             owned.push((answer, page));
         }
-        self.apply(session, names, pulls, owned, Some(BTreeMap::new()), tick)
+        self.apply(session, names, pulls, owned, Some(BTreeMap::new()), tick)?;
+        self.covered(session, page_id);
+        Ok(())
+    }
+
+    /// docs/spec/sync/driver.yaml, Follow; docs/spec/sync/pages.yaml, Known
+    fn covered(&mut self, session: &Session, page_id: &str) {
+        let page_id = self.page_key(page_id);
+        if self.untaken.contains(&page_id) || !self.reaches(session) {
+            return;
+        }
+        let Some(subscriber) = self.watches.get(&page_id).map(|watch| watch.subscriber_id) else {
+            return;
+        };
+        let results = session.base.latest_results();
+        if let Some(latest) = results.stamp(&subscriber).filter(|at| *at <= self.seen) {
+            self.took(vec![(page_id, subscriber, Some(latest))]);
+        }
     }
 
     /// docs/spec/sync/remote.yaml, Refusals
@@ -4173,8 +4223,7 @@ impl RowsLane {
                 } else if !self.answering(session, names, &page_id)? {
                     continue;
                 }
-                self.dormant.remove(&page_id);
-                self.linger(&page_id);
+                self.rouse_page(&page_id);
                 self.unheld.insert(Arc::clone(&page_id));
                 self.unwatched.insert(Arc::clone(&page_id));
             }
@@ -4185,6 +4234,114 @@ impl RowsLane {
             self.watched(session, names)?;
         }
         Ok(())
+    }
+
+    /// docs/spec/sync/pages.yaml, Closed
+    fn rouse_page(&mut self, page_id: &Arc<str>) {
+        self.ledger.moved(page_id);
+        self.dormant.remove(page_id);
+        self.linger(page_id);
+    }
+
+    /// docs/spec/sync/driver.yaml, Follow; docs/spec/sync/pages.yaml, Closed
+    pub(crate) fn rouse_row(
+        &mut self,
+        session: &mut Session,
+        names: &mut dyn Namer,
+        (table, row): (&str, &str),
+    ) -> RemoteResult<u64> {
+        let (unprinted, hosted, disclosers) = session.store.step(Partition, |store| {
+            let fields = store.fields();
+            Ok((
+                fields.unprint(table, row)?,
+                fields.hosted(table, row)?,
+                fields.disclosers(table, row)?,
+            ))
+        })?;
+        self.unprint(names, &unprinted);
+        let mut asks = Vec::with_capacity(disclosers.len());
+        for key in disclosers {
+            let Some(page_id) = Self::page_id(&key).map(|id| self.page_key(id)) else {
+                continue;
+            };
+            if !self.pages.contains_key(&page_id) {
+                continue;
+            }
+            if self.dormant.contains(&page_id) {
+                self.reload(session, names, &page_id)?;
+                self.rouse_page(&page_id);
+                self.retails.insert(Arc::clone(&page_id));
+            }
+            let again = Obligation::Named(page_id);
+            self.ledger.end(&again);
+            self.ledger.file(again);
+            asks.push((key, vec![(table.to_owned(), hosted.clone())]));
+        }
+        self.again(session, names, asks)?;
+        self.reckon(session);
+        Ok(self.ledger.newest())
+    }
+
+    /// docs/spec/sync/driver.yaml, Follow
+    pub(crate) fn reckon(&mut self, session: &Session) {
+        while let Some(page_id) = self.ledger.next() {
+            let page = self
+                .pages
+                .get(&page_id)
+                .filter(|_| !self.dormant.contains(&page_id));
+            let owes = page.is_some_and(|page| page.stage.waits() || self.due(session, &page_id));
+            if !owes || self.heard(&page_id) {
+                self.ledger.end(&Obligation::Named(Arc::clone(&page_id)));
+            }
+            let landing = Obligation::Page(page_id);
+            if owes {
+                self.ledger.file(landing);
+            } else {
+                self.ledger.end(&landing);
+            }
+        }
+    }
+
+    /// docs/spec/sync/driver.yaml, Follow; docs/spec/sync/pages.yaml, Untaken
+    pub(crate) fn newest(&self, session: &Session) -> Option<u64> {
+        (self.seen == session.base.latest_results().latest()).then(|| self.ledger.newest())
+    }
+
+    /// docs/spec/sync/driver.yaml, Follow
+    pub(crate) fn answered_by(&self, through: u64) -> bool {
+        self.ledger.answered(through)
+    }
+
+    /// docs/spec/fields/log.yaml, Unshown
+    pub(crate) fn heard_by(&self, through: u64) -> bool {
+        self.ledger.heard(through)
+    }
+
+    /// docs/spec/fields/log.yaml, Unshown
+    fn heard(&self, page_id: &str) -> bool {
+        let page = self.pages.get(page_id);
+        page.is_some_and(|page| !page.stage.waits())
+            && !self.unwatched.contains(page_id)
+            && (self.watches.get(page_id)).is_some_and(|watch| watch.taken.is_some())
+    }
+
+    /// docs/spec/sync/driver.yaml, Follow
+    fn due(&self, session: &Session, page_id: &str) -> bool {
+        self.unwatched.contains(page_id)
+            || self.unheld.contains(page_id)
+            || self.owed_reset.contains(page_id)
+            || self.backlog.holds(page_id)
+            || self.asks(page_id)
+            || self.watches.get(page_id).is_some_and(|watch| {
+                let latest = session.base.latest_results().stamp(&watch.subscriber_id);
+                latest.is_none() || latest.and_then(NonZeroU64::new) != watch.taken
+            })
+    }
+
+    fn asks_again(&self, page_id: &str) -> bool {
+        self.pages
+            .get(page_id)
+            .is_some_and(|page| page.again.is_some())
     }
 
     /// docs/spec/sync/pages.yaml, Closed
@@ -4200,7 +4357,10 @@ impl RowsLane {
                 self.lingering.remove(&page_id);
                 continue;
             };
-            if matches!(page.seam, Some(Value::Object(_))) && self.unwatched.contains(&page_id) {
+            if page.again.is_some()
+                || (matches!(page.seam, Some(Value::Object(_)))
+                    && self.unwatched.contains(&page_id))
+            {
                 continue;
             }
             let pending = Self::pending_fields(session, &page.prints.spell(names)?)?;
@@ -4271,6 +4431,11 @@ impl RowsLane {
                 .get(&page_id)
                 .is_none_or(|pending| !pending.is_empty())
             {
+                continue;
+            }
+            // docs/spec/sync/driver.yaml, Follow
+            if self.asks_again(&page_id) {
+                self.unsettled.insert(page_id);
                 continue;
             }
             let disclosed = Self::disclosed(session, &page_id)?;
@@ -4391,6 +4556,7 @@ impl RowsLane {
                 again.rows.entry(table).or_default().insert(row);
             }
             self.unheld.insert(Arc::clone(&page_id));
+            self.ledger.moved(&page_id);
             self.unwatched.insert(page_id);
             asked = true;
         }
@@ -4403,6 +4569,7 @@ impl RowsLane {
     /// docs/spec/sync/remote.yaml, Watched
     fn unwatch(&mut self, session: &mut Session, page_id: &Arc<str>) -> Option<Box<PageWatch>> {
         let watch = self.watches.remove(page_id)?;
+        self.ledger.moved(page_id);
         if let Some(slot) = &watch.slot {
             session.asks.disown(slot);
         }
@@ -4463,6 +4630,7 @@ impl RowsLane {
         });
         self.watching
             .insert((watch.subscriber_id.query(), Arc::clone(&page_id)));
+        self.ledger.moved(&page_id);
         self.untaken.insert(Arc::clone(&page_id));
         if let Some(slot) = slot {
             session.asks.own(slot);
@@ -4490,8 +4658,10 @@ impl RowsLane {
     fn changed(&mut self, session: &Session) {
         let results = session.base.latest_results();
         for query in results.since(self.seen) {
-            self.untaken
-                .extend(Self::queried(&self.watching, query).cloned());
+            for page_id in Self::queried(&self.watching, query) {
+                self.ledger.moved(page_id);
+                self.untaken.insert(Arc::clone(page_id));
+            }
             self.tails.changed(query);
         }
         self.seen = results.latest();
@@ -4535,6 +4705,7 @@ impl RowsLane {
         let mut settled = Vec::new();
         let mut fault = None;
         while let Some(page_id) = self.untaken.pop_first() {
+            self.ledger.moved(&page_id);
             let fence = self.pushed.filter(|_| !past.contains(&page_id));
             if let Err(error) =
                 self.watch_answer(session, names, &page_id, fence, &mut answers, &mut settled)
@@ -4998,6 +5169,7 @@ impl RowsLane {
         held.pace = Pace::Current;
         self.hold(names, Arc::clone(&key), held);
         if owing {
+            self.ledger.moved(&key);
             self.owed_reset.insert(key);
         }
         if let Some(standing) = self.standings.get_mut(&scope) {
@@ -5124,6 +5296,7 @@ impl RowsLane {
     fn took(&mut self, results: Vec<(Arc<str>, SubscriberId, Option<u64>)>) {
         for (page_id, subscriber_id, latest) in results {
             self.untaken.remove(&page_id);
+            self.ledger.moved(&page_id);
             let Some(latest) = latest else {
                 self.applied(&page_id);
                 continue;
