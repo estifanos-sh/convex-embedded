@@ -1572,6 +1572,20 @@
   },
   {
     "side": "scale",
+    "harness": "core audience rows",
+    "gate": "a client's object naming `embedded`, its pairs naming vault 7 by vault 8's lineage, reaching memo 0 through Embedded by a plain Convex mutation's patch or a replicated mutation's patch, replace or insert, stores no minted lineage in any pair, the argument binding having named each lineage by its hosted id, and leaves Bob's second device naming vault 7 as itself, his memo for vault 7 in vault 7, and Dave, of vault 8 alone, unable to open it",
+    "owner": "forged-row (T-01a29997-167a-70db-91d4-1a37c9e865b8)",
+    "cause": "the harness's crossed setup predates packed pairs (docs/spec/fields/lineage.yaml, Packed): the deployment's schema refuses the plain mutation's object `embedded.pairs` at `.embedded.pairs` as Convex refuses any value its validator does not take, which is the refusal the rule wants, but bench/core/src/scale/paired/forged.rs (crossed) still expects the plain spread answered and reads memo 0's pairs as an object, so it counts the refusal and the unread pair as two faults; nothing a client wrote is stored"
+  },
+  {
+    "side": "scale",
+    "harness": "core audience rows",
+    "gate": "a pair written directly on the deployment, naming vault 7 by vault 8's lineage, places memo 0 in vault 8 on every device holding vault 8 and no row of vault 7, online and offline, as its limit states: an edit there whose audience argument names that lineage, which the device files no row by, is refused on the device and sent nowhere; an edit by a member of vault 8 alone is kept on the device as the rejected revision the deployment's refusal leaves, its memo 0 as it was and opened by no other device; and an edit by a member of both vaults lands sealed to vault 8, opened by its author and not by the devices reading memo 0 in vault 7",
+    "owner": "forged-row (T-01a29997-167a-70db-91d4-1a37c9e865b8)",
+    "cause": "the harness's direct write of memo 0 still sends `embedded.pairs` as an object, which the deployment's schema refuses since packed pairs made the field a byte string (docs/spec/fields/lineage.yaml, Packed), so bench/core/src/scale/paired/forged.rs (crossed) never plants the pair and counts its own setup failure as the limit's one fault"
+  },
+  {
+    "side": "scale",
     "harness": "core spaced keystroke",
     "gate": "C1: a member's reaction to a comment, a write through the comments package, makes exactly one component call a push and a settle, as the same write inline does, and the deployment counts every member's; a draft kept offline through the package's device half survives a relaunch, pushes nothing, and its send pushes once with one component call and leaves none (storage/component/tables.md, Crossed; runtime/local.yaml, Device)",
     "owner": "push redesign (T-01a2a0bd-8e42-7582-bbac-fd9ca0b8656e)",
