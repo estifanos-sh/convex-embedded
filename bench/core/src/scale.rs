@@ -37,6 +37,8 @@
 //!   in no frame the deployment sends (`withheld.rs`).
 //! - `revised <pack> [dir]`: what a device's run of a page of 100 and 1,000 revisions allocates
 //!   in its engine a revision (`revised.rs`).
+//! - `walked <pack> [dir]`: what a device's run of a page of 100 and 1,000 stored rows allocates in
+//!   its engine a byte of the page (`walked.rs`).
 //! - `pushed <pack> <socket> [dir]`: what one keystroke's push costs the deployment at queue depths
 //!   1, 19 and 1,000: its component calls, documents and write conflicts (`pushed.rs`).
 //! - `queried <pack> <socket> [dir]`: the query-set frames an online keystroke into a held note
@@ -82,6 +84,7 @@ mod searched;
 mod sign;
 mod sized;
 mod tick;
+mod walked;
 mod watched;
 mod withheld;
 
@@ -265,11 +268,12 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
         Some("watched") => watched::run(&args[1..]),
         Some("withheld") => withheld::run(&args[1..]),
         Some("revised") => revised::run(&args[1..]),
+        Some("walked") => walked::run(&args[1..]),
         Some("tick") => tick::run(),
         Some("host") => host::run(),
         _ => {
             eprintln!(
-                "usage: bench-core scale sealer | layouts | rejoins | auth | sign | keystrokes | bounded | inserts | exhausted | grown | spaced | downed | devices | reserved | known | created | followed | scrolled | oracle | answers | left | parked | keyed | lost | stored | laid | quoted | closed | mistaken | dormant | crossed | reopened | audiences | borne | ordered | tampered | reseated | stale | reached | looked | recovered | restored | pushed | queried | answered | searched | sized | foreseen | handed | watched | withheld | revised | undone | tick | host"
+                "usage: bench-core scale sealer | layouts | rejoins | auth | sign | keystrokes | bounded | inserts | exhausted | grown | spaced | downed | devices | reserved | known | created | followed | scrolled | oracle | answers | left | parked | keyed | lost | stored | laid | quoted | closed | mistaken | dormant | crossed | reopened | audiences | borne | ordered | tampered | reseated | stale | reached | looked | recovered | restored | pushed | queried | answered | searched | sized | foreseen | handed | watched | withheld | revised | walked | undone | tick | host"
             );
             ExitCode::FAILURE
         }
