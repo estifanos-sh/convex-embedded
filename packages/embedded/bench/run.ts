@@ -685,6 +685,7 @@ const rowsOf = (venue: Venue): readonly Row[] => {
     ["core reserved reads", core, ["scale", "reserved", notes, socket, dir("reserved")], "costs"],
     ["core known prints", core, ["scale", "known", notes, pack, socket, dir("known")], "costs"],
     ["core kept frames", core, ["scale", "kept", notes, socket, dir("kept")], "costs"],
+    ["core unopened titles", core, ["scale", "unopened", notes, socket, dir("unopened")], "costs"],
     [
       "oracle reserved parts",
       "node",

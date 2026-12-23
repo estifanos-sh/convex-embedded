@@ -10376,5 +10376,12 @@
     "gate": "core tampered file a device action that reads such a file's URL once for each of its rows, awaiting an effect after each, asks each row once",
     "owner": "sealed files (T-01a2a2f1-ae4a-7012-b8b9-b43f640e819a)",
     "cause": "a file's outcome is kept on the step that read it (crates/kernel/src/handlers/session.rs, Env), since what lands between an action's steps may change it (docs/spec/fields/sealed.yaml, Served), so an action refused one file's URL in n steps asks each of its n rows in every one, though nothing that decides it changed between them"
+  },
+  {
+    "side": "scale",
+    "harness": "core unopened titles",
+    "gate": "unopened: no answer of a page list hands its app a sealed title as its envelope",
+    "owner": "spaces-cold (T-01a29998-b77a-7530-a9e1-783a41e62e75)",
+    "cause": "a sealed value whose keys have not loaded is delivered as its envelope: kernel/src/sealer.rs document() counts it unopened unless the device is keying, where docs/spec/fields/sealed.yaml Unkeyed has the read load until the slot answers. A store opened with no deployment never names its device slot (kernel/src/slot.rs, named by the deployment's origin, asked once replication starts), so its keys never load and its unhosted page list answers 3 titles as envelopes; online and offline with its deployment configured every title opens"
   }
 ]
