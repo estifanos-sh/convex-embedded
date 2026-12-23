@@ -8,7 +8,7 @@ use crate::types::{BoundIds, KeptIds, RecordOrder, RowKey};
 use std::borrow::Cow;
 use value::Value;
 
-use super::{Filing, Found, Ids, Located, Stood, adopt_batch};
+use super::{Found, Ids, Located, Resolved, Stood, adopt_batch};
 
 /// docs/spec/storage/ids.md, First
 pub(super) type Fresh<'a> = (Cow<'a, AuthoritativeRow>, Found);
@@ -286,7 +286,7 @@ impl Txn<'_> {
             ids.file(
                 &record.table,
                 &record.server_document_id,
-                Filing::Local(local_id.clone()),
+                Resolved::Local(local_id.clone()),
             );
             let stale_document_ids = mapping.stale_document_ids;
             let kept = self.localize(&mut record, unfiled.as_ref(), ids)?;

@@ -3,7 +3,7 @@ use crate::types::{KeptIds, LocalDocumentId, Locus};
 
 use std::collections::hash_map::Entry;
 
-use super::remote::{Filing, Ids};
+use super::remote::{Ids, Resolved};
 
 use super::{
     AuthoritativeRow, EmbeddedStore, FxHashMap, IdMap, IdMappingContent, Ident, StorageError, Txn,
@@ -450,7 +450,7 @@ impl Txn<'_> {
                         filing.local().map(str::to_owned)
                     } else {
                         let local_id = self.id_hosted(table, id)?.map(|held| held.local_id);
-                        let filing = local_id.clone().map_or(Filing::Unmapped, Filing::Local);
+                        let filing = local_id.clone().map_or(Resolved::Unmapped, Resolved::Local);
                         ids.file(table, id, filing);
                         local_id
                     };

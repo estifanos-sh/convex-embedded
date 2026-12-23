@@ -7,7 +7,7 @@ use crate::types::{HeldRow, Membership, RecordOrder, RowKey};
 use std::borrow::Cow;
 
 use super::adopt::{Delivered, Fresh};
-use super::{Deletion, Filing, Ids, Located, Membered, PartsDisclosure, ResultDisclosure, Stood};
+use super::{Deletion, Ids, Located, Membered, PartsDisclosure, Resolved, ResultDisclosure, Stood};
 
 /// docs/spec/sync/pages.yaml, Unchanged
 #[derive(Default)]
@@ -166,9 +166,12 @@ impl Txn<'_> {
             // docs/spec/storage/ids.md, First
             let found = self.id_hosted_headed(&record.table, &record.server_document_id)?;
             if self.remote_head_held(&held, &found)? {
-                let filing = found.mapping.as_ref().map_or(Filing::Unmapped, |mapping| {
-                    Filing::Local(mapping.local_id.clone())
-                });
+                let filing = found
+                    .mapping
+                    .as_ref()
+                    .map_or(Resolved::Unmapped, |mapping| {
+                        Resolved::Local(mapping.local_id.clone())
+                    });
                 ids.file(held.table, held.server_document_id, filing);
                 if let Some(head) = found.head.filter(|_| held.live) {
                     rows.landed.push(RowKey {
@@ -557,6 +560,11 @@ impl Txn<'_> {
                 projection.logical_clock,
             )?;
             let local_id = mapping.local_id;
+            ids.file(
+                &projection.table,
+                &projection.server_document_id,
+                Resolved::Local(local_id.clone()),
+            );
             if self
                 .dirty_updated(&projection.table, &local_id)?
                 .is_some_and(|updated| updated != expected_commit_seq)
