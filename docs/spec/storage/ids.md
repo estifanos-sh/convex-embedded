@@ -161,8 +161,9 @@ chain of writes each naming the row the last inserted goes call after call, none
 answer before it (docs/spec/sync/push.yaml, Chained); before the function's argument validator
 runs, the deployment maps each minted argument id to the row a replay inserted for it and each
 other one to an id of its table naming no row, so a write built on a refused insert reads it
-missing. Binding a record to the hosted ids resolves each id it names once, however many of its
-writes, reads, images and checkpoints name it (docs/spec/principles.yaml, Cost).
+missing. Dispatching a record resolves each id it names once, however many of its writes, reads,
+images, checkpoints and held entries name it and whichever of its binding, keys check or mints
+asks (docs/spec/principles.yaml, Cost).
 
 ## Absent
 
