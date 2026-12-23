@@ -696,13 +696,6 @@ impl<K, V> Default for Layer<K, V> {
 }
 
 impl<K: Ord + Clone, V: Clone> Layer<K, V> {
-    fn of(map: BTreeMap<K, V>) -> Self {
-        Self {
-            base: Arc::new(map),
-            over: None,
-        }
-    }
-
     fn stage(&self) -> Self {
         Self {
             base: Arc::clone(&self.base),
@@ -906,6 +899,8 @@ struct Hold {
     flips: Layer<i64, (Code, u64)>,
     /// docs/spec/sync/reclaim.yaml, Owners
     naming: Layer<Writer, ()>,
+    /// docs/spec/sync/reclaim.yaml, Owners
+    unnamed_from: usize,
     rooms: Roomed,
     /// docs/spec/sync/link.yaml, Folded
     fresh: u64,
@@ -1321,6 +1316,7 @@ impl Held {
                 statused: Vec::new(),
                 flips: Layer::default(),
                 naming: Layer::default(),
+                unnamed_from: 0,
                 rooms: Roomed::default(),
                 fresh: 0,
                 framed: 0,
@@ -1705,17 +1701,22 @@ impl Held {
 
     /// docs/spec/sync/reclaim.yaml, Owners
     fn name(&mut self, fields: &mut Fields, name: &str) -> Out<()> {
-        let unnamed: BTreeSet<Writer> = field(fields, name)?.owners().unnamed_writers().collect();
+        let owners = field(fields, name)?.owners();
         let Some(holding) = self.fields.get_mut(name) else {
             return Ok(());
         };
-        if holding
-            .naming
-            .keys()
-            .into_iter()
-            .ne(unnamed.iter().copied())
-        {
-            holding.naming = Layer::of(unnamed.into_iter().map(|writer| (writer, ())).collect());
+        let retirements = owners.retirements();
+        let from = if holding.naming.is_empty() || holding.unnamed_from > retirements {
+            0
+        } else {
+            holding.unnamed_from
+        };
+        let mut grew = false;
+        for writer in owners.unnamed_from(from) {
+            grew |= holding.naming.insert(writer, ()).is_none();
+        }
+        holding.unnamed_from = retirements;
+        if grew {
             mark(&mut self.dirty, name);
         }
         Ok(())
@@ -2468,6 +2469,7 @@ impl Held {
                     statused: Vec::new(),
                     flips: old.flips.stage(),
                     naming: old.naming.stage(),
+                    unnamed_from: old.unnamed_from,
                     rooms: Roomed {
                         unnamed: old.rooms.unnamed.stage(),
                         ..Roomed::default()

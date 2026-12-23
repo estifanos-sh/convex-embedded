@@ -315,6 +315,20 @@ impl Owners {
     }
 
     /// docs/spec/sync/reclaim.yaml, Owners
+    #[must_use]
+    pub fn retirements(&self) -> usize {
+        self.retired.len()
+    }
+
+    /// docs/spec/sync/reclaim.yaml, Owners
+    pub fn unnamed_from(&self, at: usize) -> impl Iterator<Item = Writer> + '_ {
+        self.unnamed_at.range(at..).filter_map(|at| {
+            owned(1);
+            self.retired.get(*at).map(|retired| retired.writer)
+        })
+    }
+
+    /// docs/spec/sync/reclaim.yaml, Owners
     pub fn unnamed_writers(&self) -> impl Iterator<Item = Writer> + '_ {
         self.unnamed_at.iter().filter_map(|at| {
             owned(1);

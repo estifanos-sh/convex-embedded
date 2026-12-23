@@ -27,7 +27,7 @@ pub(super) fn rows() -> bool {
         ),
         grows(
             "pending naming",
-            "status naming one of the retired writers being named",
+            "status naming one of the retired writers being named, and the push it frees",
             naming,
         ),
         grows(
@@ -185,6 +185,9 @@ fn naming(n: u64) -> Out<u64> {
                 },
             )
             .map_err(|error| format!("the status: {error}"))?;
+        driver
+            .named(&mut fields, NAME, last)
+            .map_err(|error| format!("the push: {error}"))?;
     }
     let read = visits() - before;
     if driver.naming(NAME) {
