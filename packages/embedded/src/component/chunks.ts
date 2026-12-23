@@ -37,7 +37,7 @@ import {
 } from "./chunked/holder";
 import { Ancestry } from "./sequenced/ancestry";
 import { Capabilities } from "./sequenced/capabilities";
-import { Receipts } from "./sequenced/receipts";
+import { Admissions } from "./sequenced/admissions";
 import { Meter, readValidator } from "./meter";
 import { handlesValidator } from "./handles";
 import { Reset } from "./reset";
@@ -287,16 +287,20 @@ export const log = mutation({
   },
   handler: async (ctx, { verdicts, rows, forget, marked, ...args }) => {
     const store = new ConvexStore(ctx);
-    const log = new Log(store, store);
     const decoded = Paged.decode(rows);
-    if (marked === true) return Paged.encode(await log.insert(args.writer, decoded));
-    const { receipts, row } = await Receipts.open(ctx.db, args.writer);
-    await receipts.hold(Paged.decode(verdicts ?? []));
-    await receipts.kept(row);
+    if (marked === true)
+      return Paged.encode(await new Log(store, store).insert(args.writer, decoded));
+    const admissions = new Admissions(ctx, undefined);
+    await (await admissions.receipts(args.writer)).hold(Paged.decode(verdicts ?? []));
     const stood = args.trusted === undefined || (await new Stamp(ctx.db).since(args.trusted.stamp));
-    return Paged.encode(
-      await log.write({ ...args, rows: decoded, forget: Paged.decode(forget) }, stood),
+    const ids = await new Log(store, admissions).write(
+      { ...args, rows: decoded, forget: Paged.decode(forget) },
+      stood,
     );
+    // docs/spec/mutations/admission.yaml, Slot
+    await admissions.file();
+    await admissions.close();
+    return Paged.encode(ids);
   },
 });
 

@@ -5,7 +5,7 @@ import { LIMITS } from "../../lib/limits";
 import { DocumentSize } from "../../lib/size";
 import { type Bound, Walk } from "../walk";
 import type { Doc, MutationCtx } from "../server";
-import type { Fields } from "../chunked/store";
+import type { Fields, Patch } from "../chunked/store";
 import {
   type Bare,
   type Committed,
@@ -126,11 +126,11 @@ export class Receipts {
     return { receipts: new Receipts(db, writer, row?.slot), row };
   }
 
-  /** {@link Resend} */
-  async kept(row: Doc<"admissions"> | null): Promise<void> {
-    const slot = await this.close(row, row?.acked ?? -1);
-    if (row !== null && slot !== undefined)
-      await this.db.patch("admissions", row._id, { slot: slot.slot });
+  /** {@link Resend} {@link Slot} */
+  async kept(row: Doc<"admissions"> | null, held: Patch<"admissions"> = {}): Promise<void> {
+    const slot = await this.close(row === null ? null : { ...row, ...held }, row?.acked ?? -1);
+    if (row !== null && (slot !== undefined || Object.keys(held).length > 0))
+      await this.db.patch("admissions", row._id, { ...held, ...slot });
   }
 
   static alone(this: void, writer: string, receipt: Receipt): Record<string, unknown> {
@@ -315,7 +315,12 @@ export class Receipts {
     row: Fields<"admissions"> | null,
     acked: number,
   ): Promise<{ slot: Receipt[] | undefined } | undefined> {
-    if (this.#filed.length === 0 && !this.#moved) return undefined;
+    if (
+      this.#filed.length === 0 &&
+      !this.#moved &&
+      (row === null || DocumentSize.measure(row, LIMITS.longestId) <= LIMITS.documentBytes)
+    )
+      return undefined;
     const held = [...this.#slot, ...this.#filed].filter(({ counter }) => counter > acked);
     let at = row === null ? held.length : Math.max(0, held.length - SLOT);
     let bytes =

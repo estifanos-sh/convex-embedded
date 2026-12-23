@@ -247,18 +247,18 @@ Slot:
   rule: >-
     A writer's admission row, which names its next counter and which every call of it reads and
     patches, holds the newest two receipts of its settled records that its `acked` has not covered,
-    or as many of them as the row holds beside its fields, newest last, so a call rewrites at most
-    two receipts on the row whatever the writer's backlog. A call settling a record drops the
-    receipts `acked` covers and moves into the writer's pages, oldest first, every other one, whoever
-    pushed them (a carried push names no `acked`, Carried); a change of a held receipt's verdicts is
-    fitted the same way, and a receipt paged in parts reserves its first part's count of parts
-    (Resend). Durable names an answer only once a fence begun after its settlement returned
-    (storage/durability.md, Asked), however many calls go while a fence is out, so the receipts a
-    writer has paged are those of answers no returned fence has yet named, each answerable to a
-    resend until one does (sync/push.yaml, Batch). A seal (sync/reclaim.yaml, Sealed) and a
-    retirement (Retired) empty the slot and acknowledge every answer the writer settled in the patch
-    that names it ended, so the row never holds both and no receipt of an ended writer, in its slot
-    or its pages, answers a resend.
+    or as many of them as fit the row whole, as it will be written, newest last, so a call rewrites
+    at most two receipts on the row whatever the writer's backlog. A call settling a record drops
+    the receipts `acked` covers and moves into the writer's pages, oldest first, every other one,
+    whoever pushed them (a carried push names no `acked`, Carried); every other write that grows the
+    row, in a held receipt or beside it, is fitted the same way, and a receipt paged in parts
+    reserves its first part's count of parts (Resend). Durable names an answer only once a fence
+    begun after its settlement returned (storage/durability.md, Asked), however many calls go while
+    a fence is out, so the receipts a writer has paged are those of answers no returned fence has
+    yet named, each answerable to a resend until one does (sync/push.yaml, Batch). A seal
+    (sync/reclaim.yaml, Sealed) and a retirement (Retired) empty the slot and acknowledge every
+    answer the writer settled in the patch that names it ended, so the row never holds both and no
+    receipt of an ended writer, in its slot or its pages, answers a resend.
   from: [Resend, Retired, sync/push.Durable, sync/push.Batch, principles.Cost, principles.OnePath]
 
 Amended:

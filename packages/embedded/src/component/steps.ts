@@ -8,9 +8,8 @@ import { Reset } from "./reset";
 import { releaseValidator, Retirement } from "./retirement";
 import { Collect } from "./sequenced/collect";
 import { collectionValidator, Receipts } from "./sequenced/receipts";
-import { Replicas } from "./sequenced/replicas";
 import { step } from "./server";
-import type { Retired } from "../../../../docs/spec/mutations/admission.yaml";
+import type { Retired, Slot } from "../../../../docs/spec/mutations/admission.yaml";
 import type { Gone } from "../../../../docs/spec/sync/keys.yaml";
 import type { Folded } from "../../../../docs/spec/sync/reset.md";
 
@@ -56,22 +55,21 @@ export const reset = step({
   },
 });
 
-/** {@link Retired} */
+/** {@link Retired}, {@link Slot} */
 export const retire = step({
   get args() {
     return { writer: v.string(), at: collectionValidator };
   },
   handler: async (ctx, { writer, at }) => {
-    const row = await Replicas.row(ctx.db, writer);
+    const { receipts, row } = await Receipts.open(ctx.db, writer);
     if (row === null) return;
     const next = await Receipts.collect(ctx, writer, at, row.acked ?? -1, row.retiredForwards);
     const retiredForwards = Receipts.progressed(at, next, row);
     if (next !== undefined) await ctx.scheduler.runAfter(0, RETIRE, { writer, at: next });
-    if (next === undefined || retiredForwards !== undefined)
-      await ctx.db.patch("admissions", row._id, {
-        ...(next === undefined ? { collection: "idle" as const } : {}),
-        ...(retiredForwards === undefined ? {} : { retiredForwards }),
-      });
+    await receipts.kept(row, {
+      ...(next === undefined ? { collection: "idle" as const } : {}),
+      ...(retiredForwards === undefined ? {} : { retiredForwards }),
+    });
   },
 });
 
