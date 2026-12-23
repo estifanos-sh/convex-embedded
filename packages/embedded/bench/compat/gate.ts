@@ -432,8 +432,8 @@ const known = (): Map<unknown, string> =>
   );
 
 /**
- * The rows' verdicts, printed; the rows that fail: one that differs unlisted, or one listed that
- * no longer differs, whose row its fix deletes.
+ * The rows' verdicts, printed; the rows that fail: one either side left unanswered, one that
+ * differs unlisted, or one listed that no longer differs, whose row its fix deletes.
  */
 export const verdicts = (
   rows: Row[],
@@ -444,8 +444,15 @@ export const verdicts = (
   const debts = known();
   let reds = 0;
   for (const row of rows) {
-    const expected = canonical(convex.get(row.name) ?? {});
-    const answered = canonical(device.get(row.name) ?? {});
+    const [hosted, local] = [convex.get(row.name), device.get(row.name)];
+    if (hosted === undefined || local === undefined) {
+      const silent = hosted === undefined ? "convex" : "the device";
+      console.log(`FAIL  ${row.name} was not measured: ${silent} gave no answer`);
+      differ.push(row);
+      continue;
+    }
+    const expected = canonical(hosted);
+    const answered = canonical(local);
     const passed = comparable(expected) === comparable(answered);
     const listed = debts.get(row.name);
     if (listed !== undefined) {

@@ -340,11 +340,18 @@ fn searched(notes: &Notes, from: u64, n: u64) -> Result<bool, String> {
     let mut held = true;
     for &(key, steps, entropy, owner) in &listed {
         let (_, failed) = replayed(notes, steps, entropy)?;
-        if failed.is_none_or(|(check, found)| class(check, &found) != key.as_str()) {
-            held = false;
-            println!(
-                "class RED {key} (owner {owner}) is no longer red: delete its row in bench/oracle/reds.json"
-            );
+        match failed.map(|(check, found)| class(check, &found)) {
+            Some(found) if found == key.as_str() => {}
+            Some(found) => {
+                held = false;
+                println!("class RED {key} (owner {owner}) now fails as {found}");
+            }
+            None => {
+                held = false;
+                println!(
+                    "class RED {key} (owner {owner}) is no longer red: delete its row in bench/oracle/reds.json"
+                );
+            }
         }
     }
     for row in &rows {

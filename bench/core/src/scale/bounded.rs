@@ -349,7 +349,12 @@ fn shapes(pack: &str, dir: &Path) -> Result<bool, String> {
         reason = "a process's bytes stay far below 2^52, where an f64 is exact"
     )]
     let growth = large as f64 / small as f64;
-    let held = small > 0 && growth <= BOUND;
+    if small <= 0 || large <= 0 {
+        return Err(format!(
+            "bounded: {GATE} was not measured: {small} and {large} bytes held"
+        ));
+    }
+    let held = growth <= BOUND;
     let listed = Listed::find("bounded", GATE)?;
     let pass = match &listed {
         None => held,
@@ -360,7 +365,7 @@ fn shapes(pack: &str, dir: &Path) -> Result<bool, String> {
             );
             false
         }
-        Some(row) => small > 0 && growth <= row.growth,
+        Some(row) => growth <= row.growth,
     };
     let owner = listed
         .as_ref()

@@ -35,7 +35,8 @@ and not failed; a listed row no longer red fails, so its owner's fix deletes it.
 One table: every harness prints one `gate` line per gate, a measured gate's JSON naming the item,
 the gate, what it counts, the two sizes it ran at, its count at each, its bound and whether it
 holds, a verdict gate's the gate and whether it holds (`runner/scale.ts`). A red gate, a harness
-that broke or printed none, and a listed red no longer red fail the bench. `--rows` picks the
+that broke or printed none, a listed red measured green, and one its harness ran without measuring
+fail the bench. `--rows` picks the
 groups; the default is `parity,store,crypto,costs,peer`.
 
 | Rows         | Holds                                                                                                                                                                                                                                                                                                                                                                                                                                             |

@@ -66,6 +66,7 @@ import { exec } from "./scale/exec.ts";
 import { Lag } from "./scale/lag.ts";
 import { Passkey, type Tokens } from "./scale/passkey.ts";
 import { Functions, type Window } from "./runner/functions.ts";
+import { PER } from "./runner/scale.ts";
 import { PAGE } from "../../../demos/notes/lib/workspace.ts";
 import { FIRST, MUTATIONS, PAGED, SCROLL, Web } from "./scale/web.ts";
 import { WIRE_SURFACE } from "../src/contract/generated.ts";
@@ -118,6 +119,27 @@ const sizes = (list: string): number[] => list.split(",").map(Number);
 const axes = new Set(values.axes.split(","));
 if (values.axes === "pages,blocks,history,spaces,devices")
   for (const axis of ["web", "absorb", "pushed"]) axes.add(axis);
+const SIZES = {
+  shapes: process.env.SHAPES ?? "1",
+  heap: process.env.HEAP ?? "1000,10000",
+  fresh: process.env.FRESH ?? "20",
+  pages: values.pages,
+  blocks: values.blocks,
+  history: values.history,
+  spaces: values.spaces,
+  devices: values.devices,
+  web: values.web,
+  absorb: values.absorb,
+  pushed: values.pushed,
+};
+// The axes this run answers for and how many sizes each runs at, which the gate runner reads
+// (`bench/runner/scale.ts`).
+console.log(
+  `scale axes ${Object.entries(SIZES)
+    .filter(([axis]) => axes.has(axis))
+    .map(([axis, list]) => `${axis}:${new Set(sizes(list)).size}`)
+    .join(",")}`,
+);
 // The demo's build copies the browser module from dist/wasm; without it the page's worker dies at
 // boot and every wait in the page times out.
 if (axes.has("web") && !existsSync(join(ROOT, "packages/embedded/dist/wasm/index.wasm")))
@@ -130,8 +152,6 @@ const SPLITTING = process.env.SPLIT === "1";
 
 // ---- gates -----------------------------------------------------------------------------------
 
-/** The counts a row keeps per operation or per change: what grows with the size is red. */
-const PER = /Per(Op|Change)$/;
 /** The least a red count grows by, so one more document is not red. */
 const SLACK = 2;
 
@@ -139,10 +159,12 @@ const SLACK = 2;
  * The run's `gate` lines (the gate runner reads them, `bench/runner/scale.ts`): each operation
  * measured at two or more sizes of an axis, each of its counts per operation at the smallest size
  * and at the largest, red where it grows more than twofold and by at least {@link SLACK}
- * (Principle 8); and one red verdict for each operation a row of which was red or failed.
+ * (Principle 8); and one verdict for each counted operation, red where a row of it was red or
+ * failed. An operation a size of which went unmeasured prints no green, so none reads as fixed.
  */
 const gates = (measured: readonly Row[]): object[] => {
   const lines: object[] = [];
+  const failed = new Set(measured.flatMap((row) => (row.operation === "failed" ? [row.axis] : [])));
   const groups = new Map<string, Row[]>();
   for (const row of measured) {
     if (row.counted === undefined) continue;
@@ -158,6 +180,9 @@ const gates = (measured: readonly Row[]): object[] => {
     for (const [counter, at] of Object.entries(small.counted ?? {})) {
       const atM = big.counted?.[counter];
       if (!PER.test(counter) || atM === undefined) continue;
+      const pass =
+        Number.isFinite(at) && Number.isFinite(atM) && (atM <= 2 * at || atM - at < SLACK);
+      if (pass && failed.has(small.axis)) continue;
       lines.push({
         item: `${small.axis} ${small.operation}`,
         gate: counter,
@@ -167,7 +192,7 @@ const gates = (measured: readonly Row[]): object[] => {
         at: Number.isFinite(at) ? at : String(at),
         atM: Number.isFinite(atM) ? atM : String(atM),
         bound: `at most twice, or ${SLACK} more`,
-        pass: Number.isFinite(at) && Number.isFinite(atM) && (atM <= 2 * at || atM - at < SLACK),
+        pass,
       });
     }
   }
@@ -211,18 +236,24 @@ const gates = (measured: readonly Row[]): object[] => {
     pass: unsampled.length === 0,
     above: unsampled.map((row) => `${row.axis} ${row.operation} at ${row.size}: ${row.unsampled}`),
   });
-  // Each operation's red rows are one verdict gate, so `bench/oracle/reds.json` can list one alone.
-  const red = new Map<string, Row[]>();
-  for (const row of measured.filter((each) => each.red !== undefined)) {
+  // Each operation's rows are one verdict gate, so `bench/oracle/reds.json` can list one alone.
+  const operations = new Map<string, Row[]>();
+  for (const row of measured) {
     const gate = `${row.axis} ${row.operation}`;
-    red.set(gate, [...(red.get(gate) ?? []), row]);
+    operations.set(gate, [...(operations.get(gate) ?? []), row]);
   }
-  for (const [gate, reds] of red)
+  for (const [gate, judged] of operations) {
+    const red = judged.filter((row) => row.red !== undefined);
+    const whole = judged.every(
+      (row) => row.counted !== undefined && row.unsampled === undefined && !failed.has(row.axis),
+    );
+    if (red.length === 0 && !whole) continue;
     lines.push({
       gate,
-      pass: false,
-      red: reds.map((row) => `${row.size}: ${row.red}`),
+      pass: red.length === 0,
+      red: red.map((row) => `${row.size}: ${row.red}`),
     });
+  }
   return lines;
 };
 
@@ -1225,6 +1256,10 @@ const grownRows = (events: readonly Record<string, unknown>[]): void => {
     const held = side(pulled);
     const plain = side((name) => name === "plain:list");
     const over = plain.runs > 0 && held.most > 2 * plain.most;
+    const idle =
+      held.runs === 0 || plain.runs === 0
+        ? { unsampled: `the held list ran ${held.runs} pulls and plain's ${plain.runs}` }
+        : {};
     report({
       axis: "web",
       size: Number(size),
@@ -1238,6 +1273,7 @@ const grownRows = (events: readonly Record<string, unknown>[]): void => {
         plainDocs: plain.docs,
         plainMost: plain.most,
       },
+      ...idle,
       ...(held.failed > 0 || over
         ? {
             red: `${held.failed} pulls failed, the most one read ${held.most} where plain's read ${plain.most}`,
@@ -1309,6 +1345,7 @@ const grownRows = (events: readonly Record<string, unknown>[]): void => {
       size: Number(size),
       operation: "grow: the held list's split halves answer, no pull redacting an error",
       counted: { pulls: held.runs, pullsRedacted: held.redacted },
+      ...idle,
       ...(held.redacted > 0 ? { red: `${held.redacted} pulls redacted an error` } : {}),
     });
   }
@@ -1349,7 +1386,7 @@ const pushedCountRows = (events: readonly Record<string, unknown>[]): void => {
   for (const size of sizes) {
     const documents: Record<string, number> = {};
     const runs: Record<string, number> = {};
-    const [unread, over, busy, timed]: string[][] = [[], [], [], []];
+    const [unread, unstamped, over, busy]: string[][] = [[], [], [], []];
     for (const { name, write } of shapes) {
       if (write === undefined) continue;
       const calls = SAMPLES * (write.records ?? 1) * (write.writers ?? 1);
@@ -1397,8 +1434,8 @@ const pushedCountRows = (events: readonly Record<string, unknown>[]): void => {
           `${name}: the logs hold ${push.runs} metered pushes and ${plain.runs} metered plain runs (${push.unmetered + plain.unmetered} without usage) for ${calls} calls`,
         );
       if (push.timed + plain.timed > 0) {
-        timed.push(
-          `${name}: not measured, ${push.timed} of its pushes and ${plain.timed} of its plain runs timed out, so its counts are the host's load and its retries`,
+        unread.push(
+          `${name}: ${push.timed} of its pushes and ${plain.timed} of its plain runs timed out, so its counts are the host's load and its retries`,
         );
         for (const key of ["pushReads", "pushWrites", "plainReads", "plainWrites"])
           documents[`${name}: ${key}`] = NaN;
@@ -1420,7 +1457,7 @@ const pushedCountRows = (events: readonly Record<string, unknown>[]): void => {
         [`${name}: crossingsMost`]: crossed ?? NaN,
       });
       if (crossed === undefined)
-        busy.push(
+        unstamped.push(
           stamped === undefined
             ? `${name}: no push of it ran under the call stamps`
             : `${name}: ${stamped.unstamped} of its ${stamped.runs} stamped pushes logged no stamp`,
@@ -1437,13 +1474,16 @@ const pushedCountRows = (events: readonly Record<string, unknown>[]): void => {
           `${name}: its ${calls} calls ran ${push.all} functions, ${push.lost} of them lost to a conflict, where its plain twin ran ${plain.all} and lost ${plain.lost}; its pushes crossed into Embedded at most ${crossed} times`,
         );
     }
-    const verdict = (red: readonly string[]) => (red.length === 0 ? {} : { red: red.join("; ") });
+    const verdict = (unsampled: readonly string[], red: readonly string[]) => ({
+      ...(unsampled.length === 0 ? {} : { unsampled: unsampled.join("; ") }),
+      ...(red.length === 0 ? {} : { red: red.join("; ") }),
+    });
     report({
       axis: "shapes",
       size,
       operation: "pushed: documents each write's push reads and writes beside its plain twin",
       counted: documents,
-      ...verdict([...timed, ...unread, ...over]),
+      ...verdict(unread, over),
     });
     report({
       axis: "shapes",
@@ -1451,7 +1491,7 @@ const pushedCountRows = (events: readonly Record<string, unknown>[]): void => {
       operation:
         "runs: each write's runs, lost attempts and crossings a call beside its plain twin",
       counted: runs,
-      ...verdict([...timed, ...unread, ...busy]),
+      ...verdict([...unread, ...unstamped], busy),
     });
   }
 };
@@ -3664,7 +3704,7 @@ const absorbedRows = (events: readonly Record<string, unknown>[]): void => {
       ...(refused !== undefined
         ? {}
         : !sampled
-          ? { red: "the function log holds no user time for blocks:merge or plain:absorb" }
+          ? { unsampled: "the function log holds no user time for blocks:merge or plain:absorb" }
           : merge.user > 2 * plain.user
             ? {
                 red: `${perChild(merge.user)} ms of user time a child, above twice plain Convex's ${perChild(plain.user)} ms`,
@@ -4444,17 +4484,17 @@ const shapesAxis = async (size: number): Promise<void> => {
 };
 
 const AXES: Record<string, [string, (size: number) => Promise<void>]> = {
-  shapes: [process.env.SHAPES ?? "1", shapesAxis],
-  heap: [process.env.HEAP ?? "1000,10000", heapAxis],
-  fresh: [process.env.FRESH ?? "20", freshAxis],
-  pages: [values.pages, pagesAxis],
-  blocks: [values.blocks, blocksAxis],
-  history: [values.history, historyAxis],
-  spaces: [values.spaces, spacesAxis],
-  devices: [values.devices, devicesAxis],
-  web: [values.web, webAxis],
-  absorb: [values.absorb, absorbAxis],
-  pushed: [values.pushed, pushedAxis],
+  shapes: [SIZES.shapes, shapesAxis],
+  heap: [SIZES.heap, heapAxis],
+  fresh: [SIZES.fresh, freshAxis],
+  pages: [SIZES.pages, pagesAxis],
+  blocks: [SIZES.blocks, blocksAxis],
+  history: [SIZES.history, historyAxis],
+  spaces: [SIZES.spaces, spacesAxis],
+  devices: [SIZES.devices, devicesAxis],
+  web: [SIZES.web, webAxis],
+  absorb: [SIZES.absorb, absorbAxis],
+  pushed: [SIZES.pushed, pushedAxis],
 };
 
 try {

@@ -36,7 +36,8 @@ interface Gate {
 /**
  * A red the integrator listed in `bench/oracle/reds.json` (side `scale`): a harness's red gate,
  * or with no `gate` the harness's own failure, with its owner and counted cause. A listed red is
- * reported, not failed; a listed row no longer red fails, so its owner's fix deletes it.
+ * reported, not failed; one measured green fails, so its owner's fix deletes it, and one its
+ * harness ran without measuring fails as unmeasured.
  */
 interface Known {
   readonly harness: string;
@@ -50,8 +51,18 @@ interface Broken {
   readonly why: string;
 }
 
+/** What a run found of a listed row: `unasked` where its harness, or the row's axis of it, did not
+ * run, or ran at the one size a growth cannot be measured from, and `unmeasured` where it ran and
+ * printed no such gate. */
+type Found = "red" | "green" | "unmeasured" | "unasked";
+
+/** The counts a row keeps per operation or per change: what grows between two sizes is red. */
+export const PER = /Per(Op|Change)$/;
+
 /** One harness's run: its name, its standard output, its exit code and what it prints: `gates`, or
- * a size `report`, which holds no gate (principle 8: size is reported, never gated). */
+ * a size `report`, which holds no gate (principle 8: size is reported, never gated). A harness run
+ * by axis names those it runs, each with how many sizes it runs at, in a `scale axes A:2,B:1` line,
+ * each gate's first word its axis. */
 export interface Ran {
   readonly harness: string;
   readonly output: string;
@@ -64,7 +75,8 @@ export class Scale {
   /** Harnesses that failed, or that print gates and printed none. */
   readonly broken: readonly Broken[];
   readonly known: readonly Known[];
-  readonly #ran: ReadonlySet<string>;
+  /** Each harness that ran, with the axes it named and the sizes each ran at. */
+  readonly #ran: ReadonlyMap<string, ReadonlyMap<string, number> | undefined>;
 
   constructor(runs: readonly Ran[]) {
     const gates: Gate[] = [];
@@ -87,7 +99,16 @@ export class Scale {
     this.known = records(
       JSON.parse(readFileSync(new URL("../oracle/reds.json", import.meta.url), "utf8")),
     ).flatMap((row) => Scale.known(row) ?? []);
-    this.#ran = new Set(runs.map(({ harness }) => harness));
+    this.#ran = new Map(
+      runs.map(({ harness, output }) => {
+        const axes = /^scale axes (.+)$/m.exec(output)?.[1];
+        const sized = axes?.split(",").map((axis): [string, number] => {
+          const [name = "", sizes] = axis.split(":");
+          return [name, Number(sizes)];
+        });
+        return [harness, sized === undefined ? undefined : new Map(sized)];
+      }),
+    );
   }
 
   /** A gate line's JSON, or `undefined` when it lacks a name or a verdict. */
@@ -159,13 +180,18 @@ export class Scale {
     return this.known.find((row) => row.harness === harness && row.gate === gate);
   }
 
-  /** Whether the listed `row` is red in this run. */
-  #red(row: Known): boolean {
-    return row.gate === undefined
-      ? this.broken.some(({ harness }) => harness === row.harness)
-      : this.gates.some(
-          ({ harness, name, pass }) => !pass && harness === row.harness && name === row.gate,
-        );
+  #found(row: Known): Found {
+    if (!this.#ran.has(row.harness)) return "unasked";
+    if (row.gate === undefined)
+      return this.broken.some(({ harness }) => harness === row.harness) ? "red" : "green";
+    const gates = this.gates.filter(
+      ({ harness, name }) => harness === row.harness && name === row.gate,
+    );
+    if (gates.length > 0) return gates.every(({ pass }) => pass) ? "green" : "red";
+    const axes = this.#ran.get(row.harness);
+    if (axes === undefined) return "unmeasured";
+    const sizes = axes.get(row.gate.split(" ", 1)[0] ?? "") ?? 0;
+    return sizes < (PER.test(row.gate) ? 2 : 1) ? "unasked" : "unmeasured";
   }
 
   get failures(): string[] {
@@ -180,19 +206,23 @@ export class Scale {
             ? `${harness}: ${name}: ${detail.slice(0, 600)}`
             : `${harness}: ${name} (${measure.unit}): ${measure.at} -> ${measure.atM}`,
         ),
-      ...this.known
-        .filter((row) => this.#ran.has(row.harness) && !this.#red(row))
-        .map(
-          (row) =>
+      ...this.known.flatMap((row) => {
+        const found = this.#found(row);
+        if (found === "green")
+          return [
             `${Scale.line(row)} is no longer red: delete its row (owner ${row.owner}) in bench/oracle/reds.json`,
-        ),
+          ];
+        return found === "unmeasured"
+          ? [`${Scale.line(row)} was not measured: its harness printed no such gate`]
+          : [];
+      }),
     ];
   }
 
   /** The listed reds this run stood within, each with its owner and cause. */
   get listed(): string[] {
     return this.known
-      .filter((row) => this.#red(row))
+      .filter((row) => this.#found(row) === "red")
       .map((row) => `${Scale.line(row)} (owner ${row.owner}): ${row.cause}`);
   }
 
