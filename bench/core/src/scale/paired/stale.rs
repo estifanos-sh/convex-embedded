@@ -28,6 +28,8 @@ const LEARNT: &str = "a device that read or was handed a removal frames the remo
 const LIMIT: &str = "a device out of the deployment's reach that never learnt of a removal frames the removed member its writes";
 const LANDS: &str = "every write made after a removal the device missed lands";
 const HANDED: &str = "every write made out of reach after a removal a link handed the device lands";
+// docs/spec/sync/peers.yaml, Room: a link carries a wrap only between devices of one account.
+const OWN: &str = "a link hands an audience's newest wrap to a device of its own account alone";
 
 /// What the laptop gave Bob, counted from the removal.
 struct Seen {
@@ -45,6 +47,8 @@ struct Seen {
     landed: u64,
     /// How each of its two writes after the removal answered, where one failed.
     failed: String,
+    /// Audience wraps the phone's links carried the laptop, and every device's carried Bob.
+    wraps: (u64, u64),
 }
 
 fn frames(world: &World) -> u64 {
@@ -208,7 +212,14 @@ fn stale(pack: &str, program: &str, dir: &Path, away: Away) -> Result<Seen, Stri
                     })
             })
         });
+    let wrapped =
+        |from: usize, to: usize| world.wrapped.get(&(from, to)).copied().unwrap_or_default();
+    let wraps = (
+        wrapped(0, 2),
+        (0..world.peers.len()).map(|from| wrapped(from, 1)).sum(),
+    );
     Ok(Seen {
+        wraps,
         before,
         links,
         after,
@@ -335,6 +346,22 @@ pub(in super::super) fn run(args: &[String]) -> ExitCode {
                 &unit("room frames to the removed member once in reach and read"),
                 seen.after,
                 0,
+                detail,
+            );
+        }
+        row(
+            OWN,
+            &unit("audience wraps carried to the removed member's device"),
+            seen.wraps.1,
+            0,
+            detail,
+        );
+        if away == Away::Carried {
+            row(
+                OWN,
+                &unit("phone's links that carried the laptop its account's wrap"),
+                u64::from(seen.wraps.0 > 0),
+                1,
                 detail,
             );
         }

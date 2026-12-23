@@ -169,7 +169,10 @@ Needed:
     since removed. Out of reach (sync/driver.yaml, Reach), a socket that misses its answers and
     dials again included, it seals against the kept log, so it still seals to a removed member and
     frames to them over a direct link until it learns of the removal from the deployment or from a
-    member's keyring entries over a link (sync/peers.yaml, Keyrings). Online is the deployment in reach as
+    member's keyring entries over a link (sync/peers.yaml, Keyrings); likewise a device that has
+    not learnt of its own account's removal of a device hands that device its newest wrap over a
+    direct link, sealed to the account's recipient before the rotation the removal made, until it
+    learns of it (sync/peers.yaml, Room). Online is the deployment in reach as
     the core last learnt it (sync/driver.yaml, Reach; Stood), never that a client runs: a core
     opened offline, after a relaunch or a power cut, whose session has read nothing, seals against
     the kept log too, as does one whose deployment went out of reach before it answered, for no

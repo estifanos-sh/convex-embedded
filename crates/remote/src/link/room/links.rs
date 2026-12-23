@@ -211,16 +211,26 @@ impl Draft<'_> {
 
 impl Stream {
     /// docs/spec/sync/peers.yaml, Room, Keyrings
+    fn own(&self, link: u32) -> bool {
+        let own = self.members.author(&self.key).map(|author| author.account);
+        self.links
+            .get(&link)
+            .is_some_and(|far| Some(far.author.account) == own)
+    }
+
+    /// docs/spec/sync/peers.yaml, Room, Keyrings
     pub fn keys(&mut self, link: u32, records: Vec<Records>) -> Result<(), storage::StorageError> {
+        let own = self.own(link);
         let records: Vec<Records> = records
             .into_iter()
             .filter(|records| records.root == self.ring)
             .map(|records| Records {
-                wrap: None,
+                wrap: records.wrap.filter(|_| own),
                 ..records
             })
             .filter(|records| {
                 !records.entries.is_empty()
+                    || records.wrap.is_some()
                     || !records.senders.is_empty()
                     || !records.ranges.is_empty()
             })
@@ -303,8 +313,9 @@ impl Draft<'_> {
 }
 
 impl Stream {
+    /// docs/spec/sync/peers.yaml, Room, Keyrings
     pub(super) fn brought(&mut self, link: u32, records: Vec<Records>) {
-        let ring = self.ring;
+        let (ring, own) = (self.ring, self.own(link));
         self.brought.extend(
             records
                 .into_iter()
@@ -313,7 +324,7 @@ impl Stream {
                     (
                         link,
                         Records {
-                            wrap: None,
+                            wrap: records.wrap.filter(|_| own),
                             ..records
                         },
                     )

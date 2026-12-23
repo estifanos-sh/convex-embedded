@@ -39,6 +39,7 @@ fn opened(pack: &str, program: &str, dir: &Path) -> Result<World, String> {
         keyed: (0, 0),
         sent: BTreeMap::new(),
         frames: BTreeMap::new(),
+        wrapped: BTreeMap::new(),
         opened: BTreeMap::new(),
         texts: BTreeMap::new(),
         streamed: None,

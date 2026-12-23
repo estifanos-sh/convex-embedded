@@ -856,6 +856,24 @@ impl Bench {
             .map_err(|error| error.to_string())
     }
 
+    /// docs/spec/sync/peers.yaml, Room, Keyrings
+    pub fn offered(&self, store: &EmbeddedStore) -> Result<u64, String> {
+        crate::broken::stepped(store, |step| {
+            let far = self.keys.tips(step)?;
+            let (records, _) = self.keys.lacks(step, &far)?;
+            Ok(records
+                .iter()
+                .filter(|records| records.wrap.is_some())
+                .count() as u64)
+        })
+        .map_err(|error| error.to_string())
+    }
+
+    /// docs/spec/sync/peers.yaml, Room, Keyrings
+    pub fn bring(&mut self, wrap: storage::KeyringWrap) -> bool {
+        self.keys.brought(wrap)
+    }
+
     /// docs/spec/sync/sealer.yaml, Counted
     pub fn kept(&mut self) -> KeyringsHeld {
         std::mem::take(&mut self.keys.unkept)

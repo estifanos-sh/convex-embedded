@@ -10055,13 +10055,6 @@
     "cause": "seed 70: device 0, unslotted after making a private space, holds its queue until its keys load: the space's first Key trails until they do, and the device's sender record under that generation trails the Key (docs/spec/sync/keys.yaml, Borne), so the page made in the space, which seals under that record, and the retype queued behind it wait (docs/spec/sync/keys.yaml, Ordered) and land after the relaunch; to end: an unslotted device sends its root's trailing calls from the bytes it signed and kept (coordinator, 2026-12-23, once E1 agrees)"
   },
   {
-    "side": "scale",
-    "harness": "core stale room",
-    "gate": "core stale room every write made out of reach after a removal a link handed the device lands",
-    "owner": "oracle-reds (T-01a29b7a-90d2-732d-85bf-da1729d0e26a)",
-    "cause": "a laptop opened out of the deployment's reach beside the phone that removed Bob takes the Remove and the re-key over their link, then refuses its memo EMBEDDED_UNHELD \"this device holds no keyring whose newest generation's recipients are read\", committing nothing, so once in reach its reads show the heavy write's marks but no memo (1 of 2 effects); docs/spec/sync/peers.yaml, Keyrings says a link's answer carries each Key with the recipients it filed; not yet traced"
-  },
-  {
     "side": "oracle",
     "class": "lost | the deployment holds # untrashed pages of the # made",
     "steps": [
@@ -10237,6 +10230,13 @@
     "gate": "runs of a page's write its next worker hands over again, its run taken back by a power cut",
     "owner": "encrypted stage (T-01a2a306-1a69-707a-8959-2b712f89d79a)",
     "cause": "the cut takes back the run and its client's receipt together, the page's stage still holds the write, and it runs again under another mutation id and a fresh writer, 2 runs where the bound is 1. The fix sends nothing for a call until a finished sync holds the commit that ran or laid it (docs/spec/storage/durability.md, Marker)"
+  },
+  {
+    "side": "scale",
+    "harness": "core sealer",
+    "gate": "sealer: a wrap a link offers a device of its account whose log stands at its Key offered",
+    "owner": "oracle-reds (T-01a29b7a-90d2-732d-85bf-da1729d0e26a)",
+    "cause": "a room link carries an audience's newest wrap only beside entries the far end lacks (crates/kernel/src/sealer/keys/tips.rs, lacks), and tips name no wrap, so a device of the account whose log already stands at the Key, its entries brought by another member, is offered no wrap over any link until the deployment answers (docs/spec/sync/peers.yaml, Room)"
   },
   {
     "side": "replay",

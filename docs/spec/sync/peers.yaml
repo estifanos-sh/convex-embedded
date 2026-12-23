@@ -1342,9 +1342,18 @@ Room:
     and verified against the key the room's logs give their author (Signed). Each room stream keeps
     its own vector, chains, heads and tree (Link, Forked, Fingers, Tree) and carries the keyring
     tip of its audience, the root its room is seated from, after `hello` and as it moves, answered
-    as a link's tips are (Keyrings) with that keyring's log entries and sender records alone, never
-    a wrap, which is to the sender's own account, and never to an account a delete or `Remove` it
-    holds removed: so a `Remove` reaches every end a room stream reaches, and a member offline
+    as a link's tips are (Keyrings) with that keyring's log entries and sender records, with the
+    newest wrap, sealed to the recipient its account's verified log names now, only on a link
+    whose far device that log seats as a current device of its own account, and never to an
+    account a delete or `Remove` it holds removed; the wrap rides only beside entries the far end
+    lacks, so a device that took the `Key`'s entries from another member is handed it over no link
+    until the deployment answers. A device takes a brought wrap of its own account only as held
+    material, never as the deployment's answer of a read (sync/sealer.yaml, Needed), never in place
+    of a wrap it holds of that generation, and keeps it only once it opens the newest generation
+    under its verified `Key` and the recipient its own account's log gives it (sync/keys.yaml,
+    Held): one that does not open is dropped as it came, its read of the deployment's wrap still
+    standing, and one kept holds that generation as a deployment's answer of the same wrap would,
+    over an answer that it held none, ending that read; so a `Remove` reaches every end a room stream reaches, and a member offline
     opens a co-member's sealed write by the sender record the room's stream brought, verified by
     the one verifier as the deployment's answer of the same read and never trusted by transport
     (Sealed; sync/keys.yaml, Held, Sender). A link to an account a delete or `Remove` this end holds

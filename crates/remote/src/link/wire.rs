@@ -90,7 +90,7 @@ pub(super) fn keys(out: &mut Writer, records: &Records) {
     out.list(&records.ranges, &mut |out, range| range.encode(out));
 }
 
-pub(super) fn decode_keys(input: &mut Reader<'_>) -> Result<Records, Refusal> {
+pub fn decode_keys(input: &mut Reader<'_>) -> Result<Records, Refusal> {
     let root = input.array::<32>()?;
     let from = input.u64()?;
     let entries = input.list(&mut |input| {

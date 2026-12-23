@@ -135,6 +135,12 @@ impl Keys {
     ) -> Result<(Vec<Records>, bool), StorageError> {
         let held = store.keyrings().held(&self.partition)?;
         let logs = logs(&held);
+        let current = self
+            .account
+            .as_ref()
+            .and_then(|account| self.holdings.accounts.get(&account.root))
+            .and_then(seal::Log::key)
+            .map(|(_, recipient)| *recipient);
         let mut records = Vec::new();
         let mut more = false;
         for theirs in far {
@@ -155,7 +161,8 @@ impl Keys {
             };
             let wrap = (!entries.is_empty() && mine.audience)
                 .then(|| newest(&held, &theirs.root, mine))
-                .flatten();
+                .flatten()
+                .filter(|wrap| Some(wrap.recipient) == current);
             let (senders, ranges) =
                 senders(&held, &theirs.root).answer(std::slice::from_ref(&theirs.senders));
             if entries.is_empty() && senders.is_empty() && ranges.is_empty() {
@@ -206,6 +213,7 @@ impl Keys {
         let mut logs = Vec::new();
         let mut filed = Vec::new();
         let mut keyed = Vec::new();
+        let mut wraps = Vec::new();
         for records in records {
             let root = Hex::encode(&records.root);
             if !records.entries.is_empty() {
@@ -249,16 +257,10 @@ impl Keys {
                     object(vec![("entries", Value::Array(entries))]),
                 ));
             }
-            if let Some(wrap) = records.wrap {
-                keyed.push(answer(
-                    format!("wrap:{root}"),
-                    object(vec![
-                        ("key", Value::String(Hex::encode(&wrap.key))),
-                        ("recipient", Value::Bytes(wrap.recipient.to_vec())),
-                        ("bytes", Value::Bytes(wrap.bytes)),
-                    ]),
-                ));
-            }
+            wraps.extend(records.wrap.map(|wrap| KeyringWrap {
+                root: records.root,
+                ..wrap
+            }));
             for sender in records.senders {
                 let Some(handle) =
                     Hex::decode(&sender.sender).and_then(|id| id.get(..HANDLE).map(Hex::encode))
@@ -278,9 +280,63 @@ impl Keys {
         let logged = self.took(logs, &replayed);
         let filed = self.took(filed, &replayed);
         let keyed = self.took(keyed, &replayed);
-        let moved = logged || filed || keyed;
+        let mut wrapped = false;
+        for wrap in wraps {
+            wrapped |= self.brought(wrap);
+        }
+        let moved = logged || filed || keyed || wrapped;
         self.untold |= moved;
         self.keep(store)?;
         Ok(moved)
+    }
+}
+
+impl Keys {
+    /// docs/spec/sync/peers.yaml, Room, Keyrings; docs/spec/sync/keys.yaml, Held
+    pub(super) fn brought(&mut self, wrap: KeyringWrap) -> bool {
+        if self.account.as_ref().map(|account| account.root) != Some(wrap.member) {
+            return false;
+        }
+        let Some(name) = self.roots.get(&wrap.root).cloned() else {
+            return false;
+        };
+        let root = wrap.root;
+        let Some(audience) = self
+            .audiences
+            .get_mut(&name)
+            .and_then(|audience| audience.chained(&root))
+        else {
+            return false;
+        };
+        if audience.wrap.keyed(&wrap.key).is_some() {
+            return false;
+        }
+        let held = std::mem::replace(&mut audience.wrap, super::Wrapped::Unanswered);
+        let mut stored = match &held {
+            super::Wrapped::Stored(stored) => stored.clone(),
+            super::Wrapped::Answered(Some(answered)) => vec![answered.clone()],
+            super::Wrapped::Unanswered | super::Wrapped::Answered(None) => Vec::new(),
+        };
+        let key = wrap.key;
+        stored.push(wrap);
+        audience.wrap = super::Wrapped::Stored(stored);
+        let waits = self.verify_audience(&name);
+        let opened = self.open_audience(&name, waits);
+        let kept = opened
+            .iter()
+            .any(|each| each.root == root && each.key == key);
+        self.unkept.wraps.extend(opened);
+        if !kept {
+            if let Some(audience) = self
+                .audiences
+                .get_mut(&name)
+                .and_then(|audience| audience.chained(&root))
+            {
+                audience.wrap = held;
+            }
+            return false;
+        }
+        self.touched.insert(root);
+        true
     }
 }

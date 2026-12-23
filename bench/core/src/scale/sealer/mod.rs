@@ -18,6 +18,7 @@ use storage::{
 use value::{Digest, Hex, Value, Writer};
 
 mod attacks;
+mod brought;
 mod frozen;
 pub(super) mod layouts;
 mod needed;
@@ -968,6 +969,7 @@ pub(crate) fn run() -> Result<Vec<String>, String> {
     let borne = unborne::run(&mut lines)?;
     let placing = placed::run(&mut lines)?;
     let refiled = unfiled::run(&mut lines)?;
+    let carried = brought::run(&mut lines)?;
     let named = opened::run(&mut lines)?;
     let tips = tipped(&mut lines)?;
     let ranges = ranged(&mut lines)?;
@@ -976,6 +978,7 @@ pub(crate) fn run() -> Result<Vec<String>, String> {
         && ranges
         && placing
         && refiled
+        && carried
         && named
         && attacked
         && unrooted
