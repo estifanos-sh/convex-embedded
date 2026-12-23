@@ -10423,5 +10423,12 @@
     ],
     "owner": "display redesign (T-01a2a0bd-8e42-7582-bbac-fd9ca0b8656e)",
     "cause": "seed 128: a refused keystroke on a page with an earlier savepoint is kept, but online the page never says it was refused. rev:newest reads the savepoint and the newer refusal and returns the refusal, so the savepoint joins the rows the device's run read and did not return, though this page's own answer returned it whole; the digest of that set then never matches the deployment's, whose run returns the savepoint, and its copy answers instead (docs/spec/queries/watches.yaml, Unreturned; docs/spec/mutations/revisions.yaml, Listed, Own; crates/kernel/src/watches/hosted/serve.rs, digest). With revision rows left out of the digest the tape holds; without the savepoint it holds too"
+  },
+  {
+    "side": "scale",
+    "harness": "core sealer",
+    "gate": "sealer: a peer link's range answers over n logs",
+    "owner": "spaces-cold (T-01a29998-b77a-7530-a9e1-783a41e62e75)",
+    "cause": "kernel/src/rooms/placed.rs answers a peer link's range round once per requested root through Keys::ranged, and each call reads the whole partition through keyrings().held (every entry, wrap, sender, owed and unsent record of every log) before it picks that root's: at 100 logs a log's answer visits 400 keyring entries, at 1,000 4,000 (principles.Cost)"
   }
 ]

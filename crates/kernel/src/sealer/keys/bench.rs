@@ -255,11 +255,7 @@ impl Bench {
 
     /// docs/spec/sync/peers.yaml, Keyrings; docs/spec/sync/sealer.yaml, Counted
     pub fn tipped(store: &EmbeddedStore) -> Result<u64, String> {
-        let keys = Keys::new(
-            "bench".to_owned(),
-            "bench".to_owned(),
-            seal::Device::new(&[72; 32]).map_err(|error| error.to_string())?,
-        );
+        let keys = tipper()?;
         let before = super::tips::TIPPED.load(std::sync::atomic::Ordering::Relaxed);
         crate::broken::stepped(store, |step| {
             let far: Vec<_> = keys
@@ -274,6 +270,31 @@ impl Bench {
         })
         .map_err(|error| error.to_string())?;
         Ok(super::tips::TIPPED.load(std::sync::atomic::Ordering::Relaxed) - before)
+    }
+
+    /// docs/spec/sync/peers.yaml, Keyrings; docs/spec/principles.yaml, Cost
+    pub fn ranged(store: &EmbeddedStore) -> Result<u64, String> {
+        let keys = tipper()?;
+        let roots: Vec<[u8; 32]> = crate::broken::stepped(store, |step| keys.tips(step))
+            .map_err(|error| error.to_string())?
+            .into_iter()
+            .map(|tip| tip.root)
+            .collect();
+        let far = [remote::link::senders::Range {
+            depth: 0,
+            prefix: [0; 16],
+            count: 0,
+            sum: [0; 16],
+        }];
+        let before = storage::RINGED.load(std::sync::atomic::Ordering::Relaxed);
+        crate::broken::stepped(store, |step| {
+            for root in &roots {
+                keys.ranged(step, root, &far)?;
+            }
+            Ok(())
+        })
+        .map_err(|error| error.to_string())?;
+        Ok(storage::RINGED.load(std::sync::atomic::Ordering::Relaxed) - before)
     }
 
     /// docs/spec/sync/sealer.yaml, Asked, Counted
@@ -1256,6 +1277,14 @@ impl Bench {
 
 /// docs/spec/sync/sealer.yaml, Counted
 /// docs/spec/sync/sealer.yaml, Asked
+fn tipper() -> Result<Keys, String> {
+    Ok(Keys::new(
+        "bench".to_owned(),
+        "bench".to_owned(),
+        seal::Device::new(&[72; 32]).map_err(|error| error.to_string())?,
+    ))
+}
+
 fn ahead(pages: u64) -> (u64, super::paged::Paged) {
     let stride = super::PAGE.unsigned_abs() - 1;
     let mut held = super::paged::Paged::default();

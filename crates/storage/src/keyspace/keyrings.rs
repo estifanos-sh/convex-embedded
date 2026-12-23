@@ -728,7 +728,11 @@ impl Keys<'_> {
             None,
             lsm::Order::Asc,
             usize::MAX,
-            &mut |fields, bytes| visit(fields, bytes).map(|()| true),
+            &mut |fields, bytes| {
+                #[cfg(feature = "counters")]
+                crate::RINGED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                visit(fields, bytes).map(|()| true)
+            },
         )
     }
 

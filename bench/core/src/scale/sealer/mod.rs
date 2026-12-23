@@ -970,8 +970,10 @@ pub(crate) fn run() -> Result<Vec<String>, String> {
     let refiled = unfiled::run(&mut lines)?;
     let named = opened::run(&mut lines)?;
     let tips = tipped(&mut lines)?;
+    let ranges = ranged(&mut lines)?;
     if needed::run(&mut lines)?
         && tips
+        && ranges
         && placing
         && refiled
         && named
@@ -1010,6 +1012,29 @@ fn tipped(lines: &mut Vec<String>) -> Result<bool, String> {
         "sealer: a peer link's keyring tips and lacks over n logs",
         "read",
         "sender records and wraps visited a log",
+        (100, 1000),
+        (few, many),
+        "<= 2x",
+        within,
+    ));
+    Ok(within)
+}
+
+/// docs/spec/sync/peers.yaml, Keyrings: a peer link's range answers against a peer holding none
+/// of n logs' sender records, one a log as the link's range round asks them, visit each log's own
+/// keyring entries, never every log's for each (principles.Cost).
+fn ranged(lines: &mut Vec<String>) -> Result<bool, String> {
+    let dir = std::env::temp_dir().join("scale-sealer-ranges");
+    let visited = |rings: u64| -> Result<u64, String> {
+        let store = keyed(&dir, &format!("ranges-{rings}"), &Sealing::tipping(rings)?)?;
+        Ok(Sealing::ranged(&store)? / rings)
+    };
+    let (few, many) = (visited(100)?, visited(1000)?);
+    let within = many <= 2 * few.max(1);
+    lines.push(super::gate(
+        "sealer: a peer link's range answers over n logs",
+        "read",
+        "keyring entries the store visited a log",
         (100, 1000),
         (few, many),
         "<= 2x",
