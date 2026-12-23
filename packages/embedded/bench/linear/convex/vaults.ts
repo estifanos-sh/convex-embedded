@@ -1053,12 +1053,15 @@ export const paid = replicated.query({
   handler: async (ctx, { secret }) => (await ctx.db.get("secrets", secret))?.pay ?? null,
 });
 
-/** The newest refused revision of each place, newest first (docs/spec/mutations/revisions.yaml, Refused). */
+/**
+ * The newest refused revision of each place, with that place, newest first
+ * (docs/spec/mutations/revisions.yaml, Refused).
+ */
 export const called = replicated.query({
   args: {},
   handler: async (ctx) => {
     const cards = await revisions.refused.list(ctx, { numItems: 10, cursor: null });
-    return { ...cards, page: cards.page.map(({ refusal }) => refusal) };
+    return { ...cards, page: cards.page.map(({ place, refusal }) => ({ ...refusal, place })) };
   },
 });
 

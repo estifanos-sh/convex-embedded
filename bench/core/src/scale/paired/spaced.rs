@@ -258,6 +258,8 @@ const WAITED: &str = "W1: a member away moves a page after a co-member's page, t
 const DISMISSED: &str = "a member another member removes from a shared space he joined by its link, his device online or back online after, reads of his removal: his device holds the room's log through his removal and no entry after it, and keeps no record of her frames there, only those of its own (sync/keys.yaml, Appended, Invited; sync/peers.yaml, Room)";
 /// The observed part's verdict text.
 const OBSERVED: &str = "a device whose app shows who is here and its keys keeps hearing both once its store ends and its core reopens it, a failed sync's end or a corrupt one: each report comes again, and names the room she makes next (runtime/kernel.yaml, Reported, Reopened; sync/peers.yaml, Observed; sync/keys.yaml, Observed)";
+/// The refused part's verdict text.
+const REFUSED: &str = "R1: a member away types a keystroke and writes a sealed value, both return, their store is emptied by a reset, and the deployment refuses both replays: the device keeps each call once, in its maker's partition, the keystroke with its text and the sealed one with its envelope and its refusal's code alone, and one card at its row's place shows it (storage/outbox.md, Rejected; mutations/revisions.yaml, Called, Refused; fields/sealed.yaml, Quoted; principles.yaml, NoLoss)";
 /// The unseen part's verdict text.
 const UNSEEN: &str = "W2: a member away whose run finds a row a co-member deleted gone, or writes one the co-member wrote with no read of it, and who returns alone does not push that write before its reconnect's answers land (sync/peers.yaml, Waited)";
 const PLACED: &str = "P1: a member's write to a co-member's block waits for the block's held field, never pushed keyed on a seed while no answer reached it, and lands merged once one does (storage/ids.md, Settled; fields/log.yaml, Unlanded)";
@@ -1469,6 +1471,187 @@ fn emptied(pack: &str, program: &str, dir: &Path) -> Result<Vec<String>, String>
     for by in [Relaunch::Emptied, Relaunch::Rotated] {
         faults.extend(waited_by(pack, program, &dir.join(format!("{by:?}")), by)?);
     }
+    Ok(faults)
+}
+
+/// The revisions a page of them lists whose `field` is `value`.
+fn revisions_of(page: &Value, field: &str, value: &str) -> Vec<Value> {
+    page.get("page")
+        .and_then(Value::as_array)
+        .map_or_else(Vec::new, |page| {
+            page.iter()
+                .filter(|revision| revision.get(field).and_then(Value::as_str) == Some(value))
+                .cloned()
+                .collect()
+        })
+}
+
+/// What is wrong with the sealed call's revision `kept`: its pay is no envelope, its text or its
+/// failure quotes the value, or its code is another.
+fn quoted(kept: &Value, owner: &str) -> Vec<String> {
+    let mut faults = Vec::new();
+    let data = kept.get("data");
+    let pay = data.and_then(|data| data.get("args")?.get("pay"));
+    if !matches!(pay, Some(Value::Bytes(envelope)) if !envelope.is_empty()) {
+        faults.push(format!(
+            "the sealed call keeps its pay as {pay:?}, no envelope"
+        ));
+    }
+    let bytes = kept.encode();
+    if bytes.windows(owner.len()).any(|at| at == owner.as_bytes()) {
+        faults.push("the sealed call's revision holds its value in the clear".to_owned());
+    }
+    let failure = data.and_then(|data| data.get("failure"));
+    if failure.is_none_or(|failure| failure.get("data").is_some())
+        || kept.get("code").and_then(Value::as_str) != Some("EMBEDDED_REJECTED")
+    {
+        faults.push(format!(
+            "the sealed call keeps its failure as {failure:?}, not its code alone"
+        ));
+    }
+    faults
+}
+
+/// What is wrong with the one rejected revision of the sealed call's row in `history`: `place`, where
+/// the call's card stands, is not that row's (docs/spec/mutations/revisions.yaml, Refused).
+fn card_place(history: &Value, place: Option<&str>) -> Option<String> {
+    let rows = revisions_of(history, "origin", "rejected");
+    let places: Vec<_> = rows
+        .iter()
+        .map(|row| {
+            row.get("scope")
+                .or_else(|| row.get("rowId"))
+                .and_then(Value::as_str)
+        })
+        .collect();
+    (place.is_none() || places != [place])
+        .then(|| format!("the sealed call's card stands at {place:?}, its row's at {places:?}"))
+}
+
+/// Whether Bob's device keeps the call of revision `kept` in his partition alone.
+fn owned(world: &World, kept: &Value, path: &str) -> Result<bool, String> {
+    let mutation = kept
+        .get("mutationId")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    let core = &world.peers.get(1).ok_or("no bob")?.driven.core;
+    let read = |error: storage::StorageError| error.to_string();
+    let own = core
+        .called_in(&core.standing(), mutation, path)
+        .map_err(read)?;
+    let leaked = core.called_signed_out(mutation, path).map_err(read)?;
+    Ok(own.is_some() && leaked.is_none())
+}
+
+/// The fault of a kept `notes:retitle` call whose arguments hold another text than `typed`.
+fn untyped(call: &Value, typed: &str) -> Option<String> {
+    let text = call
+        .get("data")
+        .and_then(|data| data.get("args")?.get("title"));
+    (text.and_then(Value::as_str) != Some(typed))
+        .then(|| format!("notes:retitle: the call keeps the text {text:?}"))
+}
+
+/// Bob, away, types a keystroke and pays a sealed secret; both return. A reset empties his store as
+/// he comes back, and the deployment refuses both replays. The faults, none when his device keeps
+/// each call as [`REFUSED`] states.
+fn refused(pack: &str, program: &str, dir: &Path) -> Result<Vec<String>, String> {
+    const OWNER: &str = "quoted-owner-of-the-pay";
+    const TYPED_TEXT: &str = "the words only the call holds";
+    const RUN: &str = "refused";
+    let mut world = super::parked::booted(pack, program, dir)?;
+    let (vault, secret) = super::laid::vault(&mut world)?;
+    let id = world.socket.write("notes:create", &serde_json::json!({}))?;
+    let id = id.as_str().ok_or("the create returned no id")?.to_owned();
+    world.socket.write(
+        "notes:set",
+        &serde_json::json!({ "id": id, "plain": "before" }),
+    )?;
+    let note = Value::String(id);
+    read_text(&mut world, 1, &note)?;
+    world.settle_within(ROUNDS)?;
+    let landed = world.peers.get(1).ok_or("no bob")?.driven.landed;
+    world.network(1, false)?;
+    let typed = object(&[
+        ("id", note.clone()),
+        ("title", Value::String(TYPED_TEXT.to_owned())),
+    ]);
+    let pay = object(&[
+        ("secret", secret.clone()),
+        ("vault", vault),
+        ("run", Value::String(RUN.to_owned())),
+        (
+            "pay",
+            object(&[
+                ("owner", Value::String(OWNER.to_owned())),
+                ("salary", Value::Float64(7.0)),
+            ]),
+        ),
+    ]);
+    let answers = [
+        retitled(&mut world, 1, &typed, landed)?,
+        called(&mut world, 1, "vaults:repay", &pay, landed)?.1,
+    ];
+    if answers != ["returned", "returned"] {
+        return Err(format!("the calls answered {answers:?} away, not returned"));
+    }
+    world
+        .socket
+        .write("notes:flag", &serde_json::json!({ "run": RUN }))?;
+    world.socket.fail(Some("notes:retitle"))?;
+    world.socket.rotate()?;
+    world.network(1, true)?;
+    world.settle_within(ROUNDS)?;
+    let sent = world.socket.rejected()?;
+    let calls = world.call(1, CallKind::Query, "vaults:called", &object(&[]))?;
+    let history = world.call(
+        1,
+        CallKind::Query,
+        "vaults:history",
+        &object(&[("secret", secret)]),
+    )?;
+    let cards = calls
+        .get("page")
+        .and_then(Value::as_array)
+        .ok_or("the refused list is no page")?;
+    let mut faults = Vec::new();
+    // docs/spec/mutations/revisions.yaml, Refused
+    if cards.len() != 2 {
+        faults.push(format!(
+            "the device lists {} cards for two refused calls",
+            cards.len()
+        ));
+    }
+    for path in ["notes:retitle", "vaults:repay"] {
+        if !sent
+            .iter()
+            .any(|record| record["path"].as_str() == Some(path))
+        {
+            return Err(format!(
+                "the deployment refused no push of {path}: {sent:?}"
+            ));
+        }
+        let mut kept = cards
+            .iter()
+            .filter(|card| card.get("path").and_then(Value::as_str) == Some(path));
+        let (Some(call), None) = (kept.next(), kept.next()) else {
+            faults.push(format!("{path}: not one card shows the call of {cards:?}"));
+            continue;
+        };
+        if !owned(&world, call, path)? {
+            faults.push(format!(
+                "{path}: the call is not kept in its maker's partition alone"
+            ));
+        }
+        if path == "notes:retitle" {
+            faults.extend(untyped(call, TYPED_TEXT));
+            continue;
+        }
+        faults.extend(quoted(call, OWNER));
+        let place = call.get("place").and_then(Value::as_str);
+        faults.extend(card_place(&history, place));
+    }
+    world.socket.close();
     Ok(faults)
 }
 
@@ -6032,12 +6215,13 @@ pub(in crate::scale) fn run(args: &[String]) -> ExitCode {
         Some("unseen") => Some((unseen as Part, UNSEEN)),
         Some("dismissed") => Some((dismissed as Part, DISMISSED)),
         Some("observed") => Some((observed as Part, OBSERVED)),
+        Some("refused") => Some((refused as Part, REFUSED)),
         _ => None,
     };
     if let Some((part, gate)) = part {
         let (Some(pack), Some(program)) = (args.get(1), args.get(2)) else {
             eprintln!(
-                "usage: bench-core scale spaced two|holder|projection|reopened|reoffline|alone|own|mixed|parked|behind|emptied|newer|older|stayed|seeded|outside|unshown|relaunched|unanchored|continued|unnamed|obliged|backlog|undeleted|waited|unseen|dismissed|observed <pack> <socket.mjs> [dir]"
+                "usage: bench-core scale spaced two|holder|projection|reopened|reoffline|alone|own|mixed|parked|behind|emptied|newer|older|stayed|seeded|outside|unshown|relaunched|unanchored|continued|unnamed|obliged|backlog|undeleted|waited|unseen|dismissed|observed|refused <pack> <socket.mjs> [dir]"
             );
             return ExitCode::FAILURE;
         };
