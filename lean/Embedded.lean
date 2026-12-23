@@ -9,6 +9,7 @@ import Embedded.Named
 import Embedded.Outcome
 import Embedded.Pages
 import Embedded.Peer
+import Embedded.Acked
 import Embedded.Admit
 import Embedded.Ahead
 import Embedded.Rebase
