@@ -196,8 +196,7 @@ export const admittedValidator = () =>
   });
 
 /** docs/spec/storage/outbox.md, Twice */
-export const retiredForwardValidator = () =>
-  v.object({ ready: v.number(), forwarded: v.string(), part: v.number(), at: v.number() });
+export const retiredForwardValidator = () => v.object({ ready: v.number(), at: v.number() });
 
 /** docs/spec/storage/outbox.md, Twice */
 export const retiredForwardsValidator = () =>

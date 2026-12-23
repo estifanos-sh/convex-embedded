@@ -959,7 +959,8 @@ Retired), for its device sends no push past the call before it holds the answer 
 Barred): a settle deletes one such receipt and hands any other to the collection pass a sealed
 writer's receipts go by, since calls waiting at one barrier share one `readyThrough`. The writer's
 admission row keeps the bound past which every such receipt stands: the one a settle deleted while
-another at or below `acked` remains, or else `acked`, which the settle moves `readyThrough` past. A
+another at or below `acked` remains, named by its `readyThrough` and creation time and never by its
+mutation id, so the bound's width is fixed however long the id, or else `acked`, which the settle moves `readyThrough` past. A
 pass starts from it, and each step raises it to what the step deleted wherever that lies above it and
 below the `readyThrough` a later forward records, never lowering it, so no settle walks what a settle
 or a pass deleted (principles.yaml, Cost). The value is kept as its JSON text in parts of one document each, written in the run's

@@ -1788,10 +1788,6 @@ export class Growth {
         counter,
         effects: { inserts: "i".repeat(inserts), schedules: [], uploads: [], revisions: [] },
       });
-      const past = (forwarded: string) => ({
-        kind: "past" as const,
-        past: { ready: 0, forwarded, part: 0, at: 0 },
-      });
       const row = async (): Promise<Doc<"admissions">> => {
         const read: Doc<"admissions"> | null = await Reflect.apply(Replicas.row, undefined, [
           ctx.db,
@@ -1807,7 +1803,6 @@ export class Growth {
         readyThrough: 7,
         collection: "idle",
         retireAt: { kind: "none" },
-        retiredForwards: past(""),
       });
       const widest = {
         retireAt: { kind: "at" as const, counter: Number.MAX_SAFE_INTEGER },
@@ -1815,6 +1810,10 @@ export class Growth {
           kind: "past" as const,
           counter: Number.MAX_SAFE_INTEGER,
           at: Number.MAX_SAFE_INTEGER,
+        },
+        retiredForwards: {
+          kind: "past" as const,
+          past: { ready: Number.MAX_SAFE_INTEGER, at: Number.MAX_SAFE_INTEGER },
         },
       };
       const base = DocumentSize.measure(
@@ -1830,15 +1829,12 @@ export class Growth {
         opened.receipts.file(fitted(LIMITS.documentBytes - 5 - base, 6));
         opened.receipts.file(fitted(0, 7));
         await opened.receipts.kept(opened.row);
-        const plain = DocumentSize.measure(await row(), LIMITS.longestId);
         const grown: Awaited<ReturnType<typeof Receipts.open>> = await Reflect.apply(
           Receipts.open,
           undefined,
           [ctx.db, writer],
         );
-        await grown.receipts.kept(grown.row, {
-          retiredForwards: past("f".repeat(Math.max(0, LIMITS.documentBytes - 2 - plain))),
-        });
+        await grown.receipts.kept(grown.row, { retiredForwards: widest.retiredForwards });
         await Reflect.apply(Receipts.forwarded, undefined, [
           ctx.db,
           await row(),

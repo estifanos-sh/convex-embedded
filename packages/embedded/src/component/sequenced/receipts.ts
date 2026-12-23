@@ -38,7 +38,7 @@ const KEYED_BYTES = "keyed".length + 1 + 2 + 2;
 
 const INDEX = "by_writer_and_through_and_from";
 /** {@link Twice} */
-const FORWARDS = "by_writer_and_ready_and_forwarded_and_part";
+const FORWARDS = "by_writer_and_ready";
 /** {@link Twice} */
 const FORWARDED = "by_writer_and_forwarded_and_part";
 const encoder = new TextEncoder();
@@ -49,9 +49,13 @@ const SLOT = 2;
 type Batched = Extract<Doc<"receipts">, { entries: unknown }>;
 
 /** {@link Slot} */
-const WIDEST: Pick<Fields<"admissions">, "retireAt" | "retiredAmends"> = {
+const WIDEST: RetireBounds = {
   retireAt: { kind: "at", counter: Number.MAX_SAFE_INTEGER },
   retiredAmends: { kind: "past", counter: Number.MAX_SAFE_INTEGER, at: Number.MAX_SAFE_INTEGER },
+  retiredForwards: {
+    kind: "past",
+    past: { ready: Number.MAX_SAFE_INTEGER, at: Number.MAX_SAFE_INTEGER },
+  },
 };
 
 /** {@link Retired} */
@@ -769,8 +773,7 @@ export class Receipts {
     this: void,
     doc: Doc<"receipts">,
   ): Infer<ReturnType<typeof retiredForwardValidator>> {
-    const { ready, forwarded, part, _creationTime: at } = Receipts.#forwarded(doc);
-    return { ready, forwarded, part, at };
+    return { ready: Receipts.#forwarded(doc).ready, at: doc._creationTime };
   }
 
   /** {@link Twice} */
@@ -793,13 +796,7 @@ export class Receipts {
     if (bound === undefined) return true;
     if (bound.kind === "above") return past.ready > bound.ready;
     const was = bound.past;
-    return past.ready !== was.ready
-      ? past.ready > was.ready
-      : past.forwarded !== was.forwarded
-        ? past.forwarded > was.forwarded
-        : past.part !== was.part
-          ? past.part > was.part
-          : past.at > was.at;
+    return past.ready !== was.ready ? past.ready > was.ready : past.at > was.at;
   }
 
   static #ready(this: void, bound: RetiredForwards): number {
@@ -853,20 +850,7 @@ export class Receipts {
     if (from?.kind !== "past") return [rest];
     const { past } = from;
     return [
-      (q) =>
-        q
-          .eq("writer", writer)
-          .eq("ready", past.ready)
-          .eq("forwarded", past.forwarded)
-          .eq("part", past.part)
-          .gt("_creationTime", past.at),
-      (q) =>
-        q
-          .eq("writer", writer)
-          .eq("ready", past.ready)
-          .eq("forwarded", past.forwarded)
-          .gt("part", past.part),
-      (q) => q.eq("writer", writer).eq("ready", past.ready).gt("forwarded", past.forwarded),
+      (q) => q.eq("writer", writer).eq("ready", past.ready).gt("_creationTime", past.at),
       rest,
     ];
   }
