@@ -168,6 +168,9 @@ pub(super) struct Driven {
     /// or the reply's end closing it, kept only for a gate that reads them
     /// (docs/spec/queries/watches.yaml, Landed, Transition).
     pub(super) turns: Option<Vec<usize>>,
+    /// The length of `published` as the core emptied its store, the first time since it was last
+    /// taken, noted only where `turns` are kept.
+    pub(super) emptied: Option<usize>,
     /// The store it opened, and the root its install placed, which [`Self::reopen`] opens again.
     db: String,
     root: Option<String>,
@@ -575,6 +578,7 @@ impl Driven {
             unpaid: None,
             settles: None,
             turns: None,
+            emptied: None,
             db: db.to_owned(),
             root: None,
             host,
@@ -675,7 +679,12 @@ impl Driven {
                     _ => {}
                 }
             }
+            let empties = self.core.empties();
             let reply = self.core.run(now(self.step), std::mem::take(&mut inputs));
+            if self.turns.is_some() && self.core.empties() != empties {
+                let published = self.published.as_ref().map_or(0, Vec::len);
+                self.emptied.get_or_insert(published);
+            }
             bench_trace::phases::enter("harness read");
             let busy = self.read(&reply)?;
             bench_trace::phases::leave();

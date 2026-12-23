@@ -190,6 +190,14 @@ enum Lapse {
 }
 
 /// One device: its core, the host's slots and endpoint, and what the host saw.
+/// An emptying of a device's store.
+struct Emptied {
+    /// How many answers its core had published before it.
+    published: usize,
+    /// The keys of the blocks the deployment held then.
+    blocks: BTreeSet<String>,
+}
+
 struct Peer {
     user: &'static str,
     session: u32,
@@ -217,6 +225,8 @@ struct Peer {
     /// The frames the core sent while its host's last marker write was refused, which no marker
     /// counts (docs/spec/storage/durability.md, Marker).
     uncounted: u32,
+    /// Its store's emptyings the oracle has still to read, in order.
+    emptied: Vec<Emptied>,
     /// Each room frame, by its author and turn, the device took from another end: a frame it
     /// sends that it never took is its own.
     taken: BTreeSet<[u8; 12]>,
@@ -332,6 +342,7 @@ impl Peer {
             failed: Vec::new(),
             marked: Marked::Written,
             uncounted: 0,
+            emptied: Vec::new(),
             taken: BTreeSet::new(),
             online: true,
             refused: false,
@@ -650,6 +661,7 @@ impl World {
         let mut busy = false;
         for at in 0..self.peers.len() {
             busy |= self.serve(at)?;
+            self.emptied(at)?;
         }
         for at in 0..self.peers.len() {
             let Some(peer) = self.peers.get_mut(at) else {
@@ -675,8 +687,27 @@ impl World {
                         )
                     })
                 });
+            self.emptied(at)?;
         }
         Ok(busy || self.reconnect(resting)?)
+    }
+
+    /// Notes what the deployment held as device `at`'s store emptied, where it did.
+    fn emptied(&mut self, at: usize) -> Result<(), String> {
+        let Some(peer) = self.peers.get_mut(at) else {
+            return Ok(());
+        };
+        let Some(published) = peer.driven.emptied.take() else {
+            return Ok(());
+        };
+        let blocks = self
+            .socket
+            .rows("blocks")?
+            .iter()
+            .filter_map(|row| row["key"].as_str().map(str::to_owned))
+            .collect();
+        peer.emptied.push(Emptied { published, blocks });
+        Ok(())
     }
 
     /// The token of the account `held` names that the deployment takes: [`token`] of it where
@@ -1398,6 +1429,9 @@ impl World {
         // core's.
         if let Some(held) = &mut peer.posting {
             held.clear();
+        }
+        for emptied in &mut peer.emptied {
+            emptied.published = 0;
         }
         peer.driven = relaunch(peer.driven)?;
         peer.tab = None;

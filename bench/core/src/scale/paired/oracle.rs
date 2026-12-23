@@ -6672,26 +6672,11 @@ impl Rooms {
                     self.admissions[at] = Admission::Unadmitted(Stands::SignedOut);
                 }
                 peer.driven.drive(Vec::new())?;
-                // A corrupt end keeps only what the outbox holds: a block its views listed from a
-                // peer alone, which the deployment does not hold yet, leaves with the store
-                // (docs/spec/storage/end.md, Corrupt).
-                if matches!(act, Act::Corrupt { .. } | Act::Rot { .. }) {
-                    let held: BTreeSet<String> = self
-                        .world
-                        .socket
-                        .rows("blocks")?
-                        .iter()
-                        .filter_map(|row| row["key"].as_str().map(str::to_owned))
-                        .collect();
-                    for made in &mut self.pages {
-                        if let Some(Some(view)) = made.views.get_mut(at) {
-                            view.listed.retain(|key| held.contains(key));
-                        }
-                    }
-                }
+                let ended = peer.driven.ended;
+                self.world.emptied(at)?;
                 // A store ended for good: its host reports the runtime failed and the app
                 // relaunches (docs/spec/runtime/calls.yaml, Ended; docs/spec/storage/end.md, Corrupt).
-                if peer.driven.ended {
+                if ended {
                     self.act(&Act::Relaunch { at })?;
                 }
             }
@@ -10711,6 +10696,7 @@ impl Rooms {
                 .and_then(|peer| peer.driven.turns.as_mut())
                 .map_or_else(Vec::new, std::mem::take);
             for upto in turns {
+                self.unkept(at, upto);
                 for page in 0..self.pages.len() {
                     if let Some(found) = self
                         .agreed(at, page, upto)
@@ -10722,6 +10708,34 @@ impl Rooms {
             }
         }
         None
+    }
+
+    /// Forgets, at device `at`'s first release past an emptying of its store, its first `upto`
+    /// publications out, each block its views listed that the emptying keeps nowhere: the outbox
+    /// holds what the device made and its pages bring back what the deployment held, so one from a
+    /// co-member's frame alone leaves with the store (docs/spec/storage/outbox.md, Kept).
+    fn unkept(&mut self, at: usize, upto: usize) {
+        let Some(peer) = self.world.peers.get_mut(at) else {
+            return;
+        };
+        let met = peer
+            .emptied
+            .iter()
+            .take_while(|emptied| emptied.published < upto)
+            .count();
+        for super::Emptied { blocks, .. } in peer.emptied.drain(..met) {
+            for made in &mut self.pages {
+                if let Some(Some(view)) = made.views.get_mut(at) {
+                    view.listed.retain(|key| {
+                        blocks.contains(key)
+                            || self.blocks.iter().any(|block| {
+                                block.key == *key
+                                    && block.made.as_ref().is_some_and(|made| made.by == at)
+                            })
+                    });
+                }
+            }
+        }
     }
 
     /// Whether a block device `at`'s view of `page` listed at its last release is listed at this
