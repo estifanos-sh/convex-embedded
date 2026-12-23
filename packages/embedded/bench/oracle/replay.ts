@@ -6314,6 +6314,21 @@ export class Replay {
                   `a follow by the caller under signed (${change})'s capability for body answered ${JSON.stringify(field ?? null, int64s).slice(0, 200)}, where the page sealed it for the caller's own session`,
                 );
             }
+            this.#registry.identity = {
+              tokenIdentifier: "oracle|gone",
+              subject: "session-gone",
+              issuer: "https://oracle.convex.cloud/components/auth",
+            };
+            read = [];
+            await this.#landed(`${Transport.READS}/notes:signed`, {
+              [Transport.READ]: { kind: "open" },
+              [Transport.ARGS]: { paginationOpts: { numItems: 1, cursor: null }, change: "none" },
+            });
+            if (read.length !== 1)
+              this.#fail(
+                "read",
+                `signed, its caller's session gone, read ${read.join(", ")}, where the page takes the answer its handler read, that the session is gone`,
+              );
           });
           return undefined;
         } catch (error) {

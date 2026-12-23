@@ -17,15 +17,16 @@ export class Principal {
   static async open(
     this: void,
     ctx: Pick<GenericQueryCtx<GenericDataModel>, "auth" | "runQuery">,
-    users?: ReadonlyMap<string, string>,
+    users?: ReadonlyMap<string, string | undefined>,
   ): Promise<Principal | undefined> {
     const identity = await ctx.auth.getUserIdentity();
     if (identity === null) return undefined;
     const session = Session.decode(identity);
     if (session === undefined) return new Principal(identity, undefined);
     const user =
-      users?.get(session) ??
-      Principal.user(await ctx.runQuery(GET_SESSION, { sessionId: session }));
+      users?.has(session) === true
+        ? users.get(session)
+        : Principal.user(await ctx.runQuery(GET_SESSION, { sessionId: session }));
     return user === undefined ? undefined : new Principal(identity, user);
   }
 

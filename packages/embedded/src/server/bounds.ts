@@ -23,7 +23,7 @@ export type Keyring = Infer<ReturnType<typeof keysValidator>>;
 
 /** {@link Sealed} */
 export class Bounds {
-  readonly #users = new Map<string, string>();
+  readonly #users = new Map<string, string | undefined>();
   #sessioned = false;
   #caps: Promise<Seal> | undefined;
   #ring: Promise<Keyring> | undefined;
@@ -58,8 +58,7 @@ export class Bounds {
       this.#sessioned = true;
       if (!Session.same(args, session)) return ctx.runQuery(query, ...args);
       return ctx.runQuery(GET_SESSION, { sessionId: session }).then((read: unknown) => {
-        const user = Principal.user(read);
-        if (user !== undefined) users.set(session, user);
+        users.set(session, Principal.user(read));
         return read;
       });
     };
