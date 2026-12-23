@@ -164,7 +164,9 @@ Sender:
     Values are sealed under a sender key, one per writer and generation, admitted only by its sender
     record: the key wrapped to the generation's public half, naming the writer that drew it, and
     signed by that writer's device over the keyring's root, the generation's id, the sender key's
-    id, the writer and the wrap's digest. A generation a record names is an ordered `Key`'s: while
+    id, the writer and the wrap's digest. A sender record a run draws is kept and sent whatever the
+    run's outcome, and its key serves the device's later seals of that generation: it carries no
+    write of the run and discloses no value. A generation a record names is an ordered `Key`'s: while
     a removal is not yet ordered, a device seals under the newest ordered generation (Added). A
     record is admitted
     only when its signer belonged under the generation it names: a device that generation admits
