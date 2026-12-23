@@ -23,6 +23,7 @@ def showOp : Op → String
   | .scan x => s!"scan {x.index} {x.low}-{x.high}"
   | .get row => s!"get {row}"
   | .insert row pre filed => s!"insert {row} {pre} {filed}"
+  | .name row => s!"name {row}"
   | .sit m => s!"sit {m}"
   | .fence row => s!"fence {row}"
   | .place row field value => s!"place {row} {field} {value}"
@@ -50,6 +51,7 @@ def number (t : Tree) (next last : Nat) : Tree × Nat × Nat :=
     let (o, next, last) := match o with
       | .insert _ pre filed => (.insert next pre filed, next + 1, next)
       | .get row => (.get (named row), next, last)
+      | .name row => (.name (named row), next, last)
       | .fence row => (.fence (named row), next, last)
       | .place row field value => (.place (named row) field value, next, last)
       | .hold row field value => (.hold (named row) field value, next, last)
@@ -83,12 +85,12 @@ def Embedded.Framed.Op.most : Op → Amount
       sum.and ((a.and (ranges (a .functionsScheduled))).and
         (push 0 (a .filesWritten) (2 * a .filesWritten) 0))
   | .scan _ => ranges 1
-  | .get row => (oneRead row).and (ranges 1)
+  | .get row | .name row => (oneRead row).and (ranges 1)
   | .insert row _ _ => oneWrite.and ((push 3 1 1 0).and (oneRead row))
   | .sit _ => push 0 10 160 0
   | .fence _ => push 2 0 0 1
-  | .place row _ _ => (push 5 10 (17 + 4 * row) 1).and (ranges 1)
-  | .hold row _ _ => (push 8 8 (17 + 6 * row) 1).and (ranges 1)
+  | .place row _ _ => (push 5 11 (17 + 5 * row) 1).and (ranges 1)
+  | .hold row _ _ => (push 8 9 (17 + 7 * row) 1).and (ranges 1)
   | .patch row => (push 1 3 (3 * row) 0).and (ranges 1)
 
 def Embedded.Framed.Tree.most : Tree → Amount
@@ -140,7 +142,7 @@ def ends : List Tree := [.done, .throw, .lost]
 
 /-- A device holds a field as chunks or whole, so no field is both held and placed. -/
 def allOps : List Op := [
-  .get 1, .get 9, .patch 1, .patch 9, .hold 1 1 1, .hold 1 1 0, .hold 9 2 1, .hold 9 2 0,
+  .get 1, .get 9, .name 1, .name 9, .patch 1, .patch 9, .hold 1 1 1, .hold 1 1 0, .hold 9 2 1, .hold 9 2 0,
   .hold 2 1 1, .place 1 3 1, .place 1 4 1, .insert 0 1 false, .insert 0 1 true, .insert 0 2 false, .sit 1, .fence 1, .fence 9,
   .spend [oneRead 1, oneRead 2], .spend [oneRead 3, oneWrite, oneJob], .spend [oneJob],
   .spend [file, oneJob], low, high, over]
@@ -160,7 +162,7 @@ def allCalls : List Call :=
 
 def someOps : List Op := [
   low, high, over,
-  .get 1, .patch 1, .hold 1 1 1, .hold 2 1 1, .place 1 3 1, .insert 0 1 true, .hold 9 1 1,
+  .get 1, .name 1, .patch 1, .hold 1 1 1, .hold 2 1 1, .place 1 3 1, .insert 0 1 true, .hold 9 1 1,
   .hold 9 1 0, .sit 1,
   .spend [oneRead 1, oneRead 2], .spend [oneJob]]
 
@@ -210,7 +212,7 @@ partial def random (seed : IO.Ref UInt64) (depth size : Nat) : IO Tree := do
   let filed := (← draw seed 2) = 0
   let lower ← draw seed 8
   let o ← pick seed (.get row) [
-    .patch row, .hold row field value, .hold row field value, .place row (field + 2) value,
+    .name row, .patch row, .hold row field value, .hold row field value, .place row (field + 2) value,
     .insert 0 field filed, .sit field, .fence row, .spend [oneRead 1, oneRead 2, oneWrite],
     .spend [oneJob, oneRead 1], .spend [file, oneJob],
     .scan ⟨3, lower, lower + (← draw seed 4)⟩]

@@ -50,6 +50,8 @@ inductive Line where
   | wanted (x : Stretch)
   /-- A row inserted under a writer's prefix, `filed` where a collaborative field may name it. -/
   | insert (row pre : Nat) (filed : Bool)
+  /-- A row's id minted, which no throw takes back. -/
+  | minted (row : Nat)
   | sit (member : Nat)
   | fence (row : Nat)
   /-- A collaborative field written, `chunked` where the device holds it as chunks. -/
@@ -188,6 +190,10 @@ def denied (handed : List Handed) (log : Log) (asks : List (Kind × Nat)) (over 
 
 /-- Where a row stands in its table's index by id, a module in Convex's, and the first schedule. -/
 def rowAt (row : Nat) : Stretch := ⟨0, row, row⟩
+/-- What a read of a row by its id adds: Convex counts none of an id the transaction minted, whose
+place its insert already took. -/
+def Log.at (log : Log) (row : Nat) : List Stretch := if log.contains (.minted row) then [] else [rowAt row]
+
 def moduleAt (module : Nat) : Stretch := ⟨1, module, module⟩
 def jobAt : Stretch := ⟨2, 0, 0⟩
 
@@ -198,6 +204,8 @@ inductive Step where
   | scan (x : Stretch)
   | get (row : Nat)
   | insert (row pre : Nat) (filed : Bool)
+  /-- A row read for its lineage alone, which the application never asked for. -/
+  | name (row : Nat)
   | sit (member : Nat)
   | fence (row : Nat)
   | field (row field value : Nat) (chunked : Bool)
@@ -275,7 +283,7 @@ def one (row : Nat) : List (Kind × Nat) := [(.read, 1), (.bytes, row)]
 since from its snapshot, which costs nothing. The application asks for it all the same. -/
 def fetch (log : Log) (row : Nat) (asks : List (Kind × Nat) := []) (over : List Stretch := []) :
     Log × Bool :=
-  let reads := spend convex handed log (one row) [.has fn row true] asks over [rowAt row]
+  let reads := spend convex handed log (one row) [.has fn row true] asks over (log.at row)
   match log.memory fn row with
   | some (some _) => spend convex handed log [] [] asks over
   | some none => reads
@@ -283,13 +291,13 @@ def fetch (log : Log) (row : Nat) (asks : List (Kind × Nat) := []) (over : List
 
 /-- As the application asks for it, which plain Convex reads by its id. -/
 def ask (log : Log) (row : Nat) : Log × Bool :=
-  fetch convex handed fn log row (one row) [rowAt row]
+  fetch convex handed fn log row (one row) (log.at row)
 
 /-- A row patched: Convex reads it, then writes it, and what the write leaves is what `lands`. The
 read alone may stand for one of the push's, which `reading` says, and for none if the write does not
 land. -/
 def patch (log : Log) (row : Nat) (reading lands : List Line) : Log × Bool :=
-  let read := .spent .read 1 :: .spent .bytes row :: .walked (rowAt row) :: log
+  let read := .spent .read 1 :: .spent .bytes row :: (log.at row).map .walked ++ log
   if past convex log (reading ++ read) then (read, false)
   else
     let wrote := .spent .write 1 :: read
@@ -299,6 +307,10 @@ def patch (log : Log) (row : Nat) (reading lands : List Line) : Log × Bool :=
     let after := lands ++ [.has fn row (!fresh || log.contains (.has fn row true)), .wrote fn row] ++
       reading ++ wrote
     if past convex (reading ++ read) after then (wrote, false) else (after, true)
+
+/-- Whether the function has the row, and the transaction never read it. -/
+def Log.stands (log : Log) (fn row : Nat) : Bool :=
+  log.memory fn row == some (some false) && !log.contains (.minted row)
 
 def wait (row field value : Nat) (differs : Bool) :
     List (Nat × List (Nat × Nat)) → List (Nat × List (Nat × Nat))
@@ -326,11 +338,12 @@ def Run.step (r : Run) : Step → Run × Bool
   | .get row =>
     let known := r.log.memory fn row == some (some true)
     r.with (spend convex handed r.log (if known then [] else one row)
-      (if known then [] else [.has fn row true]) (one row) [rowAt row]
-      (if known then [] else [rowAt row]))
+      (if known then [] else [.has fn row true]) (one row) (r.log.at row)
+      (if known then [] else r.log.at row))
   | .insert row pre filed =>
     r.with (spend convex handed r.log [(.write, 1)]
-      [.has fn row false, .wrote fn row, .insert row pre filed] [(.write, 1)])
+      [.has fn row false, .wrote fn row, .insert row pre filed, .minted row] [(.write, 1)])
+  | .name row => r.with (fetch convex handed fn r.log row)
   | .sit m => r.with (note convex r.log [.sit m])
   | .fence row => r.with (note convex r.log [.fence row])
   | .patch row =>
@@ -341,6 +354,9 @@ def Run.step (r : Run) : Step → Run × Bool
       else (log, false))
   | .field row field value chunked =>
     let (log, ok) := ask convex handed fn r.log row
+    /- One the record's own function has on its snapshot alone waits with its values, if any. -/
+    let r : Run := if ok && !r.stuck && log.stands fn row && !r.waiting.any (·.1 == row)
+      then { r with waiting := r.waiting ++ [(row, [])] } else r
     let (log, ok) := if ok then spend convex handed log [] [] [(.write, 1)] else (log, false)
     let differs := log.value row field != value
     let bare := chunked && fn == 0 && !r.stuck &&
@@ -365,7 +381,10 @@ def Run.seat (r : Run) : Run × Bool :=
       let (log, one) := fetch convex handed fn log row
       (log, ok && one)
     let (log, ok) := r.waiting.foldl (init := (log, ok)) fun (log, ok) (row, fields) =>
-      if !ok || fields.isEmpty then (log, ok)
+      if !ok then (log, ok)
+      else if fields.isEmpty then
+        if log.stands fn row then spend convex handed log (one row) [.has fn row true] [] [] (log.at row)
+        else (log, ok)
       else
         /- What it writes, the push need not: the read of it stands for the push's. -/
         let left := fields.map fun (f, v) => .left row f v
@@ -378,8 +397,11 @@ end
 /-- What a throw leaves of the lines a call added. -/
 def struck (before after : Log) : Log :=
   (after.take (after.length - before.length)).filter
-    (fun | .spent k _ | .wants k _ => !k.undone | .walked _ | .wanted _ => true | _ => false) ++
-      before
+    (fun
+      | .spent k _ | .wants k _ => !k.undone
+      | .walked _ | .wanted _ | .minted _ => true
+      | _ => false) ++
+    before
 
 /-- Whether a record is past Convex's limit as it returns. -/
 def over (convex : Kind → Option Nat) (log : Log) : Bool :=

@@ -36,6 +36,7 @@ def Op.flat : Op → Flat.Step
   | .scan x => .scan ⟨x.index, x.low, x.high⟩
   | .get row => .get row
   | .insert row pre filed => .insert row pre filed
+  | .name row => .name row
   | .sit m => .sit m
   | .fence row => .fence row
   | .place row field value => .field row field value false
@@ -428,6 +429,19 @@ def plain : List Plain := [
   /- Rows inserted. -/
   ⟨[wrote, .inl (.insert 11 1 false)], .documentsWritten, 2, 2, []⟩,
   ⟨[wrote, .inl (.insert 11 1 false)], .documentsWritten, 1, 2, [1]⟩,
+  /- A row the transaction inserted is read and patched at no index range, by whoever inserted it or a
+  call of it. -/
+  ⟨[wrote, .inl (.get 10)], .databaseQueries, 0, 0, []⟩,
+  ⟨[wrote, .inl (.get 10)], .documentsRead, 1, 1, []⟩,
+  ⟨[wrote, .inl (.patch 10)], .databaseQueries, 0, 0, []⟩,
+  ⟨[wrote, .inl (.patch 10)], .documentsRead, 1, 1, []⟩,
+  ⟨[wrote, .inl (.hold 10 1 1)], .databaseQueries, 0, 0, []⟩,
+  ⟨[wrote, .inl (.hold 10 1 1)], .documentsRead, 1, 1, []⟩,
+  ⟨[wrote, own [.get 10]], .databaseQueries, 0, 0, []⟩,
+  ⟨[wrote, own [.patch 10]], .databaseQueries, 0, 0, []⟩,
+  /- A row a value names is not read, so the read asked for next is a range. -/
+  ⟨[.inl (.name 1), .inl (.get 1)], .databaseQueries, 1, 1, []⟩,
+  ⟨[.inl (.name 1), .inl (.get 1)], .databaseQueries, 0, 1, [1]⟩,
   /- A schedule is checked before it is counted, and reads its index every time, refused or not. -/
   ⟨[scheduled], .functionsScheduled, 1, 1, []⟩,
   ⟨[scheduled], .functionsScheduled, 0, 0, [0]⟩,
