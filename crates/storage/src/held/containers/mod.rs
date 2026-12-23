@@ -743,7 +743,7 @@ pub struct Containers {
     kept: Option<Box<Kept>>,
     pub acks: BTreeMap<u32, u64>,
     /// docs/spec/sync/peers.yaml, Placed
-    fed: BTreeMap<sequence::Writer, i64>,
+    pub(crate) fed: BTreeMap<sequence::Writer, i64>,
     /// docs/spec/sync/peers.yaml, Placed
     rooms: BTreeMap<sequence::Writer, usize>,
     pub folds: Box<Folds>,
@@ -1698,14 +1698,6 @@ impl Draft {
             },
             counter: self.counter,
         }
-    }
-
-    pub fn row(&self, own: Tie) -> Result<Vec<u8>, StorageError> {
-        sequence::chunk::op::Addressed {
-            edits: self.edits.clone(),
-        }
-        .encode(own)
-        .map_err(crate::fields::engine)
     }
 
     pub fn encode(&self) -> Result<Vec<u8>, StorageError> {

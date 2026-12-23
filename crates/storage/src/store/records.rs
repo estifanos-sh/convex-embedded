@@ -316,13 +316,13 @@ fn pushed_frames() -> Vec<Origin> {
         Origin::PushFrames(Vec::new()),
         Origin::PushFrames(vec![crate::room::Pushed {
             room: "spaces:1".to_owned(),
-            header: vec![1, 2, 3],
+            header: header_bytes(3),
             signature: [9; 64],
             claims: vec![crate::room::Claimed {
                 writer: [5; 17],
                 commit: [3; 32],
                 counter: 4,
-                header: vec![4, 5],
+                header: header_bytes(5),
                 signature: [6; 64],
                 cells: vec![("notes".to_owned(), "n1".to_owned(), "title".to_owned())],
             }],
@@ -345,9 +345,183 @@ fn seals() -> crate::outbox::Seals {
     }
 }
 
+fn header_bytes(turn: u32) -> Vec<u8> {
+    let mut out = value::Writer::new();
+    room_header(turn).encode(&mut out);
+    out.finish()
+}
+
+fn queued() -> Vec<u8> {
+    let mut out = value::Writer::new();
+    pushed().encode(&mut out);
+    out.finish()
+}
+
+fn pushed() -> crate::push::Push {
+    let frame = || {
+        vec![crate::push::Call {
+            function: "notes:add".to_owned(),
+            index: 1,
+        }]
+    };
+    crate::push::Push {
+        mutation_id: "mutation".to_owned(),
+        logical_fingerprint: "fingerprint".to_owned(),
+        commit_seq: 3,
+        runtime: crate::push::Runtime {
+            schema_hash: "schema".to_owned(),
+            module_graph_hash: "graph".to_owned(),
+            contract_id: "contract".to_owned(),
+        },
+        runtime_at: 0,
+        function_name: "notes:add".to_owned(),
+        args: value(),
+        id_paths: vec!["id".to_owned()],
+        mutation_time: 1.5,
+        local_schedules: vec!["job".to_owned()],
+        inserts: vec![crate::push::Insert {
+            table: "notes".to_owned(),
+            local_id: "notes:1".to_owned(),
+        }],
+        counter: 4,
+        clock: 5,
+        minted: 6,
+        fields: vec![crate::push::FieldRow {
+            table: "notes".to_owned(),
+            row_id: "notes:1".to_owned(),
+            field: "body".to_owned(),
+            row: vec![1, 2],
+            digest: "digest".to_owned(),
+            argument: Some("body".to_owned()),
+            expected: Some(value()),
+        }],
+        held: vec![crate::push::HeldRow {
+            table: "notes".to_owned(),
+            row_id: "notes:1".to_owned(),
+            name: "replica".to_owned(),
+            field: "body".to_owned(),
+            counter: 2,
+            argument: Some("body".to_owned()),
+        }],
+        uploads: 1,
+        files: vec![crate::push::File {
+            ordinal: 0,
+            storage_id: "storage".to_owned(),
+            frame: frame(),
+        }],
+        after_images: vec![crate::push::Image::Deleted {
+            table: "notes".to_owned(),
+            row_id: "notes:2".to_owned(),
+        }],
+        unset: vec![crate::push::Unset {
+            image: 0,
+            fields: vec!["tag".to_owned()],
+        }],
+        revision_checkpoints: vec![crate::push::Checkpoint {
+            frame: frame(),
+            operation: "patch".to_owned(),
+            table: "notes".to_owned(),
+            row_id: "notes:1".to_owned(),
+            rev_id: Some("rev".to_owned()),
+            revision: Some(value()),
+        }],
+    }
+}
+
+const AUTHOR: sequence::room::Author = sequence::room::Author {
+    account: 1,
+    device: 2,
+};
+
+const EPOCH: crate::room::Epoch = crate::room::Epoch {
+    author: AUTHOR,
+    turn: 2,
+    digest: [6; 32],
+};
+
+fn reference() -> sequence::room::Reference {
+    sequence::room::Reference {
+        author: AUTHOR,
+        turn: 2,
+        digest: [4; 32],
+        era: sequence::room::Era {
+            successions: 1,
+            removals: 0,
+        },
+        depth: 1,
+    }
+}
+
+fn room_header(turn: u32) -> sequence::room::Header {
+    sequence::room::Header {
+        author: AUTHOR,
+        turn,
+        anchor: 1,
+        log: [1; 32],
+        era: sequence::room::Era {
+            successions: 1,
+            removals: 0,
+        },
+        body: [2; 32],
+        writer: [5; 17],
+        commit: [3; 32],
+        counter: 4,
+        chain: [7; 32],
+        whole: true,
+        deletes: vec![[8; 32]],
+        references: vec![reference()],
+        digest: [0; 32],
+    }
+}
+
+fn spoken() -> Vec<crate::room::Named> {
+    use crate::room::{Effect, Motion};
+    [
+        (Effect::Reset, Motion::Stay),
+        (Effect::Sum(3), Motion::Depart),
+        (Effect::Reset, Motion::Arrive([1; 32])),
+        (Effect::Reset, Motion::Withdraw([2; 32])),
+    ]
+    .into_iter()
+    .map(|(effect, motion)| crate::room::Named {
+        table: TABLE.to_owned(),
+        row: ROW.to_owned(),
+        field: "title".to_owned(),
+        own: true,
+        effect,
+        epoch: Some(EPOCH),
+        motion,
+        value: Some(value()),
+    })
+    .collect()
+}
+
+fn landed() -> Vec<u8> {
+    let mut marks = sequence::room::Marks::default();
+    marks.take(&sequence::room::Scope::Account { root: [1; 32] }, AUTHOR, 3);
+    marks.take(
+        &sequence::room::Scope::Audience {
+            audience: "spaces:1".to_owned(),
+        },
+        AUTHOR,
+        4,
+    );
+    crate::room::UnitLanded {
+        ts: Some(7),
+        marks,
+        cells: vec![
+            ("title".to_owned(), Some((reference(), 0))),
+            ("body".to_owned(), None),
+        ],
+        minted: vec!["notes:1".to_owned()],
+        epoch: Some(EPOCH),
+    }
+    .encode()
+}
+
 fn origin(kind: OriginKind) -> Vec<Origin> {
     match kind {
-        OriginKind::PushEnvelope => vec![Origin::PushEnvelope(vec![1, 2, 3])],
+        OriginKind::PushEnvelope => vec![Origin::PushEnvelope(queued())],
         OriginKind::CandidatePolicy => vec![Origin::Threshold(7), Origin::Marker],
         OriginKind::RemoteProjection => BRANCHES
             .map(|full| Origin::RemoteProjection {
@@ -359,7 +533,7 @@ fn origin(kind: OriginKind) -> Vec<Origin> {
                     switched: full,
                 },
                 units: if full {
-                    vec![(String::new(), vec![1, 2])]
+                    vec![(String::new(), landed())]
                 } else {
                     Vec::new()
                 },
@@ -528,6 +702,10 @@ fn migration() -> Vec<(String, Vec<u8>)> {
         .encode(),
     ));
     records.push((
+        format!("{EPOCH_KEY}:before"),
+        crate::store::views::deployment::Epoch::Before.encode(),
+    ));
+    records.push((
         DELETED_GENERATIONS_KEY.to_owned(),
         bootstrap::generations(&[1, 2]),
     ));
@@ -640,18 +818,19 @@ fn field(validator: value::Value) -> value::Value {
     ]))
 }
 
-fn document() -> value::Value {
+fn object(fields: value::Object) -> value::Value {
     value::Value::Object(::value::Object::from([
         ("type".to_owned(), value::Value::String("object".to_owned())),
-        (
-            "value".to_owned(),
-            value::Value::Object(::value::Object::from([
-                ("labels".to_owned(), any()),
-                ("parent".to_owned(), id()),
-                ("status".to_owned(), string()),
-                ("title".to_owned(), string()),
-            ])),
-        ),
+        ("value".to_owned(), value::Value::Object(fields)),
+    ]))
+}
+
+fn document() -> value::Value {
+    object(::value::Object::from([
+        ("labels".to_owned(), any()),
+        ("parent".to_owned(), id()),
+        ("status".to_owned(), string()),
+        ("title".to_owned(), string()),
     ]))
 }
 
@@ -706,7 +885,13 @@ fn table() -> TableDef {
 fn tables_declared() -> Vec<TableDef> {
     placements()
         .map(|placement| match placement {
-            TablePlacement::Replicated => table(),
+            TablePlacement::Replicated => TableDef {
+                vector_indexes: vec![crate::types::VectorIndexDef {
+                    filters: vec!["status".to_owned()],
+                    ..wide().vector_indexes.swap_remove(0)
+                }],
+                ..table()
+            },
             TablePlacement::Device => TableDef {
                 name: "drafts".to_owned(),
                 placement,
@@ -758,6 +943,113 @@ fn compound() -> value::Value {
     ])
 }
 
+fn revision(creation: Option<f64>) -> Vec<u8> {
+    let merged = |field: &str| MergeFieldDef {
+        field: field.to_owned(),
+        kind: MergeFieldKind::Text,
+        optional: false,
+        validator: None,
+        shape: None,
+        member: None,
+    };
+    let def = TableDef {
+        merge_fields: vec![merged("body.inner.text"), merged("note"), merged("secret")],
+        ..table()
+    };
+    let fields = value::Object::from([
+        ("_id".to_owned(), value::Value::String(ROW.to_owned())),
+        ("_creationTime".to_owned(), value::Value::Float64(1.5)),
+        ("title".to_owned(), value::Value::String("kept".to_owned())),
+        ("note".to_owned(), value::Value::String("merged".to_owned())),
+        ("secret".to_owned(), value::Value::Bytes(vec![1, 2])),
+        (
+            "body".to_owned(),
+            value::Value::Object(value::Object::from([
+                (
+                    "inner".to_owned(),
+                    value::Value::Object(value::Object::from([(
+                        "text".to_owned(),
+                        value::Value::String("merged".to_owned()),
+                    )])),
+                ),
+                ("plain".to_owned(), value::Value::Boolean(true)),
+            ])),
+        ),
+    ]);
+    super::snapshot::row_snapshot(
+        Some(&def),
+        &fields,
+        creation.map(value::Value::Float64).as_ref(),
+    )
+}
+
+/// docs/spec/runtime/value.yaml, Shaped
+fn wide() -> TableDef {
+    TableDef {
+        name: "wide".to_owned(),
+        columns: Vec::new(),
+        document: Some(crate::json::text(&wide_document())),
+        indexes: Vec::new(),
+        search_indexes: Vec::new(),
+        vector_indexes: vec![crate::types::VectorIndexDef {
+            name: "by_embedding".to_owned(),
+            field: "embedding".to_owned(),
+            dimensions: 2,
+            filters: Vec::new(),
+        }],
+        ..table()
+    }
+}
+
+fn wide_document() -> value::Value {
+    object(
+        ["a", "b", "c", "d", "f", "g", "h", "i"]
+            .map(|name| (name.to_owned(), any()))
+            .into_iter()
+            .collect(),
+    )
+}
+
+fn wide_write(keys: &mut Keys<'_>) -> Result<(), StorageError> {
+    let def = wide();
+    let layout = Layout::new(&def, Some(&wide_document()));
+    let mut fields: value::Object = ["a", "b", "d", "f", "g", "h", "i"]
+        .map(|name| (name.to_owned(), value::Value::Int64(1)))
+        .into_iter()
+        .collect();
+    fields.insert("0", value::Value::Float64(f64::NAN));
+    fields.insert(
+        "embedding",
+        value::Value::Array(vec![
+            value::Value::Float64(0.5),
+            value::Value::Float64(-1.0),
+        ]),
+    );
+    fields.insert(
+        "stamped",
+        value::Value::Array(vec![value::Value::Object(value::Object::from([(
+            "at".to_owned(),
+            value::Value::CommitTs,
+        )]))]),
+    );
+    let one = value::Value::Int64(2).encode();
+    let document = value::Value::resolve(&super::run::encode_without(&fields, &[]), 7)
+        .and_then(|document| {
+            value::Entries::patched(
+                &document,
+                &mut [
+                    ("00", Some(&one)),
+                    ("b", Some(&one)),
+                    ("c", None),
+                    ("zzz", Some(&one)),
+                ],
+            )
+        })
+        .map_err(|refusal| StorageError::undecoded("a sample", refusal.to_string()))?;
+    let doc = layout.data.keyed(&document, 1.5)?;
+    super::documents::sample(keys, "wide", "wide|row", &layout, doc)
+}
+
 fn document_write(keys: &mut Keys<'_>) -> Result<(), StorageError> {
     let def = table();
     let layout = Layout::new(&def, Some(&document()));
@@ -779,9 +1071,165 @@ fn document_write(keys: &mut Keys<'_>) -> Result<(), StorageError> {
             value::Value::String("Stored records".to_owned()),
         ),
     ]);
-    let document = value::Value::Object(fields).encode();
-    let doc = layout.data.keyed(&document, 1.5)?;
-    super::documents::sample(keys, &layout, doc)
+    let mut fields = fields;
+    fields.insert("_creationTime", value::Value::Float64(1.5));
+    fields.insert("_id", value::Value::String(ROW.to_owned()));
+    let write = crate::types::DocWrite::encoded(
+        &def,
+        ROW,
+        std::borrow::Cow::Owned(super::run::encode_without(&fields, &[])),
+        0,
+    )?;
+    let doc = layout.data.keyed(&write.data, write.creation_time)?;
+    super::documents::sample(keys, TABLE, ROW, &layout, doc)?;
+    let row = value::Object::from([
+        (
+            "archivedRevId".to_owned(),
+            value::Value::String("rev".to_owned()),
+        ),
+        (
+            "status".to_owned(),
+            value::Value::String("rejected".to_owned()),
+        ),
+    ]);
+    let listed = super::revision::Refused::listed(&row, Some(&value()));
+    let doc = layout.data.keyed(&listed, 2.5)?;
+    super::documents::sample(keys, TABLE, "issues|rejected", &layout, doc)
+}
+
+/// docs/spec/sync/keys.yaml, Condition
+fn keyrings_held(keys: &mut Keys<'_>) -> Result<(), StorageError> {
+    let text = |text: &str| text.to_owned();
+    let owed = crate::KeyringOwed {
+        table: text(TABLE),
+        row: text(ROW),
+        user: text("user"),
+        verified: true,
+        removed: true,
+        members: text("members"),
+        member: text("member"),
+        push: 3,
+        at: 4,
+        settled: true,
+    };
+    keys.keyrings_owe(IDENTITY, &owed);
+    keys.keyrings_pin(
+        IDENTITY,
+        &crate::KeyringPin {
+            user: text("user"),
+            root: [7; 32],
+        },
+    );
+    for (user, held) in [("user", true), ("gone", false)] {
+        keys.keyrings_deleted(
+            IDENTITY,
+            &crate::KeyringDeleted {
+                table: text(TABLE),
+                row: text(ROW),
+                user: text(user),
+                member: text("member"),
+                at: Some(5),
+                queued: 6,
+            },
+            held,
+        );
+        keys.keyrings_member(
+            IDENTITY,
+            &crate::KeyringMember {
+                members: text("members"),
+                member: text(user),
+                audience: text("audience"),
+                user: text("user"),
+            },
+            held,
+        );
+    }
+    keys.keyrings_proposed(
+        IDENTITY,
+        &crate::KeyringProposed {
+            root: [7; 32],
+            append: vec![1, 2],
+            entries: vec![crate::KeyringEntry {
+                bytes: vec![3],
+                recipients: vec![crate::KeyringRecipient {
+                    kind: 3,
+                    member: [8; 32],
+                    recipient: [9; 32],
+                }],
+            }],
+            owed: vec![owed],
+            staged: vec![vec![4, 5]],
+        },
+    );
+    keyrings_invited(keys)
+}
+
+/// docs/spec/sync/keys.yaml, Condition
+fn keyrings_invited(keys: &mut Keys<'_>) -> Result<(), StorageError> {
+    let text = |text: &str| text.to_owned();
+    keys.keyrings_join(
+        IDENTITY,
+        &crate::KeyringJoin {
+            token: text("join"),
+            text: text("invite"),
+            over: true,
+            filed: true,
+        },
+    );
+    keys.keyrings_mint(
+        IDENTITY,
+        &crate::KeyringMint {
+            token: text("mint"),
+            table: text(TABLE),
+            row: text(ROW),
+            url: text("https://example.com"),
+            seed: [2; 16],
+        },
+    );
+    keys.keyrings_link(
+        IDENTITY,
+        &crate::KeyringLink {
+            invite: [3; 32],
+            table: text(TABLE),
+            row: text(ROW),
+            root: [7; 32],
+            token: text("link"),
+        },
+    );
+    keys.keyrings_device(IDENTITY, &[4; 32]);
+    keys.keyrings_confirmed(IDENTITY, &[7; 32]);
+    keys.keyrings_heal(
+        IDENTITY,
+        &crate::KeyringHeal {
+            table: text(TABLE),
+            row: text(ROW),
+            old: [7; 32],
+            new: [8; 32],
+        },
+    );
+    keys.keyrings_predecessor(
+        IDENTITY,
+        &crate::KeyringPredecessor {
+            device: [5; 32],
+            queued: 2,
+        },
+    );
+    keys.keyrings_conditions(
+        IDENTITY,
+        &crate::keyspace::keyrings::KeyringsHeld {
+            stops: vec![crate::keyspace::keyrings::KeyringStop {
+                root: [10; 32],
+                suite: 1,
+            }],
+            unstopped: vec![[11; 32]],
+            splits: vec![crate::keyspace::keyrings::KeyringSplit {
+                root: [12; 32],
+                apart: vec![[13; 32]],
+            }],
+            unsplit: vec![[14; 32]],
+            ..crate::keyspace::keyrings::KeyringsHeld::default()
+        },
+    )
 }
 
 #[expect(
@@ -861,6 +1309,7 @@ fn write(keys: &mut Keys<'_>, table: Table) -> Result<(), StorageError> {
                     bytes: vec![6],
                 },
             );
+            keyrings_held(keys)?;
         }
         Table::Origin => {
             let mut at = 0_u8;
@@ -874,7 +1323,7 @@ fn write(keys: &mut Keys<'_>, table: Table) -> Result<(), StorageError> {
                         record_key: if kind.roomed() {
                             crate::keyspace::origin::framed_key("spaces:1", &[at])
                         } else {
-                            vec![at]
+                            super::codec::origin_key(&[TABLE.as_bytes(), &[at]])
                         },
                         flags,
                         payload,
@@ -889,6 +1338,16 @@ fn write(keys: &mut Keys<'_>, table: Table) -> Result<(), StorageError> {
             for (flags, payload) in dispositions() {
                 origin_write(OriginKind::PushEnvelope, flags, payload)?;
             }
+            let push = pushed();
+            keys.origin_put(
+                1,
+                (
+                    IDENTITY,
+                    OriginKind::PushEnvelope as i64,
+                    push.mutation_id.as_bytes(),
+                ),
+                &|value| super::codec::push_record(value, &push),
+            )?;
         }
         Table::FileContents => keys.content_write(
             &[8; 32],
@@ -916,6 +1375,16 @@ fn write(keys: &mut Keys<'_>, table: Table) -> Result<(), StorageError> {
                     .collect(),
             };
             keys.meta_write(IDENTITY, "schema_manifest", &schema.encode())?;
+            keys.meta_write(
+                IDENTITY,
+                super::IDENTITY_STATE_META,
+                &crate::types::IdentityState {
+                    identity_key: IDENTITY.to_owned(),
+                    identity: Some(value()),
+                    user: Some("user".to_owned()),
+                }
+                .encode(),
+            )?;
             keys.meta_write(
                 IDENTITY,
                 crate::keyspace::results::CONFIRMED_META,
@@ -961,13 +1430,29 @@ fn write(keys: &mut Keys<'_>, table: Table) -> Result<(), StorageError> {
                             },
                             rev_id: format!("rev:{n}"),
                         },
-                        snapshot: vec![1, 2, 3],
+                        snapshot: revision((n == 0).then_some(1.5)),
                         lifecycle,
                         updated_time: 2,
                     },
                     3,
                 )?;
             }
+            keys.rev_write(
+                IDENTITY,
+                &RevState {
+                    key: RevKey {
+                        row: RowKey {
+                            table: TABLE.to_owned(),
+                            document_id: ROW.to_owned(),
+                        },
+                        rev_id: "rev:deleted".to_owned(),
+                    },
+                    snapshot: super::snapshot::deleted_snapshot(),
+                    lifecycle: RevLifecycle::Current,
+                    updated_time: 2,
+                },
+                3,
+            )?;
         }
         Table::DirtyHeads => {
             for (n, op) in ops().enumerate() {
@@ -1103,16 +1588,19 @@ fn write(keys: &mut Keys<'_>, table: Table) -> Result<(), StorageError> {
             .text();
             keys.ref_write(IDENTITY, TABLE, &id, TABLE, &holder, true)?;
         }
-        Table::Lineages => keys.lineage_write(
-            IDENTITY,
-            TABLE,
-            "hosted",
-            &value::Minted {
-                table: TABLE,
-                bits: [0; 16],
-            }
-            .text(),
-        )?,
+        Table::Lineages => {
+            keys.lineage_write(
+                IDENTITY,
+                TABLE,
+                "hosted",
+                &value::Minted {
+                    table: TABLE,
+                    bits: [0; 16],
+                }
+                .text(),
+            )?;
+            keys.lineage_rename(IDENTITY, TABLE, "minted", "hosted")?;
+        }
         Table::Sourced => keys.sourced_write(IDENTITY, &[6; 32], (TABLE, ROW), true)?,
         Table::Restores => {
             keys.restore_owe(IDENTITY)?;
@@ -1171,7 +1659,11 @@ fn write(keys: &mut Keys<'_>, table: Table) -> Result<(), StorageError> {
                     IDENTITY,
                     &RemoteHeldPage {
                         subscription: subscription.clone(),
-                        scope: "scope".to_owned(),
+                        scope: if full {
+                            "ab".repeat(32)
+                        } else {
+                            "scope".to_owned()
+                        },
                         function: "issues:list".to_owned(),
                         args: value(),
                         position: "position".to_owned(),
@@ -1273,7 +1765,20 @@ fn write(keys: &mut Keys<'_>, table: Table) -> Result<(), StorageError> {
         }
         Table::RoomFrames => {
             for (turn, frame, verdict) in [
-                (3, Some(vec![1, 2, 3]), None),
+                (
+                    3,
+                    Some(crate::room::framed(
+                        &room_header(3),
+                        &[9; 64],
+                        Some(&spoken()),
+                    )),
+                    None,
+                ),
+                (
+                    5,
+                    Some(crate::room::framed(&room_header(5), &[9; 64], None)),
+                    None,
+                ),
                 (4, None, Some(crate::room::Verdict::Rejected([4; 64]))),
             ] {
                 keys.room_frame_write(
@@ -1288,14 +1793,18 @@ fn write(keys: &mut Keys<'_>, table: Table) -> Result<(), StorageError> {
                     },
                 )?;
             }
+            keys.room_answered(IDENTITY, ROW, ((1 << 32) | 2, 5))?;
         }
         Table::RoomFacts => keys.room_fact_write(
             IDENTITY,
             ROW,
             &crate::room::Fact {
-                kind: 1,
+                kind: crate::room::PROVED,
                 key: vec![5; 8],
-                entry: Some(vec![1, 2, 3]),
+                entry: Some(crate::room::proved(
+                    (&room_header(3), &[9; 64]),
+                    (&room_header(5), &[8; 64]),
+                )),
             },
         )?,
         Table::RoomSwitched => {
@@ -1326,6 +1835,101 @@ fn write(keys: &mut Keys<'_>, table: Table) -> Result<(), StorageError> {
     Ok(())
 }
 
+/// docs/spec/fields/merge.yaml, Row
+fn logged_ops(writer: sequence::Writer) -> Vec<sequence::fold::Op> {
+    use sequence::fold::{Form, Op, Side};
+    let id = |byte: u8, clock: u64| sequence::Id {
+        writer: if byte == 1 {
+            writer
+        } else {
+            sequence::Writer([byte; sequence::WRITER])
+        },
+        clock,
+    };
+    let at = |path: Vec<sequence::Step>, form: Form| Op { path, form };
+    let key = || vec![sequence::Step::Key("items".to_owned())];
+    let item = || {
+        vec![
+            sequence::Step::Item(id(2, 1)),
+            sequence::Step::Key("t".to_owned()),
+        ]
+    };
+    vec![
+        at(
+            item(),
+            Form::Insert {
+                left: Some(id(1, 1)),
+                right: None,
+                side: Side::Left,
+                first: id(1, 2),
+                text: "ab".to_owned(),
+            },
+        ),
+        at(
+            item(),
+            Form::Delete {
+                first: id(1, 2),
+                last: id(1, 3),
+            },
+        ),
+        at(
+            item(),
+            Form::Mark {
+                first: id(3, 1),
+                last: id(4, 1),
+                key: "bold".to_owned(),
+                value: Some(value::Value::Boolean(true)),
+            },
+        ),
+        at(
+            key(),
+            Form::Place {
+                parent: Some(id(2, 1)),
+                left: None,
+                right: Some(id(3, 2)),
+                side: Side::Right,
+                first: id(1, 4),
+                values: vec![value()],
+            },
+        ),
+        at(
+            key(),
+            Form::Move {
+                item: id(2, 1),
+                key: id(1, 5),
+                parent: None,
+                left: Some(id(4, 2)),
+                right: None,
+                side: Side::Left,
+            },
+        ),
+        at(
+            key(),
+            Form::Retract {
+                items: vec![id(2, 1), id(4, 2)],
+            },
+        ),
+        at(
+            Vec::new(),
+            Form::Assign {
+                key: "k".to_owned(),
+                value: value(),
+            },
+        ),
+        at(
+            Vec::new(),
+            Form::Unset {
+                key: "k".to_owned(),
+            },
+        ),
+        at(Vec::new(), Form::Add { value: value() }),
+        at(Vec::new(), Form::Remove { value: value() }),
+        at(Vec::new(), Form::Count { diff: -2 }),
+        at(Vec::new(), Form::Cell { value: value() }),
+        at(Vec::new(), Form::Clear),
+    ]
+}
+
 #[expect(
     clippy::too_many_lines,
     reason = "one sample of each followed-field table, side by side"
@@ -1339,6 +1943,20 @@ fn field_samples(keys: &mut Keys<'_>) -> Result<(), StorageError> {
         field: "body",
     };
     keys.field_meta_write(place, &crate::fields::Meta::default())?;
+    let item = |id: &str| {
+        value::Value::Array(vec![value::Value::Object(value::Object::from([(
+            "_id".to_owned(),
+            value::Value::String(id.to_owned()),
+        )]))])
+    };
+    keys.field_names_write(
+        place,
+        &crate::fields::Names::new(
+            &sequence::Kind::List(Box::new(sequence::Kind::Map(Vec::new()))),
+            &item("real"),
+            &item("local"),
+        ),
+    )?;
     keys.field_meta_write(
         crate::keyspace::fields::Place {
             field: "landed",
@@ -1411,7 +2029,7 @@ fn field_samples(keys: &mut Keys<'_>) -> Result<(), StorageError> {
             counter: 4,
             stamp: 3,
             frontier: sequence::fold::Frontier::new(vec![(writer, 3)]),
-            ops: Vec::new(),
+            ops: logged_ops(writer),
         }),
     )?;
     keys.field_row_file(
@@ -1515,6 +2133,10 @@ fn field_samples(keys: &mut Keys<'_>) -> Result<(), StorageError> {
     Ok(())
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "one held field's every doc kind, side by side"
+)]
 fn held_samples(keys: &mut Keys<'_>) -> Result<(), StorageError> {
     use sequence::chunk::map::{Map, Moved};
     use std::rc::Rc;
@@ -1530,6 +2152,10 @@ fn held_samples(keys: &mut Keys<'_>) -> Result<(), StorageError> {
     field.show(Some(1))?;
     retiring(&mut field)?;
     branched(&mut field)?;
+    let local = field.insert(0, "pq")?;
+    field.insert(1, "r")?;
+    field.delete(0, 1)?;
+    field.images.insert(local, "image".to_owned());
     let mut flush = field.flush()?;
     retired(&flush)?;
     let map = Map {
@@ -1549,6 +2175,32 @@ fn held_samples(keys: &mut Keys<'_>) -> Result<(), StorageError> {
         1,
         Some(crate::held::mapped(&map)?),
     ));
+    let run = || Rc::from([sequence::chunk::key::El::inc(1)].as_slice());
+    let chunk = sequence::chunk::codec::Chunk {
+        inc: 5,
+        text: sequence::chunk::text::Text::new(vec![
+            sequence::chunk::text::Seg::new(run(), 0, "ab".to_owned()),
+            sequence::chunk::text::Seg::new(run(), 3, "c".to_owned()),
+        ]),
+        marks: sequence::chunk::marks::Marks {
+            stretches: [(0, "b", 1), (1, "b", 1), (0, "i", 2)]
+                .map(|(start, key, id)| sequence::chunk::marks::Stretch {
+                    start,
+                    len: 1 + u32::from(key == "i") * 2,
+                    key: key.to_owned(),
+                    id,
+                })
+                .to_vec(),
+        },
+        items: None,
+        ahead: sequence::chunk::text::Text::new(Vec::new()),
+    };
+    flush.docs.push((
+        1,
+        crate::held::Doc::Chunk,
+        5,
+        Some(chunk.store().map_err(crate::fields::engine)?),
+    ));
     let (router, index) = (Router::default(), Index::default());
     let shape = crate::held::shape(&router, &index)?;
     let laid = crate::held::laid(&sequence::chunk::keyed::Directory::empty(1));
@@ -1556,21 +2208,82 @@ fn held_samples(keys: &mut Keys<'_>) -> Result<(), StorageError> {
         (1, crate::held::Doc::Container, 0, Some(shape)),
         (1, crate::held::Doc::Directory, 0, Some(laid)),
     ]);
-    let ids = sequence::chunk::items::Ids::new(
-        1,
-        vec![sequence::chunk::items::Placed {
-            id: sequence::chunk::items::ItemId {
-                author: sequence::chunk::key::Author::device(sequence::chunk::key::Who::Index(0)),
-                counter: 1,
-            },
-            run: Rc::from([sequence::chunk::key::El::inc(1)].as_slice()),
-            off: 0,
-            node: None,
-            floor: None,
-        }],
+    let placed = |counter: i64, node: Option<sequence::chunk::items::Node>, floor: bool| {
+        sequence::chunk::items::Placed {
+            id: item_id(counter),
+            run: run(),
+            off: counter,
+            node,
+            floor: floor.then(|| Box::new(ranked())),
+        }
+    };
+    let mut listed =
+        sequence::chunk::items::Ids::new(1, vec![placed(1, None, false), placed(2, None, true)]);
+    listed.kept = [
+        sequence::chunk::items::Hung::List,
+        sequence::chunk::items::Hung::Root,
+        sequence::chunk::items::Hung::Under(item_id(1)),
+    ]
+    .into_iter()
+    .enumerate()
+    .map(|(at, parent)| sequence::chunk::items::Kept {
+        id: item_id(3),
+        then: sequence::chunk::items::Then::Move {
+            run: run(),
+            off: i64::try_from(at).unwrap_or_default(),
+            parent,
+        },
+        rank: Some(ranked()),
+    })
+    .chain([sequence::chunk::items::Kept {
+        id: item_id(4),
+        then: sequence::chunk::items::Then::Drop,
+        rank: None,
+    }])
+    .collect();
+    let node = |parent: Option<i64>| {
+        Some(sequence::chunk::items::Node {
+            parent: parent.map(item_id),
+        })
+    };
+    let tree = sequence::chunk::items::Ids::new(
+        2,
+        vec![placed(1, node(None), false), placed(2, node(Some(1)), true)],
     );
-    for (doc, number, bytes) in crate::held::paged::Paged::default().ids(1, 1, Some(&ids))? {
+    let mut regrown = listed.clone();
+    regrown.number = 4;
+    regrown.kept = sequence::chunk::pages::Pages::default();
+    let mut grown = listed.clone();
+    grown.number = 4;
+    let deep =
+        sequence::chunk::items::Ids::new(5, (1..=2000).map(|at| placed(at, None, false)).collect());
+    let gone = sequence::chunk::items::Ids::new(6, vec![placed(1, None, false)]);
+    let empty = sequence::chunk::items::Ids::new(3, Vec::new());
+    let mut paged = crate::held::paged::Paged::default();
+    for (number, held) in [
+        (1, Some(&listed)),
+        (2, Some(&tree)),
+        (3, Some(&empty)),
+        (4, Some(&regrown)),
+        (4, Some(&grown)),
+        (5, Some(&deep)),
+        (5, Some(&deep)),
+        (6, Some(&gone)),
+        (6, None),
+    ] {
+        for (doc, number, bytes) in paged.ids(1, number, held)? {
+            flush.docs.push((1, doc, number, bytes));
+        }
+    }
+    let mut deeper = deep.clone();
+    deeper.entries.push(placed(2001, None, false));
+    for (doc, number, bytes) in paged.ids(1, 5, Some(&deeper))? {
         flush.docs.push((1, doc, number, bytes));
+    }
+    for held in [Some(&chunk), None] {
+        for (doc, number, bytes) in paged.chunk(1, 7, held)? {
+            flush.docs.push((1, doc, number, bytes));
+        }
     }
     flush.docs.push((
         1,
@@ -1579,10 +2292,20 @@ fn held_samples(keys: &mut Keys<'_>) -> Result<(), StorageError> {
         Some(
             sequence::chunk::keyed::Slots::new(
                 1,
-                vec![sequence::chunk::keyed::Slot::plain(
-                    std::sync::Arc::from(&b"key"[..]),
-                    value(),
-                )],
+                vec![
+                    sequence::chunk::keyed::Slot::plain(
+                        std::sync::Arc::from(sequence::chunk::keyed::name(&["key".to_owned()])),
+                        value(),
+                    ),
+                    sequence::chunk::keyed::Slot {
+                        name: std::sync::Arc::from(sequence::chunk::keyed::name(&[
+                            "keys".to_owned()
+                        ])),
+                        value: None,
+                        floor: Some(ranked()),
+                        strip: true,
+                    },
+                ],
             )
             .encode(),
         ),
@@ -1601,7 +2324,8 @@ fn held_samples(keys: &mut Keys<'_>) -> Result<(), StorageError> {
             field: "body",
         },
         &flush,
-    )
+    )?;
+    composed_sample(keys)
 }
 
 /// docs/spec/sync/reclaim.yaml, Owners
@@ -1630,6 +2354,201 @@ fn retired(flush: &crate::held::Flush) -> Result<(), StorageError> {
     Err(StorageError::Invariant(format!(
         "the held sample retires {retired} owners, not a named framed one and an unnamed unframed one"
     )))
+}
+
+/// docs/spec/storage/layout.md, Samples
+fn composed_sample(keys: &mut Keys<'_>) -> Result<(), StorageError> {
+    use sequence::Kind;
+    let kind = Kind::Map(vec![
+        ("title".to_owned(), Kind::Rich),
+        (
+            "items".to_owned(),
+            Kind::List(Box::new(Kind::Map(vec![("t".to_owned(), Kind::Text)]))),
+        ),
+        ("nodes".to_owned(), Kind::Tree(Box::new(Kind::Value))),
+        ("tags".to_owned(), Kind::Set),
+        ("n".to_owned(), Kind::Count),
+        ("c".to_owned(), Kind::Cell),
+    ]);
+    let mut field = crate::held::Field::seed(&kind, Some(&composed(0)))?;
+    let writer = sequence::Writer([1; sequence::WRITER]);
+    field.write_as(writer)?;
+    for at in 1..=4 {
+        let next = recomposed(at, field.read()?)?;
+        let version = field.sequence();
+        field.write(
+            &next,
+            version,
+            (0, crate::held::Mutation::default()),
+            &mut || Ok(true),
+        )?;
+    }
+    field.fold(1)?;
+    field.fold(2)?;
+    let peer = sequence::Writer([2; sequence::WRITER]);
+    field.index(1, peer, 0)?;
+    if let crate::held::Field::Kinds(containers) = &mut field {
+        containers.fed.insert(peer, 3);
+        containers.rebirth(&recomposed(1, composed(0))?, (None, None))?;
+    }
+    field.refuse(&[3])?;
+    field.copied(1, Some(0));
+    keys.held_write(
+        crate::keyspace::fields::Place {
+            identity: IDENTITY,
+            table: TABLE,
+            row: ROW,
+            field: "doc",
+        },
+        &field.flush()?,
+    )
+}
+
+/// docs/spec/storage/layout.md, Samples
+fn composed(at: u8) -> value::Value {
+    use value::Value;
+    let text = |text: &str| Value::String(text.to_owned());
+    let item = |t: &str| Value::Object(value::Object::from([("t".to_owned(), text(t))]));
+    Value::Object(
+        [
+            (
+                "title",
+                Value::Object(
+                    [
+                        (
+                            "marks".to_owned(),
+                            Value::Array(vec![mark(0, 2, "i"), mark(1, 2, "u")]),
+                        ),
+                        ("text".to_owned(), text("ab")),
+                    ]
+                    .into_iter()
+                    .collect(),
+                ),
+            ),
+            ("items", Value::Array(vec![item("x"), item("y"), item("z")])),
+            (
+                "nodes",
+                Value::Array(vec![Value::Object(value::Object::new())]),
+            ),
+            ("tags", Value::Array(vec![text("p")])),
+            ("n", Value::Float64(0.0)),
+            ("c", Value::Int64(0)),
+            ("plain", value_of(at)),
+            ("gone", value()),
+        ]
+        .into_iter()
+        .map(|(key, value)| (key.to_owned(), value))
+        .collect(),
+    )
+}
+
+/// docs/spec/storage/layout.md, Samples
+fn recomposed(at: u8, read: value::Value) -> Result<value::Value, StorageError> {
+    use value::Value;
+    let value::Value::Object(mut out) = read else {
+        return Err(StorageError::Invariant(
+            "the composed sample reads no object".to_owned(),
+        ));
+    };
+    let text = |text: &str| Value::String(text.to_owned());
+    let mut items = match out.get("items") {
+        Some(Value::Array(items)) => items.clone(),
+        _ => Vec::new(),
+    };
+    match at {
+        1 => {
+            items.rotate_right(1);
+            if let Some(Value::Object(first)) = items.get_mut(1) {
+                first.insert("t", text("xw"));
+                first.insert("k", value());
+            }
+            items.push(Value::Object(value::Object::from([(
+                "t".to_owned(),
+                text("n"),
+            )])));
+        }
+        2 => {
+            items.remove(2);
+        }
+        _ => {}
+    }
+    out.insert("items", Value::Array(items));
+    let mut nodes = match out.get("nodes") {
+        Some(Value::Array(nodes)) => nodes.clone(),
+        _ => Vec::new(),
+    };
+    let under = |parent: f64| {
+        Value::Object(value::Object::from([(
+            "parent".to_owned(),
+            Value::Float64(parent),
+        )]))
+    };
+    match at {
+        1 | 2 => nodes.push(under(0.0)),
+        3 => {
+            if let Some(last) = nodes.last_mut() {
+                *last = under(1.0);
+            }
+        }
+        _ => {}
+    }
+    out.insert("nodes", Value::Array(nodes));
+    let (marks, title) = match at {
+        1 => (vec![mark(0, 3, "i"), mark(2, 3, "u")], "axb"),
+        2 => (vec![mark(0, 2, "i"), mark(1, 2, "u")], "ab"),
+        _ => (
+            vec![mark(0, 2, "i"), mark(1, 2, "u"), mark(0, 3, "b")],
+            "abc",
+        ),
+    };
+    out.insert(
+        "title",
+        Value::Object(
+            [
+                ("marks".to_owned(), Value::Array(marks)),
+                ("text".to_owned(), text(title)),
+            ]
+            .into_iter()
+            .collect(),
+        ),
+    );
+    out.insert(
+        "tags",
+        Value::Array(if at == 1 {
+            vec![text("p"), text("q")]
+        } else {
+            vec![text("q")]
+        }),
+    );
+    out.insert("n", Value::Float64(f64::from(at)));
+    out.insert("c", Value::Int64(i64::from(at)));
+    out.insert("plain", if at == 3 { Value::Null } else { value_of(at) });
+    if at >= 3 {
+        out.remove("gone");
+    }
+    Ok(Value::Object(out))
+}
+
+/// docs/spec/fields/conflicts.yaml, Marks
+fn mark(from: u8, to: u8, key: &str) -> value::Value {
+    value::Value::Object(
+        [
+            ("from".to_owned(), value::Value::Float64(f64::from(from))),
+            ("key".to_owned(), value::Value::String(key.to_owned())),
+            ("to".to_owned(), value::Value::Float64(f64::from(to))),
+            ("value".to_owned(), value::Value::Boolean(true)),
+        ]
+        .into_iter()
+        .collect(),
+    )
+}
+
+fn value_of(at: u8) -> value::Value {
+    if at % 2 == 0 {
+        value()
+    } else {
+        value::Value::Bytes(vec![at])
+    }
 }
 
 /// docs/spec/storage/layout.md, Samples
@@ -1663,6 +2582,110 @@ const PAIR: crate::held::Pair = crate::held::Pair {
 };
 
 /// docs/spec/storage/layout.md, Samples
+/// docs/spec/fields/ids.yaml, Named
+fn chunk_ops() -> Vec<sequence::chunk::op::Op> {
+    use sequence::chunk::items::Item;
+    use sequence::chunk::key::El;
+    use sequence::chunk::op::Op;
+    use sequence::chunk::text::Span;
+    let span = |el: El, off: i64| Span {
+        run: std::rc::Rc::from([El::inc(1), el].as_slice()),
+        off,
+        len: 1,
+    };
+    let spans = || {
+        vec![
+            span(El::inc(2), 0),
+            span(El::inc(2), 2),
+            span(El::escape(3), 0),
+        ]
+    };
+    let id = item_id;
+    vec![
+        Op::Insert {
+            spans: spans(),
+            text: "abc".to_owned(),
+        },
+        Op::Delete { spans: spans() },
+        Op::Mark {
+            key: "bold".to_owned(),
+            value: Some(value::Value::Boolean(true)),
+            spans: spans(),
+        },
+        Op::Put {
+            spans: vec![span(El::inc(4), 0)],
+            items: vec![Item::new(id(2), value())],
+        },
+        Op::Drop { id: id(2) },
+        Op::Move {
+            id: id(1),
+            span: span(El::inc(5), 0),
+        },
+        Op::Set {
+            id: id(1),
+            key: "k".to_owned(),
+            value: Some(value()),
+        },
+        Op::Nest {
+            parent: Some(id(1)),
+            spans: vec![span(El::inc(6), 0)],
+            items: vec![Item::new(id(3), value())],
+        },
+        Op::Hang {
+            id: id(3),
+            parent: Some(id(1)),
+            span: span(El::inc(7), 0),
+        },
+        Op::Keyed {
+            item: Some(id(1)),
+            path: vec!["k".to_owned()],
+            edit: sequence::chunk::keyed::Edit::Unset,
+        },
+        Op::Keyed {
+            item: None,
+            path: vec!["n".to_owned()],
+            edit: sequence::chunk::keyed::Edit::Count(2),
+        },
+        Op::Keyed {
+            item: None,
+            path: vec!["tags".to_owned()],
+            edit: sequence::chunk::keyed::Edit::Add(value()),
+        },
+        Op::Keyed {
+            item: None,
+            path: vec!["tags".to_owned()],
+            edit: sequence::chunk::keyed::Edit::Remove(value()),
+        },
+        Op::Ahead(Box::new(Op::Delete {
+            spans: vec![span(El::inc(8), 0)],
+        })),
+    ]
+}
+
+fn item_id(counter: i64) -> sequence::chunk::items::ItemId {
+    sequence::chunk::items::ItemId {
+        author: sequence::chunk::key::Author::device(sequence::chunk::key::Who::Index(0)),
+        counter,
+    }
+}
+
+/// docs/spec/sync/peers.yaml, Ranked
+fn ranked() -> sequence::chunk::rank::Rank {
+    sequence::chunk::rank::Rank::room(
+        [5; sequence::chunk::rank::PRINCIPAL],
+        sequence::room::Rank {
+            era: sequence::room::Era {
+                successions: 1,
+                removals: 0,
+            },
+            depth: 1,
+            author: AUTHOR,
+            turn: 2,
+            op: 0,
+        },
+    )
+}
+
 fn drafted() -> Result<Vec<u8>, StorageError> {
     let mut record = crate::held::Draft::new(
         9,
@@ -1674,7 +2697,7 @@ fn drafted() -> Result<Vec<u8>, StorageError> {
         0,
         vec![sequence::chunk::fold::Edited {
             address: vec!["body".to_owned()],
-            ops: Vec::new(),
+            ops: chunk_ops(),
         }],
     );
     record.stage.mint();
@@ -1748,6 +2771,7 @@ impl Samples {
                 write(keys, table)?;
             }
             document_write(keys)?;
+            wide_write(keys)?;
             for mark in marks() {
                 keys.mark_write(mark, IDENTITY, 300)?;
             }

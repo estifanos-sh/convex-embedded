@@ -287,10 +287,6 @@ impl Chars {
         Ok(())
     }
 
-    pub fn encode(&self, counter: i64, record: &Record) -> Result<Vec<u8>, StorageError> {
-        self.kept(counter, record)?.encode()
-    }
-
     pub fn save(&self) -> Result<Saved, StorageError> {
         let mut chunks: Vec<Chunk> = Vec::new();
         for piece in self.view.pieces() {

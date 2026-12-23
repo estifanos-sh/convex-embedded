@@ -222,7 +222,7 @@ impl<'a> Refused<'a> {
     }
 
     /// docs/spec/mutations/revisions.yaml, Kept
-    fn listed(row: &Fields, data: Option<&value::Value>) -> Vec<u8> {
+    pub(super) fn listed(row: &Fields, data: Option<&value::Value>) -> Vec<u8> {
         let fields = || {
             let below = row.iter().take_while(|(name, _)| *name < "data");
             let above = row.iter().skip_while(|(name, _)| *name < "data");

@@ -39,11 +39,13 @@ pub(super) enum Carry<'b> {
 #[cfg(feature = "counters")]
 pub(super) fn sample(
     keys: &mut crate::keyspace::Keys<'_>,
+    table: &str,
+    row: &str,
     layout: &Layout,
     doc: crate::keyspace::documents::Doc,
 ) -> Result<(), StorageError> {
-    keys.documents(super::records::TABLE, super::records::IDENTITY, layout)
-        .write(&Token(()), super::records::ROW, doc, false)
+    keys.documents(table, super::records::IDENTITY, layout)
+        .write(&Token(()), row, doc, false)
 }
 
 pub(super) struct TableRuntime {

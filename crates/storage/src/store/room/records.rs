@@ -134,6 +134,27 @@ fn signed_encode(out: &mut Writer, header: &Header, signature: &[u8; 64]) {
     out.raw(signature);
 }
 
+/// docs/spec/storage/durability.md, Marker
+pub(crate) fn framed(header: &Header, signature: &[u8; 64], writes: Option<&[Named]>) -> Vec<u8> {
+    let mut out = Writer::new();
+    signed_encode(&mut out, header, signature);
+    out.option(writes.as_ref(), &mut |out, writes| {
+        out.count(writes.len());
+        for write in *writes {
+            write.encode(out);
+        }
+    });
+    out.finish()
+}
+
+/// docs/spec/sync/peers.yaml, Forked
+pub(crate) fn proved(first: (&Header, &[u8; 64]), second: (&Header, &[u8; 64])) -> Vec<u8> {
+    let mut out = Writer::new();
+    signed_encode(&mut out, first.0, first.1);
+    signed_encode(&mut out, second.0, second.1);
+    out.finish()
+}
+
 fn signed_decode(input: &mut Reader<'_>, room: &str) -> Result<(Header, [u8; 64]), Refusal> {
     let bytes = input.slice()?;
     let header = Header::decode(bytes, digest(room, bytes))?;
@@ -213,18 +234,11 @@ impl Order<'_, '_> {
             .room
             .held(key.0, key.1)
             .map(|(header, signature, writes)| {
-                let mut out = Writer::new();
-                signed_encode(&mut out, header, signature);
-                out.option(
-                    writes.map(|writes| self.spoken(header, writes)).as_ref(),
-                    &mut |out, writes| {
-                        out.count(writes.len());
-                        for write in writes {
-                            write.encode(out);
-                        }
-                    },
-                );
-                out.finish()
+                framed(
+                    header,
+                    signature,
+                    writes.map(|writes| self.spoken(header, writes)).as_deref(),
+                )
             });
         Kept {
             author: key.0.packed(),
@@ -239,10 +253,10 @@ impl Order<'_, '_> {
     #[must_use]
     pub fn proof_kept(&self, author: Author) -> Fact {
         let entry = self.room.proof(author).map(|proof| {
-            let mut out = Writer::new();
-            signed_encode(&mut out, &proof.first.0, &proof.first.1);
-            signed_encode(&mut out, &proof.second.0, &proof.second.1);
-            out.finish()
+            proved(
+                (&proof.first.0, &proof.first.1),
+                (&proof.second.0, &proof.second.1),
+            )
         });
         Fact {
             kind: PROVED,

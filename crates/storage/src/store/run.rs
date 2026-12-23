@@ -366,7 +366,7 @@ fn without<'o>(fields: &'o Object, skip: &[Arc<str>]) -> Cow<'o, Object> {
     Cow::Owned(kept)
 }
 
-fn encode_without(fields: &Object, skip: &[Arc<str>]) -> Vec<u8> {
+pub(super) fn encode_without(fields: &Object, skip: &[Arc<str>]) -> Vec<u8> {
     let kept = || {
         fields
             .entries()

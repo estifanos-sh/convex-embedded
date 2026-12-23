@@ -183,7 +183,7 @@ pub(crate) struct Paged {
 }
 
 impl Paged {
-    pub(super) fn chunk(
+    pub(crate) fn chunk(
         &mut self,
         at: usize,
         inc: Inc,
