@@ -426,16 +426,20 @@ export class Run {
   }
 
   /** {@link Deployment}, {@link Nested} */
-  #installed<T>(
+  #installed<T, Options extends { readonly transactionLimits?: TransactionLimits }>(
     reference: unknown,
-    limits: TransactionLimits | undefined,
-    call: (limits: TransactionLimits | undefined) => Promise<T>,
+    options: Options | undefined,
+    call: (options?: Options | { transactionLimits?: TransactionLimits }) => Promise<T>,
     stale = false,
   ): Promise<T> {
     const { tally } = this.capture;
     const counted = tally !== undefined && referencePath(reference) !== referencePath(GET_SESSION);
-    const held = () => call(Tally.within(tally, limits, stale));
-    return this.#embedded(reference, counted ? () => tally.act(held) : () => call(limits), stale);
+    if (!counted) return this.#embedded(reference, () => call(options), stale);
+    const held = () => {
+      const limits = Tally.within(tally, options?.transactionLimits, stale);
+      return call({ ...options, ...(limits === undefined ? {} : { transactionLimits: limits }) });
+    };
+    return this.#embedded(reference, () => tally.act(held), stale);
   }
 
   /** {@link Nested} */
@@ -486,8 +490,8 @@ export class Run {
         if (installedPath(reference) !== undefined)
           return this.#installed(
             reference,
-            options?.transactionLimits,
-            (transactionLimits) => ctx.runQuery(reference, args, { ...options, transactionLimits }),
+            options,
+            (given) => ctx.runQuery(reference, args, given),
             stale,
           );
         const application = applicationName(reference) !== undefined;
@@ -510,8 +514,8 @@ export class Run {
         if (path !== undefined)
           return this.#embedded(reference, () => this.revisions.call(path, reference, args));
         if (installedPath(reference) !== undefined)
-          return this.#installed(reference, options?.transactionLimits, (transactionLimits) =>
-            ctx.runMutation(reference, args, { ...options, transactionLimits }),
+          return this.#installed(reference, options, (given) =>
+            ctx.runMutation(reference, args, given),
           );
         return this.#nested(reference, args, limited(options?.transactionLimits).transactionLimits);
       }),
