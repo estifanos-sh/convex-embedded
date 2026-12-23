@@ -973,7 +973,8 @@ the 16 MiB `bytesWritten` and 16,000 `documentsWritten` of one transaction
 cross either is refused `EMBEDDED_INADMISSIBLE` `limitExceeded`, as the component answers a
 Convex limit its run crossed (errors/codes.yaml, Bridged), its transaction and
 every write of its run unwound, so nothing of it is half-written and a resend finds no receipt and
-runs again (principles.yaml, OnePath).
+runs again (principles.yaml, OnePath). So is a run under an id that leaves its receipt no room for
+one character of the value.
 
 ## Dropped
 

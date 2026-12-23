@@ -1,6 +1,6 @@
 import { ConvexError, convexToJson, jsonToConvex, type Infer, type Value, v } from "convex/values";
 
-import { hostedError } from "../../lib/error";
+import { hostedError, inadmissible } from "../../lib/error";
 import { LIMITS } from "../../lib/limits";
 import { DocumentSize } from "../../lib/size";
 import { type Bound, Walk } from "../walk";
@@ -44,6 +44,8 @@ const FORWARDED = "by_writer_and_forwarded_and_part";
 const encoder = new TextEncoder();
 /** {@link Slot}; docs/spec/sync/push.yaml, Durable */
 const SLOT = 2;
+/** {@link Twice} */
+const CHARACTER_BYTES = 4;
 
 /** {@link Twice} */
 type Batched = Extract<Doc<"receipts">, { entries: unknown }>;
@@ -310,9 +312,13 @@ export class Receipts {
       };
     if (answered === undefined) return null;
     const text = JSON.stringify(convexToJson(answered.value));
-    const room =
-      LIMITS.documentBytes -
-      DocumentSize.measure({ ...key, part: Number.MAX_SAFE_INTEGER, text: "" }, LIMITS.longestId);
+    const bare = DocumentSize.measure(
+      { ...key, part: Number.MAX_SAFE_INTEGER, text: "" },
+      LIMITS.longestId,
+    );
+    const refused = DocumentSize.refusal(bare + CHARACTER_BYTES);
+    if (refused !== undefined) throw inadmissible("limitExceeded", refused);
+    const room = LIMITS.documentBytes - bare;
     const scratch = new Uint8Array(room);
     let part = 0;
     let at = 0;
