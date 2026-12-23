@@ -326,16 +326,17 @@ impl Sealer {
             loading: asking || keying,
         })?;
         let resolved = super::resolved(store, keys, &[audience]).map_err(Failure::from)?;
-        let (bound, generation, key) = keys
-            .sealing(
+        let (bound, generation, key) = super::draw(keys, store, |keys| {
+            keys.sealing(
                 entropy,
                 audience,
                 place,
                 &|_, row| resolved.get(row).cloned(),
                 asking,
             )
-            .map_err(|unsealed| unsealed_of(&unsealed, audience.0, audience.1))?;
-        keys.drawn(store).map_err(Failure::from)?;
+        })
+        .map_err(Failure::from)?
+        .map_err(|unsealed| unsealed_of(&unsealed, audience.0, audience.1))?;
         let size = u64::try_from(metadata.size).map_err(|_| oversized())?;
         let chunks = Stream::chunks(size).map_err(|_| oversized())?;
         let body = store

@@ -1954,15 +1954,16 @@ impl Sealer {
             Ok(false) => {}
             Err(_) => return Ok(Value::Null),
         }
-        let sealed = keys.seal(
-            entropy,
-            (audience, row),
-            (table, field),
-            &plain.encode(),
-            &resolve,
-            false,
-        );
-        keys.drawn(store)?;
+        let sealed = draw(keys, store, |keys| {
+            keys.seal(
+                entropy,
+                (audience, row),
+                (table, field),
+                &plain.encode(),
+                &resolve,
+                false,
+            )
+        })?;
         Ok(sealed.map_or(Value::Null, Value::Bytes))
     }
 
@@ -2213,8 +2214,8 @@ impl Sealer {
         {
             return Ok(None);
         }
-        let sealed = keys
-            .seal(
+        let sealed = draw(keys, store, |keys| {
+            keys.seal(
                 entropy,
                 (&audience, &row),
                 (table, field),
@@ -2222,8 +2223,9 @@ impl Sealer {
                 &resolve,
                 asking,
             )
-            .map_err(|unsealed| unsealed_of(&unsealed, &audience, &row))?;
-        keys.drawn(store).map_err(Failure::from)?;
+        })
+        .map_err(Failure::from)?
+        .map_err(|unsealed| unsealed_of(&unsealed, &audience, &row))?;
         Ok(Some(sealed))
     }
 
@@ -2367,18 +2369,20 @@ impl Sealer {
         for (field, audience, from, to, envelope) in moved {
             let resolved = resolved(store, keys, &[(&audience, &from), (&audience, &to)])
                 .map_err(Failure::from)?;
-            let sealed = resealed(
-                keys,
-                entropy,
-                [(&audience, &from), (&audience, &to)],
-                (table, &field),
-                &envelope,
-                &|_, row| resolved.get(row).cloned(),
-                asking,
-            )?;
+            let sealed = draw(keys, store, |keys| {
+                resealed(
+                    keys,
+                    entropy,
+                    [(&audience, &from), (&audience, &to)],
+                    (table, &field),
+                    &envelope,
+                    &|_, row| resolved.get(row).cloned(),
+                    asking,
+                )
+            })
+            .map_err(Failure::from)??;
             swaps.push((field, envelope, sealed));
         }
-        keys.drawn(store).map_err(Failure::from)?;
         Ok(swaps)
     }
 
@@ -3382,6 +3386,17 @@ fn rekeyable(keys: &Keys, audience: (&str, &str), user: &str) -> Result<(), Fail
         )),
         None => Ok(()),
     }
+}
+
+/// docs/spec/sync/keys.yaml, Ordered
+fn draw<T>(
+    keys: &mut Keys,
+    store: &storage::Step<'_>,
+    seal: impl FnOnce(&mut Keys) -> T,
+) -> Result<T, StorageError> {
+    let sealed = seal(keys);
+    keys.drawn(store)?;
+    Ok(sealed)
 }
 
 /// docs/spec/fields/sealed.yaml, Audience, Suited
