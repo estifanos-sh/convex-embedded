@@ -420,6 +420,10 @@ export default defineEmbeddedSchema({
     memo,
     pad: v.optional(v.string()),
     also: v.optional(v.array(v.id("vaults"))),
+    keyed: v.optional(
+      v.union(v.object({ vault: v.id("vaults") }), v.record(v.string(), v.id("vaults"))),
+    ),
+    label: v.optional(v.union(v.string(), v.id("_storage"))),
   }).index("by_vault", ["vault", "n"]),
   /** The `sealed` check's control: the same pay, plain. */
   ledgers: replicatedTable({

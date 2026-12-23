@@ -9,10 +9,15 @@ use super::{
 
 impl EmbeddedStore {
     pub(super) fn validate_id_mapping_table(&self, table: &str) -> Result<(), StorageError> {
-        if matches!(table, "_storage" | "_scheduled_functions") {
+        if Self::system(table) {
             return Ok(());
         }
         self.replicated_def(table).map(|_| ())
+    }
+
+    /// docs/spec/storage/ids.md, Normalize
+    pub(super) fn system(table: &str) -> bool {
+        matches!(table, "_storage" | "_scheduled_functions")
     }
 }
 
@@ -142,7 +147,9 @@ impl Txn<'_> {
 
     /// docs/spec/runtime/limits/documents.yaml, Learned
     pub(super) fn hosted_length(&self, table: &str) -> Result<usize, StorageError> {
-        if self.store().def(table)?.placement != super::TablePlacement::Replicated {
+        if !EmbeddedStore::system(table)
+            && self.store().def(table)?.placement != super::TablePlacement::Replicated
+        {
             return Ok(value::Limits::SHORTEST_ID);
         }
         Ok(self

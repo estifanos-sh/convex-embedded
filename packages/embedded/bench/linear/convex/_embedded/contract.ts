@@ -619,6 +619,7 @@ const entries = {
       visibility: "public",
       audiences: { vault: "vaults" },
     },
+    memoPadded: { kind: "mutation", placement: "replicated", visibility: "public" },
     memos: { kind: "query", placement: "replicated", visibility: "public" },
     move: { kind: "mutation", placement: "replicated", visibility: "public" },
     moveNested: { kind: "mutation", placement: "replicated", visibility: "public" },
@@ -709,9 +710,9 @@ const entries = {
 
 export const embeddedManifest = /* @__PURE__ */ stampManifest(entries, analysis, contexts);
 
-export const moduleGraphHash = "198902297152689707ee487a973647930ade882a7d54d309ccaeb00a7de4e1d8";
+export const moduleGraphHash = "b1b10d4d5d4b40fe22c260ef60acaf3027b549c981bee073b157c72076495fd7";
 
-export const schemaHash = "adf587c586e8834c17f9e153804077d5b0bd036285201a2bfa98df70bf3e51c0";
+export const schemaHash = "ed24a702db6acebd84ef0e9da59091df38321b52dfa61e893c62e3f4e42a4bdf";
 
 // Device-only modules by their specifiers from this module, never as `import()`: a bundler
 // follows a literal `import()` even where nothing calls it, and this module is in the

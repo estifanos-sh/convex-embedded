@@ -755,7 +755,8 @@ pub(in super::super) fn run(args: &[String]) -> ExitCode {
     let stamped = stamped(at);
     let serial = serial(at);
     let moved = moves(at);
-    let limited = limits(at);
+    let limited = limits(at, &PADS, "limited", LIMITED);
+    let unioned = limits(at, &UNIONS, "unioned", UNIONED);
     std::fs::remove_dir_all(&dir).ok();
     let ((n, answered, ended), small, large, both) = match (padded, small, large, both) {
         (Ok(padded), Ok(small), Ok(large), Ok(both)) => (padded, small, large, both),
@@ -809,6 +810,7 @@ pub(in super::super) fn run(args: &[String]) -> ExitCode {
     passes.push(serial);
     passes.push(moved);
     passes.push(limited);
+    passes.push(unioned);
     passes.push(one(
         "",
         "reads of each vault the nine-vault call writes, by the bytes its push reads over theirs",
@@ -1083,24 +1085,65 @@ fn moves(at: (&str, &str, &Path)) -> bool {
 /// vaults), and whether plain Convex (convex-local-backend precompiled-2026-12-17) writes it: with
 /// one reference it writes a pad of 1,048,405 characters and refuses 1,048,406, with five 1,048,262
 /// and 1,048,263 (docs/spec/runtime/limits/documents.yaml, Document, Measured).
-const PADS: [(usize, u32, bool); 5] = [
-    (1, 1_048_395, true),
-    (1, 1_048_405, true),
-    (1, 1_048_406, false),
-    (5, 1_048_262, true),
-    (5, 1_048_263, false),
+/// A pad beside a memo's references, and whether plain Convex writes it: the references the memo
+/// names (vault B, then the vaults `also` adds), vault B again under `keyed`, which both arms of
+/// its union name, and a vault's 43-character lineage as `label`'s plain string, which no store
+/// translates.
+struct Pad {
+    references: usize,
+    keyed: bool,
+    label: bool,
+    length: u32,
+    written: bool,
+}
+
+const fn pad(references: usize, length: u32, written: bool) -> Pad {
+    Pad {
+        references,
+        keyed: false,
+        label: false,
+        length,
+        written,
+    }
+}
+
+const PADS: [Pad; 5] = [
+    pad(1, 1_048_395, true),
+    pad(1, 1_048_405, true),
+    pad(1, 1_048_406, false),
+    pad(5, 1_048_262, true),
+    pad(5, 1_048_263, false),
 ];
 
-/// Each of [`PADS`] Alice's device decides other than plain Convex does, named: a memo of vault A
-/// she moves offline into vault B beside its pad and, with five references, four vaults more.
-fn limited((pack, program, dir): (&str, &str, &Path)) -> Result<Vec<String>, String> {
-    let (mut world, pay) = opened(pack, program, &dir.join("limited"))?;
+const UNIONS: [Pad; 4] = [
+    Pad {
+        keyed: true,
+        ..pad(1, 1_048_357, true)
+    },
+    Pad {
+        keyed: true,
+        ..pad(1, 1_048_358, false)
+    },
+    Pad {
+        label: true,
+        ..pad(1, 1_048_354, true)
+    },
+    Pad {
+        label: true,
+        ..pad(1, 1_048_355, false)
+    },
+];
+
+/// Each of `pads` Alice's device decides other than plain Convex does, named: a memo of vault A
+/// she moves offline into vault B beside its pad.
+fn limited((pack, program, dir): (&str, &str, &Path), pads: &[Pad]) -> Result<Vec<String>, String> {
+    let (mut world, pay) = opened(pack, program, dir)?;
     let vaults = vaults(&mut world, &pay, (5, 1), "limited")?;
     let (Some(a), Some(b)) = (vaults.first().cloned(), vaults.get(1).cloned()) else {
         return Err("fewer than two vaults".to_owned());
     };
     let mut wrong = Vec::new();
-    for (n, (references, length, written)) in (0_u32..).zip(PADS) {
+    for (n, pad) in (0_u32..).zip(pads) {
         let memo = match world.loaded(
             0,
             CallKind::Mutation,
@@ -1119,26 +1162,40 @@ fn limited((pack, program, dir): (&str, &str, &Path)) -> Result<Vec<String>, Str
         let also: Vec<Value> = vaults
             .iter()
             .skip(1)
-            .take(references - 1)
+            .take(pad.references - 1)
             .cloned()
             .map(Value::String)
             .collect();
         let mut args = vec![
             ("memo", Value::String(memo)),
             ("vault", Value::String(b.clone())),
-            ("length", Value::Float64(f64::from(length))),
+            ("length", Value::Float64(f64::from(pad.length))),
         ];
         if !also.is_empty() {
             args.push(("also", Value::Array(also)));
+        }
+        if pad.keyed {
+            args.push(("keyed", object(&[("vault", Value::String(b.clone()))])));
+        }
+        if pad.label {
+            let lineage = value::Minted {
+                table: "vaults",
+                bits: [0; 16],
+            };
+            args.push(("label", Value::String(lineage.text())));
         }
         let answered = world.loaded(0, CallKind::Mutation, "vaults:memoPadded", &object(&args))?;
         let patched = matches!(&answered, Some(Value::String(text)) if text == "patched");
         let refused =
             matches!(&answered, Some(Value::String(text)) if text.contains("Value is too large"));
-        if (written && !patched) || (!written && !refused) {
+        if (pad.written && !patched) || (!pad.written && !refused) {
             wrong.push(format!(
-                "a pad of {length} with {references} reference(s), which plain Convex {}: {answered:?}",
-                if written { "writes" } else { "refuses" }
+                "a pad of {} with {} reference(s), keyed {}, label {}, which plain Convex {}: {answered:?}",
+                pad.length,
+                pad.references,
+                pad.keyed,
+                pad.label,
+                if pad.written { "writes" } else { "refuses" }
             ));
         }
         world.network(0, true)?;
@@ -1147,23 +1204,27 @@ fn limited((pack, program, dir): (&str, &str, &Path)) -> Result<Vec<String>, Str
     Ok(wrong)
 }
 
+const LIMITED: &str = "a memo row at Convex's document limit, with one reference and with five, is written on the device exactly where plain Convex writes it";
+
+const UNIONED: &str = "a memo row at Convex's document limit, with a reference both arms of a union name, or another table's id in a string field, is written on the device exactly where plain Convex writes it";
+
 /// [`limited`], gated.
-fn limits(at: (&str, &str, &Path)) -> bool {
-    match limited(at) {
+fn limits(at: (&str, &str, &Path), pads: &[Pad], name: &str, gate: &str) -> bool {
+    match limited((at.0, at.1, &at.2.join(name)), pads) {
         Ok(wrong) => {
             for wrong in &wrong {
-                eprintln!("limited: {wrong}");
+                eprintln!("{name}: {wrong}");
             }
             bench_trace::exact(
                 "",
-                "a memo row at Convex's document limit, with one reference and with five, is written on the device exactly where plain Convex writes it",
+                gate,
                 "checks",
                 u64::try_from(wrong.len()).unwrap_or(u64::MAX),
                 0,
             )
         }
         Err(error) => {
-            eprintln!("limited: {error}");
+            eprintln!("{name}: {error}");
             false
         }
     }

@@ -854,6 +854,20 @@ impl Txn<'_> {
         })
     }
 
+    /// docs/spec/runtime/limits/documents.yaml, Measured
+    fn measured(&self, target: &Target<'_>, fields: &Object) -> Result<usize, StorageError> {
+        let mut size = DocumentSize::fields(fields, target.hosted);
+        let Some(walk) = &target.runtime.walk else {
+            return Ok(size);
+        };
+        let mut ids = Vec::new();
+        walk.ids(fields, &mut ids);
+        for (length, table) in ids {
+            size = size + self.hosted_length(table)? - length;
+        }
+        Ok(size)
+    }
+
     fn run_hosted(
         &self,
         run: &mut Run,
@@ -998,7 +1012,9 @@ impl Txn<'_> {
         initial(target.runtime, &fields)?;
         let written = top(def, &fields);
         let merged = placed(target.runtime, &written);
-        let (fields, size) = stage_check(target.runtime, fields, target.hosted, &self.owned())?;
+        let (fields, size) = stage_check(target.runtime, fields, &self.owned(), &|fields| {
+            self.measured(target, fields)
+        })?;
         if size > target.room.written {
             return Ok(RunWritten {
                 read: 0,
@@ -1119,7 +1135,9 @@ impl Txn<'_> {
                 cleared.push(Arc::clone(field));
             }
         }
-        let (merged, size) = stage_check(target.runtime, merged, target.hosted, &self.owned())?;
+        let (merged, size) = stage_check(target.runtime, merged, &self.owned(), &|fields| {
+            self.measured(target, fields)
+        })?;
         // docs/spec/runtime/limits/transactions.yaml, Replay
         let read = if collaborative && !presence { 0 } else { read };
         let answer = RunWritten {
@@ -1196,7 +1214,9 @@ impl Txn<'_> {
         if fresh {
             cleared.clear();
         }
-        let (replaced, size) = stage_check(target.runtime, replaced, target.hosted, &self.owned())?;
+        let (replaced, size) = stage_check(target.runtime, replaced, &self.owned(), &|fields| {
+            self.measured(target, fields)
+        })?;
         let answer = RunWritten {
             read,
             written: size,
@@ -1902,8 +1922,8 @@ fn initial(runtime: &TableRuntime, fields: &Object) -> Result<(), StorageError> 
 fn stage_check(
     runtime: &TableRuntime,
     fields: Object,
-    hosted: usize,
     owned: &dyn Fn(&str, u32) -> Result<value::Owned, StorageError>,
+    measure: &dyn Fn(&Object) -> Result<usize, StorageError>,
 ) -> Result<(Object, usize), StorageError> {
     if fields.len() + 2 > Limits::OBJECT_FIELDS {
         return Err(exceeded(format!(
@@ -1925,7 +1945,7 @@ fn stage_check(
     let Value::Object(fields) = row else {
         return Err(not_object());
     };
-    let size = DocumentSize::fields(&fields, hosted);
+    let size = measure(&fields)?;
     if let Some(refusal) = value::Large::refusal(size) {
         return Err(exceeded(refusal));
     }

@@ -9334,12 +9334,5 @@
     "entropy": 256,
     "owner": "one-resume (T-01a2a072-e83a-7381-a4bb-24e29e709768)",
     "cause": "a row whose own edit settled kept its page placement only while the driver had names for its fields (87b7994c, reverted), so a held page's row was unfollowed and the next edit of it refused; a row a held page lists keeps it (docs/spec/sync/driver.yaml, Follow)"
-  },
-  {
-    "side": "scale",
-    "harness": "core audience rows",
-    "gate": "a memo row at Convex's document limit, with one reference and with five, is written on the device exactly where plain Convex writes it",
-    "owner": "homes (T-01a29998-b77a-7530-a9e1-783a41e62e75)",
-    "cause": "the device measures a row as it stores it (crates/storage/src/store/run.rs, stage_check), each reference as its lineage, 43 characters for a vault, where plain Convex measures the 32-character hosted id the application wrote: 11 bytes too many a reference, so pads of 1,048,395 to 1,048,405 with one reference, and 1,048,262 with five, are refused on the device and written by plain Convex (docs/spec/runtime/limits/documents.yaml, Measured)"
   }
 ]

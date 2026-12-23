@@ -44,8 +44,8 @@ Measured:
   rule: >-
     A document's size is Convex's (convex-backend `crates/value/src/size.rs`, convex-js
     `getConvexSize`): an object's `undefined` fields left out, added one node at a time without
-    recursion, with `_creationTime` and an `_id` the length of the hosted id its table decides. The
-    UTF-8 length of printable ASCII text is its unit count, found by a native regular expression,
+    recursion, with `_creationTime`, and an `_id` and each `v.id` reference the length of the
+    hosted id its table decides. The UTF-8 length of printable ASCII text is its unit count, found by a native regular expression,
     since a loop over code units runs interpreted on Hermes.
   from: [Document, principles.Convex, principles.Cost]
 

@@ -39,6 +39,7 @@ impl Walk {
                         shape.fields.push((name.to_owned(), child));
                     }
                 }
+                shape.fields.sort_unstable_by(|(a, _), (b, _)| a.cmp(b));
             }
             "array" => {
                 let item = match declared {
@@ -69,10 +70,7 @@ impl Walk {
     pub(crate) fn field(&self, field: &str) -> Option<&Self> {
         let mut shape = self;
         for segment in field.split('.') {
-            shape = shape
-                .fields
-                .iter()
-                .find_map(|(name, child)| (name == segment).then_some(child))?;
+            shape = shape.child(segment)?;
         }
         Some(shape)
     }
@@ -95,15 +93,20 @@ impl Walk {
     pub fn inside<'s>(&'s self, name: Option<&str>, out: &mut Vec<&'s Self>) {
         match name {
             Some(name) => {
-                out.extend(
-                    self.fields
-                        .iter()
-                        .find_map(|(held, child)| (held == name).then_some(child)),
-                );
+                out.extend(self.child(name));
                 out.extend(self.values.as_deref());
             }
             None => out.extend(self.items.as_deref()),
         }
+    }
+
+    fn at(&self, name: &str) -> Result<usize, usize> {
+        self.fields
+            .binary_search_by(|(held, _)| held.as_str().cmp(name))
+    }
+
+    fn child(&self, name: &str) -> Option<&Self> {
+        self.at(name).ok().map(|at| &self.fields[at].1)
     }
 
     fn empty(&self) -> bool {
@@ -120,9 +123,9 @@ impl Walk {
             }
         }
         for (name, child) in other.fields {
-            match self.fields.iter_mut().find(|(held, _)| *held == name) {
-                Some((_, held)) => held.merge(child),
-                None => self.fields.push((name, child)),
+            match self.at(&name) {
+                Ok(at) => self.fields[at].1.merge(child),
+                Err(at) => self.fields.insert(at, (name, child)),
             }
         }
         for (held, other) in [
@@ -165,6 +168,53 @@ impl Walk {
         }
     }
 
+    /// docs/spec/runtime/limits/documents.yaml, Measured
+    pub(crate) fn ids<'w>(&'w self, fields: &value::Object, out: &mut Vec<(usize, &'w str)>) {
+        Self::named(&[self], fields, out);
+    }
+
+    fn named<'w>(walks: &[&'w Self], object: &value::Object, out: &mut Vec<(usize, &'w str)>) {
+        let mut inner = Vec::new();
+        for (name, field) in object.iter() {
+            inner.clear();
+            for walk in walks {
+                walk.inside(Some(name), &mut inner);
+            }
+            Self::found(&inner, field, out);
+        }
+    }
+
+    fn found<'w>(walks: &[&'w Self], value: &Value, out: &mut Vec<(usize, &'w str)>) {
+        if walks.is_empty() {
+            return;
+        }
+        match value {
+            Value::String(text) => {
+                let Some(minted) = value::Minted::decode(text) else {
+                    return;
+                };
+                out.extend(
+                    walks
+                        .iter()
+                        .flat_map(|walk| &walk.tables)
+                        .find(|table| **table == minted.table)
+                        .map(|table| (text.len(), table.as_str())),
+                );
+            }
+            Value::Object(object) => Self::named(walks, object, out),
+            Value::Array(items) => {
+                let mut inner = Vec::new();
+                for walk in walks {
+                    walk.inside(None, &mut inner);
+                }
+                for item in items {
+                    Self::found(&inner, item, out);
+                }
+            }
+            _ => {}
+        }
+    }
+
     pub(crate) fn rewrite_encoded(
         &self,
         row: &value::Shared,
@@ -172,10 +222,7 @@ impl Walk {
     ) -> Result<Option<value::Shared>, StorageError> {
         let mut changed = Vec::new();
         for (name, bytes) in value::Entries::new(row.bytes()).map_err(unpulled)? {
-            let child = self
-                .fields
-                .iter()
-                .find_map(|(held, child)| (held == name).then_some(child));
+            let child = self.child(name);
             if child.is_none() && self.values.is_none() {
                 continue;
             }

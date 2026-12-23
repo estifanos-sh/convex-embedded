@@ -72,8 +72,9 @@ export const moveNested = replicated.mutation({
 });
 
 /**
- * Moves `memo` into `vault` beside a `pad` of `length` characters and the vaults `also` names:
- * `"patched"`, or the error that refused the patch, which it catches.
+ * Moves `memo` into `vault` beside a `pad` of `length` characters, the vaults `also` names, and
+ * `keyed` and `label` where given: `"patched"`, or the error that refused the patch, which it
+ * catches.
  */
 export const memoPadded = replicated.mutation({
   args: {
@@ -81,10 +82,14 @@ export const memoPadded = replicated.mutation({
     vault: v.id("vaults"),
     length: v.number(),
     also: v.optional(v.array(v.id("vaults"))),
+    keyed: v.optional(
+      v.union(v.object({ vault: v.id("vaults") }), v.record(v.string(), v.id("vaults"))),
+    ),
+    label: v.optional(v.string()),
   },
-  handler: async (ctx, { memo, vault, length, also }) => {
+  handler: async (ctx, { memo, vault, length, also, keyed, label }) => {
     try {
-      await ctx.db.patch(memo, { vault, pad: "p".repeat(length), also });
+      await ctx.db.patch(memo, { vault, pad: "p".repeat(length), also, keyed, label });
       return "patched";
     } catch (error) {
       return String(error);
