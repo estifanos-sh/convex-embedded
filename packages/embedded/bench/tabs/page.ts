@@ -17,7 +17,9 @@ export type Told =
   | { readonly kind: "unanswered" }
   | { readonly kind: "refused"; readonly error: string }
   | { readonly kind: "invoked"; readonly text: string }
-  | { readonly kind: "staged"; readonly text: string };
+  | { readonly kind: "staged"; readonly text: string }
+  | { readonly kind: "linked"; readonly runner: string }
+  | { readonly kind: "reported"; readonly report: string; readonly on: boolean };
 
 /** A refusal as the row reads it: its code (`error.data.code`, as an application reads a
  * `ConvexError`'s), or `untyped`, its name and message. */
@@ -48,6 +50,33 @@ function witnessed(): void {
       // A frame this page cannot read stages no keystroke of the row's.
     }
   };
+}
+
+/**
+ * Reports each link the client opens to its store's leader (its `init`) and each `report` it asks
+ * over one, in the order posted (docs/spec/runtime/client.yaml, Reports): a following tab's link is
+ * a `MessagePort`, a leading tab's its store's `Worker`, and only the current link is posted to.
+ */
+function asked(): void {
+  const told = (message: unknown): void => {
+    const { op, path, args, runnerId } = Object(message);
+    if (op === "init" && typeof runnerId === "string")
+      typistTold({ kind: "linked", runner: runnerId }).catch(() => undefined);
+    else if (op === "call" && path === "report" && Array.isArray(args))
+      typistTold({ kind: "reported", report: String(args[0]), on: args[1] === true }).catch(
+        () => undefined,
+      );
+  };
+  const posting: ProxyHandler<MessagePort["postMessage"] & Worker["postMessage"]> = {
+    apply: (post, self, posted: unknown[]) => {
+      told(posted[0]);
+      return Reflect.apply(post, self, posted);
+    },
+  };
+  // oxlint-disable-next-line typescript/unbound-method -- applied to the port it is called on
+  MessagePort.prototype.postMessage = new Proxy(MessagePort.prototype.postMessage, posting);
+  // oxlint-disable-next-line typescript/unbound-method -- applied to the worker it is called on
+  Worker.prototype.postMessage = new Proxy(Worker.prototype.postMessage, posting);
 }
 
 const TYPE = makeFunctionReference<"mutation", { id: string; text: string }, null>("notes:type");
@@ -94,6 +123,11 @@ export class Typist {
     );
   }
 
+  /** Holds a listener of the client's peers report for the rest of the tab's life. */
+  report(): void {
+    this.client.subscribeToPeers(() => undefined);
+  }
+
   /** Hands each answer of note `id`'s text to the row. */
   watch(id: string): void {
     const watch = this.client.watchQuery(TEXT, { id });
@@ -113,4 +147,5 @@ export class Typist {
 }
 
 witnessed();
+asked();
 globalThis.typist = new Typist(new URLSearchParams(location.search).get("open") ?? "");

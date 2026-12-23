@@ -47,6 +47,10 @@ function decodeTold(told: unknown): Told | undefined {
     case "invoked":
     case "staged":
       return { kind: told.kind, text: text(told.text) };
+    case "linked":
+      return { kind: "linked", runner: text(told.runner) };
+    case "reported":
+      return { kind: "reported", report: text(told.report), on: told.on === true };
     default:
       return undefined;
   }
@@ -73,6 +77,11 @@ class Tab {
   readonly invoked = new Set<string>();
   /** Each keystroke whose stage frame the page reported written. */
   readonly staged = new Set<string>();
+  /** Each link the client opened and each `report` it asked over one, in order. */
+  readonly asks: (
+    | { readonly kind: "linked"; readonly runner: string }
+    | { readonly kind: "reported"; readonly report: string; readonly on: boolean }
+  )[] = [];
   /** The death the row is about to give the tab: the only one its calls' errors may be. */
   planned: Death | undefined = undefined;
   private readonly waiting = new Set<() => void>();
@@ -112,6 +121,7 @@ class Tab {
     else if (told.kind === "unanswered") this.answer = undefined;
     else if (told.kind === "invoked") this.invoked.add(told.text);
     else if (told.kind === "staged") this.staged.add(told.text);
+    else if (told.kind === "linked" || told.kind === "reported") this.asks.push(told);
     else this.refusals.push({ error: told.error, connected: this.state.connected });
     this.wake();
   }
@@ -147,6 +157,21 @@ class Tab {
       this.waiting.add(look);
       look();
     });
+  }
+
+  /** Whether the tab's newest link asked its leader for the peers report, on. */
+  get reporting(): boolean {
+    const linked = this.asks.findLastIndex((ask) => ask.kind === "linked");
+    return (
+      linked >= 0 &&
+      this.asks
+        .slice(linked + 1)
+        .some((ask) => ask.kind === "reported" && ask.report === "peers" && ask.on)
+    );
+  }
+
+  report(): Promise<void> {
+    return this.page.evaluate(() => globalThis.typist.report());
   }
 
   watch(note: string): Promise<void> {
@@ -279,6 +304,10 @@ export class TypistsCheck {
       await this.rounds(note, [leader, follower, away, safari]);
       await restarted;
 
+      // The follower holds a listener of its peers report, asked of the leader over its link.
+      await follower.report();
+      await follower.until("its leader asked for peers", () => follower.reporting);
+
       // The leader closes with a staged keystroke of its own unanswered; its follower, the one tab
       // left, takes the store.
       await this.end(note, leader, "closed", () => leader.page.close({ runBeforeUnload: false }));
@@ -289,6 +318,8 @@ export class TypistsCheck {
         throw new Error(
           `browser: the follower never took the store from the closed leader: ${outcome}`,
         );
+      // A new leader starts with no listener of the tab's (docs/spec/runtime/client.yaml, Reports).
+      await follower.until("its new leader asked for peers", () => follower.reporting);
 
       // The follower now leads alone; a new tab follows it, and the leader crashes.
       const last = await open("chromium a last", a);
