@@ -9897,13 +9897,6 @@
   },
   {
     "side": "scale",
-    "harness": "index order",
-    "gate": "rows a page cut at half its rows' bytes, each charged at its hosted id, hands",
-    "owner": "homes (T-01a29998-b77a-7530-a9e1-783a41e62e75)",
-    "cause": "a page's byte cut charges each row's own id at its stored 43-character lineage (crates/storage/src/store/plan.rs, visit: scanned adds id.len()) where the deployment's page charges the 31-character hosted id, so the device's page cuts rows earlier than the deployment's (docs/spec/runtime/limits/documents.yaml, Measured; docs/spec/queries/pagination.yaml, Grown)"
-  },
-  {
-    "side": "scale",
     "harness": "core search pages",
     "gate": "a search page read again from its start with a later page's end pinned hands every row to that end",
     "owner": "homes (T-01a29998-b77a-7530-a9e1-783a41e62e75)",

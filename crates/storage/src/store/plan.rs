@@ -303,7 +303,7 @@ impl<'p> Walk<'p> {
         let size = crate::DocumentSize::sized(size, 0);
         self.answer.read += 1;
         self.answer.bytes += size + plan.hosted;
-        self.scanned += size + id.len();
+        self.scanned += size + plan.hosted;
         self.last = Some(self.at);
         if plan.page.is_some() {
             self.places.push(self.at);
