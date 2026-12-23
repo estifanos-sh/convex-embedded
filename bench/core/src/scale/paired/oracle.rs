@@ -856,8 +856,8 @@ impl Part {
                 self.names.insert(to.to_owned(), handle);
             }
         }
+        // docs/spec/storage/outbox.md, Chained
         if let Some(row) = self.rows.get_mut(&handle) {
-            row.spellings.retain(|spelling| spelling != to);
             row.spellings.push(to.to_owned());
         }
         Ok(())
@@ -874,11 +874,13 @@ impl Part {
     }
 
     fn count<K: Ord>(counts: &mut BTreeMap<K, usize>, key: K, up: bool) {
-        let count = counts.entry(key).or_default();
         if up {
-            *count += 1;
-        } else {
-            *count = count.saturating_sub(1);
+            *counts.entry(key).or_default() += 1;
+        } else if let Some(count) = counts.get_mut(&key) {
+            *count -= 1;
+            if *count == 0 {
+                counts.remove(&key);
+            }
         }
     }
 }
@@ -939,11 +941,13 @@ impl Ledger {
 
     /// Applies what the outbox journaled: each rename re-keys one row, then each call laid or
     /// settled is read once by its id, as the outbox holds it now (`call`).
+    /// Answers the keystroke credits it dropped, each `(partition, block, edit)`.
     fn changed(
         &mut self,
         changed: &storage::outbox::Changed,
         call: &mut dyn FnMut(&str) -> Result<Option<storage::outbox::Queued>, String>,
-    ) -> Result<(), String> {
+    ) -> Result<Vec<(String, Handle, u64)>, String> {
+        let mut dropped = Vec::new();
         for (partition, from, to) in &changed.renamed {
             self.parts
                 .entry(partition.clone())
@@ -951,22 +955,19 @@ impl Ledger {
                 .renamed(from, to)?;
         }
         for id in &changed.calls {
-            self.forget(id);
+            dropped.extend(self.forget(id));
             if let Some(call) = call(id)? {
                 self.admit(call);
             }
         }
-        Ok(())
+        Ok(dropped)
     }
 
-    /// A call the outbox no longer holds as the ledger last saw it.
-    fn forget(&mut self, id: &str) {
-        let Some(owed) = self.calls.remove(id) else {
-            return;
-        };
-        let Some(part) = self.parts.get_mut(&owed.partition) else {
-            return;
-        };
+    /// A call the outbox no longer holds as the ledger last saw it; answers the keystroke credit
+    /// it held, `(partition, block, edit)`.
+    fn forget(&mut self, id: &str) -> Option<(String, Handle, u64)> {
+        let owed = self.calls.remove(id)?;
+        let part = self.parts.get_mut(&owed.partition)?;
         if let Some(title) = owed.title {
             Part::count(&mut part.titles, title, false);
             part.debit(title);
@@ -979,6 +980,8 @@ impl Ledger {
             Part::count(&mut part.inserts, row, false);
             part.debit(row);
         }
+        owed.typed
+            .map(|(block, edit)| (owed.partition, block, edit))
     }
 
     /// The partitions other than the one the device stands in, whose calls wait for their
@@ -998,17 +1001,24 @@ impl Ledger {
     }
 }
 
-/// Every device's ledger, and what the current quiet has spent of its credits.
+/// A closed keystroke a quiet judges: its device, block, the account it waits for, its edit.
+type Closed = (usize, usize, Option<&'static str>, u64);
+
+/// A keystroke credit of a device's partition: `(device, partition, block, edit)`.
+type Credit = (usize, String, Handle, u64);
+
+/// Every device's ledger, what the current quiet has spent of its insert credits, and the closed
+/// keystrokes the keystroke credits excuse: each is parked on its credit, out of every quiet's
+/// judging, until the credit goes or its device stands in that partition again.
 #[derive(Default)]
 struct Outboxes {
     devices: [Ledger; DEVICES],
-    spent: Spent,
-}
-
-#[derive(Default)]
-struct Spent {
-    inserts: BTreeMap<(usize, String), usize>,
-    typed: BTreeMap<(usize, String, u64), usize>,
+    spent: BTreeMap<(usize, String), usize>,
+    parked: BTreeMap<Credit, Vec<Closed>>,
+    /// The credits each block's parked keystrokes wait on.
+    blocks: BTreeMap<usize, BTreeSet<Credit>>,
+    /// The keystrokes let go since the last quiet, judged at the next.
+    released: Vec<Closed>,
 }
 
 impl Outboxes {
@@ -1032,22 +1042,86 @@ impl Outboxes {
                 .filter_map(|part| part.inserts.get(&part.named(row)?))
                 .sum()
         });
-        Outboxes::spend(&mut self.spent.inserts, (device, row.to_owned()), held)
+        Outboxes::spend(&mut self.spent, (device, row.to_owned()), held)
     }
 
-    /// Spends one credit for device `device`'s keystroke `edit` into block `block`.
-    fn typed(&mut self, device: usize, block: &str, edit: u64) -> bool {
-        let held = self.devices.get(device).map_or(0, |ledger| {
-            ledger
-                .left()
-                .filter_map(|part| part.typed.get(&(part.named(block)?, edit)))
-                .sum()
-        });
-        Outboxes::spend(
-            &mut self.spent.typed,
-            (device, block.to_owned(), edit),
-            held,
-        )
+    /// Parks closed keystroke `closed` into the block named `key` on a credit of its device that
+    /// no other parked keystroke holds, where one is.
+    fn typed(&mut self, closed: Closed, key: &str) -> bool {
+        let (device, block, _, edit) = closed;
+        let Some(ledger) = self.devices.get(device) else {
+            return false;
+        };
+        let parked = &self.parked;
+        let credit = ledger
+            .parts
+            .iter()
+            .filter(|(partition, _)| **partition != ledger.standing)
+            .find_map(|(partition, part)| {
+                let handle = part.named(key)?;
+                let held = *part.typed.get(&(handle, edit))?;
+                let credit = (device, partition.clone(), handle, edit);
+                (parked.get(&credit).map_or(0, Vec::len) < held).then_some(credit)
+            });
+        let Some(credit) = credit else {
+            return false;
+        };
+        self.blocks.entry(block).or_default().insert(credit.clone());
+        self.parked.entry(credit).or_default().push(closed);
+        true
+    }
+
+    /// Lets go one keystroke parked on `credit`, whose call the outbox no longer holds.
+    fn release(&mut self, credit: &Credit) {
+        let Some(parked) = self.parked.get_mut(credit) else {
+            return;
+        };
+        if let Some(closed) = parked.pop() {
+            if parked.is_empty() {
+                self.parked.remove(credit);
+                self.unblock(closed.1, credit);
+            }
+            self.released.push(closed);
+        }
+    }
+
+    /// Lets go every keystroke parked on a credit in `range`: its device stands in that partition
+    /// again, or its ledger was listed afresh.
+    fn release_all(&mut self, range: std::ops::Range<Credit>) {
+        let credits: Vec<Credit> = self
+            .parked
+            .range(range)
+            .map(|(credit, _)| credit.clone())
+            .collect();
+        for credit in credits {
+            if let Some(parked) = self.parked.remove(&credit) {
+                if let Some(&(_, block, ..)) = parked.first() {
+                    self.unblock(block, &credit);
+                }
+                self.released.extend(parked);
+            }
+        }
+    }
+
+    /// Drops the keystrokes parked for `block`, which a later act on it supersedes.
+    fn drop_block(&mut self, block: usize) {
+        for credit in self.blocks.remove(&block).into_iter().flatten() {
+            if let Some(parked) = self.parked.get_mut(&credit) {
+                parked.retain(|closed| closed.1 != block);
+                if parked.is_empty() {
+                    self.parked.remove(&credit);
+                }
+            }
+        }
+    }
+
+    fn unblock(&mut self, block: usize, credit: &Credit) {
+        if let Some(credits) = self.blocks.get_mut(&block) {
+            credits.remove(credit);
+            if credits.is_empty() {
+                self.blocks.remove(&block);
+            }
+        }
     }
 
     fn spend<K: Ord>(spent: &mut BTreeMap<K, usize>, key: K, held: usize) -> bool {
@@ -2113,7 +2187,7 @@ pub(super) struct Rooms {
     /// names the account it waits for, judged once its device signs in to it
     /// (docs/spec/runtime/kernel.yaml, Gated).
     typed: Vec<(usize, usize, u64)>,
-    closed: Vec<(usize, usize, Option<&'static str>, u64)>,
+    closed: Vec<Closed>,
     /// The blocks of `closed` whose page a savepoint took after their keystroke: `pages:newest`
     /// answers the page's newest revision across its row and its blocks, so the savepoint stands
     /// over the keystroke's refusal on the page view (docs/spec/mutations/revisions.yaml, Scope).
@@ -4694,6 +4768,7 @@ impl Rooms {
         {
             self.typed.retain(|(_, typed, _)| *typed != block);
             self.closed.retain(|(_, closed, ..)| *closed != block);
+            self.outboxes.drop_block(block);
         }
         match *act {
             Act::Page {
@@ -6141,6 +6216,7 @@ impl Rooms {
                 let typed: Vec<usize> = typed
                     .chain(self.typed.iter().map(|(_, block, _)| *block))
                     .chain(self.closed.iter().map(|(_, block, ..)| *block))
+                    .chain(self.outboxes.blocks.keys().copied())
                     .filter(|&block| self.blocks.get(block).is_some_and(|made| made.page == page))
                     .collect();
                 self.shadowed.extend(typed);
@@ -6501,8 +6577,10 @@ impl Rooms {
                 }
                 self.identified()?;
                 self.outboxed()?;
+                self.closed
+                    .extend(std::mem::take(&mut self.outboxes.released));
                 let mut credits = std::mem::take(&mut self.outboxes);
-                credits.spent = Spent::default();
+                credits.spent = BTreeMap::new();
                 let judged = self
                     .quiet(&mut credits)
                     .and_then(|()| self.kept())
@@ -6569,19 +6647,30 @@ impl Rooms {
             let Some(ledger) = self.outboxes.devices.get_mut(device) else {
                 continue;
             };
-            ledger.standing = core.store_partition();
-            match core.outbox_drained() {
+            let standing = core.store_partition();
+            ledger.standing.clone_from(&standing);
+            let dropped = match core.outbox_drained() {
                 None => {
                     core.outbox_watch();
                     ledger.calls.clear();
                     ledger.parts.clear();
                     core.outbox_calls(&mut |call| ledger.admit(call))
                         .map_err(|error| error.to_string())?;
+                    self.outboxes.release_all(
+                        (device, String::new(), 0, 0)..(device + 1, String::new(), 0, 0),
+                    );
+                    Vec::new()
                 }
                 Some(changed) => ledger.changed(&changed, &mut |id| {
                     core.outbox_call(id).map_err(|error| error.to_string())
                 })?,
+            };
+            for (partition, block, edit) in dropped {
+                self.outboxes.release(&(device, partition, block, edit));
             }
+            self.outboxes.release_all(
+                (device, standing.clone(), 0, 0)..(device, standing, Handle::MAX, u64::MAX),
+            );
         }
         Ok(())
     }
@@ -7930,8 +8019,7 @@ impl Rooms {
             // A keystroke its device's outbox holds unanswered in a partition the device has left
             // waits for that partition's next session, judged again at the next quiet
             // (docs/spec/sync/auth/partitions.yaml, Unpushed).
-            if credits.typed(at, &made.key, typed) {
-                self.closed.push((at, block, waits, typed));
+            if credits.typed((at, block, waits, typed), &made.key) {
                 if shadowed.contains(&block) {
                     self.shadowed.insert(block);
                 }
