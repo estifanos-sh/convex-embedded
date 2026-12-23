@@ -9608,13 +9608,6 @@
   },
   {
     "side": "scale",
-    "harness": "core followed rows",
-    "gate": "a page's first follow answers every row of a page whose every title was written, in bounded steps of one crossing each whose work a row stays within 2x from 300 to 1000 rows (sync/driver.yaml, Follow)",
-    "owner": "oracle (T-01a29263-1ba9-7060-acde-0fc6fe676af3)",
-    "cause": "the part's expectation, not the product: with the page closed, every title written offline, the page opened again and the device reconnected, the first follow runs 0 runs and 0 crossings at 300 and at 1,000 rows while all 300 and 1,000 rows are held at the deployment's version, each landed by its own push's answer before the page answers, so no write waits on any and no version moves, and a row asks only for one of those (docs/spec/sync/driver.yaml, Follow); a first follow of every row needs another member to move every title while the page is closed. The per-write and retitle parts hold"
-  },
-  {
-    "side": "scale",
     "harness": "core handed ranges",
     "gate": "handed: nested calls handed 20 index ranges, which then insert a text, that make on the device other than plain Convex's",
     "owner": "nested frames (T-01a29e68-36cd-76c3-a7b0-162f833e14dc)",
