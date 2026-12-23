@@ -60,10 +60,7 @@ impl Keys {
     /// docs/spec/fields/sealed.yaml, Unkeyed, Suited
     fn wanted_ring(&mut self, name: &(String, String)) -> Result<(), Unopened> {
         self.need(name);
-        let held = self
-            .audiences
-            .entry(name.clone())
-            .or_insert_with(Tended::kept);
+        let held = self.audiences.hold(name, Tended::kept);
         if let Some(suite) = held.ring.unsuited() {
             return Err(Unopened::Unsuited(suite));
         }

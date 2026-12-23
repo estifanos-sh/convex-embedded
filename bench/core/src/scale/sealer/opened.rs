@@ -842,7 +842,7 @@ fn unjoined(lines: &mut Vec<String>) -> Result<bool, String> {
 /// A cold open at `members` members, and how many page subscriptions stand once it opened.
 fn cold(lines: &mut Vec<String>, members: usize) -> Result<(Opened, u64), String> {
     match opened(members, None)? {
-        (Ended::Opened(each), device, _) => {
+        (Ended::Opened(each), mut device, _) => {
             let reads = device.reads();
             let pages = reads
                 .keys()
@@ -1116,7 +1116,7 @@ fn behind(lines: &mut Vec<String>) -> Result<bool, String> {
 fn whole(lines: &mut Vec<String>) -> Result<bool, String> {
     let mut held = true;
     for members in [256, 257, 1000] {
-        let (ended, device, _) = opened(members, Some(Fault::Whole))?;
+        let (ended, mut device, _) = opened(members, Some(Fault::Whole))?;
         let ended = match ended {
             Ended::Opened(_) => "opened".to_owned(),
             Ended::Refused(error) | Ended::Stalled(error) => error,

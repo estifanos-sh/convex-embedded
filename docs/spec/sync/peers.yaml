@@ -1929,8 +1929,10 @@ Projected:
     answers carry them, so its frames are decided by their marks as every room row's are. Its author
     builds and signs one room frame for each room it holds that the record wrote rows of in the
     commit of its write (Ranked); a write needs its room (sync/sealer.yaml, Needed), and one
-    committed before its room opens reaches the room's members through the deployment alone; on its
-    own principal's stream the room part rides inside the principal frame, and an end places a
+    committed before its room opens reaches the room's members through the deployment alone. A commit
+    or a landed answer visits only the rooms its rows name: the account's, the row's own where it is
+    an audience row, the one its audience field names and the one it left (Departed), and a
+    settlement only those its record framed in. On its own principal's stream the room part rides inside the principal frame, and an end places a
     record's parts together, by its id (Placed), so no record is torn between them. A relayer never
     cuts a frame, and a room stream's relayer holds only its room's frames
     (`lean/Embedded/Room.lean`, `crossing_allowed`, `projected_closed`, `stranger_nothing`). The
@@ -1975,6 +1977,7 @@ Projected:
       fields/disclosure.Capability,
       principles.Authorization,
       principles.OnePath,
+      principles.Cost,
     ]
 
 Fingers:

@@ -57,7 +57,7 @@ impl Keys {
     /// docs/spec/sync/keys.yaml, Added
     pub(crate) fn owe(&mut self, owed: Owed) {
         if owed.user != self.user {
-            self.users.entry(owed.user.clone()).or_insert(None);
+            self.named_user(&owed.user);
         }
         if owed.removed {
             let mut from = owing(&owed);
@@ -170,12 +170,18 @@ impl Keys {
     }
 
     pub(super) fn lodge(&mut self, owed: Owed) {
-        self.need(&(owed.table.clone(), owed.row.clone()));
+        let name = (owed.table.clone(), owed.row.clone());
+        self.need(&name);
+        self.seats.touch(&name);
         self.owed.insert(owed);
     }
 
     pub(super) fn lift(&mut self, key: &Debt) -> Option<Owed> {
         let (owed, hosted) = self.owed.remove(key)?;
+        self.seats.touch(&(owed.table.clone(), owed.row.clone()));
+        if let Some(hosted) = &hosted {
+            self.seats.touch(&(owed.table.clone(), hosted.clone()));
+        }
         // docs/spec/sync/keys.yaml, Trusted
         if !owed.removed && owed.user == self.user {
             self.owed.wake_row(&(owed.table.clone(), owed.row.clone()));
@@ -228,15 +234,17 @@ impl Keys {
         for concern in concerns {
             match concern {
                 Concern::Row(name) => self.owed.wake_row(&name),
-                Concern::User(user) => self.owed.wake_user(&user),
+                Concern::User(user) => self.wake_user(&user),
                 Concern::Root(root) => {
                     if let Some(name) = self.roots.get(&root) {
                         self.owed.wake_row(name);
                     }
-                    if let Some(Name::Account { user }) =
-                        self.rings.get(&root).and_then(|ring| ring.name())
-                    {
-                        self.owed.wake_user(user);
+                    let user = match self.rings.get(&root).and_then(|ring| ring.name()) {
+                        Some(Name::Account { user }) => Some(user.clone()),
+                        _ => None,
+                    };
+                    if let Some(user) = user {
+                        self.wake_user(&user);
                     }
                 }
                 Concern::Every => self.owed.wake_all(),
@@ -256,6 +264,9 @@ impl Keys {
 
     /// docs/spec/storage/ids.md, Settled
     pub(super) fn host(&mut self, owed: &Owed, hosted: Option<String>) {
+        if let Some(hosted) = &hosted {
+            self.seats.touch(&(owed.table.clone(), hosted.clone()));
+        }
         self.owed.host(&owing(owed), hosted);
     }
 
@@ -267,6 +278,7 @@ impl Keys {
     /// docs/spec/sync/keys.yaml, Ordered; docs/spec/sync/sealer.yaml, Owes
     pub(super) fn pay(&mut self, mut owed: Owed) {
         self.lift(&owing(&owed));
+        self.seats.touch(&(owed.table.clone(), owed.row.clone()));
         owed.settled = true;
         self.settled.insert(settled(&owed), owed.clone());
         self.unkept.owed.push(owed);
@@ -274,6 +286,8 @@ impl Keys {
 
     /// docs/spec/sync/keys.yaml, Added
     pub(super) fn readd(&mut self, removed: &Owed, length: u64) {
+        self.seats
+            .touch(&(removed.table.clone(), removed.row.clone()));
         let from: Debt = (
             true,
             removed.table.clone(),
@@ -622,7 +636,7 @@ impl Keys {
                 self.settled.insert(settled(&owed), owed);
             } else {
                 if owed.user != self.user {
-                    self.users.entry(owed.user.clone()).or_insert(None);
+                    self.named_user(&owed.user);
                 }
                 self.lodge(owed);
             }
@@ -943,7 +957,6 @@ impl Ledger {
             .map(|(key, lodged)| (key, &mut lodged.owed))
     }
 
-    #[cfg(feature = "counters")]
     pub(super) fn len(&self) -> usize {
         self.debts.len()
     }

@@ -8,6 +8,7 @@ mod unsent;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Bound;
+use std::sync::Arc;
 
 use binding::{CoreAnswer, Failure, KeysDevice, KeysReport, KeysState};
 use remote::link::room::Resolve;
@@ -256,7 +257,7 @@ pub(crate) struct Sealer {
     merged: BTreeMap<String, BTreeSet<String>>,
     readers: BTreeMap<String, Readers>,
     /// docs/spec/sync/peers.yaml, Scope
-    audiences: BTreeMap<String, binding::AudienceDef>,
+    audiences: Arc<BTreeMap<String, binding::AudienceDef>>,
     /// docs/spec/fields/sealed.yaml, Audience
     keyed_tables: BTreeMap<String, (String, Value)>,
     /// docs/spec/sync/sealer.yaml, Walked
@@ -266,6 +267,8 @@ pub(crate) struct Sealer {
     /// docs/spec/sync/sealer.yaml, Walked
     numbers: Option<BTreeMap<u32, String>>,
     held: Held,
+    /// docs/spec/sync/sealer.yaml, Stood
+    loads: u64,
     /// docs/spec/sync/sealer.yaml, Stood
     stance: Stance,
     /// docs/spec/sync/sealer.yaml, Stood
@@ -316,11 +319,16 @@ pub(crate) type Hosts = BTreeMap<(String, String), String>;
 type Resolver<'a, E> = dyn Fn(&str, &str) -> Result<Option<String>, E> + 'a;
 
 /// docs/spec/sync/sealer.yaml, Asked; docs/spec/sync/keys.yaml, Held
-pub(crate) type Asks = (
-    BTreeMap<String, remote::KeyringRead>,
-    Vec<remote::KeyringAppend>,
-    bool,
-);
+pub(crate) type Asks = (remote::KeyringReads, Vec<remote::KeyringAppend>, bool);
+
+/// docs/spec/sync/peers.yaml, Room, Keyrings
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Seen {
+    pub(crate) load: u64,
+    pub(crate) keeps: u64,
+    pub(crate) seats: u64,
+    pub(crate) audiences: u64,
+}
 
 /// docs/spec/sync/sealer.yaml, Noted
 struct Noted {
@@ -535,7 +543,7 @@ impl Sealer {
             fields,
             merged,
             readers,
-            audiences,
+            audiences: Arc::new(audiences),
             keyed_tables,
             named,
             sealers,
@@ -649,6 +657,7 @@ impl Sealer {
         if self.held.failure().is_some() {
             self.restated = true;
         }
+        self.loads += 1;
         let unmet = match std::mem::replace(&mut self.held, Held::Loaded(Box::new(keys))) {
             Held::Unloaded { unmet, .. } => unmet,
             Held::Loaded(_) => BTreeSet::new(),
@@ -813,8 +822,8 @@ impl Sealer {
     /// docs/spec/sync/sealer.yaml, Owes, Needed; docs/spec/sync/keys.yaml, Added
     fn queued(&mut self, store: &storage::Step<'_>) -> Result<(), storage::StorageError> {
         if let Some(keys) = self.held.keys_mut() {
-            queued((&self.readers, &self.audiences), store, keys)?;
-            placed((&self.readers, &self.audiences), store, keys)?;
+            queued((&self.readers, &*self.audiences), store, keys)?;
+            placed((&self.readers, &*self.audiences), store, keys)?;
         }
         Ok(())
     }
@@ -2243,7 +2252,7 @@ impl Sealer {
 
     /// docs/spec/sync/peers.yaml, Keyrings; docs/spec/sync/keys.yaml, Gone
     pub(crate) fn audience(&self, table: &str) -> bool {
-        audience((&self.readers, &self.audiences), table)
+        audience((&self.readers, &*self.audiences), table)
     }
 
     /// docs/spec/sync/sealer.yaml, Declared
@@ -2589,14 +2598,16 @@ impl Sealer {
         }
     }
 
-    /// docs/spec/sync/peers.yaml, Keyrings
-    pub(crate) fn moves(&self) -> u64 {
-        self.held.keys().map_or_default(|keys| keys.moves + 1)
+    /// docs/spec/sync/peers.yaml, Room, Keyrings
+    pub(crate) fn seen(&self) -> Option<Seen> {
+        self.held.keys().map(|keys| keys.seen(self.loads))
     }
 
-    /// docs/spec/sync/sealer.yaml, Needed; docs/spec/sync/peers.yaml, Room
-    pub(crate) fn needs(&self) -> u64 {
-        self.held.keys().map_or_default(|keys| keys.needs)
+    /// docs/spec/sync/peers.yaml, Keyrings
+    pub(crate) fn kept(&self, seen: Option<&Seen>) -> Vec<value::Digest> {
+        self.held
+            .keys()
+            .map_or_default(|keys| keys.kept_since(seen.map_or_default(|seen| seen.keeps)))
     }
 
     /// docs/spec/runtime/dispatch.yaml, Harness; docs/spec/sync/peers.yaml, Keyrings
@@ -2620,18 +2631,20 @@ impl Sealer {
         )
         .map_err(|error| error.to_string())?;
         self.stood = Some("bench".to_owned());
+        self.loads += 1;
         self.held = Held::Loaded(Box::new(keys));
         Ok(())
     }
 
     /// docs/spec/sync/peers.yaml, Keyrings
-    pub(crate) fn tips(
+    pub(crate) fn tip(
         &self,
         store: &storage::Step<'_>,
-    ) -> Result<Vec<remote::link::wire::Tip>, storage::StorageError> {
+        root: &value::Digest,
+    ) -> Result<Option<remote::link::wire::Tip>, storage::StorageError> {
         match self.held.keys() {
-            Some(keys) => keys.tips(store),
-            None => Ok(Vec::new()),
+            Some(keys) => keys.tip(store, root),
+            None => Ok(None),
         }
     }
 
@@ -2896,20 +2909,48 @@ impl Sealer {
         &self,
         step: &storage::Step<'_>,
         device: &[u8; 32],
-    ) -> Result<Vec<Seated>, StorageError> {
-        let mut seated = Vec::new();
-        for mut seat in self.held.keys().map_or_default(|keys| keys.seated(device)) {
-            if let crate::rooms::Scope::Audience { audience } = &mut seat.scope {
-                let Some(row) = room(step, &audience.0, &audience.1)? else {
-                    continue;
-                };
-                audience.1 = row;
-                seat.tables = self.tables(&audience.0);
-                seat.rule = self.ours(audience);
+        (seen, unplaced): (Option<&Seen>, &mut BTreeSet<(String, String)>),
+    ) -> Result<crate::rooms::Seats, StorageError> {
+        let mut seats = BTreeMap::new();
+        let mut unnamed = BTreeSet::new();
+        if let Some(keys) = self.held.keys() {
+            let mut names = keys.seats_since(seen);
+            if seen.is_some() {
+                names.extend(unplaced.iter().cloned());
             }
-            seated.push(seat);
+            for name in names {
+                let mut seat = keys.seated(device, &name);
+                if let Some(held) = &mut seat
+                    && let crate::rooms::Scope::Audience { audience } = &mut held.scope
+                {
+                    if let Some(row) = room(step, &audience.0, &audience.1)? {
+                        audience.1 = row;
+                        held.tables = self.tables(&audience.0);
+                        held.rule = self.ours(audience);
+                    } else {
+                        // docs/spec/storage/ids.md, Decoded
+                        unnamed.insert(name.clone());
+                        seat = None;
+                    }
+                }
+                seats.insert(crate::rooms::Place::Audience(name), seat);
+            }
         }
-        Ok(seated)
+        let account = self.account(device).and_then(|approval| match approval {
+            crate::rooms::Approval::Approved(account) => Some(*account),
+            crate::rooms::Approval::Awaited { .. } => None,
+        });
+        seats.insert(crate::rooms::Place::Account, account);
+        *unplaced = unnamed;
+        Ok(match seen {
+            Some(_) => crate::rooms::Seats::Moved(seats),
+            None => crate::rooms::Seats::Whole(
+                seats
+                    .into_iter()
+                    .filter_map(|(place, seat)| Some((place, seat?)))
+                    .collect(),
+            ),
+        })
     }
 
     /// docs/spec/sync/peers.yaml, Scope; docs/spec/sync/keys.yaml, Approved
@@ -2960,6 +3001,11 @@ impl Sealer {
             })
             .map(|(table, merged)| (table.clone(), merged.clone()))
             .collect()
+    }
+
+    /// docs/spec/sync/peers.yaml, Projected
+    pub(crate) fn declared(&self) -> Arc<BTreeMap<String, binding::AudienceDef>> {
+        Arc::clone(&self.audiences)
     }
 
     /// docs/spec/sync/peers.yaml, Projected
@@ -3135,6 +3181,13 @@ impl Sealer {
         std::mem::take(&mut self.file_waited)
     }
 
+    /// docs/spec/sync/sealer.yaml, Asked
+    pub(crate) fn unhanded(&mut self) {
+        if let Some(keys) = self.held.keys_mut() {
+            keys.unhanded();
+        }
+    }
+
     /// docs/spec/sync/sealer.yaml, Asked; docs/spec/sync/keys.yaml, Held
     pub(crate) fn asks(
         &mut self,
@@ -3145,9 +3198,7 @@ impl Sealer {
         let asks = broken.read(store, &mut slot, |step| self.wanted(step));
         self.asking = slot;
         asks.unwrap_or_else(|| {
-            if let Some(keys) = self.held.keys_mut() {
-                keys.owe_reads();
-            }
+            self.unhanded();
             Some(Asks::default())
         })
     }
@@ -3162,17 +3213,22 @@ impl Sealer {
         Ok(Some(match (self.held.keys_mut(), self.unsent.as_mut()) {
             (Some(keys), _) => {
                 let appends = keys.appends();
-                if !keys.reads_owed() && appends.is_empty() && !reloaded {
+                let reads = keys.reads();
+                if reads.is_none() && appends.is_empty() && !reloaded {
                     return Ok(None);
                 }
-                (keys.reads(), appends, reloaded)
+                (reads.unwrap_or_default(), appends, reloaded)
             }
             (None, Some(unsent)) => (
-                BTreeMap::new(),
+                remote::KeyringReads::Whole(BTreeMap::new()),
                 unsent.appends(store, &self.queue)?,
                 reloaded,
             ),
-            (None, None) => (BTreeMap::new(), Vec::new(), reloaded),
+            (None, None) => (
+                remote::KeyringReads::Whole(BTreeMap::new()),
+                Vec::new(),
+                reloaded,
+            ),
         }))
     }
 }

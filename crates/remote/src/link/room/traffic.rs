@@ -14,6 +14,10 @@ use super::{
 pub type Ours<'a> =
     dyn Fn(usize, &str, &str, Option<&Value>) -> Result<bool, storage::StorageError> + 'a;
 
+/// docs/spec/sync/peers.yaml, Projected; docs/spec/principles.yaml, Cost
+pub type Claims<'a, K> =
+    dyn Fn(&str, &str, Option<&Value>) -> Result<BTreeSet<K>, storage::StorageError> + 'a;
+
 /// docs/spec/sync/peers.yaml, Projected, Departed
 pub type Stood<'a> = dyn Fn(&str, &str) -> Option<&'a Value> + 'a;
 
@@ -30,17 +34,13 @@ pub fn frames(
     frame: &mut Framer<'_>,
 ) -> Result<(Moved, Vec<Delta>), storage::StorageError> {
     let mut shown = Moved::default();
-    let concerned = concerned(streams, (push, written), (ours, stood))?;
-    let homes = if concerned.is_empty() {
+    let homes = if streams.is_empty() {
         Homes::new()
     } else {
         homes(event, (push, written), stood)?
     };
     let mut streams: Vec<_> = streams.iter().map(|stream| stream.reading()).collect();
-    for at in concerned {
-        let Some(stream) = streams.get_mut(at) else {
-            continue;
-        };
+    for (at, stream) in streams.iter_mut().enumerate() {
         let ours = |table: &str, row: &str, value: Option<&Value>| ours(at, table, row, value);
         let ((), moved) = stream.lend_in(event, |stream, order| {
             let home = |table: &str, row: &str| {
@@ -138,21 +138,13 @@ fn whole<'p>(push: &'p Push, (table, row): (&str, &str)) -> Option<&'p Value> {
     })
 }
 
-/// docs/spec/sync/peers.yaml, Projected, Departed
-fn concerned(
-    streams: &[&Stream],
+/// docs/spec/sync/peers.yaml, Projected, Departed; docs/spec/principles.yaml, Cost
+pub fn concerned<K: Ord>(
     (push, written): (&Push, &storage::Writes),
-    (ours, stood): (&Ours<'_>, &Stood<'_>),
-) -> Result<BTreeSet<usize>, storage::StorageError> {
-    let claiming = |table: &str, row: &str, value: Option<&Value>| {
-        let mut rooms = BTreeSet::new();
-        for at in 0..streams.len() {
-            if ours(at, table, row, value)? {
-                rooms.insert(at);
-            }
-        }
-        Ok::<_, storage::StorageError>(rooms)
-    };
+    claiming: &Claims<'_, K>,
+    merges: &dyn Fn(&K, &str) -> bool,
+    stood: &Stood<'_>,
+) -> Result<BTreeSet<K>, storage::StorageError> {
     let inserted = push.inserted();
     let mut rooms = BTreeSet::new();
     for image in &written.images {
@@ -172,26 +164,26 @@ fn concerned(
         let whole = whole(push, (table, row));
         let homes = claiming(table, row, whole)?;
         if !inserted.contains(&(table, row)) {
+            let whole = match whole {
+                Some(Value::Object(whole)) => Some(whole),
+                _ => None,
+            };
             let moved = match whole {
-                Some(Value::Object(whole)) => {
+                Some(whole) if !homes.is_empty() => {
                     let mut kept = whole.clone();
                     for (field, _) in set.iter() {
                         kept.remove(field);
                     }
-                    let kept = Value::Object(kept);
-                    let held = streams
-                        .iter()
-                        .any(|stream| stream.tables.contains_key(table));
-                    let mut left = homes.is_empty() && held;
-                    for at in &homes {
-                        left |= !ours(*at, table, row, Some(&kept))?;
-                    }
-                    left
+                    !homes.is_subset(&claiming(table, row, Some(&Value::Object(kept)))?)
                 }
                 _ => true,
             };
             if moved {
-                rooms.extend(claiming(table, row, stood(table, row))?);
+                let left = claiming(table, row, stood(table, row))?;
+                rooms
+                    .extend(left.into_iter().filter(|room| {
+                        whole.is_none() || !homes.is_empty() || merges(room, table)
+                    }));
             }
         }
         rooms.extend(homes);

@@ -14,7 +14,8 @@ use value::{Backoff, Mono, Time};
 use crate::client::Client;
 use crate::outbox::Outbox;
 use crate::replication::Replication;
-use crate::rooms::{Approval, Reach, Rooms};
+use crate::rooms::{Reach, Rooms, Seats};
+use crate::sealer::Seen;
 use crate::slot::Slot;
 
 /// docs/spec/runtime/kernel.yaml, Listened
@@ -90,7 +91,9 @@ pub(crate) struct Peers {
     stale: bool,
     /// docs/spec/sync/peers.yaml, Room
     pub(crate) rooms: Rooms,
-    seated: Option<([u8; 32], u64, u64)>,
+    seated: Option<([u8; 32], Option<Seen>)>,
+    /// docs/spec/sync/peers.yaml, Room; docs/spec/storage/ids.md, Decoded
+    unplaced: BTreeSet<(String, String)>,
     /// docs/spec/sync/peers.yaml, Book
     browsing: BTreeSet<[u8; 32]>,
     /// docs/spec/sync/peers.yaml, Book
@@ -542,9 +545,7 @@ impl Peers {
     ) -> Result<Moved, StorageError> {
         let drained = self.rooms.drain(store, self.endpoint.reach(), outbox)?;
         self.unrendered.join(drained);
-        outbox
-            .sealer
-            .convicted(self.rooms.reported().convicted.clone());
+        outbox.sealer.convicted(self.rooms.convicts());
         Ok(std::mem::take(&mut self.unrendered))
     }
 
@@ -567,20 +568,39 @@ impl Peers {
             .listed()
             .map(|(_, key, ..)| *key)
             .zip(slot.seed(store).map(|seed| *seed.bytes()));
-        let at = held.map(|(key, _)| (key, outbox.sealer.moves(), outbox.sealer.needs()));
-        if self.seated == at {
+        let at = held.map(|(key, _)| (key, outbox.sealer.seen()));
+        let same = |held: &Seen, seen: &Seen| {
+            held.load == seen.load && held.keeps == seen.keeps && held.seats == seen.seats
+        };
+        let stands = match (&self.seated, &at) {
+            (Some((held, Some(seated))), Some((key, Some(seen)))) => {
+                held == key && same(seated, seen)
+            }
+            (seated, at) => seated == at,
+        };
+        if stands {
             return Ok(Moved::default());
         }
         // docs/spec/sync/peers.yaml, Room
         let Some((key, secret)) = held else {
-            let moved = self.rooms.stand((store, step), Vec::new(), None, covers)?;
+            let moved =
+                self.rooms
+                    .stand((store, step), Seats::Whole(BTreeMap::new()), None, covers)?;
             self.seated = at;
             return Ok(moved);
         };
-        let mut seated = outbox.sealer.seated(step, &key)?;
-        if let Some(Approval::Approved(account)) = outbox.sealer.account(&key) {
-            seated.push(*account);
-        }
+        let since = match (&self.seated, &at) {
+            (Some((held, Some(seated))), Some((key, Some(seen))))
+                if held == key && seated.load == seen.load =>
+            {
+                Some(seated)
+            }
+            _ => None,
+        };
+        self.rooms.audiences = outbox.sealer.declared();
+        let seated = outbox
+            .sealer
+            .seated(step, &key, (since, &mut self.unplaced))?;
         let moved = self
             .rooms
             .stand((store, step), seated, Some((&key, &secret)), covers)?;
@@ -593,7 +613,8 @@ impl Peers {
     pub(crate) fn report(
         &mut self,
         store: &storage::Step<'_>,
-    ) -> Result<PeersReport, StorageError> {
+        sent: Option<&PeersReport>,
+    ) -> Result<Option<(PeersReport, PeersReport)>, StorageError> {
         let key = self.listing.as_ref().map(|listing| listing.key);
         let mut members = Vec::new();
         for (peer, relay, link) in self.rooms.devices() {
@@ -612,14 +633,8 @@ impl Peers {
                 link,
             });
         }
-        let rooms = self.rooms.reported();
-        let (routes, removals, held) = (
-            rooms.routes.clone(),
-            rooms.removals.clone(),
-            rooms.rooms.clone(),
-        );
         let reach = self.endpoint.reach();
-        Ok(PeersReport {
+        let mut report = PeersReport {
             endpoint: matches!(reach, Reach::Open(_)),
             key: key.map(|key| key.to_vec()),
             relay: match reach {
@@ -635,10 +650,21 @@ impl Peers {
             refused: self.rooms.refusal.map(str::to_owned),
             members,
             strangers: self.rooms.strangers(),
-            routes,
-            removals,
-            rooms: held,
-        })
+            routes: Vec::new(),
+            removals: Vec::new(),
+            rooms: Vec::new(),
+        };
+        let (moved, parts) = self.rooms.reported();
+        if !moved && sent == Some(&report) {
+            return Ok(None);
+        }
+        let head = report.clone();
+        for part in parts {
+            report.routes.extend_from_slice(&part.routes);
+            report.removals.extend_from_slice(&part.removals);
+            report.rooms.extend(part.room.clone());
+        }
+        Ok(Some((head, report)))
     }
 
     /// docs/spec/sync/peers.yaml, Admitted

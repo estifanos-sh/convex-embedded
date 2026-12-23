@@ -410,8 +410,9 @@ Keyrings:
     refused as its own query would be: always its first, then each next as far as its reads fit
     (runtime/limits/transactions.yaml, Reserved). One that answers a prefix is asked again with that prefix alone, and the
     reads past it are asked at the next turn, so no read is asked by two subscriptions and every
-    read is answered within as many turns as its subscription asked reads. Taking an answer visits
-    only the reads its subscription asked (principles.Cost). A subscription
+    read is answered within as many turns as its subscription asked reads. A turn visits only the
+    subscriptions whose reads or answer moved, and taking an answer only the reads its subscription
+    asked (principles.Cost). A subscription
     keeps the reads it asked together: one the core no longer names, or whose arguments moved,
     leaves it, and it is asked again without that read, never merged with another; a
     subscription of several reads whose run fails whole leaves each of its reads to a subscription
@@ -445,8 +446,10 @@ Listed:
     Members); a refused row is not written again until the listing or that relay changes, a row
     answered after either changed is checked against the latest answer again, and a write ends
     on the watch answering with the row. Each
-    held room's ask of its co-members' home relays is one subscription, replaced when its keys move.
-  from: [sync/peers.Members, sync/peers.Homes, principles.Events]
+    held room's ask of its co-members' home relays is one subscription, replaced when its keys move;
+    the core hands only the asks that moved, all of them as a client starts, and a turn visits only
+    those and the answers that moved (principles.Cost).
+  from: [sync/peers.Members, sync/peers.Homes, principles.Events, principles.Cost]
 
 Relayed:
   rule: >-

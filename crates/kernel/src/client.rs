@@ -251,7 +251,7 @@ impl Client {
     }
 
     /// docs/spec/sync/peers.yaml, Homes
-    pub(crate) fn home(&mut self, now: Time, asked: &[remote::Home], watches: &mut Watches) {
+    pub(crate) fn home(&mut self, now: Time, asked: Vec<remote::Home>, watches: &mut Watches) {
         self.driver.home(watches.turn(now), asked);
     }
 

@@ -1,5 +1,5 @@
 use super::scoped;
-use crate::keyspace::keyrings::KeyringsHeld;
+use crate::keyspace::keyrings::{KeyringWrap, KeyringsHeld};
 use crate::store::StorageError;
 
 scoped! { Keyrings }
@@ -16,6 +16,18 @@ impl Keyrings<'_> {
         self.store.read(|txn| {
             txn.driver
                 .keys(&mut |keys| keys.keyrings_rooted(principal, root))
+        })
+    }
+
+    /// docs/spec/sync/peers.yaml, Keyrings
+    pub fn wrapped(
+        &self,
+        principal: &str,
+        wrap: (&[u8; 32], &[u8; 16]),
+    ) -> Result<Option<KeyringWrap>, StorageError> {
+        self.store.read(|txn| {
+            txn.driver
+                .keys(&mut |keys| keys.keyrings_wrapped(principal, wrap))
         })
     }
 

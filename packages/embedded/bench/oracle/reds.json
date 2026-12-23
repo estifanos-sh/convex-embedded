@@ -10565,12 +10565,5 @@
     "entropy": 181,
     "owner": "watch-state (T-01a29e86-07e3-7309-86c0-7bb238ef65b7)",
     "cause": "control of seed 181: a block made after the quiet its page's revert landed by is one no revert deletes, so a keystroke into it that is refused NOT_FOUND, or its loss, is a failure; with the revert excusing every block its savepoint lacks, the oracle passed both (docs/spec/mutations/revisions.yaml, Restore)"
-  },
-  {
-    "side": "scale",
-    "harness": "core rooms down",
-    "gate": "P7 rooms: a room is created at a cost its device's other rooms do not grow",
-    "owner": "link-down (T-01a29e4b-81e4-7007-81d6-8280ae976691)",
-    "cause": "the turns that create a room walk every room the device holds (crates/kernel/src/step.rs, online, turn_peers): the tips told, the keyring reads asked, the seats stood, the rows routed and the peers report built; at 300 and 3,000 rooms a creation makes 191,328 and 1,545,108 allocations and 9,134 and 63,559 of store work, 20 more for each further room"
   }
 ]

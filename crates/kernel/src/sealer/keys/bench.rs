@@ -28,6 +28,10 @@ pub struct Bench {
     pushed: u64,
     /// docs/spec/sync/keys.yaml, Borne
     queue: crate::sealer::queue::Queue,
+    /// docs/spec/sync/sealer.yaml, Asked
+    asked: BTreeMap<remote::KeyringSource, BTreeMap<String, remote::KeyringRead>>,
+    /// docs/spec/sync/peers.yaml, Room
+    seen: Option<crate::sealer::Seen>,
 }
 
 impl Bench {
@@ -55,6 +59,8 @@ impl Bench {
             entropy: Entropy::new(*seed.bytes()),
             pushed,
             queue: crate::sealer::queue::Queue::default(),
+            asked: BTreeMap::new(),
+            seen: None,
         })
     }
 
@@ -258,14 +264,13 @@ impl Bench {
         let keys = tipper()?;
         let before = super::tips::TIPPED.load(std::sync::atomic::Ordering::Relaxed);
         crate::broken::stepped(store, |step| {
-            let far: Vec<_> = keys
-                .tips(step)?
-                .into_iter()
-                .map(|mut tip| {
+            let mut far = Vec::new();
+            for (root, _) in step.keyrings().held(&keys.partition)?.logs {
+                far.extend(keys.tip(step, &root)?.map(|mut tip| {
                     tip.length -= 1;
                     tip
-                })
-                .collect();
+                }));
+            }
             keys.lacks(step, &far).map(|_| ())
         })
         .map_err(|error| error.to_string())?;
@@ -275,11 +280,13 @@ impl Bench {
     /// docs/spec/sync/peers.yaml, Keyrings; docs/spec/principles.yaml, Cost
     pub fn ranged(store: &EmbeddedStore) -> Result<u64, String> {
         let keys = tipper()?;
-        let roots: Vec<[u8; 32]> = crate::broken::stepped(store, |step| keys.tips(step))
-            .map_err(|error| error.to_string())?
-            .into_iter()
-            .map(|tip| tip.root)
-            .collect();
+        let roots: Vec<[u8; 32]> =
+            crate::broken::stepped(store, |step| step.keyrings().held(&keys.partition))
+                .map_err(|error| error.to_string())?
+                .logs
+                .into_iter()
+                .map(|(root, _)| root)
+                .collect();
         let far = [remote::link::senders::Range {
             depth: 0,
             prefix: [0; 16],
@@ -383,17 +390,21 @@ impl Bench {
         if let super::Condition::Active(paged) = &mut ring.condition {
             paged.answered(audiences * stride + 2);
         }
-        let member = Hex::encode(&[7; 32]);
-        let mut logs = super::reads::Logs::default();
+        let member = [7; 32];
+        let mut handed = super::reads::Handed::default();
+        let mut moved = std::collections::BTreeSet::new();
         for audience in 0..audiences {
-            logs.log(
-                Some(&ring),
-                member.clone(),
-                vec![("via", Value::String(audience.to_string()))],
-            );
+            let source = remote::KeyringSource::Audience(String::new(), audience.to_string());
+            moved.extend(handed.names(&source, std::collections::BTreeSet::from([member])));
         }
-        logs.read(&mut BTreeMap::new());
-        logs.visited
+        let mut visited = 0;
+        handed.accounts(moved, &mut |root, _| {
+            let mut reads = BTreeMap::new();
+            super::reads::entries(Some(&ring), &Hex::encode(root), &Object::new(), &mut reads);
+            visited += reads.len() as u64;
+            reads
+        });
+        visited
     }
 
     /// docs/spec/sync/sealer.yaml, Counted
@@ -497,6 +508,12 @@ impl Bench {
                 .map_err(|error| error.to_string())?;
         }
         Ok(self.keys.counted.rooting - before)
+    }
+
+    /// docs/spec/sync/keys.yaml, Trusted; docs/spec/sync/sealer.yaml, Counted
+    #[must_use]
+    pub const fn leaned(&self) -> u64 {
+        self.keys.counted.leaned
     }
 
     /// docs/spec/sync/sealer.yaml, Counted
@@ -859,7 +876,10 @@ impl Bench {
     /// docs/spec/sync/peers.yaml, Room, Keyrings
     pub fn offered(&self, store: &EmbeddedStore) -> Result<u64, String> {
         crate::broken::stepped(store, |step| {
-            let far = self.keys.tips(step)?;
+            let mut far = Vec::new();
+            for root in self.keys.audiences.values().filter_map(|held| held.root()) {
+                far.extend(self.keys.tip(step, &root)?);
+            }
             let (records, _) = self.keys.lacks(step, &far)?;
             Ok(records
                 .iter()
@@ -885,9 +905,17 @@ impl Bench {
     }
 
     /// docs/spec/sync/sealer.yaml, Counted
-    #[must_use]
-    pub fn reads(&self) -> BTreeMap<String, remote::KeyringRead> {
-        self.keys.reads()
+    pub fn reads(&mut self) -> BTreeMap<String, remote::KeyringRead> {
+        match self.keys.reads() {
+            None => {}
+            Some(remote::KeyringReads::Whole(whole)) => self.asked = whole,
+            Some(remote::KeyringReads::Moved(moved)) => self.asked.extend(moved),
+        }
+        self.asked
+            .values()
+            .flatten()
+            .map(|(key, read)| (key.clone(), read.clone()))
+            .collect()
     }
 
     /// docs/spec/sync/sealer.yaml, Counted
@@ -1046,10 +1074,19 @@ impl Bench {
     #[must_use]
     pub fn rooms(&self, device: &[u8; 32]) -> Vec<(usize, usize)> {
         self.keys
-            .seated(device)
-            .into_iter()
+            .seats_since(None)
+            .iter()
+            .filter_map(|name| self.keys.seated(device, name))
             .map(|seated| (seated.log.len(), seated.deleted.len()))
             .collect()
+    }
+
+    /// docs/spec/sync/peers.yaml, Room
+    pub fn reseated(&mut self, audience: (&str, &str)) -> bool {
+        let name = (audience.0.to_owned(), audience.1.to_owned());
+        let handed = self.keys.seats_since(self.seen.as_ref()).contains(&name);
+        self.seen = Some(self.keys.seen(0));
+        handed
     }
 
     /// docs/spec/sync/peers.yaml, Scope; docs/spec/sync/keys.yaml, Approved

@@ -103,6 +103,9 @@ impl Core {
             }
             CoreInput::Observe { peers, keys, spans } => {
                 self.reports.observe(peers, keys);
+                if !peers {
+                    self.peers.rooms.unobserved();
+                }
                 self.outbox.spans.observe(now, spans);
             }
             CoreInput::Relay { down } => self.peers.relay(down),

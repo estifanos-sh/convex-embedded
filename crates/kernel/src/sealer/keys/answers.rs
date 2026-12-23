@@ -1,11 +1,11 @@
 //! docs/spec/sync/keys.yaml, Ordered
 
 use super::{
-    Audience, Digest, Entropy, Found, Generation, HANDLE, KEY_ID, KeyringEntry, KeyringRecipient,
-    KeyringWrap, Keys, Name, Ordered, PAGE, Proposed, Resend, Ring, Rooted, Rooter, Sent, Signed,
-    StorageError, Successor, Tended, Value, Wrapped, Wraps, agrees, apart, bytes_of, diverged,
-    fixed, kind_byte, kind_named, number, placed, refused, sender_of, unordered, unrootable, unrun,
-    walk,
+    Audience, BTreeSet, Digest, Entropy, Found, Generation, HANDLE, KEY_ID, KeyringEntry,
+    KeyringRecipient, KeyringWrap, Keys, Name, Ordered, PAGE, Proposed, Resend, Ring, Rooted,
+    Rooter, Sent, Signed, StorageError, Successor, Tended, Value, Wrapped, Wraps, agrees, apart,
+    bytes_of, diverged, fixed, kind_byte, kind_named, number, placed, refused, sender_of,
+    unordered, unrootable, unrun, walk,
 };
 
 impl Keys {
@@ -101,10 +101,7 @@ impl Keys {
     fn unroot(&mut self, rooting: Rooted) {
         if let Some(name) = rooting.name.audience() {
             self.answered_proposal(rooting.root);
-            let audience = self
-                .audiences
-                .entry(name.clone())
-                .or_insert_with(Tended::kept);
+            let audience = self.audiences.hold(name, Tended::kept);
             if audience.root() == Some(rooting.root) {
                 **audience = Audience::new();
                 audience.found = Found::Refused;
@@ -413,7 +410,7 @@ impl Keys {
                 Some(audience) => &mut audience.ring,
                 None => return named,
             },
-            None => self.rings.entry(root).or_default(),
+            None => self.rings.hold(&root, Ring::default),
         };
         let rooted = !ring.entries.is_empty();
         let mut kept = 0_usize;
@@ -716,14 +713,16 @@ impl Keys {
         }
         store.keyrings().keep(&self.partition, &self.unkept)?;
         let kept = std::mem::take(&mut self.unkept);
-        // docs/spec/sync/peers.yaml, Room
-        if !kept.logs.is_empty()
-            || !kept.wraps.is_empty()
-            || !kept.senders.is_empty()
-            || !kept.deleted.is_empty()
-            || kept.owed.iter().any(|owed| owed.removed)
-        {
-            self.moves += 1;
+        let roots: BTreeSet<Digest> = (kept.logs.iter().map(|(root, _)| *root))
+            .chain(kept.wraps.iter().map(|wrap| wrap.root))
+            .chain(kept.senders.iter().map(|sender| sender.root))
+            .collect();
+        for root in roots {
+            self.keeps.touch(&root);
+            match self.roots.get(&root) {
+                Some(name) => self.seats.touch(name),
+                None => self.seats_of(&root),
+            }
         }
         Ok(())
     }

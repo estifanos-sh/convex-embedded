@@ -27,6 +27,7 @@ mod ops;
 mod owing;
 mod placed;
 mod queued;
+mod trusts;
 mod unborne;
 mod unfiled;
 mod unrootable;
@@ -55,6 +56,7 @@ fn fail(error: SealError) -> String {
 struct Account {
     seed: Digest,
     device: Device,
+    added: Vec<(Digest, Device)>,
     log: Vec<Entry>,
     key: Key,
     public: [u8; 32],
@@ -152,6 +154,7 @@ impl Account {
         Ok(Self {
             seed,
             device,
+            added,
             log,
             key,
             public,
@@ -966,6 +969,7 @@ pub(crate) fn run() -> Result<Vec<String>, String> {
     let floored = withheld::run(&mut lines)?;
     let turned = owing::run(&mut lines)?;
     let waking = woken::run(&mut lines)?;
+    let trusting = trusts::run(&mut lines)?;
     let borne = unborne::run(&mut lines)?;
     let placing = placed::run(&mut lines)?;
     let refiled = unfiled::run(&mut lines)?;
@@ -979,6 +983,7 @@ pub(crate) fn run() -> Result<Vec<String>, String> {
         && placing
         && refiled
         && carried
+        && trusting
         && named
         && attacked
         && unrooted

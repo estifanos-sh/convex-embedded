@@ -168,7 +168,7 @@ impl Keys {
     /// docs/spec/sync/keys.yaml, Added
     pub(super) fn undeleted(&mut self, held: Vec<KeyringDeleted>) {
         for deleted in held {
-            self.users.entry(deleted.user.clone()).or_insert(None);
+            self.named_user(&deleted.user);
             self.pruning
                 .insert((deleted.table.clone(), deleted.row.clone()));
             self.deleted.insert(
@@ -228,7 +228,7 @@ impl Keys {
         queued: u64,
     ) {
         let (table, row, user) = key;
-        self.users.entry(user.clone()).or_insert(None);
+        self.named_user(&user);
         let accounts = self.accounts(&user);
         if accounts.as_ref().is_some_and(Vec::is_empty) {
             self.undelete((table, row, user));
@@ -238,6 +238,7 @@ impl Keys {
             self.unknown
                 .insert((user.clone(), table.clone(), row.clone()));
         }
+        self.seats.touch(&(table.clone(), row.clone()));
         self.deleted.insert(
             (table.clone(), row.clone(), user.clone()),
             Deleted {
@@ -291,6 +292,7 @@ impl Keys {
         }) = self.deleted.remove(&key)
         {
             let (table, row, user) = key;
+            self.seats.touch(&(table.clone(), row.clone()));
             self.unknown
                 .remove(&(user.clone(), table.clone(), row.clone()));
             self.unkept.undeleted.push(KeyringDeleted {

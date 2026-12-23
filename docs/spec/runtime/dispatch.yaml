@@ -516,9 +516,10 @@ Localized:
 
 Reported:
   rule: >-
-    The rooms' part of the `peers` report (sync/peers.yaml, Observed) is built again only once an
-    input moved the rooms since its last build, and kept as that input left it.
-  from: [sync/peers.Observed, principles.Cost]
+    A room's part of the `peers` report (sync/peers.yaml, Observed) and its convictions
+    (sync/keys.yaml, Leave) are each built again only once that room was lent or its landing
+    published since their last build (sync/peers.yaml, Due), a room left dropping its own.
+  from: [sync/peers.Observed, sync/peers.Due, sync/keys.Leave, principles.Cost]
 
 Harness:
   rule: >-

@@ -8,9 +8,9 @@ use storage::StorageError;
 use super::{
     Account, Anchor, Audience, BTreeMap, Code, Debt, Digest, Entropy, Entry, Failure, Found,
     Generation, Grantee, Hex, Holdings, KEY_ID, Key, KeyringRecipient, KeyringUnsent, KeyringWrap,
-    Keys, Kind, Log, Member, Name, Object, Op, Ordered, Owed, Recipient, Resolve, Rooted, Rooter,
-    Signed, Successor, Tended, Value, Wrap, Wrapped, audience_name, deleted, encoded, gone, keyed,
-    kind_byte, kind_name, owing, rescuer, text,
+    Keys, Kind, Log, Member, Name, Object, Op, Ordered, Owed, Recipient, Resolve, Ring, Rooted,
+    Rooter, Signed, Successor, Tended, Value, Wrap, Wrapped, audience_name, deleted, encoded, gone,
+    keyed, kind_byte, kind_name, owing, rescuer, text,
 };
 
 /// docs/spec/sync/keys.yaml, Rooted, Generation
@@ -316,7 +316,7 @@ impl Keys {
             };
             let opened = (key, holder);
             // docs/spec/sync/keys.yaml, Condition
-            let ring = self.rings.entry(root).or_default();
+            let ring = self.rings.hold(&root, Ring::default);
             if ring.entries.is_empty() {
                 for entry in &entries {
                     ring.push(entry.clone())?;
@@ -335,12 +335,10 @@ impl Keys {
                 opened,
                 older: BTreeMap::new(),
             });
+            self.unlocks();
             return Ok(());
         };
-        let held = self
-            .audiences
-            .entry(name.clone())
-            .or_insert_with(Tended::kept);
+        let held = self.audiences.hold(&name, Tended::kept);
         // docs/spec/sync/keys.yaml, Succeeded
         let audience = if held.ring.root().is_some_and(|held| held != root) {
             if held
@@ -461,10 +459,7 @@ impl Keys {
                     born.entry(name.clone()).or_insert(carrier);
                 }
             }
-            let audience = self
-                .audiences
-                .entry(name.clone())
-                .or_insert_with(Tended::kept);
+            let audience = self.audiences.hold(&name, Tended::kept);
             // docs/spec/sync/keys.yaml, Rooted; docs/spec/fields/sealed.yaml, Unkeyed
             if audience.found == Found::Asked && unfiled {
                 audience.found = Found::Unrooted;

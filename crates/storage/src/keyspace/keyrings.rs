@@ -801,6 +801,26 @@ impl Keys<'_> {
         Ok(held)
     }
 
+    /// docs/spec/sync/peers.yaml, Keyrings; docs/spec/principles.yaml, Cost
+    pub(crate) fn keyrings_wrapped(
+        &self,
+        principal: &str,
+        (root, key): (&[u8; 32], &[u8; 16]),
+    ) -> Result<Option<KeyringWrap>, StorageError> {
+        let mut last = None;
+        self.range(
+            self.keyrings(WRAPS, principal).fixed(root).fixed(key),
+            None,
+            lsm::Order::Desc,
+            1,
+            &mut |fields, bytes| {
+                last = Some(wrap_of((*root, *key), fields, bytes)?);
+                Ok(true)
+            },
+        )?;
+        Ok(last)
+    }
+
     pub(crate) fn keyrings_held(&self, principal: &str) -> Result<KeyringsHeld, StorageError> {
         let mut held = KeyringsHeld::default();
         self.keyrings_visit(ENTRIES, principal, &mut |mut fields, bytes| {
@@ -809,16 +829,7 @@ impl Keys<'_> {
         self.keyrings_visit(WRAPS, principal, &mut |mut fields, bytes| {
             let root = root_of(fields.fixed(32)?)?;
             let key = <[u8; 16]>::try_from(fields.fixed(16)?).map_err(|_| malformed())?;
-            let member = root_of(fields.fixed(32)?)?;
-            let mut values = Values::new(bytes);
-            let recipient = root_of(values.bytes()?)?;
-            held.wraps.push(KeyringWrap {
-                root,
-                key,
-                member,
-                recipient,
-                bytes: values.bytes()?.to_vec(),
-            });
+            held.wraps.push(wrap_of((root, key), fields, bytes)?);
             Ok(())
         })?;
         self.keyrings_visit(SENDERS, principal, &mut |mut fields, bytes| {
@@ -1092,6 +1103,23 @@ fn entry_into(held: &mut KeyringsHeld, root: [u8; 32], bytes: &[u8]) -> Result<(
         _ => held.logs.push((root, vec![entry])),
     }
     Ok(())
+}
+
+fn wrap_of(
+    (root, key): ([u8; 32], [u8; 16]),
+    mut fields: Fields<'_>,
+    bytes: &[u8],
+) -> Result<KeyringWrap, StorageError> {
+    let member = root_of(fields.fixed(32)?)?;
+    let mut values = Values::new(bytes);
+    let recipient = root_of(values.bytes()?)?;
+    Ok(KeyringWrap {
+        root,
+        key,
+        member,
+        recipient,
+        bytes: values.bytes()?.to_vec(),
+    })
 }
 
 fn sender_into(

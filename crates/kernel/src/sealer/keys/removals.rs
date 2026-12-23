@@ -227,8 +227,7 @@ impl Keys {
             }
         }
         for (user, pinned, held) in moved_pins {
-            self.pins.insert(user.clone(), pinned);
-            self.owed.wake_user(&user);
+            self.pin_user(&user, pinned);
             self.unkept.pins.push(KeyringPin { user, root: pinned });
             let Some(old) = held else {
                 continue;

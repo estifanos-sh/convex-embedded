@@ -130,6 +130,7 @@ mod life;
 mod member;
 mod pages;
 mod probe;
+mod stamped;
 mod step;
 mod watch;
 

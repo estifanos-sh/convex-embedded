@@ -84,13 +84,13 @@ fn brought() -> Result<[u64; 8], String> {
             vault.deployment.entries.len()
         ));
     }
-    let asked = |device: &Sealing| device.reads().keys().any(|key| key.starts_with("wrap:"));
-    if !asked(&device) {
+    let asked = |device: &mut Sealing| device.reads().keys().any(|key| key.starts_with("wrap:"));
+    if !asked(&mut device) {
         return Err("a device holding no wrap of the re-key asks the deployment none".to_owned());
     }
     device.bring(forged.clone());
     let opened = u64::from(sealed(&mut device, ROW).is_some());
-    let unasked = u64::from(!asked(&device));
+    let unasked = u64::from(!asked(&mut device));
     device.answer(vec![answer(&own)]);
     let kept = u64::from(sealed(&mut device, ROW) != Some(1));
 
@@ -99,7 +99,7 @@ fn brought() -> Result<[u64; 8], String> {
     for _ in 0..ARRIVALS {
         device.bring(forged.clone());
     }
-    let looped = u64::from(device.reads() != before || !asked(&device));
+    let looped = u64::from(device.reads() != before || !asked(&mut device));
     device.bring(own.clone());
     let blocked = u64::from(sealed(&mut device, ROW) != Some(1));
 

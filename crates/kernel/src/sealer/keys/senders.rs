@@ -85,6 +85,9 @@ impl Keys {
         let Some(deleted) = self.deleted.get_mut(&key) else {
             return;
         };
+        if deleted.accounts.as_ref() != Some(&accounts) {
+            self.seats.touch(&name);
+        }
         deleted.accounts = Some(accounts);
         if deleted.at.is_none() && at.is_some() {
             deleted.at = at;
@@ -363,7 +366,7 @@ impl Keys {
             });
         }
         self.need(&name);
-        let row = self.audiences.entry(name).or_insert_with(Tended::kept);
+        let row = self.audiences.hold(&name, Tended::kept);
         let Some((held, at)) = row.era(at) else {
             return Err(Unopened::Forged);
         };

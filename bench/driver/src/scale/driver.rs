@@ -936,13 +936,17 @@ impl Deployment {
     /// when those keys were loaded afresh since they last asked.
     pub fn keyrings(&mut self, reads: BTreeMap<String, remote::KeyringRead>, reloaded: bool) {
         self.driver
-            .keyrings(value::Time::ZERO, reads, Vec::new(), reloaded);
+            .keyrings(value::Time::ZERO, whole(reads), Vec::new(), reloaded);
     }
 
     /// `appends` handed to the driver as the core's keys hand it their appends.
     pub fn append(&mut self, appends: Vec<remote::KeyringAppend>) {
-        self.driver
-            .keyrings(value::Time::ZERO, BTreeMap::new(), appends, false);
+        self.driver.keyrings(
+            value::Time::ZERO,
+            remote::KeyringReads::default(),
+            appends,
+            false,
+        );
     }
 
     /// The driver ended as its host ends one that panicked (docs/spec/sync/remote.yaml, Ended).
@@ -4031,7 +4035,7 @@ fn refused_alone(dir: &Path, n: usize) -> Result<(usize, usize, usize), String> 
         .collect();
     deployment
         .driver
-        .keyrings(value::Time::ZERO, reads, Vec::new(), false);
+        .keyrings(value::Time::ZERO, whole(reads), Vec::new(), false);
     for _ in 0..8 {
         deployment.drain()?;
     }
@@ -4080,7 +4084,7 @@ fn rerun_by_ring(dir: &Path, n: usize) -> Result<usize, String> {
         .collect();
     deployment
         .driver
-        .keyrings(value::Time::ZERO, reads, Vec::new(), false);
+        .keyrings(value::Time::ZERO, whole(reads), Vec::new(), false);
     let mut most = 0;
     loop {
         let frames = deployment.sent();
@@ -4121,7 +4125,7 @@ fn stopped_short(dir: &Path, n: usize) -> Result<(usize, usize), String> {
         .collect();
     deployment
         .driver
-        .keyrings(value::Time::ZERO, reads, Vec::new(), false);
+        .keyrings(value::Time::ZERO, whole(reads), Vec::new(), false);
     for _ in 0..8 {
         deployment.drain()?;
     }
@@ -4156,11 +4160,16 @@ fn visited(dir: &Path, n: usize) -> Result<usize, String> {
         .collect();
     deployment
         .driver
-        .keyrings(value::Time::ZERO, reads, Vec::new(), false);
+        .keyrings(value::Time::ZERO, whole(reads), Vec::new(), false);
     for _ in 0..8 {
         deployment.drain()?;
     }
     Ok(deployment.driver.keyring_visits())
+}
+
+/// Every read as one source's, the whole of what the core's keys ask.
+fn whole(reads: BTreeMap<String, remote::KeyringRead>) -> remote::KeyringReads {
+    remote::KeyringReads::Whole(BTreeMap::from([(remote::KeyringSource::Own, reads)]))
 }
 
 /// The keyring gates: a read whose run fails is refused alone, a write to one keyring reruns only
@@ -4250,7 +4259,7 @@ fn rekeyed(dir: &Path, n: usize) -> Result<(usize, usize, usize, bool), String> 
         .collect();
     deployment
         .driver
-        .keyrings(value::Time::ZERO, reads, Vec::new(), false);
+        .keyrings(value::Time::ZERO, whole(reads), Vec::new(), false);
     deployment.drain()?;
     let taken = deployment
         .driver

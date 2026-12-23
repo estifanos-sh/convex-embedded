@@ -87,22 +87,15 @@ fn logs(held: &KeyringsHeld) -> BTreeMap<[u8; 32], Held<'_>> {
 }
 
 /// docs/spec/sync/peers.yaml, Keyrings
-fn newest(held: &KeyringsHeld, root: &[u8; 32], log: &Held<'_>) -> Option<KeyringWrap> {
-    let id = log
-        .entries
+fn newest(log: &Held<'_>) -> Option<[u8; 16]> {
+    log.entries
         .iter()
         .rev()
         .filter_map(|entry| decoded(&entry.bytes))
         .find_map(|entry| match entry.body.op {
             Op::Key { id, .. } => Some(id),
             _ => None,
-        })?;
-    rooted(&held.wraps, root, |wrap| &wrap.root)
-        .iter()
-        .rev()
-        .inspect(|_| tipped(1))
-        .find(|wrap| wrap.key == id)
-        .cloned()
+        })
 }
 
 fn answer(key: String, value: Value) -> KeyringAnswer {
@@ -122,9 +115,13 @@ fn object(fields: Vec<(&str, Value)>) -> Value {
 
 impl Keys {
     /// docs/spec/sync/peers.yaml, Keyrings
-    pub(crate) fn tips(&self, store: &storage::Step<'_>) -> Result<Vec<Tip>, StorageError> {
-        let held = store.keyrings().held(&self.partition)?;
-        Ok(logs(&held).into_values().map(|log| log.tip).collect())
+    pub(crate) fn tip(
+        &self,
+        store: &storage::Step<'_>,
+        root: &[u8; 32],
+    ) -> Result<Option<Tip>, StorageError> {
+        let held = store.keyrings().rooted(&self.partition, root)?;
+        Ok(logs(&held).remove(root).map(|log| log.tip))
     }
 
     /// docs/spec/sync/peers.yaml, Keyrings
@@ -133,8 +130,6 @@ impl Keys {
         store: &storage::Step<'_>,
         far: &[Tip],
     ) -> Result<(Vec<Records>, bool), StorageError> {
-        let held = store.keyrings().held(&self.partition)?;
-        let logs = logs(&held);
         let current = self
             .account
             .as_ref()
@@ -144,6 +139,8 @@ impl Keys {
         let mut records = Vec::new();
         let mut more = false;
         for theirs in far {
+            let held = store.keyrings().rooted(&self.partition, &theirs.root)?;
+            let logs = logs(&held);
             let Some(mine) = logs.get(&theirs.root) else {
                 continue;
             };
@@ -159,10 +156,19 @@ impl Keys {
             } else {
                 Vec::new()
             };
-            let wrap = (!entries.is_empty() && mine.audience)
-                .then(|| newest(&held, &theirs.root, mine))
-                .flatten()
-                .filter(|wrap| Some(wrap.recipient) == current);
+            let key = (!entries.is_empty() && mine.audience)
+                .then(|| newest(mine))
+                .flatten();
+            let wrap = match key {
+                Some(key) => {
+                    tipped(1);
+                    store
+                        .keyrings()
+                        .wrapped(&self.partition, (&theirs.root, &key))?
+                }
+                None => None,
+            }
+            .filter(|wrap| Some(wrap.recipient) == current);
             let (senders, ranges) =
                 senders(&held, &theirs.root).answer(std::slice::from_ref(&theirs.senders));
             if entries.is_empty() && senders.is_empty() && ranges.is_empty() {

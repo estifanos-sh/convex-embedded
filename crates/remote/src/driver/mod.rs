@@ -55,7 +55,9 @@ pub use directory::{Card, Home};
 use dispatch::PushLane;
 use downloads::Downloads;
 use hosted::Hosted;
-pub use keyrings::{KeyringAnswer, KeyringAppend, KeyringRead, KeyringRefusal, Ridden};
+pub use keyrings::{
+    KeyringAnswer, KeyringAppend, KeyringRead, KeyringReads, KeyringRefusal, KeyringSource, Ridden,
+};
 use ops::{Completion, Host, OpId, Retry, Waiter};
 pub use ops::{Lent, Operations};
 use owed::Owed;
@@ -629,7 +631,7 @@ impl RemoteDriver {
     }
 
     /// docs/spec/sync/peers.yaml, Homes
-    pub fn home(&mut self, turn: Turn<'_>, asked: &[Home]) {
+    pub fn home(&mut self, turn: Turn<'_>, asked: Vec<Home>) {
         let Turn { now, names } = turn;
         if self.directory.home(asked) {
             self.event(names, now, Event::Listed);
@@ -726,7 +728,7 @@ impl RemoteDriver {
     pub fn keyrings(
         &mut self,
         turn: Turn<'_>,
-        reads: std::collections::BTreeMap<String, KeyringRead>,
+        reads: KeyringReads,
         appends: Vec<KeyringAppend>,
         reloaded: bool,
     ) {

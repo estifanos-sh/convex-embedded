@@ -768,6 +768,7 @@ impl Keys {
                 root: inviter,
                 token: token.to_owned(),
             });
+            self.seats.touch(&name);
             self.links.insert(
                 (name, invite),
                 LinkPin {
@@ -803,7 +804,11 @@ impl Keys {
         if self.attempt.token() == Some(token) {
             self.unattempt();
         }
-        if self.entering.remove(token).is_some() {
+        if let Some(join) = self.entering.remove(token) {
+            // docs/spec/sync/sealer.yaml, Asked
+            if let Some(escrow) = &join.escrow {
+                self.audiences.touch(&escrow.name);
+            }
             self.unkept.unjoined.push(token.to_owned());
         }
         // docs/spec/sync/keys.yaml, Trusted
@@ -816,6 +821,7 @@ impl Keys {
         for key in dropped {
             self.unkept.unlinked.push(key.1);
             self.links.remove(&key);
+            self.seats.touch(&key.0);
         }
     }
 
@@ -945,10 +951,7 @@ impl Keys {
             wrap,
         });
         self.need(&name);
-        let audience = self
-            .audiences
-            .entry(name.clone())
-            .or_insert_with(Tended::kept);
+        let audience = self.audiences.hold(&name, Tended::kept);
         // docs/spec/sync/keys.yaml, Invited
         if audience
             .ring

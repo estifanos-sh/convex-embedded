@@ -1,8 +1,8 @@
 //! docs/spec/sync/peers.yaml, Projected, Room, Keyrings
 
 use super::{
-    BTreeSet, CoreEffect, Delta, Dial, Moved, Outbox, Principal, Reach, Rooms, Scope, Seat,
-    StorageError, Stream, Value, Writer, filed, frames, units,
+    BTreeMap, BTreeSet, CoreEffect, Delta, Dial, Moved, Outbox, Principal, Reach, Rooms, Scope,
+    Seat, StorageError, Stream, Value, Writer, filed, frames, units,
 };
 
 /// docs/spec/runtime/dispatch.yaml, Harness; docs/spec/sync/peers.yaml, Released
@@ -12,6 +12,9 @@ pub static LANDED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::
 /// docs/spec/runtime/dispatch.yaml, Harness; docs/spec/sync/peers.yaml, Room
 #[cfg(feature = "counters")]
 pub static VISITED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// docs/spec/sync/peers.yaml, Ranked
+type Landed<'a> = (&'a str, &'a str, &'a [remote::link::room::Unit]);
 
 impl Rooms {
     /// docs/spec/sync/peers.yaml, Ranked, Superseded
@@ -53,6 +56,24 @@ impl Rooms {
         principal
     }
 
+    /// docs/spec/sync/peers.yaml, Projected, Departed
+    fn concerned(
+        &self,
+        event: &storage::room::Event<'_, '_>,
+        resolve: &remote::link::room::Resolve<'_>,
+        pushed: (&storage::push::Push, &storage::Writes),
+    ) -> Result<BTreeSet<Scope>, StorageError> {
+        remote::link::room::concerned(
+            pushed,
+            &|table, row, value| {
+                let value = value.or_else(|| event.deleted(table, row));
+                self.claiming(resolve, (table, row), value)
+            },
+            &|scope, table| (self.held.get(scope)).is_some_and(|room| room.stream.merges(table)),
+            &|table, row| event.moved(table, row),
+        )
+    }
+
     /// docs/spec/sync/peers.yaml, Projected
     pub(super) fn projected(
         &mut self,
@@ -61,7 +82,6 @@ impl Rooms {
         replica: storage::Replica,
         removed: bool,
     ) -> Result<(Moved, Delta), StorageError> {
-        self.reported = None;
         let principal = self.principal(&replica, push.counter);
         let Some(Seat { seed, me }) = &self.seat else {
             return Ok((Moved::default(), Delta::default()));
@@ -71,10 +91,14 @@ impl Rooms {
             return Ok((Moved::default(), Delta::default()));
         }
         let mut pushed = Vec::new();
-        let streams: Vec<&Stream> = self.held.values().map(|room| &room.stream).collect();
-        let rules: Vec<_> = streams.iter().map(|stream| stream.rule()).collect();
         let resolve =
             once(|table: &str, id: value::RowId<'_>| Ok(event.resolve(table, id)?.filed()));
+        let scopes = self.concerned(event, &resolve, (push, written))?;
+        let streams: Vec<&Stream> = scopes
+            .iter()
+            .filter_map(|scope| Some(&self.held.get(scope)?.stream))
+            .collect();
+        let rules: Vec<_> = streams.iter().map(|stream| stream.rule()).collect();
         let ours = |at: usize, table: &str, row: &str, value: Option<&Value>| {
             let value = value.or_else(|| event.deleted(table, row));
             rules
@@ -157,10 +181,7 @@ impl Rooms {
             moved.rows.extend(event.ranked(held, room, *rank)?);
         }
         event.framed(&push.mutation_id, pushed)?;
-        Ok((
-            moved,
-            Delta(self.held.keys().cloned().zip(landings).collect()),
-        ))
+        Ok((moved, Delta(scopes.into_iter().zip(landings).collect())))
     }
 
     /// docs/spec/sync/peers.yaml, Ranked
@@ -169,7 +190,6 @@ impl Rooms {
         store: &storage::Step<'_>,
         rows: &[(String, String, Vec<u8>)],
     ) -> Result<Moved, StorageError> {
-        self.reported = None;
         let rows = match units(
             rows.iter()
                 .map(|(table, row, units)| (table.as_str(), row.as_str(), units.as_slice())),
@@ -186,28 +206,31 @@ impl Rooms {
                 return Ok(Moved::default());
             }
         };
-        let mut images = Vec::with_capacity(rows.len());
-        for (table, row, units) in &rows {
-            images.push((table, row, units, super::stored(store, table, row)?));
-        }
         if self.held.is_empty() {
             return Ok(Moved::default());
         }
-        self.event(store, None, |event, streams, _| {
-            let resolve =
-                once(|table: &str, id: value::RowId<'_>| Ok(event.resolve(table, id)?.filed()));
+        let resolve =
+            once(|table: &str, id: value::RowId<'_>| Ok(store.id().resolve(table, id)?.filed()));
+        let mut lands: BTreeMap<Scope, Vec<Landed<'_>>> = BTreeMap::new();
+        for (table, row, units) in &rows {
+            let image = super::stored(store, table, row)?;
+            for scope in self.claiming(&resolve, (table, row), image.as_ref())? {
+                let landing = (table.as_str(), row.as_str(), units.as_slice());
+                lands.entry(scope).or_default().push(landing);
+            }
+        }
+        if lands.is_empty() {
+            return Ok(Moved::default());
+        }
+        let scopes = lands.keys().cloned().collect();
+        self.event(store, Some(&scopes), |event, streams, _| {
             let mut moved = Moved::default();
-            for (_, stream) in streams {
+            for (scope, stream) in streams {
                 #[cfg(feature = "counters")]
                 VISITED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                let rule = stream.rule();
-                let mut lands: Vec<(&str, &str, &[remote::link::room::Unit])> = Vec::new();
-                for (table, row, units, value) in &images {
-                    if rule(&resolve, table, row, value.as_ref())? {
-                        lands.push((table.as_str(), row.as_str(), units.as_slice()));
-                    }
+                if let Some(rows) = lands.get(scope) {
+                    moved.join(stream.land_in(event, rows)?);
                 }
-                moved.join(stream.land_in(event, &lands)?);
             }
             Ok(moved)
         })
@@ -219,7 +242,6 @@ impl Rooms {
         store: &storage::Step<'_>,
         rows: &[(String, String)],
     ) -> Result<Moved, StorageError> {
-        self.reported = None;
         if self.held.is_empty() {
             return Ok(Moved::default());
         }
@@ -250,7 +272,13 @@ impl Rooms {
             // docs/spec/sync/peers.yaml, Departed
             let image = super::stored(store, table, row)?;
             let rowing = store.rooms().rowing(table, &id)?;
-            let claiming = self.claiming(store, &resolve, (table, row), image.as_ref(), &rowing)?;
+            let mut claiming = self.claiming(&resolve, (table, row), image.as_ref())?;
+            let linked = rowing.iter().filter_map(|name| self.held.named(name));
+            claiming.extend(
+                linked
+                    .map(|(scope, _)| scope.clone())
+                    .filter(|scope| matches!(scope, Scope::Audience { .. })),
+            );
             let mut rooms: BTreeSet<String> = claiming
                 .iter()
                 .map(|scope| remote::link::room::named(&scope.ordered()))
@@ -311,71 +339,39 @@ impl Rooms {
         })
     }
 
-    /// docs/spec/sync/peers.yaml, Scope, Projected
+    /// docs/spec/sync/peers.yaml, Scope, Projected; docs/spec/principles.yaml, Cost
     fn claiming(
         &self,
-        store: &storage::Step<'_>,
         resolve: &remote::link::room::Resolve<'_>,
         (table, row): (&str, &str),
         image: Option<&Value>,
-        rowing: &[String],
     ) -> Result<BTreeSet<Scope>, StorageError> {
-        let mut claiming = BTreeSet::new();
-        for (scope, room) in self
-            .held
-            .iter()
-            .take_while(|(scope, _)| matches!(scope, Scope::Account { .. }))
-        {
-            #[cfg(feature = "counters")]
-            LANDED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-            if (room.stream.rule())(resolve, table, row, image)? {
-                claiming.insert(scope.clone());
-            }
-        }
-        let fields = match image {
-            Some(Value::Object(object)) => Some(object.values().filter_map(|value| match value {
-                Value::String(id) => Some(id.as_str()),
+        let named = match (image, self.audiences.get(table)) {
+            (Some(Value::Object(object)), Some(named)) => match object.get(&named.field) {
+                Some(Value::String(id)) => Some((named.table.as_str(), id.as_str())),
                 _ => None,
-            })),
+            },
             _ => None,
         };
-        for named in std::iter::once(row).chain(fields.into_iter().flatten()) {
-            let Some(id) = value::RowId::decode(named) else {
-                continue;
-            };
-            let Some(owner) = store.id().owner(id)? else {
-                continue;
-            };
-            let Some(hosted) = crate::sealer::hosted_in(resolve, &owner, named)? else {
-                continue;
-            };
-            let scope = Scope::Audience {
-                audience: (owner, hosted),
-            };
-            if claiming.contains(&scope) {
-                continue;
-            }
+        let mut scopes: BTreeSet<Scope> = self
+            .held
+            .accounts()
+            .map(|(scope, _)| scope.clone())
+            .collect();
+        for (owner, id) in std::iter::once((table, row)).chain(named) {
+            let hosted = crate::sealer::hosted_in(resolve, owner, id)?;
+            scopes.extend(hosted.map(|hosted| Scope::Audience {
+                audience: (owner.to_owned(), hosted),
+            }));
+        }
+        let mut claiming = BTreeSet::new();
+        for scope in scopes {
             let Some(room) = self.held.get(&scope) else {
                 continue;
             };
             #[cfg(feature = "counters")]
             LANDED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             if (room.stream.rule())(resolve, table, row, image)? {
-                claiming.insert(scope);
-            }
-        }
-        // docs/spec/sync/peers.yaml, Departed
-        for room in rowing {
-            let Some(named) = value::RowId::decode(room) else {
-                continue;
-            };
-            let Some(owner) = store.id().owner(named)? else {
-                continue;
-            };
-            let scope = Scope::Audience {
-                audience: (owner, room.clone()),
-            };
-            if self.held.contains_key(&scope) {
                 claiming.insert(scope);
             }
         }
@@ -475,15 +471,32 @@ impl Rooms {
         store: &storage::Step<'_>,
         outbox: &Outbox,
     ) -> Result<(), StorageError> {
-        let keeps = outbox.sealer.moves();
-        if self.told == Some(keeps) {
-            return Ok(());
+        let seen = outbox.sealer.seen();
+        let since = self
+            .told
+            .as_ref()
+            .filter(|told| seen.is_some_and(|seen| seen.load == told.load));
+        match (&since, &seen) {
+            (Some(told), Some(seen)) if told.keeps != seen.keeps => {
+                self.untold.extend(outbox.sealer.kept(since));
+            }
+            (None, seen) if seen.is_some() || self.told.is_some() => {
+                self.untold.extend(self.held.values().map(|room| room.root));
+            }
+            (Some(_) | None, _) => {}
         }
-        let tips = outbox.sealer.tips(store)?;
-        for room in self.held.lend_all().map(|(_, room)| room) {
-            self.unshown.join(room.stream.keyrings(&tips)?);
+        self.told = seen;
+        while let Some(root) = self.untold.first().copied() {
+            if let Some(room) = self
+                .places
+                .ring(&root)
+                .and_then(|scope| self.held.lend(scope))
+            {
+                let tip = outbox.sealer.tip(store, &root)?;
+                self.unshown.join(room.stream.keyrings(tip.as_slice())?);
+            }
+            self.untold.remove(&root);
         }
-        self.told = Some(keeps);
         Ok(())
     }
 

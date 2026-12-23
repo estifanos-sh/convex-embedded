@@ -35,6 +35,7 @@ use storage::{
 };
 use value::{Digest, Hex, Object, RowId, Value, Writer};
 
+use crate::stamped::{Stamped, Stamps};
 pub(crate) use acts::{Listed, Moved, Read, Status, Unverified, Wanted};
 #[cfg(feature = "counters")]
 pub use bench::Bench;
@@ -481,6 +482,13 @@ impl Ring {
             && verified == self.length()
     }
 
+    /// docs/spec/sync/keys.yaml, Ordered, Hosted
+    fn settles(&self, verified: u64, ended: bool) -> bool {
+        self.ordered.as_ref().is_some_and(|ordered| {
+            verified >= ordered.length || ended || self.length() < ordered.length
+        })
+    }
+
     /// docs/spec/sync/keys.yaml, Ordered
     fn rekeying(&self) -> bool {
         self.proposed
@@ -718,6 +726,11 @@ impl Ring {
             }
             Condition::Split { .. } | Condition::Unsuited(_) => None,
         }
+    }
+
+    /// docs/spec/sync/sealer.yaml, Needed
+    const fn stood(&self) -> bool {
+        matches!(&self.condition, Condition::Active(paged) if paged.named().is_some())
     }
 
     /// docs/spec/sync/sealer.yaml, Asked
@@ -1247,15 +1260,15 @@ pub(crate) struct Keys {
     publication: acts::Asked<()>,
     holdings: Tracked<Holdings>,
     /// docs/spec/sync/sealer.yaml, Holdings
-    rings: Tracked<BTreeMap<Digest, Ring>>,
+    rings: Stamped<Digest, Ring>,
     /// docs/spec/sync/sealer.yaml, Holdings
     logs: Tracked<BTreeMap<String, BTreeSet<Digest>>>,
     account: Tracked<Option<Account>>,
     /// docs/spec/sync/keys.yaml, Trusted
     found: Tracked<Option<Vec<Digest>>>,
-    audiences: Tracked<BTreeMap<(String, String), Tended>>,
+    audiences: Stamped<(String, String), Tended>,
     /// docs/spec/sync/keys.yaml, Trusted
-    users: Tracked<BTreeMap<String, Option<Vec<Digest>>>>,
+    users: Stamped<String, Option<Vec<Digest>>>,
     /// docs/spec/sync/keys.yaml, Added
     deleted: BTreeMap<(String, String, String), Deleted>,
     /// docs/spec/sync/keys.yaml, Added
@@ -1268,7 +1281,7 @@ pub(crate) struct Keys {
     pruning: BTreeSet<(String, String)>,
     named: BTreeSet<String>,
     /// docs/spec/sync/keys.yaml, Appended, Trusted
-    pins: Tracked<BTreeMap<String, Digest>>,
+    pins: BTreeMap<String, Digest>,
     /// docs/spec/sync/keys.yaml, Trusted
     vouched: BTreeSet<Digest>,
     /// docs/spec/sync/keys.yaml, Held
@@ -1336,10 +1349,20 @@ pub(crate) struct Keys {
     /// docs/spec/sync/keys.yaml, Unlocked; docs/spec/sync/sealer.yaml, Restated
     restatements: u64,
     heard: u64,
+    /// docs/spec/sync/sealer.yaml, Asked
+    handed: Option<reads::Handed>,
+    /// docs/spec/sync/keys.yaml, Ordered
+    settles: (u64, u64),
     /// docs/spec/sync/peers.yaml, Keyrings; docs/spec/sync/sealer.yaml, Turn
-    pub(crate) moves: u64,
+    pub(super) keeps: Stamps<Digest>,
     /// docs/spec/sync/sealer.yaml, Needed; docs/spec/sync/peers.yaml, Room
-    pub(crate) needs: u64,
+    seats: Stamps<(String, String)>,
+    /// docs/spec/sync/keys.yaml, Trusted
+    leans: BTreeMap<Digest, BTreeSet<(String, String)>>,
+    /// docs/spec/sync/keys.yaml, Trusted
+    admissions: BTreeMap<Digest, BTreeSet<Digest>>,
+    /// docs/spec/sync/keys.yaml, Hosted; docs/spec/storage/ids.md, Settled
+    aliases: BTreeMap<(String, String), BTreeSet<(String, String)>>,
     /// docs/spec/sync/sealer.yaml, Turn; docs/spec/storage/end.md, Failed
     untold: bool,
     /// docs/spec/sync/keys.yaml, Held; docs/spec/sync/sealer.yaml, Counted
@@ -1420,10 +1443,6 @@ impl<T> Tracked<T> {
         self.moved
     }
 
-    const fn owe(&mut self) {
-        self.owed = true;
-    }
-
     const fn owed(&mut self) -> bool {
         std::mem::replace(&mut self.owed, false)
     }
@@ -1487,6 +1506,8 @@ pub(crate) struct Counted {
     pub(crate) walked: u64,
     pub(crate) scanned: u64,
     pub(crate) restaled: u64,
+    /// docs/spec/sync/keys.yaml, Trusted; docs/spec/sync/sealer.yaml, Counted
+    pub(crate) leaned: u64,
     /// docs/spec/sync/keys.yaml, Added; docs/spec/sync/sealer.yaml, Counted
     pub(crate) owing: u64,
     /// docs/spec/sync/keys.yaml, Hosted; docs/spec/sync/sealer.yaml, Counted
@@ -1676,16 +1697,12 @@ impl Keys {
     }
 
     /// docs/spec/sync/sealer.yaml, Asked
-    pub(crate) fn reads_owed(&mut self) -> bool {
+    fn reads_owed(&mut self) -> bool {
         [
             self.holdings.owed(),
-            self.rings.owed(),
             self.logs.owed(),
             self.account.owed(),
             self.found.owed(),
-            self.audiences.owed(),
-            self.users.owed(),
-            self.pins.owed(),
             self.signing.owed(),
             self.unrooted.owed(),
             self.blind.owed(),
@@ -1697,11 +1714,6 @@ impl Keys {
         .contains(&true)
     }
 
-    /// docs/spec/sync/sealer.yaml, Asked
-    pub(crate) const fn owe_reads(&mut self) {
-        self.audiences.owe();
-    }
-
     /// docs/spec/sync/sealer.yaml, Stood
     fn new(partition: String, user: String, device: Device) -> Self {
         Self {
@@ -1711,19 +1723,19 @@ impl Keys {
             device,
             publication: acts::Asked::Unanswered,
             holdings: Tracked::new(Holdings::default()),
-            rings: Tracked::new(BTreeMap::new()),
+            rings: Stamped::default(),
             logs: Tracked::new(BTreeMap::new()),
             account: Tracked::new(None),
             found: Tracked::new(None),
-            audiences: Tracked::new(BTreeMap::new()),
-            users: Tracked::new(BTreeMap::new()),
+            audiences: Stamped::default(),
+            users: Stamped::default(),
             deleted: BTreeMap::new(),
             unknown: BTreeSet::new(),
             rows: BTreeMap::new(),
             unadded: BTreeSet::new(),
             pruning: BTreeSet::new(),
             named: BTreeSet::new(),
-            pins: Tracked::new(BTreeMap::new()),
+            pins: BTreeMap::new(),
             vouched: BTreeSet::new(),
             admitted: BTreeSet::new(),
             unanchored: BTreeSet::new(),
@@ -1761,8 +1773,13 @@ impl Keys {
             minter: None,
             restatements: 0,
             heard: 0,
-            moves: 0,
-            needs: 0,
+            handed: None,
+            settles: (0, 0),
+            keeps: Stamps::default(),
+            seats: Stamps::default(),
+            leans: BTreeMap::new(),
+            admissions: BTreeMap::new(),
+            aliases: BTreeMap::new(),
             untold: false,
             counted: Counted::default(),
             sealers: BTreeSet::new(),
@@ -1808,6 +1825,9 @@ impl Keys {
         if let Some(name) = rooted.name.audience() {
             self.naming.insert(name.clone(), rooted.root);
         }
+        if let Some(name) = rooted.name.audience().cloned() {
+            self.seat_signed(&name);
+        }
         self.signing.insert(rooted.root, signed);
     }
 
@@ -1820,6 +1840,9 @@ impl Keys {
             && self.naming.get(name) == Some(root)
         {
             self.naming.remove(name);
+        }
+        if let Some(name) = rooted.name.audience() {
+            self.seat_signed(name);
         }
         Some(rooted)
     }
@@ -1881,7 +1904,7 @@ impl Keys {
             }
         }
         for (root, suite) in stops {
-            self.rings.entry(root).or_default().condition = Condition::Unsuited(suite);
+            self.rings.hold(&root, Ring::default).condition = Condition::Unsuited(suite);
         }
     }
 

@@ -6,72 +6,134 @@ use super::{
     Value, WRAP, Wrapped, Wraps, args, fixed, float, number, ordinal, read, refused, roots_of,
     text,
 };
+use remote::KeyringSource as Source;
 
 /// docs/spec/sync/sealer.yaml, Asked
 type Rung = Vec<(Digest, [u8; KEY_ID], Value)>;
 
 /// docs/spec/sync/sealer.yaml, Asked
-type Logged<'r> = (Option<&'r Ring>, Vec<(&'static str, Value)>);
+type Reads = BTreeMap<String, remote::KeyringRead>;
 
 /// docs/spec/sync/sealer.yaml, Asked
 #[derive(Default)]
-pub(super) struct Logs<'r> {
-    roots: BTreeMap<String, Logged<'r>>,
-    /// docs/spec/sync/sealer.yaml, Counted
-    #[cfg(feature = "counters")]
-    pub(super) visited: u64,
+pub(super) struct Handed {
+    audiences: u64,
+    users: u64,
+    rings: u64,
+    /// docs/spec/sync/sealer.yaml, Asked
+    named: BTreeMap<Source, BTreeSet<Digest>>,
+    by: BTreeMap<Digest, BTreeSet<Source>>,
 }
 
-impl<'r> Logs<'r> {
+impl Handed {
     /// docs/spec/sync/sealer.yaml, Asked
-    pub(super) fn log(
-        &mut self,
-        ring: Option<&'r Ring>,
-        hex: String,
-        extra: Vec<(&'static str, Value)>,
-    ) {
-        self.roots.insert(hex, (ring, extra));
+    pub(super) fn names(&mut self, source: &Source, roots: BTreeSet<Digest>) -> BTreeSet<Digest> {
+        let mut moved = self.named.remove(source).unwrap_or_default();
+        for root in moved.difference(&roots) {
+            if let Some(by) = self.by.get_mut(root) {
+                by.remove(source);
+                if by.is_empty() {
+                    self.by.remove(root);
+                }
+            }
+        }
+        for root in roots.difference(&moved) {
+            self.by.entry(*root).or_default().insert(source.clone());
+        }
+        moved.extend(&roots);
+        if !roots.is_empty() {
+            self.named.insert(source.clone(), roots);
+        }
+        moved
     }
 
     /// docs/spec/sync/sealer.yaml, Asked
-    pub(super) fn read(&mut self, reads: &mut BTreeMap<String, remote::KeyringRead>) {
-        for (hex, (ring, extra)) in std::mem::take(&mut self.roots) {
-            let from = ring.map_or_default(Ring::from);
-            let ahead = ring.into_iter().flat_map(Ring::ahead);
-            for (key, from) in std::iter::once((format!("entries:{hex}"), from))
-                .chain(ahead.map(|from| (format!("page:{hex}:{from}"), from)))
-            {
-                #[cfg(feature = "counters")]
-                {
-                    self.visited += 1;
-                }
-                let mut fields = vec![
-                    ("root", text(&hex)),
-                    ("from", float(from)),
-                    ("count", float(PAGE.unsigned_abs())),
-                ];
-                fields.extend(extra.iter().cloned());
-                reads.insert(key, read(ENTRIES, args(&fields)));
-            }
-        }
+    pub(super) fn accounts(
+        &self,
+        roots: BTreeSet<Digest>,
+        read: &mut dyn FnMut(&Digest, &Source) -> Reads,
+    ) -> BTreeMap<Source, Reads> {
+        roots
+            .into_iter()
+            .map(|root| {
+                let source = self.by.get(&root).and_then(BTreeSet::last);
+                let reads = source.map_or_default(|source| read(&root, source));
+                (Source::Account(root), reads)
+            })
+            .collect()
+    }
+}
+
+/// docs/spec/sync/sealer.yaml, Asked
+pub(super) fn entries(ring: Option<&Ring>, hex: &str, extra: &Object, reads: &mut Reads) {
+    let from = ring.map_or_default(Ring::from);
+    let ahead = ring.into_iter().flat_map(Ring::ahead);
+    for (key, from) in std::iter::once((format!("entries:{hex}"), from))
+        .chain(ahead.map(|from| (format!("page:{hex}:{from}"), from)))
+    {
+        let mut fields = extra.clone();
+        fields.insert("root", text(hex));
+        fields.insert("from", float(from));
+        fields.insert("count", float(PAGE.unsigned_abs()));
+        reads.insert(key, read(ENTRIES, fields));
     }
 }
 
 impl Keys {
     /// docs/spec/sync/sealer.yaml, Asked
-    pub(crate) fn reads(&self) -> BTreeMap<String, remote::KeyringRead> {
+    pub(crate) fn unhanded(&mut self) {
+        self.handed = None;
+    }
+
+    /// docs/spec/sync/sealer.yaml, Asked
+    pub(crate) fn reads(&mut self) -> Option<remote::KeyringReads> {
+        let owed = self.reads_owed();
+        let whole = self.handed.is_none();
+        let mut handed = self.handed.take().unwrap_or_default();
+        let mut moved = Vec::new();
+        if owed || whole {
+            moved.push((Source::Own, self.own_reads()));
+        }
+        for name in self.audiences.since(handed.audiences) {
+            let source = Source::Audience(name.0.clone(), name.1.clone());
+            moved.push((source, self.audience_reads(name)));
+        }
+        for user in self.users.since(handed.users) {
+            moved.push((Source::User(user.clone()), self.user_reads(user)));
+        }
+        let mut accounts: BTreeSet<Digest> = self.rings.since(handed.rings).copied().collect();
+        handed.audiences = self.audiences.last();
+        handed.users = self.users.last();
+        handed.rings = self.rings.last();
+        let mut sourced = BTreeMap::new();
+        for (source, (reads, roots)) in moved {
+            accounts.extend(handed.names(&source, roots));
+            sourced.insert(source, reads);
+        }
+        sourced.extend(handed.accounts(accounts, &mut |root, source| {
+            self.account_reads(root, source)
+        }));
+        self.handed = Some(handed);
+        if whole {
+            Some(remote::KeyringReads::Whole(sourced))
+        } else {
+            (!sourced.is_empty()).then_some(remote::KeyringReads::Moved(sourced))
+        }
+    }
+
+    /// docs/spec/sync/sealer.yaml, Asked
+    fn own_reads(&self) -> (Reads, BTreeSet<Digest>) {
         let mut reads = BTreeMap::new();
-        let mut logs = Logs::default();
+        let mut roots = BTreeSet::new();
         reads.insert("find".to_owned(), read(FIND, Object::new()));
         if self.unkeyed().is_some() || self.stale() {
             let device = Hex::encode(&self.device.key());
-            let roots = match &*self.account {
-                Some(account) => vec![account.root],
-                None => self.found.clone().unwrap_or_default(),
-            };
-            for root in roots {
-                let hex = Hex::encode(&root);
-                logs.log(self.rings.get(&root), hex.clone(), Vec::new());
+            match &*self.account {
+                Some(account) => roots.extend([account.root]),
+                None => roots.extend(self.found.iter().flatten()),
+            }
+            for root in &roots {
+                let hex = Hex::encode(root);
                 reads.insert(
                     format!("wrap:{hex}"),
                     read(
@@ -81,80 +143,223 @@ impl Keys {
                 );
             }
         }
-        if let Some(account) = &*self.account {
-            logs.log(
-                self.rings.get(&account.root),
-                Hex::encode(&account.root),
-                Vec::new(),
-            );
-        }
-        self.audience_reads(&mut logs, &mut reads);
-        for (user, roots) in &*self.users {
-            let mut name = Object::with_capacity(1);
-            name.insert("user", text(user));
-            reads.insert(
-                format!("user:{user}"),
-                read(FIND, args(&[("user", text(user))])),
-            );
-            for root in roots.iter().flatten() {
-                if self.pins.get(user).is_some_and(|pin| pin != root) {
-                    continue;
-                }
-                logs.log(self.rings.get(root), Hex::encode(root), Vec::new());
-            }
-        }
-        logs.read(&mut reads);
+        roots.extend(self.account.as_ref().map(|account| account.root));
         self.asking_reads(&mut reads);
         self.act_reads(&mut reads);
         self.invite_reads(&mut reads);
+        (reads, roots)
+    }
+
+    /// docs/spec/sync/sealer.yaml, Asked
+    fn user_reads(&self, user: &str) -> (Reads, BTreeSet<Digest>) {
+        let Some(roots) = self.users.get(user) else {
+            return Default::default();
+        };
+        let reads = BTreeMap::from([(
+            format!("user:{user}"),
+            read(FIND, args(&[("user", text(user))])),
+        )]);
+        let pin = self.pins.get(user);
+        let roots = roots.iter().flatten().copied();
+        (
+            reads,
+            roots
+                .filter(|root| pin.is_none_or(|pin| pin == root))
+                .collect(),
+        )
+    }
+
+    /// docs/spec/sync/sealer.yaml, Asked
+    fn account_reads(&self, root: &Digest, source: &Source) -> Reads {
+        let mut extra = Object::new();
+        if let Source::Audience(table, row) = source {
+            let audience = self.audiences.get(&(table.clone(), row.clone()));
+            let through = audience
+                .into_iter()
+                .flat_map(|held| held.next.held().into_iter().chain([&held.audience]))
+                .find(|each| each.ring.named.contains(root))
+                .and_then(Audience::root);
+            let Some(through) = through else {
+                return Reads::new();
+            };
+            extra.insert("via", text(&Hex::encode(&through)));
+            // docs/spec/sync/keys.yaml, Invited
+            if let Some(token) = self.joining(&through) {
+                extra.insert("token", text(token));
+            }
+        }
+        let mut reads = Reads::new();
+        entries(self.rings.get(root), &Hex::encode(root), &extra, &mut reads);
         reads
     }
 
     /// docs/spec/sync/sealer.yaml, Asked, Needed
-    fn audience_reads<'r>(
-        &'r self,
-        logs: &mut Logs<'r>,
-        reads: &mut BTreeMap<String, remote::KeyringRead>,
-    ) {
-        let needed = self.audiences.iter().filter(|(_, audience)| {
+    fn audience_reads(&self, name: &(String, String)) -> (Reads, BTreeSet<Digest>) {
+        let (table, row) = name;
+        let mut reads = BTreeMap::new();
+        let Some(audience) = self.audiences.get(name).filter(|audience| {
             audience.asked()
                 || audience
                     .root()
                     .is_some_and(|root| self.signing.contains_key(&root))
-        });
-        for ((table, row), audience) in needed {
-            // docs/spec/sync/sealer.yaml, Asked
-            let ringed = audience.ring.log.is_none()
-                && (audience.ring.length() == 0 || audience.asked.is_some())
-                && audience.root().is_none_or(|root| {
-                    !self.signing.contains_key(&root) && self.joining(&root).is_none()
-                });
-            if ringed {
-                let mut name = Object::with_capacity(2);
-                name.insert("table", text(table));
-                name.insert("row", text(row));
-                let mut ring = args(&[
-                    ("name", Value::Object(name)),
-                    (
-                        "from",
-                        float(audience.asked.unwrap_or_else(|| audience.ring.from())),
-                    ),
-                    ("count", float(PAGE.unsigned_abs())),
-                ]);
-                if let Some(account) = &*self.account {
-                    ring.insert("member", text(&Hex::encode(&account.root)));
-                }
-                reads.insert(format!("ring:{table}:{row}"), read(RING, ring));
+        }) else {
+            return Default::default();
+        };
+        // docs/spec/sync/sealer.yaml, Asked
+        let ringed = audience.ring.log.is_none()
+            && (audience.ring.length() == 0 || audience.asked.is_some())
+            && audience.root().is_none_or(|root| {
+                !self.signing.contains_key(&root) && self.joining(&root).is_none()
+            });
+        if ringed {
+            let mut name = Object::with_capacity(2);
+            name.insert("table", text(table));
+            name.insert("row", text(row));
+            let mut ring = args(&[
+                ("name", Value::Object(name)),
+                (
+                    "from",
+                    float(audience.asked.unwrap_or_else(|| audience.ring.from())),
+                ),
+                ("count", float(PAGE.unsigned_abs())),
+            ]);
+            if let Some(account) = &*self.account {
+                ring.insert("member", text(&Hex::encode(&account.root)));
             }
-            self.read_audience(audience, true, ringed, logs, reads);
-            if let Some(next) = audience.next.held() {
-                self.read_audience(next, true, false, logs, reads);
+            reads.insert(format!("ring:{table}:{row}"), read(RING, ring));
+        }
+        self.read_audience(audience, true, ringed, &mut reads);
+        if let Some(next) = audience.next.held() {
+            self.read_audience(next, true, false, &mut reads);
+        }
+        let mut prior = audience.prior.as_deref();
+        while let Some(each) = prior {
+            self.read_audience(each, false, false, &mut reads);
+            prior = each.prior.as_deref();
+        }
+        let named = [Some(&audience.audience), audience.next.held()]
+            .into_iter()
+            .flatten()
+            .filter(|each| {
+                each.root()
+                    .is_some_and(|root| !self.signing.contains_key(&root))
+            })
+            .flat_map(|each| each.ring.named.iter().copied())
+            .collect();
+        (reads, named)
+    }
+
+    /// docs/spec/sync/sealer.yaml, Asked, Needed
+    pub(super) fn seat_signed(&mut self, name: &(String, String)) {
+        self.audiences.touch(name);
+        self.seats.touch(name);
+    }
+
+    /// docs/spec/sync/sealer.yaml, Asked, Needed
+    pub(super) fn unlocks(&mut self) {
+        self.audiences.touch_all();
+        let own = self.account.as_ref().map(|account| account.root);
+        for (name, held) in &*self.audiences {
+            self.seats.touch(name);
+            // docs/spec/sync/keys.yaml, Trusted
+            if let Some(by) = own.and_then(|own| super::verify::admitter(held, &own)) {
+                self.leans.entry(by).or_default().insert(name.clone());
             }
-            let mut prior = audience.prior.as_deref();
-            while let Some(each) = prior {
-                self.read_audience(each, false, false, logs, reads);
-                prior = each.prior.as_deref();
+        }
+    }
+
+    /// docs/spec/sync/peers.yaml, Room; docs/spec/sync/keys.yaml, Hosted
+    pub(crate) fn seats_since(
+        &self,
+        seen: Option<&crate::sealer::Seen>,
+    ) -> BTreeSet<(String, String)> {
+        let Some(seen) = seen else {
+            return self.audiences.keys().cloned().collect();
+        };
+        let touched: BTreeSet<&(String, String)> = self
+            .audiences
+            .since(seen.audiences)
+            .chain(self.seats.since(seen.seats))
+            .collect();
+        touched
+            .iter()
+            .filter_map(|name| self.aliases.get(*name))
+            .flatten()
+            .chain(touched.iter().copied())
+            .cloned()
+            .collect()
+    }
+
+    /// docs/spec/sync/peers.yaml, Room
+    pub(crate) const fn seen(&self, load: u64) -> crate::sealer::Seen {
+        crate::sealer::Seen {
+            load,
+            keeps: self.keeps.last(),
+            seats: self.seats.last(),
+            audiences: self.audiences.last(),
+        }
+    }
+
+    /// docs/spec/sync/peers.yaml, Keyrings
+    pub(crate) fn kept_since(&self, seen: u64) -> Vec<Digest> {
+        self.keeps.since(seen).copied().collect()
+    }
+
+    /// docs/spec/sync/keys.yaml, Trusted
+    pub(super) fn leaning(&mut self, account: &Digest) {
+        self.counted.leaned += 1;
+        for name in self.leans.get(account).into_iter().flatten() {
+            self.counted.leaned += 1;
+            self.seats.touch(name);
+        }
+    }
+
+    /// docs/spec/sync/keys.yaml, Trusted
+    pub(super) fn named_user(&mut self, user: &str) {
+        if !self.users.contains_key(user) {
+            self.users.insert(user.to_owned(), None);
+        }
+    }
+
+    /// docs/spec/sync/keys.yaml, Appended, Trusted
+    pub(super) fn pin_user(&mut self, user: &str, root: Digest) {
+        self.pins.insert(user.to_owned(), root);
+        self.users.touch(&user.to_owned());
+        self.reseat_user(user);
+        self.wake_user(user);
+    }
+
+    /// docs/spec/sync/peers.yaml, Room; docs/spec/sync/keys.yaml, Added
+    fn reseat_user(&mut self, user: &str) {
+        let roots: BTreeSet<Digest> = (self.users.get(user).into_iter().flatten().flatten())
+            .chain(self.pins.get(user))
+            .chain(self.logs.get(user).into_iter().flatten())
+            .copied()
+            .collect();
+        for root in roots {
+            self.seats_of(&root);
+        }
+    }
+
+    /// docs/spec/sync/keys.yaml, Added
+    pub(super) fn wake_user(&mut self, user: &str) {
+        self.owed.wake_user(user);
+    }
+
+    /// docs/spec/sync/peers.yaml, Room; docs/spec/sync/keys.yaml, Trusted
+    pub(super) fn seats_of(&mut self, account: &Digest) {
+        if self
+            .account
+            .as_ref()
+            .is_some_and(|own| own.root == *account)
+        {
+            for name in self.audiences.keys() {
+                self.seats.touch(name);
             }
+            return;
+        }
+        for name in self.membership.get(account).into_iter().flatten() {
+            self.seats.touch(name);
         }
     }
 
@@ -170,20 +375,16 @@ impl Keys {
     pub(crate) fn seat(&mut self, table: &str, row: &str) {
         self.wake_row(table, row);
         let name = (table.to_owned(), row.to_owned());
-        match self.audiences.get_mut(&name) {
-            Some(held)
-                if held.ring.log.is_some()
-                    && !held.unwrapped()
-                    && self.owed.about(&name).next().is_none() =>
-            {
-                if held.need == Need::Kept {
-                    held.need = Need::Seated;
-                    self.needs += 1;
-                }
-            }
-            _ => {
-                self.need(&name);
-            }
+        let settled = self.audiences.get(&name).filter(|held| {
+            held.ring.log.is_some() && !held.unwrapped() && self.owed.about(&name).next().is_none()
+        });
+        let Some(kept) = settled.map(|held| held.need == Need::Kept) else {
+            self.need(&name);
+            return;
+        };
+        if kept && let Some(held) = self.audiences.get_mut(&name) {
+            held.need = Need::Seated;
+            self.seats.touch(&name);
         }
     }
 
@@ -192,11 +393,8 @@ impl Keys {
         if self.audiences.get(name).is_some_and(Tended::asked) {
             return false;
         }
-        self.audiences
-            .entry(name.clone())
-            .or_insert_with(Tended::kept)
-            .need = Need::Asked;
-        self.needs += 1;
+        self.audiences.hold(name, Tended::kept).need = Need::Asked;
+        self.seats.touch(name);
         true
     }
 
@@ -224,7 +422,20 @@ impl Keys {
 
     /// docs/spec/sync/sealer.yaml, Needed
     pub(super) fn restarted(&mut self) {
-        for held in self.audiences.values_mut() {
+        let answered: Vec<(String, String)> = self
+            .audiences
+            .iter()
+            .filter(|(_, held)| {
+                held.need == Need::Read
+                    || held.ring.stood()
+                    || held.next.held().is_some_and(|next| next.ring.stood())
+            })
+            .map(|(name, _)| name.clone())
+            .collect();
+        for name in answered {
+            let Some(held) = self.audiences.get_mut(&name) else {
+                continue;
+            };
             if held.need == Need::Read {
                 held.need = Need::Asked;
             }
@@ -250,12 +461,11 @@ impl Keys {
     }
 
     /// docs/spec/sync/sealer.yaml, Asked
-    pub(super) fn read_log<'r>(
-        &'r self,
-        audience: &'r Audience,
+    pub(super) fn read_log(
+        &self,
+        audience: &Audience,
         hex: &str,
         ringed: bool,
-        logs: &mut Logs<'r>,
         reads: &mut BTreeMap<String, remote::KeyringRead>,
     ) {
         // docs/spec/sync/keys.yaml, Invited
@@ -267,11 +477,7 @@ impl Keys {
             args
         };
         if !ringed {
-            let joined = token
-                .map(|token| ("token", text(token)))
-                .into_iter()
-                .collect();
-            logs.log(Some(&audience.ring), hex.to_owned(), joined);
+            entries(Some(&audience.ring), hex, &named(Object::new()), reads);
         }
         if !ringed
             && let Some(account) = &*self.account
@@ -307,20 +513,14 @@ impl Keys {
                 );
             }
         }
-        for member in &audience.ring.named {
-            let mut extra = vec![("via", text(hex))];
-            extra.extend(token.map(|token| ("token", text(token))));
-            logs.log(self.rings.get(member), Hex::encode(member), extra);
-        }
     }
 
     /// docs/spec/sync/sealer.yaml, Asked
-    pub(super) fn read_audience<'r>(
-        &'r self,
-        audience: &'r Audience,
+    pub(super) fn read_audience(
+        &self,
+        audience: &Audience,
         whole: bool,
         ringed: bool,
-        logs: &mut Logs<'r>,
         reads: &mut BTreeMap<String, remote::KeyringRead>,
     ) {
         let Some(root) = audience.root() else {
@@ -332,7 +532,7 @@ impl Keys {
         }
         let hex = Hex::encode(&root);
         if whole {
-            self.read_log(audience, &hex, ringed, logs, reads);
+            self.read_log(audience, &hex, ringed, reads);
         }
         // docs/spec/sync/keys.yaml, Sender; docs/spec/sync/sealer.yaml, Asked
         for (at, handles) in &audience.missing {
@@ -678,39 +878,50 @@ impl Keys {
 
     /// docs/spec/sync/keys.yaml, Ordered
     pub(super) fn settle(&mut self) {
+        let (names, roots) = self.settles;
         let mut settled = Vec::new();
-        for (name, audience) in &mut *self.audiences {
+        let mut taken = Vec::new();
+        for name in self.audiences.since(names) {
+            let Some(audience) = self.audiences.get(name) else {
+                continue;
+            };
             let verified = audience.ring.log.as_ref().map_or_default(Log::length);
-            let Some(ordered) = audience.ring.ordered.as_ref() else {
-                continue;
-            };
             // docs/spec/sync/keys.yaml, Ordered, Hosted
-            if audience
-                .ring
-                .root()
-                .is_some_and(|root| self.signing.contains_key(&root))
+            if audience.ring.settles(verified, audience.ring.split())
+                && audience
+                    .ring
+                    .root()
+                    .is_none_or(|root| !self.signing.contains_key(&root))
             {
-                continue;
-            }
-            if verified >= ordered.length
-                || audience.ring.split()
-                || audience.ring.length() < ordered.length
-            {
-                let ordered = audience.ring.ordered.take();
-                settled
-                    .extend(ordered.map(|ordered| (Some(name.clone()), None, ordered, verified)));
+                taken.push((name.clone(), verified));
             }
         }
-        for (root, ring) in &mut *self.rings {
+        for (name, verified) in taken {
+            let ordered = self
+                .audiences
+                .get_mut(&name)
+                .and_then(|audience| audience.ring.ordered.take());
+            settled.extend(ordered.map(|ordered| (Some(name), None, ordered, verified)));
+        }
+        let mut taken = Vec::new();
+        for root in self.rings.since(roots) {
             let verified = self.holdings.accounts.get(root).map_or_default(Log::length);
-            let Some(ordered) = ring.ordered.as_ref() else {
-                continue;
-            };
-            if verified >= ordered.length || !ring.active() || ring.length() < ordered.length {
-                let ordered = ring.ordered.take();
-                settled.extend(ordered.map(|ordered| (None, Some(*root), ordered, verified)));
+            if self
+                .rings
+                .get(root)
+                .is_some_and(|ring| ring.settles(verified, !ring.active()))
+            {
+                taken.push((*root, verified));
             }
         }
+        for (root, verified) in taken {
+            let ordered = self
+                .rings
+                .get_mut(&root)
+                .and_then(|ring| ring.ordered.take());
+            settled.extend(ordered.map(|ordered| (None, Some(root), ordered, verified)));
+        }
+        self.settles = (self.audiences.last(), self.rings.last());
         for (name, account, ordered, verified) in settled {
             if verified < ordered.length {
                 self.reowe(ordered.owed);
@@ -948,10 +1159,10 @@ impl Keys {
             }
             "user" => {
                 let roots = roots_of(value);
-                let entry = self.users.entry(rest.to_owned()).or_insert(None);
-                let moved = entry.as_ref() != Some(&roots);
-                *entry = Some(roots);
+                let moved = self.users.get(rest).and_then(Option::as_ref) != Some(&roots);
                 if moved {
+                    self.users.insert(rest.to_owned(), Some(roots));
+                    self.reseat_user(rest);
                     self.named.insert(rest.to_owned());
                 }
                 moved

@@ -153,7 +153,8 @@ Needed:
     Released, Departed); or an
     invite or join of it (sync/keys.yaml, Invited). It stays needed until the keys load again. Only a needed audience is
     seated as a room (sync/peers.yaml, Room), seated in the step it comes to be needed, whatever
-    the keys keep, and read (Asked), save one whose log the store keeps, with the wrap of its
+    the keys keep, a step seating again only the audiences whose seat the keys changed, and read
+    (Asked), save one whose log the store keeps, with the wrap of its
     newest `Key` and no debt owed it, that only a kept transition names: it is seated from that log and read once anything else names it, so a
     reopen asks the deployment nothing for the rooms its kept frames and pushes hold; the logs, wraps and sender records the store keeps of
     every other stay kept, are verified at each load and open and seal offline as before
@@ -207,10 +208,12 @@ Asked:
     holds the whole log (sync/keys.yaml, Hosted). A read answers at most 256 entries, recipients or
     sender records and the next starts where it ended. Each answer is verified before it moves a
     log or the store keeps it; a refused read ends the wait on it, and the next answer of what it
-    read ends the refusal and delivers again what waited (sync/keys.yaml, Held). A turn builds
-    and hands the reads again only once a field they are derived from changed, or the store read
-    building them failed; a turn that changed none hands nothing, so a keystroke costs no read set
-    whatever the number of audiences held. A needed audience whose log is not held, which this
+    read ends the refusal and delivers again what waited (sync/keys.yaml, Held). Reads
+    derive from their sources, an account, an audience, a user and the device's own account and
+    acts, one that several name held while any does and asked as the last of them in that order asks it,
+    and a turn builds and hands again only the reads of the sources that changed, every source's
+    once the keys load, a client starts or the store read building them fails, so a keystroke hands
+    nothing and an audience met hands its own reads, whatever the number held. A needed audience whose log is not held, which this
     device neither signs nor joins by a token, is one read, its ring, named by its row: the
     deployment finds its root, reads the caller's seat in it once, and answers in the same run,
     under that seat, its entries from where the ring was
@@ -252,9 +255,9 @@ Turn:
     registered, the link, the label and successors. What a turn verified or signed is kept in one
     commit at its end, a root this device signed and its wrap as a log only in the commit of the
     turn that takes its append's ordered answer, its calls kept as signed until then, so a store never holds a root the deployment refused or never
-    answered (sync/keys.yaml, Ordered), and the keys count each keep that wrote an entry, a wrap or
-    a sender record, so a session tells its links its tips again only when one moved
-    (sync/peers.yaml, Keyrings).
+    answered (sync/keys.yaml, Ordered), and the keys name each keyring a keep wrote an entry, a wrap or
+    a sender record of, so a session reads and tells its links that keyring's tip again and no
+    other's (sync/peers.yaml, Keyrings).
     The keys number their appends from 1; a reopen's sender records resent while no keys are loaded
     are numbered from 2^63, apart from them (sync/keys.yaml, Ordered).
   from: [sync/keys.Ordered, sync/keys.Slot, sync/keys.Leave, sync/peers.Keyrings]
@@ -273,8 +276,8 @@ Counted:
   rule: >-
     The keys count the work an open and each act cost: entries verified, keys unwrapped, values
     opened and sealed, keys wrapped, pending deletes and account logs a turn looked at, owes looked
-    at and the after-images their rebuild read, generations taken as the account's newest, lookups' visits, and entries re-appended or
-    dropped by why; and the sealed values delivered unopened since the store opened, which the keys report
+    at and the after-images their rebuild read, generations taken as the account's newest, lookups' visits, the members, rooms and owes
+    a change of trust touched (sync/keys.yaml, Trusted), and entries re-appended or dropped by why; and the sealed values delivered unopened since the store opened, which the keys report
     (sync/keys.yaml, Observed). Built with the bench's `counters` feature alone, a harness handle
     (`kernel::Sealing`, which `bench-core scale sealer` drives) loads, extends, seals, opens and
     turns the keys with no store or deployment as a turn does; no shipped build holds it.

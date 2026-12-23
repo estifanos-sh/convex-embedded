@@ -96,31 +96,29 @@ impl Rooms {
 
     /// docs/spec/sync/peers.yaml, Room
     pub(crate) fn seats(&self, key: &[u8; 32]) -> bool {
-        self.held.values().any(|room| room.seats(key))
+        self.places.holding(key).is_some()
     }
 
     /// docs/spec/sync/peers.yaml, Room
-    pub(super) fn open(&mut self, link: u32) {
+    pub(super) fn open(&mut self, link: u32, scopes: Vec<Scope>) {
         let Some(Link {
-            key,
             side: Side::Dialed(opening),
             ..
         }) = self.links.get_mut(&link)
         else {
             return;
         };
-        let wanted: Vec<Scope> = self
-            .held
-            .iter()
-            .filter(|(scope, room)| {
-                room.seats(key)
-                    && !opening.contains(scope)
-                    && !self
-                        .carried
-                        .values()
-                        .any(|carried| carried.link == link && carried.scope == **scope)
+        let wanted: Vec<Scope> = scopes
+            .into_iter()
+            .filter(|scope| {
+                !opening.contains(scope)
+                    && !self.held.get(scope).is_some_and(|room| {
+                        room.carriers
+                            .iter()
+                            .filter_map(|handle| self.carried.get(handle))
+                            .any(|carried| carried.link == link)
+                    })
             })
-            .map(|(scope, _)| scope.clone())
             .collect();
         for scope in wanted {
             opening.push_back(scope);
@@ -130,7 +128,6 @@ impl Rooms {
 
     /// docs/spec/sync/peers.yaml, Dialed, Room
     pub(crate) fn linked(&mut self, link: u32, key: [u8; 32], dialed: bool) {
-        self.reported = None;
         if !self.seats(&key) {
             self.effects.push(CoreEffect::Unlink {
                 link,
@@ -149,15 +146,16 @@ impl Rooms {
                 key,
                 side,
                 channels: BTreeMap::new(),
+                parked: BTreeSet::new(),
             },
         );
         self.wanted.remove(&key);
-        self.open(link);
+        let scopes = self.places.holding(&key).into_iter().flatten().cloned();
+        self.open(link, scopes.collect());
     }
 
     /// docs/spec/sync/peers.yaml, Room
     pub(crate) fn streamed(&mut self, link: u32, stream: Option<u32>, opened: bool) -> Moved {
-        self.reported = None;
         let Some(at) = self.links.get_mut(&link) else {
             return Moved::default();
         };
@@ -197,6 +195,7 @@ impl Rooms {
             self.refusal = None;
         }
         room.stream.join(handle, &at.key);
+        room.carriers.insert(handle);
         self.carried.insert(
             handle,
             Carried {
@@ -225,7 +224,12 @@ impl Rooms {
         let Some(at) = self.links.get_mut(&link) else {
             return;
         };
-        if at.channels.values().map(Channel::parked).sum::<usize>() > Self::PARKED {
+        let parked = at
+            .parked
+            .iter()
+            .filter_map(|stream| at.channels.get(stream));
+        if parked.map(Channel::parked).sum::<usize>() > Self::PARKED {
+            at.parked.clear();
             at.channels
                 .retain(|_, channel| !matches!(channel, Channel::Parked { .. }));
             self.effects.push(CoreEffect::Unlink {
@@ -236,19 +240,18 @@ impl Rooms {
     }
 
     pub(super) fn unparked(&mut self, link: u32, stream: u32) -> Option<Vec<u8>> {
-        let channels = &mut self.links.get_mut(&link)?.channels;
-        match channels.remove(&stream)? {
+        let at = self.links.get_mut(&link)?;
+        if !at.parked.remove(&stream) {
+            return None;
+        }
+        match at.channels.remove(&stream)? {
             Channel::Parked { bytes, .. } => Some(bytes),
-            other => {
-                channels.insert(stream, other);
-                None
-            }
+            Channel::Unnamed(_) | Channel::Carried(_) => None,
         }
     }
 
     /// docs/spec/sync/peers.yaml, Room, Bounded
     pub(crate) fn received(&mut self, link: u32, stream: u32, bytes: &[u8]) -> Moved {
-        self.reported = None;
         let Some(channel) = self
             .links
             .get_mut(&link)
@@ -297,13 +300,11 @@ impl Rooms {
         };
         let name = String::from_utf8_lossy(name).into_owned();
         let rest = naming.get(start + length..).unwrap_or_default().to_vec();
-        let Some(scope) = self
-            .held
-            .iter()
-            .find(|(_, room)| room.stream.name() == name)
-            .map(|(scope, _)| scope.clone())
-        else {
+        let Some(scope) = self.held.named(&name).map(|(scope, _)| scope.clone()) else {
             *channel = Channel::Parked { name, bytes: rest };
+            if let Some(at) = self.links.get_mut(&link) {
+                at.parked.insert(stream);
+            }
             self.charge(link);
             return Moved::default();
         };
@@ -342,7 +343,6 @@ impl Rooms {
 
     /// docs/spec/sync/peers.yaml, Dialed
     pub(crate) fn unlinked(&mut self, link: u32, ended: &str) {
-        self.reported = None;
         let Some(at) = self.links.remove(&link) else {
             self.undialed(link, ended);
             return;
@@ -356,6 +356,7 @@ impl Rooms {
                 && let Some(carried) = self.carried.remove(&handle)
                 && let Some(room) = self.held.lend(&carried.scope)
             {
+                room.carriers.remove(&handle);
                 room.stream.unlinked(handle);
             }
         }

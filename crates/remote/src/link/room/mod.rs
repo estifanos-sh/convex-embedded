@@ -35,7 +35,7 @@ pub use self::bytes::Packet;
 #[cfg(feature = "counters")]
 pub use self::bytes::told;
 pub use self::reading::{Delta, Draft};
-pub use self::traffic::{Framer, Ours, Stood, frames};
+pub use self::traffic::{Claims, Framer, Ours, Stood, concerned, frames};
 pub use self::types::{
     Claim, Deletion, Device, Member, Message, Motion, Named, Place, Principal, statement,
 };
@@ -484,6 +484,12 @@ impl Stream {
     #[must_use]
     pub fn store(&self) -> Arc<EmbeddedStore> {
         Arc::clone(&self.store)
+    }
+
+    /// docs/spec/sync/peers.yaml, Projected
+    #[must_use]
+    pub fn merges(&self, table: &str) -> bool {
+        self.tables.contains_key(table)
     }
 
     /// docs/spec/sync/peers.yaml, Projected

@@ -85,10 +85,7 @@ impl Keys {
             audience.ring = ring;
             audience.found = Found::Rooted(root);
             if current {
-                self.audiences
-                    .entry(name.clone())
-                    .or_insert_with(Tended::kept)
-                    .audience = audience;
+                self.audiences.hold(name, Tended::kept).audience = audience;
             } else if let Some(held) = self.audiences.get_mut(name) {
                 held.next = Successor::Held(Box::new(audience));
             }
@@ -126,6 +123,7 @@ impl Keys {
     /// docs/spec/sync/keys.yaml, Appended
     pub(super) fn pin_held(&mut self) {
         for vouched in [true, false] {
+            let mut pinned = Vec::new();
             for (root, ring) in &*self.rings {
                 if let Some(Name::Account { user }) = ring.name()
                     && *user != self.user
@@ -133,12 +131,13 @@ impl Keys {
                     && self.holdings.accounts.contains_key(root)
                     && (!vouched || self.vouched.contains(root))
                 {
-                    self.pins.insert(user.clone(), *root);
-                    self.owed.wake_user(user);
-                    self.unkept.pins.push(KeyringPin {
-                        user: user.clone(),
-                        root: *root,
-                    });
+                    pinned.push((user.clone(), *root));
+                }
+            }
+            for (user, root) in pinned {
+                if !self.pins.contains_key(&user) {
+                    self.pin_user(&user, root);
+                    self.unkept.pins.push(KeyringPin { user, root });
                 }
             }
         }
@@ -242,107 +241,93 @@ impl Keys {
     }
 
     /// docs/spec/sync/peers.yaml, Room
-    pub(crate) fn seated(&self, device: &[u8; 32]) -> Vec<Seated> {
-        let Some(own) = self.account.as_ref().map(|account| account.root) else {
-            return Vec::new();
-        };
-        let mut rooms = Vec::new();
-        for (name, held) in &*self.audiences {
-            let (Some(log), Some(root)) = (held.ring.log.as_ref(), held.ring.root()) else {
+    pub(crate) fn seated(&self, device: &[u8; 32], name: &(String, String)) -> Option<Seated> {
+        let own = self.account.as_ref().map(|account| account.root)?;
+        let held = self.audiences.get(name)?;
+        let (log, root) = (held.ring.log.as_ref()?, held.ring.root()?);
+        // docs/spec/sync/sealer.yaml, Needed
+        if !held.needed() || !self.trusted(name, log, &own, &|_, row| Some(row.to_owned())) {
+            return None;
+        }
+        let mut me = None;
+        let mut places = BTreeMap::new();
+        let mut members = Vec::new();
+        let mut users = BTreeMap::new();
+        for member in log.members().filter(|member| member.kind == Kind::Account) {
+            let (Some((_, at)), Some(account)) = (
+                log.admitted(&member.key),
+                self.holdings.accounts.get(&member.key),
+            ) else {
                 continue;
             };
-            // docs/spec/sync/sealer.yaml, Needed
-            if !held.needed() {
+            let Some(admitted) = log.digests().get(usize::try_from(at).unwrap_or(usize::MAX))
+            else {
                 continue;
+            };
+            let place = u32::try_from(at.saturating_add(1)).unwrap_or(u32::MAX);
+            places.insert(member.key, place);
+            if let Some(Name::Account { user }) = self.rings.get(&member.key).and_then(Ring::name) {
+                users.insert(member.key, user.clone());
             }
-            if !self.trusted(name, log, &own, &|_, row| Some(row.to_owned())) {
-                continue;
-            }
-            let mut me = None;
-            let mut places = BTreeMap::new();
-            let mut members = Vec::new();
-            let mut users = BTreeMap::new();
-            for member in log.members().filter(|member| member.kind == Kind::Account) {
-                let (Some((_, at)), Some(account)) = (
-                    log.admitted(&member.key),
-                    self.holdings.accounts.get(&member.key),
-                ) else {
+            let mut devices = Vec::new();
+            for device_member in account.members() {
+                if device_member.kind != Kind::Device {
+                    continue;
+                }
+                let Some(seated) = account.seated(&device_member.key) else {
                     continue;
                 };
-                let Some(admitted) = log.digests().get(usize::try_from(at).unwrap_or(usize::MAX))
-                else {
-                    continue;
+                let author = room::Author {
+                    account: place,
+                    device: u32::try_from(seated.saturating_add(1)).unwrap_or(u32::MAX),
                 };
-                let place = u32::try_from(at.saturating_add(1)).unwrap_or(u32::MAX);
-                places.insert(member.key, place);
-                if let Some(Name::Account { user }) =
-                    self.rings.get(&member.key).and_then(Ring::name)
-                {
-                    users.insert(member.key, user.clone());
+                if device_member.key == *device {
+                    me = Some(author);
                 }
-                let mut devices = Vec::new();
-                for device_member in account.members() {
-                    if device_member.kind != Kind::Device {
-                        continue;
-                    }
-                    let Some(seated) = account.seated(&device_member.key) else {
-                        continue;
-                    };
-                    let author = room::Author {
-                        account: place,
-                        device: u32::try_from(seated.saturating_add(1)).unwrap_or(u32::MAX),
-                    };
-                    if device_member.key == *device {
-                        me = Some(author);
-                    }
-                    devices.push(room::Device {
-                        key: device_member.key,
-                        author,
-                    });
-                }
-                members.push(room::Member {
-                    root: member.key,
-                    admitted: *admitted,
-                    devices,
+                devices.push(room::Device {
+                    key: device_member.key,
+                    author,
                 });
             }
-            let Some(me) = me else {
-                continue;
-            };
-            let withheld = self
-                .deleted
-                .iter()
-                .filter(|((table, row, _), _)| *table == name.0 && *row == name.1)
-                .flat_map(|(_, deleted)| deleted.accounts.iter().flatten())
-                .filter_map(|account| places.get(account).copied())
-                .collect();
-            let (chain, before) = self.chains(held, log, &root);
-            let read = log.length() >= held.ring.length().max(held.ring.behind);
-            let deleted = self.own_deletes(name, &places);
-            rooms.push(Seated {
-                scope: crate::rooms::Scope::Audience {
-                    audience: name.clone(),
-                },
-                root,
-                me,
-                members,
-                users,
-                withheld,
-                removed: log.removers().map(|(member, _, _)| *member).collect(),
-                log: chain,
-                before,
-                read,
-                deleted,
-                tables: room::Tables::new(),
-                rule: std::rc::Rc::new(
-                    |_: &remote::link::room::Resolve<'_>,
-                     _: &str,
-                     _: &str,
-                     _: Option<&value::Value>| Ok(false),
-                ),
+            members.push(room::Member {
+                root: member.key,
+                admitted: *admitted,
+                devices,
             });
         }
-        rooms
+        let me = me?;
+        let withheld = self
+            .deleted
+            .range((name.0.clone(), name.1.clone(), String::new())..)
+            .take_while(|((table, row, _), _)| *table == name.0 && *row == name.1)
+            .flat_map(|(_, deleted)| deleted.accounts.iter().flatten())
+            .filter_map(|account| places.get(account).copied())
+            .collect();
+        let (chain, before) = self.chains(held, log, &root);
+        let read = log.length() >= held.ring.length().max(held.ring.behind);
+        let deleted = self.own_deletes(name, &places);
+        Some(Seated {
+            scope: crate::rooms::Scope::Audience {
+                audience: name.clone(),
+            },
+            root,
+            me,
+            members,
+            users,
+            withheld,
+            removed: log.removers().map(|(member, _, _)| *member).collect(),
+            log: chain,
+            before,
+            read,
+            deleted,
+            tables: room::Tables::new(),
+            rule: std::rc::Rc::new(
+                |_: &remote::link::room::Resolve<'_>,
+                 _: &str,
+                 _: &str,
+                 _: Option<&value::Value>| Ok(false),
+            ),
+        })
     }
 
     /// docs/spec/sync/peers.yaml, Scope; docs/spec/sync/keys.yaml, Approved
@@ -389,7 +374,7 @@ impl Keys {
         });
         let deleted: BTreeMap<Digest, u32> = self
             .owed
-            .values()
+            .about(name)
             .chain(flying)
             .filter(|owed| {
                 owed.removed && !owed.settled && owed.table == name.0 && owed.row == name.1
@@ -452,6 +437,7 @@ impl Keys {
                 self.holdings.stopped.insert(*root);
             }
             self.holdings.index(root, indexed);
+            self.seats_of(root);
             let length = self.holdings.accounts.get(root).map_or_default(Log::length);
             if let Some(ring) = self.rings.get_mut(root) {
                 if refused {
@@ -471,6 +457,7 @@ impl Keys {
 
     /// docs/spec/sync/keys.yaml, Trusted
     pub(super) fn pin(&mut self) {
+        let mut pinned = Vec::new();
         for (user, roots) in &*self.users {
             if self.pins.contains_key(user) {
                 continue;
@@ -482,15 +469,12 @@ impl Keys {
                     .get(*root)
                     .is_some_and(|log| log.names(&named))
             });
-            if let Some(root) = first {
-                self.pins.insert(user.clone(), *root);
-                self.owed.wake_user(user);
-                self.named.insert(user.clone());
-                self.unkept.pins.push(KeyringPin {
-                    user: user.clone(),
-                    root: *root,
-                });
-            }
+            pinned.extend(first.map(|root| (user.clone(), *root)));
+        }
+        for (user, root) in pinned {
+            self.pin_user(&user, root);
+            self.named.insert(user.clone());
+            self.unkept.pins.push(KeyringPin { user, root });
         }
     }
 
@@ -563,20 +547,18 @@ impl Keys {
 
     /// docs/spec/sync/sealer.yaml, Opened
     pub(super) fn open_account(&mut self, root: Digest, opened: (Key, Holder)) {
-        match self.account.as_mut() {
-            Some(account) => {
-                let before = std::mem::replace(&mut account.opened, opened);
-                if before.1.public() != account.opened.1.public() {
-                    account.older.insert(*before.1.public(), before);
-                }
+        if let Some(account) = self.account.as_mut() {
+            let before = std::mem::replace(&mut account.opened, opened);
+            if before.1.public() != account.opened.1.public() {
+                account.older.insert(*before.1.public(), before);
             }
-            None => {
-                *self.account = Some(Account {
-                    root,
-                    opened,
-                    older: BTreeMap::new(),
-                });
-            }
+        } else {
+            *self.account = Some(Account {
+                root,
+                opened,
+                older: BTreeMap::new(),
+            });
+            self.unlocks();
         }
         // docs/spec/sync/keys.yaml, Trusted
         let _: bool = self.open_joins();
@@ -676,6 +658,26 @@ impl Keys {
         let Some(audience) = self.audiences.get(name) else {
             return;
         };
+        // docs/spec/sync/keys.yaml, Trusted
+        if let Some(account) = &*self.account
+            && let Some(by) = admitter(audience, &account.root)
+        {
+            self.leans.entry(by).or_default().insert(name.clone());
+        }
+        // docs/spec/sync/keys.yaml, Hosted
+        let rooted = match audience.ring.name() {
+            Some(Name::Row { row, .. }) => Some(row.as_str()),
+            _ => None,
+        };
+        let hosted = audience.ring.log.as_ref().and_then(Log::hosted);
+        for row in [rooted, hosted].into_iter().flatten() {
+            if row != name.1 {
+                self.aliases
+                    .entry((name.0.clone(), row.to_owned()))
+                    .or_default()
+                    .insert(name.clone());
+            }
+        }
         for account in &audience.ring.named {
             self.membership
                 .entry(*account)
@@ -892,10 +894,16 @@ impl Keys {
             let length = log.length();
             // docs/spec/sync/keys.yaml, Generation
             let from = if keyed { before } else { 0 };
+            // docs/spec/sync/keys.yaml, Trusted
+            let unread = if log.newest().is_some() { from } else { before };
             let own = self.account.as_ref().map(|account| account.root);
+            let (mut named, mut vouched) = (Vec::new(), Vec::new());
+            let mut leaning = BTreeSet::new();
+            let (mut every, mut voids) = (false, false);
             let verified = usize::try_from(from).unwrap_or(usize::MAX)
                 ..usize::try_from(length).unwrap_or(usize::MAX);
-            for entry in ring.entries.get(verified).into_iter().flatten() {
+            for (at, entry) in (from..).zip(ring.entries.get(verified).into_iter().flatten()) {
+                let fresh = at >= unread;
                 // docs/spec/sync/keys.yaml, Invited
                 let member = match &entry.body.op {
                     Op::Root { member, .. } | Op::Add { member, .. }
@@ -904,12 +912,28 @@ impl Keys {
                         member.key
                     }
                     Op::Invited { member, .. } => *member,
+                    // docs/spec/sync/keys.yaml, Trusted
+                    Op::Remove { member } if fresh && member.kind == Kind::Account => {
+                        leaning.insert(member.key);
+                        every |= Some(member.key) == own;
+                        continue;
+                    }
+                    // docs/spec/sync/keys.yaml, Anchored
+                    Op::Anchor => {
+                        voids |= fresh;
+                        continue;
+                    }
                     _ => continue,
                 };
                 if let Some((by, _)) = log.admitted(&member) {
                     self.admitted.insert(member);
                     // docs/spec/sync/keys.yaml, Trusted
                     if *by != member {
+                        if fresh {
+                            leaning.insert(member);
+                            every |= Some(member) == own;
+                        }
+                        self.admissions.entry(*by).or_default().insert(member);
                         self.added_in
                             .entry(member)
                             .or_default()
@@ -917,7 +941,8 @@ impl Keys {
                     }
                     // docs/spec/sync/keys.yaml, Trusted
                     if Some(*by) == own && self.vouched.insert(member) {
-                        self.owed.wake_all();
+                        vouched.push(member);
+                        leaning.insert(member);
                     }
                     // docs/spec/sync/keys.yaml, Trusted
                     if Some(member) == own
@@ -927,12 +952,42 @@ impl Keys {
                         && *user != self.user
                         && !self.pins.contains_key(user)
                     {
-                        self.users.entry(user.clone()).or_insert(None);
+                        named.push(user.clone());
                     }
                 }
             }
+            // docs/spec/sync/keys.yaml, Anchored
+            if voids {
+                let voided = ring
+                    .named
+                    .iter()
+                    .filter(|member| log.removed(member).is_some_and(|at| at >= unread));
+                for member in voided {
+                    leaning.insert(*member);
+                    every |= Some(*member) == own;
+                }
+            }
+            if every {
+                self.counted.leaned += u64::try_from(ring.named.len()).unwrap_or(u64::MAX);
+                leaning.extend(&ring.named);
+            }
             if !successor {
                 ring.keep(root, length, &mut self.unkept);
+            }
+            for user in named {
+                self.named_user(&user);
+            }
+            // docs/spec/sync/keys.yaml, Trusted
+            if !vouched.is_empty() {
+                self.counted.leaned += u64::try_from(self.owed.len()).unwrap_or(u64::MAX);
+                self.owed.wake_all();
+            }
+            for members in vouched.iter().filter_map(|by| self.admissions.get(by)) {
+                self.counted.leaned += u64::try_from(members.len()).unwrap_or(u64::MAX);
+                leaning.extend(members);
+            }
+            for member in leaning {
+                self.leaning(&member);
             }
         }
         awaits
@@ -1030,11 +1085,15 @@ impl Keys {
             audience.need = Need::Asked;
         }
         self.counted.succeeded += 1;
+        let members: Vec<Digest> = audience.ring.named.iter().copied().collect();
         if let (Some(root), Some(length)) = (
             audience.ring.root(),
             audience.ring.log.as_ref().map(Log::length),
         ) {
             audience.ring.keep(root, length, &mut self.unkept);
+        }
+        for member in members {
+            self.leaning(&member);
         }
     }
 
@@ -1159,4 +1218,10 @@ pub(super) fn awaited(
     counted.anchored += 1;
     waiting.entry(account).or_default().insert(name.clone());
     rings.get(&account).is_some_and(Ring::split)
+}
+
+/// docs/spec/sync/keys.yaml, Trusted
+pub(super) fn admitter(audience: &Audience, own: &Digest) -> Option<Digest> {
+    let (by, _) = audience.ring.log.as_ref()?.admitted(own)?;
+    (by != own).then_some(*by)
 }

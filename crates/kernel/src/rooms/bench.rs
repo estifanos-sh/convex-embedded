@@ -2,7 +2,7 @@
 
 use super::{
     Approval, Author, BTreeMap, BTreeSet, CoreEffect, Digest, EmbeddedStore, Era, Home, Member,
-    Moved, Outbox, PeersRoom, Reach, Reader, Rooms, Scope, Seated, StorageError,
+    Moved, Outbox, PeersRoom, Place, Reach, Reader, Rooms, Scope, Seated, Seats, StorageError,
 };
 use crate::sealer::Sealer;
 use std::sync::Arc;
@@ -50,6 +50,7 @@ impl Bench {
         let mut rooms = Rooms::default();
         let mut outbox = Outbox::default();
         outbox.sealer = Sealer::new(Some(schema));
+        rooms.audiences = outbox.sealer.declared();
         let log = logs.pop().unwrap_or_default();
         let seated = seat(
             &outbox.sealer,
@@ -58,7 +59,7 @@ impl Bench {
             (logs, read),
         );
         let moved = crate::broken::stepped(store, |step| {
-            rooms.stand((store, step), vec![seated], Some((key, secret)), None)
+            rooms.stand((store, step), one(seated), Some((key, secret)), None)
         })?;
         Ok(Self {
             rooms,
@@ -127,7 +128,7 @@ impl Bench {
         let moved = crate::broken::stepped(store, |step| {
             self.rooms.stand(
                 (store, step),
-                vec![seated],
+                one(seated),
                 Some((key, secret)),
                 self.covers(),
             )
@@ -161,6 +162,7 @@ impl Bench {
             moved: Moved::default(),
             connected: true,
         };
+        bench.rooms.audiences = bench.outbox.sealer.declared();
         let awaited = bench.account(store, logged, (key, secret))?;
         Ok((bench, awaited))
     }
@@ -184,7 +186,7 @@ impl Bench {
                 let moved = crate::broken::stepped(store, |step| {
                     self.rooms.stand(
                         (store, step),
-                        vec![*seated],
+                        one(*seated),
                         Some((key, secret)),
                         self.covers(),
                     )
@@ -217,7 +219,7 @@ impl Bench {
         let moved = crate::broken::stepped(store, |step| {
             self.rooms.stand(
                 (store, step),
-                Vec::new(),
+                Seats::Whole(BTreeMap::new()),
                 Some((key, secret)),
                 self.covers(),
             )
@@ -412,7 +414,7 @@ impl Bench {
 
     /// docs/spec/runtime/dispatch.yaml, Harness; docs/spec/sync/peers.yaml, Homes
     #[must_use]
-    pub fn asks(&self) -> &[Home] {
+    pub fn asks(&mut self) -> Vec<Home> {
         self.rooms.asks()
     }
 
@@ -494,7 +496,6 @@ impl Bench {
                 continue;
             };
             for link in links {
-                self.rooms.reported = None;
                 self.moved.join(room.stream.bytes(link, &[])?);
             }
         }
@@ -509,7 +510,6 @@ impl Bench {
 
     /// docs/spec/runtime/dispatch.yaml, Harness; docs/spec/sync/peers.yaml, Observed
     pub fn user(&mut self, root: Digest, user: &str) {
-        self.rooms.reported = None;
         for room in self.rooms.held.lend_all().map(|(_, room)| room) {
             room.users.insert(root, user.to_owned());
         }
@@ -518,13 +518,14 @@ impl Bench {
     /// docs/spec/sync/peers.yaml, Observed
     #[must_use]
     pub fn rooms(&mut self) -> Vec<PeersRoom> {
-        self.rooms.reported().rooms.clone()
+        let (_, parts) = self.rooms.reported();
+        parts.filter_map(|part| part.room.clone()).collect()
     }
 
     /// docs/spec/sync/keys.yaml, Leave
     #[must_use]
     pub fn convicted(&mut self) -> BTreeSet<[u8; 32]> {
-        self.rooms.reported().convicted.clone()
+        self.rooms.convicts()
     }
 
     /// docs/spec/sync/peers.yaml, Superseded
@@ -550,6 +551,15 @@ fn undecoded(refusal: &value::Refusal) -> StorageError {
 #[inline(never)]
 fn rolled() -> StorageError {
     StorageError::Invariant("a commit rolled back as the bench asked".to_owned())
+}
+
+/// docs/spec/sync/peers.yaml, Room
+fn one(seated: Seated) -> Seats {
+    let place = match &seated.scope {
+        Scope::Account { .. } => Place::Account,
+        Scope::Audience { audience } => Place::Audience(audience.clone()),
+    };
+    Seats::Whole(BTreeMap::from([(place, seated)]))
 }
 
 /// docs/spec/sync/peers.yaml, Room

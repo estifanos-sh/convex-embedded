@@ -1,13 +1,13 @@
 //! docs/spec/sync/peers.yaml, Members, Homes
 
 use crate::store::Access::Partition;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use storage::{Member, WIRE_ENDPOINT_PULL, WIRE_ENDPOINT_PUSH};
 use value::Hex;
 
 use crate::codec::Object;
-use crate::sync::{FunctionResult, SubscriberId, Value};
+use crate::sync::{FunctionResult, QueryId, SubscriberId, Value};
 use crate::tick::RemoteTick;
 use crate::{RemoteError, RemoteResult, protocol};
 
@@ -35,8 +35,6 @@ pub struct Home {
 struct Housed {
     keys: Vec<[u8; 32]>,
     id: SubscriberId,
-    /// docs/spec/sync/remote.yaml, Listed
-    taken: Option<u64>,
 }
 
 #[derive(Default)]
@@ -44,8 +42,13 @@ pub(crate) struct Directory {
     listing: Option<Card>,
     watch: Option<Watch>,
     /// docs/spec/sync/remote.yaml, Listed
-    asked: Vec<Home>,
+    asked: BTreeMap<String, Vec<[u8; 32]>>,
+    unhoused: BTreeSet<String>,
     homes: BTreeMap<String, Housed>,
+    /// docs/spec/sync/link.yaml, Results
+    queries: BTreeMap<QueryId, String>,
+    seen: u64,
+    again: BTreeSet<String>,
     publish: Publish,
     /// docs/spec/sync/remote.yaml, Listed
     home: Option<String>,
@@ -73,6 +76,9 @@ impl Directory {
         if self.listing.as_ref() == listing {
             return false;
         }
+        if self.listing.is_some() != listing.is_some() {
+            self.unhoused.extend(self.asked.keys().cloned());
+        }
         self.listing = listing.cloned();
         if matches!(self.publish, Publish::Refused { .. }) {
             self.publish = Publish::Idle;
@@ -84,12 +90,20 @@ impl Directory {
     }
 
     /// docs/spec/sync/remote.yaml, Listed
-    pub(crate) fn home(&mut self, asked: &[Home]) -> bool {
-        if self.asked == asked {
-            return false;
+    pub(crate) fn home(&mut self, asked: Vec<Home>) -> bool {
+        let mut moved = false;
+        for Home { root, keys } in asked {
+            let held = if keys.is_empty() {
+                self.asked.remove(&root)
+            } else {
+                self.asked.insert(root.clone(), keys)
+            };
+            if held.as_ref() != self.asked.get(&root) {
+                self.unhoused.insert(root);
+                moved = true;
+            }
         }
-        asked.clone_into(&mut self.asked);
-        true
+        moved
     }
 
     /// docs/spec/sync/remote.yaml, Listed
@@ -102,7 +116,7 @@ impl Directory {
         session: &mut Session,
         tick: &mut RemoteTick,
     ) -> RemoteResult<()> {
-        self.housed(session)?;
+        self.house(session)?;
         let Some(listing) = &self.listing else {
             if let Some(watch) = self.watch.take() {
                 session.base.unsubscribe(watch.id);
@@ -206,72 +220,53 @@ impl Directory {
     }
 
     /// docs/spec/sync/peers.yaml, Homes
-    fn housed(&mut self, session: &mut Session) -> RemoteResult<()> {
-        let asked = if self.listing.is_some() {
-            std::mem::take(&mut self.asked)
-        } else {
-            Vec::new()
-        };
-        let result = self.house(session, &asked);
-        if self.listing.is_some() {
-            self.asked = asked;
-        }
-        result
-    }
-
-    fn house(&mut self, session: &mut Session, asked: &[Home]) -> RemoteResult<()> {
-        let stale: Vec<String> = self
-            .homes
-            .iter()
-            .filter(|(root, housed)| {
-                !asked
-                    .iter()
-                    .any(|home| home.root == **root && home.keys == housed.keys)
-            })
-            .map(|(root, _)| root.clone())
-            .collect();
-        for root in stale {
+    fn house(&mut self, session: &mut Session) -> RemoteResult<()> {
+        while let Some(root) = self.unhoused.pop_first() {
+            let keys = self.asked.get(&root).filter(|_| self.listing.is_some());
+            if self.homes.get(&root).map(|housed| &housed.keys) == keys {
+                continue;
+            }
             if let Some(housed) = self.homes.remove(&root) {
+                self.queries.remove(&housed.id.query());
                 session.base.unsubscribe(housed.id);
             }
-            if !asked.iter().any(|home| home.root == root) {
+            let Some(keys) = keys else {
                 self.moved |= session
                     .store
                     .step(Partition, |store| Ok(store.book().homed(&root, &[])?))?;
-            }
-        }
-        for home in asked {
-            if self.homes.contains_key(&home.root) {
                 continue;
-            }
-            let keys = home
-                .keys
+            };
+            let named = keys
                 .iter()
                 .map(|key| Value::String(Hex::encode(key)))
                 .collect();
             let id = session.pull(
                 Object::default()
                     .text("kind", "homes")
-                    .text("root", &home.root)
-                    .value("keys", Value::Array(keys))
+                    .text("root", &root)
+                    .value("keys", Value::Array(named))
                     .request(),
             )?;
-            self.homes.insert(
-                home.root.clone(),
-                Housed {
-                    keys: home.keys.clone(),
-                    id,
-                    taken: None,
-                },
-            );
+            if session.base.latest_results().stamp(&id).is_some() {
+                self.again.insert(root.clone());
+            }
+            self.queries.insert(id.query(), root.clone());
+            let keys = keys.clone();
+            self.homes.insert(root, Housed { keys, id });
             session.need()?;
         }
-        for (root, housed) in &mut self.homes {
-            let stamp = session.base.latest_results().stamp(&housed.id);
-            if stamp.is_none() || stamp == housed.taken {
+        let results = session.base.latest_results();
+        let mut answered = std::mem::take(&mut self.again);
+        answered.extend(
+            results
+                .since(self.seen)
+                .filter_map(|query| self.queries.get(&query).cloned()),
+        );
+        self.seen = results.latest();
+        for root in answered {
+            let Some(housed) = self.homes.get(&root) else {
                 continue;
-            }
-            housed.taken = stamp;
+            };
             let Some(homes) = Self::homes(session.base.latest_results().get(&housed.id)) else {
                 continue;
             };
@@ -281,7 +276,7 @@ impl Directory {
                 .collect();
             self.moved |= session
                 .store
-                .step(Partition, |store| Ok(store.book().homed(root, &homes)?))?;
+                .step(Partition, |store| Ok(store.book().homed(&root, &homes)?))?;
         }
         Ok(())
     }

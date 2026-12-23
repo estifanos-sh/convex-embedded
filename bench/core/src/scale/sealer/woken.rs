@@ -110,35 +110,36 @@ impl Owner {
         device.turn(&self.store)?;
         adds(&device.appends())
     }
+}
 
-    /// `member0`'s account log as the deployment answers its entries read.
-    fn entries(&self) -> Result<remote::KeyringAnswer, String> {
-        let root = self.vault.others[0].root().map_err(fail)?;
-        let logged = self
-            .vault
-            .held
-            .logs
-            .iter()
-            .find(|(held, _)| *held == root)
-            .map(|(_, entries)| entries)
-            .ok_or("member0's log")?;
-        let mut answer = value::Object::with_capacity(2);
-        answer.insert("length", number(logged.len()));
-        answer.insert(
-            "entries",
-            Value::Array(
-                logged
-                    .iter()
-                    .enumerate()
-                    .map(|(at, entry)| entry_answer(at, entry))
-                    .collect(),
-            ),
-        );
-        Ok(remote::KeyringAnswer::Read {
-            key: format!("entries:{}", Hex::encode(&root)),
-            result: Ok(Value::Object(answer)),
-        })
-    }
+/// `account`'s log as the deployment answers its entries read.
+pub(super) fn logged(
+    account: &Account,
+    held: &KeyringsHeld,
+) -> Result<remote::KeyringAnswer, String> {
+    let root = account.root().map_err(fail)?;
+    let logged = held
+        .logs
+        .iter()
+        .find(|(held, _)| *held == root)
+        .map(|(_, entries)| entries)
+        .ok_or("the account's log")?;
+    let mut answer = value::Object::with_capacity(2);
+    answer.insert("length", number(logged.len()));
+    answer.insert(
+        "entries",
+        Value::Array(
+            logged
+                .iter()
+                .enumerate()
+                .map(|(at, entry)| entry_answer(at, entry))
+                .collect(),
+        ),
+    );
+    Ok(remote::KeyringAnswer::Read {
+        key: format!("entries:{}", Hex::encode(&root)),
+        result: Ok(Value::Object(answer)),
+    })
 }
 
 /// The add waits on nothing but its own lodging.
@@ -167,7 +168,7 @@ fn read(dir: &Path) -> Result<Woke, String> {
         key: "user:member0".to_owned(),
         result: Ok(Value::Array(vec![Value::String(Hex::encode(&theirs))])),
     }]);
-    device.answer(vec![owner.entries()?]);
+    device.answer(vec![logged(&owner.vault.others[0], &owner.vault.held)?]);
     Ok(Woke {
         before,
         after: owner.turned(&mut device)?,

@@ -904,6 +904,11 @@ impl Keys {
         for name in &joined {
             self.need(name);
         }
+        for room in &rooms {
+            if let Some(name) = self.roots.get(room) {
+                self.seats.touch(name);
+            }
+        }
         opened
     }
 
@@ -984,6 +989,7 @@ impl Keys {
         for key in paid {
             self.unkept.unlinked.push(key.1);
             self.links.remove(&key);
+            self.seats.touch(&key.0);
         }
         let Some(key) = self
             .account

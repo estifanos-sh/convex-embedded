@@ -27,19 +27,15 @@ impl<T: PartialEq> Observed<T> {
         matches!(self, Self::On(_))
     }
 
-    /// docs/spec/runtime/kernel.yaml, Reported
-    fn moved(&mut self, report: &T) -> bool
-    where
-        T: Clone,
-    {
+    fn sent(&self) -> Option<&T> {
         match self {
-            Self::On(Some(sent)) if **sent == *report => false,
-            Self::On(sent) => {
-                *sent = Some(Box::new(report.clone()));
-                true
-            }
-            Self::Off => false,
+            Self::On(sent) => sent.as_deref(),
+            Self::Off => None,
         }
+    }
+
+    fn send(&mut self, report: T) {
+        *self = Self::On(Some(Box::new(report)));
     }
 }
 
@@ -64,15 +60,16 @@ impl Reports {
         peers: &mut Peers,
         outbox: &mut Outbox,
     ) -> Result<(), StorageError> {
-        if self.peers.on() {
-            let report = peers.report(store)?;
-            if self.peers.moved(&report) {
-                outbox.effect(&CoreEffect::Peers { report });
-            }
+        if self.peers.on()
+            && let Some((head, report)) = peers.report(store, self.peers.sent())?
+        {
+            self.peers.send(head);
+            outbox.effect(&CoreEffect::Peers { report });
         }
         if self.keys.on() {
             let report = outbox.sealer.report(store);
-            if self.keys.moved(&report) {
+            if self.keys.sent().is_none_or(|sent| *sent != report) {
+                self.keys.send(report.clone());
                 outbox.effect(&CoreEffect::Keys { report });
             }
         }

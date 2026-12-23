@@ -23,7 +23,7 @@ fn minted(table: &str, at: u8) -> String {
 }
 
 /// The deployment's answer to each row find or ring `device` asks: no root.
-fn unrooted(device: &Sealing) -> Vec<remote::KeyringAnswer> {
+fn unrooted(device: &mut Sealing) -> Vec<remote::KeyringAnswer> {
     device
         .reads()
         .into_keys()
@@ -60,7 +60,8 @@ fn uncarried(dir: &Path) -> Result<(u64, u64), String> {
     device.found(&[alice.root().map_err(fail)?]);
     device.owe((TABLE, &row), "alice", (MEMBERS, &member), false);
     device.advance(&store)?;
-    device.answer(unrooted(&device));
+    let answers = unrooted(&mut device);
+    device.answer(answers);
     device.advance(&store)?;
     let appends = device.appends();
     let sent = u64::try_from(
@@ -72,7 +73,8 @@ fn uncarried(dir: &Path) -> Result<(u64, u64), String> {
     .unwrap_or(u64::MAX);
     let mut sealed = device.seal_online((TABLE, &row), FIELD, &Value::Null.encode());
     if sealed.as_ref().is_err_and(|error| error == "loading") {
-        device.answer(unrooted(&device));
+        let answers = unrooted(&mut device);
+        device.answer(answers);
         device.advance(&store)?;
         sealed = device.seal_online((TABLE, &row), FIELD, &Value::Null.encode());
     }
@@ -94,7 +96,8 @@ fn minted_refused(dir: &Path) -> Result<u64, String> {
     device.owe((TABLE, &row), "alice", (MEMBERS, &member), false);
     let mut sealed = device.seal_stored(&store, (TABLE, &row), FIELD, &Value::Null.encode());
     if sealed.as_ref().is_err_and(|error| error == "loading") {
-        device.answer(unrooted(&device));
+        let answers = unrooted(&mut device);
+        device.answer(answers);
         sealed = device.seal_stored(&store, (TABLE, &row), FIELD, &Value::Null.encode());
     }
     Ok(u64::from(sealed.is_err_and(|error| error != "loading")))
@@ -124,7 +127,8 @@ fn visited(dir: &Path, n: u64) -> Result<(u64, u64), String> {
         .err()
         .filter(|error| error == "loading")
         .ok_or("a first seal that did not wait on its find")?;
-    device.answer(unrooted(&device));
+    let answers = unrooted(&mut device);
+    device.answer(answers);
     let before = (device.carrying(), device.resolving());
     drop(device.seal_stored(&store, (TABLE, row), FIELD, &Value::Null.encode()));
     Ok((device.carrying() - before.0, device.resolving() - before.1))

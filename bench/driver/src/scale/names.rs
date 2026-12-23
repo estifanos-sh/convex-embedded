@@ -1,11 +1,11 @@
 //! A driver beside the name table a core lends it each turn (docs/spec/sync/remote.yaml, Turn;
 //! docs/spec/sync/pages.yaml, Fingerprint): the bench drives the driver without a core.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::HashMap;
 use std::ops::{Deref, DerefMut};
 use std::sync::Arc;
 
-use remote::{Card, Carry, Input, KeyringAppend, KeyringRead, Operations, RemoteDriver, Turn};
+use remote::{Card, Carry, Input, KeyringAppend, KeyringReads, Operations, RemoteDriver, Turn};
 use storage::{Name, Namer};
 
 /// The rows the driver's held prints name, each with the count of prints naming it.
@@ -142,7 +142,7 @@ impl Driven {
     pub fn keyrings(
         &mut self,
         now: value::Time,
-        reads: BTreeMap<String, KeyringRead>,
+        reads: KeyringReads,
         appends: Vec<KeyringAppend>,
         reloaded: bool,
     ) {

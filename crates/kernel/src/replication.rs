@@ -571,6 +571,8 @@ impl Core {
             Ok(mut client) => {
                 client.answers();
                 self.client = ClientState::Active(client);
+                self.outbox.sealer.unhanded();
+                self.peers.rooms.unhanded();
                 self.replication.attach = match self.replication.attach {
                     Attach::Reopened | Attach::Reasked(_) => Attach::Reasked(Hold::default()),
                     Attach::Detached | Attach::Asked(_) | Attach::Attached { .. } => {
