@@ -27,7 +27,10 @@ Spelled:
     `undefined` fields are kept as the fields it removes; the shim spells the result with the
     `JSON.stringify` it read as it loaded, at the call itself, as Convex's syscall does, before the
     call waits behind an earlier one of its run or draws a nested call's seed (mutations/nested.yaml,
-    Serial). A patch visits entries in Convex's sorted order, preserving the first failure and every
+    Serial). The arguments a replicated run's nested call sends past a function's bytes are never
+    spelled: the shim counts them first and hands the engine their size alone, by which the call is
+    refused in its turn, so no copy of them is held against the engine's heap. A patch visits
+    entries in Convex's sorted order, preserving the first failure and every
     application read before it. An application that replaces a built-in such as
     `Array.prototype.map` and then reads sees the answer built from the encoding where Convex's
     `jsonToConvex` would call its replacement.

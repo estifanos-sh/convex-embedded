@@ -8,9 +8,10 @@ import {
   type Value,
 } from "convex/values";
 import { Value as Values } from "../../client/value";
-import { unbase64Buffer } from "../../lib/base64";
 import { commitTsPlaceholder } from "../../lib/commit";
 import { hostedError, inadmissible } from "../../lib/error";
+import { unbase64Buffer, unbase64Length } from "../../lib/base64";
+import type { NativeText } from "../engine";
 import { LIMITS } from "../../lib/limits";
 import { record } from "../../lib/record";
 import type { Serial } from "../../../../../docs/spec/mutations/nested.yaml";
@@ -347,6 +348,38 @@ export function called(args: unknown): JSONValue {
 /** {@link Serial} */
 export function argued(args: unknown): Record<string, unknown> {
   return copied(argsOf(args), "dropped", "plain");
+}
+
+/** {@link Spelled} */
+export function sized(json: JSONValue, text: Pick<NativeText, "size">): number {
+  const open: JSONValue[] = [json];
+  let bytes = 0;
+  for (let at = 0; at < open.length; at += 1) {
+    const value = open[at];
+    if (typeof value === "string") bytes += 2 + text.size(value);
+    else if (typeof value === "number") bytes += 9;
+    else if (value === null || typeof value !== "object") bytes += 1;
+    else if (LISTED(value)) {
+      bytes += 2;
+      for (let item = 0; item < value.length; item += 1) open[open.length] = value[item] ?? null;
+    } else {
+      const keys = KEYS(value);
+      const first = keys[0];
+      const held = first === undefined ? undefined : value[first];
+      if (first !== undefined && first[0] === "$") {
+        bytes += first === "$bytes" && typeof held === "string" ? 2 + unbase64Length(held) : 9;
+        continue;
+      }
+      bytes += 2;
+      for (let key = 0; key < keys.length; key += 1) {
+        const name = keys[key];
+        if (name === undefined) continue;
+        bytes += name.length + 1;
+        open[open.length] = value[name] ?? null;
+      }
+    }
+  }
+  return bytes;
 }
 
 /** {@link Document} */

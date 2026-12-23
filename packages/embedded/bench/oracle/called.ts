@@ -43,7 +43,8 @@ export class Called implements NativePort, NativeRandom {
     const registered = Registered.decode({ kind, handler });
     if (registered === undefined) return undefined;
     const functions = new Functions({}, () => ({}), {});
-    const context = new Context(new Ported(this), this, functions, commitTsPlaceholder);
+    const natives = { random: this, text: { size: (text: string) => Buffer.byteLength(text) } };
+    const context = new Context(new Ported(this), natives, functions, commitTsPlaceholder);
     return await Promise.resolve(registered.handler(context.for(registered), {}));
   }
 

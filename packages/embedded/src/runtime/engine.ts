@@ -104,6 +104,8 @@ export interface NativeText {
   /** {@link Encoded} */
   encode(text: string): Uint8Array;
   into(text: string, space: number): EncodedInto;
+  /** {@link Spelled} */
+  size(text: string): number;
   /** {@link Encoded} */
   label(label: string): string | null;
   /** {@link Encoded} */

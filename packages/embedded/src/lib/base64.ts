@@ -31,12 +31,18 @@ export function unbase64(value: string): Uint8Array<ArrayBuffer> {
   return new BYTES(unbase64Buffer(value));
 }
 
+export function unbase64Length(value: string): number {
+  const length = value.length;
+  const padding = value[length - 1] !== "=" ? 0 : value[length - 2] === "=" ? 2 : 1;
+  return (length / 4) * 3 - padding;
+}
+
 /** {@link Installed} */
 export function unbase64Buffer(value: string): ArrayBuffer {
   const length = value.length;
   if (length % 4 !== 0) throw new EmbeddedInvalidArgumentError("Invalid base64");
-  const padding = value[length - 1] !== "=" ? 0 : value[length - 2] === "=" ? 2 : 1;
-  const size = (length / 4) * 3 - padding;
+  const size = unbase64Length(value);
+  const padding = (length / 4) * 3 - size;
   const buffer = new BUFFER(size);
   const bytes = new BYTES(buffer);
   let offset = 0;

@@ -1,7 +1,8 @@
 import type { JSONValue } from "convex/values";
 
+import { LIMITS } from "../../lib/limits";
 import { errors } from "../chunks";
-import type { NativeRandom } from "../engine";
+import type { NativeRandom, NativeText } from "../engine";
 import type { Kind, Registered, Registry } from "../registry";
 import { Database, Writer } from "./database";
 import { required, VectorFilterBuilder } from "./expression";
@@ -11,7 +12,7 @@ import { address, Scheduler } from "./scheduler";
 import { ActionStorage, Storage, StorageWriter } from "./storage";
 import { Turn } from "./turn";
 import type { Ported } from "../ported";
-import { called, captured, limited, present, staled } from "./values";
+import { called, captured, limited, present, sized, staled } from "./values";
 import type { Random, Serial } from "../../../../../docs/spec/mutations/nested.yaml";
 import type { Principal } from "../../../../../docs/spec/sync/auth/partitions.yaml";
 import type { Nested, Spelled, Surfaced } from "../../../../../docs/spec/runtime/shim.yaml";
@@ -26,6 +27,9 @@ interface NestedOptions {
   transactionLimits?: object;
   useStaleSnapshot?: boolean;
 }
+
+/** {@link Spelled} */
+type Sent = { args: JSONValue } | { size: number };
 
 type Call = (reference: unknown, args?: unknown, options?: NestedOptions) => Promise<unknown>;
 
@@ -56,7 +60,7 @@ export class Context {
 
   constructor(
     private readonly port: Ported,
-    private readonly random: NativeRandom,
+    private readonly natives: { random: NativeRandom; text: Pick<NativeText, "size"> },
     private readonly registry: Registry,
     private readonly commitTs: unknown,
   ) {
@@ -109,7 +113,7 @@ export class Context {
         vectorSearch: parts.vectorSearch,
       };
     }
-    const turn = new Turn(this.port, depth, handouts);
+    const turn = new Turn(this.port, depth, handouts, registered.placement === "replicated");
     const runQuery: Call = (reference, args, options) => {
       const stale = staled(kind, options);
       return this.nested(turn, "query", reference, args, options?.transactionLimits, stale);
@@ -153,27 +157,35 @@ export class Context {
     try {
       const given = called(args);
       where = address(reference);
-      call = this.spelled(kind, where, given, { useStaleSnapshot: stale, ...limited(limits) });
+      const options = { useStaleSnapshot: stale, ...limited(limits) };
+      call = this.spelled(kind, where, this.sent(turn, where, given), options);
     } catch (error) {
       return Promise.reject(error);
     }
     const seed =
-      "name" in where ? new DataView(this.random.bytes(4)).getUint32(0, true) : undefined;
+      "name" in where ? new DataView(this.natives.random.bytes(4)).getUint32(0, true) : undefined;
     const depth = turn.depth + 1;
     return turn.queue(async () => await this.begun(call, seed, depth, turn.handouts));
+  }
+
+  /** {@link Spelled} */
+  private sent(turn: Turn, where: Record<string, JSONValue>, args: JSONValue): Sent {
+    if (!turn.limited || !("name" in where)) return { args };
+    const size = 2 + sized(args, this.natives.text);
+    return size > LIMITS.functionArgumentBytes ? { size } : { args };
   }
 
   /** {@link Serial} {@link Spelled} */
   private spelled(
     kind: Kind,
     where: Record<string, JSONValue>,
-    args: JSONValue,
+    sent: Sent,
     options: NestedOptions,
   ): string {
     return this.port.spelled({
       kind,
       ...where,
-      args,
+      ...sent,
       useStaleSnapshot: options.useStaleSnapshot === true,
       ...(options.transactionLimits === undefined
         ? {}
@@ -189,11 +201,11 @@ export class Context {
     handouts: Handouts | undefined,
   ): Promise<unknown> {
     if (seed === undefined) return this.call(call, depth, handouts);
-    const caller = this.random.enter(seed);
+    const caller = this.natives.random.enter(seed);
     try {
       return this.call(call, depth, handouts);
     } finally {
-      this.random.leave(caller);
+      this.natives.random.leave(caller);
     }
   }
 
@@ -232,7 +244,7 @@ export class Context {
     handouts: Handouts | undefined,
   ): Promise<void> {
     const held = await this.call(
-      this.spelled("query", { reference: `${EMBEDDED}/get` }, captured(restore), {}),
+      this.spelled("query", { reference: `${EMBEDDED}/get` }, { args: captured(restore) }, {}),
       depth,
       handouts,
     );
@@ -246,7 +258,12 @@ export class Context {
     });
     if (retain !== null)
       await this.call(
-        this.spelled("mutation", { reference: `${EMBEDDED}/retain` }, captured(retain), {}),
+        this.spelled(
+          "mutation",
+          { reference: `${EMBEDDED}/retain` },
+          { args: captured(retain) },
+          {},
+        ),
         depth,
         handouts,
       );

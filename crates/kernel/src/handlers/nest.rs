@@ -8,7 +8,7 @@ use value::{Object, Value};
 use super::meter::{COUNT, METRICS, Mark, Meter, Metric, carried, filed};
 use super::registry::{Placement, canonical, component, scope_of};
 use super::revision::RESTORE;
-use super::session::{Fault, Session, authored, fault, invalid, text, unsupported};
+use super::session::{Fault, Session, authored, count, fault, invalid, text, unsupported};
 use super::state::{EffectsMark, Frame, Staged};
 
 /// docs/spec/runtime/dispatch.yaml, Nested
@@ -134,7 +134,8 @@ impl Session<'_, '_> {
         if name == LIST {
             self.lineage(&mut args)?;
         }
-        let arguments = 2 + args.size();
+        // docs/spec/runtime/shim.yaml, Spelled
+        let arguments = count(argument.get("size")).unwrap_or_else(|| 2 + args.size());
         self.state.meter.sent(&name, arguments).map_err(authored)?;
         let declared = self.env.registry.declared(function).map_err(authored)?;
         self.validated(declared.args.as_ref(), &args, value::Mismatch::argument)?;

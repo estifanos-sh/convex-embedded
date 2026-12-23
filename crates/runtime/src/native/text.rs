@@ -13,6 +13,7 @@ const TOO_LARGE: &str = "Value too large to decode";
 pub(crate) const ENTRIES: &[Entry] = &[
     entry(c"encode", 1, encode),
     entry(c"into", 2, into),
+    entry(c"size", 1, size),
     entry(c"label", 1, label),
     entry(c"decode", 4, decode),
     entry(c"decoder", 3, decoder),
@@ -70,6 +71,17 @@ fn into(call: &mut Call<'_>) -> Result<JSValue, Fault> {
     call.set(out, c"read", JSValue::number(read));
     call.set(out, c"written", JSValue::number(written));
     Ok(out)
+}
+
+/// docs/spec/runtime/shim.yaml, Spelled
+fn size(call: &mut Call<'_>) -> Result<JSValue, Fault> {
+    let text = call.text(0)?;
+    #[expect(
+        clippy::cast_precision_loss,
+        reason = "a count of a string's bytes, far below 2^53"
+    )]
+    let bytes = text.str().len() as f64;
+    Ok(JSValue::number(bytes))
 }
 
 /// docs/spec/runtime/engine.yaml, Texts

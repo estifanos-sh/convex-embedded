@@ -16,6 +16,7 @@ export class Turn implements Port {
     private readonly port: Ported,
     readonly depth: number,
     readonly handouts: Handouts | undefined,
+    readonly limited: boolean,
   ) {}
 
   /** {@link Unreturned} */

@@ -32,12 +32,7 @@ export class Script {
       hosted,
     );
     const commitTs = commitTsPlaceholder;
-    const context = new Context(
-      this.globals.port,
-      this.globals.engine.natives.random,
-      registry,
-      commitTs,
-    );
+    const context = new Context(this.globals.port, this.globals.engine.natives, registry, commitTs);
     globalThis.__script = {
       run: async (name, args) => {
         const registered = registry.resolve(name);
