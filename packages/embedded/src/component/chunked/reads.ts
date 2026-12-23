@@ -257,17 +257,19 @@ export class ConvexReads implements Reads {
   }
 
   /** {@link Hold} */
-  async status(field: string, writer: string): Promise<Doc<"chunkRows"> | null> {
-    const held = await this.#held(field, writer);
-    if (held !== undefined) return held[0] ?? null;
-    return await (await this.#owner(field, writer)).first();
+  status(field: string, writer: string): Promise<Doc<"chunkRows"> | null> {
+    return this.#end(field, writer, "asc");
   }
 
   /** {@link Hold} */
-  async newest(field: string, writer: string): Promise<Doc<"chunkRows"> | null> {
+  newest(field: string, writer: string): Promise<Doc<"chunkRows"> | null> {
+    return this.#end(field, writer, "desc");
+  }
+
+  async #end(field: string, writer: string, order: "asc" | "desc") {
     const held = await this.#held(field, writer);
-    if (held !== undefined) return held[held.length - 1] ?? null;
-    return await (await this.#owner(field, writer)).order("desc").first();
+    if (held !== undefined) return (order === "asc" ? held[0] : held.at(-1)) ?? null;
+    return await (await this.#owner(field, writer)).order(order).first();
   }
 
   /** {@link Hold} */
