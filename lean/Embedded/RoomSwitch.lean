@@ -17,7 +17,7 @@ revision 7 states them.
   foreign record the answer has not decided places again, so two ends holding one answer and one
   set of records render alike whatever their online histories (causal's `switch_splits`, repair's
   `dropped_splits`); a record the answer decided, committed or refused, never returns.
-* **The reconnect's answers** (`reconnect_owes`, `owing_commit`, `reconnect_ends_waits`): once every
+* **The reconnect's answers** (`reconnect_owes`, `owed_commit`, `reconnect_ends_waits`): once every
   page has answered since the reconnect, each returning the row or not, no row a page held then
   shows a foreign cell and no wait on one is left.
 * **One snapshot** (`same_snapshot_once`, `thru_ahead_hides`, `thru_behind_doubles`): a cell's
@@ -141,7 +141,7 @@ def End.shown (e : End) : List FCell := e.held.filter (vis e.dec e.settled e.liv
 /-- A foreign cell is on the row. -/
 def End.stood (e : End) (row : Nat) : Bool := e.held.any (·.row == row)
 
-def holding (ps : List Page) (row : Nat) : Bool := ps.any (·.rows.contains row)
+def holds (ps : List Page) (row : Nat) : Bool := ps.any (·.rows.contains row)
 
 /-- A page holding the row has answered on this connection. -/
 def End.answers (e : End) (row : Nat) : Bool :=
@@ -159,7 +159,7 @@ def End.stagedOf (e : End) (p : Nat) : Option Answer :=
 /-- The rows page `p` held that its answer does not return and no other page holds. -/
 def End.left (e : End) (p : Nat) (a : Answer) : List Nat :=
   ((e.pages.filter (·.id == p)).flatMap (·.rows)).filter fun row =>
-    !a.rows.contains row && !holding (e.others p) row
+    !a.rows.contains row && !holds (e.others p) row
 
 /-- A cell placed: the first on its row decides the row's switch by the pages holding it, read in
 the same step. -/
@@ -693,30 +693,30 @@ theorem decided_stays_gone (r : Nat) : ∀ (es : List Ev) (e : End), e.dec r = t
 /-! ## The reconnect's answers -/
 
 /-- Each shown foreign cell's row is held by a page still to answer or owed its landing. -/
-def End.Owing (e : End) : Prop := ∀ c ∈ e.shown,
+def End.Owed (e : End) : Prop := ∀ c ∈ e.shown,
   (∃ p ∈ e.pages, p.answered = false ∧ c.row ∈ p.rows) ∨ c.row ∈ e.due
 
 /-- **Reconnect owes.** Every page answers again after a reconnect, so where a page holds each row a
 foreign cell shows on, each is owed. -/
-theorem reconnect_owes (e : End) (h : ∀ c ∈ e.shown, holding e.pages c.row = true) :
-    (e.step .reconnect).Owing := by
+theorem reconnect_owes (e : End) (h : ∀ c ∈ e.shown, holds e.pages c.row = true) :
+    (e.step .reconnect).Owed := by
   intro c hc
   obtain ⟨p, hp, hr⟩ := List.any_eq_true.1 (h c hc)
   exact Or.inl ⟨{ p with answered := false, staged := none }, List.mem_map.2 ⟨p, hp, rfl⟩, rfl,
     by simpa using hr⟩
 
-/-- **Owing take.** Taking an answer moves nothing. -/
-theorem owing_take (e : End) (h : e.Owing) (p : Nat) (a : Answer) : (e.step (.take p a)).Owing := by
+/-- **Owed take.** Taking an answer moves nothing. -/
+theorem owed_take (e : End) (h : e.Owed) (p : Nat) (a : Answer) : (e.step (.take p a)).Owed := by
   intro c hc
   rcases h c hc with ⟨x, hx, hu, hr⟩ | hd
   · refine Or.inl ⟨if x.id == p then { x with staged := some a } else x,
       List.mem_map.2 ⟨x, hx, rfl⟩, ?_, ?_⟩ <;> split <;> assumption
   · exact Or.inr hd
 
-/-- **Owing commit.** An answer, whatever it returns, leaves each row still shown a foreign cell held
+/-- **Owed commit.** An answer, whatever it returns, leaves each row still shown a foreign cell held
 by a page to answer or owed its landing: a row it returned or withdrew is owed. -/
-theorem owing_commit (e : End) (hm : e.Marked) (h : e.Owing) (p : Nat) :
-    (e.step (.commit p)).Owing := by
+theorem owed_commit (e : End) (hm : e.Marked) (h : e.Owed) (p : Nat) :
+    (e.step (.commit p)).Owed := by
   cases hstg : e.stagedOf p with
   | none => simp only [End.step, hstg]; exact h
   | some a =>
@@ -734,7 +734,7 @@ theorem owing_commit (e : End) (hm : e.Marked) (h : e.Owing) (p : Nat) :
       exact ⟨⟨hv.1.1.1, hv.1.2⟩, hv.2⟩
     rcases h c hs with ⟨x, hx, hu, hxr⟩ | hd
     · by_cases hid : x.id = p
-      · by_cases ho : holding (e.others p) c.row = true
+      · by_cases ho : holds (e.others p) c.row = true
         · obtain ⟨y, hy, hyr⟩ := List.any_eq_true.1 ho
           cases hya : y.answered with
           | false => exact Or.inl ⟨y, List.mem_cons_of_mem _ hy, hya, by simpa using hyr⟩
@@ -751,8 +751,8 @@ theorem owing_commit (e : End) (hm : e.Marked) (h : e.Owing) (p : Nat) :
       · exact Or.inl ⟨x, List.mem_cons_of_mem _ (List.mem_filter.2 ⟨hx, by simp [hid]⟩), hu, hxr⟩
     · right; simp [hd]
 
-/-- **Owing mark.** The landing leaves only rows a page has still to answer. -/
-theorem owing_mark (e : End) (h : e.Owing) : (e.step .mark).Owing := by
+/-- **Owed mark.** The landing leaves only rows a page has still to answer. -/
+theorem owed_mark (e : End) (h : e.Owed) : (e.step .mark).Owed := by
   intro c hc
   obtain ⟨hh, hv⟩ := List.mem_filter.1 hc
   have hh : c ∈ e.held := hh
@@ -774,12 +774,12 @@ theorem owing_mark (e : End) (h : e.Owing) : (e.step .mark).Owing := by
 
 /-- **Reconnect ends waits.** Once every page has answered and the landings ran, no foreign cell
 shows and no own record waits on one, whatever the answers returned. -/
-theorem reconnect_ends_waits (e : End) (h : e.Owing) (ha : ∀ p ∈ e.pages, p.answered = true) :
+theorem reconnect_ends_waits (e : End) (h : e.Owed) (ha : ∀ p ∈ e.pages, p.answered = true) :
     (e.step .mark).shown = [] ∧ (e.step .mark).waits = [] := by
   have hs : (e.step .mark).shown = [] := by
     rw [List.eq_nil_iff_forall_not_mem]
     intro c hc
-    rcases owing_mark e h c hc with ⟨p, hp, hu, _⟩ | hd
+    rcases owed_mark e h c hc with ⟨p, hp, hu, _⟩ | hd
     · rw [ha p hp] at hu
       cases hu
     · exact absurd hd (by simp [End.step, End.swept])

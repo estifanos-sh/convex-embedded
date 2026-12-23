@@ -598,7 +598,9 @@ Released:
     again, at or past the reconnect, the application's queries it holds, so the read shows what
     those queries return online, the deployment's answer ruling (Projected): a row such a query returns lands and switches, and a row none of them returns any longer
     is withheld (fields/disclosure.yaml, Withheld), its foreign cells leaving with that answer, so
-    each row a page holds and a shown foreign cell is on switches once each page holding it has answered, returning it or not (`lean/Embedded/RoomSwitch.lean`, `withdrawn_hides`, `reconnect_ends_waits`). A page owes that landing from the
+    each row a page holds and a shown foreign cell is on switches once each page holding it has
+    answered, returning it or not (`lean/Embedded/RoomSwitch.lean`, `withdrawn_hides`,
+    `reconnect_ends_waits`). A page owes that landing from the
     reconnect to its first answer after it, changed or not, and at no other answer, so a page whose
     answers change nothing between reconnects lands no row and costs nothing; a landed row goes to
     the rooms its own scope names (Scope) and the rooms whose render stands on it, which the store
@@ -606,7 +608,15 @@ Released:
     never to every room (principles.Cost). Reaching the deployment moves nothing, nor
     does an answer read before the reconnect, so a row never renders an answer older than what it
     showed, and moves once, from the room's value to the copy, under this end's own pending writes
-    (`reconnect_holds`, `switch_lands`, `switch_once`); a row held by a page whose answer since this end's reconnect has committed takes no foreign cell: that commit owes a landing to the rows the answer returned and those it withdrew, which marks each a foreign cell is on, changed or not, before any query is published; and the first foreign cell placed on a row reads, in the step that places it, whether a page holding the row has answered, which the driver alone keeps (`answered_hides`, `place_work_else`). A marked row stays so until this end is offline, its pages let go or not; a row none marked that no page holds has no answer to show, so a foreign cell first placed there shows until a page answers it (`orders`). A room frame is decided at each cell by the
+    (`reconnect_holds`, `switch_lands`, `switch_once`); a row held by a page whose answer since this
+    end's reconnect has committed takes no foreign cell: that commit owes a landing to the rows the
+    answer returned and those it withdrew, which marks each a foreign cell is on, changed or not,
+    before any query is published; and the first foreign cell placed on a row reads, in the step
+    that places it, whether a page holding the row has answered, which the driver alone keeps
+    (`answered_hides`, `place_work_else`). A marked row stays so until this end is offline, its
+    pages let go or not; a row none marked that no page holds has no answer to show, so a foreign
+    cell first placed there shows until a page answers it (`orders`). A room frame is decided at
+    each cell by the
     mark of the snapshot that cell landed with (Ranked) and by signed facts alone, its
     author's `rejected` verdict, a proof (Checked) or a `Remove`, its held fields' cells as its
     others, never by an end's history or by the writer markers below, so a
@@ -617,7 +627,8 @@ Released:
     where revision 3, which kept a switched frame out for good, split an end that switched from one
     that never did, `switch_heals`): a co-member's undecided write can so show again once as the
     network drops, and a member whose writes never reach the deployment, a viewer whose writes the
-    application refuses among them, shows online only on a row no page of a member's holds, or until such a page's first answer. A
+    application refuses among them, shows online only on a row no page of a member's holds, or until
+    such a page's first answer. A
     foreign cell stays in a member's overlay until the deployment's row carries the value it shows
     for its field (the fingerprint of the row with the cell is the deployment's, sync/pages.yaml,
     Applied), each field released alone, or the author's verdict frame names the record `rejected`,
@@ -964,7 +975,10 @@ Waited:
     in commit order (fields/conflicts.yaml, Framed), commits what the write read before the write: a
     record written online, which shows no such cell, waits on none. No member pushes another
     principal's record (Carried), so the wait also ends, beside that record's admission or refusal,
-    at the switch of each row its cells were on (Released), which the answers at this end's reconnect bring for every such row a page holds, returned or not, whatever the co-members do (`lean/Embedded/RoomSwitch.lean`, `reconnect_ends_waits`), at its author's conviction (Checked) or at its removal from the room
+    at the switch of each row its cells were on (Released), which the answers at this end's
+    reconnect bring for every such row a page holds, returned or not, whatever the co-members do
+    (`lean/Embedded/RoomSwitch.lean`, `reconnect_ends_waits`), at its author's conviction (Checked)
+    or at its removal from the room
     (Room): the record then goes as it stands and the author's commits after it, last as Convex's
     commit order has it. The switch is an answer this end's own reconnect is owed, never a
     co-member's word, so no member holds back another's records while that end is online, a member
