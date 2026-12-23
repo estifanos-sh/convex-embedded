@@ -211,6 +211,45 @@ export class CarriedCheck {
           `landed ${rows}, staged ${staged}, ${again.subject === ada.subject ? "the same" : "a new"} subject`,
         );
       }
+      // Ada's page signs in again while the origin's localStorage is full, and calls before the
+      // new install's token is read (docs/spec/storage/stage.yaml, Quota).
+      {
+        const run = "full";
+        const profile = mkdtempSync(join(tmpdir(), "carried-"));
+        scratch.push(profile);
+        let release = (): void => undefined;
+        let held: Promise<void> = Promise.resolve();
+        const device = await Device.open(profile, origin.url, backend.url, async () => {
+          await held;
+          return await ada.token();
+        });
+        await device.sign();
+        held = new Promise((done) => {
+          release = done;
+        });
+        await device.page.evaluate(() => {
+          for (let size = 1 << 20, n = 0; size > 0;) {
+            try {
+              localStorage.setItem(`fill-${n++}`, "x".repeat(size));
+            } catch {
+              size >>= 1;
+            }
+          }
+        });
+        await device.page.evaluate(() => globalThis.typist.sign(true));
+        const answer = device.page.evaluate((to) => globalThis.typist.add(to), run);
+        await pause(500);
+        release();
+        const answered = await answer;
+        await pause(SETTLE);
+        const rows = await landed(ada, run);
+        await device.close();
+        gate(
+          "call refused for a full stage never lands",
+          answered.includes("EMBEDDED_INADMISSIBLE") && answered.includes("stageBytes") && rows === 0,
+          `${answered}, landed ${rows}`,
+        );
+      }
       // A source that names Bob in each refreshed token, its page's own included.
       {
         const run = "refreshed";
