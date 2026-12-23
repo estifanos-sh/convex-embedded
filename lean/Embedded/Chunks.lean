@@ -22,9 +22,9 @@ documents read and three written, and this model counts the bodies and maps besi
   offsets, and its text in UTF-8 (`bytes`, `sized`). A laid chunk is one run (`seed_runs`), so
   a value of one-byte characters is counted from its length alone (`lay_count`): 400,000 of
   them under main's bound are 128 chunks of 3,125 (`large`). Every body a fold writes, and the
-  head's own chunk, is within the bound or a single character (`fold_fit`, `head_fit`). The folds a head keeps never outweigh its own
-  state, its first chunk and its route, so a head is at most twice that (`head_bound`); a fold
-  that splits keeps none.
+  head's own chunk, is within the bound or a single character (`fold_fit`, `head_fit`). The
+  folds a head keeps never outweigh its own state, its first chunk and its route, so a head is
+  at most twice that (`head_bound`); a fold that splits keeps none.
 * **Three costs**, each beside the law's four reads and three writes (`costs`): the first edit
   of a large unstarted field, where it takes no chunk over the bound, reads no body and writes
   the one chunk it touches, none where that is the head's; a split reads the chunk if a fold
