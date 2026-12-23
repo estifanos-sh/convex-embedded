@@ -1155,11 +1155,32 @@ const split = (event: Record<string, unknown>): Record<string, number> => {
  * between one fill and the next, the held list's most expensive page read is more than twice
  * plain's, or the first held read after the first fill reads less than half of plain's, which
  * Convex's journal pins to the fill (queries/pagination.yaml, Journal); and red where any pull
- * redacted an error, which reaches the app as an untyped `Server Error`.
+ * redacted an error (docs/spec/errors/redaction.yaml, Always).
  */
 /** A device's pull: `embedded:pull`, or a page's read (docs/spec/sync/pages.yaml, Transport). */
 const pulled = (name: string | undefined): boolean =>
   name === "embedded:pull" || name?.startsWith("_embedded/read/") === true;
+
+/**
+ * A read of a page the web demo's space list holds: one write reruns only the pages whose range it
+ * falls in, as plain Convex invalidates them, whatever number of pages the list holds.
+ */
+const LIST_READS = new Set(["_embedded/read/pages:list", "_embedded/read/pages:edits"]);
+
+/** The most reads of a page the list holds after any one push in `events`, a create pushing once. */
+const listRerunsMost = (events: readonly Record<string, unknown>[]): number => {
+  const pushes = events
+    .filter((event) => event.identifier === "embedded:push")
+    .map((event) => Number(event.timestamp));
+  const after = new Map<number, number>();
+  for (const event of events) {
+    if (!LIST_READS.has(text(event.identifier) ?? "") || event.cachedResult === true) continue;
+    const at = pushes.filter((push) => push <= Number(event.timestamp)).length;
+    if (at === 0) continue;
+    after.set(at, (after.get(at) ?? 0) + 1);
+  }
+  return Math.max(0, ...after.values());
+};
 
 const grownRows = (events: readonly Record<string, unknown>[]): void => {
   const sizes = new Map<string, Window[]>();
@@ -3143,6 +3164,9 @@ const webSize = async (size: number): Promise<void> => {
     SAMPLES,
   );
   if (process.env.WEB_LISTS === "1") return;
+  // The device's creates are timed against the deployment alone: plain's list, held beside it to
+  // be compared while the space grows, would rerun on each create and load the same backend.
+  await plain.cli("open", "about:blank");
   const created: number[] = [];
   await timed(`web ${size} create`, async () => {
     for (let at = 0; at < Math.min(SAMPLES, 20); at++) {
@@ -4427,6 +4451,9 @@ try {
       ...row.counted,
       runsPerOp: per(runs),
       pullsPerOp: per(pulls),
+      ...(row.axis === "web" && found.name.endsWith(" create")
+        ? { listRerunsMostPerOp: listRerunsMost(functions.within(found)) }
+        : {}),
       docsReadPerOp: per(read),
       docsWrittenPerOp: per(written),
       bytesReadPerOp: per(readBytes),
