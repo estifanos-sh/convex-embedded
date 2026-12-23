@@ -3,9 +3,11 @@
 //! Memory). A device calls `titles:exhaust`, which inserts a title and then holds `mib` strings of
 //! 1 MiB, at 8 MiB and at 200 MiB, then one that catches a 200 MiB buffer's refusal and asks for
 //! 1 GiB, then seeds a title. Then it finds by halving the largest buffer a run holds and returns,
-//! and holds that less 16 bytes, 32, and so on to 16 KiB while calling into a module no run has
-//! loaded (`nests`), so the limit meets its read, then its link, then its evaluation
-//! (docs/spec/runtime/modules.yaml, Failed). Judged: the 8 MiB run returns and its title lands; the
+//! and holds that less 16 bytes, 32, and so on to 16 KiB while calling a function no run has
+//! called and then into a module no run has loaded (`nests`), so the limit meets the function's
+//! body and its call sites as they are unpacked, more than QuickJS's arenas hold whatever the pack,
+//! then the module's read, its link and its evaluation (docs/spec/runtime/modules.yaml, Failed).
+//! Judged: the 8 MiB run returns and its title lands; the
 //! 200 MiB run answers `EMBEDDED_INADMISSIBLE` `limitExceeded` with Convex's text and its title
 //! never lands, and so for the caught one; every linking run returns or answers the same, and the
 //! graph is called after them; the seed after them returns, the device's process alive throughout.

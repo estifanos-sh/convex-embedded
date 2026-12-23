@@ -263,11 +263,38 @@ export const caught = replicated.mutation({
   },
 });
 
+/** A function that answers itself, so each link of a chain of its calls is a call site. */
+type Again = () => Again;
+const again: Again = () => again;
+
+/** The length of `held` through 512 call sites no other run makes, so the first run to make them
+ * reads this body and unpacks its sites, 10 KiB, more than two of QuickJS's 4 KiB arenas, beside
+ * the buffer it holds: a refusal there whatever the pack. */
+function sited(held: Uint8Array): number {
+  again()()()()()()()()()()()()()()()()()()()()()()()()()()()()()()()();
+  again()()()()()()()()()()()()()()()()()()()()()()()()()()()()()()()();
+  again()()()()()()()()()()()()()()()()()()()()()()()()()()()()()()()();
+  again()()()()()()()()()()()()()()()()()()()()()()()()()()()()()()()();
+  again()()()()()()()()()()()()()()()()()()()()()()()()()()()()()()()();
+  again()()()()()()()()()()()()()()()()()()()()()()()()()()()()()()()();
+  again()()()()()()()()()()()()()()()()()()()()()()()()()()()()()()()();
+  again()()()()()()()()()()()()()()()()()()()()()()()()()()()()()()()();
+  again()()()()()()()()()()()()()()()()()()()()()()()()()()()()()()()();
+  again()()()()()()()()()()()()()()()()()()()()()()()()()()()()()()()();
+  again()()()()()()()()()()()()()()()()()()()()()()()()()()()()()()()();
+  again()()()()()()()()()()()()()()()()()()()()()()()()()()()()()()()();
+  again()()()()()()()()()()()()()()()()()()()()()()()()()()()()()()()();
+  again()()()()()()()()()()()()()()()()()()()()()()()()()()()()()()()();
+  again()()()()()()()()()()()()()()()()()()()()()()()()()()()()()()()();
+  again()()()()()()()()()()()()()()()()()()()()()()()()()()()()()()()();
+  return held.length;
+}
+
 /** Title `n` of `run` inserted, then `mib` strings of 1 MiB held at once, or with `caught` one
  * buffer of `mib` MiB whose refusal it catches before asking for a buffer of 1 GiB, or with `bytes`
- * one buffer of that many bytes, then with `linked` a nested call into a module (`nests`) no
- * run has loaded: past Convex's function memory limit the run ends and its insert
- * never lands. */
+ * one buffer of that many bytes, then with `linked` a body no run has read ({@link sited}) and a
+ * nested call into a module (`nests`) no run has loaded: past Convex's function memory limit the
+ * run ends and its insert never lands. */
 export const exhaust = replicated.mutation({
   args: {
     run: v.string(),
@@ -281,14 +308,15 @@ export const exhaust = replicated.mutation({
     await ctx.db.insert("titles", { run, n, title: "exhausted" });
     if (bytes !== undefined) {
       const buffer = new Uint8Array(bytes);
-      if (linked === true)
-        await ctx.runMutation(makeFunctionReference<"mutation">("nests:seed"), {
-          run,
-          from: 0,
-          count: 0,
-          body: "",
-        });
-      return buffer.length;
+      if (linked !== true) return buffer.length;
+      const length = sited(buffer);
+      await ctx.runMutation(makeFunctionReference<"mutation">("nests:seed"), {
+        run,
+        from: 0,
+        count: 0,
+        body: "",
+      });
+      return length;
     }
     if (caught === true) {
       try {
