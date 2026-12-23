@@ -1213,8 +1213,9 @@ pub fn cut(dir: &Path, held: usize) -> Result<(u64, u64, u64), StorageError> {
 /// docs/spec/storage/outbox.md, Claim; docs/spec/mutations/admission.yaml, Clock: `n` calls made
 /// with the device's clock ten seconds ahead, when `rotated` then rotated to a fresh writer, the
 /// store emptied and reopened with its clock back: the replays whose time is not the one their
-/// commit's run read.
-pub fn retimed(dir: &Path, n: usize, rotated: bool) -> Result<u64, StorageError> {
+/// commit's run read; and (docs/spec/mutations/commit/timestamps.yaml, Creation) whether a row
+/// inserted after them is created no later than a row they showed.
+pub fn retimed(dir: &Path, n: usize, rotated: bool) -> Result<(u64, u64), StorageError> {
     const AHEAD: f64 = 1_700_000_010_000.0;
     let name = format!(
         "scale-retimed-{n}-{}",
@@ -1254,6 +1255,20 @@ pub fn retimed(dir: &Path, n: usize, rotated: bool) -> Result<u64, StorageError>
             .map(|push| push.mutation_time);
         wrong += u64::from(replayed != *time);
     }
+    let created = |id: &str| -> Result<Option<f64>, StorageError> {
+        Ok(store.remote().envelope().push(id)?.and_then(|push| {
+            push.after_images.into_iter().find_map(|image| match image {
+                storage::push::Image::Value { creation_time, .. } => Some(creation_time),
+                storage::push::Image::Deleted { .. } => None,
+            })
+        }))
+    };
+    let mut shown = f64::MIN;
+    for (id, _) in &ran {
+        shown = shown.max(created(id)?.unwrap_or(f64::MIN));
+    }
+    put(&store, "later", n)?;
+    let below = u64::from(created("later")?.is_none_or(|later| later <= shown));
     store.close()?;
-    Ok(wrong)
+    Ok((wrong, below))
 }

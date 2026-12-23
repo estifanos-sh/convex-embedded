@@ -100,6 +100,8 @@
 //! - F74: `n` and `10n` calls made with the clock ahead, kept or rotated to a fresh writer, then
 //!   emptied and replayed with the clock back: each replay at the time its commit's run read
 //!   (`Claim`). In `placed`.
+//! - F75: the same calls: a row inserted after their replay is created after every row they showed
+//!   (`timestamps.yaml`, Creation). In `placed`.
 //! - `corrupt`: a store found corrupt serves again after one emptied open, and one whose outbox
 //!   is of another format opens emptied with nothing replayed (`Frozen`; `corrupt.rs`).
 //! - `packed` (F51): `n` and `10n` batches of growing size, from empty to past a block's bound,
@@ -1823,21 +1825,40 @@ fn placed(n: usize) -> Result<bool, String> {
         n as u64,
         probe_replicas(&dir, n).map_err(fail)?,
         probe_replicas(&dir, 10 * n).map_err(fail)?,
-    ) & super::none(
-        "F74",
-        "outbox calls made ahead of the clock, then emptied: replays at another time than their commit's run read",
-        "calls",
-        n as u64,
-        probe_retimed(&dir, n, false).map_err(fail)?,
-        probe_retimed(&dir, 10 * n, false).map_err(fail)?,
-    ) & super::none(
-        "F74",
-        "outbox calls made ahead of the clock, rotated to a fresh writer, then emptied: replays at another time than their commit's run read",
-        "calls",
-        n as u64,
-        probe_retimed(&dir, n, true).map_err(fail)?,
-        probe_retimed(&dir, 10 * n, true).map_err(fail)?,
-    ))
+    ) & retimed(n)?)
+}
+
+/// docs/spec/storage/outbox.md, Claim; docs/spec/mutations/commit/timestamps.yaml, Creation
+fn retimed(n: usize) -> Result<bool, String> {
+    let dir = std::env::temp_dir().join("device-harness");
+    let fail = |error: storage::StorageError| error.to_string();
+    let mut pass = true;
+    for (rotated, how) in [(false, ""), (true, ", rotated to a fresh writer")] {
+        let (small, large) = (
+            probe_retimed(&dir, n, rotated).map_err(fail)?,
+            probe_retimed(&dir, 10 * n, rotated).map_err(fail)?,
+        );
+        pass &= super::none(
+            "F74",
+            &format!(
+                "outbox calls made ahead of the clock{how}, then emptied: replays at another time than their commit's run read"
+            ),
+            "calls",
+            n as u64,
+            small.0,
+            large.0,
+        ) & super::none(
+            "F75",
+            &format!(
+                "outbox calls made ahead of the clock{how}, then emptied and replayed: a row inserted after them created no later than a row they showed"
+            ),
+            "rows",
+            n as u64,
+            small.1,
+            large.1,
+        );
+    }
+    Ok(pass)
 }
 
 fn uncarried(n: usize) -> Result<bool, String> {
