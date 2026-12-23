@@ -116,6 +116,8 @@ struct Session {
     /// The row ids a push's dispatch or a held turn resolved again after it had resolved them
     /// (docs/spec/storage/ids.md, Behind).
     repeated: u64,
+    /// The store reads of the field replica record in the drain (docs/spec/sync/reclaim.yaml, Wait).
+    replica: u64,
     /// The drain's dispatches entered and run to the queue, the runs a keys wait made again with no
     /// event that could key it, and the sends no such event preceded (docs/spec/fields/log.yaml,
     /// Unlanded).
@@ -232,6 +234,7 @@ fn session(
     let idled = peer.driven.core.store_idled();
     remote::PLACED.with_borrow_mut(|placed| placed.1 = 0);
     remote::REPEATED.with_borrow_mut(|repeated| repeated.again = 0);
+    storage::REPLICA.store(0, std::sync::atomic::Ordering::Relaxed);
     let _unwalked = storage::Walked::take();
     let keyless = remote::KEYLESS.with_borrow(|keyless| {
         [
@@ -266,6 +269,7 @@ fn session(
     let idled = peer.driven.core.store_idled() - idled;
     let replaced = remote::PLACED.with_borrow(|placed| placed.1);
     let repeated = remote::REPEATED.with_borrow(|repeated| repeated.again);
+    let replica = storage::REPLICA.load(std::sync::atomic::Ordering::Relaxed);
     let walked = storage::Walked::take();
     let keyless = remote::KEYLESS.with_borrow(|after| {
         [
@@ -329,6 +333,7 @@ fn session(
         idled,
         replaced,
         repeated,
+        replica,
         keyless,
         walked,
         sited,
@@ -447,6 +452,7 @@ fn report(kind: &str, session: &Session) {
         idled,
         replaced: _,
         repeated: _,
+        replica: _,
         keyless,
         walked,
         pushes,
@@ -607,6 +613,12 @@ fn paired(kind: &str, small: &Session, large: &Session, red: &mut Vec<String>) {
             [small.repeated, large.repeated],
             "= 0",
             small.repeated == 0 && large.repeated == 0,
+        ),
+        (
+            "field replica records the drain reads from the store",
+            [small.replica, large.replica],
+            "<= 2x",
+            large.replica <= 2 * small.replica.max(1),
         ),
     ];
     for (gate, [at, at_m], bound, pass) in counts {

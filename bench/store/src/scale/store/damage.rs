@@ -228,6 +228,24 @@ fn runs(store: &EmbeddedStore, mutation: &str, schema: &str, runtime_at: u32) ->
     })
 }
 
+/// docs/spec/sync/reclaim.yaml, Wait; docs/spec/storage/lsm.yaml, Versioned: `n` rounds of a
+/// read of the field replica's reclaimed counter, a job that reads and writes it, a read, a second
+/// job that writes it again, and a read. The reads that answer other than the last job's write.
+pub fn replicas(dir: &Path, n: usize) -> Result<u64, StorageError> {
+    let (_, store, _) = unanswered(dir, &format!("scale-replicas-{n}"), 0)?;
+    let fields = store.fields();
+    let mut stale = u64::from(fields.reclaim()?.is_some());
+    for round in 0..n as u64 {
+        let own = 2 * round + 1;
+        fields.reclaimed(own)?;
+        stale += u64::from(fields.reclaim()? != Some(own));
+        fields.reclaimed(own + 1)?;
+        stale += u64::from(fields.reclaim()? != Some(own + 1));
+    }
+    store.close()?;
+    Ok(stale)
+}
+
 /// docs/spec/storage/outbox.md, Named: `n` queued mutations, then one the
 /// deployment decides waiting at its barrier behind them, then a rotation to a fresh writer; the
 /// store emptied. The places its replay differs from the queued calls, then the waiting one.

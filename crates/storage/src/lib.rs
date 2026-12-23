@@ -162,6 +162,9 @@ impl Walked {
         })
     }
 }
+/// docs/spec/sync/reclaim.yaml, Wait
+#[cfg(feature = "counters")]
+pub static REPLICA: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 #[cfg(feature = "counters")]
 pub static COMMITS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 /// docs/spec/search/cost.yaml, Write

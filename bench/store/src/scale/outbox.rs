@@ -112,11 +112,11 @@ use super::store::{
     expired as probe_expired, expired_rot as probe_expired_rot, faulted as probe_faulted,
     filed as probe_filed, foreign as probe_foreign, overtaken as probe_overtaken,
     parked as probe_parked, reforwarded as probe_reforwarded, regated as probe_regated,
-    relocated as probe_relocated, retyping as probe_retyping, revived as probe_revived,
-    rotated as probe_rotated, rotted as probe_rotted, runtimes as probe_runtimes,
-    scheduled as probe_scheduled, stranded as probe_stranded, uncarried as probe_uncarried,
-    unheaded as probe_unheaded, unkept as probe_unkept, unpaid as probe_unpaid,
-    unwritten as probe_unwritten, wiped as probe_wiped,
+    relocated as probe_relocated, replicas as probe_replicas, retyping as probe_retyping,
+    revived as probe_revived, rotated as probe_rotated, rotted as probe_rotted,
+    runtimes as probe_runtimes, scheduled as probe_scheduled, stranded as probe_stranded,
+    uncarried as probe_uncarried, unheaded as probe_unheaded, unkept as probe_unkept,
+    unpaid as probe_unpaid, unwritten as probe_unwritten, wiped as probe_wiped,
 };
 
 /// docs/spec/sync/pages.yaml, Rejected
@@ -1812,6 +1812,13 @@ fn placed(n: usize) -> Result<bool, String> {
         n as u64,
         probe_runtimes(&dir, n).map_err(fail)?,
         probe_runtimes(&dir, 10 * n).map_err(fail)?,
+    ) & super::none(
+        "F73",
+        "outbox the field replica read after its own job's write and another job's: reads answering an earlier write",
+        "reads",
+        n as u64,
+        probe_replicas(&dir, n).map_err(fail)?,
+        probe_replicas(&dir, 10 * n).map_err(fail)?,
     ))
 }
 

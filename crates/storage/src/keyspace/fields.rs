@@ -982,6 +982,8 @@ impl Keys<'_> {
 
     pub(crate) fn field_replica_read(&self, identity: &str) -> Result<Replica, StorageError> {
         let key = self.scoped(Table::FieldReplica, identity)?;
+        #[cfg(feature = "counters")]
+        crate::REPLICA.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         Ok(self
             .decoded(key, |bytes| {
                 Replica::decode(bytes)
