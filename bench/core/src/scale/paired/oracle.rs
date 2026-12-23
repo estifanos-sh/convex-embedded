@@ -4326,8 +4326,8 @@ impl Rooms {
     }
 
     /// Whether device `at`'s store stands in the account its second tab signed in to, another
-    /// than its device's: its own views are made as its device's provider, so they load until
-    /// that account is admitted again (docs/spec/runtime/kernel.yaml, Admitted).
+    /// than its device's: a replicated mutation its device's provider makes waits for that
+    /// account (docs/spec/runtime/kernel.yaml, Gated).
     fn ousted(&self, at: usize) -> bool {
         self.tabs[at].is_some_and(|tab| tab.other)
     }
@@ -6538,7 +6538,7 @@ impl Rooms {
         let refused = self.world.socket.refused()?;
         let pages = self.world.socket.rows("pages")?;
         for at in 0..DEVICES {
-            if self.lock(at) != Lock::Open || self.ousted(at) {
+            if self.lock(at) != Lock::Open {
                 continue;
             }
             let seat = u64::from(self.world.peer(at)?.session);
@@ -8231,7 +8231,6 @@ impl Rooms {
                     || self.removed[at]
                         .as_ref()
                         .is_some_and(|expelled| expelled.space == made.space)
-                    || self.ousted(at)
                 {
                     continue;
                 }
@@ -8598,7 +8597,7 @@ impl Rooms {
                     continue;
                 };
                 let made = &self.pages[page];
-                if made.bin != Bin::Out || made.space != self.space || self.ousted(at) {
+                if made.bin != Bin::Out || made.space != self.space {
                     continue;
                 }
                 let id = made.id.clone();
