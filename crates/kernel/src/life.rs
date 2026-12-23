@@ -63,6 +63,12 @@ impl Core {
         self.store.rotted()
     }
 
+    /// docs/spec/storage/outbox.md, Live
+    #[cfg(feature = "counters")]
+    pub fn live(&self) -> Result<usize, StorageError> {
+        self.store.live()
+    }
+
     /// docs/spec/storage/outbox.md, Recovery
     #[cfg(feature = "counters")]
     pub fn unlaid(&self) -> Result<(), StorageError> {

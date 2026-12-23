@@ -6517,6 +6517,12 @@ impl Outbox {
     }
 
     /// docs/spec/storage/outbox.md, Live
+    #[cfg(feature = "counters")]
+    pub fn live(&mut self) -> Result<usize, StorageError> {
+        Ok(self.rows()?.calls.iter().flatten().count())
+    }
+
+    /// docs/spec/storage/outbox.md, Live
     pub fn holds(&mut self, id: &str) -> Result<bool, StorageError> {
         Ok(self.rows()?.at.contains_key(id))
     }

@@ -444,6 +444,14 @@ impl EmbeddedStore {
             .outbox_read(&mut crate::outbox::Outbox::rot_base)
     }
 
+    /// docs/spec/storage/outbox.md, Live
+    #[cfg(feature = "counters")]
+    pub fn live(&self) -> Result<usize, StorageError> {
+        self.lock()
+            .driver
+            .outbox_read(&mut crate::outbox::Outbox::live)
+    }
+
     /// docs/spec/storage/end.md, Corrupt
     #[cfg(feature = "counters")]
     pub fn unnumbered(&self, sends: &[u8]) -> Result<(), StorageError> {

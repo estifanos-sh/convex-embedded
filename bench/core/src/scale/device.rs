@@ -981,6 +981,11 @@ impl Driven {
     }
 
     /// What the core answered `call`, once it settled.
+    /// Every answer settled since the last take, by call.
+    pub(super) fn answered(&mut self) -> std::collections::BTreeMap<u32, CoreAnswer> {
+        std::mem::take(&mut self.answers).into_iter().collect()
+    }
+
     pub(super) fn settled(&mut self, call: u32) -> Option<CoreAnswer> {
         let at = self
             .answers

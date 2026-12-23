@@ -39,6 +39,7 @@ pub(super) mod oracle;
 pub(super) mod outboxed;
 pub(super) mod parked;
 pub(super) mod recovered;
+pub(super) mod rejoined;
 pub(super) mod reopened;
 pub(super) mod reserved;
 pub(super) mod resident;
