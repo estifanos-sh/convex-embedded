@@ -12,6 +12,7 @@ import kotlinx.serialization.encoding.Encoder
 import kotlinx.serialization.json.JsonClassDiscriminator
 import kotlinx.serialization.json.JsonDecoder
 import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 
@@ -359,7 +360,7 @@ sealed interface Unsaved {
         override val place: String,
     ) : Unsaved
 
-    /** A call that wrote no row, kept by its function path. */
+    /** A call that wrote no row, or whose text no row's refusal holds, kept by its function path. */
     @Serializable
     @SerialName("call")
     data class Call(
@@ -372,10 +373,13 @@ sealed interface Unsaved {
     ) : Unsaved
 
     /**
-     * The page it names, by its place: a refused page's row, or a row scoped to its page
-     * (demos/notes/lib/refused.ts, unsavedPage).
+     * The page it names, by its place: a refused page's row, a row scoped to its page, or a call
+     * whose row's refusal is kept beside it (demos/notes/lib/refused.ts, unsavedPage).
      */
-    fun page(): String? = if (this is Row && (table == "pages" || scope != null)) place else null
+    fun page(): String? = when (this) {
+        is Row -> place.takeIf { table == "pages" || scope != null }
+        is Call -> place.takeIf { it != path }
+    }
 
     /** The handler's own code its error carried, else the refusal's (demos/notes/lib/refused.ts, called). */
     private fun named(): String? = when (this) {
@@ -393,13 +397,15 @@ sealed interface Unsaved {
     fun line(): String = if (inHistory()) "${reason()} It’s kept in the page’s history." else reason()
 
     /**
-     * The text a refused block edit kept, to show and copy; a sealed block's reads [LOCKED]
-     * (demos/notes/lib/refused.ts, keptText).
+     * The text a refused block edit kept, to show and copy, a keystroke's call by the text it typed;
+     * a sealed block's reads [LOCKED] (demos/notes/lib/refused.ts, keptText).
      */
-    fun kept(): String? {
-        if (this !is Row || table != "blocks") return null
-        val content = (value as? JsonObject)?.get("content") ?: return null
-        return content.stringField("text") ?: LOCKED
+    fun kept(): String? = when (this) {
+        is Row -> (value as? JsonObject)?.get("content")?.takeIf { table == "blocks" }
+            ?.let { it.stringField("text") ?: LOCKED }
+        is Call -> ((data as? JsonObject)?.get("args") as? JsonObject)
+            ?.takeIf { path == "blocks:type" && it["text"].let { text -> text != null && text != JsonNull } }
+            ?.let { it.stringField("text") ?: LOCKED }
     }
 
     /** The code it shows under Details, where `Sentences.refused` has no sentence for it. */

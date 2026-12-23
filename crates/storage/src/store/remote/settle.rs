@@ -611,6 +611,21 @@ impl Txn<'_> {
         }
         self.held_stood(targets)?;
         committed.extend(self.rev_list_retained(settling, refused, &reroots, settlement.now_ms)?);
+        // docs/spec/storage/outbox.md, Rejected; docs/spec/mutations/revisions.yaml, Called, Refused
+        if let (Some(refused), Some(quotes)) =
+            (refused, self.queued_replayed(settlement.mutation_id)?)
+        {
+            let failure = refused.failure(quotes);
+            let place = match reroots.first() {
+                Some(row) => self.rev_place(&row.archived_rev_id)?,
+                None => None,
+            };
+            committed.extend(self.replay_refused(
+                settlement.mutation_id,
+                (refused.code(), &failure),
+                place,
+            )?);
+        }
         for target in targets {
             self.fields_row_settled(target.table, &target.local_document_id)?;
         }
@@ -658,6 +673,7 @@ impl Txn<'_> {
         self.origin_delete_held(OriginKind::PushAuthor, op_id.as_bytes())?;
         self.origin_delete_held(OriginKind::PushReads, op_id.as_bytes())?;
         self.origin_delete_held(OriginKind::PushShown, op_id.as_bytes())?;
+        self.origin_delete_held(OriginKind::PushReplayed, op_id.as_bytes())?;
         self.push_frames_settle(op_id)?;
         self.origin_delete_held(OriginKind::PushWritten, op_id.as_bytes())?;
         self.origin_delete_held(OriginKind::PushSealed, op_id.as_bytes())?;

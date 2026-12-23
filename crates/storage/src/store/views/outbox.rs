@@ -38,6 +38,19 @@ impl Witness {
     }
 }
 
+/// docs/spec/fields/sealed.yaml, Quoted
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Quotes {
+    Whole,
+    Coded,
+}
+
+impl Quotes {
+    pub(crate) const fn coded(self) -> bool {
+        matches!(self, Self::Coded)
+    }
+}
+
 /// docs/spec/storage/outbox.md, Parked, Crossed
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Waited {
@@ -62,6 +75,8 @@ pub struct Replayed {
     pub id_paths: Vec<String>,
     pub schema_hash: String,
     pub module_graph_hash: String,
+    /// docs/spec/fields/sealed.yaml, Quoted
+    pub quotes: crate::Quotes,
 }
 
 /// docs/spec/storage/outbox.md, Restored
@@ -288,7 +303,9 @@ impl Outbox<'_> {
         self.store.read(|txn| {
             txn.atomic(|| {
                 let kept = match refused {
-                    Some(refused) => txn.forward_refused(mutation_id, refused, signed_out)?,
+                    Some(refused) => txn
+                        .forward_refused(mutation_id, refused, signed_out)?
+                        .map_or_else(Vec::new, |kept| kept.rows),
                     None => Vec::new(),
                 };
                 txn.forward_settle(mutation_id)?;
@@ -439,15 +456,7 @@ impl Outbox<'_> {
                 else {
                     return Ok(());
                 };
-                // docs/spec/storage/outbox.md, Claim, Reconcile
-                let claim = match &call.outcome {
-                    Outcome::Run(claim) | Outcome::Answered(_, claim) => *claim,
-                    Outcome::Forwarded(_) | Outcome::Parked(_) | Outcome::Gated { .. } => {
-                        return Err(StorageError::Invariant(
-                            "a replayed call carries its claim".to_owned(),
-                        ));
-                    }
-                };
+                let claim = replayed_claim(&call.outcome)?;
                 txn.replica_claims(&claim)?;
                 let under = Under::Claimed(claim);
                 let sealed = txn.replayed_sealed(call.sealed_images()?)?;
@@ -526,9 +535,24 @@ impl Outbox<'_> {
                     mutation_result_commit_ts: false,
                 };
                 let committed = txn.commit_batch(&mut batch, options)?;
+                // docs/spec/storage/outbox.md, Rejected
+                txn.origin_record_put(
+                    replayed.id.as_bytes(),
+                    &crate::types::Origin::PushReplayed(replayed.quotes),
+                )?;
                 txn.replica_replayed(&claim, committed.commit_seq)
             })
         })
+    }
+}
+
+/// docs/spec/storage/outbox.md, Claim, Reconcile
+fn replayed_claim(outcome: &Outcome) -> Result<crate::Claim, StorageError> {
+    match outcome {
+        Outcome::Run(claim) | Outcome::Answered(_, claim) => Ok(*claim),
+        Outcome::Forwarded(_) | Outcome::Parked(_) | Outcome::Gated { .. } => Err(
+            StorageError::Invariant("a replayed call carries its claim".to_owned()),
+        ),
     }
 }
 
@@ -580,7 +604,7 @@ impl Txn<'_> {
         Ok(sealed)
     }
 
-    fn replayed_images(&self, images: Vec<Image>) -> Result<Vec<Image>, StorageError> {
+    pub(crate) fn replayed_images(&self, images: Vec<Image>) -> Result<Vec<Image>, StorageError> {
         let mut out = Vec::with_capacity(images.len());
         for mut image in images {
             let (Image::Value { table, row_id, .. } | Image::Deleted { table, row_id }) =

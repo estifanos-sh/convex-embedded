@@ -855,6 +855,7 @@ fn kept_again(
             id_paths: Vec::new(),
             schema_hash: "1".repeat(64),
             module_graph_hash: "0".repeat(64),
+            quotes: storage::Quotes::Whole,
         })?;
     }
     store.outbox().carried()?;

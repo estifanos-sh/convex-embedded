@@ -264,11 +264,13 @@ struct Unsaved: Decodable, Equatable, Identifiable {
     place = try held.decode(String.self, forKey: .place)
   }
 
-  /// The page it names, by its place: a refused page's row, or a row scoped to its page
-  /// (demos/notes/lib/refused.ts, unsavedPage).
+  /// The page it names, by its place: a refused page's row, a row scoped to its page, or a call
+  /// whose row's refusal is kept beside it (demos/notes/lib/refused.ts, unsavedPage).
   var page: String? {
-    guard case .row(let table, let scope) = subject, table == "pages" || scope != nil else { return nil }
-    return place
+    switch subject {
+    case .row(let table, let scope): table == "pages" || scope != nil ? place : nil
+    case .call(let path): place == path ? nil : place
+    }
   }
 
   var id: String { revId }
@@ -303,11 +305,18 @@ struct Unsaved: Decodable, Equatable, Identifiable {
   /// Its page banner's line (demos/notes/lib/refused.ts, noticeLine).
   var line: String { inHistory ? "\(why) It’s kept in the page’s history." : why }
 
-  /// The text a refused block edit kept, to show and copy; a sealed block's reads locked
-  /// (demos/notes/lib/refused.ts, keptText).
+  /// The text a refused block edit kept, to show and copy, a keystroke's call by the text it typed;
+  /// a sealed block's reads locked (demos/notes/lib/refused.ts, keptText).
   var kept: String? {
-    guard case .row("blocks", _) = subject, let content = value?["content"] else { return nil }
-    return content["text"]?.string ?? lockedText
+    switch subject {
+    case .row("blocks", _):
+      guard let content = value?["content"] else { return nil }
+      return content["text"]?.string ?? lockedText
+    case .call("blocks:type"):
+      guard let typed = data?["args"]?["text"], typed != .null else { return nil }
+      return typed.string ?? lockedText
+    case .row, .call: return nil
+    }
   }
 
   /// The code it shows under Details, where `Sentences.refused` has no sentence for it.

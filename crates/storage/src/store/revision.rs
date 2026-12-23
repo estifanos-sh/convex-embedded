@@ -208,7 +208,11 @@ impl<'a> Subject<'a> {
         let Some(record) = self.record else {
             return Ok(None);
         };
-        let push = txn.queued_push_whole(self.mutation_id, record)?;
+        let mut push = txn.queued_push_whole(self.mutation_id, record)?;
+        // docs/spec/storage/outbox.md, Rejected
+        if txn.queued_replayed(self.mutation_id)?.is_some() {
+            push.after_images = txn.replayed_images(push.after_images)?;
+        }
         Ok(Some(self.whole.get_or_init(|| push)))
     }
 
@@ -227,7 +231,14 @@ impl<'a> Subject<'a> {
         if let Some(written) = self.written.get() {
             return Ok(written);
         }
-        let written = Written::new(txn.queued_written(self.mutation_id)?);
+        let mut written = txn.queued_written(self.mutation_id)?;
+        // docs/spec/storage/outbox.md, Rejected
+        if let Some(written) = &mut written
+            && txn.queued_replayed(self.mutation_id)?.is_some()
+        {
+            written.images = txn.replayed_images(std::mem::take(&mut written.images))?;
+        }
+        let written = Written::new(written);
         Ok(self.written.get_or_init(|| written))
     }
 
@@ -258,6 +269,22 @@ impl<'a> Refused<'a> {
         data: Option<&'a value::Value>,
     ) -> Self {
         Self { rejection, data }
+    }
+
+    pub(super) const fn code(self) -> &'static str {
+        self.rejection.code()
+    }
+
+    /// docs/spec/mutations/revisions.yaml, Called; docs/spec/fields/sealed.yaml, Quoted
+    pub(super) fn failure(self, quotes: crate::Quotes) -> value::Value {
+        let mut failure = value::Object::from([(
+            "message",
+            value::Value::String(self.rejection.code().to_owned()),
+        )]);
+        if let (crate::Quotes::Whole, Some(data)) = (quotes, self.data()) {
+            failure.insert("data", data.into_owned());
+        }
+        value::Value::Object(failure)
     }
 
     fn write(self, row: &mut Fields) {
@@ -381,8 +408,8 @@ impl Txn<'_> {
         mutation_id: &str,
         (path, args): (&str, value::Value),
         (code, failure): (&str, &value::Value),
-        unread: bool,
-    ) -> Result<Vec<RowKey>, StorageError> {
+        (place, unread): (Option<String>, bool),
+    ) -> Result<CommitResult, StorageError> {
         let def = self.store().def(REVISIONS)?;
         let (now_ms, created) = {
             let mut clock = self.store().clock.lock();
@@ -396,7 +423,8 @@ impl Txn<'_> {
         row.insert("subject".to_owned(), text(CALLED));
         row.insert("path".to_owned(), text(path));
         // docs/spec/mutations/revisions.yaml, Refused
-        row.insert("place".to_owned(), text(path));
+        let place = place.unwrap_or_else(|| path.to_owned());
+        row.insert("place".to_owned(), text(&place));
         row.insert("origin".to_owned(), text("rejected"));
         row.insert("status".to_owned(), text("retained"));
         row.insert("createdAt".to_owned(), value::Value::Float64(created));
@@ -415,20 +443,29 @@ impl Txn<'_> {
             std::borrow::Cow::Owned(value::Value::Object(row).encode()),
             now_ms,
         )?];
-        doc_writes.extend(self.rev_noticed(&def, [(path.to_owned(), rev_id, created)], now_ms)?);
+        doc_writes.extend(self.rev_noticed(&def, [(place, rev_id, created)], now_ms)?);
         // docs/spec/errors/codes.yaml, Settled
+        self.commit(
+            &mut WriteBatch {
+                doc_writes,
+                ..WriteBatch::default()
+            },
+            &CommitOptions {
+                source: CommitSource::Remote,
+                ..CommitOptions::default()
+            },
+        )
+    }
+
+    /// docs/spec/mutations/revisions.yaml, Refused
+    pub(super) fn rev_place(&self, rev_id: &str) -> Result<Option<String>, StorageError> {
+        let id = self.rev_local_id(rev_id)?;
         Ok(self
-            .commit(
-                &mut WriteBatch {
-                    doc_writes,
-                    ..WriteBatch::default()
-                },
-                &CommitOptions {
-                    source: CommitSource::Remote,
-                    ..CommitOptions::default()
-                },
-            )?
-            .rows)
+            .doc_before(REVISIONS, &id)?
+            .and_then(|row| match row.get("place") {
+                Some(value::Value::String(place)) => Some(place.clone()),
+                _ => None,
+            }))
     }
 
     /// docs/spec/mutations/revisions.yaml, Kept

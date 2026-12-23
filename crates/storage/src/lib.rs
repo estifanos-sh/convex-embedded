@@ -297,7 +297,7 @@ pub use store::archived_nested;
 pub use store::views::deployment::Epoch;
 pub use store::views::fields::Fields;
 pub use store::views::file::{CHUNK_BYTES, CHUNK_ROOM, FileBody};
-pub use store::views::outbox::{Batch, Opened, Replayed, Requeued, Waited, Witness};
+pub use store::views::outbox::{Batch, Opened, Quotes, Replayed, Requeued, Waited, Witness};
 pub use store::views::replica::{Replica, ReplicaName, Rotated};
 pub use store::walk;
 pub use store::{

@@ -507,7 +507,11 @@ impl Core {
             }
             (Carry::Replay(mut replaying), Landed::Done) => {
                 self.replication.owe();
-                replaying.left.pop_front();
+                let replayed = replaying.left.pop_front();
+                #[cfg(feature = "counters")]
+                self.replays.extend(replayed.map(|call| call.id));
+                #[cfg(not(feature = "counters"))]
+                drop(replayed);
                 self.replays_left(replaying)
             }
             (Carry::Land, Landed::Done) => {

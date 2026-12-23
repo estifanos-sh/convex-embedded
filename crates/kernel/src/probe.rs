@@ -417,6 +417,20 @@ impl Core {
             .collect()
     }
 
+    /// docs/spec/runtime/kernel.yaml, Reopened
+    #[cfg(feature = "counters")]
+    pub(crate) fn counted(&mut self, ended: &mut Self, emptied: bool) {
+        self.empties = ended.empties + u64::from(emptied);
+        self.replaced = std::mem::take(&mut ended.replaced);
+        self.replays = std::mem::take(&mut ended.replays);
+    }
+
+    /// docs/spec/storage/outbox.md, Reconcile
+    #[cfg(feature = "counters")]
+    pub fn replays(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.replays)
+    }
+
     /// docs/spec/mutations/online.yaml, Crossed; docs/spec/fields/sealed.yaml, Unkeyed
     #[cfg(feature = "counters")]
     #[must_use]

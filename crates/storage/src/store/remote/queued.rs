@@ -417,32 +417,70 @@ impl Txn<'_> {
         mutation_id: &str,
         refused: (&str, &value::Value),
         signed_out: &str,
-    ) -> Result<Vec<crate::types::RowKey>, StorageError> {
+    ) -> Result<Option<CommitResult>, StorageError> {
         let Some(call) = self
             .driver
             .outbox_read(&mut |outbox| outbox.read(mutation_id))?
         else {
-            return Ok(Vec::new());
+            return Ok(None);
         };
         // docs/spec/mutations/revisions.yaml, Called
-        let unread = matches!(
+        if matches!(
             call.outcome,
             crate::outbox::Outcome::Gated { account: None, .. }
-        );
-        let identity = if unread {
-            signed_out.to_owned()
-        } else {
-            let Some(identity) = self
-                .driver
-                .outbox_read(&mut |outbox| outbox.identity(mutation_id))?
-            else {
-                return Ok(Vec::new());
-            };
-            identity
-        };
+        ) {
+            return self
+                .called_under(signed_out, (mutation_id, call), refused, (None, true))
+                .map(Some);
+        }
+        self.called_bound((mutation_id, call), refused, None)
+    }
+
+    /// docs/spec/storage/outbox.md, Rejected; docs/spec/mutations/revisions.yaml, Called
+    pub(in super::super) fn replay_refused(
+        &self,
+        mutation_id: &str,
+        refused: (&str, &value::Value),
+        place: Option<String>,
+    ) -> Result<Option<CommitResult>, StorageError> {
+        match self
+            .driver
+            .outbox_read(&mut |outbox| outbox.read(mutation_id))?
+        {
+            Some(call) => self.called_bound((mutation_id, call), refused, place),
+            None => Ok(None),
+        }
+    }
+
+    /// docs/spec/mutations/revisions.yaml, Called
+    fn called_bound(
+        &self,
+        (mutation_id, call): (&str, crate::outbox::Carried),
+        refused: (&str, &value::Value),
+        place: Option<String>,
+    ) -> Result<Option<CommitResult>, StorageError> {
+        match self
+            .driver
+            .outbox_read(&mut |outbox| outbox.identity(mutation_id))?
+        {
+            Some(identity) => self
+                .called_under(&identity, (mutation_id, call), refused, (place, false))
+                .map(Some),
+            None => Ok(None),
+        }
+    }
+
+    /// docs/spec/mutations/revisions.yaml, Called
+    fn called_under(
+        &self,
+        partition: &str,
+        (mutation_id, call): (&str, crate::outbox::Carried),
+        refused: (&str, &value::Value),
+        placed: (Option<String>, bool),
+    ) -> Result<CommitResult, StorageError> {
         let standing = self.identity_key.read();
-        self.identity_key.write(identity.as_str().into());
-        let called = self.rev_called(mutation_id, (&call.path, call.args), refused, unread);
+        self.identity_key.write(partition.into());
+        let called = self.rev_called(mutation_id, (&call.path, call.args), refused, placed);
         self.identity_key.write(standing);
         called
     }
@@ -813,6 +851,17 @@ impl Txn<'_> {
                 );
                 Ok(Some(written))
             }
+            _ => Ok(None),
+        }
+    }
+
+    /// docs/spec/storage/outbox.md, Rejected
+    pub(in super::super) fn queued_replayed(
+        &self,
+        mutation_id: &str,
+    ) -> Result<Option<crate::Quotes>, StorageError> {
+        match self.queued_origin(OriginKind::PushReplayed, mutation_id.as_bytes())? {
+            Some(crate::types::Origin::PushReplayed(quotes)) => Ok(Some(quotes)),
             _ => Ok(None),
         }
     }

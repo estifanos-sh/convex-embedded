@@ -520,13 +520,15 @@ Quoted:
     an outcome's one text: `EMBEDDED_REJECTED` for the handler's own error, never its message, name
     or data. A deployment's refusal of a function that declares a sealed argument is recorded so in
     its tick, span and log. The call's `rejected` revision (mutations/revisions.yaml, Called) keeps
-    the code alone, not the reason. Its caller hears it as thrown, and its receipt
+    the code alone, not the reason, save where the outbox replayed a call whose function declares no
+    sealed argument (storage/outbox.md, Rejected): its emptied store knows no value its run opened,
+    and that revision keeps the `data` the deployment answered. Its caller hears it as thrown, and its receipt
     (runtime/tabs.yaml, Receipt), the caller's own channel, answers the caller's replay whole until
     the receipt goes. The `rejected` revision of a row the deployment refused keeps the `data` it
-    answered too (mutations/revisions.yaml, Origin): that text is what the deployment itself
+    answered too (mutations/revisions.yaml, Origin): in both, that text is what the deployment itself
     returned, not a value the device unsealed, since a handler there holds a keyed audience's value
     only as its envelope and a keyless one's as the plaintext it already stores. Of the device's
-    records only that revision holds it, in its encrypted files (storage/cipher.md), and no frame
+    records only those revisions hold it, in its encrypted files (storage/cipher.md), and no frame
     carries it to a peer: a verdict names its frame and nothing of the answer (sync/peers.yaml,
     Verdict), and a room's frame holds no revision (sync/peers.yaml, Projected).
   from:

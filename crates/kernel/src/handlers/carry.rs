@@ -1,6 +1,6 @@
 //! docs/spec/storage/outbox.md, Reconcile
 
-use storage::{Carried, Replayed, StorageError};
+use storage::{Carried, Quotes, Replayed, StorageError};
 
 use super::Handlers;
 use super::registry::canonical;
@@ -21,6 +21,12 @@ impl Handlers {
             id_paths,
             schema_hash: self.schema_hash.clone(),
             module_graph_hash: self.module_graph_hash.clone(),
+            // docs/spec/fields/sealed.yaml, Quoted
+            quotes: if self.declares(&call.path) {
+                Quotes::Coded
+            } else {
+                Quotes::Whole
+            },
         })
     }
 }

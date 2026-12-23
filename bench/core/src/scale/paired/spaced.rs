@@ -1512,6 +1512,27 @@ fn quoted(kept: &Value, owner: &str) -> Vec<String> {
     faults
 }
 
+/// What is wrong with what `peer`'s ticks and spans say of the sealed call's refusal: one holds a
+/// text of `quotes`, which its failure may, or no tick states its code in its message's place.
+fn stated(peer: &Peer, quotes: &[&str]) -> Vec<String> {
+    let records = || peer.unpushed.iter().chain(&peer.traces);
+    let mut faults: Vec<String> = records()
+        .filter(|record| quotes.iter().any(|quote| record.contains(quote)))
+        .map(|record| format!("a tick or span quotes the sealed call's failure: {record}"))
+        .collect();
+    if !peer
+        .unpushed
+        .iter()
+        .any(|record| record.contains("message: \"EMBEDDED_REJECTED\""))
+    {
+        faults.push(format!(
+            "no tick states the sealed call's refusal by its code alone: {:?}",
+            peer.unpushed
+        ));
+    }
+    faults
+}
+
 /// What is wrong with the one rejected revision of the sealed call's row in `history`: `place`, where
 /// the call's card stands, is not that row's (docs/spec/mutations/revisions.yaml, Refused).
 fn card_place(history: &Value, place: Option<&str>) -> Option<String> {
@@ -1543,6 +1564,15 @@ fn owned(world: &World, kept: &Value, path: &str) -> Result<bool, String> {
     Ok(own.is_some() && leaked.is_none())
 }
 
+/// Has device `at` report its spans.
+fn traced(world: &mut World, at: usize) -> Result<(), String> {
+    world.peer_mut(at)?.driven.drive(vec![CoreInput::Observe {
+        peers: false,
+        keys: false,
+        spans: true,
+    }])
+}
+
 /// The fault of a kept `notes:retitle` call whose arguments hold another text than `typed`.
 fn untyped(call: &Value, typed: &str) -> Option<String> {
     let text = call
@@ -1558,7 +1588,7 @@ fn untyped(call: &Value, typed: &str) -> Option<String> {
 fn refused(pack: &str, program: &str, dir: &Path) -> Result<Vec<String>, String> {
     const OWNER: &str = "quoted-owner-of-the-pay";
     const TYPED_TEXT: &str = "the words only the call holds";
-    const RUN: &str = "refused";
+    const RUN: &str = "quoted-run-of-the-refusal";
     let mut world = super::parked::booted(pack, program, dir)?;
     let (vault, secret) = super::laid::vault(&mut world)?;
     let id = world.socket.write("notes:create", &serde_json::json!({}))?;
@@ -1600,6 +1630,7 @@ fn refused(pack: &str, program: &str, dir: &Path) -> Result<Vec<String>, String>
         .write("notes:flag", &serde_json::json!({ "run": RUN }))?;
     world.socket.fail(Some("notes:retitle"))?;
     world.socket.rotate()?;
+    traced(&mut world, 1)?;
     world.network(1, true)?;
     world.settle_within(ROUNDS)?;
     let sent = world.socket.rejected()?;
@@ -1614,7 +1645,7 @@ fn refused(pack: &str, program: &str, dir: &Path) -> Result<Vec<String>, String>
         .get("page")
         .and_then(Value::as_array)
         .ok_or("the refused list is no page")?;
-    let mut faults = Vec::new();
+    let mut faults = stated(world.peer(1)?, &[OWNER, RUN]);
     // docs/spec/mutations/revisions.yaml, Refused
     if cards.len() != 2 {
         faults.push(format!(

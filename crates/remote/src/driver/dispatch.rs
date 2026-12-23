@@ -2736,9 +2736,15 @@ pub(super) fn filing<'a>(
     })
 }
 
-/// docs/spec/sync/remote.yaml, Batched
+/// docs/spec/storage/outbox.md, Rejected
 pub(super) fn filed(store: &storage::Step<'_>, table: &str, row_id: &str) -> RemoteResult<String> {
-    Ok(filing(store, table, row_id)?.map_or_else(|| row_id.to_owned(), Locus::into_id))
+    if let Some(filed) = filing(store, table, row_id)? {
+        return Ok(filed.into_id());
+    }
+    Ok(match value::RowId::decode(row_id) {
+        Some(id) => store.id().resolve(table, id)?.into_id(),
+        None => row_id.to_owned(),
+    })
 }
 
 /// docs/spec/sync/remote.yaml, Batched

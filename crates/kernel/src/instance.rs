@@ -188,8 +188,7 @@ impl Core {
         #[cfg(feature = "counters")]
         {
             fresh.reending = reending;
-            fresh.empties = self.empties + u64::from(emptied);
-            fresh.replaced = std::mem::take(&mut self.replaced);
+            fresh.counted(self, emptied);
         }
         let owed = self.owed_install();
         #[cfg(unix)]

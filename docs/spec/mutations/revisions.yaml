@@ -342,14 +342,16 @@ Called:
     table, row and whether the row was deleted; a call's names its function path. A notice
     (Refused) is the revisions table's third subject and no revision. A parked or
     forwarded call refused once no caller is left (mutations/online.yaml, Offline) wrote no row and
-    names none, so it keeps a `rejected` revision of the call, keyed by its path and the mutation id
+    names none, and a call an outbox replayed holds in no image what it wrote to a collaborative
+    field (storage/outbox.md, Rejected), so each keeps a `rejected` revision of the call, keyed by its
+    path and the mutation id
     it was laid under, its `revId` a hash of the two: `code` the refusal's typed code, the handler's
     own refusal `EMBEDDED_REJECTED`, and `data` the call's arguments and its failure, that
-    code alone where it may quote a sealed value (fields/sealed.yaml, Quoted), each sealed
+    code alone where fields/sealed.yaml, Quoted, keeps no more, each sealed
     argument laid as a mark (fields/sealed.yaml, Laid) held as what it holds: its envelope's bytes,
     as an answer carries a sealed value apart from its document (fields/sealed.yaml, Delivered), a
     keyless audience's plaintext, or null for a stand-in, so no mark reaches the application. The transaction
-    that settles the call writes it, and no row state beside it, since no row is restored from it,
+    that settles the call writes it, and no row state of its own, since no row is restored from it,
     in its maker's partition, whichever the store stands in then or stood in when the call was laid
     (storage/outbox.md, Parked): the bound account's once a read named it, so whoever made the call
     sees its refusal and no other account does (sync/auth/partitions.yaml, Partition). A call no
@@ -372,7 +374,9 @@ Refused:
   rule: >-
     A device keeps, beside its `rejected` revisions, one notice for each place where its maker has
     refusals they have not dismissed: a refused row's place is its scope (Scope), else its row, and
-    a refused call's is its function path, written on the refusal as its `place`. A notice is a row of the revisions table, its subject
+    a refused call's is its function path, or the place of its row where the call kept that row's
+    refusal too (Called), so one refusal shows one card, the call's, which holds what was typed; each is
+    written on the refusal as its `place`. A notice is a row of the revisions table, its subject
     `notice`, its origin `unseen` and its `revId` `notice:` then its place, naming the newest
     refusal there by its `revId` and `createdAt`. The transaction that writes a
     `rejected` revision looks its place's notice up once and writes it once, made or moved to the

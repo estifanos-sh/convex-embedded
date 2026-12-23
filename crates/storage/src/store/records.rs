@@ -10,6 +10,7 @@ use value::Hex;
 use super::migration::copy::ReplicaCursor;
 use super::migration::materialize::DocumentCursor;
 use super::migration::target::Check;
+use crate::Quotes;
 use crate::driver::Driver;
 use crate::error::StorageError;
 use crate::keyspace::Keys;
@@ -522,6 +523,8 @@ fn sealed() -> crate::types::SealedImage {
     }
 }
 
+const QUOTES: [Quotes; 2] = [Quotes::Whole, Quotes::Coded];
+
 fn origin(kind: OriginKind) -> Vec<Origin> {
     match kind {
         OriginKind::PushEnvelope => vec![Origin::PushEnvelope(queued())],
@@ -615,6 +618,7 @@ fn origin(kind: OriginKind) -> Vec<Origin> {
             Origin::PushReads(vec![read()]),
         ],
         OriginKind::PushShown => vec![Origin::PushShown(vec![read()])],
+        OriginKind::PushReplayed => QUOTES.map(Origin::PushReplayed).into(),
         OriginKind::QueuedRuntimes => vec![Origin::QueuedRuntimes(vec![crate::push::Runtime {
             schema_hash: "schema".to_owned(),
             module_graph_hash: "graph".to_owned(),

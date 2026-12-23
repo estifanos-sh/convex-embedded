@@ -73,11 +73,17 @@ export function inHistory(unsaved: Unsaved): boolean {
 }
 
 /**
- * The text a refused block edit kept, for its banner to show and copy: a sealed block's reads
- * locked; `undefined` for any other refusal.
+ * The text a refused block edit kept, for its banner to show and copy, a keystroke's call by the
+ * text it typed: a sealed block's reads locked; `undefined` for any other refusal.
  */
 export function keptText(unsaved: Unsaved): string | undefined {
-  if (unsaved.subject !== "row" || unsaved.table !== "blocks") return undefined;
+  if (unsaved.subject === "call") {
+    if (unsaved.path !== "blocks:type") return undefined;
+    const typed = field(field(unsaved.data, "args"), "text");
+    if (typed instanceof ArrayBuffer) return LOCKED;
+    return typeof typed === "string" ? typed : undefined;
+  }
+  if (unsaved.table !== "blocks") return undefined;
   const content = field(unsaved.value, "content");
   if (content instanceof ArrayBuffer) return LOCKED;
   const text = field(content, "text");
@@ -101,9 +107,12 @@ export function called(unsaved: Unsaved): Pick<Revision, "code" | "data"> {
     : { code: unsaved.code, data: field(field(unsaved.data, "failure"), "data") };
 }
 
-/** The page a card names, by its place: a refused page's row, or a row scoped to its page. */
+/**
+ * The page a card names, by its place: a refused page's row, a row scoped to its page, or a call
+ * whose row's refusal is kept beside it.
+ */
 export function unsavedPage(unsaved: Unsaved): string | undefined {
-  if (unsaved.subject !== "row") return undefined;
+  if (unsaved.subject === "call") return unsaved.place === unsaved.path ? undefined : unsaved.place;
   return unsaved.table === "pages" || unsaved.scope !== undefined ? unsaved.place : undefined;
 }
 

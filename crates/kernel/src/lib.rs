@@ -312,6 +312,9 @@ pub struct Core {
     /// docs/spec/mutations/online.yaml, Crossed
     #[cfg(feature = "counters")]
     replaced: Vec<(calls::CallId, Option<String>)>,
+    /// docs/spec/storage/outbox.md, Reconcile
+    #[cfg(feature = "counters")]
+    replays: Vec<String>,
     #[cfg(feature = "counters")]
     panics: bool,
     #[cfg(feature = "counters")]
@@ -590,6 +593,8 @@ impl Core {
             empties: 0,
             #[cfg(feature = "counters")]
             replaced: Vec::new(),
+            #[cfg(feature = "counters")]
+            replays: Vec::new(),
             #[cfg(feature = "counters")]
             panics: false,
             #[cfg(feature = "counters")]

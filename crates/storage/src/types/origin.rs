@@ -172,6 +172,8 @@ pub(crate) enum Origin {
     PushSeals(crate::outbox::Seals),
     /// docs/spec/storage/outbox.md, Parked, Crossed
     PushLaid(crate::Waited),
+    /// docs/spec/storage/outbox.md, Rejected
+    PushReplayed(crate::Quotes),
 }
 
 impl Origin {
@@ -194,6 +196,7 @@ impl Origin {
             Self::PushAllocated(_) => OriginKind::PushAllocated,
             Self::PushSeals(_) => OriginKind::PushSeals,
             Self::PushLaid(_) => OriginKind::PushLaid,
+            Self::PushReplayed(_) => OriginKind::PushReplayed,
         }
     }
 
@@ -228,6 +231,7 @@ impl Origin {
             Self::PushAuthor(worker) => record.text(worker),
             Self::PushForwarded(forwarded) => record.int(forwarded.barrier),
             Self::PushLaid(waited) => record.flag(waited.witness.crossed()).opt_int(waited.landed),
+            Self::PushReplayed(quotes) => record.flag(quotes.coded()),
             Self::PushWritten(written) => record.bytes(&written.encode()),
             Self::PushSeals(seals) => {
                 let mut out = value::Writer::new();
@@ -423,6 +427,11 @@ impl Origin {
                     crate::Witness::Uncrossed
                 },
                 landed: values.opt_int()?,
+            }),
+            OriginKind::PushReplayed => Self::PushReplayed(if values.flag()? {
+                crate::Quotes::Coded
+            } else {
+                crate::Quotes::Whole
             }),
             OriginKind::PushForwarded => {
                 let barrier = values.int()?;
