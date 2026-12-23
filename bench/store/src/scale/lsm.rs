@@ -711,7 +711,7 @@ fn bounds(n: u32) -> Result<bool, Error> {
     let (small, large) = (bounded(n)?, bounded(10 * n)?);
     for (n, out) in [(n, &small), (10 * n, &large)] {
         println!(
-            "bound n={n} files={} levels={} bound={} probes/read={:.2} most probes/read={:.2} misses/read={:.3}",
+            "bound n={n} files={} levels={} bound={} filter probes a read x100={} most={} block misses a read x1000={}",
             out.files, out.levels, out.bound, out.probes, out.most, out.misses,
         );
     }
@@ -739,9 +739,9 @@ struct Bounded {
     files: usize,
     levels: usize,
     bound: usize,
-    probes: f64,
-    most: f64,
-    misses: f64,
+    probes: u64,
+    most: u64,
+    misses: u64,
     waited: u64,
 }
 
@@ -767,9 +767,9 @@ fn bounded(n: u32) -> Result<Bounded, Error> {
         files: 0,
         levels: 0,
         bound: 0,
-        probes: 0.0,
-        most: 0.0,
-        misses: 0.0,
+        probes: 0,
+        most: 0,
+        misses: 0,
         waited: 0,
     };
     let (mut probes, mut misses, mut reads) = (0_u64, 0_u64, 0_u64);
@@ -789,7 +789,7 @@ fn bounded(n: u32) -> Result<Bounded, Error> {
         out.bound = out.bound.max(bound);
         if u32::try_from(commit).unwrap_or(u32::MAX) % every == every - 1 {
             let written = start + BATCH;
-            let (filtered, missed) = (
+            let (filtered, missing) = (
                 lsm::counted::FILTERED.load(Ordering::Relaxed),
                 engine.counters().misses,
             );
@@ -803,13 +803,13 @@ fn bounded(n: u32) -> Result<Bounded, Error> {
             }
             let here = lsm::counted::FILTERED.load(Ordering::Relaxed) - filtered;
             probes += here;
-            misses += engine.counters().misses - missed;
+            misses += engine.counters().misses - missing;
             reads += 200;
-            out.most = out.most.max(here as f64 / 200.0);
+            out.most = out.most.max(here / 2);
         }
     }
-    out.probes = probes as f64 / reads.max(1) as f64;
-    out.misses = misses as f64 / reads.max(1) as f64;
+    out.probes = probes * 100 / reads.max(1);
+    out.misses = misses * 1000 / reads.max(1);
     out.waited = lsm::counted::WAITED.load(Ordering::Relaxed);
     Ok(out)
 }
@@ -2169,6 +2169,9 @@ fn script(commits: u32, scripted: Scripted, fail: usize) -> Result<Script, Error
             Scripted::Merged => 4 * BACKLOG,
             _ => BACKLOG,
         },
+        // docs/spec/storage/lsm.yaml, Bounded: a pool of fifteen files bounds the spooled store at
+        // twelve, so a script's folds reach the bound within its few commits.
+        files: 15,
         ..Options::default()
     };
     let engine = Arc::new(Engine::spooled(Arc::clone(&io), "cut", options)?);

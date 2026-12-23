@@ -249,10 +249,6 @@ impl Io for Twice {
     fn names(&self) -> Result<Vec<String>, Error> {
         self.0.names()
     }
-
-    fn capacity(&self) -> Option<usize> {
-        self.0.capacity()
-    }
 }
 
 impl File for TwiceFile {

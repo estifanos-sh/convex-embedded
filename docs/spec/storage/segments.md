@@ -72,12 +72,6 @@ dead entries a read, whatever else the store holds.
 Every host's store is a pool of 48 reused files (OPFS sync access handles in the browser, where WebKit
 refuses past about 250), two of them the file arenas (`Options::reserved`).
 
-## Bound
-
-The file bound is four segments and merge outputs per level, which the pool holds for ten levels, so
-files stay bounded and replayed logs within about three backlogs at any depth (storage/lsm.yaml,
-Backlog).
-
 ## Partitions
 
 A segment's block index and Bloom filter are cut into partitions, each the index of a run of

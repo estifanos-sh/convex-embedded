@@ -41,10 +41,9 @@ it, so the browser worker that opens them and the core that names them hold no c
 ## Pool
 
 `pool`: The engine's pool: the path itself and `pool - 1` files `path-1`, `path-2`, … beside it,
-made once and reused. It holds the manifest, both logs, a fold's segment, and four segments and
-merge outputs per level, so the engine's file bound covers a store of ten levels (3^9 folds of 8
-MiB) before the pool caps it; the browser worker opens a sync access handle for each, well under the
-about 250 WebKit grants.
+made once and reused. It holds the manifest, both logs, a fold's segment, and the segments and
+merge outputs the engine's file bound admits (storage/lsm.yaml, Bounded); the browser worker opens a
+sync access handle for each, well under the about 250 WebKit grants.
 
 ## Outbox
 

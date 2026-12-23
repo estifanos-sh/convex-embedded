@@ -599,6 +599,7 @@ impl Driver {
     fn options() -> lsm::Options {
         lsm::Options {
             cache: CACHE,
+            files: crate::files::Files::POOL,
             reserved: 2,
             filtered: crate::keyspace::documents::filtered,
             ..lsm::Options::default()

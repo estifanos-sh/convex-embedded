@@ -248,10 +248,6 @@ impl Io for Counted {
     fn names(&self) -> Result<Vec<String>, Error> {
         self.io.names()
     }
-
-    fn capacity(&self) -> Option<usize> {
-        self.io.capacity()
-    }
 }
 
 impl File for CountedFile {

@@ -145,19 +145,16 @@ impl Engine {
 
     /// docs/spec/storage/lsm.yaml, Bounded
     pub(super) fn held(&self, state: &State) -> bool {
-        state.segments.len() + state.merges.len() + state.retired.len() >= self.bound(state)
+        state.segments.len() + state.merges.len() + state.retired.len() >= self.bound()
             && Self::merging(state)
     }
 
     /// docs/spec/storage/lsm.yaml, Bounded
-    pub(crate) fn bound(&self, state: &State) -> usize {
-        let wanted = self.options.files.max(4 * Self::levels(state) + 2);
-        self.io.capacity().map_or(wanted, |capacity| {
-            wanted.min(capacity.saturating_sub(2 + self.options.reserved))
-        })
+    pub(crate) fn bound(&self) -> usize {
+        self.options.files.saturating_sub(2 + self.options.reserved)
     }
 
-    /// docs/spec/storage/lsm.yaml, Bounded; docs/spec/storage/segments.md, Tier
+    /// docs/spec/storage/segments.md, Tier
     pub(super) fn levels(state: &State) -> usize {
         let mut newer: u64 = 0;
         let mut levels = 0;

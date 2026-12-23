@@ -35,7 +35,7 @@ pub struct Options {
     pub backlog: u64,
     /// docs/spec/storage/lsm.yaml, Bounded
     pub cache: usize,
-    /// docs/spec/storage/lsm.yaml, Bounded
+    /// docs/spec/storage/lsm.yaml, Bounded; docs/spec/storage/segments.md, Pool
     pub files: usize,
     /// docs/spec/storage/lsm.yaml, Bounded
     pub reserved: usize,
@@ -48,7 +48,7 @@ impl Default for Options {
         Self {
             backlog: 4 * 1024 * 1024,
             cache: 32 * 1024 * 1024,
-            files: 12,
+            files: 48,
             reserved: 0,
             filtered: |_| true,
         }
@@ -923,14 +923,14 @@ impl Engine {
         ])
     }
 
-    /// docs/spec/storage/lsm.yaml, Bounded: the files the bound counts, the levels and the bound.
+    /// docs/spec/storage/lsm.yaml, Bounded
     #[cfg(feature = "counters")]
     pub fn files(&self) -> Result<[usize; 3], Error> {
         let state = self.state()?;
         Ok([
             state.segments.len() + state.merges.len() + state.retired.len(),
             Self::levels(&state),
-            self.bound(&state),
+            self.bound(),
         ])
     }
 

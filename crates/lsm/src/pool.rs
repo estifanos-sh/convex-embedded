@@ -147,10 +147,6 @@ impl Io for PoolIo {
         let names = self.names.lock().unwrap_or_else(PoisonError::into_inner);
         Ok(names.iter().flatten().cloned().collect())
     }
-
-    fn capacity(&self) -> Option<usize> {
-        Some(self.slots.len())
-    }
 }
 
 impl File for PoolFile {

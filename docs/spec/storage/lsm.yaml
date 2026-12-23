@@ -517,19 +517,14 @@ Bounded:
     fold, which bounds what a kill with no hide replays once its maintenance is paid
     (storage/maintenance.md, Called) and keeps
     the about three backlogs of log the memtables hold within a phone's budget (storage/segments.md,
-    Sorted); a 32 MiB block cache; and a file bound of at least twelve segments and merge outputs,
-    raised to three per level of the store (its levels, those folds during its largest merge add,
-    and the merges' outputs; a level is a segment that outweighs every newer one twice over, where
-    the tier rule stops joining, storage/segments.md, Tier), so a fold never waits on a merge that grows with the store, and kept
-    within the files the pool holds beside the manifest, a fold's segment and the files its owner
-    reserves (storage/segments.md, Bound). At the bound a fold waits on the merges, the newest
+    Sorted); a 32 MiB block cache; and a file bound of segments and merge outputs, the files
+    the pool its owner opens holds beside the manifest, a fold's segment and the files its owner
+    reserves (storage/segments.md, Pool), one bound at every depth and on every host. At the bound a fold waits on the merges, the newest
     first; the logs an open replays stay within about three backlogs (Backlog), and a step does at
     most one 256 KiB write of what it builds.
   from:
     [
       Backlog,
-      storage/segments.Tier,
-      storage/segments.Bound,
       storage/segments.Pool,
       storage/segments.Sorted,
       storage/maintenance.Called,

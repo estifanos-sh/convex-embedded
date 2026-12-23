@@ -108,7 +108,7 @@ impl<'e> Maintenance<'e> {
             log,
             pressure,
             phase: state.stage.phase(),
-            files: self.engine.bound(state),
+            files: self.engine.bound(),
         }
     }
 

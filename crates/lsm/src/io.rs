@@ -16,10 +16,6 @@ pub trait Io: Send + Sync {
     fn has(&self, name: &str) -> Result<bool, Error>;
     /// docs/spec/storage/lsm.yaml, Filed
     fn names(&self) -> Result<Vec<String>, Error>;
-    /// docs/spec/storage/lsm.yaml, Filed
-    fn capacity(&self) -> Option<usize> {
-        None
-    }
 }
 
 /// docs/spec/storage/lsm.yaml, Filed
