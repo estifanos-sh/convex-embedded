@@ -42,10 +42,13 @@ export class Lent implements ProxyHandler<GenericDocument> {
     lent: GenericDocument,
     noted?: Noted,
   ) {
-    const { [EMBEDDED]: _held, ...copy }: GenericDocument = lent;
+    const { [EMBEDDED]: _held, ...rest }: GenericDocument = lent;
+    let absent: GenericDocument | undefined;
     if (views !== undefined)
       for (const name of viewing.keys())
-        if (!Object.hasOwn(copy, name) && this.#viewed(name)) Value.put(copy, name, undefined);
+        if (!Object.hasOwn(rest, name) && this.#viewed(name))
+          Value.put((absent ??= {}), name, undefined);
+    const copy: GenericDocument = absent === undefined ? rest : { ...rest, ...absent };
     if (noted !== undefined) {
       const noting = {
         noted,
