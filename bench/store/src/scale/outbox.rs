@@ -97,6 +97,9 @@
 //!   rotation, then emptied; and a parked call, then `n` and `10n` calls, then its run, then
 //!   emptied: no queued call replayed behind the waiting or parked one; and a waiting call laid
 //!   again still waiting: it keeps its place (`Named`, `Parked`). Alone as `placed`.
+//! - F74: `n` and `10n` calls made with the clock ahead, kept or rotated to a fresh writer, then
+//!   emptied and replayed with the clock back: each replay at its commit's time, and a later
+//!   write not before them (`Claim`). In `placed`.
 //! - `corrupt`: a store found corrupt serves again after one emptied open, and one whose outbox
 //!   is of another format opens emptied with nothing replayed (`Frozen`; `corrupt.rs`).
 //! - `packed` (F51): `n` and `10n` batches of growing size, from empty to past a block's bound,
@@ -112,11 +115,12 @@ use super::store::{
     expired as probe_expired, expired_rot as probe_expired_rot, faulted as probe_faulted,
     filed as probe_filed, foreign as probe_foreign, overtaken as probe_overtaken,
     parked as probe_parked, reforwarded as probe_reforwarded, regated as probe_regated,
-    relocated as probe_relocated, replicas as probe_replicas, retyping as probe_retyping,
-    revived as probe_revived, rotated as probe_rotated, rotted as probe_rotted,
-    runtimes as probe_runtimes, scheduled as probe_scheduled, stranded as probe_stranded,
-    uncarried as probe_uncarried, unheaded as probe_unheaded, unkept as probe_unkept,
-    unpaid as probe_unpaid, unwritten as probe_unwritten, wiped as probe_wiped,
+    relocated as probe_relocated, replicas as probe_replicas, retimed as probe_retimed,
+    retyping as probe_retyping, revived as probe_revived, rotated as probe_rotated,
+    rotted as probe_rotted, runtimes as probe_runtimes, scheduled as probe_scheduled,
+    stranded as probe_stranded, uncarried as probe_uncarried, unheaded as probe_unheaded,
+    unkept as probe_unkept, unpaid as probe_unpaid, unwritten as probe_unwritten,
+    wiped as probe_wiped,
 };
 
 /// docs/spec/sync/pages.yaml, Rejected
@@ -1819,6 +1823,20 @@ fn placed(n: usize) -> Result<bool, String> {
         n as u64,
         probe_replicas(&dir, n).map_err(fail)?,
         probe_replicas(&dir, 10 * n).map_err(fail)?,
+    ) & super::none(
+        "F74",
+        "outbox calls made ahead of the clock, then emptied: replays at another time than their commit, and a later write before them",
+        "calls",
+        n as u64,
+        probe_retimed(&dir, n, false).map_err(fail)?,
+        probe_retimed(&dir, 10 * n, false).map_err(fail)?,
+    ) & super::none(
+        "F74",
+        "outbox calls made ahead of the clock, rotated to a fresh writer, then emptied: replays at another time than their commit, and a later write before them",
+        "calls",
+        n as u64,
+        probe_retimed(&dir, n, true).map_err(fail)?,
+        probe_retimed(&dir, 10 * n, true).map_err(fail)?,
     ))
 }
 

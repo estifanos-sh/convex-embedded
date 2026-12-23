@@ -19,8 +19,8 @@ pub use corrupt::{Flaw, Recovery, close_held, corrupt, undecodable};
 pub use cut::{cut_held, cut_sent, foreign, resumed};
 pub use damage::{
     Ended, Unpaid, carry_failing, cleared, cut, expired, expired_rot, image, overtaken, parked,
-    put, reforwarded, regated, replicas, rotated, runtimes, scheduled, stranded, uncarried,
-    unheaded, unpaid, wiped,
+    put, reforwarded, regated, replicas, retimed, rotated, runtimes, scheduled, stranded,
+    uncarried, unheaded, unpaid, wiped,
 };
 use damage::{applied, io, local, newer, reopen, requeued, unanswered};
 pub use idled::run as idle;

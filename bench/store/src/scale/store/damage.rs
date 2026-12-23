@@ -1209,3 +1209,62 @@ pub fn cut(dir: &Path, held: usize) -> Result<(u64, u64, u64), StorageError> {
     let emptied = requeued(&reopen(&copy, true)?)?;
     Ok((failed, replayed, emptied))
 }
+
+/// docs/spec/storage/outbox.md, Claim; docs/spec/mutations/admission.yaml, Clock: `n` calls made
+/// with the device's clock ten seconds ahead, when `rotated` then rotated to a fresh writer, the
+/// store emptied and reopened with its clock back: the replays whose time is not the one their
+/// commit ran at, and a local write after them whose time is earlier than theirs.
+pub fn retimed(dir: &Path, n: usize, rotated: bool) -> Result<u64, StorageError> {
+    const AHEAD: f64 = 1_700_000_010_000.0;
+    let name = format!(
+        "scale-retimed-{n}-{}",
+        if rotated { "rotated" } else { "kept" }
+    );
+    let (path, store, _) = unanswered(dir, &name, 0)?;
+    let behind = crate::fixture::inputs::Inputs::open(&path)?.now;
+    store
+        .clock()
+        .write(value::Time::decode(0.0, AHEAD).ok_or(StorageError::Clock)?);
+    let mut ran = Vec::with_capacity(n);
+    for at in 0..n {
+        let id = format!("held{at}");
+        put(&store, &id, at)?;
+        let time = store
+            .remote()
+            .envelope()
+            .push(&id)?
+            .map(|push| push.mutation_time);
+        ran.push((id, time));
+    }
+    if rotated {
+        store.replica().rotate(None)?;
+    }
+    store.close()?;
+    drop(store);
+    let store = reopen(&path, true)?;
+    store.migration().prepare(&notes())?;
+    store.clock().write(behind);
+    carrying(&store)?;
+    let mut wrong = 0;
+    for (id, time) in &ran {
+        let replayed = store
+            .remote()
+            .envelope()
+            .push(id)?
+            .map(|push| push.mutation_time);
+        wrong += u64::from(replayed != *time);
+    }
+    put(&store, "later", n)?;
+    let later = store
+        .remote()
+        .envelope()
+        .push("later")?
+        .map(|push| push.mutation_time);
+    let latest = ran
+        .iter()
+        .filter_map(|(_, time)| *time)
+        .fold(f64::MIN, f64::max);
+    wrong += u64::from(later.is_none_or(|later| later < latest));
+    store.close()?;
+    Ok(wrong)
+}
