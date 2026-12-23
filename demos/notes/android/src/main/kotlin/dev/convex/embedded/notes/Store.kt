@@ -12,6 +12,7 @@ import sh.estifanos.convex.embedded.decode
 import sh.estifanos.convex.embedded.toError
 import sh.estifanos.convex.embedded.wire.Paused
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -157,14 +158,11 @@ class Live<Value>(
     private val _state = MutableStateFlow<QueryState<Value>>(QueryState.Asked)
     val state: StateFlow<QueryState<Value>> = _state.asStateFlow()
 
-    /**
-     * Its `Pages`, told as the answer lands: the pages' prefix is laid in the same turn, before the
-     * transition the body reads on, where a flow's collector would run a dispatch later
-     * (docs/spec/runtime/kotlin.yaml, Transitioned).
-     */
-    internal var changed: (() -> Unit)? = null
     private var job: Job? = null
     private var watched: Long? = SystemClock.elapsedRealtimeNanos()
+
+    /** Marks its [Pages] to read at the next transition; it reads nothing itself. */
+    internal var marked: (() -> Unit)? = null
 
     init {
         subscribe()
@@ -181,6 +179,7 @@ class Live<Value>(
         _state.value = QueryState.Asked
         watched = SystemClock.elapsedRealtimeNanos()
         subscribe()
+        marked?.invoke()
     }
 
     fun close() {
@@ -205,7 +204,7 @@ class Live<Value>(
             Perf.watch(name, it)
         }
         _state.value = next
-        changed?.invoke()
+        marked?.invoke()
     }
 }
 
@@ -308,10 +307,13 @@ class Prefix<Item> private constructor(private val backing: ArrayList<Item>, ove
 /**
  * A paginated query read as Convex's `usePaginatedQuery` reads one: the first page from the start,
  * each later page from the cursor the one before it continued at, and the results the in-order
- * prefix of the pages that have answered (`docs/spec/principles.yaml, Deterministic`).
+ * prefix of the pages that have answered (`docs/spec/principles.yaml, Deterministic`). The results
+ * are read from several subscriptions, its pages, so they are read at each transition, inside the
+ * block that handed the pages their answers (docs/spec/runtime/kotlin.yaml, Transitioned).
  */
 class Pages<Item>(
-    private val key: (Item) -> String,
+    scope: CoroutineScope,
+    transitions: Flow<Unit>,
     private val open: (cursor: String?) -> Live<PageResult<Item>>,
 ) {
     private val _state = MutableStateFlow<PagesState<Item>>(PagesState.LoadingFirst)
@@ -320,11 +322,15 @@ class Pages<Item>(
     private val pages = mutableListOf<Live<PageResult<Item>>>()
     private val taken = ArrayList<PageResult<Item>>()
     private val given = ArrayList<Int>()
-    private val seen = HashSet<String>()
     private var held = Prefix.empty<Item>()
 
     /** The first index of [results] a read rewrote since the last [take], null while none did. */
     private var rewrote: Int? = null
+
+    /** Whether a page moved since the last read. */
+    private var dirty = false
+
+    private val reads = scope.launch(Dispatchers.Main.immediate) { transitions.collect { transitioned() } }
 
     init {
         add(null)
@@ -355,18 +361,27 @@ class Pages<Item>(
     }
 
     fun close() {
+        reads.cancel()
         pages.forEach { it.close() }
         pages.clear()
     }
 
     private fun add(cursor: String?) {
-        val page = open(cursor)
-        page.changed = { read() }
-        pages.add(page)
+        pages.add(open(cursor).also { it.marked = { dirty = true } })
         read()
     }
 
+    /** Reads the pages at a transition, only where one moved since the last read. */
+    fun transitioned() {
+        if (dirty) read()
+    }
+
+    /**
+     * Lays the results and state from each page's answer as it stands; a read that finds every page
+     * as it last read them moves nothing.
+     */
     private fun read() {
+        dirty = false
         val previous = held
         var first = 0
         var kept = 0
@@ -374,7 +389,6 @@ class Pages<Item>(
             kept += given[first]
             first++
         }
-        for (at in kept until previous.size) seen.remove(key(previous[at]))
         while (taken.size > first) {
             taken.removeAt(taken.size - 1)
             given.removeAt(given.size - 1)
@@ -387,10 +401,9 @@ class Pages<Item>(
                 missingAt = at
                 break
             }
-            val before = tail.size
-            for (item in result.page) if (seen.add(key(item))) tail.add(item)
+            tail.addAll(result.page)
             taken.add(result)
-            given.add(tail.size - before)
+            given.add(result.page.size)
         }
         val combined = if (tail == previous.subList(kept, previous.size)) previous else previous.cut(kept, tail)
         if (combined !== previous) rewrote = minOf(rewrote ?: kept, kept)
@@ -420,9 +433,8 @@ inline fun <reified Item> ConvexClient.pages(
     name: String,
     args: Map<String, Any?> = emptyMap(),
     numItems: Double,
-    noinline key: (Item) -> String,
 ): Pages<Item> =
-    Pages(key) { cursor ->
+    Pages(scope, transitionFlow) { cursor ->
         live<PageResult<Item>>(scope, name, args + ("paginationOpts" to mapOf("numItems" to numItems, "cursor" to cursor)))
     }
 

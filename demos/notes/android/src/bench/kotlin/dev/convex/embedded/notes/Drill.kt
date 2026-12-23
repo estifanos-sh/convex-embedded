@@ -1,11 +1,13 @@
 package dev.convex.embedded.notes
 
 import android.content.Context
+import android.content.Intent
 import android.os.SystemClock
 import android.util.Log
 import android.view.Choreographer
 import androidx.compose.foundation.text.input.placeCursorAtEnd
 import androidx.compose.ui.text.TextRange
+import androidx.lifecycle.viewModelScope
 import java.util.UUID
 import kotlin.coroutines.resume
 import kotlinx.coroutines.CancellationException
@@ -28,7 +30,13 @@ import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.serialization.json.JsonElement
 
 object Drill {
-    suspend fun run(app: NotesViewModel, activity: Context, steps: String) {
+    /** Runs the steps an intent's `drill` extra names, `;` apart, on the app's scope. */
+    fun open(app: NotesViewModel, activity: Context, intent: Intent) {
+        val steps = intent.getStringExtra("drill") ?: return
+        app.viewModelScope.launch { run(app, activity, steps) }
+    }
+
+    private suspend fun run(app: NotesViewModel, activity: Context, steps: String) {
         for (step in steps.split(';').map { it.trim() }.filter { it.isNotEmpty() }) {
             try {
                 step(app, activity, step)

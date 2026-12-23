@@ -260,9 +260,7 @@ class PageModel(
         if (_overlay.value is PageOverlay.Comments) return
         show(
             PageOverlay.Comments(
-                client.pages<CommentRow>(scope, "comments:list", mapOf("page" to id.raw), numItems = Lists.PAGE) {
-                    it.id.raw
-                },
+                client.pages<CommentRow>(scope, "comments:list", mapOf("page" to id.raw), numItems = Lists.PAGE),
                 client.live<String>(scope, "local/comments:draft", mapOf("page" to id.raw)),
                 Drafts(scope) { body -> workspace.run("local/comments:save", mapOf("page" to id.raw, "body" to body)) },
             ),

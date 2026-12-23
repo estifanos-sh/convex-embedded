@@ -67,7 +67,7 @@ class NotesActivity : ComponentActivity() {
                 viewModel.answerLocalNetwork()
             }
         }
-        if (savedInstanceState == null) drill(intent)
+        if (savedInstanceState == null) Drill.open(viewModel, this, intent)
         link(intent)
         val reader = Reader(this) { request -> viewModel.workspace?.requestApproval(request) }
         lifecycleScope.launch {
@@ -85,14 +85,8 @@ class NotesActivity : ComponentActivity() {
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
-        drill(intent)
+        Drill.open(viewModel, this, intent)
         link(intent)
-    }
-
-    private fun drill(intent: Intent) {
-        intent.getStringExtra("drill")?.let { steps ->
-            viewModel.runDrill(this, steps)
-        }
     }
 
     private fun link(intent: Intent) {
@@ -324,12 +318,6 @@ class NotesViewModel(val services: AppServices) : ViewModel() {
 
     fun setAppearance(appearance: Appearance) {
         _appearance.value = appearance
-    }
-
-    fun runDrill(activity: Context, steps: String) {
-        viewModelScope.launch {
-            Drill.run(this@NotesViewModel, activity, steps)
-        }
     }
 
     companion object {

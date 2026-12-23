@@ -106,7 +106,7 @@ private class ShareModel(private val workspace: Workspace, val space: SpaceId) {
         "members:list",
         mapOf("space" to space.raw),
         numItems = Lists.PAGE,
-    ) { it.id.raw }
+    )
     val refused = workspace.client.live<RefusedMember?>(workspace.scope, "members:refused", mapOf("space" to space.raw))
 
     val entry: StateFlow<SpaceEntry?> = combine(workspace.spaces.state, workspace.space(space).heldFlow(), ::entryOf)
@@ -122,7 +122,7 @@ private class ShareModel(private val workspace: Workspace, val space: SpaceId) {
         entry.map { it?.member?.role?.isOwner == true }.distinctUntilChanged().collect { owner ->
             _links.value?.close()
             _links.value = if (owner) {
-                workspace.client.pages<InviteRow>(workspace.scope, "invites:list", mapOf("space" to space.raw), numItems = Lists.PAGE) { it.id.raw }
+                workspace.client.pages<InviteRow>(workspace.scope, "invites:list", mapOf("space" to space.raw), numItems = Lists.PAGE)
             } else {
                 null
             }
@@ -528,7 +528,7 @@ class JoinModel(private val workspace: Workspace, val text: String) {
                     State.Opened(
                         token = opened.token,
                         invite = workspace.client.live<Invited?>(workspace.scope, "invites:get", mapOf("token" to opened.token.raw)),
-                        inside = workspace.client.pages<Inside>(workspace.scope, "invites:members", mapOf("token" to opened.token.raw), 8.0) { it.user.raw },
+                        inside = workspace.client.pages<Inside>(workspace.scope, "invites:members", mapOf("token" to opened.token.raw), 8.0),
                         join = JoinStep.Idle,
                     )
                 }

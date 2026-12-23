@@ -181,9 +181,7 @@ class Body(
     private val levels = LinkedHashMap<BlockId?, Level>().apply { put(null, Level(open(null))) }
 
     private fun open(parent: BlockId?): Pages<BlockRow> =
-        client.pages<BlockRow>(scope, "pages:blocks", mapOf("id" to page.raw, "parent" to parent?.raw), Lists.PAGE) {
-            it.id.raw
-        }
+        client.pages<BlockRow>(scope, "pages:blocks", mapOf("id" to page.raw, "parent" to parent?.raw), Lists.PAGE)
 
     /**
      * Each level's answer the rows were last read at. The rows are read again once the transition
@@ -194,6 +192,9 @@ class Body(
     private var readAt: Map<BlockId?, PagesState<BlockRow>>? = null
     private val transitions = scope.launch {
         client.transitionFlow.collect {
+            // Each level's pages read this transition too; reading them first keeps every level at
+            // it whichever collector the client resumes first.
+            levels.values.forEach { it.pages.transitioned() }
             val last = readAt
             if (last != null && last.size == levels.size && levels.all { (parent, level) -> last[parent] === level.pages.current }) {
                 return@collect
