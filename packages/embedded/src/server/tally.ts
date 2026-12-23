@@ -91,6 +91,16 @@ export class Tally {
   }
 
   /** {@link Nested} */
+  async effect<T>(work: () => Promise<T>, look: () => Promise<number>): Promise<T> {
+    if (this.#left === 0)
+      await this.act(async () => {
+        const beyond = await look().catch(() => 0);
+        this.#apart += beyond;
+      });
+    return await this.act(work);
+  }
+
+  /** {@link Nested} */
   async write<T>(work: () => Promise<T>, row?: Pointed): Promise<T> {
     if (row === undefined) return await work();
     if (this.#left === 0)

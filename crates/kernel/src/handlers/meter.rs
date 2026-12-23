@@ -10,6 +10,13 @@ use storage::push::{Call, Checkpoint, File};
 use storage::{ColValue, RunMerged, StorageError};
 use value::{Large, Limits, Minted, Value};
 
+/// docs/spec/runtime/meta.yaml, Nested
+pub(crate) const JOBS: &str = "_scheduled_functions";
+/// docs/spec/runtime/meta.yaml, Nested
+pub(crate) const FILES: &str = "_storage";
+/// docs/spec/runtime/meta.yaml, Nested
+const ARGS: &str = "_scheduled_functions/args";
+
 /// docs/spec/runtime/dispatch.yaml, Metered; docs/spec/files/storage.yaml, Counted
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Metric {
@@ -2009,6 +2016,11 @@ impl Meter {
         self.charge(&[(Metric::DatabaseQueries, i64::from(new))])
     }
 
+    /// docs/spec/runtime/meta.yaml, Nested
+    pub(crate) fn arguments(&mut self, job: &str) -> Result<(), StorageError> {
+        self.point(ARGS, job)
+    }
+
     /// docs/spec/runtime/dispatch.yaml, Metered
     fn scans(&mut self, table: &str, id: &str) -> Result<bool, StorageError> {
         let ids = slot(&mut self.points, table)?;
@@ -2103,6 +2115,7 @@ impl Meter {
         &mut self,
         caller: &str,
         name: &str,
+        id: &str,
         args: &Value,
     ) -> Result<(), StorageError> {
         self.mixed()?;
@@ -2122,6 +2135,8 @@ impl Meter {
                 i64::try_from(size).unwrap_or(i64::MAX),
             ),
         ])?;
+        self.scans(JOBS, id)?;
+        self.scans(ARGS, id)?;
         Ok(())
     }
 

@@ -18,11 +18,15 @@ Nested:
     reads, writes and schedules as Convex counts them, an index range the transaction already read
     counting none. Loading a function's module is one of those ranges, which a call of the function
     and a schedule of it read alike unless the transaction loaded the module, the caller's own
-    loaded; a call's counts for its caller, before the call's limits hold. Embedded's own reads are no application's and count none: the device counts
+    loaded; a call's counts for its caller, before the call's limits hold. A file is one range, which
+    its URL, metadata, document and deletion read alike; a job is one, which a cancel reads, and its
+    arguments another, which its document reads too, both counting none for a job the transaction
+    scheduled. Embedded's own reads are no application's and count none: the device counts
     the two apart and holds their sum to Convex's own limit alone. On the deployment, where Convex
     keeps one count, a function handed a limit of index ranges, or called by one that was, takes its
     acts one at a time, adds what each moved Convex's count by less what Embedded read within it,
-    holds that to the limit before it writes, and answers or throws it to its caller; a row it read
+    holds that to the limit before it writes, cancels a job or deletes a file, so none it is refused
+    stands, and answers or throws it to its caller; a row it read
     only for its lineage counts when the application first asks for it. A row another function read
     so counts none: one range a row for the whole transaction, however many calls ask for it. The
     deployment runs a function in its transport's module and reads the function's own for a schedule

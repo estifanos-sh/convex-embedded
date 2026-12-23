@@ -80,6 +80,12 @@ export class Turn {
     return this.after(tally === undefined ? work : () => tally.act(work));
   }
 
+  /** {@link Serial}, {@link Nested} */
+  effect<T>(work: () => Promise<T>, look: () => Promise<number>): Promise<T> {
+    const { tally } = this;
+    return this.after(tally === undefined ? work : () => tally.effect(work, look));
+  }
+
   /** {@link Serial}, {@link Hold}, {@link Nested} */
   write<T>(work: () => Promise<T>, flushes = true, row?: Pointed): Promise<T> {
     const { tally } = this;

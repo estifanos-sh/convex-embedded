@@ -15,7 +15,7 @@ use value::{Entropy, Limits, Object, Reader, Tag, Time, Value, Writer};
 use crate::files::Urls;
 
 use super::ids::Ids;
-use super::meter::{Metric, Room};
+use super::meter::{FILES, JOBS, Metric, Room};
 use super::registry::{EMBEDDED_PREFIX, Placement, Registry, Scope, canonical};
 use super::state::{Buffer, Finished, State};
 use crate::sealer::Unread;
@@ -1798,7 +1798,7 @@ impl<'a, 'e> Session<'a, 'e> {
         let caller = self.state.frames.last().map_or(name, |frame| &frame.name);
         self.state
             .meter
-            .schedule(caller, canonical(name), &job.args)
+            .schedule(caller, canonical(name), &job.job_id, &job.args)
             .map_err(authored)?;
         let id = job.job_id.clone();
         self.state.effects.schedules.push(&id, job);
@@ -1809,12 +1809,14 @@ impl<'a, 'e> Session<'a, 'e> {
     #[inline(never)]
     fn cancel(&mut self, argument: &Value) -> Result<Value, Fault> {
         let id = text(argument, "id").ok_or_else(|| invalid("cancel names a job"))?;
-        if value::RowId::decode(id).is_none() {
+        let Some(row) = value::RowId::decode(id) else {
             return Err(undecodable("cancel_job", id));
-        }
+        };
         if self.state.mutation && self.state.job.as_deref() == Some(id) {
             return Err(invalid("A mutation cannot cancel itself"));
         }
+        let job = self.env.store.id().resolve(JOBS, row).map_err(authored)?;
+        self.state.meter.point(JOBS, job.id()).map_err(authored)?;
         self.state.effects.cancels.push(
             id,
             JobCompletion {
@@ -1837,11 +1839,16 @@ impl<'a, 'e> Session<'a, 'e> {
         storage_id: &str,
     ) -> Result<Option<storage::FileMetadata>, Fault> {
         if let Some((metadata, _)) = self.state.effects.files.get(storage_id) {
+            self.state
+                .meter
+                .point(FILES, storage_id)
+                .map_err(authored)?;
             return Ok((!self.state.effects.deletes.contains(storage_id)).then(|| metadata.clone()));
         }
         let row = value::RowId::decode(storage_id);
         let filing = self.local_file(row)?;
         let local = filing.as_ref().map_or(storage_id, Locus::id);
+        self.state.meter.point(FILES, local).map_err(authored)?;
         if !self.state.mutation {
             self.state.tracker.doc("_storage", local);
             if local != storage_id {
@@ -1932,6 +1939,10 @@ impl<'a, 'e> Session<'a, 'e> {
     fn file_delete(&mut self, argument: &Value) -> Result<Value, Fault> {
         let storage_id = text(argument, "storageId").unwrap_or("");
         if self.state.effects.files.contains(storage_id) {
+            self.state
+                .meter
+                .point(FILES, storage_id)
+                .map_err(authored)?;
             if self.state.effects.deletes.contains(storage_id) {
                 return Err(invalid(&format!("File {storage_id} not found")));
             }
@@ -1950,6 +1961,7 @@ impl<'a, 'e> Session<'a, 'e> {
         let local = self
             .local_file(row)?
             .map_or_else(|| storage_id.to_owned(), Locus::into_id);
+        self.state.meter.point(FILES, &local).map_err(authored)?;
         let gone = self.state.effects.deletes.contains(&local)
             || self
                 .env

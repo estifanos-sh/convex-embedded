@@ -534,7 +534,10 @@ export class Run {
         },
         cancel: (id) => {
           this.#removed += 1;
-          return turn.act(() => ctx.scheduler.cancel(id));
+          return turn.effect(
+            () => ctx.scheduler.cancel(id),
+            async () => ((await ctx.db.system.get(id)) === null ? 0 : 1),
+          );
         },
       },
       open: async (inputs: unknown, compute?: unknown) => {
@@ -555,12 +558,18 @@ export class Run {
         },
         delete: (id: GenericId<"_storage">) => {
           this.#removed += 1;
-          return turn.act(async () => {
-            await ctx.storage.delete(id);
-            const forget = () =>
-              ctx.runMutation(installation.component.protocol.forget, { storageId: id });
-            await (tally?.apart(forget) ?? forget());
-          });
+          return turn.effect(
+            async () => {
+              await ctx.storage.delete(id);
+              const forget = () =>
+                ctx.runMutation(installation.component.protocol.forget, { storageId: id });
+              await (tally?.apart(forget) ?? forget());
+            },
+            async () => {
+              await ctx.storage.getUrl(id);
+              return 0;
+            },
+          );
         },
       },
     };

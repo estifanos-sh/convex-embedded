@@ -10,7 +10,7 @@ use value::{Limits, Minted, Object, Tag, Value, Writer};
 
 use super::convert::{at, expression};
 use super::cursor::{self, Answer, Cursor, Journal, Options, Position};
-use super::meter::{End, Interval};
+use super::meter::{End, Interval, JOBS};
 use super::session::{Fault, Session, authored, count, given, invalid, page_fault, system, text};
 use super::state::{Buffer, Search, SearchInputs, Stream, SystemRead};
 use super::tracker::Match;
@@ -1760,7 +1760,11 @@ impl Session<'_, '_> {
             if !self.state.mutation {
                 self.state.tracker.doc(system_key(candidate), local);
             }
+            self.state.meter.point(candidate, local).map_err(authored)?;
             if let Some(row) = self.system_row(candidate, local)? {
+                if candidate == JOBS {
+                    self.state.meter.arguments(local).map_err(authored)?;
+                }
                 return Ok(row);
             }
             if candidate == "_storage" && !self.state.effects.deletes.contains(local) {
