@@ -29,6 +29,7 @@ import Embedded.Approve
 import Embedded.RichBorn
 import Embedded.Paired
 import Embedded.Behind
+import Embedded.Binding
 import Embedded.Snapshot
 import Embedded.Room
 import Embedded.RoomOrder
