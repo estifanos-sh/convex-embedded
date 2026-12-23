@@ -34,6 +34,12 @@ first").
   Encode the designs that already failed and get their counterexamples before trusting a proof of
   the new one. Withheld asks were coded without a model and took more than ten versions, each review
   finding a state no rule named.
+- Such a model counts work (owner, 2026-12-23: speed is the work done): each step returns, beside its
+  next state, its crossings, the round trips a user waits on, documents read, index ranges,
+  documents written, bytes and handler runs. Prove each operation's bound and that a drain of n is
+  linear, and compare designs by these counts before any is built. The price of one crossing, range
+  or document is measured; counts times prices predicts the latency, and a gap between that and the
+  measured time is work the model does not count.
 - Lean does not pay for how I/O is performed (the LSM, the store's blocks, the driver's sockets), or
   for wall time, allocation and memory: those are spikes in production-shaped Rust, measured as
   below.
