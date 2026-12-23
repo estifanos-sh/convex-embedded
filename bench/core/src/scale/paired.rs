@@ -50,6 +50,7 @@ pub(super) mod moved;
 pub(super) mod oracle;
 pub(super) mod ordered;
 pub(super) mod outboxed;
+pub(super) mod overlaid;
 pub(super) mod parked;
 pub(super) mod quoted;
 pub(super) mod reached;

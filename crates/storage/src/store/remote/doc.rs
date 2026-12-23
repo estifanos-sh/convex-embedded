@@ -140,6 +140,8 @@ impl Txn<'_> {
         if self.store().runtime(&record.table)?.walk.is_none() {
             return Ok(true);
         }
+        #[cfg(feature = "counters")]
+        let hosted = crate::HOSTED.load(std::sync::atomic::Ordering::Relaxed);
         let mut bound = Cow::Borrowed(record);
         self.localize(&mut bound, None, ids)?;
         let Some(row) = bound.row.as_ref() else {
@@ -156,7 +158,17 @@ impl Txn<'_> {
             row.remove(system);
             held.remove(system);
         }
-        Ok(row == held)
+        let same = row == held;
+        #[cfg(feature = "counters")]
+        {
+            use std::sync::atomic::Ordering::Relaxed;
+            let [rows, otherwise, reads, decodes] = &crate::HELD_COMPARED;
+            rows.fetch_add(1, Relaxed);
+            otherwise.fetch_add(u64::from(!same), Relaxed);
+            reads.fetch_add(1 + crate::HOSTED.load(Relaxed) - hosted, Relaxed);
+            decodes.fetch_add(2, Relaxed);
+        }
+        Ok(same)
     }
 
     pub(super) fn deletion(
