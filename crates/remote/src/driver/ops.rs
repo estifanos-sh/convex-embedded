@@ -290,6 +290,10 @@ impl Operations {
     pub fn answers(&self) -> Vec<(OpId, Result<crate::upload::RemoteUploadReply, String>)> {
         self.host
             .iter()
+            .inspect(|_| {
+                #[cfg(feature = "counters")]
+                crate::ANSWERS_VISITED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            })
             .filter_map(|(op, host)| match host {
                 Host::Post(Posted {
                     answer: Some(answer),

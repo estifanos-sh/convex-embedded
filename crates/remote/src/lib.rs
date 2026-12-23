@@ -173,6 +173,10 @@ impl Drop for Resolutions {
 #[cfg(feature = "counters")]
 pub static HELD_VISITED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
+/// docs/spec/files/upload.yaml, Answer
+#[cfg(feature = "counters")]
+pub static ANSWERS_VISITED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
 /// docs/spec/fields/log.yaml, Unlanded
 #[cfg(feature = "counters")]
 pub static NAMES_COMPARED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);

@@ -541,6 +541,69 @@ fn posted(pack: &str, program: &str, dir: &Path) -> Result<bool, String> {
     Ok(closed)
 }
 
+/// The staged rows: her host stops replication, so her client is idle, and Alice opens `n` file
+/// stages, one a turn, and holds them, so it holds `n` operations, none a POST: the operations the idle core visits to
+/// settle answered POSTs, which cost what is answered (docs/spec/files/upload.yaml, Answer;
+/// docs/spec/principles.yaml, Cost).
+fn staged(pack: &str, program: &str, dir: &Path, n: usize) -> Result<u64, String> {
+    const PATH: &str = "/__convex_embedded/upload/";
+    let mut world = World::open(program)?;
+    world.alice(pack, dir)?;
+    let peer = world.peers.first_mut().ok_or("no device")?;
+    let stop = peer.driven.next_call();
+    peer.driven.drive(vec![CoreInput::Stop { call: stop }])?;
+    let before = remote::ANSWERS_VISITED.load(std::sync::atomic::Ordering::Relaxed);
+    for _ in 0..n {
+        let url = world.call(
+            0,
+            CallKind::Mutation,
+            "vaults:generateUploadUrl",
+            &object(&[]),
+        )?;
+        let token = url
+            .as_str()
+            .and_then(|url| url.split_once(PATH))
+            .map(|(_, token)| token.to_owned())
+            .ok_or("no upload URL")?;
+        let peer = world.peers.first_mut().ok_or("no device")?;
+        let call = peer.driven.next_call();
+        peer.driven.drive(vec![CoreInput::Stage {
+            call,
+            url: Some(token),
+        }])?;
+    }
+    let visited = remote::ANSWERS_VISITED.load(std::sync::atomic::Ordering::Relaxed) - before;
+    world.socket.close();
+    Ok(visited)
+}
+
+/// The posted and staged rows, each a count its gate meets exactly.
+fn posting(pack: &str, program: &str, dir: &Path) -> Result<bool, String> {
+    let closed = posted(pack, program, &dir.join("posted"))?;
+    let few = staged(pack, program, &dir.join("few"), 10)?;
+    let many = staged(pack, program, &dir.join("many"), 100)?;
+    Ok(rows(
+        "core reopen posted",
+        &[
+            (
+                "closes that answer once a POST's failure arrived in the run that ended its store",
+                u64::from(closed),
+                1,
+            ),
+            (
+                "operations the idle core visits to settle answered POSTs while it holds 10 file stages and no POST",
+                few,
+                0,
+            ),
+            (
+                "operations the idle core visits to settle answered POSTs while it holds 100 file stages and no POST",
+                many,
+                0,
+            ),
+        ],
+    ))
+}
+
 /// Prints each `(name, count, bound)` of `item` as a gate the count meets exactly.
 fn rows(item: &str, counts: &[(&str, u64, u64)]) -> bool {
     let mut pass = true;
@@ -614,16 +677,7 @@ pub(in super::super) fn run(args: &[String]) -> ExitCode {
     let again = [
         rewatched(pack, program, &dir.join("rewatched")).map(|shown| rewatching(&shown)),
         remade(pack, program, &dir.join("remade")).map(|shown| remaking(&shown)),
-        posted(pack, program, &dir.join("posted")).map(|closed| {
-            rows(
-                "core reopen posted",
-                &[(
-                    "closes that answer once a POST's failure arrived in the run that ended its store",
-                    u64::from(closed),
-                    1,
-                )],
-            )
-        }),
+        posting(pack, program, &dir),
     ]
     .map(|stands| {
         stands.unwrap_or_else(|error| {
