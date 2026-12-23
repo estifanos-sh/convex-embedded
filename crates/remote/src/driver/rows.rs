@@ -6,7 +6,7 @@ use std::num::NonZeroU64;
 use std::ops::Bound;
 use std::sync::Arc;
 
-use super::ledger::{Ledger, Obligation};
+use super::ledger::{Endpoint, Ledger, List, Obligation, Place};
 use super::prints::Prints;
 use super::{
     RemoteSubscription,
@@ -78,6 +78,20 @@ impl Refused {
         }
     }
 
+    /// docs/spec/queries/pagination.yaml, Scoped
+    #[cold]
+    #[optimize(size)]
+    #[inline(never)]
+    fn cursor() -> Self {
+        Self {
+            message: "InvalidCursor: Tried to run a query starting from a cursor, but it looks like this cursor is from a different query.".to_owned(),
+            code: None,
+            refusal: None,
+            data: None,
+            at: None,
+        }
+    }
+
     fn same(&self, other: &Self) -> bool {
         (&self.message, &self.code, &self.refusal, &self.data)
             == (&other.message, &other.code, &other.refusal, &other.data)
@@ -134,8 +148,6 @@ impl PageWatch {
         hash.finish()
     }
 }
-
-const PAGINATION: &str = "paginationOpts";
 
 /// docs/spec/sync/remote.yaml, Restored
 #[derive(Debug)]
@@ -241,6 +253,7 @@ impl Again {
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct End {
     cursor: String,
+    /// docs/spec/sync/remote.yaml, Restarted
     last: Option<String>,
 }
 
@@ -275,6 +288,12 @@ impl End {
         };
         let last = body.get("k").and_then(|key| Self::row(key.get()));
         Some(Self { cursor, last })
+    }
+
+    /// docs/spec/sync/remote.yaml, Positioned
+    fn places(&self) -> impl Iterator<Item = Endpoint> + use<'_> {
+        let last = self.last.clone().map(Endpoint::Last);
+        std::iter::once(Endpoint::End(self.cursor.clone())).chain(last)
     }
 
     /// docs/spec/sync/pages.yaml, Stand
@@ -781,15 +800,12 @@ impl HeldPage {
 
     /// docs/spec/sync/pages.yaml, Lent
     fn splits(&self) -> impl Iterator<Item = Endpoint> + use<'_> {
-        self.bounds.iter().flat_map(|split| {
-            let function = self.function();
-            std::iter::once(Endpoint::End(format!("{function}\0{}", split.cursor))).chain(
-                split
-                    .last
-                    .as_ref()
-                    .map(|last| Endpoint::Last(format!("{function}\0{last}"))),
-            )
-        })
+        self.bounds.iter().flat_map(End::places)
+    }
+
+    /// docs/spec/sync/remote.yaml, Opened
+    fn list(&self) -> List {
+        List::of(self.function(), self.args())
     }
 
     /// docs/spec/sync/remote.yaml, Positioned
@@ -798,34 +814,13 @@ impl HeldPage {
             .as_ref()
             .map(|end| (end.cursor.as_str(), end.last.as_deref()))
     }
-
-    /// docs/spec/sync/remote.yaml, Opened
-    fn asks(&self, function: &str, args: &Value) -> bool {
-        self.function() == function
-            && match (self.args(), args) {
-                (Value::Object(held), Value::Object(asked)) => {
-                    held.len() == asked.len()
-                        && held
-                            .iter()
-                            .all(|(key, value)| key == PAGINATION || asked.get(key) == Some(value))
-                }
-                _ => self.args() == args,
-            }
-    }
 }
 
 /// docs/spec/sync/remote.yaml, Positioned
 enum Start {
     First,
-    After {
-        args: Value,
-    },
-    Lone {
-        args: Value,
-        /// docs/spec/sync/pages.yaml, Order
-        device: bool,
-        wants: Endpoint,
-    },
+    After { args: Value },
+    Lone { args: Value, wants: Place },
     Orphan,
 }
 
@@ -884,8 +879,6 @@ enum Stage {
 #[derive(Default)]
 struct Opener {
     ready: VecDeque<Key>,
-    waiting: Vec<Key>,
-    late: Option<VecDeque<Key>>,
 }
 
 /// docs/spec/sync/remote.yaml, Opened
@@ -907,16 +900,11 @@ struct Work {
     rerun: Option<Arc<str>>,
 }
 
-/// docs/spec/sync/remote.yaml, Positioned
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
-enum Endpoint {
-    End(String),
-    Last(String),
-}
-
 /// docs/spec/sync/remote.yaml, Opened
 #[derive(Debug, Clone, Copy, Default)]
 struct Stance {
+    /// docs/spec/sync/remote.yaml, Opened
+    list: List,
     /// docs/spec/sync/remote.yaml, Opened
     landed: bool,
     /// docs/spec/queries/watches.yaml, Late
@@ -1095,15 +1083,10 @@ pub(crate) struct RowsLane {
     refused: usize,
     /// docs/spec/sync/remote.yaml, Opened
     opening: BTreeSet<Key>,
-    /// docs/spec/sync/remote.yaml, Positioned
-    orphans: BTreeSet<Key>,
     /// docs/spec/sync/remote.yaml, Opened
     pendings: BTreeSet<(String, Arc<str>)>,
     /// docs/spec/sync/remote.yaml, Opened
     scoped: bool,
-    /// docs/spec/sync/remote.yaml, Opened
-    blocked: BTreeMap<Endpoint, Vec<Key>>,
-    unblocked: Vec<Key>,
     /// docs/spec/sync/remote.yaml, Restored
     subscribed: BTreeSet<Key>,
     /// docs/spec/sync/pages.yaml, `CatchUp`
@@ -1119,11 +1102,9 @@ pub(crate) struct RowsLane {
     /// docs/spec/sync/remote.yaml, Refusals
     stood: BTreeSet<Key>,
     /// docs/spec/sync/remote.yaml, Positioned
-    ends: BTreeSet<(String, Arc<str>)>,
-    /// docs/spec/sync/remote.yaml, Positioned
-    lasts: BTreeSet<(String, Arc<str>)>,
+    ends: BTreeSet<(Place, Arc<str>)>,
     /// docs/spec/sync/pages.yaml, Lent
-    splits: BTreeSet<(Endpoint, Arc<str>)>,
+    splits: BTreeSet<(Place, Arc<str>)>,
     /// docs/spec/sync/remote.yaml, Refusals
     rereading: BTreeSet<(Key, String)>,
     /// docs/spec/sync/remote.yaml, Restored
@@ -1305,7 +1286,7 @@ impl RowsLane {
             .or_default()
             .insert(Arc::clone(&page_id));
         self.opening.remove(&page.scope);
-        self.orphans.remove(&page.scope);
+        self.ledger.leave(&page.scope);
         self.mark(&page.scope, Mark::Orphaned, false);
         self.mark(&page.scope, Mark::Withheld, false);
         self.mark(&page.scope, Mark::Reasked, false);
@@ -1332,22 +1313,14 @@ impl RowsLane {
                 .insert((page.function().to_owned(), Arc::clone(&page_id)));
             self.pend(&page.scope, true);
         }
-        if let Some((cursor, last)) = page.end() {
-            if !self.orphans.is_empty() {
-                self.opening.extend(std::mem::take(&mut self.orphans));
-                self.reopening = true;
-            }
-            let end = format!("{}\0{cursor}", page.function());
-            let last = last.map(|last| format!("{}\0{last}", page.function()));
-            self.wake(&Endpoint::End(end.clone()));
-            self.ends.insert((end, Arc::clone(&page_id)));
-            if let Some(last) = last {
-                self.wake(&Endpoint::Last(last.clone()));
-                self.lasts.insert((last, Arc::clone(&page_id)));
-            }
+        let list = page.list();
+        for end in page.end.iter().flat_map(|end| end.places()) {
+            let place = (list, end);
+            self.reach(&place);
+            self.ends.insert((place, Arc::clone(&page_id)));
         }
         for split in page.splits() {
-            self.splits.insert((split, Arc::clone(&page_id)));
+            self.splits.insert(((list, split), Arc::clone(&page_id)));
         }
         if dormant && self.watches.contains_key(&page_id) {
             self.unheld.insert(Arc::clone(&page_id));
@@ -1422,10 +1395,14 @@ impl RowsLane {
         Ok(())
     }
 
-    /// docs/spec/sync/remote.yaml, Opened
-    fn wake(&mut self, endpoint: &Endpoint) {
-        if let Some(keys) = self.blocked.remove(endpoint) {
-            self.unblocked.extend(keys);
+    /// docs/spec/sync/remote.yaml, Later
+    fn reach(&mut self, place: &Place) {
+        for key in self.ledger.reach(place) {
+            if self.back(&key) == Some(Mark::Orphaned) {
+                self.mark(&key, Mark::Reasked, true);
+            }
+            self.opening.insert(key);
+            self.reopening = true;
         }
     }
 
@@ -1670,10 +1647,8 @@ impl RowsLane {
         disclosed: Vec<String>,
     ) {
         if let Some(mut page) = self.forget(page_id) {
-            let orphans = std::mem::take(&mut self.orphans);
             page.landed = true;
             self.hold(names, Arc::clone(page_id), page);
-            self.orphans = orphans;
             self.tails.relist(page_id);
             behind.moved.extend(disclosed);
             self.retails.insert(Arc::clone(page_id));
@@ -1815,7 +1790,10 @@ impl RowsLane {
     fn count(&mut self, key: &Key, before: Option<Stance>, after: Option<Stance>) {
         let owed = |standing: Option<Stance>| standing.is_some_and(Stance::outstanding);
         match (owed(before), owed(after)) {
-            (false, true) => self.ledger.file(Obligation::Entry(key.clone())),
+            (false, true) => {
+                let list = after.map_or_default(|standing| standing.list);
+                self.ledger.file(Obligation::Entry(key.clone()), &|| list);
+            }
             (true, false) => self.ledger.end(&Obligation::Entry(key.clone())),
             (false, false) | (true, true) => {}
         }
@@ -1858,7 +1836,7 @@ impl RowsLane {
             self.said.remove(key);
             self.opening.remove(key);
             self.front.remove(key);
-            self.orphans.remove(key);
+            self.ledger.leave(key);
             self.unreread(key);
             self.repinning.remove(key);
             session.ops.unnamed(key);
@@ -1897,6 +1875,7 @@ impl RowsLane {
                 continue;
             }
             let standing = Stance {
+                list: List::of(&subscription.pull_fn, &subscription.pull_args),
                 landed: self
                     .entries
                     .get(&(key.clone(), Box::default()))
@@ -2060,18 +2039,12 @@ impl RowsLane {
                 .remove(&(held.function().to_owned(), Arc::clone(page_id)));
             self.pend(&held.scope, false);
         }
-        if let Some((cursor, last)) = held.end() {
-            self.ends.remove(&(
-                format!("{}\0{cursor}", held.function()),
-                Arc::clone(page_id),
-            ));
-            if let Some(last) = last {
-                self.lasts
-                    .remove(&(format!("{}\0{last}", held.function()), Arc::clone(page_id)));
-            }
+        let list = held.list();
+        for end in held.end.iter().flat_map(|end| end.places()) {
+            self.ends.remove(&((list, end), Arc::clone(page_id)));
         }
         for split in held.splits() {
-            self.splits.remove(&(split, Arc::clone(page_id)));
+            self.splits.remove(&((list, split), Arc::clone(page_id)));
         }
     }
 
@@ -2086,62 +2059,40 @@ impl RowsLane {
             .map(|(_, page_id)| page_id)
     }
 
-    /// docs/spec/sync/remote.yaml, Opened
+    /// docs/spec/sync/remote.yaml, Later
     fn start(&self, subscription: &RemoteSubscription) -> Start {
-        let function = &subscription.pull_fn;
-        let asked = |page_id: &Arc<str>| {
-            self.pages
-                .get(&**page_id)
-                .filter(|page| page.asks(function, &subscription.pull_args))
-                .and_then(|page| Some(page.end()?.0))
+        let mut args = subscription.pull_args.clone();
+        let list = List::of(&subscription.pull_fn, &args);
+        let found = |place: Place| {
+            Self::marked(&self.ends, place)
+                .find_map(|page_id| self.pages.get(page_id)?.end.as_deref())
         };
         if let Some(cursor) = &subscription.cursor {
             let Some(row) = cursor.boundary.get("rowId").and_then(Value::as_str) else {
                 return Start::Orphan;
             };
-            let key = format!("{function}\0{row}");
-            let Some(hosted) = Self::marked(&self.lasts, key.clone()).find_map(asked) else {
-                return Start::Lone {
-                    args: subscription.pull_args.clone(),
-                    device: true,
-                    wants: Endpoint::Last(key),
-                };
+            let wants = (list, Endpoint::Last(row.to_owned()));
+            let Some(end) = found(wants.clone()) else {
+                return Start::Lone { args, wants };
             };
-            let mut args = subscription.pull_args.clone();
             let Some(slot) = args.pointer_mut(&cursor.path) else {
                 return Start::Orphan;
             };
-            *slot = Value::String(hosted.to_owned());
+            *slot = Value::String(end.cursor.clone());
             return Start::After { args };
         }
-        let Some(hosted) = subscription
-            .pull_args
+        let Some(hosted) = args
             .pointer("/paginationOpts/cursor")
             .and_then(Value::as_str)
         else {
             return Start::First;
         };
-        let key = format!("{function}\0{hosted}");
-        let found = Self::marked(&self.ends, key.clone()).find_map(asked);
-        match found {
-            Some(_) => Start::After {
-                args: subscription.pull_args.clone(),
-            },
-            None => Start::Lone {
-                args: subscription.pull_args.clone(),
-                device: false,
-                wants: Endpoint::End(key),
-            },
+        let wants = (list, Endpoint::End(hosted.to_owned()));
+        if found(wants.clone()).is_some() {
+            Start::After { args }
+        } else {
+            Start::Lone { args, wants }
         }
-    }
-
-    /// docs/spec/sync/remote.yaml, Positioned
-    fn awaits(&self, subscription: &RemoteSubscription) -> bool {
-        Self::marked(&self.pendings, subscription.pull_fn.to_string()).any(|page_id| {
-            self.pages
-                .get(&**page_id)
-                .is_some_and(|page| page.asks(&subscription.pull_fn, &subscription.pull_args))
-        })
     }
 
     /// docs/spec/sync/remote.yaml, Refusals
@@ -2755,7 +2706,8 @@ impl RowsLane {
         for (key, standing) in &mut self.standings {
             if standing.back == Some(Mark::Withheld) && !self.failing.contains_key(key) {
                 standing.back = Some(Mark::Reasked);
-                self.ledger.file(Obligation::Entry(key.clone()));
+                let list = standing.list;
+                self.ledger.file(Obligation::Entry(key.clone()), &|| list);
                 self.opening.insert(key.clone());
                 self.reopening = true;
                 self.owed = true;
@@ -2793,7 +2745,6 @@ impl RowsLane {
             && self.scoped
             && self.waiting == 0
             && self.opening.is_empty()
-            && self.orphans.is_empty()
             && self.pendings.is_empty()
             && !self.reopening
             && self.repinning.is_empty()
@@ -2922,7 +2873,7 @@ impl RowsLane {
 
     /// docs/spec/sync/pages.yaml, Watch
     fn advanced(&mut self, session: &mut Session, names: &mut dyn Namer) -> RemoteResult<()> {
-        if self.reopening {
+        if self.reopening || self.settles(session) {
             self.owed = true;
         } else {
             self.watched(session, names)?;
@@ -2982,7 +2933,7 @@ impl RowsLane {
         names: &mut dyn Namer,
         pulls: &mut PullLane,
     ) -> RemoteResult<()> {
-        if !self.reopening {
+        if !self.reopening && !self.settles(session) {
             // docs/spec/sync/remote.yaml, Watched
             self.watched(session, names)?;
             self.settle(names, pulls);
@@ -2997,11 +2948,7 @@ impl RowsLane {
     fn opens_all(&mut self, session: &mut Session, names: &mut dyn Namer) -> RemoteResult<()> {
         self.watched(session, names)?;
         let ready = std::mem::take(&mut self.opening).into_iter().collect();
-        self.pass = Pass::Reconcile(Stage::Open(Opener {
-            ready,
-            waiting: Vec::new(),
-            late: None,
-        }));
+        self.pass = Pass::Reconcile(Stage::Open(Opener { ready }));
         Ok(())
     }
 
@@ -3013,68 +2960,69 @@ impl RowsLane {
         pulls: &mut PullLane,
         opening: &mut Opener,
     ) -> RemoteResult<bool> {
-        if opening.late.is_none() {
-            opening.ready.extend(self.unblocked.drain(..));
-            let mut sent = false;
-            while let Some(key) = opening.ready.pop_front() {
-                if self.front.holds(&key) {
-                    self.opening.insert(key);
-                    continue;
-                }
-                let Some(subscription) = self.openable(pulls, &key) else {
-                    continue;
-                };
-                let start = match self.start(&subscription) {
-                    Start::Lone { wants, .. } => {
-                        self.blocked.entry(wants).or_default().push(key);
-                        continue;
-                    }
-                    Start::Orphan => {
-                        opening.waiting.push(key);
-                        continue;
-                    }
-                    start => start,
-                };
-                self.started(session, names, (&key, &subscription), start, true)?;
-                sent = true;
-            }
-            if sent {
-                return Ok(false);
-            }
-            let mut waiting = std::mem::take(&mut opening.waiting);
-            waiting.extend(std::mem::take(&mut self.blocked).into_values().flatten());
-            opening.late = Some(waiting.into());
-        }
-        // docs/spec/queries/pagination.yaml, Provisional
-        let late = opening.late.get_or_insert_with(VecDeque::new);
         let mut sent = false;
-        while let Some(key) = late.pop_front() {
+        while let Some(key) = opening.ready.pop_front() {
+            if self.front.holds(&key) {
+                self.opening.insert(key);
+                continue;
+            }
             let Some(subscription) = self.openable(pulls, &key) else {
                 continue;
             };
-            if self.awaits(&subscription) {
-                self.orphans.insert(key);
-                continue;
-            }
             match self.start(&subscription) {
+                Start::Lone { wants, .. } => {
+                    self.ledger.wait(&key, wants);
+                    session.need()?;
+                }
                 Start::Orphan => {
                     if let Err(error) = self.abandoned(session, pulls, &key) {
-                        late.push_front(key);
+                        opening.ready.push_front(key);
                         return Err(error);
                     }
                 }
-                Start::Lone {
-                    device: true,
-                    wants,
-                    ..
-                } => self.blocked.entry(wants).or_default().push(key),
                 start => {
                     self.started(session, names, (&key, &subscription), start, true)?;
                     sent = true;
                 }
             }
         }
-        Ok(!sent)
+        if sent || !session.open() {
+            return Ok(!sent);
+        }
+        self.reckon(session);
+        self.ledger.begin();
+        if self.lone(session, names, pulls, true)? {
+            return Ok(false);
+        }
+        while let Some(key) = self.ledger.spent() {
+            self.abandoned(session, pulls, &key)?;
+            self.ledger.refuse(&key);
+        }
+        Ok(true)
+    }
+
+    /// docs/spec/sync/remote.yaml, Later
+    fn settles(&self, session: &Session) -> bool {
+        session.open() && self.ledger.settles()
+    }
+
+    /// docs/spec/sync/pages.yaml, Order
+    fn lone(
+        &mut self,
+        session: &mut Session,
+        names: &mut dyn Namer,
+        pulls: &PullLane,
+        own: bool,
+    ) -> RemoteResult<bool> {
+        let mut sent = false;
+        for key in self.ledger.alone() {
+            if let Some(subscription) = self.openable(pulls, &key) {
+                let start = self.start(&subscription);
+                self.started(session, names, (&key, &subscription), start, own)?;
+                sent = true;
+            }
+        }
+        Ok(sent)
     }
 
     fn front(
@@ -3092,18 +3040,19 @@ impl RowsLane {
             };
             let start = match self.start(&subscription) {
                 Start::Orphan => continue,
-                Start::Lone {
-                    device: true,
-                    wants,
-                    ..
-                } => {
-                    self.blocked.entry(wants).or_default().push(key);
+                Start::Lone { wants, .. } => {
+                    self.ledger.wait(&key, wants);
+                    session.need()?;
                     continue;
                 }
-                Start::Lone { .. } if self.awaits(&subscription) => continue,
                 start => start,
             };
             self.started(session, names, (&key, &subscription), start, false)?;
+        }
+        if self.settles(session) {
+            self.reckon(session);
+            self.ledger.begin();
+            self.lone(session, names, pulls, false)?;
         }
         Ok(())
     }
@@ -3207,24 +3156,20 @@ impl RowsLane {
     /// docs/spec/sync/pages.yaml, Lent
     fn lender(&self, subscription: &RemoteSubscription) -> Option<Arc<str>> {
         let end = subscription.end.as_deref()?.get("boundary")?;
-        let function = &subscription.pull_fn;
+        let list = List::of(&subscription.pull_fn, &subscription.pull_args);
         let asked = |page_id: &Arc<str>| {
             #[cfg(feature = "counters")]
             crate::LENDERS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-            let page = self.pages.get(page_id)?;
-            page.asks(function, &subscription.pull_args)
-                .then(|| (Arc::clone(page_id), page))
+            Some((Arc::clone(page_id), self.pages.get(page_id)?))
+        };
+        let at = |place: Place| {
+            Self::marked(&self.ends, place.clone()).chain(Self::marked(&self.splits, place))
         };
         let mut lenders = Vec::new();
         let row = match (end.get("rowId"), end.get("cursor")) {
             (Some(Value::String(row)), _) => row.clone(),
             (None, Some(Value::String(sealed))) => {
-                let key = format!("{function}\0{sealed}");
-                lenders.extend(
-                    Self::marked(&self.ends, key.clone())
-                        .chain(Self::marked(&self.splits, Endpoint::End(key)))
-                        .filter_map(asked),
-                );
+                lenders.extend(at((list, Endpoint::End(sealed.clone()))).filter_map(asked));
                 lenders
                     .iter()
                     .flat_map(|(_, page)| page.bounds.iter().chain(page.end.as_deref()))
@@ -3234,12 +3179,7 @@ impl RowsLane {
             }
             _ => return None,
         };
-        let key = format!("{function}\0{row}");
-        lenders.extend(
-            Self::marked(&self.lasts, key.clone())
-                .chain(Self::marked(&self.splits, Endpoint::Last(key)))
-                .filter_map(asked),
-        );
+        lenders.extend(at((list, Endpoint::Last(row))).filter_map(asked));
         lenders
             .into_iter()
             .min_by(|(key, page), (other, page_other)| {
@@ -4274,7 +4214,7 @@ impl RowsLane {
             }
             let again = Obligation::Named(page_id);
             self.ledger.end(&again);
-            self.ledger.file(again);
+            self.ledger.file(again, &List::default);
             asks.push((key, vec![(table.to_owned(), hosted.clone())]));
         }
         self.again(session, names, asks)?;
@@ -4294,8 +4234,8 @@ impl RowsLane {
                 self.ledger.end(&Obligation::Named(Arc::clone(&page_id)));
             }
             let landing = Obligation::Page(page_id);
-            if owes {
-                self.ledger.file(landing);
+            if let Some(page) = page.filter(|_| owes) {
+                self.ledger.file(landing, &|| page.list());
             } else {
                 self.ledger.end(&landing);
             }
@@ -5333,18 +5273,8 @@ impl RowsLane {
     ) -> RemoteResult<()> {
         if self.mark(key, Mark::Orphaned, true) {
             Self::orphan(session, pulls, key)?;
-            self.refusals.insert(
-                key.clone(),
-                Some(
-                    RemoteError::Protocol(
-                        "a later page's cursor names no row or page it continues".to_owned(),
-                    )
-                    .cause()
-                    .into(),
-                ),
-            );
+            self.refusals.insert(key.clone(), Some(Refused::cursor()));
         }
-        self.orphans.insert(key.clone());
         Ok(())
     }
 

@@ -204,17 +204,44 @@ Positioned:
 
 Opened:
   rule: >-
-    The rows lane's pass opens a page for every entry that holds none, a later page once the page
-    it continues is held, so holding a page wakes only its dependents; a later page whose cursor
-    continues no held page and no pending page of its query is orphaned, refused on its own query
-    once, and the rows its retained result alone named are released. The entries an application
-    waits on open beside the pass in the turn they arrive (sync/pages.yaml, Order), each waiting
-    once, their queue let go of whole once empty; the pages to re-run wait once each, in order,
-    whether one waits a lookup. A reconcile asked for while one is under way, or while the lane's
-    request is on the wire, runs once it ends, and every page a pass opened or re-ran is watched
-    before the pass settles. An entry whose pin moved opens again pinned where the device now pins
-    it, the pages already ending there kept.
+    The rows lane's pass opens a page for every entry that holds none, a later page as Later says.
+    The entries an application waits on open beside the pass in the turn they arrive
+    (sync/pages.yaml, Order), each waiting once, their queue let go of whole once empty; the pages
+    to re-run wait once each, in order, whether one waits a lookup. A reconcile asked for while one
+    is under way, or while the lane's request is on the wire, runs once it ends, and every page a
+    pass opened or re-ran is watched before the pass settles. An entry whose pin moved opens again
+    pinned where the device now pins it, the pages already ending there kept.
   from: [Positioned, sync/pages.Order, sync/pages.Watch, queries/pagination.Repin, principles.Cost]
+
+Later:
+  rule: >-
+    A list is the entries of one query under one set of arguments, `paginationOpts` aside. A later
+    page opens once a page of its list is held that ends at its cursor, sent that page's deployment
+    cursor; holding a page wakes only the pages that name its end. One no held page ends for waits,
+    while a session is open, for the answers its list owed as its wait began, those of its waiting
+    pages left out, so no page waits on one that waits. A turn takes every answer and leave first,
+    then opens the pages whose end is held, then those whose cursor is the deployment's own and for
+    which none of those answers is owed, and then refuses each other page for which none is, the
+    pages just opened counted as owed. A waiting page is itself an answer the device is owed
+    (sync/driver.yaml, Follow).
+  from: [Positioned, sync/pages.Order, sync/pages.Stand, principles.Events, principles.Cost]
+
+Orphaned:
+  rule: >-
+    A later page refused (Later) answers Convex's `InvalidCursor` text (queries/pagination.yaml,
+    Scoped) once, on its own query, releases the rows its retained result alone named, and is owed
+    no answer. Only a page held at the end it names opens it again, its refusal standing until it
+    lands.
+  from: [Later, queries/pagination.Scoped, principles.Convex, principles.NoLoss]
+
+Restarted:
+  rule: >-
+    A page whose answer carries no whole row has no stand (sync/pages.yaml, Stand), so no device
+    cursor finds it: a later page opened offline after one is refused once a session opens
+    (Orphaned), and its reader starts the list again from its first page, as Convex's
+    `usePaginatedQuery` does on that text. Convex opens no page offline, so this is the one way
+    such a list differs; started again online, its later pages name deployment cursors.
+  from: [Orphaned, sync/pages.Stand, principles.Convex]
 
 Refusals:
   rule: >-

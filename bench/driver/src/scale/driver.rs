@@ -5514,7 +5514,7 @@ type Group = (&'static str, fn(&Path) -> Result<bool, String>);
 
 /// Every group runs whatever an earlier one answered, so no group's rows go missing behind
 /// another's red or early stop.
-const GROUPS: [Group; 14] = [
+const GROUPS: [Group; 15] = [
     ("named", named),
     ("placed", placed),
     ("paired", paired),
@@ -5529,6 +5529,7 @@ const GROUPS: [Group; 14] = [
     ("mapped", super::mapped::mapped),
     ("halves", super::halves::halves),
     ("asked", super::asked::asked),
+    ("later", super::later::later_pages),
 ];
 
 /// A group that stopped before its last row prints a red gate line naming it and why, so an early

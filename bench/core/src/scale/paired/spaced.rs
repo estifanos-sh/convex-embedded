@@ -80,9 +80,9 @@ const OUTSIDE_RED: &str = "a member reads a text, goes offline, and types their 
 /// The unshown part's verdict text.
 const UNSHOWN_RED: &str = "a member reads a text, goes offline and types their own mark into it while another member's mark lands, and once back no open query returns the row with its text: a page they closed merges both marks, though one still open returns the row without it, a row that left the query, or whose query now throws, is refused and kept as one rejected revision over the other's text, and a note they make next lands, their core open throughout or ended and opened again after any frame of their return, as a device an earlier version left waiting is, or their app opening another query before the last is answered, or closing one and opening it again while it waits, or having paged another list while away whose first page stands or is refused, or beside a page whose last answer was read again; where the capability they held was dropped, or the deployment refuses it, the same holds, the other's text never replaced; and where a query that returns the row opens beside the wait, the write merges if that query opened before the wait began, or is answered while the wait is owed another answer or in one transition with the last, and is otherwise refused before that query answers, whichever way the capability was lost (fields/log.yaml, Unshown; principles.yaml, NoLoss, Events)";
 /// The unanchored part's verdict text.
-const UNANCHORED_RED: &str = "a member pages a list offline past its first page, whose first page is then closed, left with one row, or answers no row whole, and types into a text no open query returns once they are back: the write is merged or refused as it is beside no list, a note they make next lands, and where the first page was closed the second is refused (sync/remote.yaml, Opened; fields/log.yaml, Unshown; principles.yaml, NoLoss, Events)";
+const UNANCHORED_RED: &str = "a member pages a list offline past its first page, whose first page is then closed, left with one row, or answers no row whole, and types into a text no open query returns once they are back: the write is merged or refused as it is beside no list, a note they make next lands, and where the first page was closed the second is refused (sync/remote.yaml, Later, Orphaned; fields/log.yaml, Unshown; principles.yaml, NoLoss, Events)";
 /// The continued part's verdict text.
-const CONTINUED_RED: &str = "a member opens a list's second page offline from the end their first page shows, that page landed before they went and ending on rows its answer withholds, or opened offline itself and landed since at the row its end names, or landed under that row as its asked end, or landed so and answered again since, their core open throughout or relaunched: once back the second page shows its rows and the next write to one, never refused, save where the first page's answer carried no whole row and its end is still the device's own: there the second page is refused InvalidCursor, and the list started again from its first page shows both, nothing refused again (sync/remote.yaml, Opened; sync/pages.yaml, Stand; queries/pagination.yaml, Cursors)";
+const CONTINUED_RED: &str = "a member opens a list's second page offline from the end their first page shows, that page landed before they went and ending on rows its answer withholds, or opened offline itself and landed since at the row its end names, or landed under that row as its asked end, or landed so and answered again since, their core open throughout or relaunched: once back the second page shows its rows and the next write to one, never refused, save where the first page's answer carried no whole row and its end is still the device's own: there the second page is refused InvalidCursor, and the list started again from its first page shows both, nothing refused again (sync/remote.yaml, Later, Restarted; sync/pages.yaml, Stand; queries/pagination.yaml, Cursors)";
 /// The relaunched part's verdict text.
 const RELAUNCHED_RED: &str = "a member makes a note offline and types into it, relaunches online without opening it, types into it again offline and relaunches online the same way, no other member writing it: the deployment holds both marks and their device keeps no rejected revision (fields/log.yaml, Unshown; principles.yaml, NoLoss)";
 /// The obliged part's verdict text.
@@ -1775,8 +1775,8 @@ enum Back {
 enum Later {
     /// Opened before the wait began, so what the wait is owed includes it.
     Owed,
-    /// Opened since, and answered while the wait is still owed a page of a list whose first page he
-    /// closed.
+    /// Opened since, and answered while the wait is still owed the last page of a list he paged
+    /// offline, each page of which opens once the one before it lands.
     Early,
     /// Opened since, and answered in one transition with the last answer the wait was owed.
     Together,
@@ -1808,6 +1808,9 @@ const PAGES: [u32; 2] = [TYPED + 100, TYPED + 101];
 
 /// The watches of [`SCROLLED`] once its reader starts it again.
 const AGAIN: [u32; 2] = [TYPED + 104, TYPED + 105];
+
+/// The first of the watches of [`SCROLLED`] read a row a page.
+const STRUNG: u32 = TYPED + 110;
 
 /// The watch and the run of the page [`Back::Reread`] reads again.
 const REREAD: (u32, &str) = (TYPED + 103, "reread");
@@ -2294,6 +2297,16 @@ fn paged(world: &mut World, ids: &[serde_json::Value], first: First) -> Result<(
     Ok(())
 }
 
+/// Bob, offline, opens [`SCROLLED`] a row a page.
+fn strung(world: &mut World) -> Result<(), String> {
+    let mut cursor = Value::Null;
+    for (watch, _) in (STRUNG..).zip(0..SCROLLED.1) {
+        watched(world, watch, "notes:rows", &paging(1, cursor))?;
+        (_, cursor) = page_of(world, watch).ok_or("bob's page answered nothing offline")?;
+    }
+    Ok(())
+}
+
 /// Bob opens a page of two rows from his store and writes one of them, then back as it stood: the
 /// page's last answer names it by the fingerprint the answer between them replaced.
 fn reread(world: &mut World) -> Result<(), String> {
@@ -2523,10 +2536,16 @@ fn unshown_by(
     }
     let paging = match back {
         Back::Paged(first) => Some((first, listed_run(&mut world)?)),
-        Back::Later(Later::Early) => Some((First::Closed, listed_run(&mut world)?)),
         _ => None,
     };
+    let strings = matches!(back, Back::Later(Later::Early));
+    if strings {
+        listed_run(&mut world)?;
+    }
     world.network(1, false)?;
+    if strings {
+        strung(&mut world)?;
+    }
     if let Some((first, ids)) = &paging {
         paged(&mut world, ids, *first)?;
     }

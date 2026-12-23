@@ -48,13 +48,13 @@ struct Split {
     unclean: [u64; 2],
 }
 
-fn row(at: usize) -> String {
+pub(super) fn row(at: usize) -> String {
     format!("r{at}")
 }
 
 /// The list's arguments as the page `id` of a paginated watch asks them: one query, so every
 /// page's but its `paginationOpts` are the same (docs/spec/sync/remote.yaml, Opened).
-fn args(id: u32) -> Value {
+pub(super) fn args(id: u32) -> Value {
     let mut pagination = Object::new();
     pagination.insert("numItems", Value::Float64(64.0));
     pagination.insert("cursor", Value::Null);
@@ -92,7 +92,7 @@ pub(super) fn cursor(sealed: &str, last: usize) -> String {
 /// The page answering `rows`, each alone where `known` names its fingerprint in `prints` and whole
 /// otherwise, its result continuing at `next`, done where `done`, and splitting at `split`: the
 /// answer and the rows it sent whole.
-fn answer(
+pub(super) fn answer(
     rows: &[usize],
     (prints, known): (&BTreeMap<String, [u8; 8]>, &BTreeSet<[u8; 8]>),
     (next, done, split): (&str, bool, Option<&str>),
@@ -395,7 +395,7 @@ fn many(dir: &Path, n: usize) -> Result<(u64, u64), String> {
     Ok((examined / n as u64, named))
 }
 
-fn line(
+pub(super) fn line(
     name: &str,
     unit: &str,
     sizes: (u64, u64),

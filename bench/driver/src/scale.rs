@@ -12,6 +12,7 @@ pub mod driver;
 pub mod edge;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod halves;
+pub mod later;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod mapped;
 pub mod names;
