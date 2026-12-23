@@ -851,9 +851,9 @@ fn resumed(pack: &str, program: &str, dir: &Path, over: Over) -> Result<Vec<Stri
 }
 
 /// The faults of [`RACED`]'s and [`RETRIED`]'s retry, the call `call` of bob's second device, once
-/// that device runs the application's join of the invite `joined`: the join refused, the retry
-/// unanswered or refused, bob's account keyrings other than three, or the space `id` his device
-/// cannot read by name.
+/// that device runs the application's join of the invite `joined`: the retry answering other than
+/// `{ audience, token }`, the space `id` and `joined`, before that join, the join refused, bob's
+/// account keyrings other than three, or the space `id` his device cannot read by name.
 fn rejoined(
     world: &mut World,
     call: u32,
@@ -861,19 +861,25 @@ fn rejoined(
     id: Value,
 ) -> Result<Vec<String>, String> {
     let mut faults = Vec::new();
+    let peer = world.peers.get_mut(2).ok_or("no second device of bob")?;
+    let answered = match peer.driven.settled(call) {
+        Some(CoreAnswer::Returned { value }) => Value::decode(&value).ok(),
+        _ => None,
+    };
+    let entered = answered.as_ref().is_some_and(|answered| {
+        answered.get("token") == Some(joined) && answered.get("audience") == Some(&id)
+    });
+    if !entered {
+        faults.push(format!(
+            "bob's second device's retry of the same invite answers {answered:?} before the application's join, not the invite's token and alice's space"
+        ));
+    }
     if let Err(error) = watched_join(world, 2, joined) {
         faults.push(format!(
             "bob's second device's spaces:join of the invite it retried answers {error}"
         ));
     }
     world.settle()?;
-    let peer = world.peers.get_mut(2).ok_or("no second device of bob")?;
-    match peer.driven.settled(call) {
-        Some(CoreAnswer::Returned { .. }) => {}
-        answer => faults.push(format!(
-            "bob's second device's retry of the same invite answers {answer:?}, not a start-over from the root it shows"
-        )),
-    }
     let rings = rings(world)?;
     if rings != 3 {
         faults.push(format!(
