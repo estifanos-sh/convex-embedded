@@ -401,13 +401,18 @@ Listed:
 
 Slabs:
   rule: >-
-    A sorted run lays 4 KiB blocks, each as a segment's block lies unpacked, in slabs of one 64 KiB
-    span less the 64-byte header the page allocator keeps (`value::region`), made when a block does
-    not fit the last slab's rest and no larger than what the sort may still lay, its open block
-    likewise no larger, so a run is never twice resident while it is made and no share of
-    a sort reserves more than one span. Every restart is kept in key order beside the
-    blocks, so a point read compares whole keys where they lie; a descending walk reads a restart
-    run at a time and hands it out last first.
+    A sorted run lays blocks, each as a segment's block lies unpacked, in slabs of four 64 KiB spans
+    less the 64-byte header the page allocator keeps (`value::region`). A block that does not fit
+    the last slab's rest starts a slab of that size, or of what the sort may still lay where that is
+    less, or of the block's own size where the block is larger; only the run's last slab is trimmed
+    to what it holds. A closed slab and the block that closed it together exceed the slab, so for a
+    slab of S bytes and a largest block of b a run reserves less than S more than its laid bytes
+    times S/(S - b) where b is at most S/2, and than twice its laid bytes otherwise. The run a sort
+    makes holds the old run's entries again and replaces the old run and the sealed memtable whole,
+    at once: until then readers search them, and a version a reader pins keeps them past it, so as
+    a sort ends the log holds both runs and the sealed memtable. Every restart is kept in key order
+    beside the blocks, so a point read compares whole keys where they lie; a descending walk reads
+    a restart run at a time and hands it out last first.
   from: [storage/segments.Sorted, storage/segments.Memtable, principles.Cost]
 
 Versioned:
