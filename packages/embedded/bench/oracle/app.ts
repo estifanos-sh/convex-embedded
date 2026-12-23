@@ -286,6 +286,8 @@ const NAMES = [
   "gauged",
   "staler",
   "staled",
+  "unseating",
+  "unseated",
   "known",
   "knownOver",
   "knowing",
@@ -563,6 +565,9 @@ const fallen = makeFunctionReference<"query", Record<string, never>, null>("note
 const wide = makeFunctionReference<"query", Record<string, never>, unknown>("notes:wide");
 const nothing = makeFunctionReference<"query", Record<string, never>, number>("notes:nothing");
 const several = makeFunctionReference<"query", { s?: string }, number>("notes:several");
+const unseating = makeFunctionReference<"mutation", { ids: string[]; gone: string }, null>(
+  "notes:unseating",
+);
 const gauged = makeFunctionReference<"query", { id: string }, number[]>("notes:gauged");
 const staler = makeFunctionReference<"mutation", { id: string }, number[]>("notes:staler");
 const known = makeFunctionReference<"query", { thrown: boolean }, null>("notes:known");
@@ -1853,6 +1858,33 @@ const notes = {
       });
       return null;
     },
+  }),
+  /** docs/spec/mutations/nested.yaml, Seated: two rows' bodies written and `gone` deleted, then two
+   * calls of `idle`, the first seating the bodies, each one's throw caught. */
+  unseating: replicated.mutation({
+    args: { ids: v.array(v.id("notes")), gone: v.id("notes") },
+    handler: async (ctx, { ids, gone }) => {
+      for (const id of ids) await ctx.db.patch("notes", id, { body: "seated" });
+      await ctx.db.delete("notes", gone);
+      for (const _ of ids) await ctx.runMutation(idle, {}).catch(() => undefined);
+      return null;
+    },
+  }),
+  /** docs/spec/mutations/nested.yaml, Seated: whether `unseating` answers within `limits`. */
+  unseated: replicated.mutation({
+    args: {
+      ids: v.array(v.id("notes")),
+      gone: v.id("notes"),
+      limits: v.object({
+        documentsRead: v.optional(v.number()),
+        documentsWritten: v.optional(v.number()),
+      }),
+    },
+    handler: async (ctx, { ids, gone, limits }) =>
+      await ctx.runMutation(unseating, { ids, gone }, { transactionLimits: limits }).then(
+        () => true,
+        () => false,
+      ),
   }),
   /** docs/spec/sync/pages.yaml, Caller: reads the caller's identity and answers nothing of it, or
    * throws. */

@@ -3283,6 +3283,52 @@ export class Replay {
     });
   }
 
+  /** docs/spec/mutations/nested.yaml, Seated: a nested call whose writes its limit refuses to seat
+   * runs no later call and answers nothing, no pass over the row it deleted started, whichever
+   * write the limit falls on; one that answers keeps them all. */
+  async seated(): Promise<Failure[]> {
+    return await this.#judged(async () => {
+      for (const metric of ["documentsRead", "documentsWritten"]) {
+        const verdicts = new Set<boolean>();
+        for (let most = 0; most <= 8; most += 1) {
+          const keys = [this.#key(), this.#key()];
+          const gone = this.#key();
+          for (const key of [...keys, gone]) await this.#registry.mutation("notes:insert", { key });
+          const ids = keys.map((key) => this.#row(key)._id);
+          const counts = () =>
+            [`${Transport.MODULE}/notes:idle`, "fields:collect"].map(
+              (name) => this.#registry.called.get(name) ?? 0,
+            );
+          const before = counts();
+          const answered = Registry.value(
+            await this.#registry.mutation("notes:unseated", {
+              ids,
+              gone: this.#row(gone)._id,
+              limits: { [metric]: most },
+            }),
+          );
+          const [ran = 0, collected = 0] = counts().map((count, at) => count - (before[at] ?? 0));
+          const kept = keys.filter((key) =>
+            equalValues(Registry.value(this.#row(key).body ?? null), "seated"),
+          ).length;
+          verdicts.add(answered === true);
+          const whole = ran === ids.length;
+          if (
+            answered === true
+              ? !whole || collected !== 1 || kept !== ids.length
+              : (!whole && (ran !== 0 || collected !== 0)) || kept !== 0
+          )
+            this.#red(
+              "refused",
+              `unseating within ${metric} ${most} ${answered === true ? "answered" : "failed"}, ran ${ran} of its ${ids.length} calls and ${collected} collection(s) and kept ${kept} of its ${ids.length} bodies, where one that ${answered === true ? "answers runs, collects and keeps them all" : "fails to seat a write runs and collects nothing past it"}`,
+            );
+        }
+        if (verdicts.size !== 2)
+          this.#red("refused", `unseating's ${metric} never both refused and admitted its writes`);
+      }
+    });
+  }
+
   /** docs/spec/sync/pages.yaml, Caller, Chunked: an open of `knowing`, whose nested calls alone read
    * the caller's identity, says so and seals it: its set answers that caller and no other. */
   async knowing(): Promise<Failure[]> {
