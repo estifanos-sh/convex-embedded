@@ -63,7 +63,9 @@ impl Session<'_, '_> {
                 match keyless {
                     Ok(keyless) => sealed |= !keyless,
                     Err(unsealed) => {
-                        self.state.keyed |= unsealed.loading;
+                        if let Some(unready) = unsealed.unready {
+                            self.state.waits(unready);
+                        }
                         return Err(unsealed.failure);
                     }
                 }
@@ -87,7 +89,9 @@ impl Session<'_, '_> {
             {
                 Ok(plain) => opened.push(plain),
                 Err(unsealed) => {
-                    self.state.keyed |= unsealed.loading;
+                    if let Some(unready) = unsealed.unready {
+                        self.state.waits(unready);
+                    }
                     return Err(unsealed.failure);
                 }
             }

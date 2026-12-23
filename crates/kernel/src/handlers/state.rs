@@ -446,7 +446,7 @@ pub(crate) struct State {
     /// docs/spec/runtime/dispatch.yaml, Run
     pub(crate) device: bool,
     /// docs/spec/runtime/dispatch.yaml, Run
-    pub(crate) keyed: bool,
+    pub(crate) unready: Option<super::Unready>,
     pub(crate) meter: Meter,
     pub(crate) tracker: Tracker,
     pub(crate) pins: Pins,
@@ -469,6 +469,16 @@ pub(crate) struct State {
 }
 
 impl State {
+    /// docs/spec/runtime/kernel.yaml, Loaded; docs/spec/fields/sealed.yaml, Looked
+    pub(crate) fn waits(&mut self, unready: super::Unready) {
+        use super::Unready::Unmapped;
+        match (&mut self.unready, unready) {
+            (Some(Unmapped(rows)), Unmapped(more)) => rows.extend(more),
+            (Some(Unmapped(_)), _) => {}
+            (slot, unready) => *slot = Some(unready),
+        }
+    }
+
     /// docs/spec/runtime/dispatch.yaml, Run
     pub(crate) fn new(
         run: RunId,
@@ -500,7 +510,7 @@ impl State {
             audienced: Vec::new(),
             kept: crate::sealer::Kept::default(),
             device: placement == Placement::Local,
-            keyed: false,
+            unready: None,
             meter: Meter::new(placement == Placement::Replicated),
             tracker: Tracker::default(),
             pins: grant.pins,

@@ -82,7 +82,7 @@ impl Session<'_, '_> {
                 Ok(Value::Object(out))
             }
             Moved::Waits => {
-                self.state.keyed = true;
+                self.state.waits(super::Unready::Unlanded);
                 Err(authored(storage::StorageError::Unheld(
                     "the device's keys".to_owned(),
                 )))

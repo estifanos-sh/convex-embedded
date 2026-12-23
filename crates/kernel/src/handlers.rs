@@ -335,9 +335,12 @@ impl From<Fault> for Refused {
 
 impl From<crate::sealer::Unsealed> for Refused {
     fn from(unsealed: crate::sealer::Unsealed) -> Self {
-        Self {
-            fault: unsealed.failure,
-            unready: unsealed.loading.then_some(Unready::Unlanded),
+        match unsealed.unready {
+            Some(Unready::Unmapped(rows)) => parked(rows, unsealed.failure),
+            unready => Self {
+                fault: unsealed.failure,
+                unready,
+            },
         }
     }
 }
@@ -1949,11 +1952,12 @@ impl Handlers {
             Some(Finished::Returned(bytes)) => bytes,
             Some(Finished::Threw(failed))
                 if loading(cx.store, loads, &failed)
-                    || state.keyed && failed.code.as_deref() == Some("EMBEDDED_UNHELD") =>
+                    || state.unready.is_some()
+                        && failed.code.as_deref() == Some("EMBEDDED_UNHELD") =>
             {
                 failure(cx);
                 return Ran {
-                    unready: Some(Unready::Unlanded),
+                    unready: Some(state.unready.take().unwrap_or(Unready::Unlanded)),
                     ..Ran::done(Done::Threw(failed))
                 };
             }
@@ -1989,7 +1993,7 @@ impl Handlers {
             Err(unsealed) => {
                 failure(cx);
                 return Ran {
-                    unready: unsealed.loading.then_some(Unready::Unlanded),
+                    unready: unsealed.unready,
                     ..Ran::threw(unsealed.failure, state.members)
                 };
             }

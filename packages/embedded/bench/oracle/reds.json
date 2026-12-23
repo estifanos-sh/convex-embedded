@@ -1566,13 +1566,6 @@
   {
     "side": "scale",
     "harness": "core audience rows",
-    "gate": "a member of both vaults rewriting memo 0 by a `ctx.open` over its envelope on a device that files no row of the vault its pair names has the call answered on its own events, never left loading with nothing sent until another call of the device reruns it",
-    "owner": "durable-calls (T-01a29381-9a89-7236-a7cd-1d2092d50a42)",
-    "cause": "the device's run of vaults:rewrite opens memo 0's envelope under an audience row the device does not file, which crates/kernel/src/sealer.rs (open_placed) answers unheld and loading while online, and nothing that wait names is asked: once the world settles the call still loads and no frame of it was sent; a later read on the same device, vaults:named, reruns it, the device forwards it with its plain argument, the deployment refuses it EMBEDDED_UNHELD (\"ctx.open computes over sealed values on a member's device, which seals its result\") and the caller hears that, so the wait ended on an unrelated event (principles.Events)"
-  },
-  {
-    "side": "scale",
-    "harness": "core audience rows",
     "gate": "the forged memo lands on a member's second device, which lists the vault's memos holding no row of the vault, as the honest memos do: its list of the vault loads with every memo, the planted memo's vault named as the honest memo's and its text opened, and no frame names the forged id",
     "owner": "forged-row (T-01a29997-167a-70db-91d4-1a37c9e865b8)",
     "cause": "the deployment sends a row's stored pairs as its refs as they are (docs/spec/fields/lineage.yaml, Inline), and a device holding no mapping for the hosted id takes the lineage they name, so a pair the server's own code stored forged reaches a device that lands the row before the row it names: the planted memo reads its vault as the forged id, stays sealed, and the device asks for `ring:vaults:<forged id>`"

@@ -9,6 +9,7 @@ use value::{Digest, RowId, Value};
 
 use super::keys::Unopened;
 use super::{Sealer, Unsealed, refused, sealed, unheld, unsealed_of};
+use crate::handlers::Unready;
 
 /// docs/spec/sync/sealer.yaml, Streamed
 const HEADER: usize = 10 + HANDLE + seal::NONCE;
@@ -233,7 +234,7 @@ impl Sealer {
             failure: Box::new(unheld(&format!(
                 "file {id}'s audience keys are not answered yet"
             ))),
-            loading: self.stance.online(),
+            unready: self.stance.online().then_some(Unready::Unlanded),
         }
     }
 
@@ -262,7 +263,7 @@ impl Sealer {
                     failure: Box::new(unheld(&format!(
                         "file {id} is a sealed argument whose bytes this device does not hold yet"
                     ))),
-                    loading: self.stance.online(),
+                    unready: self.stance.online().then_some(Unready::Unlanded),
                 });
             }
             return Err(
@@ -358,7 +359,7 @@ impl Sealer {
             failure: Box::new(unheld(
                 "this device holds no key of the signed-in user's account",
             )),
-            loading: asking || keying,
+            unready: (asking || keying).then_some(Unready::Unlanded),
         })?;
         let resolved = super::resolved(store, keys, &[audience]).map_err(Failure::from)?;
         let (bound, generation, key) = super::draw(keys, store, |keys| {

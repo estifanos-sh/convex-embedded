@@ -83,14 +83,14 @@ pub(crate) struct Attachment {
 /// docs/spec/fields/sealed.yaml, Unkeyed
 pub(crate) struct Unsealed {
     pub(crate) failure: Box<Failure>,
-    pub(crate) loading: bool,
+    pub(crate) unready: Option<crate::handlers::Unready>,
 }
 
 impl From<Failure> for Unsealed {
     fn from(failure: Failure) -> Self {
         Self {
             failure: Box::new(failure),
-            loading: false,
+            unready: None,
         }
     }
 }
@@ -367,7 +367,7 @@ fn unsealed_of(unsealed: &Unopened, table: &str, row: &str) -> Unsealed {
         failure: Box::new(unheld(&format!(
             "this device holds no {what} of audience {table}.{row}"
         ))),
-        loading,
+        unready: loading.then_some(crate::handlers::Unready::Unlanded),
     }
 }
 
@@ -977,8 +977,8 @@ impl Sealer {
                 object.insert(argument.as_str(), Value::Bytes(kept::mark(n)));
                 continue;
             }
-            let row = match named_row {
-                Some(row) => named(store, &table, &row).map_err(Failure::from)?,
+            let row = match &named_row {
+                Some(row) => named(store, &table, row).map_err(Failure::from)?,
                 None => None,
             };
             let Some(row) = row else {
@@ -986,7 +986,10 @@ impl Sealer {
                     failure: Box::new(unheld(&format!(
                         "sealed argument {argument} names an audience row of {table} the deployment has not filed"
                     ))),
-                    loading: self.stance.online(),
+                    unready: self.stance.online().then(|| match named_row {
+                        Some(row) => crate::handlers::Unready::Unmapped(vec![(table, row)]),
+                        None => crate::handlers::Unready::Unlanded,
+                    }),
                 });
             };
             if let Some(id) = plain.as_str() {
@@ -1629,7 +1632,9 @@ impl Sealer {
                     "{}.{} names an audience row of {audience} the deployment has not filed",
                     place.table, place.field
                 ))),
-                loading: self.stance.online(),
+                unready: self.stance.online().then(|| {
+                    crate::handlers::Unready::Unmapped(vec![(audience.clone(), row.clone())])
+                }),
             });
         };
         let asking = self.stance.online();
@@ -1837,7 +1842,7 @@ impl Sealer {
                 failure: Box::new(unheld(&format!(
                     "sealed argument {argument} was laid before its device held a key of its audience"
                 ))),
-                loading: false,
+                unready: None,
             });
         };
         let place = kept::Place {
@@ -1903,7 +1908,7 @@ impl Sealer {
         let marked = storage::marks(object);
         let refused = |message: String| Unsealed {
             failure: Box::new(unheld(&message)),
-            loading: false,
+            unready: None,
         };
         for (name, laid) in marked {
             let Some((arg, (_, table, placed, false))) = sealed
@@ -2035,7 +2040,8 @@ impl Sealer {
                     failure: Box::new(unheld(
                         "this device holds no key of the signed-in user's account",
                     )),
-                    loading: !matches!(read, Read::Unheld),
+                    unready: (!matches!(read, Read::Unheld))
+                        .then_some(crate::handlers::Unready::Unlanded),
                 },
             });
         }
@@ -2176,18 +2182,23 @@ impl Sealer {
         (table, field): (&str, &str),
         (audience, row): (&str, Option<&str>),
     ) -> Result<String, Unsealed> {
-        let row = match row {
+        let named = match row {
             Some(row) => match named(store, audience, row).map_err(Failure::from)? {
                 Some(named) => Some(named),
                 None => self.root_inserted(store, entropy, audience, row)?,
             },
             None => None,
         };
-        row.ok_or_else(|| Unsealed {
+        named.ok_or_else(|| Unsealed {
             failure: Box::new(unheld(&format!(
                 "{table}.{field} names an audience row of {audience} the deployment has not filed"
             ))),
-            loading: self.stance.online(),
+            unready: self.stance.online().then(|| match row {
+                Some(row) => {
+                    crate::handlers::Unready::Unmapped(vec![(audience.to_owned(), row.to_owned())])
+                }
+                None => crate::handlers::Unready::Unlanded,
+            }),
         })
     }
 
@@ -2325,16 +2336,24 @@ impl Sealer {
         };
         let mut moved = Vec::with_capacity(declared.len());
         for (field, audience, from, to, envelope) in declared {
-            let (Some(from), Some(to)) = (
+            let (from, to) = match (
                 named(store, &audience, &from).map_err(Failure::from)?,
                 named(store, &audience, &to).map_err(Failure::from)?,
-            ) else {
-                return Err(Unsealed {
-                    failure: Box::new(unheld(&format!(
-                        "a move of {table}.{field} names an audience row of {audience} the deployment has not filed"
-                    ))),
-                    loading: asking,
-                });
+            ) {
+                (Some(named_from), Some(named_to)) => (named_from, named_to),
+                (named_from, named_to) => {
+                    let rows = [(from, named_from), (to, named_to)]
+                        .into_iter()
+                        .filter(|(_, named)| named.is_none())
+                        .map(|(row, _)| (audience.clone(), row))
+                        .collect();
+                    return Err(Unsealed {
+                        failure: Box::new(unheld(&format!(
+                            "a move of {table}.{field} names an audience row of {audience} the deployment has not filed"
+                        ))),
+                        unready: asking.then_some(crate::handlers::Unready::Unmapped(rows)),
+                    });
+                }
             };
             let resolved = resolved(store, keys, &[(&audience, &from), (&audience, &to)])
                 .map_err(Failure::from)?;
@@ -2805,7 +2824,7 @@ impl Sealer {
                 failure: Box::new(unheld(
                     "this device holds no key of the signed-in user's account",
                 )),
-                loading: true,
+                unready: Some(crate::handlers::Unready::Unlanded),
             },
             Err(failure) => failure.into(),
         }
