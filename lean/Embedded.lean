@@ -6,6 +6,7 @@ import Embedded.Held
 import Embedded.Outbox
 import Embedded.Sender
 import Embedded.Ordered
+import Embedded.Resealed
 import Embedded.Named
 import Embedded.Outcome
 import Embedded.Pages
