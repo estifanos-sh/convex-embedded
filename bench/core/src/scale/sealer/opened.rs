@@ -6,7 +6,7 @@
 use std::collections::BTreeMap;
 
 use seal::layout::{Op, Sender};
-use seal::{Entropy, Key};
+use seal::{Device, Entropy, Key};
 use storage::{KeyringEntry, KeyringSender, KeyringWrap, KeyringsHeld};
 use value::{Digest, Hex, Value};
 
@@ -26,6 +26,37 @@ enum Fault {
     Forged,
     /// Leaves it out of the page that holds it.
     Omitted,
+    /// Leaves the second entry of another member's account log out of every page.
+    Account,
+    /// Answers another member's account log as a verified prefix, then as a continuation.
+    Continued(Continuation),
+    /// Answers as a continuation the account log of a device that signed the value's sender
+    /// record, the device's approval past the prefix the audience verifies.
+    Signed(Continuation),
+}
+
+/// How a [`Fault::Continued`] answers that account log, the deployment's answer changing between.
+#[derive(Clone, Copy, Debug)]
+enum Continuation {
+    /// Its first entry alone, the length the whole log's: a page that ends before its length.
+    Short,
+    /// Every entry but the second: a continuation that skips a place.
+    Skipped,
+    /// Every entry.
+    Healed,
+}
+
+impl Fault {
+    /// The device's `EMBEDDED_UNHELD` refusal of the open, as the bench renders it: a split
+    /// audience log (docs/spec/fields/sealed.yaml, Unkeyed) or a split account log its
+    /// verification waits on (docs/spec/sync/keys.yaml, Anchored).
+    const fn refusal(self) -> &'static str {
+        match self {
+            Self::Forged | Self::Omitted => "pending keyring",
+            Self::Account | Self::Continued(_) => "pending verified account log",
+            Self::Signed(_) => "pending signer's log",
+        }
+    }
 }
 
 /// The audience entry a [`Fault`] touches: on a log continued past the ring's page.
@@ -35,13 +66,13 @@ const FAULTED: usize = PAGE + 44;
 /// counts them (`gated`).
 const COUNTED: [(usize, u64); 2] = [(10, 76), (1000, 6530)];
 
-/// The device's refusal of a value under a keyring whose log split, `EMBEDDED_UNHELD`.
-const SPLIT: &str = "pending keyring";
-
 /// The deployment's copy of every log, wrap and sender record, answering each read as
 /// `packages/embedded/src/component/keyring.ts` does.
 struct Paged {
     fault: Option<Fault>,
+    /// The account log a [`Fault::Continued`] or [`Fault::Signed`] continues, and the place its
+    /// verified prefix ends at.
+    continued: Option<(Digest, usize)>,
     logs: BTreeMap<Digest, Vec<KeyringEntry>>,
     users: BTreeMap<String, Digest>,
     rows: BTreeMap<String, Digest>,
@@ -119,7 +150,22 @@ impl Paged {
             .skip(from)
             .take(take)
             .filter(|(at, _)| {
-                !(audience && *at == FAULTED && matches!(self.fault, Some(Fault::Omitted)))
+                let cut = self
+                    .continued
+                    .filter(|(continued, _)| continued == root)
+                    .map(|(_, cut)| cut);
+                match self.fault {
+                    Some(Fault::Omitted) => !(audience && *at == FAULTED),
+                    Some(Fault::Account) => !(self.users.get("member2") == Some(root) && *at == 1),
+                    Some(
+                        Fault::Continued(Continuation::Skipped)
+                        | Fault::Signed(Continuation::Skipped),
+                    ) => cut != Some(*at),
+                    Some(
+                        Fault::Continued(Continuation::Short) | Fault::Signed(Continuation::Short),
+                    ) => cut.is_none_or(|cut| *at < cut),
+                    _ => true,
+                }
             })
             .map(|(at, held)| {
                 let mut bytes = held.bytes.clone();
@@ -289,13 +335,23 @@ fn record(
     entropy: &mut Entropy,
     root: &Digest,
     key: &Key,
-    writer: &Account,
+    writer: &Device,
 ) -> Result<KeyringSender, String> {
+    Ok(signed(entropy, root, key, writer)?.0)
+}
+
+/// A sender record `writer` signs under `key`, and the sender key it wraps.
+fn signed(
+    entropy: &mut Entropy,
+    root: &Digest,
+    key: &Key,
+    writer: &Device,
+) -> Result<(KeyringSender, Key), String> {
     let holder = key.holder().map_err(fail)?;
     let sender = Key::fresh(entropy).map_err(fail)?;
     let name: [u8; 16] = entropy.bytes();
     let signed = Sender::signed(
-        &writer.device,
+        writer,
         entropy,
         root,
         (key.id(), holder.published()),
@@ -303,16 +359,187 @@ fn record(
         &sender,
     )
     .map_err(fail)?;
-    Ok(KeyringSender {
-        root: *root,
-        key: *key.id(),
-        sender: Hex::encode(sender.id()),
-        bytes: encoded(&signed, Sender::encode),
-    })
+    Ok((
+        KeyringSender {
+            root: *root,
+            key: *key.id(),
+            sender: Hex::encode(sender.id()),
+            bytes: encoded(&signed, Sender::encode),
+        },
+        sender,
+    ))
 }
 
-/// A reader's cold open of one value the owner sealed in an audience of `members`.
-fn opened(members: usize, fault: Option<Fault>) -> Result<Ended, String> {
+/// docs/spec/sync/keys.yaml, Sender: a device the signer's account approved past the prefix the
+/// audience verifies seals the value, so its record waits on the log whose later entry admits it,
+/// the first account the generation wraps; returns that log and where its verified prefix ends.
+fn approved(
+    entropy: &mut Entropy,
+    (owner, others): (&Account, &[Account]),
+    held: &mut KeyringsHeld,
+    (root, key): (&Digest, &Key),
+    senders: &mut Vec<KeyringSender>,
+    envelope: &mut Vec<u8>,
+) -> Result<(Digest, usize), String> {
+    let mut accounts = std::iter::once(owner)
+        .chain(others)
+        .map(|account| Ok((account.root().map_err(fail)?, account)))
+        .collect::<Result<Vec<_>, String>>()?;
+    accounts.sort_by_key(|(root, _)| *root);
+    let &(account, signer) = accounts.first().ok_or("an audience with no account")?;
+    if others
+        .first()
+        .is_some_and(|reader| std::ptr::eq(reader, signer))
+    {
+        return Err("sealer: the signer's account is the reader's own".to_owned());
+    }
+    let mut prev = signer
+        .log
+        .last()
+        .ok_or("an account with no root")?
+        .digest()
+        .map_err(fail)?;
+    let mut approved = Vec::with_capacity(2);
+    for _ in 0..2 {
+        let device = Device::new(&entropy.draw()).map_err(fail)?;
+        let entry = seal::layout::Entry::signed(
+            &signer.device,
+            prev,
+            None,
+            Op::Approved {
+                member: device.key(),
+                proof: seal::Request::new(&device, &account)
+                    .and_then(|request| request.proof(&account))
+                    .map_err(fail)?,
+                public: device.holder().published().clone(),
+            },
+        )
+        .map_err(fail)?;
+        prev = entry.digest().map_err(fail)?;
+        approved.push((device, entry));
+    }
+    let (_, log) = held
+        .logs
+        .iter_mut()
+        .find(|(root, _)| *root == account)
+        .ok_or("the signer's account log is not held")?;
+    let cut = log.len();
+    log.extend(approved.iter().map(|(_, entry)| KeyringEntry {
+        bytes: encoded(entry, seal::layout::Entry::encode),
+        recipients: Vec::new(),
+    }));
+    let (device, _) = approved.first().ok_or("no device approved")?;
+    let (record, sender) = signed(entropy, root, key, device)?;
+    senders.push(record);
+    let (at, _) = seal::sealed_under(envelope).map_err(fail)?;
+    envelope.clear();
+    seal::Bound::new(root, FIELD.0, FIELD.1)
+        .and_then(|bound| {
+            bound.seal(
+                entropy,
+                &seal::Place::Value,
+                at,
+                &sender,
+                &Value::Null.encode(),
+                envelope,
+            )
+        })
+        .map_err(fail)?;
+    Ok((account, cut))
+}
+
+/// A reader's device before its cold open of one sealed name, and the deployment answering it.
+struct Prepared {
+    device: Sealing,
+    paged: Paged,
+    user: &'static str,
+    members: usize,
+    envelope: Vec<u8>,
+    /// Each standing subscription, by key: the read it holds and the answer it last took.
+    held: BTreeMap<String, (remote::KeyringRead, Option<Value>)>,
+}
+
+impl Prepared {
+    /// Hands each standing subscription whose answer the deployment changed its new answer, and
+    /// no other, as the driver does; returns how many changed.
+    fn changed(&mut self) -> usize {
+        let mut answers = Vec::new();
+        for (key, (read, answer)) in &mut self.held {
+            let now = self.paged.answer(key, read, self.user, &mut 0);
+            if now != *answer {
+                answers.extend(now.clone().map(|value| remote::KeyringAnswer::Read {
+                    key: key.clone(),
+                    result: Ok(value),
+                }));
+                *answer = now;
+            }
+        }
+        let changed = answers.len();
+        self.device.answer(answers);
+        changed
+    }
+
+    /// Drives the open until it opens, is refused or loads with nothing new to ask, answering each
+    /// subscription only when it is new or its read changed.
+    fn drive(&mut self) -> Ended {
+        let mut counted = Opened::default();
+        let members = self.members;
+        loop {
+            match self
+                .device
+                .open_online((TABLE, "named"), FIELD, &self.envelope)
+            {
+                Ok(_) => return Ended::Opened(counted),
+                Err(error) if error == "loading" => {}
+                Err(error) => return Ended::Refused(error),
+            }
+            if counted.turns >= 64 {
+                return Ended::Stalled(format!(
+                    "sealer: a cold open at {members} members never opened"
+                ));
+            }
+            // docs/spec/sync/remote.yaml, Keyrings: an unchanged subscription keeps its answer.
+            let asked = self.device.reads();
+            let mut held = BTreeMap::new();
+            let mut answers = Vec::new();
+            let mut fresh = 0_u64;
+            for (key, read) in asked {
+                let answer = match self.held.remove(&key) {
+                    Some((before, answer)) if before == read => answer,
+                    _ => {
+                        fresh += 1;
+                        let answer =
+                            self.paged
+                                .answer(&key, &read, self.user, &mut counted.documents);
+                        answers.extend(answer.clone().map(|value| remote::KeyringAnswer::Read {
+                            key: key.clone(),
+                            result: Ok(value),
+                        }));
+                        answer
+                    }
+                };
+                held.insert(key, (read, answer));
+            }
+            self.held = held;
+            if fresh == 0 {
+                return Ended::Stalled(format!(
+                    "sealer: a cold open at {members} members loads with no read to answer"
+                ));
+            }
+            counted.turns += 1;
+            counted.reads += fresh;
+            self.device.answer(answers);
+        }
+    }
+}
+
+fn opened(members: usize, fault: Option<Fault>) -> Result<(Ended, Sealing, Vec<u8>), String> {
+    let mut prepared = prepared(members, fault)?;
+    let ended = prepared.drive();
+    Ok((ended, prepared.device, prepared.envelope))
+}
+
+fn prepared(members: usize, fault: Option<Fault>) -> Result<Prepared, String> {
     let row = "named";
     let mut entropy = Entropy::new([61; 32]);
     let owner = Account::new(&mut entropy, "owner").map_err(fail)?;
@@ -343,11 +570,29 @@ fn opened(members: usize, fault: Option<Fault>) -> Result<Ended, String> {
         });
     }
     let mut owning = Sealing::load(&owner.seed, "owner", super::copied(&held))?;
-    let envelope = owning.seal((TABLE, row), FIELD, &Value::Null.encode())?;
+    let mut envelope = owning.seal((TABLE, row), FIELD, &Value::Null.encode())?;
     let mut senders = held.senders.clone();
     senders.extend(owning.kept().senders);
     for other in &others {
-        senders.push(record(&mut entropy, &root, &key, other)?);
+        senders.push(record(&mut entropy, &root, &key, &other.device)?);
+    }
+    let mut continued = None;
+    if matches!(fault, Some(Fault::Continued(_))) {
+        let other = others
+            .get(1)
+            .ok_or("a continued account log with no second member")?;
+        continued = Some((other.root().map_err(fail)?, 1));
+    }
+    if matches!(fault, Some(Fault::Signed(_))) {
+        let signer = (&owner, others.as_slice());
+        continued = Some(approved(
+            &mut entropy,
+            signer,
+            &mut held,
+            (&root, &key),
+            &mut senders,
+            &mut envelope,
+        )?);
     }
     senders.sort_by(|a, b| a.sender.cmp(&b.sender));
     senders.dedup_by(|a, b| a.sender == b.sender);
@@ -368,6 +613,7 @@ fn opened(members: usize, fault: Option<Fault>) -> Result<Ended, String> {
     rows.insert(row.to_owned(), root);
     let paged = Paged {
         fault,
+        continued,
         logs: held.logs.iter().cloned().collect(),
         users,
         rows,
@@ -379,14 +625,21 @@ fn opened(members: usize, fault: Option<Fault>) -> Result<Ended, String> {
             .collect(),
         senders,
     };
-    let mut device = Sealing::load(&reader.seed, user, own)?;
-    Ok(driven(&mut device, &paged, user, members, (row, &envelope)))
+    let device = Sealing::load(&reader.seed, user, own)?;
+    Ok(Prepared {
+        device,
+        paged,
+        user,
+        members,
+        envelope,
+        held: BTreeMap::new(),
+    })
 }
 
 pub(super) fn run(lines: &mut Vec<String>) -> Result<bool, String> {
     let counted = MEMBERS
         .iter()
-        .map(|members| match opened(*members, None)? {
+        .map(|members| match opened(*members, None)?.0 {
             Ended::Opened(each) => Ok(each),
             Ended::Refused(error) => {
                 Err(format!("sealer: a cold open at {members} members: {error}"))
@@ -418,14 +671,16 @@ pub(super) fn run(lines: &mut Vec<String>) -> Result<bool, String> {
         "<= NameOpen.lean's 76 and 6,530",
         counted,
     ));
-    // docs/spec/sync/keys.yaml, Split; docs/spec/fields/sealed.yaml, Unkeyed: a page continuing
-    // the log past the ring that forges or leaves out an entry splits the log, and the open is
-    // refused unheld, never a wait no event ends.
+    // docs/spec/sync/keys.yaml, Added, Split, Anchored: a page continuing the log past the ring
+    // that forges or leaves out an entry, or a member's account log that leaves one out, splits
+    // that log, and the open is refused unheld, never a wait no event ends.
     let mut refused = 0_u64;
-    for fault in [Fault::Forged, Fault::Omitted] {
-        let ended = match opened(1000, Some(fault))? {
+    let mut sealed = None;
+    for fault in [Fault::Forged, Fault::Omitted, Fault::Account] {
+        let (ended, mut device, _) = opened(1000, Some(fault))?;
+        let ended = match ended {
             Ended::Opened(_) => "opened".to_owned(),
-            Ended::Refused(error) if error == SPLIT => {
+            Ended::Refused(error) if error == fault.refusal() => {
                 refused += 1;
                 error
             }
@@ -434,6 +689,9 @@ pub(super) fn run(lines: &mut Vec<String>) -> Result<bool, String> {
         lines.push(format!(
             "sealer: a cold open over a {fault:?} entry: {ended}"
         ));
+        if matches!(fault, Fault::Account) {
+            sealed = Some(device.seal_online((TABLE, "named"), FIELD, &Value::Null.encode()));
+        }
     }
     lines.push(super::super::gate(
         "sealer: a cold open of a log continued past the ring, an entry forged or missing",
@@ -441,9 +699,30 @@ pub(super) fn run(lines: &mut Vec<String>) -> Result<bool, String> {
         "faults refused unheld",
         (1, 1),
         (refused, refused),
-        "= 2",
-        refused == 2,
+        "= 3",
+        refused == 3,
     ));
+    let seal = match sealed {
+        Some(Err(error)) => error,
+        Some(Ok(_)) => "sealed".to_owned(),
+        None => "not sealed".to_owned(),
+    };
+    lines.push(format!(
+        "sealer: a seal into an audience whose member's account log leaves an entry out: {seal}"
+    ));
+    // A seal renders its `EMBEDDED_UNHELD` refusal as what it does not hold.
+    let unsealed = u64::from(seal == "verified account log");
+    lines.push(super::super::gate(
+        "sealer: a seal into an audience whose member's account log leaves an entry out",
+        "refused",
+        "seals refused unheld",
+        (1, 1),
+        (unsealed, unsealed),
+        "= 1",
+        unsealed == 1,
+    ));
+    let warm = warm(lines)?;
+    let continued = continued(lines)?;
     let held = many.turns <= few.turns;
     lines.push(super::super::gate(
         "sealer: a cold open of one sealed name at n members",
@@ -454,54 +733,106 @@ pub(super) fn run(lines: &mut Vec<String>) -> Result<bool, String> {
         "<= at n",
         held,
     ));
-    Ok(held && counted && refused == 2)
+    Ok(held && counted && refused == 3 && unsealed == 1 && warm && continued)
 }
 
-/// Drives `device`'s cold open of `row` until it opens, answering each keyring subscription only
-/// when it is new or changed, as the driver hands them.
-fn driven(
-    device: &mut Sealing,
-    paged: &Paged,
-    user: &str,
-    members: usize,
-    (row, envelope): (&str, &[u8]),
-) -> Ended {
-    let mut counted = Opened::default();
-    let mut standing = BTreeMap::new();
-    loop {
-        match device.open_online((TABLE, row), FIELD, envelope) {
-            Ok(_) => return Ended::Opened(counted),
-            Err(error) if error == "loading" => {}
-            Err(error) => return Ended::Refused(error),
-        }
-        if counted.turns >= 64 {
-            return Ended::Stalled(format!(
-                "sealer: a cold open at {members} members never opened"
+/// docs/spec/sync/keys.yaml, Anchored: a warm open reads the anchor wait its audience's last
+/// verification left, never the audience's accounts again.
+fn warm(lines: &mut Vec<String>) -> Result<bool, String> {
+    let mut checks = [0_u64; 2];
+    for (members, checked) in [10, 100].into_iter().zip(&mut checks) {
+        let (Ended::Opened(_), mut device, envelope) = opened(members, None)? else {
+            return Err(format!(
+                "sealer: a cold open at {members} members did not open"
             ));
+        };
+        let before = device.anchored();
+        for _ in 0..members {
+            device.open_online((TABLE, "named"), FIELD, &envelope)?;
         }
-        // docs/spec/sync/remote.yaml, Keyrings: an unchanged subscription keeps its answer.
-        let asked = device.reads();
-        let fresh: Vec<_> = asked
-            .iter()
-            .filter(|(key, read)| standing.get(*key) != Some(*read))
-            .collect();
-        if fresh.is_empty() {
-            return Ended::Stalled(format!(
-                "sealer: a cold open at {members} members loads with no read to answer"
-            ));
-        }
-        counted.turns += 1;
-        counted.reads += fresh.len() as u64;
-        let answers = fresh
-            .into_iter()
-            .filter_map(|(key, read)| {
-                Some(remote::KeyringAnswer::Read {
-                    key: key.clone(),
-                    result: Ok(paged.answer(key, read, user, &mut counted.documents)?),
-                })
-            })
-            .collect();
-        device.answer(answers);
-        standing = asked;
+        *checked = device.anchored() - before;
     }
+    let [few_checks, many_checks] = checks;
+    let warm = few_checks <= 10 && many_checks <= 100;
+    lines.push(super::super::gate(
+        "sealer: n warm opens of one sealed name in an audience of n members",
+        "read",
+        "account checks",
+        (10, 100),
+        (few_checks, many_checks),
+        "<= n",
+        warm,
+    ));
+    Ok(warm)
+}
+
+/// docs/spec/sync/keys.yaml, Added, Anchored, Sender: an account log verified as a prefix and then
+/// continued past a skipped place splits, and an open waiting on it past that prefix, an audience's
+/// anchor or a sender record's signer, is refused unheld, never a wait no event ends; the answer
+/// that holds the kept tip and skips no place heals it and the value opens.
+fn continued(lines: &mut Vec<String>) -> Result<bool, String> {
+    let account = phased(lines, Fault::Continued, "pending verified account log")?;
+    let signer = phased(lines, Fault::Signed, "pending signer's log")?;
+    lines.push(super::super::gate(
+        "sealer: a cold open over a member's account log verified short, then continued past a skipped place, then whole",
+        "refused",
+        "skip refused unheld and heal opened",
+        (1, 1),
+        (u64::from(account), u64::from(account)),
+        "= 1",
+        account,
+    ));
+    lines.push(super::super::gate(
+        "sealer: a cold open over a sender record its signer's account log covers only past a skipped place",
+        "refused",
+        "skip refused unheld and heal opened",
+        (1, 1),
+        (u64::from(signer), u64::from(signer)),
+        "= 1",
+        signer,
+    ));
+    Ok(account && signer)
+}
+
+/// One continuous subscription history over `fault`'s account log, answered short, then past a
+/// skipped place, then whole, only that log's answer changing between: the open waits, is refused
+/// `refusal`, then opens.
+fn phased(
+    lines: &mut Vec<String>,
+    fault: fn(Continuation) -> Fault,
+    refusal: &str,
+) -> Result<bool, String> {
+    let mut prepared = prepared(10, Some(fault(Continuation::Short)))?;
+    let mut ended = Vec::new();
+    let mut changed = Vec::new();
+    for phase in [
+        Continuation::Short,
+        Continuation::Skipped,
+        Continuation::Healed,
+    ] {
+        prepared.paged.fault = Some(fault(phase));
+        if !matches!(phase, Continuation::Short) {
+            changed.push(prepared.changed());
+        }
+        let each = prepared.drive();
+        let shown = match &each {
+            Ended::Opened(_) => "opened",
+            Ended::Refused(error) | Ended::Stalled(error) => error,
+        };
+        lines.push(format!(
+            "sealer: a cold open over {:?}: {shown}",
+            fault(phase)
+        ));
+        ended.push(each);
+    }
+    lines.push(format!(
+        "sealer: subscriptions whose answer changed at the continuation and the heal over {:?}: {changed:?}",
+        fault(Continuation::Healed)
+    ));
+    Ok(changed == [1, 1]
+        && matches!(
+            ended.as_slice(),
+            [Ended::Stalled(short), Ended::Refused(skipped), Ended::Opened(_)]
+                if short.ends_with("loads with no read to answer") && skipped == refusal
+        ))
 }

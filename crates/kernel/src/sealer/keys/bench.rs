@@ -935,6 +935,12 @@ impl Bench {
         self.keys.opens.get()
     }
 
+    /// docs/spec/sync/keys.yaml, Anchored; docs/spec/sync/sealer.yaml, Counted
+    #[must_use]
+    pub fn anchored(&self) -> u64 {
+        self.keys.counted.anchored
+    }
+
     /// docs/spec/sync/sealer.yaml, Counted
     #[must_use]
     pub fn scanned(&self) -> u64 {

@@ -186,7 +186,7 @@ Sender:
     the log whose later entry could still admit it, never a forgery, since a member's device can
     sign and deliver a value by a link before a reader holds the entry adding it: online it loads
     until that account log is read as far as the deployment answered, and is then Unkeyed
-    (fields/sealed.yaml, Unkeyed), as it is
+    (fields/sealed.yaml, Unkeyed), at once while that log is split (Added), as it is
     offline, its handle's read held all the while, and the landing of that log, by the deployment or
     a link, ends the wait as one answer, the value opening in every order of it, its record and the
     log (`lean/Embedded/Sender.lean`, `orders`, `uncovered_waits`). A signer a held account log
@@ -264,7 +264,8 @@ Anchored:
     reads the entry only once it holds that account's log to the anchor's length, the audience's log
     waiting for the account's to be read as any read waits (a seal to it waiting online and refused
     `EMBEDDED_UNHELD` offline, fields/sealed.yaml, Unkeyed), a wait that ends once a read answers
-    that log's length: an anchor no log it then holds names, or a recipient no generation of it
+    that log's length, and that ends `EMBEDDED_UNHELD`, an open and a seal alike, while that
+    account's log is split (Added), the audience held split by no one: an anchor no log it then holds names, or a recipient no generation of it
     names, is refused, never waited on further. It then admits it only when the
     anchor's digest is that log's at that length and the signer is a device of the account there,
     added before that length and removed at or past it: an entry signed after its signer's `Remove`
@@ -388,7 +389,8 @@ Split:
     deployment's answered length (Anchored) or a `Key` whose recipients are not yet read whole
     (Staged), is a split too, never a wait no event ends: every
     verifier refuses it alike, and it is held against its signer when its signature is that
-    device's by Ed25519's plain equation and its key of large order (Succeeded). An entry of a
+    device's by Ed25519's plain equation and its key of large order (Succeeded). An answer apart
+    (Added) is a split too, held against no signer. An entry of a
     suite this version does not declare, or naming a public of one, is no split and is held
     against no one: a later version wrote it, so the keyring stops at the entry before it,
     opens what its generations before reach, and seals and re-keys nothing more, each refused
@@ -1388,15 +1390,19 @@ Added:
     stays settled by the removal, as queue order has it. An open takes the owes its store keeps as
     they were kept, settling none against another. Every current account root naming the removed
     user leaves in the one append, and a member whose account log is split is wrapped nothing until
-    it agrees: an answer that holds the kept tip at the kept length ends that account log's split,
+    it agrees: an answer that holds the kept tip at the kept length and skips no place ends that
+    account log's split,
     in the process that raised it, where an audience's ends only in its successor (Split,
     Succeeded). An answer is judged whole, in whatever order its entries come: one holding the kept
-    tip at the kept length ends that split and raises none, an entry of it below the tip that the
+    tip at the kept length and skipping no place ends that split and raises none, an entry of it below the tip that the
     kept log does not hold beside it or before it, for the tip's digest covers every entry under
     it and the kept log is never replaced. It is judged before any entry of it is taken, and its
     entries are taken in the order of their places, never the order they came in: an answer that
     does not agree and holds, at a kept place, an entry the kept log does not, or two entries at
-    one place, is apart, and no entry of it is taken, one of an undeclared suite past the tip
+    one place, or that skips a place between two of its entries, is apart, and no entry of it is
+    taken, for the deployment answers a page from where it was asked, every staged run a logged
+    entry follows in place before it (Staged), so no answer it gives skips a place, where a page
+    that ends before its stated length skips none, one of an undeclared suite past the tip
     stopping nothing; an answer that is not apart extends the log entry by entry from the kept
     length, ending at a place it does not hold, at a place it holds two entries of, neither
     taken, or at the entry that stops the keyring (Split, Condition;

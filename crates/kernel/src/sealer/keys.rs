@@ -860,6 +860,8 @@ struct Audience {
     paged: BTreeMap<(u32, [u8; HANDLE]), [u8; KEY_ID]>,
     /// docs/spec/sync/sealer.yaml, Asked
     failed: bool,
+    /// docs/spec/sync/keys.yaml, Anchored
+    unanchored: Option<Digest>,
     /// docs/spec/sync/keys.yaml, Succeeded
     next: Successor,
     prior: Option<Box<Self>>,
@@ -898,6 +900,7 @@ impl Audience {
             paged: BTreeMap::new(),
             missing: BTreeMap::new(),
             failed: false,
+            unanchored: None,
             next: Successor::Unsigned,
             prior: None,
             reappending: (0, 0),
@@ -1368,6 +1371,8 @@ pub(crate) struct Counted {
     pub(crate) dropped: [u64; reappends::Dropped::COUNT],
     /// docs/spec/sync/keys.yaml, Rooted; docs/spec/sync/sealer.yaml, Counted
     pub(crate) rooting: u64,
+    /// docs/spec/sync/keys.yaml, Anchored; docs/spec/sync/sealer.yaml, Counted
+    pub(crate) anchored: u64,
 }
 
 const fn kind_byte(kind: Kind) -> u8 {
@@ -1911,6 +1916,12 @@ fn apart(ring: &Ring, read: &[(u64, &[u8])]) -> bool {
             let held = usize::try_from(at).ok().and_then(|at| ring.stored.get(at));
             at < ring.length() && held.is_some_and(|held| held.bytes != bytes)
         })
+}
+
+/// docs/spec/sync/keys.yaml, Split
+fn unrun(read: &[(u64, &[u8])]) -> bool {
+    read.windows(2)
+        .any(|pair| matches!(pair, [(one, _), (other, _)] if *other > one + 1))
 }
 
 /// docs/spec/sync/keys.yaml, Succeeded

@@ -67,6 +67,10 @@ impl Keys {
         if let Some(suite) = held.ring.unsuited() {
             return Err(Unopened::Unsuited(suite));
         }
+        // docs/spec/sync/keys.yaml, Anchored
+        if held.unanchored.is_some() {
+            return Err(Unopened::Unheld("verified account log"));
+        }
         if self.behind.contains(name) {
             self.wanted.insert(name.clone());
         }

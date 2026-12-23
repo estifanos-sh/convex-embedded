@@ -4,7 +4,8 @@ use super::{
     Audience, Digest, Entropy, Found, Generation, HANDLE, KEY_ID, KeyringEntry, KeyringRecipient,
     KeyringWrap, Keys, Name, Ordered, PAGE, Proposed, Resend, Ring, Rooted, Sent, Signed,
     StorageError, Successor, Tended, Value, Wrapped, Wraps, agrees, apart, bytes_of, diverged,
-    fixed, kind_byte, kind_named, number, placed, refused, sender_of, unordered, unrootable, walk,
+    fixed, kind_byte, kind_named, number, placed, refused, sender_of, unordered, unrootable, unrun,
+    walk,
 };
 
 impl Keys {
@@ -407,12 +408,13 @@ impl Keys {
         let mut stopped = false;
         let mut branch = None;
         let answer = placed(entries);
-        let agrees = account && agrees(ring, &answer);
+        let unrun = unrun(&answer);
+        let agrees = account && !unrun && agrees(ring, &answer);
         if agrees && ring.split() {
             ring.agree(root, &mut self.unkept);
             kept += 1;
         }
-        if !agrees && ring.active() && apart(ring, &answer) {
+        if !agrees && ring.active() && (unrun || apart(ring, &answer)) {
             ring.part(root, &mut self.unkept);
             kept += 1;
         }
@@ -426,7 +428,8 @@ impl Keys {
             }
             // docs/spec/sync/keys.yaml, Condition
             if !ring.active() {
-                if ring.split() {
+                // docs/spec/sync/keys.yaml, Split
+                if ring.split() && (branch.is_some() || !unrun) {
                     diverged(ring, (root, &mut self.unkept), &mut branch, at, bytes);
                 }
                 continue;

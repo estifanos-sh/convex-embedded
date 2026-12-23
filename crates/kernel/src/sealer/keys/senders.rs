@@ -367,8 +367,13 @@ impl Keys {
         let Some((held, at)) = row.era(at) else {
             return Err(Unopened::Forged);
         };
-        if held.failed && held.opened.is_empty() {
+        // docs/spec/fields/sealed.yaml, Unkeyed; docs/spec/sync/keys.yaml, Split
+        if (held.failed || held.ring.split()) && held.opened.is_empty() {
             return Err(Unopened::Unheld("keyring"));
+        }
+        // docs/spec/sync/keys.yaml, Anchored
+        if held.unanchored.is_some() && held.opened.is_empty() {
+            return Err(Unopened::Unheld("verified account log"));
         }
         if held.ring.log.is_none() {
             return Err(if matches!(held.found, Found::Unrooted | Found::Refused) {

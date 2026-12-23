@@ -2,6 +2,8 @@
 
 use crate::handlers::Appended;
 
+use super::verify::awaited;
+
 use super::{
     APPEND, BTreeMap, BTreeSet, Debt, Digest, Entry, Filed, Generation, Held, Hex, Holder, KEY_ID,
     Key, KeyringOwed, KeyringProposed, KeyringWrap, Keys, Log, Name, Object, Op, Owed, Proposed,
@@ -18,11 +20,18 @@ impl Keys {
         root: &Digest,
         asking: bool,
     ) -> Unopened {
-        if asking && log != *root && !self.holdings.read(&log) {
-            self.waiting
-                .entry(log)
-                .or_default()
-                .insert((audience.0.to_owned(), audience.1.to_owned()));
+        let name = (audience.0.to_owned(), audience.1.to_owned());
+        if asking
+            && log != *root
+            && !self.holdings.read(&log)
+            && !awaited(
+                &mut self.waiting,
+                &self.rings,
+                &mut self.counted,
+                log,
+                &name,
+            )
+        {
             return Unopened::Unloaded;
         }
         Unopened::Unheld("signer's log")

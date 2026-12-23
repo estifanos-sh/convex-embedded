@@ -2,10 +2,10 @@
 
 use super::chain;
 use super::{
-    Account, Anchor, Audience, BTreeMap, BTreeSet, Chain, Digest, Entropy, Found, Held, Holder,
-    Holdings, KEY_ID, Key, KeyringPin, KeyringUnsent, KeyringWrap, Keys, Kind, Log, Member, Name,
-    Need, Op, Recipient, Resend, Resolve, Ring, Seated, Successor, Tended, eras, ordinal, room,
-    wrap_of,
+    Account, Anchor, Audience, BTreeMap, BTreeSet, Chain, Counted, Digest, Entropy, Found, Held,
+    Holder, Holdings, KEY_ID, Key, KeyringPin, KeyringUnsent, KeyringWrap, Keys, Kind, Log, Member,
+    Name, Need, Op, Recipient, Resend, Resolve, Ring, Seated, Successor, Tended, eras, ordinal,
+    room, wrap_of,
 };
 
 /// docs/spec/sync/keys.yaml, Reappended
@@ -782,6 +782,7 @@ impl Keys {
             ring: outer,
             next,
             prior,
+            unanchored,
             ..
         }) = self
             .audiences
@@ -807,6 +808,7 @@ impl Keys {
         }
         let mut waits = false;
         let mut unread = None;
+        *unanchored = None;
         for account in &ring.named {
             if self.holdings.accounts.contains_key(account) {
                 continue;
@@ -815,10 +817,15 @@ impl Keys {
             if let Some(suite) = self.rings.get(account).and_then(Ring::unsuited) {
                 unread.get_or_insert(suite);
             } else {
-                self.waiting
-                    .entry(*account)
-                    .or_default()
-                    .insert(name.clone());
+                if awaited(
+                    &mut self.waiting,
+                    &self.rings,
+                    &mut self.counted,
+                    *account,
+                    name,
+                ) {
+                    unanchored.get_or_insert(*account);
+                }
                 waits = true;
             }
         }
@@ -853,10 +860,15 @@ impl Keys {
                 if let Some(suite) = self.rings.get(&account).and_then(Ring::unsuited) {
                     ring.stopped(suite, &mut self.unkept);
                 } else {
-                    self.waiting
-                        .entry(account)
-                        .or_default()
-                        .insert(name.clone());
+                    if awaited(
+                        &mut self.waiting,
+                        &self.rings,
+                        &mut self.counted,
+                        account,
+                        name,
+                    ) {
+                        unanchored.get_or_insert(account);
+                    }
                     awaits = true;
                 }
             }
@@ -1134,4 +1146,18 @@ impl Keys {
         audience.opened.insert(newest, opened);
         Some(wrap)
     }
+}
+
+/// docs/spec/sync/keys.yaml, Anchored, Split
+#[must_use]
+pub(super) fn awaited(
+    waiting: &mut BTreeMap<Digest, BTreeSet<(String, String)>>,
+    rings: &BTreeMap<Digest, Ring>,
+    counted: &mut Counted,
+    account: Digest,
+    name: &(String, String),
+) -> bool {
+    counted.anchored += 1;
+    waiting.entry(account).or_default().insert(name.clone());
+    rings.get(&account).is_some_and(Ring::split)
 }

@@ -28,7 +28,9 @@ against are opaque to the machine and are not modelled.
 * **Apart first** (`apart_splits`, `apart_before_stop`): an answer judged apart splits an active
   keyring and takes no entry, so an entry of an undeclared suite at the kept length beside an
   entry apart below it is a split wherever it came. Two entries at one place are apart, and
-  neither is taken (`twice_taken_neither`).
+  neither is taken (`twice_taken_neither`); so is an answer that skips a place between two of its
+  entries, which neither agrees nor ends an account's split, though it holds the kept tip
+  (`unrun_splits`).
 * **Not active, nothing taken** (`taken_inactive`, `stopped_answered`,
   `audience_split_answered`): a stopped keyring's answer leaves its log and its stop as they
   were, and an audience's split stands past any answer, its log no longer.
@@ -258,15 +260,21 @@ def twice : List Entry → Bool
   | a :: b :: rest => a.place == b.place || twice (b :: rest)
   | _ => false
 
-/-- Whether the answer is apart: it holds, at a kept place, an entry the kept log does not, or
-two entries at one place. -/
+/-- Whether an answer in order skips a place between two of its entries. -/
+def unrun : List Entry → Bool
+  | a :: b :: rest => decide (a.place + 1 < b.place) || unrun (b :: rest)
+  | _ => false
+
+/-- Whether the answer is apart: it holds, at a kept place, an entry the kept log does not, two
+entries at one place, or skips a place. -/
 def parts (kept : List Nat) (answer : List Entry) : Bool :=
-  twice answer || answer.any fun e => decide (e.place < kept.length) && !holds kept e
+  twice answer || unrun answer ||
+    answer.any fun e => decide (e.place < kept.length) && !holds kept e
 
 /-- The input an answer in order is to the condition, judged whole against the kept log before
 any entry of it is taken. -/
 def judged (account : Bool) (kept : List Nat) (answer : List Entry) : Option Input :=
-  if account && agrees kept answer then some .Agreed
+  if account && agrees kept answer && !unrun answer then some .Agreed
   else if parts kept answer then some .Apart
   else none
 
@@ -434,6 +442,14 @@ theorem twice_taken_neither :
     looped true [0, 3] .Active [⟨1, 3⟩, ⟨2, 6⟩, ⟨2, 1⟩] = { stored := [0, 3], cond := .Active } ∧
     looped true [0, 3] .Active [⟨2, 1⟩, ⟨2, 6⟩, ⟨1, 3⟩] = { stored := [0, 3], cond := .Active } ∧
     looped false [0, 3] .Active [⟨2, 6⟩, ⟨2, 1⟩] = { stored := [0, 3], cond := .Split } := by
+  decide
+
+/-- The kept tip beside an entry past a skipped place: apart, so the answer neither agrees nor
+takes the entry, and an account's split stands. -/
+theorem unrun_splits :
+    looped true [0, 3] .Active [⟨1, 3⟩, ⟨3, 6⟩] = { stored := [0, 3], cond := .Split } ∧
+    looped true [0, 3] .Split [⟨3, 6⟩, ⟨1, 3⟩] = { stored := [0, 3], cond := .Split } ∧
+    looped false [0, 3] .Active [⟨3, 6⟩, ⟨1, 3⟩] = { stored := [0, 3], cond := .Split } := by
   decide
 
 end Condition
