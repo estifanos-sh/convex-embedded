@@ -331,12 +331,11 @@ Pushed:
 Validated:
   rule: >-
     A call of a function of the wrong kind, of an internal one from outside the runtime, or naming
-    none is refused as Convex refuses it (`missing_or_internal_error`). A handler receives its
-    arguments as a Convex object whose hosted ids of rows this device inserted are swapped for the
-    ids it minted, held to the declared validator, any where the function declares none, as
-    Convex's builders take it, so its handler gets exactly what the caller passed; what it returns
-    is held to its validator. A call carries a sealed argument unless an optional one is left out,
-    and arguments that decode as no object are taken as carrying one; a scheduled job and the
+    none is refused as Convex refuses it (`missing_or_internal_error`). The public client takes an
+    argument object, an omitted one read as `{}`. A handler receives it, hosted ids of rows this
+    device inserted swapped for the ids it minted, held to the declared validator, if any; what it
+    returns is held to its validator. A call carries a sealed argument unless an optional one is left
+    out, and arguments that decode as no object are taken as carrying one; a scheduled job and the
     runtime's own call carry the envelopes the original call sealed, an action's `runMutation`
     records a push of its own with the action's plaintext, and a call under a worker's receipt
     carries its page's plaintext (fields/sealed.yaml, Call).

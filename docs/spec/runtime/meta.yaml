@@ -81,11 +81,11 @@ Internal:
 Load:
   rule: >-
     A stale read's own meter counts first its application module's context, as the build counted it
-    from the deployed bundle (runtime/bundler.yaml, Counted), and one handed fewer index ranges than
-    that is refused before it starts. A nested call on the deployment starts only while its
-    transaction holds back a call's pre-handler reads (`Meter.CALL`), past the patches that seated
-    its caller's values, each charged as Convex charges a write, at its whole document's bytes. Each
-    refusal is `EMBEDDED_INADMISSIBLE` `limitExceeded` with Convex's text, catchable, where Convex's
-    own is an uncatchable system error its sync worker retries forever, stalling the session's
-    queries.
+    (runtime/bundler.yaml, Counted), and one handed fewer index ranges than that is refused before it
+    starts. A nested call on the deployment starts only while its transaction holds back a call's
+    pre-handler reads (`Meter.CALL`), past the patches that seated its caller's values, each charged
+    as Convex charges a write, at its whole document's bytes. Each refusal is
+    `EMBEDDED_INADMISSIBLE` `limitExceeded` with Convex's text but, unlike Convex's
+    uncatchable system error, catchable, since Convex's sync worker retries that error forever,
+    stalling the session's queries.
   from: [Uncharged, principles.Typed, principles.NoLoss]

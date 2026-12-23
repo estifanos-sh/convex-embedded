@@ -26,12 +26,12 @@ Local:
 
 Logged:
   rule: >-
-    Every client of a store logs a refused write through its `logger` as Convex logs a failed mutation
-    (`[CONVEX M(<function>)]`, the code and words of its `ConvexError` data, which redaction leaves
-    out of the reason, else code and reason). The Swift and Kotlin libraries log an error's message
-    or trace, these words among them, only where a developer is debugging: private on iOS, and on
-    Android in a debuggable app alone.
-  from: [principles.Convex]
+    An application's error is kept for its caller and replay receipt; logs and traces get only what
+    fields/sealed.yaml, Quoted, allows. Every client of a store logs a refused write to its `logger`
+    as Convex does (`[CONVEX M(<function>)]`, code and `ConvexError` words if any, else code and
+    reason). Swift and Kotlin log messages, traces and those words only for developers: private on
+    iOS, in debuggable Android apps.
+  from: [principles.Convex, fields/sealed.Quoted]
 
 Answered:
   rule: >-

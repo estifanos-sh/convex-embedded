@@ -117,11 +117,11 @@ Run:
 
 Argued:
   rule: >-
-    A pushed or forwarded record's arguments reach its handler as the call sent them, as Convex's
-    builders take a call's: a mutation that declares arguments refuses a value that is no object
-    `EMBEDDED_INVALID_ARGUMENT` in Convex's words, naming the value, before its run reads or writes
-    anything, a push filing it refused (Run) and a forward throwing it to its caller; one that
-    declares none is handed the value itself (runtime/kernel.yaml, Validated).
+    Replay checks a pushed or forwarded record's decoded argument against the mutation's declared
+    validator before its run reads or writes anything, and refuses one that fails
+    `EMBEDDED_INVALID_ARGUMENT` in Convex's words, naming the value, a push filing that refusal (Run)
+    and a forward throwing it to its caller; an undeclared mutation gets the decoded value unchanged
+    (runtime/kernel.yaml, Validated).
   from: [Run, runtime/kernel.Validated, principles.Convex, principles.Typed]
 
 Addressed:

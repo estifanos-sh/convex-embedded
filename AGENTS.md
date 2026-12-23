@@ -109,6 +109,8 @@ service or credential, or shared infrastructure goes to the owner.
    the existing primitives: it reuses or extends the receiver that already does the job and writes
    new code only where none fits, since a copy is a second path. Every write, access and sealing
    invariant has one choke point that every verb passes through, never a per-verb recheck.
+   A refusal, diagnostic, replay or cached answer never bypasses an obligation of the operation it
+   stands for.
    A bound exists only where something outside imposes it (a Convex limit, or a named format or
    protocol bound the spec declares, never a heuristic or algorithm-switching threshold), and
    crossing it is a typed refusal
@@ -179,38 +181,39 @@ service or credential, or shared infrastructure goes to the owner.
    and their cancellations among them, only once it has returned, and one that fails before then
    adds none, though its caller catches the error; a refusal or rollback undoes only its own unit's
    delta and never drops deferred work queued before or beside it.
-6. **Authorization is the application's code.** A mutation checks access again. A call the device
-   accepted keeps its subject, its arrival order and its execution identity across every wait: a
-   provider may change which provider runs it, never the subject it was made as. This is the
-   device's own guarantee, not Convex's client's, which reauthenticates and resends an outstanding
-   mutation over a new socket. Outside an
-   `e.audience` room a query discloses exactly what its handler returns and the device holds only
-   what a held query disclosed; inside one, room membership is the disclosure boundary: a table
-   naming an `e.audience` room discloses to that room's verified members what membership admits,
-   whatever its queries return (`docs/spec/fields/sealed.yaml`, Audience), and confidentiality
-   fails closed: an audience without a verified keyless root is keyed.
+6. **Authorization is the application's code.** A mutation checks access again. An accepted call
+   keeps its subject, arrival order and execution identity across every wait: which provider runs it
+   may change, never its subject. The device guarantees this; Convex's client reauthenticates and
+   resends an outstanding mutation over a new socket. Outside an `e.audience` room a query discloses
+   exactly what its handler returns, and a deployment row needs a held query that disclosed it, the
+   device's own rows and pending writes holding by their own rules (`docs/spec/sync/pages.yaml`,
+   Release); inside one, membership bounds disclosure: a table naming it discloses to its verified
+   members what membership admits, whatever its queries return (`docs/spec/fields/sealed.yaml`,
+   Audience), and confidentiality fails closed: an audience without a verified keyless root is keyed.
 7. **Cost is what is required** (`docs/spec/principles.yaml`, Cost). Every path costs what its
    operation must read, write or return, times a logarithmic factor, never what its implementation
-   happens to scan: a scan the result does not need is a bug, as a quadratic is. A run reads each
-   document at most once per version and read obligation, through its own transaction, so a
+   happens to scan: a scan the result does not need is a bug, as a quadratic is. Work is counted
+   from the first storage access to the answer, entries read and discarded included. A run reads
+   each document at most once per version and read obligation, through its own transaction, so a
    redundant internal fetch of one version is a second read path (a snapshot read and the
    transactional read a push records for the same row are two obligations, not a repeat); no row
    enters a run any other way. A live value keeps one representation inside the system; a frozen
    persistence surface (principle 9) and a derived index projection (a vector index's `int8` codes)
    are not second representations.
-8. **Typed and measured.** Every failure that originates in Embedded is a typed lexicon code, and an
-   application's error is preserved as Convex answers it, save a `ConvexError` carrying an
-   `EMBEDDED_*` code on a device, which fails as a plain `Error` (`docs/spec/errors/codes.yaml`,
-   Forged). Untrusted or external input (arguments, peer frames, deployment answers) fails only its
-   call, link or session; the converse binds the store's own bytes: bytes the store itself wrote
-   that a tag, a structure check or the store's codec refuses, read whole, end the instance Corrupt,
-   never a fallback and never a failure of the call alone (`docs/spec/storage/end.md`, Corrupt,
-   Failed), save the outbox's kept items, which a read passes by and goes on
-   (`docs/spec/storage/outbox.md`, Damaged); a store instance ends only on an event
-   `docs/spec/storage/end.md` lists (Events, Failed). Problems are found by reading the paths, by
-   cross-model review and by one seeded whole-system oracle
-   (`node packages/embedded/bench/run.ts --race oracle`); a call's allowance is the union of what every act since it allows, never
-   replaced by the latest; no example suite beside the oracle: a fault it cannot drive lands as one
+8. **Typed and measured.** Every failure that originates in Embedded is a typed lexicon code. An
+   application's error is kept for its caller and replay receipt as Convex answers it, save a
+   `ConvexError` carrying an `EMBEDDED_*` code on a device, which fails as a plain `Error`
+   (`docs/spec/errors/codes.yaml`, Forged); a log or trace gets only what
+   `docs/spec/fields/sealed.yaml`, Quoted, allows. Untrusted or external input (arguments, peer
+   frames, deployment answers) fails only its call, link or session, but bytes the store itself wrote
+   that a tag, a structure check or its codec refuses, read whole, end the instance Corrupt, never a
+   fallback or the call's failure alone (`docs/spec/storage/end.md`, Corrupt, Failed), save the
+   outbox's kept items, which a read passes by (`docs/spec/storage/outbox.md`, Damaged); a store
+   instance ends only on an event `docs/spec/storage/end.md` lists (Events, Failed). Problems are
+   found by reading the paths, by cross-model review and by one seeded whole-system oracle
+   (`node packages/embedded/bench/run.ts --race oracle`); a call's allowance is the union of what
+   every act since it allows, never replaced by the latest; no example suite beside the oracle: a
+   fault it cannot drive lands as one
    gate row naming its rule. The oracle's growth sweep is the quadratic gate: an operation whose
    counted work a unit grows more than twofold when one size axis grows tenfold, from at least 100
    and past every fixed format bound (a chunk or block) so that a step across a bound is no red and
