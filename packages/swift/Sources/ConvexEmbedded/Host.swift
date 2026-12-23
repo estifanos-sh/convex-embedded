@@ -493,8 +493,7 @@ final class Host: CorePerformer, Owner, @unchecked Sendable {
       .write(
         call: $0, op: stage.op,
         input: Wire.FileStoreInput(
-          storageId: storageId, contentType: contentType, source: "generateUploadUrl", createdTime: now,
-          updatedTime: now))
+          storageId: storageId, contentType: contentType, createdTime: now, updatedTime: now))
     }
     return storageId
   }

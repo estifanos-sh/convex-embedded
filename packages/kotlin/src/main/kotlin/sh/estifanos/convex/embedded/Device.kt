@@ -521,7 +521,13 @@ internal class Device private constructor(
     }
     val storageId = Minted.text("_storage", ByteArray(16).also { SecureRandom().nextBytes(it) })
     val now = System.currentTimeMillis()
-    ask { CoreInput.Write(it, stage.op, FileStoreInput(storageId, now, now, contentType, "generateUploadUrl")) }
+    ask {
+      CoreInput.Write(
+        it,
+        stage.op,
+        FileStoreInput(storageId, createdTime = now, updatedTime = now, contentType = contentType),
+      )
+    }
     return storageId
   }
 
