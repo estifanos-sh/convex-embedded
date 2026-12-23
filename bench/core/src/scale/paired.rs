@@ -51,6 +51,8 @@ const URL: &str = "https://notes.example/join";
 const ISSUER: &str = "https://oracle.convex.cloud/components/auth";
 /// The rounds of every device's turn the world takes before it calls a step stalled.
 const ROUNDS: usize = 400;
+/// What a settle hands the world after each round in which a device asked something.
+type Each<'a> = &'a mut dyn FnMut(&mut World) -> Result<(), String>;
 
 /// A Convex Auth access token of `user`'s session, as the socket's deployment reads it: its
 /// subject the session, which Convex Auth's `getSession` answers is `user`'s.
@@ -529,16 +531,23 @@ impl World {
     /// Every device's turn until none asks anything: its socket answered while online, its host
     /// effects performed, each other online device handed the commits that moved its queries.
     fn settle(&mut self) -> Result<(), String> {
-        self.settle_within(ROUNDS)
+        self.settle_within(ROUNDS).map(drop)
     }
 
-    /// [`Self::settle`], stalled only past `rounds`.
-    fn settle_within(&mut self, rounds: usize) -> Result<(), String> {
+    /// [`Self::settle`], stalled only past `rounds`: the rounds it took.
+    fn settle_within(&mut self, rounds: usize) -> Result<usize, String> {
+        self.settle_each(rounds, &mut |_| Ok(()))
+    }
+
+    /// [`Self::settle_within`], handing `each` the world after every round in which a device asked
+    /// something.
+    fn settle_each(&mut self, rounds: usize, each: Each<'_>) -> Result<usize, String> {
         let mut resting = vec![false; self.peers.len()];
-        for _ in 0..rounds {
+        for round in 0..rounds {
             if !self.round(&mut resting)? {
-                return Ok(());
+                return Ok(round);
             }
+            each(self)?;
         }
         Err(format!("the world never quieted in {rounds} rounds"))
     }
@@ -1147,6 +1156,20 @@ impl World {
         name: &str,
         args: &Value,
     ) -> Result<Option<Value>, String> {
+        self.loaded_within(at, kind, name, args, (ROUNDS, &mut |_| Ok(())))
+            .map(|(value, _)| value)
+    }
+
+    /// [`Self::loaded`], its settle stalled only past `rounds` and handing `each` the world after
+    /// every busy round ([`Self::settle_each`]): what it returned and the rounds the settle took.
+    fn loaded_within(
+        &mut self,
+        at: usize,
+        kind: CallKind,
+        name: &str,
+        args: &Value,
+        (rounds, each): (usize, Each<'_>),
+    ) -> Result<(Option<Value>, usize), String> {
         let peer = self.peers.get_mut(at).ok_or("no such device")?;
         let call = peer.driven.next_call();
         // docs/spec/runtime/kernel.yaml, Gated
@@ -1160,9 +1183,9 @@ impl World {
                 ..request(kind, name, args)
             },
         }])?;
-        self.settle()?;
+        let took = self.settle_each(rounds, each)?;
         let peer = self.peers.get_mut(at).ok_or("no such device")?;
-        match peer.driven.settled(call) {
+        let value = match peer.driven.settled(call) {
             Some(CoreAnswer::Returned { value }) => Value::decode(&value)
                 .map(Some)
                 .map_err(|_| format!("{name} returned bytes that are not a value")),
@@ -1174,7 +1197,8 @@ impl World {
             )),
             Some(_) => Err(format!("{} {name}: no value", peer.user)),
             None => Ok(None),
-        }
+        };
+        Ok((value?, took))
     }
 
     /// Device `at`'s core ends and a fresh one opens its store, `online` or not: its endpoint went

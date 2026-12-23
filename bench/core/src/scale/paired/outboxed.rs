@@ -256,7 +256,7 @@ fn session(
         peer.online = true;
         peer.driven
             .drive(vec![CoreInput::Network { online: true }])?;
-        world.settle_within(ROUNDS)
+        world.settle_within(ROUNDS).map(drop)
     });
     let drained_in = started.elapsed().as_micros();
     let phases = phases::take();

@@ -14,7 +14,12 @@
 //! see none of it. And the rooms one row lands in stay flat as it moves through rooms tenfold,
 //! each placing a co-member's plain write on it while the device holds no document of it and then
 //! letting that write go: a room whose last cell on a row went no longer stands on it; nor does a
-//! room unseated after it landed a unit of a row it never held a cell on.
+//! room unseated after it landed a unit of a row it never held a cell on. And once those deletes
+//! finished their scheduled jobs, an offline edit of a fresh page of each space and its removal
+//! settle in at most one round for each distinct expiry of the finished jobs her store holds: a
+//! finished job's expiry is a wake of its own (docs/spec/mutations/scheduler.yaml, Retention), an
+//! offline device steps its clock to each wake its core asks, and a wake expires every job due by
+//! then.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -30,14 +35,35 @@ use super::{Driven, Peer, Socket, World, object, paginated, request, token};
 const ROOMS: u64 = 30;
 const SPACES: u32 = 41;
 
-/// The allocations and segment blocks fetched of Alice's link-down holding `rooms` spaces, the
-/// rooms one more space's landing visits before it, and those her deletes' landings visit after.
-fn downed(
-    pack: &str,
-    program: &str,
-    dir: &Path,
-    rooms: u64,
-) -> Result<(u64, u64, u64, u64), String> {
+/// What Alice's link-down holding `rooms` spaces, her deletes and her removals cost.
+struct Downed {
+    /// The allocations and segment blocks fetched of the link-down.
+    down: (u64, u64),
+    /// The rooms one more space's landing visits before it, and those her deletes' landings visit
+    /// after.
+    visited: (u64, u64),
+    /// Her offline edits and removals.
+    removed: Removed,
+}
+
+/// Alice's offline edits and removals over the finished jobs her store holds as she goes offline
+/// (docs/spec/mutations/scheduler.yaml, Retention).
+#[derive(Default)]
+struct Removed {
+    /// The distinct expiries of those jobs.
+    deadlines: usize,
+    /// The busy settle rounds her calls took.
+    rounds: usize,
+    /// The busy rounds whose clock passed no deadline still due.
+    idle: usize,
+    /// The busy rounds after which the store's next expiry was not the first deadline still due.
+    strayed: usize,
+    /// The deadlines the store still holds as she returns.
+    left: usize,
+}
+
+/// [`Downed`] of Alice's world holding `rooms` spaces.
+fn downed(pack: &str, program: &str, dir: &Path, rooms: u64) -> Result<Downed, String> {
     let mut world = World {
         socket: Socket::serving(program, "notes", 0)?,
         peers: Vec::new(),
@@ -102,7 +128,7 @@ fn downed(
     world.network(0, true)?;
     world.settle()?;
     let mut pages = Vec::new();
-    for id in spaces {
+    for id in spaces.clone() {
         pages.push(world.call(
             0,
             CallKind::Mutation,
@@ -131,7 +157,83 @@ fn downed(
     world.network(0, true)?;
     world.settle()?;
     let deleted = kernel::LANDED.load(std::sync::atomic::Ordering::Relaxed) - deleted;
-    Ok((usage.blocks, fetched, visited, deleted))
+    Ok(Downed {
+        down: (usage.blocks, fetched),
+        visited: (visited, deleted),
+        removed: removed(&mut world, &spaces)?,
+    })
+}
+
+/// Alice edits a fresh page of each of `spaces` and removes every space offline, then returns:
+/// [`Downed::removed`].
+fn removed(world: &mut World, spaces: &[Value]) -> Result<Removed, String> {
+    let mut pages = Vec::new();
+    for space in spaces {
+        pages.push(world.call(
+            0,
+            CallKind::Mutation,
+            "pages:create",
+            &object(&[
+                ("space", space.clone()),
+                ("parent", Value::Null),
+                ("after", Value::Null),
+                ("title", Value::String(String::new())),
+            ]),
+        )?);
+    }
+    world.network(0, false)?;
+    let deadlines = expiries(world)?;
+    if deadlines.is_empty() {
+        return Err("Alice's store holds no finished job to expire offline".to_owned());
+    }
+    let mut due = deadlines.clone();
+    let bound = super::ROUNDS;
+    let mut removed = Removed::default();
+    for (space, page) in spaces.iter().zip(pages) {
+        let edit = object(&[("id", page), ("icon", Value::String("y".to_owned()))]);
+        let removal = object(&[("id", space.clone())]);
+        for (name, args) in [("pages:update", edit), ("spaces:remove", removal)] {
+            let mut woken = |world: &mut World| {
+                let core = &world.peers.first().ok_or("no such device")?.driven;
+                let now = crate::scale::device::now(core.step).now_ms();
+                let mut passed = 0;
+                while due.first().is_some_and(|at| *at <= now) {
+                    due.pop_first();
+                    passed += 1;
+                }
+                if passed == 0 {
+                    removed.idle += 1;
+                }
+                let next = core
+                    .core
+                    .store_expiry()
+                    .map_err(|error| error.to_string())?;
+                if next != due.first().copied() {
+                    removed.strayed += 1;
+                }
+                Ok(())
+            };
+            removed.rounds += world
+                .loaded_within(0, CallKind::Mutation, name, &args, (bound, &mut woken))?
+                .1;
+        }
+    }
+    removed.deadlines = deadlines.len();
+    removed.left = expiries(world)?.intersection(&deadlines).count();
+    world.network(0, true)?;
+    Ok(removed)
+}
+
+/// The distinct expiries of the finished jobs Alice's store holds.
+fn expiries(world: &World) -> Result<BTreeSet<i64>, String> {
+    world
+        .peers
+        .first()
+        .ok_or("no such device")?
+        .driven
+        .core
+        .store_expiries()
+        .map_err(|error| error.to_string())
 }
 
 /// Each of `moves` rooms, seated in turn, lands a unit of one row before any frame writes there,
@@ -258,32 +360,61 @@ pub(in crate::scale) fn run(args: &[String]) -> ExitCode {
         name,
         "allocations a link-down",
         ROOMS,
-        small.0,
-        large.0,
+        small.down.0,
+        large.down.0,
     );
     let blocks = bench_trace::linear(
         "P7",
         name,
         "segment blocks a link-down fetches",
         ROOMS,
-        small.1,
-        large.1,
+        small.down.1,
+        large.down.1,
     );
     let visited = bench_trace::flat(
         "P7",
         "rooms: a space's landing visits only the rooms its rows name",
         "rooms one more space's landing visits",
         ROOMS,
-        small.2,
-        large.2,
+        small.visited.0,
+        large.visited.0,
     );
     let deleted = bench_trace::linear(
         "P7",
         "rooms: a deleted page's landing visits only the room its space names",
         "rooms her pending page deletes' landings visit",
         ROOMS,
-        small.3,
-        large.3,
+        small.visited.1,
+        large.visited.1,
+    );
+    let count = |n: usize| u64::try_from(n).unwrap_or(u64::MAX);
+    for removed in [&small.removed, &large.removed] {
+        println!(
+            "downed removed {{\"deadlines\":{},\"rounds\":{}}}",
+            removed.deadlines, removed.rounds
+        );
+    }
+    let woken = bench_trace::none(
+        "P3",
+        "scheduler: every offline wake passes a finished job's deadline still due",
+        "busy settle rounds of Alice's offline removals whose clock passes no deadline still due",
+        ROOMS,
+        count(small.removed.idle),
+        count(large.removed.idle),
+    ) & bench_trace::none(
+        "P3",
+        "scheduler: an offline wake expires the deadlines its clock passed and no later one",
+        "busy settle rounds after which the store's next expiry is not the first deadline still due",
+        ROOMS,
+        count(small.removed.strayed),
+        count(large.removed.strayed),
+    ) & bench_trace::none(
+        "P3",
+        "scheduler: an offline device expires every finished job's deadline it steps past",
+        "finished jobs' deadlines still due as Alice returns from her offline removals",
+        ROOMS,
+        count(small.removed.left),
+        count(large.removed.left),
     );
     let (small, large) = match (withdrawn(&dir, ROOMS), withdrawn(&dir, 10 * ROOMS)) {
         (Ok(small), Ok(large)) => (small, large),
@@ -300,7 +431,7 @@ pub(in crate::scale) fn run(args: &[String]) -> ExitCode {
         small,
         large,
     );
-    if allocations && blocks && visited && deleted && withdrawn {
+    if allocations && blocks && visited && deleted && woken && withdrawn {
         ExitCode::SUCCESS
     } else {
         ExitCode::FAILURE

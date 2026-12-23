@@ -118,6 +118,36 @@ impl Core {
         self.store.maintenance().counters().idled
     }
 
+    /// docs/spec/mutations/scheduler.yaml, Retention
+    #[cfg(feature = "counters")]
+    pub fn store_expiry(&self) -> Result<Option<i64>, storage::StorageError> {
+        self.store.schedule().expiry()
+    }
+
+    /// docs/spec/mutations/scheduler.yaml, Retention
+    #[cfg(feature = "counters")]
+    pub fn store_expiries(&self) -> Result<std::collections::BTreeSet<i64>, storage::StorageError> {
+        let walk = storage::Walk {
+            created: true,
+            order: storage::Order::Asc,
+            time: None,
+            id: None,
+            inclusive: true,
+            limit: usize::MAX,
+        };
+        Ok(self
+            .store
+            .schedule()
+            .page(&walk)?
+            .iter()
+            .filter(|job| job.state.finished())
+            .map(|job| {
+                job.updated_time
+                    .saturating_add(storage::SCHEDULED_JOB_RETENTION_MS)
+            })
+            .collect())
+    }
+
     /// docs/spec/storage/maintenance.md, Called, Unit
     #[cfg(feature = "counters")]
     pub fn store_unpaid(&self) -> Result<bool, storage::StorageError> {
