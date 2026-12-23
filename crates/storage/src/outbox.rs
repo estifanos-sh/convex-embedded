@@ -3334,6 +3334,9 @@ pub struct Outbox {
     pub fencing: Handoff,
     /// docs/spec/storage/maintenance.md, Ordered
     started: u64,
+    /// What a watcher has not yet drained of the live calls' changes.
+    #[cfg(feature = "counters")]
+    journal: Journal,
     /// docs/spec/storage/end.md, Sync
     synced: u64,
     /// docs/spec/storage/outbox.md, Compact
@@ -4087,6 +4090,8 @@ impl Outbox {
             still: Weak::new(),
             carry: Carry::Idle,
             other: Other::Plain,
+            #[cfg(feature = "counters")]
+            journal: Journal::Off,
             renew: Renew::Nothing,
             floor,
             region: (0, lsm::Accumulator::new().finish()),
@@ -4713,9 +4718,7 @@ impl Outbox {
             self.index.take_kept(kept.clone(), spot.weight);
         }
         let rest = laid.rest();
-        for &(from, size, taken) in &laid.records {
-            self.index.taken(taken, laid.spot((from, size)))?;
-        }
+        self.take_laid(&laid)?;
         self.index.dead += rest;
         self.compaction.credit(end - self.end);
         self.end = end;
@@ -4727,6 +4730,19 @@ impl Outbox {
         self.records = spare(laid.records);
         self.due_fence();
         Ok(first)
+    }
+
+    /// Indexes each record laid, and journals it where a watcher asked
+    /// ([`Self::watch`]).
+    fn take_laid(&mut self, laid: &Lay<'_>) -> Result<(), StorageError> {
+        for &(from, size, taken) in &laid.records {
+            self.index.taken(taken, laid.spot((from, size)))?;
+            #[cfg(feature = "counters")]
+            if let Journal::On(changed) = &mut self.journal {
+                changed.take(taken);
+            }
+        }
+        Ok(())
     }
 
     /// docs/spec/storage/outbox.md, Synced
@@ -4836,6 +4852,72 @@ impl Outbox {
             }
         }
         Ok(anatomy)
+    }
+
+    /// Journals each change of a live call from now on, until a retract or the next open.
+    #[cfg(feature = "counters")]
+    pub fn watch(&mut self) {
+        self.journal = Journal::On(Changed::default());
+    }
+
+    /// What changed since the last drain, or `None` where nothing journals: an outbox opened or
+    /// retracted since [`Self::watch`].
+    #[cfg(feature = "counters")]
+    pub fn drained(&mut self) -> Option<Changed> {
+        match &mut self.journal {
+            Journal::Off => None,
+            Journal::On(changed) => Some(std::mem::take(changed)),
+        }
+    }
+
+    /// The live call `id`, as [`Self::calls`] hands it, or `None` where none is live.
+    #[cfg(feature = "counters")]
+    pub fn call(&mut self, id: &str) -> Result<Option<Queued>, StorageError> {
+        self.rows()?;
+        let Some(rows) = self.index.rows.rows() else {
+            return Ok(None);
+        };
+        let Some(call) = rows.at.get(id).and_then(|&at| rows.calls.get(at)?.as_ref()) else {
+            return Ok(None);
+        };
+        self.queued(call).map(Some)
+    }
+
+    /// Hands `visit` each live call, one at a time: its arguments and the rows it inserted with
+    /// their ids renamed to the ones its partition bound, as [`Self::read`] renames them
+    /// (docs/spec/storage/outbox.md, Live, Renames).
+    #[cfg(feature = "counters")]
+    pub fn calls(&mut self, visit: &mut dyn FnMut(Queued)) -> Result<(), StorageError> {
+        self.rows()?;
+        let Some(rows) = self.index.rows.rows() else {
+            return Ok(());
+        };
+        for call in rows.calls.iter().flatten() {
+            visit(self.queued(call)?);
+        }
+        Ok(())
+    }
+
+    #[cfg(feature = "counters")]
+    fn queued(&self, call: &Call) -> Result<Queued, StorageError> {
+        let mut called = Self::called(&self.here(), call)?;
+        let bound = self.index.bound(&call.identity);
+        called.rename(bound);
+        Ok(Queued {
+            id: call.id.clone(),
+            partition: call.identity.clone(),
+            path: called.path,
+            args: called.args,
+            inserts: called
+                .inserts
+                .into_iter()
+                .map(|(table, id)| {
+                    let id = bound.get(&id).cloned().unwrap_or(id);
+                    (table, id)
+                })
+                .collect(),
+            answered: matches!(called.outcome, Outcome::Answered(..)),
+        })
     }
 
     /// docs/spec/storage/outbox.md, Named
@@ -5068,6 +5150,10 @@ impl Outbox {
 
     /// docs/spec/storage/outbox.md, Order
     pub(crate) fn retract(&mut self, from: u64) -> Result<(), StorageError> {
+        #[cfg(feature = "counters")]
+        {
+            self.journal = Journal::Off;
+        }
         let file = self.files[self.current].as_ref();
         zero(file, from, self.end.saturating_sub(from))
             .and_then(|()| file.sync())
@@ -6715,6 +6801,53 @@ pub struct Anatomy {
     pub live: u64,
     pub dead: u64,
     pub parts: std::collections::BTreeMap<&'static str, u64>,
+}
+
+/// Whether the outbox journals its live calls' changes for a watcher (counters only).
+#[cfg(feature = "counters")]
+enum Journal {
+    Off,
+    On(Changed),
+}
+
+/// The live calls' changes a watcher has not drained: the calls laid or settled, by id, and the
+/// renames bound, in log order.
+#[cfg(feature = "counters")]
+#[derive(Default)]
+pub struct Changed {
+    pub calls: std::collections::BTreeSet<String>,
+    /// Each `(partition, from, to)`.
+    pub renamed: Vec<(String, String, String)>,
+}
+
+#[cfg(feature = "counters")]
+impl Changed {
+    fn take(&mut self, taken: Taken<'_>) {
+        match taken {
+            Taken::Call { id, .. } => {
+                self.calls.insert(id.to_owned());
+            }
+            Taken::Settled(frames) => self.calls.extend(Frame::settled(frames).map(str::to_owned)),
+            Taken::Bound(identity, pairs) => self.renamed.extend(
+                pairs
+                    .iter()
+                    .map(|(from, to)| (identity.to_owned(), from.clone(), to.clone())),
+            ),
+            Taken::Based(..) | Taken::Store(_) | Taken::Batch(_) | Taken::Item(_) => {}
+        }
+    }
+}
+
+/// A live call of the outbox: the partition it was made in, its function, arguments and the
+/// rows it inserted, and whether the deployment answered it.
+#[cfg(feature = "counters")]
+pub struct Queued {
+    pub id: String,
+    pub partition: String,
+    pub path: String,
+    pub args: Value,
+    pub inserts: Vec<(String, String)>,
+    pub answered: bool,
 }
 
 #[cfg(feature = "counters")]

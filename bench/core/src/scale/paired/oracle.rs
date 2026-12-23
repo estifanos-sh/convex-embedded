@@ -773,6 +773,293 @@ impl Act {
     }
 }
 
+/// A row a partition's queued calls name, the same under every name a rename bound to it
+/// (docs/spec/storage/outbox.md, Renames).
+type Handle = u64;
+
+/// One partition of a device's outbox: the rows its unanswered calls name, each under one handle
+/// whatever spelling a call used, and the writes those calls excuse, each excusing one
+/// (docs/spec/sync/auth/partitions.yaml, Unpushed).
+#[derive(Default)]
+struct Part {
+    names: BTreeMap<String, Handle>,
+    rows: BTreeMap<Handle, Named>,
+    next: Handle,
+    /// `pages:editTitle` calls by the page they name.
+    titles: BTreeMap<Handle, usize>,
+    /// Rows by the row a call inserted.
+    inserts: BTreeMap<Handle, usize>,
+    /// `blocks:type` calls by the block they name and the edit they make.
+    typed: BTreeMap<(Handle, u64), usize>,
+}
+
+/// A row's spellings, its current name last, and how many credits name it.
+struct Named {
+    spellings: Vec<String>,
+    credits: usize,
+}
+
+/// What one unanswered call of a partition excuses, kept until the outbox changes the call.
+struct Owed {
+    partition: String,
+    title: Option<Handle>,
+    typed: Option<(Handle, u64)>,
+    inserts: Vec<Handle>,
+}
+
+impl Part {
+    /// The handle of the row a call names by `name`, which takes one more credit.
+    fn credit(&mut self, name: &str) -> Handle {
+        let next = self.next;
+        let handle = *self.names.entry(name.to_owned()).or_insert(next);
+        if handle == next {
+            self.next += 1;
+        }
+        self.rows
+            .entry(handle)
+            .or_insert_with(|| Named {
+                spellings: vec![name.to_owned()],
+                credits: 0,
+            })
+            .credits += 1;
+        handle
+    }
+
+    /// Row `handle` gives back one credit, and goes with its last.
+    fn debit(&mut self, handle: Handle) {
+        let Some(row) = self.rows.get_mut(&handle) else {
+            return;
+        };
+        row.credits -= 1;
+        if row.credits == 0
+            && let Some(row) = self.rows.remove(&handle)
+        {
+            for spelling in row.spellings {
+                self.names.remove(&spelling);
+            }
+        }
+    }
+
+    /// The outbox bound `from` to `to`: the row named `from` goes by `to` now.
+    fn renamed(&mut self, from: &str, to: &str) -> Result<(), String> {
+        let Some(&handle) = self.names.get(from) else {
+            return Ok(());
+        };
+        match self.names.get(to) {
+            Some(&other) if other != handle => {
+                return Err(format!(
+                    "an outbox bound {from} to {to}, a row another queued call already named"
+                ));
+            }
+            Some(_) => {}
+            None => {
+                self.names.insert(to.to_owned(), handle);
+            }
+        }
+        if let Some(row) = self.rows.get_mut(&handle) {
+            row.spellings.retain(|spelling| spelling != to);
+            row.spellings.push(to.to_owned());
+        }
+        Ok(())
+    }
+
+    /// The row whose current name is `name`.
+    fn named(&self, name: &str) -> Option<Handle> {
+        self.names.get(name).copied().filter(|handle| {
+            self.rows
+                .get(handle)
+                .and_then(|row| row.spellings.last())
+                .is_some_and(|current| current == name)
+        })
+    }
+
+    fn count<K: Ord>(counts: &mut BTreeMap<K, usize>, key: K, up: bool) {
+        let count = counts.entry(key).or_default();
+        if up {
+            *count += 1;
+        } else {
+            *count = count.saturating_sub(1);
+        }
+    }
+}
+
+/// A device's outbox as its change journal reports it: each unanswered call by id, and each
+/// partition's rows and credits.
+#[derive(Default)]
+struct Ledger {
+    calls: BTreeMap<String, Owed>,
+    parts: BTreeMap<String, Part>,
+    standing: String,
+}
+
+impl Ledger {
+    /// A call the outbox holds live now.
+    fn admit(&mut self, call: storage::outbox::Queued) {
+        if call.answered {
+            return;
+        }
+        let part = self.parts.entry(call.partition.clone()).or_default();
+        let title = (call.path == "pages:editTitle")
+            .then(|| call.args.get("id").and_then(Value::as_str))
+            .flatten()
+            .map(|id| part.credit(id));
+        let typed = (call.path == TYPED)
+            .then(|| {
+                call.args
+                    .get("block")
+                    .and_then(Value::as_str)
+                    .zip(call.args.get("text").and_then(Value::as_str))
+            })
+            .flatten()
+            .map(|(block, text)| (part.credit(block), Ledger::edit(text)));
+        let inserts: Vec<Handle> = call
+            .inserts
+            .iter()
+            .map(|(_, row)| part.credit(row))
+            .collect();
+        if let Some(title) = title {
+            Part::count(&mut part.titles, title, true);
+        }
+        if let Some(typed) = typed {
+            Part::count(&mut part.typed, typed, true);
+        }
+        for &row in &inserts {
+            Part::count(&mut part.inserts, row, true);
+        }
+        self.calls.insert(
+            call.id,
+            Owed {
+                partition: call.partition,
+                title,
+                typed,
+                inserts,
+            },
+        );
+    }
+
+    /// Applies what the outbox journaled: each rename re-keys one row, then each call laid or
+    /// settled is read once by its id, as the outbox holds it now (`call`).
+    fn changed(
+        &mut self,
+        changed: &storage::outbox::Changed,
+        call: &mut dyn FnMut(&str) -> Result<Option<storage::outbox::Queued>, String>,
+    ) -> Result<(), String> {
+        for (partition, from, to) in &changed.renamed {
+            self.parts
+                .entry(partition.clone())
+                .or_default()
+                .renamed(from, to)?;
+        }
+        for id in &changed.calls {
+            self.forget(id);
+            if let Some(call) = call(id)? {
+                self.admit(call);
+            }
+        }
+        Ok(())
+    }
+
+    /// A call the outbox no longer holds as the ledger last saw it.
+    fn forget(&mut self, id: &str) {
+        let Some(owed) = self.calls.remove(id) else {
+            return;
+        };
+        let Some(part) = self.parts.get_mut(&owed.partition) else {
+            return;
+        };
+        if let Some(title) = owed.title {
+            Part::count(&mut part.titles, title, false);
+            part.debit(title);
+        }
+        if let Some(typed) = owed.typed {
+            Part::count(&mut part.typed, typed, false);
+            part.debit(typed.0);
+        }
+        for row in owed.inserts {
+            Part::count(&mut part.inserts, row, false);
+            part.debit(row);
+        }
+    }
+
+    /// The partitions other than the one the device stands in, whose calls wait for their
+    /// partition's next session.
+    fn left(&self) -> impl Iterator<Item = &Part> {
+        self.parts
+            .iter()
+            .filter(|(partition, _)| **partition != self.standing)
+            .map(|(_, part)| part)
+    }
+
+    /// A keystroke's text as a fixed-size identity of the edit it makes.
+    fn edit(text: &str) -> u64 {
+        let mut hasher = std::hash::DefaultHasher::new();
+        std::hash::Hash::hash(text, &mut hasher);
+        std::hash::Hasher::finish(&hasher)
+    }
+}
+
+/// Every device's ledger, and what the current quiet has spent of its credits.
+#[derive(Default)]
+struct Outboxes {
+    devices: [Ledger; DEVICES],
+    spent: Spent,
+}
+
+#[derive(Default)]
+struct Spent {
+    inserts: BTreeMap<(usize, String), usize>,
+    typed: BTreeMap<(usize, String, u64), usize>,
+}
+
+impl Outboxes {
+    /// The title calls naming page `id` that wait in a partition their device has left.
+    fn titled(&self, id: &Value) -> usize {
+        id.as_str().map_or(0, |id| {
+            self.devices
+                .iter()
+                .flat_map(Ledger::left)
+                .filter_map(|part| part.titles.get(&part.named(id)?))
+                .sum()
+        })
+    }
+
+    /// Spends one credit for row `row` that device `device` inserted.
+    fn inserted(&mut self, device: usize, row: Option<&str>) -> bool {
+        let Some(row) = row else { return false };
+        let held = self.devices.get(device).map_or(0, |ledger| {
+            ledger
+                .left()
+                .filter_map(|part| part.inserts.get(&part.named(row)?))
+                .sum()
+        });
+        Outboxes::spend(&mut self.spent.inserts, (device, row.to_owned()), held)
+    }
+
+    /// Spends one credit for device `device`'s keystroke `edit` into block `block`.
+    fn typed(&mut self, device: usize, block: &str, edit: u64) -> bool {
+        let held = self.devices.get(device).map_or(0, |ledger| {
+            ledger
+                .left()
+                .filter_map(|part| part.typed.get(&(part.named(block)?, edit)))
+                .sum()
+        });
+        Outboxes::spend(
+            &mut self.spent.typed,
+            (device, block.to_owned(), edit),
+            held,
+        )
+    }
+
+    fn spend<K: Ord>(spent: &mut BTreeMap<K, usize>, key: K, held: usize) -> bool {
+        let count = spent.entry(key).or_default();
+        let spends = *count < held;
+        if spends {
+            *count += 1;
+        }
+        spends
+    }
+}
+
 /// The `rejected` revisions of one page a device's store alone held at a quiet (**kept**).
 #[derive(Default)]
 struct Kept {
@@ -1797,6 +2084,8 @@ pub(super) struct Rooms {
     unkept: Vec<usize>,
     /// The calls that left before they settled, each `(device, path)` and how (**called**).
     left: Lefts,
+    /// What each device's outbox holds unanswered, by partition.
+    outboxes: Outboxes,
     /// The forged inserts that ran ([`Then::Forged`]), each `(device, its block's key)`: once
     /// quiet the deployment holds none, and every member seated in a room beside the device
     /// convicts it.
@@ -1823,8 +2112,8 @@ pub(super) struct Rooms {
     /// device's page view shows its refusal (**closed**); one laid while a sign-in was pending
     /// names the account it waits for, judged once its device signs in to it
     /// (docs/spec/runtime/kernel.yaml, Gated).
-    typed: Vec<(usize, usize)>,
-    closed: Vec<(usize, usize, Option<&'static str>)>,
+    typed: Vec<(usize, usize, u64)>,
+    closed: Vec<(usize, usize, Option<&'static str>, u64)>,
     /// The blocks of `closed` whose page a savepoint took after their keystroke: `pages:newest`
     /// answers the page's newest revision across its row and its blocks, so the savepoint stands
     /// over the keystroke's refusal on the page view (docs/spec/mutations/revisions.yaml, Scope).
@@ -1967,6 +2256,7 @@ impl Rooms {
             unkept: Vec::new(),
             foreigners: Vec::new(),
             left: BTreeMap::new(),
+            outboxes: Outboxes::default(),
             forgers: Vec::new(),
             archived: Vec::new(),
             kept: Default::default(),
@@ -3273,8 +3563,10 @@ impl Rooms {
                 }
                 if typed.contains('z') {
                     match self.handler {
-                        Handler::Sound => self.typed.push((at, block)),
-                        Handler::Failed => self.closed.push((at, block, None)),
+                        Handler::Sound => self.typed.push((at, block, Ledger::edit(&typed))),
+                        Handler::Failed => {
+                            self.closed.push((at, block, None, Ledger::edit(&typed)));
+                        }
                     }
                 }
                 if let Some(text) = self.blocks.get_mut(block).and_then(|b| b.text.get_mut(at)) {
@@ -4400,8 +4692,8 @@ impl Rooms {
         | Act::Split { block, .. }
         | Act::Remove { block, .. } = *act
         {
-            self.typed.retain(|(_, typed)| *typed != block);
-            self.closed.retain(|(_, closed, _)| *closed != block);
+            self.typed.retain(|(_, typed, _)| *typed != block);
+            self.closed.retain(|(_, closed, ..)| *closed != block);
         }
         match *act {
             Act::Page {
@@ -4789,14 +5081,18 @@ impl Rooms {
                     if let Then::Typed { block, typed } = &pending.then
                         && typed.contains('z')
                     {
-                        self.closed
-                            .push((pending.at, *block, pending.signed.waits()));
+                        self.closed.push((
+                            pending.at,
+                            *block,
+                            pending.signed.waits(),
+                            Ledger::edit(typed),
+                        ));
                     }
                 }
                 self.closed.extend(
                     std::mem::take(&mut self.typed)
                         .into_iter()
-                        .map(|(at, block)| (at, block, None)),
+                        .map(|(at, block, typed)| (at, block, None, typed)),
                 );
             }
             Act::Mend => {
@@ -5843,8 +6139,8 @@ impl Rooms {
                         _ => None,
                     });
                 let typed: Vec<usize> = typed
-                    .chain(self.typed.iter().map(|&(_, block)| block))
-                    .chain(self.closed.iter().map(|&(_, block, _)| block))
+                    .chain(self.typed.iter().map(|(_, block, _)| *block))
+                    .chain(self.closed.iter().map(|(_, block, ..)| *block))
                     .filter(|&block| self.blocks.get(block).is_some_and(|made| made.page == page))
                     .collect();
                 self.shadowed.extend(typed);
@@ -6041,7 +6337,8 @@ impl Rooms {
                     if let (true, Then::Typed { block, typed }) = (*device == at, then)
                         && typed.contains('z')
                     {
-                        self.closed.push((at, *block, signed.waits()));
+                        self.closed
+                            .push((at, *block, signed.waits(), Ledger::edit(typed)));
                     }
                     if let (
                         true,
@@ -6063,12 +6360,12 @@ impl Rooms {
                 }
                 let (closed, typed): (Vec<_>, Vec<_>) = std::mem::take(&mut self.typed)
                     .into_iter()
-                    .partition(|(device, _)| *device == at);
+                    .partition(|(device, ..)| *device == at);
                 self.typed = typed;
                 self.closed.extend(
                     closed
                         .into_iter()
-                        .map(|(device, block)| (device, block, None)),
+                        .map(|(device, block, typed)| (device, block, None, typed)),
                 );
                 let mut behind = false;
                 for Unsettled {
@@ -6203,9 +6500,15 @@ impl Rooms {
                     self.scheduler = Scheduler::Prompt;
                 }
                 self.identified()?;
-                self.quiet()?;
-                self.kept()?;
-                self.titles()?;
+                self.outboxed()?;
+                let mut credits = std::mem::take(&mut self.outboxes);
+                credits.spent = Spent::default();
+                let judged = self
+                    .quiet(&mut credits)
+                    .and_then(|()| self.kept())
+                    .and_then(|()| self.titles(&mut credits));
+                self.outboxes = credits;
+                judged?;
                 self.called()?;
                 self.episodes = Default::default();
                 self.asked = Default::default();
@@ -6256,6 +6559,33 @@ impl Rooms {
         }
     }
 
+    /// Brings each device's ledger up to its outbox's change journal: each call laid or settled
+    /// since the last quiet is read once by its id and each rename re-keys one row, while a store
+    /// opened or retracted since journals nothing and is listed once (docs/spec/sync/auth/partitions.yaml,
+    /// Unpushed; docs/spec/storage/outbox.md, Live, Renames).
+    fn outboxed(&mut self) -> Result<(), String> {
+        for (device, peer) in self.world.peers.iter().enumerate() {
+            let core = &peer.driven.core;
+            let Some(ledger) = self.outboxes.devices.get_mut(device) else {
+                continue;
+            };
+            ledger.standing = core.store_partition();
+            match core.outbox_drained() {
+                None => {
+                    core.outbox_watch();
+                    ledger.calls.clear();
+                    ledger.parts.clear();
+                    core.outbox_calls(&mut |call| ledger.admit(call))
+                        .map_err(|error| error.to_string())?;
+                }
+                Some(changed) => ledger.changed(&changed, &mut |id| {
+                    core.outbox_call(id).map_err(|error| error.to_string())
+                })?,
+            }
+        }
+        Ok(())
+    }
+
     /// What device `at`'s store alone holds is read afresh at the next quiet: a rewind restored
     /// an older store, and a reauth stands in another partition.
     fn forget(&mut self, at: usize) {
@@ -6273,7 +6603,7 @@ impl Rooms {
     /// Once quiet, each page's title, a collaborative text each keystroke appends one character to,
     /// holds every keystroke its devices' calls settled, a lost call's replay among them, unless a
     /// device keeps a `rejected` revision of the page (docs/spec/storage/outbox.md, Claim, Replay).
-    fn titles(&mut self) -> Result<(), String> {
+    fn titles(&mut self, credits: &mut Outboxes) -> Result<(), String> {
         for page in 0..self.pages.len() {
             let Some((id, at, titled)) = self
                 .pages
@@ -6290,7 +6620,7 @@ impl Rooms {
             else {
                 continue;
             };
-            let held = self.deployed(at, "pages:get", &object(&[("id", id)]))?;
+            let held = self.deployed(at, "pages:get", &object(&[("id", id.clone())]))?;
             let Some(title) = held
                 .as_ref()
                 .and_then(|held| held.get("page"))
@@ -6300,11 +6630,15 @@ impl Rooms {
                 continue;
             };
             let count = title.chars().count();
-            if count != titled {
+            // A keystroke not yet in the title still waits in its device's outbox, in the
+            // partition it was made in, until that partition's next session lands it once
+            // (docs/spec/sync/auth/partitions.yaml, Unpushed; docs/spec/storage/outbox.md, Live).
+            let queued = credits.titled(&id);
+            if count + queued != titled {
                 self.failed.push((
                     "landed",
                     format!(
-                        "page {page}'s title holds {count} of the {titled} keystrokes its devices typed once the world is quiet\n  {title:?}"
+                        "page {page}'s title holds {count} of the {titled} keystrokes its devices typed once the world is quiet, and {queued} wait queued in a device's outbox\n  {title:?}"
                     ),
                 ));
             }
@@ -7373,7 +7707,7 @@ impl Rooms {
         clippy::too_many_lines,
         reason = "one quiet world: each check is its own loop"
     )]
-    fn quiet(&mut self) -> Result<(), String> {
+    fn quiet(&mut self, credits: &mut Outboxes) -> Result<(), String> {
         let blocks = self.world.socket.rows("blocks")?;
         for (forger, key, held) in &self.forgers {
             if !held
@@ -7520,9 +7854,9 @@ impl Rooms {
         self.typed.clear();
         let rows = self.world.socket.rows("blocks")?;
         let mut shadowed = std::mem::take(&mut self.shadowed);
-        for (at, block, waits) in std::mem::take(&mut self.closed) {
+        for (at, block, waits, typed) in std::mem::take(&mut self.closed) {
             if waits.is_some() && waits != self.account(at) {
-                self.closed.push((at, block, waits));
+                self.closed.push((at, block, waits, typed));
                 if shadowed.remove(&block) {
                     self.shadowed.insert(block);
                 }
@@ -7593,6 +7927,16 @@ impl Rooms {
                 && shown.as_ref().is_some_and(|shown| {
                     shown.get("origin") == Some(&Value::String("savepoint".to_owned()))
                 });
+            // A keystroke its device's outbox holds unanswered in a partition the device has left
+            // waits for that partition's next session, judged again at the next quiet
+            // (docs/spec/sync/auth/partitions.yaml, Unpushed).
+            if credits.typed(at, &made.key, typed) {
+                self.closed.push((at, block, waits, typed));
+                if shadowed.contains(&block) {
+                    self.shadowed.insert(block);
+                }
+                continue;
+            }
             if !called && !saved && shown.as_ref().and_then(rejected).is_none() {
                 self.failed.push((
                     "closed",
@@ -7739,11 +8083,12 @@ impl Rooms {
             .map(|(page, made)| (page, made.by, made.id.clone(), made.space.clone()))
             .collect();
         let mut kept = 0;
-        // A page made in a partition its device has left waits for that partition's next session
-        // (docs/spec/sync/auth/partitions.yaml, Unpushed).
+        // A page made in a partition its device has left waits in its device's outbox for that
+        // partition's next session (docs/spec/sync/auth/partitions.yaml, Unpushed;
+        // docs/spec/storage/outbox.md, Live).
         let mut parted = BTreeSet::new();
         for (page, by, id, space) in unheld {
-            if !self.own(by) {
+            if !self.own(by) && credits.inserted(by, id.as_str()) {
                 parted.insert(page);
                 continue;
             }
@@ -8063,11 +8408,14 @@ impl Rooms {
                 let held = blocks
                     .iter()
                     .any(|row| row["key"].as_str() == Some(&made.key));
-                // docs/spec/sync/auth/partitions.yaml, Unpushed
-                let parted = made
-                    .made
-                    .as_ref()
-                    .is_some_and(|by| !self.own(by.by) || self.ousted(by.by));
+                // A block made in a partition its device has left waits in its device's outbox for
+                // that partition's next session (docs/spec/sync/auth/partitions.yaml, Unpushed;
+                // docs/spec/storage/outbox.md, Live).
+                let row = made.row.as_ref().and_then(Value::as_str);
+                let parted = !held
+                    && made.made.as_ref().is_some_and(|by| {
+                        !self.own(by.by) && credits.inserted(by.by, row) || self.ousted(by.by)
+                    });
                 // A split of a block removed elsewhere is refused, and its device keeps the
                 // refusal of both rows it wrote (docs/spec/mutations/revisions.yaml, Archive).
                 !held

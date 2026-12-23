@@ -7195,29 +7195,6 @@
   },
   {
     "side": "oracle",
-    "class": "landed | page #'s title holds # of the # keystrokes its devices typed once the world is quiet",
-    "steps": [
-      {
-        "op": "title",
-        "at": 0,
-        "page": 0
-      },
-      {
-        "op": "reauth",
-        "at": 0,
-        "other": true
-      },
-      {
-        "op": "quiet"
-      }
-    ],
-    "entropy": 166,
-    "seeds": [166],
-    "owner": "queued-credits (T-01a291cd-debc-75cf-8d45-9fa9e3ef3f85)",
-    "cause": "an oracle gap, no write lost: the title keystroke's call waits queued in its device's outbox in the partition the reauth left until that partition's next session (docs/spec/sync/auth/partitions.yaml, Unpushed), and the oracle does not yet count calls queued there"
-  },
-  {
-    "side": "oracle",
     "class": "act | the store instance ended after a durable sync failed or a store job panicked; reopen it",
     "steps": [
       {
@@ -7247,33 +7224,6 @@
     "seeds": [202],
     "owner": "durable (T-01a29381-9a89-7236-a7cd-1d2092d50a42)",
     "cause": "an attach, hold, unmark and split on one device end its store instance (a durable sync failed or a store job panicked); no reset in the shrunk tape, not yet traced"
-  },
-  {
-    "side": "oracle",
-    "class": "closed | device #'s keystroke in block # went with its app's close or its record's failure: the deployment holds Some(\"\") and its view's rev:newest shows Some(Null)",
-    "steps": [
-      {
-        "op": "type",
-        "at": 0,
-        "block": 1
-      },
-      {
-        "op": "unslot",
-        "at": 0
-      },
-      {
-        "op": "reauth",
-        "at": 0,
-        "other": true
-      },
-      {
-        "op": "quiet"
-      }
-    ],
-    "entropy": 282,
-    "seeds": [282],
-    "owner": "queued-credits (T-01a291cd-debc-75cf-8d45-9fa9e3ef3f85)",
-    "cause": "an oracle gap, no write lost: the closed keystroke's call waits queued in its device's outbox in the partition the reauth left until that partition's next session (docs/spec/sync/auth/partitions.yaml, Unpushed), and the oracle does not yet count calls queued there"
   },
   {
     "side": "scale",

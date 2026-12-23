@@ -62,6 +62,39 @@ impl Maintenance<'_> {
             .outbox_read(&mut crate::outbox::Outbox::anatomy)
     }
 
+    /// docs/spec/storage/outbox.md, Live, Coded
+    #[cfg(feature = "counters")]
+    pub fn outbox_calls(
+        &self,
+        visit: &mut dyn FnMut(crate::outbox::Queued),
+    ) -> Result<(), StorageError> {
+        self.store
+            .driver
+            .outbox_read(&mut |outbox| outbox.calls(visit))
+    }
+
+    /// docs/spec/storage/outbox.md, Live
+    #[cfg(feature = "counters")]
+    pub fn outbox_watch(&self) {
+        self.store
+            .driver
+            .outbox_read(&mut crate::outbox::Outbox::watch);
+    }
+
+    /// docs/spec/storage/outbox.md, Live
+    #[cfg(feature = "counters")]
+    pub fn outbox_drained(&self) -> Option<crate::outbox::Changed> {
+        self.store
+            .driver
+            .outbox_read(&mut crate::outbox::Outbox::drained)
+    }
+
+    /// docs/spec/storage/outbox.md, Live, Renames
+    #[cfg(feature = "counters")]
+    pub fn outbox_call(&self, id: &str) -> Result<Option<crate::outbox::Queued>, StorageError> {
+        self.store.driver.outbox_read(&mut |outbox| outbox.call(id))
+    }
+
     #[cfg(feature = "counters")]
     pub fn refused_begin(&self) -> Result<(bool, Option<f64>, Option<i64>), StorageError> {
         self.store.read(|txn| {

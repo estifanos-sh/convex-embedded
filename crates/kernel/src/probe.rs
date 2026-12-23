@@ -174,6 +174,44 @@ impl Core {
         self.store.maintenance().outbox_anatomy()
     }
 
+    /// The partition the store stands in (docs/spec/sync/auth/partitions.yaml, Unpushed).
+    #[cfg(feature = "counters")]
+    #[must_use]
+    pub fn store_partition(&self) -> String {
+        self.store.standing().key()
+    }
+
+    /// docs/spec/storage/outbox.md, Live, Renames
+    #[cfg(feature = "counters")]
+    pub fn outbox_calls(
+        &self,
+        visit: &mut dyn FnMut(storage::outbox::Queued),
+    ) -> Result<(), storage::StorageError> {
+        self.store.maintenance().outbox_calls(visit)
+    }
+
+    /// docs/spec/storage/outbox.md, Live
+    #[cfg(feature = "counters")]
+    pub fn outbox_watch(&self) {
+        self.store.maintenance().outbox_watch();
+    }
+
+    /// docs/spec/storage/outbox.md, Live
+    #[cfg(feature = "counters")]
+    #[must_use]
+    pub fn outbox_drained(&self) -> Option<storage::outbox::Changed> {
+        self.store.maintenance().outbox_drained()
+    }
+
+    /// docs/spec/storage/outbox.md, Live, Renames
+    #[cfg(feature = "counters")]
+    pub fn outbox_call(
+        &self,
+        id: &str,
+    ) -> Result<Option<storage::outbox::Queued>, storage::StorageError> {
+        self.store.maintenance().outbox_call(id)
+    }
+
     /// docs/spec/runtime/kernel.yaml, Gauged
     #[cfg(feature = "counters")]
     #[must_use]
