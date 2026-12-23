@@ -18,9 +18,11 @@
   "devDependencies": {
     "@ast-grep/cli": "catalog:",
     "@convex-dev/bundle-analyzer": "catalog:",
+    "@types/react": "catalog:",
     "esbuild": "catalog:",
     "fallow": "catalog:",
     "jscpd": "catalog:",
+    "react": "catalog:",
     "spec-mapper": "workspace:*",
     "tsrs": "catalog:",
     "vite": "catalog:",

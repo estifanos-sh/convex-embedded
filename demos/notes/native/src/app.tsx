@@ -20,7 +20,6 @@ import { createPage, createSpace, spaceLabel } from "./commands";
 import { refused } from "../../lib/failure";
 import { HistorySheet } from "./history";
 import { JoinScreen, ScanJoinScreen } from "./join";
-import { useLock } from "./keys";
 import { Toolbar, HomeHead, HomeList, AccountButton, SyncBadge, Sidebar } from "./home";
 import { MenuHost } from "./host";
 import { Links } from "./links";
@@ -46,7 +45,7 @@ import {
   type Palette,
 } from "./theme";
 import { Banner, Button, Empty } from "./ui";
-import { useSignal } from "./signal";
+import { useLock, useSignal } from "../../lib/hooks";
 
 export function App() {
   return (

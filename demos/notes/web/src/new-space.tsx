@@ -35,10 +35,11 @@ import { Input } from "@/components/ui/input";
 import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group";
 import { Spinner } from "@/components/ui/spinner";
 
-import { AddNotice, useLock } from "./keys";
+import { AddNotice } from "./keys";
 import { client, router, failures } from "./lib/client";
 import { type Attempt } from "../../lib/failure";
 import { Banner, Loading } from "./ui";
+import { useLock } from "../../lib/hooks";
 
 type Kind = "shared" | "private";
 

@@ -250,6 +250,9 @@ importers:
       '@convex-dev/bundle-analyzer':
         specifier: 'catalog:'
         version: 0.1.1
+      '@types/react':
+        specifier: 'catalog:'
+        version: 19.3.1
       esbuild:
         specifier: 'catalog:'
         version: 0.27.0
@@ -259,6 +262,9 @@ importers:
       jscpd:
         specifier: 'catalog:'
         version: 5.4.4
+      react:
+        specifier: 19.3.0
+        version: 19.3.0
       spec-mapper:
         specifier: workspace:*
         version: link:tools/spec

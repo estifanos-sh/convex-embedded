@@ -26,7 +26,7 @@ import { Spinner } from "@/components/ui/spinner";
 
 import { Viewfinder } from "./keys";
 import { router, failures, joins } from "./lib/client";
-import { useSignal } from "./lib/signal";
+import { useSignal } from "../../lib/hooks";
 import { decodeInvite, GONE, invitation, invitedTo, type Invite } from "../../lib/invite";
 import { Person } from "./mark";
 import type { Attempt, Failure } from "../../lib/failure";

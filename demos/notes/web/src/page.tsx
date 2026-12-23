@@ -69,7 +69,6 @@ import {
   pageTitle,
   title as named,
   unsealed,
-  type Seated,
   type Space,
 } from "../../lib/workspace";
 import { said } from "../../lib/failure";
@@ -89,9 +88,9 @@ import {
   unsavedTitle,
   why,
 } from "../../lib/refused";
-import { AddNotice, AddSheet, useLock } from "./keys";
+import { AddNotice, AddSheet } from "./keys";
 import { client, clock, router } from "./lib/client";
-import { useSignal } from "./lib/signal";
+import { useLock, useSeat, useSignal } from "../../lib/hooks";
 import { Line } from "./line";
 import { Rows } from "./rows";
 import { FirstSpace } from "./new-space";
@@ -181,7 +180,7 @@ function Load(props: { id: Id<"pages"> }): ReactElement {
   // A page's editor and title write plain or sealed by its space's kind, so they wait for it: a
   // guess would write a private page in plaintext.
   const space = useQuery(api.spaces.get, answer ? { id: answer.page.space } : "skip");
-  useSeat(space);
+  useSeat(space, useShell().report);
   const opened = answer && unsealed(answer.page.title) !== undefined ? answer.page : undefined;
   if (answer === null)
     return (
@@ -234,7 +233,7 @@ function Titled(
 export function SpaceView(props: { id: Id<"spaces"> }): ReactElement {
   const shell = useShell();
   const answer = useQuery(api.spaces.get, { id: props.id });
-  useSeat(answer);
+  useSeat(answer, shell.report);
   const pages = usePages(props.id);
   const lock = useLock();
   const scroller = useRef<HTMLDivElement>(null);
@@ -435,16 +434,6 @@ const Opened = memo(function Opened(props: {
  * The page's write the deployment refused, while it needs you ({@link refusal}), with History one
  * tap away: the device keeps it there as a `rejected` revision.
  */
-/** Seats the caller in a space `spaces:get` answers them unseated in, as it opens (`spaces.ts`, `seat`). */
-function useSeat(space: Seated | undefined): void {
-  const seat = useMutation(api.spaces.seat);
-  const shell = useShell();
-  const unseated = space?.seated === false ? space.space._id : undefined;
-  useEffect(() => {
-    if (unseated !== undefined) seat({ space: unseated }).catch(shell.report);
-  }, [unseated, seat, shell]);
-}
-
 function Refusal(props: { page: Id<"pages"> }): ReactElement | null {
   const shell = useShell();
   const refused = refusal(useQuery(api.rev.newest, { id: props.page }));

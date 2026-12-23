@@ -12,7 +12,7 @@ import { Button } from "@/components/ui/button";
 
 import { linkedTo, stanceWord, waiting, type Stance } from "../../lib/stance";
 import { router, standing } from "./lib/client";
-import { useSignal } from "./lib/signal";
+import { useSignal } from "../../lib/hooks";
 
 /** Every stance kind, the badge's slot sized to the widest phrase among them. */
 const kinds = [

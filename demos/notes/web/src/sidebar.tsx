@@ -87,12 +87,13 @@ import {
   type Place,
   type Space,
 } from "../../lib/workspace";
-import { AddSheet, useLock } from "./keys";
+import { AddSheet } from "./keys";
 import { router } from "./lib/client";
 import type { Route } from "./lib/route";
 import { Badge } from "./status";
 import { useShell } from "./shell";
 import { More, Region } from "./ui";
+import { useLock } from "../../lib/hooks";
 
 /** The drag of a page in the sidebar carries its id under this type. */
 const pageType = "application/x-convex-embedded-notes-page";

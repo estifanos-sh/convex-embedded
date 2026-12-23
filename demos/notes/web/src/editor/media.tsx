@@ -6,7 +6,7 @@ import { api } from "~convex/_generated/api";
 import type { Id } from "~convex/_generated/dataModel";
 
 import { Icon } from "../icon";
-import { useSignal } from "../lib/signal";
+import { useSignal } from "../../../lib/hooks";
 import { decodeFileToken } from "../../../lib/blocks";
 import { detail } from "../../../lib/failure";
 import type { Upload } from "../lib/upload";

@@ -18,8 +18,7 @@ import { Button } from "@/components/ui/button";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 
 import { client, clock, router } from "./lib/client";
-import { useSignal } from "./lib/signal";
-import { useLock } from "./keys";
+import { useLock, useSignal } from "../../lib/hooks";
 import { Line } from "./line";
 import { Rows } from "./rows";
 import { useShell } from "./shell";

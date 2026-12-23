@@ -7,7 +7,7 @@ import { Icon } from "./icon";
 import type { Question } from "./menus";
 import { corner, palettes, space, text, usePalette, useScheme, type Palette } from "./theme";
 import { Field } from "./ui";
-import { useSignal } from "./signal";
+import { useSignal } from "../../lib/hooks";
 
 /** Android's menus and questions: a Material modal bottom sheet of actions, a dialog with a field. */
 export function MenuHost() {

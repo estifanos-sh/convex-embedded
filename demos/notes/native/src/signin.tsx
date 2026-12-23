@@ -20,7 +20,7 @@ import { Button, Details, Field } from "./ui";
 import { Mosaic as Tiles } from "../../lib/mosaic";
 import { decodeCode, explain, type Refused } from "../../lib/passkey";
 import { Passkeys, type Signed } from "../../lib/passkeys";
-import { useSignal } from "./signal";
+import { useSignal } from "../../lib/hooks";
 
 /** Where a sign-in stands: not asked, its passkey sheet open, or refused with why. */
 type Phase = { kind: "idle" } | { kind: "asking" } | { kind: "failed"; refused: Refused };

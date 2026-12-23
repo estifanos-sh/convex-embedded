@@ -1,0 +1,67 @@
+import { useMutation, useQuery } from "convex/react";
+import { useEffect, useSyncExternalStore } from "react";
+
+import { state } from "../convex/_embedded/keys.ts";
+import { api } from "../convex/_generated/api.ts";
+import type { Id } from "../convex/_generated/dataModel.ts";
+import { decodeLock, type Lock } from "./devices.ts";
+import type { Editor, Shown } from "./editor.ts";
+import type { Failure } from "./failure.ts";
+import type { Signal } from "./signal.ts";
+import type { Status } from "./stance.ts";
+import { gathered, type Named, type Together } from "./together.ts";
+import type { Seated } from "./workspace.ts";
+
+/** The signal's value, the component rendering again only when it is written. */
+export function useSignal<T>(signal: Signal<T>): T {
+  return useSyncExternalStore(signal.subscribe, signal.get, signal.get);
+}
+
+/**
+ * The refusal of the body's writes, or `null`: its `save` alone, since every keystroke flips
+ * whether a write is queued and a render of the body walks every block.
+ */
+export function useRefusal<B extends Shown>(body: Editor<B>): Failure | null {
+  return useSyncExternalStore(body.save.subscribe, () => {
+    const save = body.save.get();
+    return save.kind === "failed" ? save.failure : null;
+  });
+}
+
+/** This device's lock, as the screens that offer a sealed space read it. */
+export function useLock(): Lock {
+  return decodeLock(useQuery(state, {}));
+}
+
+/** Seats the caller in a space `spaces:get` answers them unseated in, as it opens (`spaces.ts`, `seat`). */
+export function useSeat(space: Seated | undefined, fail: (error: unknown) => void): void {
+  const seat = useMutation(api.spaces.seat);
+  const unseated = space?.seated === false ? space.space._id : undefined;
+  useEffect(() => {
+    if (unseated !== undefined) seat({ space: unseated }).catch(fail);
+  }, [unseated, seat, fail]);
+}
+
+/**
+ * Who edits `space` together with `me` while the deployment is out of reach, or `undefined` while
+ * it is in reach or this device is linked to nobody in the space (`client.peers()`,
+ * docs/spec/sync/peers.yaml, Observed). Each member is named by the app's own `members` row.
+ */
+export function useTogether(
+  status: Status,
+  space: Id<"spaces">,
+  me: string | undefined,
+): Together | undefined {
+  const away = useSignal(status.away);
+  const room = useSignal(status.peers)?.rooms.find((each) => each.audience === space);
+  const members = useQuery(
+    api.members.named,
+    room === undefined ? "skip" : { space, users: room.members.map(({ user }) => user) },
+  );
+  if (!away || room === undefined || me === undefined) return undefined;
+  return gathered(
+    room,
+    new Map((members ?? []).map((member: Named) => [member.user, member.name])),
+    me,
+  );
+}

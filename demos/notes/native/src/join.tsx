@@ -13,7 +13,7 @@ import { Scanner } from "./scanner";
 import { Person } from "./mark";
 import { palettes, space, text, useScheme, ios, type Palette } from "./theme";
 import { Banner, Button, Empty, Loading } from "./ui";
-import { useSignal } from "./signal";
+import { useSignal } from "../../lib/hooks";
 
 /**
  * An invite link opened (docs/spec/sync/keys.yaml, Invited), over everything: the link's arrival

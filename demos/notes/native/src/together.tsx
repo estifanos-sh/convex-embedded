@@ -1,19 +1,12 @@
-import { api } from "$convex/_generated/api";
 import type { Id } from "$convex/_generated/dataModel";
-import type { PeersState } from "@estifanos-sh/convex-embedded/native";
-import { useQuery } from "convex/react";
-import { useSyncExternalStore } from "react";
 import { StyleSheet, Text, View } from "react-native";
 
-import { client, standing } from "./client";
+import { standing } from "./client";
 import { Person } from "./mark";
 import { corner, palettes, space, text, useScheme, type Palette } from "./theme";
 
-import { gathered, listed } from "../../lib/together";
-import { useSignal } from "./signal";
-
-const subscribe = (listener: () => void): (() => void) => client.subscribeToPeers(listener);
-const read = (): PeersState | undefined => client.peers();
+import { useTogether } from "../../lib/hooks";
+import { listed } from "../../lib/together";
 
 /**
  * A page's line while the deployment is out of reach and this device is linked directly to some of
@@ -24,19 +17,7 @@ const read = (): PeersState | undefined => client.peers();
  */
 export function Together({ space: audience, me }: { space: Id<"spaces">; me: string }) {
   const styles = sheets[useScheme()];
-  const offline = useSignal(standing.away);
-  const rooms = useSyncExternalStore(subscribe, read);
-  const room = rooms?.rooms.find((each) => each.audience === audience);
-  const members = useQuery(
-    api.members.named,
-    room === undefined ? "skip" : { space: audience, users: room.members.map(({ user }) => user) },
-  );
-  if (!offline || room === undefined) return null;
-  const said = gathered(
-    room,
-    new Map((members ?? []).map((member) => [member.user, member.name])),
-    me,
-  );
+  const said = useTogether(standing, audience, me);
   if (said === undefined) return null;
   const { direct, later, together } = said;
   const after =

@@ -27,7 +27,7 @@ import {
 } from "../../lib/workspace";
 import { Group } from "./group";
 import { clock, router } from "./lib/client";
-import { useSignal } from "./lib/signal";
+import { useSignal } from "../../lib/hooks";
 import { useShell } from "./shell";
 import { Empty, Loading, More, Region, when } from "./ui";
 import { ago } from "../../lib/when";

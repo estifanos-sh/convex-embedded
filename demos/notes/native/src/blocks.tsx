@@ -80,7 +80,7 @@ const PILL = 36;
 import { matching, solid } from "../../lib/kinds";
 import { utf16, type Rich } from "../../lib/rich";
 import { decodeColor } from "../../lib/theme";
-import { useSignal } from "./signal";
+import { useSignal } from "../../lib/hooks";
 
 type Glyph = Extract<SymbolViewProps["name"], { ios?: unknown }>;
 const INDENT = 22;

@@ -7,7 +7,7 @@ import type { icons as meanings } from "../../../lib/icons";
 import { Icon } from "../icon";
 import type { Block } from "../lib/block";
 import type { Body } from "../lib/body";
-import { useSignal } from "../lib/signal";
+import { useSignal } from "../../../lib/hooks";
 import { useEditor } from "./context";
 import styles from "./editor.module.css";
 import { kinds, matching } from "../../../lib/kinds";

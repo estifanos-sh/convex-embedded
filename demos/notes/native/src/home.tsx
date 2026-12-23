@@ -9,7 +9,7 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { account, failures, menus, navigator } from "./client";
 import { Icon } from "./icon";
-import { state as keysState, useLock } from "./keys";
+import { state as keysState } from "./keys";
 import { Person } from "./mark";
 import { detail } from "../../lib/failure";
 import {
@@ -43,6 +43,7 @@ import { useNow } from "./when";
 import { ago } from "../../lib/when";
 
 import { spaceDetail, spaceLocked, type Page, type Space } from "../../lib/workspace";
+import { useLock } from "../../lib/hooks";
 
 /** Spaces a page of the list asks for; the deployment serves 64. */
 

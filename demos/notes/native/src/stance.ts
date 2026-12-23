@@ -3,7 +3,7 @@ import { Alert } from "react-native";
 import { edits, linkedTo, stanceWord, waiting, type Stance } from "../../lib/stance";
 
 import { standing } from "./client";
-import { useSignal } from "./signal";
+import { useSignal } from "../../lib/hooks";
 
 export type { Stance };
 

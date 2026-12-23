@@ -5,7 +5,7 @@ import type { Id } from "~convex/_generated/dataModel";
 import { Icon } from "../icon";
 import type { Block } from "../lib/block";
 import { blocksType, type Body } from "../lib/body";
-import { useSignal } from "../lib/signal";
+import { useSignal } from "../../../lib/hooks";
 import { useEditor } from "./context";
 import styles from "./editor.module.css";
 import { matching, solid } from "../../../lib/kinds";

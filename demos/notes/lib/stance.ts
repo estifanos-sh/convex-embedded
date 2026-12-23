@@ -50,20 +50,23 @@ function away(connection: ConnectionState): boolean {
 /**
  * The device's stance, built once at an app's composition root over its client, and written only when what it says changes: a keystroke moves the unsent count, and
  * the stance only while it says that count. `away` is the link alone, for lines that show only
- * offline.
+ * offline; `peers` the rooms this device is linked into.
  */
 export class Status {
   readonly state: Signal<Stance>;
   readonly away: Signal<boolean>;
+  readonly peers: Signal<PeersState | undefined>;
   readonly #stops: readonly (() => void)[];
 
   constructor(private readonly client: Reports) {
     this.state = new Signal(this.#stance());
     this.away = new Signal(away(client.connectionState()));
+    this.peers = new Signal(client.peers());
     const read = (): void => {
       const next = this.#stance();
       if (!Status.#same(this.state.get(), next)) this.state.write(next);
       this.away.write(away(this.client.connectionState()));
+      this.peers.write(this.client.peers());
     };
     this.#stops = [
       client.subscribeToConnectionState(read),

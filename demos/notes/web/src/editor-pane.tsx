@@ -6,7 +6,6 @@ import {
   useMemo,
   useRef,
   useState,
-  useSyncExternalStore,
   type DragEvent,
   type ReactElement,
 } from "react";
@@ -22,7 +21,7 @@ import { UploadView } from "./editor/media";
 import { Body, blocksType } from "./lib/body";
 import { client, failures } from "./lib/client";
 import { Blocks } from "../../lib/blocks";
-import { useSignal } from "./lib/signal";
+import { useRefusal, useSignal } from "../../lib/hooks";
 import type { Upload } from "./lib/upload";
 import { Banner, Details } from "./ui";
 
@@ -128,11 +127,7 @@ const EditorPane = memo(
     const phase = useSignal(body.phase);
     const entries = useSignal(body.entries);
     const uploads = useSignal(body.uploads);
-    // The error alone: every keystroke flips `saving`, and a render of the pane walks every block.
-    const failure = useSyncExternalStore(body.save.subscribe, () => {
-      const save = body.save.get();
-      return save.kind === "failed" ? save.failure : null;
-    });
+    const failure = useRefusal(body);
 
     const editor = useMemo<Editor>(() => {
       const pick = (after: Id<"blocks"> | null): void => {

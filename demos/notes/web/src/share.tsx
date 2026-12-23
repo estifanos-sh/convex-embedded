@@ -40,12 +40,13 @@ import {
 import { PAGE, spaceEditable, spaceTitle, spaceWritable } from "../../lib/workspace";
 
 import { Group } from "./group";
-import { useLock, Verify } from "./keys";
+import { Verify } from "./keys";
 import { Person } from "./mark";
 import { QrCode } from "./qr-code";
 import { type Failure } from "../../lib/failure";
 import { Banner, Loading, More, Region, when } from "./ui";
 import { failures, invites } from "./lib/client";
+import { useLock } from "../../lib/hooks";
 
 /**
  * Sharing a space: each member with their role, and an invite link. A link goes out through the

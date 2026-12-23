@@ -1,5 +1,5 @@
 import { clock as wall } from "./client";
-import { useSignal } from "./signal";
+import { useSignal } from "../../lib/hooks";
 
 /** A sentence's first word capitalised. */
 export function opening(phrase: string): string {

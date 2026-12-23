@@ -1,16 +1,14 @@
 import { useQuery } from "convex/react";
-import { Fragment, useSyncExternalStore, type ReactElement } from "react";
+import { Fragment, type ReactElement } from "react";
 
 import { api } from "~convex/_generated/api";
 import type { Id } from "~convex/_generated/dataModel";
 
-import { gathered, listed } from "../../lib/together";
-import { client, standing } from "./lib/client";
+import { useTogether } from "../../lib/hooks";
+import { listed } from "../../lib/together";
+import { standing } from "./lib/client";
 import { Person } from "./mark";
-import { useSignal } from "./lib/signal";
 
-const subscribe = (listener: () => void): (() => void) => client.subscribeToPeers(listener);
-const read = () => client.peers();
 /**
  * A page's line while the deployment is out of reach and this browser is linked directly to some
  * of the space's members (`client.peers()`, docs/spec/sync/peers.yaml, Observed): who edits
@@ -19,22 +17,8 @@ const read = () => client.peers();
  * `members` row for that user.
  */
 export function Together(props: { space: Id<"spaces"> }): ReactElement | null {
-  const away = useSignal(standing.away);
-  const rooms = useSyncExternalStore(subscribe, read);
   const space = useQuery(api.spaces.get, { id: props.space });
-  const room = rooms?.rooms.find((each) => each.audience === props.space);
-  const members = useQuery(
-    api.members.named,
-    room === undefined
-      ? "skip"
-      : { space: props.space, users: room.members.map(({ user }) => user) },
-  );
-  if (!away || room === undefined || space === undefined) return null;
-  const said = gathered(
-    room,
-    new Map((members ?? []).map((member) => [member.user, member.name])),
-    space.member.user,
-  );
+  const said = useTogether(standing, props.space, space?.member.user);
   if (said === undefined) return null;
   const { direct, later, together } = said;
   return (

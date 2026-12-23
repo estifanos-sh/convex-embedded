@@ -11,7 +11,6 @@ import {
   useLayoutEffect,
   useMemo,
   useState,
-  useSyncExternalStore,
   type ComponentRef,
   type ReactNode,
 } from "react";
@@ -33,7 +32,7 @@ import { detail, saying, type Failure } from "../../lib/failure";
 import { refusal, refusedLine, unexplained } from "../../lib/refused";
 import { Icon } from "./icon";
 import { Sheet } from "./screens";
-import { TRASHED, useSeat } from "./space";
+import { TRASHED } from "./space";
 import {
   caret,
   corner,
@@ -52,7 +51,7 @@ import { useNow } from "./when";
 import { ago } from "../../lib/when";
 
 import { unsealed } from "../../lib/workspace";
-import { useSignal } from "./signal";
+import { useRefusal, useSeat, useSignal } from "../../lib/hooks";
 
 type Held = NonNullable<ReturnType<typeof useHeld>>;
 
@@ -448,10 +447,7 @@ function Sealed({ forged }: { forged: boolean }) {
 function Head({ body, space }: { body: Body; space: Held["space"] }) {
   const styles = sheets[useScheme()];
   const read = useQuery(api.pages.get, { id: body.page });
-  const failure = useSyncExternalStore(body.save.subscribe, () => {
-    const save = body.save.get();
-    return save.kind === "failed" ? save.failure : null;
-  });
+  const failure = useRefusal(body);
   if (read === undefined || read === null) return null;
   const editor = space.member.role !== "viewer";
   return (

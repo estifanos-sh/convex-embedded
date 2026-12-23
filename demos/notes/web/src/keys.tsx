@@ -11,7 +11,7 @@ import {
 import { api } from "~convex/_generated/api";
 import { devices, remove, state, unlock } from "~convex/_embedded/keys";
 
-import { decodeLock, decodeRequest, decodeScanned, ordered, type Lock } from "../../lib/devices";
+import { decodeLock, decodeRequest, decodeScanned, ordered } from "../../lib/devices";
 import { Mark } from "../../lib/mark";
 import { PAGE } from "../../lib/workspace";
 import { ChevronLeft, ChevronRight, Copy, ShieldCheck } from "lucide-react";
@@ -38,11 +38,6 @@ import { useShell } from "./shell";
 import { type Attempt, type Failure } from "../../lib/failure";
 import { Banner, Loading } from "./ui";
 import { failures } from "./lib/client";
-
-/** This device's lock as the Devices screen and the locked canvas read it. */
-export function useLock(): Lock {
-  return decodeLock(useQuery(state, {}));
-}
 
 /** `text` cut into groups of `size`, as a code is read aloud. */
 function grouped(text: string, size: number, separator: string): string {

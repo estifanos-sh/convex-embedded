@@ -9,12 +9,12 @@ import { draft as drafted, save } from "~local/comments";
 import { Button } from "@/components/ui/button";
 
 import { PAGE, readable } from "../../lib/workspace";
-import { useLock } from "./keys";
 import { Person } from "./mark";
 import { type Failure } from "../../lib/failure";
 import { Banner, Empty, Loading, More, when } from "./ui";
 import { ago } from "../../lib/when";
 import { failures } from "./lib/client";
+import { useLock } from "../../lib/hooks";
 
 /**
  * A page's comments, oldest first, and a composer. A private space's comment is sealed: its text

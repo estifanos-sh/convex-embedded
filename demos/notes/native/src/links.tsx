@@ -11,7 +11,7 @@ import { useWide } from "./theme";
 import { detail } from "../../lib/failure";
 import { decodeInvite } from "../../lib/invite";
 import { decodePageId, decodeSpaceId, PAGE } from "../../lib/workspace";
-import { useSignal } from "./signal";
+import { useSignal } from "../../lib/hooks";
 
 /** The space and page a link names, as `pages:get` answers for it; `undefined` for none. */
 async function decodePage(text: string | undefined) {
