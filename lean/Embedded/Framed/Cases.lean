@@ -32,7 +32,7 @@ def Amount.flat (a : Amount) : List (Flat.Kind × Nat) :=
 def Op.flat : Op → Flat.Step
   | .spend all => .spend (all.map Amount.flat)
   | .get row => .get row
-  | .insert row pre => .insert row pre
+  | .insert row pre filed => .insert row pre filed
   | .sit m => .sit m
   | .fence row => .fence row
   | .place row field value => .field row field value false
@@ -115,9 +115,9 @@ def Case.right (c : Case) : Bool :=
 /-- How a call ends, and what that keeps. -/
 def endings : List Case := [
   /- A row inserted, then a value past Convex's bound: nothing was seated, and nothing stays. -/
-  { tree := caught (acts [.insert 1 1] .done) .done (fate := .value), spent := [0, 0, 0, 0, 0] },
+  { tree := caught (acts [.insert 1 1 false] .done) .done (fate := .value), spent := [0, 0, 0, 0, 0] },
   /- The same, its answer refused past a limit: nothing stays but the read that was refused. -/
-  { tree := caught (acts [.insert 1 1] .done) .done (crossing := oneRead 5)
+  { tree := caught (acts [.insert 1 1 false] .done) .done (crossing := oneRead 5)
     convex := upto .documentsRead 2
     spent := [1, 5, 0, 0, 0] },
   /- A row held, then a value past Convex's bound: read for its hold and never seated. -/
@@ -129,7 +129,7 @@ def endings : List Case := [
   /- It carried more than a call may: the run is lost, whatever its caller catches. -/
   { tree := caught .done .done (fate := .carried), spent := [], owed := [], ending := .lost },
   /- Its validator refused what it answered: its write stays, and what its push owes. -/
-  { tree := caught (acts [.insert 1 1] .done) .done (fate := .invalid)
+  { tree := caught (acts [.insert 1 1 false] .done) .done (fate := .invalid)
     spent := [0, 0, 1, 0, 0]
     owed := [2, 2, 2, 0, 0] },
   /- Two reads caught under a limit of one: the record does not answer. -/
@@ -208,7 +208,7 @@ def metrics : List Case := [
   /- A call past the one read it was handed, which it caught, inserts a row and holds it: both only
   reserve reads, so neither is refused, and its seat then spends one more. -/
   { tree := oneOnly (.op (.spend [oneRead 1, oneRead 2]) true
-      (acts [.insert 10 1, .hold 10 1 1] .done))
+      (acts [.insert 10 1 false, .hold 10 1 1] .done))
     spent := [3, 13, 0, 0, 0] }]
 
 /-- What a call takes to start: a load of one read, spent before what it is handed, and a context of
@@ -241,16 +241,61 @@ def debts : List Case := [
     spent := [0, 0, 0, 0, 0]
     owed := [5, 36, 10, 0, 1] },
   /- An insert owes its lineage, and its row's read again only where a nested call made it. -/
-  { tree := acts [.insert 10 1] .done, spent := [0, 0, 1, 0, 0], owed := [1, 1, 2, 0, 0] },
-  { tree := caught (acts [.insert 10 1] .done) .done
+  { tree := acts [.insert 10 1 false] .done, spent := [0, 0, 1, 0, 0], owed := [1, 1, 2, 0, 0] },
+  { tree := caught (acts [.insert 10 1 false] .done) .done
     spent := [0, 0, 1, 0, 0]
     owed := [2, 11, 2, 0, 0] },
   /- Two fields held of a row it inserted owe no log: the row is read and written once more. -/
-  { tree := acts [.insert 10 1, .hold 10 1 1, .hold 10 2 1] .done
+  { tree := acts [.insert 10 1 false, .hold 10 1 1, .hold 10 2 1] .done
     spent := [0, 0, 1, 0, 0]
     owed := [2, 11, 3, 0, 0] },
+  /- An insert into a table a collaborative field may name files a row more, each of them, whichever
+  of a writer's inserts was the first under its prefix. -/
+  { tree := acts [.insert 10 1 true, .insert 11 1 true, .insert 12 1 true] .done
+    spent := [0, 0, 3, 0, 0]
+    owed := [1, 1, 7, 0, 0] },
+  { tree := acts [.insert 10 1 true, .insert 11 1 true, .insert 12 1 true] .done
+    convex := upto .documentsWritten 9
+    spent := [0, 0, 3, 0, 0]
+    owed := [1, 1, 5, 0, 0]
+    ending := .threw },
+  { tree := acts [.insert 10 1 true, .insert 11 1 false, .insert 12 1 true] .done
+    spent := [0, 0, 3, 0, 0]
+    owed := [1, 1, 6, 0, 0] },
+  { tree := acts [.insert 10 1 false, .insert 11 1 true, .insert 12 1 false] .done
+    spent := [0, 0, 3, 0, 0]
+    owed := [1, 1, 5, 0, 0] },
+  /- A held value set back to what the row holds owes no write of it, so the read it owed is there
+  to spend: at once, set anew and back, and not while another field of the row differs. -/
+  { tree := acts [.insert 10 1 false, .hold 10 1 1, .hold 10 1 0, .get 1] .done
+    convex := upto .documentsRead 2
+    spent := [1, 1, 1, 0, 0]
+    owed := [1, 1, 2, 0, 0] },
+  { tree := acts [.insert 10 1 false, .hold 10 1 1, .hold 10 1 0, .hold 10 1 2] .done
+    spent := [0, 0, 1, 0, 0]
+    owed := [2, 11, 3, 0, 0] },
+  { tree := acts [.insert 10 1 false, .hold 10 1 1, .hold 10 2 1, .hold 10 1 0, .get 1] .done
+    convex := upto .documentsRead 2
+    spent := [1, 1, 1, 0, 0]
+    owed := [2, 11, 3, 0, 0]
+    ending := .threw },
+  { tree := acts [.insert 10 1 false, .hold 10 1 1, .hold 10 2 1, .hold 10 1 0, .hold 10 2 0] .done
+    spent := [0, 0, 1, 0, 0]
+    owed := [1, 1, 2, 0, 0] },
+  /- What a seat before a call wrote is then what the row holds. -/
+  { tree := acts [.insert 10 1 false, .hold 10 1 1]
+      (caught .done (acts [.hold 10 1 0, .hold 10 1 1] .done))
+    spent := [1, 10, 2, 0, 0]
+    owed := [1, 1, 2, 0, 0] },
+  /- Past a seat refused, here another row's, nothing waits, so nothing is cancelled. -/
+  { tree := acts [.insert 10 1 false, .hold 1 1 1, .hold 10 1 1]
+      (caught .done (acts [.hold 10 1 0] .done))
+    convex := upto .documentsRead 5
+    spent := [1, 1, 1, 0, 0]
+    owed := [5, 29, 9, 0, 1]
+    ending := .threw },
   /- And nothing, once a seat before a call wrote them. -/
-  { tree := acts [.insert 10 1, .hold 10 1 1, .hold 10 2 1] (caught .done .done)
+  { tree := acts [.insert 10 1 false, .hold 10 1 1, .hold 10 2 1] (caught .done .done)
     spent := [1, 10, 2, 0, 0]
     owed := [1, 1, 2, 0, 0] },
   /- A row a nested call wrote is read again after the handler, but not where the record read it. -/
@@ -297,7 +342,7 @@ def Push.foreseen (p : Push) : Bool :=
   e.state.total .documentsRead == p.read + e.state.declared &&
     decide (p.wrote ≤ e.state.total .documentsWritten)
 
-def inserted : List Op := [.insert 10 1, .hold 10 1 1]
+def inserted : List Op := [.insert 10 1 false, .hold 10 1 1]
 
 def measured : List Push := [
   { tree := acts [.hold 1 1 1] .done, read := 0, wrote := 1 },
@@ -316,7 +361,15 @@ def measured : List Push := [
   { tree := acts inserted .done, read := 1, wrote := 3 },
   { tree := caught (acts inserted .done) .done, read := 2, wrote := 3 },
   { tree := caught (acts inserted .done) (acts [.hold 1 1 1] .done), read := 3, wrote := 6 },
-  { tree := acts [.hold 1 1 1] (caught (acts inserted .done) .done), read := 4, wrote := 7 }]
+  { tree := acts [.hold 1 1 1] (caught (acts inserted .done) .done), read := 4, wrote := 7 },
+  { tree := acts [.insert 10 1 true, .insert 11 1 true, .insert 12 1 true] .done
+    read := 0
+    wrote := 9 },
+  { tree := acts [.insert 10 1 true, .insert 11 1 false, .insert 12 1 true] .done
+    read := 0
+    wrote := 8 },
+  { tree := acts (inserted ++ [.hold 10 1 0]) .done, read := 0, wrote := 2 },
+  { tree := acts (inserted ++ [.hold 10 2 1, .hold 10 1 0]) .done, read := 1, wrote := 3 }]
 
 theorem seen_spent : measured.all Push.foreseen = true := by decide
 
@@ -328,6 +381,6 @@ theorem counted :
     let touched (n : Nat) := acts ((List.range n).map .get) (many n {} .done .done)
     [1, 10, 20].map (fun n => cost (acts [.spend (.replicate n (oneRead 1))] .done)) = [2, 11, 21] ∧
       [1, 10, 20].map (fun n => cost (touched n)) = [12, 120, 240] ∧
-      [1, 10, 20].map (fun n => cost (held n)) = [57, 129, 209] := by decide
+      [1, 10, 20].map (fun n => cost (held n)) = [59, 131, 211] := by decide
 
 end Embedded.Framed

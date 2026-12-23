@@ -21,7 +21,7 @@ def Metric.name (m : Metric) : String := ((reprStr m).splitOn ".").getLast!
 def showOp : Op → String
   | .spend all => "spend" ++ reprStr (all.map fun a => Metric.all.map a)
   | .get row => s!"get {row}"
-  | .insert row pre => s!"insert {row} {pre}"
+  | .insert row pre filed => s!"insert {row} {pre} {filed}"
   | .sit m => s!"sit {m}"
   | .fence row => s!"fence {row}"
   | .place row field value => s!"place {row} {field} {value}"
@@ -46,7 +46,7 @@ def number (t : Tree) (next last : Nat) : Tree × Nat × Nat :=
   | .op o caught rest =>
     let named row := if row = 9 then last else row
     let (o, next, last) := match o with
-      | .insert _ pre => (.insert next pre, next + 1, next)
+      | .insert _ pre filed => (.insert next pre filed, next + 1, next)
       | .get row => (.get (named row), next, last)
       | .fence row => (.fence (named row), next, last)
       | .place row field value => (.place (named row) field value, next, last)
@@ -80,7 +80,7 @@ def Embedded.Framed.Op.most : Op → Amount
   | .spend all => all.foldl (init := nothing) fun sum a =>
       sum.and (a.and (push 0 (a .filesWritten) (2 * a .filesWritten) 0))
   | .get row => oneRead row
-  | .insert row _ => oneWrite.and ((push 2 1 1 0).and (oneRead row))
+  | .insert row _ _ => oneWrite.and ((push 3 1 1 0).and (oneRead row))
   | .sit _ => push 0 10 160 0
   | .fence _ => push 2 0 0 1
   | .place row _ _ => push 5 10 (17 + 4 * row) 1
@@ -135,8 +135,8 @@ def ends : List Tree := [.done, .throw, .lost]
 
 /-- A device holds a field as chunks or whole, so no field is both held and placed. -/
 def allOps : List Op := [
-  .get 1, .get 9, .patch 1, .patch 9, .hold 1 1 1, .hold 1 1 0, .hold 9 2 1, .hold 2 1 1,
-  .place 1 3 1, .place 1 4 1, .insert 0 1, .insert 0 2, .sit 1, .fence 1, .fence 9,
+  .get 1, .get 9, .patch 1, .patch 9, .hold 1 1 1, .hold 1 1 0, .hold 9 2 1, .hold 9 2 0,
+  .hold 2 1 1, .place 1 3 1, .place 1 4 1, .insert 0 1 false, .insert 0 1 true, .insert 0 2 false, .sit 1, .fence 1, .fence 9,
   .spend [oneRead 1, oneRead 2], .spend [oneRead 3, oneWrite, oneJob], .spend [oneJob],
   .spend [file, oneJob]]
 
@@ -152,17 +152,22 @@ def allCalls : List Call :=
       crossing := oneRead 7 }]
 
 def someOps : List Op := [
-  .get 1, .patch 1, .hold 1 1 1, .hold 2 1 1, .place 1 3 1, .insert 0 1, .hold 9 1 1, .sit 1,
+  .get 1, .patch 1, .hold 1 1 1, .hold 2 1 1, .place 1 3 1, .insert 0 1 true, .hold 9 1 1,
+  .hold 9 1 0, .sit 1,
   .spend [oneRead 1, oneRead 2], .spend [oneJob]]
 
 def someCalls : List Call := [
   {}, { caught := false }, { handed := upto .documentsRead 1 },
   { handed := upto .documentsWritten 1 }]
 
-def fewOps : List Op := [.get 1, .patch 1, .hold 1 1 1, .sit 1, .insert 0 1]
+def fewOps : List Op := [.get 1, .patch 1, .hold 1 1 1, .hold 9 1 1, .hold 9 1 0, .insert 0 1 true]
 
 def fewCalls : List Call := [
   {}, { handed := upto .documentsRead 1 }, { handed := upto .documentsWritten 1 }]
+
+/-- What gives the last row inserted a value, and takes it back, and a row whose seat a limit may
+refuse before it. -/
+def lastOps : List Op := [.hold 9 1 1, .hold 9 1 0, .hold 9 2 1, .place 9 3 1, .hold 2 1 1]
 
 /-- A linear congruential draw, so that a seed names its trees. -/
 def draw (seed : IO.Ref UInt64) (n : Nat) : IO Nat := do
@@ -191,9 +196,10 @@ partial def random (seed : IO.Ref UInt64) (depth size : Nat) : IO Tree := do
   let row ← pick seed 1 [2, 3, 9]
   let field := (← draw seed 2) + 1
   let value ← draw seed 3
+  let filed := (← draw seed 2) = 0
   let o ← pick seed (.get row) [
     .patch row, .hold row field value, .hold row field value, .place row (field + 2) value,
-    .insert 0 field, .sit field, .fence row, .spend [oneRead 1, oneRead 2, oneWrite],
+    .insert 0 field filed, .sit field, .fence row, .spend [oneRead 1, oneRead 2, oneWrite],
     .spend [oneJob, oneRead 1], .spend [file, oneJob]]
   return .op o ((← draw seed 3) = 0) (← random seed depth (size - 1))
 
@@ -206,10 +212,13 @@ def main : List String → IO Unit
     for n in [0, 1, 2] do
       report s!"every tree of {n}, {allOps.length} acts and {allCalls.length} calls"
         (each ends allOps allCalls n)
-    report "every tree of 3, 10 acts and 4 calls" (each [.done, .throw] someOps someCalls 3)
+    let state ← IO.mkRef 1
+    report "every tree of 4 past an insert, 5 acts and 1 call, 4 limits of each metric"
+      (limits := some state 4) fun visit =>
+        each [.done] lastOps [{}] 4 fun t => visit (.op (.insert 0 1 false) false t)
+    report "every tree of 3, 11 acts and 4 calls" (each [.done, .throw] someOps someCalls 3)
     if args = ["all"] then
-      let state ← IO.mkRef 1
       report "every tree of 3, whole alphabet, 3 limits of each metric" (limits := some state 3)
         (each ends allOps allCalls 3)
-      report "every tree of 4, 5 acts and 3 calls, 3 limits of each metric" (limits := some state 3)
+      report "every tree of 4, 6 acts and 3 calls, 3 limits of each metric" (limits := some state 3)
         (each [.done, .throw] fewOps fewCalls 4)

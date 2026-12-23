@@ -33,7 +33,8 @@ def Kind.undone : Kind → Bool
 
 inductive Line where
   | spent (k : Kind) (n : Nat)
-  | insert (row pre : Nat)
+  /-- A row inserted under a writer's prefix, `filed` where a collaborative field may name it. -/
+  | insert (row pre : Nat) (filed : Bool)
   | sit (member : Nat)
   | fence (row : Nat)
   /-- A collaborative field written, `chunked` where the device holds it as chunks. -/
@@ -41,9 +42,8 @@ inductive Line where
   /-- A nested call starting, or a plain write, a schedule or a file: past any the record is mixed. -/
   | called
   | plain
-  /-- A row the run inserted that waits for a value of the record's own, and one it then got. -/
-  | waits (row : Nat)
-  | seated (row : Nat)
+  /-- The value the record's own function last gave a held field of a row the run inserted. -/
+  | asked (row field value : Nat)
   /-- The value a seat left a field at. -/
   | left (row field value : Nat)
   /-- Function `fn` has the row in memory, `whole` once it read it in the transaction. -/
@@ -78,12 +78,31 @@ def Log.memory (fn row : Nat) : Log → Option (Option Bool)
   | .wrote f r :: rest => if f != fn && r == row then some none else memory fn row rest
   | _ :: rest => memory fn row rest
 
+/-- The value a row holds of a field: what a seat last left, 0 until one did. -/
+def Log.value (log : Log) (row field : Nat) : Nat :=
+  (log.findSome? fun
+    | .left r f v => if r == row && f == field then some v else none
+    | _ => none).getD 0
+
+/-- The rows the run inserted that lack a value: one asked of a field since a seat last left it, and
+other than what that left. -/
+def Log.lacks (log : Log) : List Nat :=
+  distinct (log.filterMap fun
+    | .asked row field _ =>
+      match log.find? fun
+        | .asked r f _ | .left r f _ => r == row && f == field
+        | _ => false with
+      | some (.asked _ _ last) => if last == log.value row field then none else some row
+      | _ => none
+    | _ => none)
+
 /-- What the push does once the handler returned, for what the log then holds: measured of whole
 pushes on the bench deployment, but for what a field's log and view are declared at
 (`packages/embedded/src/contract/limits.ts`). Its bytes are in the 256 of a component's row. -/
 def Log.owed (log : Log) (k : Kind) : Nat :=
-  let born := log.filterMap fun | .insert row _ => some row | _ => none
-  let prefixes := distinct (log.filterMap fun | .insert _ pre => some pre | _ => none)
+  let born := log.filterMap fun | .insert row _ _ => some row | _ => none
+  let prefixes := distinct (log.filterMap fun | .insert _ pre _ => some pre | _ => none)
+  let filed := log.countP fun | .insert _ _ filed => filed | _ => false
   let sat := distinct (log.filterMap fun | .sit m => some m | _ => none)
   let fenced := distinct (log.filterMap fun
     | .fence row => if born.contains row then none else some row
@@ -98,13 +117,13 @@ def Log.owed (log : Log) (k : Kind) : Nat :=
   /- A row a nested call wrote after the record's own function last had it is read again. -/
   let again := (distinct (log.filterMap fun | .wrote _ row => some row | _ => none)).filter fun row =>
     log.memory 0 row == some none
-  /- A row the run inserted is read and written once more for a value that waits. -/
-  let flushed := (distinct (log.filterMap fun | .waits row => some row | _ => none)).filter fun row =>
-    log.find? (fun line => line == .waits row || line == .seated row) == some (.waits row)
+  /- A row the run inserted is read and written once more for what it lacks. -/
+  let flushed := log.lacks
   let any (l : List (Nat × Nat × Bool)) : Nat := if l.isEmpty then 0 else 1
   let files := log.spent .file
   match k with
-  | .write => born.length + prefixes.length + fenced.length + (fenced.length + 8191) / 8192 +
+  | .write => born.length + filed + prefixes.length +
+      fenced.length + (fenced.length + 8191) / 8192 +
       4 * placed.length + 4 * held.length + 2 * any held + flushed.length
   | .read => prefixes.length + 10 * sat.length + files + 5 * placed.length + any placed +
       held.length + any held + settled.length + again.length + flushed.length
@@ -128,16 +147,11 @@ def past (convex : Kind → Option Nat) (handed : List Handed) (a b : Log) : Boo
       | none => false) ||
     (b.spent k > a.spent k && handed.any fun h => h.kind == k && b.spent k > h.from_ + h.amount)
 
-def Log.value (log : Log) (row field : Nat) : Nat :=
-  (log.findSome? fun
-    | .left r f v => if r == row && f == field then some v else none
-    | _ => none).getD 0
-
 inductive Step where
   /-- Amounts spent one after another, each of several kinds at once. -/
   | spend (all : List (List (Kind × Nat)))
   | get (row : Nat)
-  | insert (row pre : Nat)
+  | insert (row pre : Nat) (filed : Bool)
   | sit (member : Nat)
   | fence (row : Nat)
   | field (row field value : Nat) (chunked : Bool)
@@ -218,7 +232,7 @@ def patch (log : Log) (row : Nat) (reading lands : List Line) : Log × Bool :=
   else
     let wrote := .spent .write 1 :: read
     let fresh := log.contains (.has fn row false) && log.any fun
-      | .insert r _ => r == row
+      | .insert r _ _ => r == row
       | _ => false
     let after := lands ++ [.has fn row (!fresh || log.contains (.has fn row true)), .wrote fn row] ++
       reading ++ wrote
@@ -246,8 +260,9 @@ def Run.step (r : Run) : Step → Run × Bool
   | .get row =>
     if r.log.memory fn row == some (some true) then (r, true)
     else r.with (spend convex handed r.log (one row) [.has fn row true])
-  | .insert row pre =>
-    r.with (spend convex handed r.log [(.write, 1)] [.has fn row false, .wrote fn row, .insert row pre])
+  | .insert row pre filed =>
+    r.with (spend convex handed r.log [(.write, 1)]
+      [.has fn row false, .wrote fn row, .insert row pre filed])
   | .sit m => r.with (note convex handed r.log [.sit m])
   | .fence row => r.with (note convex handed r.log [.fence row])
   | .patch row =>
@@ -258,11 +273,13 @@ def Run.step (r : Run) : Step → Run × Bool
   | .field row field value chunked =>
     let (log, ok) := fetch convex handed fn r.log row
     let differs := log.value row field != value
-    let waits := chunked && fn == 0 && differs && log.any fun | .insert r _ => r == row | _ => false
+    let bare := chunked && fn == 0 && !r.stuck &&
+      log.any fun | .insert r _ _ => r == row | _ => false
     let (log, ok) :=
       if ok then
         note convex handed log
-          ([.wrote fn row, .field row field chunked] ++ if waits then [.waits row] else [])
+          ([.wrote fn row, .field row field chunked] ++
+            if bare then [.asked row field value] else [])
       else (log, false)
     let waiting :=
       if ok && !r.stuck then wait row field value differs r.waiting
@@ -279,8 +296,11 @@ def Run.seat (r : Run) : Run × Bool :=
       (log, ok && one)
     let (log, ok) := r.waiting.foldl (init := (log, ok)) fun (log, ok) (row, fields) =>
       if !ok || fields.isEmpty then (log, ok)
-      else patch convex handed fn log row (if fn == 0 then [.seated row] else [])
-        (fields.map fun (f, v) => .left row f v)
+      else
+        /- What it writes, the push need not: the read of it stands for the push's. -/
+        let left := fields.map fun (f, v) => .left row f v
+        if fn == 0 then patch convex handed fn log row left []
+        else patch convex handed fn log row [] left
     ({ r with log, waiting := [], stuck := !ok }, ok)
 
 end

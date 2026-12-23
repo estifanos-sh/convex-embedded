@@ -18,16 +18,18 @@ validator alone refused it; it is dropped where it threw, at whichever `Boundary
 run where it is `lost`.
 
 `copied` proves that asking callers' frames is having copied them, `tried_once` that a refused seat
-costs no later call, `rises` that no metric falls and `cost_le` that a run costs what its charges,
-acts and calls number. That the numbers are right is not proved here: `Embedded.Flat` works them out
-from a log and shares no code with this file, `Embedded.Framed.Cases` and `lake exe search` put the
-same trees to both, and `Embedded.Framed.Cases` holds what the push owes to what whole pushes spent
-on the bench deployment.
+costs no later call, `falls` that what is spent never falls and what the push owes falls only by the
+flush a held value cancels, `rises` that in a nested call neither does, and `cost_le` that a run
+costs what its charges, acts and calls number. That the numbers are right is not proved here:
+`Embedded.Flat` works them out from a log and shares no code with this file, `Embedded.Framed.Cases`
+and `lake exe search` put the same trees to both, and `Embedded.Framed.Cases` holds what the push
+owes to what whole pushes spent on the bench deployment.
 
-What the push owes changes in four events, each said by a fact. A record turns mixed, and then settles
-each row it holds, reading it once more, whatever it read before. A nested call writes a row, which the
-push reads again unless the record's own function reads it first. A value waits for a row the run
-inserted, which a seat before a call writes instead. And a row, field, prefix or member is the first.
+What the push owes changes in four events, each said by a fact. A record turns mixed, and then
+settles each row it holds, reading it once more, whatever it read before. A nested call writes a
+row, which the push reads again unless the record's own function reads it first. A held value waits
+that a row the run inserted lacks, which a seat before a call writes instead, and which a value set
+back to what the row holds cancels. And a row, field, prefix or member is the first.
 -/
 
 namespace Embedded.Framed
@@ -115,6 +117,16 @@ inductive Entry where
   | stood | inserted | read | gone
 deriving DecidableEq, Repr
 
+/-- A collaborative value that waits for its seat, whether it differs from what the row holds, and
+whether the device holds its field as chunks. -/
+structure Wait where
+  row : Nat
+  field : Nat
+  value : Nat
+  differs : Bool
+  held : Bool
+deriving DecidableEq, Repr
+
 /-- The only primitive. -/
 structure Charge where
   spends : Amount := nothing
@@ -131,15 +143,14 @@ structure Charge where
   /-- What the function then remembers of a row, and the row it wrote. -/
   knows : List (Nat × Entry) := []
   wrote : List Nat := []
-  /-- A collaborative value that waits for its seat: its row, field and value, and whether it
-  differs from what the row holds. -/
-  waits : List (Nat × Nat × Nat × Bool) := []
+  /-- Collaborative values that wait for their seat. -/
+  waits : List Wait := []
 
 /-- The rows whose collaborative values wait to be patched, first written first, each with the
-fields that differ; or that one was refused, past which the call starts no call and answers
-nothing. -/
+values that differ, by field and whether it is held; or that one was refused, past which the call
+starts no call and answers nothing. -/
 inductive Seats where
-  | queued (rows : List (Nat × List (Nat × Nat)))
+  | queued (rows : List (Nat × List (Nat × Nat × Bool)))
   | refused
 deriving DecidableEq, Repr
 
@@ -183,18 +194,25 @@ def Limits.hold (limits : Limits) (s : State) : Bool :=
   Metric.all.all fun m => under (limits.handed m) (s.spent m) && under (limits.convex m) (s.total m)
 
 /-- A field's new value put with its row's. -/
-def queue (row field value : Nat) (differs : Bool) :
-    List (Nat × List (Nat × Nat)) → List (Nat × List (Nat × Nat))
-  | [] => [(row, if differs then [(field, value)] else [])]
+def queue (w : Wait) :
+    List (Nat × List (Nat × Nat × Bool)) → List (Nat × List (Nat × Nat × Bool))
+  | [] => [(w.row, if w.differs then [(w.field, w.value, w.held)] else [])]
   | (r, fs) :: rest =>
-    if r = row then
-      (r, (if differs then [(field, value)] else []) ++ fs.filter (·.1 != field)) :: rest
-    else (r, fs) :: queue row field value differs rest
+    if r = w.row then
+      (r, (if w.differs then [(w.field, w.value, w.held)] else []) ++
+        fs.filter (·.1 != w.field)) :: rest
+    else (r, fs) :: queue w rest
 
-def Seats.wait (seats : Seats) (one : Nat × Nat × Nat × Bool) : Seats :=
+def Seats.wait (seats : Seats) (w : Wait) : Seats :=
   match seats with
-  | .queued rows => .queued (queue one.1 one.2.1 one.2.2.1 one.2.2.2 rows)
+  | .queued rows => .queued (queue w rows)
   | .refused => .refused
+
+/-- Whether a held value waits that the row does not hold. Past a refused seat nothing waits. -/
+def Seats.holds (seats : Seats) (row : Nat) : Bool :=
+  match seats with
+  | .queued rows => ((rows.lookup row).getD []).any (·.2.2)
+  | .refused => false
 
 /-- A charge that passed. -/
 def State.pass (s : State) (c : Charge) : State where
@@ -243,7 +261,9 @@ inductive Op where
   /-- Reads, writes, schedules and files that leave no fact here, one after another. -/
   | spend (all : List Amount)
   | get (row : Nat)
-  | insert (row pre : Nat)
+  /-- Of a row whose id the writer's prefix `pre` minted, `filed` where a collaborative field may name
+  its table: one writer's prefix mints for tables of both kinds. -/
+  | insert (row pre : Nat) (filed : Bool)
   | sit (member : Nat)
   | fence (row : Nat)
   | place (row field value : Nat)
@@ -310,14 +330,14 @@ def rowPatch (row : Nat) : List Charge :=
       wrote := [row] }]
 
 /-- A row its collaborative values are patched into, which stands for the push's own flush of them. -/
-def rowSeat (row : Nat) (left : List (Nat × Nat)) : List Charge :=
+def rowSeat (row : Nat) (left : List (Nat × Nat × Bool)) : List Charge :=
   let flush := !s.own.nested && owes callers s (.flush row)
   [{ spends := oneRead row, releases := when flush (oneRead row) },
     { spends := oneWrite
       releases := when flush oneWrite
       owes := when flush (oneRead row)
       facts := if flush then [.flush row false] else []
-      stored := left.map fun (field, value) => ((row, field), value)
+      stored := left.map fun (field, value, _) => ((row, field), value)
       knows := [(row, if s.own.knows.lookup row = some .inserted then .inserted else .read)]
       wrote := [row] }]
 
@@ -335,11 +355,11 @@ def spends (turn : Amount) : List Amount → List Charge
 def Op.charges : Op → List Charge
   | .spend all => spends (turned callers s) all
   | .get row => if s.own.knows.lookup row = some .read then [] else [rowRead callers s row]
-  | .insert row pre =>
+  | .insert row pre filed =>
     let first := !seen callers s (.prefix pre)
     let again := unseen callers s row
     [{ spends := oneWrite
-       reserves := ((push (1 + once first) (once first) (once first) 0).and
+       reserves := ((push (1 + once filed + once first) (once first) (once first) 0).and
          (when again (oneRead row))).and (turned callers s)
        record := some .mixed
        facts := .born row :: (if first then [.prefix pre] else []) ++
@@ -371,7 +391,7 @@ def Op.charges : Op → List Charge
       facts := (if first then [.field row field] else []) ++ (if one then [.placed] else []) ++
         if again then [.again row true] else []
       wrote := [row]
-      waits := [(row, field, value, stored callers s (row, field) != value)] }]
+      waits := [⟨row, field, value, stored callers s (row, field) != value, false⟩] }]
   | .hold row field value =>
     let born := seen callers s (.born row)
     let first := !seen callers s (.field row field)
@@ -380,8 +400,11 @@ def Op.charges : Op → List Charge
     let new := !born && !seen callers s (.held row)
     let mixes := s.record.names row == some .mixed
     let settles := new && (mixes || s.record == .mixed)
-    let differs := stored callers s (row, field) != value
-    let flush := born && !s.own.nested && differs && !owes callers s (.flush row)
+    let wait : Wait := ⟨row, field, value, stored callers s (row, field) != value, true⟩
+    let waits := (s.seats.wait wait).holds row
+    let owed := owes callers s (.flush row)
+    let flush := born && !s.own.nested && waits && !owed
+    let cancels := !s.own.nested && owed && s.seats != .refused && !waits
     let again := unseen callers s row
     fetch callers s row ++ [{
       reserves := ((((push (4 * once logs + 2 * once one) (once logs + once one)
@@ -390,12 +413,14 @@ def Op.charges : Op → List Charge
           (when flush ((oneRead row).and oneWrite))).and
           (when again (oneRead row))).and
           (when mixes (turned callers s))
+      releases := when cancels ((oneRead row).and oneWrite)
       record := s.record.names row
       facts := (if first then [.field row field] else []) ++ (if one then [.chunked] else []) ++
-        (if new then [.held row] else []) ++ (if flush then [.flush row true] else []) ++
+        (if new then [.held row] else []) ++
+        (if flush || cancels then [.flush row waits] else []) ++
         if again then [.again row true] else []
       wrote := [row]
-      waits := [(row, field, value, differs)] }]
+      waits := [wait] }]
   | .patch row => fetch callers s row ++ rowPatch callers s row
 
 /-- A record that calls is mixed. -/
@@ -591,7 +616,7 @@ more. A call handed 1 write does it and the deployment answers, for the push com
 under a limit of 2 for the whole record the deployment refuses it. One number for the insert would be
 at most 1 and past 2. -/
 theorem both :
-    let insert := Tree.op (.insert 1 1) false .done
+    let insert := Tree.op (.insert 1 1 false) false .done
     let call := Tree.call { handed := upto .documentsWritten 1, caught := false } insert .done
     (run (fun _ => none) call).outcome = .answered ∧
       (run (upto .documentsWritten 2) insert).outcome = .threw .body := by decide
@@ -733,7 +758,7 @@ theorem never_answers (e : End) (body : e.outcome = .answered) (refused : e.stat
   have settled : settle limits callers e.state = (e.state, false) := by simp only [settle, refused]
   simp [close, body, sound, settled]
 
-/-! ## No metric falls -/
+/-! ## What may fall -/
 
 /-- Of every metric, what is spent and what that comes to with the push are at least what they
 were. -/
@@ -791,7 +816,7 @@ theorem rowPatch_fair (row : Nat) : ∀ c ∈ rowPatch callers s row, c.fair := 
   simp only [rowPatch, List.mem_cons, List.not_mem_nil, or_false] at mem
   rcases mem with rfl | rfl <;> exact Nat.zero_le _
 
-theorem rowSeat_fair (row : Nat) (left : List (Nat × Nat)) :
+theorem rowSeat_fair (row : Nat) (left : List (Nat × Nat × Bool)) :
     ∀ c ∈ rowSeat callers s row left, c.fair := by
   intro c mem m
   simp only [rowSeat, List.mem_cons, List.not_mem_nil, or_false] at mem
@@ -809,11 +834,14 @@ theorem spends_fair (all : List Amount) : ∀ turn, ∀ c ∈ spends turn all, c
     · intro; exact Nat.zero_le _
     · exact ih _ c mem
 
-theorem op_fair (o : Op) : ∀ c ∈ o.charges callers s, c.fair := by
+/-- An act but a hold gives back no more than it spends. -/
+theorem op_fair (o : Op) (other : ∀ row field value, o ≠ .hold row field value) :
+    ∀ c ∈ o.charges callers s, c.fair := by
   intro c mem
   cases o <;> simp only [Op.charges, List.mem_append] at mem
   case patch => exact mem.elim (fetch_fair _ _ _ _) (rowPatch_fair _ _ _ _)
-  case place | hold =>
+  case hold => exact absurd rfl (other _ _ _)
+  case place =>
     rcases mem with mem | mem
     · exact fetch_fair _ _ _ _ mem
     · simp only [List.mem_singleton] at mem; subst mem; intro; exact Nat.zero_le _
@@ -870,7 +898,8 @@ theorem starts_rises (settled : State × Bool) : Rises settled.1 (c.starts limit
   (repeat' split) <;>
     first | exact .refl _ | exact (pass_rises _ c.load).trans (pass_rises _ c.context)
 
-theorem ended_rises (rises : ∀ limits callers s, Rises s (framed limits callers s body).state) :
+theorem ended_rises (rises : ∀ limits callers s, s.own.nested = true →
+      Rises s (framed limits callers s body).state) :
     Rises (c.settles limits callers s).1 (ended limits callers s c body).state := by
   have started := starts_rises limits c (c.settles limits callers s)
   simp only [ended]
@@ -878,24 +907,125 @@ theorem ended_rises (rises : ∀ limits callers s, Rises s (framed limits caller
   · next h => rw [h] at started; exact started
   · next h =>
     rw [h] at started
-    exact started.trans (.trans (rises _ _ (State.enter _)) (close_rises _ _ _ _))
+    exact started.trans (.trans (rises _ _ (State.enter _) rfl) (close_rises _ _ _ _))
 
-/-- No metric is ever less than it was as a call began, whatever it and its own calls do, refuse,
-throw or catch. So a limit once past stays past, and a refused seat could pass at no later call. -/
-theorem rises (t : Tree) : ∀ limits callers s, Rises s (framed limits callers s t).state := by
+/-- As `Rises`, but that the total may be less by up to `gives`. -/
+def Falls (gives : Amount) (s t : State) : Prop :=
+  ∀ m, s.spent m ≤ t.spent m ∧ s.total m ≤ t.total m + gives m
+
+theorem Rises.falls {s t : State} (rose : Rises s t) (gives : Amount) : Falls gives s t :=
+  fun m => ⟨(rose m).1, Nat.le_trans (rose m).2 (Nat.le_add_right ..)⟩
+
+theorem Falls.trans {a b : Amount} {s t u : State} (one : Falls a s t) (two : Falls b t u) :
+    Falls (a.and b) s u := fun m => by
+  have := one m; have := two m; simp only [Amount.and]; omega
+
+/-- What an act may give back past what it spends: the flush a held value cancels, which only the
+record's own function owes. -/
+def Op.cancels (nested : Bool) : Op → Amount
+  | .hold row _ _ => when (!nested) ((oneRead row).and oneWrite)
+  | _ => nothing
+
+/-- And what a function's own acts may, none of its calls' among them. -/
+def Tree.cancels (nested : Bool) : Tree → Amount
+  | .done | .throw | .lost => nothing
+  | .op o _ rest => (o.cancels nested).and (rest.cancels nested)
+  | .call _ _ rest => rest.cancels nested
+
+/-- A nested call's acts cancel nothing. -/
+theorem cancels_none : ∀ t : Tree, t.cancels true = nothing := by
+  intro t
   induction t with
-  | done | throw | lost => intros; exact .refl _
+  | done | throw | lost => rfl
+  | op o _ rest ih =>
+    funext m; cases o <;> simp [Tree.cancels, Op.cancels, ih, Amount.and, nothing, when]
+  | call _ _ rest _ ih => exact ih
+
+theorem last_falls (gives : Amount) (c : Charge) (cancels : ∀ m, c.releases m ≤ gives m)
+    (cs : List Charge) (fair : ∀ c ∈ cs, c.fair) :
+    ∀ s : State, Falls gives s (charges limits s (cs ++ [c])).1 := by
+  induction cs with
+  | nil =>
+    intro s m
+    have := cancels m
+    simp only [List.nil_append, charges, charge]
+    split <;> simp only [State.pass, State.refuse, State.total, Amount.and, ite_true, ite_false,
+      Bool.false_eq_true] <;> (repeat' split) <;> omega
+  | cons first rest ih =>
+    intro s m
+    have one := charge_rises limits s first (fair first List.mem_cons_self) m
+    simp only [List.cons_append, charges]
+    split
+    · have := ih (fun c mem => fair c (List.mem_cons_of_mem _ mem)) (charge limits s first).1 m
+      omega
+    · dsimp only; omega
+
+theorem op_falls (o : Op) :
+    Falls (o.cancels s.own.nested) s (charges limits s (o.charges callers s)).1 := by
+  by_cases held : ∃ row field value, o = .hold row field value
+  · obtain ⟨row, field, value, rfl⟩ := held
+    refine last_falls limits _ _ ?_ _ (fetch_fair callers s row) s
+    intro m
+    simp only [Op.cancels, when]
+    cases s.own.nested <;> simp <;> split <;> simp [nothing]
+  · exact (charges_rise limits _
+      (op_fair callers s o fun row field value same => held ⟨row, field, value, same⟩) s).falls _
+
+theorem charge_own (c : Charge) : (charge limits s c).1.own.nested = s.own.nested := by
+  simp only [charge]; split <;> rfl
+
+theorem charges_own (cs : List Charge) : ∀ s : State,
+    (charges limits s cs).1.own.nested = s.own.nested := by
+  induction cs with
+  | nil => intro; rfl
+  | cons c rest ih =>
+    intro s; simp only [charges]; split
+    · exact (ih _).trans (charge_own ..)
+    · exact charge_own ..
+
+theorem together_own (cs : List Charge) : ∀ s : State,
+    (together limits s cs).1.own.nested = s.own.nested := by
+  induction cs with
+  | nil => intro; rfl
+  | cons c rest ih => intro s; exact (ih _).trans (charge_own ..)
+
+theorem settles_own : (c.settles limits callers s).1.own.nested = s.own.nested := by
+  have settled : (settle limits callers s).1.own.nested = s.own.nested := by
+    simp only [settle]
+    split
+    · rfl
+    · split
+      · exact (charges_own ..).trans (together_own limits _ _)
+      · exact together_own limits _ _
+  simp only [Call.settles]
+  (repeat' split) <;> first | rfl | exact (charge_own ..).trans settled | exact settled
+
+/-- What a call spent never falls, whatever it and its own calls do, refuse, throw or catch, and
+that with what the push still owes falls by no more than the flushes its own holds may cancel. -/
+theorem falls (t : Tree) : ∀ limits callers s,
+    Falls (t.cancels s.own.nested) s (framed limits callers s t).state := by
+  induction t with
+  | done | throw | lost => intros; exact (Rises.refl _).falls _
   | op o caught rest ih =>
     intro limits callers s
-    have := charges_rise limits _ (op_fair callers s o) s
-    simp only [framed]
+    have one := op_falls limits callers s o
+    have next := ih limits callers (charges limits s (o.charges callers s)).1
+    rw [charges_own] at next
+    simp only [framed, Tree.cancels]
     split
-    · exact this.trans (ih _ _ _)
-    · exact this
+    · exact one.trans next
+    · intro m; have := one m; simp only [Amount.and]; omega
   | call c body rest ihb ihr =>
     intro limits callers s
-    have ran := ended_rises limits callers s c body ihb
+    have within : ∀ limits callers s, s.own.nested = true →
+        Rises s (framed limits callers s body).state := by
+      intro limits callers s nested m
+      have := ihb limits callers s m
+      rw [nested, cancels_none] at this
+      simpa [nothing] using this
+    have ran := ended_rises limits callers s c body within
     have settled := settles_rises limits callers s c
+    have own := settles_own limits callers s c
     have joined : Rises s ((c.settles limits callers s).1.join
         (ended limits callers s c body).state) := settled.trans ran
     have back : Rises s ((c.settles limits callers s).1.back
@@ -904,10 +1034,29 @@ theorem rises (t : Tree) : ∀ limits callers s, Rises s (framed limits callers 
       have r := ran m
       simp only [State.back, State.total] at *
       split <;> omega
+    have after (t : State) (rose : Rises s t) (same : t.own.nested = s.own.nested) :
+        Falls (rest.cancels s.own.nested) s (framed limits callers t rest).state := by
+      intro m
+      have one := rose m
+      have next := ihr limits callers t m
+      rw [same] at next
+      omega
     rw [framed_call]
-    dsimp only
+    dsimp only [Tree.cancels]
     (repeat' split) <;>
-      first | exact joined | exact back | exact joined.trans (ihr _ _ _) | exact back.trans (ihr _ _ _)
+      first
+        | exact joined.falls _
+        | exact back.falls _
+        | exact after _ joined own
+        | exact after _ back own
+
+/-- So nothing falls in a nested call, and a limit it was handed, once past, stays past. -/
+theorem rises (t : Tree) (nested : s.own.nested = true) :
+    Rises s (framed limits callers s t).state := by
+  intro m
+  have := falls t limits callers s m
+  rw [nested, cancels_none] at this
+  simpa [nothing] using this
 
 /-! ## What a run costs -/
 
@@ -928,10 +1077,10 @@ def tried (limits : Limits) (s : State) : List Charge → Nat
 def Op.asks : Op → Nat
   | .spend _ => 1
   | .get _ | .sit _ => 2
-  | .insert _ _ | .fence _ => 3
+  | .insert _ _ _ | .fence _ => 3
   | .patch _ => 6
   | .place _ _ _ => 7
-  | .hold _ _ _ => 10
+  | .hold _ _ _ => 11
 
 /-- What a frame holds, and what waits: all a join may put in its caller's. -/
 def State.size (s : State) : Nat :=
@@ -1005,20 +1154,20 @@ theorem tried_le (cs : List Charge) : ∀ s : State, tried limits s cs ≤ cs.le
     simp only [tried, List.length_cons]
     split <;> omega
 
-theorem queue_work (row field value : Nat) (differs : Bool) : ∀ rows,
-    (Seats.queued (queue row field value differs rows)).work ≤ (Seats.queued rows).work + 8 := by
+theorem queue_work (w : Wait) : ∀ rows,
+    (Seats.queued (queue w rows)).work ≤ (Seats.queued rows).work + 8 := by
   intro rows
   induction rows with
-  | nil => cases differs <;> simp [queue, Seats.work]
+  | nil => cases h : w.differs <;> simp [queue, Seats.work, h]
   | cons one rest ih =>
     obtain ⟨r, fs⟩ := one
-    have := List.length_filter_le (fun x : Nat × Nat => x.1 != field) fs
+    have := List.length_filter_le (fun x : Nat × Nat × Bool => x.1 != w.field) fs
     simp only [queue, Seats.work] at *
     split
-    · cases differs <;> simp <;> omega
+    · cases h : w.differs <;> simp <;> omega
     · simp only [List.map_cons, List.sum_cons]; omega
 
-theorem waits_work (ws : List (Nat × Nat × Nat × Bool)) : ∀ seats : Seats,
+theorem waits_work (ws : List Wait) : ∀ seats : Seats,
     (ws.foldl .wait seats).work ≤ seats.work + 8 * ws.length := by
   induction ws with
   | nil => intro; exact Nat.le_refl _
@@ -1076,7 +1225,7 @@ theorem rowPatch_adds (row : Nat) :
   simp only [rowPatch]
   split <;> simp [Charge.queued, Charge.adds]
 
-theorem rowSeat_adds (row : Nat) (left : List (Nat × Nat)) :
+theorem rowSeat_adds (row : Nat) (left : List (Nat × Nat × Bool)) :
     ((rowSeat callers s row left).map Charge.adds).sum ≤ 2 + left.length := by
   simp only [rowSeat]
   split <;> simp [Charge.adds] <;> omega
@@ -1097,7 +1246,7 @@ theorem some_le {α : Type} (b : Bool) (a : α) : (if b = true then [a] else [])
   split <;> simp
 
 theorem op_adds (o : Op) :
-    o.asks + tried limits s (o.charges callers s) ≤ 12 * o.size ∧
+    o.asks + tried limits s (o.charges callers s) ≤ 13 * o.size ∧
       (charges limits s (o.charges callers s)).1.seats.work ≤ s.seats.work + 8 ∧
       (charges limits s (o.charges callers s)).1.size ≤ s.size + 15 := by
   have asked := tried_le limits (o.charges callers s) s
@@ -1124,30 +1273,23 @@ theorem op_adds (o : Op) :
       simp only [Op.charges, List.map_append, List.sum_append, List.length_append, Op.size,
         List.map_cons, List.map_nil, List.sum_cons, List.sum_nil, Charge.adds, Charge.queued,
         List.length_cons, List.length_nil] at *
-      have a := some_le (!seen callers s (.field row field)) (Fact.field row field)
-      have b := some_le (!seen callers s (.field row field) && !seen callers s (.born row) &&
-        !seen callers s .chunked) Fact.chunked
-      have c := some_le (!seen callers s (.born row) && !seen callers s (.held row)) (Fact.held row)
-      have d := some_le (seen callers s (.born row) && !s.own.nested &&
-        (stored callers s (row, field) != value) && !owes callers s (.flush row))
-        (Fact.flush row true)
-      have e := some_le (unseen callers s row) (Fact.again row true)
-      omega
+      refine ⟨by omega, by omega, ?_⟩
+      (repeat' split) <;> simp only [List.length_cons, List.length_nil] <;> omega
     case patch row =>
       have := fetch_adds callers s row
       have := rowPatch_adds callers s row
       have two : (rowPatch callers s row).length = 2 := rfl
       simp only [Op.charges, List.map_append, List.sum_append, List.length_append, Op.size] at *
       omega
-    case insert row pre =>
+    case insert row pre filed =>
       simp only [Op.charges, Op.size]
       (repeat' split) <;> simp [Charge.adds, Charge.queued]
     all_goals
       simp only [Op.charges, rowRead, Op.size]
       (repeat' split) <;> simp [Charge.adds, Charge.queued]
-  have asks : o.asks ≤ 10 := by cases o <;> simp [Op.asks]
+  have asks : o.asks ≤ 11 := by cases o <;> simp [Op.asks]
   have size : 1 ≤ o.size := by cases o <;> simp [Op.size]
-  have few : o.asks + (o.charges callers s).length ≤ 12 * o.size := by
+  have few : o.asks + (o.charges callers s).length ≤ 13 * o.size := by
     cases o
     case spend all =>
       have := (spends_adds all (turned callers s)).1
@@ -1166,7 +1308,7 @@ theorem settle_adds :
   · next refused => simp [refused, Seats.work]
   · next rows waiting =>
     refine ⟨by split <;> split <;> rfl, ?_⟩
-    have fetches : ∀ rows : List (Nat × List (Nat × Nat)),
+    have fetches : ∀ rows : List (Nat × List (Nat × Nat × Bool)),
         ((rows.flatMap fun w => fetch callers s w.1).map Charge.adds).sum ≤ rows.length := by
       intro rows
       induction rows with
@@ -1174,7 +1316,7 @@ theorem settle_adds :
       | cons w rest ih =>
         have := (fetch_adds callers s w.1).2.2
         simp only [List.flatMap_cons, List.map_append, List.sum_append, List.length_cons]; omega
-    have seats (t : State) : ∀ rows : List (Nat × List (Nat × Nat)),
+    have seats (t : State) : ∀ rows : List (Nat × List (Nat × Nat × Bool)),
         ((rows.flatMap fun w => if w.2.isEmpty then [] else rowSeat callers t w.1 w.2).map
           Charge.adds).sum + rows.length ≤ (rows.map fun w => 7 + w.2.length).sum := by
       intro rows
@@ -1344,12 +1486,12 @@ theorem costs (t : Tree) : ∀ limits callers s,
     have asked := Nat.mul_le_mul_right (callers.length + 1) one.1
     have waits := Nat.mul_le_mul_left (callers.length + 1) one.2.1
     have next := ih limits callers (charges limits s (o.charges callers s)).1
-    have all : (12 * o.size + 8) * (callers.length + 1) ≤
+    have all : (13 * o.size + 8) * (callers.length + 1) ≤
         24 * o.size * (callers.length + 1 + 2 * rest.depth) :=
       Nat.mul_le_mul (by omega) (by omega)
     simp only [cost, framed, Tree.size, Tree.depth, Nat.mul_add 24, Nat.add_mul (24 * o.size)]
     have comm := Nat.mul_comm 8 (callers.length + 1)
-    simp only [Nat.mul_add (callers.length + 1) s.seats.work, Nat.add_mul (12 * o.size)] at waits all
+    simp only [Nat.mul_add (callers.length + 1) s.seats.work, Nat.add_mul (13 * o.size)] at waits all
     split <;> (try dsimp only) <;> omega
   | call c body rest ihb ihr =>
     intro limits callers s
