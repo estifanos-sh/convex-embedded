@@ -727,7 +727,8 @@ export class Growth {
   /** docs/spec/principles.yaml, Cost: a run that inserts, normalizes, gets and queries a row of each
    * of `n` declared tables: the table names it looks at to place each, flat from `n` to `10n`; and a
    * push's placements in each of `n` audience frames and its account frame read frames flat from `n`
-   * to `10n` (docs/spec/sync/peers.yaml, Ranked). */
+   * to `10n`; and a row's one-field patches, set entries added a patch flat from `n` to `10n`
+   * (docs/spec/sync/peers.yaml, Ranked). */
   static async placed(this: void, print: (line: string) => void): Promise<{ failed: number }> {
     const component: EmbeddedComponent = Reflect.get(Object(componentsGeneric()), "embedded");
     const looks = async (n: number): Promise<number> => {
@@ -844,7 +845,48 @@ export class Growth {
     print(
       `growth: ${copied ? "RED deployment" : "deployment"} a run's one-cell nested joins of one row, set entries added a join 100 -> 1000: ${joins.toFixed(1)} -> ${more.toFixed(1)}`,
     );
-    return { failed: (red ? 1 : 0) + (crowded ? 1 : 0) + (copied ? 1 : 0) };
+    const patches = async (n: number): Promise<number> => {
+      const names = Array.from({ length: n }, (_, at) => `f${at}`);
+      const wide = new Installation({
+        component,
+        schema: new Computed(
+          defineEmbeddedSchema({
+            wide: replicatedTable(
+              Object.fromEntries(names.map((name) => [name, v.optional(v.number())])),
+            ),
+          }),
+        ),
+      });
+      const store = new Versions(undefined, new Map([["wide", 10_001]]));
+      // oxlint-disable-next-line typescript/unbound-method -- applied to its own set, then restored
+      const add = Set.prototype.add;
+      let added = 0;
+      let named = 0;
+      await store.write(async (ctx) => {
+        const run: Run = Reflect.construct(Run, [{ db: ctx.app, meta: ctx.meta }, wide, undefined]);
+        const id = await run.capture.insert("wide", {});
+        Set.prototype.add = function <T>(this: Set<T>, value: T): Set<T> {
+          added += 1;
+          return Reflect.apply(add, this, [value]);
+        };
+        try {
+          for (const name of names) await run.capture.patch("wide", id, { [name]: 1 });
+        } finally {
+          Set.prototype.add = add;
+        }
+        named = run.capture.cells.get("wide", id)?.cells.size ?? 0;
+      });
+      if (named !== n) throw new TypeError(`patched ${named} of ${n} cells`);
+      return added / n;
+    };
+    const [patched, further] = [await patches(100), await patches(1000)];
+    const gathered = further > 2 * Math.max(patched, 1);
+    print(
+      `growth: ${gathered ? "RED deployment" : "deployment"} a run's one-field patches of one row, set entries added a patch 100 -> 1000: ${patched.toFixed(1)} -> ${further.toFixed(1)}`,
+    );
+    return {
+      failed: (red ? 1 : 0) + (crowded ? 1 : 0) + (copied ? 1 : 0) + (gathered ? 1 : 0),
+    };
   }
 
   /** docs/spec/principles.yaml, Cost; docs/spec/fields/lineage.yaml, Shared: the pairs a nested call

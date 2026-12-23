@@ -36,11 +36,12 @@ import {
   assignField,
   bounded,
   type HostedWriter,
+  type Celled,
   type PatchValue,
   type Taken,
 } from "./capture";
 import type { Gone } from "../../../../docs/spec/sync/keys.yaml";
-import type { Explicit } from "../../../../docs/spec/principles.yaml";
+import type { Explicit, NoLoss } from "../../../../docs/spec/principles.yaml";
 import type { Born, Inserted, Removed, Rendered } from "../../../../docs/spec/fields/log.yaml";
 import type { Ranked } from "../../../../docs/spec/sync/peers.yaml";
 import type { Audience, Stated } from "../../../../docs/spec/fields/sealed.yaml";
@@ -64,6 +65,18 @@ interface Lodged {
   readonly placed:
     | { readonly kind: "joined"; readonly unit: RoomUnit }
     | { readonly kind: "rewritten" };
+}
+
+/** {@link NoLoss} */
+interface Rewrite {
+  readonly current: GenericDocument | null;
+  readonly next: GenericDocument;
+  readonly checks: ReadonlyMap<string, Taken | undefined>;
+  readonly merged: ReadonlyMap<string, ConvexValue>;
+  readonly presence: ReadonlyMap<string, ConvexValue | undefined>;
+  readonly written: Celled;
+  readonly changed: boolean;
+  readonly filed: Embedded | undefined;
 }
 
 export interface Owed {
@@ -197,7 +210,7 @@ export class Recorder extends Capture implements HostedWriter {
     this.check(table, id, checks);
     if (lineage !== undefined) this.lineages.inserted(table, id, lineage);
     this.inserted.set(id, written);
-    this.cell(table, id, Object.keys(value), Embedded.decode(null));
+    this.cell(table, id, this.celled(table, id, Object.keys(value), Embedded.decode(null)));
     this.ledger.insert(table, id);
     if (declared !== undefined) this.recordInitialMerge(declared, table, id, value);
     return id;
@@ -344,35 +357,32 @@ export class Recorder extends Capture implements HostedWriter {
   ): Promise<void> {
     const current = await this.row(table, id);
     const checks = await this.#plain(table, value, current);
-    this.collaborative(table, id, value, false);
-    const merged = this.installation.mergeFields.get(table);
+    const merged = this.merging(table, value, false);
+    const declared = this.installation.mergeFields.get(table);
     const presence = this.#presence(table, value, false, current);
-    this.unkeyed(table, id, current, presence);
     const stored = Embedded.decode(current);
     const stray = this.installation.stray(table, current ?? undefined, stored);
     if (
       stray === undefined &&
       presence.size === 0 &&
       Object.keys(value).every(
-        (field) => merged?.has(field) === true && Veiled.decode(value[field]) === undefined,
+        (field) => declared?.has(field) === true && Veiled.decode(value[field]) === undefined,
       )
     ) {
       if (current === null)
         throw hostedError("EMBEDDED_INVALID_ARGUMENT", `Update on nonexistent document ID ${id}`);
       this.check(table, id, checks);
+      this.merge(table, id, merged);
       this.ledger.track(table, id, false);
       return;
     }
     const plain = this.plainValue(table, value);
-    this.cell(table, id, Object.keys(plain), stored);
-    this.#rewrote(table, id);
+    const written = this.celled(table, id, Object.keys(plain), stored);
     this.#keep(
       plain,
       current,
       (field) => Object.hasOwn(plain, root(field)),
-      Object.keys(plain).filter(
-        (top) => this.installation.mergeFields.get(table)?.has(top) === true,
-      ),
+      Object.keys(plain).filter((top) => declared?.has(top) === true),
     );
     for (const [field, held] of presence) assignField(plain, field, held);
     const patched: GenericDocument = { ...current };
@@ -395,13 +405,8 @@ export class Recorder extends Capture implements HostedWriter {
       if (refiled === undefined) delete patched[EMBEDDED];
       else patched[EMBEDDED] = refiled;
     }
-    this.ledger.track(
-      table,
-      id,
-      true,
-      this.differs(table, id, current, patched, Object.keys(plain)),
-    );
-    const placed = this.placement(table, id, patched, filed ?? embedded);
+    const changed = this.differs(table, id, current, patched, Object.keys(plain));
+    const placed = this.placement(table, id, patched, filed ?? embedded, written);
     if (placed !== undefined) {
       plain[EMBEDDED] = placed;
       patched[EMBEDDED] = placed;
@@ -413,11 +418,31 @@ export class Recorder extends Capture implements HostedWriter {
         new Set(Object.keys(current ?? {}).filter((field) => !Object.hasOwn(plain, field))),
       );
     }
-    this.move(table, id, current, patched);
     await this.#write(table, id, plain, { current, patched });
-    this.check(table, id, checks);
-    if (filed !== undefined) this.#refile(table, id, refiled);
-    this.wrote(table, id, current === null ? undefined : patched);
+    this.#rewritten(table, id, {
+      current,
+      next: patched,
+      checks,
+      merged,
+      presence,
+      written,
+      changed,
+      filed,
+    });
+  }
+
+  /** {@link NoLoss} */
+  #rewritten(table: string, id: string, rewrite: Rewrite): void {
+    const { current, next, filed } = rewrite;
+    this.check(table, id, rewrite.checks);
+    this.merge(table, id, rewrite.merged);
+    this.ledger.track(table, id, true, rewrite.changed);
+    this.cell(table, id, rewrite.written);
+    this.#rewrote(table, id);
+    this.unkeyed(table, id, current, rewrite.presence);
+    this.move(table, id, current, next);
+    if (filed !== undefined) this.#refile(table, id, decodeValue(filed.value));
+    this.wrote(table, id, current === null ? undefined : next);
   }
 
   /** {@link Inline} */
@@ -483,15 +508,11 @@ export class Recorder extends Capture implements HostedWriter {
   async #replace(table: string, id: GenericId<string>, value: GenericDocument): Promise<void> {
     const next: GenericDocument = this.plainValue(table, value);
     const checks = await this.#plain(table, value, null);
-    this.collaborative(table, id, value, true);
-    this.ledger.track(table, id, true, false);
-    this.replaced.set(table, id, true);
+    const merged = this.merging(table, value, true);
     const current = await this.row(table, id);
     const stored = Embedded.decode(current);
-    this.cell(table, id, Object.keys(next), stored);
-    this.#rewrote(table, id);
+    const written = this.celled(table, id, Object.keys(next), stored);
     const presence = this.#presence(table, value, true, current);
-    this.unkeyed(table, id, current, presence);
     this.#keep(
       next,
       current,
@@ -505,33 +526,29 @@ export class Recorder extends Capture implements HostedWriter {
     const refiled = filed === undefined ? undefined : decodeValue(filed.value);
     if (refiled !== undefined) next[EMBEDDED] = refiled;
     else if (filed !== undefined) delete next[EMBEDDED];
-    if (
-      this.differs(
-        table,
-        id,
-        current,
-        current === null
-          ? next
-          : { ...next, _id: current._id, _creationTime: current._creationTime },
-      )
-    )
-      this.ledger.track(table, id, true, true);
-    const placed = this.placement(table, id, next, filed ?? embedded);
-    if (placed !== undefined) next[EMBEDDED] = placed;
-    this.move(table, id, current, next);
+    const stamped =
+      current === null ? next : { ...next, _id: current._id, _creationTime: current._creationTime };
+    const changed = this.differs(table, id, current, stamped);
+    const placed = this.placement(table, id, next, filed ?? embedded, written);
+    if (placed !== undefined) {
+      next[EMBEDDED] = placed;
+      stamped[EMBEDDED] = placed;
+    }
     await this.writes.replace(table, id, next).catch((error: unknown) => {
       throw limited(error);
     });
     this.undefer(table, id);
-    this.check(table, id, checks);
-    if (filed !== undefined) this.#refile(table, id, refiled);
-    this.wrote(
-      table,
-      id,
-      current === null
-        ? undefined
-        : { ...next, _id: current._id, _creationTime: current._creationTime },
-    );
+    this.replaced.set(table, id, true);
+    this.#rewritten(table, id, {
+      current,
+      next: stamped,
+      checks,
+      merged,
+      presence,
+      written,
+      changed,
+      filed,
+    });
   }
 
   async delete(
@@ -544,13 +561,13 @@ export class Recorder extends Capture implements HostedWriter {
   async #delete(table: string | undefined, id: GenericId<string>): Promise<void> {
     if (table === undefined) return await this.writes.delete(id);
     if (this.hosts(table)) return await this.writes.delete(table, id);
-    this.ledger.track(table, id, true);
-    this.ledger.drop(table, id);
     /** {@link Gone} */
     const audience = this.installation.audienced.has(table)
       ? await this.lineages.lineage(table, id)
       : undefined;
     await this.writes.delete(table, id);
+    this.ledger.track(table, id, true);
+    this.ledger.drop(table, id);
     this.undefer(table, id);
     this.wrote(table, id, null);
     const fields = this.installation.kinds.get(table);

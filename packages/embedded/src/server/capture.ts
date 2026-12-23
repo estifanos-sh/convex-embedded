@@ -81,6 +81,12 @@ type Deferred = Deferral["root"];
 export type Taken =
   | { readonly kind: "deferred"; readonly root: Deferred }
   | { readonly kind: "admitted"; readonly table: string; readonly id: GenericId<string> };
+/** {@link Ranked} */
+export interface Celled {
+  readonly fields: readonly string[];
+  readonly stored: Embedded;
+}
+
 /** docs/spec/fields/sealed.yaml, Rooted */
 type Cancelled =
   | { readonly kind: "row" }
@@ -113,7 +119,7 @@ export class Capture implements HostedReader {
   /** {@link Written} */
   protected readonly replaced = new Rows<true>();
   /** {@link Ranked} */
-  readonly #cells = new Rows<{ cells: Set<string>; stored: Embedded }>();
+  readonly #cells = new Rows<{ readonly cells: Set<string>; readonly stored: Embedded }>();
   /** {@link Ranked} */
   readonly #placements = new Map<string, { unit: Placement; units: ArrayBuffer }>();
   /** {@link Ranked} */
@@ -963,10 +969,10 @@ export class Capture implements HostedReader {
   /** {@link Ranked} */
   get placed(): Placed[] {
     if (!this.#placing) return [];
-    return [...this.#cells.entries()].flatMap(([table, rowId]) => {
+    return [...this.#cells.entries()].flatMap(([table, rowId, { stored }]) => {
       if (!this.ledger.inserted(rowId)) return [];
       const row = this.left(table, rowId);
-      const placed = this.#unit(table, rowId, row, Embedded.decode(row));
+      const placed = this.#unit(table, rowId, row, Embedded.decode(row), { fields: [], stored });
       return placed === undefined ? [] : [{ table, rowId, ...placed.unit }];
     });
   }
@@ -977,12 +983,13 @@ export class Capture implements HostedReader {
     id: string,
     row: GenericDocument,
     embedded: Embedded,
+    written: Celled,
   ): ConvexValue | undefined {
-    const placed = this.#unit(table, id, row, embedded);
+    const placed = this.#unit(table, id, row, embedded, written);
     if (placed === undefined) return undefined;
     const { unit, units } = placed;
     return (
-      (this.#cells.get(table, id)?.stored.held === embedded.held
+      (written.stored.held === embedded.held
         ? embedded.housed(units, unit.room ?? embedded.room)
         : embedded.placing([unit])
       ).value ?? {}
@@ -1045,17 +1052,13 @@ export class Capture implements HostedReader {
     rowId: string,
     row: GenericDocument | undefined,
     now: Embedded,
+    written: Celled,
   ): { unit: Placement; units: ArrayBuffer } | undefined {
-    const written = this.#cells.get(table, rowId);
-    if (
-      !this.#placing ||
-      row === undefined ||
-      written === undefined ||
-      written.cells.size === 0 ||
-      !this.installation.roomed(table)
-    )
-      return undefined;
-    const { stored } = written;
+    if (!this.#placing || row === undefined || !this.installation.roomed(table)) return undefined;
+    const { fields, stored } = written;
+    const all = new Set(this.#cells.get(table, rowId)?.cells);
+    for (const field of fields) all.add(field);
+    if (all.size === 0) return undefined;
     const steady = stored.room !== undefined && this.installation.audiences[table] === undefined;
     const digested = (): { room: unknown; digest: ArrayBuffer | undefined } => {
       const room = this.installation.room(table, rowId, row, now);
@@ -1064,10 +1067,10 @@ export class Capture implements HostedReader {
     let held = steady ? undefined : digested();
     const moves = held?.digest !== undefined && !Capture.#same(held.digest, stored.room);
     const cells: string[] = [];
-    if (moves) cells.push(...written.cells);
+    if (moves) cells.push(...all);
     else {
       const sourced = this.#sourced(stored);
-      for (const cell of written.cells) if (!sourced.has(cell)) cells.push(cell);
+      for (const cell of all) if (!sourced.has(cell)) cells.push(cell);
     }
     cells.sort(compare);
     if (cells.length === 0) {
@@ -1140,13 +1143,19 @@ export class Capture implements HostedReader {
     return watched.row(table, rowId, row);
   }
 
-  protected cell(table: string, id: string, fields: readonly string[], stored: Embedded): void {
-    let written = this.#cells.get(table, id);
-    if (written === undefined) {
-      written = { cells: new Set<string>(), stored };
-      this.#cells.set(table, id, written);
-    }
-    for (const field of fields) if (!field.startsWith("_")) written.cells.add(field);
+  /** {@link Ranked} */
+  protected celled(table: string, id: string, fields: readonly string[], stored: Embedded): Celled {
+    return {
+      fields: fields.filter((field) => !field.startsWith("_")),
+      stored: this.#cells.get(table, id)?.stored ?? stored,
+    };
+  }
+
+  /** {@link Ranked} */
+  protected cell(table: string, id: string, { fields, stored }: Celled): void {
+    const held = this.#cells.get(table, id) ?? { cells: new Set<string>(), stored };
+    for (const field of fields) held.cells.add(field);
+    this.#cells.set(table, id, held);
   }
 
   /** {@link Accessors} */
@@ -1272,16 +1281,14 @@ export class Capture implements HostedReader {
   }
 
   /** {@link Removed} */
-  protected collaborative(
+  protected merging(
     table: string,
-    id: string,
     value: PatchValue<GenericDocument>,
     whole: boolean,
-  ): void {
-    const restoring = this.#restoring.has(table, id);
-    this.#restoring.delete(table, id);
+  ): ReadonlyMap<string, ConvexValue> {
+    const merged = new Map<string, ConvexValue>();
     const declared = this.installation.mergeFields.get(table);
-    if (!declared) return;
+    if (!declared) return merged;
     for (const field of whole ? declared.keys() : Object.keys(value)) {
       const definition = declared.get(field);
       if (definition === undefined || Veiled.decode(value[field]) !== undefined) continue;
@@ -1289,7 +1296,17 @@ export class Capture implements HostedReader {
       const removed = !named && (whole || Object.hasOwn(value, field));
       if (!named && !removed) continue;
       Capture.present(table, field, value[field], definition.optional === true);
-      this.ledger.write(table, id, field, named ? (value[field] ?? null) : null);
+      merged.set(field, named ? (value[field] ?? null) : null);
+    }
+    return merged;
+  }
+
+  /** {@link Removed} */
+  protected merge(table: string, id: string, merged: ReadonlyMap<string, ConvexValue>): void {
+    const restoring = this.#restoring.has(table, id);
+    this.#restoring.delete(table, id);
+    for (const [field, value] of merged) {
+      this.ledger.write(table, id, field, value);
       if (restoring) this.#restores.add(table, id, field);
       else this.#restores.delete(table, id, field);
     }

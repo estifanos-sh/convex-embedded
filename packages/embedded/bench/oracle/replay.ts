@@ -1032,6 +1032,23 @@ export class Replay {
               "refused",
               `a run that wrote plain in an unrooted room, then moved the row to a keyless room it inserted, was refused: ${rehoused}`,
             );
+          for (const how of ["patch", "replace"]) {
+            const key = this.#key();
+            await this.#registry.mutation("notes:insert", { key });
+            await this.#registry.drain(JOBS);
+            const refused = await this.#registry.mutation("notes:relapsed", {
+              id: this.#row(key)._id,
+              how,
+            });
+            await this.#registry.drain(JOBS);
+            const row = this.#row(key);
+            const body = valueText(Registry.value(row["body"] ?? ""));
+            if (refused !== true || body !== "good" || row["n"] !== 1)
+              this.#fail(
+                "lost",
+                `a run that wrote a text and a count, then caught Convex refusing a ${how} of both, left ${JSON.stringify(body)} and ${String(row["n"])}, refused ${String(refused)}`,
+              );
+          }
           for (const [kind, n, expected] of [
             ["private", -41, "EMBEDDED_INVALID_ARGUMENT"],
             ["shared", -42, "taken"],
@@ -4299,7 +4316,7 @@ export class Replay {
   async lodged(): Promise<Failure[]> {
     return await this.#judged(async () => {
       const unplaced: string[] = [];
-      const cases: readonly (readonly ("own" | "nested" | "caught")[])[] = [
+      const cases: readonly (readonly ("own" | "nested" | "caught" | "refused")[])[] = [
         ["own"],
         ["nested"],
         ["own", "nested"],
@@ -4309,6 +4326,8 @@ export class Replay {
         ["caught"],
         ["caught", "own"],
         ["own", "caught"],
+        ["own", "refused"],
+        ["nested", "refused"],
       ];
       for (const write of ["insert", "patch"] as const)
         for (const steps of cases) {

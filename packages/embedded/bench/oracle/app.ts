@@ -419,6 +419,7 @@ const NAMES = [
   "recaught",
   "implanted",
   "rehoused",
+  "relapsed",
   "phantom",
   "misnamed",
   "misgot",
@@ -3412,6 +3413,25 @@ const notes = {
       return null;
     },
   }),
+  /** docs/spec/principles.yaml, NoLoss: a write of `id`'s text and count, then one of both `how`
+   * says that Convex refuses for its creation time, caught: whether it was refused. */
+  relapsed: replicated.mutation({
+    args: { id: v.id("notes"), how: v.union(v.literal("patch"), v.literal("replace")) },
+    handler: async (ctx, { id, how }) => {
+      await ctx.db.patch("notes", id, { body: "good", n: 1 });
+      const held = await ctx.db.get("notes", id);
+      if (held === null) return false;
+      const bad = { body: "bad", n: 2, _creationTime: 1 };
+      const written =
+        how === "patch"
+          ? ctx.db.patch("notes", id, bad)
+          : ctx.db.replace("notes", id, { ...held, ...bad });
+      return await written.then(
+        () => false,
+        () => true,
+      );
+    },
+  }),
   /** docs/spec/sync/peers.yaml, Superseded: a tally's count, read by the call `tally` nests, past
    * `probes` of its absent fields. */
   tallied: replicated.mutation({
@@ -3441,11 +3461,14 @@ const notes = {
     },
   }),
   /** docs/spec/sync/peers.yaml, Ranked: `lodged`'s write in each of `steps`, by this run, a nested
-   * call, or a nested call it catches, the first inserting where `id` is absent. */
+   * call, a nested call it catches, or a patch of `caught` Convex refuses, caught, the first
+   * inserting where `id` is absent. */
   lodge: replicated.mutation({
     args: {
       ...lodging,
-      steps: v.array(v.union(v.literal("own"), v.literal("nested"), v.literal("caught"))),
+      steps: v.array(
+        v.union(v.literal("own"), v.literal("nested"), v.literal("caught"), v.literal("refused")),
+      ),
     },
     handler: async (ctx, { room, id, n, steps }) => {
       let target = id;
@@ -3453,6 +3476,10 @@ const notes = {
         const write = { room, n: n + at, ...(target === undefined ? {} : { id: target }) };
         if (step === "nested") target = await ctx.runMutation(lodged, write);
         else if (step === "caught") await ctx.runMutation(unlodged, write).catch(() => null);
+        else if (step === "refused" && target !== undefined)
+          await ctx.db
+            .patch("tallies", target, { caught: write.n, _creationTime: 1 })
+            .catch(() => null);
         else if (target === undefined)
           target = await ctx.db.insert("tallies", { room, n: write.n });
         else await ctx.db.patch("tallies", target, { n: write.n });
