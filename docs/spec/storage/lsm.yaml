@@ -480,20 +480,26 @@ Backlog:
     (storage/segments.md, Sorted), so a store of large values pays in folds for the memory it holds.
     A commit's payment measures its room in the same bytes: it pays the share of the work left to
     retire the frozen log that its own backlog takes of the room left before the frozen and live
-    logs' backlogs reach three backlogs, and all of it once its backlog fills that room. Three
-    backlogs is the payment's target, not a cap: a commit lands before it pays, a step's sort draft
-    reserves slabs no commit's backlog counts, and a whole payment can end before the fold retires
-    the frozen log, so the logs pass three backlogs by what the commit that crosses lands past the
-    room and what steps reserve after it, until that fold ends. A sort's replacement adds its new
-    run beside the run it replaces. With the 4 MiB backlog, the open sort draft's slabs counted,
-    stores of one value a commit reserve at most 2.2 backlogs for 100-byte values, 2.2 for
-    65,600-byte ones over 400 commits and 3.8 over 4,000, where folds lag and commits pay, and 3.0
-    for 131,072-byte ones, and their logs' backlogs reach at most three backlogs, 3.07 for the
-    65,600-byte store over 4,000 commits. An open replays at most the logs' journals, since a
-    backlog is never less than its journal (storage/maintenance.md, Backpressure). The 65,600-byte
-    store folds 1.6 to 1.7 times as often as under a backlog of journal bytes alone, and its smaller
-    folds feed more tier merges: 23% more segment bytes over 400 commits and 50% more over 4,000
-    (`bench-store scale lsm`, backlog).
+    logs' backlogs reach three backlogs, and all of it once its backlog fills that room: the fold
+    through its seal, after the merges the file bound holds it behind, so a whole payment retires
+    the frozen log unless the file bound still holds it. Three backlogs is the payment's target: a
+    commit lands before it pays, a commit pays only once its live log is past a backlog, so a log
+    frozen past three backlogs stands until steps or a later paying commit retire it, and steps
+    between commits lay the live log's open sort draft into slabs, whose slack its backlog counts
+    but no commit has paid against. So after a commit the logs' backlogs pass three backlogs by at
+    most the most backlog one commit added to the live log, the most one commit added to the frozen
+    log until its fold retires, and the open draft's slack. The draft lays at most the run it replaces
+    and the sealed memtables, so its slack is bounded by the live log as a run's is (Slabs), its
+    last slab untrimmed until the sort finishes, however many steps lay it; a single value larger
+    than a slab gets a slab of its own size and leaves only the span its region rounds up to, and
+    one past a backlog crosses the target by its own backlog. A sort's replacement adds its new run
+    beside the run it replaces. With the 4 MiB backlog, the open sort draft's slabs counted, stores
+    of one value a commit reserve at most 2.2 backlogs for 100-byte values, 2.2 for 65,600-byte ones
+    over 400 commits and 3.8 over 4,000, where folds lag and commits pay, and 3.0 for 131,072-byte
+    ones. An open replays at most the logs' journals, since a backlog is never less than its journal
+    (storage/maintenance.md, Backpressure). The 65,600-byte store folds 1.6 to 1.7 times as often
+    as under a backlog of journal bytes alone, and its smaller folds feed more tier merges: 31% more
+    segment bytes over 400 commits and 44% more over 4,000 (`bench-store scale lsm backlog`).
   from:
     [
       Slabs,

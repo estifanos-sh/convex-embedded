@@ -32,10 +32,11 @@ read on neither.
 
 A commit pays at once only while its log is past the backlog with its fold under way or unfrozen: its
 share of that fold (and the merges the file bound holds it behind) against the room left before the
-frozen and live logs' backlogs reach three backlogs (storage/lsm.yaml, Backlog), rounded down; a failed payment is left to the next step, which
-surfaces it: no commit pays again until a segment's write lands, and each step while it stands ends
-its one slice by writing the blocks it built, so its owner reads the failure as the step's own
-(storage/lifecycle.yaml, Asked).
+frozen and live logs' backlogs reach three backlogs (storage/lsm.yaml, Backlog), rounded down,
+and once its backlog fills that room the whole fold through its seal; a failed payment is left to
+the next step, which surfaces it: no commit pays again until a segment's write lands, and each step
+while it stands ends its one slice by writing the blocks it built, so its owner reads the failure as
+the step's own (storage/lifecycle.yaml, Asked).
 
 ## Bounded
 
