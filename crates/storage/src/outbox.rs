@@ -4926,6 +4926,10 @@ impl Outbox {
                 })
                 .collect(),
             answered: matches!(called.outcome, Outcome::Answered(..)),
+            gated: match called.outcome {
+                Outcome::Gated { account, .. } => Some(account),
+                _ => None,
+            },
         })
     }
 
@@ -6871,6 +6875,8 @@ pub struct Queued {
     pub args: Value,
     pub inserts: Vec<(String, String)>,
     pub answered: bool,
+    /// docs/spec/runtime/kernel.yaml, Gated
+    pub gated: Option<Option<(String, String)>>,
 }
 
 #[cfg(feature = "counters")]

@@ -213,6 +213,17 @@ impl Core {
         self.store.maintenance().outbox_drained()
     }
 
+    /// docs/spec/runtime/kernel.yaml, Gated
+    #[cfg(feature = "counters")]
+    #[must_use]
+    pub fn named_accounts(&self) -> Vec<(String, String)> {
+        self.identity
+            .named()
+            .into_iter()
+            .map(|(_, subject)| subject.record())
+            .collect()
+    }
+
     /// docs/spec/storage/outbox.md, Live, Renames
     #[cfg(feature = "counters")]
     pub fn outbox_call(
