@@ -10576,57 +10576,43 @@
   {
     "side": "scale",
     "harness": "core removed fields",
-    "gate": "removed fields absent from the deployment's row, removed online",
-    "owner": "coverage (T-01a29381-9a89-7236-a7cd-1d2092d50a42)",
-    "cause": "a patch naming an optional collaborative field undefined (borns:unset, text, doc and count) never removes it on the deployment: its push record goes marked emptied with the field's register row, the deployment answers it applied, refusing nothing, and its row keeps the key (3 of 6 absent, the 3 replaces only), while borns:unset run directly on the deployment model removes it; one settle runs in the whole world, so no render writes the key away (docs/spec/fields/log.yaml, Removed)"
-  },
-  {
-    "side": "scale",
-    "harness": "core removed fields",
     "gate": "removed fields absent from the device's read once synced, removed online",
     "owner": "coverage (T-01a29381-9a89-7236-a7cd-1d2092d50a42)",
-    "cause": "after the unsets the device's read of each watched borns row loads and never answers, online at once and in both worlds once synced, so no removal and no other field shows (docs/spec/fields/log.yaml, Removed; docs/spec/queries/watches.yaml, Holds)"
+    "cause": "online, the first patch removing a held field (borns:unset of text) leaves the device waiting: every later read and call of any borns row loads and never answers, a plain field's write wedging nothing; offline every read answers until the device is back, and then every read loads; the kernel reports no failure, trace or ending, so the wait is untraced (docs/spec/fields/log.yaml, Removed; docs/spec/queries/watches.yaml, Holds)"
   },
   {
     "side": "scale",
     "harness": "core removed fields",
     "gate": "other fields a patch left on the device's row, removed online",
     "owner": "coverage (T-01a29381-9a89-7236-a7cd-1d2092d50a42)",
-    "cause": "after the unsets the device's read of each watched borns row loads and never answers, online at once and in both worlds once synced, so no removal and no other field shows (docs/spec/fields/log.yaml, Removed; docs/spec/queries/watches.yaml, Holds)"
-  },
-  {
-    "side": "scale",
-    "harness": "core removed fields",
-    "gate": "removed fields absent from the deployment's row, removed offline",
-    "owner": "coverage (T-01a29381-9a89-7236-a7cd-1d2092d50a42)",
-    "cause": "a patch naming an optional collaborative field undefined (borns:unset, text, doc and count) never removes it on the deployment: its push record goes marked emptied with the field's register row, the deployment answers it applied, refusing nothing, and its row keeps the key (3 of 6 absent, the 3 replaces only), while borns:unset run directly on the deployment model removes it; one settle runs in the whole world, so no render writes the key away (docs/spec/fields/log.yaml, Removed)"
+    "cause": "online, the first patch removing a held field (borns:unset of text) leaves the device waiting: every later read and call of any borns row loads and never answers, a plain field's write wedging nothing; offline every read answers until the device is back, and then every read loads; the kernel reports no failure, trace or ending, so the wait is untraced (docs/spec/fields/log.yaml, Removed; docs/spec/queries/watches.yaml, Holds)"
   },
   {
     "side": "scale",
     "harness": "core removed fields",
     "gate": "removed fields absent from the device's read once synced, removed offline",
     "owner": "coverage (T-01a29381-9a89-7236-a7cd-1d2092d50a42)",
-    "cause": "after the unsets the device's read of each watched borns row loads and never answers, online at once and in both worlds once synced, so no removal and no other field shows (docs/spec/fields/log.yaml, Removed; docs/spec/queries/watches.yaml, Holds)"
+    "cause": "online, the first patch removing a held field (borns:unset of text) leaves the device waiting: every later read and call of any borns row loads and never answers, a plain field's write wedging nothing; offline every read answers until the device is back, and then every read loads; the kernel reports no failure, trace or ending, so the wait is untraced (docs/spec/fields/log.yaml, Removed; docs/spec/queries/watches.yaml, Holds)"
   },
   {
     "side": "scale",
     "harness": "core removed fields",
     "gate": "other fields a patch left on the device's row, removed offline",
     "owner": "coverage (T-01a29381-9a89-7236-a7cd-1d2092d50a42)",
-    "cause": "after the unsets the device's read of each watched borns row loads and never answers, online at once and in both worlds once synced, so no removal and no other field shows (docs/spec/fields/log.yaml, Removed; docs/spec/queries/watches.yaml, Holds)"
+    "cause": "online, the first patch removing a held field (borns:unset of text) leaves the device waiting: every later read and call of any borns row loads and never answers, a plain field's write wedging nothing; offline every read answers until the device is back, and then every read loads; the kernel reports no failure, trace or ending, so the wait is untraced (docs/spec/fields/log.yaml, Removed; docs/spec/queries/watches.yaml, Holds)"
   },
   {
     "side": "scale",
     "harness": "core removed fields",
     "gate": "removed fields absent from the device's read at once, removed online",
     "owner": "coverage (T-01a29381-9a89-7236-a7cd-1d2092d50a42)",
-    "cause": "after the unsets the device's read of each watched borns row loads and never answers, online at once and in both worlds once synced, so no removal and no other field shows (docs/spec/fields/log.yaml, Removed; docs/spec/queries/watches.yaml, Holds)"
+    "cause": "online, the device's read right after a patch removing the text still shows the text, and every later read loads behind it (docs/spec/fields/log.yaml, Removed: an unsent removal reads absent at once)"
   },
   {
     "side": "scale",
     "harness": "core removed fields",
     "gate": "removed fields absent from the device's read at once, removed offline",
     "owner": "coverage (T-01a29381-9a89-7236-a7cd-1d2092d50a42)",
-    "cause": "offline, a replace leaving count out (borns:unset replace writes only run) still reads count 1 on the device, where the row holds no key for an omitted optional field (docs/spec/fields/log.yaml, Removed)"
+    "cause": "offline, a replace leaving count out (borns:unset replace writes only run) still reads count 1 on the device: run_replace (crates/storage/src/store/run.rs) lists the omitted held fields as cleared and reports presence false, while run_patch decides presence by presence(), so the count's removal authors nothing its view folds (docs/spec/fields/log.yaml, Removed)"
   }
 ]

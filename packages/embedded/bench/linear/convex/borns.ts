@@ -96,7 +96,7 @@ export const put = replicated.mutation({
 const howValidator = v.union(v.literal("patch"), v.literal("replace"));
 
 export const unset = replicated.mutation({
-  args: { id: v.id("borns"), field: fieldValidator, how: howValidator },
+  args: { id: v.id("borns"), field: v.union(fieldValidator, v.literal("tag")), how: howValidator },
   handler: async (ctx, { id, field, how }) => {
     if (how === "replace") await ctx.db.replace(id, { run: (await ctx.db.get(id))?.run ?? "" });
     else await ctx.db.patch(id, { [field]: undefined });

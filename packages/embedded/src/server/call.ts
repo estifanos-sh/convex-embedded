@@ -601,7 +601,9 @@ export class Call {
         const before = this.#rows.get(table, rowId);
         if (!born.has(table, rowId) && before !== undefined && before !== null)
           patch.patch[name] = before[name];
-      }
+      } else if (removed.has(table, rowId, name) && !born.has(table, rowId))
+        // docs/spec/fields/log.yaml, Removed
+        patch.patch[name] = undefined;
     }
     const units = new Rows<Placement[]>();
     for (const placed of final.units) {

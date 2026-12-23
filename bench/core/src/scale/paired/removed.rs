@@ -1,11 +1,12 @@
 //! `removed <pack> <socket> [dir]`: optional fields a device removes, over the bench
 //! application's deployment in process as `paired.rs` plays it. Alice's device holds one `borns`
-//! row per optional field kind (a text, a doc, a count) and way of removing it, each holding all
-//! three, landed online and each watched. Online, and in a second world offline, she removes the
-//! field, by a patch naming it `undefined` or by a replace that leaves it out (`borns:unset`), as
-//! Convex removes a field either way (docs/spec/fields/log.yaml, Removed): it is absent from her
-//! store's read at once, from the deployment's row once she is online and synced, and from her
-//! store's read then, while a patch leaves the row's other fields standing.
+//! row per optional field (a collaborative text, doc and count, and a plain string) and way of
+//! removing it, each holding all four, landed online and each watched. Online, and in a second
+//! world offline, she removes the field, by a patch naming it `undefined` or by a replace that
+//! leaves it out (`borns:unset`), as Convex removes a field either way (docs/spec/fields/log.yaml,
+//! Removed): it is absent from her store's read at once, from the deployment's row once she is
+//! online and synced, and from her store's read then, while a patch leaves the row's other fields
+//! standing.
 
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -15,7 +16,7 @@ use value::Value;
 
 use super::{World, object, request};
 
-const FIELDS: [&str; 3] = ["text", "doc", "count"];
+const FIELDS: [&str; 4] = ["text", "doc", "count", "tag"];
 const HOWS: [&str; 2] = ["patch", "replace"];
 
 fn run_of(field: &str, how: &str) -> String {
@@ -74,6 +75,16 @@ fn seeded(world: &mut World) -> Result<Vec<(&'static str, &'static str, Value)>,
                     ("how", Value::String("replace".to_owned())),
                     ("field", Value::String("text".to_owned())),
                     ("last", Value::String("seed".to_owned())),
+                ]),
+            )?;
+            world.call(
+                0,
+                CallKind::Mutation,
+                "borns:put",
+                &object(&[
+                    ("id", id.clone()),
+                    ("field", Value::String("tag".to_owned())),
+                    ("value", Value::String("tagged".to_owned())),
                 ]),
             )?;
             ids.push((field, how, id));
