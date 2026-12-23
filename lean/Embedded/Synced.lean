@@ -2,40 +2,52 @@
 # A carried call waits for the watches its reopen carried
 
 The model of `docs/spec/fields/sealed.yaml, Unkeyed` for a call a reset's emptying reopen carries
-(sync/reset.md, Carried). Today the reopen dispatches it before any watch answers again, so a
-sealed call reads an empty membership and its throw is final for a member (`today_denies`).
+(sync/reset.md, Carried), in a core that stays open. Today the reopen dispatches it before any
+watch answers again, so a sealed call reads an empty membership and its throw is final for a member
+(`today_denies`).
 
-The rule (`step`): the reopen fills the wait, `Wait { provider, unanswered }`, with the carried
-call's provider and the watches made as that provider whose subscriptions are formed at the reopen
-(runtime/kernel.yaml, Admitted; runtime/dispatch.yaml, Formed). The carried calls are dispatched
-in the turn the set empties, with that provider holding the session and its identity confirmed
-(sync/auth/claims.yaml, Holder). Whether a watch has answered is its own last answer in the kernel
-(queries/watches.yaml, Reconnected): an emptying reopen carries no last answer (runtime/kernel.yaml,
-Reopened), so each carried watch starts unanswered. Every way a watch stops being able to answer
-either takes it out of the set or ends with an event that answers it:
+The premise, from the one-account core of the session-per-identity design (not yet approved): every
+token provider a core serves is admitted as that core's one account, and its store only ever stands
+in that account (runtime/kernel.yaml, Admitted, Gated). One account may have several providers in
+its core. A provider whose source comes to name another account leaves at that `set`, which this
+core sees as the provider's retire: its watches close, and its laid calls move to another live
+provider naming the account. A provider whose token is unread is in no core. An account with no
+admitted provider has no core: its laid calls wait in its store under Gated and no watch answers
+as it. That close is left out: an open puts a laid call back and serves it in the reconcile's own
+landing turn, before the host has opened any watch (crates/kernel/src/carry.rs, reload), so a wait
+filled at the open would be empty; the close is listed red.
+
+The rule (`step`): the reopen fills the wait with the account's watches formed at the reopen,
+whichever provider opened them (runtime/dispatch.yaml, Formed), and the carried calls are handed to
+ordinary dispatch in the turn the set empties with the identity confirmed. Whether a watch has
+answered is its own last answer in the kernel (queries/watches.yaml, Reconnected): an emptying
+reopen carries no last answer (runtime/kernel.yaml, Reopened), so each carried watch starts
+unanswered. Every way a watch stops being able to answer takes it out of the set or ends with an
+event that answers it:
 
 - an answer, whole (sync/pages.yaml, Chunked; `chunks_hold`), or a refusal: out;
 - the app dropping it: out;
-- unformed, at the reopen (`blocked_ignored`) or after it while the calls wait (`unformed_leaves`),
-  since a watch unformed until the next write may wait on a write queued behind the calls: out;
-- withdrawn, the session moving to another provider or a set or clear: stays, its provider's next
-  admission answering it, as a laid call already waits for it (runtime/kernel.yaml, Gated;
-  `returns`); another provider's answers discharge nothing;
+- unformed, at the reopen (`blocked_ignored`) or after it while the calls wait (`unformed_leaves`,
+  `formed_free`), since a watch unformed until the next write may wait on a write queued behind
+  the calls: out;
+- its provider retiring, another provider of the account still in the core: out, its watches
+  closed (`retired`); a watch another provider of the account opened stays and answers
+  (`shared_waits`);
 - the session lost (offline, a close, an isolated restart that carries no query set, `alone_holds`)
   or held by a protocol mismatch (sync/replication.yaml, Mismatch): stays, the next session's
   answer ending it;
-- a replication end: the wait ends whole, every carried call dispatched as dispatch judges it today
+- a replication end: the wait ends whole, its calls handed to ordinary dispatch
   (runtime/kernel.yaml, Loaded; `ordered`);
-- a second reset or a clear (sync/auth/partitions.yaml, Clear): a new wait, filled the same way
-  (`reset_carries`).
+- a second reset or a clear that leaves a provider (sync/auth/partitions.yaml, Clear): a new wait,
+  filled the same way (`reset_carries`).
 
-A watch the app opens after the reopen is not waited on (`opened_ignored`), so a list that keeps
-opening watches, each before the last answers, never holds the calls back; waiting on every held
-watch would hold them forever (`scrolls`). Another provider's watch is never waited on
-(`foreign_ignored`). Replayed mutations are left out: a push laid behind the call
-(fields/disclosure.yaml, Behind) is sent only once the call settles (`mutations_self`). Offline a
-laid call stays laid while one held in memory is refused `EMBEDDED_UNHELD` as Unkeyed refuses it
-today.
+The wait ends only by handing its calls to ordinary dispatch, which runs them as it runs a call
+made now; it forces no verdict of its own (`ordered`). A watch the app opens after the reopen is
+not waited on (`opened_ignored`), so a list that keeps opening watches, each before the last
+answers, never holds the calls back; waiting on every held watch would hold them forever
+(`scrolls`). Replayed mutations are left out: a push laid behind the call (fields/disclosure.yaml,
+Behind) is sent only once the call settles (`mutations_self`). Offline a laid call stays laid while
+one held in memory is refused `EMBEDDED_UNHELD` as Unkeyed refuses it today.
 
 Dispatch then decides the call as it does today, over the rows the store holds at that moment: a
 membership row stays while a held page lists it, a page the app unsubscribed keeping its rows and
@@ -55,18 +67,19 @@ The world: the call is sealed or plain, laid or held in memory, its caller waiti
 call relaunched), by a member or not, and the membership row was, before the reset, under a live
 watch (watch 1), held only by a page the app had closed (queries/watches.yaml, Shown), or never
 held. Watch 0 is another live watch; the app opens watches 2, 3 and on, which a later reset
-carries; watch 5 is unformed at the reopen and watch 6 is another provider's, in the theorems that
-name them. The free alphabet has 9 events, so each world checks 1 + 9 + 81 + 729 = 820 histories
-(`counted`).
+carries; watch 5 is unformed at the reopen, in the theorems that name it. The first provider laid
+the calls; a second provider of the account opened the watches a theorem names as its own. The free
+alphabet has 9 events, so each world checks 1 + 9 + 81 + 729 = 820 histories (`counted`).
 
 - `settles`: after any history, online, a connect, its confirmation and a whole answer of each
   watch the reopen carried dispatch the call, a second reset included; one that would have
   committed just before the reset commits after it, except a sealed call whose membership no watch
   brings back (a closed page, or a membership watch whose outcome is no answer), a call judged at a
   replication end, or a memory call refused offline as today; and each denial is stored in its case.
-- `ordered`: a replication end dispatches every carried call in its own turn; otherwise a call runs
-  only in a turn where the reopen's wait has emptied and its provider's identity is confirmed,
-  after that turn's rows landed.
+- `ordered`: a replication end hands every carried call to ordinary dispatch in its own turn; a
+  turn leaves the calls as its event left them or as ordinary dispatch decides them; otherwise a
+  call runs only in a turn where the reopen's wait has emptied and the identity is confirmed, after
+  that turn's rows landed.
 - `cost`: each turn makes exactly one test, the same with one carried call or three.
 -/
 
@@ -91,18 +104,6 @@ inductive Outcome where
   | left
 deriving DecidableEq, Repr
 
-/-- A token provider: the carried call's, and another client's. -/
-inductive Provider where
-  | a
-  | b
-deriving DecidableEq, Repr
-
-/-- The reopen's wait: the carried call's provider, and the watches of that provider formed at the
-reopen that have not answered, been refused, been dropped or become unformed since. -/
-structure Wait where
-  provider : Provider
-  unanswered : List Nat
-deriving DecidableEq, Repr
 
 /-- A world: whether the call is sealed, laid, its caller waiting, by a member, where its
 membership stood, and how many calls the reopen carried. -/
@@ -163,24 +164,24 @@ inductive Event where
   | drop (w : Nat)
   | opened
   | unform (w : Nat)
-  | switch
+  | retire
   | reset
   | terminal
   | offline
   | online
 deriving DecidableEq, Repr
 
-/-- The device: its session, the provider holding it, the watches it holds, those formed, those
-answered since the reopen (each watch's last answer), the wait, the watches that left it other than
-by answering, the id the next watch the app opens takes, the pages holding rows now, whether replication ended, the carried calls, what denials wrote, reachability,
+/-- The device: its session, whether its account is admitted, the watches it holds, those the second
+provider opened, those formed, those answered since the reopen (each watch's last answer), the
+wait's unanswered watches, the watches that left it other than by answering, the id the next watch the app opens takes, the pages holding rows now, whether replication ended, the carried calls, what denials wrote, reachability,
 the marks, and the tests made. -/
 structure State where
   session : Option Session
-  holder : Provider
   live : List Nat
+  second : List Nat
   formed : List Nat
   answered : List Nat
-  wait : Wait
+  wait : List Nat
   gone : List Nat
   next : Nat
   holding : List Nat
@@ -201,36 +202,29 @@ def later : Nat := 2
 /-- A watch formed before the reopen whose next forming waits on a write behind the carried call. -/
 def blocked : Nat := 5
 
-/-- A watch of the other provider. -/
-def other : Nat := 6
+/-- The wait an emptying reopen fills: the account's watches formed now, whichever provider opened
+them. -/
+def fill (live formed : List Nat) : List Nat := live.filter formed.contains
 
-/-- The provider a watch is made as. -/
-def owner (w : Nat) : Provider := if w == other then .b else .a
-
-/-- The wait an emptying reopen fills: the carried call's provider's watches formed now. -/
-def fill (live formed : List Nat) : Wait :=
-  ⟨.a, live.filter fun w => owner w == .a && formed.contains w⟩
-
-/-- The device just after the reopen, holding `extra` watches beside its own. -/
-def State.with (W : World) (extra : List Nat) : State :=
+/-- The device just after the reopen, holding `extra` watches beside its own, the second provider
+having opened `second` of them; the first provider laid the calls. -/
+def State.with (W : World) (extra second : List Nat) : State :=
   let live := (if W.stood == .live || W.stood == .unformed then [0, members] else [0]) ++ extra
   let formed := live.filter fun w => w != blocked && (w != members || W.stood != .unformed)
-  ⟨none, .a, live, formed, [], fill live formed, [], later, [], false,
+  ⟨none, live, second, formed, [], fill live formed, [], later, [], false,
    List.replicate W.calls .carried, [], true, [Mark.reopened], 0⟩
 
 /-- The device just after the reopen. -/
-def State.open (W : World) : State := State.with W []
+def State.open (W : World) : State := State.with W [] []
 
 /-- The call's outcome had it run just before the reset. -/
 def before (W : World) : Phase :=
   if W.member && (W.stood == .live || W.stood == .closed || !W.sealed) then .committed
   else .denied (if W.caller then .caller else .revision)
 
-/-- Whether the reopen's wait has emptied and its provider holds the session, its identity
-confirmed. -/
+/-- Whether the reopen's wait has emptied, the account admitted and its identity confirmed. -/
 def State.synced (s : State) : Bool :=
-  s.reachable && s.holder == s.wait.provider && s.session.any (·.confirmed) &&
-    s.wait.unanswered.isEmpty
+  s.reachable && s.session.any (·.confirmed) && s.wait.isEmpty
 
 /-- Watch `w` leaves the wait. `gone` holds each watch whose outcome while a call waits is no
 answer: refused, or dropped or unformed before it answered; an answer takes it out again. -/
@@ -238,8 +232,8 @@ def State.leave (s : State) (w : Nat) (outcome : Outcome) : State :=
   let missed := match outcome with
     | .answered => false
     | .refused => true
-    | .left => s.wait.unanswered.contains w
-  { s with wait := { s.wait with unanswered := s.wait.unanswered.erase w },
+    | .left => s.wait.contains w
+  { s with wait := s.wait.erase w,
            gone := if !s.calls.contains .carried then s.gone
              else if missed then (if s.gone.contains w then s.gone else s.gone ++ [w])
              else if outcome == .answered then s.gone.erase w else s.gone }
@@ -266,24 +260,29 @@ def run (denial : World → Phase × List Written) (W : World) (s : State) :
   else if !W.sealed && W.member && !s.ended then (.committed, [])
   else denial W
 
-/-- Every carried call runs. -/
+/-- Ordinary dispatch: every carried call runs as a call made now runs, over the rows the store
+holds; the core's account is admitted while the core runs (the premise). -/
 def dispatch (denial : World → Phase × List Written) (W : World) (s : State) : State :=
   let ran := s.calls.map fun p => if p == .carried then run denial W s else (p, [])
   { s with calls := ran.map (·.1), written := s.written ++ ran.flatMap (·.2),
            marks := s.marks ++ [Mark.ran] }
 
-/-- The turn's one test, and the dispatch where it passes. -/
+/-- The turn's one test: the wait ends, by emptying or by a replication end, and hands its calls to
+ordinary dispatch; it forces no verdict of its own. -/
 def settle (denial : World → Phase × List Written) (ready : State → Bool) (W : World) (s : State) :
     State :=
   let s := { s with tests := s.tests + 1 }
-  if !s.calls.contains .carried then s
-  else if s.ended || ready s then dispatch denial W s
-  else s
+  if s.calls.contains .carried && (s.ended || ready s) then dispatch denial W s else s
 
-/-- Whether watch `w` answers now: it is held and formed, its provider holds the session, and the
-session carries the query set. -/
+/-- Whether watch `w` answers now: it is held and formed, and the session carries the query set. -/
 def State.hears (s : State) (w : Nat) : Bool :=
-  s.live.contains w && s.formed.contains w && owner w == s.holder && s.session.any (·.queried)
+  s.live.contains w && s.formed.contains w && s.session.any (·.queried)
+
+/-- The first provider retires: its watches close, and its calls move to the second provider, which
+names the same account (runtime/kernel.yaml, Gated). -/
+def State.retire (s : State) : State :=
+  let t := (s.live.filter (!s.second.contains ·)).foldl (fun t w => t.leave w .left) s
+  { t with live := s.live.filter s.second.contains }
 
 /-- The event, before the turn's settling. -/
 def event (W : World) (s : State) : Event → State
@@ -307,13 +306,11 @@ def event (W : World) (s : State) : Event → State
   | .opened =>
     { s with live := s.live ++ [s.next], formed := s.formed ++ [s.next], next := s.next + 1 }
   | .unform w => { (s.leave w .left) with formed := s.formed.erase w }
-  | .switch =>
-    { s with holder := if s.holder == .a then .b else .a,
-             session := s.session.map fun x => { x with confirmed := false } }
+  | .retire => s.retire
   | .reset =>
     { s with session := none, answered := [], holding := [], gone := [],
              marks := s.marks ++ [Mark.reopened],
-             wait := if s.calls.contains .carried then fill s.live s.formed else ⟨.a, []⟩ }
+             wait := if s.calls.contains .carried then fill s.live s.formed else [] }
   | .terminal => { s with ended := true, session := none }
   | .offline =>
     { s with reachable := false, session := none,
@@ -373,6 +370,11 @@ def histories (es : List Event) : Nat → List (List Event)
 
 /-- The events the model checks freely. -/
 def events : List Event :=
+  [.connect, .confirm, .answer members, .fail members, .drop members, .retire, .reset, .terminal,
+   .offline]
+
+/-- The free events with a watch becoming unformed in place of the account leaving. -/
+def unformable : List Event :=
   [.connect, .confirm, .answer members, .fail members, .drop members, .unform members, .reset,
    .terminal, .offline]
 
@@ -387,8 +389,8 @@ def worlds : List World :=
 have carried, a watch the app opened before a second reset among them (watches 2 to 4; an answer
 to a watch not held changes nothing). -/
 def drain : List Event :=
-  [.online, .connect, .confirm, .answer 0, .answer members, .answer later, .answer (later + 1),
-   .answer (later + 2)]
+  [.online, .connect, .confirm, .answer 0, .answer members, .answer later,
+   .answer (later + 1), .answer (later + 2)]
 
 /-- A carried call's device after a history and the drain. -/
 def settled (W : World) (h : List Event) : State := after (step W) (State.open W) (h ++ drain)
@@ -401,7 +403,7 @@ def reopened (W : World) (h : List Event) : State :=
 its watch, or the watch's outcome at dispatch is no answer (refused, or dropped or unformed before
 it answered). -/
 def lost (W : World) (h : List Event) : Bool :=
-  (settled W h).gone.contains members || !(reopened W h).wait.unanswered.contains members
+  (settled W h).gone.contains members || !(reopened W h).wait.contains members
 
 /-- A sealed call by a member whose live watch held the membership. -/
 def member : World := ⟨true, true, true, true, .live, 1⟩
@@ -467,8 +469,9 @@ theorem kept_plaintext :
 /-- Whether one turn keeps the order: a replication end leaves no call carried, and otherwise a call
 runs only once the reopen's wait has emptied and the identity is confirmed, after
 the turn's rows landed. -/
-def State.keeps (s : State) (e : Event) (s' : State) : Bool :=
+def State.keeps (W : World) (s : State) (e : Event) (s' : State) : Bool :=
   (e != .terminal || !s'.calls.contains .carried) &&
+  (s'.calls == (event W s e).calls || s'.calls == (dispatch deny W (event W s e)).calls) &&
   (!(s'.marks.length > s.marks.length && s'.marks.getLast? == some .ran) || s'.ended ||
     (s'.synced &&
       match e with
@@ -478,7 +481,7 @@ def State.keeps (s : State) (e : Event) (s' : State) : Bool :=
 /-- Whether every turn of a history from `s` keeps the order. -/
 def kept_order (W : World) (s : State) : List Event → Bool
   | [] => true
-  | e :: es => let s' := step W s e; s.keeps e s' && kept_order W s' es
+  | e :: es => let s' := step W s e; s.keeps W e s' && kept_order W s' es
 
 set_option maxRecDepth 100000 in
 set_option maxHeartbeats 0 in
@@ -537,28 +540,38 @@ theorem refusal_reset :
     (settled member [.fail members]).calls == [.committed] && !lost member [.fail members] := by
   decide +kernel
 
-/-- Another provider's watch is never waited on: it loading forever holds nothing back. -/
-theorem foreign_ignored :
-    (after (step member) (State.with member [other])
+set_option maxRecDepth 100000 in
+set_option maxHeartbeats 0 in
+/-- `settles` with a watch becoming unformed among the free events. -/
+theorem formed_free :
+    (worlds.filter fun W => W.sealed && W.stood == .live).all fun W =>
+      (histories unformable 3).all (upheld W) := by
+  decide +kernel
+
+/-- The second provider of the account opened the only membership watch: the wait takes it, and the
+call waits for its answer. -/
+theorem shared_waits :
+    (after (step member) (State.with member [] [members])
+      [.connect, .confirm, .answer 0]).calls == [.carried] &&
+    (after (step member) (State.with member [] [members])
       [.connect, .confirm, .answer 0, .answer members]).calls == [.committed] := by
   decide +kernel
 
-/-- A→B→A with a watch of A outstanding: the session moving to B withdraws A's watches, which stay
-waited on; B's answers, and B's session confirmed, discharge nothing; A back, confirmed, and the
-watch answering dispatch the call. -/
-theorem returns :
-    let h := [.connect, .confirm, .answer 0, .switch, .confirm, .answer members, .answer other]
-    let s := after (step member) (State.with member [other]) h
-    s.calls == [.carried] && s.wait.unanswered == [members] &&
-    (after (step member) s [.switch, .answer members]).calls == [.carried] &&
-    (after (step member) s [.switch, .answer members, .confirm]).calls == [.committed] := by
+/-- The first provider retiring closes its watches, which leave the wait, so the call never waits on
+them: it commits on the second provider's membership watch, and is decided, not left waiting, when
+the retired provider held the membership watch. -/
+theorem retired :
+    (after (step member) (State.with member [] [members])
+      [.connect, .confirm, .answer members, .retire]).calls == [.committed] &&
+    !(after (step member) (State.open member)
+      [.connect, .confirm, .answer 0, .retire]).calls.contains .carried := by
   decide +kernel
 
 /-- A watch unformed at the reopen is not waited on, beside a live membership watch. -/
 theorem blocked_ignored :
-    (after (step member) (State.with member [blocked])
+    (after (step member) (State.with member [blocked] [])
       [.connect, .confirm, .answer 0, .answer members, .answer blocked]).calls == [.committed] &&
-    (after (step member) (State.with member [blocked])
+    (after (step member) (State.with member [blocked] [])
       [.connect, .confirm, .answer 0, .answer members]).calls == [.committed] := by
   decide +kernel
 
