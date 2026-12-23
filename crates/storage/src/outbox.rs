@@ -6695,6 +6695,8 @@ impl Anatomy {
             input.i64()?;
             input.i64()?;
             took(parts, "claim counts", &input);
+            input.i64()?;
+            took(parts, "claim time", &input);
         }
         took(parts, "outcome", &input);
         Ok(())
