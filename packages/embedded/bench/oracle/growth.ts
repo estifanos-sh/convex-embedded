@@ -2708,7 +2708,8 @@ export class Growth {
   /** What a nested call hands the function it calls: every input a run again reads
    * ({@link Replay.drawn}), as the call took it ({@link Replay.copied}), the limits it is handed
    * ({@link Replay.capped}), the meter a stale one runs
-   * on ({@link Replay.staled}), the writes it must seat ({@link Replay.seated}), the identity read it hands back ({@link Replay.knowing}), and what
+   * on ({@link Replay.staled}), the writes it must seat ({@link Replay.seated}) and defer
+   * ({@link Replay.deferred}), the identity read it hands back ({@link Replay.knowing}), and what
    * it may return ({@link Replay.bounded}). */
   static async nested(
     this: void,
@@ -2726,6 +2727,20 @@ export class Growth {
       ...(await new Passed().run()).map((message) => ({ check: "passed", message })),
       ...(await new Named().run()).map((message) => ({ check: "named", message })),
     ];
+    for (const reads of [0, 1, 2])
+      for (const refused of [undefined, 0, 1, 2])
+        failures.push(...(await new Replay(SEED).deferred(3, reads, refused)).failures);
+    const walked = async (n: number): Promise<[number, number]> => {
+      const run = await new Replay(SEED).deferred(n, n, 0);
+      failures.push(...run.failures);
+      return [run.walked, n];
+    };
+    const judged = new Judged([await walked(10)], [await walked(100)]);
+    if (judged.red)
+      failures.push({
+        check: "refused",
+        message: `a run catching 10 -> 100 reads past a refused first of as many deferred patches walked ${judged.small} -> ${judged.big} of them, ${judged.growth.toFixed(2)}x a read`,
+      });
     for (const failure of failures)
       print(
         `growth: RED deployment nested: ${failure.check}: ${failure.message}; replay: sweep nested`,

@@ -288,6 +288,7 @@ const NAMES = [
   "staled",
   "unseating",
   "unseated",
+  "deferring",
   "known",
   "knownOver",
   "knowing",
@@ -2645,6 +2646,17 @@ const notes = {
         () => false,
       );
       if (served) throw new ConvexError("oracle: a session read Convex Auth refuses was answered");
+      return null;
+    },
+  }),
+  /** docs/spec/mutations/nested.yaml, Seated: a held body and the label of each of `ids` written,
+   * then `reads` rows read, each one's throw caught. */
+  deferring: replicated.mutation({
+    args: { id: v.id("notes"), body: v.string(), ids: v.array(v.id("notes")), reads: v.number() },
+    handler: async (ctx, { id, body, ids, reads }) => {
+      await ctx.db.patch("notes", id, { body });
+      for (const each of ids) await ctx.db.patch("notes", each, { label: "deferred" });
+      for (let at = 0; at < reads; at += 1) await ctx.db.get("notes", id).catch(() => null);
       return null;
     },
   }),

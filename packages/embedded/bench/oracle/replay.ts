@@ -66,6 +66,7 @@ import { UnitRow } from "../../src/component/unitrow";
 import { EMBEDDED, Embedded } from "../../src/schema/embedded";
 import { Paged } from "../../src/server/paged";
 import { Transport } from "../../src/server/transport";
+import { Rows } from "../../src/lib/rows";
 import { Loads } from "../../src/component/loads";
 import { Op as Asked } from "../../src/runtime/context/port";
 import { Blob } from "../../src/runtime/globals/blobs/blob";
@@ -209,7 +210,8 @@ interface Sent {
     | "recount"
     | "drew"
     | "drewLate"
-    | "staled";
+    | "staled"
+    | "deferring";
   readonly args: Record<string, Value>;
   readonly counter: number;
   readonly key: string;
@@ -3329,6 +3331,70 @@ export class Replay {
     });
   }
 
+  /** docs/spec/mutations/nested.yaml, Seated: a record whose run defers its patches, one of them
+   * the deployment's validator refuses, answers nothing and keeps none of them, however many reads
+   * its handler catches; with none refused, every one is kept. Answers the deferred patches its run
+   * walked, too. */
+  async deferred(
+    patches: number,
+    reads: number,
+    refused: number | undefined,
+  ): Promise<{ failures: Failure[]; walked: number }> {
+    let walked = 0;
+    const failures = await this.#judged(async () => {
+      const { key, id, viewed } = await this.#grown();
+      const keys = Array.from({ length: patches }, () => this.#key());
+      for (const each of keys) await this.#registry.mutation("notes:insert", { key: each });
+      const ids = this.#rows("key", keys).map((doc) => doc._id);
+      const viewing = await this.#view(key, "body", new Map(), new Map());
+      const body = `${viewed}y`;
+      this.#counter += 1;
+      const sent = {
+        ...this.#sent(
+          "deferring",
+          { id, body, ids, reads },
+          this.#counter,
+          key,
+          false,
+          [{ ...(await this.#held(viewing, "body", body, this.#counter)), argument: "body" }],
+          undefined,
+          () => undefined,
+        ),
+        asked: true as const,
+      };
+      const bad = refused === undefined ? undefined : ids[refused];
+      const refusal = "Value does not match validator.";
+      this.#store.validator = (_table, doc) => (doc._id === bad ? refusal : undefined);
+      const entries: unknown = Reflect.get(Rows.prototype, "entries");
+      if (typeof entries !== "function") throw new TypeError("Rows.prototype.entries is gone");
+      Reflect.set(Rows.prototype, "entries", function* (this: Rows<unknown>) {
+        for (const entry of Reflect.apply(entries, this, [])) {
+          if (Reflect.has(Object(entry[2]), "stood")) walked += 1;
+          yield entry;
+        }
+      });
+      try {
+        await this.#push([sent]);
+      } catch (error) {
+        if (!message(error).includes(refusal)) throw error;
+      } finally {
+        Reflect.set(Rows.prototype, "entries", entries);
+        this.#store.validator = undefined;
+      }
+      const answered = this.#answers.get(sent.counter) ?? "nothing";
+      const kept = this.#rows("_id", ids).filter((doc) => doc.label === "deferred").length;
+      if (
+        (answered === "nothing") !== (refused !== undefined) ||
+        kept !== (refused === undefined ? keys.length : 0)
+      )
+        this.#red(
+          "refused",
+          `deferring, the patch of row ${String(refused)} refused and ${reads} reads after it caught, answered ${answered} and kept ${kept} of its ${keys.length} labels, where plain Convex ${refused === undefined ? "keeps them all" : "refuses the call at that patch and keeps none"}`,
+        );
+    });
+    return { failures, walked };
+  }
+
   /** docs/spec/sync/pages.yaml, Caller, Chunked: an open of `knowing`, whose nested calls alone read
    * the caller's identity, says so and seals it: its set answers that caller and no other. */
   async knowing(): Promise<Failure[]> {
@@ -5257,9 +5323,22 @@ export class Replay {
 
   /** The deployment's `notes` row of `key`. */
   #row(key: string): Doc {
-    const doc = this.#store.docs(this.#store.scoped(App.TABLE)).find((each) => each.key === key);
+    const [doc] = this.#rows("key", [key]);
     if (doc === undefined) this.#fail("lost", `the row ${key} is gone`);
     return doc;
+  }
+
+  /** The deployment's `notes` rows whose `field` is each of `values`, in their order, from one scan
+   * of the table. */
+  #rows(field: "key" | "_id", values: readonly string[]): Doc[] {
+    const docs = new Map(
+      this.#store.docs(this.#store.scoped(App.TABLE)).map((doc) => [doc[field], doc]),
+    );
+    return values.map((value) => {
+      const doc = docs.get(value);
+      if (doc === undefined) this.#fail("lost", `the row ${value} is gone`);
+      return doc;
+    });
   }
 
   /** A row inserted and its held `body` grown to {@link GROWN} characters, settled: its key, its
