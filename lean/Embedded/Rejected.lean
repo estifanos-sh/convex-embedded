@@ -42,10 +42,10 @@ of a frame, its author, turn and digest (`Key`), never its rows or its predecess
   the log names a `Rejected` of that turn; and once the author departs.
 * **The owed entry is derived, never stored** (`owed_append`, `owed_never_returns`, `order_ends`,
   `gone_ends`, `late_refusal`, `other_refused`, `kept_take`): a kept refused call is owed its
-  `Rejected` while the log holds none of its frame, its author's device and account are both
-  still seated, and no other digest holds its slot; every log entry and every refusal can only move
-  a kept call from owed to not owed, never back, in any order, a refusal that lands after its
-  author's removal among them; the author's order with its seated key ends it, a departure ends
+  `Rejected` while the log holds none of its frame, its author has not departed, and no other
+  digest holds its slot; a kept call owed nothing is decided or refused, typed (`unowed_decided`);
+  every log entry and every refusal can only move a kept call from owed to not owed, never back,
+  in any order, a refusal that lands after its author's removal among them; the author's order with its seated key ends it, a departure ends
   it, and a slot holding another digest refuses it, typed; the refused call stays kept either way.
 * **A relayer's entries cross before its frame** (`relay_prefix`, `relay_progress`, `grow_keeps`,
   `relay_cost`): a relayer queues a frame only after every entry it held when it chose the frame,
@@ -746,13 +746,14 @@ theorem hostile_shows (d : Dev) (f : Header) (bad : Nat → Prop) (acts : List A
 def other (log : List Entry) (f : Header) : Bool := named log f.author f.turn && !rejectedIn log f
 
 /-- Whether the log owes kept call `f` its `Rejected`: the device keeps `f`'s refused call, the log
-holds no `Rejected` of `f`, `f`'s author's device and account are both still seated, and no other
-digest holds `f`'s slot. Derived from the kept calls and the log, never stored beside them. -/
+holds no `Rejected` of `f`, `f`'s author has not departed, neither its device nor its account
+place removed, and no other digest holds `f`'s slot. Derived from the kept calls and the log,
+never stored beside them. -/
 def owed (kept : List Header) (log : List Entry) (f : Header) : Bool :=
   decide (f ∈ kept) && !rejectedIn log f && !goneIn log f.author && !other log f
 
 /-- Whether kept call `f`'s order is refused, typed: another digest holds its slot and its author
-is still seated. -/
+has not departed. -/
 def refused (kept : List Header) (log : List Entry) (f : Header) : Bool :=
   decide (f ∈ kept) && other log f && !goneIn log f.author
 
@@ -875,6 +876,14 @@ theorem other_refused (kept : List Header) (log : List Entry) (f : Header) (hf :
     (ho : other log f = true) (hg : goneIn log f.author = false) :
     refused kept log f = true ∧ owed kept log f = false := by
   simp [refused, owed, hf, ho, hg]
+
+/-- No debt ends without a decision: a kept call owed nothing has its `Rejected` in the log, its
+author departed, or its order refused, typed. -/
+theorem unowed_decided (kept : List Header) (log : List Entry) (f : Header) (hf : f ∈ kept)
+    (ho : owed kept log f = false) :
+    rejectedIn log f = true ∨ goneIn log f.author = true ∨ refused kept log f = true := by
+  cases hr : rejectedIn log f <;> cases hg : goneIn log f.author <;>
+    simp_all [owed, refused]
 
 /-- Two logs that agree on a call's author owe it and refuse it alike. -/
 theorem owed_agree (kept : List Header) (l l' : List Entry) (f : Header)
