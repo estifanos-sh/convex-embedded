@@ -296,14 +296,19 @@ impl Keys {
     pub(super) fn append(
         &mut self,
         root: Option<&Digest>,
+        replaces: Option<&Digest>,
         entries: Vec<Vec<u8>>,
         wraps: Vec<Value>,
         senders: Vec<Value>,
     ) -> u64 {
         self.appended += 1;
-        let mut call = Object::with_capacity(4);
+        let mut call = Object::with_capacity(5);
         if let Some(root) = root {
             call.insert("root", text(&Hex::encode(root)));
+        }
+        // docs/spec/sync/keys.yaml, Appended
+        if let Some(replaces) = replaces {
+            call.insert("replaces", text(&Hex::encode(replaces)));
         }
         call.insert(
             "entries",
@@ -317,13 +322,13 @@ impl Keys {
     /// docs/spec/sync/keys.yaml, Borne, Paged
     pub(super) fn cut(&mut self, root: &Digest, mut entries: Vec<Vec<u8>>, heads: usize) -> u64 {
         let mut adds = entries.split_off(heads.min(entries.len())).into_iter();
-        let mut appended = self.append(None, entries, Vec::new(), Vec::new());
+        let mut appended = self.append(None, None, entries, Vec::new(), Vec::new());
         loop {
             let page: Vec<Vec<u8>> = adds.by_ref().take(Appended::Page.rows()).collect();
             if page.is_empty() {
                 return appended;
             }
-            appended = self.append(Some(root), page, Vec::new(), Vec::new());
+            appended = self.append(Some(root), None, page, Vec::new(), Vec::new());
         }
     }
 

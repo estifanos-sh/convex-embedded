@@ -33,6 +33,7 @@ impl Keys {
         entry.insert("bytes", Value::Bytes(bytes));
         let appended = self.append(
             Some(&unsent.root),
+            None,
             Vec::new(),
             Vec::new(),
             vec![Value::Object(entry)],
@@ -280,7 +281,8 @@ impl Keys {
             .last()
             .ok_or(seal::SealError::Malformed("an account with no key"))?
             .digest()?;
-        let appended = self.append(None, bytes, wraps, Vec::new());
+        let replaces = self.own_root();
+        let appended = self.append(None, replaces.as_ref(), bytes, wraps, Vec::new());
         let calls = self.calls_since(appended);
         self.sign(
             appended,

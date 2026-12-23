@@ -1053,7 +1053,7 @@ impl Keys {
                 .as_ref()
                 .map(|(at, recipients)| (*at, recipients.as_slice())),
         );
-        let appended = self.append(Some(&root), bytes, wraps, Vec::new());
+        let appended = self.append(Some(&root), None, bytes, wraps, Vec::new());
         if let Some(invite) = invite {
             let at = self.appends.partition_point(|each| each.id < appended);
             if let Some(append) = self.appends.get_mut(at).filter(|each| each.id == appended) {

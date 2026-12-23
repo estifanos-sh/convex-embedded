@@ -90,6 +90,8 @@ export const escrowValidator = () =>
 export const appendedValidator = () =>
   v.object({
     root: v.optional(v.string()),
+    /** docs/spec/sync/keys.yaml, Appended */
+    replaces: v.optional(v.string()),
     entries: v.array(v.bytes()),
     wraps: v.array(wrapValidator()),
     senders: v.array(senderValidator()),
@@ -296,7 +298,8 @@ export class Keyrings {
       (entries.length > 0 || call.wraps.length > 0 || call.stage !== undefined)
     )
       throw refused(`keyring ${head.root} takes only sender records from its sealer`);
-    if (rooting && head.root !== first.digest)
+    // {@link Appended}
+    if (rooting && (head.root !== first.digest || head.length > 0))
       return { root: head.root, head: head.head, length: head.length };
     if (head.status.kind === "reaped")
       throw refused(
@@ -1186,7 +1189,8 @@ export class Keyrings {
   ): Promise<string[]> {
     if (name === undefined) {
       const roots: string[] = [];
-      for await (const account of this.#accounts(user ?? principal)) roots.push(account.root);
+      for await (const account of this.#accounts(user ?? principal).order("desc"))
+        roots.push(account.root);
       return roots;
     }
     const head = await this.#found(principal, name);
@@ -1230,6 +1234,14 @@ export class Keyrings {
     let succeeds: string | undefined;
     if (name.kind === "account") {
       if (name.user !== call.principal) throw refused(DENIED);
+      const held = await this.#head(root);
+      if (held?.user === name.user) return held;
+      const newest = await this.#accounts(name.user).order("desc").first();
+      if (held === null && newest?.root !== call.replaces)
+        throw hostedError(
+          "EMBEDDED_UNHELD",
+          `an account root replacing ${call.replaces ?? "none"} where ${newest?.root ?? "none"} is its user's newest`,
+        );
     } else {
       if (member.kind !== "account" || !(await this.#owns(call.principal, Hex.encode(member.key))))
         throw refused(DENIED);
