@@ -1,6 +1,7 @@
 import type { PaginationOptions, PaginationResult } from "convex/server";
 
 import type { Id } from "../convex/_generated/dataModel.ts";
+import { OPTIMISTIC } from "./laid.ts";
 import type { Row } from "./opener.ts";
 import { Pages } from "./pages.ts";
 
@@ -100,7 +101,7 @@ export class Levels {
     for (const pages of this.#levels.values())
       for (const page of pages.snapshot.pages)
         for (const row of page)
-          if (row.nested === true && !row._id.startsWith("optimistic:")) wanted.add(row._id);
+          if (row.nested === true && !row._id.startsWith(OPTIMISTIC)) wanted.add(row._id);
     for (const parent of this.#levels.keys())
       if (!wanted.has(parent)) {
         this.#stops.get(parent)?.();

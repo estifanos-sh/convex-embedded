@@ -27,7 +27,7 @@ import { Body } from "./body";
 import { QueryBoundary } from "./boundary";
 import { client, menus, navigator, failures } from "./client";
 import { named } from "./commands";
-import { spaceTitle, type Space } from "../../lib/workspace";
+import { ICONS, spaceTitle, unsealed, type Space } from "../../lib/workspace";
 import { detail, saying, type Failure } from "../../lib/failure";
 import { refusal, refusedLine, unexplained } from "../../lib/refused";
 import { Icon } from "./icon";
@@ -50,7 +50,6 @@ import { Together } from "./together";
 import { useNow } from "./when";
 import { ago } from "../../lib/when";
 
-import { unsealed } from "../../lib/workspace";
 import { useRefusal, useSeat, useSignal } from "../../lib/hooks";
 
 type Held = NonNullable<ReturnType<typeof useHeld>>;
@@ -62,9 +61,6 @@ function useHeld(space: Id<"spaces">, page: Id<"pages">) {
   if (held === undefined || read === undefined) return undefined;
   return { space: held, read };
 }
-
-/** The emoji a page icon offers, as Notion's quick picks. */
-const ICONS = ["📄", "📝", "📌", "💡", "✅", "📚", "🗂️", "🚀", "🎯", "🧭"];
 
 /** The icons a page can take, as one grid of choices, and None once it has one. */
 export function IconSheet({ screen, page }: { screen: string; page: Id<"pages"> }) {

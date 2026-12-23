@@ -47,6 +47,26 @@ export function decodeSpaceId(text: string | undefined): Id<"spaces"> | undefine
  */
 export const PAGE = 64;
 
+/** The icons a page can take, in the order every app's picker shows them. */
+export const ICONS = [
+  "📄",
+  "📝",
+  "📚",
+  "🗂️",
+  "📌",
+  "💡",
+  "✅",
+  "🚀",
+  "🎯",
+  "🧭",
+  "🗓️",
+  "🔒",
+  "🌱",
+  "⭐",
+  "🧪",
+  "🎨",
+] as const;
+
 /** What the apps show in place of a sealed value this device holds no key to open. */
 export const LOCKED = "🔒 Locked";
 

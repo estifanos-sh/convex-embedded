@@ -18,14 +18,17 @@ import { unsealed } from "./workspace.ts";
 type BlockId = Id<"blocks">;
 type BlockRow = FunctionReturnType<typeof api.pages.blocks>["page"][number];
 
+/** What begins the id a new row's optimistic copy stands under until its run lands it. */
+export const OPTIMISTIC = "optimistic:";
+
 /** The id a new row's optimistic copy stands under until its run lands it: never sent anywhere. */
 function minted<Table extends TableNames>(key: string): Id<Table> | undefined {
-  const id = `optimistic:${key}`;
+  const id = `${OPTIMISTIC}${key}`;
   return named<Table>(id) ? id : undefined;
 }
 
 function named<Table extends TableNames>(id: string): id is Id<Table> {
-  return id.startsWith("optimistic:");
+  return id.startsWith(OPTIMISTIC);
 }
 
 /** `page`'s block rows as each held `pages:blocks` page holds them, edited by `edit` and laid again. */

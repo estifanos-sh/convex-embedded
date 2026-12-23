@@ -64,6 +64,7 @@ import {
   spaceEditable,
   spaceWritable,
   spaceLocked,
+  ICONS,
   PAGE,
   spaceTitle,
   pageTitle,
@@ -100,25 +101,6 @@ import { Together } from "./together";
 import { useShell } from "./shell";
 import { Banner, Details, Empty, Loading, More, Region, SealedRow, when } from "./ui";
 import { ago } from "../../lib/when";
-
-const ICONS = [
-  "📄",
-  "📝",
-  "📚",
-  "🗂️",
-  "📌",
-  "💡",
-  "✅",
-  "🚀",
-  "🎯",
-  "🧭",
-  "🗓️",
-  "🔒",
-  "🌱",
-  "⭐",
-  "🧪",
-  "🎨",
-];
 
 /** The page's surface beside the list: its bar over its scrolling column. */
 const canvas = "relative flex h-full min-w-0 flex-1 flex-col";

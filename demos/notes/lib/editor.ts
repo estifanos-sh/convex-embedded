@@ -21,6 +21,7 @@ import {
   type Props,
 } from "./kinds.ts";
 import { Held } from "./held.ts";
+import { OPTIMISTIC } from "./laid.ts";
 import { Opener, type Row } from "./opener.ts";
 import { chosen, dropped, Levels, type Outline } from "./outline.ts";
 import { clipped, covered, scalarAt, type Mark, type MarkValue, type Rich } from "./rich.ts";
@@ -461,7 +462,7 @@ export abstract class Editor<B extends Shown> implements Holder<B> {
           number: 0,
           done:
             row.nested !== true ||
-            id.startsWith("optimistic:") ||
+            id.startsWith(OPTIMISTIC) ||
             this.#outline?.level(id).done === true,
         });
     }

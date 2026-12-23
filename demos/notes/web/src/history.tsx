@@ -97,6 +97,13 @@ export function History(props: {
   const restore = useMutation(api.rev.restore);
   const [submission] = useState(() => new Submission((error) => failures.decode(error)));
   const attempt = useSignal(submission.state);
+  const keep = async (): Promise<void> => {
+    const saved = save({ id: props.page });
+    if (await submission.run(saved)) setChosen((await saved).revId);
+  };
+  const bring = async (revId: string): Promise<void> => {
+    if (await submission.run(restore({ id: props.page, revId }))) setChosen(null);
+  };
   const revisions = strip(listed.results);
   // Only an exhausted list is the whole history: a first page holding only the active revision
   // may still have earlier ones behind it.
@@ -187,21 +194,12 @@ export function History(props: {
           <Button
             variant="secondary"
             disabled={attempt.kind === "asked"}
-            onClick={() =>
-              void submission.run(save({ id: props.page }).then(({ revId }) => setChosen(revId)))
-            }
+            onClick={() => void keep()}
           >
             Save a version
           </Button>
           {selected === null || shown === null ? null : (
-            <Button
-              disabled={attempt.kind === "asked"}
-              onClick={() =>
-                void submission.run(
-                  restore({ id: props.page, revId: selected.revId }).then(() => setChosen(null)),
-                )
-              }
-            >
+            <Button disabled={attempt.kind === "asked"} onClick={() => void bring(selected.revId)}>
               {shown.verb}
             </Button>
           )}
