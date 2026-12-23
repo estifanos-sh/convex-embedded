@@ -7,7 +7,9 @@
 //! later pushes acknowledged the answer and its receipt retired, and each of the two across a reset
 //! of the component. A mutation id runs once, before or after its receipt retires
 //! (docs/spec/storage/outbox.md, Twice), and a reset keeps what the deployment ran
-//! (docs/spec/sync/reset.md, Kept), so the row stands once.
+//! (docs/spec/sync/reset.md, Kept), so the row stands once. And a store that opens under a fresh
+//! writer names the one before it sealed only once no call waits under its name
+//! (docs/spec/sync/reclaim.yaml, Sealed).
 
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -15,12 +17,16 @@ use std::process::ExitCode;
 use binding::CallKind;
 use value::Value;
 
-use super::parked::{booted, text};
+use super::parked::{booted, drive, text};
 use super::{World, object, token};
 
 const RUN: &str = "belated";
 const LATER: &str = "belated-later";
 const STRAYED: &str = "reads:strayed";
+const CLAIM: &str = "reads:claim";
+const SEALS: &str =
+    "calls that seal a writer sent before a forwarded call that waits under its name";
+const WAITED: &str = "runs of a forwarded call whose writer was sealed while it waited";
 
 /// What the deployment did between the forward's answer and its late frame.
 struct Case {
@@ -74,15 +80,15 @@ fn epoch(world: &mut World) -> Result<String, String> {
     }
 }
 
-/// The forwards of [`STRAYED`] Bob's device sent, each its frame and its mutation id.
-fn forwards(world: &mut World) -> Vec<(String, String)> {
+/// The forwards of `name` Bob's device sent, each its frame and its mutation id.
+fn forwards(world: &mut World, name: &str) -> Vec<(String, String)> {
     let heard = world.socket.heard.take().unwrap_or_default();
     heard
         .into_iter()
         .filter_map(|frame| {
             let sent = serde_json::from_str::<serde_json::Value>(&frame).ok()?;
             let request = &sent["args"][0]["request"];
-            (sent["type"] == "Mutation" && request["functionName"] == STRAYED)
+            (sent["type"] == "Mutation" && request["functionName"] == name)
                 .then(|| request["mutationId"].as_str().map(str::to_owned))
                 .flatten()
                 .map(|id| (frame, id))
@@ -115,7 +121,7 @@ fn measured(pack: &str, program: &str, dir: &Path, case: &Case) -> Result<u64, S
             ("id", text(&id)),
         ]);
         world.call(1, CallKind::Mutation, STRAYED, &args)?;
-        let sent = forwards(&mut world);
+        let sent = forwards(&mut world, STRAYED);
         let [(frame, mutation)] = sent.as_slice() else {
             return Err(format!("not one forward went: {sent:?}"));
         };
@@ -137,21 +143,20 @@ fn measured(pack: &str, program: &str, dir: &Path, case: &Case) -> Result<u64, S
             }
         }
         let kept = holding(&mut world, "receipts", "forwarded", mutation)?;
-        let writers: Vec<serde_json::Value> = world
+        if kept != u64::from(!case.retired && !case.reset) {
+            return Err(format!("the deployment keeps {kept} receipts of the call"));
+        }
+        let ended = world
             .socket
             .rows("admissions")?
             .iter()
-            .map(|row| {
-                serde_json::json!([
-                    row["writer"],
-                    row["ended"],
-                    row["readyThrough"],
-                    row["acked"]
-                ])
-            })
-            .collect();
-        if !case.reset && kept != u64::from(!case.retired) {
-            return Err(format!("the deployment keeps {kept} receipts of the call"));
+            .any(|row| row["readyThrough"].is_number() && row["ended"] == "sealed");
+        if ended != case.reset {
+            return Err(format!("the forward's writer ended: {ended}"));
+        }
+        let before = holding(&mut world, "reads", "run", RUN)?;
+        if before != 1 {
+            return Err(format!("{before} runs before the late frame"));
         }
         let answered = world.socket.read_as(Some(&token("bob")), frame)?;
         let answer = answered
@@ -165,11 +170,84 @@ fn measured(pack: &str, program: &str, dir: &Path, case: &Case) -> Result<u64, S
             "belated {} {}",
             case.name,
             serde_json::json!({
-                "receipts": kept, "runs": runs, "writers": writers,
+                "receipts": kept, "runs": runs,
                 "success": answer["success"], "result": answer["result"],
             })
         );
         Ok(runs)
+    })();
+    world.socket.close();
+    ran
+}
+
+/// Bob writes and then forwards [`CLAIM`] behind that write, whose push is answered while the
+/// forward waits on the upload of the file it names. His app dies, his store opens again under a
+/// fresh writer and the upload lands: the frames it sent since, each `seal` where it names the forward's writer retired and `forward`
+/// where it is the forward, in order, and the rows the call stands as.
+fn sealed(pack: &str, program: &str, dir: &Path) -> Result<(Vec<&'static str>, u64), String> {
+    let mut world = booted(pack, program, dir)?;
+    let ran = (|| -> Result<(Vec<&'static str>, u64), String> {
+        let claim = |body: Value, refuse: bool| {
+            object(&[
+                ("run", text(RUN)),
+                ("n", Value::Float64(0.0)),
+                ("body", body),
+                ("refuse", Value::Boolean(refuse)),
+            ])
+        };
+        world.call(1, CallKind::Mutation, CLAIM, &claim(text("first"), false))?;
+        let row = serde_json::json!({ "run": RUN, "n": 0.0 });
+        world.socket.write("reads:remove", &row)?;
+        world.hold_uploads(1, true)?;
+        let bytes = object(&[("bytes", Value::Float64(64.0))]);
+        let file = world.call(1, CallKind::Action, "local/files:fileStore", &bytes)?;
+        world.socket.heard = Some(Vec::new());
+        let later = object(&[
+            ("run", text(LATER)),
+            ("n", Value::Float64(0.0)),
+            ("body", text("later")),
+        ]);
+        drive(&mut world, CallKind::Mutation, "reads:insert", &later)?;
+        drive(&mut world, CallKind::Mutation, CLAIM, &claim(file, true))?;
+        world.settle()?;
+        if !forwards(&mut world, CLAIM).is_empty() {
+            return Err("the forward left before its file's upload landed".to_owned());
+        }
+        if holding(&mut world, "reads", "run", LATER)? != 1 {
+            return Err("the write before the forward never landed".to_owned());
+        }
+        world.socket.heard = Some(Vec::new());
+        world.peer_mut(1)?.posting = Some(Vec::new());
+        world.restart(1, true, &mut |driven| driven.relaunch_crashed(true))?;
+        world.hold_uploads(1, false)?;
+        let sent: Vec<serde_json::Value> = world
+            .socket
+            .heard
+            .take()
+            .unwrap_or_default()
+            .iter()
+            .filter_map(|frame| serde_json::from_str::<serde_json::Value>(frame).ok())
+            .map(|frame| frame["args"][0]["request"].clone())
+            .collect();
+        let writer = sent
+            .iter()
+            .find(|request| request["functionName"] == CLAIM)
+            .map(|request| request["replicaId"].clone())
+            .ok_or("the forward never went")?;
+        let order = sent
+            .iter()
+            .filter_map(|request| {
+                let retired = request["retired"].as_array();
+                if request["functionName"] == CLAIM {
+                    Some("forward")
+                } else if retired.is_some_and(|retired| retired.contains(&writer)) {
+                    Some("seal")
+                } else {
+                    None
+                }
+            })
+            .collect();
+        Ok((order, holding(&mut world, "reads", "run", RUN)?))
     })();
     world.socket.close();
     ran
@@ -195,6 +273,24 @@ pub(in super::super) fn run(args: &[String]) -> ExitCode {
                 eprintln!("belated: {}: {error}", case.name);
                 passed = false;
             }
+        }
+    }
+    let at = dir.join("sealed");
+    let measured = sealed(pack, program, &at);
+    std::fs::remove_dir_all(&at).ok();
+    match measured {
+        Ok((order, runs)) => {
+            println!(
+                "belated sealed {}",
+                serde_json::json!({ "order": order, "runs": runs })
+            );
+            let early = order.iter().take_while(|sent| **sent == "seal").count() as u64;
+            passed &= bench_trace::exact("", SEALS, "seals", early, 0);
+            passed &= bench_trace::exact("", WAITED, "runs", runs, 1);
+        }
+        Err(error) => {
+            eprintln!("belated: sealed: {error}");
+            passed = false;
         }
     }
     if passed {

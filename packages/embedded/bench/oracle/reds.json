@@ -10555,15 +10555,22 @@
   {
     "side": "scale",
     "harness": "core belated forward",
-    "gate": "runs of a forwarded call whose frame arrives again after a component reset",
+    "gate": "runs of a forwarded call whose frame arrives again once its receipt retired, after a component reset",
     "owner": "encrypted stage (T-01a2a306-1a69-707a-8959-2b712f89d79a)",
-    "cause": "the store the reset emptied seals its writer, whose receipts go, and a forward never reads that its writer ended, though the reset keeps the admission row that says so (docs/spec/sync/reset.md, Kept), so its frame arriving again runs the call again, 2 runs where the bound is 1. The fix runs no forward of an ended writer (docs/spec/storage/outbox.md, Twice)"
+    "cause": "as the frame arriving again after a component reset: its writer is sealed and its receipt gone, and it runs again, 2 runs where the bound is 1. The fix runs no forward of an ended writer (docs/spec/storage/outbox.md, Twice)"
   },
   {
     "side": "scale",
     "harness": "core belated forward",
-    "gate": "runs of a forwarded call whose frame arrives again once its receipt retired, after a component reset",
+    "gate": "runs of a forwarded call whose frame arrives again after a component reset",
     "owner": "encrypted stage (T-01a2a306-1a69-707a-8959-2b712f89d79a)",
-    "cause": "as the frame arriving again after a component reset: its writer is sealed and its receipt gone, and it runs again, 2 runs where the bound is 1. The fix runs no forward of an ended writer (docs/spec/storage/outbox.md, Twice)"
+    "cause": "the store the reset emptied seals its writer, whose collection pass deletes its receipts (packages/embedded/src/component/sequenced/replicas.ts, seal; component/steps.ts, retire), and a forward never reads that its writer ended, though the reset keeps the admission row that says so (docs/spec/sync/reset.md, Kept), so its frame arriving again runs the call again, 2 runs where the bound is 1. The fix runs no forward of an ended writer (docs/spec/storage/outbox.md, Twice)"
+  },
+  {
+    "side": "scale",
+    "harness": "core belated forward",
+    "gate": "calls that seal a writer sent before a forwarded call that waits under its name",
+    "owner": "encrypted stage (T-01a2a306-1a69-707a-8959-2b712f89d79a)",
+    "cause": "an open retires its writer through the last record queued, 0 where none is (crates/storage/src/store/replica.rs, replica_fresh; crates/storage/src/keyspace/remote.rs, remote_seq_high), and a forward's barrier set while a record was queued stands above that once the record is answered, so the writer reads as drained (crates/remote/src/driver/dispatch.rs, front) and is named sealed while its forward still waits, 1 seal where docs/spec/sync/reclaim.yaml, Sealed allows 0. The call still runs once, for the deployment runs a forward of a sealed writer"
   }
 ]
