@@ -722,6 +722,7 @@ const rowsOf = (venue: Venue): readonly Row[] => {
     ["core outboxed writes", core, ["scale", "outboxed", notes, socket, dir("outboxed")], "costs"],
     ["core parked action", core, ["scale", "parked", pack, socket, dir("parked")], "costs"],
     ["core undone run", core, ["scale", "undone", pack, socket, dir("undone")], "costs"],
+    ["core belated forward", core, ["scale", "belated", pack, socket, dir("belated")], "costs"],
     ["core founded", core, ["scale", "founded", notes, pack, socket, dir("founded")], "costs"],
     ["core receipt replays", core, ["scale", "rejoined", pack, socket, dir("rejoined")], "costs"],
     ["core laid arguments", core, ["scale", "laid", pack, socket, dir("laid")], "costs"],
