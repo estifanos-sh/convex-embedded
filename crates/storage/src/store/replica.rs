@@ -313,6 +313,7 @@ impl Txn<'_> {
                         counter: push.counter,
                         clock: push.clock,
                         minted: push.minted,
+                        time: crate::clock::millis(push.mutation_time),
                     };
                     self.outbox_reclaimed(&queued, claim)?;
                 }

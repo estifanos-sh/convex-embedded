@@ -402,7 +402,8 @@ impl Outbox<'_> {
                     function_name: call.path,
                     args: call.args,
                     id_paths: replayed.id_paths,
-                    mutation_time: crate::clock::float(now_ms),
+                    // docs/spec/storage/outbox.md, Claim
+                    mutation_time: crate::clock::float(claim.time),
                     local_schedules,
                     inserts: inserts
                         .iter()

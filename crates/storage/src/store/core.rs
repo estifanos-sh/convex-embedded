@@ -605,6 +605,7 @@ impl EmbeddedStore {
                     counter: 0,
                     clock: 1,
                     minted: 0,
+                    time: 0,
                 }),
             ))?;
             txn.origin_record_put(

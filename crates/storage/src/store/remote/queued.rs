@@ -207,6 +207,7 @@ impl Txn<'_> {
             counter: push.counter,
             clock: push.clock,
             minted: push.minted,
+            time: crate::clock::millis(push.mutation_time),
         };
         let outcome = match mutation {
             crate::types::CommitMutation::Terminal {

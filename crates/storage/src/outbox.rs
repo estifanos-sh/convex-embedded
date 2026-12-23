@@ -30,7 +30,7 @@ use crate::push::Image;
 use crate::types::SealedImage;
 
 /// docs/spec/storage/outbox.md, Version
-const VERSION: u8 = 23;
+const VERSION: u8 = 24;
 /// docs/spec/storage/outbox.md, Records
 const SETTLED: u8 = 3;
 const SETTLED_TEXT: usize = "{\"settled\":[]}".len();
@@ -6476,6 +6476,8 @@ pub struct Claim {
     /// docs/spec/mutations/admission.yaml, Clock
     pub clock: i64,
     pub minted: i64,
+    /// docs/spec/storage/outbox.md, Claim
+    pub time: i64,
 }
 
 /// docs/spec/storage/outbox.md, Coded; docs/spec/fields/sealed.yaml, Image
@@ -6597,6 +6599,7 @@ impl Claim {
         out.u64(self.counter);
         out.i64(self.clock);
         out.i64(self.minted);
+        out.i64(self.time);
     }
 
     fn read(input: &mut value::Reader<'_>) -> Result<Self, value::Refusal> {
@@ -6607,6 +6610,7 @@ impl Claim {
             counter: input.u64()?,
             clock: input.i64()?,
             minted: input.i64()?,
+            time: input.i64()?,
         })
     }
 }
