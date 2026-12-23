@@ -18,8 +18,7 @@ Nested:
     reads, writes and schedules as Convex counts them, an index range the transaction already read
     counting none. Loading a function's module is one of those ranges, which a call of the function
     and a schedule of it read alike unless the transaction loaded the module, the caller's own
-    loaded; a call's counts for its caller, before the call's limits hold, and a stale call's in its
-    own meter besides. Embedded's own reads are no application's and count none: the device counts
+    loaded; a call's counts for its caller, before the call's limits hold. Embedded's own reads are no application's and count none: the device counts
     the two apart and holds their sum to Convex's own limit alone. On the deployment, where Convex
     keeps one count, a function handed a limit of index ranges, or called by one that was, takes its
     acts one at a time, adds what each moved Convex's count by less what Embedded read within it,
@@ -76,9 +75,12 @@ Internal:
 
 Load:
   rule: >-
-    On the deployment both forward to Convex's, and a nested call starts only while its transaction
-    holds back a call's pre-handler reads (`Meter.CALL`), past the patches that seated its caller's
-    values, each charged as Convex charges a write, at its whole document's bytes, else it is refused `EMBEDDED_INADMISSIBLE`
-    `limitExceeded` with Convex's text, catchable, where Convex's own is an uncatchable system
-    error its sync worker retries forever, stalling the session's queries.
-  from: [principles.Typed, principles.NoLoss]
+    A stale read's own meter counts first its application module's context, as the build counted it
+    from the deployed bundle (runtime/bundler.yaml, Counted), and one handed fewer index ranges than
+    that is refused before it starts. A nested call on the deployment starts only while its
+    transaction holds back a call's pre-handler reads (`Meter.CALL`), past the patches that seated
+    its caller's values, each charged as Convex charges a write, at its whole document's bytes. Each
+    refusal is `EMBEDDED_INADMISSIBLE` `limitExceeded` with Convex's text, catchable, where Convex's
+    own is an uncatchable system error its sync worker retries forever, stalling the session's
+    queries.
+  from: [Uncharged, principles.Typed, principles.NoLoss]

@@ -2036,9 +2036,13 @@ impl Meter {
         self.loads(caller, name)
     }
 
-    /// docs/spec/runtime/meta.yaml, Uncharged
-    pub(crate) fn apart(&mut self, name: &str) -> Result<(), StorageError> {
-        self.point(MODULES, module(name))
+    /// docs/spec/runtime/meta.yaml, Load
+    pub(crate) fn apart(&mut self, name: &str, load: usize) -> Result<(), StorageError> {
+        self.scans(MODULES, module(name))?;
+        self.charge(&[(
+            Metric::DatabaseQueries,
+            i64::try_from(load).unwrap_or(i64::MAX),
+        )])
     }
 
     /// docs/spec/runtime/meta.yaml, Nested
@@ -2157,11 +2161,12 @@ impl Meter {
         ])
     }
 
-    /// docs/spec/runtime/dispatch.yaml, Metered; docs/spec/runtime/meta.yaml, Uncharged
+    /// docs/spec/runtime/dispatch.yaml, Metered; docs/spec/runtime/meta.yaml, Uncharged, Load
     pub(crate) fn stale(&self) -> Self {
         let mut meter = Self::new(self.limited);
         meter.limits = self.limits;
         meter.handed = self.handed;
+        meter.handed[Metric::DatabaseQueries.at()] = u64::MAX;
         for metric in [
             Metric::FunctionsScheduled,
             Metric::ScheduledFunctionArgsBytes,

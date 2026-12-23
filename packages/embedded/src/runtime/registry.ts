@@ -2,6 +2,7 @@ import type { ValidatorJSON } from "convex/values";
 
 import { encodeFields, encodeValidator } from "../schema/meta";
 import type { Guarded, Viewed } from "../../../../docs/spec/runtime/limits/transactions.yaml";
+import type { Load } from "../../../../docs/spec/runtime/meta.yaml";
 import type { Lazy } from "../../../../docs/spec/runtime/modules.yaml";
 import type { Own, Recorded } from "../../../../docs/spec/runtime/shim.yaml";
 import type { Call } from "../../../../docs/spec/fields/sealed.yaml";
@@ -17,6 +18,8 @@ export interface Hosted {
 
 /** {@link Recorded} */
 const COMPONENT = "_component/embedded/";
+/** {@link Load} */
+const APPLICATION = "_application/";
 /** {@link Recorded} {@link Viewed} */
 const SETTLE = "_settle";
 
@@ -164,6 +167,7 @@ export class Registry {
     for (const module of this.unloaded.keys()) this.load(module);
     return [
       ...[...this.functions].map(([name, registered]) => ({
+        ...this.#counted(name.split(":")[0] ?? name),
         name,
         kind: registered.kind,
         internal: registered.internal,
@@ -172,7 +176,6 @@ export class Registry {
         returns: registered.returns,
         declared: registered.declared,
         sealed: registered.sealed,
-        context: this.contexts[name.split(":")[0] ?? name],
       })),
       ...Object.entries(this.hosted.functions).map(([name, kind]) => ({
         name,
@@ -185,6 +188,12 @@ export class Registry {
         )
         .map(([name, context]) => ({ name, kind: "context", context })),
     ];
+  }
+
+  /** {@link Guarded} {@link Load} */
+  #counted(module: string): Described {
+    const context = this.contexts[module];
+    return { context, load: this.contexts[`${APPLICATION}${module}`] ?? context };
   }
 
   /** {@link Recorded} {@link Lazy} */

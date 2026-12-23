@@ -174,7 +174,7 @@ export class Capture implements HostedReader {
   readonly #points = new Rows<true>();
   constructor(
     ctx: Pick<GenericQueryCtx<GenericDataModel>, "db" | "runQuery" | "meta">,
-    protected readonly installation: Installation,
+    readonly installation: Installation,
     protected readonly source: Bases | undefined,
     paging = false,
     bounds?: Bounds,

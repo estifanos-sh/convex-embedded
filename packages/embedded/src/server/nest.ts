@@ -166,7 +166,9 @@ export class Nest {
     const stale = options.useStaleSnapshot === true;
     const { tally } = this.capture;
     await tally?.load(Loaded.decode(this.ctx), name);
-    const handed = Tally.within(tally, options.transactionLimits, stale);
+    const named = Tally.within(tally, options.transactionLimits, stale);
+    const { loads } = this.capture.installation;
+    const handed = stale ? loads.past(Meter.module(name), named) : named;
     const limits = { ...options, transactionLimits: Tally.convex(handed) };
     const standing = await this.ctx.meta.getTransactionMetrics();
     const metrics = stale ? Meter.uncharged(standing) : standing;

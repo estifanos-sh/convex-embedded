@@ -68,8 +68,8 @@ export class Tally {
     named: TransactionLimits | undefined,
     stale: boolean,
   ): TransactionLimits | undefined {
-    if (tally === undefined) return named;
-    const left = stale ? tally.#limit : tally.#left;
+    if (tally === undefined || stale) return named;
+    const left = tally.#left;
     return { ...named, databaseQueries: Math.min(named?.databaseQueries ?? left, left) };
   }
 

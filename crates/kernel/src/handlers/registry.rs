@@ -42,6 +42,8 @@ pub(crate) struct Function {
     pub(crate) placement: Placement,
     /// docs/spec/runtime/dispatch.yaml, Registered, Foreseen; docs/spec/runtime/limits/transactions.yaml, Guarded
     pub(crate) context: usize,
+    /// docs/spec/runtime/meta.yaml, Load
+    pub(crate) load: usize,
     /// docs/spec/runtime/dispatch.yaml, Registered
     at: usize,
     declared: OnceCell<Declared>,
@@ -107,8 +109,8 @@ fn uncounted(module: &str) -> StorageError {
 }
 
 /// docs/spec/runtime/dispatch.yaml, Registered
-fn counted(item: &Value) -> Result<usize, StorageError> {
-    match item.get("context") {
+fn counted(item: &Value, field: &str) -> Result<usize, StorageError> {
+    match item.get(field) {
         Some(Value::Float64(count)) if *count >= 0.0 && count.fract() == 0.0 => Ok(*count as usize),
         _ => Err(malformed()),
     }
@@ -153,7 +155,7 @@ impl Registry {
             let hosts = item.get("placement").and_then(Value::as_str) == Some("hosted");
             let kind = match item.get("kind").and_then(Value::as_str) {
                 Some("context") => {
-                    contexts.insert(name.to_owned(), counted(&item)?);
+                    contexts.insert(name.to_owned(), counted(&item, "context")?);
                     continue;
                 }
                 Some("query") => Kind::Query,
@@ -169,9 +171,9 @@ impl Registry {
                 Some("local") => Placement::Local,
                 _ => Placement::Replicated,
             };
-            let context = match placement {
-                Placement::Local => 0,
-                Placement::Replicated => counted(&item)?,
+            let (context, load) = match placement {
+                Placement::Local => (0, 1),
+                Placement::Replicated => (counted(&item, "context")?, counted(&item, "load")?),
             };
             replicated |= placement == Placement::Replicated && kind == Kind::Mutation;
             functions.insert(
@@ -181,6 +183,7 @@ impl Registry {
                     internal: item.get("internal").and_then(Value::as_bool) == Some(true),
                     placement,
                     context,
+                    load,
                     at: held.len(),
                     declared: OnceCell::new(),
                 },

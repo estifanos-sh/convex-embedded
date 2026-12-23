@@ -148,7 +148,7 @@ impl Session<'_, '_> {
             function.context,
             turned,
             budget.as_deref(),
-            stale.is_some(),
+            stale.is_some().then_some(function.load),
         ) {
             Ok(limits) => limits,
             Err(error) => {
@@ -206,7 +206,7 @@ impl Session<'_, '_> {
         let empty = Value::Object(Object::new());
         let args = argument.get("args").unwrap_or(&empty);
         // docs/spec/runtime/dispatch.yaml, Foreseen
-        self.metered(SESSION_NAME, false, 0, false, None, false)?;
+        self.metered(SESSION_NAME, false, 0, false, None, None)?;
         // docs/spec/sync/auth/partitions.yaml, Principal
         let shape = Value::parse(SESSION_ARGS)
             .map_err(|_| fault("EMBEDDED_INVARIANT", "Convex Auth's getSession validator"))?;
@@ -283,14 +283,14 @@ impl Session<'_, '_> {
         context: usize,
         turned: bool,
         budget: Option<&[(Metric, u64)]>,
-        stale: bool,
+        stale: Option<usize>,
     ) -> Result<Option<[u64; COUNT]>, Fault> {
         let meter = &mut self.state.meter;
         let limits = meter
             .called(name, mutation, context, turned, budget)
             .map_err(authored)?;
-        if stale {
-            meter.apart(name).map_err(authored)?;
+        if let Some(load) = stale {
+            meter.apart(name, load).map_err(authored)?;
         }
         Ok(limits)
     }
