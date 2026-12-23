@@ -23,7 +23,14 @@ export interface Pointed {
 }
 
 /** {@link Nested} */
+export interface Looked {
+  readonly job?: string;
+  read(): Promise<unknown>;
+}
+
+/** {@link Nested} */
 export class Tally {
+  static readonly #JOBS = "_scheduled_functions";
   static readonly #KEY = Symbol("embeddedTally");
 
   /** {@link Nested} */
@@ -91,13 +98,21 @@ export class Tally {
   }
 
   /** {@link Nested} */
-  async effect<T>(work: () => Promise<T>, look: () => Promise<number>): Promise<T> {
+  async effect<T>(work: () => Promise<T>, look: Looked): Promise<T> {
     if (this.#left === 0)
       await this.act(async () => {
-        const beyond = await look().catch(() => 0);
-        this.#apart += beyond;
+        const before = await this.#read();
+        const found = await look.read().catch(() => null);
+        if (look.job === undefined || found === null || (await this.#read()) === before) return;
+        this.#apart += 1;
+        this.#named.set(Tally.#JOBS, look.job, true);
       });
     return await this.act(work);
+  }
+
+  /** {@link Nested} */
+  get(id: unknown): void {
+    if (typeof id === "string") this.asks(Tally.#JOBS, id);
   }
 
   /** {@link Nested} */

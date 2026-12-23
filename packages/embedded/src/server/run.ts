@@ -534,10 +534,10 @@ export class Run {
         },
         cancel: (id) => {
           this.#removed += 1;
-          return turn.effect(
-            () => ctx.scheduler.cancel(id),
-            async () => ((await ctx.db.system.get(id)) === null ? 0 : 1),
-          );
+          return turn.effect(() => ctx.scheduler.cancel(id), {
+            job: id,
+            read: () => ctx.db.system.get(id),
+          });
         },
       },
       open: async (inputs: unknown, compute?: unknown) => {
@@ -565,10 +565,7 @@ export class Run {
                 ctx.runMutation(installation.component.protocol.forget, { storageId: id });
               await (tally?.apart(forget) ?? forget());
             },
-            async () => {
-              await ctx.storage.getUrl(id);
-              return 0;
-            },
+            { read: () => ctx.storage.getUrl(id) },
           );
         },
       },

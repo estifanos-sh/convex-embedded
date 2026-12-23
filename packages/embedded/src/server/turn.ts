@@ -1,5 +1,5 @@
 import { paged } from "../runtime/context/values";
-import type { Pointed, Tally } from "./tally";
+import type { Looked, Pointed, Tally } from "./tally";
 import type { Nested } from "../../../../docs/spec/runtime/meta.yaml";
 import type { Serial } from "../../../../docs/spec/mutations/nested.yaml";
 import type { Hold } from "../../../../docs/spec/fields/log.yaml";
@@ -64,7 +64,10 @@ export class Turn {
   /** {@link Serial} */
   async #read(key: PropertyKey, read: Function, target: object, args: unknown[]): Promise<unknown> {
     const taken = key === "paginate" ? args.map(paged) : args;
-    return await this.act(async () => await Reflect.apply(read, target, taken));
+    return await this.act(async () => {
+      if (key === "get") this.tally?.get(args.at(-1));
+      return await Reflect.apply(read, target, taken);
+    });
   }
 
   /** {@link Serial} */
@@ -81,7 +84,7 @@ export class Turn {
   }
 
   /** {@link Serial}, {@link Nested} */
-  effect<T>(work: () => Promise<T>, look: () => Promise<number>): Promise<T> {
+  effect<T>(work: () => Promise<T>, look: Looked): Promise<T> {
     const { tally } = this;
     return this.after(tally === undefined ? work : () => tally.effect(work, look));
   }
