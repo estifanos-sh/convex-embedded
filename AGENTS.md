@@ -115,10 +115,13 @@ service or credential, or shared infrastructure goes to the owner.
    (`EMBEDDED_INADMISSIBLE` `limitExceeded`) that writes nothing, but only for the application's own
    work, which includes what must commit atomically with its writes
    (`docs/spec/runtime/limits/transactions.yaml`, Overhead): the protocol's backlog never refuses an
-   application call and is split into bounded steps. A row has one name in a device's storage, its
-   lineage; the deployment and the
-   wire name it by its hosted id, translated at the one boundary that receives it, and no store
-   files, keys or compares by it; frozen sealed data (principle 9) is read at that boundary. Code no product path reaches is deleted.
+   application call and is split into bounded steps. A document has one name in a device's storage,
+   its lineage, under which it and its application index entries are filed; the deployment and the
+   wire name it by its hosted id, translated at the one boundary that receives it. Storage keys a
+   document by a hosted id other than its lineage only in the id mapping, the lineage pair and the
+   indexes of protocol state that `docs/spec/storage/layout.md` spells with one, none of them a
+   second name for it; frozen sealed data (principle 9) is read at that boundary. Code no product
+   path reaches is deleted.
 3. **Events, never elapsed time.** An outcome is decided by causal facts, counts or explicit
    state, and every wait ends when its event arrives: a reply, a socket's close or error, an
    `online`, `offline` or visibility change, a lock grant or release, a worker or port message, a

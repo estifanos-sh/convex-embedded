@@ -2,11 +2,6 @@
 
 A device has one id system, Convex's.
 
-## Filed
-
-A disclosed row is filed under its hosted id, and every id it holds lands as written, naming the row
-filed under it or a missing row.
-
 ## First
 
 Every store files a row under its lineage, the id the replica that inserted it minted, else its

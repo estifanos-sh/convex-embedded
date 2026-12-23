@@ -82,8 +82,8 @@ JavaScript's `JSON.stringify(convexToJson(value))` writes it, byte for byte.
 Stored files, pending uploads and pending downloads, each `[table][identity][storage id]` → its
 metadata, a file also under `[FilesByCreated][identity][created time][storage id]` → empty; and
 the hosted files each row of a held page names, `[FileHolders][identity][subscription][table]
-[server id][server storage id]` → empty, with `[FileHoldersByFile][identity][server storage id]
-[subscription][table][server id]` → empty, so a file finds the pages holding it.
+[hosted id][hosted storage id]` → empty, with `[FileHoldersByFile][identity][hosted storage id]
+[subscription][table][hosted id]` → empty, so a file finds the pages holding it.
 
 ## Book
 
@@ -213,12 +213,12 @@ than a text bootstrap row.
 
 ## Memberships
 
-Which rows each subscription holds: `[Memberships][identity][page][table][server id]` → whether
+Which rows each subscription holds: `[Memberships][identity][page][table][hosted id]` → whether
 the row was rewritten since its page's last answer (docs/spec/sync/pages.yaml, Rewritten) and
 the 8-byte fingerprint that answer gave it (docs/spec/sync/pages.yaml, Fingerprint), so a held
 row always has its print, and a change writes only the rows whose print it changes; and
-`[MembershipsByRow][identity][table][server id][page]` → empty, so a row finds the subscriptions
-holding it, and a rewrite the prints it marks. A server id is a packed field (`Key::packed`);
+`[MembershipsByRow][identity][table][hosted id][page]` → empty, so a row finds the subscriptions
+holding it, and a rewrite the prints it marks. A hosted id is a packed field (`Key::packed`);
 `page` is the subscription's ordinal, which the subscription's page record (`super::remote`)
 holds while the subscription holds a row, one past the highest held, and
 `[Subscriptions][identity][page]` → the subscription, packed, names back: a subscription is a
@@ -298,11 +298,11 @@ drop the partition's keys.
 ## Results
 
 The retained query results, per identity: `[Results][identity][key][position]` → a part of a
-result, with `[ResultsByMember][identity][table][server id][part]` → empty for each row a part
+result, with `[ResultsByMember][identity][table][hosted id][part]` → empty for each row a part
 discloses that its page's membership does not hold, the part its key (a packed field,
 `Key::packed`) and its position. The rows a part keeps after its page let go of them, until
 its next write replaces or drops it, are listed under it in `[ResultsKept][identity][key]
-[position][table][server id]` → empty, and indexed under it as well. Each part whose page's
+[position][table][hosted id]` → empty, and indexed under it as well. Each part whose page's
 watch holds it is listed in `[ResultsLive][identity][key][position]` → empty, which alone says
 the part is live: its digest's stamp keeps only the time it was known valid at.
 

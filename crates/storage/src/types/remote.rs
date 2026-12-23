@@ -902,7 +902,7 @@ pub struct RemoteRevisionMap {
 pub enum Locus<'a> {
     #[non_exhaustive]
     Hosted(String),
-    /// docs/spec/storage/ids.md, Filed
+    /// docs/spec/storage/ids.md, First
     #[non_exhaustive]
     Minted {
         id: std::borrow::Cow<'a, str>,
