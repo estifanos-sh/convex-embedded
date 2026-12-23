@@ -662,8 +662,12 @@ fn revised(pack: &str, program: &str, dir: &Path, annotated: bool) -> Result<usi
 fn listed(pack: &str, program: &str, dir: &Path) -> bool {
     let mut passed = true;
     for (held, annotated) in [("whole", false), ("whole beside an added _id", true)] {
-        let dir = dir.join(format!("revised-{annotated}"));
-        let listed = match revised(pack, program, &dir, annotated) {
+        let store = dir.join(format!("revised-{annotated}"));
+        let listed = match std::fs::create_dir_all(dir)
+            .and_then(|()| std::fs::create_dir(&store))
+            .map_err(|error| format!("{}: {error}", store.display()))
+            .and_then(|()| revised(pack, program, &store, annotated))
+        {
             Ok(listed) => listed as u64,
             Err(error) => {
                 eprintln!("withheld revised: {error}");
