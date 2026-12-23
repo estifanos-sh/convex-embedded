@@ -264,7 +264,9 @@ Closed:
     of a store that failed included. The core settles every call in flight as it closes (a hosted
     call a socket already took fails `EMBEDDED_HOSTED_INDETERMINATE`); whatever still waits is
     refused `EMBEDDED_CLOSED`, as is every call after, and every subscription stops emitting
-    without completing. A second close awaits the first and answers as it did. A core or host that
+    without completing; a collector cancelled from another thread may still take one result whose
+    handoff began, as a `Flow`'s cooperative cancellation allows, while one cancelled on the main
+    thread never does. A second close awaits the first and answers as it did. A core or host that
     fails refuses everything waiting with its typed failure, a write
     `EMBEDDED_COMMIT_INDETERMINATE`.
   from:

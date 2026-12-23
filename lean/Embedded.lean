@@ -43,6 +43,7 @@ import Embedded.Covered
 import Embedded.First
 import Embedded.Stepped
 import Embedded.Shut
+import Embedded.Lifetime
 import Embedded.Vector
 import Embedded.Shelf
 import Embedded.Chunked

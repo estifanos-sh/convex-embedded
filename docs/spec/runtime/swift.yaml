@@ -72,7 +72,9 @@ Closed:
     `close` closes the store once every write is durable and ends its replication. The store
     settles every call in flight as it closes (a hosted call a socket already took fails
     `EMBEDDED_HOSTED_INDETERMINATE`, and one still unanswered once it closed `EMBEDDED_CLOSED`),
-    and every subscription stops publishing without completing. It throws the failure of the
+    and every subscription stops publishing without completing; a cancel or close made off the main
+    thread may let one value or failure whose delivery began reach its sink after it returns, as
+    Combine's `cancel()` allows, while one made on the main thread never does. It throws the failure of the
     store's last sync after releasing everything the host holds, a failed store's core included,
     the store closed all the same; a second close awaits the first and answers as it did, whether
     the first found the store open or its open still asked, and a call made after it fails
