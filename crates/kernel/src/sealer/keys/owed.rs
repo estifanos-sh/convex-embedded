@@ -7,7 +7,7 @@ use super::verify::awaited;
 use super::{
     APPEND, BTreeMap, BTreeSet, Debt, Digest, Entry, Filed, Generation, Held, Hex, Holder, KEY_ID,
     Key, KeyringOwed, KeyringProposed, KeyringWrap, Keys, Log, Name, Object, Op, Owed, Proposed,
-    Resolve, Rooted, Sent, Settled, Signed, Unopened, Value, Wraps, bytes_of, fixed, owing,
+    Resolve, Rooted, Rooter, Sent, Settled, Signed, Unopened, Value, Wraps, bytes_of, fixed, owing,
     settled, staging, text, wrap_of,
 };
 
@@ -480,7 +480,10 @@ impl Keys {
 
     /// docs/spec/sync/keys.yaml, Ordered; docs/spec/sync/sealer.yaml, Turn
     pub(super) fn hold_root(&mut self, rooted: &Rooted) {
-        let Some((last, staged)) = rooted.calls.split_last().filter(|_| rooted.name.is_some())
+        let Some((last, staged)) = rooted
+            .calls
+            .split_last()
+            .filter(|_| rooted.name.audience().is_some())
         else {
             return;
         };
@@ -587,7 +590,7 @@ impl Keys {
         }
         // docs/spec/sync/keys.yaml, Hosted; docs/spec/fields/sealed.yaml, Unkeyed
         let installed = (!*keyed || value::Minted::decode(row).is_some()).then(|| Rooted {
-            name: Some(name.clone()),
+            name: Rooter::Audience(name.clone()),
             root,
             tip,
             entries: entries.clone(),
@@ -598,7 +601,7 @@ impl Keys {
             calls: Vec::new(),
         });
         self.hold_signed(Signed::Asked(Rooted {
-            name: Some(name),
+            name: Rooter::Audience(name),
             root,
             tip,
             entries,

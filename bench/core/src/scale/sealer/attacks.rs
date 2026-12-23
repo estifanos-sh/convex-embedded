@@ -1178,7 +1178,6 @@ fn rivals(seed: Digest, attacked: &mut Attacked) -> Result<(), String> {
         held.joins.push(KeyringJoin {
             token: token.to_owned(),
             text: invitation.text(&inviter),
-            over: false,
             filed: true,
         });
         held.links.push(KeyringLink {

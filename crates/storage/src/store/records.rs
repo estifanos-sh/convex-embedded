@@ -1184,7 +1184,6 @@ fn keyrings_invited(keys: &mut Keys<'_>) -> Result<(), StorageError> {
         &crate::KeyringJoin {
             token: text("join"),
             text: text("invite"),
-            over: true,
             filed: true,
         },
     );
@@ -1210,6 +1209,13 @@ fn keyrings_invited(keys: &mut Keys<'_>) -> Result<(), StorageError> {
     );
     keys.keyrings_device(IDENTITY, &[4; 32]);
     keys.keyrings_confirmed(IDENTITY, &[7; 32]);
+    keys.keyrings_attempt(
+        IDENTITY,
+        &crate::KeyringAttempt::Over {
+            token: text("join"),
+            old: [7; 32],
+        },
+    );
     keys.keyrings_heal(
         IDENTITY,
         &crate::KeyringHeal {

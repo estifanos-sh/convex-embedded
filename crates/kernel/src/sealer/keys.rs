@@ -317,9 +317,27 @@ struct Ordered {
     generation: Generation,
 }
 
+/// docs/spec/sync/keys.yaml, Rooted
+enum Rooter {
+    /// docs/spec/sync/keys.yaml, Unlock, Appended
+    Account {
+        replaces: Option<Digest>,
+    },
+    Audience((String, String)),
+}
+
+impl Rooter {
+    const fn audience(&self) -> Option<&(String, String)> {
+        match self {
+            Self::Account { .. } => None,
+            Self::Audience(name) => Some(name),
+        }
+    }
+}
+
 /// docs/spec/sync/keys.yaml, Ordered
 struct Rooted {
-    name: Option<(String, String)>,
+    name: Rooter,
     root: Digest,
     tip: Digest,
     entries: Vec<KeyringEntry>,
@@ -1354,6 +1372,8 @@ pub(crate) struct Keys {
     joins: Option<invites::Joins>,
     /// docs/spec/sync/keys.yaml, Invited
     entering: Tracked<BTreeMap<String, invites::Join>>,
+    /// docs/spec/sync/keys.yaml, Unlock
+    attempt: Tracked<invites::Attempt>,
     filing: BTreeMap<u64, String>,
     /// docs/spec/sync/keys.yaml, Invited
     shares: Vec<(String, String)>,
@@ -1762,6 +1782,7 @@ impl Keys {
             resolving: std::cell::Cell::new(0),
             joins: None,
             entering: Tracked::new(BTreeMap::new()),
+            attempt: Tracked::new(invites::Attempt::None),
             unrooted_rows: BTreeSet::new(),
             filing: BTreeMap::new(),
             shares: Vec::new(),
@@ -1784,7 +1805,7 @@ impl Keys {
     /// docs/spec/sync/keys.yaml, Ordered, Rooted
     fn hold_signed(&mut self, signed: Signed) {
         let rooted = signed.rooted();
-        if let Some(name) = &rooted.name {
+        if let Some(name) = rooted.name.audience() {
             self.naming.insert(name.clone(), rooted.root);
         }
         self.signing.insert(rooted.root, signed);
@@ -1795,7 +1816,7 @@ impl Keys {
         let rooted = match self.signing.remove(root)? {
             Signed::Sent { rooted, .. } | Signed::Asked(rooted) => rooted,
         };
-        if let Some(name) = &rooted.name
+        if let Some(name) = rooted.name.audience()
             && self.naming.get(name) == Some(root)
         {
             self.naming.remove(name);
@@ -1896,6 +1917,7 @@ impl Keys {
             keys.pins.insert(pin.user, pin.root);
         }
         keys.confirmed = held.confirmed;
+        *keys.attempt = invites::Attempt::held(held.attempt);
         keys.beside(held.links, held.anchors, held.device, held.predecessors);
         keys.heals(held.heals);
         keys.undeleted(held.deleted);

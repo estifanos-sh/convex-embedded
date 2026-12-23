@@ -2,7 +2,7 @@
 
 use super::{
     Audience, Digest, Entropy, Found, Generation, HANDLE, KEY_ID, KeyringEntry, KeyringRecipient,
-    KeyringWrap, Keys, Name, Ordered, PAGE, Proposed, Resend, Ring, Rooted, Sent, Signed,
+    KeyringWrap, Keys, Name, Ordered, PAGE, Proposed, Resend, Ring, Rooted, Rooter, Sent, Signed,
     StorageError, Successor, Tended, Value, Wrapped, Wraps, agrees, apart, bytes_of, diverged,
     fixed, kind_byte, kind_named, number, placed, refused, sender_of, unordered, unrootable, unrun,
     walk,
@@ -99,7 +99,7 @@ impl Keys {
 
     /// docs/spec/sync/keys.yaml, Hosted
     fn unroot(&mut self, rooting: Rooted) {
-        if let Some(name) = &rooting.name {
+        if let Some(name) = rooting.name.audience() {
             self.answered_proposal(rooting.root);
             let audience = self
                 .audiences
@@ -160,7 +160,7 @@ impl Keys {
         if let Some(rooting) = self.answered_root(id) {
             let length = u64::try_from(rooting.entries.len()).unwrap_or(u64::MAX);
             if answered == Some((rooting.tip, length)) {
-                if rooting.name.is_some() {
+                if rooting.name.audience().is_some() {
                     self.answered_proposal(rooting.root);
                 }
                 if let Err(error) = self.rooted(rooting) {
@@ -168,11 +168,19 @@ impl Keys {
                 }
                 return true;
             }
-            match &rooting.name {
-                None => {
+            match (&rooting.name, result) {
+                // docs/spec/sync/keys.yaml, Unlock, Unlocked
+                (Rooter::Account { replaces }, Err(refusal))
+                    if refusal.code == "EMBEDDED_UNHELD" =>
+                {
+                    if let Some(replaced) = replaces {
+                        self.over_refused(*replaced, refusal);
+                    }
+                }
+                (Rooter::Account { .. }, _) => {
                     *self.unrooted = Some(result.map_or_else(refused, |_| unordered()));
                 }
-                Some(_) => self.unroot(rooting),
+                (Rooter::Audience(_), _) => self.unroot(rooting),
             }
             return true;
         }
@@ -723,18 +731,20 @@ impl Keys {
         entropy: &mut Entropy,
     ) -> Result<bool, StorageError> {
         let mut moved = false;
-        let rooting = self.rootings().any(|rooting| rooting.name.is_none());
+        let rooting = self
+            .rootings()
+            .any(|rooting| rooting.name.audience().is_none());
         // docs/spec/sync/keys.yaml, Unlock
-        let over = !self.unlocked() && self.starting_over();
-        if (self.account.is_none() || over)
+        let over = (!self.unlocked()).then(|| self.starting_over()).flatten();
+        if (self.account.is_none() || over.is_some())
             && self.halted().is_none()
             && !rooting
-            && (over || self.found.as_ref().is_some_and(Vec::is_empty))
+            && (over.is_some() || self.found.as_ref().is_some_and(Vec::is_empty))
         {
             let signed = match self.recovery.take() {
                 Some(code) => {
                     self.recovering = None;
-                    self.root_account(entropy, &code)
+                    self.root_account(entropy, &code, over)
                 }
                 None => self.account_root().map(|root| {
                     self.recovering = Some(root);

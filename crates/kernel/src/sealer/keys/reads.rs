@@ -449,7 +449,9 @@ impl Keys {
         let root = key.strip_prefix("entries:").and_then(fixed::<32>)?;
         match self.signing.get(&root)? {
             Signed::Asked(_) => {}
-            Signed::Sent { rooted, .. } if rooted.name.is_some() => return Some((false, true)),
+            Signed::Sent { rooted, .. } if rooted.name.audience().is_some() => {
+                return Some((false, true));
+            }
             Signed::Sent { .. } => return None,
         }
         let asked = self.asked(&root, result.as_ref(), unqueued.contains(&root));

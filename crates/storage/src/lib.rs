@@ -45,10 +45,10 @@ pub use keyspace::book::{Addresses, Member};
 #[cfg(feature = "counters")]
 pub use keyspace::documents::keyed;
 pub use keyspace::keyrings::{
-    KeyringAudience, KeyringDeleted, KeyringEntry, KeyringHeal, KeyringJoin, KeyringLink,
-    KeyringMember, KeyringMint, KeyringOwed, KeyringPin, KeyringPredecessor, KeyringProposed,
-    KeyringRecipient, KeyringSender, KeyringSplit, KeyringStop, KeyringUnsent, KeyringWrap,
-    KeyringsHeld,
+    KeyringAttempt, KeyringAudience, KeyringDeleted, KeyringEntry, KeyringHeal, KeyringJoin,
+    KeyringLink, KeyringMember, KeyringMint, KeyringOwed, KeyringPin, KeyringPredecessor,
+    KeyringProposed, KeyringRecipient, KeyringSender, KeyringSplit, KeyringStop, KeyringUnsent,
+    KeyringWrap, KeyringsHeld,
 };
 pub use keyspace::schedules::SCHEDULED_FUNCTIONS;
 #[cfg(feature = "counters")]

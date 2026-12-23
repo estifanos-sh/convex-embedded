@@ -3,7 +3,7 @@
 use super::{
     Account, BTreeMap, BTreeSet, Code, Digest, Entropy, Entry, Generation, Grantee, Key,
     KeyringEntry, KeyringRecipient, Keys, Kind, Log, Member, Name, Op, Owed, Recipient, Ringed,
-    Rooted, Successor, Value, audience_name, kind_byte, marked,
+    Rooted, Rooter, Successor, Value, audience_name, kind_byte, marked,
 };
 
 /// docs/spec/sync/keys.yaml, Linked
@@ -318,7 +318,7 @@ impl Keys {
             let appended = self.cut(&root, bytes, heads);
             let calls = self.calls_since(first);
             let rooting = |owed| Rooted {
-                name: Some(name.clone()),
+                name: Rooter::Audience(name.clone()),
                 root,
                 tip,
                 entries: stored.clone(),
@@ -390,7 +390,7 @@ impl Keys {
         self.cut(&root, bytes, heads);
         let (appended, _) = self.paged(Some(&root), key.id(), key_call, 0, (wraps, 0));
         let eager = Rooted {
-            name: Some(name.clone()),
+            name: Rooter::Audience(name.clone()),
             root,
             tip,
             entries: stored.clone(),
@@ -402,7 +402,7 @@ impl Keys {
         self.sign(
             appended,
             Rooted {
-                name: Some(name.clone()),
+                name: Rooter::Audience(name.clone()),
                 root,
                 tip,
                 entries: stored,

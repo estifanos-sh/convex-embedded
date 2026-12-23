@@ -8,8 +8,8 @@ use storage::StorageError;
 use super::{
     Account, Anchor, Audience, BTreeMap, Code, Debt, Digest, Entropy, Entry, Failure, Found,
     Generation, Grantee, Hex, Holdings, KEY_ID, Key, KeyringRecipient, KeyringUnsent, KeyringWrap,
-    Keys, Kind, Log, Member, Name, Object, Op, Ordered, Owed, Recipient, Resolve, Rooted, Signed,
-    Successor, Tended, Value, Wrap, Wrapped, audience_name, deleted, encoded, gone, keyed,
+    Keys, Kind, Log, Member, Name, Object, Op, Ordered, Owed, Recipient, Resolve, Rooted, Rooter,
+    Signed, Successor, Tended, Value, Wrap, Wrapped, audience_name, deleted, encoded, gone, keyed,
     kind_byte, kind_name, owing, rescuer, text,
 };
 
@@ -204,6 +204,7 @@ impl Keys {
         &mut self,
         entropy: &mut Entropy,
         code: &Code,
+        replaces: Option<Digest>,
     ) -> Result<(), seal::SealError> {
         let device = self.device.key();
         let mut entries = Vec::new();
@@ -281,13 +282,12 @@ impl Keys {
             .last()
             .ok_or(seal::SealError::Malformed("an account with no key"))?
             .digest()?;
-        let replaces = self.own_root();
         let appended = self.append(None, replaces.as_ref(), bytes, wraps, Vec::new());
         let calls = self.calls_since(appended);
         self.sign(
             appended,
             Rooted {
-                name: None,
+                name: Rooter::Account { replaces },
                 root,
                 tip,
                 entries: stored,
@@ -310,7 +310,7 @@ impl Keys {
             owed,
             calls: _,
         } = rooting;
-        let Some(name) = name else {
+        let Rooter::Audience(name) = name else {
             let Some((key, holder, wrap)) = opened else {
                 return Err(seal::SealError::Malformed("an account root's key"));
             };

@@ -30,6 +30,8 @@ const MINTS: u8 = 16;
 const STOPS: u8 = 17;
 /// docs/spec/sync/keys.yaml, Split
 const SPLITS: u8 = 18;
+/// docs/spec/sync/keys.yaml, Unlock
+const ATTEMPT: u8 = 19;
 
 /// docs/spec/fields/sealed.yaml, Envelope
 const HANDLE_DIGITS: usize = 16;
@@ -110,8 +112,14 @@ pub struct KeyringDeleted {
 pub struct KeyringJoin {
     pub token: String,
     pub text: String,
-    pub over: bool,
     pub filed: bool,
+}
+
+/// docs/spec/sync/keys.yaml, Unlock
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum KeyringAttempt {
+    Cleared,
+    Over { token: String, old: [u8; 32] },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -210,6 +218,7 @@ pub struct KeyringsHeld {
     pub anchored: Vec<KeyringAudience>,
     pub device: Option<[u8; 32]>,
     pub confirmed: Option<[u8; 32]>,
+    pub attempt: Option<KeyringAttempt>,
     pub heals: Vec<KeyringHeal>,
     pub healed: Vec<KeyringAudience>,
     pub predecessors: Vec<KeyringPredecessor>,
@@ -249,6 +258,7 @@ impl KeyringsHeld {
             anchored,
             device,
             confirmed,
+            attempt,
             heals,
             healed,
             predecessors,
@@ -282,6 +292,7 @@ impl KeyringsHeld {
             && anchored.is_empty()
             && device.is_none()
             && confirmed.is_none()
+            && attempt.is_none()
             && heals.is_empty()
             && healed.is_empty()
             && predecessors.is_empty()
@@ -551,9 +562,8 @@ impl Keys<'_> {
             .keyrings(JOINS, principal)
             .text(&join.token)
             .into_bytes();
-        let record = Record::with_capacity(join.text.len() + 12)
+        let record = Record::with_capacity(join.text.len() + 8)
             .text(&join.text)
-            .int(i64::from(join.over))
             .int(i64::from(join.filed));
         self.write(key, record.into_bytes());
     }
@@ -628,6 +638,19 @@ impl Keys<'_> {
         let key = self.keyrings(CONFIRMED, principal).into_bytes();
         let record = Record::with_capacity(36).bytes(root);
         self.write(key, record.into_bytes());
+    }
+
+    pub(crate) fn keyrings_attempt(&mut self, principal: &str, attempt: &KeyringAttempt) {
+        let key = self.keyrings(ATTEMPT, principal).into_bytes();
+        match attempt {
+            KeyringAttempt::Cleared => self.delete(key),
+            KeyringAttempt::Over { token, old } => {
+                let record = Record::with_capacity(token.len() + 40)
+                    .text(token)
+                    .bytes(old);
+                self.write(key, record.into_bytes());
+            }
+        }
     }
 
     pub(crate) fn keyrings_heal(&mut self, principal: &str, heal: &KeyringHeal) {
@@ -856,7 +879,6 @@ impl Keys<'_> {
             held.joins.push(KeyringJoin {
                 token,
                 text: values.text()?,
-                over: values.int()? != 0,
                 filed: values.int()? != 0,
             });
             Ok(())
@@ -898,6 +920,14 @@ impl Keys<'_> {
         })?;
         self.keyrings_visit(CONFIRMED, principal, &mut |_, bytes| {
             held.confirmed = Some(root_of(Values::new(bytes).bytes()?)?);
+            Ok(())
+        })?;
+        self.keyrings_visit(ATTEMPT, principal, &mut |_, bytes| {
+            let mut values = Values::new(bytes);
+            held.attempt = Some(KeyringAttempt::Over {
+                token: values.text()?,
+                old: root_of(values.bytes()?)?,
+            });
             Ok(())
         })?;
         self.keyrings_visit(HEALS, principal, &mut |mut fields, bytes| {

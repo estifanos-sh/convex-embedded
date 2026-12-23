@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 
 use seal::layout::{Entry, Kind, Name, Op, Public, Wrap};
 use seal::{Entropy, Fingerprint, Invitation, Log};
-use storage::{KeyringAudience, KeyringJoin, KeyringLink, KeyringMint};
+use storage::{KeyringAttempt, KeyringAudience, KeyringJoin, KeyringLink, KeyringMint};
 use value::{Digest, Hex, Object, Value};
 
 use super::acts::{Act, Entered, Linked, Moved};
@@ -25,8 +25,6 @@ pub trait Share {
 pub(crate) struct Join {
     /// docs/spec/sync/keys.yaml, Join
     text: String,
-    /// docs/spec/sync/keys.yaml, Unlock
-    over: bool,
     invitation: Invitation,
     /// docs/spec/sync/keys.yaml, Invited
     inviter: Fingerprint,
@@ -62,16 +60,9 @@ enum Stage {
 }
 
 impl Join {
-    fn new(
-        text: String,
-        over: bool,
-        invitation: Invitation,
-        inviter: Fingerprint,
-        filed: bool,
-    ) -> Self {
+    fn new(text: String, invitation: Invitation, inviter: Fingerprint, filed: bool) -> Self {
         Self {
             text,
-            over,
             invitation,
             inviter,
             escrow: None,
@@ -95,6 +86,35 @@ impl Join {
 
     fn admitted(&self) -> bool {
         self.escrow.as_ref().is_some_and(|escrow| escrow.admitted)
+    }
+}
+
+/// docs/spec/sync/keys.yaml, Unlock
+pub(super) enum Attempt {
+    None,
+    Over { token: String, old: Digest },
+}
+
+impl Attempt {
+    const fn names(&self) -> Option<Digest> {
+        match self {
+            Self::None => None,
+            Self::Over { old, .. } => Some(*old),
+        }
+    }
+
+    fn token(&self) -> Option<&str> {
+        match self {
+            Self::None => None,
+            Self::Over { token, .. } => Some(token),
+        }
+    }
+
+    pub(super) fn held(held: Option<KeyringAttempt>) -> Self {
+        match held {
+            Some(KeyringAttempt::Over { token, old }) => Self::Over { token, old },
+            Some(KeyringAttempt::Cleared) | None => Self::None,
+        }
     }
 }
 
@@ -181,7 +201,7 @@ fn refused(code: &'static str, message: &str) -> Moved {
 #[cold]
 #[optimize(size)]
 #[inline(never)]
-fn answered(code: &str, message: String) -> Moved {
+pub(super) fn answered(code: &str, message: String) -> Moved {
     let code = match code {
         "EMBEDDED_INVALID_ARGUMENT" => "EMBEDDED_INVALID_ARGUMENT",
         "EMBEDDED_UNHELD" => "EMBEDDED_UNHELD",
@@ -583,10 +603,11 @@ impl Keys {
         inviter: Fingerprint,
         invitation: Invitation,
     ) -> Result<Act, Moved> {
-        let over = !self.unlocked();
-        if over && self.own_root().is_none() {
-            return Err(Moved::Waits);
-        }
+        let over = if self.unlocked() {
+            None
+        } else {
+            Some(self.own_root().ok_or(Moved::Waits)?)
+        };
         let token = invitation.token().map_err(|_| {
             refused(
                 "EMBEDDED_INVALID_ARGUMENT",
@@ -598,11 +619,11 @@ impl Keys {
             over,
             started: Some(Box::new(Join::new(
                 text.to_owned(),
-                over,
                 invitation,
                 inviter,
                 false,
             ))),
+            refused: None,
         })
     }
 
@@ -610,19 +631,31 @@ impl Keys {
     pub(super) fn enter(
         &mut self,
         token: &str,
-        over: bool,
+        over: Option<Digest>,
         started: &mut Option<Box<Join>>,
     ) -> Moved {
         if let Some(started) = started.take() {
             self.unkept.joins.push(KeyringJoin {
                 token: token.to_owned(),
                 text: started.text.clone(),
-                over: started.over,
                 filed: false,
             });
             self.entering.entry(token.to_owned()).or_insert(*started);
+            // docs/spec/sync/keys.yaml, Unlock
+            if let Some(old) = over {
+                self.unkept.attempt = Some(KeyringAttempt::Over {
+                    token: token.to_owned(),
+                    old,
+                });
+                *self.attempt = Attempt::Over {
+                    token: token.to_owned(),
+                    old,
+                };
+            }
         }
-        if over && let Some(audience) = self.joined.remove(token) {
+        if over.is_some()
+            && let Some(audience) = self.joined.remove(token)
+        {
             return Moved::Entered(Box::new(Entered {
                 audience,
                 token: token.to_owned(),
@@ -638,8 +671,8 @@ impl Keys {
                 refusal
             }
             // docs/spec/sync/keys.yaml, Unlock, Trusted
-            Stage::Filed { .. } => match (entering.named(), over) {
-                (Some((name, invite)), _)
+            Stage::Filed { .. } => match entering.named() {
+                Some((name, invite))
                     if let Some(LinkPin {
                         owe: Owe::Refused { code, message, .. },
                         ..
@@ -647,11 +680,11 @@ impl Keys {
                 {
                     answered(code, message.clone())
                 }
-                (Some((name, _)), false) => Moved::Entered(Box::new(Entered {
+                Some((name, _)) => Moved::Entered(Box::new(Entered {
                     audience: name.1.clone(),
                     token: token.to_owned(),
                 })),
-                _ => Moved::Waits,
+                None => Moved::Waits,
             },
             Stage::Sent { .. } | Stage::Lapsed => Moved::Waits,
             Stage::Unfiled => self.file(token),
@@ -667,7 +700,7 @@ impl Keys {
         let Some(entering) = self.entering.get_mut(token) else {
             return Moved::Waits;
         };
-        if !matches!(entering.stage, Stage::Unfiled) || (entering.over && !unlocked) {
+        if !matches!(entering.stage, Stage::Unfiled) || !unlocked {
             return Moved::Waits;
         }
         let Some((name, invite)) = entering
@@ -762,6 +795,10 @@ impl Keys {
 
     /// docs/spec/sync/keys.yaml, Join
     fn forget_join(&mut self, token: &str) {
+        // docs/spec/sync/keys.yaml, Unlock
+        if self.attempt.token() == Some(token) {
+            self.unattempt();
+        }
         if self.entering.remove(token).is_some() {
             self.unkept.unjoined.push(token.to_owned());
         }
@@ -810,13 +847,36 @@ impl Keys {
         };
         self.entering.insert(
             join.token,
-            Join::new(join.text, join.over, invitation, inviter, join.filed),
+            Join::new(join.text, invitation, inviter, join.filed),
         );
     }
 
     /// docs/spec/sync/keys.yaml, Unlock
-    pub(super) fn starting_over(&self) -> bool {
-        self.entering.values().any(|entering| entering.over)
+    pub(super) fn starting_over(&self) -> Option<Digest> {
+        self.attempt.names()
+    }
+
+    fn unattempt(&mut self) {
+        *self.attempt = Attempt::None;
+        self.unkept.attempt = Some(KeyringAttempt::Cleared);
+    }
+
+    /// docs/spec/sync/keys.yaml, Unlock, Unlocked
+    pub(super) fn over_refused(&mut self, replaced: Digest, refusal: &remote::KeyringRefusal) {
+        if self.attempt.names() != Some(replaced) {
+            return;
+        }
+        let token = self.attempt.token().map(str::to_owned);
+        self.unattempt();
+        if let Some(Act::Enter {
+            token: acting,
+            refused,
+            ..
+        }) = &mut *self.act
+            && token.as_ref() == Some(acting)
+        {
+            *refused = Some((refusal.code.clone(), refusal.message.clone()));
+        }
     }
 
     /// docs/spec/sync/keys.yaml, Invited
@@ -968,7 +1028,6 @@ impl Keys {
                 self.unkept.joins.push(KeyringJoin {
                     token,
                     text: entering.text.clone(),
-                    over: entering.over,
                     filed: true,
                 });
             }
@@ -1039,7 +1098,7 @@ impl Keys {
                         continue;
                     }
                     if let Some(entering) = self.entering.get(&token)
-                        && entering.over
+                        && self.attempt.token() == Some(token.as_str())
                         && let Some(((_, row), _)) = entering.named()
                     {
                         self.joined.insert(token.clone(), row.clone());

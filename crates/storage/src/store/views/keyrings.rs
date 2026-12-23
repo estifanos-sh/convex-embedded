@@ -116,6 +116,9 @@ impl Keyrings<'_> {
                     if let Some(root) = &kept.confirmed {
                         keys.keyrings_confirmed(principal, root);
                     }
+                    if let Some(attempt) = &kept.attempt {
+                        keys.keyrings_attempt(principal, attempt);
+                    }
                     for heal in &kept.heals {
                         keys.keyrings_heal(principal, heal);
                     }

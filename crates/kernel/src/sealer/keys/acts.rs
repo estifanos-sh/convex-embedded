@@ -8,7 +8,7 @@ use seal::{Code, Device, Entropy, Fingerprint, Invitation, Key, Log, Recipient, 
 use storage::KeyringRecipient;
 use value::{Digest, Hex};
 
-use super::invites::{Join, Joins, Minted, Owe};
+use super::invites::{Join, Joins, Minted, Owe, answered};
 use super::{
     Generation, Keys, Owed, Proposed, Ring, Ringed, Wraps, encoded, fixed, keyed, kind_byte, owing,
     wrap_of,
@@ -116,8 +116,11 @@ pub(super) enum Act {
     /// docs/spec/sync/keys.yaml, Invited
     Enter {
         token: String,
-        over: bool,
+        /// docs/spec/sync/keys.yaml, Unlock
+        over: Option<Digest>,
         started: Option<Box<Join>>,
+        /// docs/spec/sync/keys.yaml, Unlock, Unlocked
+        refused: Option<(String, String)>,
     },
 }
 
@@ -773,9 +776,14 @@ impl Keys {
                 }
             }
             Act::Enter {
+                refused: Some((code, message)),
+                ..
+            } => answered(code, message.clone()),
+            Act::Enter {
                 token,
                 over,
                 started,
+                refused: None,
             } => self.enter(token, *over, started),
             Act::Invite { .. } => Moved::Waits,
             Act::Leave { appended, left } => {

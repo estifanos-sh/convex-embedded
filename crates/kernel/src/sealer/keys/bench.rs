@@ -596,7 +596,7 @@ impl Bench {
         *self.keys.found = Some(Vec::new());
         let code = Code::fresh(&mut self.entropy);
         self.keys
-            .root_account(&mut self.entropy, &code)
+            .root_account(&mut self.entropy, &code, None)
             .map_err(|error| error.to_string())
     }
 
@@ -604,7 +604,7 @@ impl Bench {
     pub fn root_with(&mut self, code: [u8; seal::CODE]) -> Result<(), String> {
         *self.keys.found = Some(Vec::new());
         self.keys
-            .root_account(&mut self.entropy, &Code::new(code))
+            .root_account(&mut self.entropy, &Code::new(code), None)
             .map_err(|error| error.to_string())
     }
 
