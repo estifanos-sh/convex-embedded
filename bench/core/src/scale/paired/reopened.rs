@@ -577,6 +577,114 @@ fn staged(pack: &str, program: &str, dir: &Path, n: usize) -> Result<u64, String
     Ok(visited)
 }
 
+/// The posts rows: Alice holds `n` file stages open, as an app storing many files at once does,
+/// and stores `n` files, each posted and settled while those stages stay lent: the operations the
+/// core visits to name the outstanding POSTs' claims, which cost what is posting, never what is
+/// lent (docs/spec/sync/remote.yaml, Tabled; docs/spec/principles.yaml, Cost).
+fn posts(pack: &str, program: &str, dir: &Path, n: usize) -> Result<u64, String> {
+    const PATH: &str = "/__convex_embedded/upload/";
+    let mut world = World::open(program)?;
+    world.alice(pack, dir)?;
+    for _ in 0..n {
+        let url = world.call(
+            0,
+            CallKind::Mutation,
+            "vaults:generateUploadUrl",
+            &object(&[]),
+        )?;
+        let token = url
+            .as_str()
+            .and_then(|url| url.split_once(PATH))
+            .map(|(_, token)| token.to_owned())
+            .ok_or("no upload URL")?;
+        let peer = world.peers.first_mut().ok_or("no device")?;
+        let call = peer.driven.next_call();
+        peer.driven.drive(vec![CoreInput::Stage {
+            call,
+            url: Some(token),
+        }])?;
+    }
+    let before = remote::POSTS_VISITED.load(std::sync::atomic::Ordering::Relaxed);
+    for at in 0..n {
+        let url = world.call(
+            0,
+            CallKind::Mutation,
+            "vaults:generateUploadUrl",
+            &object(&[]),
+        )?;
+        let url = url.as_str().ok_or("no upload URL")?.to_owned();
+        let peer = world.peers.first_mut().ok_or("no device")?;
+        let file = Value::String(peer.driven.uploaded(
+            &url,
+            format!("file {at}").as_bytes(),
+            "text/plain",
+        )?);
+        world.call(
+            0,
+            CallKind::Mutation,
+            "vaults:attach",
+            &object(&[
+                ("run", Value::String("posts".to_owned())),
+                (
+                    "n",
+                    Value::Float64(f64::from(u32::try_from(at).unwrap_or(u32::MAX))),
+                ),
+                ("file", file),
+            ]),
+        )?;
+    }
+    world.settle()?;
+    let visited = remote::POSTS_VISITED.load(std::sync::atomic::Ordering::Relaxed) - before;
+    let posted = world.socket.files.len();
+    world.socket.close();
+    if posted != n {
+        return Err(format!("{posted} of {n} files reached the deployment"));
+    }
+    Ok(visited)
+}
+
+/// The posts rows: the operations visited a file at 10, 100 and 1,000 files beside as many lent
+/// stages, red where a tenfold grows it more than twofold.
+fn posting_many(pack: &str, program: &str, dir: &Path) -> Result<bool, String> {
+    let sizes = [10_u64, 100, 1000];
+    let mut counts = Vec::new();
+    for n in sizes {
+        let visited = posts(
+            pack,
+            program,
+            &dir.join(format!("posts-{n}")),
+            usize::try_from(n).map_err(|error| error.to_string())?,
+        )?;
+        counts.push(visited);
+    }
+    let mut pass = true;
+    for at in 1..sizes.len() {
+        let (Some(&small), Some(&big), Some(&n), Some(&m)) = (
+            counts.get(at - 1),
+            counts.get(at),
+            sizes.get(at - 1),
+            sizes.get(at),
+        ) else {
+            return Err("no posts count".to_owned());
+        };
+        let holds = big * n <= 2 * small * m;
+        pass &= holds;
+        println!(
+            "{}",
+            gate(
+                "core reopen posted",
+                "operations visited to name the outstanding POSTs' claims, a file stored beside as many lent stages",
+                "operations",
+                (n, m),
+                (small, big),
+                "<= 2x a file",
+                holds
+            )
+        );
+    }
+    Ok(pass)
+}
+
 /// The posted and staged rows, each a count its gate meets exactly.
 fn posting(pack: &str, program: &str, dir: &Path) -> Result<bool, String> {
     let closed = posted(pack, program, &dir.join("posted"))?;
@@ -678,6 +786,7 @@ pub(in super::super) fn run(args: &[String]) -> ExitCode {
         rewatched(pack, program, &dir.join("rewatched")).map(|shown| rewatching(&shown)),
         remade(pack, program, &dir.join("remade")).map(|shown| remaking(&shown)),
         posting(pack, program, &dir),
+        posting_many(pack, program, &dir),
     ]
     .map(|stands| {
         stands.unwrap_or_else(|error| {
@@ -741,7 +850,7 @@ pub(in super::super) fn run(args: &[String]) -> ExitCode {
             0,
         ),
     ];
-    if rows("core reopen forwarded", &forwarded) && again == [true, true, true] {
+    if rows("core reopen forwarded", &forwarded) && again == [true; 4] {
         ExitCode::SUCCESS
     } else {
         ExitCode::FAILURE

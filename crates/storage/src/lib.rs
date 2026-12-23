@@ -294,7 +294,7 @@ pub use types::{
     RunMerged, RunPush, RunPushed, RunRoom, RunRow, RunStart, RunStarted, RunWrite, RunWritten,
     SCHEDULED_JOB_RETENTION_MS, ScheduledFunctionKind, ScheduledJob, ScheduledState, SealedImage,
     SearchHit, SearchRanked, SearchRow, SearchSpec, SettledRows, StoreContract, StoreSchema,
-    TableDef, TablePlacement, Unreturned, UploadClaim, UploadLeaseWrite, UploadPlace,
+    TableDef, TablePlacement, Unreturned, UploadClaim, UploadClaims, UploadLeaseWrite, UploadPlace,
     UploadReceipt, VectorHit, VectorIndexDef, VectorSpec, Walk, WriteBatch, Writes,
 };
 pub use value::Value;

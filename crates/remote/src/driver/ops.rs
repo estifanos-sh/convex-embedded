@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use storage::UploadClaim;
+use storage::UploadClaims;
 
 use super::clock::{Close, Reconnect};
 use super::uploads::Posted;
@@ -77,8 +77,6 @@ pub(crate) enum Host {
         provider: u32,
     },
     /// docs/spec/sync/remote.yaml, Tabled
-    Post(Posted),
-    /// docs/spec/sync/remote.yaml, Tabled
     Fetch {
         stage: u64,
     },
@@ -146,7 +144,9 @@ pub struct Operations {
     held: Vec<(Waiter, UdfPath, SerializedArgs)>,
     mutations: BTreeMap<SessionRequestSeqNumber, Waiter>,
     /// docs/spec/sync/remote.yaml, Tabled
-    posts: Arc<[UploadClaim]>,
+    posts: BTreeMap<OpId, Posted>,
+    /// docs/spec/sync/remote.yaml, Tabled
+    claims: Arc<UploadClaims>,
     /// docs/spec/files/upload.yaml, Answer; docs/spec/runtime/kernel.yaml, Reopened
     answers: BTreeMap<OpId, Result<crate::upload::RemoteUploadReply, String>>,
     /// docs/spec/sync/remote.yaml, Tabled
@@ -198,9 +198,8 @@ impl Operations {
 
     /// docs/spec/sync/remote.yaml, Tabled
     pub(crate) fn retire(&mut self) {
-        self.host.retain(|_, host| {
-            matches!(host, Host::Post(_) | Host::Lent(_) | Host::Admission { .. })
-        });
+        self.host
+            .retain(|_, host| matches!(host, Host::Lent(_) | Host::Admission { .. }));
         self.queries.clear();
         self.opens.clear();
         self.answered = 0;
@@ -218,8 +217,10 @@ impl Operations {
     /// docs/spec/sync/remote.yaml, Tabled
     #[must_use]
     pub fn content(&self, op: OpId) -> Option<u64> {
+        if let Some(posted) = self.posts.get(&op) {
+            return Some(posted.content);
+        }
         match self.host.get(&op) {
-            Some(Host::Post(posted)) => Some(posted.content),
             Some(Host::Lent(Lent::Body(content))) => Some(*content),
             _ => None,
         }
@@ -265,24 +266,24 @@ impl Operations {
     }
 
     /// docs/spec/sync/remote.yaml, Tabled
-    pub(crate) fn posts(&self) -> Arc<[UploadClaim]> {
-        Arc::clone(&self.posts)
+    pub(crate) fn posts(&self) -> Arc<UploadClaims> {
+        Arc::clone(&self.claims)
     }
 
-    fn sync_posts(&mut self) {
-        self.posts = self
-            .host
-            .values()
-            .filter_map(|host| match host {
-                Host::Post(posted) => Some(posted.claim.clone()),
-                _ => None,
-            })
-            .collect();
+    fn claims(&mut self) -> &mut UploadClaims {
+        #[cfg(feature = "counters")]
+        if Arc::strong_count(&self.claims) > 1 {
+            crate::POSTS_VISITED.fetch_add(
+                self.claims.len() as u64,
+                std::sync::atomic::Ordering::Relaxed,
+            );
+        }
+        Arc::make_mut(&mut self.claims)
     }
 
     /// docs/spec/files/upload.yaml, Answer; docs/spec/runtime/kernel.yaml, Reopened
     pub fn answer(&mut self, op: OpId, answer: &Result<crate::upload::RemoteUploadReply, String>) {
-        if matches!(self.host.get(&op), Some(Host::Post(_))) {
+        if self.posts.contains_key(&op) {
             self.answers.insert(op, answer.clone());
         }
     }
@@ -332,20 +333,29 @@ impl Operations {
     }
 
     pub(super) fn post(&mut self, op: OpId) -> RemoteResult<Option<&Posted>> {
-        match self.host.get(&op) {
-            Some(Host::Post(post)) => Ok(Some(post)),
-            Some(_) => Err(wrong_kind()),
-            None => {
-                self.stale = self.stale.saturating_add(1);
-                Ok(None)
-            }
+        if self.host.contains_key(&op) {
+            return Err(wrong_kind());
         }
+        let post = self.posts.get(&op);
+        if post.is_none() {
+            self.stale = self.stale.saturating_add(1);
+        }
+        Ok(post)
     }
 
     pub(super) fn posted(&mut self, op: OpId) {
-        self.host.remove(&op);
+        if let Some(posted) = self.posts.remove(&op) {
+            self.claims().remove(&posted.claim);
+        }
         self.answers.remove(&op);
-        self.sync_posts();
+    }
+
+    /// docs/spec/sync/remote.yaml, Tabled
+    pub(crate) fn upload(&mut self, posted: Posted) -> RemoteResult<OpId> {
+        let op = self.mint()?;
+        self.claims().insert(&posted.claim);
+        self.posts.insert(op, posted);
+        Ok(op)
     }
 
     /// docs/spec/sync/remote.yaml, Tabled
@@ -357,11 +367,7 @@ impl Operations {
     /// docs/spec/sync/remote.yaml, Tabled
     pub(crate) fn issue(&mut self, host: Host) -> RemoteResult<OpId> {
         let op = self.mint()?;
-        let post = matches!(host, Host::Post(_));
         self.host.insert(op, host);
-        if post {
-            self.sync_posts();
-        }
         Ok(op)
     }
 
@@ -369,6 +375,7 @@ impl Operations {
         match self.host.get(&op) {
             Some(Host::Socket) => Ok(true),
             Some(_) => Err(wrong_kind()),
+            None if self.posts.contains_key(&op) => Err(wrong_kind()),
             None => {
                 self.stale = self.stale.saturating_add(1);
                 Ok(false)
@@ -383,6 +390,9 @@ impl Operations {
         completion: Completion,
     ) -> RemoteResult<Option<Host>> {
         let Some(host) = self.host.get(&op) else {
+            if self.posts.contains_key(&op) {
+                return Err(wrong_kind());
+            }
             self.stale = self.stale.saturating_add(1);
             return Ok(None);
         };
@@ -608,6 +618,7 @@ impl Operations {
     #[cfg(feature = "counters")]
     pub(crate) fn len(&self) -> usize {
         self.host.len()
+            + self.posts.len()
             + self.queries.len()
             + self.opens.len()
             + self.parked.len()

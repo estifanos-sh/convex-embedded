@@ -1,4 +1,6 @@
-use super::{Lease, PendingUpload, StorageError, Txn, UploadClaim, UploadPlace, UploadReceipt};
+use super::{
+    Lease, PendingUpload, StorageError, Txn, UploadClaim, UploadClaims, UploadPlace, UploadReceipt,
+};
 
 impl Txn<'_> {
     pub(super) fn upload_write(&self, upload: &PendingUpload) -> Result<(), StorageError> {
@@ -11,13 +13,12 @@ impl Txn<'_> {
         &self,
         now_ms: i64,
         after: Option<&UploadPlace>,
-        posting: &[UploadClaim],
+        posting: &UploadClaims,
     ) -> Result<Option<PendingUpload>, StorageError> {
         let identity = self.identity_key.read();
         let owner = self.store().owner();
-        let claimable = |upload: &PendingUpload| {
-            !upload.lease.held(owner) && !posting.iter().any(|claim| claim.holds(&identity, upload))
-        };
+        let claimable =
+            |upload: &PendingUpload| !upload.lease.held(owner) && !posting.holds(&identity, upload);
         let candidate = self.driver.keys(&mut |keys| match keys
             .upload_first(&identity, after, &claimable)?
         {

@@ -1500,11 +1500,7 @@ impl RemoteDriver {
                         }
                     },
                     Some(
-                        Host::Socket
-                        | Host::Post(_)
-                        | Host::Fetch { .. }
-                        | Host::Lent(_)
-                        | Host::Admission { .. },
+                        Host::Socket | Host::Fetch { .. } | Host::Lent(_) | Host::Admission { .. },
                     )
                     | None => {}
                 }

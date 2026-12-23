@@ -70,11 +70,54 @@ impl UploadClaim {
     pub fn local_storage_id(&self) -> &str {
         &self.local_storage_id
     }
+}
+
+/// docs/spec/sync/remote.yaml, Tabled
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct UploadClaims {
+    by_upload: std::collections::BTreeMap<String, Vec<(String, [u8; 16])>>,
+}
+
+impl UploadClaims {
+    pub fn insert(&mut self, claim: &UploadClaim) {
+        self.by_upload
+            .entry(claim.local_storage_id.clone())
+            .or_default()
+            .push((claim.identity.clone(), claim.owner));
+    }
+
+    pub fn remove(&mut self, claim: &UploadClaim) {
+        let Some(held) = self.by_upload.get_mut(&claim.local_storage_id) else {
+            return;
+        };
+        if let Some(at) = held
+            .iter()
+            .position(|(identity, owner)| *identity == claim.identity && *owner == claim.owner)
+        {
+            held.swap_remove(at);
+        }
+        if held.is_empty() {
+            self.by_upload.remove(&claim.local_storage_id);
+        }
+    }
+
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.by_upload.values().map(Vec::len).sum()
+    }
+
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.by_upload.is_empty()
+    }
 
     pub(crate) fn holds(&self, identity: &str, upload: &PendingUpload) -> bool {
-        self.identity == identity
-            && self.local_storage_id == upload.local_storage_id
-            && upload.lease.held(self.owner)
+        self.by_upload
+            .get(upload.local_storage_id.as_str())
+            .is_some_and(|held| {
+                held.iter()
+                    .any(|(by, owner)| by == identity && upload.lease.held(*owner))
+            })
     }
 }
 
@@ -101,7 +144,7 @@ pub enum UploadLeaseWrite {
     Claimed {
         now_ms: i64,
         after: Option<UploadPlace>,
-        posting: std::sync::Arc<[UploadClaim]>,
+        posting: std::sync::Arc<UploadClaims>,
     },
     Unclaimed {
         local_storage_id: String,

@@ -10,7 +10,7 @@ use storage::{
 
 use super::{
     Effect,
-    ops::{Host, OpId, Retry, Waiter},
+    ops::{OpId, Retry, Waiter},
     session::{Session, function_result_error},
 };
 use crate::{
@@ -476,11 +476,11 @@ impl Uploads {
         let replica = session
             .store
             .step(Partition, |store| Ok(store.replica().id()?))?;
-        let op = session.ops.issue(Host::Post(Posted {
+        let op = session.ops.upload(Posted {
             claim,
             replica,
             content,
-        }))?;
+        })?;
         session.effects.push(Effect::Upload {
             op,
             request: RemoteUploadRequest {

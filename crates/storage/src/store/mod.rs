@@ -22,7 +22,7 @@ use crate::types::{
     RemoteSettlementWrite, RemoteSettlementWriteResult, RemoteWork, ResultEntry, ResultSince,
     RevKey, RevState, RowChangeOp, RowHead, RowKey, ScheduledFunctionKind, ScheduledJob,
     ScheduledState, StoreContract, StoreSchema, TableDef, TablePlacement, UploadClaim,
-    UploadLeaseWrite, UploadPlace, UploadReceipt, WriteBatch,
+    UploadClaims, UploadLeaseWrite, UploadPlace, UploadReceipt, WriteBatch,
 };
 
 mod batch;
