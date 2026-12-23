@@ -833,11 +833,35 @@ Watched:
 
 Acked:
   rule: >-
-    A call names the landing its client last applied (fields/base.yaml, Device), and the core keeps
-    each live client's latest; the least of them is the floor below which the store's held fields
-    keep no superseded landing, moved whenever a client acknowledges or leaves. A token below the
-    floor names a base no field can rebuild, as a client whose port closed does.
-  from: [fields/base.Device, fields/base.Restart]
+    The floor below which the store's held fields keep no superseded landing is the least of the
+    records of its attached clients and the landings its unsettled calls name, or the head where
+    neither stands. A client's record is the latest landing it told the core it applied or a call of
+    its the core took named: a client that attaches names the landing it stands at, the last it
+    applied, and its record opens there, or at the floor where that passed it while it was away; one
+    that applied none has its record open at the first landing it is handed; and the record ends as
+    the client departs (runtime/tabs.yaml, Leave). A call names the landing its client stands at
+    (fields/base.yaml, Device; queries/watches.yaml, Taken) and holds it from the turn that takes it
+    until it settles, whatever joins, gates, orders or parks it, past its client's next landing and
+    its end, and across a reopen (storage/outbox.md, Parked), a forwarded one until the deployment
+    answers it. So a call that runs, whenever it does, finds every landing past the one it names,
+    and once every client stands at the head and no call waits the store keeps none
+    (`lean/Embedded/Acked.lean`, `named_kept`, `standing_kept`, `idle_empties`).
+  from:
+    [
+      fields/base.Device,
+      fields/base.Restart,
+      queries/watches.Taken,
+      principles.NoLoss,
+      principles.Cost,
+    ]
+
+Passed:
+  rule: >-
+    A call that names a landing below the floor (Acked), as a client that was away while the floor
+    passed it does, is refused `EMBEDDED_REJECTED` as one naming a state from before a reopen is
+    (fields/base.yaml, Restart), its edit kept where no caller is left to hear it, and never runs
+    at the head, whose landings its edit would take out.
+  from: [Acked, fields/base.Restart, principles.NoLoss, principles.Typed]
 
 Fenced:
   rule: >-

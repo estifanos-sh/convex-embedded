@@ -109,11 +109,10 @@ Gap:
 
 Floored:
   rule: >-
-    A held field keeps each landing above its floor, the least transition a live client
-    acknowledged or its document shows, the head with none, for a client that is behind it, and
-    drops each landing at or below it. A client that applied a transition acknowledges it, and a
-    client whose port closed names no version any more.
-  from: [fields/base.Device, fields/base.Restart]
+    A held field keeps each landing past the floor (runtime/kernel.yaml, Acked) or past the landing
+    its document shows, whichever is lower, the head with none, and drops each landing at or below
+    it.
+  from: [runtime/kernel.Acked, fields/base.Device]
 
 Moved:
   rule: >-

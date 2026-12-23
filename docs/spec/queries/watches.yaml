@@ -347,11 +347,11 @@ OwnWrites:
 Taken:
   rule: >-
     A client is handed no answer of a turn before the core took a mutation it had already made, as
-    Convex's optimistic update reads back from the call on: a page that posted a mutation holds
-    the answers and landings its worker posts after it, never an effect the core waits on (a
-    socket's sends and a frame's credit, a token, a transfer, a fetch, a slot), since the take can
-    wait on one: a settle stands behind a delivery the socket's next frame carries. It holds them
-    until the worker tells it a turn took
+    Convex's optimistic update reads back from the call on: a page that made a mutation holds,
+    from the task that read the landing it names, the answers and landings its worker posts, never
+    an effect the core waits on (a socket's sends and a frame's credit, a token, a transfer, a
+    fetch, a slot), since the take can wait on one: a settle stands behind a delivery the socket's
+    next frame carries. It holds them until the worker tells it a turn took
     the call, which it posts after that turn's answers, or the call settles, and then lands them
     all, each watch hearing only its last, so neither an answer nor the landing its next call
     names leaves out its own write. A worker that posted a turn's answers before it read the
