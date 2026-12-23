@@ -5,8 +5,8 @@ use super::super::{
 use crate::types::HeldRow;
 use std::borrow::Cow;
 
-use super::Deletion;
 use super::adopt::Delivered;
+use super::{Deletion, Located};
 
 impl Txn<'_> {
     pub(in super::super) fn remote_doc_base_write(
@@ -74,8 +74,20 @@ impl Txn<'_> {
 
     /// docs/spec/sync/pages.yaml, Release, Dropped
     pub(super) fn remote_listed(&self, member: &RemoteMember) -> Result<(), StorageError> {
-        if let Some(mut head) =
-            self.remote_projection_read(&member.table, &member.server_document_id)?
+        self.remote_listed_in(member, &Located::default())
+    }
+
+    /// docs/spec/sync/pages.yaml, Release, Dropped; docs/spec/storage/ids.md, First
+    pub(super) fn remote_listed_in(
+        &self,
+        member: &RemoteMember,
+        located: &Located,
+    ) -> Result<(), StorageError> {
+        let head = match located.get(member) {
+            Some(local_id) => self.remote_doc_read(&member.table, local_id)?,
+            None => self.remote_projection_read(&member.table, &member.server_document_id)?,
+        };
+        if let Some(mut head) = head
             && head.born
         {
             head.born = false;
@@ -95,13 +107,12 @@ impl Txn<'_> {
     }
 
     /// docs/spec/sync/peers.yaml, Released
-    pub(in super::super) fn remote_projection_held(
+    pub(super) fn remote_head_held(
         &self,
         held: &HeldRow<'_>,
+        found: Option<RowHead>,
     ) -> Result<Option<String>, StorageError> {
-        Ident::decode(held.table)?;
-        let Some((document_id, base)) = self
-            .remote_projection_read(held.table, held.server_document_id)?
+        let Some((document_id, base)) = found
             .filter(|head| head.held)
             .map(|head| (head.local_document_id, head.server_base))
         else {
@@ -121,7 +132,16 @@ impl Txn<'_> {
         table: &str,
         server_document_id: &str,
     ) -> Result<Deletion, StorageError> {
-        Ok(match self.id_hosted(table, server_document_id)? {
+        self.deletion_of(table, self.id_hosted(table, server_document_id)?)
+    }
+
+    /// docs/spec/storage/ids.md, First
+    pub(super) fn deletion_of(
+        &self,
+        table: &str,
+        mapping: Option<IdMap>,
+    ) -> Result<Deletion, StorageError> {
+        Ok(match mapping {
             Some(IdMap {
                 mapping: IdMappingContent::Deleted { .. },
                 local_id,
@@ -161,14 +181,29 @@ impl Txn<'_> {
         now_ms: i64,
         at: Option<i64>,
     ) -> Result<ProjectionRemoteIdMap, StorageError> {
+        let held_mapping = self.id_hosted(table, server_document_id)?;
+        self.projection_map_held(
+            (table, server_document_id),
+            proposed_local_document_id,
+            (now_ms, at),
+            held_mapping.as_ref(),
+        )
+    }
+
+    /// docs/spec/storage/ids.md, First
+    pub(super) fn projection_map_held(
+        &self,
+        (table, server_document_id): (&str, &str),
+        proposed_local_document_id: Option<&str>,
+        (now_ms, at): (i64, Option<i64>),
+        held_mapping: Option<&IdMap>,
+    ) -> Result<ProjectionRemoteIdMap, StorageError> {
         Ident::decode(table)?;
         if let (Some(at), Some(hosted)) = (at, value::Hosted::decode(server_document_id)) {
             self.hosted_number_note(table, hosted.table, at)?;
         }
-        let held_mapping = self.id_hosted(table, server_document_id)?;
-        let mapped_local_id = held_mapping.as_ref().map(|held| held.local_id.clone());
+        let mapped_local_id = held_mapping.map(|held| held.local_id.clone());
         let mapped_is_deleted = held_mapping
-            .as_ref()
             .is_some_and(|held| matches!(held.mapping, IdMappingContent::Deleted { .. }));
         // docs/spec/storage/ids.md, First
         let proposed_local_id = proposed_local_document_id
@@ -206,9 +241,10 @@ impl Txn<'_> {
             _ if placed => IdMappingContent::Placed { convex_id },
             _ => IdMappingContent::Mapped { convex_id },
         };
+        let hosted = mapping.hosted().is_some();
         let held = stale_document_ids.is_empty()
             && mapped_local_id.as_deref() == Some(local_id.as_str())
-            && matches!(&held_mapping, Some(held) if held.mapping == mapping);
+            && matches!(held_mapping, Some(held) if held.mapping == mapping);
         if !held {
             self.id_write(&IdMap {
                 created_time: now_ms,
@@ -221,6 +257,7 @@ impl Txn<'_> {
         Ok(ProjectionRemoteIdMap {
             local_id,
             stale_document_ids,
+            hosted,
         })
     }
 }

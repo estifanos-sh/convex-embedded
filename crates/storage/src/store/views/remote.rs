@@ -3,7 +3,7 @@ use std::ops::Bound;
 use super::{scoped, subviews};
 use crate::store::codec::push_seq;
 use crate::store::origin::Projection;
-use crate::store::remote::ResultDisclosure;
+use crate::store::remote::{Located, ResultDisclosure};
 use crate::store::{
     AuthoritativeApplyResult, EmbeddedStore, Ident, Queued, RemoteHeldPage, RemoteMember,
     RemotePageAttempt, RemotePageAttemptResolution, RemotePageReceipt, RemotePageWrite,
@@ -78,7 +78,7 @@ impl Subscription<'_> {
                     subscription,
                     Some((&Membership::Whole(Vec::new()), &[])),
                     (false, None),
-                    &ResultDisclosure::default(),
+                    (&ResultDisclosure::default(), &Located::default()),
                     &mut projection,
                 )?;
                 // docs/spec/storage/layout.md, Parts

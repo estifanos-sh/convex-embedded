@@ -60,9 +60,9 @@ impl Txn<'_> {
     }
 
     /// docs/spec/storage/ids.md, Tables
-    pub(super) fn hosted_numbers_note(
+    pub(super) fn hosted_numbers_note<'r>(
         &self,
-        records: &[std::borrow::Cow<'_, AuthoritativeRow>],
+        records: impl Iterator<Item = &'r AuthoritativeRow>,
     ) -> Result<(), StorageError> {
         let mut newest: FxHashMap<&str, (u32, i64)> = FxHashMap::default();
         for record in records {
@@ -587,13 +587,30 @@ impl Txn<'_> {
         convex_id: &str,
     ) -> Result<Option<IdMap>, StorageError> {
         let identity = self.identity_key.read();
-        Ok(self
+        let found = self
             .driver
-            .keys(&mut |keys| keys.id_mapping_hosted(&identity, table, convex_id))?
-            .filter(|mapping| {
-                mapping.local_id == convex_id
-                    || LocalDocumentId::decode(table, &mapping.local_id).is_some()
-            }))
+            .keys(&mut |keys| keys.id_mapping_hosted(&identity, table, convex_id))?;
+        Ok(Self::hosted_local(table, convex_id, found))
+    }
+
+    /// docs/spec/storage/ids.md, First
+    pub(super) fn id_hosted_headed(
+        &self,
+        table: &str,
+        convex_id: &str,
+    ) -> Result<(Option<IdMap>, Option<crate::types::RowHead>), StorageError> {
+        let identity = self.identity_key.read();
+        let (found, head) = self
+            .driver
+            .keys(&mut |keys| keys.id_mapping_headed(&identity, table, convex_id))?;
+        Ok((Self::hosted_local(table, convex_id, found), head))
+    }
+
+    fn hosted_local(table: &str, convex_id: &str, found: Option<IdMap>) -> Option<IdMap> {
+        found.filter(|mapping| {
+            mapping.local_id == convex_id
+                || LocalDocumentId::decode(table, &mapping.local_id).is_some()
+        })
     }
 }
 

@@ -3,7 +3,7 @@ use super::super::{
 };
 use crate::types::{Membership, PageRow};
 
-use super::{Membered, ResultDisclosure};
+use super::{Located, Membered, ResultDisclosure};
 
 impl Txn<'_> {
     /// docs/spec/storage/layout.md, Memberships, Parts
@@ -12,7 +12,7 @@ impl Txn<'_> {
         subscription: &str,
         members: Option<(&Membership, &[PageRow])>,
         (stands, read_at): (bool, Option<i64>),
-        disclosure: &ResultDisclosure<'_>,
+        (disclosure, located): (&ResultDisclosure<'_>, &Located),
         projection: &mut AuthoritativeApplyResult,
     ) -> Result<Membered, StorageError> {
         let ResultDisclosure {
@@ -64,7 +64,7 @@ impl Txn<'_> {
         }
         for member in &entered {
             self.store().def(&member.table)?;
-            self.remote_listed(member)?;
+            self.remote_listed_in(member, located)?;
         }
         self.membership_holdings_write(&identity, subscription, &held, &entered)?;
         if entered.is_empty() && exited.is_empty() && released.is_empty() {

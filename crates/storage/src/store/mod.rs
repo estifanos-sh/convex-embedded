@@ -93,6 +93,8 @@ fn contract_matches_current_layout(contract: &StoreContract) -> bool {
 struct ProjectionRemoteIdMap {
     local_id: String,
     stale_document_ids: FxHashSet<String>,
+    /// docs/spec/storage/ids.md, First
+    hosted: bool,
 }
 
 struct DirtyHead {

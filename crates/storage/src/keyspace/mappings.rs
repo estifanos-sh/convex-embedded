@@ -684,17 +684,41 @@ impl Keys<'_> {
         table: &str,
         convex_id: &str,
     ) -> Result<Option<IdMap>, StorageError> {
-        let found = match self.by_hosted(identity, table, convex_id)? {
-            Some((local_id, bytes)) => {
-                Self::mapped(table, &local_id, &bytes)?.map(|(mapping, _)| mapping)
-            }
-            None => None,
+        Ok(self.id_mapping_found(identity, table, convex_id, false)?.0)
+    }
+
+    /// docs/spec/storage/ids.md, First
+    pub(crate) fn id_mapping_headed(
+        &mut self,
+        identity: &str,
+        table: &str,
+        convex_id: &str,
+    ) -> Result<(Option<IdMap>, Option<RowHead>), StorageError> {
+        self.id_mapping_found(identity, table, convex_id, true)
+    }
+
+    fn id_mapping_found(
+        &mut self,
+        identity: &str,
+        table: &str,
+        convex_id: &str,
+        headed: bool,
+    ) -> Result<(Option<IdMap>, Option<RowHead>), StorageError> {
+        let (found, head) = match self.by_hosted(identity, table, convex_id)? {
+            Some((local_id, bytes)) => match Self::mapped(table, &local_id, &bytes)? {
+                Some((mapping, Some(head))) if headed && mapping.mapping.hosted().is_some() => {
+                    let decoded = head_decode(mapping.clone(), head)?;
+                    (Some(mapping), Some(decoded))
+                }
+                found => (found.map(|(mapping, _)| mapping), None),
+            },
+            None => (None, None),
         };
         if found
             .as_ref()
             .is_some_and(|found| found.mapping.hosted().is_some())
         {
-            return Ok(found);
+            return Ok((found, head));
         }
         let prefix = self
             .tabled(Table::IdMappingsDeletedByConvex, identity, table)?
@@ -710,10 +734,15 @@ impl Keys<'_> {
             None => None,
         };
         let own = found.filter(|found| found.convex_id() == Some(convex_id));
-        Ok(match (own, indexed) {
-            (Some(own), Some(indexed)) if indexed.created_time > own.created_time => Some(indexed),
-            (Some(own), _) => Some(own),
-            (None, indexed) => indexed,
-        })
+        Ok((
+            match (own, indexed) {
+                (Some(own), Some(indexed)) if indexed.created_time > own.created_time => {
+                    Some(indexed)
+                }
+                (Some(own), _) => Some(own),
+                (None, indexed) => indexed,
+            },
+            head,
+        ))
     }
 }

@@ -1,13 +1,14 @@
 use super::super::{
     AuthoritativeApplyResult, AuthoritativeRow, CommitOptions, CommitResult, CommitSource,
-    DeleteIn, DocWrite, FxHashSet, IdMap, IdMappingContent, StorageError, Txn, WriteBatch,
+    DeleteIn, DocWrite, FxHashSet, IdMap, IdMappingContent, RemoteMember, StorageError, Txn,
+    WriteBatch,
 };
 use crate::push::Image;
 use crate::types::{RecordOrder, RowKey};
 use std::borrow::Cow;
 use value::Value;
 
-use super::adopt_batch;
+use super::{Located, adopt_batch};
 
 #[derive(Clone, Copy)]
 pub(in super::super) enum Delivered<'a> {
@@ -212,31 +213,54 @@ impl Txn<'_> {
     }
 
     /// docs/spec/sync/pages.yaml, Adopt
-    #[expect(
-        clippy::too_many_lines,
-        reason = "one transaction's steps, in the order the answer's rows take them"
-    )]
     pub(in super::super) fn remote_doc_page_write(
         &self,
         records: Vec<Cow<'_, AuthoritativeRow>>,
         from: Delivered<'_>,
     ) -> Result<AuthoritativeApplyResult, StorageError> {
+        let mut resolved = Vec::with_capacity(records.len());
+        for record in records {
+            let mapping = self.id_hosted(&record.table, &record.server_document_id)?;
+            resolved.push((record, mapping));
+        }
+        self.remote_doc_located(resolved, from, &mut Located::default())
+    }
+
+    /// docs/spec/sync/pages.yaml, Adopt; docs/spec/storage/ids.md, First
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one transaction's steps, in the order the answer's rows take them"
+    )]
+    pub(super) fn remote_doc_located(
+        &self,
+        records: Vec<(Cow<'_, AuthoritativeRow>, Option<IdMap>)>,
+        from: Delivered<'_>,
+        located: &mut Located,
+    ) -> Result<AuthoritativeApplyResult, StorageError> {
         let mut committed = Vec::new();
         let mut reroots = Vec::new();
         let mut disclosed = FxHashSet::default();
         let mut delivered = FxHashSet::default();
-        self.hosted_numbers_note(&records)?;
-        for mut record in records {
+        self.hosted_numbers_note(records.iter().map(|(record, _)| &**record))?;
+        for (mut record, held) in records {
             if record.table == super::super::revision::REVISIONS {
                 self.rev_pulled(&mut record)?;
             }
-            let mapping = self.projection_map_remote_id(
-                &record.table,
-                &record.server_document_id,
+            let mapping = self.projection_map_held(
+                (&record.table, &record.server_document_id),
                 record.local_document_id.as_deref(),
-                record.received_time,
-                None,
+                (record.received_time, None),
+                held.as_ref(),
             )?;
+            if mapping.hosted && record.row.is_some() {
+                located.insert(
+                    RemoteMember {
+                        table: record.table.clone(),
+                        server_document_id: record.server_document_id.clone(),
+                    },
+                    mapping.local_id.clone(),
+                );
+            }
             let local_id = mapping.local_id;
             let stale_document_ids = mapping.stale_document_ids;
             self.localize(&mut record)?;

@@ -219,6 +219,9 @@ pub(super) fn adopt_batch(
     })
 }
 
+/// docs/spec/storage/ids.md, First
+pub(super) type Located = rustc_hash::FxHashMap<RemoteMember, String>;
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Deletion {
     None,
