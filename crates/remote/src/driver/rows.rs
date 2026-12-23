@@ -953,6 +953,17 @@ impl Seats {
         }
     }
 
+    /// docs/spec/sync/driver.yaml, Follow; docs/spec/principles.yaml, Cost
+    fn row(&self, page_id: &str, table: &str, id: &str) -> Seat {
+        let seated = self.pages.get(page_id).map_or(&[][..], Vec::as_slice);
+        seated
+            .binary_search_by(|seat| (seat.0.as_str(), seat.1.as_str()).cmp(&(table, id)))
+            .map_or_else(
+                |_| Arc::new((table.to_owned(), id.to_owned())),
+                |at| Arc::clone(&seated[at]),
+            )
+    }
+
     /// docs/spec/sync/driver.yaml, Follow
     #[must_use]
     pub(crate) fn holds(&self, row: &Seat) -> bool {
@@ -1288,11 +1299,12 @@ impl RowsLane {
     /// docs/spec/sync/driver.yaml, Follow; docs/spec/sync/pages.yaml, Closed
     fn reseat(&mut self, names: &dyn Namer, page_id: &Arc<str>) {
         let rows = match self.pages.get(page_id) {
-            Some(page) if self.subscribed.contains(&page.scope) => page
-                .prints
-                .members(names)
-                .map(|(table, id)| Arc::new((table.to_string(), id.to_string())))
-                .collect(),
+            Some(page) if self.subscribed.contains(&page.scope) => {
+                let members = page.prints.members(names);
+                let mut rows = Vec::with_capacity(members.size_hint().1.unwrap_or(0));
+                rows.extend(members.map(|(table, id)| self.seats.row(page_id, table, id)));
+                rows
+            }
             _ => Vec::new(),
         };
         self.seats.seat(page_id, rows);
