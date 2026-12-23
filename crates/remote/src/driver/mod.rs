@@ -2145,7 +2145,7 @@ impl RemoteDriver {
                 Stands::Held => {}
                 Stands::Moved => return Err(RemoteError::Epoch),
                 Stands::Foreign => {
-                    self.session.ops.journals.clear();
+                    self.session.ops.foreign();
                     return Err(RemoteError::Epoch);
                 }
             }

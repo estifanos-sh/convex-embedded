@@ -130,6 +130,13 @@ impl Retry {
     }
 }
 
+/// docs/spec/queries/pagination.yaml, Journal; docs/spec/sync/pages.yaml, Unreturned
+#[derive(Default)]
+struct Named {
+    journal: Option<Box<str>>,
+    unreturned: Option<value::Digest>,
+}
+
 /// docs/spec/sync/remote.yaml, Tabled
 #[derive(Default)]
 pub struct Operations {
@@ -154,11 +161,51 @@ pub struct Operations {
     pub(crate) stale: usize,
     /// docs/spec/sync/remote.yaml, Retried
     pub(crate) reconnect: Reconnect,
-    /// docs/spec/queries/pagination.yaml, Journal
-    pub(crate) journals: BTreeMap<Key, Box<str>>,
+    /// docs/spec/queries/pagination.yaml, Journal; docs/spec/sync/pages.yaml, Unreturned
+    named: BTreeMap<Key, Named>,
 }
 
 impl Operations {
+    /// docs/spec/queries/pagination.yaml, Journal
+    pub(crate) fn journal(&self, key: &Key) -> Option<&str> {
+        self.named.get(key)?.journal.as_deref()
+    }
+
+    /// docs/spec/queries/pagination.yaml, Journal
+    pub(crate) fn journaled(&mut self, key: &Key, journal: Option<&str>) {
+        if let Some(named) = self.named.get_mut(key) {
+            named.journal = journal.map(Box::from);
+        } else if let Some(journal) = journal {
+            self.named.entry(key.clone()).or_default().journal = Some(Box::from(journal));
+        }
+    }
+
+    /// docs/spec/sync/pages.yaml, Unreturned
+    pub(crate) fn unreturned(&self, key: &Key) -> Option<value::Digest> {
+        self.named.get(key)?.unreturned
+    }
+
+    /// docs/spec/sync/pages.yaml, Unreturned
+    pub(crate) fn withheld(&mut self, key: &Key, digest: value::Digest) -> bool {
+        let named = self.named.entry(key.clone()).or_default();
+        named.unreturned.replace(digest) != Some(digest)
+    }
+
+    /// docs/spec/queries/pagination.yaml, Journal; docs/spec/sync/pages.yaml, Unreturned
+    pub(crate) fn unnamed(&mut self, key: &Key) {
+        self.named.remove(key);
+    }
+
+    /// docs/spec/queries/pagination.yaml, Journal; docs/spec/sync/pages.yaml, Unreturned
+    pub(crate) fn scoped(&mut self, holds: &dyn Fn(&Key) -> bool) {
+        self.named.retain(|key, _| holds(key));
+    }
+
+    /// docs/spec/sync/reset.md, Foreign
+    pub(crate) fn foreign(&mut self) {
+        self.named.clear();
+    }
+
     /// docs/spec/sync/remote.yaml, Retried
     pub fn network(&mut self, online: bool) {
         self.reconnect.network(online);

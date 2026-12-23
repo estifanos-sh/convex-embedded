@@ -316,7 +316,9 @@ Unreturned:
     and its result's part answers one bit of them. The page's read names the digest, under the
     domain `remote/unreturned`, of the sorted set of the `table|id` texts of the hosted rows the
     device's latest run that read such a row read and did not return (`withheld`), absent until one
-    did, and, once the device holds that digest, a fresh slot it draws for each subscription of the
+    did and kept, like the query's journal (queries/pagination.yaml, Journal), past the session
+    that held it while the query stays watched, and, once the device holds that digest, a fresh
+    slot it draws for each subscription of the
     read (`slot`): a read that withheld nothing carries no slot, so equal reads share one run
     (Caller), and the first digest the device holds for a read subscribes each of the read's
     watches again, once, with its slot. Each change of it rides the device's next push, which
