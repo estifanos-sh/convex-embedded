@@ -1818,27 +1818,21 @@ enum Left {
     SignedOut,
     /// Ended `signedOut` before a token named anyone, its revision refused `EMBEDDED_REJECTED`:
     /// laid naming no account, it runs as no account (docs/spec/runtime/kernel.yaml, Gated), with
-    /// the durable id it was laid under. While its source stands, the provider it waits on and
-    /// whether that is its tab's: a token that provider's host delivers binds it, and it left as
-    /// any call whose app went.
-    Unread(Option<(u32, bool)>, Option<String>),
-}
-
-impl Left {
-    /// How a call bound `bind`, of its tab's source where `tabbed`, laid under `mutation`, left.
-    fn of(bind: Bind, tabbed: bool, mutation: Option<&String>) -> Self {
-        match bind {
-            Bind::Unread(provider) => Self::Unread(Some((provider, tabbed)), mutation.cloned()),
-            _ => Self::Went,
-        }
-    }
+    /// the durable id it was laid under.
+    Unread(Option<String>),
 }
 
 /// The calls that left before they settled, by device, path and how, with how many.
 type Lefts = BTreeMap<(usize, String, Left), usize>;
 
-/// Which left calls a revision may take, and whether its code allows it.
-type Takes<'a> = (&'a dyn Fn(&Left) -> bool, bool);
+/// A call that left laid naming no account while its source still stands: a token its provider's
+/// host delivers binds it (docs/spec/runtime/kernel.yaml, Gated).
+struct Bindable {
+    name: String,
+    mutation: Option<String>,
+    /// Its place among the orphaned page creations, where it is one.
+    orphan: Option<usize>,
+}
 
 /// Whether a call revision of device `at` that no forward names, laid under `mutation` and refusing
 /// `(path, code)`, is a call of `left`, counting it: first an unread call laid under that id, then
@@ -1852,24 +1846,20 @@ fn left(
 ) -> Option<Left> {
     let path = path.as_ref()?;
     let rejected = code.as_deref() == Some("EMBEDDED_REJECTED");
-    let laid = |how: &Left| matches!(how, Left::Unread(_, Some(id)) if id == mutation);
-    let unknown = |how: &Left| matches!(how, Left::Unread(_, None));
-    let credits: [Takes<'_>; 4] = [
-        (&laid, rejected),
-        (&|how| *how == Left::SignedOut, rejected),
-        (&|how| *how == Left::Went, true),
-        (&unknown, rejected),
-    ];
-    credits
-        .into_iter()
-        .filter(|(_, allowed)| *allowed)
-        .find_map(|(takes, _)| {
-            let ((_, _, how), count) = left.iter_mut().find(|((of, called, how), count)| {
-                *of == at && called == path && takes(how) && **count > 0
-            })?;
-            *count -= 1;
-            Some(how.clone())
-        })
+    [
+        (Left::Unread(Some(mutation.to_owned())), rejected),
+        (Left::SignedOut, rejected),
+        (Left::Went, true),
+        (Left::Unread(None), rejected),
+    ]
+    .into_iter()
+    .find_map(|(how, allowed)| {
+        let count = left
+            .get_mut(&(at, path.clone(), how.clone()))
+            .filter(|_| allowed)?;
+        *count = count.checked_sub(1)?;
+        Some(how)
+    })
 }
 
 const UNHELD: &[Refused] = &[Refused::Code("EMBEDDED_UNHELD")];
@@ -2212,7 +2202,10 @@ pub(super) struct Rooms {
     /// (docs/spec/runtime/kernel.yaml, Loaded; docs/spec/sync/auth/partitions.yaml, Unpushed).
     /// Last, how it left: laid naming no account, its token unread, until a token its host
     /// delivers names someone.
-    orphaned: Vec<(usize, bool, Option<String>, Left)>,
+    orphaned: Vec<(usize, bool, Option<String>, bool)>,
+    /// The calls left laid naming no account whose source still stands, by device, provider and
+    /// whether that source is its tab's.
+    bindable: BTreeMap<(usize, u32, bool), Vec<Bindable>>,
     /// Where each device's sync thread turned slow ([`Act::Slow`]): the pages made until then.
     slowed: [Option<usize>; DEVICES],
     /// The pages made while a disk that then lost frames held them unsynced: each lost with them
@@ -2391,6 +2384,7 @@ impl Rooms {
             inside: Default::default(),
             joining: Vec::new(),
             orphaned: Vec::new(),
+            bindable: BTreeMap::new(),
             slowed: [None; DEVICES],
             unkept: Vec::new(),
             foreigners: Vec::new(),
@@ -2979,11 +2973,12 @@ impl Rooms {
             && laid
             && unsynced
         {
-            let how = Left::of(bind, tabbed, mutation.as_ref());
-            *self.left.entry((at, name.into(), how.clone())).or_default() += 1;
-            if *space == self.space {
-                self.orphaned.push((at, true, mutation, how));
-            }
+            let orphan = (*space == self.space).then(|| {
+                self.orphaned
+                    .push((at, true, mutation.clone(), matches!(bind, Bind::Unread(_))));
+                self.orphaned.len() - 1
+            });
+            self.leave(at, name, (bind, tabbed), mutation, orphan);
         } else if let Then::Reacted { comment: ref id } = then
             && let Some((_, made)) = self.reacted.get_mut(id)
         {
@@ -3209,12 +3204,18 @@ impl Rooms {
     fn resourced(&mut self, at: usize, (tab, own): (bool, bool)) -> BTreeSet<u32> {
         self.delivered();
         let unbound = self.unbindable(at, (tab, own));
-        self.relabel(at, |how| match how {
-            Left::Unread(Some((_, tabbed)), id) if if *tabbed { tab } else { own } => {
-                Some(Left::Unread(None, id.clone()))
+        let gone: Vec<_> = self
+            .bindable
+            .range((at, 0, false)..=(at, u32::MAX, true))
+            .map(|(key, _)| *key)
+            .filter(|(_, _, tabbed)| if *tabbed { tab } else { own })
+            .collect();
+        for key in gone {
+            for Bindable { name, .. } in self.bindable.remove(&key).unwrap_or_default() {
+                let bound = self.bound.entry((at, name)).or_default();
+                bound.unread = bound.unread.saturating_sub(1);
             }
-            _ => None,
-        });
+        }
         for pending in self
             .pending
             .iter_mut()
@@ -3243,7 +3244,7 @@ impl Rooms {
                 .entry((
                     at,
                     pending.name.clone(),
-                    Left::Unread(None, pending.mutation.clone()),
+                    Left::Unread(pending.mutation.clone()),
                 ))
                 .or_default() += 1;
             if let Then::Visited { page } = &pending.then
@@ -3287,31 +3288,65 @@ impl Rooms {
                         .entry(Some(format!("session-{named}")))
                         .or_default() += 1;
                 }
-                self.relabel(at, |how| match how {
-                    Left::Unread(Some((of, _)), _) if *of == provider => Some(Left::Went),
-                    _ => None,
-                });
+                let bound: Vec<Bindable> = [false, true]
+                    .into_iter()
+                    .filter_map(|tabbed| self.bindable.remove(&(at, provider, tabbed)))
+                    .flatten()
+                    .collect();
+                for Bindable {
+                    name,
+                    mutation,
+                    orphan,
+                } in bound
+                {
+                    let unread = (at, name.clone(), Left::Unread(mutation));
+                    if let Some(count) = self.left.get_mut(&unread) {
+                        *count = count.saturating_sub(1);
+                        if *count == 0 {
+                            self.left.remove(&unread);
+                        }
+                    }
+                    *self.left.entry((at, name.clone(), Left::Went)).or_default() += 1;
+                    if let Some(orphan) = orphan.and_then(|at| self.orphaned.get_mut(at)) {
+                        orphan.3 = false;
+                    }
+                    let tally = self.bound.entry((at, name)).or_default();
+                    tally.unread = tally.unread.saturating_sub(1);
+                    *tally
+                        .named
+                        .entry(Some(format!("session-{named}")))
+                        .or_default() += 1;
+                }
             }
         }
     }
 
-    /// Moves each of device `at`'s left calls and orphans `to` relabels to the label it answers.
-    fn relabel(&mut self, at: usize, to: impl Fn(&Left) -> Option<Left>) {
-        let moved: Vec<_> = self
-            .left
-            .keys()
-            .filter_map(|key| Some((key.clone(), to(&key.2).filter(|_| key.0 == at)?)))
-            .collect();
-        for (key, how) in moved {
-            if let Some(count) = self.left.remove(&key) {
-                *self.left.entry((key.0, key.1, how)).or_default() += count;
+    /// Counts device `at`'s call of `name`, bound `bind` of its tab's source where `tabbed`, laid
+    /// under `mutation`, as one that left; laid naming no account, a token its provider's host
+    /// delivers binds it until its source goes (docs/spec/runtime/kernel.yaml, Gated).
+    fn leave(
+        &mut self,
+        at: usize,
+        name: &str,
+        (bind, tabbed): (Bind, bool),
+        mutation: Option<String>,
+        orphan: Option<usize>,
+    ) {
+        let how = match bind {
+            Bind::Unread(provider) => {
+                self.bindable
+                    .entry((at, provider, tabbed))
+                    .or_default()
+                    .push(Bindable {
+                        name: name.to_owned(),
+                        mutation: mutation.clone(),
+                        orphan,
+                    });
+                Left::Unread(mutation)
             }
-        }
-        for (_, _, _, how) in self.orphaned.iter_mut().filter(|(of, ..)| *of == at) {
-            if let Some(relabeled) = to(how) {
-                *how = relabeled;
-            }
-        }
+            _ => Left::Went,
+        };
+        *self.left.entry((at, name.to_owned(), how)).or_default() += 1;
     }
 
     fn untaken(&mut self, act: &Act, why: &str) {
@@ -6543,7 +6578,6 @@ impl Rooms {
                     then,
                     mutation,
                     bind,
-                    tabbed,
                     ..
                 } in &self.pending
                 {
@@ -6558,7 +6592,7 @@ impl Rooms {
                             at,
                             own,
                             mutation.clone(),
-                            Left::of(*bind, *tabbed, mutation.as_ref()),
+                            matches!(bind, Bind::Unread(_)),
                         ));
                     }
                     let (Then::Trash { page } | Then::Restore { page } | Then::Purge { page }) =
@@ -6642,16 +6676,21 @@ impl Rooms {
                         _ => behind = true,
                     }
                 }
-                for Unsettled {
-                    name,
-                    bind,
-                    tabbed,
-                    mutation,
-                    ..
-                } in self.pending.iter().filter(|pending| pending.at == at)
-                {
-                    let how = Left::of(*bind, *tabbed, mutation.as_ref());
-                    *self.left.entry((at, name.clone(), how)).or_default() += 1;
+                let leaving: Vec<_> = self
+                    .pending
+                    .iter()
+                    .filter(|pending| pending.at == at)
+                    .map(|pending| {
+                        (
+                            pending.name.clone(),
+                            pending.bind,
+                            pending.tabbed,
+                            pending.mutation.clone(),
+                        )
+                    })
+                    .collect();
+                for (name, bind, tabbed, mutation) in leaving {
+                    self.leave(at, &name, (bind, tabbed), mutation, None);
                 }
                 self.pending.retain(|pending| pending.at != at);
                 self.joining.retain(|(device, ..)| *device != at);
@@ -7248,10 +7287,10 @@ impl Rooms {
                 let args = revision.get("data").and_then(|data| data.get("args"));
                 let path = &held.0;
                 let unread = match credit {
-                    Some(Left::Unread(..)) if !signed_out => Some(format!(
+                    Some(Left::Unread(_)) if !signed_out => Some(format!(
                         "device {at} lists in an account's Not saved list call {mutation} ({path:?}) made under a token the core never read"
                     )),
-                    Some(Left::Unread(..)) if args != Some(&Value::Null) => Some(format!(
+                    Some(Left::Unread(_)) if args != Some(&Value::Null) => Some(format!(
                         "device {at} lists call {mutation} ({path:?}) made under a token the core never read with its arguments"
                     )),
                     _ => None,
@@ -8469,7 +8508,7 @@ impl Rooms {
                 .orphaned
                 .iter()
                 .filter(|(of, own, ..)| *of == at && *own && self.own(at))
-                .map(|(_, _, mutation, how)| (mutation.as_deref(), matches!(how, Left::Unread(..))))
+                .map(|(_, _, mutation, unread)| (mutation.as_deref(), *unread))
                 .collect();
             if orphans.is_empty() {
                 continue;
