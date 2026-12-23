@@ -20,6 +20,7 @@
 //! calls as his provider wait behind the pay and a second provider's token names him too, that
 //! token visits none of them, at `n` and `10n` alike (docs/spec/runtime/kernel.yaml, Gated, Loaded).
 
+use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
@@ -31,6 +32,9 @@ use super::{Driven, Peer, World, again, object, request, token};
 const RUN: &str = "parked";
 const LATER: &str = "parked-later";
 const REPAID: &str = "vaults:repay";
+/// The replicated write the guessed and refused rows make.
+const FLAG: &str = "notes:flag";
+
 pub(super) const SALARY: f64 = 918_273.0;
 
 /// How the run ends while the pay waits.
@@ -745,7 +749,7 @@ fn accounted(pack: &str, program: &str, dir: &Path, total: u32) -> Result<u64, S
 fn unread(pack: &str, program: &str, dir: &Path) -> Result<Vec<String>, String> {
     let mut world = booted(pack, program, dir)?;
     let ran = (|| -> Result<Vec<String>, String> {
-        let flag = "notes:flag";
+        let flag = FLAG;
         let call = gated(
             &mut world,
             (1, Tab::Unsigned),
@@ -821,6 +825,555 @@ fn unread(pack: &str, program: &str, dir: &Path) -> Result<Vec<String>, String> 
     ran
 }
 
+/// Bob's device, standing in his partition, sets a new source. Where `failed` is false it calls
+/// while the source's first read is in flight and the read names Carol: the call is the read's,
+/// as Convex's client runs it, so it runs once as Carol and its caller hears its result. Where
+/// `failed` is true the read fails, Bob calls after, on the guess of the store's person, and the
+/// link's own token then names Carol, which the deployment admits: the guessed call is refused
+/// `signedOut` and never pushed (Guessed call binding; docs/spec/runtime/kernel.yaml, Gated).
+fn guessed(pack: &str, program: &str, dir: &Path, failed: bool) -> Result<Vec<String>, String> {
+    let mut world = booted(pack, program, dir)?;
+    let ran = (|| -> Result<Vec<String>, String> {
+        let flag = FLAG;
+        world.socket.heard = Some(Vec::new());
+        let peer = world.peers.get_mut(1).ok_or("no bob")?;
+        let provider = peer.provider;
+        peer.token = token("carol");
+        let auth = peer.driven.next_call();
+        let call = peer.driven.next_call();
+        let made = CoreInput::Call {
+            call,
+            request: CallRequest {
+                stand: Stand::Provider { provider },
+                ..request(CallKind::Mutation, flag, &object(&[("run", text(RUN))]))
+            },
+        };
+        let set = CoreInput::Auth {
+            call: auth,
+            provider,
+            source: true,
+            fresh: true,
+        };
+        let mut made = Some(made);
+        peer.driven.drive(if failed {
+            vec![set]
+        } else {
+            vec![set].into_iter().chain(made.take()).collect()
+        })?;
+        let heard = peer
+            .driven
+            .heard
+            .as_mut()
+            .map_or_else(Vec::new, std::mem::take);
+        let mut answers = Vec::new();
+        let mut first = true;
+        for effect in heard {
+            match effect {
+                binding::CoreEffect::Auth {
+                    op, provider: of, ..
+                } if first && of == provider => {
+                    first = false;
+                    answers.push(if failed {
+                        CoreInput::Token {
+                            op,
+                            token: None,
+                            failure: Some(binding::HostFailure {
+                                kind: binding::HostFailureKind::Refused,
+                                message: "the source cannot reach its issuer".to_owned(),
+                            }),
+                        }
+                    } else {
+                        peer.answer(op, provider, None)
+                    });
+                }
+                effect => peer.driven.heard.get_or_insert_default().push(effect),
+            }
+        }
+        if first {
+            return Err("the new source asked for no token".to_owned());
+        }
+        peer.driven
+            .drive(answers.into_iter().chain(made).collect())?;
+        world.settle()?;
+        let pushed = pushed(&mut world, flag);
+        let mut faults = Vec::new();
+        let answer = world.peers.get_mut(1).ok_or("no bob")?.driven.settled(call);
+        let heard = format!("{answer:?}");
+        if failed && (pushed != 0 || !heard.contains("signedOut")) {
+            faults.push(format!(
+                "the call made on Bob's guess was pushed {pushed} times as Carol's, its caller heard {heard}"
+            ));
+        }
+        if !failed && (pushed != 1 || !heard.contains("Returned")) {
+            faults.push(format!(
+                "the call made during Carol's read was pushed {pushed} times, its caller heard {heard}"
+            ));
+        }
+        Ok(faults)
+    })();
+    world.socket.close();
+    ran
+}
+
+/// The pushes of `path` the socket heard since its record of them began, which this begins again.
+fn pushed(world: &mut World, path: &str) -> usize {
+    world
+        .socket
+        .heard
+        .replace(Vec::new())
+        .unwrap_or_default()
+        .iter()
+        .filter_map(|text| serde_json::from_str::<serde_json::Value>(text).ok())
+        .filter(|frame| {
+            frame["type"] == "Mutation"
+                && frame["udfPath"] == "embedded:push"
+                && frame["args"][0]["request"]["record"]["n"] == path
+        })
+        .count()
+}
+
+/// The runs of a record the deployment applied from Bob's device past the first `seen` it applied,
+/// which this moves past them: each the module it ran in and who it ran as.
+fn ran(world: &mut World, seen: &mut usize) -> Result<Vec<String>, String> {
+    let seat = u64::from(world.peers.get(1).ok_or("no bob")?.session);
+    let applied = world.socket.applied()?;
+    let since = std::mem::replace(seen, applied.len());
+    Ok(applied
+        .iter()
+        .skip(since)
+        .filter(|run| run["seat"].as_u64() == Some(seat))
+        .filter_map(|run| {
+            let (module, _) = run["path"].as_str()?.split_once(':')?;
+            Some(format!(
+                "{module} as {}",
+                run["subject"].as_str().unwrap_or("no one")
+            ))
+        })
+        .collect())
+}
+
+/// The token reads Bob's core asked of his own source and its host has not answered, which this
+/// takes, every other effect left for the world's next turn.
+fn asks(peer: &mut Peer) -> Result<Vec<u32>, String> {
+    let heard = peer
+        .driven
+        .heard
+        .as_mut()
+        .map_or_else(Vec::new, std::mem::take);
+    let mut ops = Vec::new();
+    for effect in heard {
+        match effect {
+            CoreEffect::Auth { op, provider, .. } if provider == peer.provider => ops.push(op),
+            effect => peer.driven.heard.get_or_insert_default().push(effect),
+        }
+    }
+    if ops.is_empty() {
+        return Err("the source was asked for no token".to_owned());
+    }
+    Ok(ops)
+}
+
+/// The host's answer to token read `op`, whose source cannot reach its issuer.
+fn unfetched(op: u32) -> CoreInput<'static> {
+    CoreInput::Token {
+        op,
+        token: None,
+        failure: Some(binding::HostFailure {
+            kind: binding::HostFailureKind::Network,
+            message: "the source cannot reach its issuer".to_owned(),
+        }),
+    }
+}
+
+/// `notes:flag` as Bob's own provider calls it, and its call.
+fn flagged(peer: &mut Peer) -> (u32, CoreInput<'static>) {
+    let call = peer.driven.next_call();
+    let provider = peer.provider;
+    let made = CoreInput::Call {
+        call,
+        request: CallRequest {
+            stand: Stand::Provider { provider },
+            ..request(CallKind::Mutation, FLAG, &object(&[("run", text(RUN))]))
+        },
+    };
+    (call, made)
+}
+
+/// Bob's source set again on his device, handing `held`, and the world settled.
+fn sourced(world: &mut World, held: String) -> Result<(), String> {
+    let peer = world.peers.get_mut(1).ok_or("no bob")?;
+    peer.token = held;
+    let call = peer.driven.next_call();
+    let provider = peer.provider;
+    peer.driven.drive(vec![CoreInput::Auth {
+        call,
+        provider,
+        source: true,
+        fresh: true,
+    }])?;
+    world.settle()
+}
+
+/// How the link gives up a source whose tokens the deployment refuses.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Refusal {
+    /// The forced read after the refusal hands the refused token again.
+    Same,
+    /// Each forced read hands another refused token, past the link's confirmation attempts.
+    Attempts,
+    /// The forced read after the refusal hands no token.
+    Nobody,
+    /// The refused token names the store's own person, Bob, who saves after the give-up.
+    Own,
+}
+
+impl Refusal {
+    /// The tokens the refused source hands its forced reads.
+    fn refetched(self) -> VecDeque<String> {
+        match self {
+            Self::Same | Self::Own => VecDeque::new(),
+            Self::Attempts => (1..=3).map(|n| super::lapsed("carol", n)).collect(),
+            Self::Nobody => VecDeque::from([String::new()]),
+        }
+    }
+}
+
+/// Bob's device, its store holding Bob, sets a source whose tokens the deployment refuses as
+/// `refusal` says, Carol's but where `Own`. A call made as the read begins is the refused
+/// person's: the link's give-up refuses it `signedOut`, never pushed. Where the person is Bob,
+/// the give-up ends the store's hold of him, so a save after it is refused `signedOut` and never
+/// runs (Guessed call binding; docs/spec/sync/auth/switch.yaml, Refused;
+/// docs/spec/runtime/kernel.yaml, Gated).
+fn refused(pack: &str, program: &str, dir: &Path, refusal: Refusal) -> Result<Vec<String>, String> {
+    let mut world = booted(pack, program, dir)?;
+    let ran = (|| -> Result<Vec<String>, String> {
+        let flag = FLAG;
+        world.socket.heard = Some(Vec::new());
+        let user = if refusal == Refusal::Own {
+            "bob"
+        } else {
+            "carol"
+        };
+        let peer = world.peers.get_mut(1).ok_or("no bob")?;
+        let held = peer.driven.core.standing();
+        let provider = peer.provider;
+        peer.token = super::lapsed(user, 0);
+        peer.refetched = refusal.refetched();
+        let auth = peer.driven.next_call();
+        let call = peer.driven.next_call();
+        let made = CoreInput::Call {
+            call,
+            request: CallRequest {
+                stand: Stand::Provider { provider },
+                ..request(CallKind::Mutation, flag, &object(&[("run", text(RUN))]))
+            },
+        };
+        let set = CoreInput::Auth {
+            call: auth,
+            provider,
+            source: true,
+            fresh: true,
+        };
+        if refusal == Refusal::Own {
+            peer.driven.drive(vec![set])?;
+            world.settle()?;
+            world
+                .peers
+                .get_mut(1)
+                .ok_or("no bob")?
+                .driven
+                .drive(vec![made])?;
+        } else {
+            peer.driven.drive(vec![set, made])?;
+        }
+        world.settle()?;
+        let pushed = pushed(&mut world, flag);
+        let peer = world.peers.get_mut(1).ok_or("no bob")?;
+        let heard = format!("{:?}", peer.driven.settled(call));
+        let standing = peer.driven.core.standing();
+        let mut faults = Vec::new();
+        if pushed != 0 || !heard.contains("signedOut") {
+            faults.push(format!(
+                "the call made as {user} was pushed {pushed} times, its caller heard {heard}"
+            ));
+        }
+        if refusal == Refusal::Own && standing == held {
+            faults.push(format!("the store still holds Bob's {held}"));
+        }
+        Ok(faults)
+    })();
+    world.socket.close();
+    ran
+}
+
+/// Bob's device relaunched offline, its source's first read failing, and the save he then makes on
+/// the guess of the store's person: its call.
+fn unreached(world: &mut World) -> Result<u32, String> {
+    world.relaunched(1, false, &mut |driven| driven.relaunch_crashed(true))?;
+    world.socket.heard = Some(Vec::new());
+    let peer = world.peers.get_mut(1).ok_or("no bob")?;
+    let failed = asks(peer)?.into_iter().map(unfetched).collect();
+    peer.driven.drive(failed)?;
+    let (call, made) = flagged(peer);
+    peer.driven.drive(vec![made])?;
+    world.settle()?;
+    Ok(call)
+}
+
+/// Bob's save made on his store's guess after an offline relaunch ([`unreached`]); back online the
+/// link's dial reads his token, which the deployment admits: the save runs once as Bob and its
+/// caller hears its result (Guessed call binding, case 3; docs/spec/runtime/kernel.yaml, Gated).
+fn reopened(pack: &str, program: &str, dir: &Path) -> Result<Vec<String>, String> {
+    let mut world = booted(pack, program, dir)?;
+    let ran = (|| -> Result<Vec<String>, String> {
+        let call = unreached(&mut world)?;
+        world.network(1, true)?;
+        let pushed = pushed(&mut world, FLAG);
+        let heard = format!(
+            "{:?}",
+            world.peers.get_mut(1).ok_or("no bob")?.driven.settled(call)
+        );
+        Ok(if pushed == 1 && heard.contains("Returned") {
+            Vec::new()
+        } else {
+            vec![format!(
+                "the save made offline was pushed {pushed} times, its caller heard {heard}"
+            )]
+        })
+    })();
+    world.socket.close();
+    ran
+}
+
+/// Bob's save made on his store's guess ([`unreached`]), his device relaunched before any read,
+/// whose next names Carol, then Bob signed in again: no read named the save's person, so the
+/// relaunch makes no binding of the guess, and the save is never pushed and is kept as a signed-out
+/// revision with its arguments (docs/spec/runtime/kernel.yaml, Gated;
+/// docs/spec/mutations/revisions.yaml, Called).
+fn relaunched(pack: &str, program: &str, dir: &Path) -> Result<Vec<String>, String> {
+    let mut world = booted(pack, program, dir)?;
+    let ran = (|| -> Result<Vec<String>, String> {
+        let mut seen = world.socket.applied()?.len();
+        let call = unreached(&mut world)?;
+        let peer = world.peers.get_mut(1).ok_or("no bob")?;
+        let durable = peer
+            .driven
+            .core
+            .durable_of(call)
+            .ok_or("the save was laid under no durable id")?
+            .to_owned();
+        peer.token = token("carol");
+        world.relaunched(1, true, &mut |driven| driven.relaunch_crashed(true))?;
+        world.settle()?;
+        sourced(&mut world, token("bob"))?;
+        let runs = ran(&mut world, &mut seen)?;
+        let kept = world
+            .peers
+            .get(1)
+            .ok_or("no bob")?
+            .driven
+            .core
+            .called_signed_out(&durable, FLAG)
+            .map_err(|error| error.to_string())?;
+        let mut faults = Vec::new();
+        if !runs.is_empty() {
+            faults.push(format!("the guessed save ran: {runs:?}"));
+        }
+        if matches!(kept, None | Some(Value::Null)) {
+            faults.push(format!("the store keeps {kept:?} of its arguments"));
+        }
+        Ok(faults)
+    })();
+    world.socket.close();
+    ran
+}
+
+/// The read a call is made behind.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Behind {
+    /// The link's, which names Carol after the core's own named Bob.
+    Named,
+    /// The link's, which names Bob signed in again after the core's own named him, no later read
+    /// answered.
+    Again,
+    /// The link's, which names no one even forced after the core's own named Bob.
+    Unnamed,
+    /// The link's, which names no one even forced while the core's own is in flight, which then
+    /// names Carol.
+    Crossed,
+    /// [`Self::Crossed`], the call made before the link's forced read answers.
+    Waited,
+    /// The link's first of two asked together, which names Carol after the core's own failed.
+    Failed,
+}
+
+/// Bob's core asks a source for his own read and the link's, and a call made behind the link's is
+/// made under it, not as whom the store still stands for: it runs once as whom the read named, or
+/// where it named no one is refused `signedOut` and never runs, Bob back or not (Guessed call binding;
+/// docs/spec/runtime/kernel.yaml, Gated).
+fn dialed(pack: &str, program: &str, dir: &Path, behind: Behind) -> Result<Vec<String>, String> {
+    let mut world = booted(pack, program, dir)?;
+    let ran = (|| -> Result<Vec<String>, String> {
+        let mut seen = world.socket.applied()?.len();
+        if behind == Behind::Failed {
+            world.relaunched(1, true, &mut |driven| driven.relaunch_crashed(true))?;
+        } else {
+            let peer = world.peers.get_mut(1).ok_or("no bob")?;
+            let call = peer.driven.next_call();
+            let provider = peer.provider;
+            peer.driven.drive(vec![CoreInput::Auth {
+                call,
+                provider,
+                source: true,
+                fresh: true,
+            }])?;
+        }
+        let peer = world.peers.get_mut(1).ok_or("no bob")?;
+        let provider = peer.provider;
+        let asked = asks(peer)?;
+        let [own, link, after @ ..] = asked.as_slice() else {
+            return Err(format!("the source was asked for {asked:?} alone"));
+        };
+        if after.is_empty() == (behind == Behind::Failed) {
+            return Err(format!("the source was asked for {asked:?}"));
+        }
+        match behind {
+            Behind::Crossed | Behind::Waited => {}
+            Behind::Failed => peer.driven.drive(vec![unfetched(*own)])?,
+            Behind::Named | Behind::Again | Behind::Unnamed => {
+                let answer = peer.answer(*own, provider, None);
+                peer.driven.drive(vec![answer])?;
+            }
+        }
+        peer.token = match behind {
+            Behind::Unnamed | Behind::Crossed | Behind::Waited => String::new(),
+            Behind::Again => again("bob"),
+            Behind::Named | Behind::Failed => token("carol"),
+        };
+        let read = peer.answer(*link, provider, None);
+        let mut turn = if matches!(behind, Behind::Unnamed | Behind::Crossed | Behind::Waited) {
+            peer.driven.drive(vec![read])?;
+            asks(peer)?
+                .into_iter()
+                .map(|op| peer.answer(op, provider, None))
+                .collect()
+        } else {
+            vec![read]
+        };
+        let (call, made) = flagged(peer);
+        if behind == Behind::Waited {
+            turn.insert(0, made);
+        } else {
+            turn.push(made);
+        }
+        if matches!(behind, Behind::Crossed | Behind::Waited) {
+            peer.token = token("carol");
+            turn.push(peer.answer(*own, provider, None));
+        }
+        peer.driven.drive(turn)?;
+        let rest = after
+            .iter()
+            .map(|op| peer.answer(*op, provider, None))
+            .collect();
+        peer.driven.drive(rest)?;
+        if behind == Behind::Again {
+            peer.unsigned = Some(provider);
+        }
+        world.settle()?;
+        let away = ran(&mut world, &mut seen)?;
+        let heard = format!(
+            "{:?}",
+            world.peers.get_mut(1).ok_or("no bob")?.driven.settled(call)
+        );
+        world.peers.get_mut(1).ok_or("no bob")?.unsigned = None;
+        sourced(&mut world, token("bob"))?;
+        let back = ran(&mut world, &mut seen)?;
+        let (expected, answer): (&[&str], _) = match behind {
+            Behind::Unnamed | Behind::Crossed | Behind::Waited => (&[], "signedOut"),
+            Behind::Again => (&["notes as session-bob.again"], "Returned"),
+            Behind::Named | Behind::Failed => (&["notes as session-carol"], "Returned"),
+        };
+        Ok(
+            if away == expected && back.is_empty() && heard.contains(answer) {
+                Vec::new()
+            } else {
+                vec![format!(
+                    "the call ran {away:?}, and {back:?} once Bob was back, its caller heard {heard}"
+                )]
+            },
+        )
+    })();
+    world.socket.close();
+    ran
+}
+
+/// Bob's pay waits on his keys and his flag behind it when the link gives Carol's source up as
+/// `refusal` says, whose reopened socket moves the store off Bob: neither is refused or run while
+/// he is out, and each runs once as him when a read names him again
+/// (docs/spec/sync/auth/switch.yaml, `PartitionedLane`, Refused;
+/// docs/spec/sync/auth/partitions.yaml, Unpushed; docs/spec/runtime/kernel.yaml, Gated).
+fn left(pack: &str, program: &str, dir: &Path, refusal: Refusal) -> Result<Vec<String>, String> {
+    let mut world = booted(pack, program, dir)?;
+    let ran = (|| -> Result<Vec<String>, String> {
+        let (vault, secret) = seated(&mut world)?;
+        let mut seen = world.socket.applied()?.len();
+        let peer = world.peers.get_mut(1).ok_or("no bob")?;
+        let held = peer.driven.core.standing();
+        let provider = peer.provider;
+        let paid = peer.driven.next_call();
+        peer.driven.drive(vec![CoreInput::Call {
+            call: paid,
+            request: CallRequest {
+                stand: Stand::Provider { provider },
+                ..request(
+                    CallKind::Mutation,
+                    REPAID,
+                    &object(&[
+                        ("secret", secret),
+                        ("vault", vault),
+                        ("run", text(RUN)),
+                        ("pay", pay()),
+                    ]),
+                )
+            },
+        }])?;
+        let (flag, made) = flagged(peer);
+        peer.driven.drive(vec![made])?;
+        for call in [paid, flag] {
+            if let Some(heard) = peer.driven.settled(call) {
+                return Err(format!(
+                    "a call of Bob's never waited, its caller heard {heard:?}"
+                ));
+            }
+        }
+        peer.refetched = refusal.refetched();
+        sourced(&mut world, super::lapsed("carol", 0))?;
+        let away = ran(&mut world, &mut seen)?;
+        let peer = world.peers.get_mut(1).ok_or("no bob")?;
+        let standing = peer.driven.core.standing();
+        let out = [paid, flag].map(|call| format!("{:?}", peer.driven.settled(call)));
+        peer.refetched.clear();
+        sourced(&mut world, token("bob"))?;
+        let mut back = ran(&mut world, &mut seen)?;
+        back.sort();
+        let mut faults = Vec::new();
+        if standing == held {
+            faults.push("the store never left Bob, so the row drove no move".to_owned());
+        }
+        if !away.is_empty() || out.iter().any(|heard| heard.contains("Failed")) {
+            faults.push(format!(
+                "while Bob was out his pay and flag ran {away:?}, their callers heard {out:?}"
+            ));
+        }
+        if back != ["notes as session-bob", "vaults as session-bob"] {
+            faults.push(format!("once Bob was back his pay and flag ran {back:?}"));
+        }
+        Ok(faults)
+    })();
+    world.socket.close();
+    ran
+}
+
 /// A gate row run in `dir`'s `name`, a directory it creates alone and removes only once it made
 /// it, so a directory already there is a fault it neither enters nor removes: whether no fault.
 fn row(
@@ -870,6 +1423,122 @@ fn resigned(pack: &str, program: &str, dir: &Path) -> bool {
     .all(|pass| pass)
 }
 
+/// [`guessed`] with its read answered and with its read failed, each a row.
+fn guesses(pack: &str, program: &str, dir: &Path) -> bool {
+    [
+        (
+            "inflight",
+            "a call made during its source's read runs as the account it names",
+            false,
+        ),
+        (
+            "admitted",
+            "a guessed call's admission naming another account refuses it",
+            true,
+        ),
+    ]
+    .map(|(name, gate, failed)| row(dir, name, gate, &|at| guessed(pack, program, at, failed)))
+    .into_iter()
+    .all(|pass| pass)
+}
+
+/// [`refused`] and [`left`] for each way the link gives a source up, [`dialed`] for each read,
+/// [`reopened`] and [`relaunched`], each a row.
+fn refusals(pack: &str, program: &str, dir: &Path) -> bool {
+    let refused = [
+        (
+            "refused",
+            "a call of a person the link gives up on the refused token again is refused",
+            Refusal::Same,
+        ),
+        (
+            "attempts",
+            "a call of a person refused past the link's attempts is refused",
+            Refusal::Attempts,
+        ),
+        (
+            "nobody",
+            "a call of a person whose forced read after a refusal names no one is refused",
+            Refusal::Nobody,
+        ),
+        (
+            "unheld",
+            "a save after the link gives up the store's own person never runs",
+            Refusal::Own,
+        ),
+    ]
+    .map(|(name, gate, refusal)| row(dir, name, gate, &|at| refused(pack, program, at, refusal)));
+    let reopened = row(
+        dir,
+        "reopened",
+        "a save made offline on a failed read runs once as the account the dial admits",
+        &|at| reopened(pack, program, at),
+    );
+    let relaunched = row(
+        dir,
+        "relaunched",
+        "a guessed save relaunched before any read never runs as the guess",
+        &|at| relaunched(pack, program, at),
+    );
+    let dialed = [
+        (
+            "dialed",
+            "a call made once the link read another account runs as that account",
+            Behind::Named,
+        ),
+        (
+            "again",
+            "a call made once the link read its account signed in again runs once as it",
+            Behind::Again,
+        ),
+        (
+            "failed",
+            "a call made once the first of the link's reads named another account runs as it",
+            Behind::Failed,
+        ),
+        (
+            "unnamed",
+            "a call made once the link's forced read named no one never runs",
+            Behind::Unnamed,
+        ),
+        (
+            "crossed",
+            "a call made once the link read no one never runs as the account a later read names",
+            Behind::Crossed,
+        ),
+        (
+            "waiting",
+            "a call waiting as the link reads no one never runs as the account a later read names",
+            Behind::Waited,
+        ),
+    ]
+    .map(|(name, gate, behind)| row(dir, name, gate, &|at| dialed(pack, program, at, behind)));
+    let left = [
+        (
+            "left-same",
+            "writes of the account a give-up moves the store off land once it is back",
+            Refusal::Same,
+        ),
+        (
+            "left-attempts",
+            "writes of the account the attempts' give-up moves the store off land once it is back",
+            Refusal::Attempts,
+        ),
+        (
+            "left-nobody",
+            "writes of the account a tokenless give-up moves the store off land once it is back",
+            Refusal::Nobody,
+        ),
+    ]
+    .map(|(name, gate, refusal)| row(dir, name, gate, &|at| left(pack, program, at, refusal)));
+    refused
+        .into_iter()
+        .chain(dialed)
+        .chain(left)
+        .chain([reopened, relaunched])
+        .all(|pass| pass)
+}
+
 pub(in super::super) fn run(args: &[String]) -> ExitCode {
     let (Some(pack), Some(program)) = (args.first(), args.get(1)) else {
         eprintln!("usage: bench-core scale parked <pack> <socket> [dir]");
@@ -908,6 +1577,8 @@ pub(in super::super) fn run(args: &[String]) -> ExitCode {
     let listed = row(&dir, "unread", "unread refusal listed signed out", &|at| {
         unread(pack, program, at)
     });
+    let guesses = guesses(pack, program, &dir);
+    let refusals = refusals(pack, program, &dir);
     let awaited = row(
         &dir,
         "awaiting",
@@ -953,6 +1624,8 @@ pub(in super::super) fn run(args: &[String]) -> ExitCode {
     if passes.into_iter().all(|pass| pass)
         && accounted
         && listed
+        && guesses
+        && refusals
         && awaited
         && reinstated
         && resigned

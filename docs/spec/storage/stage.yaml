@@ -52,10 +52,12 @@ Stamped:
     the source fails to yield the token the page reads the store's identity again: one that names
     a person the deployment accepted stamps the epoch with the store's identity, so its calls are
     kept as that person's, and otherwise every call of that epoch, waiting or new, is refused with
-    the source's error until a token comes (sync/auth/switch.yaml, Paused). A call
-    made in an epoch the page left before its stamp is staged under the epoch stamped when its wait
-    ends and runs behind that epoch's install, as the page's next worker hands the install first
-    (runtime/tabs.yaml, Suspended). A carrier runs a signed-out epoch as signed out, a token's epoch
+    the source's error until a token comes (sync/auth/switch.yaml, Paused). This is a limit past
+    Convex, whose client keeps such a call and runs it as whoever the next token names: a store
+    that never stood for a person cannot tell whose the call is, so its caller hears the refusal
+    rather than the call landing as a guess. A call made in an epoch the page left before its stamp
+    is staged under the epoch stamped when its wait ends and runs behind that epoch's install, as
+    the page's next worker hands the install first (runtime/tabs.yaml, Suspended). A carrier runs a signed-out epoch as signed out, a token's epoch
     only under its own source, one token of it read before its worker opens and every token handed
     to that worker naming the same issuer and subject, any other refused it, and the store's epoch
     only while the store's identity stands in the same partition; a key whose stamp no carrier can

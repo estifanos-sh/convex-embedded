@@ -1,0 +1,7 @@
+{
+  "side": "scale",
+  "harness": "carried",
+  "gate": "call made under another account's failing source never runs as the store's account",
+  "owner": "call binding (T-01a29993-0724-72f2-a033-e5a854aa645a)",
+  "cause": "a page whose source fails stamps its epoch with the store's identity (docs/spec/storage/stage.yaml, Stamped), which names no guess, so a carrier runs a frame made under Bob's failing source on Ada's store as Ada once Ada signs in again, whoever's source made it; a live call's guess refuses it in the core (Guessed call binding, lean/Embedded/Binding.lean, guess_safe), and a staged one needs the guess in its stamp, which lands with the stage's next format"
+}

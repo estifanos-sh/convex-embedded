@@ -923,8 +923,9 @@ const gatesRace = async (prefix: string, groups: ReadonlySet<Group>): Promise<vo
   if (groups.has("nearby")) failures.push(...(await nearbyRace()));
   if (groups.has("browser")) failures.push(...(await browserRace()));
   if (groups.has("staged")) failures.push(...(await stagedRace()));
-  if (groups.has("carried")) failures.push(...(await carriedRace()));
+  const carried = groups.has("carried") ? await carriedRace() : undefined;
   const ran = await tableRows(prefix, groups);
+  if (carried !== undefined) ran.push(carried);
   if (groups.has("enterprise")) ran.push(enterpriseRace(prefix));
   if (ran.length > 0) {
     const scale = new Scale(ran);
@@ -1085,15 +1086,13 @@ const stagedRace = async (): Promise<string[]> => {
 };
 
 /** Who runs the call an ended signed-in page left staged (bench/runner/carried.ts). */
-const carriedRace = async (): Promise<string[]> => {
-  const passed = await new CarriedCheck(
+const carriedRace = async (): Promise<Ran> =>
+  await new CarriedCheck(
     await tabsBuild(),
     workspace.bin("convex"),
     join(workspace.package, "bench/linear/convex"),
     cached(""),
   ).run();
-  return passed ? [] : ["carried failed"];
-};
 
 /**
  * The notes demo at enterprise scale on a private local backend (bench/scale.ts): each size axis

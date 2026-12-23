@@ -1,0 +1,7 @@
+{
+  "side": "scale",
+  "harness": "carried",
+  "gate": "that call lands once when its account signs in again",
+  "owner": "call binding (T-01a29993-0724-72f2-a033-e5a854aa645a)",
+  "cause": "Ada's page, its store last standing for Ada, opens again offline and calls while its token source fails; the page stamps the call with the store's identity and posts it once staged, and when the network comes back the source names Bob, so the worker runs the posted call as Bob, the identity its token names when the call runs, not the subject it was made under (docs/spec/storage/stage.yaml, Stamped; docs/spec/sync/auth/partitions.yaml, Unpushed; principle 6: a call keeps its subject across every wait). Main lands it as Bob as well. The fix is the call binding model, lean/Embedded/Binding.lean (Call binding design), which binds a call's subject once at its send and waits on Robel's answer about stage format 2 and the identity answers record"
+}

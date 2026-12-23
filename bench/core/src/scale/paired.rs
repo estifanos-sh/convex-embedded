@@ -8,7 +8,7 @@
 //! host's slots, markers and endpoint are played as Apple's and Android's hosts keep them
 //! (docs/spec/sync/keys.yaml, Slot; docs/spec/storage/durability.md, Marker).
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::path::Path;
 
 use binding::{
@@ -119,6 +119,13 @@ pub(super) fn again(user: &str) -> String {
 /// Refreshed).
 pub(super) fn expired(user: &str) -> String {
     let payload = format!(r#"{{"iss":"{ISSUER}","sub":"session-{user}","exp":0}}"#);
+    jwt(&payload)
+}
+
+/// [`token`] past its lifetime as its source's `n`th refetch spells it, which the deployment
+/// refuses and no refetch of the world renews (docs/spec/sync/auth/switch.yaml, Refused).
+pub(super) fn lapsed(user: &str, n: u32) -> String {
+    let payload = format!(r#"{{"iss":"{ISSUER}","sub":"session-{user}","exp":0,"n":{n}}}"#);
     jwt(&payload)
 }
 
@@ -286,6 +293,9 @@ struct Peer {
     /// The token provider whose sign-in the host never answers (docs/spec/runtime/kernel.yaml,
     /// Gated).
     unsigned: Option<u32>,
+    /// The tokens its own source hands its next forced reads, in order, an empty one naming no one;
+    /// once none is left a forced read renews its token (docs/spec/sync/auth/switch.yaml, Refused).
+    refetched: VecDeque<String>,
     /// What the `peers` reports fold to since the device's core opened: their head and each room's
     /// part by its scope (docs/spec/sync/peers.yaml, Observed).
     reported: Option<Reported>,
@@ -445,6 +455,7 @@ impl Peer {
             answered: Vec::new(),
             unanswered: None,
             unsigned: None,
+            refetched: VecDeque::new(),
             reported: None,
             carried: 0,
             vault: None,
@@ -1006,11 +1017,13 @@ impl World {
                         continue;
                     }
                     // A forced fetch renews a token past its lifetime, as a provider's refresh does.
-                    inputs.push(peer.answer(
-                        op,
-                        provider,
-                        force_refresh_token.then_some(renewed.as_str()),
-                    ));
+                    let refetched = (force_refresh_token && provider == peer.provider)
+                        .then(|| peer.refetched.pop_front())
+                        .flatten();
+                    let renewed = refetched
+                        .as_deref()
+                        .or_else(|| force_refresh_token.then_some(renewed.as_str()));
+                    inputs.push(peer.answer(op, provider, renewed));
                 }
                 CoreEffect::Upload { op, upload } => {
                     if let Some(held) = &mut peer.posting {
