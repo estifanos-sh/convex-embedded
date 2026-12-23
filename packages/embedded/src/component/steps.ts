@@ -64,9 +64,14 @@ export const retire = step({
   handler: async (ctx, { writer, at }) => {
     const row = await Replicas.row(ctx.db, writer);
     if (row === null) return;
-    const next = await Receipts.collect(ctx, writer, at, row.acked ?? -1);
+    const next = await Receipts.collect(ctx, writer, at, row.acked ?? -1, row.retiredForwards);
+    const retiredForwards = Receipts.progressed(at, next, row);
     if (next !== undefined) await ctx.scheduler.runAfter(0, RETIRE, { writer, at: next });
-    else await ctx.db.patch("admissions", row._id, { collection: "idle" });
+    if (next === undefined || retiredForwards !== undefined)
+      await ctx.db.patch("admissions", row._id, {
+        ...(next === undefined ? { collection: "idle" as const } : {}),
+        ...(retiredForwards === undefined ? {} : { retiredForwards }),
+      });
   },
 });
 

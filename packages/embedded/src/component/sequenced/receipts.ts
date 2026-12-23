@@ -6,7 +6,14 @@ import { DocumentSize } from "../../lib/size";
 import { type Bound, Walk } from "../walk";
 import type { Doc, MutationCtx } from "../server";
 import type { Fields } from "../chunked/store";
-import type { Bare, Committed, HeldVerdicts, Receipt } from "./answers";
+import {
+  type Bare,
+  type Committed,
+  retiredForwardValidator,
+  type HeldVerdicts,
+  type Receipt,
+  type RetiredForwards,
+} from "./answers";
 import { Paged } from "../../server/paged";
 import type {
   Amended,
@@ -46,9 +53,7 @@ export const collectionValidator = v.union(
     kind: v.literal("forwards"),
     after: v.number(),
     above: v.optional(covered),
-    past: v.optional(
-      v.object({ ready: v.number(), forwarded: v.string(), part: v.number(), at: v.number() }),
-    ),
+    past: v.optional(retiredForwardValidator()),
   }),
   v.object({
     kind: v.literal("amends"),
@@ -611,13 +616,27 @@ export class Receipts {
   }
 
   /** {@link Retired} {@link Reminted} */
-  async retire(retired: number, acked: number): Promise<{ through: number; owed: boolean }> {
+  async retire(
+    retired: number,
+    acked: number,
+    from: RetiredForwards | undefined,
+  ): Promise<{ through: number; owed: boolean; forwards: RetiredForwards }> {
     // {@link Twice}
-    const [forwarded, owed] = await this.db
-      .query("receipts")
-      .withIndex(FORWARDS, (q) => q.eq("writer", this.writer).gte("ready", -1).lte("ready", acked))
-      .take(2);
+    const found: Doc<"receipts">[] = [];
+    for (const bound of Receipts.#forwards(this.writer, from, acked))
+      if (found.length < 2)
+        found.push(
+          ...(await this.db
+            .query("receipts")
+            .withIndex(FORWARDS, bound)
+            .take(2 - found.length)),
+        );
+    const [forwarded, owed] = found;
     if (forwarded !== undefined) await this.db.delete("receipts", forwarded._id);
+    const forwards: RetiredForwards =
+      forwarded === undefined || owed === undefined
+        ? { kind: "above", ready: acked }
+        : { kind: "past", past: Receipts.#retired(forwarded) };
     // {@link Amended}
     const [amend, amended] = await this.db
       .query("amends")
@@ -626,9 +645,114 @@ export class Receipts {
     if (amend !== undefined) await this.db.delete("amends", amend._id);
     const behind = owed !== undefined || amended !== undefined;
     const first = await this.#first((q) => q.eq("writer", this.writer).gt("through", retired));
-    if (first === null || first.through > acked) return { through: retired, owed: behind };
+    if (first === null || first.through > acked)
+      return { through: retired, owed: behind, forwards };
     for (const { _id } of await this.#parted(first)) await this.db.delete("receipts", _id);
-    return { through: first.through, owed: behind };
+    return { through: first.through, owed: behind, forwards };
+  }
+
+  /** {@link Twice} */
+  static #retired(
+    this: void,
+    doc: Doc<"receipts">,
+  ): Infer<ReturnType<typeof retiredForwardValidator>> {
+    const { ready, forwarded, part, _creationTime: at } = Receipts.#forwarded(doc);
+    return { ready, forwarded, part, at };
+  }
+
+  /** {@link Twice} */
+  static #floor(
+    this: void,
+    bound: RetiredForwards | undefined,
+    above: number | undefined,
+  ): RetiredForwards | undefined {
+    if (above === undefined || (bound !== undefined && Receipts.#ready(bound) > above))
+      return bound;
+    return { kind: "above", ready: Math.max(above, bound?.kind === "above" ? bound.ready : -1) };
+  }
+
+  /** {@link Twice} */
+  static #beyond(
+    this: void,
+    past: Infer<ReturnType<typeof retiredForwardValidator>>,
+    bound: RetiredForwards | undefined,
+  ): boolean {
+    if (bound === undefined) return true;
+    if (bound.kind === "above") return past.ready > bound.ready;
+    const was = bound.past;
+    return past.ready !== was.ready
+      ? past.ready > was.ready
+      : past.forwarded !== was.forwarded
+        ? past.forwarded > was.forwarded
+        : past.part !== was.part
+          ? past.part > was.part
+          : past.at > was.at;
+  }
+
+  static #ready(this: void, bound: RetiredForwards): number {
+    return bound.kind === "past" ? bound.past.ready : bound.ready;
+  }
+
+  /** {@link Twice} */
+  static progressed(
+    this: void,
+    at: Collection,
+    next: Collection | undefined,
+    row: {
+      readonly acked?: number;
+      readonly readyThrough?: number;
+      readonly retiredForwards?: RetiredForwards;
+    },
+  ): RetiredForwards | undefined {
+    if (at.kind !== "forwards") return undefined;
+    const bound = row.retiredForwards;
+    const ready = row.readyThrough ?? -1;
+    if (next?.kind === "forwards" && next.past !== undefined) {
+      const { past } = next;
+      return past.ready < ready && Receipts.#beyond(past, bound)
+        ? { kind: "past", past }
+        : undefined;
+    }
+    const above = Math.min(row.acked ?? -1, ready - 1);
+    return bound === undefined ||
+      above > Receipts.#ready(bound) ||
+      (bound.kind === "past" && above === bound.past.ready)
+      ? { kind: "above", ready: above }
+      : undefined;
+  }
+
+  /** {@link Twice} */
+  static #forwards(
+    this: void,
+    writer: string,
+    from: RetiredForwards | undefined,
+    acked: number,
+  ): Bound<"receipts", typeof FORWARDS>[] {
+    const below = from?.kind === "past" ? from.past.ready : from?.ready;
+    const rest: Bound<"receipts", typeof FORWARDS> = (q) =>
+      (below === undefined
+        ? q.eq("writer", writer).gte("ready", -1)
+        : q.eq("writer", writer).gt("ready", below)
+      ).lte("ready", acked);
+    if (from?.kind !== "past") return [rest];
+    const { past } = from;
+    return [
+      (q) =>
+        q
+          .eq("writer", writer)
+          .eq("ready", past.ready)
+          .eq("forwarded", past.forwarded)
+          .eq("part", past.part)
+          .gt("_creationTime", past.at),
+      (q) =>
+        q
+          .eq("writer", writer)
+          .eq("ready", past.ready)
+          .eq("forwarded", past.forwarded)
+          .gt("part", past.part),
+      (q) => q.eq("writer", writer).eq("ready", past.ready).gt("forwarded", past.forwarded),
+      rest,
+    ];
   }
 
   /** {@link Retired} */
@@ -638,6 +762,7 @@ export class Receipts {
     writer: string,
     at: Collection,
     acked: number,
+    bound: RetiredForwards | undefined,
   ): Promise<Collection | undefined> {
     const walk = new Walk(ctx);
     const { after } = at;
@@ -649,41 +774,21 @@ export class Receipts {
       const { past, above } = at;
       const stopped = await walk.delete(
         "receipts",
-        walk.ranges("receipts", FORWARDS, [
-          past &&
-            ((q) =>
-              q
-                .eq("writer", writer)
-                .eq("ready", past.ready)
-                .eq("forwarded", past.forwarded)
-                .eq("part", past.part)
-                .gt("_creationTime", past.at)),
-          past &&
-            ((q) =>
-              q
-                .eq("writer", writer)
-                .eq("ready", past.ready)
-                .eq("forwarded", past.forwarded)
-                .gt("part", past.part)),
-          past &&
-            ((q) => q.eq("writer", writer).eq("ready", past.ready).gt("forwarded", past.forwarded)),
-          (q) =>
-            (past !== undefined
-              ? q.eq("writer", writer).gt("ready", past.ready)
-              : above === undefined
-                ? q.eq("writer", writer).gte("ready", -1)
-                : q.eq("writer", writer).gt("ready", above.ready)
-            ).lte("ready", acked),
-        ]),
-        (doc): Collection => {
-          const { ready: key, forwarded, part, _creationTime } = Receipts.#forwarded(doc);
-          return {
-            kind: "forwards",
-            after,
-            ...(above === undefined ? {} : { above }),
-            past: { ready: key, forwarded, part, at: _creationTime },
-          };
-        },
+        walk.ranges(
+          "receipts",
+          FORWARDS,
+          Receipts.#forwards(
+            writer,
+            past !== undefined ? { kind: "past", past } : Receipts.#floor(bound, above?.ready),
+            acked,
+          ),
+        ),
+        (doc): Collection => ({
+          kind: "forwards",
+          after,
+          ...(above === undefined ? {} : { above }),
+          past: Receipts.#retired(doc),
+        }),
       );
       if (stopped !== undefined) return stopped;
     }

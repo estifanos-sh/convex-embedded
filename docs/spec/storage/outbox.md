@@ -939,7 +939,12 @@ nothing and files no receipt, so its resend runs again. The receipt retires once
 acknowledgement reaches that `readyThrough`, or the writer is sealed (mutations/admission.yaml,
 Retired), for its device sends no push past the call before it holds the answer (runtime/kernel.yaml,
 Barred): a settle deletes one such receipt and hands any other to the collection pass a sealed
-writer's receipts go by, since calls waiting at one barrier share one `readyThrough`. The value is kept as its JSON text in parts of one document each, written in the run's
+writer's receipts go by, since calls waiting at one barrier share one `readyThrough`. The writer's
+admission row keeps the bound past which every such receipt stands: the one a settle deleted while
+another at or below `acked` remains, or else `acked`, which the settle moves `readyThrough` past. A
+pass starts from it, and each step raises it to what the step deleted wherever that lies above it and
+below the `readyThrough` a later forward records, never lowering it, so no settle walks what a settle
+or a pass deleted (principles.yaml, Cost). The value is kept as its JSON text in parts of one document each, written in the run's
 own transaction, so no document bound limits it but Convex's, which the run's own writes share:
 the 16 MiB `bytesWritten` and 16,000 `documentsWritten` of one transaction
 (runtime/limits/transactions.yaml, Declared). A run whose own writes and kept parts together

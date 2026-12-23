@@ -185,9 +185,23 @@ export const admittedValidator = () =>
     acked: v.optional(v.number()),
     /** docs/spec/mutations/admission.yaml, Retired */
     retiredThrough: v.optional(v.number()),
+    /** docs/spec/storage/outbox.md, Twice */
+    retiredForwards: v.optional(retiredForwardsValidator()),
     /** docs/spec/sync/reclaim.yaml, Sealed; docs/spec/sync/retention.yaml, Retired */
     ended: v.optional(v.union(v.literal("sealed"), v.literal("retired"))),
   });
+
+/** docs/spec/storage/outbox.md, Twice */
+export const retiredForwardValidator = () =>
+  v.object({ ready: v.number(), forwarded: v.string(), part: v.number(), at: v.number() });
+
+/** docs/spec/storage/outbox.md, Twice */
+export const retiredForwardsValidator = () =>
+  v.union(
+    v.object({ kind: v.literal("past"), past: retiredForwardValidator() }),
+    v.object({ kind: v.literal("above"), ready: v.number() }),
+  );
+export type RetiredForwards = Infer<ReturnType<typeof retiredForwardsValidator>>;
 
 /** {@link Held} */
 export const admissionRowValidator = () => admittedValidator().extend({ _id: v.id("admissions") });

@@ -38,7 +38,8 @@ import type { Kind } from "./model";
 import type { Kind as Shape } from "../../src/sequence/schema";
 import { type Metered, System } from "./system";
 import { type Ctx, Versions } from "./store";
-import { Receipts } from "../../src/component/sequenced/receipts";
+import { type Collection, Receipts } from "../../src/component/sequenced/receipts";
+import type { Doc } from "../../src/component/_generated/dataModel";
 import { Replicas } from "../../src/component/sequenced/replicas";
 import type { Receipt } from "../../src/component/sequenced/answers";
 import { Retirement } from "../../src/component/retirement";
@@ -1572,6 +1573,7 @@ export class Growth {
             writer,
             at ?? { kind: "forwards", after: -1 },
             0,
+            undefined,
           ]),
       ],
       [
@@ -1590,6 +1592,108 @@ export class Growth {
       if (red) failed += 1;
       print(
         `growth: ${red ? "RED deployment" : "deployment"} ${name} over ${RESUMED} -> ${10 * RESUMED} forwarded receipts of ${STEPPED} B: the most one step walked ${small.most} -> ${big.most} over ${small.steps} -> ${big.steps} steps, rows left ${small.left + big.left}`,
+      );
+    }
+    // docs/spec/storage/outbox.md, Twice: a settle between a pass's steps, through its forwards and
+    // then the receipt pages after them, reads past what the steps and the settles before it
+    // deleted, so what one settle walks is its own.
+    const interleaved = async (
+      rows: number,
+    ): Promise<{ most: number; dead: number; settles: number; steps: number }> => {
+      const store = new Versions();
+      store.unlimited = true;
+      await store.write(async (ctx) => {
+        await ctx.db.insert("admissions", {
+          writer,
+          root,
+          readyThrough: 1,
+          acked: 0,
+          clock: 0,
+          collection: "started",
+        });
+        for (let at = 0; at < rows; at += 1)
+          await ctx.db.insert("receipts", {
+            writer,
+            ready: 0,
+            forwarded: `call ${at}`,
+            part: 0,
+            text: "x".repeat(STEPPED),
+          });
+        for (let at = 0; at < 200; at += 1)
+          await ctx.db.insert("receipts", {
+            writer,
+            from: at,
+            through: 0,
+            entries: [
+              { ...receipt, effects: { ...receipt.effects, inserts: "i".repeat(STEPPED) } },
+            ],
+          });
+      });
+      store.unlimited = false;
+      store.tombs = new Map();
+      const admission = async (db: Ctx["db"]): Promise<Doc<"admissions">> => {
+        const row: Doc<"admissions"> | null = await Reflect.apply(Replicas.row, undefined, [
+          db,
+          writer,
+        ]);
+        if (row === null) throw new TypeError("the writer's admission row is gone");
+        return row;
+      };
+      let at: Collection | undefined = { kind: "forwards", after: -1 };
+      let most = 0;
+      let dead = 0;
+      let settles = 0;
+      for (let steps = 1; steps <= 1000; steps += 1) {
+        const ran: Collection = at;
+        at = await store.write(async (ctx) => {
+          const row = await admission(ctx.db);
+          const next: Collection | undefined = await Reflect.apply(Receipts.collect, undefined, [
+            ctx,
+            writer,
+            ran,
+            row.acked ?? -1,
+            row.retiredForwards,
+          ]);
+          const retiredForwards = Receipts.progressed(ran, next, row);
+          if (retiredForwards !== undefined)
+            await ctx.db.patch("admissions", row._id, { retiredForwards });
+          return next;
+        });
+        for (let settle = 0; settle < 3; settle += 1) {
+          const { read, dead: walked } = store.counted;
+          await store.write(async (ctx) => {
+            const row = await admission(ctx.db);
+            const { receipts }: Awaited<ReturnType<typeof Receipts.open>> = await Reflect.apply(
+              Receipts.open,
+              undefined,
+              [ctx.db, writer],
+            );
+            const { through, forwards } = await receipts.retire(
+              row.retiredThrough ?? -1,
+              0,
+              row.retiredForwards,
+            );
+            await ctx.db.patch("admissions", row._id, {
+              retiredForwards: forwards,
+              retiredThrough: through,
+              readyThrough: (row.readyThrough ?? -1) + 1,
+            });
+          });
+          most = Math.max(most, store.counted.read - read + store.counted.dead - walked);
+          dead += store.counted.dead - walked;
+          settles += 1;
+        }
+        if (at === undefined) return { most, dead, settles, steps };
+      }
+      throw new TypeError(`a pass over ${rows} rows did not end in 1000 steps`);
+    };
+    {
+      const small = await interleaved(RESUMED);
+      const big = await interleaved(10 * RESUMED);
+      const red = big.most > 2 * small.most + SLACK || small.steps < 2 || small.dead + big.dead > 0;
+      if (red) failed += 1;
+      print(
+        `growth: ${red ? "RED deployment" : "deployment"} settles between a collection's steps over ${RESUMED} -> ${10 * RESUMED} forwarded receipts of ${STEPPED} B: the most one settle walked ${small.most} -> ${big.most}, dead index entries its ${small.settles} -> ${big.settles} settles walked ${small.dead} -> ${big.dead}, over ${small.steps} -> ${big.steps} steps`,
       );
     }
     // docs/spec/mutations/admission.yaml, Retired: a pass collects through the `acked` its first
@@ -1628,7 +1732,8 @@ export class Growth {
         const acked = steps === 0 ? 0 : 30;
         steps += 1;
         at = await store.write(
-          async (ctx) => await Reflect.apply(Receipts.collect, undefined, [ctx, writer, at, acked]),
+          async (ctx) =>
+            await Reflect.apply(Receipts.collect, undefined, [ctx, writer, at, acked, undefined]),
         );
       }
       const left = await store.write(
@@ -1674,7 +1779,8 @@ export class Growth {
         const before = store.counted.dead;
         steps += 1;
         at = await store.write(
-          async (ctx) => await Reflect.apply(Receipts.collect, undefined, [ctx, writer, at, acked]),
+          async (ctx) =>
+            await Reflect.apply(Receipts.collect, undefined, [ctx, writer, at, acked, undefined]),
         );
         if (steps === 1) paused = at;
         else dead += store.counted.dead - before;
