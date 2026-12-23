@@ -6677,5 +6677,54 @@
     "gate": "a client that paid no ask gets one answer whatever digest of the withheld set it names (docs/spec/sync/pages.yaml, Unreturned; principles.Authorization)",
     "owner": "homes (T-01a29998-b77a-7530-a9e1-783a41e62e75)",
     "cause": "an open names its own withheld digest and the deployment compares it with no paid ask (packages/embedded/src/server/bounds.ts, withheld, falls back to the argued digest; answer.ts, unreturned): a client opening reads:exists's page read with the digest of the row the run withholds is answered asked, with another digest withheld, so each guess at the withheld set is free (principles.Authorization)"
+  },
+  {
+    "side": "scale",
+    "harness": "core audience rows",
+    "gate": "calls writing only collaborative fields of one row, placed in no hold, held as chunks, both in one patch or two held in one patch, after reads of 16 vaults of 950 KiB, leaving the read limit more and less than its row, that the device holds and the deployment lands",
+    "owner": "push redesign (T-01a2a0bd-8e42-7582-bbac-fd9ca0b8656e)",
+    "cause": "4 of 8: the four pure calls after reads of 16,061,936 bytes, which Embedded's pure push spends without a read of its row (fields/log.yaml, Hold) and plain Convex's patch would refuse (17,034,826 bytes with its read of the 972,890-byte row), are refused; red since dc78f189, a cost the push redesign replaces: a record's run holds back, for the crossing that would file its judgment outside its nested call, the one read that call's transaction counts past its cap, a whole document's bytes (1 MiB of bytesRead: crates/kernel/src/handlers/meter.rs, Meter::file; packages/embedded/src/component/meter.ts, Meter.file), on the device and the deployment alike (docs/spec/runtime/limits/transactions.yaml, Replay), so every run is held 1 MiB short of Convex's 16 MiB and the device refuses EMBEDDED_INADMISSIBLE limitExceeded before its push; with that term dropped on both sides all 15 of the row's gates pass, on the device alone the deployment refuses the same call limitExceeded; the current protocol has no fix, since a rolled-back run is filed by a second crossing of its own transaction and dropping the holdback could lose that refusal"
+  },
+  {
+    "side": "scale",
+    "harness": "core audience rows",
+    "gate": "calls writing only collaborative fields of one row whose push schedules one wake of the row, which each log line it writes of the row, placed or held, names",
+    "owner": "push redesign (T-01a2a0bd-8e42-7582-bbac-fd9ca0b8656e)",
+    "cause": "4 of 8: the same four pure calls are refused, so their wakes never run; red since dc78f189, a cost the push redesign replaces: a record's run holds back, for the crossing that would file its judgment outside its nested call, the one read that call's transaction counts past its cap, a whole document's bytes (1 MiB of bytesRead: crates/kernel/src/handlers/meter.rs, Meter::file; packages/embedded/src/component/meter.ts, Meter.file), on the device and the deployment alike (docs/spec/runtime/limits/transactions.yaml, Replay), so every run is held 1 MiB short of Convex's 16 MiB and the device refuses EMBEDDED_INADMISSIBLE limitExceeded before its push; with that term dropped on both sides all 15 of the row's gates pass, on the device alone the deployment refuses the same call limitExceeded; the current protocol has no fix, since a rolled-back run is filed by a second crossing of its own transaction and dropping the holdback could lose that refusal"
+  },
+  {
+    "side": "scale",
+    "harness": "core audience rows",
+    "gate": "calls of a mixed record writing a row's held field, then its plain run in a second patch, after reads leaving the read limit room for one read of the row, that the device holds and the deployment lands whole",
+    "owner": "push redesign (T-01a2a0bd-8e42-7582-bbac-fd9ca0b8656e)",
+    "cause": "0 of 1: plain Convex's run reads 16,543,306 bytes, 233,910 under the limit; red since dc78f189, a cost the push redesign replaces: a record's run holds back, for the crossing that would file its judgment outside its nested call, the one read that call's transaction counts past its cap, a whole document's bytes (1 MiB of bytesRead: crates/kernel/src/handlers/meter.rs, Meter::file; packages/embedded/src/component/meter.ts, Meter.file), on the device and the deployment alike (docs/spec/runtime/limits/transactions.yaml, Replay), so every run is held 1 MiB short of Convex's 16 MiB and the device refuses EMBEDDED_INADMISSIBLE limitExceeded before its push; with that term dropped on both sides all 15 of the row's gates pass, on the device alone the deployment refuses the same call limitExceeded; the current protocol has no fix, since a rolled-back run is filed by a second crossing of its own transaction and dropping the holdback could lose that refusal"
+  },
+  {
+    "side": "scale",
+    "harness": "core audience rows",
+    "gate": "calls retrying a nested write they caught after reads of 15 vaults of 950 KiB, whose caught write's read stays counted as plain Convex counts it, landing where two reads of their row fit and refused on the device where one does, a caught plain write's too",
+    "owner": "push redesign (T-01a2a0bd-8e42-7582-bbac-fd9ca0b8656e)",
+    "cause": "1 of 3: the two calls plain Convex runs within the limit (16,543,306 and 16,283,120 bytes) are refused; red since dc78f189, a cost the push redesign replaces: a record's run holds back, for the crossing that would file its judgment outside its nested call, the one read that call's transaction counts past its cap, a whole document's bytes (1 MiB of bytesRead: crates/kernel/src/handlers/meter.rs, Meter::file; packages/embedded/src/component/meter.ts, Meter.file), on the device and the deployment alike (docs/spec/runtime/limits/transactions.yaml, Replay), so every run is held 1 MiB short of Convex's 16 MiB and the device refuses EMBEDDED_INADMISSIBLE limitExceeded before its push; with that term dropped on both sides all 15 of the row's gates pass, on the device alone the deployment refuses the same call limitExceeded; the current protocol has no fix, since a rolled-back run is filed by a second crossing of its own transaction and dropping the holdback could lose that refusal"
+  },
+  {
+    "side": "scale",
+    "harness": "core audience rows",
+    "gate": "calls whose reads grew on the deployment past what the read limit leaves the row they write, that the deployment refuses typed as plain Convex refuses them",
+    "owner": "push redesign (T-01a2a0bd-8e42-7582-bbac-fd9ca0b8656e)",
+    "cause": "0 of 1: plain Convex's run reads 16,735,818 bytes on the device's snapshot, which fits, and 16,801,354 on the deployment's, which Convex refuses, but the device refuses it first; red since dc78f189, a cost the push redesign replaces: a record's run holds back, for the crossing that would file its judgment outside its nested call, the one read that call's transaction counts past its cap, a whole document's bytes (1 MiB of bytesRead: crates/kernel/src/handlers/meter.rs, Meter::file; packages/embedded/src/component/meter.ts, Meter.file), on the device and the deployment alike (docs/spec/runtime/limits/transactions.yaml, Replay), so every run is held 1 MiB short of Convex's 16 MiB and the device refuses EMBEDDED_INADMISSIBLE limitExceeded before its push; with that term dropped on both sides all 15 of the row's gates pass, on the device alone the deployment refuses the same call limitExceeded; the current protocol has no fix, since a rolled-back run is filed by a second crossing of its own transaction and dropping the holdback could lose that refusal"
+  },
+  {
+    "side": "scale",
+    "harness": "core audience rows",
+    "gate": "calls whose push writes a second vault's plain run after its handler, landing where one read of that vault fits and refused typed where the deployment grew a read past it, as plain Convex reads it once",
+    "owner": "push redesign (T-01a2a0bd-8e42-7582-bbac-fd9ca0b8656e)",
+    "cause": "0 of 2: plain Convex's run reads 16,735,818 bytes, which fits; red since dc78f189, a cost the push redesign replaces: a record's run holds back, for the crossing that would file its judgment outside its nested call, the one read that call's transaction counts past its cap, a whole document's bytes (1 MiB of bytesRead: crates/kernel/src/handlers/meter.rs, Meter::file; packages/embedded/src/component/meter.ts, Meter.file), on the device and the deployment alike (docs/spec/runtime/limits/transactions.yaml, Replay), so every run is held 1 MiB short of Convex's 16 MiB and the device refuses EMBEDDED_INADMISSIBLE limitExceeded before its push; with that term dropped on both sides all 15 of the row's gates pass, on the device alone the deployment refuses the same call limitExceeded; the current protocol has no fix, since a rolled-back run is filed by a second crossing of its own transaction and dropping the holdback could lose that refusal"
+  },
+  {
+    "side": "scale",
+    "harness": "core audience rows",
+    "gate": "calls whose push writes a row its handler inserted and patched after its handler, landing where one read of that row fits and refused typed where the deployment grew a read past it, as plain Convex reads it once",
+    "owner": "push redesign (T-01a2a0bd-8e42-7582-bbac-fd9ca0b8656e)",
+    "cause": "0 of 2: plain Convex's run reads 16,543,306 bytes, which fits; red since dc78f189, a cost the push redesign replaces: a record's run holds back, for the crossing that would file its judgment outside its nested call, the one read that call's transaction counts past its cap, a whole document's bytes (1 MiB of bytesRead: crates/kernel/src/handlers/meter.rs, Meter::file; packages/embedded/src/component/meter.ts, Meter.file), on the device and the deployment alike (docs/spec/runtime/limits/transactions.yaml, Replay), so every run is held 1 MiB short of Convex's 16 MiB and the device refuses EMBEDDED_INADMISSIBLE limitExceeded before its push; with that term dropped on both sides all 15 of the row's gates pass, on the device alone the deployment refuses the same call limitExceeded; the current protocol has no fix, since a rolled-back run is filed by a second crossing of its own transaction and dropping the holdback could lose that refusal"
   }
 ]
