@@ -226,6 +226,7 @@ impl Owners {
     pub fn minter(&self, counter: i64) -> Option<&Retired> {
         self.retired
             .values()
+            .inspect(|_| owned(1))
             .find(|retired| counter < retired.minted)
     }
 

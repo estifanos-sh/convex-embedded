@@ -2630,6 +2630,8 @@ fn retired() -> bool {
         && ties()
         && cursor()
         && flushes()
+        && spents()
+        && itemed()
         && spends()
 }
 
@@ -2717,6 +2719,218 @@ fn flushes() -> bool {
         );
     }
     held
+}
+
+/// docs/spec/sync/peers.yaml, Indexed; docs/spec/fields/held.yaml, Flushed: an edit's flush on a
+/// list `n` named, framed writers retired from and left, each keeping its index by its tie, writes
+/// within 2x as `n` grows from 100 to 1000.
+fn spents() -> bool {
+    let mut read = Vec::new();
+    for n in [100_u64, 1000] {
+        match spent_flushed(n) {
+            Ok(bytes) => {
+                println!(
+                    "retired spent: n {n}: {bytes} bytes an edit's flush writes over {n} spent writers"
+                );
+                read.push(bytes);
+            }
+            Err(error) => {
+                println!("retired spent: RED n {n}: {error}");
+                return false;
+            }
+        }
+    }
+    let [small, large] = read.as_slice() else {
+        return false;
+    };
+    let held = *large <= 2 * small.max(&1);
+    if !held {
+        println!(
+            "retired spent: RED the bytes an edit's flush writes grew more than 2x as the spent writers grew from 100 to 1000"
+        );
+    }
+    held
+}
+
+/// docs/spec/sync/peers.yaml, Indexed; docs/spec/principles.yaml, Cost: a write of 10 items the
+/// newest of `n` retired writers minted reads the retired owners within 2x as `n` grows from 100
+/// to 1000.
+fn itemed() -> bool {
+    let mut read = Vec::new();
+    for n in [100_u64, 1000] {
+        match items_written(n) {
+            Ok(owned) => {
+                println!(
+                    "retired items: n {n}: {owned} owners read writing 10 items over {n} retired writers"
+                );
+                read.push(owned);
+            }
+            Err(error) => {
+                println!("retired items: RED n {n}: {error}");
+                return false;
+            }
+        }
+    }
+    let [small, large] = read.as_slice() else {
+        return false;
+    };
+    let held = *large <= 2 * small.max(&1);
+    if !held {
+        println!(
+            "retired items: RED the owners a write of 10 items reads grew more than 2x as the retired writers grew from 100 to 1000"
+        );
+    }
+    held
+}
+
+/// The retired owners a write of 10 items reads, each item minted by the newest of `n` retired
+/// writers, each of whom holds a record.
+fn items_written(n: u64) -> Out<u64> {
+    const ITEMS: u64 = 10;
+    let kind = Kind::List.schema();
+    let mut field = Field::seed(&kind, Some(&listed(0))).map_err(held)?;
+    let write = |field: &mut Field, value: &Value| -> Out<()> {
+        let version = field.sequence();
+        field
+            .write(value, version, (0, Mutation::default()), &mut || Ok(true))
+            .map_err(held)?;
+        Ok(())
+    };
+    for at in 0..n {
+        field
+            .write_as(Writer::replica(&format!("twin items {at}")))
+            .map_err(held)?;
+        write(&mut field, &listed(at + 1))?;
+    }
+    let items = (0..ITEMS)
+        .map(|at| {
+            Value::Object(value::Object::from([(
+                "k".to_owned(),
+                Value::String(format!("item {at}")),
+            )]))
+        })
+        .collect();
+    write(&mut field, &Value::Array(items))?;
+    field
+        .write_as(Writer::replica("twin items current"))
+        .map_err(held)?;
+    if field.owners().retired().len() as u64 != n {
+        return Err(format!(
+            "{} writers retired, not {n}",
+            field.owners().retired().len()
+        ));
+    }
+    let Value::Array(mut items) = field.read().map_err(held)? else {
+        return Err("the field reads no list".to_owned());
+    };
+    for item in &mut items {
+        if let Value::Object(fields) = item {
+            fields.insert("k", Value::String("edited".to_owned()));
+        }
+    }
+    let before = storage::held::OWNED.load(std::sync::atomic::Ordering::Relaxed);
+    write(&mut field, &Value::Array(items))?;
+    Ok(storage::held::OWNED.load(std::sync::atomic::Ordering::Relaxed) - before)
+}
+
+/// A list of one item, its key the `at`th write's.
+fn listed(at: u64) -> Value {
+    Value::Array(vec![Value::Object(value::Object::from([(
+        "k".to_owned(),
+        Value::String(format!("write {at}")),
+    )]))])
+}
+
+/// The bytes each of 10 single edits' flushes writes, on average, on a list `n` writers retired
+/// from, each framed and named before its one record left.
+fn spent_flushed(n: u64) -> Out<u64> {
+    const EDITS: u64 = 10;
+    let kind = Kind::List.schema();
+    let mut field = Field::seed(&kind, Some(&listed(0))).map_err(held)?;
+    let mut written = Vec::new();
+    for at in 0..=n {
+        let writer = Writer::replica(&format!("twin spent {at}"));
+        field.write_as(writer).map_err(held)?;
+        let version = field.sequence();
+        let counter = field
+            .write(
+                &listed(at + 1),
+                version,
+                (0, Mutation::default()),
+                &mut || Ok(true),
+            )
+            .map_err(held)?
+            .ok_or("a write made no record")?;
+        field.framed(counter).map_err(held)?;
+        written.push((writer, counter));
+    }
+    let (_, retired) = written.split_last().ok_or("no writer wrote")?;
+    for (at, (writer, _)) in retired.iter().enumerate() {
+        let index = u32::try_from(at + 1).map_err(|_| "an index past u32".to_owned())?;
+        field.named_as(*writer, index).map_err(held)?;
+    }
+    for (_, counter) in retired {
+        field
+            .forget(storage::held::Dot::own(*counter))
+            .map_err(held)?;
+    }
+    let parent = std::env::temp_dir().join("device-harness");
+    std::fs::create_dir_all(&parent).map_err(|error| error.to_string())?;
+    let dir = parent.join(format!("twin-spent-{}-{n}", std::process::id()));
+    std::fs::create_dir(&dir).map_err(|error| format!("{}: {error}", dir.display()))?;
+    let db = dir.join("store").to_string_lossy().into_owned();
+    let store = opened(&db, 1, 0)?;
+    let first = field.flush().map_err(held)?;
+    store.held().write(at(), &first).map_err(held)?;
+    if field.owners().spent.len() as u64 != n {
+        return Err(format!(
+            "{} writers spent, not {n}",
+            field.owners().spent.len()
+        ));
+    }
+    let mut bytes = 0;
+    for edit in 0..EDITS {
+        let version = field.sequence();
+        field
+            .write(
+                &listed(n + 2 + edit),
+                version,
+                (0, Mutation::default()),
+                &mut || Ok(true),
+            )
+            .map_err(held)?;
+        let flush = field.flush().map_err(held)?;
+        store.held().write(at(), &flush).map_err(held)?;
+        bytes += flush.head.len()
+            + flush
+                .docs
+                .iter()
+                .filter_map(|doc| doc.3.as_ref())
+                .map(Vec::len)
+                .sum::<usize>()
+            + flush
+                .records
+                .iter()
+                .filter_map(|record| record.1.as_ref())
+                .map(Vec::len)
+                .sum::<usize>();
+    }
+    store.close().map_err(held)?;
+    let store = opened(&db, 1, 1)?;
+    let stored = store
+        .held()
+        .read(at())
+        .map_err(held)?
+        .ok_or("no held field stored")?;
+    let reopened = Field::open(&kind, &stored).map_err(held)?;
+    let same = reopened.owners().spent == field.owners().spent
+        && reopened.owners().retired().eq(field.owners().retired());
+    store.close().map_err(held)?;
+    std::fs::remove_dir_all(&dir).ok();
+    if !same {
+        return Err("the reopened field holds other spent or retired writers".to_owned());
+    }
+    Ok(bytes as u64 / EDITS)
 }
 
 /// The bytes each of 10 single edits' flushes writes, on average, once a field `n` writers
