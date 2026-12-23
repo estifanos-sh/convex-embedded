@@ -12,6 +12,7 @@ import {
   retiredForwardValidator,
   type HeldVerdicts,
   type Receipt,
+  type RetiredAmends,
   type RetiredForwards,
 } from "./answers";
 import { Paged } from "../../server/paged";
@@ -625,35 +626,80 @@ export class Receipts {
     retired: number,
     acked: number,
     from: RetiredForwards | undefined,
-  ): Promise<{ through: number; owed: boolean; forwards: RetiredForwards }> {
+    below: RetiredAmends | undefined,
+  ): Promise<{ through: number; owed: boolean; forwards: RetiredForwards; amends: RetiredAmends }> {
     // {@link Twice}
-    const found: Doc<"receipts">[] = [];
-    for (const bound of Receipts.#forwards(this.writer, from, acked))
-      if (found.length < 2)
-        found.push(
-          ...(await this.db
-            .query("receipts")
-            .withIndex(FORWARDS, bound)
-            .take(2 - found.length)),
-        );
-    const [forwarded, owed] = found;
+    const [forwarded, owed] = await Walk.take(
+      this.db,
+      "receipts",
+      FORWARDS,
+      Receipts.#forwards(this.writer, from, acked),
+      2,
+    );
     if (forwarded !== undefined) await this.db.delete("receipts", forwarded._id);
     const forwards: RetiredForwards =
       forwarded === undefined || owed === undefined
         ? { kind: "above", ready: acked }
         : { kind: "past", past: Receipts.#retired(forwarded) };
     // {@link Amended}
-    const [amend, amended] = await this.db
-      .query("amends")
-      .withIndex("by_writer_and_counter", (q) => q.eq("writer", this.writer).lte("counter", acked))
-      .take(2);
+    const [amend, amended] = await Walk.take(
+      this.db,
+      "amends",
+      "by_writer_and_counter",
+      Receipts.#amends(this.writer, below, acked),
+      2,
+    );
     if (amend !== undefined) await this.db.delete("amends", amend._id);
+    const amends: RetiredAmends =
+      amend === undefined || amended === undefined
+        ? { kind: "above", counter: acked }
+        : { kind: "past", counter: amend.counter, at: amend._creationTime };
     const behind = owed !== undefined || amended !== undefined;
     const first = await this.#first((q) => q.eq("writer", this.writer).gt("through", retired));
     if (first === null || first.through > acked)
-      return { through: retired, owed: behind, forwards };
+      return { through: retired, owed: behind, forwards, amends };
     for (const { _id } of await this.#parted(first)) await this.db.delete("receipts", _id);
-    return { through: first.through, owed: behind, forwards };
+    return { through: first.through, owed: behind, forwards, amends };
+  }
+
+  /** {@link Amended} */
+  static #amends(
+    this: void,
+    writer: string,
+    from: RetiredAmends | undefined,
+    acked: number,
+  ): Bound<"amends", "by_writer_and_counter">[] {
+    const rest: Bound<"amends", "by_writer_and_counter"> = (q) =>
+      (from === undefined
+        ? q.eq("writer", writer)
+        : q.eq("writer", writer).gt("counter", from.counter)
+      ).lte("counter", acked);
+    if (from?.kind !== "past") return [rest];
+    return [
+      (q) => q.eq("writer", writer).eq("counter", from.counter).gt("_creationTime", from.at),
+      rest,
+    ];
+  }
+
+  /** {@link Amended} */
+  static amended(
+    this: void,
+    at: Collection,
+    next: Collection | undefined,
+    row: { readonly acked?: number; readonly retiredAmends?: RetiredAmends },
+  ): RetiredAmends | undefined {
+    if (at.kind === "receipts" || (next?.kind === "forwards" && next.past !== undefined))
+      return undefined;
+    const reached: RetiredAmends =
+      next?.kind === "amends" && next.past !== undefined
+        ? { kind: "past", counter: next.past.counter, at: next.past.at }
+        : { kind: "above", counter: row.acked ?? -1 };
+    const bound = row.retiredAmends;
+    if (bound === undefined) return reached;
+    if (reached.counter !== bound.counter)
+      return reached.counter > bound.counter ? reached : undefined;
+    if (bound.kind === "above") return undefined;
+    return reached.kind === "above" || reached.at > bound.at ? reached : undefined;
   }
 
   /** {@link Twice} */
@@ -768,6 +814,7 @@ export class Receipts {
     at: Collection,
     acked: number,
     bound: RetiredForwards | undefined,
+    below: RetiredAmends | undefined,
   ): Promise<Collection | undefined> {
     const walk = new Walk(ctx);
     const { after } = at;
@@ -801,19 +848,15 @@ export class Receipts {
     if (at.kind !== "receipts") {
       const above = at.kind === "forwards" ? at.above?.counter : at.above;
       const past = at.kind === "amends" ? at.past : undefined;
-      const from = past?.counter ?? above;
+      const from: RetiredAmends | undefined =
+        past !== undefined
+          ? { kind: "past", ...past }
+          : above === undefined || (below !== undefined && below.counter > above)
+            ? below
+            : { kind: "above", counter: above };
       const stopped = await walk.delete(
         "amends",
-        walk.ranges("amends", "by_writer_and_counter", [
-          past &&
-            ((q) =>
-              q.eq("writer", writer).eq("counter", past.counter).gt("_creationTime", past.at)),
-          (q) =>
-            (from === undefined
-              ? q.eq("writer", writer)
-              : q.eq("writer", writer).gt("counter", from)
-            ).lte("counter", acked),
-        ]),
+        walk.ranges("amends", "by_writer_and_counter", Receipts.#amends(writer, from, acked)),
         (doc): Collection => ({
           kind: "amends",
           after,

@@ -122,10 +122,15 @@ export class Admissions implements Admitted<Logged> {
 
   /** {@link Retired} {@link Convex} */
   async retire(writer: string, retired: number, acked: number): Promise<number> {
-    const from = (await this.#merged(writer))?.retiredForwards;
+    const row = await this.#merged(writer);
     const receipts = await this.receipts(writer);
-    const { through, owed, forwards } = await receipts.retire(retired, acked, from);
-    this.settle({ retiredForwards: forwards });
+    const { through, owed, forwards, amends } = await receipts.retire(
+      retired,
+      acked,
+      row?.retiredForwards,
+      row?.retiredAmends,
+    );
+    this.settle({ retiredForwards: forwards, retiredAmends: amends });
     if (owed && (await this.#merged(writer))?.collection === "idle") {
       this.settle({ collection: "started" });
       await this.ctx.scheduler.runAfter(0, internal.steps.retire, {

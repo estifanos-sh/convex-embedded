@@ -269,11 +269,16 @@ Amended:
     field), and a resend's answer from the counter's receipt applies its amends in the order they
     were filed (Resend; fields/log.yaml, Flipped), its fields copied once however many amends it
     has. An amend at or below its writer's `acked` names no receipt any resend reads and goes as its
-    pages go (Retired). A fold amending a record of a writer sealed (sync/reclaim.yaml, Sealed) or
-    retired (Retired) writes nothing, as a sealed writer's push writes nothing, for no resend of it
+    pages go (Retired), each retire and each collection step taking the amends by counter strictly
+    past the exact key its writer's admission row holds (`retiredAmends`: the last amend deleted,
+    or a counter through which none is left) and raising it past what it deleted, so none walks an
+    amend one before it deleted. A fold files no amend at or below that bound, which it seeks among
+    the rows whose bound reaches the counter, so no amend lands behind it. A fold amending a record
+    of a writer sealed (sync/reclaim.yaml, Sealed) or retired (Retired) writes nothing, as a sealed writer's push writes nothing, for no resend of it
     is answered from a receipt again, so no amend outlives its writer's collection. A fold asks
     whether a writer ended once, by seeking its admission row among the ended ones, so a live
-    writer's row, which its pushes rewrite, is never in the fold's reads and its slot is never read.
+    writer's row, which its pushes rewrite, enters the fold's reads only once its bound reaches the
+    amended counter, when the amend is one no resend reads, and its slot is never read.
   from: [Resend, Retired, fields/log.Flipped, sync/reclaim.Sealed, principles.Cost]
 
 Carried:

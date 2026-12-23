@@ -254,6 +254,8 @@ export default defineSchema({
     .index("by_writer_and_ready", ["writer", "readyThrough"])
     /** docs/spec/mutations/admission.yaml, Amended */
     .index("by_ended_and_writer", ["ended", "writer"])
+    /** docs/spec/mutations/admission.yaml, Amended */
+    .index("by_writer_and_amended", ["writer", "retiredAmends.counter"])
     /** docs/spec/fields/ids.yaml, Prefix */
     .index("by_root_and_prefix", ["root", "prefix"]),
   /** {@link Resend}, docs/spec/mutations/admission.yaml, Retired */

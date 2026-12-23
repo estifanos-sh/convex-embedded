@@ -63,12 +63,21 @@ export const retire = step({
   handler: async (ctx, { writer, at }) => {
     const { receipts, row } = await Receipts.open(ctx.db, writer);
     if (row === null) return;
-    const next = await Receipts.collect(ctx, writer, at, row.acked ?? -1, row.retiredForwards);
+    const next = await Receipts.collect(
+      ctx,
+      writer,
+      at,
+      row.acked ?? -1,
+      row.retiredForwards,
+      row.retiredAmends,
+    );
     const retiredForwards = Receipts.progressed(at, next, row);
+    const retiredAmends = Receipts.amended(at, next, row);
     if (next !== undefined) await ctx.scheduler.runAfter(0, RETIRE, { writer, at: next });
     await receipts.kept(row, {
       ...(next === undefined ? { collection: "idle" as const } : {}),
       ...(retiredForwards === undefined ? {} : { retiredForwards }),
+      ...(retiredAmends === undefined ? {} : { retiredAmends }),
     });
   },
 });

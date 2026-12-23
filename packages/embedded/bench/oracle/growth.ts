@@ -43,6 +43,7 @@ import { type Ctx, Versions } from "./store";
 import { type Collection, Receipts } from "../../src/component/sequenced/receipts";
 import type { Doc } from "../../src/component/_generated/dataModel";
 import { Replicas } from "../../src/component/sequenced/replicas";
+import { Amends } from "../../src/component/sequenced/amends";
 import type { Receipt } from "../../src/component/sequenced/answers";
 import { Retirement } from "../../src/component/retirement";
 import { write as asksWrite } from "../../src/component/asks";
@@ -1326,13 +1327,15 @@ export class Growth {
 
   /** docs/spec/mutations/admission.yaml, Amended: as a writer's acked moves past 100 and 1,000
    * amended counters one at a time, each retire deletes the amend it reaches and walks none of the
-   * amends the retires before it deleted. */
+   * amends the retires before it deleted; a fold's amend at or below the admission row's bound
+   * files nothing, one above `acked` stays. */
   static async amended(this: void, print: (line: string) => void): Promise<{ failed: number }> {
     const writer = ReplicaName.held("c3".repeat(16)).writer.hex;
     const walked = async (amends: number): Promise<{ most: number; left: number }> => {
       const store = new Versions();
       store.unlimited = true;
       await store.write(async (ctx) => {
+        await ctx.db.insert("admissions", { writer, clock: 0, acked: -1, collection: "idle" });
         for (let counter = 0; counter < amends; counter += 1)
           await ctx.db.insert("amends", {
             writer,
@@ -1347,24 +1350,33 @@ export class Growth {
       for (let acked = 0; acked < amends; acked += 1) {
         const before = store.counted.dead;
         await store.write(async (ctx) => {
+          const row: Doc<"admissions"> | null = await Reflect.apply(Replicas.row, undefined, [
+            ctx.db,
+            writer,
+          ]);
+          if (row === null) throw new TypeError("the writer's admission row is gone");
           const { receipts }: Awaited<ReturnType<typeof Receipts.open>> = await Reflect.apply(
             Receipts.open,
             undefined,
             [ctx.db, writer],
           );
-          await receipts.retire(-1, acked, undefined);
+          const retired = await receipts.retire(-1, acked, undefined, row.retiredAmends);
+          await ctx.db.patch("admissions", row._id, { acked, retiredAmends: retired.amends });
         });
         most = Math.max(most, store.counted.dead - before);
       }
-      const left = await store.write(
-        async (ctx) => (await ctx.db.query("amends").collect()).length,
-      );
+      const left = await store.write(async (ctx) => {
+        const filing: Amends = Reflect.construct(Amends, [ctx.db]);
+        await filing.file({ writer, counter: 0, kind: "flipped", code: "EMBEDDED_REJECTED" });
+        await filing.file({ writer, counter: amends, kind: "flipped", code: "EMBEDDED_REJECTED" });
+        return (await ctx.db.query("amends").collect()).length - 1;
+      });
       return { most, left };
     };
     const [small, big] = [await walked(100), await walked(1000)];
-    const red = big.most > 2 * small.most + SLACK || small.left + big.left > 0;
+    const red = big.most > 2 * small.most + SLACK || small.left !== 0 || big.left !== 0;
     print(
-      `growth: ${red ? "RED deployment" : "deployment"} retires as acked passes 100 -> 1000 amended counters: the most dead amends one retire walked ${small.most} -> ${big.most}, amends left ${small.left + big.left}`,
+      `growth: ${red ? "RED deployment" : "deployment"} retires as acked passes 100 -> 1000 amended counters: the most dead amends one retire walked ${small.most} -> ${big.most}, amends left past the live one ${small.left} -> ${big.left}`,
     );
     return { failed: red ? 1 : 0 };
   }
@@ -1939,10 +1951,14 @@ export class Growth {
             ran,
             row.acked ?? -1,
             row.retiredForwards,
+            row.retiredAmends,
           ]);
           const retiredForwards = Receipts.progressed(ran, next, row);
-          if (retiredForwards !== undefined)
-            await ctx.db.patch("admissions", row._id, { retiredForwards });
+          const retiredAmends = Receipts.amended(ran, next, row);
+          await ctx.db.patch("admissions", row._id, {
+            ...(retiredForwards === undefined ? {} : { retiredForwards }),
+            ...(retiredAmends === undefined ? {} : { retiredAmends }),
+          });
           return next;
         });
         for (let settle = 0; settle < 3; settle += 1) {
@@ -1954,13 +1970,15 @@ export class Growth {
               undefined,
               [ctx.db, writer],
             );
-            const { through, forwards } = await receipts.retire(
+            const { through, forwards, amends } = await receipts.retire(
               row.retiredThrough ?? -1,
               0,
               row.retiredForwards,
+              row.retiredAmends,
             );
             await ctx.db.patch("admissions", row._id, {
               retiredForwards: forwards,
+              retiredAmends: amends,
               retiredThrough: through,
               readyThrough: (row.readyThrough ?? -1) + 1,
             });

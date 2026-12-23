@@ -108,4 +108,25 @@ export class Walk {
     for (const bound of bounds)
       if (bound !== undefined) yield* this.ctx.db.query(table).withIndex(index, bound);
   }
+
+  /** {@link Retired} */
+  static async take<T extends TableNames, I extends IndexNames<NamedTableInfo<DataModel, T>>>(
+    this: void,
+    db: MutationCtx["db"],
+    table: T,
+    index: I,
+    bounds: readonly Bound<T, I>[],
+    count: number,
+  ): Promise<Doc<T>[]> {
+    const found: Doc<T>[] = [];
+    for (const bound of bounds)
+      if (found.length < count)
+        found.push(
+          ...(await db
+            .query(table)
+            .withIndex(index, bound)
+            .take(count - found.length)),
+        );
+    return found;
+  }
 }

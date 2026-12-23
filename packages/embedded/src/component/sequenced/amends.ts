@@ -13,8 +13,21 @@ export class Amends {
 
   /** {@link Flipped}, {@link Amended} */
   async file(amend: WithoutSystemFields<Doc<"amends">>): Promise<void> {
-    if (await this.#over(amend.writer)) return;
+    if ((await this.#over(amend.writer)) || (await this.#retired(amend.writer, amend.counter)))
+      return;
     await this.db.insert("amends", amend);
+  }
+
+  /** {@link Amended} */
+  async #retired(writer: string, counter: number): Promise<boolean> {
+    return (
+      (await this.db
+        .query("admissions")
+        .withIndex("by_writer_and_amended", (q) =>
+          q.eq("writer", writer).gte("retiredAmends.counter", counter),
+        )
+        .first()) !== null
+    );
   }
 
   /** {@link Sealed}, {@link Retired} */
