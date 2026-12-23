@@ -11,8 +11,8 @@ use crate::{
 /// docs/spec/sync/pages.yaml, Lean
 #[derive(Debug, Clone, PartialEq)]
 pub struct Pulled {
-    pub table: String,
-    pub id: String,
+    pub table: Box<str>,
+    pub id: Box<str>,
     pub row: Option<Shared>,
 }
 
@@ -20,29 +20,29 @@ pub struct Pulled {
 #[derive(Debug, Clone, PartialEq)]
 pub struct PullChange {
     pub row: Pulled,
-    pub plain_hash: String,
+    pub plain: value::Digest,
     /// docs/spec/sync/pages.yaml, Fingerprint
     pub fingerprint: storage::Fingerprint,
     /// docs/spec/files/hosted.yaml, Rows
-    pub files: Vec<String>,
+    pub files: Box<[String]>,
     /// docs/spec/fields/log.yaml, Feed
-    pub caps: Vec<(String, String, i64)>,
+    pub caps: Box<[(String, String, i64)]>,
     /// docs/spec/fields/merge.yaml, Versioned
-    pub entries: Option<Value>,
+    pub embedded: Option<Shared>,
     /// docs/spec/fields/lineage.yaml, Inline
-    pub lineage: Option<String>,
+    pub lineage: Option<Box<str>>,
     /// docs/spec/sync/peers.yaml, Ranked
-    pub units: Option<Vec<u8>>,
+    pub units: Option<Box<[u8]>>,
 }
 
 impl PullChange {
     /// docs/spec/sync/pages.yaml, Lean
-    fn decode(
-        wire: &Spans<'_>,
+    fn decode<'a>(
+        wire: &Spans<'a>,
         (answer, up_to): (&Shared, Option<i64>),
         (plain, fingerprint): (value::Digest, storage::Fingerprint),
+        scratch: &mut Spans<'a>,
     ) -> RemoteResult<Self> {
-        let plain_hash = Hex::encode(&plain);
         let table = wire.string("table")?;
         let row_id = wire.string("rowId")?;
         let fields = wire.required("fields")?;
@@ -53,54 +53,58 @@ impl PullChange {
             .part(fields)
             .ok_or_else(|| wire.invalid("fields", "a part of the answer"))?;
         let caps = match wire.optional_array("caps")? {
-            None => Vec::new(),
+            None => Box::default(),
             Some(caps) => {
                 let up_to = up_to.ok_or_else(|| wire.invalid("caps", "a page naming its bound"))?;
-                caps.map(|cap| held(cap, fields, up_to))
-                    .collect::<RemoteResult<_>>()?
+                held(caps, fields, up_to, scratch)?
             }
         };
-        let row = match wire.value("refs")? {
+        let row = match wire.optional("refs") {
             None => row,
-            Some(Value::Object(refs)) => referenced(&row, refs)
+            Some(refs) if refs.first() == Some(&Tag::OBJECT) => referenced(&row, refs)
                 .ok_or_else(|| wire.invalid("refs", "lineages by a reference's path"))?,
             Some(_) => return Err(wire.invalid("refs", "an object")),
         };
-        let entries = wire.value("embedded")?;
+        let embedded = wire
+            .optional("embedded")
+            .map(|embedded| {
+                answer
+                    .part(embedded)
+                    .ok_or_else(|| wire.invalid("embedded", "a part of the answer"))
+            })
+            .transpose()?;
         Ok(Self {
             row: Pulled {
-                table,
-                id: row_id,
+                table: table.into(),
+                id: row_id.into(),
                 row: Some(row),
             },
-            plain_hash,
+            plain,
             fingerprint,
-            files: strings(wire.optional_array("files")?, "a row's files")?,
+            files: strings(wire.optional_array("files")?, "a row's files")?.into(),
             caps,
-            entries,
-            lineage: wire.optional_string("lineage")?,
+            embedded,
+            lineage: wire.optional_string("lineage")?.map(Into::into),
             units: wire
                 .present("units")
-                .map(|_| wire.bytes("units"))
+                .map(|_| wire.bytes("units").map(Into::into))
                 .transpose()?,
         })
     }
 }
 
 /// docs/spec/fields/lineage.yaml, Inline
-pub(crate) fn referenced(row: &Shared, refs: value::Object) -> Option<Shared> {
-    let mut value = Value::decode(row.bytes()).ok()?;
-    for (path, lineage) in refs {
-        let Value::String(lineage) = lineage else {
-            return None;
-        };
-        let held = value.pointer_mut(&path)?;
-        if !matches!(held, Value::String(_)) {
-            return None;
-        }
-        *held = Value::String(lineage);
-    }
-    Some(Shared::new(value.encode()))
+pub(crate) fn referenced(row: &Shared, refs: &[u8]) -> Option<Shared> {
+    let bytes = row.bytes();
+    let (paths, lineages): (Vec<&str>, Vec<&[u8]>) = ::value::Entries::new(refs).ok()?.unzip();
+    let mut parts = Value::located(bytes, &paths, ::value::Path::Pointer)?
+        .into_iter()
+        .zip(lineages)
+        .map(|(held, lineage)| {
+            (spells_text(held) && spells_text(lineage)).then_some((held, lineage))
+        })
+        .collect::<Option<Vec<_>>>()?;
+    Value::spliced(bytes, &mut parts).map(Shared::new)
 }
 
 /// docs/spec/sync/pages.yaml, Lean
@@ -127,20 +131,38 @@ impl Names {
 }
 
 /// docs/spec/fields/disclosure.yaml, Capability
-fn held(cap: &[u8], fields: &[u8], up_to: i64) -> RemoteResult<(String, String, i64)> {
-    let cap = Spans::exact(cap, "page capability", &["field", "tag"])?;
-    let field = cap.string("field")?;
-    let handed = field
-        .split('.')
-        .try_fold(fields, |at, name| {
-            Spans::open(at, "a capped field").ok()?.present(name)
+fn held<'a>(
+    caps: Items<'a>,
+    fields: &'a [u8],
+    up_to: i64,
+    scratch: &mut Spans<'a>,
+) -> RemoteResult<Box<[(String, String, i64)]>> {
+    let named = caps
+        .map(|cap| {
+            scratch.reopen(cap)?;
+            scratch.only(&["field", "tag"])?;
+            Ok((scratch.word("field")?, scratch.word("tag")?))
         })
-        .ok_or_else(|| cap.invalid("field", "a field the page handed"))?;
-    let mut digest = Hasher::new(Domain::PLAIN);
-    digest.fixed(handed);
-    let digest = digest.finish();
-    let disclosed = Hex::encode(digest.get(..16).unwrap_or_default());
-    Ok((field, format!("{}{disclosed}", cap.string("tag")?), up_to))
+        .collect::<RemoteResult<Vec<_>>>()?;
+    let paths: Vec<&str> = named.iter().map(|(field, _)| *field).collect();
+    let handed = Value::located(fields, &paths, ::value::Path::Dotted)
+        .ok_or_else(|| scratch.invalid("field", "a field the page handed"))?;
+    Ok(named
+        .into_iter()
+        .zip(handed)
+        .map(|((field, tag), handed)| {
+            let mut digest = Hasher::new(Domain::PLAIN);
+            digest.fixed(handed);
+            let digest = digest.finish();
+            let disclosed = digest.get(..16).unwrap_or_default();
+            let mut spelled = String::with_capacity(tag.len() + 2 * disclosed.len());
+            spelled.push_str(tag);
+            for byte in disclosed {
+                Hex::push(&mut spelled, *byte);
+            }
+            (field.to_owned(), spelled, up_to)
+        })
+        .collect())
 }
 
 /// docs/spec/fields/log.yaml, Feed
@@ -168,33 +190,28 @@ fn text(item: &[u8], what: &'static str) -> RemoteResult<String> {
     }
 }
 
-/// docs/spec/sync/pages.yaml, Fingerprint
-pub fn fingerprints(changes: &[u8], files: &[u8]) -> RemoteResult<Vec<storage::Fingerprint>> {
-    Ok(hashed(changes, files)?
-        .into_iter()
-        .map(|(_, fingerprint)| fingerprint)
-        .collect())
-}
-
 /// docs/spec/sync/pages.yaml, Lean
 pub fn hashed(changes: &[u8], files: &[u8]) -> RemoteResult<Vec<(String, storage::Fingerprint)>> {
-    let changes = Items::decode(changes)
-        .ok_or_else(|| RemoteError::protocol("a page's changes must be an array"))?
-        .map(|item| Spans::open(item, "pull change"))
-        .collect::<RemoteResult<Vec<_>>>()?;
     let files: Vec<&[u8]> = Items::decode(files).into_iter().flatten().collect();
-    Ok(hashes(&changes, &files)?
-        .into_iter()
-        .map(|(plain, fingerprint)| (Hex::encode(&plain), fingerprint))
-        .collect())
+    let stored = stored(&files)?;
+    let (mut item, mut body) = (
+        Spans::unread("pull change"),
+        Spans::unread("a page change's fields"),
+    );
+    let mut named = Vec::new();
+    Items::decode(changes)
+        .ok_or_else(|| RemoteError::protocol("a page's changes must be an array"))?
+        .map(|bytes| {
+            item.reopen(bytes)?;
+            let (plain, print) = hash(&item, &stored, (&mut body, &mut named))?;
+            Ok((Hex::encode(&plain), print))
+        })
+        .collect()
 }
 
-/// docs/spec/sync/pages.yaml, Lean, Fingerprint
-fn hashes(
-    changes: &[Spans<'_>],
-    files: &[&[u8]],
-) -> RemoteResult<Vec<(value::Digest, storage::Fingerprint)>> {
-    let mut held = BTreeMap::new();
+/// docs/spec/files/hosted.yaml, Rows
+fn stored<'a>(files: &[&'a [u8]]) -> RemoteResult<BTreeMap<String, &'a [u8]>> {
+    let mut stored = BTreeMap::new();
     for &file in files {
         let file = Spans::open(file, "page file")?;
         let Ok(id) = file.string("storageId") else {
@@ -205,40 +222,47 @@ fn hashes(
             .and_then(|file| Spans::open(file, "hosted file").ok())
             .and_then(|file| file.optional("sha256"))
             .unwrap_or(&[Tag::NULL]);
-        held.insert(id, sha256);
+        stored.insert(id, sha256);
     }
-    let mut named = Vec::new();
-    changes
-        .iter()
-        .map(|change| {
-            let (Some(table), Some(row_id)) = (
-                change.present("table").filter(|table| spells_text(table)),
-                change.present("rowId").filter(|row_id| spells_text(row_id)),
-            ) else {
-                return Err(RemoteError::protocol("a page change names no row"));
-            };
-            let fields = change.required("fields")?;
-            let plain = plain(fields, change.present("embedded"))?;
-            named.clear();
-            for id in change
-                .present("files")
-                .and_then(Items::decode)
-                .into_iter()
-                .flatten()
-            {
-                let text = text(id, "a row's files must be strings")?;
-                named.push((id, held.get(&text).copied().unwrap_or(&[Tag::NULL])));
-            }
-            let fingerprint = storage::Fingerprint::new(
-                table,
-                row_id,
-                &Hex::spelled(&plain),
-                &named,
-                change.present("units"),
-            );
-            Ok((plain, fingerprint))
-        })
-        .collect()
+    Ok(stored)
+}
+
+/// docs/spec/files/hosted.yaml, Rows
+type Named<'a> = Vec<(&'a [u8], &'a [u8])>;
+
+/// docs/spec/sync/pages.yaml, Lean, Fingerprint
+fn hash<'a>(
+    change: &Spans<'a>,
+    stored: &BTreeMap<String, &'a [u8]>,
+    (body, named): (&mut Spans<'a>, &mut Named<'a>),
+) -> RemoteResult<(value::Digest, storage::Fingerprint)> {
+    let (Some(table), Some(row_id)) = (
+        change.present("table").filter(|table| spells_text(table)),
+        change.present("rowId").filter(|row_id| spells_text(row_id)),
+    ) else {
+        return Err(RemoteError::protocol("a page change names no row"));
+    };
+    body.reopen(change.required("fields")?)
+        .map_err(|_| RemoteError::protocol("a page change holds no fields"))?;
+    let plain = plain(body, change.present("embedded"));
+    named.clear();
+    for id in change
+        .present("files")
+        .and_then(Items::decode)
+        .into_iter()
+        .flatten()
+    {
+        let text = text(id, "a row's files must be strings")?;
+        named.push((id, stored.get(&text).copied().unwrap_or(&[Tag::NULL])));
+    }
+    let fingerprint = storage::Fingerprint::new(
+        table,
+        row_id,
+        &Hex::spelled(&plain),
+        named,
+        change.present("units"),
+    );
+    Ok((plain, fingerprint))
 }
 
 /// docs/spec/sync/link.yaml, Decoded
@@ -247,9 +271,7 @@ fn spells_text(value: &[u8]) -> bool {
 }
 
 /// docs/spec/sync/pages.yaml, Fingerprint
-fn plain(fields: &[u8], embedded: Option<&[u8]>) -> RemoteResult<value::Digest> {
-    let body = Spans::open(fields, "a page change's fields")
-        .map_err(|_| RemoteError::protocol("a page change holds no fields"))?;
+fn plain(body: &Spans<'_>, embedded: Option<&[u8]>) -> value::Digest {
     let kept = |(name, _): &(&str, &[u8])| {
         *name != "_creationTime" && (embedded.is_none() || *name != "embedded")
     };
@@ -259,9 +281,7 @@ fn plain(fields: &[u8], embedded: Option<&[u8]>) -> RemoteResult<value::Digest> 
     let mut out = Writer::filling(&mut head);
     out.byte(Tag::OBJECT);
     out.count(count);
-    let width = out
-        .filled()
-        .map_err(|_| RemoteError::protocol("a page change's fields"))?;
+    let width = out.filled().unwrap_or_default();
     hash.fixed(head.get(..width).unwrap_or_default());
     let mut embedded = embedded;
     for (name, value) in body.entries().filter(kept) {
@@ -273,7 +293,7 @@ fn plain(fields: &[u8], embedded: Option<&[u8]>) -> RemoteResult<value::Digest> 
     if let Some(entries) = embedded {
         field(&mut hash, "embedded", entries);
     }
-    Ok(hash.finish())
+    hash.finish()
 }
 
 fn field(hash: &mut Hasher, name: &str, value: &[u8]) {
@@ -357,8 +377,8 @@ impl PullMember {
                 } else {
                     whole.next().map(|change| {
                         (
-                            change.row.table.as_str(),
-                            change.row.id.as_str(),
+                            &*change.row.table,
+                            &*change.row.id,
                             change.fingerprint.print,
                             Sent::Whole,
                         )
@@ -391,9 +411,9 @@ pub struct PullResult {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PullResultRow {
     pub path: String,
-    pub table: String,
-    pub row_id: String,
-    pub keys: Vec<String>,
+    pub table: Box<str>,
+    pub row_id: Box<str>,
+    pub keys: Box<[String]>,
 }
 
 impl PullResultRow {
@@ -409,9 +429,9 @@ impl PullResultRow {
             .enumerate()
             .map(|(at, member)| Self {
                 path: format!("{items}/{at}"),
-                table: member.table.to_string(),
-                row_id: member.id.to_string(),
-                keys: keys.to_vec(),
+                table: (*member.table).into(),
+                row_id: (*member.id).into(),
+                keys: keys.into(),
             })
             .collect()
     }
@@ -425,9 +445,9 @@ impl PullResultRow {
             let fields = Spans::open(value, "result row")?;
             Ok(Self {
                 path: fields.string("path")?,
-                table: fields.string("table")?,
-                row_id: fields.string("rowId")?,
-                keys: keys(fields.present("keys"))?,
+                table: fields.string("table")?.into(),
+                row_id: fields.string("rowId")?.into(),
+                keys: keys(fields.present("keys"))?.into(),
             })
         })
     }
@@ -560,8 +580,8 @@ impl PullPage {
         self.changes
             .iter()
             .map(|change| storage::RemoteMember {
-                table: change.row.table.clone(),
-                server_document_id: change.row.id.clone(),
+                table: change.row.table.to_string(),
+                server_document_id: change.row.id.to_string(),
             })
             .collect()
     }
@@ -572,39 +592,43 @@ impl PullPage {
         answer: &Shared,
         seam: Option<Value>,
     ) -> RemoteResult<Self> {
-        let items = fields
-            .array("changes")?
-            .map(|item| Spans::open(item, "pull change"))
-            .collect::<RemoteResult<Vec<_>>>()?;
-        // docs/spec/sync/pages.yaml, Known
-        let placed = items
-            .iter()
-            .map(|item| item.present("print").is_some())
-            .collect::<Vec<_>>();
-        let (alone, changes): (Vec<_>, Vec<_>) = items
-            .into_iter()
-            .partition(|item| item.present("print").is_some());
-        let alone = alone
-            .iter()
-            .map(PullMember::alone)
-            .collect::<RemoteResult<Vec<_>>>()?;
         let files = fields.array("files")?.collect::<Vec<_>>();
         let up_to = fields
             .present("upTo")
             .map(|_| fields.integer("upTo"))
             .transpose()?;
-        let hashes = hashes(&changes, &files)?;
-        let changes = changes
-            .into_iter()
-            .zip(hashes)
-            .map(|(change, hashed)| PullChange::decode(&change, (answer, up_to), hashed))
-            .collect::<RemoteResult<Vec<_>>>()?;
+        let stored = stored(&files)?;
+        let items = fields.array("changes")?;
+        // docs/spec/sync/pages.yaml, Known
+        let mut placed = Vec::with_capacity(items.len());
+        let (mut alone, mut changes) = (Vec::new(), Vec::with_capacity(items.len()));
+        let (mut item, mut body) = (
+            Spans::unread("pull change"),
+            Spans::unread("a page change's fields"),
+        );
+        let mut named = Vec::new();
+        for bytes in items {
+            item.reopen(bytes)?;
+            let lone = item.present("print").is_some();
+            placed.push(lone);
+            if lone {
+                alone.push(PullMember::alone(&item)?);
+            } else {
+                let hashed = hash(&item, &stored, (&mut body, &mut named))?;
+                changes.push(PullChange::decode(
+                    &item,
+                    (answer, up_to),
+                    hashed,
+                    &mut body,
+                )?);
+            }
+        }
         let files = files
             .into_iter()
             .map(PullFile::decode)
             .collect::<RemoteResult<Vec<_>>>()?;
         let members = PullMember::listed(&placed, &alone, &changes)?;
-        let skeleton = storage::json::value(&fields.string("result")?)
+        let skeleton = storage::json::value(fields.word("result")?)
             .map_err(|_| fields.invalid("result", "a value's Convex JSON text"))?;
         let keys = keys(fields.present("resultKeys"))?;
         let rows = match fields.present("resultRows") {
@@ -700,4 +724,61 @@ fn each<'a, T>(
     decode: impl FnMut(&'a [u8]) -> RemoteResult<T>,
 ) -> RemoteResult<Vec<T>> {
     items.map(decode).collect()
+}
+
+/// docs/spec/sync/link.yaml, Decoded
+#[cfg(feature = "counters")]
+pub struct Located(u32);
+
+#[cfg(feature = "counters")]
+impl Located {
+    #[must_use]
+    pub const fn new(width: u32) -> Self {
+        Self(width)
+    }
+
+    fn walked(&self, run: impl FnOnce() -> Option<()>) -> Option<u64> {
+        let before = ::value::WALKED.load(std::sync::atomic::Ordering::Relaxed);
+        run()?;
+        let walked = ::value::WALKED.load(std::sync::atomic::Ordering::Relaxed) - before;
+        Some(walked / u64::from(self.0.max(1)))
+    }
+
+    /// docs/spec/fields/lineage.yaml, Inline
+    #[must_use]
+    pub fn refs(&self) -> Option<u64> {
+        let items = (0..self.0)
+            .map(|at| Value::String(format!("r{at}")))
+            .collect();
+        let mut row = ::value::Object::new();
+        row.insert("list", Value::Array(items));
+        let row = Shared::new(Value::Object(row).encode());
+        let mut refs = ::value::Object::new();
+        for at in 0..self.0 {
+            refs.insert(format!("/list/{at}"), Value::String(format!("l{at}")));
+        }
+        let refs = Value::Object(refs).encode();
+        self.walked(|| referenced(&row, &refs).map(drop))
+    }
+
+    /// docs/spec/fields/disclosure.yaml, Capability
+    #[must_use]
+    pub fn caps(&self) -> Option<u64> {
+        let mut fields = ::value::Object::new();
+        let mut caps = Vec::new();
+        for at in 0..self.0 {
+            fields.insert(format!("f{at}"), Value::Float64(f64::from(at)));
+            let mut cap = ::value::Object::new();
+            cap.insert("field", Value::String(format!("f{at}")));
+            cap.insert("tag", Value::String("t".to_owned()));
+            caps.push(Value::Object(cap));
+        }
+        let (fields, caps) = (Value::Object(fields).encode(), Value::Array(caps).encode());
+        let mut scratch = Spans::unread("page capability");
+        self.walked(|| {
+            held(Items::decode(&caps)?, &fields, 0, &mut scratch)
+                .ok()
+                .map(drop)
+        })
+    }
 }

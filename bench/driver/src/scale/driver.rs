@@ -5109,8 +5109,47 @@ fn named(dir: &Path) -> Result<bool, String> {
         "<= 2x",
         large <= 2 * small.max(1),
     );
-    Ok(held)
+    Ok(held & located(n))
 }
+
+/// A page row's walks over one long array or one wide row, each counted a field: every
+/// container walked once, never once a ref, cap or held field.
+fn located(n: usize) -> bool {
+    let mut held = true;
+    let width = |n: usize| u32::try_from(n).unwrap_or(u32::MAX);
+    let decoded: [(&str, Walked); 3] = [
+        (
+            "names: a page row's lineages, one ref an item of one long array",
+            |width| remote::pull::Located::new(width).refs(),
+        ),
+        (
+            "names: a page row's capped fields, one cap a field of one wide row",
+            |width| remote::pull::Located::new(width).caps(),
+        ),
+        (
+            "names: a page row's held fields taken, one a field of one wide row",
+            |width| remote::driver::Wide::new(width).taken(),
+        ),
+    ];
+    for (gate, walked) in decoded {
+        let (small, large) = (walked(width(10 * n)), walked(width(100 * n)));
+        held &= report(
+            gate,
+            "values walked a field",
+            10 * n,
+            small.map_or(-1, |small| i64::try_from(small).unwrap_or(i64::MAX)),
+            large.map_or(-1, |large| i64::try_from(large).unwrap_or(i64::MAX)),
+            "<= 2x",
+            small
+                .zip(large)
+                .is_some_and(|(small, large)| large <= 2 * small.max(1)),
+        );
+    }
+    held
+}
+
+/// Values walked a field over a row `width` fields wide.
+type Walked = fn(u32) -> Option<u64>;
 
 /// A group of the driver's gates, run against the gates' directory.
 type Group = (&'static str, fn(&Path) -> Result<bool, String>);

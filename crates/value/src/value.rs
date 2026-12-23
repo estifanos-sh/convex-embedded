@@ -165,6 +165,97 @@ impl Value {
         Ok(input.since(start))
     }
 
+    /// docs/spec/runtime/value.yaml, Unbuilt; docs/spec/sync/link.yaml, Decoded
+    #[must_use]
+    pub fn located<'a>(value: &'a [u8], paths: &[&str], path: Path) -> Option<Vec<&'a [u8]>> {
+        let steps = paths
+            .iter()
+            .map(|named| path.steps(named))
+            .collect::<Option<Vec<_>>>()?;
+        let mut order: Vec<usize> = (0..steps.len()).collect();
+        order.sort_unstable_by(|left, right| steps.get(*left).cmp(&steps.get(*right)));
+        let mut found = vec![None; steps.len()];
+        Self::locate(value, 0, (&steps, &order, path), &mut found)?;
+        found.into_iter().collect()
+    }
+
+    fn locate<'a>(
+        at: &'a [u8],
+        depth: usize,
+        (steps, group, path): (&[Vec<std::borrow::Cow<'_, str>>], &[usize], Path),
+        found: &mut [Option<&'a [u8]>],
+    ) -> Option<()> {
+        let step = |held: usize| steps.get(held)?.get(depth).map(|step| &**step);
+        let ended = group.partition_point(|held| step(*held).is_none());
+        for held in group.get(..ended)? {
+            *found.get_mut(*held)? = Some(at);
+        }
+        let rest = group.get(ended..)?;
+        if rest.is_empty() {
+            return Some(());
+        }
+        let mut input = Reader::new(at);
+        match input.byte().ok()? {
+            Tag::OBJECT => {
+                for _ in 0..input.count().ok()? {
+                    let name = input.text().ok()?;
+                    let value = Self::span(&mut input).ok()?;
+                    let low = rest.partition_point(|held| step(*held) < Some(name));
+                    let high = rest.partition_point(|held| step(*held) <= Some(name));
+                    if low < high {
+                        Self::locate(value, depth + 1, (steps, rest.get(low..high)?, path), found)?;
+                    }
+                }
+                Some(())
+            }
+            Tag::ARRAY if path == Path::Pointer => {
+                let mut wanted = Vec::new();
+                let mut from = 0;
+                while let Some(first) = rest.get(from) {
+                    let token = step(*first);
+                    let to = from
+                        + rest
+                            .get(from..)?
+                            .partition_point(|held| step(*held) == token);
+                    wanted.push((index(token?)?, rest.get(from..to)?));
+                    from = to;
+                }
+                wanted.sort_unstable_by_key(|(at, _)| *at);
+                let mut wanted = wanted.into_iter().peekable();
+                for at in 0..input.count().ok()? {
+                    let Some((next, _)) = wanted.peek() else {
+                        break;
+                    };
+                    let item = Self::span(&mut input).ok()?;
+                    if *next == at {
+                        let (_, group) = wanted.next()?;
+                        Self::locate(item, depth + 1, (steps, group, path), found)?;
+                    }
+                }
+                Some(())
+            }
+            _ => None,
+        }
+    }
+
+    /// docs/spec/runtime/value.yaml, Unbuilt
+    #[must_use]
+    pub fn spliced(value: &[u8], parts: &mut [(&[u8], &[u8])]) -> Option<Vec<u8>> {
+        let base = value.as_ptr().addr();
+        parts.sort_unstable_by_key(|(at, _)| at.as_ptr().addr());
+        let grown = parts.iter().map(|(_, with)| with.len()).sum::<usize>();
+        let mut out = Vec::with_capacity(value.len() + grown);
+        let mut done = 0;
+        for (at, with) in parts.iter() {
+            let start = at.as_ptr().addr().checked_sub(base)?;
+            out.extend_from_slice(value.get(done..start)?);
+            out.extend_from_slice(with);
+            done = start.checked_add(at.len())?;
+        }
+        out.extend_from_slice(value.get(done..)?);
+        Some(out)
+    }
+
     /// docs/spec/runtime/value.yaml, Unbuilt
     pub fn sized<'a>(input: &mut Reader<'a>) -> Result<(&'a [u8], usize), Refusal> {
         let start = input.at();
@@ -383,6 +474,8 @@ impl Value {
         depth: usize,
         check: bool,
     ) -> Result<usize, Refusal> {
+        #[cfg(feature = "counters")]
+        crate::WALKED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let at = input.at();
         Ok(match input.byte()? {
             Tag::NULL | Tag::FALSE | Tag::TRUE => 1,
@@ -761,8 +854,30 @@ impl Value {
     }
 }
 
-fn unescape(token: &str) -> String {
-    token.replace("~1", "/").replace("~0", "~")
+/// docs/spec/runtime/value.yaml, Unbuilt
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Path {
+    /// docs/spec/fields/lineage.yaml, Inline
+    Pointer,
+    /// docs/spec/fields/disclosure.yaml, Capability
+    Dotted,
+}
+
+impl Path {
+    fn steps(self, path: &str) -> Option<Vec<std::borrow::Cow<'_, str>>> {
+        match self {
+            Self::Pointer => Some(path.strip_prefix('/')?.split('/').map(unescape).collect()),
+            Self::Dotted => Some(path.split('.').map(std::borrow::Cow::Borrowed).collect()),
+        }
+    }
+}
+
+fn unescape(token: &str) -> std::borrow::Cow<'_, str> {
+    if token.contains('~') {
+        std::borrow::Cow::Owned(token.replace("~1", "/").replace("~0", "~"))
+    } else {
+        std::borrow::Cow::Borrowed(token)
+    }
 }
 
 fn index(token: &str) -> Option<usize> {

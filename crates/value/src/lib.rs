@@ -38,6 +38,10 @@ use std::fmt;
 #[cfg(feature = "counters")]
 pub static ENCODED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
+/// docs/spec/sync/link.yaml, Decoded
+#[cfg(feature = "counters")]
+pub static WALKED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
 pub use backoff::Backoff;
 pub use codes::{Codes, Stated};
 pub use digest::{Digest, Domain, Hasher, Hex, Keyed, Spelled};
@@ -60,7 +64,7 @@ pub use sip::Sip;
 pub use tag::Tag;
 pub use time::{Mono, Time, Wall};
 pub use validate::Validator;
-pub use value::{Names, Value};
+pub use value::{Names, Path, Value};
 pub use writer::Writer;
 
 /// docs/spec/runtime/value.yaml, Faults

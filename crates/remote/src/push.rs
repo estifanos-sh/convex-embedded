@@ -1574,9 +1574,9 @@ impl AuthoritativeChange {
             .transpose()?;
         row.only(&["table", "rowId", "fields", "refs"])?;
         // docs/spec/fields/lineage.yaml, Inline
-        let fields = match (fields, row.value("refs")?) {
+        let fields = match (fields, row.optional("refs")) {
             (fields, None) => fields,
-            (Some(fields), Some(Value::Object(refs))) => {
+            (Some(fields), Some(refs)) if refs.first() == Some(&::value::Tag::OBJECT) => {
                 Some(crate::pull::referenced(&fields, refs).ok_or_else(|| {
                     RemoteError::protocol("an answered row's lineages name no reference it holds")
                 })?)

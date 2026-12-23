@@ -183,7 +183,7 @@ impl PullLane {
         let landed = crate::link::room::landed(
             page.changes.iter().filter_map(|change| {
                 let units = change.units.as_deref()?;
-                Some((change.row.table.as_str(), change.row.id.as_str(), units))
+                Some((&*change.row.table, &*change.row.id, units))
             }),
             authoritative_at.map(i64::from),
         )
@@ -194,18 +194,18 @@ impl PullLane {
         for change in page.changes {
             holdings.push(storage::PageRow {
                 member: storage::RemoteMember {
-                    table: change.row.table.clone(),
-                    server_document_id: change.row.id.clone(),
+                    table: change.row.table.to_string(),
+                    server_document_id: change.row.id.to_string(),
                 },
-                files: change.files,
-                grants: change.caps,
+                files: change.files.into(),
+                grants: change.caps.into(),
             });
             projections.push(AuthoritativeRow {
-                table: change.row.table,
-                server_document_id: change.row.id,
-                plain_hash: change.plain_hash,
+                table: change.row.table.into(),
+                server_document_id: change.row.id.into(),
+                plain_hash: ::value::Hex::encode(&change.plain),
                 row: change.row.row,
-                local_document_id: change.lineage,
+                local_document_id: change.lineage.map(Into::into),
                 logical_clock: authoritative_at.map(i64::from),
                 received_time: pulled_at,
             });
@@ -242,9 +242,9 @@ impl PullLane {
             .into_iter()
             .map(|row| storage::ResultRow {
                 path: row.path,
-                table: row.table,
-                row_id: row.row_id,
-                keys: row.keys,
+                table: row.table.into(),
+                row_id: row.row_id.into(),
+                keys: row.keys.into(),
             })
             .collect();
         storage::ResultEntry {

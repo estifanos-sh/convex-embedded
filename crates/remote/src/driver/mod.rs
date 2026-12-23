@@ -35,6 +35,8 @@ mod owed;
 pub mod pages;
 mod prints;
 #[cfg(feature = "counters")]
+pub use held::Wide;
+#[cfg(feature = "counters")]
 pub use prints::Unprinted;
 pub(crate) mod rows;
 mod scope;

@@ -3535,7 +3535,11 @@ impl RowsLane {
     fn taken(&mut self, page: &pull::PullPage) {
         self.roomed.extend(page.changes.iter().filter_map(|change| {
             let units = change.units.clone()?;
-            Some((change.row.table.clone(), change.row.id.clone(), units))
+            Some((
+                change.row.table.to_string(),
+                change.row.id.to_string(),
+                units.into(),
+            ))
         }));
     }
 

@@ -48,19 +48,36 @@ impl<'a> Items<'a> {
 impl<'a> Spans<'a> {
     /// docs/spec/sync/link.yaml, Decoded
     pub(crate) fn open(bytes: &'a [u8], what: &'static str) -> RemoteResult<Self> {
-        Self::read(bytes)
-            .map(|fields| Self { fields, what })
-            .ok_or_else(|| Self::refuse(what, "", "an object"))
+        let mut fields = Self {
+            fields: Vec::new(),
+            what,
+        };
+        fields.reopen(bytes)?;
+        Ok(fields)
     }
 
     /// docs/spec/sync/link.yaml, Decoded
-    fn read(bytes: &'a [u8]) -> Option<Vec<(&'a str, &'a [u8])>> {
+    pub(crate) const fn unread(what: &'static str) -> Self {
+        Self {
+            fields: Vec::new(),
+            what,
+        }
+    }
+
+    /// docs/spec/sync/link.yaml, Decoded
+    pub(crate) fn reopen(&mut self, bytes: &'a [u8]) -> RemoteResult<()> {
+        self.fields.clear();
+        Self::read(bytes, &mut self.fields).ok_or_else(|| Self::refuse(self.what, "", "an object"))
+    }
+
+    /// docs/spec/sync/link.yaml, Decoded
+    fn read(bytes: &'a [u8], fields: &mut Vec<(&'a str, &'a [u8])>) -> Option<()> {
         let mut input = ::value::Reader::new(bytes);
         if input.byte().ok()? != ::value::Tag::OBJECT {
             return None;
         }
         let count = input.count().ok()?;
-        let mut fields: Vec<(&'a str, &'a [u8])> = Vec::with_capacity(count);
+        fields.reserve(count);
         for _ in 0..count {
             let name = input.text().ok()?;
             if fields.last().is_some_and(|(last, _)| *last >= name) {
@@ -68,8 +85,7 @@ impl<'a> Spans<'a> {
             }
             fields.push((name, Value::span(&mut input).ok()?));
         }
-        input.finish().ok()?;
-        Some(fields)
+        input.finish().ok()
     }
 
     /// docs/spec/sync/link.yaml, Decoded

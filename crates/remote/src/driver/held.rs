@@ -145,15 +145,25 @@ impl Paged {
             };
             let Some(placed) = self
                 .rows
-                .get(&change.row.table)
-                .and_then(|rows| rows.get(&change.row.id))
+                .get(&*change.row.table)
+                .and_then(|rows| rows.get(&*change.row.id))
             else {
                 continue;
             };
-            let fields = ::value::Entries::new(row.bytes())
-                .map_err(|_| RemoteError::protocol("a pulled row is no object"))?;
+            let fields = sorted(
+                ::value::Entries::new(row.bytes())
+                    .map_err(|_| RemoteError::protocol("a pulled row is no object"))?,
+            );
+            let embedded = sorted(
+                change
+                    .embedded
+                    .as_ref()
+                    .and_then(|embedded| ::value::Entries::new(embedded.bytes()).ok())
+                    .into_iter()
+                    .flatten(),
+            );
             for held in placed {
-                let value = fields.clone().find(|(name, _)| *name == held.field);
+                let value = entry(&fields, &held.field);
                 // docs/spec/fields/sealed.yaml, Unindexed
                 if value.is_some_and(|(_, value)| value.first() == Some(&::value::Tag::BYTES)) {
                     continue;
@@ -168,11 +178,8 @@ impl Paged {
                     self.values
                         .insert(held.name.owned(), (digest, std::sync::Arc::new(value)));
                 }
-                let entry = change
-                    .entries
-                    .as_ref()
-                    .and_then(|entries| entries.get(&held.field))
-                    .map(|entry| version(&entry.encode()))
+                let entry = entry(&embedded, &held.field)
+                    .map(|(_, entry)| version(entry))
                     .transpose()?;
                 self.pages.insert(held.name, Page { row: entry, digest });
                 self.taken += 1;
@@ -180,6 +187,77 @@ impl Paged {
         }
         Ok(())
     }
+}
+
+/// docs/spec/sync/remote.yaml, Transited
+#[cfg(feature = "counters")]
+pub struct Wide(u32);
+
+#[cfg(feature = "counters")]
+impl Wide {
+    #[must_use]
+    pub const fn new(width: u32) -> Self {
+        Self(width)
+    }
+
+    /// docs/spec/sync/remote.yaml, Transited
+    #[must_use]
+    pub fn taken(&self) -> Option<u64> {
+        let mut paged = Paged::default();
+        let (mut row, mut embedded) = (::value::Object::new(), ::value::Object::new());
+        for at in 0..self.0 {
+            let mut name = [0; 32];
+            name[..4].copy_from_slice(&at.to_be_bytes());
+            paged.place(
+                "t",
+                "r",
+                Placed {
+                    field: format!("f{at}"),
+                    name: Name(name),
+                    unwritten: 0,
+                    origin: None,
+                },
+            );
+            row.insert(format!("f{at}"), Value::Float64(f64::from(at)));
+            let mut version = ::value::Object::new();
+            version.insert("counter", Value::Float64(1.0));
+            version.insert("nonce", Value::String("0000000000000001".to_owned()));
+            embedded.insert(format!("f{at}"), Value::Object(version));
+        }
+        let change = pull::PullChange {
+            row: pull::Pulled {
+                table: "t".into(),
+                id: "r".into(),
+                row: Some(::value::Shared::new(Value::Object(row).encode())),
+            },
+            plain: Hasher::new(Domain::PLAIN).finish(),
+            fingerprint: storage::Fingerprint::new(b"t", b"r", "", &[], None),
+            files: Box::default(),
+            caps: Box::default(),
+            embedded: Some(::value::Shared::new(Value::Object(embedded).encode())),
+            lineage: None,
+            units: None,
+        };
+        let before = ::value::WALKED.load(std::sync::atomic::Ordering::Relaxed);
+        paged.take(std::slice::from_ref(&change)).ok()?;
+        let walked = ::value::WALKED.load(std::sync::atomic::Ordering::Relaxed) - before;
+        (paged.taken == u64::from(self.0)).then(|| walked / u64::from(self.0.max(1)))
+    }
+}
+
+/// docs/spec/sync/remote.yaml, Transited
+fn sorted<'a>(entries: impl Iterator<Item = (&'a str, &'a [u8])>) -> Vec<(&'a str, &'a [u8])> {
+    let mut entries: Vec<_> = entries.collect();
+    entries.sort_by_key(|(name, _)| *name);
+    entries
+}
+
+/// docs/spec/sync/remote.yaml, Transited
+fn entry<'a>(entries: &[(&'a str, &'a [u8])], field: &str) -> Option<(&'a str, &'a [u8])> {
+    entries
+        .binary_search_by(|(name, _)| (*name).cmp(field))
+        .ok()
+        .and_then(|at| entries.get(at).copied())
 }
 
 /// docs/spec/sync/remote.yaml, Transited
