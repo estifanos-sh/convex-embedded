@@ -242,7 +242,7 @@ enum Opened {
 }
 
 /// docs/spec/sync/keys.yaml, Borne
-pub(crate) struct Sitting {
+pub(crate) struct Seat {
     pub(crate) membership: (String, String),
     pub(crate) audience: (String, String),
     pub(crate) user: String,
@@ -2257,12 +2257,12 @@ impl Sealer {
     }
 
     /// docs/spec/sync/keys.yaml, Borne
-    pub(crate) fn sitting(&self, (table, row): (&str, &str), value: &[u8]) -> Option<Sitting> {
+    pub(crate) fn seat(&self, (table, row): (&str, &str), value: &[u8]) -> Option<Seat> {
         let readers = self.readers.get(table)?;
         let doc = Value::decode(value).ok()?;
         let audience = doc.get(&readers.audience).and_then(Value::as_str)?;
         let user = doc.get(&readers.field).and_then(Value::as_str)?;
-        Some(Sitting {
+        Some(Seat {
             membership: (table.to_owned(), row.to_owned()),
             audience: (readers.table.clone(), audience.to_owned()),
             user: user.to_owned(),
@@ -2273,7 +2273,7 @@ impl Sealer {
     pub(crate) fn borne_by(
         &self,
         store: &storage::Step<'_>,
-        (born, seats): (&[&(String, String)], &[Sitting]),
+        (born, seats): (&[&(String, String)], &[Seat]),
         inserted: &dyn Fn(&(String, String)) -> bool,
     ) -> Result<usize, storage::StorageError> {
         let Some(keys) = self.held.keys() else {

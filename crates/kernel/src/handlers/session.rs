@@ -1407,7 +1407,7 @@ impl<'a, 'e> Session<'a, 'e> {
         };
         let audience = self.env.sealer.audience(&def.name);
         let seat = match write {
-            RunWrite::Insert { id, .. } => self.env.sealer.sitting((&def.name, id), value),
+            RunWrite::Insert { id, .. } => self.env.sealer.seat((&def.name, id), value),
             _ => None,
         };
         let meter = &mut self.state.meter;

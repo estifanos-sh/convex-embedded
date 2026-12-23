@@ -204,7 +204,9 @@ Foreseen:
     where the write fails or reads nothing), and the held fields it
     writes, in order; what the device cannot see (a record before this one that
     filed a prefix, a start the deployment collected, whether its call admitted) it holds back at
-    the most either stand would spend. A call that threw rolls back its writes and keeps its reads,
+    the most either stand would spend. A call joins its caller's frame only once every check that can refuse it after it returns
+    passed (its seats, mutations/nested.yaml, Seated; its carried bytes, runtime/limits/transactions.yaml,
+    Carried), and one any of them refuses is rolled back as one that threw. A call that threw rolls back its writes and keeps its reads,
     as Convex's rolled-back subtransaction keeps what it read counted
     (`Transaction::rollback_subtransaction`): of it the meter drops the rows a caller holds, the
     seats it left pending, the rows it inserted with the prefixes they first reached and the

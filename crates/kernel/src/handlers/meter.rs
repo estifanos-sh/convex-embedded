@@ -581,7 +581,7 @@ struct Replay {
     /// docs/spec/fields/log.yaml, Born
     born: Born,
     /// docs/spec/sync/keys.yaml, Borne
-    sittings: Vec<crate::sealer::Sitting>,
+    sittings: Vec<crate::sealer::Seat>,
     /// docs/spec/fields/log.yaml, Hold
     fenced: FxHashSet<(String, String)>,
     /// docs/spec/fields/log.yaml, Snapshot
@@ -896,14 +896,14 @@ impl Meter {
     }
 
     /// docs/spec/sync/keys.yaml, Borne
-    pub(crate) fn born(&self) -> Option<(&Born, &[crate::sealer::Sitting])> {
+    pub(crate) fn born(&self) -> Option<(&Born, &[crate::sealer::Seat])> {
         self.mode
             .replay()
             .map(|replay| (&replay.born, replay.sittings.as_slice()))
     }
 
     /// docs/spec/sync/keys.yaml, Borne
-    pub(crate) fn seated(&mut self, seat: crate::sealer::Sitting) {
+    pub(crate) fn seated(&mut self, seat: crate::sealer::Seat) {
         if let Some(replay) = self.mode.replay_mut() {
             replay.sittings.push(seat);
         }
@@ -1463,6 +1463,14 @@ impl Meter {
         if name.starts_with(COMPONENT) {
             return Ok(());
         }
+        self.seat()
+    }
+
+    /// docs/spec/runtime/dispatch.yaml, Nested, Foreseen
+    pub(crate) fn adopted(&mut self, name: &str) -> Result<(), StorageError> {
+        if name.starts_with(COMPONENT) {
+            return Ok(());
+        }
         if let Some(replay) = self.mode.replay_mut()
             && let Some(answered) = replay.answering.take()
         {
@@ -1475,7 +1483,7 @@ impl Meter {
                 slot(&mut caller.wrote, &table)?.extend(ids);
             }
         }
-        self.seat()
+        Ok(())
     }
 
     /// docs/spec/runtime/dispatch.yaml, Nested, Foreseen

@@ -671,7 +671,7 @@ impl Keys {
     pub(crate) fn borne_by(
         &self,
         store: &storage::Step<'_>,
-        (rows, seated): (&[(String, String)], &[crate::sealer::Sitting]),
+        (rows, seated): (&[(String, String)], &[crate::sealer::Seat]),
         inserted: &dyn Fn(&(String, String)) -> bool,
     ) -> Result<usize, StorageError> {
         if !self.signs() {

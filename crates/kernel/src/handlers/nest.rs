@@ -460,7 +460,8 @@ impl Session<'_, '_> {
             Some(mark) => {
                 let answered = bounded
                     .and_then(|()| self.state.meter.answered(&frame.name).map_err(authored))
-                    .and_then(|()| self.carried(&frame.name, frame.call.as_ref(), mark.3));
+                    .and_then(|()| self.carried(&frame.name, frame.call.as_ref(), mark.3))
+                    .and_then(|()| self.state.meter.adopted(&frame.name).map_err(authored));
                 if let Err(error) = answered {
                     self.rolled(mark)?;
                     return Err(error);

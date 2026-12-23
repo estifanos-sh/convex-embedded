@@ -278,8 +278,8 @@ pub(in super::super) fn run(args: &[String]) -> ExitCode {
             0,
         ),
     ] {
-        let counted = u64::from(signed.abs_diff(fresh));
-        let ok = counted == roots * root;
+        let counted = u64::from(signed.saturating_sub(fresh));
+        let ok = u64::from(signed) == u64::from(fresh) + roots * root;
         pass &= ok;
         println!(
             "{}",
