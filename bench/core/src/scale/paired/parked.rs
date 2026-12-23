@@ -419,6 +419,65 @@ fn swapped(pack: &str, program: &str, dir: &Path) -> Replaced {
     })
 }
 
+/// docs/spec/runtime/kernel.yaml, Admitted; docs/spec/sync/status.yaml, Paused
+fn awaiting(pack: &str, program: &str, dir: &Path) -> Result<Vec<String>, String> {
+    let mut world = booted(pack, program, dir)?;
+    let ran = (|| -> Result<Vec<String>, String> {
+        let flag = object(&[("run", text(RUN))]);
+        let tab = gated(&mut world, (1, Tab::Signed("alice")), "notes:flag", &flag)?;
+        world.settle()?;
+        let peer = world.peers.get_mut(1).ok_or("no bob")?;
+        let (alice, _) = peer.tab.clone().ok_or("no alice tab")?;
+        let own = peer.provider;
+        let call = peer.driven.next_call();
+        peer.driven.drive(vec![CoreInput::Call {
+            call,
+            request: CallRequest {
+                stand: Stand::Provider { provider: own },
+                ..request(CallKind::Mutation, "notes:flag", &flag)
+            },
+        }])?;
+        let paused = peer
+            .driven
+            .heard
+            .iter()
+            .flatten()
+            .rev()
+            .find_map(|effect| match effect {
+                CoreEffect::Status { status } => Some(status.paused),
+                _ => None,
+            })
+            .flatten();
+        world.settle()?;
+        let mut faults = Vec::new();
+        let peer = world.peers.get_mut(1).ok_or("no bob")?;
+        if peer.driven.settled(tab).is_none() {
+            return Err("alice's tab call never answered".to_owned());
+        }
+        if peer.driven.settled(call).is_some() {
+            return Err("bob's call answered while alice's tab held the session".to_owned());
+        }
+        faults.push(format!(
+            "bob's provider {own} waits while alice's tab holds the session, and its status names no reason of its own (the core's one paused is {paused:?})"
+        ));
+        peer.driven.drive(vec![CoreInput::Visibility {
+            provider: alice,
+            visible: false,
+        }])?;
+        world.settle()?;
+        let peer = world.peers.get_mut(1).ok_or("no bob")?;
+        if !matches!(peer.driven.settled(call), Some(CoreAnswer::Returned { .. })) {
+            faults.push(format!(
+                "bob's call did not return once alice's tab hid: {:?}",
+                peer.driven.settled(call)
+            ));
+        }
+        Ok(faults)
+    })();
+    world.socket.close();
+    ran
+}
+
 fn measured(pack: &str, program: &str, dir: &Path, close: Close) -> Result<Pushed, String> {
     let mut world = booted(pack, program, dir)?;
     let ran = (|| -> Result<Pushed, String> {
@@ -723,6 +782,31 @@ fn unread(pack: &str, program: &str, dir: &Path) -> Result<Vec<String>, String> 
     ran
 }
 
+/// A gate row run in `dir`'s `name`, a directory it creates alone and removes only once it made
+/// it, so a directory already there is a fault it neither enters nor removes: whether no fault.
+fn row(
+    dir: &Path,
+    name: &str,
+    gate: &str,
+    run: &dyn Fn(&Path) -> Result<Vec<String>, String>,
+) -> bool {
+    let at = dir.join(name);
+    let faults = std::fs::create_dir_all(dir)
+        .and_then(|()| std::fs::create_dir(&at))
+        .map_or_else(
+            |error| vec![format!("{}: {error}", at.display())],
+            |()| {
+                let faults = run(&at).unwrap_or_else(|error| vec![error]);
+                std::fs::remove_dir_all(&at).ok();
+                faults
+            },
+        );
+    for fault in &faults {
+        eprintln!("parked: {name}: {fault}");
+    }
+    bench_trace::exact("", gate, "faults", faults.len() as u64, 0)
+}
+
 pub(in super::super) fn run(args: &[String]) -> ExitCode {
     let (Some(pack), Some(program)) = (args.first(), args.get(1)) else {
         eprintln!("usage: bench-core scale parked <pack> <socket> [dir]");
@@ -757,26 +841,14 @@ pub(in super::super) fn run(args: &[String]) -> ExitCode {
         })
     });
     let replaced = swapped(pack, program, &dir.join("replaced"));
-    let at = dir.join("unread");
-    let listed = std::fs::create_dir_all(&dir)
-        .and_then(|()| std::fs::create_dir(&at))
-        .map_or_else(
-            |error| vec![format!("{}: {error}", at.display())],
-            |()| {
-                let listed = unread(pack, program, &at).unwrap_or_else(|error| vec![error]);
-                std::fs::remove_dir_all(&at).ok();
-                listed
-            },
-        );
-    for fault in &listed {
-        eprintln!("parked: unread: {fault}");
-    }
-    let listed = bench_trace::exact(
-        "",
-        "unread refusal listed signed out",
-        "faults",
-        listed.len() as u64,
-        0,
+    let listed = row(&dir, "unread", "unread refusal listed signed out", &|at| {
+        unread(pack, program, at)
+    });
+    let awaited = row(
+        &dir,
+        "awaiting",
+        "a tab waiting on another account says why and runs back in view",
+        &|at| awaiting(pack, program, at),
     );
     let shown = |pushed: &Pushed| serde_json::json!({ "order": pushed.order, "ids": pushed.ids, "rejected": pushed.rejected, "answered": pushed.answered, "plain": pushed.plain });
     println!(
@@ -808,7 +880,7 @@ pub(in super::super) fn run(args: &[String]) -> ExitCode {
         ),
         _ => false,
     };
-    if passes.into_iter().all(|pass| pass) && accounted && listed {
+    if passes.into_iter().all(|pass| pass) && accounted && listed && awaited {
         ExitCode::SUCCESS
     } else {
         ExitCode::FAILURE

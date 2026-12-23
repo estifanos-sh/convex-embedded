@@ -488,7 +488,13 @@ Admitted:
     negotiation is admitted once the store's identity is read after it: one whose read the store
     failed stays unadmitted, and the next turn reads again and admits it unless its source was
     replaced since (Broken). A
-    move of the store, whoever made it, is judged for every provider and runs every watch again;
+    move of the store, whoever made it, is judged for every provider and runs every watch again.
+    A device holds one session and its store stands in one partition, so two accounts open at once
+    on one device take turns (sync/auth/claims.yaml, Holder, Shown): while a provider naming
+    another identity holds the session, a provider awaiting its own identity's admission loads its
+    watches and lays its calls, which wait and run once a page of its identity holds the session
+    again, and its client reports `paused` `account` until then (sync/status.yaml, Paused), where
+    two Convex clients would each hold a socket; a known limit before 1.0.
     `onChange` reports once per `set`, for the current source: `true` when admitted, `false` when the
     provider names no one or the deployment refuses its token (the session then runs signed out);
     `clear` and a provider awaiting the deployment, a deployment of another contract holding it
