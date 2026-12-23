@@ -175,6 +175,90 @@ const PARTED: readonly (readonly [
   [["own", "own"], 1, "done done", 0, 0],
   [["own"], 0, "refused", 0, 0],
 ];
+/** {@link Replay.strayed}'s calls: the acts, each of a row held or gone, the index ranges handed, and
+ * what a local plain Convex backend answered. */
+const STRAYED: readonly (readonly [
+  acts: readonly (readonly [verb: "get" | "insert" | "patch" | "replace", row?: "held" | "gone"])[],
+  ranges: number,
+  answered: string,
+])[] = [
+  [[["get", "gone"]], 0, "refused"],
+  [[["patch", "held"]], 0, "refused"],
+  [[["patch", "held"]], 1, "extra"],
+  [[["patch", "gone"]], 0, "refused"],
+  [[["patch", "gone"]], 1, "missing"],
+  [[["replace", "held"]], 0, "refused"],
+  [[["replace", "held"]], 1, "extra"],
+  [[["replace", "gone"]], 0, "refused"],
+  [[["replace", "gone"]], 1, "missing"],
+  [
+    [
+      ["patch", "gone"],
+      ["get", "gone"],
+    ],
+    0,
+    "refused refused",
+  ],
+  [
+    [
+      ["patch", "gone"],
+      ["get", "gone"],
+    ],
+    1,
+    "missing done",
+  ],
+  [
+    [
+      ["patch", "held"],
+      ["get", "held"],
+    ],
+    0,
+    "refused refused",
+  ],
+  [
+    [
+      ["patch", "held"],
+      ["get", "held"],
+    ],
+    1,
+    "extra done",
+  ],
+  [
+    [
+      ["patch", "held"],
+      ["get", "gone"],
+    ],
+    1,
+    "extra refused",
+  ],
+  [
+    [
+      ["patch", "held"],
+      ["get", "gone"],
+    ],
+    2,
+    "extra done",
+  ],
+  [
+    [
+      ["replace", "held"],
+      ["get", "held"],
+    ],
+    1,
+    "extra done",
+  ],
+  [
+    [
+      ["get", "held"],
+      ["patch", "held"],
+    ],
+    1,
+    "done extra",
+  ],
+  [[["insert"]], 0, "extra"],
+  [[["insert"], ["get", "held"]], 0, "extra refused"],
+  [[["insert"], ["get", "held"]], 1, "extra done"],
+];
 /** {@link Replay.spent}'s row in `reds.json`, naming each spend whose transaction a first call's
  * module loads lose, leaving its context too little room. */
 const SPENT_LOST = "ended spend lost";
@@ -4562,6 +4646,33 @@ export class Replay {
           this.#red(
             "refused",
             `a call handed ${ranges} index ranges that makes ${acts.join(", then ")} of a component's mutation answered ${said} and left ${stood.join(" row(s) and ")} job(s), where plain Convex answers ${answered} and leaves ${rows} row(s) and ${scheduled} job(s)`,
+          );
+      }
+    });
+  }
+
+  /** docs/spec/runtime/schema.yaml, Reserved: a call handed `ranges` index ranges that gives
+   * `embedded` a value reads its row as plain Convex does before it judges the field: a patch and a
+   * replace one range, an insert none (docs/spec/runtime/meta.yaml, Nested). */
+  async strayed(): Promise<Failure[]> {
+    return await this.#judged(async () => {
+      const [held, gone] = [this.#key(), this.#key()];
+      for (const key of [held, gone]) await this.#registry.mutation("notes:insert", { key });
+      const ids = { held: this.#row(held)._id, gone: this.#row(gone)._id };
+      await this.#store.write(async (ctx) => await ctx.app.delete("notes", ids.gone));
+      for (const [acts, ranges, answered] of STRAYED) {
+        const said = await this.#registry
+          .mutation("notes:strayed", {
+            acts: acts.map(([verb, row]) =>
+              row === undefined ? { verb } : { verb, id: ids[row] },
+            ),
+            ranges,
+          })
+          .then(String, String);
+        if (said !== answered)
+          this.#red(
+            "refused",
+            `a call handed ${ranges} index range(s) that makes ${acts.map((act) => act.join(" of a row ")).join(", then ")}, each write giving embedded a value, answered ${said}, where plain Convex answers ${answered}`,
           );
       }
     });

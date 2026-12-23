@@ -307,6 +307,8 @@ const NAMES = [
   "oversending",
   "parting",
   "parted",
+  "straying",
+  "strayed",
   "reread",
   "deferring",
   "known",
@@ -631,6 +633,13 @@ const parting = makeFunctionReference<
   { acts: Infer<typeof partAct>[]; handle: unknown },
   string
 >("notes:parting");
+const strayAct = v.object({
+  verb: v.union(v.literal("get"), v.literal("insert"), v.literal("patch"), v.literal("replace")),
+  id: v.optional(v.string()),
+});
+const straying = makeFunctionReference<"mutation", { acts: Infer<typeof strayAct>[] }, string>(
+  "notes:straying",
+);
 /** The mutations of a component installed as `part`, which {@link Replay.parted} mounts. */
 const partWrite: FunctionReference<"mutation", "internal"> = componentsGeneric().part.writes.write;
 const partRead: FunctionReference<"mutation", "internal"> = componentsGeneric().part.writes.read;
@@ -1126,6 +1135,8 @@ const FIRST = {
   props: {},
   meta: {},
 };
+/** A row giving the system's own field a value (docs/spec/runtime/schema.yaml, Reserved). */
+const STRAY = { key: "stray", ...FIRST, embedded: 1 };
 /** A row's first values: what an insert writes beside its key. */
 export const EMPTY: Readonly<Record<Column, Value>> = FIRST;
 
@@ -2027,6 +2038,40 @@ const notes = {
         { acts, handle },
         { transactionLimits: { databaseQueries: ranges } },
       ),
+  }),
+  /** docs/spec/runtime/schema.yaml, Reserved: `acts` in order, each a row read by its id or a write
+   * giving `embedded` a value, and whether each was done or caught Convex's text for a limit, a
+   * field its schema lacks or a row it does not hold. */
+  straying: replicated.mutation({
+    args: { acts: v.array(strayAct) },
+    handler: async (ctx, { acts }) => {
+      const answered = [];
+      for (const { verb, id } of acts) {
+        const made = async (): Promise<unknown> => {
+          const db = Object(ctx.db);
+          const given = verb === "get" ? [id] : [...(id === undefined ? ["notes"] : [id]), STRAY];
+          return await Reflect.apply(Reflect.get(db, verb), db, given);
+        };
+        answered.push(
+          await made().then(
+            () => "done",
+            (error: unknown) => {
+              const text = errorMessage(error);
+              if (text.includes("Too many reads")) return "refused";
+              if (text.includes("extra field `embedded`")) return "extra";
+              return text.includes(" on nonexistent document ID ") ? "missing" : text;
+            },
+          ),
+        );
+      }
+      return answered.join(" ");
+    },
+  }),
+  /** docs/spec/runtime/meta.yaml, Nested: `straying` handed `ranges` index ranges. */
+  strayed: replicated.mutation({
+    args: { acts: v.array(strayAct), ranges: v.number() },
+    handler: async (ctx, { acts, ranges }): Promise<string> =>
+      await ctx.runMutation(straying, { acts }, { transactionLimits: { databaseQueries: ranges } }),
   }),
   /** docs/spec/runtime/limits/transactions.yaml, Carried: what it catches of a call, a query's where
    * `query`, whose arguments alone pass Convex's limit. */

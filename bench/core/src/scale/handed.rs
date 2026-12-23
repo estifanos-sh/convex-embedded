@@ -22,10 +22,10 @@ use crate::scale::scratch;
 /// `precompiled-2026-12-21`) let it make and answer, or -1 where it was refused.
 type Case = (bool, u32, bool, u32, Option<&'static str>, i32);
 /// A call given a row besides: how it came by it, whether it is a query, the ranges it asks for,
-/// what it then does, and how many ranges plain Convex let it make and answer, or -1 where it was
-/// refused.
+/// what it then does, and how many ranges plain Convex let it make and answer, 100 more where it
+/// caught a refusal of an act, or -1 where it was refused.
 type Kept = (&'static str, bool, u32, Option<&'static str>, i32);
-const KEPT: [Kept; 13] = [
+const KEPT: [Kept; 17] = [
     ("read", false, 20, Some("patch"), 20),
     ("patched", false, 20, None, 20),
     ("patched", false, 21, None, 20),
@@ -39,6 +39,10 @@ const KEPT: [Kept; 13] = [
     ("ranged", false, 20, Some("twice"), -1),
     ("mentioned", false, 19, Some("named"), 19),
     ("mentioned", false, 20, Some("named"), -1),
+    ("ranged", false, 19, Some("stray"), 19),
+    ("ranged", false, 20, Some("stray"), 120),
+    ("ranged", false, 19, Some("strayWhole"), 19),
+    ("ranged", false, 20, Some("strayWhole"), 120),
 ];
 const CASES: [Case; 21] = [
     (false, 0, false, 20, None, 20),
@@ -328,7 +332,7 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    let mut apart = [[0_u64; 2]; 7];
+    let mut apart = [[0_u64; 2]; 8];
     let mut unloaded = [0_u64; 2];
     let mut stale = [[0_u64; 2]; 3];
     for ((query, before, again, count, next, plain), (device, deployment)) in
@@ -361,6 +365,7 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
         let group = match next {
             Some("pair" | "twice") => 5,
             Some("named") => 6,
+            Some("stray" | "strayWhole") => 7,
             _ => 3,
         };
         for (apart, made) in apart[group].iter_mut().zip([device, deployment]) {
@@ -413,7 +418,7 @@ fn effects(made: &[(String, String)]) -> [u64; 2] {
 }
 
 /// The gates' verdicts printed, and whether every one holds.
-fn gated(apart: [[u64; 2]; 7], unloaded: [u64; 2], stale: [[u64; 2]; 3]) -> bool {
+fn gated(apart: [[u64; 2]; 8], unloaded: [u64; 2], stale: [[u64; 2]; 3]) -> bool {
     for (calls, apart) in [
         "handed: nested calls handed 20 index ranges",
         "handed: nested calls handed 20 index ranges, which then insert a text,",
@@ -422,6 +427,7 @@ fn gated(apart: [[u64; 2]; 7], unloaded: [u64; 2], stale: [[u64; 2]; 3]) -> bool
         "handed: nested calls handed 20 index ranges, which then schedule a function,",
         "handed: nested calls handed 20 index ranges, which then get rows together,",
         "handed: nested calls handed 20 index ranges, which then get a row another only named,",
+        "handed: nested calls handed 20 index ranges, which then write a row the system's own field,",
         "handed: stale calls handed about their module's load of index ranges",
         "handed: stale calls handed no limit by a call handed 20 index ranges",
         "handed: nested calls handed 20 index ranges, which then read, cancel or delete a job or a file,",

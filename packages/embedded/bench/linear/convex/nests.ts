@@ -692,7 +692,9 @@ type Next =
   | "delete"
   | "pair"
   | "twice"
-  | "named";
+  | "named"
+  | "stray"
+  | "strayWhole";
 const next = v.optional(
   v.union(
     v.literal("insert"),
@@ -716,6 +718,8 @@ const next = v.optional(
     v.literal("pair"),
     v.literal("twice"),
     v.literal("named"),
+    v.literal("stray"),
+    v.literal("strayWhole"),
   ),
 );
 /** What a call of `ranged` does with its job and its file, by its `next`. */
@@ -752,7 +756,9 @@ const rangesQuery = makeFunctionReference<"query", Ranges, number>("nests:ranged
  * a stale snapshot or not, and plain Convex counts no range for any of them; or schedules a
  * function of another module, one range, or calls a query of one that makes one range, two; or hands a
  * stale call no range, whose refusal it catches ({@link Load}); or gets `row` and `owner` together,
- * two ranges, `row` twice together, one, or `owner` alone, one; or answers instead how many of `count`
+ * two ranges, `row` twice together, one, or `owner` alone, one; or patches or replaces `row` giving
+ * the system's `embedded` field a value, one range plain Convex reads before it judges the field, and
+ * answers 100 more where the range was refused; or answers instead how many of `count`
  * ranges a stale call makes, handed `limit` where there is one, or -1 where it is refused; or
  * does its {@link ACTS} with `job` and `file`, `own` a cancel of a job it schedules, and answers 100
  * more where it caught a refusal of one.
@@ -778,7 +784,8 @@ export const ranged = replicated.internalMutation({
           },
         )
         .catch(() => -1);
-    const asked = next === "patch" || next === "pair" || next === "twice";
+    const stray = next === "stray" || next === "strayWhole";
+    const asked = next === "patch" || next === "pair" || next === "twice" || stray;
     if (row !== undefined && !asked) await ctx.db.get(row);
     const answered = await made(count, (n) =>
       ctx.db
@@ -808,6 +815,18 @@ export const ranged = replicated.internalMutation({
       });
     if (next === "patch" && row === undefined) throw new Error("handed no row to patch");
     if (next === "patch" && row !== undefined) await ctx.db.patch(row, { body: `${count}` });
+    if (stray) {
+      const given = { run: "stray", n: count, body: "a", embedded: 1 };
+      const db = Object(ctx.db);
+      const write: unknown = Reflect.get(db, next === "stray" ? "patch" : "replace");
+      if (typeof write !== "function") throw new Error("no write");
+      const caught = await Promise.resolve(Reflect.apply(write, db, [row, given])).then(
+        () => "never",
+        String,
+      );
+      if (caught.includes("Too many reads in a single function execution")) return answered + 100;
+      if (!caught.includes("extra field `embedded`")) throw new Error(`refused ${caught}`);
+    }
     if (next === "call") await ctx.runMutation(rangesMutation, { key, count: 0 });
     if (next === "stale")
       await ctx.runQuery(rangesQuery, { key, count: 0 }, { useStaleSnapshot: true });

@@ -1195,7 +1195,10 @@ class Txn {
       const [table, id, value] = this.#args(args);
       const tableOf = this.#mutable(table);
       const held = tableOf.get(id) ?? this.versions.outside(table, this.version, id) ?? undefined;
-      if (held === undefined) throw new ApplicationError(`Update on nonexistent document ID ${id}`);
+      if (held === undefined) {
+        this.interval(`${table} _id ${id}`);
+        throw new ApplicationError(`Update on nonexistent document ID ${id}`);
+      }
       this.#rewrites(table, id, held);
       const doc: Doc = { ...held };
       for (const [key, next] of Object.entries(value))
@@ -1222,8 +1225,10 @@ class Txn {
       const [table, id, value] = this.#args(args);
       const tableOf = this.#mutable(table);
       const held = tableOf.get(id);
-      if (held === undefined)
+      if (held === undefined) {
+        this.interval(`${table} _id ${id}`);
         throw new ApplicationError(`Replace on nonexistent document ID ${id}`);
+      }
       this.#rewrites(table, id, held);
       if (this.versions.applied(table)) Refusals.system(id, held._creationTime, value);
       const doc: Doc = { ...value, _id: held._id, _creationTime: held._creationTime };
