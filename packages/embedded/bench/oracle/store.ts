@@ -685,9 +685,19 @@ const CAPS = {
   databaseQueries: LIMITS.indexRanges,
   documentsRead: LIMITS.documentsRead,
   bytesRead: LIMITS.bytesRead,
+  documentsWritten: LIMITS.documentsWritten,
+  bytesWritten: LIMITS.bytesWritten,
+  functionsScheduled: LIMITS.functionsScheduled,
 } as const;
 type Capped = keyof typeof CAPS;
-const CAPPED: readonly Capped[] = ["databaseQueries", "documentsRead", "bytesRead"];
+const CAPPED: readonly Capped[] = [
+  "databaseQueries",
+  "documentsRead",
+  "bytesRead",
+  "documentsWritten",
+  "bytesWritten",
+  "functionsScheduled",
+];
 
 /** What a nested call is handed: Convex's `transactionLimits`, of the metrics it caps. */
 export type Handed = Partial<Record<Capped, number>>;
@@ -916,9 +926,18 @@ class Txn {
     this.charge("written", table);
     this.used.bytesWritten += doc === undefined ? 0 : DocumentSize.value(doc);
     if (this.versions.unlimited) return;
-    if (this.used.documentsWritten > LIMITS.documentsWritten)
+    if (this.used.documentsWritten > this.room("documentsWritten"))
       throw new Error(Limit.text("documentsWritten"));
-    if (this.used.bytesWritten > LIMITS.bytesWritten) throw new Error(Limit.text("bytesWritten"));
+    if (this.used.bytesWritten > this.room("bytesWritten"))
+      throw new Error(Limit.text("bytesWritten"));
+  }
+
+  /** A function scheduled, checked before it is counted (convex-backend
+   * `model/src/scheduled_jobs/mod.rs`, `check_scheduling_limits`). */
+  scheduled(): void {
+    if (!this.versions.unlimited && this.used.functionsScheduled >= this.room("functionsScheduled"))
+      throw new Error(Limit.text("functionsScheduled"));
+    this.used.functionsScheduled += 1;
   }
 
   /** The table an id names: an application table by the number it spells, else its prefix. */
@@ -1114,6 +1133,8 @@ export interface Ctx {
   readonly runQuery: (reference: unknown, args: { writers: string[] }) => Promise<number[]>;
   /** {@link Txn.mark} */
   readonly mark: () => () => void;
+  /** {@link Txn.scheduled} */
+  readonly scheduled: () => void;
   /** {@link Txn.load} */
   readonly load: (context: number) => void;
   /** {@link Txn.validate} */
@@ -1367,15 +1388,11 @@ export class Versions implements HostedIds {
     return 1_000_000n + 1_000n * BigInt(version);
   }
 
-  /** The limit `getTransactionMetrics` counts `metric`'s remaining from: Convex's own, less for
-   * the index ranges, documents and bytes read where a nested call caps them. */
+  /** The limit `getTransactionMetrics` counts `metric`'s remaining from: Convex's own, less where a
+   * nested call caps it. */
   static #limit(this: void, metric: string, txn: Txn): number {
-    if (metric === "databaseQueries" || metric === "documentsRead" || metric === "bytesRead")
-      return txn.room(metric);
-    if (metric === "documentsWritten") return LIMITS.documentsWritten;
-    if (metric === "bytesWritten") return LIMITS.bytesWritten;
-    if (metric === "functionsScheduled") return LIMITS.functionsScheduled;
-    return Number.MAX_SAFE_INTEGER;
+    const capped = CAPPED.find((each) => each === metric);
+    return capped === undefined ? Number.MAX_SAFE_INTEGER : txn.room(capped);
   }
 
   #ctx(txn: Txn, version: number): Ctx {
@@ -1404,6 +1421,7 @@ export class Versions implements HostedIds {
       // The fold's one nested query, its writers' stale lows: none past 0.
       runQuery: async (_: unknown, args: { writers: string[] }) => args.writers.map(() => 0),
       mark: () => txn.mark(),
+      scheduled: () => txn.scheduled(),
       load: (context) => txn.load(context),
       validate: (caller, called) => txn.validate(caller, called),
       bound: async (handed, body) => await txn.bound(handed, body),
