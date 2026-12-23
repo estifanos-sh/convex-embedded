@@ -194,10 +194,11 @@ struct Mints {
 impl Mints {
     /// docs/spec/fields/log.yaml, Unlanded; docs/spec/sync/push.yaml, Lost
     fn keys(
-        store: &storage::Step<'_>,
+        ids: &mut Resolved<'_, '_>,
         held: &mut Held,
         envelope: &PushEnvelope,
     ) -> RemoteResult<Option<(String, i64)>> {
+        let store = ids.store;
         let fields = store.fields();
         for entry in &envelope.held {
             let keyed = fields.minted(&entry.held, |holds| {
@@ -217,8 +218,8 @@ impl Mints {
                         .map_err(storage::StorageError::from)?)
             })?;
             if !keyed
-                && !Self::unborn(store, &entry.table, &entry.row_id)?
-                && !Self::deleted(store, &entry.table, &entry.row_id)?
+                && !Self::unborn(ids, &entry.table, &entry.row_id)?
+                && !Self::deleted(ids, &entry.table, &entry.row_id)?
             {
                 return Ok(Some((entry.held.clone(), entry.counter)));
             }
@@ -227,20 +228,20 @@ impl Mints {
     }
 
     /// docs/spec/fields/feeds.yaml, Reasked
-    fn unborn(store: &storage::Step<'_>, table: &str, row_id: &str) -> RemoteResult<bool> {
-        Ok(match named(store, row_id)? {
+    fn unborn(ids: &mut Resolved<'_, '_>, table: &str, row_id: &str) -> RemoteResult<bool> {
+        Ok(match ids.named(row_id)? {
             Some(Locus::Minted {
                 id, hosted: None, ..
-            }) => store.doc().row(table, &id)?.is_none(),
+            }) => ids.store.doc().row(table, &id)?.is_none(),
             _ => false,
         })
     }
 
     /// docs/spec/fields/log.yaml, Collected;
     /// docs/spec/fields/feeds.yaml, Reasked
-    fn deleted(store: &storage::Step<'_>, table: &str, row_id: &str) -> RemoteResult<bool> {
-        Ok(match named(store, row_id)? {
-            Some(Locus::Minted { id, .. }) => store.remote().doc().deleted(table, &id)?,
+    fn deleted(ids: &mut Resolved<'_, '_>, table: &str, row_id: &str) -> RemoteResult<bool> {
+        Ok(match ids.named(row_id)? {
+            Some(Locus::Minted { id, .. }) => ids.store.remote().doc().deleted(table, &id)?,
             _ => false,
         })
     }
@@ -283,11 +284,11 @@ impl Mints {
 
     /// docs/spec/sync/remote.yaml, Batched
     fn mint(
-        store: &storage::Step<'_>,
+        ids: &mut Resolved<'_, '_>,
         held: &mut Held,
         envelope: &mut PushEnvelope,
     ) -> RemoteResult<Self> {
-        let fields = store.fields();
+        let fields = ids.store.fields();
         let mut mints = Self {
             entries: Vec::with_capacity(envelope.held.len()),
             fence: false,
@@ -295,7 +296,7 @@ impl Mints {
         };
         let mut cursors: BTreeMap<String, (i64, usize)> = BTreeMap::new();
         for entry in &mut envelope.held {
-            if let Some(hosted) = hosted_id_of(store, &entry.table, &entry.row_id)? {
+            if let Some(hosted) = ids.hosted(&entry.table, &entry.row_id)? {
                 entry.row_id = hosted;
             }
             let mut at = cursors.get(&entry.held).copied();
@@ -1978,7 +1979,8 @@ impl PushLane {
             envelope.runtime.clone_from(runtime);
             #[cfg(feature = "counters")]
             let resolving = crate::Resolutions::open();
-            if !bind(store, &mut envelope)? {
+            let mut ids = Resolved::new(store);
+            if !bind(&mut ids, &mut envelope)? {
                 break;
             }
             #[cfg(feature = "counters")]
@@ -2001,13 +2003,13 @@ impl PushLane {
             }
             let mut unkeyed = false;
             if went != Entry::Asked {
-                if let Some(unkeyed) = Mints::keys(store, held, &envelope)? {
+                if let Some(unkeyed) = Mints::keys(&mut ids, held, &envelope)? {
                     Mints::behind(store, held)?;
                     keyless = Some(unkeyed);
                     break;
                 }
                 unkeyed = Mints::unkeyed(store, &mut envelope)?;
-                minting = Mints::mint(store, held, &mut envelope)?;
+                minting = Mints::mint(&mut ids, held, &mut envelope)?;
             }
             #[cfg(feature = "counters")]
             drop(resolving);
@@ -2097,11 +2099,8 @@ impl PushLane {
 }
 
 /// docs/spec/storage/ids.md, Behind
-pub(super) fn bind(store: &storage::Step<'_>, envelope: &mut PushEnvelope) -> RemoteResult<bool> {
-    let mut ids = Resolved {
-        store,
-        resolved: HashMap::new(),
-    };
+pub(super) fn bind(ids: &mut Resolved<'_, '_>, envelope: &mut PushEnvelope) -> RemoteResult<bool> {
+    let store = ids.store;
     envelope.local_images = envelope
         .written
         .iter()
@@ -2199,27 +2198,36 @@ pub(super) fn bind(store: &storage::Step<'_>, envelope: &mut PushEnvelope) -> Re
 }
 
 /// docs/spec/storage/ids.md, Behind
-struct Resolved<'s, 'b> {
+pub(super) struct Resolved<'s, 'b> {
     store: &'s storage::Step<'b>,
-    resolved: HashMap<(String, String), Locus<'static>>,
+    resolved: HashMap<String, Locus<'static>>,
 }
 
-impl Resolved<'_, '_> {
+impl<'s, 'b> Resolved<'s, 'b> {
+    /// docs/spec/storage/ids.md, Behind
+    pub(super) fn new(store: &'s storage::Step<'b>) -> Self {
+        Self {
+            store,
+            resolved: HashMap::new(),
+        }
+    }
+
     /// docs/spec/storage/ids.md, Behind
     fn resolve(&mut self, table: &str, text: &str) -> RemoteResult<Option<Locus<'static>>> {
         let Some(id) = minted(text) else {
             return Ok(None);
         };
-        let key = (table.to_owned(), text.to_owned());
-        if let Some(locus) = self.resolved.get(&key) {
+        if id.table() != Some(table) {
+            return Ok(filing(self.store, table, text)?.map(Locus::into_owned));
+        }
+        if let Some(locus) = self.resolved.get(text) {
             return Ok(Some(locus.clone()));
         }
-        #[cfg(feature = "counters")]
-        crate::RESOLVED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        #[cfg(feature = "counters")]
-        crate::Resolutions::resolved(table, text);
-        let locus = self.store.id().resolve(table, id)?.into_owned();
-        self.resolved.insert(key, locus.clone());
+        let Some(locus) = filing(self.store, table, text)? else {
+            return Ok(None);
+        };
+        let locus = locus.into_owned();
+        self.resolved.insert(text.to_owned(), locus.clone());
         Ok(Some(locus))
     }
 
@@ -2298,16 +2306,10 @@ pub(super) fn named<'a>(
     store: &storage::Step<'_>,
     text: &'a str,
 ) -> RemoteResult<Option<Locus<'a>>> {
-    let Some(id) = minted(text) else {
-        return Ok(None);
-    };
-    #[cfg(feature = "counters")]
-    crate::RESOLVED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    #[cfg(feature = "counters")]
-    crate::Resolutions::resolved(id.table().unwrap_or_default(), text);
-    Ok(Some(
-        store.id().resolve(id.table().unwrap_or_default(), id)?,
-    ))
+    match minted(text) {
+        Some(id) => filing(store, id.table().unwrap_or_default(), text),
+        None => Ok(None),
+    }
 }
 
 /// docs/spec/sync/remote.yaml, Batched
@@ -2339,16 +2341,7 @@ pub(super) fn hosted_id_of(
     table: &str,
     text: &str,
 ) -> RemoteResult<Option<String>> {
-    Ok(match minted(text) {
-        Some(id) => {
-            #[cfg(feature = "counters")]
-            crate::RESOLVED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-            #[cfg(feature = "counters")]
-            crate::Resolutions::resolved(table, text);
-            store.id().resolve(table, id)?.hosted()
-        }
-        None => None,
-    })
+    Ok(filing(store, table, text)?.and_then(Locus::hosted))
 }
 
 /// docs/spec/sync/push.yaml, Untyped

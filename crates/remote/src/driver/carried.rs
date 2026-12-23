@@ -7,7 +7,7 @@ use storage::QueuedPush;
 use storage::push::Push;
 use value::Limits;
 
-use super::dispatch::bind;
+use super::dispatch::{Resolved, bind};
 use super::ops::Waiter;
 use super::session::Session;
 use crate::fields::Spans;
@@ -201,7 +201,7 @@ impl Carries {
                     sealed: Vec::new(),
                 },
             )?;
-            let bound = bind(store, &mut envelope)?;
+            let bound = bind(&mut Resolved::new(store), &mut envelope)?;
             Ok((envelope, bound))
         });
         let Ok((mut envelope, true)) = bound else {
