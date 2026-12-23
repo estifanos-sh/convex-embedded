@@ -534,6 +534,7 @@ const rowsOf = (venue: Venue): readonly Row[] => {
     ["core memory limit", core, ["scale", "exhausted", pack, dir("exhausted")], "costs"],
     ["core sized record", core, ["scale", "sized", pack, socket, dir("sized")], "costs"],
     ["core spaced keystroke", core, ["scale", "spaced", notes, socket, dir("spaced")], "costs"],
+    ["core two writers", core, ["scale", "spaced", "two", notes, socket, dir("two")], "costs"],
     ["core rooms down", core, ["scale", "downed", notes, socket, dir("downed")], "costs"],
     ["core reserved reads", core, ["scale", "reserved", notes, socket, dir("reserved")], "costs"],
     ["core known prints", core, ["scale", "known", notes, pack, socket, dir("known")], "costs"],

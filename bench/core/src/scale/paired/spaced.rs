@@ -43,6 +43,12 @@ use value::Value;
 use super::{App, Driven, Peer, Socket, URL, World, object, page_rows, paginated, request, token};
 
 const DEPTHS: [u64; 3] = [1, 19, 1_000];
+/// The rounds of the two part, each both members typing at once.
+const TWO: u32 = 12;
+/// The two part's watch of the block row.
+const TYPED: u32 = 41;
+/// The two part's verdict text.
+const TWO_RED: &str = "two members each typing their own mark into their own paragraph of one block, both at once, for 12 rounds: at quiet after each round both devices show one text holding every mark typed so far, and a fresh device loads that text from the deployment (fields/log.yaml, Follow; principles.yaml, Lost)";
 /// The rounds of every device's turn the return may take before the world is called stalled.
 const ROUNDS: usize = 100_000;
 /// The application's settle module, whose jobs a push schedules.
@@ -613,6 +619,156 @@ pub(super) fn space(
     };
     let held = [block(0)?, block(1)?];
     Ok((world, space, held))
+}
+
+/// Each member types their own mark into their own paragraph of one block, both at once, for
+/// [`TWO`] rounds: at quiet after each round both devices show one text holding every mark typed so
+/// far, and once the rounds end a fresh device of Alice's loads that text from the deployment. The
+/// faults, none when both writers' edits stand everywhere.
+fn two(pack: &str, program: &str, dir: &Path) -> Result<Vec<String>, String> {
+    let (mut world, space, [block, _]) = space(pack, program, &dir.join("two"), 0)?;
+    let id = world
+        .socket
+        .rows("blocks")?
+        .into_iter()
+        .find(|row| row["key"].as_str() == block.as_str())
+        .and_then(|row| row["_id"].as_str().map(|id| Value::String(id.to_owned())))
+        .ok_or("the deployment holds no row for the block")?;
+    let seed = (0..4)
+        .map(|k| format!("p{k} {}", "lorem ipsum ".repeat(16).trim_end()))
+        .collect::<Vec<_>>()
+        .join("\n\n");
+    let typing = |text: &str, base: &str| {
+        object(&[
+            ("space", space.clone()),
+            ("block", block.clone()),
+            ("text", Value::String(text.to_owned())),
+            ("base", Value::String(base.to_owned())),
+        ])
+    };
+    for at in 0..2 {
+        hold(&mut world, at, &id)?;
+    }
+    world.settle_within(ROUNDS)?;
+    world
+        .peers
+        .first_mut()
+        .ok_or("no alice")?
+        .driven
+        .call(CallKind::Mutation, "blocks:type", &typing(&seed, ""))
+        .map_err(|error| format!("the seed: {error}"))?;
+    world.settle_within(ROUNDS)?;
+    let mut faults = Vec::new();
+    for round in 1..=TWO {
+        for by in 0..2 {
+            let base = texted(&mut world, by)?;
+            let text = marked(&base, by, round).ok_or_else(|| {
+                format!("round {round}: writer {by}'s text {base:?} has no paragraph to mark")
+            })?;
+            world
+                .peers
+                .get_mut(by)
+                .ok_or("no such device")?
+                .driven
+                .call(CallKind::Mutation, "blocks:type", &typing(&text, &base))
+                .map_err(|error| format!("round {round}: writer {by}'s type: {error}"))?;
+        }
+        world.settle_within(ROUNDS)?;
+        let texts = [texted(&mut world, 0)?, texted(&mut world, 1)?];
+        for (by, text) in texts.iter().enumerate() {
+            let missing: Vec<String> = (1..=round)
+                .flat_map(|at| (0..2).map(move |writer| format!("[w{writer}r{at}]")))
+                .filter(|mark| !text.contains(mark.as_str()))
+                .collect();
+            if !missing.is_empty() {
+                faults.push(format!(
+                    "round {round}: device {by} lacks {missing:?}: {text:?}"
+                ));
+            }
+        }
+        if texts[0] != texts[1] {
+            faults.push(format!(
+                "round {round}: the devices part: {:?} and {:?}",
+                texts[0], texts[1]
+            ));
+        }
+        if !faults.is_empty() {
+            break;
+        }
+    }
+    let mut fresh = Peer::new("alice", 3, Driven::apart(pack, &dir.join("two-fresh"))?);
+    fresh.token = token("alice");
+    fresh.boot()?;
+    world.peers.push(fresh);
+    world.settle_within(ROUNDS)?;
+    hold(&mut world, 2, &id)?;
+    world.settle_within(ROUNDS)?;
+    let loaded = texted(&mut world, 2)?;
+    let held = texted(&mut world, 0)?;
+    if loaded != held {
+        faults.push(format!(
+            "the deployment's text {loaded:?} is not the devices' {held:?}"
+        ));
+    }
+    world.socket.close();
+    Ok(faults)
+}
+
+/// `text` with writer `by`'s mark for `round` typed into its own paragraph, the one at `2 by + 1`,
+/// past the first space after column 40, as typeTwo marks it.
+fn marked(text: &str, by: usize, round: u32) -> Option<String> {
+    let mut paragraphs: Vec<String> = text.split("\n\n").map(str::to_owned).collect();
+    let paragraph = paragraphs.get_mut(2 * by + 1)?;
+    let cut = 41 + paragraph.get(40..)?.find(' ')?;
+    let (head, tail) = paragraph.split_at_checked(cut)?;
+    *paragraph = format!("{head}[w{by}r{round}] {tail}");
+    Some(paragraphs.join("\n\n"))
+}
+
+/// Device `at` holds `blocks:get` of the block row `id`, its answers kept in `published`.
+fn hold(world: &mut World, at: usize, id: &Value) -> Result<(), String> {
+    let peer = world.peers.get_mut(at).ok_or("no such device")?;
+    let provider = peer.provider;
+    peer.driven.published = Some(Vec::new());
+    peer.driven.drive(vec![CoreInput::Watch {
+        watch: TYPED,
+        provider,
+        request: request(
+            CallKind::Query,
+            "blocks:get",
+            &object(&[("id", id.clone())]),
+        ),
+        hosted: true,
+    }])
+}
+
+/// The text device `at` shows of the block it holds: the last answer [`hold`]'s watch published.
+fn texted(world: &mut World, at: usize) -> Result<String, String> {
+    let peer = world.peers.get_mut(at).ok_or("no such device")?;
+    let published = peer
+        .driven
+        .published
+        .as_ref()
+        .ok_or("the device keeps no publications")?;
+    let row = published
+        .iter()
+        .rev()
+        .filter(|publication| publication.subscribers.contains(&TYPED))
+        .find_map(|publication| match &publication.answer {
+            Some(CoreAnswer::Returned { value }) => Value::decode(value).ok(),
+            _ => None,
+        })
+        .ok_or_else(|| format!("device {at}'s block watch published no answer"))?;
+    match row.get("content") {
+        Some(Value::String(text)) => Ok(text.clone()),
+        Some(Value::Object(content)) => match content.get("text") {
+            Some(Value::String(text)) => Ok(text.clone()),
+            _ => Err(format!(
+                "device {at}'s block content holds no text: {content:?}"
+            )),
+        },
+        other => Err(format!("device {at}'s block holds no content: {other:?}")),
+    }
 }
 
 /// Both members offline, each typing `keystrokes` into their own block, then back together: the
@@ -1877,6 +2033,41 @@ fn formula([n, f, one]: [u64; 3]) -> String {
     reason = "one row: its depths, its scenarios and their gates"
 )]
 pub(in crate::scale) fn run(args: &[String]) -> ExitCode {
+    if args.first().map(String::as_str) == Some("two") {
+        let (Some(pack), Some(program)) = (args.get(1), args.get(2)) else {
+            eprintln!("usage: bench-core scale spaced two <notes pack> <socket.mjs> [dir]");
+            return ExitCode::FAILURE;
+        };
+        let made = args.get(3).is_none();
+        let dir = args.get(3).map_or_else(
+            || std::env::temp_dir().join(format!("spaced-two-{}", std::process::id())),
+            PathBuf::from,
+        );
+        let ran = two(pack, program, &dir);
+        if made {
+            std::fs::remove_dir_all(&dir).ok();
+        }
+        return match ran {
+            Ok(faults) if faults.is_empty() => {
+                println!(
+                    "gate {}",
+                    serde_json::json!({ "gate": TWO_RED, "pass": true })
+                );
+                ExitCode::SUCCESS
+            }
+            Ok(faults) => {
+                for fault in faults {
+                    eprintln!("RED spaced two: {fault}");
+                }
+                eprintln!("RED spaced two: {TWO_RED}");
+                ExitCode::FAILURE
+            }
+            Err(error) => {
+                eprintln!("RED spaced two: {error}");
+                ExitCode::FAILURE
+            }
+        };
+    }
     let only = args.first().map(String::as_str) == Some("switched");
     let args = args.get(usize::from(only)..).unwrap_or_default();
     let (Some(pack), Some(program)) = (args.first(), args.get(1)) else {
