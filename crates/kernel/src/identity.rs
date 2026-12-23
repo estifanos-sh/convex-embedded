@@ -636,10 +636,18 @@ impl Identity {
     pub(crate) fn waits(&mut self, stage: &mut Stage<'_>) {
         let key = stage.calls.standing().key.clone();
         let identity = stage.calls.identity();
-        let held = self
+        let admitted = self
             .providers
             .values()
-            .any(|entry| entry.state == State::Admitted);
+            .position(|entry| entry.state == State::Admitted);
+        let held = admitted.is_some();
+        #[cfg(feature = "counters")]
+        self.visit(
+            u64::try_from(
+                admitted.map_or(self.providers.len(), |at| at + 1) + self.providers.len(),
+            )
+            .unwrap_or(u64::MAX),
+        );
         for (&provider, entry) in &mut self.providers {
             let account =
                 held && entry.state == State::Awaited && !entry.owns(&key, identity.as_ref());
