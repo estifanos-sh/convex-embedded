@@ -69,6 +69,7 @@ import { fieldValue } from "../../src/schema/field";
 import { Packed } from "../../src/server/packed";
 import { Lineages } from "../../src/server/lineage";
 import { Installation } from "../../src/server/installation";
+import { ValueHasher } from "../../src/lib/hash";
 import { nestedQueryCrossing } from "../../src/server/nest";
 import { UnitRow } from "../../src/component/unitrow";
 import { EMBEDDED, Embedded } from "../../src/schema/embedded";
@@ -2133,6 +2134,56 @@ export class Replay {
         }
       } finally {
         allocations.close();
+      }
+      return counted;
+    });
+  }
+
+  /** docs/spec/sync/pages.yaml, Unreturned; docs/spec/principles.yaml, Cost: a hosted page of
+   * `rows` notes read through `notes:listed`, which returns them, and `notes:summed`, which reads
+   * them and returns none: the capability digests and refs each read derives, a read. */
+  async derived(
+    rows: number,
+  ): Promise<{ query: string; returned: number; digests: number; refs: number }[]> {
+    return await this.#quiet(async () => {
+      await this.#registry.mutation(App.PUSH, {
+        request: { kind: "reset", contract: CURRENT_WIRE_CONTRACT_ID },
+      });
+      await this.#registry.drain(JOBS);
+      const key = this.#key();
+      for (let at = 0; at < rows; at += ABSORBED)
+        await this.#registry.mutation("notes:fill", { key, count: Math.min(ABSORBED, rows - at) });
+      await this.#registry.drain(JOBS);
+      // oxlint-disable-next-line typescript/unbound-method -- restored below
+      const digest = ValueHasher.prototype.digest;
+      // oxlint-disable-next-line typescript/unbound-method -- restored below
+      const refs = Installation.prototype.refs;
+      const counted: { query: string; returned: number; digests: number; refs: number }[] = [];
+      for (const query of ["listed", "summed"]) {
+        let [digests, walked] = [0, 0];
+        ValueHasher.prototype.digest = function (this: ValueHasher, value: unknown) {
+          digests += 1;
+          return Reflect.apply(digest, this, [value]);
+        };
+        Installation.prototype.refs = function (this: Installation, ...args) {
+          walked += 1;
+          return Reflect.apply(refs, this, args);
+        };
+        let page: Value;
+        try {
+          page = await this.#landed(`${Transport.READS}/notes:${query}`, {
+            [Transport.READ]: { kind: "open" },
+            [Transport.ARGS]: {
+              paginationOpts: { numItems: rows, cursor: null },
+              ...(query === "listed" ? { fail: false } : {}),
+            },
+          });
+        } finally {
+          ValueHasher.prototype.digest = digest;
+          Installation.prototype.refs = refs;
+        }
+        const returned = valueItems(valueField(page, "changes") ?? []).length;
+        counted.push({ query, returned, digests, refs: walked });
       }
       return counted;
     });

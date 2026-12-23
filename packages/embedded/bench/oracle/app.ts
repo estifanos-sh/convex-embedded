@@ -263,6 +263,7 @@ const schema = defineEmbeddedSchema({
 const MODULE = "notes";
 const NAMES = [
   "listed",
+  "summed",
   "padded",
   "wrapped",
   "bulky",
@@ -461,6 +462,7 @@ const NAMES = [
   "spelt",
 ] as const;
 const QUERIES: ReadonlySet<string> = new Set([
+  "summed",
   "kindred",
   "housed",
   "relay",
@@ -1364,6 +1366,15 @@ const notes = {
     handler: async (ctx, { paginationOpts, fail }) => {
       if (fail) throw new ConvexError({ code: "EMBEDDED_COMMIT_INDETERMINATE" });
       return await ctx.db.query("notes").paginate(paginationOpts);
+    },
+  }),
+  /** docs/spec/sync/pages.yaml, Unreturned: a page of rows the handler reads whole, its answer only
+   * their sum, so it returns none of them. */
+  summed: replicated.query({
+    args: { paginationOpts: paginationOptsValidator },
+    handler: async (ctx, { paginationOpts }) => {
+      const { page } = await ctx.db.query("notes").paginate(paginationOpts);
+      return page.reduce((sum, row) => sum + row.n, 0);
     },
   }),
   /** docs/spec/queries/pagination.yaml, Grown: one row returned `times` times, so the answer holds

@@ -122,6 +122,8 @@ const ROOMED = 100;
 const CARRIED = 100;
 /** {@link Growth.allocated}'s rows a merge walks, at `n`. */
 const ALLOCATED = 300;
+/** The rows a page {@link Growth.derived} reads, and ten times as many. */
+const DERIVED = 100;
 /** docs/spec/mutations/admission.yaml, Amended: the refused fields of one receipt. */
 const AMENDS = 100;
 /** docs/spec/mutations/admission.yaml, Amended: the bytes a live writer's slot holds. */
@@ -1017,6 +1019,24 @@ export class Growth {
       print(
         `growth: ${refused ? "RED deployment" : "deployment"} a row's lineage read while another table does not compile, its v.record keyed by v.id ${where}: ${refused ? read : "read"}, want read`,
       );
+    }
+    return { failed };
+  }
+
+  /** docs/spec/sync/pages.yaml, Unreturned; principles.Cost ({@link Replay.derived}): a hosted read
+   * derives a row's capability digests and refs only for a row its answer returns, so a page whose
+   * answer returns none of the rows its handler read derives none, at 100 and 1,000 rows; the
+   * page that returns them all is the control. */
+  static async derived(this: void, print: (line: string) => void): Promise<{ failed: number }> {
+    let failed = 0;
+    for (const rows of [DERIVED, 10 * DERIVED]) {
+      for (const { query, returned, digests, refs } of await new Replay(SEED).derived(rows)) {
+        const red = query === "summed" && digests + refs > 0;
+        if (red) failed += 1;
+        print(
+          `growth: ${red ? "RED deployment" : "deployment"} a hosted page of ${rows} rows read by notes:${query}, ${returned} returned: ${digests} capability digests and ${refs} refs derived, ${((digests + refs) / rows).toFixed(2)} a row read${query === "summed" ? " (want none)" : ""}${red ? "; replay: sweep derived" : ""}`,
+        );
+      }
     }
     return { failed };
   }
@@ -5063,6 +5083,7 @@ export class Growth {
       reds += (await Growth.placed(print)).failed;
       reds += (await Growth.handed(print)).failed;
       reds += Growth.packed(print).failed;
+      reds += (await Growth.derived(print)).failed;
     }
     if (kinds.length === KINDS.length && axes.length === AXES.length) {
       const units = await Growth.units(report);
