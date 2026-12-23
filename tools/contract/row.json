@@ -12,7 +12,9 @@
       "minted": "notes|0123456789abcdef0123456789abcdef0000",
       "nested": { "z": 1, "a": [true, null, "x", 2.5], "meta": { "deep": "y" } }
     },
-    "files": ["kg2bcbd0x5fbdyvzpqv1c0x3m97hfg5e", "kg2bcbd0x5fbdyvzpqv1c0x3m97hfg5f"]
+    "files": ["kg2bcbd0x5fbdyvzpqv1c0x3m97hfg5e", "kg2bcbd0x5fbdyvzpqv1c0x3m97hfg5f"],
+    "lineage": "notes|0123456789abcdef0123456789abcdef0001",
+    "refs": { "$bytes": "AQID" }
   },
   "files": [
     {

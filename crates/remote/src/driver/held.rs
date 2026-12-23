@@ -317,7 +317,7 @@ impl Wide {
                 row: Some(::value::Shared::new(Value::Object(row).encode())),
             },
             plain: Hasher::new(Domain::PLAIN).finish(),
-            fingerprint: storage::Fingerprint::new(b"t", b"r", "", &[], None),
+            fingerprint: storage::Fingerprint::new(b"t", b"r", "", &[], None, (None, None)),
             files: Box::default(),
             caps: Box::default(),
             embedded: Some(::value::Shared::new(Value::Object(embedded).encode())),

@@ -482,8 +482,15 @@ impl Membership {
         Self::Whole(
             rows.into_iter()
                 .map(|(table, id, plain)| RemotePrint {
-                    print: Fingerprint::new(table.as_bytes(), id.as_bytes(), plain, &[], None)
-                        .print,
+                    print: Fingerprint::new(
+                        table.as_bytes(),
+                        id.as_bytes(),
+                        plain,
+                        &[],
+                        None,
+                        (None, None),
+                    )
+                    .print,
                     table: table.into(),
                     id: id.into(),
                     rewritten: false,
@@ -525,21 +532,32 @@ impl Fingerprint {
         plain: &str,
         files: &[(&[u8], &[u8])],
         units: Option<&[u8]>,
+        (lineage, refs): (Option<&[u8]>, Option<&[u8]>),
     ) -> Self {
         use value::Tag;
         let mut member = value::Hasher::new(value::Domain::MEMBER);
-        member.fixed(&[Tag::OBJECT, 5 + u8::from(units.is_some())]);
+        let present =
+            u8::from(units.is_some()) + u8::from(lineage.is_some()) + u8::from(refs.is_some());
+        member.fixed(&[Tag::OBJECT, 5 + present]);
         Self::spelled(&mut member, b"files");
         member.fixed(&[Tag::ARRAY]);
         Self::count(&mut member, files.len());
         for (file, sha256) in files {
             member.fixed(&[Tag::ARRAY, 2]).fixed(file).fixed(sha256);
         }
+        if let Some(lineage) = lineage {
+            Self::spelled(&mut member, b"lineage");
+            member.fixed(lineage);
+        }
         Self::spelled(&mut member, b"merge");
         member.fixed(&[Tag::ARRAY, 0]);
         Self::spelled(&mut member, b"plainHash");
         member.fixed(&[Tag::STRING]);
         Self::spelled(&mut member, plain.as_bytes());
+        if let Some(refs) = refs {
+            Self::spelled(&mut member, b"refs");
+            member.fixed(refs);
+        }
         Self::spelled(&mut member, b"rowId");
         member.fixed(id);
         Self::spelled(&mut member, b"table");

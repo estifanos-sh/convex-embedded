@@ -53,12 +53,15 @@ export class Prints {
     merge: readonly Record<string, unknown>[],
     files: readonly (readonly [string, string | null])[],
     units: ArrayBuffer | undefined,
+    { lineage, refs }: { readonly lineage?: string; readonly refs?: ArrayBuffer },
   ): Uint8Array {
     // docs/spec/runtime/value.yaml, Encoded
     return this.#hash(Domain.MEMBER, {
       files,
+      ...(lineage === undefined ? {} : { lineage }),
       merge: merge.map(({ cap: _sealed, ...manifest }) => manifest),
       plainHash,
+      ...(refs === undefined ? {} : { refs }),
       rowId,
       table,
       ...(units === undefined ? {} : { units }),

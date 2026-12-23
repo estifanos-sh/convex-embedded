@@ -130,6 +130,35 @@ impl Txn<'_> {
                 && !self.room_rowed(held.table, &standing.local_document_id)?)
     }
 
+    /// docs/spec/fields/lineage.yaml, Inline; docs/spec/sync/pages.yaml, Unchanged
+    pub(super) fn remote_pairs_held(
+        &self,
+        record: &AuthoritativeRow,
+        local_id: &str,
+        ids: &mut super::Ids,
+    ) -> Result<bool, StorageError> {
+        if record.pairs == crate::types::Packed::default() {
+            return Ok(true);
+        }
+        let mut bound = Cow::Borrowed(record);
+        self.localize(&mut bound, None, ids)?;
+        let Some(row) = bound.row.as_ref() else {
+            return Ok(true);
+        };
+        let unread = |refusal| StorageError::unread("a page's row", &refusal);
+        let (value::Value::Object(mut row), Some(value::Value::Object(mut held))) = (
+            row.value().map_err(unread)?,
+            self.doc_read(&record.table, local_id)?,
+        ) else {
+            return Ok(false);
+        };
+        for system in ["_id", "_creationTime"] {
+            row.remove(system);
+            held.remove(system);
+        }
+        Ok(row == held)
+    }
+
     pub(super) fn deletion(
         &self,
         table: &str,

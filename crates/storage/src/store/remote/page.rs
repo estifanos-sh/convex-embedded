@@ -165,7 +165,15 @@ impl Txn<'_> {
             Ident::decode(held.table)?;
             // docs/spec/storage/ids.md, First
             let found = self.id_hosted_headed(&record.table, &record.server_document_id)?;
-            if self.remote_head_held(&held, &found)? {
+            if self.remote_head_held(&held, &found)?
+                && found
+                    .head
+                    .as_ref()
+                    .filter(|_| held.live)
+                    .map_or(Ok(true), |head| {
+                        self.remote_pairs_held(record, &head.local_document_id, ids)
+                    })?
+            {
                 let filing = found
                     .mapping
                     .as_ref()

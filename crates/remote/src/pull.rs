@@ -253,6 +253,7 @@ fn hash<'a>(
         &Hex::spelled(&plain),
         named,
         change.present("units"),
+        (change.present("lineage"), change.present("refs")),
     );
     Ok((plain, fingerprint))
 }

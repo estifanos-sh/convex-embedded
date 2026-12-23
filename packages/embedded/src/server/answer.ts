@@ -205,6 +205,7 @@ export class Answer {
               [],
               held.files.map((id): [string, string | null] => [id, sha.get(id) ?? null]),
               held.units,
+              Embedded.inline(held.row),
             );
             return known.has(Hex.encode(print))
               ? { table: change.table, rowId: change.rowId, print: Answer.#buffer(print) }

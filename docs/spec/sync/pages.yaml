@@ -259,13 +259,15 @@ Stand:
 Fingerprint:
   rule: >-
     A row's fingerprint is the first 8 bytes of the `member` digest of its table, id, body's plain
-    hash (its held fields' versions among it), its room units and its files' digests (`null` for
-    one the deployment holds no longer), so a unit that changes changes its row, and so does every
-    fold that moves a held field, which writes the field's version into the row
-    (fields/merge.yaml, Versioned); an answer carries units and files exactly with their row, each
+    hash (its held fields' versions among it), its room units, its `lineage` and `refs`
+    (fields/lineage.yaml, Inline) and its files' digests (`null` for one the deployment holds no
+    longer), so a unit or a pair that changes changes its row, a write that pairs a reference its
+    field already held among them, and so does every fold that moves a held field, which writes
+    the field's version into the row (fields/merge.yaml, Versioned); an answer carries units and
+    files exactly with their row, each
     file once, whole, or `null` once the deployment holds none. A withheld row has none, for no
     answer names it (Unreturned).
-  from: [Watch, principles.Deterministic, principles.Cost]
+  from: [Watch, fields/lineage.Inline, principles.Deterministic, principles.Cost]
 
 Lean:
   rule: >-
@@ -435,8 +437,10 @@ Unchanged:
     digest matches the answer's and whose rows' held state the write leaves as it was, so it neither
     replaces nor releases a row, a row's held state being its stored part's unless the write's
     membership moves it, and a row the answer lists as one of its page's members being held. So a
-    watch whose one row changed reads and writes that row, whatever its page holds.
-  from: [Watch, Rewritten, principles.Cost]
+    watch whose one row changed reads and writes that row, whatever its page holds. A whole row
+    whose plain hash the store holds is kept as held unless its `refs` bind a reference otherwise
+    than the held row names it (fields/lineage.yaml, Inline), which the store then writes.
+  from: [Watch, Rewritten, fields/lineage.Inline, principles.Cost]
 
 Untaken:
   rule: >-

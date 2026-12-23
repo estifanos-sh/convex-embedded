@@ -32,6 +32,8 @@ interface Prints {
     plain: string,
     merge: readonly Record<string, unknown>[],
     files: readonly (readonly [string, string | null])[],
+    units: ArrayBuffer | undefined,
+    inline: { readonly lineage?: string; readonly refs?: ArrayBuffer },
   ): Uint8Array;
 }
 
@@ -41,6 +43,8 @@ interface Fixture {
     rowId: string;
     fields: Record<string, JSONValue>;
     files: string[];
+    lineage: string;
+    refs: { $bytes: string };
   };
   files: { storageId: string; file: { sha256: string } | null }[];
 }
@@ -133,7 +137,12 @@ if (process.argv[3] !== undefined) {
   const plain = prints.plain(fields, []);
   const digests = new Map(files.map(({ storageId, file }) => [storageId, file?.sha256 ?? null]));
   const named = change.files.map((id) => [id, digests.get(id) ?? null] as const);
-  const print = prints.member(change.table, change.rowId, plain, [], named);
+  const refs = jsonToConvex(change.refs);
+  if (!(refs instanceof ArrayBuffer)) throw new Error("the row fixture's refs are no bytes");
+  const print = prints.member(change.table, change.rowId, plain, [], named, undefined, {
+    lineage: change.lineage,
+    refs,
+  });
   process.stdout.write(`ROW ${plain} ${Hex.encode(print)}\n`);
   process.exit(0);
 }

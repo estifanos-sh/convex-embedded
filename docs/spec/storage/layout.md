@@ -557,10 +557,11 @@ old one.
 
 ## Member
 
-A row a page holds is named by the digest of the object `{files, merge, plainHash, rowId, table}`:
-its table and id, each file it names by its id and the hosted `sha256` (`null` once none is held),
-and `merge` empty, written as that object's encoding is, its five fields in ascending order of
-names.
+A row a page holds is named by the digest of the object `{files, lineage, merge, plainHash, refs,
+rowId, table, units}`: its table and id, each file it names by its id and the hosted `sha256`
+(`null` once none is held), `merge` empty, and its `lineage`, `refs` and room `units` only when
+its change carries them, written as that object's encoding is, its fields in ascending order of
+names (docs/spec/sync/pages.yaml, Fingerprint).
 
 ## Tables
 
