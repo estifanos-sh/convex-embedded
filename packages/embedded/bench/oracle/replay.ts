@@ -341,7 +341,8 @@ export type Trailed =
   | "logged"
   | "same"
   | "later"
-  | "paired";
+  | "paired"
+  | "kept";
 const TRAILING_ROWS = 32;
 /** The inserts of each record {@link Replay.minting} pushes. */
 const MINTING = 20;
@@ -1583,22 +1584,31 @@ export class Replay {
    * characters (`beside`), one that holds both, the short one first (`before`), the application's
    * own call (`hosted`), or its own call writing a list too: another row's logged one as long
    * (`logged`), half as long beside the short text (`same`), another row's held one as long
-   * (`later`), or another row's naming {@link PAIRED} rows devices minted (`paired`). */
+   * (`later`), or another row's naming {@link PAIRED} rows devices minted (`paired`).
+   * In `kept` both texts are short and outweighed and hold no kept fold, and the second, its maps
+   * written at the version this fold takes, retires none and keeps its first:
+   * `spare` is what its id falls short of Convex's longest, which a fold reserves. */
   async trailing(
     room: number,
     run: Trailed,
-  ): Promise<{ failure?: Failure; retired: number; written: number }> {
-    const out = { retired: 0, written: 0 };
+  ): Promise<{ failure?: Failure; retired: number; written: number; spare: number }> {
+    const out = { retired: 0, written: 0, spare: 0 };
     return await this.#quiet(async () => {
       try {
         await this.#guard(async () => {
-          const { key, id } = run === "beside" ? await this.#inserted() : await this.#grown();
+          const { key, id } =
+            run === "beside" || run === "kept" ? await this.#inserted() : await this.#grown();
           await this.#push([await this.#jot(key, ["body", NOTE], "seed")]);
           await this.#settle();
-          const field = Lineage.ref(App.TABLE, id, NOTE);
+          const field = Lineage.ref(App.TABLE, id, run === "kept" ? "body" : NOTE);
           const maps = () =>
             this.#store.docs("chunkMaps").filter((doc) => doc.field === field).length;
           await this.#outweigh(field, TRAILING);
+          if (run === "kept") {
+            const note = Lineage.ref(App.TABLE, id, NOTE);
+            await this.#outweigh(note, 1, this.#control(note).version + 1);
+            for (const each of [field, note]) await this.#unkept(each);
+          }
           const before = maps();
           const beside = ["beside", "logged", "later", "paired"].includes(run)
             ? await this.#inserted()
@@ -1639,6 +1649,12 @@ export class Replay {
             ]);
           out.retired = before - maps();
           out.written = this.#store.spent?.bytesWritten ?? 0;
+          if (run === "kept") {
+            const note = Lineage.ref(App.TABLE, id, NOTE);
+            const fold = this.#store.docs("chunkFolds").find((doc) => doc.field === note);
+            if (fold === undefined) this.#fail("threw", "the second text kept no fold");
+            out.spare = LIMITS.longestId - fold._id.length;
+          }
         });
         return out;
       } catch (error) {
@@ -7564,29 +7580,44 @@ export class Replay {
   }
 
   /** The control of the held text `field`: its stored bytes and its re-key maps'. */
-  #control(field: string): { id: string; weight: number; mapped: number } {
+  #control(field: string): { id: string; weight: number; mapped: number; version: number } {
     const doc = this.#store.docs("chunkHeads").find((each) => each.field === field);
     if (doc === undefined || typeof doc.weight !== "number")
       return this.#fail("threw", `the held text ${field} has no control`);
     const mapped = record(doc.mapped)?.weight;
-    return { id: doc._id, weight: doc.weight, mapped: typeof mapped === "number" ? mapped : 0 };
+    return {
+      id: doc._id,
+      weight: doc.weight,
+      mapped: typeof mapped === "number" ? mapped : 0,
+      version: Number(record(doc.version)?.counter),
+    };
   }
 
   /** `count` re-key maps kept for the held text `field`, each {@link OVER} bytes past its stored
    * bytes. */
-  async #outweigh(field: string, count: number): Promise<void> {
+  async #outweigh(field: string, count: number, version = 1): Promise<void> {
     const { id, weight, mapped } = this.#control(field);
     await this.#store.write(async (ctx) => {
       for (let inc = -1; inc >= -count; inc -= 1)
         await ctx.db.insert("chunkMaps", {
           field,
           inc,
-          version: 1,
+          version,
           map: new Uint8Array(weight + OVER).buffer,
         });
       await ctx.db.patch("chunkHeads", id, {
         mapped: { weight: mapped + count * (weight + OVER), least: -count },
       });
+    });
+  }
+
+  /** The held text `field` left with no kept fold, as a re-key leaves a field none followed. */
+  async #unkept(field: string): Promise<void> {
+    const { id } = this.#control(field);
+    const folds = this.#store.docs("chunkFolds").filter((doc) => doc.field === field);
+    await this.#store.write(async (ctx) => {
+      for (const { _id } of folds) await ctx.db.delete("chunkFolds", _id);
+      await ctx.db.patch("chunkHeads", id, { kept: undefined });
     });
   }
 

@@ -147,16 +147,17 @@ const SHRUNK = 20_000;
 const CROWDED = 8;
 /** {@link Growth.trailing}: each run, and the rooms it is given: a `paired` run's pairs are about
  * 32 KB, so its rooms stand closer than that. */
-const TRAILINGS: readonly (readonly [run: Trailed, rooms: number])[] = [
-  ["held", 4],
-  ["unheld", 4],
-  ["beside", 4],
-  ["before", 4],
-  ["hosted", 4],
-  ["logged", 4],
-  ["same", 4],
-  ["later", 4],
-  ["paired", 64],
+const TRAILINGS: readonly (readonly [run: Trailed, rooms: number, exact: boolean])[] = [
+  ["held", 4, false],
+  ["unheld", 4, false],
+  ["beside", 4, false],
+  ["before", 4, false],
+  ["hosted", 4, true],
+  ["logged", 4, true],
+  ["same", 4, true],
+  ["later", 4, true],
+  ["paired", 64, true],
+  ["kept", 4, true],
 ];
 /** {@link Growth.widened}: the characters its first run's refusal holds, and the bytes its second
  * leaves the admission row under a document's: past what the slot's fit keeps for the row's widest
@@ -3399,21 +3400,38 @@ export class Growth {
   /** docs/spec/runtime/limits/transactions.yaml, Ranged ({@link Replay.trailing}): a fold after a
    * patch its run owes reads the maps it retires, and the one past them, each as large as a document, only
    * as they fit what the whole commit and the step's reserve leave, and one more would not, at
-   * the rooms {@link TRAILINGS} spreads over a document. */
+   * the rooms {@link TRAILINGS} spreads over a document; and, where it asks for it, at the last byte
+   * that leaves one map more no room and the first that does. */
   static async trailing(this: void, print: (line: string) => void): Promise<number> {
     let failed = 0;
     const step = Budget.STEP.bytesWritten ?? 0;
-    for (const [run, rooms] of TRAILINGS)
-      for (let at = 0; at < rooms; at += 1) {
-        const room = step + 3 * LIMITS.documentBytes + (at * LIMITS.documentBytes) / rooms;
-        const { failure, retired, written } = await new Replay(SEED).trailing(room, run);
-        const left = LIMITS.bytesWritten - step - written - (retired + 1) * LIMITS.documentBytes;
-        const red = failure !== undefined || left < 0 || left >= LIMITS.documentBytes;
-        if (red) failed += 1;
-        print(
-          `growth: ${red ? "RED deployment" : "deployment"} retired, a text written after a patch its run owes (${run}), ${room} B left: ${failure === undefined ? `${retired} maps retired, ${left} B left past them, the step and a commit of ${written} B` : `${failure.check}: ${failure.message}`}; replay: sweep retired`,
+    const bytes = LIMITS.documentBytes;
+    const ran = async (
+      run: Trailed,
+      room: number,
+      fits: (left: number, spare: number) => boolean,
+    ) => {
+      const { failure, retired, written, spare } = await new Replay(SEED).trailing(room, run);
+      const left = LIMITS.bytesWritten - step - written - (retired + 1) * bytes;
+      const red = failure !== undefined || !fits(left, spare);
+      if (red) failed += 1;
+      print(
+        `growth: ${red ? "RED deployment" : "deployment"} retired, a text written after a patch its run owes (${run}), ${room} B left: ${failure === undefined ? `${retired} maps retired, ${left} B left past them, the step and a commit of ${written} B` : `${failure.check}: ${failure.message}`}; replay: sweep retired`,
+      );
+      return room + bytes + spare - left;
+    };
+    for (const [run, rooms, exact] of TRAILINGS) {
+      let edge = 0;
+      for (let at = 0; at < rooms; at += 1)
+        edge = await ran(
+          run,
+          step + 3 * bytes + (at * bytes) / rooms,
+          (left, spare) => left >= 0 && left < bytes + spare,
         );
-      }
+      if (!exact) continue;
+      await ran(run, edge - 1, (left, spare) => left === bytes + spare - 1);
+      await ran(run, edge, (left, spare) => left === spare);
+    }
     return failed;
   }
 
