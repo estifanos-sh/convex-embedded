@@ -103,6 +103,8 @@ impl Filed {
 #[derive(Clone, Debug, Default)]
 struct Tied {
     touched: FxHashSet<i64>,
+    /// docs/spec/sync/peers.yaml, Indexed
+    appended: Option<i64>,
     filed: FxHashMap<i64, Filed>,
     ties: FxHashMap<Tie, BTreeSet<i64>>,
     anchors: BTreeSet<(Handle, i64)>,
@@ -206,7 +208,7 @@ impl Records {
         record.link.set(distance(counter, last));
         self.append(Slot::Held(record));
         self.held += 1;
-        self.tied.touched.insert(counter);
+        self.tied.appended.get_or_insert(counter);
         Ok(())
     }
 
@@ -390,8 +392,13 @@ impl Records {
     /// docs/spec/sync/peers.yaml, Indexed
     pub fn naming(&mut self, ties: &FxHashMap<Tie, u32>, renamed: &[(Handle, u32)]) -> Vec<i64> {
         let touched = std::mem::take(&mut self.tied.touched);
-        owned(touched.len());
-        for counter in touched {
+        let appended = self
+            .tied
+            .appended
+            .take()
+            .map_or(self.end..self.end, |first| first.max(self.base)..self.end);
+        owned(touched.len() + usize::try_from(appended.end - appended.start).unwrap_or(0));
+        for counter in touched.into_iter().chain(appended) {
             self.tied.unfile(counter);
             if let Some(record) = self.slot(counter).and_then(Slot::record) {
                 let filed = Filed::of(record);
