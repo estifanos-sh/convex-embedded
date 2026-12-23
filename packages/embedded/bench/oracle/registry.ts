@@ -419,23 +419,35 @@ export class Registry {
     this.#handlers.set(name, { kind, run });
   }
 
+  /** Where the installed component `name` is a function of is mounted. */
+  #mount(name: string): string | undefined {
+    return [...this.#mounts].find((held) => name.startsWith(`${held}/`));
+  }
+
   /** The tables `name` reads and writes: its component's, the embedded one's or the
    * application's. */
   #db(ctx: Ctx, name: string): Ctx["db"] {
-    const mount = [...this.#mounts].find((held) => name.startsWith(`${held}/`));
+    const mount = this.#mount(name);
     if (mount !== undefined) return ctx.mounted(mount);
     return this.component(name) ? ctx.db : ctx.app;
   }
 
-  /** The function `reference` names, refused where it is no `asked` (`udf/src/validation.rs`). */
-  #handler(reference: unknown, asked?: Registered["kind"]): { name: string; run: Handler } {
+  /** The function `reference` names, refused where it is no `asked`, once `loads` read its module
+   * (`udf/src/validation.rs`). */
+  #handler(
+    reference: unknown,
+    asked?: Registered["kind"],
+    loads?: (name: string) => void,
+  ): { name: string; run: Handler } {
     const name = named(reference);
     const held = this.#handlers.get(name);
     if (held === undefined) throw new EmbeddedInvariantError(`oracle: no function ${name}`);
-    if (asked !== undefined && held.kind !== undefined && held.kind !== asked)
+    if (asked !== undefined && held.kind !== undefined && held.kind !== asked) {
+      loads?.(name);
       throw new ApplicationError(
         `Trying to execute ${name.replace(":", ".js:")} as ${asked}, but it is defined as ${held.kind}.`,
       );
+    }
     return { name, run: held.run };
   }
 
@@ -447,11 +459,27 @@ export class Registry {
     const meta: unknown = ctx.meta;
     const metrics: unknown = Reflect.get(Object(meta), "getTransactionMetrics");
     const calls = new Calls();
+    const validate = (called: string): void => ctx.validate(name, called, this.#mount(called));
+    // A handle is looked up by its row, a range of its own, and an installed component's function by
+    // its module's exports (convex-backend `components/handles.rs`, `lookup`; `components/mod.rs`,
+    // `resolve_export`).
+    const resolved = (reference: unknown): string => {
+      const target = named(reference);
+      const handle: unknown = Reflect.get(getFunctionAddress(reference), "functionHandle");
+      if (typeof handle === "string") ctx.interval(`_function_handles\0_id\0${handle}`);
+      const mount = this.#mount(target);
+      if (mount === undefined || this.#handlers.has(target)) return target;
+      ctx.loads(name, target);
+      throw new ApplicationError(
+        `Child component '${mount}' does not export '${target.slice(mount.length + 1).replace(":", ".")}'`,
+      );
+    };
     const schedule = async (at: number, reference: unknown, args: unknown): Promise<string> => {
       if (!writable) throw new EmbeddedInvariantError("oracle: a query scheduled a function");
-      ctx.scheduled(name, named(reference));
+      const target = resolved(reference);
+      ctx.scheduled(name, target);
       return await ctx.db.insert(JOBS, {
-        name: named(reference),
+        name: target,
         args: crossed(parsed(args)),
         scheduledTime: at,
         // Convex's own `_scheduled_functions` state, spelled as Convex spells it.
@@ -541,7 +569,8 @@ export class Registry {
       runQuery: Registry.#asking(
         writable ? "read" : "refused",
         async (reference, args, asked, stale) => {
-          const { name: called, run } = this.#handler(reference, "Query");
+          resolved(reference);
+          const { name: called, run } = this.#handler(reference, "Query", validate);
           this.calls += 1;
           this.called.set(called, (this.called.get(called) ?? 0) + 1);
           const { held: given, json } = crossing(parsed(args));
@@ -562,7 +591,7 @@ export class Registry {
           const reading = ctx.used.documentsRead;
           let answered: { held: unknown; json: JSONValue };
           try {
-            ctx.validate(name, called);
+            validate(called);
             answered = await this.#globals.run(async () =>
               stale
                 ? await this.store.read(ctx.version, async (read) => {
@@ -588,7 +617,7 @@ export class Registry {
       ),
       runMutation: Registry.#asking("unread", async (reference, args, asked) => {
         if (!writable) throw new EmbeddedInvariantError("oracle: a query ran a mutation");
-        const { name: called, run } = this.#handler(reference, "Mutation");
+        const { name: called, run } = this.#handler(reference, "Mutation", validate);
         this.calls += 1;
         this.called.set(called, (this.called.get(called) ?? 0) + 1);
         const { held: given, json } = crossing(parsed(args));
@@ -613,7 +642,7 @@ export class Registry {
         const reading = ctx.used.documentsRead;
         const writing = ctx.used.documentsWritten;
         try {
-          ctx.validate(name, called);
+          validate(called);
           const { held: answered, json: answer } = await this.#globals.run(async () => {
             restore = ctx.mark();
             const ran = limits === undefined ? await nested() : await ctx.bound(limits, nested);

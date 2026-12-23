@@ -989,6 +989,9 @@ class Txn {
    * ({@link validate}). */
   readonly #loaded = new Set<string>();
 
+  /** The installed components the transaction has called ({@link validate}). */
+  readonly #mounted = new Set<string>();
+
   /** Whether the transaction has made a nested call ({@link SHARED}). */
   #nested = false;
 
@@ -1001,16 +1004,26 @@ class Txn {
    * limits it is handed apply, as the pinned backend (`tools/backend.ts`) charges it: the
    * transaction's first nested call reads {@link SHARED} index ranges, a call of a module the
    * transaction has not loaded one more, and a later call of a loaded module's function, the same
-   * or a sibling, none (docs/spec/runtime/meta.yaml, Nested). Past {@link room} the call fails with
+   * or a sibling, none (docs/spec/runtime/meta.yaml, Nested). The first call of a component installed
+   * at `mount` reads one more, its configuration's, measured of an application's own component
+   * alone. Past {@link room} the call fails with
    * Convex's text, which its caller catches, the transaction kept: Convex validates before the
    * nested call takes the transaction, and upgrades only the nested run's own errors to system
    * ones (convex-backend `isolate/src/environment/udf/async_syscall.rs`, `run_udf`). A loaded
    * module's own imports read one more each, which no registered name shows.
    */
-  validate(caller: string, called: string): void {
+  validate(caller: string, called: string, mount?: string): void {
     const shared = this.#nested ? 0 : Txn.SHARED;
     this.#nested = true;
-    this.#read(shared + this.#loads(caller, called));
+    const configured = mount === undefined || this.#mounted.has(mount) ? 0 : 1;
+    if (mount !== undefined) this.#mounted.add(mount);
+    this.#read(shared + configured + this.#loads(caller, called));
+  }
+
+  /** `called`'s module read from `caller` to find it exports no such function (convex-backend
+   * `validate_schedule_args`). */
+  loads(caller: string, called: string): void {
+    this.#read(this.#loads(caller, called));
   }
 
   /** The index range `called`'s module reads, none once the transaction loaded it. */
@@ -1382,8 +1395,10 @@ export interface Ctx {
   readonly load: (context: number) => void;
   /** {@link Txn.interval} */
   readonly interval: (key: string) => void;
+  /** {@link Txn.loads} */
+  readonly loads: (caller: string, called: string) => void;
   /** {@link Txn.validate} */
-  readonly validate: (caller: string, called: string) => void;
+  readonly validate: (caller: string, called: string, mount?: string) => void;
   /** {@link Txn.bound} */
   readonly bound: <T>(handed: Handed, body: () => Promise<T>) => Promise<T>;
   /** {@link Txn.journaled} */
@@ -1721,8 +1736,9 @@ export class Versions implements HostedIds {
       mark: () => txn.mark(),
       scheduled: (caller, called) => txn.scheduled(caller, called),
       load: (context) => txn.load(context),
+      loads: (caller, called) => txn.loads(caller, called),
       interval: (key) => txn.interval(key),
-      validate: (caller, called) => txn.validate(caller, called),
+      validate: (caller, called, mount) => txn.validate(caller, called, mount),
       bound: async (handed, body) => await txn.bound(handed, body),
       journaled: async (body) => await txn.journaled(body),
       used: txn.used,

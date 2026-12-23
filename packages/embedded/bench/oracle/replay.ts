@@ -11,6 +11,7 @@
  * transport functions they cross (`Registry.crossings`) and held to plain Convex's rows.
  */
 import { patchValueToJson } from "convex-js/value";
+import { mutationGeneric } from "convex/server";
 import { ConvexError, convexToJson, type Value } from "convex/values";
 
 import { Addressed } from "../../src/component/chunked/addressed";
@@ -119,6 +120,46 @@ import type { Failure } from "./system";
 
 const EPOCH = 1_700_000_000_000;
 const REPLICA = "d1".repeat(16);
+/** {@link Replay.parted}'s calls: the acts, the index ranges handed, and what a local Convex backend
+ * answered and left, rows and then jobs. */
+const PARTED: readonly (readonly [
+  acts: readonly ("call" | "read" | "schedule" | "other" | "handle")[],
+  ranges: number,
+  answered: string,
+  rows: number,
+  jobs: number,
+])[] = [
+  [["call"], 2, "done", 1, 0],
+  [["call"], 1, "refused", 0, 0],
+  [["call"], 0, "refused", 0, 0],
+  [["schedule"], 1, "done", 0, 1],
+  [["schedule"], 0, "refused", 0, 0],
+  [["call", "call"], 2, "done done", 2, 0],
+  [["call", "call"], 1, "refused refused", 0, 0],
+  [["schedule", "schedule"], 1, "done done", 0, 2],
+  [["schedule", "schedule"], 0, "refused refused", 0, 0],
+  [["call", "schedule"], 2, "done done", 1, 1],
+  [["call", "schedule"], 1, "refused refused", 0, 0],
+  [["schedule", "call"], 2, "done done", 1, 1],
+  [["schedule", "call"], 1, "done refused", 0, 1],
+  [["schedule", "call"], 0, "refused refused", 0, 0],
+  [["read"], 3, "done", 1, 0],
+  [["read"], 2, "refused", 0, 0],
+  [["call", "read"], 3, "done done", 2, 0],
+  [["call", "read"], 2, "done refused", 1, 0],
+  [["schedule", "read"], 3, "done done", 1, 1],
+  [["schedule", "read"], 2, "done refused", 0, 1],
+  [["handle"], 2, "done", 0, 1],
+  [["handle"], 1, "refused", 0, 0],
+  [["handle"], 0, "refused", 0, 0],
+  [["handle", "handle"], 2, "done done", 0, 2],
+  [["schedule", "other"], 1, "done done", 0, 2],
+  [["other", "schedule"], 0, "refused refused", 0, 0],
+  [["call", "other"], 2, "done done", 1, 1],
+  [["handle", "other"], 2, "done done", 0, 2],
+  [["schedule", "handle"], 2, "done done", 0, 2],
+  [["schedule", "handle"], 1, "done refused", 0, 1],
+];
 /** {@link Replay.spent}'s row in `reds.json`, naming each spend whose transaction a first call's
  * module loads lose, leaving its context too little room. */
 const SPENT_LOST = "ended spend lost";
@@ -4454,6 +4495,53 @@ export class Replay {
           "refused",
           `a call past a caught write its limit refused started idle ${ran} time(s) and ${answered === true ? "answered" : "threw"}, where plain Convex starts it once and the call answers`,
         );
+    });
+  }
+
+  /** docs/spec/runtime/meta.yaml, Nested: a call handed `ranges` index ranges that calls another
+   * component's mutation or schedules it, as a local Convex backend answered each: the first call
+   * reads the component's configuration and its module, then what its handler reads, a schedule the
+   * module alone, one by a handle an earlier transaction made the handle's row too, and an act that is refused leaves no row and no job. */
+  async parted(): Promise<Failure[]> {
+    return await this.#judged(async () => {
+      const write = mutationGeneric({
+        args: {},
+        handler: async (ctx) => {
+          await ctx.db.insert("marks", {});
+          return null;
+        },
+      });
+      const read = mutationGeneric({
+        args: {},
+        handler: async (ctx) => {
+          await ctx.db.query("marks").first();
+          await ctx.db.insert("marks", {});
+          return null;
+        },
+      });
+      // A component may export any name, the one an earlier fix asked for as missing among them.
+      const embeddedUnexported = write;
+      this.#registry.mount("part", { writes: { write, read, embeddedUnexported } });
+      const jobs = (): number =>
+        this.#store
+          .docs("_scheduled_functions")
+          .filter(({ name }) => String(name).includes("part/")).length;
+      for (const [acts, ranges, answered, rows, scheduled] of PARTED) {
+        const [marked, made] = [this.#store.docs("part/marks").length, jobs()];
+        const said = await this.#registry
+          .mutation("notes:parted", {
+            acts: [...acts],
+            ranges,
+            handle: "function://part/writes:write",
+          })
+          .then(String, String);
+        const stood = [this.#store.docs("part/marks").length - marked, jobs() - made];
+        if (said !== answered || stood[0] !== rows || stood[1] !== scheduled)
+          this.#red(
+            "refused",
+            `a call handed ${ranges} index ranges that makes ${acts.join(", then ")} of a component's mutation answered ${said} and left ${stood.join(" row(s) and ")} job(s), where plain Convex answers ${answered} and leaves ${rows} row(s) and ${scheduled} job(s)`,
+          );
+      }
     });
   }
 

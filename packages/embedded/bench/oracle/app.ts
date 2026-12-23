@@ -71,7 +71,7 @@ import {
   paginationOptsValidator,
   queryGeneric,
 } from "convex/server";
-import { ConvexError, type GenericId, type Value, v } from "convex/values";
+import { ConvexError, type GenericId, type Infer, type Value, v } from "convex/values";
 
 import { encodeAnalysis } from "../../src/schema/analysis";
 import { stampManifest } from "../../src/schema/stamp";
@@ -304,6 +304,8 @@ const NAMES = [
   "overspent",
   "oversent",
   "oversending",
+  "parting",
+  "parted",
   "reread",
   "deferring",
   "known",
@@ -613,6 +615,21 @@ const unseating = makeFunctionReference<"mutation", { ids: string[]; gone: strin
   "notes:unseating",
 );
 const overspending = makeFunctionReference<"mutation", { key: string }, null>("notes:overspending");
+const partAct = v.union(
+  v.literal("call"),
+  v.literal("read"),
+  v.literal("schedule"),
+  v.literal("other"),
+  v.literal("handle"),
+);
+const parting = makeFunctionReference<
+  "mutation",
+  { acts: Infer<typeof partAct>[]; handle: unknown },
+  string
+>("notes:parting");
+/** The mutations of a component installed as `part`, which {@link Replay.parted} mounts. */
+const partWrite: FunctionReference<"mutation", "internal"> = componentsGeneric().part.writes.write;
+const partRead: FunctionReference<"mutation", "internal"> = componentsGeneric().part.writes.read;
 const gauged = makeFunctionReference<"query", { id: string }, number[]>("notes:gauged");
 const staler = makeFunctionReference<"mutation", { id: string }, number[]>("notes:staler");
 const known = makeFunctionReference<"query", { thrown: boolean }, null>("notes:known");
@@ -1964,6 +1981,46 @@ const notes = {
           () => true,
           () => false,
         ),
+  }),
+  /** docs/spec/runtime/meta.yaml, Nested: `acts` in order, each a call of `part`'s mutation, of
+   * its mutation that reads an index range first, or a schedule of the first, of the second, the `other` in its module,
+   * or of the first by its `handle`, and whether each was let through or caught Convex's text for a
+   * limit. */
+  parting: replicated.mutation({
+    args: { acts: v.array(partAct), handle: v.any() },
+    handler: async (ctx, { acts, handle }) => {
+      const made = {
+        call: () => ctx.runMutation(partWrite, {}),
+        read: () => ctx.runMutation(partRead, {}),
+        schedule: () => ctx.scheduler.runAfter(3_600_000, partWrite, {}),
+        other: () => ctx.scheduler.runAfter(3_600_000, partRead, {}),
+        handle: () => ctx.scheduler.runAfter(3_600_000, handle, {}),
+      };
+      const answered = [];
+      for (const act of acts)
+        answered.push(
+          await made[act]().then(
+            () => "done",
+            (error: unknown) =>
+              errorMessage(error).includes("Too many reads") ? "refused" : errorMessage(error),
+          ),
+        );
+      return answered.join(" ");
+    },
+  }),
+  /** docs/spec/runtime/meta.yaml, Nested: `parting` handed `ranges` index ranges. */
+  parted: replicated.mutation({
+    args: {
+      acts: v.array(partAct),
+      ranges: v.number(),
+      handle: v.any(),
+    },
+    handler: async (ctx, { acts, ranges, handle }): Promise<string> =>
+      await ctx.runMutation(
+        parting,
+        { acts, handle },
+        { transactionLimits: { databaseQueries: ranges } },
+      ),
   }),
   /** docs/spec/runtime/limits/transactions.yaml, Carried: what it catches of a call, a query's where
    * `query`, whose arguments alone pass Convex's limit. */
