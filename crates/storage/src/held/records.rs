@@ -1,8 +1,12 @@
 use std::cell::Cell;
-use std::collections::VecDeque;
+use std::collections::{BTreeSet, VecDeque};
 use std::ops::RangeFrom;
 
-use super::record::Record;
+use rustc_hash::{FxHashMap, FxHashSet};
+use sequence::chunk::key::{Run, Tie, Who};
+
+use super::owners::owned;
+use super::record::{Phase, Record, Target};
 use super::view::{Handle, lost};
 use crate::error::StorageError;
 
@@ -49,6 +53,93 @@ fn counter(base: i64, at: usize) -> i64 {
     base.saturating_add(i64::try_from(at).unwrap_or(i64::MAX))
 }
 
+/// docs/spec/sync/peers.yaml, Indexed
+#[derive(Clone, Debug, Default)]
+struct Filed {
+    ties: Vec<Tie>,
+    anchors: Vec<Handle>,
+}
+
+impl Filed {
+    fn of(record: &Record) -> Self {
+        let mut ties: Vec<Tie> = Vec::new();
+        let mut name = |run: &Run| {
+            ties.extend(
+                run.iter()
+                    .filter(|element| {
+                        element
+                            .author()
+                            .is_some_and(|author| author.who() == Who::OWN)
+                    })
+                    .filter_map(sequence::chunk::key::El::tie),
+            );
+        };
+        for delete in record.deletes() {
+            if let Target::Key(run, _, _) = &delete.target {
+                name(run);
+            }
+        }
+        for op in record.row() {
+            for span in op.spans() {
+                name(&span.run);
+            }
+        }
+        ties.sort_unstable();
+        ties.dedup();
+        let anchors = if record.stage.phase() == Phase::Local {
+            record
+                .inserts()
+                .iter()
+                .filter_map(super::record::Insert::after)
+                .collect()
+        } else {
+            Vec::new()
+        };
+        Self { ties, anchors }
+    }
+}
+
+/// docs/spec/sync/peers.yaml, Indexed
+#[derive(Clone, Debug, Default)]
+struct Tied {
+    touched: FxHashSet<i64>,
+    filed: FxHashMap<i64, Filed>,
+    ties: FxHashMap<Tie, BTreeSet<i64>>,
+    anchors: BTreeSet<(Handle, i64)>,
+}
+
+impl Tied {
+    fn unfile(&mut self, counter: i64) {
+        let Some(filed) = self.filed.remove(&counter) else {
+            return;
+        };
+        for tie in filed.ties {
+            if let Some(counters) = self.ties.get_mut(&tie) {
+                counters.remove(&counter);
+                if counters.is_empty() {
+                    self.ties.remove(&tie);
+                }
+            }
+        }
+        for anchor in filed.anchors {
+            self.anchors.remove(&(anchor, counter));
+        }
+    }
+
+    fn file(&mut self, counter: i64, filed: Filed) {
+        if filed.ties.is_empty() && filed.anchors.is_empty() {
+            return;
+        }
+        for tie in &filed.ties {
+            self.ties.entry(*tie).or_default().insert(counter);
+        }
+        for anchor in &filed.anchors {
+            self.anchors.insert((*anchor, counter));
+        }
+        self.filed.insert(counter, filed);
+    }
+}
+
 /// docs/spec/fields/held.yaml, Handles
 #[derive(Clone, Debug, Default)]
 pub struct Records {
@@ -56,6 +147,7 @@ pub struct Records {
     end: i64,
     pages: VecDeque<Box<[Slot; PAGE]>>,
     held: usize,
+    tied: Tied,
 }
 
 impl Records {
@@ -91,6 +183,8 @@ impl Records {
     }
 
     pub fn get_mut(&mut self, counter: &i64) -> Option<&mut Record> {
+        self.get(counter)?;
+        self.tied.touched.insert(*counter);
         self.slot_mut(*counter)?.record_mut()
     }
 
@@ -112,6 +206,7 @@ impl Records {
         record.link.set(distance(counter, last));
         self.append(Slot::Held(record));
         self.held += 1;
+        self.tied.touched.insert(counter);
         Ok(())
     }
 
@@ -140,6 +235,8 @@ impl Records {
             return None;
         };
         self.held -= 1;
+        self.tied.unfile(*counter);
+        self.tied.touched.remove(counter);
         while self.base + i64::try_from(PAGE).unwrap_or(i64::MAX) <= self.end
             && self
                 .pages
@@ -253,6 +350,7 @@ impl Records {
         let at = usize::try_from(from.start.saturating_sub(self.base)).unwrap_or(0);
         let (page, within) = (at / PAGE, at % PAGE);
         let (base, pages) = (self.base, self.pages.len());
+        let touched = &mut self.tied.touched;
         self.pages
             .range_mut(page.min(pages)..)
             .enumerate()
@@ -267,6 +365,9 @@ impl Records {
                     .map(move |(j, slot)| (counter(base, first + j), slot))
             })
             .filter_map(|(counter, slot)| Some((counter, slot.record_mut()?)))
+            .inspect(move |(counter, _)| {
+                touched.insert(*counter);
+            })
     }
 
     pub fn iter(&self) -> impl DoubleEndedIterator<Item = (i64, &Record)> {
@@ -284,5 +385,37 @@ impl Records {
 
     pub fn values_mut(&mut self) -> impl DoubleEndedIterator<Item = &mut Record> {
         self.iter_mut().map(|(_, record)| record)
+    }
+
+    /// docs/spec/sync/peers.yaml, Indexed
+    pub fn naming(&mut self, ties: &FxHashMap<Tie, u32>, renamed: &[(Handle, u32)]) -> Vec<i64> {
+        let touched = std::mem::take(&mut self.tied.touched);
+        owned(touched.len());
+        for counter in touched {
+            self.tied.unfile(counter);
+            if let Some(record) = self.slot(counter).and_then(Slot::record) {
+                let filed = Filed::of(record);
+                self.tied.file(counter, filed);
+            }
+        }
+        let mut counters: Vec<i64> = ties
+            .keys()
+            .filter_map(|tie| self.tied.ties.get(tie))
+            .flatten()
+            .copied()
+            .collect();
+        for (first, len) in renamed {
+            let last = first.saturating_add(len.saturating_sub(1));
+            counters.extend(
+                self.tied
+                    .anchors
+                    .range((*first, i64::MIN)..=(last, i64::MAX))
+                    .map(|(_, counter)| *counter),
+            );
+        }
+        counters.sort_unstable();
+        counters.dedup();
+        owned(counters.len());
+        counters
     }
 }

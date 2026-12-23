@@ -2618,6 +2618,7 @@ fn retired() -> bool {
         && readmissions()
         && reversed()
         && text()
+        && texts()
 }
 
 /// The retired writers one delivery of two records by writers that never retired reads as the
@@ -3146,6 +3147,98 @@ fn named_in(n: u64) -> Out<u64> {
     let read = storage::held::OWNED.load(std::sync::atomic::Ordering::Relaxed) - before;
     if field.owners().unnamed_writers().count() != 0 {
         return Err("the retired writer stays unnamed".to_owned());
+    }
+    Ok(read)
+}
+
+/// The pieces and records `n` retired writers' namings read, one a delivery, as `n` grows from 100
+/// to 1000 writers that each typed one character: a naming reads only its writer's cells
+/// (docs/spec/sync/peers.yaml, Indexed; docs/spec/principles.yaml, Cost).
+fn texts() -> bool {
+    let mut read = Vec::new();
+    for n in [100_u64, 1000] {
+        match named_each(n) {
+            Ok(count) => {
+                println!(
+                    "retired texts: n {n}: {count} pieces and records read naming {n} retired writers one at a time, each of one character"
+                );
+                read.push(count / n);
+            }
+            Err(error) => {
+                println!("retired texts: RED n {n}: {error}");
+                return false;
+            }
+        }
+    }
+    let [small, large] = read.as_slice() else {
+        return false;
+    };
+    let held = *large <= 2 * small.max(&1);
+    if !held {
+        println!(
+            "retired texts: RED one naming's pieces and records read grew more than 2x as the unnamed writers grew from 100 to 1000"
+        );
+    }
+    held
+}
+
+/// Reads as `n` records, each naming one of the `n` retired writers that typed one character each,
+/// land one a delivery, their records held.
+fn named_each(n: u64) -> Out<u64> {
+    let mut field =
+        Field::seed(&sequence::Kind::Text, Some(&Value::String(String::new()))).map_err(held)?;
+    let mut text = String::new();
+    let unnamed: Vec<Writer> = (0..n)
+        .map(|at| Writer::replica(&format!("twin unnamed {at}")))
+        .collect();
+    let last = Writer::replica("twin named last");
+    for writer in unnamed.iter().chain([&last]) {
+        field.write_as(*writer).map_err(held)?;
+        if *writer == last {
+            field.named_as(last, 1).map_err(held)?;
+            break;
+        }
+        text.insert(0, 'x');
+        let version = field.sequence();
+        field
+            .write(
+                &Value::String(text.clone()),
+                version,
+                (0, Mutation::default()),
+                &mut || Ok(true),
+            )
+            .map_err(held)?;
+    }
+    let counters: Vec<i64> = field.recorded().map(|record| record.counter).collect();
+    if field.owners().unnamed_writers().count() as u64 != n {
+        return Err("not every retired writer unnamed".to_owned());
+    }
+    let Field::Text(chars) = &mut field else {
+        return Err("a text seeded another kind".to_owned());
+    };
+    let before = storage::held::OWNED.load(std::sync::atomic::Ordering::Relaxed);
+    for (at, (writer, counter)) in unnamed.iter().zip(&counters).enumerate() {
+        let records = [Landed {
+            writer: *writer,
+            index: u32::try_from(at).map_err(|error| error.to_string())? + 10,
+            counter: *counter,
+            edits: Vec::new(),
+            rank: None,
+        }];
+        chars
+            .followed(
+                &[Answered {
+                    records: &records,
+                    entries: &[],
+                    version: 1,
+                }],
+                None,
+            )
+            .map_err(held)?;
+    }
+    let read = storage::held::OWNED.load(std::sync::atomic::Ordering::Relaxed) - before;
+    if field.owners().unnamed_writers().count() != 0 {
+        return Err("a retired writer stays unnamed".to_owned());
     }
     Ok(read)
 }

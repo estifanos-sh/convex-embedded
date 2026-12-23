@@ -974,7 +974,6 @@ impl Chars {
                 })
                 .collect()
         };
-        owners::owned(self.records.len());
         let pieces: Vec<(Handle, u32, Run, i64)> = self
             .view
             .owned()
@@ -1000,7 +999,8 @@ impl Chars {
                 .and_then(|at| renamed.get(at))
                 .is_some_and(|(first, len)| handle < first + len)
         };
-        for (counter, record) in self.records.iter_mut() {
+        let unsaved = &mut self.unsaved;
+        let mut each = |counter: i64, record: &mut Record| {
             if record.stage.phase() == Phase::Local
                 && record
                     .inserts()
@@ -1008,20 +1008,20 @@ impl Chars {
                     .filter_map(Insert::after)
                     .any(anchored)
             {
-                self.unsaved.record(counter);
+                unsaved.record(counter);
             }
             for delete in record.deletes_mut() {
                 if let Target::Key(run, _, _) = &mut delete.target
                     && run.iter().any(named)
                 {
                     *run = rename(run);
-                    self.unsaved.record(counter);
+                    unsaved.record(counter);
                 }
             }
             if record.stage.phase() != Phase::Minted {
-                continue;
+                return;
             }
-            self.unsaved.record(counter);
+            unsaved.record(counter);
             for op in record
                 .carried_mut()
                 .into_iter()
@@ -1031,6 +1031,18 @@ impl Chars {
                     if span.run.iter().any(named) {
                         span.run = rename(&span.run);
                     }
+                }
+            }
+        };
+        if ties.contains_key(&self.tie) {
+            owners::owned(self.records.len());
+            for (counter, record) in self.records.iter_mut() {
+                each(counter, record);
+            }
+        } else {
+            for counter in self.records.naming(ties, &renamed) {
+                if let Some(record) = self.records.get_mut(&counter) {
+                    each(counter, record);
                 }
             }
         }
