@@ -29,8 +29,8 @@ use super::parked::{booted, text};
 use super::{Driven, Peer, Socket, URL, World, object, paginated, request, token};
 
 const SPACE: &str = "proposed, changing fields/sealed.yaml, Laid: a sealed space created while its creator's keys load, its app killed and opened again, is held once by the deployment once the keys land, its root carrying its first Key, and a member added after opens it (runtime/kernel.yaml, Loaded; sync/keys.yaml, Borne, Added; storage/outbox.md, Parked; principles.NoLoss)";
-const HEARD: &str = "a sealed vault created while its keys load on a device holding no key of its account, locked, which then goes offline with its app alive: the call waits, its caller unanswered, and the device keeps no revision of it, and no vault lands (runtime/kernel.yaml, Loaded; mutations/revisions.yaml, Called)";
-const HALTED: &str = "proposed, changing fields/sealed.yaml, Laid: the same call with its app killed and opened offline still waits as it waited with the app alive, for a relaunch moves no fact it waits on, and is never refused for a stand-in of its sealed pay, which would lose the pay the user gave (runtime/kernel.yaml, Loaded; storage/outbox.md, Parked; principles.NoLoss)";
+const HEARD: &str = "a sealed vault created while its keys load on a device holding no key of its account, locked, which then goes offline with its app alive: the call waits, its caller unanswered, its outbox holding it once with its run, and the device keeps no revision of it, and no vault lands (runtime/kernel.yaml, Loaded; storage/outbox.md, Parked; mutations/revisions.yaml, Called)";
+const HALTED: &str = "proposed, changing fields/sealed.yaml, Laid: the same call with its app killed and opened offline still waits as it waited with the app alive, for a relaunch moves no fact it waits on, its outbox holding it once with its run and its sealed pay as an envelope its rerun can open, never a stand-in, which would lose the pay the user gave (runtime/kernel.yaml, Loaded; storage/outbox.md, Parked; principles.NoLoss)";
 const NAME: &str = "Founded";
 const RUN: &str = "founded";
 const MEMBERS: u32 = 15;
@@ -253,6 +253,10 @@ fn space(pack: &str, program: &str, dir: &Path) -> Result<Vec<String>, String> {
 
 /// The faults of [`HEARD`], with the app alive, or of [`HALTED`], once `killed`: none when the
 /// call still waits, no revision of it is kept, and no vault lands.
+#[expect(
+    clippy::too_many_lines,
+    reason = "one scenario: the locked device, its parked call, its end and what its store keeps"
+)]
 fn halted(pack: &str, program: &str, dir: &Path, killed: bool) -> Result<Vec<String>, String> {
     let mut world = booted(pack, program, dir)?;
     let ran = (|| -> Result<Vec<String>, String> {
@@ -338,6 +342,29 @@ fn halted(pack: &str, program: &str, dir: &Path, killed: bool) -> Result<Vec<Str
                 }
             ));
         }
+        let standing = world
+            .peers
+            .get(FRESH)
+            .ok_or("no fresh device")?
+            .driven
+            .core
+            .standing();
+        let held = std::cell::RefCell::new(Vec::new());
+        world.restart_between(FRESH, false, &|path| {
+            *held.borrow_mut() = waiting(path, &standing)?;
+            Ok(())
+        })?;
+        match held.into_inner().as_slice() {
+            [recoverable] if *recoverable || !killed => {}
+            [_] => faults.push(
+                "the waiting vaults:create holds its sealed pay as a stand-in, so the pay the user gave is lost"
+                    .to_owned(),
+            ),
+            held => faults.push(format!(
+                "bob's fresh device's outbox holds {} waiting vaults:create of its run, not one",
+                held.len()
+            )),
+        }
         let bob = world.peers.get_mut(FRESH).ok_or("no fresh device")?;
         bob.online = true;
         bob.driven
@@ -351,6 +378,46 @@ fn halted(pack: &str, program: &str, dir: &Path, killed: bool) -> Result<Vec<Str
     })();
     world.socket.close();
     ran
+}
+
+/// The waiting calls of `vaults:create` naming [`RUN`] that the closed store at `path` holds in
+/// its outbox under `standing`, each whether its sealed pay is laid as an envelope, which its rerun
+/// can open, rather than a stand-in (docs/spec/fields/sealed.yaml, Laid).
+fn waiting(path: &Path, standing: &str) -> Result<Vec<bool>, String> {
+    let store = storage::EmbeddedStore::open(
+        &path.to_string_lossy(),
+        "",
+        standing,
+        super::super::device::entropy(),
+        crate::KEY,
+        super::super::device::now(1),
+    )
+    .map_err(|error| error.to_string())?;
+    let requeued = store
+        .outbox()
+        .carry(&[], &[])
+        .map_err(|error| error.to_string())?;
+    let held = requeued
+        .replays
+        .iter()
+        .chain(requeued.waiting.iter().map(|(carried, ..)| carried))
+        .chain(&requeued.loading)
+        .filter(|carried| {
+            carried.path == "vaults:create"
+                && carried.args.get("run").and_then(Value::as_str) == Some(RUN)
+        })
+        .map(|carried| {
+            matches!(
+                carried
+                    .args
+                    .get("pay")
+                    .and_then(|pay| pay.get(storage::LAID)),
+                Some(Value::Bytes(_))
+            )
+        })
+        .collect();
+    store.close().map_err(|error| error.to_string())?;
+    Ok(held)
 }
 
 pub(in super::super) fn run(args: &[String]) -> ExitCode {
