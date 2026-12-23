@@ -842,11 +842,10 @@ impl Keys {
             held: &self.holdings,
             old,
         });
-        self.counted.verified += ring
-            .log
-            .as_ref()
-            .map_or_default(Log::length)
-            .saturating_sub(before);
+        let after = ring.log.as_ref().map_or_default(Log::length);
+        self.counted.verified += after.saturating_sub(before);
+        // docs/spec/sync/keys.yaml, Staged
+        ring.verified((before, after));
         let mut awaits = false;
         match verified {
             // docs/spec/sync/keys.yaml, Staged

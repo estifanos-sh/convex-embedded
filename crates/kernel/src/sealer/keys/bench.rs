@@ -333,64 +333,7 @@ impl Bench {
 
     /// docs/spec/sync/keys.yaml, Staged; docs/spec/sync/sealer.yaml, Counted
     pub fn rekeyed(names: u64, left: bool) -> Result<[u64; 2], String> {
-        use seal::layout::{Kind, Member, Name};
-        let fail = |error: seal::SealError| error.to_string();
-        let (device, public) = signer([67; 32]).map_err(fail)?;
-        let member = |at: u64| {
-            let mut key = [0; 32];
-            key[24..].copy_from_slice(&at.to_be_bytes());
-            Member {
-                kind: Kind::Account,
-                key,
-            }
-        };
-        let root = Op::Root {
-            name: Name::Row {
-                table: "spaces".to_owned(),
-                row: "rekeyed".to_owned(),
-                keyed: true,
-            },
-            member: member(0),
-            public: None,
-        };
-        let added = (1..=names).map(|at| Op::Add {
-            member: member(at),
-            recipient: None,
-            via: Vec::new(),
-            public: None,
-        });
-        let removed = (1..=names)
-            .filter(|_| left)
-            .map(|at| Op::Remove { member: member(at) });
-        let keyed = (0..names).map(|at| {
-            let mut id = [0; 16];
-            id[8..].copy_from_slice(&at.to_be_bytes());
-            Op::Key {
-                id,
-                recipient: public.clone(),
-                members: [0; 32],
-                prev: None,
-            }
-        });
-        let mut ring = super::Ring::default();
-        let mut prev = [0; 32];
-        for op in std::iter::once(root)
-            .chain(added)
-            .chain(removed)
-            .chain(keyed)
-        {
-            let entry = Entry::signed(&device, prev, None, op).map_err(fail)?;
-            prev = entry.digest().map_err(fail)?;
-            ring.pushed(
-                KeyringEntry {
-                    bytes: super::encoded(&entry, Entry::encode),
-                    recipients: Vec::new(),
-                },
-                false,
-            )
-            .map_err(fail)?;
-        }
-        Ok(ring
+        Ok(ringed(names, left)?
             .reading
             .values()
             .fold([0, 0], |[visited, asked], unfiled| {
@@ -399,6 +342,16 @@ impl Bench {
                     asked + unfiled.asks().count() as u64,
                 ]
             }))
+    }
+
+    /// docs/spec/sync/keys.yaml, Staged
+    pub fn verified(keys: u64) -> Result<[u64; 2], String> {
+        let mut ring = ringed(keys, false)?;
+        let mut walked = 0;
+        for at in 0..ring.entries.len() as u64 {
+            walked += ring.verified((at, at + 1));
+        }
+        Ok([walked, ring.reading.len() as u64])
     }
 
     /// docs/spec/sync/sealer.yaml, Asked, Counted
@@ -1317,4 +1270,66 @@ fn refusal(unopened: &Unopened) -> String {
         Unopened::Forged => "forged".to_owned(),
         Unopened::Unsuited(_) => "unsuited".to_owned(),
     }
+}
+
+/// docs/spec/sync/keys.yaml, Staged
+fn ringed(names: u64, left: bool) -> Result<super::Ring, String> {
+    use seal::layout::{Kind, Member, Name};
+    let fail = |error: seal::SealError| error.to_string();
+    let (device, public) = signer([67; 32]).map_err(fail)?;
+    let member = |at: u64| {
+        let mut key = [0; 32];
+        key[24..].copy_from_slice(&at.to_be_bytes());
+        Member {
+            kind: Kind::Account,
+            key,
+        }
+    };
+    let root = Op::Root {
+        name: Name::Row {
+            table: "spaces".to_owned(),
+            row: "rekeyed".to_owned(),
+            keyed: true,
+        },
+        member: member(0),
+        public: None,
+    };
+    let added = (1..=names).map(|at| Op::Add {
+        member: member(at),
+        recipient: None,
+        via: Vec::new(),
+        public: None,
+    });
+    let removed = (1..=names)
+        .filter(|_| left)
+        .map(|at| Op::Remove { member: member(at) });
+    let keyed = (0..names).map(|at| {
+        let mut id = [0; 16];
+        id[8..].copy_from_slice(&at.to_be_bytes());
+        Op::Key {
+            id,
+            recipient: public.clone(),
+            members: [0; 32],
+            prev: None,
+        }
+    });
+    let mut ring = super::Ring::default();
+    let mut prev = [0; 32];
+    for op in std::iter::once(root)
+        .chain(added)
+        .chain(removed)
+        .chain(keyed)
+    {
+        let entry = Entry::signed(&device, prev, None, op).map_err(fail)?;
+        prev = entry.digest().map_err(fail)?;
+        ring.pushed(
+            KeyringEntry {
+                bytes: super::encoded(&entry, Entry::encode),
+                recipients: Vec::new(),
+            },
+            false,
+        )
+        .map_err(fail)?;
+    }
+    Ok(ring)
 }

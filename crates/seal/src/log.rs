@@ -251,6 +251,11 @@ pub struct Log {
     sealers: BTreeMap<(Digest, usize), Span>,
     /// docs/spec/sync/seal.yaml, Verifier; docs/spec/sync/keys.yaml, Generation
     removing: BTreeSet<Digest>,
+    /// docs/spec/sync/keys.yaml, Staged
+    unfiled: BTreeSet<[u8; KEY_ID]>,
+    /// docs/spec/sync/keys.yaml, Staged
+    #[cfg(feature = "counters")]
+    rebuilt: u64,
     /// docs/spec/sync/seal.yaml, Verifier; docs/spec/sync/keys.yaml, Succeeded
     succeeds: Option<Succession>,
     /// docs/spec/sync/seal.yaml, Verifier; docs/spec/sync/keys.yaml, Reappended
@@ -393,6 +398,9 @@ impl Log {
             length: 1,
             members: BTreeMap::from([(member.key, member.kind)]),
             generations: Vec::new(),
+            unfiled: BTreeSet::new(),
+            #[cfg(feature = "counters")]
+            rebuilt: 0,
             ids: BTreeMap::new(),
             publics: BTreeMap::new(),
             published: BTreeMap::new(),
@@ -429,6 +437,13 @@ impl Log {
             log.publish(member.key, name, public);
         }
         Ok(log)
+    }
+
+    /// docs/spec/sync/keys.yaml, Staged
+    #[cfg(feature = "counters")]
+    #[must_use]
+    pub const fn rebuilt(&self) -> u64 {
+        self.rebuilt
     }
 
     /// docs/spec/sync/seal.yaml, Verifier; docs/spec/sync/keys.yaml, Split
@@ -1196,66 +1211,25 @@ impl Log {
         let (id, recipient, members) = key;
         self.linked(prev)?;
         let name = self.fresh(id, recipient)?;
-        let filed = held.recipients(id).ok_or_else(|| SealError::unread(*id))?;
-        let before = self
-            .generations
-            .len()
-            .checked_sub(1)
-            .map(|newest| Audience::Held(self, newest));
-        let mut commitment = Hasher::new(Domain::SEAL_MEMBERS);
-        let mut fresh = Vec::new();
-        let mut rows = filed.iter().peekable();
-        let mut last: Option<&Recipient> = None;
-        for (account, kind) in &self.members {
-            if *kind != Kind::Account {
-                continue;
-            }
-            while let Some(row) = rows.next_if(|row| row.member.key < *account) {
-                if last.is_some_and(|last| order(last) >= order(row)) {
-                    return Err(SealError::malformed("recipients out of order"));
+        let fresh = match held.recipients(id) {
+            Some(filed) => self.committed(members, filed)?,
+            None if self.unfiled.contains(id) => return Err(SealError::unread(*id)),
+            None => {
+                #[cfg(feature = "counters")]
+                {
+                    self.rebuilt += self.members.len() as u64;
                 }
-                last = Some(row);
+                let Ok(fresh) = self.committed(members, &[]) else {
+                    self.unfiled.insert(*id);
+                    return Err(SealError::unread(*id));
+                };
+                fresh
             }
-            let named = rows.next_if(|row| row.member.key == *account);
-            if let Some(row) = named {
-                if last.is_some_and(|last| order(last) >= order(row)) {
-                    return Err(SealError::malformed("recipients out of order"));
-                }
-                last = Some(row);
-            }
-            let named = named.filter(|row| row.member.kind == Kind::Account);
-            let public = match named {
-                Some(row) => row.recipient,
-                None => *before
-                    .and_then(|before| before.get(account))
-                    .ok_or_else(|| SealError::forged("a key's members"))?,
-            };
-            wrapped(held, account, &public)?;
-            commit(
-                &mut commitment,
-                &Recipient {
-                    member: Member {
-                        kind: Kind::Account,
-                        key: *account,
-                    },
-                    recipient: public,
-                },
-            );
-            fresh.push(Wrapped {
-                account: *account,
-                recipient: public,
-                named: named.is_some(),
-            });
+        };
+        for row in &fresh {
+            wrapped(held, &row.account, &row.recipient)?;
         }
-        for row in rows {
-            if last.is_some_and(|last| order(last) >= order(row)) {
-                return Err(SealError::malformed("recipients out of order"));
-            }
-            last = Some(row);
-        }
-        if commitment.finish() != *members {
-            return Err(SealError::forged("a key's members"));
-        }
+        self.unfiled.remove(id);
         let audience = Audience::Fresh(&fresh);
         let (by, anchor, account) = signed;
         if let Some(account) = account
@@ -1289,6 +1263,69 @@ impl Log {
             recipient,
         );
         Ok(())
+    }
+
+    /// docs/spec/sync/seal.yaml, Verifier; docs/spec/sync/keys.yaml, Staged
+    fn committed(&self, members: &Digest, filed: &[Recipient]) -> Result<Vec<Wrapped>, SealError> {
+        let before = self
+            .generations
+            .len()
+            .checked_sub(1)
+            .map(|newest| Audience::Held(self, newest));
+        let mut commitment = Hasher::new(Domain::SEAL_MEMBERS);
+        let mut fresh = Vec::new();
+        let mut rows = filed.iter().peekable();
+        let mut last: Option<&Recipient> = None;
+        for (account, kind) in &self.members {
+            if *kind != Kind::Account {
+                continue;
+            }
+            while let Some(row) = rows.next_if(|row| row.member.key < *account) {
+                if last.is_some_and(|last| order(last) >= order(row)) {
+                    return Err(SealError::malformed("recipients out of order"));
+                }
+                last = Some(row);
+            }
+            let named = rows.next_if(|row| row.member.key == *account);
+            if let Some(row) = named {
+                if last.is_some_and(|last| order(last) >= order(row)) {
+                    return Err(SealError::malformed("recipients out of order"));
+                }
+                last = Some(row);
+            }
+            let named = named.filter(|row| row.member.kind == Kind::Account);
+            let public = match named {
+                Some(row) => row.recipient,
+                None => *before
+                    .and_then(|before| before.get(account))
+                    .ok_or_else(|| SealError::forged("a key's members"))?,
+            };
+            commit(
+                &mut commitment,
+                &Recipient {
+                    member: Member {
+                        kind: Kind::Account,
+                        key: *account,
+                    },
+                    recipient: public,
+                },
+            );
+            fresh.push(Wrapped {
+                account: *account,
+                recipient: public,
+                named: named.is_some(),
+            });
+        }
+        for row in rows {
+            if last.is_some_and(|last| order(last) >= order(row)) {
+                return Err(SealError::malformed("recipients out of order"));
+            }
+            last = Some(row);
+        }
+        if commitment.finish() != *members {
+            return Err(SealError::forged("a key's members"));
+        }
+        Ok(fresh)
     }
 
     /// docs/spec/sync/seal.yaml, Verifier; docs/spec/sync/keys.yaml, Trusted, Anchored

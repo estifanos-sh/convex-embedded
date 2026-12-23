@@ -1165,8 +1165,10 @@ Staged:
     costs a continuation. They are whole once the top page answered done and every lower page, itself or by its
     continuation, reaches the next cut, and are filed as the pages' rows in member order, one of
     each; two different rows for one member are apart (Split), whichever page came first. A `Key`
-    whose recipients a device has not read whole waits for them, never refused for what is unread
-    (Split), and seals nothing under the
+    whose recipients a device has not read whole verifies with none where the list rebuilt from the
+    generation before alone meets its members commitment, which it checks once a `Key`, so a re-key
+    nobody joined needs no recipient from any answer; otherwise it waits for them, never refused for
+    what is unread (Split), and seals nothing under the
     generation before it (fields/sealed.yaml, Unkeyed); a deployment that serves recipients other
     than those filed makes an honest `Key` split evidence, as it can withhold one.
   from: [Paged, Keyring, Generation, principles.Events, principles.Cost]

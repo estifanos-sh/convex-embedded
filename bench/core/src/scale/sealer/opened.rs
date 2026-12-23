@@ -5,8 +5,8 @@
 
 use std::collections::BTreeMap;
 
-use seal::layout::{Op, Sender};
-use seal::{Device, Entropy, Key};
+use seal::layout::{Entry, Kind, Member, Op, Sender};
+use seal::{Device, Entropy, Key, Recipient};
 use storage::{KeyringEntry, KeyringSender, KeyringWrap, KeyringsHeld};
 use value::{Digest, Hex, Value};
 
@@ -42,6 +42,9 @@ enum Fault {
     /// Answers each page ahead of the kept tip of the audience's own log from an older version,
     /// [`STALE`] entries shorter than the standing read's.
     Behind,
+    /// Answers the audience's log past the owner's removal of its last member and the `Key`
+    /// after it, which nobody joined (`docs/spec/sync/keys.yaml`, Staged).
+    Removed,
 }
 
 /// How many entries shorter a [`Fault::Stale`] page's version is.
@@ -67,7 +70,7 @@ impl Fault {
             Self::Forged | Self::Omitted => "pending keyring",
             Self::Account | Self::Continued(_) | Self::Stale => "pending verified account log",
             Self::Signed(_) => "pending signer's log",
-            Self::Whole | Self::Behind => "opened",
+            Self::Whole | Self::Behind | Self::Removed => "opened",
         }
     }
 }
@@ -105,6 +108,8 @@ struct Opened {
     turns: u64,
     reads: u64,
     documents: u64,
+    /// Of `reads`, those of a `Key`'s recipients.
+    recipients: u64,
 }
 
 /// How a cold open ended.
@@ -565,6 +570,7 @@ impl Prepared {
                     Some((before, answer)) if before == read => answer,
                     _ => {
                         fresh += 1;
+                        counted.recipients += u64::from(key.starts_with("recipients:"));
                         let answer =
                             self.paged
                                 .answer(&key, &read, self.user, &mut counted.documents);
@@ -604,6 +610,10 @@ fn opened(members: usize, fault: Option<Fault>) -> Result<(Ended, Sealing, Vec<u
     Ok((ended, prepared.device, prepared.envelope))
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "one reader's device and the deployment's copy, each fault's change beside it"
+)]
 fn prepared(members: usize, fault: Option<Fault>) -> Result<Prepared, String> {
     let row = "named";
     let mut entropy = Entropy::new([61; 32]);
@@ -666,6 +676,9 @@ fn prepared(members: usize, fault: Option<Fault>) -> Result<Prepared, String> {
     }
     senders.sort_by(|a, b| a.sender.cmp(&b.sender));
     senders.dedup_by(|a, b| a.sender == b.sender);
+    if matches!(fault, Some(Fault::Removed)) {
+        removed(&mut entropy, (&owner, &others), (&root, &key), &mut held)?;
+    }
     let reader = others.first().unwrap_or(&owner);
     let user = if others.is_empty() {
         "owner"
@@ -707,6 +720,125 @@ fn prepared(members: usize, fault: Option<Fault>) -> Result<Prepared, String> {
     })
 }
 
+/// [`Fault::Removed`]: the owner removes its last member and keys again, nobody joining, the `Key`
+/// filing each remaining member's recipient unchanged.
+fn removed(
+    entropy: &mut Entropy,
+    (owner, others): (&Account, &[Account]),
+    (root, key): (&Digest, &Key),
+    held: &mut KeyringsHeld,
+) -> Result<(), String> {
+    let leaver = others.last().ok_or("a removal of no member")?;
+    let mut recipients = Vec::with_capacity(others.len());
+    let kept = others.split_last().map_or(&[][..], |(_, kept)| kept);
+    for account in std::iter::once(owner).chain(kept) {
+        recipients.push(Recipient {
+            member: Member {
+                kind: Kind::Account,
+                key: account.root().map_err(fail)?,
+            },
+            recipient: account.public,
+        });
+    }
+    recipients.sort_by_key(|each| each.member.key);
+    let rekey = Key::fresh(entropy).map_err(fail)?;
+    let link = seal::link(entropy, root, &rekey, key).map_err(fail)?;
+    for account in kept {
+        let wrap = seal::wrap(entropy, root, &account.published, &rekey).map_err(fail)?;
+        held.wraps.push(KeyringWrap {
+            root: *root,
+            key: *rekey.id(),
+            member: account.root().map_err(fail)?,
+            recipient: account.public,
+            bytes: encoded(&wrap, seal::layout::Wrap::encode),
+        });
+    }
+    let (_, log) = held
+        .logs
+        .iter_mut()
+        .find(|(held, _)| held == root)
+        .ok_or("the audience's log")?;
+    let last = log.last().ok_or("an audience with no entries")?;
+    let remove = Entry::signed(
+        &owner.device,
+        decoded(&last.bytes)?.digest().map_err(fail)?,
+        Some(owner.anchor().map_err(fail)?),
+        Op::Remove {
+            member: Member {
+                kind: Kind::Account,
+                key: leaver.root().map_err(fail)?,
+            },
+        },
+    )
+    .map_err(fail)?;
+    let keyed = Entry::signed(
+        &owner.device,
+        remove.digest().map_err(fail)?,
+        Some(owner.anchor().map_err(fail)?),
+        Op::Key {
+            id: *rekey.id(),
+            recipient: rekey.holder().map_err(fail)?.published().clone(),
+            members: seal::committed(&recipients).map_err(fail)?,
+            prev: Some(link),
+        },
+    )
+    .map_err(fail)?;
+    log.push(KeyringEntry {
+        bytes: encoded(&remove, Entry::encode),
+        recipients: Vec::new(),
+    });
+    log.push(KeyringEntry {
+        bytes: encoded(&keyed, Entry::encode),
+        recipients: recipients
+            .iter()
+            .map(|each| storage::KeyringRecipient {
+                kind: 3,
+                member: each.member.key,
+                recipient: each.recipient,
+            })
+            .collect(),
+    });
+    Ok(())
+}
+
+/// docs/spec/sync/keys.yaml, Staged: online, a `Key` after a removal nobody joined is whole by its
+/// members commitment, so it asks at most the first page of its recipients, read in the turn its
+/// entry arrives, beyond what the open asks without it, at 10 and 1,000 members.
+fn unjoined(lines: &mut Vec<String>) -> Result<bool, String> {
+    let mut extra = Vec::new();
+    for members in [10, 1000] {
+        let (Ended::Opened(base), _, _) = opened(members, None)? else {
+            return Err(format!(
+                "sealer: a cold open at {members} members never opened"
+            ));
+        };
+        let recipients = match opened(members, Some(Fault::Removed))?.0 {
+            Ended::Opened(counted) => counted.recipients,
+            Ended::Refused(error) | Ended::Stalled(error) => {
+                return Err(format!(
+                    "sealer: a cold open over {:?}: {error}",
+                    Fault::Removed
+                ));
+            }
+        };
+        extra.push(recipients.saturating_sub(base.recipients));
+    }
+    let [few, many] = extra[..] else {
+        return Err("sealer: an unjoined re-key counted at other than two sizes".to_owned());
+    };
+    let held = few <= 1 && many <= 1;
+    lines.push(super::super::gate(
+        "sealer: a cold open past a re-key nobody joined",
+        "read",
+        "recipient reads a re-key",
+        (10, 1000),
+        (few, many),
+        "<= 1",
+        held,
+    ));
+    Ok(held)
+}
+
 /// A cold open at `members` members, and how many page subscriptions stand once it opened.
 fn cold(lines: &mut Vec<String>, members: usize) -> Result<(Opened, u64), String> {
     match opened(members, None)? {
@@ -740,7 +872,8 @@ pub(super) fn run(lines: &mut Vec<String>) -> Result<bool, String> {
         && drained(lines)
         && whole(lines)?
         && behind(lines)?
-        && rekeyed(lines)?;
+        && rekeyed(lines)?
+        && unjoined(lines)?;
     let unlowered = stale(lines)?;
     for (members, each) in MEMBERS.iter().zip(&counted) {
         lines.push(format!(

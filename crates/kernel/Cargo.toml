@@ -14,7 +14,13 @@ doctest = false
 
 [features]
 # The bench's counters; never in a shipped build, `tools/build.ts` refuses it.
-counters = ["remote/counters", "runtime/counters", "storage/counters", "value/counters"]
+counters = [
+  "remote/counters",
+  "runtime/counters",
+  "seal/counters",
+  "storage/counters",
+  "value/counters",
+]
 
 [dependencies]
 base64 = { workspace = true }

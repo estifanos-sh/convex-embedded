@@ -712,6 +712,20 @@ impl Ring {
     }
 
     /// docs/spec/sync/keys.yaml, Staged
+    fn verified(&mut self, (before, after): (u64, u64)) -> u64 {
+        let (Ok(before), Ok(after)) = (usize::try_from(before), usize::try_from(after)) else {
+            return 0;
+        };
+        let verified = self.entries.get(before..after).unwrap_or_default();
+        for entry in verified {
+            if let Op::Key { id, .. } = &entry.body.op {
+                self.reading.remove(id);
+            }
+        }
+        verified.len() as u64
+    }
+
+    /// docs/spec/sync/keys.yaml, Staged
     fn recipients(
         &mut self,
         (id, cursor): (&[u8; KEY_ID], paged::Cursor),

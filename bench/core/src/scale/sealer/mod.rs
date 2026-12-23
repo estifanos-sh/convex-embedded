@@ -27,6 +27,7 @@ mod owing;
 mod placed;
 mod queued;
 mod unborne;
+mod unfiled;
 mod unrootable;
 mod withheld;
 mod woken;
@@ -966,11 +967,13 @@ pub(crate) fn run() -> Result<Vec<String>, String> {
     let waking = woken::run(&mut lines)?;
     let borne = unborne::run(&mut lines)?;
     let placing = placed::run(&mut lines)?;
+    let refiled = unfiled::run(&mut lines)?;
     let named = opened::run(&mut lines)?;
     let tips = tipped(&mut lines)?;
     if needed::run(&mut lines)?
         && tips
         && placing
+        && refiled
         && named
         && attacked
         && unrooted

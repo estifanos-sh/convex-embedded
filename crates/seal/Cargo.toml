@@ -12,6 +12,10 @@ publish.workspace = true
 [lib]
 doctest = false
 
+[features]
+# The bench's counters; never in a shipped build, `tools/build.ts` refuses it.
+counters = []
+
 [dependencies]
 aes-gcm-siv = { workspace = true }
 ed25519-dalek = { workspace = true, features = ["zeroize"] }
