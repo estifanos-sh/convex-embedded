@@ -271,7 +271,7 @@ export class Capture implements HostedReader {
     if (this.hosts(table)) return await this.turn.act(() => this.real.get(table, id));
     const [held = null] = await this.turn.act(async () => {
       this.tally?.asks(table, id);
-      const joined = await this.#joined(table, id);
+      const joined = await this.joined(table, id);
       // docs/spec/runtime/dispatch.yaml, Located
       return joined === null &&
         MintedId.owner(id) === undefined &&
@@ -782,7 +782,7 @@ export class Capture implements HostedReader {
   }
 
   /** {@link Hold} */
-  async #joined(table: string, id: GenericId<string>): Promise<GenericDocument | null> {
+  protected async joined(table: string, id: GenericId<string>): Promise<GenericDocument | null> {
     if (!this.#rows.has(table, id) && this.ledger.inserted(id)) await this.row(table, id);
     await this.#stamp(table, id);
     const entry = this.#rows.get(table, id);

@@ -1,4 +1,4 @@
-import type { GenericId, Value as ConvexValue } from "convex/values";
+import type { GenericId, ValidatorJSON, Value as ConvexValue } from "convex/values";
 import type {
   GenericDataModel,
   GenericDocument,
@@ -71,6 +71,13 @@ interface Lodged {
   readonly placed:
     | { readonly kind: "joined"; readonly unit: RoomUnit }
     | { readonly kind: "rewritten" };
+}
+
+/** {@link Reserved} */
+interface Claimed {
+  readonly table: string;
+  readonly value: PatchValue<GenericDocument>;
+  readonly document: ValidatorJSON;
 }
 
 /** {@link NoLoss} */
@@ -183,8 +190,8 @@ export class Recorder extends Capture implements HostedWriter {
   async insert<T extends string>(table: T, handed: GenericDocument): Promise<GenericId<T>> {
     if (handed === undefined) return await this.#refused("insert", [table]);
     const value = copied(handed, "dropped", "hosted");
-    const reserved = this.#reserved(table, value);
-    if (reserved !== undefined) return await reserved;
+    const claimed = this.#claimed(table, value);
+    if (claimed !== undefined) throw this.#reserved(claimed);
     if (this.hosts(table) || record(value) === undefined)
       return await this.turn.write(() => this.writes.insert(table, value));
     return await this.turn.write(() => this.#insert(table, Capture.bare(value)));
@@ -227,26 +234,21 @@ export class Recorder extends Capture implements HostedWriter {
   }
 
   /** {@link Reserved} */
-  #reserved(
-    table: string | undefined,
-    value: PatchValue<GenericDocument>,
-    patched?: GenericId<string>,
-  ): Promise<never> | undefined {
+  #claimed(table: string | undefined, value: PatchValue<GenericDocument>): Claimed | undefined {
     if (table === undefined || value[EMBEDDED] === undefined) return undefined;
     const document = this.installation.document(table);
     if (document === undefined || !this.installation.replicated.has(table)) return undefined;
-    const current =
-      patched === undefined
-        ? Promise.resolve(null)
-        : this.turn.after(() => this.row(table, patched));
-    return current.then((current) => {
-      const { _id, _creationTime, [EMBEDDED]: _reserved, ...kept } = current ?? {};
-      throw new ApplicationError(
-        worded.document(table)(
-          `Object contains extra field \`${EMBEDDED}\` that is not in the validator.\n\nObject: ${valueText({ ...kept, ...value })}\nValidator: ${validatorText(document)}`,
-        ),
-      );
-    });
+    return { table, value: { ...value }, document };
+  }
+
+  /** {@link Reserved} */
+  #reserved({ table, value, document }: Claimed, current: GenericDocument = {}): ApplicationError {
+    const { _id, _creationTime, [EMBEDDED]: _reserved, ...kept } = current;
+    return new ApplicationError(
+      worded.document(table)(
+        `Object contains extra field \`${EMBEDDED}\` that is not in the validator.\n\nObject: ${valueText({ ...kept, ...value })}\nValidator: ${validatorText(document)}`,
+      ),
+    );
   }
 
   /** {@link Ranked} */
@@ -855,12 +857,15 @@ export class Recorder extends Capture implements HostedWriter {
     const written = this.write(address, method === "patch" ? "kept" : "dropped");
     if (written === undefined) return await this.#refused(method, address);
     const [table, id, value] = written;
-    const reserved = this.#reserved(table, value, method === "patch" ? id : undefined);
-    if (reserved !== undefined) return await reserved;
-    if (method === "patch" && table !== undefined && this.installation.replicated.has(table))
-      delete value[EMBEDDED];
+    const claimed = this.#claimed(table, value);
+    if (table !== undefined && this.installation.replicated.has(table)) delete value[EMBEDDED];
     await this.turn.write(
       async () => {
+        if (claimed !== undefined) {
+          const current = await this.joined(claimed.table, id);
+          if (current !== null)
+            throw this.#reserved(claimed, method === "patch" ? current : undefined);
+        }
         if (table !== undefined && !this.hosts(table)) return await write(table, id, value);
         const hosted = table === undefined ? [id, value] : [table, id, value];
         await Reflect.apply(this.writes[method], this.writes, hosted);
