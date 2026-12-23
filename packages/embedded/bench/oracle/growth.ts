@@ -46,6 +46,7 @@ import { Replicas } from "../../src/component/sequenced/replicas";
 import { Amends } from "../../src/component/sequenced/amends";
 import type { Receipt } from "../../src/component/sequenced/answers";
 import { Retirement } from "../../src/component/retirement";
+import { retire as retireStep } from "../../src/component/steps";
 import { write as asksWrite } from "../../src/component/asks";
 import { Room } from "../../src/component/room";
 import type { Signer } from "../../src/component/sequenced/admissions";
@@ -1625,6 +1626,183 @@ export class Growth {
     print(
       `growth: ${resumedRed ? "RED deployment" : "deployment"} a collection step paused at amend 2 resumes once settles retired through 9: dead amends it walked ${dead}, amends left ${survivors.join(",")} (11 alone)`,
     );
+    return { failed: red ? 1 : 0 };
+  }
+
+  /** docs/spec/mutations/admission.yaml, Retired; docs/spec/storage/outbox.md, Twice: a collection
+   * step paused in a writer's forwards or receipt pages resumes after the later of its own place
+   * and the bound settles moved past it since, and a settle after a step resumes past what the step
+   * deleted, so neither walks the index entries the other's deletes left. */
+  static async resumed(this: void, print: (line: string) => void): Promise<{ failed: number }> {
+    const step: unknown = Reflect.get(retireStep, "_handler");
+    if (typeof step !== "function") throw new TypeError("steps:retire registers no handler");
+    const writer = ReplicaName.held("e6".repeat(16)).writer.hex;
+    const receipt = (counter: number): Receipt => ({
+      counter,
+      at: 1n,
+      claim: "c".repeat(64),
+      seed: new ArrayBuffer(32),
+      outcome: "merge",
+      effects: { inserts: "", schedules: [], uploads: [], revisions: [] },
+    });
+    const admission = async (db: Ctx["db"]): Promise<Doc<"admissions">> => {
+      const row: Doc<"admissions"> | null = await Reflect.apply(Replicas.row, undefined, [
+        db,
+        writer,
+      ]);
+      if (row === null) throw new TypeError("the writer's admission row is gone");
+      return row;
+    };
+    const settle = (store: Versions, acked: number): Promise<void> =>
+      store.write(async (ctx) => {
+        const row = await admission(ctx.db);
+        const { receipts }: Awaited<ReturnType<typeof Receipts.open>> = await Reflect.apply(
+          Receipts.open,
+          undefined,
+          [ctx.db, writer],
+        );
+        const retired = row.retiredThrough ?? -1;
+        const { through, bounds } = await receipts.retire(retired, acked, row);
+        await ctx.db.patch("admissions", row._id, {
+          acked,
+          ...(through > retired ? { retiredThrough: through } : {}),
+          ...bounds,
+        });
+      });
+    const stepped = async (
+      store: Versions,
+      at: Collection,
+    ): Promise<{ dead: number; ranges: number }> => {
+      const [dead, ranges] = [store.counted.dead, store.counted.ranges];
+      await store.write(async (ctx) => {
+        const scheduler = { runAfter: (): Promise<null> => Promise.resolve(null) };
+        await Reflect.apply(step, undefined, [
+          { ...ctx, scheduler },
+          { writer, at },
+        ]);
+      });
+      return { dead: store.counted.dead - dead, ranges: store.counted.ranges - ranges };
+    };
+    const left = (store: Versions): Promise<string> =>
+      store.write(async (ctx) =>
+        (await ctx.db.query("receipts").collect())
+          .map((doc) => ("ready" in doc ? `f${String(doc.ready)}` : `p${String(doc.through)}`))
+          .join(","),
+      );
+    const lines: string[] = [];
+    let red = false;
+    // Forwards at readies 0..11, a step paused past ready 2, settles retiring 3..9 since.
+    {
+      const store = new Versions();
+      store.tombs = new Map();
+      const paused = await store.write(async (ctx) => {
+        await ctx.db.insert("admissions", {
+          writer,
+          clock: 0,
+          acked: 2,
+          readyThrough: 12,
+          collection: "started",
+          retiredForwards: { kind: "above", ready: 2 },
+        });
+        let at = 0;
+        for (let ready = 0; ready <= 11; ready += 1) {
+          const id = await ctx.db.insert("receipts", {
+            writer,
+            ready,
+            forwarded: `f${ready}`,
+            part: 0,
+            text: "x",
+          });
+          const doc = await ctx.db.get(id);
+          if (ready <= 2 && doc !== null) {
+            at = doc._creationTime;
+            await ctx.db.delete(id);
+          }
+        }
+        return at;
+      });
+      for (let acked = 3; acked <= 9; acked += 1) await settle(store, acked);
+      const walked = await stepped(store, {
+        kind: "forwards",
+        after: -1,
+        past: { ready: 2, at: paused },
+      });
+      const rows = await left(store);
+      red ||= walked.dead > 0 || rows !== "f10,f11";
+      lines.push(
+        `forwards paused at ready 2 after settles retired through 9: ${walked.dead} dead entries over ${walked.ranges} ranges, left ${rows} (f10,f11)`,
+      );
+    }
+    // Receipt pages through 0..11, a step paused past page 1, settles retiring 2..8 since.
+    {
+      const store = new Versions();
+      store.tombs = new Map();
+      const paused = await store.write(async (ctx) => {
+        await ctx.db.insert("admissions", {
+          writer,
+          clock: 0,
+          acked: 2,
+          collection: "started",
+          retiredThrough: 1,
+        });
+        let at = 0;
+        for (let through = 0; through <= 11; through += 1) {
+          const id = await ctx.db.insert("receipts", {
+            writer,
+            from: through,
+            through,
+            entries: [receipt(through)],
+          });
+          const doc = await ctx.db.get(id);
+          if (through <= 1 && doc !== null) {
+            at = doc._creationTime;
+            await ctx.db.delete(id);
+          }
+        }
+        return at;
+      });
+      for (let acked = 3; acked <= 9; acked += 1) await settle(store, acked);
+      const walked = await stepped(store, {
+        kind: "receipts",
+        after: -1,
+        covered: { ready: -1, counter: -1 },
+        past: { through: 1, from: 1, at: paused },
+      });
+      const rows = await left(store);
+      red ||= walked.dead > 0 || rows !== "p10,p11";
+      lines.push(
+        `pages paused at through 1 after settles retired through 8: ${walked.dead} dead entries over ${walked.ranges} ranges, left ${rows} (p10,p11)`,
+      );
+    }
+    // A step deleting pages through 9, then a settle at 10.
+    {
+      const store = new Versions();
+      await store.write(async (ctx) => {
+        await ctx.db.insert("admissions", { writer, clock: 0, acked: 9, collection: "started" });
+        for (let through = 0; through <= 11; through += 1)
+          await ctx.db.insert("receipts", {
+            writer,
+            from: through,
+            through,
+            entries: [receipt(through)],
+          });
+      });
+      store.tombs = new Map();
+      await stepped(store, {
+        kind: "receipts",
+        after: -1,
+        covered: { ready: -1, counter: -1 },
+      });
+      const dead = store.counted.dead;
+      await settle(store, 10);
+      const walked = store.counted.dead - dead;
+      const rows = await left(store);
+      red ||= walked > 0 || rows !== "p11";
+      lines.push(
+        `a settle at 10 after a step deleted pages through 9: ${walked} dead entries, left ${rows} (p11)`,
+      );
+    }
+    print(`growth: ${red ? "RED deployment" : "deployment"} resumed: ${lines.join("; ")}`);
     return { failed: red ? 1 : 0 };
   }
 
