@@ -118,6 +118,19 @@ import { type Ctx, type Doc, Versions } from "./store";
 import { Costs } from "./costs";
 import type { Failure } from "./system";
 
+/** The tables whose rows the reaper drops by keyring, in its order, before it drops the keyring
+ * itself (`src/component/reaper.ts`). */
+const REAPED = [
+  "entries",
+  "standings",
+  "seats",
+  "wraps",
+  "senders",
+  "invites",
+  "stagings",
+  "accounts",
+] as const;
+
 const EPOCH = 1_700_000_000_000;
 const REPLICA = "d1".repeat(16);
 /** {@link Replay.parted}'s calls: the acts, the index ranges handed, and what a local Convex backend
@@ -3085,8 +3098,9 @@ export class Replay {
           // docs/spec/sync/reset.md, Current: an append is the first write an emptied store
           // takes, whether another contract's stamp or none is left on it.
           for (const left of ["another contract's stamp", "no stamp"]) {
+            // The keyrings go as the reaper takes them, every row it drops by keyring with them.
             await this.#store.write(async (ctx) => {
-              for (const table of [...CLEARED, "keyrings", "entries"])
+              for (const table of [...CLEARED, "keyrings", ...REAPED])
                 for (const doc of await ctx.db.query(table).collect())
                   await ctx.db.delete(table, doc._id);
               const stamp = await ctx.db.query("contracts").first();
