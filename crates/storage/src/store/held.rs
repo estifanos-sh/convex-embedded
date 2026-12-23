@@ -680,7 +680,7 @@ impl Txn<'_> {
         batch: &mut WriteBatch<'_>,
         writes: Vec<FieldWrite>,
         mutation: Option<&Mutation>,
-        handed: Option<u64>,
+        handed: crate::Handed,
         args: &Value,
         declared: &[(String, String)],
     ) -> Result<Vec<HeldRow>, StorageError> {
@@ -709,6 +709,12 @@ impl Txn<'_> {
                 before.insert(name.clone(), sequence);
             }
             let argument = argument(args, declared, &value);
+            // docs/spec/fields/base.yaml, Restart
+            if argument.is_some() && handed == crate::Handed::Lost {
+                holds.unwrite(&written)?;
+                return Err(rewound(&table, &document_id, &field));
+            }
+            let handed = handed.at();
             let Some((version, at)) = holds.based(&name, argument.and(handed)) else {
                 holds.unwrite(&written)?;
                 if holds.rewound(&name, argument.and(handed)) {
@@ -1823,6 +1829,6 @@ const fn refusing(refusal: &StorageError) -> Rejection {
 #[cold]
 #[optimize(size)]
 #[inline(never)]
-fn rewound(table: &str, row: &str, field: &str) -> StorageError {
+pub(super) fn rewound(table: &str, row: &str, field: &str) -> StorageError {
     StorageError::Rewound(format!("{table}.{field} of {row}"))
 }

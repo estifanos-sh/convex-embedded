@@ -568,9 +568,14 @@ impl Outbox {
 
     /// docs/spec/storage/outbox.md, Forwarded
     pub(crate) fn forward(&mut self, call: CallId, durable: String) {
+        // docs/spec/mutations/revisions.yaml, Called
+        let forwarded = match call {
+            CallId::Relaunched(_) => Tracked::Reopened(durable),
+            CallId::Made(_) => Tracked::Forwarded(durable),
+        };
         if let Some(
             Tracked::Parked { durable: laid, .. } | Tracked::Reparked { durable: laid, .. },
-        ) = self.tracks(call).replace(Tracked::Forwarded(durable))
+        ) = self.tracks(call).replace(forwarded)
         {
             self.given.remove(&laid);
         }

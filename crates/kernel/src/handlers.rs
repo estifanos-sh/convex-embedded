@@ -148,7 +148,7 @@ pub(crate) struct Options {
     pub(crate) partition: String,
     pub(crate) identity: Option<Value>,
     /// docs/spec/runtime/kernel.yaml, Acked; docs/spec/fields/base.yaml, Device
-    pub(crate) handed: Option<u64>,
+    pub(crate) handed: storage::Handed,
     /// docs/spec/fields/sealed.yaml, Laid
     pub(crate) laid: bool,
 }

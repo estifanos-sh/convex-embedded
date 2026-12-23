@@ -335,6 +335,7 @@ impl Kept {
                     key: None,
                 },
                 partition: String::new(),
+                witness: storage::Witness::Uncrossed,
             });
             hosted.rejoining.insert(mutation(at), asked);
             let since = Asked::new(
@@ -364,7 +365,14 @@ impl Kept {
                 seals: storage::Seals::default(),
                 outcome: storage::Outcome::Forwarded(forward.clone()),
             };
-            (carried, forward.clone(), storage::Forwarded { barrier: 0 })
+            (
+                carried,
+                forward.clone(),
+                (
+                    storage::Forwarded { barrier: 0 },
+                    storage::Witness::Uncrossed,
+                ),
+            )
         };
         let half = self.calls / 2;
         let mut joined = 0;
@@ -462,11 +470,15 @@ impl Hosted {
     pub(crate) fn relaunch(
         &mut self,
         partition: &str,
-        waiting: Vec<(Carried, storage::Forward, storage::Forwarded)>,
+        waiting: Vec<(
+            Carried,
+            storage::Forward,
+            (storage::Forwarded, storage::Witness),
+        )>,
     ) -> Vec<(CallId, String, CallRequest)> {
         let mut placed: Vec<(Asked, i64)> = Vec::with_capacity(waiting.len());
         let mut requests = Vec::with_capacity(waiting.len());
-        for (carried, forward, forwarded) in waiting {
+        for (carried, forward, (forwarded, witness)) in waiting {
             let call = match self.rejoining.remove(&carried.id) {
                 Some(asked) => asked.call,
                 None => self.relaunched(),
@@ -498,6 +510,7 @@ impl Hosted {
                         mutation: carried.id,
                         replica: forward.replica,
                         partition: partition.to_owned(),
+                        witness,
                     }),
                 forwarded.barrier,
             ));

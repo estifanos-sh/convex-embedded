@@ -10523,13 +10523,6 @@
   },
   {
     "side": "scale",
-    "harness": "core emptied writer",
-    "gate": "a member types into the text they are shown while an earlier write waits for their device's keys, another member's mark lands on their device, and their app empties its store, as it opens or in place before it closes and opens again: the deployment keeps that mark, and keeps the keystroke or their device its refusal, where storage/outbox.md, Crossed, lets the keystroke take the mark out (fields/base.yaml, Landed; principles.yaml, NoLoss)",
-    "owner": "watch-state (T-01a29e86-07e3-7309-86c0-7bb238ef65b7)",
-    "cause": "a proposed change of rule, not a fault against one: storage/outbox.md, Crossed, states that a waiting call an emptying carries names no landing and may take out what its client was never shown. The landing its author was shown is the store's record (Origin::PushLaid), which the emptying drops, and the outbox, all that is carried, holds no view of the author's, so the call is diffed against the newest document and deletes the mark that landed while it waited. To end: the owner decides whether the outbox saves the author's view, a change of its saved format, and that ruling changes Crossed or deletes this row"
-  },
-  {
-    "side": "scale",
     "harness": "core forwarded holder",
     "gate": "a member whose device was handed a text field's document types their own mark into their own paragraph of the text they were shown, their call forwarded after another member's mark landed there: the deployment compiles the forwarded call from the view its capability names and keeps both marks (fields/disclosure.yaml, Capability; sync/push.yaml, Forward; principles.yaml, NoLoss)",
     "owner": "watch-state (T-01a29e86-07e3-7309-86c0-7bb238ef65b7)",

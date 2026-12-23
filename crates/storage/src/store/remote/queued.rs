@@ -365,15 +365,21 @@ impl Txn<'_> {
         ))
     }
 
-    /// docs/spec/mutations/online.yaml, Offline
+    /// docs/spec/mutations/online.yaml, Offline; docs/spec/fields/base.yaml, Restart
     pub(in super::super) fn forward_read(
         &self,
+        identity: &str,
         mutation_id: &str,
-    ) -> Result<Option<crate::types::Forwarded>, StorageError> {
-        match self.queued_origin(OriginKind::PushForwarded, mutation_id.as_bytes())? {
-            Some(crate::types::Origin::PushForwarded(forwarded)) => Ok(Some(forwarded)),
-            _ => Ok(None),
-        }
+    ) -> Result<Option<(crate::types::Forwarded, Witness)>, StorageError> {
+        let Some(crate::types::Origin::PushForwarded(forwarded)) =
+            self.queued_origin(OriginKind::PushForwarded, mutation_id.as_bytes())?
+        else {
+            return Ok(None);
+        };
+        let witness = self
+            .laid_read(identity, mutation_id)?
+            .map_or(Witness::Uncrossed, |laid| laid.witness);
+        Ok(Some((forwarded, witness)))
     }
 
     /// docs/spec/mutations/revisions.yaml, Called

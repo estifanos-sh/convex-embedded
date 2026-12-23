@@ -730,6 +730,8 @@ pub(crate) struct Forward<'a> {
     pub root: &'a ReplicaId,
     pub runtime: &'a RuntimeWireIdentity,
     pub mutation: &'a str,
+    /// docs/spec/fields/base.yaml, Restart
+    pub crossed: bool,
     pub function: &'a str,
     pub args: crate::ConvexArgs,
 }
@@ -742,6 +744,7 @@ impl Forward<'_> {
             .text("contract", &self.runtime.contract_id)
             .text("mutationId", self.mutation)
             .text("partition", self.partition)
+            .value("crossed", Value::Boolean(self.crossed))
             .text("functionName", self.function)
             .value("args", Value::Object(self.args));
         if self.root == self.replica {

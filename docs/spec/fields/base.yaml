@@ -120,7 +120,11 @@ Restart:
     at, or forwarded to the deployment, which diffs it at its head, a set's, map's or list's write
     would take out what the landings past that token added, a lost update. This refusal stands
     until a forwarded call carries the base it was written from (sync/push.yaml, Forward), which
-    replaces it. A version is
+    replaces it. A call the outbox carried across an emptying (storage/outbox.md, Crossed) names
+    no landing the store kept, so its declared write of a held field is refused the same way,
+    `EMBEDDED_REJECTED` with its `rejected` revision, by its device where the store holds the row
+    and by the deployment where its forward names the call crossed; a crossed call that writes no
+    held field, or writes one a value it made, runs as any call does. A version is
     read from a token, or from the field in the transaction that uses it, and no caller keeps one
     across a reopen. One fact of a held field's view survives it too: while the view waits filed
     unrendered, the sequence its document shows, kept beside the field's state in an entry of its

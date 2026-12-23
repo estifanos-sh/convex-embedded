@@ -115,6 +115,8 @@ const pushRequestValidator = () =>
       partition: v.string(),
       replicaRoot: v.optional(v.string()),
       contract: contractValidator(),
+      /** docs/spec/fields/base.yaml, Restart */
+      crossed: v.boolean(),
       functionName: v.string(),
       args: v.any(),
     }),
@@ -343,7 +345,11 @@ export class Push {
     const { bound: authored } = await new Lineages(ctx, this.installation, {
       get: async (_table, id) => await ctx.db.get(id),
     }).bind({ bound: request.args });
-    const forward = { replicaId: request.replicaId, mutationId: request.mutationId };
+    const forward = {
+      replicaId: request.replicaId,
+      mutationId: request.mutationId,
+      crossed: request.crossed,
+    };
     try {
       return await ctx.runMutation(new Transport(functionName).reference<"mutation">(), {
         [Transport.FIELD]: { forward },

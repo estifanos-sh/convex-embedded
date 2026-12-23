@@ -119,7 +119,7 @@ pub struct CommitPush {
     pub(crate) author: Option<String>,
     pub after_images_commit_ts: bool,
     /// docs/spec/fields/base.yaml, Device
-    pub(crate) handed: Option<u64>,
+    pub(crate) handed: super::run::Handed,
     pub(crate) declared: Vec<(String, String)>,
     /// docs/spec/fields/log.yaml, Reads
     pub(crate) reads: Vec<(String, String)>,

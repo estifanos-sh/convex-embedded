@@ -44,7 +44,11 @@ pub(super) enum Carry {
 pub(super) struct Replays {
     left: VecDeque<Carried>,
     /// docs/spec/mutations/online.yaml, Offline
-    placed: Vec<(Carried, storage::Forward, storage::Forwarded)>,
+    placed: Vec<(
+        Carried,
+        storage::Forward,
+        (storage::Forwarded, storage::Witness),
+    )>,
 }
 
 enum Landed {
@@ -348,7 +352,14 @@ impl Core {
     }
 
     /// docs/spec/mutations/online.yaml, Offline; docs/spec/runtime/tabs.yaml, Suspended
-    fn relaunched(&mut self, waiting: Vec<(Carried, storage::Forward, storage::Forwarded)>) {
+    fn relaunched(
+        &mut self,
+        waiting: Vec<(
+            Carried,
+            storage::Forward,
+            (storage::Forwarded, storage::Witness),
+        )>,
+    ) {
         let partition = self.calls.partition().to_owned();
         for (call, durable, request) in self.hosted.relaunch(&partition, waiting) {
             self.bar(call);
@@ -486,7 +497,11 @@ impl Core {
             }
             (Carry::Replay(mut replaying), Landed::Placed(forward, forwarded)) => {
                 if let Some(call) = replaying.left.pop_front() {
-                    replaying.placed.push((call, forward, forwarded));
+                    replaying.placed.push((
+                        call,
+                        forward,
+                        (forwarded, storage::Witness::Uncrossed),
+                    ));
                 }
                 self.replays_left(replaying)
             }

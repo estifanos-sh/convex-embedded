@@ -95,6 +95,7 @@ import type {
   Superseded as SupersededLaw,
 } from "../../../../docs/spec/sync/peers.yaml";
 import type { Forward as ForwardLaw } from "../../../../docs/spec/sync/push.yaml";
+import type { Restart } from "../../../../docs/spec/fields/base.yaml";
 import type {
   Admitted,
   Argued,
@@ -274,10 +275,10 @@ export class Replays {
     ctx: Ctx,
     authored: unknown,
     {
-      forward,
+      forward: { crossed, ...forward },
     }: Extract<Infer<ReturnType<typeof mutationTransportValidator>>, { forward: unknown }>,
   ): Promise<Forwarded> {
-    const ran = await this.#forwarded(ctx, authored).then(
+    const ran = await this.#forwarded(ctx, authored, crossed).then(
       (answered) => ({ answered }),
       (error: unknown) => ({ error }),
     );
@@ -291,8 +292,18 @@ export class Replays {
     return ran.answered;
   }
 
-  async #forwarded(ctx: Ctx, authored: unknown): Promise<Forwarded> {
+  async #forwarded(ctx: Ctx, authored: unknown, crossed: boolean): Promise<Forwarded> {
     const { result, capture } = await this.mutation.run(ctx, authored);
+    /** {@link Restart} */
+    if (crossed) {
+      const args = typeof authored === "object" && authored !== null ? Object.values(authored) : [];
+      for (const { table, id, field, value } of await capture.ledger.merged())
+        if (args.some((arg) => equalValues(arg, value)))
+          throw hostedError(
+            "EMBEDDED_REJECTED",
+            `${table}.${field} of ${id} was written from a state its device no longer holds.`,
+          );
+    }
     await capture.decides(new Digests(undefined, new Map(), "", new Map()));
     const value = result === undefined ? null : result;
     const refused = this.mutation.refusal(value, capture);

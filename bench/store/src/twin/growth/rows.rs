@@ -102,7 +102,7 @@ fn push(store: &EmbeddedStore, mutation: &str) -> Result<(), StorageError> {
             id_paths: Vec::new(),
             schema_hash: "0".repeat(64),
             module_graph_hash: "0".repeat(64),
-            handed: None,
+            handed: storage::Handed::Unnamed,
             declared: Vec::new(),
             parked: false,
         }),

@@ -172,6 +172,8 @@ pub struct Forward {
     pub replica: storage::Replica,
     /// docs/spec/sync/auth/switch.yaml, `PartitionedLane`
     pub partition: String,
+    /// docs/spec/fields/base.yaml, Restart
+    pub witness: storage::Witness,
 }
 
 /// docs/spec/sync/remote.yaml, Called
@@ -1845,6 +1847,7 @@ impl RemoteDriver {
             root: &session.root()?,
             runtime: &session.config.runtime,
             mutation: &forwarding.mutation,
+            crossed: forwarding.witness.crossed(),
             function,
             args: std::mem::take(args),
         }

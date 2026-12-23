@@ -697,7 +697,10 @@ impl Txn<'_> {
         absent: &[bool],
         held: &[Option<Value>],
         edits: Vec<FieldWrite>,
-        (client, claim): (Option<(Option<u64>, &Value)>, Option<&crate::outbox::Claim>),
+        (client, claim): (
+            Option<(crate::Handed, &Value)>,
+            Option<&crate::outbox::Claim>,
+        ),
     ) -> Result<Authored, StorageError> {
         let identity = self.fields_identity();
         // docs/spec/storage/outbox.md, Claim, Reconcile
@@ -761,7 +764,8 @@ impl Txn<'_> {
             let kind = self.fields_kind(&place.0, &place.2)?;
             // docs/spec/fields/merge.yaml, Frontier
             let own = meta.known.get(&writer);
-            let (argument, handed) = declared(client, &value, meta.shown);
+            let (argument, handed) = declared(client, &value, meta.shown)
+                .ok_or_else(|| super::held::rewound(&place.0, &place.1, &place.2))?;
             // docs/spec/fields/log.yaml, Unrendered; docs/spec/sync/reclaim.yaml, Fresh
             let shown = match &meta.rendered {
                 Some(stood) => {
@@ -5037,16 +5041,23 @@ impl Parked {
 
 /// docs/spec/fields/base.yaml, Declared
 fn declared(
-    client: Option<(Option<u64>, &Value)>,
+    client: Option<(crate::Handed, &Value)>,
     value: &Value,
     shown: u64,
-) -> (Option<String>, Option<u64>) {
+) -> Option<(Option<String>, Option<u64>)> {
     let Some((at, args)) = client else {
-        return (None, None);
+        return Some((None, None));
     };
     let argument = argument(args, &|arg| arg == value);
-    let handed = at.filter(|_| argument.is_some()).map(|at| at.min(shown));
-    (argument, handed)
+    // docs/spec/fields/base.yaml, Restart
+    if argument.is_some() && at == crate::Handed::Lost {
+        return None;
+    }
+    let handed = at
+        .at()
+        .filter(|_| argument.is_some())
+        .map(|at| at.min(shown));
+    Some((argument, handed))
 }
 
 /// docs/spec/fields/base.yaml, Declared

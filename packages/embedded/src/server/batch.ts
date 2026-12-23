@@ -1101,7 +1101,14 @@ export const mutationTransportValidator = () =>
   v.union(
     v.object({ join: joinValidator() }),
     /** {@link ForwardLaw}; docs/spec/storage/outbox.md, Twice */
-    v.object({ forward: v.object({ replicaId: v.string(), mutationId: v.string() }) }),
+    v.object({
+      forward: v.object({
+        replicaId: v.string(),
+        mutationId: v.string(),
+        /** docs/spec/fields/base.yaml, Restart */
+        crossed: v.boolean(),
+      }),
+    }),
   );
 export const mutationTransportCrossing = new Crossed(mutationTransportValidator);
 

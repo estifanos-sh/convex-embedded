@@ -32,7 +32,8 @@ pub enum Witness {
 }
 
 impl Witness {
-    pub(crate) const fn crossed(self) -> bool {
+    #[must_use]
+    pub const fn crossed(self) -> bool {
         matches!(self, Self::Crossed)
     }
 }
@@ -49,7 +50,7 @@ pub struct Requeued {
     /// docs/spec/storage/outbox.md, Reconcile
     pub replays: Vec<Carried>,
     /// docs/spec/mutations/online.yaml, Offline
-    pub waiting: Vec<(Carried, Forward, Forwarded)>,
+    pub waiting: Vec<(Carried, Forward, (Forwarded, Witness))>,
     /// docs/spec/runtime/kernel.yaml, Loaded; docs/spec/storage/outbox.md, Parked, Crossed
     pub loading: Vec<(Carried, Waited)>,
     /// docs/spec/runtime/kernel.yaml, Gated; docs/spec/storage/end.md, Reopen
@@ -177,7 +178,7 @@ impl Outbox<'_> {
         (mutation_id, waited): (&str, Option<&str>),
         call: (&str, &Value),
         forward: &crate::outbox::Forward,
-        forwarded: Forwarded,
+        (forwarded, witness): (Forwarded, Witness),
     ) -> Result<(), StorageError> {
         self.store.read(|txn| {
             txn.atomic(|| {
@@ -189,6 +190,16 @@ impl Outbox<'_> {
                     call,
                     &crate::outbox::Outcome::Forwarded(forward.clone()),
                 )?;
+                // docs/spec/fields/base.yaml, Restart
+                if witness.crossed() {
+                    txn.laid_write(
+                        mutation_id,
+                        Waited {
+                            witness,
+                            landed: None,
+                        },
+                    )?;
+                }
                 txn.origin_record_put(
                     mutation_id.as_bytes(),
                     &crate::types::Origin::PushForwarded(forwarded),
@@ -312,7 +323,7 @@ impl Outbox<'_> {
                     if held.contains(id.as_str()) || carrying.contains(&id.as_str()) {
                         continue;
                     }
-                    if let Some(forwarded) = txn.forward_read(&id)? {
+                    if let Some(forwarded) = txn.forward_read(&identity, &id)? {
                         waiting.push((id, forwarded));
                         continue;
                     }
@@ -488,7 +499,7 @@ impl Outbox<'_> {
                         now_ms,
                         author: None,
                         after_images_commit_ts: false,
-                        handed: None,
+                        handed: crate::Handed::Unnamed,
                         declared: Vec::new(),
                         reads: Vec::new(),
                         shown: Vec::new(),

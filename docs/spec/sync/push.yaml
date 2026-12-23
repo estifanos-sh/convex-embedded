@@ -280,7 +280,8 @@ Forward:
   rule: >-
     A replicated mutation the deployment decides (mutations/online.yaml, Deployment) goes as one
     `embedded:push` `forward` call naming its function, arguments, replica, the partition it was made
-    in and the outbox mutation id it waits under, sent at its barrier (mutations/online.yaml,
+    in, the outbox mutation id it waits under and whether the call crossed an emptying
+    (storage/outbox.md, Crossed; fields/base.yaml, Restart), sent at its barrier (mutations/online.yaml,
     Barrier), held to the partition guard (sync/auth/switch.yaml, PartitionedLane) and answered as a hosted
     mutation is: the deployment runs it as the application's own call (fields/hosted.yaml, Write),
     holds its value to the return validator and answers its value or its failure, which the receipt

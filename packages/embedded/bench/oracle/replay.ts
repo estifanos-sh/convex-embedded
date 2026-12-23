@@ -1753,6 +1753,7 @@ export class Replay {
                   at === 0 ? "a" : `${"b".repeat(NAMED - 2)}${String(at).padStart(2, "0")}`,
                 partition: EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY,
                 contract: CURRENT_WIRE_CONTRACT_ID,
+                crossed: false,
                 functionName: "notes:heavy",
                 args: { key, room: LIMITS.bytesWritten, value: ANSWERED },
               },
@@ -1808,6 +1809,7 @@ export class Replay {
                     mutationId: each.repeat(bytes),
                     partition: EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY,
                     contract: CURRENT_WIRE_CONTRACT_ID,
+                    crossed: false,
                     functionName: "notes:heavy",
                     args: { key, room: LIMITS.bytesWritten - MARGIN, value: 1 },
                   },
@@ -3522,6 +3524,7 @@ export class Replay {
               mutationId: key,
               partition: EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY,
               contract: CURRENT_WIRE_CONTRACT_ID,
+              crossed: false,
               functionName: "notes:heavy",
               args: { key, room: ROOM, value },
             };
@@ -6778,6 +6781,7 @@ export class Replay {
                 mutationId: `mapped-${this.#counter}`,
                 partition: EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY,
                 contract: CURRENT_WIRE_CONTRACT_ID,
+                crossed: false,
                 functionName: "notes:label",
                 args: { id: target, label: "forwarded" },
               };
@@ -8477,6 +8481,7 @@ export class Replay {
       const object = at === 0;
       const forward = (name: string): Record<string, Value> => ({
         kind: "forward",
+        crossed: false,
         mutationId: `unobjected-${name}-${at}`,
         functionName: `notes:${name}`,
         args,
@@ -8530,6 +8535,7 @@ export class Replay {
     const before = written();
     const filed = await asked({
       kind: "forward",
+      crossed: false,
       mutationId: "unobjected-file",
       functionName: "notes:optioned",
       args: { file },
@@ -8551,6 +8557,7 @@ export class Replay {
       const from = this.#store.counted.normalized;
       const answered = await asked({
         kind: "forward",
+        crossed: false,
         mutationId: `unobjected-parents-${count}`,
         functionName: "notes:optioned",
         args: { parents: parents.slice(0, count) },
@@ -8571,6 +8578,7 @@ export class Replay {
     const spelt = written();
     const respelled = await asked({
       kind: "forward",
+      crossed: false,
       mutationId: "unobjected-older",
       functionName: "notes:optioned",
       args: { parents: [older] },

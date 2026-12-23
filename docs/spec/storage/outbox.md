@@ -149,12 +149,14 @@ keeps the witness it finds, and writes one it finds none of crossed, in the carr
 Only an emptying (storage/layout.md, Emptied; sync/reset.md, Epoch) loses witnesses, since they are
 the store's, never the outbox's, whose format does not change (Frozen), and with each the landing
 its call named (Parked): a waiting call the outbox carries across an emptying, a contract change's
-among them, runs naming none, so its write is diffed as such a call's is (fields/base.yaml,
-Declared) and may take out what its client was never shown. So a relaunch never crosses a call, and the first open after an emptying crosses each call the outbox carried across it,
+among them, names none, and its declared write of a held field is refused (fields/base.yaml,
+Restart). So a relaunch never crosses a call, and the first open after an emptying crosses each
+call the outbox carried across it,
 whatever power cuts, relaunches and emptyings come between (`lean/Embedded/Crossed.lean`,
 `emptied_crosses`, `unemptied_uncrossed`, `relaid_crosses`, `carried_crosses`). The transaction
-that settles the call deletes its witness. A crossed call runs as Crossed (mutations/online.yaml)
-states.
+that settles the call deletes its witness, and one the deployment decides keeps it beside its
+forward, which names it (sync/push.yaml, Forward). A crossed call runs as Crossed
+(mutations/online.yaml) states.
 
 ## Files
 

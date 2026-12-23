@@ -38,7 +38,7 @@ fn put_effects(
             id_paths: Vec::new(),
             schema_hash: schema.repeat(64),
             module_graph_hash: "0".repeat(64),
-            handed: None,
+            handed: storage::Handed::Unnamed,
             declared: Vec::new(),
             parked: false,
         }),
@@ -286,7 +286,7 @@ pub fn rotated(dir: &Path, n: usize) -> Result<u64, StorageError> {
             },
             receipt: None,
         },
-        storage::Forwarded { barrier },
+        (storage::Forwarded { barrier }, storage::Witness::Uncrossed),
     )?;
     store.replica().rotate(None)?;
     store.close()?;
@@ -574,7 +574,7 @@ fn removed(store: &EmbeddedStore, mutation: &str, at: usize) -> Result<i64, Stor
             id_paths: Vec::new(),
             schema_hash: "0".repeat(64),
             module_graph_hash: "0".repeat(64),
-            handed: None,
+            handed: storage::Handed::Unnamed,
             declared: Vec::new(),
             parked: false,
         }),
@@ -884,7 +884,10 @@ pub fn reforwarded(dir: &Path, preceded: bool) -> Result<bool, StorageError> {
             replica: own,
             receipt: None,
         },
-        storage::Forwarded { barrier: 0 },
+        (
+            storage::Forwarded { barrier: 0 },
+            storage::Witness::Uncrossed,
+        ),
     )?;
     if preceded {
         put(&store, "held0", 0)?;

@@ -37,9 +37,15 @@ fn options_of(
     identity: Option<Value>,
     partition: String,
     token: Option<String>,
-    (push, laid): (Option<(Pushed, Push)>, bool),
+    (push, laid, crossed): (Option<(Pushed, Push)>, bool, bool),
     pins: Pins,
 ) -> Options {
+    // docs/spec/fields/base.yaml, Restart; docs/spec/storage/outbox.md, Crossed
+    let handed = match request.landed.and_then(|landed| u64::try_from(landed).ok()) {
+        _ if crossed => storage::Handed::Lost,
+        Some(at) => storage::Handed::At(at),
+        None => storage::Handed::Unnamed,
+    };
     Options {
         internal: request.internal,
         replay: request.replay.as_ref().map(|replay| storage::RunCall {
@@ -53,7 +59,7 @@ fn options_of(
         token,
         partition,
         identity,
-        handed: request.landed.and_then(|landed| u64::try_from(landed).ok()),
+        handed,
         laid,
     }
 }
@@ -418,6 +424,7 @@ impl Core {
         };
         let receipt = request.replay.as_ref().map(crate::hosted::kept);
         let waited = self.outbox.waited(call).map(str::to_owned);
+        let witness = self.outbox.witness(call);
         let stored = self.stored(&mut |step| {
             let (_, high) = step.remote().envelope().span()?;
             let forward = storage::Forward {
@@ -429,7 +436,7 @@ impl Core {
                 (&durable, waited.as_deref()),
                 (&request.name, &args),
                 &forward,
-                forwarded,
+                (forwarded, witness),
             )?;
             Ok((high, forward.replica))
         });
@@ -450,6 +457,7 @@ impl Core {
                     mutation: durable.clone(),
                     replica,
                     partition: self.calls.partition().to_owned(),
+                    witness,
                 }),
             barrier,
         );
@@ -620,7 +628,15 @@ impl Core {
                 .insert(call, (mutation_id.id().to_owned(), provider));
         }
         let laid = runner.call().is_some_and(|call| self.outbox.reparked(call));
-        let options = options_of(request, identity, partition, token, (push, laid), pins);
+        let crossed = runner.call().is_some_and(|call| self.outbox.crossed(call));
+        let options = options_of(
+            request,
+            identity,
+            partition,
+            token,
+            (push, laid, crossed),
+            pins,
+        );
         let mut cx = Context {
             store: &*self.store,
             urls: &mut self.urls,

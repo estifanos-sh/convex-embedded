@@ -17,6 +17,26 @@ pub struct RunCall {
     pub carried: bool,
 }
 
+/// docs/spec/fields/base.yaml, Landed, Restart
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Handed {
+    #[default]
+    Unnamed,
+    At(u64),
+    /// docs/spec/storage/outbox.md, Crossed
+    Lost,
+}
+
+impl Handed {
+    #[must_use]
+    pub const fn at(self) -> Option<u64> {
+        match self {
+            Self::At(at) => Some(at),
+            Self::Unnamed | Self::Lost => None,
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct RunPush {
     pub mutation_id: String,
@@ -25,7 +45,7 @@ pub struct RunPush {
     pub schema_hash: String,
     pub module_graph_hash: String,
     /// docs/spec/fields/base.yaml, Device
-    pub handed: Option<u64>,
+    pub handed: Handed,
     pub declared: Vec<(String, String)>,
     /// docs/spec/storage/outbox.md, Parked
     pub parked: bool,

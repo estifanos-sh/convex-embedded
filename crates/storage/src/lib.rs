@@ -302,8 +302,8 @@ pub use types::push;
 pub use types::{
     AuthoritativeApplyResult, AuthoritativeRow, Borne, Bound, Budget, ColValue, ColumnDef,
     CommitOptions, CommitResult, DeleteIn, Digest, DocWrite, DocumentSize, FieldWrite, FileHolder,
-    FileMetadata, FileStoreInput, Fingerprint, Forwarded, HeldRow, HeldWritten, HostedFile, IdMap,
-    IdMappingContent, IndexDef, JobCompletion, Lease, Locus, Membership, MergeFieldDef,
+    FileMetadata, FileStoreInput, Fingerprint, Forwarded, Handed, HeldRow, HeldWritten, HostedFile,
+    IdMap, IdMappingContent, IndexDef, JobCompletion, Lease, Locus, Membership, MergeFieldDef,
     MergeFieldKind, MigrationCandidate, MigrationStep, MutationRecord, MutationStatus, Name, Namer,
     Order, OriginCursor, Overlay, OverlayRow, Packed, Page, PageLimits, PageRow, PageTail, Paired,
     Pairs, PendingDownload, PendingUpload, Plan, PlanAnswer, Queued, QueuedPush, ReadSpec, Refusal,

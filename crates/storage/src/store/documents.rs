@@ -647,7 +647,14 @@ impl Txn<'_> {
             return Ok((Vec::new(), minted));
         }
         let Some(push) = push else {
-            let held = self.held_commit(batch, held, None, None, &value::Value::Null, &[])?;
+            let held = self.held_commit(
+                batch,
+                held,
+                None,
+                crate::Handed::Unnamed,
+                &value::Value::Null,
+                &[],
+            )?;
             return Ok((held, minted));
         };
         let held = self.held_commit(
