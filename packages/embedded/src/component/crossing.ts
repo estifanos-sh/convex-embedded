@@ -104,11 +104,7 @@ import type {
 } from "../../../../docs/spec/mutations/admission.yaml";
 import type { Lost } from "../../../../docs/spec/sync/push.yaml";
 import type { Shared } from "../../../../docs/spec/fields/lineage.yaml";
-import type {
-  Departed,
-  Ranked,
-  Superseded as SupersededLaw,
-} from "../../../../docs/spec/sync/peers.yaml";
+import type { Ranked, Superseded as SupersededLaw } from "../../../../docs/spec/sync/peers.yaml";
 import type { Audience, Rooted } from "../../../../docs/spec/fields/sealed.yaml";
 import type { Sealed } from "../../../../docs/spec/sync/reclaim.yaml";
 import type { Reasked } from "../../../../docs/spec/fields/feeds.yaml";
@@ -139,7 +135,7 @@ const unmoved = () =>
     "A push states a move only with its writer's own push 0, at a counter of the writer it took over.",
   );
 
-/** {@link Ranked}, {@link Departed} */
+/** {@link Ranked} */
 interface Framed {
   readonly frames: Awaited<ReturnType<Rooms["admit"]>>;
   readonly at: (table: string, rowId: string) => ArrayBuffer | undefined;
@@ -176,15 +172,7 @@ const framing = async (
   const rooms = new Rows<string>();
   for (const { table, rowId, room: named } of pushed.units ?? [])
     if (named !== undefined) rooms.set(table, rowId, named);
-  const placing = new UnitPlacement(
-    writer,
-    counter,
-    frames.map(({ room: framed, bytes }, at) => ({
-      room: framed,
-      bytes,
-      arrivals: pushed.frames?.[at]?.arrivals ?? [],
-    })),
-  );
+  const placing = new UnitPlacement(writer, counter, frames);
   if (frames.length > 0)
     await room.supersede(
       frames,
@@ -247,11 +235,7 @@ const roomed = async (room: Rooms, record: Pushed, { placing, rooms }: Framed): 
       unit.unit !== "" ||
       !unit.cells.every((cell) => placed.get(unit.table, unit.rowId)?.has(cell) === true)
     )
-      await room.render(
-        unit,
-        [placing.rendered(unit.table, unit.rowId, rooms.get(unit.table, unit.rowId))],
-        unit.cells,
-      );
+      await room.render(unit, [placing.rendered(rooms.get(unit.table, unit.rowId))], unit.cells);
 };
 
 /** {@link Hold} */

@@ -1,40 +1,24 @@
-//! docs/spec/sync/peers.yaml, Ranked, Departed
+//! docs/spec/sync/peers.yaml, Ranked
 
 use std::collections::BTreeSet;
 
 use sequence::room::{Marks, Reference};
 use value::Value;
 
-use crate::room::{CellKey, Epoch, Motion, Order, Rowed};
+use crate::room::{CellKey, Motion, Order, Rowed};
 use crate::types::{Paired, RemoteIdMap};
 
 /// docs/spec/sync/peers.yaml, Ranked
-pub type Unit = (
-    String,
-    Marks,
-    Vec<(String, Option<Reference>)>,
-    Option<Epoch>,
-);
+pub type Unit = (String, Marks, Vec<(String, Option<Reference>)>);
 
 impl Order<'_, '_> {
     /// docs/spec/sync/peers.yaml, Ranked; docs/spec/sync/pages.yaml, Echo
     pub fn land(&mut self, rows: &[(&str, &str, &[Unit])]) -> Paired {
         let mut paired = Vec::new();
         for (table, row, units) in rows {
-            let plain = units
-                .iter()
-                .find(|(unit, ..)| unit.is_empty())
-                .and_then(|(.., epoch)| *epoch);
             let rowed = self.facts.rowed(table, row);
-            for (unit, marks, cells, epoch) in *units {
-                let epoch = plain.or(*epoch);
-                paired.extend(self.landing(
-                    (table, row, unit),
-                    &rowed,
-                    cells,
-                    marks.clone(),
-                    epoch,
-                ));
+            for (unit, marks, cells) in *units {
+                paired.extend(self.landing((table, row, unit), &rowed, cells, marks.clone()));
             }
         }
         self.filed(&paired)
@@ -57,13 +41,7 @@ impl Order<'_, '_> {
                 .is_some_and(|kept| kept.ts.is_some())
             {
                 let rowed = self.facts.rowed(&table, &row);
-                paired.extend(self.landing(
-                    (&table, &row, ""),
-                    &rowed,
-                    &[],
-                    Marks::default(),
-                    None,
-                ));
+                paired.extend(self.landing((&table, &row, ""), &rowed, &[], Marks::default()));
             }
             self.facts.source(&reference.digest, (&table, &row), false);
         }
@@ -82,10 +60,9 @@ impl Order<'_, '_> {
         rowed: &Rowed<'_>,
         cells: &[(String, Option<Reference>)],
         marks: Marks,
-        epoch: Option<Epoch>,
     ) -> Vec<RemoteIdMap> {
         let kept = self.facts.landed_in(table, rowed, unit);
-        let (ts, marks, cells, epoch) = match &kept {
+        let (ts, marks, cells) = match &kept {
             Some(kept) if kept.ts.is_some() => (
                 kept.ts,
                 kept.marks.clone(),
@@ -93,9 +70,8 @@ impl Order<'_, '_> {
                     .iter()
                     .map(|(name, source)| (name.clone(), source.map(|(reference, _)| reference)))
                     .collect::<Vec<_>>(),
-                kept.epoch,
             ),
-            _ => (None, marks, cells.to_vec(), epoch),
+            _ => (None, marks, cells.to_vec()),
         };
         let own = !unit.is_empty();
         let cells: Vec<(String, Option<(Reference, u32)>)> = cells
@@ -104,7 +80,7 @@ impl Order<'_, '_> {
                 let source = source.map(|reference| {
                     let op = self
                         .facts
-                        .cell_in((table, rowed, name), own, epoch, false)
+                        .cell_in((table, rowed, name), own, false)
                         .map_or_default(|cell| self.room.op(&reference, &cell));
                     (reference, op)
                 });
@@ -139,7 +115,6 @@ impl Order<'_, '_> {
             marks,
             cells,
             minted: minted.into_iter().collect(),
-            epoch,
         };
         if kept.as_ref() != Some(&landing) {
             self.facts.land_in((table, rowed, unit), landing.encode());
@@ -156,30 +131,17 @@ impl Order<'_, '_> {
             .collect()
     }
 
-    /// docs/spec/sync/peers.yaml, Departed
+    /// docs/spec/sync/peers.yaml, Ranked
     fn landed(&mut self, (table, row, unit): (&str, &Rowed<'_>, &str), landing: &UnitLanded) {
-        let UnitLanded {
-            marks,
-            cells,
-            epoch,
-            ..
-        } = landing;
+        let UnitLanded { marks, cells, .. } = landing;
         let own = !unit.is_empty();
-        let epoch = if own {
-            self.facts.epoch_in(table, row)
-        } else {
-            *epoch
-        };
         let Some(number) = self.facts.unit_in(table, row, own.then_some(unit), true) else {
             return;
         };
         let landed: Vec<(CellKey, Option<(Reference, u32)>)> = cells
             .iter()
             .filter_map(|(name, source)| {
-                Some((
-                    self.facts.cell_in((table, row, name), own, epoch, true)?,
-                    *source,
-                ))
+                Some((self.facts.cell_in((table, row, name), own, true)?, *source))
             })
             .collect();
         self.room.land(&number, &landed, marks.clone());
@@ -209,14 +171,13 @@ impl Order<'_, '_> {
     }
 }
 
-/// docs/spec/sync/peers.yaml, Ranked, Departed
+/// docs/spec/sync/peers.yaml, Ranked
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct UnitLanded {
     pub ts: Option<i64>,
     pub marks: Marks,
     pub cells: Vec<(String, Option<(Reference, u32)>)>,
     pub minted: Vec<String>,
-    pub epoch: Option<Epoch>,
 }
 
 impl UnitLanded {
@@ -233,7 +194,6 @@ impl UnitLanded {
             });
         });
         out.list(&self.minted, &mut |out, minted| out.str(minted));
-        out.option(self.epoch.as_ref(), &mut |out, epoch| epoch.encode(out));
         out.finish()
     }
 
@@ -248,14 +208,12 @@ impl UnitLanded {
             ))
         })?;
         let minted = input.list(&mut value::Reader::str)?;
-        let epoch = input.option(&mut Epoch::read)?;
         input.finish()?;
         Ok(Self {
             ts,
             marks,
             cells,
             minted,
-            epoch,
         })
     }
 }

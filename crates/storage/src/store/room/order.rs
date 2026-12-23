@@ -33,34 +33,6 @@ pub enum Pruned {
     Gone,
 }
 
-/// docs/spec/sync/peers.yaml, Departed
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct Epoch {
-    pub author: Author,
-    pub turn: u32,
-    pub digest: [u8; 32],
-}
-
-impl Epoch {
-    pub fn encode(&self, out: &mut value::Writer) {
-        out.u32(self.author.account);
-        out.u32(self.author.device);
-        out.u32(self.turn);
-        out.raw(&self.digest);
-    }
-
-    pub fn read(input: &mut value::Reader<'_>) -> Result<Self, value::Refusal> {
-        Ok(Self {
-            author: Author {
-                account: input.u32()?,
-                device: input.u32()?,
-            },
-            turn: input.u32()?,
-            digest: input.array()?,
-        })
-    }
-}
-
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum RowKey {
     Packed { length: u8, bytes: [u8; ROW] },
@@ -112,7 +84,6 @@ pub struct UnitKey {
 pub struct CellKey {
     pub unit: UnitKey,
     pub field: u32,
-    pub epoch: Option<std::sync::Arc<Epoch>>,
 }
 
 impl CellKey {
@@ -125,13 +96,7 @@ impl CellKey {
                 field: None,
             },
             field: 0,
-            epoch: None,
         }
-    }
-
-    #[must_use]
-    pub fn epoch(&self) -> Option<Epoch> {
-        self.epoch.as_deref().copied()
     }
 }
 
@@ -728,7 +693,6 @@ impl Room {
                 CellKey {
                     unit: low,
                     field: 0,
-                    epoch: None,
                 }..,
             )
             .map(|(cell, _)| cell)
@@ -746,7 +710,7 @@ impl Room {
     /// docs/spec/sync/peers.yaml, Ranked
     pub fn compose(
         &mut self,
-        writes: &mut dyn FnMut(&Header) -> Composed,
+        (writes, motions, values): Composed,
         (body, whole): ([u8; 32], bool),
         principal: ([u8; 17], [u8; 32], u64),
         deletes: Vec<[u8; 32]>,
@@ -776,7 +740,6 @@ impl Room {
         self.turn = self.turn.saturating_add(1);
         self.prev = Some(header.reference());
         self.chain = header.chained();
-        let (writes, motions, values) = writes(&header);
         let frame = Frame {
             header,
             signature,
@@ -1006,7 +969,6 @@ impl Room {
         let low = CellKey {
             unit: cell.unit.clone(),
             field: 0,
-            epoch: None,
         };
         let others = self
             .cells
@@ -1368,19 +1330,12 @@ impl Room {
     }
 
     /// docs/spec/sync/peers.yaml, Departed
-    pub fn motions<'a>(
-        &'a self,
-        unit: &UnitKey,
-    ) -> impl Iterator<Item = (u32, u32, Motion, Option<Epoch>)> + 'a {
+    #[must_use]
+    pub fn departs(&self, unit: &UnitKey) -> bool {
         let me = self.me;
         self.index
             .range((unit.clone(), me, 0, 0)..=(unit.clone(), me, u32::MAX, u32::MAX))
-            .filter_map(move |(_, _, turn, op)| {
-                let held = self.frames.get(&(me, *turn))?;
-                let motion = self.motion(me, *turn, *op);
-                let write = held.writes.get(usize::try_from(*op).ok()?)?;
-                (motion != Motion::Stay).then(|| (*turn, *op, motion, write.cell.epoch()))
-            })
+            .any(|(_, _, turn, op)| self.motion(me, *turn, *op) == Motion::Depart)
     }
 
     /// docs/spec/sync/peers.yaml, Departed

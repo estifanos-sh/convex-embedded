@@ -9,7 +9,7 @@ use sequence::room::Header;
 pub use sequence::room::{Author, Era, Marks, Reference, Scope};
 use storage::push::{Image, Push};
 pub use storage::room::Room;
-pub use storage::room::{CellKey, Epoch, Presence, Proof, UnitKey};
+pub use storage::room::{CellKey, Proof, UnitKey};
 use storage::room::{Effect, Event, Frame, Keep, Order, Pruned, Sign, Taken, Verdict, Write};
 use storage::{EmbeddedStore, Owed, StorageError};
 use value::{Digest, Domain, Hasher, Reader, Refusal, Value, Writer};
@@ -41,8 +41,6 @@ pub use self::types::{
 };
 pub use self::wired::{FRAME, KEYS, Told, Unit, body, digest, landed, units};
 pub use storage::room::Record;
-#[cfg(feature = "counters")]
-pub use storage::room::STOOD;
 
 pub use storage::room::{Tables, projected};
 
@@ -106,7 +104,7 @@ impl Out {
 }
 
 /// docs/spec/sync/peers.yaml, Carried
-pub type Carried = (Vec<u8>, [u8; 64], Vec<(String, String)>);
+pub type Carried = (Vec<u8>, [u8; 64]);
 
 /// docs/spec/sync/link.yaml, Counted
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -725,21 +723,7 @@ impl Stream {
             event.order((self.order, &self.name), |order| {
                 let room = &*order.room;
                 let (header, signature) = room.principal(&principal.writer, principal.counter)?;
-                let (.., writes) = room.held(header.author, header.turn)?;
-                let arrivals = writes
-                    .unwrap_or_default()
-                    .iter()
-                    .zip(0..)
-                    .filter(|(_, op)| {
-                        matches!(
-                            room.motion(header.author, header.turn, *op),
-                            Motion::Arrive(_)
-                        )
-                    })
-                    .filter_map(|(write, _)| order.facts.spell(&write.cell.unit))
-                    .map(|(table, row, _)| (table, row))
-                    .collect();
-                Some((wired::header_bytes(header), *signature, arrivals))
+                Some((wired::header_bytes(header), *signature))
             })
         })
     }
@@ -763,11 +747,6 @@ impl Stream {
         field: &str,
     ) -> Result<Option<CellKey>, StorageError> {
         self.peek(|_, order| order.found((table, row, field)))
-    }
-
-    /// docs/spec/sync/peers.yaml, Departed
-    pub fn presence(&mut self, table: &str, row: &str) -> Result<Presence, StorageError> {
-        Ok(self.lend(|_, order| order.stands(table, row).0)?.0)
     }
 
     /// docs/spec/sync/peers.yaml, Released

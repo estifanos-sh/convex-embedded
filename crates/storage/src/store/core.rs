@@ -495,7 +495,6 @@ impl EmbeddedStore {
                     header: header.to_vec(),
                     signature: [0; 64],
                     claims: Vec::new(),
-                    arrivals: Vec::new(),
                 }],
             )
         })
@@ -513,7 +512,6 @@ impl EmbeddedStore {
                     header: Vec::new(),
                     signature: [0; 64],
                     claims: Vec::new(),
-                    arrivals: Vec::new(),
                 }]),
             )
         })

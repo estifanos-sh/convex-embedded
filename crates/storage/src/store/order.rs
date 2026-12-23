@@ -8,7 +8,7 @@ use super::Txn;
 use crate::error::StorageError;
 use crate::keyspace::key::{Fields, Key};
 use crate::keyspace::names::{ABSENT, Kind};
-use crate::room::{CellKey, Effect, Epoch, Keep, Render, Room, RowKey, RowState, UnitKey, Write};
+use crate::room::{CellKey, Effect, Keep, Render, Room, RowKey, RowState, UnitKey, Write};
 
 type Read = BTreeMap<(String, String, String), Option<Vec<u8>>>;
 
@@ -288,11 +288,10 @@ impl Facts<'_, '_> {
         &self,
         (table, row, field): (&str, &str, &str),
         own: bool,
-        epoch: Option<Epoch>,
         mint: bool,
     ) -> Option<CellKey> {
         let row = self.filed(table, row);
-        self.cell_filed((table, &row, field), own, epoch, mint)
+        self.cell_filed((table, &row, field), own, mint)
     }
 
     /// docs/spec/storage/ids.md, First
@@ -301,17 +300,15 @@ impl Facts<'_, '_> {
         &self,
         (table, row, field): (&str, &Rowed<'_>, &str),
         own: bool,
-        epoch: Option<Epoch>,
         mint: bool,
     ) -> Option<CellKey> {
-        self.cell_filed((table, &row.filed, field), own, epoch, mint)
+        self.cell_filed((table, &row.filed, field), own, mint)
     }
 
     fn cell_filed(
         &self,
         (table, row, field): (&str, &str, &str),
         own: bool,
-        epoch: Option<Epoch>,
         mint: bool,
     ) -> Option<CellKey> {
         let unit = self.unit_filed(table, row, own.then_some(field), mint)?;
@@ -319,11 +316,7 @@ impl Facts<'_, '_> {
             (true, Some(field)) => field,
             _ => self.ordinal(Kind::Field, field, mint)?,
         };
-        Some(CellKey {
-            unit,
-            field,
-            epoch: epoch.map(std::sync::Arc::new),
-        })
+        Some(CellKey { unit, field })
     }
 
     /// docs/spec/storage/ids.md, Reached
@@ -332,10 +325,9 @@ impl Facts<'_, '_> {
         &self,
         (table, row, field): (&str, &str, &str),
         own: bool,
-        epoch: Option<Epoch>,
         effect: Effect,
     ) -> Option<Write> {
-        let cell = self.cell((table, row, field), own, epoch, true)?;
+        let cell = self.cell((table, row, field), own, true)?;
         Some(Write { cell, effect })
     }
 

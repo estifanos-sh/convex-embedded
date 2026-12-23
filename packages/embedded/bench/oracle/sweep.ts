@@ -74,8 +74,8 @@ if (kind === "listed") {
   process.exitCode = (await Growth.allocated(say)).failed === 0 ? 0 : 1;
 } else if (kind === "absorbed") {
   process.exitCode = (await Growth.absorbed(found, say)).failed === 0 ? 0 : 1;
-} else if (kind === "moved") {
-  process.exitCode = Growth.moved(found, say).failed === 0 ? 0 : 1;
+} else if (kind === "stored") {
+  process.exitCode = Growth.stored(found, say).failed === 0 ? 0 : 1;
 } else if (kind === "sourced") {
   const { failed } = Growth.sourced(found, say);
   process.exitCode = red + failed === 0 ? 0 : 1;

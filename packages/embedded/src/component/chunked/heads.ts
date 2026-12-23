@@ -24,9 +24,9 @@ import {
   type HostedRow,
   type Pushed,
   type Wrote,
-  rowValidator,
 } from "../../server/batch";
 import { hostedError } from "../../lib/error";
+import { rowValidator } from "../../schema/embedded";
 import { Paged, pagedValidator } from "../../server/paged";
 import type { Woke } from "../../server/settles";
 import { type Kind, emptyValue } from "../../sequence/schema";

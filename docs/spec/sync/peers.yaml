@@ -588,11 +588,9 @@ Released:
     latest snapshot kept where two land, and a room seated then lands it again in its own event
     (a row a landing's source inserted under its minted id keeps the marks under that id too),
     and a frame that later writes there, a late relay among them, reads
-    it in the event that places it, one read a unit, whichever epoch of the row the landing was
-    kept in, its marks deciding the unit in every epoch as a live landing's do (Departed), so a
-    frame its marks decided never shows; a cell whose render an input moved since the last render
-    keeps the change until that render, whether or not a write stands there; the queries reading
-    a row it moved run again in that turn. A row that shows another principal's room cell
+    it in the event that places it, one read a unit, so a frame its marks decided never shows; a
+    cell whose render an input moved since the last render keeps the change until that render,
+    whether or not a write stands there; the queries reading a row it moved run again in that turn. A row that shows another principal's room cell
     (Room) moves to the deployment's copy at one event alone: the landing, for that row, of the
     deployment's answer read at or past this end's reconnect, and at each reconnect the end runs
     again, at or past the reconnect, the application's queries it holds, so the read shows what
@@ -1554,16 +1552,6 @@ Ranked:
     its cells add to theirs, so a row a nested call alone wrote is placed as one its caller wrote;
     a call rolled back before joining (mutations/nested.yaml, Rollback) committed nothing and names
     nothing, and one that wrote no room row names none, so it costs its caller nothing.
-    The row's plain unit keeps beside its marks the row's epoch at the deployment: the reference
-    of the arrival record whose push last moved the row into its room, written by that push's
-    render, none for a row no arrival moved there, so the answer states where the row stands in
-    the same snapshot as the marks that decided its moves (Departed). A render moves the row where
-    it names another room than the unit last rendered in, the one whose digest the row keeps beside its units, for
-    an epoch's reference names its room author and turn, which name no room, or is the unit's first; it states the
-    record's reference only where the push names the record's frame there as an arrival of the
-    row, and none otherwise (an insert, or an edit after a move no frame made). The row's epoch is
-    its plain unit's alone: an end reads it from the plain unit's landing and lands a
-    collaborative field's cells in it, whatever epoch an older landing of that field kept.
     The answer carries each unit's marks with its cells, a held field's with its chunks, so a cell's
     content and the marks that judge it are one snapshot by construction: a committed record no
     render has taken in is neither in the content nor below the mark and adds once offline, over
@@ -1860,10 +1848,8 @@ Forked:
     signed header, while it is its author's last frame the end holds, which its `hello` vector
     names, or an undecided frame the end holds with its body names it, and nothing after, its
     verdict kept until every seated device holds it (Released); a frame that moves a row goes as
-    any other once decided, what its moves leave of the row's epochs kept in the store as the row's
-    one record, overwritten as its next move is decided and read only for a row an event names
-    (Departed), and a frame of the end's own record stays until the record's answer comes, a
-    verdict owed on it (Released), its record flagged owed from the commit that frames it until
+    any other once decided, and a frame of the end's own record stays until the record's answer
+    comes, a verdict owed on it (Released), its record flagged owed from the commit that frames it until
     the commit that settles the record's push, which clears the flag; of a
     convicted device the proof, its frames below the cut and the headers an undecided held frame
     names, dropping every body at or past the cut at the conviction and the proof once the account
@@ -2058,38 +2044,15 @@ Departed:
     withheld (fields/disclosure.yaml, Withheld): their lists skip it, and a `get` loads online and
     is refused `EMBEDDED_UNHELD` offline; the old room learns only that the row left, and a
     rejection of the move restores it (Released). A row moves out of a room only where the store met
-    it there. A write to a row that arrived in its room states the epoch its author holds the row
-    in, 44 B (author 8, turn 4, digest 32), decided or not, for an unstated write after the move is
-    decided and one from before it would be one write to every end; the arrival's own writes state
-    none and are in the epoch they open. A move whose frame is decided stands as it stood at its
-    decision: a later verdict or `Remove` of a frame already let go moves no epoch, as it moves no
-    other decided write. An end keeps each epoch's cells apart, `(cell, epoch)` as
-    `lean/Embedded/RoomOrder.lean`'s `cellIn` spells them, and renders the row's current epoch alone
-    over the arrival's base, ranked in its one room: a departed epoch's writes are relayed and
-    pushed, never rendered (`departed_unrendered`), ends holding one base and one set of the epoch's
-    writes render one value (`epoch_agree`), and the mover's later edits name its arrival, so they
-    stand above the state it carried at every end (`moved_own_wins`); a move back opens a fresh
-    epoch, and no rank crosses rooms. A unit names no epoch: a landing's marks decide a frame's
-    writes in every epoch of the row. A move is the author's word until the deployment's landing
-    states it: an end honours its own undecided moves alone, and another author's move, arrival or
-    departure, moves nothing at that end until the landing whose marks take its frame in states the
-    epoch, so a member claiming a move the deployment never made hides no co-member's edit of the
-    row, and the landing that takes the claim in and states no move lets it go at every end, its
-    claimer's too (`lean/Embedded/RoomStore.lean`, `claim_hides_nothing`, `claim_covers_nothing`). A
-    row's current epoch is the end's one standing own undecided arrival that no standing own
-    undecided departure of that epoch left; where none stands, the epoch the row's latest landing
-    states (Ranked), unless a standing own undecided departure left it; a row holding two standing
-    own undecided arrivals renders in neither, and a row whose landed epoch, or whose first presence
-    where it never arrived, a standing own undecided departure left is withheld. The decided moves
-    leave no record of their own: a move the marks decided was committed at the deployment, whose
-    answer states where the row stands, and one a verdict, a `Remove` or a cut decided never stood
-    and moves nothing, so the row's presence is one function of its landing and the undecided
-    frames, whatever order the facts came in (`lean/Embedded/RoomStore.lean`,
-    `presence_order_free`). Where the deployment's commit order and the rank order disagree, the
-    landing is the fact every end shares (Ranked, `answers_split`). Of concurrent moves of one row
-    the deployment's order picks one, and each mover's device shows its own until it answers. An
-    arrival renders at another end only from the landing that states it; a move by someone outside B
-    is a send the deployment delivers, and its device's run refuses one of a row with a sealed field
+    it there. A move is its author's word until the deployment answers it: an end withholds from the
+    room a row its own undecided departure left, and another author's departure moves nothing there,
+    so a member claiming a move the deployment never made hides no co-member's edit of the row
+    (`lean/Embedded/RoomStore.lean`, `claim_hides_nothing`, `claim_covers_nothing`). A decided
+    departure leaves no record of its own, so the row's presence is one function of the undecided
+    frames the end holds, whatever order the facts came in (`presence_order_free`,
+    `decided_restores`). Of concurrent moves of one row the deployment's order picks one, and each
+    mover's device shows its own until it answers. A move by someone outside B is a send the
+    deployment delivers, and its device's run refuses one of a row with a sealed field
     `EMBEDDED_INVALID_ARGUMENT`, writing nothing, for it holds no generation of B to seal again
     under. A member of A alone keeps its concurrent edit of the departed row in its outbox, where a
     late commit wins as Convex's does, save one carrying an envelope sealed to a keyring other than

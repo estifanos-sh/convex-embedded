@@ -1,9 +1,8 @@
-import { Cells } from "../lib/cells";
 import { decodeNamed } from "../sequence/room/scope";
 import type { Placement } from "../schema/embedded";
 import { type Rendered, Room } from "./room";
 import { UnitRow } from "./unitrow";
-import type { Departed, Ranked } from "../../../../docs/spec/sync/peers.yaml";
+import type { Ranked } from "../../../../docs/spec/sync/peers.yaml";
 
 interface Frame {
   readonly room: string;
@@ -12,7 +11,6 @@ interface Frame {
 
 /** {@link Ranked} */
 export class UnitPlacement {
-  readonly #arrived = new Cells();
   readonly #rooms = new Map<string, Frame>();
   readonly #account: Frame | undefined;
   readonly #sole: Frame | undefined;
@@ -20,16 +18,13 @@ export class UnitPlacement {
   constructor(
     private readonly writer: string,
     private readonly counter: number,
-    frames: readonly (Frame & {
-      readonly arrivals?: readonly { readonly table: string; readonly rowId: string }[];
-    })[],
+    frames: readonly Frame[],
   ) {
     let account: Frame | undefined;
     for (const frame of frames) {
-      const { room, arrivals } = frame;
+      const { room } = frame;
       if (!this.#rooms.has(room)) this.#rooms.set(room, frame);
       if (account === undefined && decodeNamed(room).kind === "account") account = frame;
-      for (const { table, rowId } of arrivals ?? []) this.#arrived.add(table, rowId, room);
     }
     this.#account = account;
     this.#sole = frames.length === 1 ? frames[0] : undefined;
@@ -51,21 +46,13 @@ export class UnitPlacement {
     return frame === undefined ? undefined : Room.framed(frame);
   }
 
-  /** {@link Ranked}, {@link Departed} */
-  rendered(table: string, rowId: string, room: string | undefined): Rendered {
-    const frame = this.#frame(room);
-    return this.#rendered(
-      frame,
-      frame !== undefined && this.#arrived.has(table, rowId, frame.room),
-    );
-  }
-
-  /** {@link Ranked}, {@link Departed} */
-  #rendered(frame: Frame | undefined, arrives: boolean): Rendered {
+  /** {@link Ranked} */
+  rendered(room: string | undefined): Rendered {
     const { writer, counter } = this;
-    return frame === undefined
+    const framed = this.at(room);
+    return framed === undefined
       ? { writer, counter }
-      : { writer, counter, frame: Room.frame(Room.framed(frame), arrives) };
+      : { writer, counter, frame: Room.frame(framed) };
   }
 
   /** {@link Ranked} */
@@ -73,6 +60,6 @@ export class UnitPlacement {
     return new UnitRow({
       unit: "",
       ...(room === undefined ? {} : { room: UnitRow.room(room) }),
-    }).unit(null, undefined, [this.#rendered(this.#frame(room), false)], cells);
+    }).unit(null, undefined, [this.rendered(room)], cells);
   }
 }

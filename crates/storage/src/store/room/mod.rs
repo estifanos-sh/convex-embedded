@@ -20,14 +20,11 @@ pub use self::named::{Keyed, Named};
 #[cfg(feature = "counters")]
 pub use self::order::WORK;
 pub use self::order::{
-    Audience, CellKey, Composed, Effect, Epoch, Frame, Hold, Projector, Pruned, ROW, Room, RowKey,
-    Sign, Snapshots, UnitKey, Write,
+    Audience, CellKey, Composed, Effect, Frame, Hold, Projector, Pruned, ROW, Room, RowKey, Sign,
+    Snapshots, UnitKey, Write,
 };
 pub use self::own::{Claimed, Pushed};
 pub use self::own::{Ours, Record};
-pub use self::presence::Presence;
-#[cfg(feature = "counters")]
-pub use self::presence::STOOD;
 pub use self::records::{
     DELETED, Fact, Keep, Kept, PROVED, Place, Restored, Stored, Unswitched, Verdict, digest,
 };

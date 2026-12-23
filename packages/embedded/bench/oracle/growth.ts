@@ -4271,74 +4271,18 @@ export class Growth {
 
   /** docs/spec/fields/log.yaml, Hosted: a hosted run's view of a list not started whose item holds
    * a rich text with no marks renders it as the row holds it. */
-  /** docs/spec/sync/peers.yaml, Ranked; Departed: a room row's plain unit states the epoch of the
-   * arrival that moved it into its room, kept across a write naming the same room, the next
-   * arrival's where a write moves it, and none where a write names another room than its epoch's
-   * with no arrival, as a move no frame made (a plain Convex write of its audience field); and a
-   * unit's stored bytes decode to the unit they were written from, and name the cells holding a
-   * source as that unit does (runtime/schema.yaml, Versioned),
+  /** docs/spec/sync/peers.yaml, Ranked: a unit's stored bytes decode to the unit they were written
+   * from, and name the cells holding a source as that unit does (runtime/schema.yaml, Versioned),
    * and each of the deployment's own renders names a source apart from every earlier one, and apart
    * from its render of the same cells in a row whose sources reach another era. */
-  static moved(
+  static stored(
     this: void,
     _found: (red: Red) => void,
     print: (line: string) => void,
   ): { pairs: number; failed: number } {
-    const [a, b] = ["spaces|a", "spaces|b"];
-    const arrival = (turn: number, fill: number): Reference =>
-      new Reference(
-        { account: 1, device: 1 },
-        turn,
-        new Uint8Array(32).fill(fill),
-        { successions: 0, removals: 0 },
-        1n,
-      );
-    const into = (reference: Reference, room: string) => ({
-      writer: "00".repeat(16),
-      counter: reference.turn,
-      frame: { scope: { kind: "audience" as const, audience: room }, reference, arrives: true },
-    });
-    const edit = { writer: "00".repeat(16), counter: 9 };
-    const bytes = (reference: Reference): string =>
-      [...Writer.encode((out) => reference.encode(out))].join(",");
-    const epoch = ({ unit }: Placement): string =>
-      unit.epoch === undefined ? "none" : [...new Uint8Array(unit.epoch)].join(",");
     const row = { unit: "" };
     const failures: string[] = [];
     try {
-      const arrivedA = arrival(3, 7);
-      const inA = new UnitRow({ ...row, room: UnitRow.room(a) }).unit(
-        null,
-        undefined,
-        [into(arrivedA, a)],
-        ["space"],
-      );
-      if (epoch(inA) !== bytes(arrivedA)) failures.push(`arrival into a stated ${epoch(inA)}`);
-      const kept = new UnitRow({ ...row, room: UnitRow.room(a) }).unit(
-        inA.unit,
-        inA.room,
-        [edit],
-        ["order"],
-      );
-      if (epoch(kept) !== bytes(arrivedA))
-        failures.push(`a write of other fields in a stated ${epoch(kept)}, not a's arrival`);
-      const arrivedB = arrival(4, 8);
-      const inB = new UnitRow({ ...row, room: UnitRow.room(b) }).unit(
-        kept.unit,
-        kept.room,
-        [into(arrivedB, b)],
-        ["space"],
-      );
-      if (epoch(inB) !== bytes(arrivedB))
-        failures.push(`a move to b stated ${epoch(inB)}, not b's arrival`);
-      const outOfBand = new UnitRow({ ...row, room: UnitRow.room(b) }).unit(
-        kept.unit,
-        kept.room,
-        [edit],
-        ["order"],
-      );
-      if (epoch(outOfBand) !== "none")
-        failures.push(`a write after a move no frame made stated ${epoch(outOfBand)}, not none`);
       let three: Placement | undefined;
       for (const [counter, cell] of ["a", "b", "c"].entries())
         three = new UnitRow(row).unit(
@@ -4375,7 +4319,7 @@ export class Growth {
           {
             writer: "02".repeat(16),
             counter: 5,
-            frame: { scope: { kind: "audience", audience: a }, reference: newer, arrives: false },
+            frame: { scope: { kind: "audience", audience: "spaces|a" }, reference: newer },
           },
         ],
         ["y"],
@@ -4438,7 +4382,7 @@ export class Growth {
       failures.push(error instanceof Error ? error.message : String(error));
     }
     for (const failure of failures)
-      print(`growth: RED deployment moved: ${failure}; replay: sweep moved`);
+      print(`growth: RED deployment stored: ${failure}; replay: sweep stored`);
     return { pairs: 0, failed: failures.length };
   }
 
@@ -5057,8 +5001,8 @@ export class Growth {
       reds += forged.failed;
       const viewed = Growth.viewed(report, print);
       reds += viewed.failed;
-      const moved = Growth.moved(report, print);
-      reds += moved.failed;
+      const stored = Growth.stored(report, print);
+      reds += stored.failed;
       const sourced = Growth.sourced(report, print);
       reds += sourced.failed;
       const kept = await Growth.kept(report, print);

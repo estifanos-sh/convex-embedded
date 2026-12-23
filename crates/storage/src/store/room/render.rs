@@ -6,9 +6,9 @@ use std::ops::Bound::{self, Excluded, Unbounded};
 use sequence::room::{Author, Rank};
 use value::Value;
 
-use super::order::{Cell, CellKey, Epoch, Room, RowKey, UnitKey, VISITED, WALKED, count, saturate};
+use super::order::{Cell, CellKey, Room, RowKey, UnitKey, VISITED, WALKED, count, saturate};
 use crate::StorageError;
-use crate::room::{Motion, Order, Presence};
+use crate::room::{Motion, Order};
 
 /// docs/spec/sync/peers.yaml, Released
 pub trait Covers {
@@ -135,7 +135,6 @@ impl Room {
                 field: None,
             },
             field: 0,
-            epoch: None,
         };
         self.moved
             .range(low..)
@@ -152,7 +151,6 @@ impl Room {
         let cell = CellKey {
             unit: low.clone(),
             field: 0,
-            epoch: None,
         };
         let mut placed: BTreeSet<(&UnitKey, Op)> = BTreeSet::new();
         for (cell, changes) in self
@@ -456,7 +454,7 @@ impl Order<'_, '_> {
             let shown = switched(&table, &state.id, at)?;
             let (cells, whose) = self.showing((&table, &row), shown, walked);
             // docs/spec/sync/peers.yaml, Departed
-            let left = !shown && self.stands(&table, &row).0 == Presence::Departed;
+            let left = !shown && self.departed(&table, &row);
             if left
                 || !projected(&cells, state.image.as_ref(), &|value| {
                     ours(&table, &state.id, value)
@@ -486,8 +484,7 @@ impl Order<'_, '_> {
         switched: bool,
         walked: &mut u64,
     ) -> (Vec<(String, Shown)>, Whose) {
-        let (presence, epoch) = self.stands(table, row);
-        if !matches!(presence, Presence::Here(_)) {
+        if self.departed(table, row) {
             let shown = if switched {
                 Shown::Landed
             } else {
@@ -499,7 +496,7 @@ impl Order<'_, '_> {
         let mut shown = Vec::new();
         let mut deleted = None;
         let mut foreign = false;
-        for (field, cell, own) in self.named_cells(table, row, epoch) {
+        for (field, cell, own) in self.named_cells(table, row) {
             if own {
                 let at = self.field_shown(&cell, switched, walked);
                 shown.push((field, at));
@@ -696,12 +693,7 @@ impl Order<'_, '_> {
         })
     }
 
-    fn named_cells(
-        &self,
-        table: &str,
-        row: &str,
-        epoch: Option<Epoch>,
-    ) -> Vec<(String, CellKey, bool)> {
+    fn named_cells(&self, table: &str, row: &str) -> Vec<(String, CellKey, bool)> {
         let Some(unit) = self.facts.unit(table, row, None, false) else {
             return Vec::new();
         };
@@ -709,7 +701,6 @@ impl Order<'_, '_> {
             .room
             .row_cells(unit.table, &unit.row)
             .chain(self.room.row_changed(unit.table, &unit.row))
-            .filter(|cell| cell.epoch() == epoch)
             .collect();
         cells
             .into_iter()
@@ -739,13 +730,12 @@ impl Order<'_, '_> {
     /// docs/spec/sync/peers.yaml, Departed
     #[must_use]
     pub fn found(&self, (table, row, field): (&str, &str, &str)) -> Option<CellKey> {
-        let Presence::Here(epoch) = self.stands(table, row).0 else {
+        if self.departed(table, row) {
             return None;
-        };
+        }
         let unit = self.facts.unit(table, row, None, false)?;
         self.room
             .row_cells(unit.table, &unit.row)
-            .filter(|cell| cell.epoch() == epoch)
             .find(|cell| self.facts.field(cell).is_some_and(|named| named == field))
             .cloned()
     }

@@ -10,8 +10,7 @@ to the store, and the render reads the store. Every frame and fact is its scope'
 its scope alone, so every key below is `(scope, author)`. The facts are
 
 * the frames the end holds (a set, keyed `(scope, author, turn)`; a frame states its writes),
-* the signed facts: verdicts (an author's `rejected`, and a lost mover's withdrawal, both naming a
-  frame), ordered `Remove`s (by scope and account), proofs (by scope and author, their least cut),
+* the signed facts: verdicts (an author's `rejected`, naming a frame), ordered `Remove`s (by scope and account), proofs (by scope and author, their least cut),
 * one landing per fold unit, the latest snapshot the end landed of it (the deployment's answer at
   a snapshot `ts`; the answer for a unit is a fixed function of `ts`, its marks only growing).
 
@@ -20,10 +19,10 @@ reaches is one whatever order the events came in, and the view (`stands`, `here`
 over the store's membership alone (`stands_same`, `presence_same`): order-independence by
 construction, with no tombstone or "kept" record whose content depends on the order of decision.
 
-A fold unit names no epoch (`Cell.unit`): a landing's marks decide a frame's writes in every epoch
-of the row, and the row's decided move state is the epoch its latest landing states (Departed), so
-no record of decided moves exists. The sum fold and agreement over one store are
-`RoomOrder.lean`'s `view` and `agree`; this model is the store and the event layer above them.
+The deployment alone moves a row between rooms (Departed): a frame's one word of a move is that the
+row left, so a row is here unless this end's own undecided departure stands. The sum fold and
+agreement over one store are `RoomOrder.lean`'s `view` and `agree`; this model is the store and the
+event layer above them.
 -/
 
 namespace Embedded
@@ -31,19 +30,16 @@ namespace RoomStore
 
 open RoomOrder (Scope)
 
-/-- A cell: its fold unit (the row's plain fields, or one collaborative field), its field, and the
-epoch of the row its write states. The unit names no epoch. -/
+/-- A cell: its fold unit (the row's plain fields, or one collaborative field) and its field. -/
 structure Cell where
   unit : Nat
   field : Nat
-  epoch : Nat
 deriving DecidableEq
 
 inductive Act where
   | reset (v : Int)
   | sum (d : Int)
-  | arrive (e : Nat)
-  | depart (e : Nat)
+  | depart
 deriving DecidableEq
 
 /-- One write of a frame: its cell, what it does, its rank (the header's `(era, depth, author,
@@ -64,13 +60,11 @@ structure Frame where
 deriving DecidableEq
 
 /-- What the deployment answered of a unit at a snapshot: its marks (one past the greatest turn of
-each `(scope, author)` the unit's render took in), each cell's source rank and content, and, for a
-row's plain unit, the epoch the row stands in at the deployment. -/
+each `(scope, author)` the unit's render took in), and each cell's source rank and content. -/
 structure Snap where
   marks : Scope × Nat → Nat
   floor : Cell → Option Nat
   content : Cell → Int
-  epoch : Option Nat
 
 /-- The store an end holds. `landed u` is the greatest snapshot it landed of unit `u` (0: none). -/
 structure Store where
@@ -138,7 +132,7 @@ theorem fold_perm (s : Store) {l₁ l₂ : List Ev} (p : l₁.Perm l₂) :
 
 variable (answer : Nat → Nat → Snap)
 
-/-- The snapshot a cell landed with: its unit's latest, in every epoch of the row. -/
+/-- The snapshot a cell landed with: its unit's latest. -/
 def snap (s : Store) (c : Cell) : Snap := answer c.unit (s.landed c.unit)
 
 def cutAt (s : Store) (f : Frame) : Prop := ∃ t, (f.scope, f.author, t) ∈ s.cuts ∧ t ≤ f.turn
@@ -209,48 +203,39 @@ theorem stands_order_free (s : Store) {l₁ l₂ : List Ev} (p : l₁.Perm l₂)
     stands answer (l₁.foldl apply s) c w ↔ stands answer (l₂.foldl apply s) c w :=
   stands_same answer (fold_perm s p) c w
 
-/-! ## Moves: presence from the landing and the end's own undecided frames -/
+/-! ## Moves: presence from the end's own undecided departures -/
 
 variable (me : Nat)
 
-/-- The row's own cell in an epoch: the plain unit `u`, field 0. -/
-def rowCell (u e : Nat) : Cell := ⟨u, 0, e⟩
+/-- The row's own cell: the plain unit `u`, field 0. -/
+def rowCell (u : Nat) : Cell := ⟨u, 0⟩
 
-/-- A write of this end's own author placed at a cell. Another author's move is its word alone,
-which the deployment has not verified; only the landing that states it moves the row. -/
+/-- A write of this end's own author placed at a cell. Another author's departure is its word
+alone, which the deployment has not verified; only the deployment's answer moves the row. -/
 def ownPlaced (s : Store) (c : Cell) (f : Frame) (w : W) : Prop :=
   placed answer s c f w ∧ f.author = me
 
-/-- An own undecided arrival opening epoch `e` that no own undecided departure of `e` left. -/
-def standingArrival (s : Store) (u e : Nat) : Prop :=
-  (∃ f w, ownPlaced answer me s (rowCell u e) f w ∧ w.act = .arrive e) ∧
-    ¬ ∃ f w, ownPlaced answer me s (rowCell u e) f w ∧ w.act = .depart e
-
-/-- **Presence.** The row is here in epoch `e`: this end's one standing own undecided arrival, or,
-where none stands, the epoch its latest landing states, unless an own undecided departure of it
-stands. A move is verified only by the landing: the deployment committed it, and its answer
-states where the row stands. Another author's undecided move moves nothing here. -/
-def here (s : Store) (u e : Nat) : Prop :=
-  (standingArrival answer me s u e ∧ ∀ e', standingArrival answer me s u e' → e' = e) ∨
-    ((∀ e', ¬ standingArrival answer me s u e') ∧ (snap answer s (rowCell u e)).epoch = some e ∧
-      ¬ ∃ f w, ownPlaced answer me s (rowCell u e) f w ∧ w.act = .depart e)
+/-- **Presence.** The row is here unless an own undecided departure of it stands. -/
+def here (s : Store) (u : Nat) : Prop :=
+  ¬ ∃ f w, ownPlaced answer me s (rowCell u) f w ∧ w.act = .depart
 
 theorem ownPlaced_same {s t : Store} (h : Same s t) (c : Cell) (f : Frame) (w : W) :
     ownPlaced answer me s c f w ↔ ownPlaced answer me t c f w := by
   simp only [ownPlaced, placed_same answer h]
 
-theorem standingArrival_same {s t : Store} (h : Same s t) (u e : Nat) :
-    standingArrival answer me s u e ↔ standingArrival answer me t u e := by
-  simp only [standingArrival, ownPlaced_same answer me h]
+theorem presence_same {s t : Store} (h : Same s t) (u : Nat) :
+    here answer me s u ↔ here answer me t u := by
+  simp only [here, ownPlaced_same answer me h]
 
-theorem presence_same {s t : Store} (h : Same s t) (u e : Nat) :
-    here answer me s u e ↔ here answer me t u e := by
-  have hl := h.2.2.2.2
-  simp only [here, snap, rowCell, hl, standingArrival_same answer me h, ownPlaced_same answer me h]
+theorem presence_order_free (s : Store) {l₁ l₂ : List Ev} (p : l₁.Perm l₂) (u : Nat) :
+    here answer me (l₁.foldl apply s) u ↔ here answer me (l₂.foldl apply s) u :=
+  presence_same answer me (fold_perm s p) u
 
-theorem presence_order_free (s : Store) {l₁ l₂ : List Ev} (p : l₁.Perm l₂) (u e : Nat) :
-    here answer me (l₁.foldl apply s) u e ↔ here answer me (l₂.foldl apply s) u e :=
-  presence_same answer me (fold_perm s p) u e
+/-- **A verdict restores.** Once every own departure of the row is decided, by the marks of its
+landing, a refusal or a `Remove`, the row is here again. -/
+theorem decided_restores (s : Store) (u : Nat)
+    (h : ∀ f ∈ s.frames, f.author = me → decided answer s f (rowCell u)) : here answer me s u :=
+  fun ⟨f, _, ⟨⟨hf, _, _, hd⟩, hm⟩, _⟩ => hd (h f hf hm)
 
 /-! ## A claimed move hides nothing until the deployment verifies it -/
 
@@ -281,22 +266,16 @@ theorem ownPlaced_frame (s : Store) {f : Frame} (hf : f.author ≠ me) (g : Fram
   · rintro ⟨h, hm⟩
     exact ⟨.inr h, hm⟩
 
-/-- **A claim hides nothing.** A frame another author holds out as a move, arrival or departure,
-whatever it names, leaves the row where this end's facts had it: only the landing that states the
-move, or this end's own move, moves the row (peers.yaml Departed). -/
-theorem claim_hides_nothing (s : Store) {f : Frame} (hf : f.author ≠ me) (u e : Nat) :
-    here answer me (apply s (.frame f)) u e ↔ here answer me s u e := by
-  have hs : ∀ e', standingArrival answer me (apply s (.frame f)) u e' ↔
-      standingArrival answer me s u e' := fun e' => by
-    simp only [standingArrival, ownPlaced_frame answer me s hf]
-  have hn : snap answer (apply s (.frame f)) (rowCell u e) = snap answer s (rowCell u e) := by
-    simp only [snap, apply]
-  simp only [here, hs, hn, ownPlaced_frame answer me s hf]
+/-- **A claim hides nothing.** A frame of another author that states the row left leaves it where
+this end's facts had it: only the deployment's answer, or this end's own move, takes the row away
+(peers.yaml Departed). -/
+theorem claim_hides_nothing (s : Store) {f : Frame} (hf : f.author ≠ me) (u : Nat) :
+    here answer me (apply s (.frame f)) u ↔ here answer me s u := by
+  simp only [here, ownPlaced_frame answer me s hf]
 
 /-- A write that moves a row writes no value. -/
 def moves : Act → Bool
-  | .arrive _ => true
-  | .depart _ => true
+  | .depart => true
   | _ => false
 
 theorem moves_not_reset {a : Act} (h : moves a = true) : isReset a = false := by
@@ -365,23 +344,22 @@ theorem marks_scoped (other : Nat → Nat → Snap) (s : Store) (f : Frame) (c :
   simp only [decided, snap, hm]
 
 /-- Two principals' frames on one plain row's unit, each its account log's device 1 at turn 0. -/
-def onA : Frame := ⟨.account 3, 70, 1, 1, 0, [⟨⟨0, 0, 0⟩, .sum 1, 0⟩]⟩
-def onB : Frame := ⟨.account 4, 71, 1, 1, 0, [⟨⟨0, 0, 0⟩, .sum 1, 1⟩]⟩
+def onA : Frame := ⟨.account 3, 70, 1, 1, 0, [⟨⟨0, 0⟩, .sum 1, 0⟩]⟩
+def onB : Frame := ⟨.account 4, 71, 1, 1, 0, [⟨⟨0, 0⟩, .sum 1, 1⟩]⟩
 
 /-- The unit's render took in `onA` alone. -/
-def twoMarks : Snap := ⟨fun a => if a = (.account 3, 1) then 1 else 0, fun _ => none, fun _ => 10,
-  none⟩
+def twoMarks : Snap := ⟨fun a => if a = (.account 3, 1) then 1 else 0, fun _ => none, fun _ => 10⟩
 
 /-- The same marks keyed by author alone. -/
-def byAuthor : Snap := ⟨fun a => if a.2 = 1 then 1 else 0, fun _ => none, fun _ => 10, none⟩
+def byAuthor : Snap := ⟨fun a => if a.2 = 1 then 1 else 0, fun _ => none, fun _ => 10⟩
 
 /-- **Two scopes on one unit.** The landing decides `onA` and leaves `onB` placed, in this arrival
 order and so in every one (`fold_perm`, `decided_same`); keyed by author alone, the mark `onA`'s
 render left would decide `onB` too, which the render never took in, and hide its write. -/
 theorem two_scopes_one_unit :
     let s := (([.frame onB, .frame onA, .land 0 1] : List Ev).foldl apply ⟨[], [], [], [], fun _ => 0⟩)
-    decided (fun _ _ => twoMarks) s onA ⟨0, 0, 0⟩ ∧ ¬ decided (fun _ _ => twoMarks) s onB ⟨0, 0, 0⟩ ∧
-      decided (fun _ _ => byAuthor) s onB ⟨0, 0, 0⟩ := by
+    decided (fun _ _ => twoMarks) s onA ⟨0, 0⟩ ∧ ¬ decided (fun _ _ => twoMarks) s onB ⟨0, 0⟩ ∧
+      decided (fun _ _ => byAuthor) s onB ⟨0, 0⟩ := by
   refine ⟨Or.inl (by decide), ?_, Or.inl (by decide)⟩
   simp [decided, snap, cutAt, twoMarks, List.foldl, apply, onB]
 

@@ -132,11 +132,9 @@ export class Run {
         : new UnitPlacement(
             ReplicaName.held(replay.replicaId).writer.hex,
             replay.pushed.counter,
-            (replay.pushed.frames ?? []).flatMap(({ room, header, arrivals }) => {
+            (replay.pushed.frames ?? []).flatMap(({ room, header }) => {
               const read = Room.read(room, header);
-              return read === undefined
-                ? []
-                : [{ room, bytes: read.bytes, arrivals: arrivals ?? [] }];
+              return read === undefined ? [] : [{ room, bytes: read.bytes }];
             }),
           );
     this.capture = new Recorder(

@@ -49,26 +49,10 @@ export class UnitRow {
       cellsOut.push({ cell, source: index });
     }
     cellsOut.sort((a, b) => compare(a.cell, b.cell));
-    const rendered = room;
-    const moved =
-      unit === "" &&
-      rendered !== undefined &&
-      !(
-        was !== undefined &&
-        was.byteLength === rendered.byteLength &&
-        new Uint8Array(rendered).every((byte, at) => byte === new Uint8Array(was)[at])
-      );
-    const arrival = last.frame?.arrives === true ? last.frame.reference : undefined;
-    const epoch = moved
-      ? arrival === undefined
-        ? undefined
-        : Writer.encode((out) => arrival.encode(out), REFERENCE).slice().buffer
-      : held?.epoch;
-    const placed = unit === "" ? (rendered ?? was) : undefined;
+    const placed = unit === "" ? (room ?? was) : undefined;
     return {
       unit: {
         unit,
-        ...(epoch === undefined ? {} : { epoch }),
         marks,
         sources: Writer.encode((out) => {
           out.count(kept.length);

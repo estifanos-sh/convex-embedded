@@ -326,7 +326,6 @@ fn pushed_frames() -> Vec<Origin> {
                 signature: [6; 64],
                 cells: vec![("notes".to_owned(), "n1".to_owned(), "title".to_owned())],
             }],
-            arrivals: vec![("notes".to_owned(), "n2".to_owned())],
         }]),
     ]
 }
@@ -433,12 +432,6 @@ const AUTHOR: sequence::room::Author = sequence::room::Author {
     device: 2,
 };
 
-const EPOCH: crate::room::Epoch = crate::room::Epoch {
-    author: AUTHOR,
-    turn: 2,
-    digest: [6; 32],
-};
-
 fn reference() -> sequence::room::Reference {
     sequence::room::Reference {
         author: AUTHOR,
@@ -479,8 +472,6 @@ fn spoken() -> Vec<crate::room::Named> {
     [
         (Effect::Reset, Motion::Stay),
         (Effect::Sum(3), Motion::Depart),
-        (Effect::Reset, Motion::Arrive([1; 32])),
-        (Effect::Reset, Motion::Withdraw([2; 32])),
     ]
     .into_iter()
     .map(|(effect, motion)| crate::room::Named {
@@ -489,7 +480,6 @@ fn spoken() -> Vec<crate::room::Named> {
         field: "title".to_owned(),
         own: true,
         effect,
-        epoch: Some(EPOCH),
         motion,
         value: Some(value()),
     })
@@ -514,7 +504,6 @@ fn landed() -> Vec<u8> {
             ("body".to_owned(), None),
         ],
         minted: vec!["notes:1".to_owned()],
-        epoch: Some(EPOCH),
     }
     .encode()
 }

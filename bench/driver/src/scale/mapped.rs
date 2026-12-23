@@ -154,12 +154,8 @@ fn roomed(dir: &Path, n: usize, cells: usize) -> Result<u64, String> {
         audience: "room".to_owned(),
     };
     let handle = store.rooms().seat(storage::room::Room::new(me, scope));
-    let units: Vec<storage::room::Unit> = vec![(
-        String::new(),
-        sequence::room::Marks::default(),
-        unit(cells),
-        None,
-    )];
+    let units: Vec<storage::room::Unit> =
+        vec![(String::new(), sequence::room::Marks::default(), unit(cells))];
     let rows: Vec<(&str, &str, &[storage::room::Unit])> = ids
         .iter()
         .map(|id| (TABLE, id.as_str(), units.as_slice()))

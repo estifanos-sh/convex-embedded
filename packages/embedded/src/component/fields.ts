@@ -23,13 +23,8 @@ import { Pass } from "./pass";
 import { Cross } from "./crossing";
 import { handlesValidator } from "./handles";
 import { Reset } from "./reset";
-import {
-  crossAnswerValidator,
-  crossingValidator,
-  forwardedValidator,
-  rowValidator,
-} from "../server/batch";
-import { heldFields, writtenValidator } from "../schema/embedded";
+import { crossAnswerValidator, crossingValidator, forwardedValidator } from "../server/batch";
+import { heldFields, rowValidator, writtenValidator } from "../schema/embedded";
 import { Stamp } from "./stamp";
 import { Keyrings } from "./keyring";
 import { Signers } from "./signers";
@@ -1617,7 +1612,7 @@ const settled = async (
             rendered: {
               writer: doc.writer,
               counter: doc.counter - 1,
-              ...(doc.room === undefined ? {} : { frame: Rooms.frame(doc.room, false) }),
+              ...(doc.room === undefined ? {} : { frame: Rooms.frame(doc.room) }),
             },
           }),
     });

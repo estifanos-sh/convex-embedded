@@ -34,7 +34,7 @@ import { stoodValidator } from "../component/carrier";
 import { droppedValidator } from "../component/sequenced/collect";
 import { roomClaimValidator, roomFrameValidator, roomUnitValidator } from "../component/room";
 import { pairValidator, versionValidator } from "../component/chunked/version";
-import { writtenValidator } from "../schema/embedded";
+import { rowValidator, writtenValidator } from "../schema/embedded";
 import { enteredValidator, heldLeftValidator, placeValidator } from "../component/chunked/heads";
 import { nextValidator, statusValidator } from "../component/status";
 import type { Replayed as Files } from "../../../../docs/spec/files/storage.yaml";
@@ -111,8 +111,6 @@ export type PushedField = Infer<ReturnType<typeof pushedFieldValidator>>;
 /** A held field by its row and its reference, as a device names one it holds a record of that no
  * fold folded ({@link Batch}). */
 export const unfoldedValidator = () => v.object({ ...cellFields(), field: v.string() });
-
-export const rowValidator = () => v.object({ table: v.string(), rowId: v.string() });
 
 /** A held field's place: its row and its name there. */
 export const cellFields = () => ({ ...rowValidator().fields, name: v.string() });

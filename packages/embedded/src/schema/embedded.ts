@@ -13,6 +13,8 @@ import type { Inline } from "../../../../docs/spec/fields/lineage.yaml";
 /** {@link Versioned} */
 export const EMBEDDED = "embedded";
 
+export const rowValidator = () => v.object({ table: v.string(), rowId: v.string() });
+
 /** {@link Ranked} */
 export const unitValidator = () =>
   v.object({
@@ -20,15 +22,13 @@ export const unitValidator = () =>
     marks: v.bytes(),
     sources: v.bytes(),
     cells: v.array(v.object({ cell: v.string(), source: v.number() })),
-    epoch: v.optional(v.bytes()),
   });
 export type Unit = Infer<ReturnType<typeof unitValidator>>;
 
 /** {@link Ranked} */
 export const writtenValidator = () =>
   v.object({
-    table: v.string(),
-    rowId: v.string(),
+    ...rowValidator().fields,
     unit: unitValidator(),
     room: v.optional(v.bytes()),
   });
@@ -58,7 +58,6 @@ export const embeddedValidator = () =>
     pairs: v.optional(v.bytes()),
   });
 
-const REFERENCE = 60;
 const ROOM = 32;
 
 /** {@link Versioned} */
@@ -194,7 +193,7 @@ export class Embedded {
   static encode(this: void, units: readonly Unit[]): ArrayBuffer {
     return Writer.encode((out) => {
       out.count(units.length);
-      for (const { unit, marks, sources, cells, epoch } of units) {
+      for (const { unit, marks, sources, cells } of units) {
         out.str(unit);
         out.bytes(new Uint8Array(marks));
         out.bytes(new Uint8Array(sources));
@@ -203,8 +202,6 @@ export class Embedded {
           out.str(cell);
           out.count(source);
         }
-        out.bool(epoch !== undefined);
-        if (epoch !== undefined) out.raw(new Uint8Array(epoch));
       }
     }).slice().buffer;
   }
@@ -237,14 +234,12 @@ export class Embedded {
         if (cell !== undefined) cells.push({ cell, source });
       }
       if (unit === "") named = all.subarray(from, input.offset);
-      const epoch = input.bool() ? input.take(REFERENCE).slice().buffer : undefined;
       if (whole)
         units.push({
           unit,
           marks: marks.slice().buffer,
           sources: sources.slice().buffer,
           cells,
-          ...(epoch === undefined ? {} : { epoch }),
         });
     }
     input.finish();

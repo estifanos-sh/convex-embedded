@@ -6,7 +6,7 @@ use sequence::room::{Author, Header};
 use value::{Digest, Domain, Hasher, Reader, Refusal, Writer};
 
 use crate::error::StorageError;
-use crate::room::{CellKey, Frame, Motion, Named, Order, Proof, Write};
+use crate::room::{CellKey, Frame, Named, Order, Proof, Write};
 
 /// docs/spec/storage/durability.md, Marker
 pub const DELETED: u8 = 0;
@@ -207,22 +207,9 @@ impl Order<'_, '_> {
                 field,
                 own: write.unit().field.is_some(),
                 effect: write.effect,
-                epoch: write.cell.epoch(),
                 motion: self.room.motion(header.author, header.turn, op),
                 value: self.room.value(header.author, header.turn, op).cloned(),
             });
-        }
-        let arrived: BTreeSet<(String, String)> = named
-            .iter()
-            .filter(|name| matches!(name.motion, Motion::Arrive(_)))
-            .map(|name| (name.table.clone(), name.row.clone()))
-            .collect();
-        if !arrived.is_empty() {
-            for name in &mut named {
-                if arrived.contains(&(name.table.clone(), name.row.clone())) {
-                    name.epoch = None;
-                }
-            }
         }
         named
     }
@@ -300,7 +287,7 @@ impl Order<'_, '_> {
                 match writes {
                     Some(writes) => {
                         let values = writes.iter().map(|write| write.value.clone()).collect();
-                        let Some((writes, motions)) = self.facts.keyed(&header, &writes) else {
+                        let Some((writes, motions)) = self.facts.keyed(&writes) else {
                             return Ok((proofs, verdicts));
                         };
                         self.room.take(
@@ -340,24 +327,14 @@ impl Order<'_, '_> {
     /// docs/spec/sync/peers.yaml, Superseded
     pub fn claiming(&mut self, named: &[Named], push: &str) -> Vec<super::Claimed> {
         let mut claimed: BTreeMap<(Author, u32), Vec<(CellKey, &Named)>> = BTreeMap::new();
-        let arrived: BTreeSet<(&str, &str)> = named
-            .iter()
-            .filter(|write| matches!(write.motion, Motion::Arrive(_)))
-            .map(|write| (write.table.as_str(), write.row.as_str()))
-            .collect();
         for write in named {
-            if write.own
-                || write.field.is_empty()
-                || arrived.contains(&(write.table.as_str(), write.row.as_str()))
-            {
+            if write.own || write.field.is_empty() {
                 continue;
             }
-            let Some(cell) = self.facts.cell(
-                (&write.table, &write.row, &write.field),
-                false,
-                write.epoch,
-                false,
-            ) else {
+            let Some(cell) =
+                self.facts
+                    .cell((&write.table, &write.row, &write.field), false, false)
+            else {
                 continue;
             };
             for (author, turn) in self.room.claims().open(&cell) {
@@ -406,17 +383,11 @@ impl Order<'_, '_> {
         };
         let named: Vec<CellKey> = cells
             .iter()
-            .filter_map(|(table, row, field)| {
-                self.facts.cell((table, row, field), false, None, false)
-            })
+            .filter_map(|(table, row, field)| self.facts.cell((table, row, field), false, false))
             .collect();
         let claimed = writes
             .iter()
-            .filter(|write| {
-                named
-                    .iter()
-                    .any(|cell| write.cell.unit == cell.unit && write.cell.field == cell.field)
-            })
+            .filter(|write| named.contains(&write.cell))
             .map(|write| (author, turn, write.cell.clone()))
             .collect();
         self.room.claims_mut().claim(push, claimed);

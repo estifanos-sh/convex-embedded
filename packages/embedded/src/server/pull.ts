@@ -34,8 +34,8 @@ import {
   renewedFollowValidator,
   startedValidator,
   unstartedValidator,
-  rowValidator,
 } from "./batch";
+import { rowValidator } from "../schema/embedded";
 import { entryOf, valueOf } from "./settles";
 import { HeldKind } from "./held";
 import { Roots } from "./roots";

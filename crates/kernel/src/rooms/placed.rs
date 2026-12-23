@@ -166,13 +166,6 @@ impl Rooms {
                     header: header.finish(),
                     signature: frame.signature,
                     claims,
-                    arrivals: named
-                        .iter()
-                        .filter(|write| {
-                            matches!(write.motion, remote::link::room::Motion::Arrive(_))
-                        })
-                        .map(|write| (write.table.clone(), write.row.clone()))
-                        .collect(),
                 });
                 Some(frame.header.digest)
             },

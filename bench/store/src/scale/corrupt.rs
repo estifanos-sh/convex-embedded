@@ -475,7 +475,6 @@ fn peered() -> bool {
         field: "body".to_owned(),
         own: true,
         effect: storage::room::Effect::Reset,
-        epoch: None,
         motion: storage::room::Motion::Stay,
         value: Some(storage::Value::Bytes(row)),
     };
@@ -512,7 +511,6 @@ fn recorded() -> bool {
         field: "body".to_owned(),
         own: true,
         effect: storage::room::Effect::Reset,
-        epoch: None,
         motion: storage::room::Motion::Stay,
         value: Some(value),
     };

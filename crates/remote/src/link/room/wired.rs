@@ -2,7 +2,7 @@
 
 use super::types::{Deletion, Message, Named};
 use super::{
-    Author, Digest, Domain, Epoch, Hasher, Head, Header, Marks, Proof, Reader, Reference, Refusal,
+    Author, Digest, Domain, Hasher, Head, Header, Marks, Proof, Reader, Reference, Refusal,
     StorageError, Tip, Writer, wire,
 };
 use storage::room::UnitLanded;
@@ -331,15 +331,7 @@ pub fn units<'a>(
                         Ok((name, references.get(at).copied()))
                     })
                     .collect::<Result<Vec<_>, Refusal>>()?;
-                let epoch = input.option(&mut |input| {
-                    let arrival = Reference::read(input)?;
-                    Ok(Epoch {
-                        author: arrival.author,
-                        turn: arrival.turn,
-                        digest: arrival.digest,
-                    })
-                })?;
-                units.push((unit, marks, cells, epoch));
+                units.push((unit, marks, cells));
             }
             input.finish()?;
             Ok((table.to_owned(), row.to_owned(), units))
@@ -355,14 +347,9 @@ pub fn landed<'a>(
     Ok(units(rows)?
         .into_iter()
         .map(|(table, row, units)| {
-            let plain = units
-                .iter()
-                .find(|(unit, ..)| unit.is_empty())
-                .and_then(|(.., epoch)| *epoch);
             let units = units
                 .into_iter()
-                .map(|(unit, marks, cells, epoch)| {
-                    let epoch = plain.or(epoch);
+                .map(|(unit, marks, cells)| {
                     let cells = cells
                         .into_iter()
                         .map(|(name, source)| (name, source.map(|reference| (reference, 0))))
@@ -372,7 +359,6 @@ pub fn landed<'a>(
                         marks,
                         cells,
                         minted: Vec::new(),
-                        epoch,
                     };
                     (unit, landing)
                 })

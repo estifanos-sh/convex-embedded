@@ -1,11 +1,8 @@
 //! docs/spec/sync/peers.yaml, Projected
 
-use std::collections::BTreeSet;
-
-use sequence::room::Header;
 use value::{Reader, Refusal, Value, Writer};
 
-use crate::room::{Effect, Epoch, Facts, Motion, Write};
+use crate::room::{Effect, Facts, Motion, Write};
 
 /// docs/spec/sync/peers.yaml, Departed
 pub type Keyed = (Vec<Write>, Vec<(u32, Motion)>);
@@ -18,7 +15,6 @@ pub struct Named {
     pub field: String,
     pub own: bool,
     pub effect: Effect,
-    pub epoch: Option<Epoch>,
     pub motion: Motion,
     pub value: Option<Value>,
 }
@@ -36,19 +32,10 @@ impl Named {
                 out.i64(amount);
             }
         }
-        out.option(self.epoch.as_ref(), &mut |out, epoch| epoch.encode(out));
-        match self.motion {
-            Motion::Stay => out.byte(0),
-            Motion::Depart => out.byte(1),
-            Motion::Arrive(departure) => {
-                out.byte(2);
-                out.raw(&departure);
-            }
-            Motion::Withdraw(arrival) => {
-                out.byte(3);
-                out.raw(&arrival);
-            }
-        }
+        out.byte(match self.motion {
+            Motion::Stay => 0,
+            Motion::Depart => 1,
+        });
         out.option(self.value.as_ref(), &mut |out, value| {
             out.bytes(&value.encode());
         });
@@ -61,12 +48,9 @@ impl Named {
             1 => Effect::Sum(input.i64()?),
             _ => return Err(input.refusal_at(input.at(), "a room write's effect")),
         };
-        let epoch = input.option(&mut Epoch::read)?;
         let motion = match input.byte()? {
             0 => Motion::Stay,
             1 => Motion::Depart,
-            2 => Motion::Arrive(input.array()?),
-            3 => Motion::Withdraw(input.array()?),
             _ => return Err(input.refusal_at(input.at(), "a room write's motion")),
         };
         let at = input.at();
@@ -81,7 +65,6 @@ impl Named {
             field,
             own,
             effect,
-            epoch,
             motion,
             value,
         })
@@ -104,29 +87,13 @@ impl Named {
 impl Facts<'_, '_> {
     /// docs/spec/sync/peers.yaml, Departed
     #[must_use]
-    pub fn keyed(&self, header: &Header, named: &[Named]) -> Option<Keyed> {
-        let opened = Epoch {
-            author: header.author,
-            turn: header.turn,
-            digest: header.digest,
-        };
-        let arrived: BTreeSet<(&str, &str)> = named
-            .iter()
-            .filter(|write| matches!(write.motion, Motion::Arrive(_)))
-            .map(|write| (write.table.as_str(), write.row.as_str()))
-            .collect();
+    pub fn keyed(&self, named: &[Named]) -> Option<Keyed> {
         named
             .iter()
             .map(|write| {
-                let epoch = if arrived.contains(&(write.table.as_str(), write.row.as_str())) {
-                    Some(opened)
-                } else {
-                    write.epoch
-                };
                 self.write(
                     (&write.table, &write.row, &write.field),
                     write.own,
-                    epoch,
                     write.effect,
                 )
             })

@@ -25,14 +25,15 @@ import {
   EMBEDDED,
   Embedded,
   heldFields,
+  rowValidator,
   type Placement,
   type Unit,
   type Written,
 } from "../schema/embedded";
+import { cellValidator as readCellValidator } from "../server/watched";
 import { DocumentSize } from "../lib/size";
 import type { Ranged } from "../../../../docs/spec/runtime/limits/transactions.yaml";
 import type {
-  Departed,
   Moved,
   Ranked,
   Room as RoomLaw,
@@ -40,18 +41,16 @@ import type {
 } from "../../../../docs/spec/sync/peers.yaml";
 import type { Audience } from "../../../../docs/spec/fields/sealed.yaml";
 
-/** {@link Ranked}, {@link Departed} */
+/** {@link Ranked} */
 export const roomFrameValidator = () =>
   v.object({
     room: v.string(),
     header: v.bytes(),
     signature: v.bytes(),
-    arrivals: v.optional(v.array(v.object({ table: v.string(), rowId: v.string() }))),
   });
 export type RoomFrame = Infer<ReturnType<typeof roomFrameValidator>>;
 
-export const cellValidator = () =>
-  v.object({ table: v.string(), rowId: v.string(), cell: v.string() });
+export const cellValidator = () => v.object({ ...rowValidator().fields, cell: v.string() });
 export type Cell = Infer<ReturnType<typeof cellValidator>>;
 
 /** {@link SupersededLaw} */
@@ -67,8 +66,7 @@ export type RoomClaim = Infer<ReturnType<typeof roomClaimValidator>>;
 /** {@link Ranked} */
 export const roomUnitValidator = () =>
   v.object({
-    table: v.string(),
-    rowId: v.string(),
+    ...rowValidator().fields,
     unit: v.string(),
     room: v.optional(v.string()),
     cells: v.array(v.string()),
@@ -89,7 +87,7 @@ export const roomPushValidator = () =>
     units: v.optional(v.array(roomUnitValidator())),
     sealed: v.optional(v.array(sealedHandleValidator())),
     /** {@link SupersededLaw} */
-    read: v.optional(v.array(v.object({ table: v.string(), id: v.string(), cell: v.string() }))),
+    read: v.optional(v.array(readCellValidator())),
     /** {@link SupersededLaw} */
     plain: v.optional(v.literal(true)),
   });
@@ -118,11 +116,10 @@ export interface Rendered {
   readonly frame?: RenderedFrame;
 }
 
-/** {@link Ranked}; {@link Departed} */
+/** {@link Ranked} */
 export interface RenderedFrame {
   readonly scope: Scope;
   readonly reference: Reference;
-  readonly arrives: boolean;
 }
 
 const SIGNATURE = 64;
@@ -425,7 +422,7 @@ export class Room {
       out.push({
         writer,
         counter,
-        ...(reference === undefined ? {} : { frame: { scope, reference, arrives: false } }),
+        ...(reference === undefined ? {} : { frame: { scope, reference } }),
       });
     }
     return out;
@@ -450,7 +447,7 @@ export class Room {
       await this.render({ table, rowId, unit: name }, await this.references(taken, room), [name]);
   }
 
-  /** {@link Ranked}, {@link Departed} */
+  /** {@link Ranked} */
   async render(
     { table, rowId, unit, room }: Pick<RoomUnit, "table" | "rowId" | "unit" | "room">,
     records: readonly Rendered[],
@@ -477,12 +474,12 @@ export class Room {
     }).slice().buffer;
   }
 
-  static frame(this: void, bytes: ArrayBuffer, arrives: boolean): RenderedFrame {
+  static frame(this: void, bytes: ArrayBuffer): RenderedFrame {
     const input = new Reader(new Uint8Array(bytes));
     const scope = decodeScope(input);
     const reference = Reference.decode(input);
     input.finish();
-    return { scope, reference, arrives };
+    return { scope, reference };
   }
 
   /** {@link RoomLaw} */

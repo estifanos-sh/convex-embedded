@@ -47,7 +47,6 @@ convictions are keyed `(scope, author)` (`Frame.who`), and a rank leads with its
   `grounded_reorders`).
 * **Whole records** (`record_whole`, `record_floor`).
 * **No wait** (`arrival_places`, `placed_stays`).
-* **Moves** (`epoch_agree`, `departed_unrendered`, `moved_own_wins`).
 * **The probes** of the core-verdict and review 3 probe files, re-run; those of
   reviews 4 to 6 are restated in the rooms 7 probe, and review 4's P2 and P4 are here
   (`p2_unconvicted`, `p4_history_free`, `p4_per_cell`).
@@ -1613,63 +1612,6 @@ theorem placed_stays (k k' : Known V) (S extra : List (Frame V)) (f : Frame V) (
     (hf : f ∈ placed k S c) (hd : k'.decides c' f = false)
     (hc : cut (S ++ extra) f.who f.turn = false) : f ∈ placed k' (S ++ extra) c' :=
   List.mem_filter.2 ⟨List.mem_append_left _ (placed_ok hf).1, by simp [hd, hc]⟩
-
-/-! ## Moves: departure, arrival, epoch -/
-
-/-- A cell of a row with an undecided move is spelled with its epoch, `(cell, epoch)`: the
-arrival's frame opens epoch `e`, and ends render `(c, e)` alone. -/
-def cellIn (c e : Nat) : Nat := (c + e) * (c + e + 1) / 2 + e
-
-/-- **Departed unrendered.** Writes of a departed epoch, relayed and pushed, never move the
-current epoch's render: a cell's view reads that cell's writes alone. -/
-theorem departed_unrendered (k : Known V) (S : List (Frame V)) (c : Nat)
-    (gone : List (Frame V)) (hg : ∀ f ∈ gone, f.at c = [])
-    (hc : ∀ a t, cut (S ++ gone) a t = cut S a t) :
-    view k (S ++ gone) c = view k S c := by
-  have hgr : ground k (S ++ gone) c = ground k S c := by
-    unfold ground placed
-    rw [List.filter_append, List.any_append]
-    have : (List.filter (fun f => !k.decides c f && !cut (S ++ gone) f.who f.turn) gone).any
-        (fun f => f.whole && (f.at c).any W.isReset) = false := by
-      rw [List.any_eq_false]
-      intro f hf
-      simp [hg f (List.mem_filter.1 hf).1]
-    rw [this, Bool.or_false]
-    simp only [hc]
-  unfold view
-  rw [hgr]
-  unfold writesAt placed
-  rw [List.filter_append, List.flatMap_append]
-  have : (List.filter (fun f => !k.decides c f && !cut (S ++ gone) f.who f.turn)
-      gone).flatMap (Frame.live k c) = [] := by
-    rw [List.flatMap_eq_nil_iff]
-    intro f hf
-    exact live_nil (hg f (List.mem_filter.1 hf).1)
-  rw [this, List.append_nil]
-  simp only [hc]
-
-/-- **Epoch agree.** Ends holding one arrival base and one set of the epoch's writes render one
-value, in any arrival order: an epoch is one room's rank space, so `agree` holds in it. -/
-theorem epoch_agree (k : Known V) (A C : List (Frame V)) (h : ∀ f, f ∈ A ↔ f ∈ C) (c e : Nat) :
-    view k (hold A) (cellIn c e) = view k (hold C) (cellIn c e) :=
-  agree_hold k A C h _
-
-/-- **Moved own wins.** The mover's later edit names its arrival frame, so, unabsorbed, it stands
-above the arrival's reset of the cell at every end: its earlier edits are inside the arrival's
-whole state, and its later ones rank above it (review 2, F4). -/
-theorem moved_own_wins (k : Known V) (S : List (Frame V)) (arr ed : Frame V) (r : Ref)
-    (hr : r ∈ ed.refs) (ht : r.true arr) (hs : arr.scope = ed.scope) (hw : ed.malformed = false) (ce : Nat)
-    (hed : ed ∈ placed k S ce) (hea : k.absorbed ed = false) (hre : Resets ce ed) (i : Nat) :
-    (view k S ce).floor ≠ some (arr.key i) := by
-  intro hv
-  obtain ⟨w, hwm, v, ha⟩ := hre
-  obtain ⟨fl, hfl, hn⟩ := fold_above _ (ground k S ce) w v (mem_fold hed hea hwm) ha
-  unfold view at hv
-  rw [hv] at hfl
-  cases hfl
-  obtain ⟨j, hj, -⟩ := mem_at hwm
-  rw [hj] at hn
-  exact hn (named_above ed arr r hr ht hs hw i j)
 
 /-! ## The probes, re-run
 

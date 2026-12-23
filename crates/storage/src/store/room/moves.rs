@@ -6,6 +6,4 @@ pub enum Motion {
     #[default]
     Stay,
     Depart,
-    Arrive([u8; 32]),
-    Withdraw([u8; 32]),
 }

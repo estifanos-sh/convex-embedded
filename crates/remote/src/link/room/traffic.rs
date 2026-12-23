@@ -6,8 +6,8 @@ use super::reading::{Delta, Draft, Effect as Change};
 use super::types::{Message, Motion, Named, Principal};
 use super::wired::{body, digest, header_bytes};
 use super::{
-    BTreeMap, BTreeSet, Digest, Effect, Frame, Greeted, Head, Header, Image, Moved, Out, Presence,
-    Push, Sign, Stream, Taken, Value, Write,
+    BTreeMap, BTreeSet, Digest, Effect, Frame, Greeted, Head, Header, Image, Moved, Out, Push,
+    Sign, Stream, Taken, Value, Write,
 };
 
 /// docs/spec/sync/peers.yaml, Projected
@@ -46,8 +46,7 @@ pub fn frames(
             let home = |table: &str, row: &str| {
                 Ok(match homes.get(&(table, row)) {
                     Some(Home::Copy(copy)) => {
-                        matches!(order.stands(table, row).0, Presence::Here(_))
-                            && ours(table, row, Some(copy))?
+                        !order.departed(table, row) && ours(table, row, Some(copy))?
                     }
                     Some(Home::Insert) => order.inserts(table, row),
                     None => true,
@@ -215,9 +214,8 @@ impl Stream {
                 }
                 let deletes: Vec<[u8; 32]> =
                     order.room.deletes().map(|(digest, ..)| *digest).collect();
-                let mut writes = Some(writes);
                 let frame = order.room.compose(
-                    &mut |_| (writes.take().unwrap_or_default(), Vec::new(), Vec::new()),
+                    (writes, Vec::new(), Vec::new()),
                     body,
                     (principal.writer, principal.commit, principal.counter),
                     deletes,
@@ -451,16 +449,12 @@ impl Stream {
 
 impl Draft<'_> {
     fn departing(order: &Order<'_, '_>, table: &str, row: &str) -> Option<Named> {
-        let Presence::Here(epoch) = order.stands(table, row).0 else {
-            return None;
-        };
-        Some(Named {
+        (!order.departed(table, row)).then(|| Named {
             table: table.to_owned(),
             row: row.to_owned(),
             field: String::new(),
             own: false,
             effect: Effect::Reset,
-            epoch,
             motion: Motion::Depart,
             value: None,
         })
@@ -496,28 +490,11 @@ impl Draft<'_> {
 impl Draft<'_> {
     /// docs/spec/sync/peers.yaml, Projected; docs/spec/storage/ids.md, First
     pub(super) fn stated(order: &Order<'_, '_>, named: &[Named]) -> Vec<Named> {
-        let filed: Vec<Named> = named
+        named
             .iter()
             .map(|write| Named {
                 row: order.facts.filed(&write.table, &write.row).into_owned(),
                 ..write.clone()
-            })
-            .collect();
-        let arrived: BTreeSet<(&str, &str)> = filed
-            .iter()
-            .filter(|write| matches!(write.motion, Motion::Arrive(_)))
-            .map(|write| (write.table.as_str(), write.row.as_str()))
-            .collect();
-        filed
-            .iter()
-            .map(|write| {
-                let mut stated = write.clone();
-                if write.motion == Motion::Stay
-                    && !arrived.contains(&(write.table.as_str(), write.row.as_str()))
-                {
-                    stated.epoch = order.stands(&write.table, &write.row).1;
-                }
-                stated
             })
             .collect()
     }
@@ -567,7 +544,6 @@ impl Stream {
                         order.facts.write(
                             (&write.table, &write.row, &write.field),
                             write.own,
-                            write.epoch,
                             write.effect,
                         )
                     })
@@ -630,15 +606,10 @@ impl Draft<'_> {
         let deletes: Vec<[u8; 32]> = order.room.deletes().map(|(digest, ..)| *digest).collect();
         let name = &self.name;
         let facts = &order.facts;
-        let mut admitted = true;
+        let (writes, motions) = facts.keyed(&named)?;
+        let values = named.iter().map(|write| write.value.clone()).collect();
         let frame = order.room.compose(
-            &mut |header| {
-                let values = named.iter().map(|write| write.value.clone()).collect();
-                let keyed = facts.keyed(header, &named);
-                admitted &= keyed.is_some();
-                let (writes, motions) = keyed.unwrap_or_default();
-                (writes, motions, values)
-            },
+            (writes, motions, values),
             (body, whole),
             (principal.writer, principal.commit, principal.counter),
             deletes,
@@ -650,9 +621,6 @@ impl Draft<'_> {
                 &mut &*facts,
             ),
         );
-        if !admitted {
-            return None;
-        }
         for ((op, write), named) in frame.writes.iter().enumerate().zip(&named) {
             if !named.own
                 && !named.field.is_empty()

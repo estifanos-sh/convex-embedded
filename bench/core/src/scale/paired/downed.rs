@@ -515,7 +515,6 @@ fn withdrawn(dir: &Path, moves: u64) -> Result<u64, String> {
         marks: sequence::room::Marks::default(),
         cells: vec![("icon".to_owned(), None)],
         minted: Vec::new(),
-        epoch: None,
     }
     .encode();
     let me = sequence::room::Author {
@@ -764,7 +763,6 @@ fn rehomed(dir: &Path, rooms: u64) -> Result<(u64, u64), String> {
         marks: sequence::room::Marks::default(),
         cells: vec![("icon".to_owned(), None)],
         minted: Vec::new(),
-        epoch: None,
     }
     .encode();
     let me = sequence::room::Author {

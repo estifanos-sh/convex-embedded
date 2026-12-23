@@ -175,15 +175,12 @@ impl super::Rooms {
             .values()
             .filter_map(|held| {
                 let carried = held.stream.carried(principal).transpose()?;
-                Some(
-                    carried.map(|(header, signature, arrivals)| storage::room::Pushed {
-                        room: held.stream.name().to_owned(),
-                        header,
-                        signature,
-                        claims: Vec::new(),
-                        arrivals,
-                    }),
-                )
+                Some(carried.map(|(header, signature)| storage::room::Pushed {
+                    room: held.stream.name().to_owned(),
+                    header,
+                    signature,
+                    claims: Vec::new(),
+                }))
             })
             .collect()
     }

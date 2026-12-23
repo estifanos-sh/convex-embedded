@@ -112,7 +112,6 @@ impl Named {
                     field: field.clone(),
                     own: true,
                     effect: sum.map_or(Effect::Reset, Effect::Sum),
-                    epoch: None,
                     motion: Motion::Stay,
                     value,
                 });
@@ -184,7 +183,6 @@ impl Named {
             field: field.to_owned(),
             own,
             effect: Effect::Reset,
-            epoch: None,
             motion: Motion::Stay,
             value: None,
         }
@@ -198,7 +196,6 @@ pub struct Pushed {
     pub header: Vec<u8>,
     pub signature: [u8; 64],
     pub claims: Vec<Claimed>,
-    pub arrivals: Vec<(String, String)>,
 }
 
 /// docs/spec/sync/peers.yaml, Superseded
