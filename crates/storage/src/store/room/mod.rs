@@ -27,7 +27,7 @@ pub use self::own::{Claimed, Pushed};
 pub use self::own::{Ours, Record};
 pub use self::presence::Presence;
 #[cfg(feature = "counters")]
-pub use self::presence::{JUDGED, STOOD};
+pub use self::presence::STOOD;
 pub use self::records::{
     DELETED, Fact, Keep, Kept, PROVED, Place, Restored, Stored, Unswitched, Verdict, digest,
 };
@@ -37,4 +37,4 @@ pub use self::render::{
     Change, Covers, Framed, Placed, Render, Rendered, RowState, Shown, Switched, Tables, Whose,
     projected,
 };
-pub use crate::store::order::{Event, Facts, Order, Rowed};
+pub use crate::store::order::{Copied, Event, Facts, Order, Rowed};

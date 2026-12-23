@@ -42,7 +42,7 @@ pub use self::types::{
 pub use self::wired::{FRAME, KEYS, Told, Unit, body, digest, landed, units};
 pub use storage::room::Record;
 #[cfg(feature = "counters")]
-pub use storage::room::{JUDGED, STOOD};
+pub use storage::room::STOOD;
 
 pub use storage::room::{Tables, projected};
 

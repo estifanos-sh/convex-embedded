@@ -302,6 +302,8 @@ impl Txn<'_> {
                 Some(at),
             ) = (image, committed_at)
             {
+                let inserts = born.contains(&(table, row_id));
+                let mut accepted = None;
                 let advance = match (&wrote, value) {
                     (Some(wrote), _) => {
                         let (set, unset) = wrote
@@ -314,7 +316,7 @@ impl Txn<'_> {
                     (None, _) => None,
                 };
                 if let Some(advance) = advance {
-                    if born.contains(&(table, row_id)) {
+                    if inserts {
                         self.remote_settle_headed(
                             table,
                             row_id,
@@ -322,15 +324,30 @@ impl Txn<'_> {
                             (at, settlement.now_ms),
                         )?;
                     }
-                    self.origin_base_advance(table, row_id, advance, *creation_time)?;
+                    accepted = self.origin_base_advance(
+                        table,
+                        row_id,
+                        advance,
+                        (*creation_time, inserts),
+                    )?;
                 }
                 if self.remote_settle_unanswered(
                     table,
                     row_id,
                     settlement.expected_commit_seq,
                     (at, settlement.now_ms),
-                    born.contains(&(table, row_id)),
+                    inserts,
                 )? {
+                    // docs/spec/sync/pages.yaml, Rejected
+                    if accepted.is_some() {
+                        committed.extend(self.adopt_accepted_row(
+                            table,
+                            row_id,
+                            accepted,
+                            settlement.now_ms,
+                            false,
+                        )?);
+                    }
                     continue;
                 }
             }

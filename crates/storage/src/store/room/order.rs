@@ -647,10 +647,6 @@ pub struct Room {
     pub(super) unsettled: BTreeSet<(Author, u32)>,
     pub(super) fenced: u32,
     pub(super) moved: BTreeSet<CellKey>,
-    /// docs/spec/sync/peers.yaml, Departed
-    pub(super) departed: BTreeSet<CellKey>,
-    /// docs/spec/sync/peers.yaml, Departed
-    pub(super) arrivals: BTreeSet<([u8; 32], u32, u32)>,
     /// docs/spec/sync/peers.yaml, Observed
     pub(super) unheld: BTreeSet<(u64, [u8; 32], Author, Author, u32)>,
     pub(super) changes: BTreeMap<CellKey, BTreeMap<(Author, u32, u32), Change>>,
@@ -687,8 +683,6 @@ impl Room {
             unsettled: BTreeSet::new(),
             fenced: 0,
             moved: BTreeSet::new(),
-            departed: BTreeSet::new(),
-            arrivals: BTreeSet::new(),
             unheld: BTreeSet::new(),
             changes: BTreeMap::new(),
             unoffered: BTreeSet::new(),
@@ -874,7 +868,6 @@ impl Room {
             .frames
             .get(&record)
             .is_some_and(|frame| frame.header.whole);
-        let motion = self.motion(rank.author, rank.turn, rank.op);
         if !self.cells.contains_key(&write.cell) {
             self.open(&write.cell, landings);
         }
@@ -894,15 +887,6 @@ impl Room {
         }
         if rank.author.account != self.me.account {
             self.claims.placed(&write.cell, rank.author, rank.turn);
-        }
-        match motion {
-            Motion::Depart => {
-                self.departed.insert(write.cell.clone());
-            }
-            Motion::Arrive(departure) if rank.author == self.me => {
-                self.arrivals.insert((departure, rank.turn, rank.op));
-            }
-            Motion::Arrive(_) | Motion::Stay | Motion::Withdraw(_) => {}
         }
         if write.effect == Effect::Reset {
             if !absorbed {
@@ -996,11 +980,6 @@ impl Room {
             self.claims.left(cell, key.0, key.1);
         }
         self.index.remove(&(cell.unit.clone(), key.0, key.1, key.2));
-        if let Motion::Arrive(departure) = self.motion(key.0, key.1, key.2)
-            && key.0 == self.me
-        {
-            self.arrivals.remove(&(departure, key.1, key.2));
-        }
         note(&mut self.changes, cell, key, Change::Left { live, value });
         self.unsettled.insert((key.0, key.1));
         if let Some(frame) = self.frames.get_mut(&(key.0, key.1)) {
@@ -1244,12 +1223,6 @@ impl Room {
         matches!(self.scope, Scope::Account { .. }) || author.account == self.me.account
     }
 
-    /// docs/spec/sync/peers.yaml, Departed
-    #[must_use]
-    pub fn departing(&self) -> bool {
-        !self.departed.is_empty()
-    }
-
     /// docs/spec/sync/peers.yaml, Room
     pub fn answer(&mut self, read: bool) {
         self.log.answer(read);
@@ -1407,23 +1380,6 @@ impl Room {
                 let motion = self.motion(me, *turn, *op);
                 let write = held.writes.get(usize::try_from(*op).ok()?)?;
                 (motion != Motion::Stay).then(|| (*turn, *op, motion, write.cell.epoch()))
-            })
-    }
-
-    /// docs/spec/sync/peers.yaml, Departed
-    #[must_use]
-    pub fn arrived(&self, departure: &[u8; 32]) -> Option<(UnitKey, Epoch)> {
-        self.arrivals
-            .range((*departure, 0, 0)..=(*departure, u32::MAX, u32::MAX))
-            .find_map(|&(_, turn, op)| {
-                let held = self.frames.get(&(self.me, turn))?;
-                let write = held.writes.get(usize::try_from(op).ok()?)?;
-                Some((write.unit().clone(), write.cell.epoch()?))
-            })
-            .filter(|(unit, epoch)| {
-                !self
-                    .motions(unit)
-                    .any(|(.., motion, _)| motion == Motion::Withdraw(epoch.digest))
             })
     }
 
@@ -1789,11 +1745,6 @@ impl Room {
             ("tops", tree::<Era, Tops>(self.tops.len())),
             ("sources", tree::<[u8; 32], u32>(self.sources.len())),
             ("moved", tree::<CellKey, ()>(self.moved.len())),
-            ("departed", tree::<CellKey, ()>(self.departed.len())),
-            (
-                "arrivals",
-                tree::<([u8; 32], u32, u32), ()>(self.arrivals.len()),
-            ),
             (
                 "changes",
                 tree::<CellKey, BTreeMap<(Author, u32, u32), Change>>(self.changes.len()) + changes,

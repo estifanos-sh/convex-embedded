@@ -610,10 +610,10 @@ Rejected:
     files it under (storage/ids.md, First), so a row an earlier record of the same push
     inserted, still filed under its minted id once that record settled, goes back to the
     deployment's answer too. Of a row an applied record wrote that its answer did not carry
-    (mutations/settlement.yaml, Written), the deployment's last answer is that answer advanced by
-    the plain fields the record's run wrote (sync/peers.yaml, Effects), the fields it set taking
-    their values and those it unset leaving, every other field as last answered, until a page
-    answers the row: a refusal never shows the row as it stood before that record, nor a value
+    (mutations/settlement.yaml, Written), where that answer held the row or the record inserted it,
+    the deployment's last answer is that answer advanced by the plain fields the record's run wrote
+    (sync/peers.yaml, Effects), the fields it set taking their values and those it unset leaving,
+    every other field as last answered, until a page answers the row: a refusal never shows the row as it stood before that record, nor a value
     another writer's write rendered into the row as the deployment's. A row an applied record
     inserted that its answer did not carry, settling behind a later pending write, takes that
     answer at the insert's settlement, under the hosted id the answer gave it, so a refusal of

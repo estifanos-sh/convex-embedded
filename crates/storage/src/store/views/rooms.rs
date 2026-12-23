@@ -32,12 +32,6 @@ impl Rooms<'_> {
         self.store.rooms.lock().len()
     }
 
-    /// docs/spec/sync/peers.yaml, Departed
-    #[must_use]
-    pub fn departing(&self) -> Vec<String> {
-        self.store.rooms.lock().departing()
-    }
-
     /// docs/spec/storage/durability.md, Savepoint
     pub fn event<T>(
         &self,

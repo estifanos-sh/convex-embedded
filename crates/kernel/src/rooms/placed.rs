@@ -423,8 +423,6 @@ impl Rooms {
                 room.stream.dial();
             }
         }
-        let withdrawn = self.withdraw(store)?;
-        self.unshown.join(withdrawn);
         for scope in self.held.due() {
             let Some(room) = self.held.visit(&scope) else {
                 continue;
@@ -539,39 +537,6 @@ impl Rooms {
             self.unanswered.ranges.pop_front();
         }
         Ok((keyed, std::mem::take(&mut self.unshown)))
-    }
-
-    /// docs/spec/sync/peers.yaml, Departed; docs/spec/storage/durability.md, Savepoint
-    pub(super) fn withdraw(&mut self, store: &storage::Step<'_>) -> Result<Moved, StorageError> {
-        if self.held.is_empty() || store.rooms().departing().is_empty() {
-            return Ok(Moved::default());
-        }
-        self.event(store, None, |event, streams, seed| {
-            let Some(seed) = seed else {
-                return Ok(Moved::default());
-            };
-            let mut lost: Vec<[u8; 32]> = Vec::new();
-            let mut moved = Moved::default();
-            for (_, stream) in streams.iter_mut() {
-                #[cfg(feature = "counters")]
-                VISITED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                let (found, shown) = stream.lost_in(event)?;
-                lost.extend(found);
-                moved.join(shown);
-            }
-            for departure in lost {
-                for (_, stream) in streams.iter_mut() {
-                    #[cfg(feature = "counters")]
-                    VISITED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                    moved.join(
-                        stream
-                            .withdraw_in(event, &departure, &mut |digest| seed.roomed(digest))?
-                            .1,
-                    );
-                }
-            }
-            Ok(moved)
-        })
     }
 }
 

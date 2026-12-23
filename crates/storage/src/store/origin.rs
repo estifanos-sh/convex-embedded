@@ -607,8 +607,8 @@ impl Txn<'_> {
         table: &str,
         local_id: &str,
         (set, unset): (&Object, Option<&[String]>),
-        creation_time: f64,
-    ) -> Result<(), StorageError> {
+        (creation_time, inserts): (f64, bool),
+    ) -> Result<Option<Value>, StorageError> {
         let key = origin_key(&[table.as_bytes(), local_id.as_bytes()]);
         let identity = self.identity_key.read();
         let record = self.driver.keys(&mut |keys| {
@@ -621,7 +621,7 @@ impl Txn<'_> {
         })?;
         drop(identity);
         let Some(record) = record else {
-            return Ok(());
+            return Ok(None);
         };
         let Origin::RemoteProjection {
             head: Some(head),
@@ -631,7 +631,7 @@ impl Txn<'_> {
             units,
         } = Origin::decode(record.kind, &record.payload)?
         else {
-            return Ok(());
+            return Ok(None);
         };
         let runtime = self.store().runtime(table)?;
         // docs/spec/fields/sealed.yaml, Unindexed
@@ -647,7 +647,9 @@ impl Txn<'_> {
         };
         let mut accepted = match applied.or_else(|| row.clone()) {
             Some(Value::Object(kept)) => kept,
-            _ => Object::new(),
+            _ if inserts => Object::new(),
+            // docs/spec/sync/pages.yaml, Dropped
+            _ => return Ok(None),
         };
         match unset {
             Some(unset) => {
@@ -676,17 +678,16 @@ impl Txn<'_> {
         if !accepted.contains_key("_creationTime") {
             accepted.insert("_creationTime", Value::Float64(creation_time));
         }
+        let mut accepted = Value::Object(accepted);
         self.origin_write(
             OriginKind::RemoteProjection,
             &key,
-            &Origin::projection_payload(
-                &head,
-                row.as_ref(),
-                Some(&Value::Object(accepted)),
-                standing,
-                &units,
-            ),
-        )
+            &Origin::projection_payload(&head, row.as_ref(), Some(&accepted), standing, &units),
+        )?;
+        if let Value::Object(accepted) = &mut accepted {
+            accepted.insert("_id", Value::String(local_id.to_owned()));
+        }
+        Ok(Some(accepted))
     }
 
     /// docs/spec/sync/peers.yaml, Released

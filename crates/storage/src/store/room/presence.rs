@@ -20,21 +20,6 @@ pub enum Presence {
 #[cfg(feature = "counters")]
 pub static STOOD: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
-/// docs/spec/sync/peers.yaml, Departed
-#[cfg(feature = "counters")]
-pub static JUDGED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-
-#[cfg(feature = "counters")]
-fn judged(by: usize) {
-    JUDGED.fetch_add(
-        u64::try_from(by).unwrap_or(u64::MAX),
-        std::sync::atomic::Ordering::Relaxed,
-    );
-}
-
-#[cfg(not(feature = "counters"))]
-const fn judged(_: usize) {}
-
 pub(super) fn ranked(room: &Room, author: Author, turn: u32, op: u32) -> Option<Rank> {
     room.header(author, turn).map(|(header, _)| header.rank(op))
 }
@@ -156,33 +141,11 @@ impl Order<'_, '_> {
         }
     }
 
-    /// docs/spec/sync/peers.yaml, Departed
-    pub fn lost(&mut self) -> Vec<[u8; 32]> {
-        let room = &mut *self.room;
-        let me = room.me();
-        let mut found = BTreeSet::new();
-        for cell in std::mem::take(&mut room.departed) {
-            let departures: Vec<(Author, u32, Rank)> = room
-                .writes(&cell)
-                .filter(|&(author, turn, op)| room.motion(author, turn, op) == Motion::Depart)
-                .filter_map(|(author, turn, op)| {
-                    Some((author, turn, ranked(room, author, turn, op)?))
-                })
-                .collect();
-            judged(1 + departures.len());
-            let Some(top) = departures.iter().map(|(.., rank)| *rank).max() else {
-                continue;
-            };
-            found.extend(
-                departures
-                    .into_iter()
-                    .filter(|&(author, _, rank)| author == me && rank < top)
-                    .map(|(author, turn, _)| (author, turn)),
-            );
-        }
-        found
-            .into_iter()
-            .filter_map(|key| room.frames.get(&key).map(|held| held.header.digest))
-            .collect()
+    /// docs/spec/sync/peers.yaml, Placed, Departed
+    #[must_use]
+    pub fn inserts(&self, table: &str, row: &str) -> bool {
+        self.found((table, row, ""))
+            .and_then(|cell| self.room.render(&cell).standing)
+            .is_some_and(|(author, turn, op)| self.room.value(author, turn, op).is_some())
     }
 }

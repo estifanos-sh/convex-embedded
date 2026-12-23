@@ -17,8 +17,6 @@ pub(crate) struct Orders {
     held: BTreeMap<u64, Seat>,
     next: u64,
     lent: Vec<u64>,
-    /// docs/spec/sync/peers.yaml, Departed; docs/spec/principles.yaml, Cost
-    departing: BTreeMap<u64, String>,
 }
 
 /// docs/spec/sync/peers.yaml, Seat
@@ -41,7 +39,6 @@ impl Orders {
 
     pub(super) fn close(&mut self, handle: u64) {
         self.held.remove(&handle);
-        self.departing.remove(&handle);
     }
 
     pub(super) const fn mark(&self) -> usize {
@@ -51,7 +48,6 @@ impl Orders {
     /// docs/spec/storage/durability.md, Savepoint
     pub(super) fn undo(&mut self, to: usize) {
         for handle in self.lent.drain(to.min(self.lent.len())..) {
-            self.departing.remove(&handle);
             if let Some(seat) = self.held.get_mut(&handle)
                 && let Seat::Seated(room) = seat
             {
@@ -72,11 +68,6 @@ impl Orders {
 
     pub(crate) fn len(&self) -> usize {
         self.held.len()
-    }
-
-    /// docs/spec/sync/peers.yaml, Departed
-    pub(crate) fn departing(&self) -> Vec<String> {
-        self.departing.values().cloned().collect()
     }
 }
 
@@ -470,6 +461,13 @@ impl Facts<'_, '_> {
     }
 }
 
+/// docs/spec/sync/peers.yaml, Departed
+pub enum Copied {
+    Absent,
+    Shown,
+    Under(value::Value),
+}
+
 /// docs/spec/storage/durability.md, Savepoint
 pub struct Event<'e, 't> {
     txn: &'e Txn<'t>,
@@ -538,20 +536,20 @@ impl<'e, 't> Event<'e, 't> {
         self.stood?.moved.get(table)?.get(row)
     }
 
+    /// docs/spec/sync/peers.yaml, Departed
+    pub fn copied(&self, table: &str, row: &str) -> Result<Copied, StorageError> {
+        if !self.txn.remote_doc_has(table, row)? {
+            return Ok(Copied::Absent);
+        }
+        let projection = self.txn.origin_projection(table, row)?;
+        Ok(Txn::origin_landed(projection.as_ref()).map_or(Copied::Shown, Copied::Under))
+    }
+
     #[must_use]
     pub fn seated(&self, handle: u64) -> bool {
         matches!(
             self.txn.store().rooms.lock().held.get(&handle),
             Some(Seat::Seated(_))
-        )
-    }
-
-    /// docs/spec/sync/peers.yaml, Departed
-    #[must_use]
-    pub fn departed(&self, handle: u64) -> bool {
-        matches!(
-            self.txn.store().rooms.lock().held.get(&handle),
-            Some(Seat::Seated(room)) if room.departing()
         )
     }
 
@@ -783,14 +781,8 @@ impl Txn<'_> {
         let failed = order.facts.failed.take();
         let mut orders = self.store().rooms.lock();
         if let Some(error) = failed {
-            orders.departing.remove(&handle);
             orders.held.insert(handle, Seat::Dropped(lent.bare()));
             return Err(error);
-        }
-        if lent.departing() {
-            orders.departing.insert(handle, room.to_owned());
-        } else {
-            orders.departing.remove(&handle);
         }
         orders.held.insert(handle, Seat::Seated(lent));
         orders.lent.push(handle);

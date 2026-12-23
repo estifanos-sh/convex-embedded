@@ -1899,34 +1899,34 @@ Forked:
 Projected:
   rule: >-
     A record's room frame is the room's projection of its writes: its writes to rows whose room is
-    that room, and to the audience row itself, their sealed fields as envelopes (Sealed), the
-    plain fields its run wrote (Effects) with the values they write, an unset with none, never a
-    field of the row it only read, an inserted row's own cell with the row's image, and
-    their field-log rows, a count's row as the sum of its differences, which adds over the cell's
-    standing reset (Ranked), any other as a reset of its cell carrying the row's bytes, and nothing
-    of another table or room. A row's room is the
-    one its audience field names as its author's own write set it, an insert or a move it made, else
-    as the deployment last answered it, never as another member's cell shows it, so a move another
-    member wrote offline discloses nothing to the room it names; a move frames as Departed states.
-    A receiving end holds the boundary too: it renders a room's frames only into a row that room's
-    rule answers is the room's, given the row its store holds, or, for a row it holds none of, the
-    image the frames insert it with, so no member's frame, an insert image it forged among them,
-    shows a value in, deletes or withholds a row of another room or of a table naming no audience
-    (Checked refuses the frame writing such a table at the wire). A delete carries no image, so
-    both ends judge a deleted row by the row as its author's own write or the deployment last set
-    it: a record's delete frames in that row's room alone, and a row a refused frame's delete took
-    renders again into its room.
-    An audience row is its own room's row: its writes frame in that room, the deployment renders
-    its fold units as a room table's, and its answers carry them, so its frames are decided by
-    their marks as every room row's are.
-    Its author builds and signs one room frame for each room it holds that the record wrote rows of
-    in the commit of its write (Ranked); a write needs its room (sync/sealer.yaml, Needed), and one
-    committed before its room opens reaches the room's members through the deployment alone; on its own principal's stream the room part rides inside the principal
-    frame, and an end places a record's parts together, by its id (Placed), so no record is torn
-    between them. A relayer never cuts a frame, and a room stream's relayer holds only its room's
-    frames (`lean/Embedded/Room.lean`, `crossing_allowed`, `projected_closed`, `stranger_nothing`).
-    The room is the boundary of what crosses peer to peer: a frame crosses whole, its signed header
-    and its body, to the devices of every current member, each account the room's logs seat that no
+    that room, and to the audience row itself, their sealed fields as envelopes (Sealed), the plain
+    fields its run wrote (Effects) with the values they write, an unset with none, never a field of
+    the row it only read, an inserted row's own cell with the row's image, and their field-log rows,
+    a count's row as the sum of its differences, which adds over the cell's standing reset (Ranked),
+    any other as a reset of its cell carrying the row's bytes, and nothing of another table or room.
+    A row's room is the one the deployment last put it in or, for a row it holds no copy of, the one
+    its author's insert named, never the one an undecided move names, its author's own included: a
+    frame carries what its author's device shows, a co-member's undecided writes among it, and no
+    member of the other room was given that (`lean/Embedded/RoomHome.lean`, `told_home`); a move
+    frames as Departed states. A receiving end holds the boundary too: it renders a room's frames
+    only into a row that room's rule answers is the room's, given the row its store holds, or, for a
+    row it holds none of, the image the frames insert it with, so no member's frame, an insert image
+    it forged among them, shows a value in, deletes or withholds a row of another room or of a table
+    naming no audience (Checked refuses the frame writing such a table at the wire). A delete
+    carries no image, so both ends judge a deleted row by the row as the deployment last set it or
+    its author's insert did: a record's delete frames in that row's room alone, and a row a refused
+    frame's delete took renders again into its room. An audience row is its own room's row: its
+    writes frame in that room, the deployment renders its fold units as a room table's, and its
+    answers carry them, so its frames are decided by their marks as every room row's are. Its author
+    builds and signs one room frame for each room it holds that the record wrote rows of in the
+    commit of its write (Ranked); a write needs its room (sync/sealer.yaml, Needed), and one
+    committed before its room opens reaches the room's members through the deployment alone; on its
+    own principal's stream the room part rides inside the principal frame, and an end places a
+    record's parts together, by its id (Placed), so no record is torn between them. A relayer never
+    cuts a frame, and a room stream's relayer holds only its room's frames
+    (`lean/Embedded/Room.lean`, `crossing_allowed`, `projected_closed`, `stranger_nothing`). The
+    room is the boundary of what crosses peer to peer: a frame crosses whole, its signed header and
+    its body, to the devices of every current member, each account the room's logs seat that no
     membership delete or `Remove` the sending end holds removed (Room), whatever the application's
     queries return to that member, so every member's devices receive every field, plain,
     collaborative and held, of every row of every table that names the audience, and of the audience
@@ -1938,23 +1938,23 @@ Projected:
     alone only where the sending end holds no body of it, a decided frame whose body it pruned,
     which a take names (Forked); a frame held as a header alone places nothing and waits for its
     body, the next answer that lands for its rows, or its author's removal or conviction, which
-    drops it, and a record's parts whose bodies this end holds place without it (Placed), so no
-    part waits offline on one no event brings. A take on a room stream streams the frames the far
-    end's vector lacks that this end holds undecided and the signed headers of decided frames those
-    name (Forked), the deployment's answer carrying the rest to whoever its queries disclose them
-    to, so a member that joins receives the room's undecided frames and not their history. The
-    audience decides a room's admission, its links, what crosses them, its keyring and its rank
-    domain (fields/sealed.yaml, Audience). An end that has heard of no removal of a member streams
-    to it what it projects, until it holds the removal: an ordered `Remove`, or the membership
-    delete a frame carries, which withholds at once (Room; `lean/Embedded/Room.lean`,
-    `stale_crosses`, `heard_withholds`; `lean/Embedded/RoomRemove.lean`, `removal_withheld`,
-    `ordered_withheld`; sync/keys.yaml, Added). Offline every end seals under the newest ordered
-    generation until the deployment orders the `Remove` and its `Key`: a sealed value written
-    offline before that is under the generation the removed account holds, which receives no frame
-    of it from an end that held the delete as it wrote or relayed it, and reads it only by the
-    deployment's order, where the value commits before the `Remove` does and the account is still
-    a member, as online Convex would show it, or where the deployment colludes and serves the
-    envelope outside the application's queries (sync/keys.yaml, Added).
+    drops it, and a record's parts whose bodies this end holds place without it (Placed), so no part
+    waits offline on one no event brings. A take on a room stream streams the frames the far end's
+    vector lacks that this end holds undecided and the signed headers of decided frames those name
+    (Forked), the deployment's answer carrying the rest to whoever its queries disclose them to, so
+    a member that joins receives the room's undecided frames and not their history. The audience
+    decides a room's admission, its links, what crosses them, its keyring and its rank domain
+    (fields/sealed.yaml, Audience). An end that has heard of no removal of a member streams to it
+    what it projects, until it holds the removal: an ordered `Remove`, or the membership delete a
+    frame carries, which withholds at once (Room; `lean/Embedded/Room.lean`, `stale_crosses`,
+    `heard_withholds`; `lean/Embedded/RoomRemove.lean`, `removal_withheld`, `ordered_withheld`;
+    sync/keys.yaml, Added). Offline every end seals under the newest ordered generation until the
+    deployment orders the `Remove` and its `Key`: a sealed value written offline before that is
+    under the generation the removed account holds, which receives no frame of it from an end that
+    held the delete as it wrote or relayed it, and reads it only by the deployment's order, where
+    the value commits before the `Remove` does and the account is still a member, as online Convex
+    would show it, or where the deployment colludes and serves the envelope outside the
+    application's queries (sync/keys.yaml, Added).
   from:
     [
       Room,
@@ -2029,70 +2029,62 @@ Fingers:
 
 Departed:
   rule: >-
-    A row moves between rooms as a departure and an arrival. A record that changes a row's audience
-    from room A to room B frames into A the row's id alone, ranked in A (Ranked), and into B the row
-    whole as its author holds it, its field-log rows among them and its sealed fields sealed again
-    to B by the mover's device once its handler returned, the replicated wrapper swapping the
-    envelopes in after the handler's replay (the record's `j`), each
-    swap naming the digest of the A-envelope it sealed again, so a move whose row holds another
-    envelope at its admission, an A-sealed edit committed after the mover read the row, is refused
-    `EMBEDDED_REJECTED` with `data.reason` `moved`, writing nothing, and kept as a `rejected`
-    revision, never reverting that edit by a blind swap (fields/sealed.yaml, Audience): an arrival,
-    naming the departure by digest and never waiting on
-    it across rooms, which opens the row's epoch `(room author, room turn, digest)`. A's ends,
-    once the landing states the move, hold the row as withheld (fields/disclosure.yaml, Withheld):
-    their lists skip it, and a `get`
-    loads online and is refused `EMBEDDED_UNHELD` offline; the old room learns only that the row
-    left, and a rejection of the move restores it (Released). The record's commit frames each room
-    it moves a row out of first, the departure in that room's one frame beside the rest of the
-    record's writes there, so the arrival elsewhere names that frame's digest; a row moves out of a
-    room only where the store met it there, and arrives only where the store holds it in no epoch.
-    A write to a row that arrived in its room states the epoch its author holds the row in, 44 B
-    (author 8, turn 4, digest 32), decided or not, for an unstated write after the move is decided
-    and one from before it would be one write to every end; the arrival's own writes state none and
-    are in the epoch they open. A move whose frame is decided stands as it stood at its decision:
-    a later verdict or `Remove` of a frame already let go moves no epoch, as it moves no other
-    decided write. An end keeps each epoch's cells apart, `(cell, epoch)` as
-    `lean/Embedded/RoomOrder.lean`'s `cellIn` spells them, and renders the row's current epoch
-    alone over the arrival's base, ranked in its one room: a departed epoch's writes are relayed
-    and pushed, never rendered (`departed_unrendered`), ends holding one base and one set of the
-    epoch's writes render one value (`epoch_agree`), and the mover's later edits name its arrival,
-    so they stand above the state it carried at every end (`moved_own_wins`); a move back opens a
-    fresh epoch, and no rank crosses rooms. A unit names no epoch: a landing's marks decide a
-    frame's writes in every epoch of the row. A move is the author's word until the deployment's
-    landing states it: an end honours its own undecided moves alone, and another author's move,
-    arrival or departure, moves nothing at that end until the landing whose marks take its frame
-    in states the epoch, so a member claiming a move the deployment never made hides no
-    co-member's edit of the row, and the landing that takes the claim in and states no move lets
-    it go at every end, its claimer's too (`lean/Embedded/RoomStore.lean`, `claim_hides_nothing`,
-    `claim_covers_nothing`). A row's current epoch is the end's one standing own undecided arrival
-    that no standing own undecided departure of that epoch left; where none stands, the epoch the
-    row's latest landing states (Ranked), unless a standing own undecided departure left it; a row
-    holding two standing own undecided arrivals renders in neither, and a row whose landed epoch,
-    or whose first presence where it never arrived, a standing own undecided departure left is
-    withheld.
-    The decided moves leave no record of their own: a move the marks decided was committed at the
-    deployment, whose answer states where the row stands, and one a verdict, a `Remove` or a cut
-    decided never stood and moves nothing, so the row's presence is one function of its landing
-    and the undecided frames, whatever order the facts came in (`lean/Embedded/RoomStore.lean`,
+    The deployment alone moves a row between rooms. A record that changes a row's audience from room
+    A to room B frames into A the row's id alone, ranked in A (Ranked), and into B nothing, whose
+    members hear of the row from the deployment once it takes the move; no later write or move of
+    the row, on to another room or back, frames in any room until the deployment answers where it
+    stands (`lean/Embedded/RoomHome.lean`, `left_silent`). Every such write still reaches the
+    deployment by the outbox. Meanwhile the mover's device shows its own writes over the row, save
+    where a landing of a co-member's write lays the row again, which leaves them off the screen
+    until they are answered. The row's sealed fields are sealed again to B by the mover's device
+    once its handler returned, the replicated wrapper swapping the envelopes in after the handler's
+    replay (the record's `j`), each swap naming the digest of the A-envelope it sealed again, so a
+    move whose row holds another envelope at its admission, an A-sealed edit committed after the
+    mover read the row, is refused `EMBEDDED_REJECTED` with `data.reason` `moved`, writing nothing,
+    and kept as a `rejected` revision, never reverting that edit by a blind swap
+    (fields/sealed.yaml, Audience). A's ends, once the landing states the move, hold the row as
+    withheld (fields/disclosure.yaml, Withheld): their lists skip it, and a `get` loads online and
+    is refused `EMBEDDED_UNHELD` offline; the old room learns only that the row left, and a
+    rejection of the move restores it (Released). A row moves out of a room only where the store met
+    it there. A write to a row that arrived in its room states the epoch its author holds the row
+    in, 44 B (author 8, turn 4, digest 32), decided or not, for an unstated write after the move is
+    decided and one from before it would be one write to every end; the arrival's own writes state
+    none and are in the epoch they open. A move whose frame is decided stands as it stood at its
+    decision: a later verdict or `Remove` of a frame already let go moves no epoch, as it moves no
+    other decided write. An end keeps each epoch's cells apart, `(cell, epoch)` as
+    `lean/Embedded/RoomOrder.lean`'s `cellIn` spells them, and renders the row's current epoch alone
+    over the arrival's base, ranked in its one room: a departed epoch's writes are relayed and
+    pushed, never rendered (`departed_unrendered`), ends holding one base and one set of the epoch's
+    writes render one value (`epoch_agree`), and the mover's later edits name its arrival, so they
+    stand above the state it carried at every end (`moved_own_wins`); a move back opens a fresh
+    epoch, and no rank crosses rooms. A unit names no epoch: a landing's marks decide a frame's
+    writes in every epoch of the row. A move is the author's word until the deployment's landing
+    states it: an end honours its own undecided moves alone, and another author's move, arrival or
+    departure, moves nothing at that end until the landing whose marks take its frame in states the
+    epoch, so a member claiming a move the deployment never made hides no co-member's edit of the
+    row, and the landing that takes the claim in and states no move lets it go at every end, its
+    claimer's too (`lean/Embedded/RoomStore.lean`, `claim_hides_nothing`, `claim_covers_nothing`). A
+    row's current epoch is the end's one standing own undecided arrival that no standing own
+    undecided departure of that epoch left; where none stands, the epoch the row's latest landing
+    states (Ranked), unless a standing own undecided departure left it; a row holding two standing
+    own undecided arrivals renders in neither, and a row whose landed epoch, or whose first presence
+    where it never arrived, a standing own undecided departure left is withheld. The decided moves
+    leave no record of their own: a move the marks decided was committed at the deployment, whose
+    answer states where the row stands, and one a verdict, a `Remove` or a cut decided never stood
+    and moves nothing, so the row's presence is one function of its landing and the undecided
+    frames, whatever order the facts came in (`lean/Embedded/RoomStore.lean`,
     `presence_order_free`). Where the deployment's commit order and the rank order disagree, the
-    landing is the fact every end shares (Ranked, `answers_split`). Concurrent moves of one row rank as departures in A, so every A end picks one;
-    the losing mover, on placing the winner, signs a verdict withdrawing its arrival, a frame of its
-    own in the arrival's room naming it, which an end honours only from the arrival's author; and
-    an end holding two live arrivals of one row renders it in neither until a withdrawal or the
-    answer, as a rejection takes an advisory write back. An
-    arrival renders at another end only from the landing that states it; a move by someone outside B is a
-    send the deployment delivers, and its device's run refuses one of a row with a sealed field
+    landing is the fact every end shares (Ranked, `answers_split`). Of concurrent moves of one row
+    the deployment's order picks one, and each mover's device shows its own until it answers. An
+    arrival renders at another end only from the landing that states it; a move by someone outside B
+    is a send the deployment delivers, and its device's run refuses one of a row with a sealed field
     `EMBEDDED_INVALID_ARGUMENT`, writing nothing, for it holds no generation of B to seal again
     under. A member of A alone keeps its concurrent edit of the departed row in its outbox, where a
     late commit wins as Convex's does, save one carrying an envelope sealed to a keyring other than
     the one the audience its own run leaves the row in roots, which admission refuses
-    `EMBEDDED_REJECTED` with
-    `data.reason` `moved` (mutations/admission.yaml, Superseded), kept as a `rejected` revision, so
-    no envelope of A stays on a row of B (fields/sealed.yaml, Audience); co-members' later edits
-    reach B through the deployment. A departure costs about 100 B, an arrival the row's size once,
-    a withdrawal one frame a lost concurrent move, and an epoch's tag only writes to a row that
-    arrived in the room.
+    `EMBEDDED_REJECTED` with `data.reason` `moved` (mutations/admission.yaml, Superseded), kept as a
+    `rejected` revision, so no envelope of A stays on a row of B (fields/sealed.yaml, Audience);
+    co-members' later edits reach B through the deployment. A departure costs about 100 B.
   from:
     [
       Projected,
@@ -2372,10 +2364,8 @@ Due:
     A turn's drive, release and keyring asks visit only the rooms with work due: a room is due from
     the event or input that lends it until its stream owes nothing, no input pending, no ask
     unanswered and no output unsent, so a step that fails leaves it due and a turn costs the rooms
-    it touches. A standing departure is no work due: it outlasts the turn that framed it, standing
-    until its arrival lands or its loss is withdrawn, so the store finds the rooms departing by its
-    own index of them, kept where a lent room returns (Departed), never by the rooms due.
-  from: [Room, Departed, Seat, principles.Cost, principles.Explicit, storage/end.Failed]
+    it touches.
+  from: [Room, Seat, principles.Cost, principles.Explicit, storage/end.Failed]
 
 Frame:
   rule: >-

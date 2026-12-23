@@ -455,9 +455,13 @@ impl Order<'_, '_> {
             };
             let shown = switched(&table, &state.id, at)?;
             let (cells, whose) = self.showing((&table, &row), shown, walked);
-            if !projected(&cells, state.image.as_ref(), &|value| {
-                ours(&table, &state.id, value)
-            })? {
+            // docs/spec/sync/peers.yaml, Departed
+            let left = !shown && self.stands(&table, &row).0 == Presence::Departed;
+            if left
+                || !projected(&cells, state.image.as_ref(), &|value| {
+                    ours(&table, &state.id, value)
+                })?
+            {
                 self.unshowing(&table, &row);
                 continue;
             }

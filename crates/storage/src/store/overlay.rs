@@ -121,10 +121,7 @@ impl Txn<'_> {
         } else {
             None
         };
-        let rowed = projection
-            .as_ref()
-            .and_then(|projection| projection.standing.rowed);
-        let landing = if layered || rowed.is_some() {
+        let landing = if self.room_draws((table, id), (own, layered), projection.as_ref())? {
             self.room_row(
                 (table, id),
                 own,
@@ -137,7 +134,7 @@ impl Txn<'_> {
                 present: self.doc_has(table, id)?,
                 inserted: false,
                 moved: false,
-                rowed: rowed.is_some(),
+                rowed: rowed(projection.as_ref()),
             }
         };
         self.room_linked((room, table, id), cells, &landing, projection.as_ref())?;
@@ -198,6 +195,34 @@ impl Txn<'_> {
             rendered.moved |= self.fields_logged((table, id), &logged, inserted)?;
         }
         Ok(rendered)
+    }
+
+    /// docs/spec/sync/peers.yaml, Released; docs/spec/sync/pages.yaml, Applied, Dropped
+    fn room_draws(
+        &self,
+        (table, id): (&str, &str),
+        (own, layered): (&Shown, bool),
+        projection: Option<&Projection>,
+    ) -> Result<bool, StorageError> {
+        if !layered && !rowed(projection) {
+            return Ok(false);
+        }
+        let (
+            Shown::Landed,
+            Some(Projection {
+                head: Some(head),
+                row: None,
+                applied: None,
+                ..
+            }),
+        ) = (own, projection)
+        else {
+            return Ok(true);
+        };
+        Ok(self
+            .remote_settled_at(table, &head.server_document_id)?
+            .is_none()
+            || !self.doc_has(table, id)?)
     }
 
     /// docs/spec/sync/peers.yaml, Released; docs/spec/storage/layout.md, `RoomKeys`
@@ -630,6 +655,11 @@ fn added(held: Option<&Value>, sum: i64) -> Value {
         }
         Some(_) | None => sum,
     })
+}
+
+/// docs/spec/sync/peers.yaml, Released
+fn rowed(projection: Option<&Projection>) -> bool {
+    projection.is_some_and(|projection| projection.standing.rowed.is_some())
 }
 
 /// docs/spec/sync/peers.yaml, Released

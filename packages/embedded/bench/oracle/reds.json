@@ -9681,27 +9681,6 @@
   },
   {
     "side": "scale",
-    "harness": "core moved rows",
-    "gate": "two memos one call swaps between two vaults, then swaps back, each list where the call put it on their mover's device, offline, reopened offline and once returned",
-    "owner": "moved-rows (T-01a2a249-f6f1-77e2-97cf-e1a0c3486c48)",
-    "cause": "1 wrong list: an arrival names its departure's frame by digest, which exists only once that room is framed, and frames signs each room once (crates/remote/src/link/room/traffic.rs, frames), so whichever room of a swap is framed first states no arrival of the row it takes in; after the swap back the first memo's own departure from its vault still stands, and once the device reopens its store offline the vault's list lacks it (docs/spec/sync/peers.yaml, Departed)"
-  },
-  {
-    "side": "scale",
-    "harness": "core moved rows",
-    "gate": "a memo moved in one call with another, whose own move alone lost to a co-member's, still lists in the vault it entered on its mover's device",
-    "owner": "moved-rows (T-01a2a249-f6f1-77e2-97cf-e1a0c3486c48)",
-    "cause": "2 wrong lists: a loss keeps its departure frame's digest and not the row (crates/storage/src/store/room/presence.rs, lost), and the withdrawal takes the first arrival naming that digest (order.rs, arrived), so where the contested memo is the first of the two its device withdraws the other's arrival: that memo leaves the vault it entered and lists in the one it left (docs/spec/sync/peers.yaml, Departed)"
-  },
-  {
-    "side": "scale",
-    "harness": "core moved rows",
-    "gate": "P7 rooms: a lost move's withdrawal visits only the rooms its row moved between",
-    "owner": "moved-rows (T-01a2a249-f6f1-77e2-97cf-e1a0c3486c48)",
-    "cause": "54 rooms more at 30 vaults beside than at 3 (134 against 80), two a vault: a withdrawal visits every room the device holds for losses, then every room again for each loss (crates/kernel/src/rooms/placed.rs, withdraw; docs/spec/principles.yaml, Cost)"
-  },
-  {
-    "side": "scale",
     "harness": "core built keys",
     "gate": "strings a handler builds around a row's id that a device reads apart from its own",
     "owner": "server-ids (T-01a2a24a-0a56-7061-8f46-a79699173016)",
@@ -9796,56 +9775,28 @@
     "harness": "core moved rows",
     "gate": "a memo labelled in a vault as it left, labelled again elsewhere and returned, shows the later label to a member offline",
     "owner": "moved-rows (T-01a2a249-f6f1-77e2-97cf-e1a0c3486c48)",
-    "cause": "2 wrong labels, moved by a device and by the deployment: a push marks its frame decided only in the room its row stands in as it commits (packages/embedded/src/component/placing.ts, UnitPlacement), so a label framed in a vault its memo left first is marked nowhere, and once the memo returns it stands there undecided over the landed one (docs/spec/sync/peers.yaml, Ranked)"
-  },
-  {
-    "side": "scale",
-    "harness": "core moved rows",
-    "gate": "a co-member's label of a memo in the vault it moved to shows over the one it moved there with, offline",
-    "owner": "moved-rows (T-01a2a249-f6f1-77e2-97cf-e1a0c3486c48)",
-    "cause": "2 wrong labels, with and without a removal in the vault it left: a move gives a source of the room it enters only to the cells it writes (packages/embedded/src/server/capture.ts, unit; packages/embedded/src/component/unitrow.ts), so every other cell keeps the rank it had in the room it left, which outranks a first frame in the new one (docs/spec/sync/peers.yaml, Ranked)"
+    "cause": "a member who is offline sees a memo's old label, not the newer one, once the memo has left a vault and come back. 2 wrong labels, moved by a device and by the deployment: a push marks its frame decided only in the room its row stands in as it commits (packages/embedded/src/component/placing.ts, UnitPlacement), so a label framed in a vault its memo left first is marked nowhere, and once the memo returns it stands there undecided over the landed one (docs/spec/sync/peers.yaml, Ranked)"
   },
   {
     "side": "scale",
     "harness": "core moved rows",
     "gate": "a memo whose second move is refused stands where its first left it under the label its mover's device still waits on",
     "owner": "moved-rows (T-01a2a249-f6f1-77e2-97cf-e1a0c3486c48)",
-    "cause": "2 wrong labels, offline and once returned: the refusal of a write under a later one leaves the row in the refused vault (crates/storage/src/store/remote/settle.rs, remote_settle_rejected_dirty), and that vault's next render, its refused frame gone, lays the landed row without the label still waiting (docs/spec/sync/pages.yaml, Rejected)"
-  },
-  {
-    "side": "scale",
-    "harness": "core moved rows",
-    "gate": "P5 a memo its device's list dropped while labels of it waited stands whole under the last of them once the deployment took them, until a list answers",
-    "owner": "moved-rows (T-01a2a249-f6f1-77e2-97cf-e1a0c3486c48)",
-    "cause": "a person who labels a memo as it leaves their list sees it lose everything but the label, its vault included, until the list answers again. 2 wrong labels, after one label and after two: the drop clears the stored deployment row, and the settlement of a label its answer did not carry files a copy of the label alone in its place (crates/storage/src/store/origin.rs, origin_base_advance), which the vault's render lays (docs/spec/sync/pages.yaml, Applied, Dropped)"
-  },
-  {
-    "side": "scale",
-    "harness": "core moved rows",
-    "gate": "P5 and leaves the device where the deployment refused a move of it behind them",
-    "owner": "moved-rows (T-01a2a249-f6f1-77e2-97cf-e1a0c3486c48)",
-    "cause": "a person whose move of such a memo is refused keeps a memo holding the label alone, where the memo should leave. 1 wrong read: the refusal gives the row back to the copy of the label alone the taken label filed (crates/storage/src/store/origin.rs, origin_base_advance; docs/spec/sync/pages.yaml, Dropped, Rejected)"
+    "cause": "the person who moved a memo a second time still sees it in the vault that refused it, until the label they wrote after is answered; then it is back where the first move left it, under that label. 1 wrong label, offline before the later write is answered: the refusal of a write under a later one leaves the row in the refused vault until that later write is answered (crates/storage/src/store/remote/settle.rs, remote_settle_rejected_dirty), where it should go back at once (docs/spec/sync/pages.yaml, Rejected)"
   },
   {
     "side": "scale",
     "harness": "core moved rows",
     "gate": "a line the deployment refused leaves a memo another member moved meanwhile to a vault its writer is not in",
     "owner": "moved-rows (T-01a2a249-f6f1-77e2-97cf-e1a0c3486c48)",
-    "cause": "3 wrong reads: a refused frame's list record leaves its field only as the row renders in that frame's room (crates/storage/src/store/room/render.rs, showing), which a row moved out of it never does, so the refused line stays on the mover's device while her move waits and, where she wrote the field too, after both are answered (docs/spec/sync/peers.yaml, Released)"
+    "cause": "the person who moved a memo still sees a line another member added and the deployment refused. 3 wrong reads: a refused frame's list record leaves its field only as the row renders in that frame's room (crates/storage/src/store/room/render.rs, showing), which a row moved out of it never does, so the refused line stays on the mover's device while her move waits and, where she wrote the field too, after both are answered (docs/spec/sync/peers.yaml, Released)"
   },
   {
     "side": "scale",
     "harness": "core moved rows",
-    "gate": "P6 a memo's mover tells the members of the vault it leaves only that it left, and those of the vault it enters nothing, until the deployment takes the move",
+    "gate": "P5 a label its writer's device waits on stays on it as a co-member's write of the moved memo arrives over their link, and once reopened",
     "owner": "moved-rows (T-01a2a249-f6f1-77e2-97cf-e1a0c3486c48)",
-    "cause": "3 writes told Carol, a member of the new vault alone: a move frames the row whole into the room it enters, as its mover's screen shows it, before the deployment decided anything (crates/remote/src/link/room/traffic.rs, frames), so the frame carries Bob's undecided sealed text, which her keys open, and Alice's later label (docs/spec/fields/sealed.yaml, Audience; docs/spec/principles.yaml, Authorization)"
-  },
-  {
-    "side": "scale",
-    "harness": "core moved rows",
-    "gate": "P6 and no more as it moves on or back while the first move waits, is written before and after, and its mover's app opens again",
-    "owner": "moved-rows (T-01a2a249-f6f1-77e2-97cf-e1a0c3486c48)",
-    "cause": "16 writes told Carol and Dave, 8 whether the deployment then takes the move or refuses it: the same frame into the room the move names, and one more for each write made there while the move waits (crates/remote/src/link/room/traffic.rs, frames; docs/spec/fields/sealed.yaml, Audience)"
+    "cause": "the label a person just wrote on a memo they moved leaves their screen when another member's write of the memo arrives, and comes back once the deployment answers it; it is sent and kept, none is lost. 2 wrong labels, as the co-member's frame lands and once reopened: a label written on a moved memo while the move waits is told to no room, so when a co-member's write of the memo lands, the vault's render lays the row without it (crates/storage/src/store/overlay.rs, room_row; docs/spec/sync/peers.yaml, Departed)"
   },
   {
     "side": "scale",

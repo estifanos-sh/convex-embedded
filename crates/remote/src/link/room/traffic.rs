@@ -1,6 +1,6 @@
 //! docs/spec/sync/peers.yaml, Projected
 
-use storage::room::{Event, Order, Record};
+use storage::room::{Copied, Event, Order, Record};
 
 use super::reading::{Delta, Draft, Effect as Change};
 use super::types::{Message, Motion, Named, Principal};
@@ -31,59 +31,113 @@ pub fn frames(
 ) -> Result<(Moved, Vec<Delta>), storage::StorageError> {
     let mut shown = Moved::default();
     let concerned = concerned(streams, (push, written), (ours, stood))?;
+    let homes = if concerned.is_empty() {
+        Homes::new()
+    } else {
+        homes(event, (push, written), stood)?
+    };
     let mut streams: Vec<_> = streams.iter().map(|stream| stream.reading()).collect();
-    let mut departed: BTreeMap<(String, String), [u8; 32]> = BTreeMap::new();
-    let mut framed: BTreeSet<usize> = BTreeSet::new();
-    for leaving in [true, false] {
-        for (at, stream) in streams.iter_mut().enumerate() {
-            if framed.contains(&at) || !concerned.contains(&at) {
-                continue;
-            }
-            let ours = |table: &str, row: &str, value: Option<&Value>| ours(at, table, row, value);
-            let moved = stream.lend_in(event, |stream, order| {
-                let mut named = match stream.departing_rows(order, push, &ours) {
-                    Ok(named) => named,
-                    Err(error) => {
-                        order.facts.fail(error);
-                        return None;
+    for at in concerned {
+        let Some(stream) = streams.get_mut(at) else {
+            continue;
+        };
+        let ours = |table: &str, row: &str, value: Option<&Value>| ours(at, table, row, value);
+        let ((), moved) = stream.lend_in(event, |stream, order| {
+            let home = |table: &str, row: &str| {
+                Ok(match homes.get(&(table, row)) {
+                    Some(Home::Copy(copy)) => {
+                        matches!(order.stands(table, row).0, Presence::Here(_))
+                            && ours(table, row, Some(copy))?
                     }
-                };
-                if leaving == named.is_empty() {
-                    return None;
-                }
-                let left: Vec<(String, String)> = named
-                    .iter()
-                    .map(|departure| (departure.table.clone(), departure.row.clone()))
-                    .collect();
-                match Draft::projected(order, (push, written, held), &ours) {
-                    Ok(projected) => named.extend(projected),
-                    Err(error) => {
-                        order.facts.fail(error);
-                        return None;
-                    }
-                }
-                if named.is_empty() {
-                    return Some(None);
-                }
-                stream.arriving(order, &departed, &mut named);
-                Some(frame(at, stream, order, &named).map(|digest| (left, digest)))
-            })?;
-            shown.join(moved.1);
-            let Some(moved) = moved.0 else {
-                continue;
+                    Some(Home::Insert) => order.inserts(table, row),
+                    None => true,
+                })
             };
-            framed.insert(at);
-            if let Some((left, digest)) = moved {
-                for row in left {
-                    departed.insert(row, digest);
+            let named = stream
+                .departing_rows(order, push, (&ours, &home))
+                .and_then(|mut named| {
+                    named.extend(Draft::projected(
+                        order,
+                        (push, written, held),
+                        &|table, row, value| Ok(ours(table, row, value)? && home(table, row)?),
+                    )?);
+                    Ok(named)
+                });
+            match named {
+                Ok(named) if !named.is_empty() => {
+                    frame(at, stream, order, &named);
                 }
+                Ok(_) => {}
+                Err(error) => order.facts.fail(error),
             }
-        }
+        })?;
+        shown.join(moved);
     }
     Ok((shown, streams.into_iter().map(Draft::finish).collect()))
 }
 
-/// docs/spec/sync/peers.yaml, Projected, Departed
+/// docs/spec/sync/peers.yaml, Projected
+type Homed<'a> = dyn Fn(&str, &str) -> Result<bool, storage::StorageError> + 'a;
+
+/// docs/spec/sync/peers.yaml, Projected
+enum Home {
+    Copy(Value),
+    Insert,
+}
+
+/// docs/spec/sync/peers.yaml, Projected
+type Homes<'p> = BTreeMap<(&'p str, &'p str), Home>;
+
+/// docs/spec/sync/peers.yaml, Projected
+fn homes<'p>(
+    event: &Event<'_, '_>,
+    (push, written): (&'p Push, &'p storage::Writes),
+    stood: &Stood<'_>,
+) -> Result<Homes<'p>, storage::StorageError> {
+    let inserted = push.inserted();
+    let mut homes = BTreeMap::new();
+    let imaged = written.images.iter().map(|image| match image {
+        Image::Value { table, row_id, .. } | Image::Deleted { table, row_id } => (table, row_id),
+    });
+    let fields = push
+        .fields
+        .iter()
+        .map(|field| (&field.table, &field.row_id));
+    let held = push.held.iter().map(|held| (&held.table, &held.row_id));
+    for (table, row) in imaged.chain(fields).chain(held) {
+        let (table, row) = (table.as_str(), row.as_str());
+        if inserted.contains(&(table, row)) || homes.contains_key(&(table, row)) {
+            continue;
+        }
+        let home = match event.copied(table, row)? {
+            Copied::Absent => Home::Insert,
+            Copied::Under(copy) => Home::Copy(copy),
+            Copied::Shown => {
+                let before = stood(table, row)
+                    .or_else(|| event.deleted(table, row))
+                    .or_else(|| whole(push, (table, row)));
+                let Some(before) = before else { continue };
+                Home::Copy(before.clone())
+            }
+        };
+        homes.insert((table, row), home);
+    }
+    Ok(homes)
+}
+
+/// docs/spec/sync/peers.yaml, Projected
+fn whole<'p>(push: &'p Push, (table, row): (&str, &str)) -> Option<&'p Value> {
+    push.after_images.iter().find_map(|after| match after {
+        Image::Value {
+            table: at,
+            row_id,
+            value,
+            ..
+        } if at == table && row_id == row => Some(value),
+        Image::Value { .. } | Image::Deleted { .. } => None,
+    })
+}
+
 /// docs/spec/sync/peers.yaml, Projected, Departed
 fn concerned(
     streams: &[&Stream],
@@ -115,15 +169,7 @@ fn concerned(
             rooms.extend(claiming(table, row, None)?);
             continue;
         };
-        let whole = push.after_images.iter().find_map(|after| match after {
-            Image::Value {
-                table: at,
-                row_id,
-                value,
-                ..
-            } if at == table && row_id == row => Some(value),
-            Image::Value { .. } | Image::Deleted { .. } => None,
-        });
+        let whole = whole(push, (table, row));
         let homes = claiming(table, row, whole)?;
         if !inserted.contains(&(table, row)) {
             let moved = match whole {
@@ -433,7 +479,7 @@ impl Draft<'_> {
         &self,
         order: &Order<'_, '_>,
         push: &Push,
-        ours: &storage::room::Ours<'_>,
+        (ours, home): (&storage::room::Ours<'_>, &Homed<'_>),
     ) -> Result<Vec<Named>, storage::StorageError> {
         let mut named = Vec::new();
         for image in &push.after_images {
@@ -445,60 +491,13 @@ impl Draft<'_> {
             } = image
                 && order.holding(&self.tables, table, row_id)
                 && !ours(table, row_id, Some(value))?
+                && home(table, row_id)?
                 && let Some(departing) = Self::departing(order, table, row_id)
             {
                 named.push(departing);
             }
         }
         Ok(named)
-    }
-
-    /// docs/spec/sync/peers.yaml, Departed
-    pub(super) fn arriving(
-        &self,
-        order: &Order<'_, '_>,
-        departed: &BTreeMap<(String, String), [u8; 32]>,
-        named: &mut Vec<Named>,
-    ) {
-        let arrived: Vec<(String, String, [u8; 32])> = departed
-            .iter()
-            .filter(|((table, row), _)| {
-                named
-                    .iter()
-                    .any(|write| write.table == *table && write.row == *row)
-                    && (!order.holding(&self.tables, table, row)
-                        || order.stands(table, row).0 == Presence::Departed)
-            })
-            .map(|((table, row), digest)| (table.clone(), row.clone(), *digest))
-            .collect();
-        for (table, row, departure) in arrived {
-            Stream::arrival(&table, &row, departure, named);
-        }
-    }
-}
-
-impl Stream {
-    /// docs/spec/sync/peers.yaml, Departed
-    pub fn arrival(table: &str, row: &str, departure: [u8; 32], named: &mut Vec<Named>) {
-        for write in named
-            .iter_mut()
-            .filter(|write| write.table == table && write.row == row)
-        {
-            write.epoch = None;
-        }
-        named.insert(
-            0,
-            Named {
-                table: table.to_owned(),
-                row: row.to_owned(),
-                field: String::new(),
-                own: false,
-                effect: Effect::Reset,
-                epoch: None,
-                motion: Motion::Arrive(departure),
-                value: None,
-            },
-        );
     }
 }
 
@@ -529,75 +528,6 @@ impl Draft<'_> {
                 stated
             })
             .collect()
-    }
-}
-
-impl Stream {
-    /// docs/spec/sync/peers.yaml, Departed
-    pub fn lost(&mut self) -> Result<Vec<[u8; 32]>, storage::StorageError> {
-        Ok(self.lend(|_, order| order.lost())?.0)
-    }
-}
-
-impl Draft<'_> {
-    /// docs/spec/sync/peers.yaml, Projected
-    pub fn lost_in(
-        &mut self,
-        event: &Event<'_, '_>,
-    ) -> Result<(Vec<[u8; 32]>, Moved), storage::StorageError> {
-        if !event.departed(self.order) {
-            return Ok((Vec::new(), Moved::default()));
-        }
-        self.lend_in(event, |_, order| order.lost())
-    }
-}
-
-impl Stream {
-    /// docs/spec/sync/peers.yaml, Departed
-    pub fn withdraw(
-        &mut self,
-        departure: &[u8; 32],
-        sign: &mut dyn FnMut(&Digest) -> [u8; 64],
-    ) -> Result<Option<Frame>, storage::StorageError> {
-        Ok(self
-            .lend(|stream, order| stream.withdrawn(order, departure, sign))?
-            .0)
-    }
-}
-
-impl Draft<'_> {
-    /// docs/spec/sync/peers.yaml, Projected
-    pub fn withdraw_in(
-        &mut self,
-        event: &Event<'_, '_>,
-        departure: &[u8; 32],
-        sign: &mut dyn FnMut(&Digest) -> [u8; 64],
-    ) -> Result<(Option<Frame>, Moved), storage::StorageError> {
-        self.lend_in(event, |stream, order| {
-            stream.withdrawn(order, departure, sign)
-        })
-    }
-
-    fn withdrawn(
-        &mut self,
-        order: &mut Order<'_, '_>,
-        departure: &[u8; 32],
-        sign: &mut dyn FnMut(&Digest) -> [u8; 64],
-    ) -> Option<Frame> {
-        let (unit, epoch) = order.room.arrived(departure)?;
-        let (table, row, _) = order.facts.spell(&unit)?;
-        let withdrawal = Named {
-            table,
-            row,
-            field: String::new(),
-            own: false,
-            effect: Effect::Reset,
-            epoch: Some(epoch),
-            motion: Motion::Withdraw(epoch.digest),
-            value: None,
-        };
-        // docs/spec/sync/peers.yaml, Ranked, Superseded
-        self.framing(order, (&[withdrawal], true), Principal::default(), sign)
     }
 }
 
