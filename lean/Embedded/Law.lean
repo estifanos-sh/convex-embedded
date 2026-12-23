@@ -31,10 +31,11 @@ the field's head: four read and three written (`costs`), where plain Convex read
 one. A record with ops in the field has its argument judged on the head before its handler's
 outcome counts, whatever the handler did (`held`, `argument_first`). A watermark has one home:
 the head while its writer is the field's last, and that writer's name otherwise (`watermark`,
-`watermark_kept`, `watermark_own`). A name has one owner: it stands only for a writer the field
-folded that is not its last, the takeover that writes it inserts it, the writer's next fold
-there deletes it, and a dead field's pass deletes the rest by the field's range, a page a step
-(`homed`, `takeover_twice`, `names_collected`).
+`watermark_kept`, `watermark_own`). A writer has at most one name in a field for the field's
+life: only a fold that takes the field from it writes it, with the head's value, in the
+transaction that writes the head; the last writer's own name is never read and no push reads its
+own; and a dead field's pass deletes them all by the field's range, a page a step (`last_unread`,
+`own_unread`, `name_taken`, `takeover_twice`, `names_collected`).
 
 What is proved of every push on every store: the law; a refusal withdraws every unit and writes
 its admission, and the pass's own where its row is gone (`refused_whole`); a counter is filed at
@@ -506,20 +507,23 @@ def land (r : RowId) (route : List (Nat × Nat)) (tie : Nat) : Field → List Op
         text := o.render items (f.offset route i) f.text
         fits := f.fits && o.fits tie items } os
 
-/-- The names a fold by this writer writes: a writer that is the head's last writes none; another
-moves the last writer's watermark out to that writer's name, an insert, for the last writer has
-no name (`homed`), and deletes its own, the document `named` read, a write Convex drops where
-there was none. So a name stands exactly for a writer the field folded that is not its last. -/
+/-- The name a fold by this writer writes: a writer that is the head's last writes none; another
+moves the last writer's watermark out to that writer's name, which it inserts or replaces. Its
+own name, where an earlier takeover left one, it neither reads nor writes: its watermark is the
+head's from this fold on (`watermark`). So a writer has at most one name in a field for the
+field's life, written only by the folds that take the field from it. -/
 def flush (c : Call) (h : Option Head) : Batch :=
   match h.bind (·.last) with
-  | some (p, n) =>
-    if p = c.writer then [] else [(.name c.row p, some (.name n)), (.name c.row c.writer, none)]
+  | some (p, n) => if p = c.writer then [] else [(.name c.row p, some (.name n))]
   | none => []
 
-/-- A writer that takes a field over from another reads its own name, which it deletes: one
-document read at a change of writer, none between and none in a field no writer folded. -/
+/-- A fold that takes a field over from another writer reads that writer's name, the document
+it writes: one document read at a change of writer, none between, none in a field no writer
+folded, and none by a record that does not fold. -/
 def named (c : Call) (h : Option Head) : Prog Unit :=
-  if flush c h = [] then pure () else look (.name c.row c.writer)
+  match h.bind (·.last) with
+  | some (p, _) => if p = c.writer then pure () else look (.name c.row p)
+  | none => pure ()
 
 /-- Plain Convex's run of the call: the handler reads its rows and writes them, or throws. -/
 def plain (c : Call) : Prog (Unit × Batch) := do
@@ -600,6 +604,7 @@ def headed (c : Call) (a : Adm) (rows : List (RowId × Row)) (v : Row) (h : Opti
   if c.does = .threw then pure (file c a ⟨.refused, c.parts⟩ [])
   else if c.does ≠ .wrote ∨ c.argument = v.text then pure (still c a rows .retracted [])
   else do
+    named c h
     let old := (h.map (Head.behind c.row)).getD []
     looks old
     pure (moved c a rows h .head c.argument
@@ -609,6 +614,7 @@ def headed (c : Call) (a : Adm) (rows : List (RowId × Row)) (v : Row) (h : Opti
 writer it takes the field over from, and the admission. -/
 def fold (c : Call) (a : Adm) (rows : List (RowId × Row)) (h : Option Head) (f : Head)
     (g : Field) : Prog (Answer × Batch) := do
+  named c h
   let old := if h = some f then [] else (h.map (Head.behind c.row)).getD []
   looks old
   let first := (g.chunks.lookup 0).getD f.first
@@ -673,7 +679,6 @@ def turn (D : Design) (c : Call) (a : Adm) (rows : List (RowId × Row)) : Prog (
         else still c a rows .retracted [])
     else do
       let h ← head c.row
-      named c h
       held D c a rows v h
 
 /-- The one crossing into the component, after the handler's run: a filed counter is answered
@@ -1018,7 +1023,7 @@ read. It files nothing and writes nothing. Or it files a refusal: its writer's a
 the pass where its row is gone and the head stands. Or its run left its field's value as it was:
 the admission, the other rows as the run leaves them, and that pass. Or its run moved the value:
 those, the head, whose last writer it now is, the name of the writer it took the field over
-from with its own name's delete, and bodies. -/
+from, and bodies. -/
 inductive Shape (c : Call) (a : Adm) (rows : List (RowId × Row)) (h : Option Head) :
     Answer × Batch → Prop where
   | quiet (x : Answer) (q : ∀ rc, x ≠ .filed rc) : Shape c a rows h (x, [])
@@ -1056,12 +1061,16 @@ theorem headed_shape (c : Call) (a : Adm) (rows : List (RowId × Row)) (v : Row)
   · next ne =>
     apply all_bind
     intro _
+    apply all_bind
+    intro _
     exact .moved _ (by simp) _ v _ _ hw (fun e => ne (.inr e)) rfl (behind_bodies c.row h)
 
 theorem fold_shape (c : Call) (a : Adm) (rows : List (RowId × Row)) (v : Row) (h : Option Head)
     (f : Head) (g : Field) (hw : rows.lookup c.row = some v) (ne : g.text ≠ v.text) :
     (fold c a rows h f g).all (Shape c a rows h) := by
   unfold fold
+  apply all_bind
+  intro _
   apply all_bind
   intro _
   refine .moved _ (by simp) _ v _ _ hw ne rfl ?_
@@ -1210,9 +1219,7 @@ theorem flush_names (c : Call) (h : Option Head) (p : Doc × Option Val) (hp : p
     split at hp
     · simp at hp
     · simp only [List.mem_cons, List.not_mem_nil, or_false] at hp
-      rcases hp with rfl | rfl
-      · exact ⟨q, rfl⟩
-      · exact ⟨c.writer, rfl⟩
+      exact ⟨q, hp ▸ rfl⟩
   · simp at hp
 
 /-- What a push writes, read off its shape: nothing; or its writer's admission, with the receipt
@@ -1631,9 +1638,9 @@ theorem watermark_kept (c : Call) (s : Store) (r : RowId) (w : Writer)
         · simp only [ite_eq_right hp, Store.apply, List.foldl_cons, List.foldl_nil, Store.set]
           by_cases hpw : p = w
           · subst hpw
-            simp [Val.name?, hp]
+            simp [Val.name?]
           · have : (Doc.name c.row w = Doc.name c.row p) = False := by simp [Ne.symm hpw]
-            simp [this, row1, hpw, hw]
+            simp [this, row1, hpw]
     · apply watermark_congr
       · rw [restSkip _ _ (by simp), apply_skip]
         · simp [Store.set, hr, row1]
@@ -1679,99 +1686,64 @@ theorem watermark_own (c : Call) (s : Store) :
     rw [newHead]
     simp [Val.head?, last]
 
-/-- A name has one owner. In a field with no head, or whose head has no last writer, no name
-stands; and the head's last writer has none, its watermark being the head's. So a name stands
-only for a writer the field folded that is not its last, and that writer's next fold there
-deletes it. -/
-def Homed (s : Store) (r : RowId) : Prop :=
-  match (s.head r).bind (·.last) with
-  | some (p, _) => s (.name r p) = none
-  | none => ∀ w, s (.name r w) = none
+/-- **The last writer's own name is no home.** While a writer is the field's last, its watermark
+is the head's whatever its name document holds: a name an earlier takeover left is never read
+for it, and the fold that next takes the field from it writes the head's value over that
+document. -/
+theorem last_unread (s : Store) (r : RowId) (p : Writer) (n : Nat) (v : Option Val)
+    (h : (s.head r).bind (·.last) = some (p, n)) :
+    watermark (s.set (.name r p) v) r p = some n := by
+  have hd : (s.set (.name r p) v) (.head r) = s (.head r) := by simp [Store.set]
+  unfold watermark
+  rw [hd]
+  unfold Store.head at h
+  rw [h]
+  simp
 
-/-- Every push keeps every field's names homed: the name a takeover writes is an insert, and the
-taker's own is gone in the transaction that makes it the last. -/
-theorem homed (c : Call) (s : Store) (r : RowId) (h : Homed s r) :
-    Homed (s.apply ((push .law c).ans s).2) r := by
-  rcases shape_cases c _ _ _ _ (shape c s) with un | ⟨v, text, H, rest, e, last, bodies⟩
-  · have hh : (s.apply ((push .law c).ans s).2).head r = s.head r := by
-      unfold Store.head
-      rw [apply_skip _ _ _ fun p hp e => un p hp r (by rw [e]; exact rfl)]
-    have hn : ∀ w, (s.apply ((push .law c).ans s).2) (.name r w) = s (.name r w) :=
-      fun w => apply_skip _ _ _ fun p hp e => un p hp r (by rw [e]; exact rfl)
-    unfold Homed at h ⊢
-    rw [hh]
-    split at h <;> simp only [hn] <;> exact h
-  · rw [e]
-    simp only [moved, file, apply_cons, apply_append]
-    generalize hs1 : ((s.set (.adm c.writer) _).apply (c.puts ((rows c.rows).ans s) (some text))) = s1
-    have row1 : ∀ d, (∀ x, d ≠ .row x) → d ≠ .adm c.writer → s1 d = s d := by
-      intro d hd ha
-      rw [← hs1, apply_skip]
-      · simp [Store.set, ha]
-      · intro p hp e
-        obtain ⟨x, _, _, rfl⟩ := puts_rows c _ _ p hp
-        exact hd x e.symm
-    have restSkip : ∀ (t : Store) (d : Doc), (∀ i, d ≠ .body c.row i) → t.apply rest d = t d :=
-      fun t d hd => apply_skip _ _ _ fun p hp e => by
-        obtain ⟨i, e'⟩ := bodies p hp
-        exact hd i (e ▸ e')
-    by_cases hr : r = c.row
-    · subst hr
-      have newHead : ((s1.set (.head c.row) (some (.head H))).apply (flush c (s.head c.row))).apply
-          rest (.head c.row) = some (.head H) := by
-        rw [restSkip _ _ (by simp), apply_skip]
-        · simp [Store.set]
-        · intro p hp e
-          obtain ⟨_, e'⟩ := flush_names c _ p hp
-          rw [e] at e'
-          simp at e'
-      have nh : (((s1.set (.head c.row) (some (.head H))).apply (flush c (s.head c.row))).apply
-          rest).head c.row = some H := by
-        show Option.bind (((s1.set (.head c.row) (some (.head H))).apply
-          (flush c (s.head c.row))).apply rest (.head c.row)) Val.head? = some H
-        rw [newHead]
-        rfl
-      unfold Homed at h ⊢
-      rw [nh]
-      simp only [Option.bind_some, last]
-      rw [restSkip _ _ (by simp)]
-      unfold flush
-      cases hl : (s.head c.row).bind (·.last) with
-      | none =>
-        rw [hl] at h
-        simp only [Store.apply, List.foldl_nil, Store.set]
-        simp [row1, h c.writer]
-      | some q =>
-        obtain ⟨p, n⟩ := q
-        rw [hl] at h
-        simp only at h ⊢
-        by_cases hp : p = c.writer
-        · subst hp
-          simp only [↓reduceIte, Store.apply, List.foldl_nil, Store.set]
-          simp [row1, h]
-        · simp [hp, Store.apply, Store.set]
-    · have hh : (((s1.set (.head c.row) (some (.head H))).apply (flush c (s.head c.row))).apply
-          rest).head r = s.head r := by
-        unfold Store.head
-        rw [restSkip _ _ (by simp), apply_skip]
-        · simp [Store.set, hr, row1]
-        · intro p hp e
-          obtain ⟨_, e'⟩ := flush_names c _ p hp
-          rw [e] at e'
-          simp at e'
-      have hn : ∀ w, (((s1.set (.head c.row) (some (.head H))).apply
-          (flush c (s.head c.row))).apply rest) (.name r w) = s (.name r w) := by
-        intro w
-        rw [restSkip _ _ (by simp), apply_skip]
-        · simp [Store.set, row1]
-        · intro p hp e
-          obtain ⟨_, e'⟩ := flush_names c _ p hp
-          rw [e] at e'
-          simp only [Doc.name.injEq] at e'
-          exact hr e'.1
-      unfold Homed at h ⊢
-      rw [hh]
-      split at h <;> simp only [hn] <;> exact h
+/-- **A name is written only where the head is.** A push writes a name only as a fold that takes
+its field from that name's writer: the document is given the head's watermark of that writer,
+the push is another writer's, and the same transaction writes the field's head. So a push that
+reads a name reads no document whose write it would not have lost to by the head alone. -/
+theorem name_taken (c : Call) (s : Store) (r : RowId) (w : Writer) (v : Option Val)
+    (h : (.name r w, v) ∈ ((push .law c).ans s).2) :
+    r = c.row ∧ w ≠ c.writer ∧
+      (∃ n, (s.head c.row).bind (·.last) = some (w, n) ∧ v = some (.name n)) ∧
+      ∃ H, (.head c.row, some (.head H)) ∈ ((push .law c).ans s).2 := by
+  rcases shape_cases c _ _ _ _ (shape c s) with un | ⟨u, text, H, rest, e, _, bodies⟩
+  · exact absurd rfl (un _ h r)
+  · have inFlush : (Doc.name r w, v) ∈ flush c (s.head c.row) := by
+      rw [e] at h
+      simp only [moved, file] at h
+      rcases List.mem_cons.mp h with h | h
+      · cases h
+      rcases List.mem_append.mp h with h | h
+      · obtain ⟨_, _, _, e'⟩ := puts_rows c _ _ _ h
+        cases e'
+      rcases List.mem_cons.mp h with h | h
+      · cases h
+      rcases List.mem_append.mp h with h | h
+      · exact h
+      · obtain ⟨_, e'⟩ := bodies _ h
+        cases e'
+    have hd : (Doc.head c.row, some (Val.head H)) ∈ ((push .law c).ans s).2 := by
+      rw [e]
+      simp [moved, file]
+    refine ⟨?_, ?_, ?_, H, hd⟩
+    all_goals
+      unfold flush at inFlush
+      split at inFlush
+      · next p n hl =>
+        split at inFlush
+        · simp at inFlush
+        · next hp =>
+          simp only [List.mem_cons, List.not_mem_nil, or_false, Prod.mk.injEq,
+            Doc.name.injEq] at inFlush
+          obtain ⟨⟨rfl, rfl⟩, rfl⟩ := inFlush
+          first
+            | rfl
+            | exact hp
+            | exact ⟨n, hl, rfl⟩
+      · simp at inFlush
 
 /-! ## What a push reads, and whom it can make lose -/
 
@@ -1802,15 +1774,15 @@ theorem within_bind (p : Prog α) (f : α → Prog β) (S : Doc → Prop) (hp : 
   | enter x k ih => exact ih hp
 
 /-- The documents a push of `c` reads: its handler's rows, its writer's admission, the contract,
-and of its field the head, bodies and its own name. Never another writer's admission or name, and
-never a pass's marker. -/
+and of its field the head, bodies and other writers' names. Never another writer's admission,
+never its own name, and never a pass's marker. -/
 def Reads (c : Call) : Doc → Prop
   | .row r => r ∈ c.rows
   | .adm w => w = c.writer
   | .contract => True
   | .head r => r = c.row
   | .body r _ => r = c.row
-  | .name r w => r = c.row ∧ w = c.writer
+  | .name r w => r = c.row ∧ w ≠ c.writer
   | .pass _ _ _ _ => False
 
 theorem rows_within (S : Doc → Prop) (rs : List RowId) (h : ∀ r ∈ rs, S (.row r)) :
@@ -1853,8 +1825,10 @@ theorem behind_reads (c : Call) (h : Option Head) :
 theorem named_within (c : Call) (h : Option Head) : (named c h).within (Reads c) := by
   unfold named
   split
+  · split
+    · exact trivial
+    · next hp => exact ⟨⟨rfl, hp⟩, fun _ => trivial⟩
   · exact trivial
-  · exact ⟨⟨rfl, rfl⟩, fun _ => trivial⟩
 
 theorem headed_within (c : Call) (a : Adm) (rows : List (RowId × Row)) (v : Row)
     (h : Option Head) (f : Head) : (headed c a rows v h f).within (Reads c) := by
@@ -1863,11 +1837,14 @@ theorem headed_within (c : Call) (a : Adm) (rows : List (RowId × Row)) (v : Row
   · exact trivial
   split
   · exact trivial
-  · exact within_bind _ _ _ (looks_within _ _ (behind_reads c h)) fun _ => trivial
+  · exact within_bind _ _ _ (named_within c h) fun _ =>
+      within_bind _ _ _ (looks_within _ _ (behind_reads c h)) fun _ => trivial
 
 theorem fold_within (c : Call) (a : Adm) (rows : List (RowId × Row)) (h : Option Head)
     (f : Head) (g : Field) : (fold c a rows h f g).within (Reads c) := by
   unfold fold
+  apply within_bind _ _ _ (named_within c h)
+  intro _
   apply within_bind
   · apply looks_within
     split
@@ -1908,8 +1885,7 @@ theorem turn_within (D : Design) (c : Call) (a : Adm) (rows : List (RowId × Row
     split
     · exact trivial
     · have hd : (head c.row).within (Reads c) := ⟨rfl, fun _ => trivial⟩
-      exact within_bind _ _ _ hd fun h =>
-        within_bind _ _ _ (named_within c h) fun _ => held_within ..
+      exact within_bind _ _ _ hd fun h => held_within ..
 
 theorem push_within (D : Design) (c : Call) : (push D c).within (Reads c) := by
   have crossed : ∀ rows, (cross D c rows).within (Reads c) := by
@@ -1943,6 +1919,13 @@ theorem push_within (D : Design) (c : Call) : (push D c).within (Reads c) := by
 theorem pass_unread (D : Design) (c : Call) (s : Store) (r : RowId) (w : Writer) (n : Nat)
     (j : Bool) : .pass r w n j ∉ ((push D c).run s).reads :=
   fun h => within_reads _ _ s (push_within D c) _ h
+
+/-- No push reads its own writer's name, in any field: while it is a field's last its watermark is
+the head's (`last_unread`), and the fold that takes a field reads the name of the writer it
+takes it from. -/
+theorem own_unread (D : Design) (c : Call) (s : Store) (r : RowId) :
+    .name r c.writer ∉ ((push D c).run s).reads :=
+  fun h => (within_reads _ _ s (push_within D c) _ h).2 rfl
 
 /-- No push reads another writer's admission: it is its writer's own. -/
 theorem admission_own (D : Design) (c : Call) (s : Store) (w : Writer) (h : w ≠ c.writer) :
@@ -2162,13 +2145,14 @@ theorem takeover_resend :
 /-- Against writer 0's next record one loses and is run again on
 the other's head, where its handler's value is stale and it files nothing; sent again prepared
 it folds. After each, both watermarks read as their folds left them, one in the head and one in
-a name: the writer that takes the field back deletes its own name as it becomes the last. -/
+a name: the writer that takes the field back leaves its own name as it stood, unread, and its
+watermark is the head's. -/
 theorem takeover_next :
     (race (push .law taker) (push .law next) base).lost = [1] ∧
       marks (race (push .law taker) (push .law next) base).dep.store =
         (some 2, some 2, some (.name 2), none) ∧
       marks (after (race (push .law taker) (push .law next) base).dep.store
-          [{ next with form := .prepared }]) = (some 3, some 2, none, some (.name 2)) ∧
+          [{ next with form := .prepared }]) = (some 3, some 2, some (.name 2), some (.name 2)) ∧
       (race (push .law next) (push .law taker) base).lost = [1] ∧
       marks (after (race (push .law next) (push .law taker) base).dep.store
           [{ taker with form := .prepared }]) = (some 3, some 2, some (.name 3), none) := by
@@ -2278,24 +2262,26 @@ def turns : List Call :=
   [typed 0 1 64 's' "cats", typed 1 1 65 '!' "cats!", typed 0 2 66 'x' "cats!x",
     typed 1 2 67 'y' "cats!xy"]
 
-/-- **Two writers take a field from each other twice** (review, round 1). After each fold one
-watermark is the head's and the other its writer's name, and the last writer has no name: the
-taker deletes its own, which it read, and the name it writes is an insert. A first takeover
-reads 5 documents and changes 4; one by a writer the field had folded before changes 5. Round
-1 left the last writer's name standing: planted there, the next takeover writes over a document
-it never read. -/
+/-- **Two writers take a field from each other twice** (review, round 1; one name for a
+field's life). After each fold one watermark is the head's and the other its writer's name. The
+writer that takes the field back leaves its own name standing with the value the last takeover
+gave it: writer 0's name holds 2 while the head holds 3 for it, and `watermark` reads the head.
+Every takeover reads 5 documents and changes 4, the first and each after it, where a taker that
+deleted its own name changed 5. No takeover writes over a document it did not read, a stale name
+planted or not: the name it writes is the displaced writer's, which it read. -/
 theorem takeover_twice :
     (List.range 4).map (fun k => marks (after (note false) (turns.take (k + 1)))) =
         [(some 2, none, none, none), (some 2, some 2, some (.name 2), none),
-          (some 3, some 2, none, some (.name 2)), (some 3, some 3, some (.name 3), none)] := by
+          (some 3, some 2, some (.name 2), some (.name 2)),
+          (some 3, some 3, some (.name 3), some (.name 2))] := by
   decide
 
 theorem takeover_cost :
     turns.zipIdx.map (fun p => cost (after (note false) (turns.take p.2)) p.1) =
-      [(4, 3, 3, 1), (5, 4, 3, 1), (5, 5, 3, 1), (5, 5, 3, 1)] ∧
-      (turns.drop 3).map (blind (after (note false) (turns.take 3))) = [[]] ∧
+      [(4, 3, 3, 1), (5, 4, 3, 1), (5, 4, 3, 1), (5, 4, 3, 1)] ∧
+      (turns.drop 2).map (blind (after (note false) (turns.take 2))) = [[], []] ∧
       (turns.drop 3).map (blind ((after (note false) (turns.take 3)).set (.name 1 0)
-        (some (.name 2)))) = [[.name 1 0]] := by
+        (some (.name 2)))) = [[]] := by
   decide +kernel
 
 /-- A field's row deleted outside after the calls `cs`, and writer `w`'s next push into it, which
@@ -2311,19 +2297,23 @@ def stands (s : Store) (w n : Nat) : List Bool :=
   [s (.head 1), s (.name 1 0), s (.name 1 1), s (.name 1 2), s (.pass 1 w n false),
     s (.pass 1 w n true)].map (·.isSome)
 
-/-- **A dead field's names are collected** (review, round 1). Writers 0 and 1 took the field
-from each other, the row is deleted outside, and a push starts the pass. Its step reads the
-field's range of names and leaves nothing. Round 1's step, handed an empty answer, deleted the
-head and left writer 1's name with no job to find it. With three writers two names stand: a
-step takes a page, leaves its marker, its job and the head, and the next ends the pass. -/
+/-- **A dead field's names are collected** (review, round 1; one name for a field's life).
+Writers 0 and 1 took the field from each other, so both have a name, the last writer's stale;
+the row is deleted outside, and a push starts the pass. Its step reads the field's range of
+names, takes a page, and leaves its marker, its job and the head; the next ends the pass and
+nothing stands, the last writer's own name gone with the rest. Round 1's step, handed an empty
+answer, deleted the head and left both names with no job to find them. With three writers, the
+last never displaced, two names stand and two steps collect them. -/
 theorem names_collected :
     let two := dead (turns.take 3) (typed 0 3 68 'q' "cats!xq")
     let three := dead [typed 0 1 64 's' "cats", typed 1 1 65 '!' "cats!", typed 2 1 66 'z' "cats!z"]
       (typed 2 2 68 'q' "cats!zq")
-    stands two.store 0 3 = [true, false, true, false, true, true] ∧
-      stands (two.sweep [0, 1] 1 0 3).store 0 3 = [false, false, false, false, false, false] ∧
+    stands two.store 0 3 = [true, true, true, false, true, true] ∧
+      stands (two.sweep [0, 1] 1 0 3).store 0 3 = [true, false, true, false, true, true] ∧
+      stands ((two.sweep [0, 1] 1 0 3).sweep [0, 1] 1 0 3).store 0 3 =
+        [false, false, false, false, false, false] ∧
       stands (two.take (collect 1 0 3 [] false)).1.store 0 3 =
-        [false, false, true, false, false, false] ∧
+        [false, true, true, false, false, false] ∧
       stands three.store 2 2 = [true, true, true, false, true, true] ∧
       stands (three.sweep [0, 1, 2] 1 2 2).store 2 2 = [true, false, true, false, true, true] ∧
       stands ((three.sweep [0, 1, 2] 1 2 2).sweep [0, 1, 2] 1 2 2).store 2 2 =
@@ -2388,6 +2378,24 @@ theorem costs :
     [(4, 3, 3, 1), (4, 3, 3, 1), (5, 4, 3, 1), (5, 4, 3, 1), (4, 1, 3, 1), (4, 1, 3, 1),
       (4, 1, 3, 1), (4, 1, 3, 1), (4, 2, 3, 1), (6, 1, 4, 2), (4, 0, 3, 1), (7, 3, 4, 2),
       (3, 0, 3, 1), (4, 3, 3, 1)] := by
+  decide
+
+/-- **The same records where another writer is the field's last.** A record that does not fold
+reads no name, so it costs what it costs the last writer: a throw, a field left or written back
+4 and 1, a component's refusal 6 and 1, `stale` 4 and 0. One that folds reads the displaced
+writer's name and writes it: prepared first 8 and 4, a run at head 5 and 4. -/
+theorem costs_taken :
+    let key := typed 0 1 64 's' "cats"
+    let s := note true (some (1, 5))
+    [ cost s { key with does := .threw },
+      cost s { key with does := .unwritten },
+      cost s { key with does := .back },
+      cost s { key with ops := [.ins (64, 9) 's'] },
+      cost s (typed 0 1 64 's' "dogs"),
+      cost s { typed 0 1 64 's' "dogs" with form := .prepared },
+      cost s { typed 0 1 64 's' "dogs" with on := (7, []) } ] =
+    [(4, 1, 3, 1), (4, 1, 3, 1), (4, 1, 3, 1), (6, 1, 4, 2), (4, 0, 3, 1), (8, 4, 4, 2),
+      (5, 4, 3, 1)] := by
   decide
 
 /-! ## Every unit is decided -/
