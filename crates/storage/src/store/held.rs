@@ -564,16 +564,20 @@ impl Txn<'_> {
         before: &BTreeMap<String, u64>,
         head: bool,
     ) -> Result<(), StorageError> {
-        let moved: Vec<(String, u64)> = before
+        let moved: Vec<(String, u64, bool)> = before
             .iter()
             .filter_map(|(name, sequence)| {
                 let field = holds.fields.get(name)?;
-                (field.sequence() != *sequence).then(|| (name.clone(), field.sequence()))
+                (field.sequence() != *sequence)
+                    .then(|| (name.clone(), field.sequence(), field.carried(*sequence)))
             })
             .collect();
-        for (name, sequence) in moved {
+        for (name, sequence, carried) in moved {
             let token = self.fields_landed_next()?;
-            if head && let Some(field) = holds.fields.get_mut(&name) {
+            if head
+                && carried
+                && let Some(field) = holds.fields.get_mut(&name)
+            {
                 field.landed_at(token);
             }
             holds

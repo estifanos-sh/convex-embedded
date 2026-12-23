@@ -630,7 +630,7 @@ impl Deployment {
     /// The head's render: what the row takes at a settle.
     pub(super) fn render(&self) -> Out<Value> {
         let mut row = Containers::empty(self.kind.clone()).map_err(held)?;
-        row.jump(self.full()?, None).map_err(held)?;
+        row.jump(self.full()?, None, true).map_err(held)?;
         row.read().map_err(held)
     }
 
@@ -767,7 +767,7 @@ impl Deployment {
         let mut writer = Containers::empty(self.kind.clone()).map_err(held)?;
         writer.write_as(outside).map_err(held)?;
         writer.ack(0, 0);
-        writer.jump(self.full()?, Some(index)).map_err(held)?;
+        writer.jump(self.full()?, Some(index), true).map_err(held)?;
         let read = writer.read().map_err(held)?;
         let next = write(&read);
         let sequence = writer.sequence;

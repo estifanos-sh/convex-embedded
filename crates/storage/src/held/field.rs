@@ -1086,6 +1086,16 @@ impl Field {
     }
 
     /// docs/spec/fields/base.yaml, Restart
+    #[must_use]
+    pub const fn carried(&self, since: u64) -> bool {
+        since
+            < match self {
+                Self::Text(chars) => chars.carried,
+                Self::Kinds(containers) => containers.carried(),
+            }
+    }
+
+    /// docs/spec/fields/base.yaml, Restart
     pub fn landed_at(&mut self, token: u64) {
         match self {
             Self::Text(chars) => chars.token = token,

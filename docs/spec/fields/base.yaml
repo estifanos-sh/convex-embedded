@@ -107,9 +107,11 @@ Restart:
     fewer. It
     never reads a version before a landing the store kept, for a write diffed there would author
     that landing's change again (a count's increment). The store keeps with the field the token of
-    its last landing past the device's own calls, and a token before the one it held when the
-    field was read in names a state the device no longer holds: a declared write from it is
-    refused `EMBEDDED_UNHELD` (errors/codes.yaml, Unheld), as a trailing head's is (Trailed), so
+    its last landing that carried another writer's record, beside the device's own or not, for a
+    landing of the device's own records alone moves nothing its client was not shown, and a token
+    before the one it held when the field was read in names a state the device no longer holds: a
+    declared write from it is refused `EMBEDDED_UNHELD` (errors/codes.yaml, Unheld), as a trailing
+    head's is (Trailed), so
     the deployment runs the call, and with no deployment its client writes again from a fresh read;
     diffed at the sequence the field reopened at, a set's, map's or list's write would take out what
     the landings past that token added, a lost update. A version is

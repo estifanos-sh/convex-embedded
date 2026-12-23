@@ -53,6 +53,10 @@ const HOLDER_RED: &str = "a member whose device was handed a text field's docume
 const PROJECTION_RED: &str = "a member shown a text only through a query that returns its value, not its document, writes it whole: the deployment's text is the plain twin's, the later write alone (fields/merge.yaml, Turn; principles.yaml, Convex)";
 /// The reopened part's verdict text.
 const REOPENED_RED: &str = "a member whose page was handed a landing before another member's mark landed on their device types their own mark into the text that page shows after their core reopens: the deployment keeps both marks (fields/base.yaml, Restart; principles.yaml, Lost)";
+/// The own part's verdict text.
+const OWN_RED: &str = "a member's own mark lands from the landing their page was handed, their core reopens, and they type again from that landing: their device runs the keystroke, for no landing of another writer's record passed it, and the deployment keeps every mark (fields/base.yaml, Restart)";
+/// The mixed part's verdict text.
+const MIXED_RED: &str = "a member types their own mark offline while another member's lands, both land on their device in one landing once back, their core reopens, and they type again from the landing their page held before: their device does not run the keystroke, for that landing carried another writer's record, and the deployment keeps every mark (fields/base.yaml, Restart; principles.yaml, Lost)";
 /// The stayed part's verdict text.
 const STAYED_RED: &str = "a member whose page was handed a landing before another member's mark landed on their device types their own mark into the text that page shows, their core open throughout: the deployment keeps both marks (fields/base.yaml, Landed; principles.yaml, Lost)";
 /// The seeded part's verdict text.
@@ -901,11 +905,27 @@ fn judged(
     Ok(faults)
 }
 
-/// Whether Alice's core reopens between Bob's landing and her keystroke.
+/// What happens between Alice's first mark landing and her keystroke from the landing her page was
+/// handed then.
 #[derive(Clone, Copy)]
 enum Kept {
+    /// Bob's mark lands on her device and her core reopens.
     Reopened,
+    /// Bob's mark lands on her device; her core stays open.
     Stayed,
+    /// Her own mark lands, from that landing, and her core reopens.
+    Own,
+    /// She types her mark offline while Bob's lands, so her own record and his land on her device
+    /// together once she is back, and her core reopens.
+    Mixed,
+}
+
+impl Kept {
+    /// Whether her keystroke from the landing she was handed names a state her reopened store no
+    /// longer holds, so her device does not run it (fields/base.yaml, Restart).
+    const fn refused(self) -> bool {
+        matches!(self, Self::Reopened | Self::Mixed)
+    }
 }
 
 fn reopened(pack: &str, program: &str, dir: &Path) -> Result<Vec<String>, String> {
@@ -914,6 +934,14 @@ fn reopened(pack: &str, program: &str, dir: &Path) -> Result<Vec<String>, String
 
 fn stayed(pack: &str, program: &str, dir: &Path) -> Result<Vec<String>, String> {
     restarted(pack, program, dir, Kept::Stayed)
+}
+
+fn own(pack: &str, program: &str, dir: &Path) -> Result<Vec<String>, String> {
+    restarted(pack, program, dir, Kept::Own)
+}
+
+fn mixed(pack: &str, program: &str, dir: &Path) -> Result<Vec<String>, String> {
+    restarted(pack, program, dir, Kept::Mixed)
 }
 
 /// Device `at` watches `notes:whole` of `note`, which discloses the row, its answers kept in
@@ -934,10 +962,16 @@ fn read_text(world: &mut World, at: usize, note: &Value) -> Result<(), String> {
     }])
 }
 
-/// Alice and Bob hold a note's text. Alice's page keeps the landing it was handed with the seed,
-/// as a page keeps the last it was handed across a tab's failover; Bob's mark lands on her device,
-/// her core reopens or stays, and she types her mark into the seed she was shown, from that
-/// landing (fields/base.yaml, Restart). The faults, none when the deployment keeps both marks.
+/// Alice and Bob hold a note's text and land their first marks. Alice's page keeps the landing it
+/// was handed then, as a page keeps the last it was handed across a tab's failover; what `kept`
+/// names happens, and she types her mark from the landing her page holds (fields/base.yaml,
+/// Restart): her device runs it unless that landing names a state her reopened store no longer
+/// holds, a landing of another writer's record having passed it. The faults, none when her device
+/// runs exactly the keystrokes it holds the state of and the deployment keeps every mark.
+#[expect(
+    clippy::too_many_lines,
+    reason = "one scenario: its marks, its reopen, its refusal and its recovery"
+)]
 fn restarted(pack: &str, program: &str, dir: &Path, kept: Kept) -> Result<Vec<String>, String> {
     let mut world = World::open(program)?;
     for (user, session) in [("alice", 1), ("bob", 2)] {
@@ -975,47 +1009,97 @@ fn restarted(pack: &str, program: &str, dir: &Path, kept: Kept) -> Result<Vec<St
         return Err(format!("the first marks never reached alice: {shown:?}"));
     }
     let handed = world.peers.first().ok_or("no alice")?.driven.landed;
-    let his = marked(&shown, 1, 1).ok_or("the text has no paragraph to mark")?;
-    let landed = world.peers.get(1).ok_or("no bob")?.driven.landed;
-    outcomes.push(retitled(&mut world, 1, &retitle(his), landed)?);
-    world.settle_within(ROUNDS)?;
-    if !shown_text(&world, 0)?.contains("[w1r1]") {
-        return Err("bob's mark never reached alice".to_owned());
+    let mut marks = vec!["[w0r0]", "[w1r0]"];
+    let mut base = shown.clone();
+    match kept {
+        Kept::Own => {
+            let hers = marked(&shown, 0, 1).ok_or("the text has no paragraph to mark")?;
+            outcomes.push(retitled(&mut world, 0, &retitle(hers), handed)?);
+            world.settle_within(ROUNDS)?;
+            base = shown_text(&world, 0)?;
+            if !base.contains("[w0r1]") {
+                return Err(format!("alice's own mark never landed: {base:?}"));
+            }
+            marks.push("[w0r1]");
+        }
+        Kept::Mixed => {
+            world.network(0, false)?;
+            let hers = marked(&shown, 0, 1).ok_or("the text has no paragraph to mark")?;
+            outcomes.push(retitled(&mut world, 0, &retitle(hers.clone()), handed)?);
+            let his = marked(&shown, 1, 1).ok_or("the text has no paragraph to mark")?;
+            let landed = world.peers.get(1).ok_or("no bob")?.driven.landed;
+            outcomes.push(retitled(&mut world, 1, &retitle(his), landed)?);
+            world.settle_within(ROUNDS)?;
+            world.network(0, true)?;
+            world.settle_within(ROUNDS)?;
+            let both = shown_text(&world, 0)?;
+            if !both.contains("[w0r1]") || !both.contains("[w1r1]") {
+                return Err(format!("the r1 marks never both reached alice: {both:?}"));
+            }
+            base = hers;
+            marks.extend(["[w0r1]", "[w1r1]"]);
+        }
+        Kept::Reopened | Kept::Stayed => {
+            let his = marked(&shown, 1, 1).ok_or("the text has no paragraph to mark")?;
+            let landed = world.peers.get(1).ok_or("no bob")?.driven.landed;
+            outcomes.push(retitled(&mut world, 1, &retitle(his), landed)?);
+            world.settle_within(ROUNDS)?;
+            if !shown_text(&world, 0)?.contains("[w1r1]") {
+                return Err("bob's mark never reached alice".to_owned());
+            }
+            let later = world.peers.first().ok_or("no alice")?.driven.landed;
+            if handed
+                .zip(later)
+                .is_none_or(|(handed, later)| handed >= later)
+            {
+                return Err(format!(
+                    "alice's landing never moved past {handed:?} with bob's mark (her store's last {later:?})"
+                ));
+            }
+            marks.push("[w1r1]");
+        }
     }
-    let later = world.peers.first().ok_or("no alice")?.driven.landed;
-    if handed
-        .zip(later)
-        .is_none_or(|(handed, later)| handed >= later)
-    {
-        return Err(format!(
-            "alice's landing never moved past {handed:?} with bob's mark (her store's last {later:?})"
-        ));
-    }
-    if matches!(kept, Kept::Reopened) {
-        world.restart_between(0, true, &|_| Ok(()))?;
+    match kept {
+        Kept::Stayed => {}
+        Kept::Reopened | Kept::Own | Kept::Mixed => {
+            world.restart_between(0, true, &|_| Ok(()))?;
+        }
     }
     read_text(&mut world, 0, &note)?;
     world.settle_within(ROUNDS)?;
     let pushed = world.socket.pushes()?.len();
-    let hers = marked(&shown, 0, 1).ok_or("the text has no paragraph to mark")?;
-    outcomes.push(retitled(&mut world, 0, &retitle(hers), handed)?);
+    let round = if matches!(kept, Kept::Own | Kept::Mixed) {
+        2
+    } else {
+        1
+    };
+    let hers = marked(&base, 0, round).ok_or("the text has no paragraph to mark")?;
+    let answered = retitled(&mut world, 0, &retitle(hers), handed)?;
+    outcomes.push(answered.clone());
     world.settle_within(ROUNDS)?;
+    let mut faults = Vec::new();
+    if kept.refused() == (answered == "returned") {
+        faults.push(format!(
+            "alice's keystroke from landing {handed:?} answered {answered:?} within its turn"
+        ));
+    }
+    marks.push(if round == 2 { "[w0r2]" } else { "[w0r1]" });
     let frames = sent(&mut world, pushed)?;
     let deployment = deployed(&mut world, &note)?;
-    let missing: Vec<&str> = ["[w0r0]", "[w1r0]", "[w1r1]", "[w0r1]"]
-        .into_iter()
+    let missing: Vec<&str> = marks
+        .iter()
+        .copied()
         .filter(|mark| !deployment.contains(mark))
         .collect();
-    let parted = parted(&world, &deployment, &["alice", "bob"]);
+    faults.extend(parted(&world, &deployment, &["alice", "bob"]));
     world.socket.close();
     eprintln!(
         "{}",
-        serde_json::json!({ "handed": handed, "later": later, "outcomes": outcomes, "last pushes": frames })
+        serde_json::json!({ "handed": handed, "outcomes": outcomes, "last pushes": frames })
     );
-    let mut faults = parted;
     if !missing.is_empty() {
         faults.push(format!(
-            "the deployment's text lacks {missing:?} (alice typed from landing {handed:?}, her store held {later:?}; the calls answered {outcomes:?} at once): {deployment:?}"
+            "the deployment's text lacks {missing:?} (alice typed from landing {handed:?}; the calls answered {outcomes:?} at once): {deployment:?}"
         ));
     }
     Ok(faults)
@@ -1260,7 +1344,11 @@ fn sent(world: &mut World, from: usize) -> Result<Vec<serde_json::Value>, String
 fn kind_of(answer: &CoreAnswer) -> String {
     match answer {
         CoreAnswer::Returned { .. } => "returned".to_owned(),
-        CoreAnswer::Threw { failure } | CoreAnswer::Failed { failure } => failure.message.clone(),
+        CoreAnswer::Threw { failure } | CoreAnswer::Failed { failure } => format!(
+            "{} {}",
+            failure.code.as_deref().unwrap_or_default(),
+            failure.message
+        ),
         _ => "other".to_owned(),
     }
 }
@@ -2674,6 +2762,8 @@ pub(in crate::scale) fn run(args: &[String]) -> ExitCode {
         Some("holder") => Some((holder as Part, HOLDER_RED)),
         Some("projection") => Some((projection as Part, PROJECTION_RED)),
         Some("reopened") => Some((reopened as Part, REOPENED_RED)),
+        Some("own") => Some((own as Part, OWN_RED)),
+        Some("mixed") => Some((mixed as Part, MIXED_RED)),
         Some("stayed") => Some((stayed as Part, STAYED_RED)),
         Some("seeded") => Some((seeded as Part, SEEDED_RED)),
         Some("outside") => Some((outside as Part, OUTSIDE_RED)),
@@ -2683,7 +2773,7 @@ pub(in crate::scale) fn run(args: &[String]) -> ExitCode {
     if let Some((part, gate)) = part {
         let (Some(pack), Some(program)) = (args.get(1), args.get(2)) else {
             eprintln!(
-                "usage: bench-core scale spaced two|holder|projection|reopened|stayed|seeded|outside|unnamed <pack> <socket.mjs> [dir]"
+                "usage: bench-core scale spaced two|holder|projection|reopened|own|mixed|stayed|seeded|outside|unnamed <pack> <socket.mjs> [dir]"
             );
             return ExitCode::FAILURE;
         };

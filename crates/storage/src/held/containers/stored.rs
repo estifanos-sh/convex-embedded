@@ -308,6 +308,12 @@ impl Containers {
     }
 
     /// docs/spec/fields/base.yaml, Restart
+    #[must_use]
+    pub const fn carried(&self) -> u64 {
+        self.carried
+    }
+
+    /// docs/spec/fields/base.yaml, Restart
     pub fn landed_at(&mut self, token: u64) {
         self.unsaved_token |= self.token != token;
         self.token = token;

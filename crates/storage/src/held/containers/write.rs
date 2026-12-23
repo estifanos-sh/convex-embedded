@@ -170,14 +170,14 @@ impl Containers {
         &mut self,
         heads: Vec<(Vec<String>, Head)>,
         own: Option<u32>,
-        (foreign, seeded): (bool, Option<Version>),
+        (foreign, seeded, carried): (bool, Option<Version>, bool),
     ) -> Result<Vec<Unkeyed>, StorageError> {
         self.stand();
         if foreign {
             self.whole();
         }
         let held = self.own_index();
-        self.rekeyed(heads, own, (foreign, None), seeded, &|_| held)
+        self.rekeyed(heads, own, (foreign, None, carried), seeded, &|_| held)
     }
 
     /// docs/spec/sync/reclaim.yaml, Rotate, Owners
@@ -222,7 +222,7 @@ impl Containers {
         {
             return Ok(Vec::new());
         }
-        self.rekeyed(Vec::new(), None, (false, None), None, &|_| held)
+        self.rekeyed(Vec::new(), None, (false, None, false), None, &|_| held)
     }
 
     /// docs/spec/sync/reclaim.yaml, Rotate
@@ -250,7 +250,7 @@ impl Containers {
                 own
             }
         };
-        self.rekeyed(Vec::new(), None, (false, None), None, &held)
+        self.rekeyed(Vec::new(), None, (false, None, false), None, &held)
     }
 
     fn holding(&self, counter: i64, held: &dyn Fn(i64) -> u32) -> u32 {
@@ -273,7 +273,7 @@ impl Containers {
         &mut self,
         heads: Vec<(Vec<String>, Head)>,
         own: Option<u32>,
-        (foreign, bare): (bool, Option<(u32, u32)>),
+        (foreign, bare, carried): (bool, Option<(u32, u32)>, bool),
         seeded: Option<Version>,
         held: &dyn Fn(i64) -> u32,
     ) -> Result<Vec<Unkeyed>, StorageError> {
@@ -284,7 +284,7 @@ impl Containers {
             .map(|record| record.counter)
             .collect();
         if unsent.is_empty() {
-            self.replace(heads, own, true)?;
+            self.replace(heads, own, (true, carried))?;
             self.refold.mark(foreign);
             return Ok(Vec::new());
         }
@@ -344,7 +344,7 @@ impl Containers {
         self.refold.mark(true);
         #[cfg(feature = "counters")]
         let _jumping = crate::Phase::enter("reseed: jump");
-        self.replace(heads, own, true)?;
+        self.replace(heads, own, (true, carried))?;
         let after = self.retained.split_off(&(self.sequence + 1));
         let behind = std::mem::replace(&mut self.retained, after);
         self.unsaved_landings.extend(behind.into_keys());
@@ -402,7 +402,7 @@ impl Containers {
             return Ok(());
         };
         self.stand();
-        self.replace(heads, own, true)?;
+        self.replace(heads, own, (true, true))?;
         if let Some(bare) = bare {
             self.respell(bare);
         }
@@ -421,7 +421,7 @@ impl Containers {
         };
         let held = self.own_index();
         self.stand();
-        let unkeyed = self.rekeyed(heads, own, (false, bare), None, &|_| held)?;
+        let unkeyed = self.rekeyed(heads, own, (false, bare, true), None, &|_| held)?;
         if let Some(bare) = bare {
             self.respell(bare);
         }
@@ -766,8 +766,17 @@ impl Containers {
         &mut self,
         heads: Vec<(Vec<String>, Head)>,
         own: Option<u32>,
+        carried: bool,
     ) -> Result<(), StorageError> {
-        self.replace(heads, own, self.origin.is_some())
+        self.replace(heads, own, (self.origin.is_some(), carried))
+    }
+
+    /// docs/spec/fields/base.yaml, Restart
+    #[must_use]
+    pub fn carries(&self, writers: impl IntoIterator<Item = Writer>) -> bool {
+        writers
+            .into_iter()
+            .any(|writer| self.owners.writer != Some(writer) && !self.owners.retires(writer))
     }
 
     /// docs/spec/sync/link.yaml, Failed
@@ -805,7 +814,7 @@ impl Containers {
         &mut self,
         heads: Vec<(Vec<String>, Head)>,
         own: Option<u32>,
-        whole: bool,
+        (whole, carried): (bool, bool),
     ) -> Result<(), StorageError> {
         for (address, head) in &heads {
             self.shelved(address, head)?;
@@ -816,6 +825,9 @@ impl Containers {
             self.owned(own);
         }
         self.sequence += 1;
+        if carried {
+            self.carried = self.sequence;
+        }
         self.unkeep();
         let mut landing = Landed::default();
         for (address, head) in heads {

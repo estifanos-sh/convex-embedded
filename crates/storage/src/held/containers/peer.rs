@@ -82,6 +82,9 @@ impl Containers {
             self.sequence += 1;
             self.retained.insert(self.sequence, Landed::default());
         }
+        if record.writer.is_some_and(|writer| writer.tie() != self.tie) {
+            self.carried = self.sequence;
+        }
         if let Some((sequence, landing)) = self.retained.iter_mut().next_back() {
             landing.folded.push(record);
             self.unsaved_landings.insert(*sequence);
@@ -290,6 +293,9 @@ impl Containers {
         unframed?;
         self.fresh()?;
         self.sequence += 1;
+        if writer.tie() != self.tie {
+            self.carried = self.sequence;
+        }
         let mut record = Draft::new(counter, Mutation::default(), u32::MAX, self.sequence, edits);
         record.author = Some(session::ROOMED);
         record.slot = slot;

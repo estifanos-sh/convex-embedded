@@ -146,6 +146,8 @@ pub struct Chars {
     /// docs/spec/fields/base.yaml, Restart
     pub token: u64,
     pub opened: u64,
+    /// docs/spec/fields/base.yaml, Restart
+    pub carried: u64,
     /// docs/spec/mutations/revisions.yaml, Shown
     pub images: BTreeMap<i64, String>,
     pub unsaved: Unsaved,
@@ -223,6 +225,7 @@ impl Chars {
             shown_at: None,
             token: 0,
             opened: 0,
+            carried: 0,
             images: BTreeMap::new(),
             unsaved: Unsaved::default(),
             raw: None,
@@ -557,6 +560,9 @@ impl Chars {
         mine: &dyn Fn(u32) -> bool,
     ) -> Result<(), StorageError> {
         self.sequence += 1;
+        if records.iter().any(|(own, ..)| !mine(*own)) {
+            self.carried = self.sequence;
+        }
         let first = self.view.handles();
         let mut arrived = Arrived::default();
         let mut read = ChosenSet::default();

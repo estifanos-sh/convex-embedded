@@ -3176,14 +3176,15 @@ fn replayed(
             if next != kept.next {
                 return Err(broken("a followed fold that numbered a document"));
             }
+            let carried = containers.carries(records.iter().map(|record| record.writer));
             if containers.seeded()
                 || containers
                     .origin
                     .is_some_and(|origin| origin.digest != seed)
             {
-                containers.reseed(heads, own, (foreign, seeded))?
+                containers.reseed(heads, own, (foreign, seeded, carried))?
             } else {
-                containers.jump(heads, own)?;
+                containers.jump(heads, own, carried)?;
                 Vec::new()
             }
         }
@@ -3622,9 +3623,9 @@ fn land_containers(
         .map(|(address, _, head)| (address, head))
         .collect();
     if foreign || field.seeded() || field.origin.is_some_and(|origin| origin.digest != seed) {
-        return Ok(field.reseed(heads, own, (foreign, seeded))?);
+        return Ok(field.reseed(heads, own, (foreign, seeded, true))?);
     }
-    field.jump(heads, own)?;
+    field.jump(heads, own, true)?;
     Ok(Vec::new())
 }
 

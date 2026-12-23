@@ -453,6 +453,7 @@ fn started() -> Result<bool, String> {
                 },
             )],
             None,
+            true,
         )
         .err()
         .map(|error| remote::RemoteError::from(error).code());
