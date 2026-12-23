@@ -966,7 +966,9 @@ pub(crate) fn run() -> Result<Vec<String>, String> {
     let borne = unborne::run(&mut lines)?;
     let placing = placed::run(&mut lines)?;
     let named = opened::run(&mut lines)?;
+    let tips = tipped(&mut lines)?;
     if needed::run(&mut lines)?
+        && tips
         && placing
         && named
         && attacked
@@ -987,6 +989,29 @@ pub(crate) fn run() -> Result<Vec<String>, String> {
         }
         Err("sealer: a gate is not held".to_owned())
     }
+}
+
+/// docs/spec/sync/peers.yaml, Keyrings: a peer link's tips and its lacks against a peer one entry
+/// behind on every one of n logs visit each log's own sender records and wraps, never every
+/// log's for each (principles.Cost).
+fn tipped(lines: &mut Vec<String>) -> Result<bool, String> {
+    let dir = std::env::temp_dir().join("scale-sealer-tips");
+    let visited = |rings: u64| -> Result<u64, String> {
+        let store = keyed(&dir, &format!("tips-{rings}"), &Sealing::tipping(rings)?)?;
+        Ok(Sealing::tipped(&store)? / rings)
+    };
+    let (few, many) = (visited(100)?, visited(1000)?);
+    let within = many <= 2 * few.max(1);
+    lines.push(super::gate(
+        "sealer: a peer link's keyring tips and lacks over n logs",
+        "read",
+        "sender records and wraps visited a log",
+        (100, 1000),
+        (few, many),
+        "<= 2x",
+        within,
+    ));
+    Ok(within)
 }
 
 /// An account log of `n` generations past its first, a `Joined` sealed under each, as its

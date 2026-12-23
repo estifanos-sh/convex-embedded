@@ -6,6 +6,17 @@ use super::{
 };
 use storage::EmbeddedStore;
 
+/// docs/spec/sync/keys.yaml, Generation
+fn signer(seed: [u8; 32]) -> Result<(seal::Device, seal::layout::Public), seal::SealError> {
+    let mut entropy = Entropy::new(seed);
+    let device = seal::Device::new(&entropy.draw())?;
+    let public = seal::Key::fresh(&mut entropy)?
+        .holder()?
+        .published()
+        .clone();
+    Ok((device, public))
+}
+
 /// docs/spec/sync/sealer.yaml, Counted
 type Stated = (bool, Option<String>, Option<String>, String);
 
@@ -185,6 +196,86 @@ impl Bench {
         self.keys.own(at, handle)
     }
 
+    /// docs/spec/sync/peers.yaml, Keyrings
+    pub fn tipping(rings: u64) -> Result<KeyringsHeld, String> {
+        use seal::layout::{Kind, Member, Name};
+        let fail = |error: seal::SealError| error.to_string();
+        let (device, public) = signer([71; 32]).map_err(fail)?;
+        let mut held = KeyringsHeld::default();
+        for at in 0..rings {
+            let root = Op::Root {
+                name: Name::Row {
+                    table: "spaces".to_owned(),
+                    row: at.to_string(),
+                    keyed: true,
+                },
+                member: Member {
+                    kind: Kind::Account,
+                    key: [7; 32],
+                },
+                public: None,
+            };
+            let first = Entry::signed(&device, [0; 32], None, root).map_err(fail)?;
+            let digest = first.digest().map_err(fail)?;
+            let mut id = [0; 16];
+            id[8..].copy_from_slice(&at.to_be_bytes());
+            let keyed = Op::Key {
+                id,
+                recipient: public.clone(),
+                members: [0; 32],
+                prev: None,
+            };
+            let second = Entry::signed(&device, digest, None, keyed).map_err(fail)?;
+            held.logs.push((
+                digest,
+                [first, second]
+                    .iter()
+                    .map(|entry| KeyringEntry {
+                        bytes: super::encoded(entry, Entry::encode),
+                        recipients: Vec::new(),
+                    })
+                    .collect(),
+            ));
+            held.wraps.push(storage::KeyringWrap {
+                root: digest,
+                key: id,
+                member: [7; 32],
+                recipient: [7; 32],
+                bytes: vec![1],
+            });
+            held.senders.push(storage::KeyringSender {
+                root: digest,
+                key: id,
+                sender: at.to_string(),
+                bytes: at.to_be_bytes().to_vec(),
+            });
+        }
+        Ok(held)
+    }
+
+    /// docs/spec/sync/peers.yaml, Keyrings; docs/spec/sync/sealer.yaml, Counted
+    pub fn tipped(store: &EmbeddedStore) -> Result<u64, String> {
+        let keys = Keys::new(
+            "bench".to_owned(),
+            "bench".to_owned(),
+            seal::Device::new(&[72; 32]).map_err(|error| error.to_string())?,
+        );
+        let before = super::tips::TIPPED.load(std::sync::atomic::Ordering::Relaxed);
+        crate::broken::stepped(store, |step| {
+            let far: Vec<_> = keys
+                .tips(step)?
+                .into_iter()
+                .map(|mut tip| {
+                    tip.length -= 1;
+                    tip
+                })
+                .collect();
+            keys.lacks(step, &far).map(|_| ())
+        })
+        .map_err(|error| error.to_string())?;
+        Ok(super::tips::TIPPED.load(std::sync::atomic::Ordering::Relaxed) - before)
+    }
+
     /// docs/spec/sync/sealer.yaml, Asked, Counted
     #[must_use]
     pub fn paged(pages: u64) -> [u64; 2] {
@@ -244,13 +335,7 @@ impl Bench {
     pub fn rekeyed(names: u64, left: bool) -> Result<[u64; 2], String> {
         use seal::layout::{Kind, Member, Name};
         let fail = |error: seal::SealError| error.to_string();
-        let mut entropy = Entropy::new([67; 32]);
-        let device = seal::Device::new(&entropy.draw()).map_err(fail)?;
-        let public = seal::Key::fresh(&mut entropy)
-            .and_then(|key| key.holder())
-            .map_err(fail)?
-            .published()
-            .clone();
+        let (device, public) = signer([67; 32]).map_err(fail)?;
         let member = |at: u64| {
             let mut key = [0; 32];
             key[24..].copy_from_slice(&at.to_be_bytes());

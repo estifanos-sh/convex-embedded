@@ -11,6 +11,19 @@ use value::{Hex, Object, Value};
 
 use super::{HANDLE, Keys, kind_name, kind_of};
 
+/// docs/spec/sync/peers.yaml, Keyrings; docs/spec/sync/sealer.yaml, Counted
+#[cfg(feature = "counters")]
+pub(super) static TIPPED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// docs/spec/sync/sealer.yaml, Counted
+#[cfg(feature = "counters")]
+fn tipped(visited: usize) {
+    TIPPED.fetch_add(visited as u64, std::sync::atomic::Ordering::Relaxed);
+}
+
+#[cfg(not(feature = "counters"))]
+const fn tipped(_: usize) {}
+
 /// docs/spec/sync/peers.yaml, Keyrings
 struct Held<'h> {
     entries: &'h [storage::KeyringEntry],
@@ -43,6 +56,7 @@ fn logs(held: &KeyringsHeld) -> BTreeMap<[u8; 32], Held<'_>> {
                     }
                 )
             });
+        tipped(held.senders.len());
         logs.insert(
             *root,
             Held {
@@ -74,6 +88,7 @@ fn newest(held: &KeyringsHeld, root: &[u8; 32], log: &Held<'_>) -> Option<Keyrin
     held.wraps
         .iter()
         .rev()
+        .inspect(|_| tipped(1))
         .find(|wrap| wrap.root == *root && wrap.key == id)
         .cloned()
 }
@@ -129,6 +144,7 @@ impl Keys {
             let wrap = (!entries.is_empty() && mine.audience)
                 .then(|| newest(&held, &theirs.root, mine))
                 .flatten();
+            tipped(held.senders.len());
             let (senders, ranges) = Senders::new(&held.senders, &theirs.root)
                 .answer(std::slice::from_ref(&theirs.senders));
             if entries.is_empty() && senders.is_empty() && ranges.is_empty() {

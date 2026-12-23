@@ -10131,5 +10131,12 @@
     "gate": "admitted waiting writes pushed once their account signed in again",
     "owner": "trust (T-01a29993-0724-72f2-a033-e5a854aa645a)",
     "cause": "a gated call is bound to its token's issuer and subject (crates/kernel/src/identity/token.rs, Subject), and Convex Auth's subject is the session, so the same user's later sign-in names another subject and never frees it, though the store's partition is keyed by the user (docs/spec/sync/auth/partitions.yaml, Principal); a fix keeps the verified owner apart from the partition a call sits in, which carry.rs moves (Call binding design)"
+  },
+  {
+    "side": "scale",
+    "harness": "core sealer",
+    "gate": "sealer: a peer link's keyring tips and lacks over n logs",
+    "owner": "spaces-cold (T-01a29998-b77a-7530-a9e1-783a41e62e75)",
+    "cause": "kernel/src/sealer/keys/tips.rs logs() builds Senders::new once per held log, and each scans every sender record the partition keeps for its root; lacks() does the same once per peer tip, and its newest() scans every wrap for the tip's root: at 100 logs a log visits 350 sender records and wraps, at 1,000 3,500 (principles.Cost)"
   }
 ]
