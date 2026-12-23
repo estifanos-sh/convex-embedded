@@ -1795,7 +1795,11 @@ impl<'a, 'e> Session<'a, 'e> {
             args,
             (due, now),
         );
-        self.state.meter.schedule(&job.args).map_err(authored)?;
+        let caller = self.state.frames.last().map_or(name, |frame| &frame.name);
+        self.state
+            .meter
+            .schedule(caller, canonical(name), &job.args)
+            .map_err(authored)?;
         let id = job.job_id.clone();
         self.state.effects.schedules.push(&id, job);
         Ok(Value::String(id))

@@ -14,15 +14,23 @@ Members:
 Nested:
   rule: >-
     A nested `runQuery` or `runMutation` may spend, of each metric its `transactionLimits` names,
-    that much past what the transaction spent before its handler starts, never past the limit in
-    force, until it ends: the application's own reads and writes as Convex counts them, an index
-    range the transaction already read counting none. Embedded's own reads are no application's and
-    count none: the device spends the start of the call (runtime/limits/transactions.yaml, Guarded)
-    before the limit, and the deployment, where Convex counts it inside, widens the limit by it. The
-    read or write that crosses it is refused `EMBEDDED_INADMISSIBLE` `limitExceeded`, typed and
-    catchable, and a call that catches the refusal goes on and answers, on the device and the
-    deployment alike.
+    that much past what the application spent before it starts, until it ends: the application's own
+    reads, writes and schedules as Convex counts them, an index range the transaction already read
+    counting none. Loading a function's module is one of those ranges, which a call of the function
+    and a schedule of it read alike unless the transaction loaded the module, the caller's own
+    loaded; a call's counts for its caller, before the call's limits hold, and a stale call's in its
+    own meter besides. Embedded's own reads are no application's and count none: the device counts
+    the two apart and holds their sum to Convex's own limit alone, and the deployment, where
+    Convex keeps one count, widens the limit by the start of the call
+    (runtime/limits/transactions.yaml, Guarded). The deployment runs a function in its transport's
+    module and reads the function's own for a schedule alone, a range the device predicts. What
+    crosses a handed limit is refused `EMBEDDED_INADMISSIBLE` `limitExceeded`, typed and catchable,
+    and a call that catches the refusal goes on and answers, on the device and the deployment alike.
   from: [principles.Convex, principles.Typed]
+  source:
+    - name: convex-backend validate_schedule_args
+      what: a schedule reads the metadata of the module of the function it names
+      url: https://github.com/get-convex/convex-backend/blob/0de5c98/crates/udf/src/validation.rs
 
 Stale:
   rule: >-

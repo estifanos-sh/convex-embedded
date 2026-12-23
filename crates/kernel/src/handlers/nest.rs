@@ -138,18 +138,19 @@ impl Session<'_, '_> {
         self.state.meter.sent(&name, arguments).map_err(authored)?;
         let declared = self.env.registry.declared(function).map_err(authored)?;
         self.validated(declared.args.as_ref(), &args, value::Mismatch::argument)?;
+        let budget = Self::budget(argument)?;
+        let turned = self.turned(&name, stale)?;
         // docs/spec/runtime/meta.yaml, Uncharged
         let stale = stale.then(|| self.enter());
-        let (arguments, limits) = match Self::budget(argument).and_then(|budget| {
-            self.metered(
-                &name,
-                kind == Kind::Mutation,
-                function.context,
-                arguments,
-                budget.as_deref(),
-            )
-        }) {
-            Ok(metered) => metered,
+        let limits = match self.metered(
+            &name,
+            kind == Kind::Mutation,
+            function.context,
+            turned,
+            budget.as_deref(),
+            stale.is_some(),
+        ) {
+            Ok(limits) => limits,
             Err(error) => {
                 self.leave(stale);
                 return Err(error);
@@ -205,7 +206,7 @@ impl Session<'_, '_> {
         let empty = Value::Object(Object::new());
         let args = argument.get("args").unwrap_or(&empty);
         // docs/spec/runtime/dispatch.yaml, Foreseen
-        self.metered(SESSION_NAME, false, 0, 2 + args.size(), None)?;
+        self.metered(SESSION_NAME, false, 0, false, None, false)?;
         // docs/spec/sync/auth/partitions.yaml, Principal
         let shape = Value::parse(SESSION_ARGS)
             .map_err(|_| fault("EMBEDDED_INVARIANT", "Convex Auth's getSession validator"))?;
@@ -265,21 +266,33 @@ impl Session<'_, '_> {
         Ok(())
     }
 
-    /// docs/spec/runtime/dispatch.yaml, Nested
+    /// docs/spec/runtime/meta.yaml, Nested, Uncharged
+    fn turned(&mut self, name: &str, stale: bool) -> Result<bool, Fault> {
+        let caller = self.state.frames.last().map_or(name, |frame| &frame.name);
+        self.state
+            .meter
+            .turned(caller, name, stale)
+            .map_err(authored)
+    }
+
+    /// docs/spec/runtime/dispatch.yaml, Nested; docs/spec/runtime/meta.yaml, Uncharged
     fn metered(
         &mut self,
         name: &str,
         mutation: bool,
         context: usize,
-        arguments: usize,
+        turned: bool,
         budget: Option<&[(Metric, u64)]>,
-    ) -> Result<(usize, Option<[u64; COUNT]>), Fault> {
-        let limits = self
-            .state
-            .meter
-            .called(name, mutation, context, budget)
+        stale: bool,
+    ) -> Result<Option<[u64; COUNT]>, Fault> {
+        let meter = &mut self.state.meter;
+        let limits = meter
+            .called(name, mutation, context, turned, budget)
             .map_err(authored)?;
-        Ok((arguments, limits))
+        if stale {
+            meter.apart(name).map_err(authored)?;
+        }
+        Ok(limits)
     }
 
     /// docs/spec/mutations/nested.yaml, Framed, Depth

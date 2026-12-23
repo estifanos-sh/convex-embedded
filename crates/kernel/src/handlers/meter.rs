@@ -97,6 +97,12 @@ impl Appended {
 /// docs/spec/runtime/dispatch.yaml, Foreseen
 const COMPONENT: &str = "_component/";
 
+/// docs/spec/runtime/meta.yaml, Nested
+const MODULES: &str = "_modules";
+
+/// docs/spec/runtime/meta.yaml, Nested
+const SCHEDULED: &str = "_modules/scheduled";
+
 /// docs/spec/runtime/dispatch.yaml, Foreseen
 const LINEAGES: &str = "_component/embedded/fields:lineages";
 /// docs/spec/runtime/dispatch.yaml, Foreseen
@@ -586,6 +592,11 @@ struct Opened {
     cost: [(Metric, usize); 5],
 }
 
+/// docs/spec/runtime/meta.yaml, Nested
+fn module(name: &str) -> &str {
+    name.split_once(':').map_or(name, |(module, _)| module)
+}
+
 /// docs/spec/runtime/dispatch.yaml, Foreseen
 fn slot<'a, V: Default>(
     map: &'a mut FxHashMap<String, V>,
@@ -685,7 +696,9 @@ impl Mode {
 }
 
 pub(crate) struct Meter {
+    /// docs/spec/runtime/meta.yaml, Nested
     used: [u64; COUNT],
+    handed: [u64; COUNT],
     limits: [u64; COUNT],
     limited: bool,
     points: FxHashMap<String, FxHashSet<String>>,
@@ -693,8 +706,6 @@ pub(crate) struct Meter {
     mode: Mode,
     /// docs/spec/runtime/dispatch.yaml, Foreseen
     predicted: [u64; COUNT],
-    /// docs/spec/runtime/limits/transactions.yaml, Guarded
-    started: u64,
     /// docs/spec/runtime/dispatch.yaml, Metered; docs/spec/runtime/limits/transactions.yaml, Query
     paged: [u64; 2],
     /// docs/spec/runtime/dispatch.yaml, Foreseen
@@ -714,13 +725,13 @@ impl Meter {
         }
         Self {
             used: [0; COUNT],
+            handed: [u64::MAX; COUNT],
             limits,
             limited,
             points: FxHashMap::default(),
             spans: FxHashMap::default(),
             mode: Mode::Plain,
             predicted: [0; COUNT],
-            started: 0,
             paged: [0; 2],
             loaded: FxHashSet::default(),
             fields: 0,
@@ -854,7 +865,11 @@ impl Meter {
 
     /// docs/spec/runtime/limits/transactions.yaml, Guarded
     fn guarded(&self, context: usize) -> Result<(), StorageError> {
-        self.reserve(&[(Metric::DatabaseQueries, Self::reserved(context) as u64)])
+        let metric = Metric::DatabaseQueries;
+        if Self::reserved(context) as u64 > self.spare(metric) {
+            return Err(refuse(metric, self.limits[metric.at()]));
+        }
+        Ok(())
     }
 
     /// docs/spec/runtime/limits/transactions.yaml, Replay; docs/spec/fields/log.yaml, Hold
@@ -872,19 +887,6 @@ impl Meter {
             Limits::CALL_INDEX_RANGES
         } else {
             context
-        }
-    }
-
-    /// docs/spec/runtime/dispatch.yaml, Nested
-    fn start(&mut self, replaying: bool, ranges: usize) -> Result<(), StorageError> {
-        if replaying {
-            self.started = self.started.saturating_add(ranges as u64);
-            self.predict(&[(Metric::DatabaseQueries, ranges)])
-        } else {
-            self.charge(&[(
-                Metric::DatabaseQueries,
-                i64::try_from(ranges).unwrap_or(i64::MAX),
-            )])
         }
     }
 
@@ -1463,6 +1465,7 @@ impl Meter {
         name: &str,
         mutation: bool,
         context: usize,
+        turned: bool,
         budget: Option<&[(Metric, u64)]>,
     ) -> Result<Option<[u64; COUNT]>, StorageError> {
         if matches!(self.mode, Mode::Plain) {
@@ -1470,14 +1473,9 @@ impl Meter {
         }
         let component = name.starts_with(COMPONENT);
         let replaying = self.mode.replay().is_some();
-        if replaying && !component {
-            self.seat()?;
-            self.mixed()?;
-        }
         self.guarded(context)?;
-        let load = Self::load(&mut self.loaded, name);
-        self.start(replaying, load)?;
-        self.start(replaying, context)?;
+        let load = Self::load(&mut self.loaded, name).saturating_sub(usize::from(turned));
+        self.predict(&[(Metric::DatabaseQueries, load + context)])?;
         if replaying && mutation && component {
             self.predict(&[
                 (Metric::DocumentsRead, 1),
@@ -1616,7 +1614,7 @@ impl Meter {
         }];
         for at in 0..calls {
             let id = format!("nests:{at}");
-            replay.called(WRITE, true, context, None)?;
+            replay.called(WRITE, true, context, false, None)?;
             replay.point("nests", &id)?;
             replay.rewritten("nests", &id, size, &merged, false, true)?;
             replay.returned(WRITE);
@@ -1647,7 +1645,7 @@ impl Meter {
             keyed: false,
         }];
         let mark = replay.mark();
-        replay.called(WRITE, true, 0, None)?;
+        replay.called(WRITE, true, 0, false, None)?;
         replay.inserted("nests", ID, 64, false)?;
         if seated {
             replay.merged("nests", ID, Limits::BYTES_WRITTEN, &merged, false)?;
@@ -1691,7 +1689,7 @@ impl Meter {
         let written = [Metric::DocumentsWritten, Metric::BytesWritten];
         let before = written.map(|metric| replay.predicted[metric.at()]);
         let mark = replay.mark();
-        replay.called(WRITE, true, 0, None)?;
+        replay.called(WRITE, true, 0, false, None)?;
         replay.inserted("nests", &id(Limits::MINT_BLOCK as u64), 64, false)?;
         replay.returned(WRITE);
         replay.rewind(mark);
@@ -1843,53 +1841,40 @@ impl Meter {
         }
     }
 
-    /// docs/spec/runtime/dispatch.yaml, Metered
+    /// docs/spec/runtime/dispatch.yaml, Metered; docs/spec/runtime/meta.yaml, Nested
     fn charge(&mut self, cost: &[(Metric, i64)]) -> Result<(), StorageError> {
         for &(metric, added) in cost {
             let used = &mut self.used[metric.at()];
             *used = used.saturating_add_signed(added);
         }
         for &(metric, _) in cost {
+            let handed = self.handed[metric.at()];
+            if self.used[metric.at()] > handed {
+                return Err(refuse(metric, handed));
+            }
             self.check(metric)?;
         }
         Ok(())
     }
 
     /// docs/spec/runtime/dispatch.yaml, Metered
-    fn inside(&self, metric: Metric) -> u64 {
-        let used = self.used[metric.at()];
-        if metric == Metric::DatabaseQueries {
-            used.saturating_add(self.started)
-        } else {
-            used
-        }
+    fn spare(&self, metric: Metric) -> u64 {
+        self.limits[metric.at()]
+            .saturating_sub(self.used[metric.at()].saturating_add(self.predicted[metric.at()]))
     }
 
     fn check(&self, metric: Metric) -> Result<(), StorageError> {
-        let (limit, used) = (self.limits[metric.at()], self.used[metric.at()]);
-        if self.inside(metric) > limit {
+        let limit = self.limits[metric.at()];
+        if self.used[metric.at()].saturating_add(self.predicted[metric.at()]) > limit {
             return Err(refuse(metric, limit));
-        }
-        if !matches!(self.mode, Mode::Plain)
-            && used.saturating_add(self.predicted[metric.at()]) > metric.limit()
-        {
-            return Err(refuse(metric, metric.limit()));
         }
         Ok(())
     }
 
-    /// docs/spec/runtime/dispatch.yaml, Metered
+    /// docs/spec/runtime/dispatch.yaml, Metered; docs/spec/runtime/meta.yaml, Nested
     fn left(&self, metric: Metric) -> u64 {
-        let used = self.used[metric.at()];
-        let left = self.limits[metric.at()].saturating_sub(self.inside(metric));
-        if matches!(self.mode, Mode::Plain) {
-            return left;
-        }
-        left.min(
-            metric
-                .limit()
-                .saturating_sub(used.saturating_add(self.predicted[metric.at()])),
-        )
+        self.spare(metric)
+            .min(self.handed[metric.at()].saturating_sub(self.used[metric.at()]))
     }
 
     /// docs/spec/runtime/dispatch.yaml, Metered
@@ -1900,13 +1885,13 @@ impl Meter {
                 .find(|(held, _)| *held == metric)
                 .map_or_default(|(_, added)| *added);
             if added > self.left(metric) {
-                let limit = self.limits[metric.at()];
+                let handed = self.handed[metric.at()];
                 return Err(refuse(
                     metric,
-                    if self.used[metric.at()].saturating_add(added) > limit {
-                        limit
+                    if self.used[metric.at()].saturating_add(added) > handed {
+                        handed
                     } else {
-                        metric.limit()
+                        self.limits[metric.at()]
                     },
                 ));
             }
@@ -1933,18 +1918,18 @@ impl Meter {
         (left(Metric::DocumentsRead), left(Metric::BytesRead))
     }
 
-    /// docs/spec/runtime/dispatch.yaml, Nested
+    /// docs/spec/runtime/meta.yaml, Nested
     pub(crate) fn within(&mut self, budget: &[(Metric, u64)]) -> [u64; COUNT] {
-        let held = self.limits;
+        let held = self.handed;
         for &(metric, amount) in budget {
-            let narrowed = self.inside(metric).saturating_add(amount);
-            self.limits[metric.at()] = narrowed.min(self.limits[metric.at()]);
+            let narrowed = self.used[metric.at()].saturating_add(amount);
+            self.handed[metric.at()] = narrowed.min(held[metric.at()]);
         }
         held
     }
 
-    pub(crate) fn restore(&mut self, limits: [u64; COUNT]) {
-        self.limits = limits;
+    pub(crate) fn restore(&mut self, handed: [u64; COUNT]) {
+        self.handed = handed;
     }
 
     /// docs/spec/runtime/dispatch.yaml, Metered
@@ -2020,11 +2005,48 @@ impl Meter {
 
     /// docs/spec/runtime/dispatch.yaml, Metered
     pub(crate) fn point(&mut self, table: &str, id: &str) -> Result<(), StorageError> {
-        if self.points.get(table).is_some_and(|ids| ids.contains(id)) {
-            return Ok(());
+        let new = self.scans(table, id)?;
+        self.charge(&[(Metric::DatabaseQueries, i64::from(new))])
+    }
+
+    /// docs/spec/runtime/dispatch.yaml, Metered
+    fn scans(&mut self, table: &str, id: &str) -> Result<bool, StorageError> {
+        let ids = slot(&mut self.points, table)?;
+        let new = !ids.contains(id);
+        if new {
+            ids.insert(id.to_owned());
         }
-        slot(&mut self.points, table)?.insert(id.to_owned());
-        self.charge(&[(Metric::DatabaseQueries, 1)])
+        Ok(new)
+    }
+
+    /// docs/spec/runtime/meta.yaml, Nested, Stale; docs/spec/mutations/nested.yaml, Seated
+    pub(crate) fn turned(
+        &mut self,
+        caller: &str,
+        name: &str,
+        stale: bool,
+    ) -> Result<bool, StorageError> {
+        if name.starts_with(COMPONENT) {
+            return Ok(false);
+        }
+        if !stale && self.mode.replay().is_some() {
+            self.seat()?;
+            self.mixed()?;
+        }
+        self.loads(caller, name)
+    }
+
+    /// docs/spec/runtime/meta.yaml, Uncharged
+    pub(crate) fn apart(&mut self, name: &str) -> Result<(), StorageError> {
+        self.point(MODULES, module(name))
+    }
+
+    /// docs/spec/runtime/meta.yaml, Nested
+    fn loads(&mut self, caller: &str, name: &str) -> Result<bool, StorageError> {
+        self.scans(MODULES, module(caller))?;
+        let new = self.scans(MODULES, module(name))?;
+        self.charge(&[(Metric::DatabaseQueries, i64::from(new))])?;
+        Ok(new)
     }
 
     /// docs/spec/runtime/dispatch.yaml, Metered
@@ -2073,9 +2095,18 @@ impl Meter {
     }
 
     /// docs/spec/runtime/dispatch.yaml, Metered
-    pub(crate) fn schedule(&mut self, args: &Value) -> Result<(), StorageError> {
+    pub(crate) fn schedule(
+        &mut self,
+        caller: &str,
+        name: &str,
+        args: &Value,
+    ) -> Result<(), StorageError> {
         self.mixed()?;
         let size = args.size() + 2;
+        // docs/spec/runtime/meta.yaml, Nested
+        let read = self.scans(SCHEDULED, module(name))?;
+        let new = self.loads(caller, name)?;
+        self.predict(&[(Metric::DatabaseQueries, usize::from(read && !new))])?;
         self.reserve(&[
             (Metric::FunctionsScheduled, 1),
             (Metric::ScheduledFunctionArgsBytes, size as u64),
@@ -2130,6 +2161,7 @@ impl Meter {
     pub(crate) fn stale(&self) -> Self {
         let mut meter = Self::new(self.limited);
         meter.limits = self.limits;
+        meter.handed = self.handed;
         for metric in [
             Metric::FunctionsScheduled,
             Metric::ScheduledFunctionArgsBytes,
@@ -2162,7 +2194,7 @@ impl Meter {
                 held.name(),
                 metric(
                     self.used[held.at()],
-                    self.limits[held.at()],
+                    self.limits[held.at()].min(self.handed[held.at()]),
                     self.left(held),
                 ),
             );

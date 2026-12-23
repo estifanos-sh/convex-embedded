@@ -9515,30 +9515,9 @@
   {
     "side": "scale",
     "harness": "core handed ranges",
-    "gate": "handed: nested calls handed 20 index ranges, which then insert a text, that make on the device other than plain Convex's",
-    "owner": "nested frames (T-01a29e68-36cd-76c3-a7b0-162f833e14dc)",
-    "cause": "the device reserves the load of the component's module, which a text's insert has Embedded call, inside the transactionLimits the application named (crates/kernel/src/handlers/meter.rs, Meter::guarded), where plain Convex counts no range for an insert (docs/spec/runtime/meta.yaml, Nested). The frames of lean/Embedded/Framed.lean on rift/nested-frames replace the meter"
-  },
-  {
-    "side": "scale",
-    "harness": "core handed ranges",
-    "gate": "handed: nested calls handed 20 index ranges, which then make a nested call, that make on the device other than plain Convex's",
-    "owner": "nested frames (T-01a29e68-36cd-76c3-a7b0-162f833e14dc)",
-    "cause": "the device spends a nested call's module context reads inside the transactionLimits its caller was handed (crates/kernel/src/handlers/meter.rs, Meter::called, Meter::inside), where plain Convex counts none for a module it loaded (docs/spec/runtime/meta.yaml, Nested). The frames of lean/Embedded/Framed.lean on rift/nested-frames replace the meter"
-  },
-  {
-    "side": "scale",
-    "harness": "core handed ranges",
     "gate": "handed: nested calls handed 20 index ranges, which then make a nested call, that make on the deployment other than plain Convex's",
     "owner": "nested frames (T-01a29e68-36cd-76c3-a7b0-162f833e14dc)",
     "cause": "a nested call made inside a call handed transactionLimits spends its transport module's context reads inside them, since Convex's own limit holds the whole call and Nest.widened adds only the first call's context (packages/embedded/src/server/nest.ts), where plain Convex counts none for a module it loaded (docs/spec/runtime/meta.yaml, Nested)"
-  },
-  {
-    "side": "scale",
-    "harness": "core handed ranges",
-    "gate": "handed: nested calls handed 20 index ranges and a row, that make on the device other than plain Convex's",
-    "owner": "nested frames (T-01a29e68-36cd-76c3-a7b0-162f833e14dc)",
-    "cause": "a call that made its 20 ranges and then patches the text of a row its caller read, or inserts a text, has the device reserve the load of the component's module inside the transactionLimits it was handed (crates/kernel/src/handlers/meter.rs, Meter::guarded), where plain Convex counts no range for either (docs/spec/runtime/meta.yaml, Nested). The frames of lean/Embedded/Framed.lean replace the meter"
   },
   {
     "side": "scale",
@@ -9550,23 +9529,9 @@
   {
     "side": "scale",
     "harness": "core handed ranges",
-    "gate": "handed: nested calls handed 20 index ranges, which then schedule a function, that make on the device other than plain Convex's",
-    "owner": "nested frames (T-01a29e68-36cd-76c3-a7b0-162f833e14dc)",
-    "cause": "1 of 3: plain Convex reads the scheduled function's module, one index range where the transaction has not loaded it (convex-backend udf/src/validation.rs, validate_schedule_args), and the device counts none (crates/kernel/src/handlers/meter.rs, Meter::schedule), so a call that made its 20 ranges schedules another module's function where plain Convex refuses it, and the deployment refuses the whole push"
-  },
-  {
-    "side": "scale",
-    "harness": "core handed ranges",
     "gate": "handed: nested calls handed 20 index ranges, which then schedule a function, that make on the deployment other than plain Convex's",
     "owner": "nested frames (T-01a29e68-36cd-76c3-a7b0-162f833e14dc)",
-    "cause": "2 of 3: a function's own module is loaded where plain Convex runs it, but the deployment runs it inside its transport's module, so scheduling a function of its own module reads that module's index range inside the transactionLimits the call was handed (packages/embedded/src/server/nest.ts, Nest.widened): refused where plain Convex schedules it, and since the device scheduled it the whole push is refused; the other whole call is refused as the device schedules another module's function past the limit, the device's red beside this one (docs/spec/runtime/meta.yaml, Nested)"
-  },
-  {
-    "side": "scale",
-    "harness": "core handed ranges",
-    "gate": "handed: nested calls that hand a stale call no index range, not refused to them on the device",
-    "owner": "nested frames (T-01a29e68-36cd-76c3-a7b0-162f833e14dc)",
-    "cause": "the device counts no range for the module a stale call loads in the call's own meter (crates/kernel/src/handlers/meter.rs, Meter::called), where plain Convex reads one, so a stale call handed no range answers (docs/spec/runtime/meta.yaml, Load, Uncharged)"
+    "cause": "1 of 3: a function's own module is loaded where plain Convex runs it, but the deployment runs it inside its transport's module, so scheduling a function of its own module reads that module's index range inside the transactionLimits the call was handed (packages/embedded/src/server/nest.ts, Nest.widened): refused where plain Convex schedules it, and since the device scheduled it the whole push is refused (docs/spec/runtime/meta.yaml, Nested)"
   },
   {
     "side": "scale",
