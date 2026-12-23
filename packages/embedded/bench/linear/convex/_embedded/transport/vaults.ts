@@ -12,6 +12,7 @@ const $transports = new Transports($app, "vaults").register([
   "born",
   "both",
   "called",
+  "caught",
   "create",
   "file",
   "files",
@@ -37,6 +38,7 @@ const $transports = new Transports($app, "vaults").register([
   "spoilRun",
   "stamps",
   "stat",
+  "thrown",
   "unlink",
 ]);
 
@@ -45,6 +47,7 @@ export const {
   born,
   both,
   called,
+  caught,
   create,
   file,
   files,
@@ -70,6 +73,7 @@ export const {
   spoilRun,
   stamps,
   stat,
+  thrown,
   unlink,
 } = $transports;
 

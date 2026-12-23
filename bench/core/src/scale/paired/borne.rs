@@ -5,7 +5,8 @@
 //! ranges a run seating her once and twice spends that it accepts, each probe her first seat in a
 //! vault of its own, whose push carries that vault's root, and in a vault whose root her device
 //! already signed, which carries none: the first's most is the second's less `rootIndexRanges`,
-//! once a vault however many of its memberships the run inserts, and online as offline.
+//! once a vault however many of its memberships the run inserts, and online as offline; a seat a
+//! nested call made that threw, caught, holds back nothing.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -41,19 +42,32 @@ fn opened(pack: &str, program: &str, dir: &Path) -> Result<World, String> {
     Ok(world)
 }
 
-/// `vaults:seat`'s arguments.
-fn seated(vault: &str, seats: f64, count: u32) -> Value {
-    object(&[
-        ("vault", Value::String(vault.to_owned())),
-        ("seats", Value::Float64(seats)),
-        ("count", Value::Float64(f64::from(count))),
-    ])
+/// A probe's run: Alice seated so many times, or once by a nested call that throws, caught.
+#[derive(Clone, Copy)]
+enum Probe {
+    Seat(f64),
+    Caught,
+}
+
+impl Probe {
+    /// The run's function and arguments in `vault`, spending `count` index ranges.
+    fn call(self, vault: &str, count: u32) -> (&'static str, Value) {
+        let vault = ("vault", Value::String(vault.to_owned()));
+        let count = ("count", Value::Float64(f64::from(count)));
+        match self {
+            Self::Seat(seats) => (
+                "vaults:seat",
+                object(&[vault, ("seats", Value::Float64(seats)), count]),
+            ),
+            Self::Caught => ("vaults:caught", object(&[vault, count])),
+        }
+    }
 }
 
 /// Whether the device accepted the run, its push settled before the next, `Err` for any answer but
 /// its typed limit refusal.
-fn accepted(world: &mut World, args: &Value) -> Result<bool, String> {
-    match world.call(0, CallKind::Mutation, "vaults:seat", args) {
+fn accepted(world: &mut World, (name, args): (&str, Value)) -> Result<bool, String> {
+    match world.call(0, CallKind::Mutation, name, &args) {
         Ok(_) => world.settle().map(|()| true),
         Err(refused) if refused.contains("EMBEDDED_INADMISSIBLE Too many reads") => Ok(false),
         Err(other) => Err(other),
@@ -101,23 +115,23 @@ fn vaults(world: &mut World, run: &str, (count, first): (u32, u32)) -> Result<Ve
     Ok(ids)
 }
 
-/// The most index ranges a run seating Alice `seats` times spends that the device accepts, each
-/// probe in the vault `next` hands it.
+/// The most index ranges `probe`'s run spends that the device accepts, each probe in the vault
+/// `next` hands it.
 fn most(
     world: &mut World,
-    seats: f64,
+    probe: Probe,
     next: &mut dyn FnMut() -> Result<String, String>,
 ) -> Result<u32, String> {
     let (mut low, mut high) = (
         0,
         u32::try_from(Limits::INDEX_RANGES).map_err(|_| "index ranges past u32")?,
     );
-    if !accepted(world, &seated(&next()?, seats, low))? {
+    if !accepted(world, probe.call(&next()?, low))? {
         return Err("the device refused a run spending no index range".to_owned());
     }
     while high - low > 1 {
         let mid = low + (high - low) / 2;
-        if accepted(world, &seated(&next()?, seats, mid))? {
+        if accepted(world, probe.call(&next()?, mid))? {
             low = mid;
         } else {
             high = mid;
@@ -136,23 +150,29 @@ fn pool(vaults: Vec<String>) -> impl FnMut() -> Result<String, String> {
     }
 }
 
-/// The offline mosts, a seat and two each in fresh vaults, then in vaults whose root is signed.
-fn offline(pack: &str, program: &str, dir: &Path) -> Result<[u32; 4], String> {
+/// The offline mosts, a seat, two and a caught one each in fresh vaults, then in vaults whose root
+/// is signed.
+fn offline(pack: &str, program: &str, dir: &Path) -> Result<[u32; 6], String> {
     let mut world = opened(pack, program, &dir.join("offline"))?;
     let probes = Limits::INDEX_RANGES.ilog2() + 2;
-    let fresh = vaults(&mut world, "borne-fresh", (2 * probes, 1))?;
-    let signed = vaults(&mut world, "borne-signed", (2, 2 * probes + 1))?;
+    let fresh = vaults(&mut world, "borne-fresh", (3 * probes, 1))?;
+    let signed = vaults(&mut world, "borne-signed", (2, 3 * probes + 1))?;
     world.network(0, false)?;
-    let (once, twice) = fresh.split_at(fresh.len() / 2);
-    let mut mosts = [
-        most(&mut world, 1.0, &mut pool(once.to_vec()))?,
-        most(&mut world, 2.0, &mut pool(twice.to_vec()))?,
-        0,
-        0,
-    ];
-    for (at, seats) in [(2, 1.0), (3, 2.0)] {
-        let vault = signed.get(at - 2).ok_or("no signed vault")?.clone();
-        mosts[at] = most(&mut world, seats, &mut || Ok(vault.clone()))?;
+    let mut mosts = [0; 6];
+    for (at, probe) in [Probe::Seat(1.0), Probe::Seat(2.0), Probe::Caught]
+        .into_iter()
+        .enumerate()
+    {
+        let mut vaults = fresh.iter().skip(at).step_by(3).cloned().collect();
+        mosts[at] = most(&mut world, probe, &mut pool(std::mem::take(&mut vaults)))?;
+    }
+    for (at, probe, vault) in [
+        (3, Probe::Seat(1.0), 0),
+        (4, Probe::Seat(2.0), 1),
+        (5, Probe::Caught, 0),
+    ] {
+        let vault = signed.get(vault).ok_or("no signed vault")?.clone();
+        mosts[at] = most(&mut world, probe, &mut || Ok(vault.clone()))?;
     }
     world.socket.close();
     Ok(mosts)
@@ -167,8 +187,8 @@ fn online(pack: &str, program: &str, dir: &Path) -> Result<([u32; 2], Vec<String
     let signed = fresh.pop().ok_or("no signed vault")?;
     let before = world.socket.pushes()?.len();
     let mosts = [
-        most(&mut world, 1.0, &mut pool(fresh))?,
-        most(&mut world, 1.0, &mut || Ok(signed.clone()))?,
+        most(&mut world, Probe::Seat(1.0), &mut pool(fresh))?,
+        most(&mut world, Probe::Seat(1.0), &mut || Ok(signed.clone()))?,
     ];
     world.settle()?;
     let refusals = world
@@ -189,48 +209,87 @@ pub(in super::super) fn run(args: &[String]) -> ExitCode {
         eprintln!("usage: bench-core scale borne <pack> <socket> [dir]");
         return ExitCode::FAILURE;
     };
-    let dir = args.get(2).map_or_else(
-        || std::env::temp_dir().join("device-harness").join("borne"),
-        PathBuf::from,
-    );
-    let measured = offline(pack, program, &dir)
-        .and_then(|mosts| online(pack, program, &dir).map(|landed| (mosts, landed)));
-    std::fs::remove_dir_all(&dir).ok();
-    let ([once, twice, signed_once, signed_twice], ([online, signed_online], refusals)) =
-        match measured {
-            Ok(measured) => measured,
-            Err(error) => {
-                eprintln!("borne: {error}");
-                return ExitCode::FAILURE;
-            }
-        };
+    let dir = args
+        .get(2)
+        .map_or_else(
+            || std::env::temp_dir().join("device-harness"),
+            PathBuf::from,
+        )
+        .join(format!("borne-{}", std::process::id()));
+    let measured = std::fs::create_dir_all(dir.parent().unwrap_or(&dir))
+        .and_then(|()| std::fs::create_dir(&dir))
+        .map_err(|error| format!("{}: {error}", dir.display()))
+        .and_then(|()| {
+            let measured = offline(pack, program, &dir)
+                .and_then(|mosts| online(pack, program, &dir).map(|landed| (mosts, landed)));
+            std::fs::remove_dir_all(&dir).ok();
+            measured
+        });
+    let (
+        [
+            once,
+            twice,
+            caught,
+            signed_once,
+            signed_twice,
+            signed_caught,
+        ],
+        ([online, signed_online], refusals),
+    ) = match measured {
+        Ok(measured) => measured,
+        Err(error) => {
+            eprintln!("borne: {error}");
+            return ExitCode::FAILURE;
+        }
+    };
     println!(
         "borne {}",
         serde_json::json!({
-            "mosts": [once, twice, signed_once, signed_twice],
+            "mosts": [once, twice, caught, signed_once, signed_twice, signed_caught],
             "online": [online, signed_online],
             "refusals": refusals,
         })
     );
     let root = Limits::ROOT_INDEX_RANGES as u64;
     let mut pass = true;
-    for (name, signed, fresh) in [
-        ("her first seat in a vault", signed_once, once),
-        ("two of her first seats in a vault", signed_twice, twice),
-        ("her first seat in a vault online", signed_online, online),
+    for (name, signed, fresh, roots) in [
+        (
+            "her first seat in a vault, as for one root",
+            signed_once,
+            once,
+            1,
+        ),
+        (
+            "two of her first seats in a vault, as for one root",
+            signed_twice,
+            twice,
+            1,
+        ),
+        (
+            "her first seat in a vault online, as for one root",
+            signed_online,
+            online,
+            1,
+        ),
+        (
+            "a seat a caught nested call made, as for none",
+            signed_caught,
+            caught,
+            0,
+        ),
     ] {
-        let counted = u64::from(signed.saturating_sub(fresh));
-        let ok = counted == root;
+        let counted = u64::from(signed.abs_diff(fresh));
+        let ok = counted == roots * root;
         pass &= ok;
         println!(
             "{}",
             gate(
                 ITEM,
-                &format!("index ranges the device holds back for {name}, as for one root"),
+                &format!("index ranges the device holds back for {name}"),
                 "ranges",
                 (1, 1),
                 (counted, counted),
-                &format!("= {root}"),
+                &format!("= {}", roots * root),
                 ok,
             )
         );

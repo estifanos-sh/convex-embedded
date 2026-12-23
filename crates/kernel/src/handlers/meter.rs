@@ -2,6 +2,7 @@
 
 use std::cmp::Ordering;
 use std::collections::BTreeMap;
+use std::collections::hash_map::Entry;
 use std::sync::Arc;
 
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -386,6 +387,9 @@ pub(crate) struct Mark {
     unseated: bool,
     holds: usize,
     credits: usize,
+    born: usize,
+    sittings: usize,
+    placed: usize,
 }
 
 /// docs/spec/fields/log.yaml, Hold, Snapshot
@@ -509,8 +513,8 @@ impl Hold {
 type Seats = FxHashMap<String, FxHashMap<String, (usize, bool)>>;
 
 type Rows = FxHashMap<String, FxHashSet<String>>;
-/// docs/spec/fields/log.yaml, Born
-pub(crate) type Born = FxHashSet<(String, String)>;
+/// docs/spec/fields/log.yaml, Born; docs/spec/runtime/dispatch.yaml, Foreseen
+pub(crate) type Born = FxHashMap<(String, String), usize>;
 
 /// docs/spec/runtime/dispatch.yaml, Foreseen
 #[derive(Default)]
@@ -541,6 +545,17 @@ struct Written {
 type Seen = FxHashMap<String, FxHashMap<String, Written>>;
 
 /// docs/spec/runtime/dispatch.yaml, Foreseen
+fn prefix(id: &str) -> u64 {
+    match Minted::decode(id)
+        .as_ref()
+        .map(|minted| minted.bits.as_chunks::<8>().0)
+    {
+        Some(&[prefix, _]) => u64::from_be_bytes(prefix),
+        _ => 0,
+    }
+}
+
+/// docs/spec/runtime/dispatch.yaml, Foreseen
 fn slot<'a, V: Default>(
     map: &'a mut FxHashMap<String, V>,
     key: &str,
@@ -562,7 +577,7 @@ fn missing() -> StorageError {
 #[derive(Default)]
 struct Replay {
     /// docs/spec/runtime/dispatch.yaml, Foreseen
-    prefixes: FxHashSet<u64>,
+    prefixes: FxHashMap<u64, usize>,
     /// docs/spec/fields/log.yaml, Born
     born: Born,
     /// docs/spec/sync/keys.yaml, Borne
@@ -923,20 +938,20 @@ impl Meter {
         }
         let nested = usize::from(replay.frames.len() > 1);
         slot(&mut Self::frame(replay)?.wrote, table)?.insert(id.to_owned());
-        replay.born.insert((table.to_owned(), id.to_owned()));
+        let order = replay.born.len();
+        replay.born.insert((table.to_owned(), id.to_owned()), order);
         self.mixed()?;
         let Some(replay) = self.mode.replay_mut() else {
             return Ok(());
         };
-        let prefix = match Minted::decode(id)
-            .as_ref()
-            .map(|minted| minted.bits.as_chunks::<8>().0)
-        {
-            Some(&[prefix, _]) => u64::from_be_bytes(prefix),
-            _ => 0,
-        };
         // docs/spec/runtime/dispatch.yaml, Foreseen
-        let minter = usize::from(replay.prefixes.insert(prefix));
+        let minter = match replay.prefixes.entry(prefix(id)) {
+            Entry::Occupied(_) => 0,
+            Entry::Vacant(vacant) => {
+                vacant.insert(order);
+                1
+            }
+        };
         // docs/spec/fields/lineage.yaml, Filed
         let mint = Limits::COMPONENT_ROW_BYTES + 2 * table.len();
         self.predict(&[
@@ -993,7 +1008,7 @@ impl Meter {
             return Ok(());
         };
         let row = (table.to_owned(), id.to_owned());
-        if replay.born.contains(&row) || !replay.fenced.insert(row) {
+        if replay.born.contains_key(&row) || !replay.fenced.insert(row) {
             return Ok(());
         }
         if replay.fenced.len() % FENCED == 1 {
@@ -1070,7 +1085,7 @@ impl Meter {
                     field: Arc::clone(field),
                     once: replay.holds.is_empty(),
                     woke: seen.held == 1,
-                    born: replay.born.contains(&(table.to_owned(), id.to_owned())),
+                    born: replay.born.contains_key(&(table.to_owned(), id.to_owned())),
                     settles,
                 };
                 let cost = hold.cost();
@@ -1577,6 +1592,15 @@ impl Meter {
                 .mode
                 .replay()
                 .map_or_default(|replay| replay.credits.len()),
+            born: self
+                .mode
+                .replay()
+                .map_or_default(|replay| replay.born.len()),
+            sittings: self
+                .mode
+                .replay()
+                .map_or_default(|replay| replay.sittings.len()),
+            placed: self.mode.replay().map_or_default(|replay| replay.placed),
         }
     }
 
@@ -1596,7 +1620,24 @@ impl Meter {
             self.used[metric.at()] = used;
         }
         if let Some(replay) = self.mode.replay_mut() {
-            replay.answering = None;
+            if let Some(thrown) = replay.answering.take() {
+                for (table, ids) in thrown.wrote {
+                    for id in ids {
+                        let row = (table.clone(), id);
+                        let Some(&order) = replay.born.get(&row).filter(|&&at| at >= mark.born)
+                        else {
+                            continue;
+                        };
+                        replay.born.remove(&row);
+                        let reached = prefix(&row.1);
+                        if replay.prefixes.get(&reached) == Some(&order) {
+                            replay.prefixes.remove(&reached);
+                        }
+                    }
+                }
+            }
+            replay.sittings.truncate(mark.sittings);
+            replay.placed = mark.placed;
             if mark.unseated {
                 replay.seats.clear();
             }

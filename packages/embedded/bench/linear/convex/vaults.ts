@@ -69,6 +69,30 @@ export const rooted = replicated.mutation({
     ),
 });
 
+/** {@link seat} once in `vault` by a nested call that throws, which its caller catches, then
+ * `count` index ranges spent: a seat its push never carries (docs/spec/runtime/dispatch.yaml,
+ * Foreseen; docs/spec/sync/keys.yaml, Borne). */
+export const caught = replicated.mutation({
+  args: { vault: v.id("vaults"), count: v.number() },
+  handler: async (ctx, { vault, count }) => {
+    try {
+      await ctx.runMutation(makeFunctionReference<"mutation">("vaults:thrown"), { vault });
+    } catch (error) {
+      if (!String(error).includes("THROWN")) throw error;
+    }
+    return await seated(ctx, vault, 0, count, undefined);
+  },
+});
+
+/** {@link caught}'s nested call: the caller seated in `vault`, then thrown. */
+export const thrown = replicated.mutation({
+  args: { vault: v.id("vaults") },
+  handler: async (ctx, { vault }) => {
+    await seated(ctx, vault, 1, 0, undefined);
+    throw new ConvexError({ code: "THROWN" });
+  },
+});
+
 async function seated(
   ctx: MutationCtx,
   vault: GenericId<"vaults">,

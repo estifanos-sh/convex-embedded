@@ -576,6 +576,7 @@ const entries = {
     born: { kind: "mutation", placement: "replicated", visibility: "public" },
     both: { kind: "mutation", placement: "replicated", visibility: "public" },
     called: { kind: "query", placement: "replicated", visibility: "public" },
+    caught: { kind: "mutation", placement: "replicated", visibility: "public" },
     create: { kind: "mutation", placement: "replicated", visibility: "public" },
     file: { kind: "mutation", placement: "replicated", visibility: "public" },
     files: { kind: "query", placement: "replicated", visibility: "public" },
@@ -631,6 +632,7 @@ const entries = {
     spoilRun: { kind: "mutation", placement: "replicated", visibility: "internal" },
     stamps: { kind: "mutation", placement: "replicated", visibility: "public" },
     stat: { kind: "mutation", placement: "replicated", visibility: "public" },
+    thrown: { kind: "mutation", placement: "replicated", visibility: "public" },
     unlink: { kind: "mutation", placement: "replicated", visibility: "public" },
   },
   watch: {
@@ -670,7 +672,7 @@ const entries = {
 
 export const embeddedManifest = /* @__PURE__ */ stampManifest(entries, analysis, contexts);
 
-export const moduleGraphHash = "676a6cbbb3cbcba2d73cf00dfdfbf149dcd5286810c882a2bd5f8d064f11c09f";
+export const moduleGraphHash = "2b5df0c41926caa001fa91a28df2c4eb139e7d537da2a7954e908b1dde9079b5";
 
 export const schemaHash = "3b2a4f2126acbc3a041f786ba1af4f5362c1cf0a4e9989a391e0f60b50b5d02a";
 

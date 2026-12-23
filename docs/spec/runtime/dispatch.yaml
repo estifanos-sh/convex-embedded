@@ -207,7 +207,9 @@ Foreseen:
     the most either stand would spend. A call that threw rolls back its writes and keeps its reads,
     as Convex's rolled-back subtransaction keeps what it read counted
     (`Transaction::rollback_subtransaction`): of it the meter drops the rows a caller holds, the
-    seats it left pending and the held fields it wrote, each but the read of the row its held
+    seats it left pending, the rows it inserted with the prefixes they first reached and the
+    memberships it inserted whose root a push would carry (sync/keys.yaml, Borne), so a later
+    insert under such a prefix mints it again, and the held fields it wrote, each but the read of the row its held
     write reads, which stays spent, and the row is read again by a later write of it; the run
     keeps every row it held before the call as it stood, its snapshot reads among them, and
     rewinds the trial and the run again to what stands after it.

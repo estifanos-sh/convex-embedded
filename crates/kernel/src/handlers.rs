@@ -1923,9 +1923,9 @@ impl Handlers {
             }
         };
         let borne = state.meter.born().map_or(Ok(0), |(born, seats)| {
-            let rows: Vec<_> = born.iter().collect();
+            let rows: Vec<_> = born.keys().collect();
             cx.sealer
-                .borne_by(cx.store, (&rows, seats), &|row| born.contains(row))
+                .borne_by(cx.store, (&rows, seats), &|row| born.contains_key(row))
         });
         if let Err(error) = borne.and_then(|roots| state.meter.rooted(roots)) {
             failure(cx);

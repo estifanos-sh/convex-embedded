@@ -511,6 +511,7 @@ export const { replicated, revisions } = new Module<typeof schema>({
       born: "mutation",
       both: "mutation",
       called: "query",
+      caught: "mutation",
       create: "mutation",
       file: "mutation",
       files: "query",
@@ -536,6 +537,7 @@ export const { replicated, revisions } = new Module<typeof schema>({
       spoilRun: "internal mutation",
       stamps: "mutation",
       stat: "mutation",
+      thrown: "mutation",
       unlink: "mutation",
     },
     watch: {
