@@ -164,6 +164,14 @@ fn corrupt(what: &'static str) -> StorageError {
     StorageError::corrupt(what, "none".to_owned())
 }
 
+/// docs/spec/storage/end.md, Failed
+#[cold]
+#[optimize(size)]
+#[inline(never)]
+fn fed(refusal: &impl std::fmt::Display) -> StorageError {
+    StorageError::undecoded("a feed's row", refusal.to_string())
+}
+
 /// docs/spec/fields/merge.yaml, Unheld
 #[cold]
 #[optimize(size)]
@@ -3019,7 +3027,7 @@ impl Txn<'_> {
         #[cfg(feature = "counters")]
         let bases = crate::Phase::enter("feed: bases read");
         for held in &tail.rows {
-            let named = Pager::writer(&held.row).map_err(|_| corrupt("a feed's row"))?;
+            let named = Pager::writer(&held.row).map_err(|refusal| fed(&refusal))?;
             if !reading.holds(&named) {
                 let base = self
                     .driver
@@ -3033,10 +3041,7 @@ impl Txn<'_> {
         let rows = crate::Phase::enter("feed: rows filed");
         let mut page = Vec::with_capacity(tail.rows.len());
         for held in &tail.rows {
-            let Some(row) = reading
-                .read(&held.row)
-                .map_err(|_| corrupt("a feed's row"))?
-            else {
+            let Some(row) = reading.read(&held.row).map_err(|refusal| fed(&refusal))? else {
                 stalled = true;
                 break;
             };

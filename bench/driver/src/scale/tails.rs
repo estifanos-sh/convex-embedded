@@ -1250,6 +1250,46 @@ const MERGED: &str = r#"{"outcome":"merge","readyThrough":1,"rows":[],"effects":
 /// A push's held record applied.
 const APPLIED: &str = r#"{"outcome":"none","readyThrough":0,"rows":[],"held":[[{"verdict":"applied"}]],"effects":{"inserts":[],"schedules":[],"uploads":[],"revisions":[]}}"#;
 
+/// The device's own answered write to a field brought by its tail, spelled as the component spells
+/// a row it stored, or `cut` short: the cursor the store then follows the field from, and the code
+/// the driver ended with (docs/spec/storage/end.md, Failed).
+fn brought(dir: &Path, cut: bool) -> Result<(Option<i64>, Option<&'static str>), String> {
+    let store = settled(dir, &format!("brought-{cut}"), 1)?;
+    let mut deployment = held(Arc::clone(&store), 1, "A")?;
+    let row = crate::fixture::minted(TABLE, 0);
+    patched(&store, &row, &relisted()).map_err(failed)?;
+    woken(&mut deployment, 30)?;
+    let pushed = deployment
+        .requests
+        .iter()
+        .rev()
+        .find(|request| request["kind"] == "push")
+        .and_then(|request| request["record"]["w"][0][0]["row"]["$bytes"].as_str())
+        .map(super::driver::unbase64)
+        .ok_or("the driver sent no record")?;
+    deployment.commit(MERGED);
+    deployment.drain()?;
+    let at = 1;
+    let mut logged = sequence::fold::Row::decode(&pushed).map_err(|error| error.to_string())?;
+    logged.stamp = at;
+    let mut spelled = sequence::fold::Bases::default().spell(&logged);
+    if cut {
+        spelled.pop();
+    }
+    answer(&mut deployment, &|follow| {
+        let mut tail = unread(follow);
+        tail["rows"] = serde_json::json!([
+            { "row": { "$bytes": super::driver::base64(&spelled) } }
+        ]);
+        tail["prefix"] = 1.into();
+        tail["cursor"] = serde_json::json!({ "ts": at, "seq": 0 });
+        tail
+    })?;
+    let follows = store.fields().follows(&[(TABLE, &row)]).map_err(failed)?;
+    let cursor = follows.first().and_then(|follow| follow.cursor);
+    Ok((cursor.map(|cursor| cursor.ts), deployment.exit))
+}
+
 type Verdict = (&'static str, String, bool);
 
 fn refusals(dir: &Path) -> Result<Vec<Verdict>, String> {
@@ -1268,7 +1308,19 @@ fn refusals(dir: &Path) -> Result<Vec<Verdict>, String> {
         }
     }
     let grown = [regrown(dir, 10)?, regrown(dir, 100)?];
+    let whole = brought(dir, false)?;
+    let short = brought(dir, true)?;
     Ok(vec![
+        (
+            "the device's own row brought by its tail: the cursor followed from, the driver's end",
+            format!("{whole:?}"),
+            whole == (Some(1), None),
+        ),
+        (
+            "a tail's row that does not decode: the cursor followed from, the driver's end",
+            format!("{short:?}"),
+            short.0.is_none() && short.1 == Some("EMBEDDED_REPLICATION"),
+        ),
         (
             "a tail read's refused entries: refusals reported, capabilities kept, reads standing on them, reads under the capability handed next",
             format!(
