@@ -60,3 +60,4 @@ import Embedded.CounterOrder
 import Embedded.Law
 import Embedded.Chunks
 import Embedded.Crossed
+import Embedded.Granted
