@@ -1295,10 +1295,12 @@ Listed:
     row where none does, so it costs that seed and the rows past it. A moved seed therefore leaves the
     last in place, each under a mark naming its last row, the rows the slot's seeds have taken, its
     frontier and its stamp, and a read finds its seed by the marks, newest first, which a view at the newest
-    takes in one; a push writes no mark, so its folds read the marks of a slot from one stream
-    of them newest first, however many of them walk it. A settle that moves a seed deletes the oldest mark, and its seed, whose neighbours
+    takes in one; a push writes no mark, so its folds read a slot's newest mark and those it
+    names, newest first, each once however many of them walk it. A settle that moves a seed deletes the oldest mark, and its seed, whose neighbours
     stand closer to each other than the later of them stands to the newest, one for the one it
-    wrote, for deleting a seed reads it and a settle's cost does not follow the history behind it:
+    wrote, chosen among the marks the one it started from names with their rows, which the mark it
+    writes names in turn, so it reads no other mark, for deleting a seed reads it and a settle's
+    cost does not follow the history behind it:
     seeds kept two apart stand at least twice as far from the newest, so a slot keeps about twice
     the logarithm of its rows, a view `k` rows behind folds at most about `2k` more than it reads,
     and each seed is written once and deleted once. Every stored and logged row stays until its row is deleted (Collected), for a

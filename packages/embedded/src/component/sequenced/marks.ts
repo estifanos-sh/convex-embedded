@@ -3,8 +3,8 @@ import type { Listed } from "../../../../../docs/spec/fields/log.yaml";
 
 /** {@link Listed} */
 export class Marks {
-  readonly #read: Promise<Doc<"fieldSeeded"> | null>[] = [];
-  #stream: AsyncIterator<Doc<"fieldSeeded">> | undefined;
+  #newest: Promise<Doc<"fieldSeeded"> | null> | undefined;
+  readonly #kept = new Map<string, Promise<Doc<"fieldSeeded"> | null>>();
 
   constructor(
     private readonly db: QueryCtx["db"],
@@ -13,32 +13,30 @@ export class Marks {
   ) {}
 
   async *walk(): AsyncGenerator<Doc<"fieldSeeded">> {
-    for (let at = 0; ; at += 1) {
-      const mark = await this.#at(at);
-      if (mark === null) return;
-      yield mark;
+    const newest = await this.#top();
+    if (newest === null) return;
+    yield newest;
+    for (const { mark } of [...newest.kept].reverse()) {
+      const held = await this.#get(mark);
+      if (held !== null) yield held;
     }
   }
 
-  #at(at: number): Promise<Doc<"fieldSeeded"> | null> {
-    const held = this.#read[at];
-    if (held !== undefined) return held;
-    const read =
-      at === 0
-        ? this.#next()
-        : this.#at(at - 1).then(async (later) => (later === null ? null : await this.#next()));
-    this.#read[at] = read;
-    return read;
-  }
-
-  async #next(): Promise<Doc<"fieldSeeded"> | null> {
+  #top(): Promise<Doc<"fieldSeeded"> | null> {
     const { db, field, slot } = this;
-    this.#stream ??= db
+    this.#newest ??= db
       .query("fieldSeeded")
       .withIndex("by_slot", (q) => q.eq("field", field).eq("slot", slot))
       .order("desc")
-      [Symbol.asyncIterator]();
-    const next = await this.#stream.next();
-    return next.done === true ? null : next.value;
+      .first();
+    return this.#newest;
+  }
+
+  #get(mark: Doc<"fieldSeeded">["_id"]): Promise<Doc<"fieldSeeded"> | null> {
+    const held = this.#kept.get(mark);
+    if (held !== undefined) return held;
+    const read = this.db.get("fieldSeeded", mark);
+    this.#kept.set(mark, read);
+    return read;
   }
 }

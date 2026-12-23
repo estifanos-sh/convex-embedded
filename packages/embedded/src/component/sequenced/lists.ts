@@ -110,6 +110,11 @@ export async function settleList(
   const floor = new View(seed.frontier());
   const slot = pathSlot(path);
   const passed = (mark?.rows ?? 0) + covered;
+  const kept = await respace(
+    db,
+    mark === undefined ? [] : [...mark.kept, { mark: mark._id, rows: mark.rows }],
+    passed,
+  );
   await db.insert("fieldSeeded", {
     field,
     slot,
@@ -121,30 +126,29 @@ export async function settleList(
       .slice(0, covered)
       .reduce((high, { stamp }) => Math.max(high, stamp), mark?.stamp ?? 0),
     parts,
+    kept,
   });
-  await respace(db, field, slot, passed);
   return { fold, floor };
 }
 
 /** {@link Listed} */
 async function respace(
   db: MutationCtx["db"],
-  field: string,
-  slot: string,
+  marks: Doc<"fieldSeeded">["kept"],
   newest: number,
-): Promise<void> {
-  const marks = await seededMarks(db, field, slot).collect();
+): Promise<Doc<"fieldSeeded">["kept"]> {
   let before = 0;
-  for (const [at, mark] of marks.entries()) {
-    const after = marks[at + 1];
-    if (after === undefined) return;
-    if (after.rows - before > newest - after.rows) {
-      before = mark.rows;
+  for (const [at, { mark, rows }] of marks.entries()) {
+    const after = marks[at + 1]?.rows ?? newest;
+    if (after - before > newest - after) {
+      before = rows;
       continue;
     }
-    await dropSeeded(db, mark);
-    return;
+    const held = await db.get("fieldSeeded", mark);
+    if (held !== null) await dropSeeded(db, held);
+    return marks.filter((_, index) => index !== at);
   }
+  return marks;
 }
 
 async function dropSeeded(
@@ -153,10 +157,6 @@ async function dropSeeded(
 ): Promise<void> {
   await Promise.all(parts.map((part) => db.delete("fieldSeeds", part)));
   await db.delete("fieldSeeded", _id);
-}
-
-function seededMarks(db: QueryCtx["db"], field: string, slot: string) {
-  return db.query("fieldSeeded").withIndex("by_slot", (q) => q.eq("field", field).eq("slot", slot));
 }
 
 /** {@link Listed} */
