@@ -265,6 +265,9 @@ export class Registry {
   /** The caller's identity every function run from here on reads, `null` signed out; a scheduled
    * job reads none, as Convex runs it with no auth. */
   identity: UserIdentity | null = null;
+  /** The name `ctx.meta.getDeploymentMetadata()` answers, another once the address the device
+   * connects to leads to another deployment (docs/spec/sync/reset.md, Foreign). */
+  deployment = "oracle";
   /** How many times a run read the caller's identity (docs/spec/sync/pages.yaml, Caller). */
   observed = 0;
 
@@ -512,7 +515,7 @@ export class Registry {
           type: writable ? "mutation" : "query",
           visibility: "public",
         }),
-        getDeploymentMetadata: async () => ({ name: "oracle", region: null, class: "s16" }),
+        getDeploymentMetadata: async () => ({ name: this.deployment, region: null, class: "s16" }),
         getRequestMetadata: async () => ({
           requestId: "oracle",
           ip: null,

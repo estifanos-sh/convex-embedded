@@ -71,7 +71,8 @@
  * committed mutation wrote so far, by table (`{"frames": [], "written": {table: bytes}}`);
  * `{"documents": table}` how many documents the table holds (`{"frames": [], "documents": n}`); a held
  * text of a row wedged as a fold failing past one record leaves it (`{"wedge": {table, id, name}}`),
- * the stamp's contract rotated so a reset begins (`{"rotate": true}`), and every later patch of some
+ * the stamp's contract rotated so a reset begins (`{"rotate": true}`), the deployment named another
+ * from then on (`{"rename": name}`), and every later patch of some
  * rows refused as the application's validator refuses a value (`{"refuse": {table, ids}}`,
  * the point read of some rows refused in every later lookup run (`{"unlook": [id]}`),
  * `{"refuse": null}` to stop), and every table kept as `convex export` writes it (`{"snapshot":
@@ -1429,6 +1430,11 @@ class Socket {
     ];
   }
 
+  /** {@link Registry.deployment} */
+  rename(name: string): void {
+    this.#registry.deployment = name;
+  }
+
   /** The stamp's contract rotated: the next `contracts:reset` begins a reset of the state. */
   async rotate(): Promise<string[]> {
     await this.#store.write(async (ctx) => {
@@ -1585,6 +1591,12 @@ for await (const line of createInterface({ input: process.stdin })) {
   }
   if (Reflect.get(Object(asked), "restore") === true) {
     process.stdout.write(`${JSON.stringify({ frames: await socket.restore() })}\n`);
+    continue;
+  }
+  const renamed: unknown = Reflect.get(Object(asked), "rename");
+  if (typeof renamed === "string") {
+    socket.rename(renamed);
+    process.stdout.write(`${JSON.stringify({ frames: [] })}\n`);
     continue;
   }
   if (Reflect.get(Object(asked), "rotate") === true) {

@@ -520,6 +520,12 @@ impl Socket {
         self.exchange(r#"{"rotate":true}"#).map(drop)
     }
 
+    /// Names the deployment `name` from here on, as an address moved to another deployment does.
+    pub(super) fn rename(&mut self, name: &str) -> Result<(), String> {
+        self.exchange(&serde_json::json!({ "rename": name }).to_string())
+            .map(drop)
+    }
+
     /// Keeps every table as `convex export` writes it, which [`Self::restore`] imports.
     pub(super) fn snapshot(&mut self) -> Result<(), String> {
         self.exchange(r#"{"snapshot":true}"#).map(drop)

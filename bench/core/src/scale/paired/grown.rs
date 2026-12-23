@@ -29,6 +29,10 @@
 //! page ending there and the other starting there as it pins its own, and on starting where it did
 //! once another device moves that row past its end (sync/pages.yaml, Stand).
 //!
+//! Three held pages are gated on tiling the list still once the session they were subscribed in ends
+//! under them, by a reset, a corrupt store, a reopened one or a stopped replication, rows landing
+//! in the first meanwhile (queries/pagination.yaml, Journal).
+//!
 //! A page opened on a device holding none of its rows, the page after it, and the first again
 //! offline over its copy are each gated on one run. A page reopened offline whose handler reads a row
 //! the device inserted since is gated on showing it, though its copy ends where its own run does.
@@ -798,6 +802,119 @@ fn chained(pack: &str, program: &str, dir: &Path) -> Result<Vec<String>, String>
         &[(4000, 0..4), (4002, 4..12), (4003, 6..12)],
     );
     world.socket.close();
+    Ok(faults)
+}
+
+/// What ends the session a held list's pages were subscribed in, its application still running.
+#[derive(Debug, Clone, Copy)]
+enum Ends {
+    /// The deployment's state is reset, so the device empties its store (docs/spec/sync/reset.md, Epoch).
+    Reset,
+    /// The store's engine reads corrupt bytes, so the core empties it (docs/spec/storage/end.md, Corrupt).
+    Corrupt,
+    /// The store's durable sync fails, so the core reopens it as it stands (docs/spec/storage/end.md, Sync).
+    Unsynced,
+    /// The host stops replicating and starts again.
+    Stopped,
+    /// The host stops replicating and starts again with another deployment answering, whose code reads no journal this one sealed (docs/spec/sync/reset.md, Foreign).
+    Foreign,
+}
+
+/// Three pages of 4 of `watch:paged`, each started at the end of the one before and held as
+/// `usePaginatedQuery` holds them, over a run of 20 rows; one row lands before the first page's
+/// rows, and another while the session ends as each of [`Ends`]: a fault where the pages then do
+/// not list the run's rows in order, once each, each page to the end it answered first, save a first
+/// page met by another deployment, which opens as a new list's does, or where the
+/// first page, closed while replicating and then while stopped before a reset empties the store,
+/// keeps that end once a new list opens it (docs/spec/queries/pagination.yaml, Journal).
+fn tiled(pack: &str, program: &str, dir: &Path) -> Result<Vec<String>, String> {
+    const HELD: [u32; 3] = [7000, 7001, 7002];
+    let listed = Listed::Watched { filtered: false };
+    let reopened = |world: &mut World| opened(world, HELD[0], &listed, &paging(4, Value::Null, 1));
+    let mut faults = Vec::new();
+    for ends in [
+        Ends::Reset,
+        Ends::Corrupt,
+        Ends::Unsynced,
+        Ends::Stopped,
+        Ends::Foreign,
+    ] {
+        let mut world = alone(pack, program, "bench", &dir.join(format!("tiled-{ends:?}")))?;
+        world.peers.first_mut().ok_or("no device")?.driven.published = Some(Vec::new());
+        let seed = |from: i32, count: i32| serde_json::json!({ "run": RUN, "count": count, "bytes": 16, "from": from });
+        world.loaded(
+            0,
+            CallKind::Mutation,
+            "watch:seed",
+            &object(&[
+                ("run", Value::String(RUN.to_owned())),
+                ("count", Value::Float64(20.0)),
+                ("bytes", Value::Float64(16.0)),
+                ("from", Value::Float64(10.0)),
+            ]),
+        )?;
+        world.settle()?;
+        let mut start = Value::Null;
+        for watch in HELD {
+            opened(&mut world, watch, &listed, &paging(4, start, 1))?;
+            start = continued(&world, watch)?;
+        }
+        world.socket.write("watch:seed", &seed(9, 1))?;
+        world.settle()?;
+        let mut lists = |world: &World, when: &str, expected: [std::ops::Range<i64>; 3]| {
+            let listed = HELD.map(|watch| numbers(world, watch).unwrap_or_default());
+            if listed != expected.map(Vec::from_iter) {
+                faults.push(format!("{ends:?}: {when}, the pages listed {listed:?}"));
+            }
+        };
+        lists(&world, "before the end", [9..14, 14..18, 18..22]);
+        let device = driven(&mut world)?;
+        match ends {
+            Ends::Reset => {}
+            Ends::Corrupt => device.corrupted(),
+            Ends::Unsynced => device.unsynced(),
+            Ends::Stopped | Ends::Foreign => device.replicate(false)?,
+        }
+        world.socket.write("watch:seed", &seed(8, 1))?;
+        match ends {
+            Ends::Reset => world.socket.rotate()?,
+            Ends::Corrupt | Ends::Unsynced => driven(&mut world)?.drive(Vec::new())?,
+            Ends::Stopped => driven(&mut world)?.replicate(true)?,
+            Ends::Foreign => {
+                world.socket.rename("another")?;
+                driven(&mut world)?.replicate(true)?;
+            }
+        }
+        world.settle()?;
+        let first = if matches!(ends, Ends::Foreign) {
+            8..12
+        } else {
+            8..14
+        };
+        lists(&world, "after it", [first, 14..18, 18..22]);
+        driven(&mut world)?.drive(vec![CoreInput::Unwatch { watch: HELD[0] }])?;
+        world.settle()?;
+        reopened(&mut world)?;
+        lists(
+            &world,
+            "its first page closed and opened again",
+            [8..12, 14..18, 18..22],
+        );
+        let device = driven(&mut world)?;
+        device.replicate(false)?;
+        device.drive(vec![CoreInput::Unwatch { watch: HELD[0] }])?;
+        world.socket.write("watch:seed", &seed(7, 1))?;
+        world.socket.rotate()?;
+        driven(&mut world)?.replicate(true)?;
+        world.settle()?;
+        reopened(&mut world)?;
+        lists(
+            &world,
+            "its first page closed while replication was stopped before a reset and opened again",
+            [7..11, 14..18, 18..22],
+        );
+        world.socket.close();
+    }
     Ok(faults)
 }
 
@@ -2197,6 +2314,7 @@ pub(in crate::scale) fn run(args: &[String]) -> ExitCode {
     for (name, scenario) in [
         ("placed", placed as fn(&str, &str, &Path) -> _),
         ("chained", chained),
+        ("tiled", tiled),
         ("withheld", withheld),
         ("passed", passed),
         ("localized", localized),
