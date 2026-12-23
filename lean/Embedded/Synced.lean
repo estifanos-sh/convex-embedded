@@ -12,10 +12,12 @@ in that account (runtime/kernel.yaml, Admitted, Gated). One account may have sev
 its core. A provider whose source comes to name another account leaves at that `set`, which this
 core sees as the provider's retire: its watches close, and its laid calls move to another live
 provider naming the account. A provider whose token is unread is in no core. An account with no
-admitted provider has no core: its laid calls wait in its store under Gated and no watch answers
-as it. That close is left out: an open puts a laid call back and serves it in the reconcile's own
+admitted provider has no core: its laid calls wait in its store under Gated and no watch answers as
+it. That close is left out: an open puts a laid call back and serves it in the reconcile's own
 landing turn, before the host has opened any watch (crates/kernel/src/carry.rs, reload), so a wait
-filled at the open would be empty; the close is listed red.
+filled at the open would be empty; the close is listed red. Whether the denied call's caller still
+waits is an input at the denial, so the model proves nothing of the delivery of an answer after a
+retire moves the call to another provider.
 
 The rule (`step`): the reopen fills the wait with the account's watches formed at the reopen,
 whichever provider opened them (runtime/dispatch.yaml, Formed), and the carried calls are handed to
@@ -86,6 +88,7 @@ alphabet has 9 events, so each world checks 1 + 9 + 81 + 729 = 820 histories (`c
 namespace Embedded.Synced
 
 set_option Elab.async false
+
 
 /-- Where the membership row stood before the reset. -/
 inductive Where where
@@ -171,9 +174,10 @@ inductive Event where
   | online
 deriving DecidableEq, Repr
 
-/-- The device: its session, whether its account is admitted, the watches it holds, those the second
-provider opened, those formed, those answered since the reopen (each watch's last answer), the
-wait's unanswered watches, the watches that left it other than by answering, the id the next watch the app opens takes, the pages holding rows now, whether replication ended, the carried calls, what denials wrote, reachability,
+/-- The device: its session, the watches it holds, those the second provider opened, those formed,
+those answered since the reopen (each watch's last answer), the wait's unanswered watches, the
+watches that left it other than by answering, the id the next watch the app opens takes, the pages
+holding rows now, whether replication ended, the carried calls, what denials wrote, reachability,
 the marks, and the tests made. -/
 structure State where
   session : Option Session
@@ -338,7 +342,8 @@ def chunked (W : World) (s : State) : Event → State
 def early (W : World) (s : State) : Event → State
   | .answer w =>
     if s.hears w then
-      let s := settle deny State.synced W { (s.leave w .answered) with answered := s.answered ++ [w] }
+      let s := settle deny State.synced W
+        { (s.leave w .answered) with answered := s.answered ++ [w] }
       { s with holding := s.holding ++ [w], marks := s.marks ++ [Mark.landed] }
     else settle deny State.synced W s
   | e => step W s e
@@ -397,7 +402,8 @@ def settled (W : World) (h : List Event) : State := after (step W) (State.open W
 
 /-- The device just after the history's latest reopen. -/
 def reopened (W : World) (h : List Event) : State :=
-  after (step W) (State.open W) (h.take (if h.contains .reset then h.length - h.reverse.idxOf .reset else 0))
+  after (step W) (State.open W)
+    (h.take (if h.contains .reset then h.length - h.reverse.idxOf .reset else 0))
 
 /-- Whether no watch brings the membership back since the latest reopen: that reopen did not carry
 its watch, or the watch's outcome at dispatch is no answer (refused, or dropped or unformed before
@@ -429,15 +435,132 @@ def upheld (W : World) (h : List Event) : Bool :=
 
 set_option maxRecDepth 100000 in
 set_option maxHeartbeats 0 in
+theorem settles_0 :
+    (histories events 3).all (upheld ⟨true, true, true, true, .live, 1⟩) := by
+  decide +kernel
+
+set_option maxRecDepth 100000 in
+set_option maxHeartbeats 0 in
+theorem settles_1 :
+    (histories events 3).all (upheld ⟨true, true, true, false, .live, 1⟩) := by
+  decide +kernel
+
+set_option maxRecDepth 100000 in
+set_option maxHeartbeats 0 in
+theorem settles_2 :
+    (histories events 3).all (upheld ⟨true, true, false, true, .live, 1⟩) := by
+  decide +kernel
+
+set_option maxRecDepth 100000 in
+set_option maxHeartbeats 0 in
+theorem settles_3 :
+    (histories events 3).all (upheld ⟨true, true, false, false, .live, 1⟩) := by
+  decide +kernel
+
+set_option maxRecDepth 100000 in
+set_option maxHeartbeats 0 in
+theorem settles_4 :
+    (histories events 3).all (upheld ⟨true, false, true, true, .live, 1⟩) := by
+  decide +kernel
+
+set_option maxRecDepth 100000 in
+set_option maxHeartbeats 0 in
+theorem settles_5 :
+    (histories events 3).all (upheld ⟨true, false, true, false, .live, 1⟩) := by
+  decide +kernel
+
+set_option maxRecDepth 100000 in
+set_option maxHeartbeats 0 in
 /-- After any history, online, a connect, its confirmation and a whole answer of each watch the
-reopen carried dispatch the call, a second reset included. One that would have committed just
-before the reset commits, except a sealed call whose membership no live watch brings back, a call judged at a
-replication end, or a memory call refused offline as today. A waiting caller hears
-every final denial and nothing is written for it; a laid call with no caller left keeps a
-`rejected` revision; a call held in memory is never written. -/
+reopen carried dispatch the call, a second reset included. One that would have committed just before
+the reset commits, except a sealed call whose membership no live watch brings back, a call judged at
+a replication end, or a memory call refused offline as today. A waiting caller hears every final
+denial and nothing is written for it; a laid call with no caller left keeps a `rejected` revision; a
+call held in memory is never written. -/
 theorem settles :
     (worlds.filter fun W => W.sealed && W.stood == .live).all fun W =>
       (histories events 3).all (upheld W) := by
+  rw [show worlds.filter fun W => W.sealed && W.stood == .live =
+        [⟨true, true, true, true, .live, 1⟩,
+         ⟨true, true, true, false, .live, 1⟩,
+         ⟨true, true, false, true, .live, 1⟩,
+         ⟨true, true, false, false, .live, 1⟩,
+         ⟨true, false, true, true, .live, 1⟩,
+         ⟨true, false, true, false, .live, 1⟩] by
+    decide +kernel]
+  simp only [List.all_cons, List.all_nil, settles_0, settles_1, settles_2, settles_3, settles_4,
+    settles_5, Bool.and_self]
+
+set_option maxRecDepth 100000 in
+set_option maxHeartbeats 0 in
+theorem settles_unwatched_0 :
+    (histories events 3).all (upheld ⟨true, true, true, true, .closed, 1⟩) := by
+  decide +kernel
+
+set_option maxRecDepth 100000 in
+set_option maxHeartbeats 0 in
+theorem settles_unwatched_1 :
+    (histories events 3).all (upheld ⟨true, true, true, true, .never, 1⟩) := by
+  decide +kernel
+
+set_option maxRecDepth 100000 in
+set_option maxHeartbeats 0 in
+theorem settles_unwatched_2 :
+    (histories events 3).all (upheld ⟨true, true, true, false, .closed, 1⟩) := by
+  decide +kernel
+
+set_option maxRecDepth 100000 in
+set_option maxHeartbeats 0 in
+theorem settles_unwatched_3 :
+    (histories events 3).all (upheld ⟨true, true, true, false, .never, 1⟩) := by
+  decide +kernel
+
+set_option maxRecDepth 100000 in
+set_option maxHeartbeats 0 in
+theorem settles_unwatched_4 :
+    (histories events 3).all (upheld ⟨true, true, false, true, .closed, 1⟩) := by
+  decide +kernel
+
+set_option maxRecDepth 100000 in
+set_option maxHeartbeats 0 in
+theorem settles_unwatched_5 :
+    (histories events 3).all (upheld ⟨true, true, false, true, .never, 1⟩) := by
+  decide +kernel
+
+set_option maxRecDepth 100000 in
+set_option maxHeartbeats 0 in
+theorem settles_unwatched_6 :
+    (histories events 3).all (upheld ⟨true, true, false, false, .closed, 1⟩) := by
+  decide +kernel
+
+set_option maxRecDepth 100000 in
+set_option maxHeartbeats 0 in
+theorem settles_unwatched_7 :
+    (histories events 3).all (upheld ⟨true, true, false, false, .never, 1⟩) := by
+  decide +kernel
+
+set_option maxRecDepth 100000 in
+set_option maxHeartbeats 0 in
+theorem settles_unwatched_8 :
+    (histories events 3).all (upheld ⟨true, false, true, true, .closed, 1⟩) := by
+  decide +kernel
+
+set_option maxRecDepth 100000 in
+set_option maxHeartbeats 0 in
+theorem settles_unwatched_9 :
+    (histories events 3).all (upheld ⟨true, false, true, true, .never, 1⟩) := by
+  decide +kernel
+
+set_option maxRecDepth 100000 in
+set_option maxHeartbeats 0 in
+theorem settles_unwatched_10 :
+    (histories events 3).all (upheld ⟨true, false, true, false, .closed, 1⟩) := by
+  decide +kernel
+
+set_option maxRecDepth 100000 in
+set_option maxHeartbeats 0 in
+theorem settles_unwatched_11 :
+    (histories events 3).all (upheld ⟨true, false, true, false, .never, 1⟩) := by
   decide +kernel
 
 set_option maxRecDepth 100000 in
@@ -446,6 +569,131 @@ set_option maxHeartbeats 0 in
 theorem settles_unwatched :
     (worlds.filter fun W => W.sealed && W.stood != .live).all fun W =>
       (histories events 3).all (upheld W) := by
+  rw [show worlds.filter fun W => W.sealed && W.stood != .live =
+        [⟨true, true, true, true, .closed, 1⟩,
+         ⟨true, true, true, true, .never, 1⟩,
+         ⟨true, true, true, false, .closed, 1⟩,
+         ⟨true, true, true, false, .never, 1⟩,
+         ⟨true, true, false, true, .closed, 1⟩,
+         ⟨true, true, false, true, .never, 1⟩,
+         ⟨true, true, false, false, .closed, 1⟩,
+         ⟨true, true, false, false, .never, 1⟩,
+         ⟨true, false, true, true, .closed, 1⟩,
+         ⟨true, false, true, true, .never, 1⟩,
+         ⟨true, false, true, false, .closed, 1⟩,
+         ⟨true, false, true, false, .never, 1⟩] by
+    decide +kernel]
+  simp only [List.all_cons, List.all_nil, settles_unwatched_0, settles_unwatched_1,
+    settles_unwatched_2, settles_unwatched_3, settles_unwatched_4, settles_unwatched_5,
+    settles_unwatched_6, settles_unwatched_7, settles_unwatched_8, settles_unwatched_9,
+    settles_unwatched_10, settles_unwatched_11, Bool.and_self]
+
+set_option maxRecDepth 100000 in
+set_option maxHeartbeats 0 in
+theorem settles_plain_0 :
+    (histories events 3).all (upheld ⟨false, true, true, true, .live, 1⟩) := by
+  decide +kernel
+
+set_option maxRecDepth 100000 in
+set_option maxHeartbeats 0 in
+theorem settles_plain_1 :
+    (histories events 3).all (upheld ⟨false, true, true, true, .closed, 1⟩) := by
+  decide +kernel
+
+set_option maxRecDepth 100000 in
+set_option maxHeartbeats 0 in
+theorem settles_plain_2 :
+    (histories events 3).all (upheld ⟨false, true, true, true, .never, 1⟩) := by
+  decide +kernel
+
+set_option maxRecDepth 100000 in
+set_option maxHeartbeats 0 in
+theorem settles_plain_3 :
+    (histories events 3).all (upheld ⟨false, true, true, false, .live, 1⟩) := by
+  decide +kernel
+
+set_option maxRecDepth 100000 in
+set_option maxHeartbeats 0 in
+theorem settles_plain_4 :
+    (histories events 3).all (upheld ⟨false, true, true, false, .closed, 1⟩) := by
+  decide +kernel
+
+set_option maxRecDepth 100000 in
+set_option maxHeartbeats 0 in
+theorem settles_plain_5 :
+    (histories events 3).all (upheld ⟨false, true, true, false, .never, 1⟩) := by
+  decide +kernel
+
+set_option maxRecDepth 100000 in
+set_option maxHeartbeats 0 in
+theorem settles_plain_6 :
+    (histories events 3).all (upheld ⟨false, true, false, true, .live, 1⟩) := by
+  decide +kernel
+
+set_option maxRecDepth 100000 in
+set_option maxHeartbeats 0 in
+theorem settles_plain_7 :
+    (histories events 3).all (upheld ⟨false, true, false, true, .closed, 1⟩) := by
+  decide +kernel
+
+set_option maxRecDepth 100000 in
+set_option maxHeartbeats 0 in
+theorem settles_plain_8 :
+    (histories events 3).all (upheld ⟨false, true, false, true, .never, 1⟩) := by
+  decide +kernel
+
+set_option maxRecDepth 100000 in
+set_option maxHeartbeats 0 in
+theorem settles_plain_9 :
+    (histories events 3).all (upheld ⟨false, true, false, false, .live, 1⟩) := by
+  decide +kernel
+
+set_option maxRecDepth 100000 in
+set_option maxHeartbeats 0 in
+theorem settles_plain_10 :
+    (histories events 3).all (upheld ⟨false, true, false, false, .closed, 1⟩) := by
+  decide +kernel
+
+set_option maxRecDepth 100000 in
+set_option maxHeartbeats 0 in
+theorem settles_plain_11 :
+    (histories events 3).all (upheld ⟨false, true, false, false, .never, 1⟩) := by
+  decide +kernel
+
+set_option maxRecDepth 100000 in
+set_option maxHeartbeats 0 in
+theorem settles_plain_12 :
+    (histories events 3).all (upheld ⟨false, false, true, true, .live, 1⟩) := by
+  decide +kernel
+
+set_option maxRecDepth 100000 in
+set_option maxHeartbeats 0 in
+theorem settles_plain_13 :
+    (histories events 3).all (upheld ⟨false, false, true, true, .closed, 1⟩) := by
+  decide +kernel
+
+set_option maxRecDepth 100000 in
+set_option maxHeartbeats 0 in
+theorem settles_plain_14 :
+    (histories events 3).all (upheld ⟨false, false, true, true, .never, 1⟩) := by
+  decide +kernel
+
+set_option maxRecDepth 100000 in
+set_option maxHeartbeats 0 in
+theorem settles_plain_15 :
+    (histories events 3).all (upheld ⟨false, false, true, false, .live, 1⟩) := by
+  decide +kernel
+
+set_option maxRecDepth 100000 in
+set_option maxHeartbeats 0 in
+theorem settles_plain_16 :
+    (histories events 3).all (upheld ⟨false, false, true, false, .closed, 1⟩) := by
+  decide +kernel
+
+set_option maxRecDepth 100000 in
+set_option maxHeartbeats 0 in
+theorem settles_plain_17 :
+    (histories events 3).all (upheld ⟨false, false, true, false, .never, 1⟩) := by
   decide +kernel
 
 set_option maxRecDepth 100000 in
@@ -453,7 +701,31 @@ set_option maxHeartbeats 0 in
 /-- `settles` for plain calls. -/
 theorem settles_plain :
     (worlds.filter (!·.sealed)).all fun W => (histories events 3).all (upheld W) := by
-  decide +kernel
+  rw [show worlds.filter (!·.sealed) =
+        [⟨false, true, true, true, .live, 1⟩,
+         ⟨false, true, true, true, .closed, 1⟩,
+         ⟨false, true, true, true, .never, 1⟩,
+         ⟨false, true, true, false, .live, 1⟩,
+         ⟨false, true, true, false, .closed, 1⟩,
+         ⟨false, true, true, false, .never, 1⟩,
+         ⟨false, true, false, true, .live, 1⟩,
+         ⟨false, true, false, true, .closed, 1⟩,
+         ⟨false, true, false, true, .never, 1⟩,
+         ⟨false, true, false, false, .live, 1⟩,
+         ⟨false, true, false, false, .closed, 1⟩,
+         ⟨false, true, false, false, .never, 1⟩,
+         ⟨false, false, true, true, .live, 1⟩,
+         ⟨false, false, true, true, .closed, 1⟩,
+         ⟨false, false, true, true, .never, 1⟩,
+         ⟨false, false, true, false, .live, 1⟩,
+         ⟨false, false, true, false, .closed, 1⟩,
+         ⟨false, false, true, false, .never, 1⟩] by
+    decide +kernel]
+  simp only [List.all_cons, List.all_nil, settles_plain_0, settles_plain_1, settles_plain_2,
+    settles_plain_3, settles_plain_4, settles_plain_5, settles_plain_6, settles_plain_7,
+    settles_plain_8, settles_plain_9, settles_plain_10, settles_plain_11, settles_plain_12,
+    settles_plain_13, settles_plain_14, settles_plain_15, settles_plain_16, settles_plain_17,
+    Bool.and_self]
 
 /-- A sealed call whose membership only a page closed before the reset held is refused after it. -/
 theorem closed_refused :
@@ -483,23 +755,160 @@ def kept_order (W : World) (s : State) : List Event → Bool
   | [] => true
   | e :: es => let s' := step W s e; s.keeps W e s' && kept_order W s' es
 
-set_option maxRecDepth 100000 in
-set_option maxHeartbeats 0 in
+/-- While a call is carried, the device is neither ended nor synced: every turn that makes it so
+dispatches. -/
+def State.held (s : State) : Bool := !s.calls.contains .carried || !(s.ended || s.synced)
+
+theorem leave_kept (s : State) (w : Nat) (o : Outcome) :
+    (s.leave w o).ended = s.ended ∧ (s.leave w o).marks = s.marks ∧
+      (s.leave w o).calls = s.calls := by
+  simp [State.leave]
+
+theorem retire_kept (s : State) :
+    s.retire.ended = s.ended ∧ s.retire.marks = s.marks ∧ s.retire.calls = s.calls := by
+  suffices ∀ (l : List Nat) (t : State),
+      (l.foldl (fun t w => t.leave w .left) t).ended = t.ended ∧
+      (l.foldl (fun t w => t.leave w .left) t).marks = t.marks ∧
+      (l.foldl (fun t w => t.leave w .left) t).calls = t.calls by
+    simp [State.retire, this]
+  intro l
+  induction l with
+  | nil => simp
+  | cons w l ih => intro t; simp [ih, leave_kept]
+
+theorem event_ended (W : World) (s : State) (e : Event) :
+    (event W s e).ended = (s.ended || e == .terminal) := by
+  cases e <;> simp only [event] <;> (try split) <;> simp [leave_kept, retire_kept]
+
+theorem event_marks (W : World) (s : State) (e : Event) :
+    (event W s e).marks = s.marks ∨ (event W s e).marks = s.marks ++ [Mark.reopened] ∨
+      (event W s e).marks = s.marks ++ [Mark.landed] := by
+  cases e <;> simp only [event] <;> (try split) <;> simp [leave_kept, retire_kept]
+
+theorem event_unheard (W : World) (s : State) (w : Nat) (h : s.hears w = false) :
+    event W s (.answer w) = s := by
+  simp [event, h]
+
+theorem event_heard (W : World) (s : State) (w : Nat) (h : s.hears w = true) :
+    (event W s (.answer w)).marks = s.marks ++ [Mark.landed] := by
+  simp [event, h, leave_kept]
+
+theorem run_uncarried (W : World) (s : State) : (run deny W s).1 ≠ .carried := by
+  simp only [run, deny]
+  split
+  · simp
+  · split
+    · simp
+    · split <;> simp
+
+theorem dispatch_runs (W : World) (s : State) :
+    (dispatch deny W s).calls.contains .carried = false := by
+  simp only [dispatch, List.map_map]
+  rw [Bool.eq_false_iff]
+  intro h
+  simp only [List.contains_iff_mem, List.mem_map, Function.comp_apply] at h
+  obtain ⟨p, _, hp⟩ := h
+  by_cases hc : p = .carried
+  · subst hc; exact run_uncarried W s (by simpa using hp)
+  · simp [hc] at hp
+
+theorem dispatch_fields (W : World) (u : State) :
+    (dispatch deny W { u with tests := u.tests + 1 }).calls = (dispatch deny W u).calls ∧
+    (dispatch deny W { u with tests := u.tests + 1 }).marks = u.marks ++ [Mark.ran] ∧
+    (dispatch deny W { u with tests := u.tests + 1 }).ended = u.ended ∧
+    (dispatch deny W { u with tests := u.tests + 1 }).synced = u.synced := by
+  simp [dispatch, run, State.synced]
+
+theorem step_held (W : World) (s : State) (e : Event) : (step W s e).held := by
+  simp only [step, settle]
+  generalize event W s e = u
+  by_cases hc : (u.calls.contains .carried &&
+      (u.ended || State.synced { u with tests := u.tests + 1 })) = true
+  · simp only [hc, ↓reduceIte, State.held, dispatch_runs, Bool.not_false, Bool.true_or]
+  · simp only [hc, Bool.false_eq_true, ↓reduceIte]
+    have us : State.synced { u with tests := u.tests + 1 } = u.synced := by simp [State.synced]
+    rw [us] at hc
+    dsimp only [State.held]
+    rw [us]
+    revert hc
+    cases u.calls.contains .carried <;> cases u.ended <;> cases u.synced <;> simp
+
+theorem step_keeps (W : World) (s : State) (e : Event) (inv : s.held) :
+    s.keeps W e (step W s e) := by
+  have hend := event_ended W s e
+  have hm := event_marks W s e
+  have hans : ∀ w, e = .answer w →
+      event W s e = s ∨ (event W s e).marks = s.marks ++ [Mark.landed] := by
+    intro w hw; subst hw
+    cases hw' : s.hears w
+    · exact Or.inl (event_unheard W s w hw')
+    · exact Or.inr (event_heard W s w hw')
+  simp only [step, settle, State.keeps]
+  obtain ⟨dc, dm, de, ds⟩ := dispatch_fields W (event W s e)
+  have us : State.synced { (event W s e) with tests := (event W s e).tests + 1 } =
+      (event W s e).synced := by
+    simp [State.synced]
+  by_cases hc : ((event W s e).calls.contains .carried &&
+      ((event W s e).ended ||
+        State.synced { (event W s e) with tests := (event W s e).tests + 1 })) = true
+  · simp only [hc, ↓reduceIte, dispatch_runs, dc, dm, de, ds, beq_self_eq_true, Bool.or_true,
+      Bool.true_and, Bool.not_false]
+    rw [us] at hc
+    simp only [Bool.and_eq_true, Bool.or_eq_true] at hc
+    obtain ⟨hcar, hc⟩ := hc
+    cases hu : (event W s e).ended
+    · rw [hu] at hc
+      simp only [Bool.false_eq_true, false_or] at hc
+      cases e with
+      | answer w =>
+        rcases hans w rfl with h | h
+        · rw [h] at hcar hu hc
+          simp [State.held, hu, hc] at inv
+          exact absurd (by simpa using hcar) inv
+        · simp [hc, h]
+      | _ => simp [hc]
+    · simp
+  · simp only [hc, Bool.false_eq_true, ↓reduceIte, beq_self_eq_true, Bool.true_or]
+    rw [us]
+    have hl : ¬ (((event W s e).marks.length > s.marks.length) ∧
+        (event W s e).marks.getLast? = some Mark.ran) := by
+      rcases hm with h | h | h <;> rw [h] <;> simp
+    have hmk : ((event W s e).marks.length ≤ s.marks.length ∨
+        ¬(event W s e).marks.getLast? = some Mark.ran) := by
+      rcases Nat.lt_or_ge s.marks.length (event W s e).marks.length with hlt | hge
+      · exact Or.inr (fun hr => hl ⟨hlt, hr⟩)
+      · exact Or.inl hge
+    by_cases he : e = .terminal
+    · subst he
+      simp only [beq_self_eq_true, Bool.or_true] at hend
+      rw [hend, us] at hc
+      have hn : (event W s .terminal).calls.contains .carried = false := by simpa using hc
+      have hn' : ¬Phase.carried ∈ (event W s .terminal).calls := by simpa using hn
+      simp [hn', hmk]
+    · simp [he, hmk]
+
+theorem order_kept (W : World) (h : List Event) (s : State) (inv : s.held) :
+    kept_order W s h := by
+  induction h generalizing s with
+  | nil => simp [kept_order]
+  | cons e h ih => simp [kept_order, step_keeps W s e inv, ih _ (step_held W s e)]
+
+theorem open_held (W : World) : (State.open W).held := by
+  simp [State.held, State.open, State.with, State.synced]
+
 /-- A replication end dispatches every carried call in its own turn, and otherwise a call runs only
 in a turn where the reopen's wait has emptied and the identity is confirmed, after
 that turn's rows landed: sealed calls. -/
 theorem ordered :
     (worlds.filter (·.sealed)).all fun W => (histories events 3).all fun h =>
       kept_order W (State.open W) (h ++ drain) := by
-  decide +kernel
+  simp [order_kept, open_held]
 
-set_option maxRecDepth 100000 in
-set_option maxHeartbeats 0 in
 /-- `ordered` for plain calls. -/
 theorem ordered_plain :
     (worlds.filter (!·.sealed)).all fun W => (histories events 3).all fun h =>
       kept_order W (State.open W) (h ++ drain) := by
-  decide +kernel
+  simp [order_kept, open_held]
 
 /-- Counting a watch answered at its first chunk denies a member. -/
 theorem chunks_hold :
@@ -542,11 +951,56 @@ theorem refusal_reset :
 
 set_option maxRecDepth 100000 in
 set_option maxHeartbeats 0 in
+theorem formed_free_0 :
+    (histories unformable 3).all (upheld ⟨true, true, true, true, .live, 1⟩) := by
+  decide +kernel
+
+set_option maxRecDepth 100000 in
+set_option maxHeartbeats 0 in
+theorem formed_free_1 :
+    (histories unformable 3).all (upheld ⟨true, true, true, false, .live, 1⟩) := by
+  decide +kernel
+
+set_option maxRecDepth 100000 in
+set_option maxHeartbeats 0 in
+theorem formed_free_2 :
+    (histories unformable 3).all (upheld ⟨true, true, false, true, .live, 1⟩) := by
+  decide +kernel
+
+set_option maxRecDepth 100000 in
+set_option maxHeartbeats 0 in
+theorem formed_free_3 :
+    (histories unformable 3).all (upheld ⟨true, true, false, false, .live, 1⟩) := by
+  decide +kernel
+
+set_option maxRecDepth 100000 in
+set_option maxHeartbeats 0 in
+theorem formed_free_4 :
+    (histories unformable 3).all (upheld ⟨true, false, true, true, .live, 1⟩) := by
+  decide +kernel
+
+set_option maxRecDepth 100000 in
+set_option maxHeartbeats 0 in
+theorem formed_free_5 :
+    (histories unformable 3).all (upheld ⟨true, false, true, false, .live, 1⟩) := by
+  decide +kernel
+
+set_option maxRecDepth 100000 in
+set_option maxHeartbeats 0 in
 /-- `settles` with a watch becoming unformed among the free events. -/
 theorem formed_free :
     (worlds.filter fun W => W.sealed && W.stood == .live).all fun W =>
       (histories unformable 3).all (upheld W) := by
-  decide +kernel
+  rw [show worlds.filter fun W => W.sealed && W.stood == .live =
+        [⟨true, true, true, true, .live, 1⟩,
+         ⟨true, true, true, false, .live, 1⟩,
+         ⟨true, true, false, true, .live, 1⟩,
+         ⟨true, true, false, false, .live, 1⟩,
+         ⟨true, false, true, true, .live, 1⟩,
+         ⟨true, false, true, false, .live, 1⟩] by
+    decide +kernel]
+  simp only [List.all_cons, List.all_nil, formed_free_0, formed_free_1, formed_free_2,
+    formed_free_3, formed_free_4, formed_free_5, Bool.and_self]
 
 /-- The second provider of the account opened the only membership watch: the wait takes it, and the
 call waits for its answer. -/
@@ -615,14 +1069,39 @@ theorem mutations_self :
     worlds.all fun W => (after (mutations W) (State.open W) drain).calls.contains .carried := by
   decide +kernel
 
-set_option maxRecDepth 100000 in
-set_option maxHeartbeats 0 in
+theorem leave_tests (s : State) (w : Nat) (o : Outcome) : (s.leave w o).tests = s.tests := by
+  simp [State.leave]
+
+theorem retire_tests (s : State) : s.retire.tests = s.tests := by
+  suffices ∀ (l : List Nat) (t : State),
+      (l.foldl (fun t w => t.leave w .left) t).tests = t.tests by
+    simp [State.retire, this]
+  intro l
+  induction l with
+  | nil => simp
+  | cons w l ih => intro t; simp [ih, leave_tests]
+
+theorem event_tests (W : World) (s : State) (e : Event) : (event W s e).tests = s.tests := by
+  cases e <;> simp only [event] <;> (try split) <;> simp [leave_tests, retire_tests]
+
+theorem step_tests (W : World) (s : State) (e : Event) : (step W s e).tests = s.tests + 1 := by
+  simp only [step, settle]
+  split <;> simp [dispatch, event_tests]
+
+theorem after_tests (W : World) (h : List Event) (s : State) :
+    (after (step W) s h).tests = s.tests + h.length := by
+  induction h generalizing s with
+  | nil => simp [after]
+  | cons e h ih =>
+    simp only [after, List.foldl_cons] at ih ⊢
+    rw [ih, step_tests]; simp; omega
+
 /-- Each turn makes exactly one test, the same with one carried call or three. -/
 theorem cost :
     worlds.all fun W => (histories events 3).all fun h =>
       (after (step W) (State.open W) h).tests == h.length &&
         (after (step { W with calls := 3 }) (State.open { W with calls := 3 }) h).tests ==
           h.length := by
-  decide +kernel
+  simp [after_tests, State.open, State.with]
 
 end Embedded.Synced
