@@ -216,8 +216,15 @@ export const { replicated, revisions } = new Module<typeof schema>({
     later: { edit: "mutation", jobs: "query", put: "mutation" },
     lates: { held: "query", one: "query", seed: "mutation", set: "mutation" },
     logs: { watched: "query", write: "mutation" },
-    mistakes: { literal: "mutation", made: "mutation", taken: "mutation", tried: "mutation" },
-    mistakesPlain: { made: "remote mutation", tried: "remote mutation" },
+    mistakes: {
+      asked: "query",
+      large: "query",
+      literal: "mutation",
+      made: "mutation",
+      taken: "mutation",
+      tried: "mutation",
+    },
+    mistakesPlain: { large: "remote query", made: "remote mutation", tried: "remote mutation" },
     nests: {
       carry: "internal mutation",
       chained: "mutation",

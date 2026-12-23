@@ -1,13 +1,22 @@
 import { v } from "convex/values";
 
 import { replicated } from "./_embedded/mistakes";
-import { both, call, given, make, noted } from "./mistaken";
+import { both, call, given, large as past, make, noted } from "./mistaken";
 
 /** The function a nested call's mistakes are of. */
 export const taken = replicated.mutation({
   args: { n: v.number(), body: v.optional(v.string()) },
   handler: async () => null,
 });
+
+/** The query a nested call sends too much. */
+export const asked = replicated.query({
+  args: { body: v.string() },
+  handler: async () => null,
+});
+
+/** The query that answers a nested call too much. */
+export const large = replicated.query({ args: {}, handler: async () => past() });
 
 /** docs/spec/runtime/schema.yaml, Checked: a literal Convex exports tagged, its sign kept. */
 export const literal = replicated.mutation({

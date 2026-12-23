@@ -141,6 +141,15 @@ export const CONVEX: Readonly<Record<string, Mistake>> = {
     call(ctx, "runMutation", ref("mistakes:taken"), { n: new Set() }),
   "nested call past 16 MiB": (ctx) =>
     call(ctx, "runMutation", ref("mistakes:taken"), { n: 1, body: "x".repeat(17 * 1024 * 1024) }),
+  "nested query past 16 MiB": (ctx) =>
+    call(ctx, "runQuery", ref("mistakes:asked"), { body: "x".repeat(17 * 1024 * 1024) }),
+  "nested return past 16 MiB": (ctx, { run }) =>
+    call(
+      ctx,
+      "runQuery",
+      ref(run.startsWith("plain ") ? "mistakesPlain:large" : "mistakes:large"),
+      {},
+    ),
   "nested mutation of a query": (ctx) => call(ctx, "runMutation", ref("reads:any"), { run: "" }),
   "nested query of a mutation": (ctx) => call(ctx, "runQuery", ref("mistakes:taken"), { n: 1 }),
   "throw of an Error": () => {
@@ -215,6 +224,7 @@ const unmarked = (text: string): string => {
 const named = (caught: unknown, given: Given): string =>
   Object.entries(given)
     .reduce((text, [key, id]) => text.replaceAll(id, `<${key}>`), unmarked(JSON.stringify(caught)))
+    .replaceAll("mistakesPlain.js", "mistakes.js")
     .replaceAll(/\b[a-z]+\|[0-9a-f]+/g, "<new>")
     .replaceAll(/\b[0-9a-z]{31,37}\b/g, "<new>")
     .replaceAll(/(creation time|_creationTime:) [0-9.]+/g, "$1 <at>");
@@ -235,6 +245,9 @@ export const given = {
   note: v.string(),
   lost: v.string(),
 };
+
+/** A value past what Convex lets a function return. */
+export const large = (): string => "x".repeat(17 * 1024 * 1024);
 
 /** What the handler of mistake `at` caught, of its own call and of a nested one's by `nested`. */
 export const both = async (

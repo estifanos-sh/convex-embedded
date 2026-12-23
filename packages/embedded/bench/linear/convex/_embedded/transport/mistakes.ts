@@ -8,12 +8,14 @@ import * as $app from "../../mistakes.js";
 export const experimental_reuseContext = true;
 
 const $transports = new Transports($app, "mistakes").register([
+  "asked",
+  "large",
   "literal",
   "made",
   "taken",
   "tried",
 ]);
 
-export const { literal, made, taken, tried } = $transports;
+export const { asked, large, literal, made, taken, tried } = $transports;
 
 export const embeddedRun = new Transports($app, "mistakes").runs();

@@ -9571,6 +9571,41 @@
   {
     "side": "scale",
     "harness": "core mistaken calls",
+    "gate": "nested call lacking an argument sides that catch what plain Convex throws",
+    "owner": "nested frames (T-01a29e68-36cd-76c3-a7b0-162f833e14dc)",
+    "cause": "item 1: the deployment's handler catches Convex's words as a coded ConvexError where plain Convex's catches a plain Error (docs/spec/errors/names.yaml, Convex); the callee's validator refusal crosses as the application's, coded EMBEDDED_INVALID_ARGUMENT"
+  },
+  {
+    "side": "scale",
+    "harness": "core mistaken calls",
+    "gate": "nested call of an argument's type sides that catch what plain Convex throws",
+    "owner": "nested frames (T-01a29e68-36cd-76c3-a7b0-162f833e14dc)",
+    "cause": "item 1: the deployment's handler catches Convex's words as a coded ConvexError where plain Convex's catches a plain Error (docs/spec/errors/names.yaml, Convex); the callee's validator refusal crosses as the application's, coded EMBEDDED_INVALID_ARGUMENT"
+  },
+  {
+    "side": "scale",
+    "harness": "core mistaken calls",
+    "gate": "nested call of 0 for a literal -0 sides that catch what plain Convex throws",
+    "owner": "nested frames (T-01a29e68-36cd-76c3-a7b0-162f833e14dc)",
+    "cause": "item 1: the deployment's handler catches Convex's words as a coded ConvexError where plain Convex's catches a plain Error (docs/spec/errors/names.yaml, Convex); the callee's validator refusal crosses as the application's, coded EMBEDDED_INVALID_ARGUMENT"
+  },
+  {
+    "side": "scale",
+    "harness": "core mistaken calls",
+    "gate": "nested query past 16 MiB sides that catch what plain Convex throws",
+    "owner": "nested frames (T-01a29e68-36cd-76c3-a7b0-162f833e14dc)",
+    "cause": "item 1: the deployment's handler catches Convex's words as a coded ConvexError where plain Convex's catches a plain Error (docs/spec/errors/names.yaml, Convex); the arguments' size is refused EMBEDDED_INADMISSIBLE limitExceeded; and on the device the whole call fails out of memory, the arguments spelled before their size is read"
+  },
+  {
+    "side": "scale",
+    "harness": "core mistaken calls",
+    "gate": "nested return past 16 MiB sides that catch what plain Convex throws",
+    "owner": "nested frames (T-01a29e68-36cd-76c3-a7b0-162f833e14dc)",
+    "cause": "item 1: the deployment's handler catches Convex's words as a coded ConvexError where plain Convex's catches a plain Error (docs/spec/errors/names.yaml, Convex); the return's size is refused EMBEDDED_INADMISSIBLE limitExceeded"
+  },
+  {
+    "side": "scale",
+    "harness": "core mistaken calls",
     "gate": "nested call past 16 MiB sides that catch what plain Convex throws",
     "owner": "nested frames (T-01a29e68-36cd-76c3-a7b0-162f833e14dc)",
     "cause": "item 1: the deployment's handler catches Convex's words as a coded ConvexError where plain Convex's catches a plain Error (docs/spec/errors/names.yaml, Convex); the arguments' size is refused EMBEDDED_INADMISSIBLE limitExceeded"

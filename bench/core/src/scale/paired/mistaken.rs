@@ -87,9 +87,16 @@ fn measured(pack: &str, program: &str, dir: &Path) -> Result<Vec<Mistake>, Strin
             ("run", Value::String(RUN.to_owned())),
             ("at", Value::Float64(f64::from(at))),
         ]);
-        let answered = world.call(0, CallKind::Mutation, "mistakes:tried", &args)?;
-        let texts = serde_json::from_str(answered.as_str().unwrap_or("null"));
-        mistake.device = caught(texts.ok().as_ref());
+        match world.call(0, CallKind::Mutation, "mistakes:tried", &args) {
+            Ok(answered) => {
+                let texts = serde_json::from_str(answered.as_str().unwrap_or("null"));
+                mistake.device = caught(texts.ok().as_ref());
+            }
+            Err(error) => println!(
+                "mistaken: the device's whole call failed on {}: {error}",
+                mistake.name
+            ),
+        }
     }
     network(&mut world, true)?;
     world.settle()?;

@@ -1,7 +1,9 @@
-import { mutationGeneric } from "convex/server";
+import { mutationGeneric, queryGeneric } from "convex/server";
 import { v } from "convex/values";
 
-import { both, CONVEX, given, make, MISTAKES } from "./mistaken";
+import { both, CONVEX, given, large as past, make, MISTAKES } from "./mistaken";
+
+export const large = queryGeneric({ args: {}, handler: async () => past() });
 
 export const made = mutationGeneric({
   args: { at: v.number(), ...given },
