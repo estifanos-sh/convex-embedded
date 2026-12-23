@@ -394,6 +394,16 @@ export class Run {
     });
   }
 
+  /** docs/spec/runtime/limits/transactions.yaml, Carried */
+  static #sent(
+    reference: Parameters<typeof getFunctionName>[0],
+    args: Record<string, unknown>,
+  ): void {
+    const size = DocumentSize.value([args]);
+    if (size > LIMITS.functionArgumentBytes)
+      throw inadmissible("limitExceeded", Limit.arguments(getFunctionName(reference), size));
+  }
+
   #hold(counters: Counters): void {
     this.schedules.hold(counters.schedules);
     this.uploads.hold(counters.uploads);
@@ -446,7 +456,10 @@ export class Run {
           return this.#embedded(reference, () => ctx.runQuery(reference, args, options), stale);
         const application = applicationName(reference) !== undefined;
         const reads = application && !stale;
-        return this.#start(async () => {
+        return this.capture.turn.queue(async () => {
+          this.#refuse();
+          if (application) Run.#sent(reference, args);
+          await this.capture.flush();
           if (reads) await this.#seat();
           if (reads) this.#joined = true;
           if (!stale)
@@ -454,7 +467,7 @@ export class Run {
               application ? new Transport(getFunctionName(reference)).reference() : reference,
             );
           return await queries(reference, args, options, drawn);
-        });
+        }, false);
       }),
       runMutation: mutationCall((reference, args, options) => {
         const path = componentPath(reference);
@@ -532,9 +545,7 @@ export class Run {
     }
     return this.capture.turn.queue(async () => {
       this.#refuse();
-      const size = DocumentSize.value([args]);
-      if (size > LIMITS.functionArgumentBytes)
-        throw inadmissible("limitExceeded", Limit.arguments(getFunctionName(reference), size));
+      Run.#sent(reference, args);
       this.#joined = true;
       await this.capture.flush();
       return await this.#call(reference, args, handed, entropy, key);

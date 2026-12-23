@@ -6520,13 +6520,6 @@
     "cause": "a row that shows another principal's room cell switches at the answer, its foreign cells leaving with it, a held field's as its plain ones, for a record the answer does not carry is no landed one (docs/spec/sync/peers.yaml, Released; crates/storage/src/store/room/render.rs, held_switched): with the switch landing the foreign records still standing, device 1's unpushed keystroke, placed again at device 0's in-process reopen after a refused marker, stays in device 0's collaborative `seen` while its plain `stamp` returns to the answer, and device 0's split is refused MOVED by blocks.ts seen()"
   },
   {
-    "side": "compat",
-    "harness": "runtime gate",
-    "gate": "runtime:returnsLargeQueried",
-    "owner": "long-return (T-01a29e68-36cd-76c3-a7b0-162f833e14dc)",
-    "cause": "the core measures a nested call's arguments only for a mutation's nested mutation (crates/kernel/src/handlers/meter.rs, called), so a device's nested query takes arguments past Convex's 16 MiB, which Convex refuses as `Arguments for ... are too large`"
-  },
-  {
     "side": "scale",
     "harness": "core withheld rows",
     "gate": "reads:flagged: a device's own offline write that turns a query to an index range the deployment's run never read, where the deployment holds a row the device lacks, keeps the deployment's last answer until the next lands, never a run over the rows the device holds (docs/spec/queries/watches.yaml, Unreturned, Holds; principles.Deterministic)",
@@ -9466,26 +9459,5 @@
     "gate": "inserts into a table declaring a v.record keyed by v.id that the deployment refuses",
     "owner": "server-ids (T-01a2a24a-0a56-7061-8f46-a79699173016)",
     "cause": "plain Convex answers the insert. The deployment refuses every write to the table EMBEDDED_DEFINITION, the field left out or not, since compiling the table's ids refuses a record's v.id key as untranslatable (packages/embedded/src/schema/id.ts, Walk), and the device, which accepted the write, takes it back. The refusal goes once a landing translates record keys"
-  },
-  {
-    "side": "compat",
-    "harness": "runtime gate",
-    "gate": "runtime:returnsLargeTyped",
-    "owner": "oracle (T-01a29208-74ac-72f1-adfb-35f6109292d6)",
-    "cause": "the core validates a nested call's arguments (crates/kernel/src/handlers/nest.rs, validated) before it measures them (crates/kernel/src/handlers/meter.rs, called), so a call whose own arguments pass Convex's 16 MiB and fail its validator is refused with the validator's text, where Convex refuses it as `Arguments for ... are too large`"
-  },
-  {
-    "side": "compat",
-    "harness": "runtime gate",
-    "gate": "runtime:returnsLargeTypedMutation",
-    "owner": "oracle (T-01a29208-74ac-72f1-adfb-35f6109292d6)",
-    "cause": "the core validates a nested call's arguments (crates/kernel/src/handlers/nest.rs, validated) before it measures them (crates/kernel/src/handlers/meter.rs, called), so a call whose own arguments pass Convex's 16 MiB and fail its validator is refused with the validator's text, where Convex refuses it as `Arguments for ... are too large`"
-  },
-  {
-    "side": "compat",
-    "harness": "runtime gate",
-    "gate": "runtime:returnsLargeTypedQueried",
-    "owner": "oracle (T-01a29208-74ac-72f1-adfb-35f6109292d6)",
-    "cause": "the core validates a nested call's arguments (crates/kernel/src/handlers/nest.rs, validated) before it measures them (crates/kernel/src/handlers/meter.rs, called), so a call whose own arguments pass Convex's 16 MiB and fail its validator is refused with the validator's text, where Convex refuses it as `Arguments for ... are too large`"
   }
 ]

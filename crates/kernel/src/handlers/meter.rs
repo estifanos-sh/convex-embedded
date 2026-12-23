@@ -1367,11 +1367,21 @@ impl Meter {
     }
 
     /// docs/spec/runtime/limits/transactions.yaml, Guarded; docs/spec/runtime/meta.yaml, Nested; docs/spec/mutations/nested.yaml, Seated
+    /// docs/spec/runtime/limits/transactions.yaml, Carried
+    pub(crate) fn sent(&self, name: &str, arguments: usize) -> Result<(), StorageError> {
+        if self.limited
+            && !name.starts_with(COMPONENT)
+            && arguments > Limits::FUNCTION_ARGUMENT_BYTES
+        {
+            return Err(too_large(name, arguments));
+        }
+        Ok(())
+    }
+
     pub(crate) fn called(
         &mut self,
         name: &str,
         mutation: bool,
-        arguments: usize,
         context: usize,
         budget: Option<&[(Metric, u64)]>,
     ) -> Result<Option<[u64; COUNT]>, StorageError> {
@@ -1380,9 +1390,6 @@ impl Meter {
         }
         let component = name.starts_with(COMPONENT);
         let replaying = self.mode.replay().is_some();
-        if replaying && mutation && !component && arguments > Limits::FUNCTION_ARGUMENT_BYTES {
-            return Err(too_large(name, arguments));
-        }
         if replaying && !component {
             self.seat()?;
             self.mixed()?;
@@ -1529,7 +1536,7 @@ impl Meter {
         }];
         for at in 0..calls {
             let id = format!("nests:{at}");
-            replay.called(WRITE, true, size, context, None)?;
+            replay.called(WRITE, true, context, None)?;
             replay.point("nests", &id)?;
             replay.rewritten("nests", &id, size, &merged, false, true)?;
             replay.returned(WRITE);
@@ -1560,7 +1567,7 @@ impl Meter {
             keyed: false,
         }];
         let mark = replay.mark();
-        replay.called(WRITE, true, 0, 0, None)?;
+        replay.called(WRITE, true, 0, None)?;
         replay.inserted("nests", ID, 64, false)?;
         if seated {
             replay.merged("nests", ID, Limits::BYTES_WRITTEN, &merged, false)?;

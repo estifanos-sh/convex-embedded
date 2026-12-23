@@ -117,7 +117,12 @@ Carried:
     caught, since the call's rollback would leave its record a smaller call than its device ran.
     What a call answers besides, the value each field it seated held before (mutations/nested.yaml,
     Seated), the device does not hold as the call answers it: the deployment's run measures it and
-    refuses the record, which is archived, never lost.
+    refuses the record, which is archived, never lost. A nested query of an application function
+    whose own arguments pass the 16 MiB is refused so to its caller, a query's or a mutation's, on
+    the device and on the deployment, before its caller seats, defers or counts anything for it, as
+    Convex refuses every nested call's arguments. A nested call's own arguments are measured before
+    the called function's validator reads them, so arguments past the 16 MiB that its validator
+    would also refuse are refused for their size, as Convex refuses them.
   from: [Predicted, Undercounted, mutations/nested.Seated, mutations/nested.Framed]
 
 Replay:

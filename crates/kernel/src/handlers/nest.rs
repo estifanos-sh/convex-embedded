@@ -134,6 +134,8 @@ impl Session<'_, '_> {
         if name == LIST {
             self.lineage(&mut args)?;
         }
+        let arguments = 2 + args.size();
+        self.state.meter.sent(&name, arguments).map_err(authored)?;
         let declared = self.env.registry.declared(function).map_err(authored)?;
         self.validated(declared.args.as_ref(), &args, value::Mismatch::argument)?;
         // docs/spec/runtime/meta.yaml, Uncharged
@@ -143,7 +145,7 @@ impl Session<'_, '_> {
                 &name,
                 kind == Kind::Mutation,
                 function.context,
-                &args,
+                arguments,
                 budget.as_deref(),
             )
         }) {
@@ -203,7 +205,7 @@ impl Session<'_, '_> {
         let empty = Value::Object(Object::new());
         let args = argument.get("args").unwrap_or(&empty);
         // docs/spec/runtime/dispatch.yaml, Foreseen
-        self.metered(SESSION_NAME, false, 0, args, None)?;
+        self.metered(SESSION_NAME, false, 0, 2 + args.size(), None)?;
         // docs/spec/sync/auth/partitions.yaml, Principal
         let shape = Value::parse(SESSION_ARGS)
             .map_err(|_| fault("EMBEDDED_INVARIANT", "Convex Auth's getSession validator"))?;
@@ -269,14 +271,13 @@ impl Session<'_, '_> {
         name: &str,
         mutation: bool,
         context: usize,
-        args: &Value,
+        arguments: usize,
         budget: Option<&[(Metric, u64)]>,
     ) -> Result<(usize, Option<[u64; COUNT]>), Fault> {
-        let arguments = 2 + args.size();
         let limits = self
             .state
             .meter
-            .called(name, mutation, arguments, context, budget)
+            .called(name, mutation, context, budget)
             .map_err(authored)?;
         Ok((arguments, limits))
     }
