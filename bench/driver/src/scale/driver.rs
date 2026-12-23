@@ -2559,6 +2559,67 @@ fn ordered(dir: &Path) -> Result<(usize, bool), String> {
     Ok((early, after == [true, false]))
 }
 
+/// An authentication whose first, unforced, token comes back empty: the link asks once more,
+/// forced, and sends no `Authenticate` before that answer (docs/spec/runtime/kernel.yaml,
+/// Admitted; Convex's client asks a null token again forced before it judges the session signed
+/// out). Whether the row held.
+fn reasked(dir: &Path) -> Result<bool, String> {
+    let (store, entropy) = store(dir, "reasked")?;
+    (|| {
+        prepare(&store, &schema())?;
+        store.identity().write("unauthenticated", None, None)
+    })()
+    .map_err(|error| error.to_string())?;
+    let (mut driver, _, _) = linked(store, entropy)?;
+    let now = value::Time::ZERO;
+    driver.input(
+        now,
+        Input::Call {
+            call: 3,
+            command: Command::Authenticate { provider: Some(1) },
+        },
+    );
+    let asked = |effects: &[Effect]| {
+        effects.iter().find_map(|effect| match effect {
+            Effect::Auth {
+                op, force_refresh, ..
+            } => Some((*op, *force_refresh)),
+            _ => None,
+        })
+    };
+    let authenticated = |effects: &[Effect]| {
+        effects
+            .iter()
+            .filter(|effect| {
+                matches!(effect, Effect::Send { frame, .. } if frame.contains(r#""type":"Authenticate""#))
+            })
+            .count()
+    };
+    let (op, forced) = asked(&driver.effects()).ok_or("the authentication asked for no token")?;
+    if forced {
+        return Err("the first token ask was forced".to_owned());
+    }
+    driver.input(
+        now,
+        Input::Token {
+            op,
+            result: Ok(None),
+        },
+    );
+    let effects = driver.effects();
+    let again = asked(&effects).is_some_and(|(_, forced)| forced);
+    let sent = authenticated(&effects);
+    Ok(report(
+        "authenticate: an unforced empty token asked again forced",
+        "Authenticate frames before the forced answer",
+        1,
+        as_i64(sent),
+        i64::from(!again),
+        "none (then a forced ask)",
+        again && sent == 0,
+    ))
+}
+
 /// The upload calls a driver sends while it authenticates in place, the identity read it was asked
 /// for never answered, as a stalled sync worker leaves it, for a file stored during the pause
 /// (docs/spec/sync/auth/switch.yaml, Paused; docs/spec/files/upload.yaml, Partitioned).
@@ -4381,6 +4442,7 @@ fn authenticated(dir: &Path, n: usize) -> Result<bool, String> {
         "none (then after Authenticate)",
         early == 0 && after,
     );
+    held &= reasked(dir)?;
     let uploads = uploaded(dir)?;
     held &= report(
         "authenticate: a file stored during it",
