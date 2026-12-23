@@ -179,16 +179,16 @@ const nodeText = (): Record<string, unknown> => {
  * The engine's globals in Node: the replaying port, and the natives the engine computes for the
  * shim, given as the engine gives them (`crates/runtime/src/engine.rs`, `src/native/`): `Date`
  * and `Math.random` replaced as the engine replaces them (frozen at the run's wall clock; the
- * run's xorshift128+ over its seed), `performance.now()` the run's monotonic clock, and the shim's
+ * run's xorshift128+ over its seed), `performance.now()` the run's wall clock less the open's, and the shim's
  * chunks (`chunks`, each module under `shim/` but the root) evaluated before the shim.
  */
 const installEngine = (
   port: Replay,
   chunks: Record<string, Record<string, unknown>>,
 ): { begin(): void } => {
-  const wall = 1_792_238_400_000;
-  // The bench gate opens the engine at a monotonic 0 and runs every step at 1234.5 (`bench/gate/src/gate.rs`).
-  let mono = 0;
+  // The bench gate opens the engine 1234.5 ms before it runs a step (`bench/gate/src/gate.rs`, `OPENED_MS`).
+  const opened = 1_792_238_400_000 - 1234.5;
+  let wall = opened;
   const seed = Buffer.from("sixteen seed bit");
   let state = [seed.readBigUInt64LE(0), seed.readBigUInt64LE(8)];
   const mask = (1n << 64n) - 1n;
@@ -210,7 +210,7 @@ const installEngine = (
     return args.length === 0 ? new OriginalDate(wall) : Reflect.construct(OriginalDate, args);
   }
   FrozenDate.prototype = OriginalDate.prototype;
-  FrozenDate.now = () => wall;
+  FrozenDate.now = () => Math.trunc(wall);
   FrozenDate.parse = OriginalDate.parse;
   FrozenDate.UTC = OriginalDate.UTC;
   Object.defineProperty(OriginalDate.prototype, "constructor", { value: FrozenDate });
@@ -243,7 +243,7 @@ const installEngine = (
     configurable: true,
     writable: true,
     value: {
-      clock: { now: () => mono, origin: () => wall },
+      clock: { now: () => wall - opened, origin: () => opened },
       random: {
         bytes: (count: number) => {
           const out = new Uint8Array(count);
@@ -288,7 +288,7 @@ const installEngine = (
   });
   return {
     begin: () => {
-      mono = 1234.5;
+      wall = 1_792_238_400_000;
       reseed();
     },
   };

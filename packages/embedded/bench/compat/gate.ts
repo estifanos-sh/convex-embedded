@@ -57,6 +57,17 @@ export interface Paths {
 }
 
 const GATE = "crates/runtime/gate/convex";
+/** The wall clock the bench gate runs at, and opened its engine at (`bench/gate/src/gate.rs`, `WALL_MS`, `OPENED_MS`). */
+const WALL = 1_792_238_400_000;
+const OPENED = WALL - 1234.5;
+/**
+ * Rows the bench gate runs at their own wall clock (docs/spec/runtime/engine.yaml, Clock): one
+ * whose wall and monotonic times since the open differ, and one before the open.
+ */
+const WALLS = new Map([
+  ["performance:fromOrigin", WALL + 2000],
+  ["performance:rewound", OPENED - 1000],
+]);
 /** The modules whose contexts the core requires a pack to count (docs/spec/runtime/dispatch.yaml, Registered). */
 const PUSHED = [
   "_component/embedded/fields",
@@ -335,7 +346,8 @@ export const engine = async (
   send({ indexes: await indexes(paths.app ?? join(paths.root, GATE)) });
   try {
     for (const row of rows) {
-      send({ run: { name: row.name, kind: row.kind, args: {} } });
+      const wall = WALLS.get(row.name) ?? WALL;
+      send({ run: { name: row.name, kind: row.kind, args: {}, wall } });
       for (;;) {
         const next = await lines.next();
         if (next.done === true) throw new Error(`the bench gate ended during ${row.name}`);

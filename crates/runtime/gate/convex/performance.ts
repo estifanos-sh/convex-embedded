@@ -46,6 +46,15 @@ export const shape = query(() => [
   JSON.stringify(performance) === JSON.stringify({ timeOrigin: performance.timeOrigin }),
 ]);
 
+export const fromOrigin = query(() => [
+  Math.abs(performance.now() - (Date.now() - performance.timeOrigin)) < 1000,
+]);
+
+export const rewound = query(() => [
+  performance.now() >= 0,
+  performance.mark("rewound").startTime >= 0,
+]);
+
 export const illegalConstructors = query(() =>
   each([
     () => Reflect.construct(Performance, []),

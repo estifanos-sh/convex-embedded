@@ -425,9 +425,9 @@ impl State {
     /// docs/spec/runtime/engine.yaml, Clock
     pub(crate) fn monotonic(&self, ctx: *mut JSContext) -> f64 {
         let (opened, _) = self.import;
-        let elapsed = self.now.mono_ms - opened.mono_ms;
+        let started = (self.now.wall_ms - opened.wall_ms).max(0.0);
         if self.segment.kind == Kind::Query {
-            return elapsed;
+            return started;
         }
         let segment = &self.segment;
         let polls = segment.calls * budget::POLLS_PER_CALL + segment.unseen(ctx);
@@ -436,7 +436,7 @@ impl State {
             reason = "a run's polls stay far below 2^53"
         )]
         let spent = polls as f64 * budget::MS_PER_POLL;
-        elapsed + spent
+        started + spent
     }
 
     /// docs/spec/runtime/engine.yaml, Clock

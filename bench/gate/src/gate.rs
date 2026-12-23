@@ -31,6 +31,8 @@ const SCHEDULE: u32 = 3;
 
 /// The clock and seed a run reads, unless the gate names its own.
 const WALL_MS: f64 = 1_792_238_400_000.0;
+/// How long before a run the engine opened, on both clocks.
+const OPENED_MS: f64 = 1234.5;
 const SEED: [u8; 16] = *b"sixteen seed bit";
 
 fn fail(what: &str, error: &str) -> ! {
@@ -64,7 +66,7 @@ impl Harness {
         let pack = pack::Installed::open(std::rc::Rc::new(folder), &root, &ENGINE)
             .unwrap_or_else(|error| fail("pack", &error.to_string()));
         let now = Now {
-            wall_ms: WALL_MS,
+            wall_ms: WALL_MS - OPENED_MS,
             mono_ms: 0.0,
         };
         let engine =
@@ -80,7 +82,7 @@ impl Harness {
             runs: 0,
             now: Now {
                 wall_ms: WALL_MS,
-                mono_ms: 1234.5,
+                mono_ms: OPENED_MS,
             },
             seed: SEED,
         }
