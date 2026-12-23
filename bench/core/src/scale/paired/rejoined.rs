@@ -17,7 +17,7 @@ use value::Value;
 use super::parked::{booted, text};
 use super::{World, object, request};
 
-const RUN: &str = "rejoined";
+pub(super) const RUN: &str = "rejoined";
 const CLIENT: &str = "page";
 
 /// What the device's outbox and the deployment held once the replays were answered.
@@ -34,7 +34,7 @@ struct Rejoined {
     rows: u64,
 }
 
-fn attached(
+pub(super) fn attached(
     world: &mut World,
     worker: &str,
     generation: i64,
@@ -68,7 +68,7 @@ fn attached(
     }
 }
 
-fn seed(at: usize, mutation: &str, provider: u32) -> CallRequest {
+pub(super) fn seed(at: usize, mutation: &str, provider: u32) -> CallRequest {
     CallRequest {
         stand: Stand::Provider { provider },
         replay: Some(Replay {
