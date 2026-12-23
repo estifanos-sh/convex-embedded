@@ -303,14 +303,17 @@ impl Client {
         self.driver.listed()
     }
 
-    /// docs/spec/sync/keys.yaml, Held; docs/spec/sync/sealer.yaml, Asked
+    /// docs/spec/sync/keys.yaml, Held; docs/spec/sync/sealer.yaml, Asked;
+    /// docs/spec/sync/remote.yaml, Ended
     pub(crate) fn keyrings(
         &mut self,
         now: Time,
-        asks: Option<crate::sealer::Asks>,
-        watches: &mut Watches,
+        (store, outbox, watches, broken): (&EmbeddedStore, &mut Outbox, &mut Watches, &mut Broken),
     ) {
-        if let Some((reads, appends, reloaded)) = asks {
+        if self.ended() {
+            return;
+        }
+        if let Some((reads, appends, reloaded)) = outbox.sealer.asks(store, broken) {
             self.driver
                 .keyrings(watches.turn(now), reads, appends, reloaded);
         }

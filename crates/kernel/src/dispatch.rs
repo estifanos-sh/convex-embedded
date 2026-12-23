@@ -767,8 +767,12 @@ impl Core {
         {
             client.keyrings(
                 now,
-                self.outbox.sealer.asks(&self.store, &mut self.broken),
-                &mut self.watches,
+                (
+                    &self.store,
+                    &mut self.outbox,
+                    &mut self.watches,
+                    &mut self.broken,
+                ),
             );
         }
         while let Some(Tail { settles, commit }) = self.landings.pop_front() {

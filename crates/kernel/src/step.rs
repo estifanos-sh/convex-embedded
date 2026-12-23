@@ -332,8 +332,10 @@ impl Core {
         if wanting == Some(true) {
             client.wanted(now, &mut self.watches);
         }
-        let asks = self.outbox.sealer.asks(&self.store, &mut self.broken);
-        client.keyrings(now, asks, &mut self.watches);
+        client.keyrings(
+            now,
+            (store, &mut self.outbox, &mut self.watches, &mut self.broken),
+        );
         client.run(
             now,
             (store, &mut self.outbox, &mut self.watches, &mut self.broken),
@@ -357,8 +359,10 @@ impl Core {
             });
             if let Some(now_withheld) = again.filter(|again| *again != withheld) {
                 // docs/spec/sync/keys.yaml, Borne
-                let asks = self.outbox.sealer.asks(&self.store, &mut self.broken);
-                client.keyrings(now, asks, &mut self.watches);
+                client.keyrings(
+                    now,
+                    (store, &mut self.outbox, &mut self.watches, &mut self.broken),
+                );
                 client.share(
                     now,
                     (now_withheld, None),
@@ -366,6 +370,16 @@ impl Core {
                 );
             }
         }
+        self.online_landed(now, turned == Some(true));
+    }
+
+    /// docs/spec/runtime/kernel.yaml, Turn; docs/spec/sync/keys.yaml, Held
+    #[inline(never)]
+    fn online_landed(&mut self, now: Time, turned: bool) {
+        let ClientState::Active(client) = &mut self.client else {
+            return;
+        };
+        let store = &*self.store;
         let (peers, sealing, outbox) = (&mut self.peers, &mut self.sealing, &mut self.outbox);
         let linked = (self.broken).read(&self.store, &mut self.budgets.linked, |step| {
             peers.keyrings(step, sealing, outbox)
@@ -378,7 +392,7 @@ impl Core {
             );
             linked
         });
-        let keyed = turned == Some(true) || linked;
+        let keyed = turned || linked;
         if keyed {
             self.outbox.unsealed((&self.store, &mut self.broken));
             self.calls.landed();
