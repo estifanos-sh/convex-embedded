@@ -35,6 +35,11 @@ pub(super) fn rows() -> bool {
             "transition paging one field beside the waiting started answers",
             waits,
         ),
+        grows(
+            "pending statused",
+            "status reaching a field whose started answer waits",
+            statused,
+        ),
     ]
     .into_iter()
     .all(|held| held)
@@ -236,6 +241,49 @@ fn waits(n: u64) -> Out<u64> {
     let read = visits() - before;
     if driver.deferring().len() as u64 != n {
         return Err("a started answer stopped waiting".to_owned());
+    }
+    Ok(read)
+}
+
+/// Visits as `n` transitions each bring a status to the one field whose started answer waits on a
+/// retired writer: a transition stages only the statuses it queues, never the field's queue
+/// (docs/spec/sync/peers.yaml, Released).
+fn statused(n: u64) -> Out<u64> {
+    let shared = Writer::replica("twin pending shared");
+    let current = Writer::replica("twin pending current");
+    let other = Writer::replica("twin pending other");
+    let mut driver = Held::new(current);
+    let mut fields = Fields::new();
+    fields.insert(NAME.to_owned(), pushed(&[(shared, 1), (current, 1)])?);
+    driver.hold(NAME);
+    driver
+        .land(
+            &mut fields,
+            super::admitting(
+                &[(shared, NAME, 1)],
+                vec![(NAME.to_owned(), chunks(other, None, None))],
+            ),
+        )
+        .map_err(|error| format!("the started answer: {error}"))?;
+    if driver.deferring().len() != 1 {
+        return Err("the started answer does not wait".to_owned());
+    }
+    let before = visits();
+    for at in 0..n {
+        driver
+            .land(
+                &mut fields,
+                Transition {
+                    ts: 3 + at,
+                    status: vec![(other, NAME.to_owned(), NONE, NAMELESS)],
+                    ..Transition::default()
+                },
+            )
+            .map_err(|error| format!("the status: {error}"))?;
+    }
+    let read = visits() - before;
+    if driver.deferring().len() != 1 {
+        return Err("the started answer stopped waiting".to_owned());
     }
     Ok(read)
 }

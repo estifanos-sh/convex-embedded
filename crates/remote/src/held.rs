@@ -1224,6 +1224,8 @@ pub struct Held {
     admitted: BTreeMap<Writer, u64>,
     /// docs/spec/sync/reclaim.yaml, Owners
     passed: Passed,
+    /// docs/spec/sync/peers.yaml, Released
+    drained: BTreeSet<String>,
     /// docs/spec/sync/pages.yaml, Applied
     retracting: BTreeSet<(u64, String, i64)>,
     /// docs/spec/sync/reclaim.yaml, Wait
@@ -1252,6 +1254,7 @@ impl Held {
             durable: BTreeSet::new(),
             seen: 0,
             passed: Passed::default(),
+            drained: BTreeSet::new(),
             dirty: None,
             moved: None,
             lagged: BTreeSet::new(),
@@ -2211,7 +2214,11 @@ impl Held {
         if let Admits::Any { folded, own } = admits {
             field(fields, name)?.copied(folded, own);
         }
-        statused(holding, field(fields, name)?, (at, ts))?;
+        let prior = source
+            .filter(|_| self.drained.insert(name.to_owned()))
+            .and_then(|source| source.fields.get(name))
+            .map_or(&[][..], |prior| prior.statused.as_slice());
+        statused(holding, field(fields, name)?, prior, (at, ts))?;
         let unkeyed = landing(holding, field(fields, name)?, chunks, current, (ts, at))?;
         Ok(self.unkeyed(name, unkeyed))
     }
@@ -2277,7 +2284,7 @@ impl Held {
                 settled.extend(self.unkeyed(&name, unkeyed));
             }
             if let Some(holding) = self.fields.get_mut(&name) {
-                statused(holding, field(fields, &name)?, (at, ts))?;
+                statused(holding, field(fields, &name)?, &[], (at, ts))?;
                 let unkeyed = landing(
                     holding,
                     field(fields, &name)?,
@@ -2458,7 +2465,7 @@ impl Held {
                     ask: old.ask,
                     row: old.row.clone(),
                     seeded: old.seeded,
-                    statused: old.statused.clone(),
+                    statused: Vec::new(),
                     flips: old.flips.stage(),
                     naming: old.naming.stage(),
                     rooms: Roomed {
@@ -2515,6 +2522,12 @@ impl Held {
         }
         for (name, mut change) in edits.fields {
             if let Some(old) = self.fields.get_mut(&name) {
+                crate::visit(change.statused.len());
+                if !edits.drained.contains(&name) {
+                    let appended = std::mem::take(&mut change.statused);
+                    change.statused = std::mem::take(&mut old.statused);
+                    change.statused.extend(appended);
+                }
                 drop(std::mem::take(&mut old.rooms.unnamed));
                 drop(std::mem::take(&mut old.flips));
                 drop(std::mem::take(&mut old.naming));
@@ -3178,8 +3191,15 @@ fn landing(
 }
 
 /// docs/spec/sync/peers.yaml, Released
-fn statused(holding: &mut Hold, held: &mut Field, (at, ts): (u64, u64)) -> Out<()> {
-    for (writer, status, admission) in std::mem::take(&mut holding.statused) {
+fn statused(
+    holding: &mut Hold,
+    held: &mut Field,
+    prior: &[(Writer, Option<Status>, Admission)],
+    (at, ts): (u64, u64),
+) -> Out<()> {
+    crate::visit(prior.len() + holding.statused.len());
+    let staged = std::mem::take(&mut holding.statused);
+    for (writer, status, admission) in prior.iter().copied().chain(staged) {
         placed_status(
             holding,
             held,
