@@ -55,9 +55,9 @@
  * waited (`{"frames": [], "chains": [writer]}`); `{"refused": true}` each forward the deployment
  * refused (`{"frames": [], "refused": [{seat, mutation, path, args, code}]}`, {@link
  * Socket.refused}); `{"rejected": true}` each pushed record the deployment refused
- * (`{"frames": [], "rejected": [{seat, mutation, path, args, inserts, code, reason, missing}]}`, {@link
- * Socket.rejected}); `{"decided": true}` each pushed record the deployment applied (`{"frames":
- * [], "decided": [{seat, mutation, path, args}]}`, {@link Socket.decided}); `{"applied": true}` each application mutation a device core's push ran and
+ * (`{"frames": [], "rejected": [{seat, mutation, path, inserts, code, reason, missing}]}`, {@link
+ * Socket.rejected}); `{"decided": true}` each pushed record the deployment decided (`{"frames":
+ * [], "decided": [{seat, mutation, path, args, outcome}]}`, {@link Socket.decided}); `{"applied": true}` each application mutation a device core's push ran and
  * the subject it ran as (`{"frames": [], "applied": [{seat, path, subject}]}`, {@link
  * Socket.applied}); `{"pulls": true}` each query's runs
  * so far by its request's kind (`{"frames": [], "pulls": {kind: {runs, ranges, most, failed, gets,
@@ -501,14 +501,13 @@ class Socket {
     code: JSONValue;
   }[] = [];
   /** Each record a device core's session pushed that the deployment refused, in order: the seat
-   * that sent it, its mutation id (the seed its device laid it under), function, arguments, the
-   * ids it minted for the rows it inserted, the refusal's code and reason, and the id a
-   * `NOT_FOUND` refusal names. */
+   * that sent it, its mutation id (the seed its device laid it under), function, the ids it
+   * minted for the rows it inserted, the refusal's code and reason, and the id a `NOT_FOUND`
+   * refusal names. */
   readonly rejected: {
     seat: number;
     mutation: string;
     path: string;
-    args: unknown;
     inserts: string[];
     code: JSONValue;
     reason: string | null;
@@ -523,9 +522,16 @@ class Socket {
   /** Each application mutation a device core's committed push ran, in order: the seat that sent
    * it, its function and the subject it ran as, `null` signed out. */
   readonly applied: { seat: number; path: string; subject: string | null }[] = [];
-  /** Each record a device core's session pushed that the deployment applied, in order: the seat
-   * that sent it, its mutation id (the seed its device laid it under), function and arguments. */
-  readonly decided: { seat: number; mutation: string; path: string; args: unknown }[] = [];
+  /** Each record a device core's session pushed that the deployment decided, in order: the seat
+   * that sent it, its mutation id (the seed its device laid it under), function, arguments and
+   * outcome, an applied one's verdict or the refusal its device archives. */
+  readonly decided: {
+    seat: number;
+    mutation: string;
+    path: string;
+    args: unknown;
+    outcome: string;
+  }[] = [];
   /** Each pull kind's runs, the index ranges and point reads they spent and their component
    * calls, the rows its lookups named, the most index ranges one run spent, the runs that failed
    * and the first failure's message. */
@@ -1223,8 +1229,20 @@ class Socket {
     return outcomes;
   }
 
-  /** A push's answers, the asked counters' in order and then its record's: each refused one of a
-   * record its writer pushed is {@link Socket.rejected}. */
+  /** The answers that decide a record: an applied verdict, or a refusal its device archives
+   * (docs/spec/sync/push.yaml, Settles; docs/spec/sync/reclaim.yaml, Reclaimed). */
+  static readonly #decided = new Set([
+    "merge",
+    "head",
+    "none",
+    "rejected",
+    "limitExceeded",
+    "reclaimed",
+    "acked",
+  ]);
+
+  /** A push's answers, the asked counters' in order and then its record's: each decided one of a
+   * record its writer pushed is {@link Socket.decided}, each refused one {@link Socket.rejected}. */
   #answered(request: unknown, value: unknown): void {
     const writer = String(Reflect.get(Object(request), "replicaId"));
     const record: unknown = Reflect.get(Object(request), "record");
@@ -1246,10 +1264,10 @@ class Socket {
     for (const [at, answer] of (Array.isArray(answers) ? answers : []).entries()) {
       const outcome: unknown = Reflect.get(Object(answer), "outcome");
       const pushed = this.#records.get(`${writer} ${String(counters[at])}`);
-      if (pushed === undefined) continue;
-      if (outcome === "merge" || outcome === "head" || outcome === "none") {
+      if (pushed === undefined || typeof outcome !== "string") continue;
+      if (Socket.#decided.has(outcome)) {
         const { mutation, path, args } = pushed;
-        this.decided.push({ seat: this.#seat, mutation, path, args });
+        this.decided.push({ seat: this.#seat, mutation, path, args, outcome });
       }
       if (outcome !== "rejected" && outcome !== "limitExceeded") continue;
       const error: unknown = Reflect.get(Object(answer), "error");
@@ -1258,9 +1276,12 @@ class Socket {
       const missing: unknown = code === "NOT_FOUND" ? Reflect.get(Object(data), "id") : undefined;
       const reason: unknown =
         Reflect.get(Object(data), "reason") ?? Reflect.get(Object(error), "reason");
+      const { mutation, path, inserts } = pushed;
       this.rejected.push({
         seat: this.#seat,
-        ...pushed,
+        mutation,
+        path,
+        inserts,
         code: typeof code === "string" ? code : null,
         reason: typeof reason === "string" ? reason : null,
         missing: typeof missing === "string" ? missing : null,

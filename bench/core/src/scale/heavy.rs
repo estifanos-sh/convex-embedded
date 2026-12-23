@@ -263,8 +263,8 @@ impl Socket {
         Ok(answer["applied"].as_array().cloned().unwrap_or_default())
     }
 
-    /// Each record a device core pushed that the deployment applied, in order: its seat, mutation
-    /// id, function and arguments.
+    /// Each record a device core pushed that the deployment decided, in order: its seat, mutation
+    /// id, function, arguments and outcome.
     pub(super) fn decided(&mut self) -> Result<Vec<serde_json::Value>, String> {
         let answer = self.line(r#"{"decided":true}"#)?;
         Ok(answer["decided"].as_array().cloned().unwrap_or_default())

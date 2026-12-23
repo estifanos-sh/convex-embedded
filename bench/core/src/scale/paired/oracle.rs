@@ -1953,12 +1953,11 @@ struct Unsaved {
     kept: Vec<Value>,
 }
 
-/// A removal of a refusal whose device run returned: its device, the seat its call was made in,
-/// its call's mutation, the row and revision it removed, and the newest refusals left at its place.
+/// A removal of a refusal whose device run returned: its device and that device's seat, which no
+/// relaunch changes, the row and revision it removed, and the newest refusals left at its place.
 struct Unrefused {
     at: usize,
     seat: u64,
-    mutation: Option<String>,
     row: String,
     rev: String,
     next: Vec<String>,
@@ -3217,7 +3216,6 @@ impl Rooms {
                     self.removals.push(Unrefused {
                         at,
                         seat,
-                        mutation,
                         row,
                         rev,
                         next,
@@ -4667,35 +4665,55 @@ impl Rooms {
         })
     }
 
-    /// Each removal of a refusal judged once the deployment decided its call: one it applied
-    /// leaves its refusal gone, a dismissed card staying dismissed since the notice it cleared
-    /// names none of the older ones; one it refused undoes its whole run, so its device holds the
-    /// refusal again (**kept**; docs/spec/mutations/revisions.yaml, Refused, Kept;
-    /// principles.NoLoss). One undecided waits for a later quiet.
+    /// At a settled quiet each removal of a refusal has one outcome, read from the deployment's
+    /// answers to its device's seat and from its device's outbox: applied, its refusal gone, a
+    /// dismissed card staying dismissed since the notice it cleared names none of the older ones;
+    /// refused, its whole run undone so its device holds the refusal again; or still in its
+    /// device's outbox, judged at a later quiet. Any other removal, and any refusal of a removal
+    /// no removal claims, fails (**kept**; docs/spec/mutations/revisions.yaml, Refused, Kept;
+    /// principles.NoLoss).
     fn unrefused(&mut self) -> Result<(), String> {
-        let removals = std::mem::take(&mut self.removals);
-        let rejected = self.world.socket.rejected()?;
-        let applied = self.world.socket.decided()?;
-        for removal in removals {
-            // A call made offline has no durable id yet: its push's record names the revision it
-            // removed and the seat that sent it.
-            let claim = |records: &[serde_json::Value], unrefuses: &BTreeSet<String>| {
-                records.iter().find_map(|record| {
-                    let named = record["mutation"].as_str()?;
-                    (record["path"].as_str() == Some("rev:remove")
-                        && record["seat"].as_u64() == Some(removal.seat)
-                        && record["args"]["revId"].as_str() == Some(removal.rev.as_str())
-                        && removal
-                            .mutation
-                            .as_deref()
-                            .is_none_or(|mutation| mutation == named)
-                        && !unrefuses.contains(named))
-                    .then(|| named.to_owned())
-                })
+        let decided = self.world.socket.decided()?;
+        for removal in std::mem::take(&mut self.removals) {
+            let Unrefused {
+                at, seat, ref rev, ..
+            } = removal;
+            let claimed = decided.iter().find(|record| {
+                record["path"].as_str() == Some("rev:remove")
+                    && record["seat"].as_u64() == Some(seat)
+                    && record["args"]["revId"].as_str() == Some(rev.as_str())
+                    && record["mutation"]
+                        .as_str()
+                        .is_some_and(|id| !self.unrefuses.contains(id))
+            });
+            let Some(record) = claimed else {
+                let mut held = false;
+                self.world
+                    .peer(at)?
+                    .driven
+                    .core
+                    .outbox_calls(&mut |call| {
+                        held |= !call.answered
+                            && call.path == "rev:remove"
+                            && call.args.get("revId").and_then(Value::as_str) == Some(rev.as_str());
+                    })
+                    .map_err(|error| format!("device {at}'s outbox does not read: {error}"))?;
+                if held {
+                    self.removals.push(removal);
+                } else {
+                    self.failed.push((
+                        "kept",
+                        format!(
+                            "device {at}'s removal of a refusal is neither decided by the deployment nor held in its outbox once the world is quiet\n  {rev}"
+                        ),
+                    ));
+                }
+                continue;
             };
-            if let Some(named) = claim(&rejected, &self.unrefuses) {
-                self.unrefuses.insert(named);
-                let Unrefused { at, rev, .. } = removal;
+            if let Some(id) = record["mutation"].as_str() {
+                self.unrefuses.insert(id.to_owned());
+            }
+            if !matches!(record["outcome"].as_str(), Some("merge" | "head" | "none")) {
                 let held = self
                     .world
                     .peer(at)?
@@ -4704,7 +4722,9 @@ impl Rooms {
                     .refused_all()
                     .map_err(|error| format!("device {at}'s refusals do not read: {error}"))?
                     .iter()
-                    .any(|revision| revision.get("revId").and_then(Value::as_str) == Some(&rev));
+                    .any(|revision| {
+                        revision.get("revId").and_then(Value::as_str) == Some(rev.as_str())
+                    });
                 if !held {
                     self.failed.push((
                         "kept",
@@ -4715,11 +4735,6 @@ impl Rooms {
                 }
                 continue;
             }
-            let Some(named) = claim(&applied, &self.unrefuses) else {
-                self.removals.push(removal);
-                continue;
-            };
-            self.unrefuses.insert(named);
             let Unrefused {
                 at, row, rev, next, ..
             } = removal;
@@ -4732,13 +4747,14 @@ impl Rooms {
                     .extend(next.into_iter().map(|rev| (at, Refusal::Card(rev))));
             }
         }
-        // A refusal of a removal no removal claimed is one judged applied that was not.
-        for record in &rejected {
-            if let Some(named) = record["mutation"].as_str()
-                && record["path"].as_str() == Some("rev:remove")
-                && !self.unrefuses.contains(named)
+        for record in &decided {
+            if let (Some(id), Some("rev:remove"), Some(outcome)) = (
+                record["mutation"].as_str(),
+                record["path"].as_str(),
+                record["outcome"].as_str(),
+            ) && !matches!(outcome, "merge" | "head" | "none")
+                && self.unrefuses.insert(id.to_owned())
             {
-                self.unrefuses.insert(named.to_owned());
                 self.failed.push((
                     "kept",
                     format!(

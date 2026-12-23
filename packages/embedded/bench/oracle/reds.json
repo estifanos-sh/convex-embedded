@@ -11151,7 +11151,7 @@
     "cause": "the same, its card dismissed first: removing the refusal the cleared notice named brings no card back (docs/spec/mutations/revisions.yaml, Refused)"
   },
   {
-    "side": "listed",
+    "side": "oracle",
     "class": "kept | device #'s removal of a refusal was refused, and its device no longer holds the refusal",
     "steps": [
       {
