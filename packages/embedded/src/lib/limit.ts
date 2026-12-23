@@ -1,5 +1,6 @@
 import type { TransactionMetrics } from "convex/server";
 
+import { commitTsPlaceholder } from "./commit";
 import { LIMITS } from "./limits";
 import { DocumentSize } from "./size";
 import type { Bounded } from "../../../../docs/spec/runtime/kernel.yaml";
@@ -129,27 +130,40 @@ export class Limit {
 
   /** {@link Bounded} */
   static crossed(value: unknown): string | undefined {
-    const held = Limit.#held(value, 0);
+    const size = new DocumentSize();
+    const held = Limit.#held(value, 0, size);
     if (held !== undefined) return `invalid: ${held}`;
-    const bytes = DocumentSize.value(value);
-    return bytes > LIMITS.functionResultBytes ? Limit.#large(bytes) : undefined;
+    return size.bytes > LIMITS.functionResultBytes ? Limit.#large(size.bytes) : undefined;
   }
 
   /** {@link Bounded} */
-  static #held(value: unknown, depth: number): string | undefined {
-    if (typeof value !== "object" || value === null || value instanceof ArrayBuffer)
+  static #held(value: unknown, depth: number, size: DocumentSize): string | undefined {
+    size.node(value);
+    if (
+      typeof value !== "object" ||
+      value === null ||
+      value instanceof ArrayBuffer ||
+      value === commitTsPlaceholder
+    )
       return undefined;
     if (depth >= LIMITS.valueNesting) return DocumentSize.nested;
-    const entries: unknown[] = Array.isArray(value)
-      ? value
-      : Object.values(value).filter((entry) => entry !== undefined);
-    for (const entry of entries) {
-      const inner = Limit.#held(entry, depth + 1);
+    if (Array.isArray(value)) {
+      for (const entry of value) {
+        const inner = Limit.#held(entry, depth + 1, size);
+        if (inner !== undefined) return inner;
+      }
+      return DocumentSize.items(value.length);
+    }
+    let fields = 0;
+    for (const key of Object.keys(value)) {
+      const entry: unknown = Reflect.get(value, key);
+      if (entry === undefined) continue;
+      fields += 1;
+      size.key(key);
+      const inner = Limit.#held(entry, depth + 1, size);
       if (inner !== undefined) return inner;
     }
-    return Array.isArray(value)
-      ? DocumentSize.items(entries.length)
-      : DocumentSize.fields(entries.length);
+    return DocumentSize.fields(fields);
   }
 
   /** {@link Text} */

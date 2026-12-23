@@ -243,11 +243,11 @@ export class Call {
       rows: Paged.encode(handed),
       ...(this.installation.kinds.size > 0 ? { caps: true as const } : {}),
     };
-    Call.#budgeted(crossing);
+    const sized = Call.#budgeted(crossing);
     const { crossed, stepped }: Filed =
       record === undefined || record.unrun !== undefined
         ? { crossed: await this.#cross(crossing) }
-        : await this.#ran(crossing, record, ran);
+        : await this.#ran(crossing, sized, record, ran);
     this.#bound = crossed.bound;
     await this.#enter(crossed.final, crossed.final.owes ? stepped : undefined);
     await new Settles(ctx.scheduler).rows(Paged.decode(crossed.final.woken));
@@ -264,11 +264,16 @@ export class Call {
   }
 
   /** {@link Hold}, {@link ResentLaw} */
-  async #ran(crossing: CrossingArgs, record: Crossed, ran: Ran | undefined): Promise<Filed> {
+  async #ran(
+    crossing: CrossingArgs,
+    sized: number,
+    record: Crossed,
+    ran: Ran | undefined,
+  ): Promise<Filed> {
     switch (ran?.kind) {
       case "run":
         try {
-          return await this.#stepped(crossing, record, ran.runs);
+          return await this.#stepped(crossing, sized, record, ran.runs);
         } catch (error) {
           const unfiled = Unfiled.decode(error);
           if (unfiled?.kind !== "thrown") throw error;
@@ -295,11 +300,16 @@ export class Call {
   }
 
   /** {@link Hold}, {@link ResentLaw} */
-  async #stepped(crossing: CrossingArgs, record: Crossed, runs: Runs): Promise<Filed> {
+  async #stepped(
+    crossing: CrossingArgs,
+    sized: number,
+    record: Crossed,
+    runs: Runs,
+  ): Promise<Filed> {
     let prepared: Step["prepared"];
     if (record.pushed.prepared !== true) {
       const first = await runs.run(Runs.step(crossing, undefined));
-      if (first.kind === "ran") return await this.#filed(crossing, record, first.ran);
+      if (first.kind === "ran") return await this.#filed(crossing, sized, record, first.ran);
     }
     try {
       return { crossed: await this.#cross({ ...crossing, run: { kind: "prepare" } }) };
@@ -311,17 +321,20 @@ export class Call {
     const second = await runs.run(Runs.step(crossing, prepared));
     if (second.kind === "prepare")
       throw hostedError("EMBEDDED_INVARIANT", "a prepared record's run asked to be prepared");
-    return await this.#filed(crossing, record, second.ran);
+    return await this.#filed(crossing, sized, record, second.ran);
   }
 
   /** {@link Hold} */
-  async #filed(crossing: CrossingArgs, { pushed }: Crossed, ran: Stepped): Promise<Filed> {
+  async #filed(
+    crossing: CrossingArgs,
+    sized: number,
+    { pushed }: Crossed,
+    ran: Stepped,
+  ): Promise<Filed> {
     const { owed: _, ...filed } = ran;
-    const filing = {
-      ...crossing,
-      run: { kind: "ran" as const, ran: steppedCrossing.encode(filed) },
-    };
-    const size = DocumentSize.value([{ request: filing }]);
+    const run = { kind: "ran" as const, ran: steppedCrossing.encode(filed) };
+    const filing = { ...crossing, run };
+    const size = sized + DocumentSize.value({ run }) - DocumentSize.value({});
     if (size > LIMITS.functionArgumentBytes)
       throw Unfiled.encode({
         kind: "judged",
@@ -433,10 +446,11 @@ export class Call {
     return out;
   }
 
-  static #budgeted(this: void, args: CrossingArgs): void {
+  static #budgeted(this: void, args: CrossingArgs): number {
     const size = DocumentSize.value([{ request: args }]);
     if (size > LIMITS.functionArgumentBytes)
       throw inadmissible("limitExceeded", Limit.arguments(PUSH, size));
+    return size;
   }
 
   /** {@link Snapshot}, {@link Stale} */
