@@ -9529,104 +9529,6 @@
   {
     "side": "scale",
     "harness": "core mistaken calls",
-    "gate": "insert of a $ field sides that catch what plain Convex throws",
-    "owner": "watch-state (T-01a29e86-07e3-7309-86c0-7bb238ef65b7)",
-    "cause": "item 1: the deployment's handler catches Convex's words as a coded ConvexError where plain Convex's catches a plain Error (docs/spec/errors/names.yaml, Convex); the name is refused EMBEDDED_INVALID_ARGUMENT"
-  },
-  {
-    "side": "scale",
-    "harness": "core mistaken calls",
-    "gate": "insert of a long field name sides that catch what plain Convex throws",
-    "owner": "watch-state (T-01a29e86-07e3-7309-86c0-7bb238ef65b7)",
-    "cause": "item 1: the deployment's handler catches Convex's words as a coded ConvexError where plain Convex's catches a plain Error (docs/spec/errors/names.yaml, Convex); the name is refused EMBEDDED_INADMISSIBLE limitExceeded"
-  },
-  {
-    "side": "scale",
-    "harness": "core mistaken calls",
-    "gate": "insert past 1 MiB sides that catch what plain Convex throws",
-    "owner": "watch-state (T-01a29e86-07e3-7309-86c0-7bb238ef65b7)",
-    "cause": "item 1: the deployment's handler catches Convex's words as a coded ConvexError where plain Convex's catches a plain Error (docs/spec/errors/names.yaml, Convex); the document's size is refused EMBEDDED_INADMISSIBLE limitExceeded"
-  },
-  {
-    "side": "scale",
-    "harness": "core mistaken calls",
-    "gate": "unique of two rows sides that catch what plain Convex throws",
-    "owner": "watch-state (T-01a29e86-07e3-7309-86c0-7bb238ef65b7)",
-    "cause": "item 1: the deployment's handler catches Convex's words as a coded ConvexError where plain Convex's catches a plain Error (docs/spec/errors/names.yaml, Convex); the replicated query's own unique() words are coded EMBEDDED_INVALID_ARGUMENT"
-  },
-  {
-    "side": "scale",
-    "harness": "core mistaken calls",
-    "gate": "nested mutation of a query sides that catch what plain Convex throws",
-    "owner": "watch-state (T-01a29e86-07e3-7309-86c0-7bb238ef65b7)",
-    "cause": "item 1: the deployment's handler catches Convex's words as a coded ConvexError where plain Convex's catches a plain Error (docs/spec/errors/names.yaml, Convex); the kind is refused EMBEDDED_INVALID_ARGUMENT"
-  },
-  {
-    "side": "scale",
-    "harness": "core mistaken calls",
-    "gate": "nested query of a mutation sides that catch what plain Convex throws",
-    "owner": "watch-state (T-01a29e86-07e3-7309-86c0-7bb238ef65b7)",
-    "cause": "item 1: the deployment's handler catches Convex's words as a coded ConvexError where plain Convex's catches a plain Error (docs/spec/errors/names.yaml, Convex); the kind is refused EMBEDDED_INVALID_ARGUMENT"
-  },
-  {
-    "side": "scale",
-    "harness": "core mistaken calls",
-    "gate": "nested call lacking an argument sides that catch what plain Convex throws",
-    "owner": "nested frames (T-01a29e68-36cd-76c3-a7b0-162f833e14dc)",
-    "cause": "item 1: the deployment's handler catches Convex's words as a coded ConvexError where plain Convex's catches a plain Error (docs/spec/errors/names.yaml, Convex); the callee's validator refusal crosses as the application's, coded EMBEDDED_INVALID_ARGUMENT"
-  },
-  {
-    "side": "scale",
-    "harness": "core mistaken calls",
-    "gate": "nested call of an argument's type sides that catch what plain Convex throws",
-    "owner": "nested frames (T-01a29e68-36cd-76c3-a7b0-162f833e14dc)",
-    "cause": "item 1: the deployment's handler catches Convex's words as a coded ConvexError where plain Convex's catches a plain Error (docs/spec/errors/names.yaml, Convex); the callee's validator refusal crosses as the application's, coded EMBEDDED_INVALID_ARGUMENT"
-  },
-  {
-    "side": "scale",
-    "harness": "core mistaken calls",
-    "gate": "nested call of 0 for a literal -0 sides that catch what plain Convex throws",
-    "owner": "nested frames (T-01a29e68-36cd-76c3-a7b0-162f833e14dc)",
-    "cause": "item 1: the deployment's handler catches Convex's words as a coded ConvexError where plain Convex's catches a plain Error (docs/spec/errors/names.yaml, Convex); the callee's validator refusal crosses as the application's, coded EMBEDDED_INVALID_ARGUMENT"
-  },
-  {
-    "side": "scale",
-    "harness": "core mistaken calls",
-    "gate": "nested query past 16 MiB sides that catch what plain Convex throws",
-    "owner": "nested frames (T-01a29e68-36cd-76c3-a7b0-162f833e14dc)",
-    "cause": "item 1: the deployment's handler catches Convex's words as a coded ConvexError where plain Convex's catches a plain Error (docs/spec/errors/names.yaml, Convex); the arguments' size is refused EMBEDDED_INADMISSIBLE limitExceeded; and on the device the whole call fails out of memory, the arguments spelled before their size is read"
-  },
-  {
-    "side": "scale",
-    "harness": "core mistaken calls",
-    "gate": "nested return past 16 MiB sides that catch what plain Convex throws",
-    "owner": "nested frames (T-01a29e68-36cd-76c3-a7b0-162f833e14dc)",
-    "cause": "item 1: the deployment's handler catches Convex's words as a coded ConvexError where plain Convex's catches a plain Error (docs/spec/errors/names.yaml, Convex); the return's size is refused EMBEDDED_INADMISSIBLE limitExceeded"
-  },
-  {
-    "side": "scale",
-    "harness": "core mistaken calls",
-    "gate": "nested call past 16 MiB sides that catch what plain Convex throws",
-    "owner": "nested frames (T-01a29e68-36cd-76c3-a7b0-162f833e14dc)",
-    "cause": "item 1: the deployment's handler catches Convex's words as a coded ConvexError where plain Convex's catches a plain Error (docs/spec/errors/names.yaml, Convex); the arguments' size is refused EMBEDDED_INADMISSIBLE limitExceeded"
-  },
-  {
-    "side": "scale",
-    "harness": "core mistaken calls",
-    "gate": "patch of a deleted row's text refusals the device and the deployment catch alike",
-    "owner": "watch-state (T-01a29e86-07e3-7309-86c0-7bb238ef65b7)",
-    "cause": "item 1: the device's handler catches a plain Error, the deployment's the same words as a coded ConvexError (docs/spec/errors/names.yaml, Convex)"
-  },
-  {
-    "side": "scale",
-    "harness": "core mistaken calls",
-    "gate": "nested query past its limits refusals the device and the deployment catch alike",
-    "owner": "watch-state (T-01a29e86-07e3-7309-86c0-7bb238ef65b7)",
-    "cause": "item 1: the device's handler catches a plain Error, the deployment's the same words as an EMBEDDED_INADMISSIBLE ConvexError (docs/spec/errors/names.yaml, Convex)"
-  },
-  {
-    "side": "scale",
-    "harness": "core mistaken calls",
     "gate": "patch of a text's type refusals the device and the deployment catch alike",
     "owner": "watch-state (T-01a29e86-07e3-7309-86c0-7bb238ef65b7)",
     "cause": "item 5: the deployment checks a collaborative field's value only as the run's writes are entered after its handler returned (packages/embedded/src/server/writes.ts, entries), so the whole call is refused and its handler catches nothing, where the device refuses the write to its handler"
@@ -9643,7 +9545,7 @@
     "harness": "core mistaken calls",
     "gate": "nested calls mistakes their caller catches as plain Convex's does, or alike where only Embedded refuses",
     "owner": "watch-state (T-01a29e86-07e3-7309-86c0-7bb238ef65b7)",
-    "cause": "76 of 143 differ: item 3, 63, the device's caller of a nested call that threw catches the original error (the message without \"Uncaught Error: \", a TypeError or ConvexError as it was thrown) where convex-backend formats an uncaught throw (crates/isolate/src/helpers.rs, format_uncaught_error); item 1, 7 the deployment's caller catches as a coded ConvexError; and 6 only Embedded refuses, 2 of each of items 1, 3 and 5"
+    "cause": "81 of 147 differ: item 3, 79, the caller of a nested call that threw catches the original error, the message without \"Uncaught Error: \" (65 on the device, a TypeError or ConvexError as it was thrown among them, 12 on the deployment of Convex's words its callee let through, and 2 that differ between them where only Embedded refuses) where convex-backend formats an uncaught throw (crates/isolate/src/helpers.rs, format_uncaught_error); and 2 of item 5"
   },
   {
     "side": "planted",

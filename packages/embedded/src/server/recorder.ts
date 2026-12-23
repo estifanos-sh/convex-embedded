@@ -6,7 +6,7 @@ import type {
   PaginationResult,
 } from "convex/server";
 
-import { ApplicationError, hostedError, limited } from "../lib/error";
+import { ApplicationError, hostedError, limited, mistaken } from "../lib/error";
 import { worded } from "../client/validate";
 import { validatorText, valueText } from "../client/shown";
 import type { Reserved } from "../../../../docs/spec/runtime/schema.yaml";
@@ -420,8 +420,7 @@ export class Recorder extends Capture implements HostedWriter {
         (field) => declared?.has(field) === true && Veiled.decode(value[field]) === undefined,
       )
     ) {
-      if (current === null)
-        throw hostedError("EMBEDDED_INVALID_ARGUMENT", `Update on nonexistent document ID ${id}`);
+      if (current === null) throw mistaken(`Update on nonexistent document ID ${id}`);
       this.check(table, id, checks);
       this.merge(table, id, merged);
       this.ledger.track(table, id, false);

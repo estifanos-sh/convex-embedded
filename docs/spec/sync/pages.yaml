@@ -63,7 +63,8 @@ Nested:
     charges a run's reads again, a stale one's to its own transaction, and holds each to its own
     `transactionLimits` (backend-probed). Each call's arguments are held to Convex's argument limit
     beside its framing before it starts, so a nested query's arguments reach Convex's limit less
-    that framing and past it are refused as Convex's own refusal is, typed and catchable. Its
+    that framing and past it are refused as Convex's own refusal is, to a caller that
+    catches its plain `Error` (errors/names.yaml, Convex). Its
     framing is its token (32 hex digits), its draw (seed, clock and a page's snapshot), its chunk and
     argument room, its caller's used and remaining counts (11 each), its `transactionLimits` where
     handed, a mark where it watches its reads and two where it reads a stale snapshot (one beside
@@ -82,7 +83,7 @@ Nested:
     1.3 MB (backend-probed). Those, a run again without room or whose counts pass the argument room
     chunk 0's call left, and a run whose counts pass chunk 0's return or a call beneath it its
     arguments, are the only calls Convex carries that are refused. A value or arguments past a bound are
-    refused `EMBEDDED_INADMISSIBLE` `limitExceeded`, typed, catchable and, for a value, carrying the
+    refused `EMBEDDED_INADMISSIBLE` `limitExceeded`, caught alike and, for a value, carrying the
     cells its run read, and a call already on the stack `EMBEDDED_DEFINITION`.
   from:
     [

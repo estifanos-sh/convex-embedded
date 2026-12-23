@@ -706,6 +706,17 @@ const lengthened = (shape: Long): Value => {
   }
 };
 
+/** docs/spec/errors/names.yaml, Convex: the words of a refusal its handler catches as plain Convex's
+ * does, a plain `Error` with no data, else the code it caught. */
+const told = (error: unknown): string => {
+  if (error instanceof ConvexError) return String(record(error.data)?.code);
+  return error instanceof Error && !("data" in error) ? error.message : "no Error";
+};
+
+/** docs/spec/errors/names.yaml, Convex: a limit's refusal, caught in Convex's words. */
+const limits = (error: unknown): string =>
+  /\((?:actual|limit): |too (?:large|long) \(/.test(told(error)) ? "limitExceeded" : told(error);
+
 /** docs/spec/runtime/kernel.yaml, Bounded: whether each shape's call answered, or what refused it. */
 const lengths = async (call: (shape: Long) => Promise<unknown>): Promise<string[]> => {
   const ended: string[] = [];
@@ -1482,11 +1493,9 @@ const notes = {
     args: {},
     handler: async (ctx) => {
       const [none] = await Promise.all([
-        ctx.runQuery(nothing, {}, { transactionLimits: { databaseQueries: 1 } }).then(
-          () => "answered",
-          (error: unknown) =>
-            error instanceof ConvexError ? String(record(error.data)?.refusal) : "untyped",
-        ),
+        ctx
+          .runQuery(nothing, {}, { transactionLimits: { databaseQueries: 1 } })
+          .then(() => "answered", limits),
         ctx.runQuery(several, {}),
       ]);
       return none;
@@ -1499,11 +1508,9 @@ const notes = {
   budgeted: replicated.mutation({
     args: {},
     handler: async (ctx) =>
-      await ctx.runMutation(idle, {}, { transactionLimits: { databaseQueries: 1 } }).then(
-        () => "answered",
-        (error: unknown) =>
-          error instanceof ConvexError ? String(record(error.data)?.refusal) : "untyped",
-      ),
+      await ctx
+        .runMutation(idle, {}, { transactionLimits: { databaseQueries: 1 } })
+        .then(() => "answered", limits),
   }),
   /** docs/spec/runtime/meta.yaml, Nested: `several` under one index range. */
   overran: replicated.query({
@@ -1926,21 +1933,19 @@ const notes = {
   staled: replicated.mutation({
     args: { id: v.id("notes"), tally: v.id("tallies"), ids: v.array(v.id("notes")) },
     handler: async (ctx, { id, tally, ids }) => {
-      const caught = (error: unknown) =>
-        error instanceof ConvexError ? String(record(error.data)?.refusal) : "untyped";
       const { used, remaining } = (await ctx.meta.getTransactionMetrics()).documentsRead;
       for (const each of ids) await ctx.db.get(each);
       const own = await ctx.runQuery(gauged, { id }, { useStaleSnapshot: true });
       const spent = await ctx
         .runMutation(staler, { id }, { transactionLimits: { databaseQueries: 3 } })
-        .catch(caught);
+        .catch(limits);
       const chunked = await ctx
         .runQuery(
           counted,
           { id: tally, brim: LIMITS.functionResultBytes - 2, heavy: ids },
           { useStaleSnapshot: true },
         )
-        .then(() => "answered", caught);
+        .then(() => "answered", limits);
       await ctx.db.patch("notes", id, {
         label: JSON.stringify([used + remaining, own, spent, chunked]),
       });
@@ -2081,8 +2086,7 @@ const notes = {
       const sent = { key: "x".repeat(LIMITS.functionArgumentBytes) };
       return await (query ? ctx.runQuery(echoedRef, sent) : ctx.runMutation(stamp, sent)).then(
         () => "answered",
-        (error: unknown) =>
-          error instanceof ConvexError ? String(record(error.data)?.message) : "untyped",
+        told,
       );
     },
   }),
@@ -2104,11 +2108,7 @@ const notes = {
       const big = { key: "x".repeat(LIMITS.functionArgumentBytes) };
       const caught = await (
         query ? ctx.runQuery(echoedRef, big) : ctx.runMutation(stamp, big)
-      ).then(
-        () => "answered",
-        (error: unknown) =>
-          error instanceof ConvexError ? String(record(error.data)?.message) : String(error),
-      );
+      ).then(() => "answered", told);
       if (!caught.startsWith("Arguments for ")) throw new ConvexError(`oracle: caught ${caught}`);
       return null;
     },
@@ -2208,11 +2208,9 @@ const notes = {
   brims: replicated.query({
     args: { id: v.id("notes"), size: v.number(), drawn: v.optional(drawnValidator) },
     handler: async (ctx, args) =>
-      await ctx.runQuery(brimmed, args).then(
-        (got) => (got.length === args.size ? "answered" : `answered ${got.length}`),
-        (error: unknown) =>
-          error instanceof ConvexError ? String(record(error.data)?.refusal) : "untyped",
-      ),
+      await ctx
+        .runQuery(brimmed, args)
+        .then((got) => (got.length === args.size ? "answered" : `answered ${got.length}`), limits),
   }),
   /** docs/spec/sync/pages.yaml, Nested: 256 arrays of 8,192 zeros, past Convex's return limit
    * though its JSON text is a quarter of it. */
@@ -2226,12 +2224,7 @@ const notes = {
   /** docs/spec/sync/pages.yaml, Nested: what `zeros` refuses, caught. */
   zeroed: replicated.query({
     args: {},
-    handler: async (ctx) =>
-      await ctx.runQuery(zeros, {}).then(
-        () => "answered",
-        (error: unknown) =>
-          error instanceof ConvexError ? String(record(error.data)?.refusal) : "untyped",
-      ),
+    handler: async (ctx) => await ctx.runQuery(zeros, {}).then(() => "answered", limits),
   }),
   /** docs/spec/sync/pages.yaml, Nested: each of `ids` read, and `size` characters. */
   weighed: replicated.query({
@@ -2244,12 +2237,7 @@ const notes = {
   /** docs/spec/sync/pages.yaml, Nested: what `weighed` answers or refuses, caught. */
   weighs: replicated.query({
     args: { ids: v.array(v.id("notes")), size: v.number() },
-    handler: async (ctx, args) =>
-      await ctx.runQuery(weighed, args).then(
-        () => "answered",
-        (error: unknown) =>
-          error instanceof ConvexError ? String(record(error.data)?.refusal) : "untyped",
-      ),
+    handler: async (ctx, args) => await ctx.runQuery(weighed, args).then(() => "answered", limits),
   }),
   /** docs/spec/sync/pages.yaml, Nested: what its transaction's metrics count of `observed`, past a
    * read of `other` where named and `polls` readings more, beside `pad`. */
@@ -2277,12 +2265,7 @@ const notes = {
   /** docs/spec/sync/pages.yaml, Nested: what `polling` answers or refuses, caught. */
   polled: replicated.query({
     args: { times: v.number() },
-    handler: async (ctx, args) =>
-      await ctx.runQuery(polling, args).then(
-        () => "answered",
-        (error: unknown) =>
-          error instanceof ConvexError ? String(record(error.data)?.refusal) : "untyped",
-      ),
+    handler: async (ctx, args) => await ctx.runQuery(polling, args).then(() => "answered", limits),
   }),
   /** docs/spec/sync/pages.yaml, Nested: a row read, and `size` characters beside a getter drawing
    * `Math.random`, and where `metered` what its transaction's metrics and its nested `spent`'s,
@@ -2340,13 +2323,7 @@ const notes = {
           args,
           read === undefined ? undefined : { transactionLimits: { documentsRead: read } },
         )
-        .then(
-          () => "answered",
-          (error: unknown) =>
-            error instanceof ConvexError
-              ? String(record(error.data)?.refusal ?? record(error.data)?.code)
-              : "untyped",
-        ),
+        .then(() => "answered", limits),
   }),
   /** docs/spec/sync/pages.yaml, Nested: its argument's length, or `size` characters. */
   taken: replicated.query({
@@ -2361,11 +2338,7 @@ const notes = {
     handler: async (ctx, { pad, size }) =>
       await ctx
         .runQuery(taken, { s: "x".repeat(pad), ...(size === undefined ? {} : { size }) })
-        .then(
-          () => "answered",
-          (error: unknown) =>
-            error instanceof ConvexError ? String(record(error.data)?.refusal) : "untyped",
-        ),
+        .then(() => "answered", limits),
   }),
   /** docs/spec/mutations/nested.yaml, Serial: whether `several` had answered when a system read
    * started after it answered. */

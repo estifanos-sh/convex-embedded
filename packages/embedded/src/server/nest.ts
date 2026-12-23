@@ -11,6 +11,8 @@ import { ConvexError, v, type Value as ConvexValue } from "convex/values";
 
 import {
   ApplicationError,
+  EmbeddedError,
+  hostedFailure,
   builtData,
   hostedError,
   inadmissible,
@@ -45,6 +47,7 @@ import { drawValidator, type Draw } from "./evaluation";
 import { transportValidator, type QueryTransport } from "./queried";
 import { mintedValidator, paginatedValidator, trackedRowValidator } from "./query";
 import type { Superseded as SupersededLaw } from "../../../../docs/spec/sync/peers.yaml";
+import type { Convex } from "../../../../docs/spec/errors/names.yaml";
 import type { Forged } from "../../../../docs/spec/errors/codes.yaml";
 import type { Nested } from "../../../../docs/spec/sync/pages.yaml";
 import type { Nested as NestedLimits, Uncharged } from "../../../../docs/spec/runtime/meta.yaml";
@@ -128,6 +131,12 @@ interface Spelled {
   readonly stack?: string;
   readonly frames?: unknown;
   readonly data?: ConvexValue;
+}
+
+/** {@link Forged}, {@link Convex} */
+interface Built {
+  readonly built: unknown;
+  readonly convex?: true;
 }
 
 /** {@link Forged}, {@link SupersededLaw} */
@@ -360,8 +369,7 @@ export class Nest {
       ...(capture?.bounds.observed === true ? { caller: true } : {}),
       ...(loaded === "" ? {} : { loaded }),
     };
-    if ("built" in spelled)
-      return new ConvexError(Value.check({ ...carried, built: spelled.built }));
+    if ("built" in spelled) return new ConvexError(Value.check({ ...carried, ...spelled }));
     const { data } = spelled;
     const crossing = Value.check({ ...carried, ...(data === undefined ? {} : { data }) });
     return Nest.#respelled(new ConvexError(crossing), spelled);
@@ -408,7 +416,11 @@ export class Nest {
     if (data?.[Nest.TOKEN] !== token) return error;
     capture.bounds.absorb(data.caller === true);
     capture.watched(cellsCrossing.decode(data.read ?? []));
-    if (data.built !== undefined) return vouched(new ConvexError(Value.check(data.built)));
+    if (data.built !== undefined) {
+      const refused = vouched(new ConvexError(Value.check(data.built)));
+      if (data.convex === true) refused.name = "Error";
+      return refused;
+    }
     if (data.data === undefined) return new ApplicationError(error.message);
     const rethrown = new ConvexError(Value.check(data.data));
     rethrown.message = error.message;
@@ -426,18 +438,21 @@ export class Nest {
   }
 
   /** {@link Forged} */
-  static #built(this: void, error: unknown): unknown {
+  static #built(this: void, error: unknown): Built | undefined {
     try {
-      return builtData(error);
+      const refused = error instanceof EmbeddedError ? hostedFailure(error) : error;
+      const built = builtData(refused);
+      if (built === undefined) return undefined;
+      return { built, ...(Object(refused).name === "Error" ? { convex: true } : {}) };
     } catch {
       return undefined;
     }
   }
 
   /** {@link Forged} */
-  static #spelled(this: void, error: unknown): { built: unknown } | Spelled {
+  static #spelled(this: void, error: unknown): Built | Spelled {
     const built = Nest.#built(error);
-    if (built !== undefined) return { built };
+    if (built !== undefined) return built;
     let thrown: unknown;
     try {
       thrown = serialized(error);

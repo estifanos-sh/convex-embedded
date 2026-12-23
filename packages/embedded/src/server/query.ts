@@ -5,6 +5,8 @@ import {
   type EmbeddedErrorCode,
   EmbeddedInvalidArgumentError,
   hostedError,
+  mistaken,
+  uncaught,
   unreached,
   vouched,
 } from "../lib/error";
@@ -356,7 +358,8 @@ export class QueryRun {
     } catch (thrown) {
       await turn.settle();
       /** {@link RefusalCodes} */
-      return { kind: "thrown", error: (await meter.refuse(thrown)) ?? thrown, capture };
+      const error = uncaught(thrown);
+      return { kind: "thrown", error: (await meter.refuse(error)) ?? error, capture };
     } finally {
       syscalls.close();
       clones.close();
@@ -532,7 +535,10 @@ export function ensureReplicated(
   kind: "query" | "mutation",
 ): void {
   const refusal = unplaced(manifest, target, kind);
-  if (refusal !== undefined) throw hostedError(refusal.code, refusal.message);
+  if (refusal === undefined) return;
+  throw refusal.convex === true
+    ? mistaken(refusal.message)
+    : hostedError(refusal.code, refusal.message);
 }
 
 /** {@link Internal}, {@link Unplaced} */
@@ -540,7 +546,7 @@ export function unplaced(
   manifest: Placements | undefined,
   target: FunctionReference<"query" | "mutation", "public" | "internal"> | string,
   kind: "query" | "mutation",
-): { code: EmbeddedErrorCode; message: string } | undefined {
+): { code: EmbeddedErrorCode; message: string; convex?: true } | undefined {
   const name = typeof target === "string" ? target : getFunctionName(target);
   const separator = name.indexOf(":");
   const moduleId = separator < 0 ? name : name.slice(0, separator);
@@ -562,6 +568,7 @@ export function unplaced(
     const word = { query: "Query", mutation: "Mutation", action: "Action" } as const;
     return {
       code,
+      convex: true,
       message: `Trying to execute ${Limit.path(name)} as ${word[kind]}, but it is defined as ${word[declared.kind]}.`,
     };
   }

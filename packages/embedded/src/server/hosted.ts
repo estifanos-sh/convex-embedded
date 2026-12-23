@@ -7,7 +7,7 @@ import type {
   Query,
   QueryInitializer,
 } from "convex/server";
-import { errorMessage, hostedError } from "../lib/error";
+import { caught, errorMessage, hostedError, mistaken } from "../lib/error";
 import { Expression } from "./expression";
 
 import { Filter } from "../client/filter";
@@ -139,7 +139,7 @@ export class ProjectedQuery implements HostedQuery {
       try {
         return expression.passes(row);
       } catch (error) {
-        throw hostedError("EMBEDDED_INVALID_ARGUMENT", errorMessage(error));
+        throw caught(mistaken(errorMessage(error)));
       }
     };
     this.source.predicates = [...this.source.predicates, test];
@@ -207,10 +207,11 @@ export class ProjectedQuery implements HostedQuery {
     const [first, second] = rows;
     if (first !== undefined && second !== undefined) {
       const ids = [first._id, second._id].map((id) => (typeof id === "string" ? id : ""));
-      throw hostedError(
-        "EMBEDDED_INVALID_ARGUMENT",
-        `unique() query returned more than one result from table ${this.table}:
+      throw caught(
+        mistaken(
+          `unique() query returned more than one result from table ${this.table}:
  [${ids.join(", ")}, ...]`,
+        ),
       );
     }
     const [row = null] = await this.capture.projectRows(

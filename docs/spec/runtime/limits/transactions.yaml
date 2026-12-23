@@ -238,7 +238,8 @@ Guarded:
     on a stale snapshot neither, its transaction its own; the transaction's mask is one union every
     call dispatched or answer learned adds to, read once however many calls start together) and past them the context reads of the module it reaches, as the build
     counted them, or a call's load (`callIndexRanges`) where the build counted none, else it is
-    refused `EMBEDDED_INADMISSIBLE` `limitExceeded`, typed and catchable, since a call crossing a
+    refused `EMBEDDED_INADMISSIBLE` `limitExceeded`, which a handler can catch, since a call
+    crossing a
     limit as its context's reads apply fails the transaction uncatchably; it holds them back from
     the room the transaction has left past what the calls it started hold that the metrics it read
     do not yet show, checked, held and its module marked loaded in one step, so calls started

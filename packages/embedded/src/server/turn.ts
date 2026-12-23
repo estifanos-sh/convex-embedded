@@ -1,7 +1,9 @@
+import { caught } from "../lib/error";
 import { paged } from "../runtime/context/values";
 import type { Looked, Pointed, Tally } from "./tally";
 import type { Nested } from "../../../../docs/spec/runtime/meta.yaml";
 import type { Serial } from "../../../../docs/spec/mutations/nested.yaml";
+import type { Convex } from "../../../../docs/spec/errors/names.yaml";
 import type { Hold } from "../../../../docs/spec/fields/log.yaml";
 
 /** {@link Serial} */
@@ -32,7 +34,7 @@ export class Turn {
     return new Promise<T>((resolve, reject) => {
       this.#last = this.#last.then(() => {
         const begun = (flushes ? this.owed.flush() : Promise.resolve()).then(begin);
-        begun.then(resolve, reject);
+        begun.then(resolve, (error: unknown) => reject(caught(error)));
         return begun.then(this.#settled, this.#settled);
       });
     });
@@ -70,11 +72,12 @@ export class Turn {
     });
   }
 
-  /** {@link Serial} */
+  /** {@link Serial}, {@link Convex} */
   after<T>(work: () => Promise<T>): Promise<T> {
-    return this.#queued === 0 && !this.owed.owes && this.tally === undefined
-      ? work()
-      : this.queue(work);
+    if (this.#queued > 0 || this.owed.owes || this.tally !== undefined) return this.queue(work);
+    return work().catch((error: unknown) => {
+      throw caught(error);
+    });
   }
 
   /** {@link Serial}, {@link Nested} */

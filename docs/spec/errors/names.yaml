@@ -3,8 +3,10 @@
 Convex:
   rule: >-
     A typed error from input Convex refuses with a plain `Error` (a `ctx.db` value or page options,
-    a cursor, a limit, a value past Convex's bounds) is Convex's plain `Error` to a handler, with no
-    data, which convex-js would rethrow as a `ConvexError`; a caller's keeps its class and data
+    a cursor, a limit, a value past Convex's bounds) is Convex's plain `Error` to a handler, on the
+    device and the deployment alike, with no data, which convex-js would rethrow as a
+    `ConvexError`; its code is read once the handler let it through, when the run fails with it. A
+    caller's keeps its class and data
     (errors/codes.yaml, Rethrown) but is named `Error`, so `error.name`, `String(error)` and the
     stack header read as on Convex.
   from: [principles.Convex, errors/codes.Typed]

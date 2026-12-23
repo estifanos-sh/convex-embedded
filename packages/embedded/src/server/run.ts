@@ -12,7 +12,7 @@ import type {
 import type { GenericId } from "convex/values";
 
 import { EntropyStream } from "../lib/entropy";
-import { hostedError, inadmissible, vouched } from "../lib/error";
+import { caught, hostedError, inadmissible, mistaken, uncaught, vouched } from "../lib/error";
 import { Clones } from "./clones";
 import { Evaluation } from "./evaluation";
 import { Limit } from "../lib/limit";
@@ -232,6 +232,8 @@ export class Run {
     syscalls.open();
     try {
       return await this.evaluated(() => handler(this.#context(), args));
+    } catch (error) {
+      throw uncaught(error);
     } finally {
       syscalls.close();
       clones.close();
@@ -623,7 +625,7 @@ export class Run {
     try {
       ensureReplicated(this.installation.manifest, reference, "mutation");
     } catch (error) {
-      return Promise.reject(error);
+      return Promise.reject(caught(error));
     }
     return this.capture.turn.queue(async () => {
       this.#refuse();
@@ -750,7 +752,7 @@ export class Run {
     this.#checkpoints.drop(taken);
     this.#calls = Meter.more(this.#calls, unmetered);
     this.#hold(embeddedJoined);
-    if (refused !== undefined) throw hostedError("EMBEDDED_INVALID_ARGUMENT", refused);
+    if (refused !== undefined) throw mistaken(refused);
     return value;
   }
 

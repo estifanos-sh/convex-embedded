@@ -6025,7 +6025,7 @@ export class Replay {
         if (edge !== "answered" && edge !== "limitExceeded")
           this.#red(
             "refused",
-            `handing, ${path}, catching a nested query of a value at Convex's return limit handed arguments at Convex's argument limit, answered ${JSON.stringify(edge)}, not answered or a typed limitExceeded its handler catches`,
+            `handing, ${path}, catching a nested query of a value at Convex's return limit handed arguments at Convex's argument limit, answered ${JSON.stringify(edge)}, not answered or the limit its handler catches`,
           );
         const past = await handed(convex + 1);
         if (past !== "limitExceeded")

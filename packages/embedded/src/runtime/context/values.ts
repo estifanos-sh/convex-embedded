@@ -9,7 +9,7 @@ import {
 } from "convex/values";
 import { Value as Values } from "../../client/value";
 import { commitTsPlaceholder } from "../../lib/commit";
-import { hostedError, inadmissible } from "../../lib/error";
+import { caught, inadmissible, mistaken } from "../../lib/error";
 import { unbase64Buffer, unbase64Length } from "../../lib/base64";
 import type { NativeText } from "../engine";
 import { LIMITS } from "../../lib/limits";
@@ -385,9 +385,11 @@ export function sized(json: JSONValue, text: Pick<NativeText, "size">): number {
 /** {@link Document} */
 function hosted(error: unknown): unknown {
   if (!(error instanceof Error) || !error.message.startsWith("Field name ")) return error;
-  return error.message.includes(" exceeds maximum field name length ")
-    ? inadmissible("limitExceeded", error.message)
-    : hostedError("EMBEDDED_INVALID_ARGUMENT", error.message);
+  return caught(
+    error.message.includes(" exceeds maximum field name length ")
+      ? inadmissible("limitExceeded", error.message)
+      : mistaken(error.message),
+  );
 }
 
 /** {@link Installed} */

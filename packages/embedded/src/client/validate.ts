@@ -34,7 +34,7 @@ export function validateJson(
   path = "",
 ): void {
   const fault = check(value, validator, new Trail(path, ids));
-  if (fault !== undefined) throw new EmbeddedInvalidArgumentError(said(fault()));
+  if (fault !== undefined) throw new EmbeddedInvalidArgumentError(said(fault()), true);
 }
 
 /** {@link Validated} */

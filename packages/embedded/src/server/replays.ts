@@ -184,7 +184,11 @@ export class Replays {
   ): Promise<Joined | Forwarded> {
     const { installation } = this.mutation;
     const authored = this.mutation.declaration.argued(sent);
-    validateJson(authored, this.mutation.args, worded.argument, this.#lineages(ctx));
+    try {
+      validateJson(authored, this.mutation.args, worded.argument, this.#lineages(ctx));
+    } catch (error) {
+      throw "join" in transport ? Nest.thrown(error, transport.join.token, undefined, "") : error;
+    }
     const opened: Opened = { count: 0, state: { kind: "open" } };
     const guarded = Transport.ctx(
       Meter.guard(

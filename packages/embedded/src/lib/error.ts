@@ -259,9 +259,38 @@ export function vouched<E>(error: E): E {
 
 /** {@link Forged} */
 export function builtData(error: unknown): unknown {
-  return native(error) && error instanceof ConvexError && Reflect.has(error, BUILT)
-    ? error.data
-    : undefined;
+  if (!native(error) || !Reflect.has(error, BUILT)) return undefined;
+  const coded = uncaught(error);
+  return coded instanceof ConvexError ? coded.data : undefined;
+}
+
+/** {@link Convex} */
+export function caught(error: unknown): unknown {
+  if (!(error instanceof ConvexError) || builtData(error) === undefined) return error;
+  const coded = error instanceof EmbeddedError ? hostedFailure(error) : error;
+  const { refusal, message }: { refusal?: unknown; message?: unknown } = Object(coded.data);
+  if (typeof message !== "string" || (error.name !== "Error" && refusal !== "limitExceeded"))
+    return error;
+  const plain = new ApplicationError(message);
+  Object.defineProperty(plain, BUILT, { value: coded });
+  return plain;
+}
+
+/** {@link Convex} {@link Hosted} */
+export function uncaught(error: unknown): unknown {
+  const coded: unknown = native(error) ? Reflect.get(error, BUILT) : undefined;
+  return coded instanceof ConvexError ? coded : error;
+}
+
+/** {@link Argument} {@link Convex} */
+export function mistaken(message: string): ReturnType<typeof hostedError> {
+  return named(hostedError("EMBEDDED_INVALID_ARGUMENT", message), "Error");
+}
+
+/** {@link Convex} */
+function named<E extends Error>(error: E, name: string | undefined): E {
+  if (name === "Error") error.name = name;
+  return error;
 }
 
 /** {@link Recorded} {@link Convex} */
@@ -596,16 +625,18 @@ export function inadmissible(refusal: AdmissionCode, message?: string) {
 /** {@link Hosted} {@link Embedded} */
 export function hostedFailure({
   message,
+  name,
   data: { code, data, refusal },
-}: Pick<EmbeddedError, "data" | "message">): ConvexError<EmbeddedData & { message: string }> {
-  return built(
-    new ConvexError({
-      code,
-      ...(data === undefined ? {} : { data }),
-      message,
-      ...(refusal === undefined ? {} : { refusal }),
-    }),
-  );
+}: Pick<EmbeddedError, "data" | "message"> & { name?: string }): ConvexError<
+  EmbeddedData & { message: string }
+> {
+  const failure = new ConvexError({
+    code,
+    ...(data === undefined ? {} : { data }),
+    message,
+    ...(refusal === undefined ? {} : { refusal }),
+  });
+  return named(built(failure), name);
 }
 
 /** {@link Recorded} {@link Bridged} */
