@@ -6570,7 +6570,9 @@
       }
     ],
     "entropy": 163,
-    "seeds": [163],
+    "seeds": [
+      163
+    ],
     "owner": "kept-roots (T-01a29381-9a89-7236-a7cd-1d2092d50a42)",
     "cause": "seed 163: a corrupt end empties the keyring store that held the root the space's run signed, so the outbox replays the space's insert with no root, the deployment files it unrooted, and the invite waits on a log no act can root (docs/spec/sync/keys.yaml, Borne; the fix is Rode round 4, rift/rode-model-4, lean/Embedded/Rode.lean, Kept.later_unrooted)"
   },
@@ -6645,7 +6647,9 @@
       }
     ],
     "entropy": 163,
-    "seeds": [163],
+    "seeds": [
+      163
+    ],
     "owner": "kept-roots (T-01a29381-9a89-7236-a7cd-1d2092d50a42)",
     "cause": "seed 163 with a sealed space: a corrupt end empties the keyring store that held the root, first Key and sender record the space's run signed, so the replay files the space unrooted and the invite never settles (docs/spec/sync/keys.yaml, Borne; the fix is Rode round 4, rift/rode-model-4, lean/Embedded/Rode.lean, Kept.later_unrooted)"
   },
@@ -6670,7 +6674,9 @@
       }
     ],
     "entropy": 226,
-    "seeds": [226],
+    "seeds": [
+      226
+    ],
     "owner": "sealing (T-01a29208-8234-7692-980d-dcae0bac257d)",
     "cause": "an unslot leaves device 1's borne keyless root unsent, its append in flight when the reset ends the session; the emptying reopen keeps no proposal of it, so no later driver sends the root and the page it roots never shows (docs/spec/sync/keys.yaml, Borne; docs/spec/storage/outbox.md, Kept)"
   },
@@ -8995,7 +9001,9 @@
       }
     ],
     "entropy": 2,
-    "seeds": [2],
+    "seeds": [
+      2
+    ],
     "owner": "durable (T-01a29381-9a89-7236-a7cd-1d2092d50a42), sealing (T-01a29208-8234-7692-980d-dcae0bac257d): format 26",
     "cause": "the private space's keyring root is a borne append (_embedded/keyrings:append carried by spaces:create) its device's held keys sent and the reset's session end answered unanswered; retype and visit keep spaces:create unsent behind them, and after the emptying reopen the outbox replays it with empty seals, since production writes Seals::default() (crates/kernel/src/handlers/state.rs, pushed; crates/kernel/src/hosted.rs) and no driver reads them, so no driver is handed the root again and the space's keyring is never filed (docs/spec/storage/outbox.md, Seals; docs/spec/sync/keys.yaml, Borne)"
   },
@@ -9973,7 +9981,9 @@
       }
     ],
     "entropy": 70,
-    "seeds": [70],
+    "seeds": [
+      70
+    ],
     "owner": "borne-sender (T-01a29249-b36a-7135-a6a6-e7f3ce2e8bc8)",
     "cause": "seed 70: device 0, unslotted after making a private space, holds its queue until its keys load: the space's first Key trails until they do, and the device's sender record under that generation trails the Key (docs/spec/sync/keys.yaml, Borne), so the page made in the space, which seals under that record, and the retype queued behind it wait (docs/spec/sync/keys.yaml, Ordered) and land after the relaunch; to end: an unslotted device sends its root's trailing calls from the bytes it signed and kept (coordinator, 2026-12-23, once E1 agrees)"
   },
@@ -9983,5 +9993,89 @@
     "gate": "core stale room every write made out of reach after a removal a link handed the device lands",
     "owner": "oracle-reds (T-01a29b7a-90d2-732d-85bf-da1729d0e26a)",
     "cause": "a laptop opened out of the deployment's reach beside the phone that removed Bob takes the Remove and the re-key over their link, then refuses its memo EMBEDDED_UNHELD \"this device holds no keyring whose newest generation's recipients are read\", committing nothing, so once in reach its reads show the heavy write's marks but no memo (1 of 2 effects); docs/spec/sync/peers.yaml, Keyrings says a link's answer carries each Key with the recipients it filed; not yet traced"
+  },
+  {
+    "side": "oracle",
+    "class": "lost | the deployment holds # untrashed pages of the # made",
+    "steps": [
+      {
+        "op": "network",
+        "at": 1,
+        "online": false
+      },
+      {
+        "op": "role",
+        "at": 0,
+        "viewer": true
+      },
+      {
+        "op": "serve",
+        "at": 0
+      },
+      {
+        "op": "page",
+        "at": 1
+      },
+      {
+        "op": "quiet"
+      }
+    ],
+    "entropy": 0,
+    "owner": "oracle (T-01a29263-1ba9)",
+    "cause": "a member demoted to viewer makes a room page offline before hearing of it, its device runs the create and it returns, and the deployment's own check refuses it (pages:create, member(editor), FORBIDDEN): the device keeps its rejected revision, of the page's row, which the row's deletion leaves no read to show, for rev:newest reaches the page first and answers NOT_FOUND, and rev:unsaved lists calls alone; no Embedded query lists a device's rejected row revisions without the row's id (the component's rev list, newest and scoped each take a row, calls takes none but lists calls), so the demo cannot list its maker's refused creates beside its refused calls (Principle 5; docs/spec/mutations/revisions.yaml, Called; ruling 2026-12-23, (a): rev:unsaved lists them, the gap Embedded's where its queries cannot)"
+  },
+  {
+    "side": "planted",
+    "class": "written | device # pages:editTitle:  {\"code\":\"FORBIDDEN\",\"role\":\"editor\"}",
+    "steps": [
+      {
+        "op": "approve",
+        "at": 2
+      },
+      {
+        "op": "quiet"
+      },
+      {
+        "op": "role",
+        "at": 0
+      },
+      {
+        "op": "quiet"
+      },
+      {
+        "op": "role",
+        "at": 1
+      },
+      {
+        "op": "quiet"
+      },
+      {
+        "op": "role",
+        "at": 1,
+        "viewer": true
+      },
+      {
+        "op": "quiet"
+      },
+      {
+        "op": "open",
+        "at": 2,
+        "page": 0
+      },
+      {
+        "op": "quiet"
+      },
+      {
+        "op": "title",
+        "at": 2,
+        "page": 0
+      },
+      {
+        "op": "quiet"
+      }
+    ],
+    "entropy": 0,
+    "owner": "oracle (T-01a29263-1ba9)",
+    "cause": "a demotion to viewer names the account, not the device: Alice's second device, approved, types a room page's title after Bob demotes her, and the deployment's own check refuses it FORBIDDEN, which the world expects of every device the account's session stands in (principles.yaml, Authorization)"
   }
 ]

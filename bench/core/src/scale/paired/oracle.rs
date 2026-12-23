@@ -165,11 +165,15 @@ pub(super) enum Act {
         at: usize,
         page: usize,
     },
-    /// The co-member's role in the room flipped between owner and editor from device `at`'s
-    /// Members sheet (`members:update`), which the deployment refuses unless `at` is its owner
-    /// when the write lands.
+    /// The co-member's role in the room changed from device `at`'s Members sheet
+    /// (`members:update`), which the deployment refuses unless `at` is its owner when the write
+    /// lands: an owner to editor, a viewer back to editor, and an editor to owner, or to viewer
+    /// where `viewer`, whose room writes the app's own check then refuses, a device that has not
+    /// heard of it running them first (principles.yaml, Authorization).
     Role {
         at: usize,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        viewer: bool,
     },
     /// An invite link to device `at`'s own space minted for the co-member (`keys:invite`, then
     /// `invites:create`), as the demo's Share sheet mints one. Its first invite makes the space,
@@ -1467,14 +1471,26 @@ struct Unsettled {
 /// docs/spec/storage/outbox.md, Parked).
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Bind {
-    /// As it was made, or as the sign-in after the one it was made awaiting judged it.
-    Made,
+    /// As it was made, or as the sign-in after the one it was made awaiting judged it: the
+    /// account its token named, none where no token named anyone.
+    Made(Option<&'static str>),
     /// Made while this provider's token was unread: laid naming no account until a token its
     /// host delivers for that provider names someone.
     Unread(u32),
     /// To the account a token its host delivered for its provider named, the account whose
     /// token answered it.
     Delivered(&'static str),
+}
+
+impl Bind {
+    /// The account the call runs as, once a token names one.
+    const fn account(self) -> Option<&'static str> {
+        match self {
+            Self::Made(account) => account,
+            Self::Delivered(account) => Some(account),
+            Self::Unread(_) => None,
+        }
+    }
 }
 
 /// Whether a call was made while its device's provider awaited a sign-in.
@@ -1771,6 +1787,20 @@ impl Expect {
         }
     }
 
+    /// principles.yaml, Authorization: a viewer's write may also be refused by the app's own check,
+    /// and a refusal a rule requires stays required.
+    fn forbidden(self) -> Self {
+        let forbidden = (FORBIDDEN, "principles.yaml, Authorization");
+        match self {
+            Self::Returns => Self::Either(vec![forbidden]),
+            Self::Refuses { .. } | Self::RefusesAny(_) => self,
+            Self::Either(mut allowed) => {
+                allowed.push(forbidden);
+                Self::Either(allowed)
+            }
+        }
+    }
+
     /// docs/spec/storage/end.md, Sync
     /// docs/spec/mutations/online.yaml, Crossed
     fn crossed(self) -> Self {
@@ -1815,6 +1845,8 @@ enum Refused {
     /// The handler's own error, as the application's code throws it: no code of the core's, its
     /// data the application's.
     Thrown,
+    /// [`Self::Thrown`] whose data's `code` is this one.
+    Data(&'static str),
 }
 
 /// Drives `inputs` and then a fresh sign-in of `provider`, from its source or not.
@@ -1922,6 +1954,8 @@ fn left(
 
 const UNHELD: &[Refused] = &[Refused::Code("EMBEDDED_UNHELD")];
 const THROWN: &[Refused] = &[Refused::Thrown];
+/// The app's refusal of a role below the one a write needs (`lib/access.ts`, `member`).
+const FORBIDDEN: &[Refused] = &[Refused::Data("FORBIDDEN")];
 /// The mutation [`Act::Fail`] fails.
 const TYPED: &str = "blocks:type";
 const ENDED: &[Refused] = &[
@@ -2238,6 +2272,10 @@ pub(super) struct Rooms {
     /// only it changes: once quiet, a role the deployment holds otherwise is a change it refused,
     /// which its sheet must show (docs/spec/mutations/revisions.yaml, Archive, Own).
     asked: [Option<&'static str>; DEVICES],
+    /// The accounts the deployment may hold a viewer of the room, from a demotion asked
+    /// ([`Act::Role`]) until a quiet finds it holds another role: the room writes of each device
+    /// calling as one may be refused by the app's own check.
+    viewers: BTreeSet<&'static str>,
     /// The first comment the deployment holds outside the room and in it, by `room`, with its
     /// reactions, as the count beside it showed at the last step: what a reaction offers.
     comments: [Option<(String, i64)>; 2],
@@ -2458,6 +2496,7 @@ impl Rooms {
             keys: 0,
             sheets: [0; DEVICES],
             asked: Default::default(),
+            viewers: BTreeSet::new(),
             comments: Default::default(),
             ended: Vec::new(),
             keyed: [0; DEVICES],
@@ -2825,18 +2864,21 @@ impl Rooms {
         };
         let provider = peer.provider;
         let unread = self.world.unread(at, None);
+        let renewed = self.world.renewed(&token);
+        let named = self
+            .world
+            .peers
+            .iter()
+            .map(|peer| peer.user)
+            .find(|user| super::token(user) == renewed);
         let bound = self.bound.entry((at, name.to_owned())).or_default();
         if unread {
             bound.unread += 1;
         } else {
-            let renewed = self.world.renewed(&token);
-            let subject = self
-                .world
-                .peers
-                .iter()
-                .find(|peer| super::token(peer.user) == renewed)
-                .map(|peer| format!("session-{}", peer.user));
-            *bound.named.entry(subject).or_default() += 1;
+            *bound
+                .named
+                .entry(named.map(|user| format!("session-{user}")))
+                .or_default() += 1;
         }
         let peer = self.world.peer_mut(at)?;
         let mut asked = request(CallKind::Mutation, name, args);
@@ -2884,7 +2926,7 @@ impl Rooms {
             bind: if unread {
                 Bind::Unread(provider)
             } else {
-                Bind::Made
+                Bind::Made(named)
             },
             tabbed: false,
             signed,
@@ -3078,6 +3120,13 @@ impl Rooms {
         if crossed {
             expect = expect.crossed();
         }
+        if bind
+            .account()
+            .is_some_and(|account| self.viewers.contains(account))
+            && self.written(&then).as_ref() == Some(&self.space)
+        {
+            expect = expect.forbidden();
+        }
         let (failure, threw) = match answer {
             CoreAnswer::Returned { value } => {
                 let rule = expect.refuses();
@@ -3168,6 +3217,16 @@ impl Rooms {
             .any(|admitted| match *admitted {
                 Refused::Code(admitted) => code == Some(admitted),
                 Refused::Thrown => threw && failure.code.is_none(),
+                Refused::Data(admitted) => {
+                    threw
+                        && failure.code.is_none()
+                        && failure
+                            .data
+                            .as_ref()
+                            .and_then(|data| data.get("code"))
+                            .and_then(Value::as_str)
+                            == Some(admitted)
+                }
             })
         {
             let rules: Vec<&str> = allowed.iter().map(|(_, rule)| *rule).collect();
@@ -3386,7 +3445,7 @@ impl Rooms {
             .iter_mut()
             .filter(|pending| pending.at == at && unbound.contains(&pending.call))
         {
-            pending.bind = Bind::Made;
+            pending.bind = Bind::Made(None);
             let bound = self.bound.entry((at, pending.name.clone())).or_default();
             bound.unread = bound.unread.saturating_sub(1);
         }
@@ -5348,7 +5407,7 @@ impl Rooms {
                     Then::Space,
                 )?;
             }
-            Act::Role { at } => {
+            Act::Role { at, viewer } => {
                 // The sheet offers the co-member the role they do not hold, to an owner alone.
                 let Some((id, held)) = self
                     .listed_member(at, self.co(at))
@@ -5357,7 +5416,18 @@ impl Rooms {
                     self.untaken(act, "its sheet offers no role change");
                     return Ok(());
                 };
-                let role = if held == "owner" { "editor" } else { "owner" };
+                let role = match (held.as_str(), viewer) {
+                    ("editor", true) => "viewer",
+                    ("editor", false) => "owner",
+                    (_, false) => "editor",
+                    (_, true) => {
+                        self.untaken(act, "its sheet lists the co-member no editor");
+                        return Ok(());
+                    }
+                };
+                if let (true, Some(account)) = (role == "viewer", self.user(self.co(at))) {
+                    self.viewers.insert(account);
+                }
                 self.call(
                     at,
                     "members:update",
@@ -6159,7 +6229,7 @@ impl Rooms {
                 for pending in self.pending.iter_mut().filter(|pending| {
                     !signing
                         && pending.at == at
-                        && pending.bind != Bind::Made
+                        && !matches!(pending.bind, Bind::Made(_))
                         && matches!(pending.signed, Signed::Bound(..))
                 }) {
                     let named = if let Bind::Delivered(of) = pending.bind {
@@ -6170,7 +6240,7 @@ impl Rooms {
                         *bound.named.entry(was.clone()).or_default() += 1;
                         named
                     };
-                    pending.bind = Bind::Made;
+                    pending.bind = Bind::Made(named);
                     if let Some(named) = named
                         && named != user
                     {
@@ -7938,7 +8008,13 @@ impl Rooms {
             }
         }
         if first && self.owner(at) {
-            offered.push((Act::Role { at }, 1));
+            offered.push((Act::Role { at, viewer: false }, 1));
+            if self
+                .listed_member(at, self.co(at))
+                .is_some_and(|(_, role)| role == "editor")
+            {
+                offered.push((Act::Role { at, viewer: true }, 1));
+            }
         }
         let open = self.trashes.get(at).is_some_and(Option::is_some);
         offered.push((Act::Trashes { at, open: !open }, 1));
@@ -8568,6 +8644,15 @@ impl Rooms {
                 ),
             ));
         }
+        let room = super::spaced::json(&self.space);
+        let members = self.world.socket.rows("members")?;
+        self.viewers.retain(|account| {
+            members.iter().any(|row| {
+                Some(row["space"].clone()) == room
+                    && row["user"].as_str() == Some(*account)
+                    && row["role"] == "viewer"
+            })
+        });
         for at in 0..DEVICES {
             if let Some(asked) = self.asked.get(at).copied().flatten() {
                 let co = self.co(at);
