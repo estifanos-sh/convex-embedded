@@ -964,6 +964,7 @@ const thrownValidator = v.union(
   v.literal("blank"),
   v.literal("read"),
   v.literal("keyless"),
+  v.literal("reworded"),
 );
 type Thrown =
   | "error"
@@ -980,7 +981,8 @@ type Thrown =
   | "protoless"
   | "blank"
   | "read"
-  | "keyless";
+  | "keyless"
+  | "reworded";
 /** docs/spec/errors/codes.yaml, Forged: a proxy over `target` each of whose traps names itself in
  * its target's tag, which V8 spells it by: `[object trapped has,get,...]`. Its `getPrototypeOf`
  * throws. */
@@ -1061,6 +1063,17 @@ const throwing = (thrown: Thrown): Promise<never> => {
                                 })
                               : "untallied over",
   );
+};
+/** docs/spec/errors/names.yaml, Convex: the refusal of `call`, let through in its handler's own
+ * words. */
+const rewording = async (call: Promise<unknown>): Promise<never> => {
+  const refused = await call.then(
+    () => undefined,
+    (error: unknown) => error,
+  );
+  if (!(refused instanceof Error)) throw new ConvexError("oracle: no refusal to reword");
+  refused.message = "reworded";
+  throw refused;
 };
 /** What a caller caught of a nested call's throw, spelled whole. */
 const spelled = (caught: unknown): string =>
@@ -1237,7 +1250,10 @@ const plain = {
   }),
   unspelt: queryGeneric({
     args: { thrown: thrownValidator },
-    handler: async (_ctx, { thrown }) => await throwing(thrown),
+    handler: async (ctx, { thrown }) =>
+      await (thrown === "reworded"
+        ? rewording(ctx.runQuery(echoedRef, { key: "x".repeat(LIMITS.functionArgumentBytes) }))
+        : throwing(thrown)),
   }),
   spelt: queryGeneric({
     args: { thrown: thrownValidator },
@@ -3685,7 +3701,10 @@ const notes = {
   /** docs/spec/errors/codes.yaml, Forged: a throw, nested by `spelt`. */
   unspelt: replicated.query({
     args: { thrown: thrownValidator },
-    handler: async (_ctx, { thrown }) => await throwing(thrown),
+    handler: async (ctx, { thrown }) =>
+      await (thrown === "reworded"
+        ? rewording(ctx.runQuery(echoedRef, { key: "x".repeat(LIMITS.functionArgumentBytes) }))
+        : throwing(thrown)),
   }),
   /** docs/spec/errors/codes.yaml, Forged: what a query catches of its nested `unspelt`'s throw,
    * as plain Convex's `spelt` catches it. */

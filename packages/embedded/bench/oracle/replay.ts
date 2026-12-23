@@ -5355,7 +5355,7 @@ export class Replay {
           await this.#registry.mutation(App.PUSH, {
             request: { kind: "reset", contract: CURRENT_WIRE_CONTRACT_ID },
           });
-          for (const thrown of ["error", "convex", "string"] as const) {
+          for (const thrown of ["error", "convex", "string", "reworded"] as const) {
             const expect = valueText(
               Registry.value(await this.#registry.query(`${App.PLAIN}:spelt`, { thrown })),
             );
