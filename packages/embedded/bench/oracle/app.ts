@@ -2584,8 +2584,8 @@ const notes = {
       return null;
     },
   }),
-  /** docs/spec/fields/lineage.yaml, Inline: each tally of `from` names `into` instead, as the
-   * notes demo's merge points each child at its new parent. */
+  /** docs/spec/fields/lineage.yaml, Inline: each tally of `from` names `into` instead, bumped in
+   * its plain `n`, as the notes demo's merge points each child at its new parent and order. */
   repointed: replicated.mutation({
     args: { from: v.id("rooms"), into: v.id("rooms"), touched: v.boolean() },
     handler: async (ctx, { from, into, touched }) => {
@@ -2593,7 +2593,7 @@ const notes = {
       for await (const tally of ctx.db.query("tallies")) {
         if (tally.room !== from) continue;
         if (touched && at === 1) await ctx.db.delete("rooms", into);
-        await ctx.db.patch("tallies", tally._id, { room: into });
+        await ctx.db.patch("tallies", tally._id, { room: into, n: tally.n + 1 });
         at += 1;
       }
       return null;
