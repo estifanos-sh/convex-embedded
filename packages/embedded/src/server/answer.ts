@@ -197,8 +197,7 @@ export class Answer {
         ? changes
         : changes.map((change, at) => {
             const held = sent[at];
-            if (held === undefined || "print" in change || held.row.merged.length > 0)
-              return change;
+            if (held === undefined || "print" in change) return change;
             const print = prints.member(
               change.table,
               change.rowId,
