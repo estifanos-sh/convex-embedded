@@ -9870,5 +9870,12 @@
     "gate": "a ledger row plain Convex stores, naming 1,000 distinct ledger rows beside a pad of 1,000,000, inserted offline lands on the deployment and stays on its device",
     "owner": "ids (T-01a2a24a-0a56-7061-8f46-a79699173016)",
     "cause": "the device shows the write saved: its insert returns an id offline and vaults:ledgerHeld reads the pad of 1,000,000 before the device goes online; it then drops it from its reads: the deployment refuses the push as too large, as the socket showed it refuse vaults:ledger's rows EMBEDDED_INADMISSIBLE \"Value is too large (1.00 MiB > maximum size 1 MiB)\", because capture.ts's oversized check counts the row's embedded refs, one path-to-lineage entry for each of the 1,000 distinct ids, so the deployment and, after it settles, the device answer null; the write is not lost, the device keeping it as a rejected revision (the third gate, green). Plain-Convex control (local backend, .amp/in/orb-backup/sizes/run-refs.ts): the same row naming 1,000 distinct ids stores up to a pad of 1,014,447, as with one id, and is refused at 1,014,448, so a pad of 1,000,000 inserts"
+  },
+  {
+    "side": "scale",
+    "harness": "core reseated removal",
+    "gate": "a member removed and seated again is removed once and stays seated",
+    "owner": "sealing (T-01a29208-8234-7692-980d-dcae0bac257d)",
+    "cause": "the deletion of a removed member's row is noted after the Remove its own push owed has landed, at a log length past that Remove, so `resolve` (crates/kernel/src/sealer/keys/senders.rs) finds no removal since and keeps it pending; once his `Invited` seats him again it owes a second Remove, signed by the remover, of the seat it never named: the keyring counts 2 removals and seats Alice alone"
   }
 ]
