@@ -5985,13 +5985,19 @@ impl Rooms {
                     excuse.widen(codes, rule);
                 }
                 // A retired tab's call still waiting is its account's, which the signout of the
-                // provider naming it ends (docs/spec/runtime/kernel.yaml, Gated).
+                // provider naming it ends, kept as a revision in that account's partition with its
+                // tab gone (docs/spec/runtime/kernel.yaml, Gated; docs/spec/mutations/
+                // revisions.yaml, Called).
                 let peer = self.world.peer(at)?;
                 if !unread && self.world.renewed(&peer.token) == super::token(peer.user) {
                     for pending in self.pending.iter_mut().filter(|pending| {
                         pending.at == at && pending.retired && !held.contains(&pending.call)
                     }) {
                         pending.excuse = Excuse::Ended;
+                        *self
+                            .left
+                            .entry((at, pending.name.clone(), Left::Went))
+                            .or_default() += 1;
                     }
                 }
                 let mut held = String::new();
