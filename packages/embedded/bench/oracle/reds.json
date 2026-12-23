@@ -9080,13 +9080,6 @@
     "cause": "a forwarded call names the partition it was made in, and a store leaving a partition holds none of its forwarded calls in memory (docs/spec/sync/auth/switch.yaml, PartitionedLane; docs/spec/sync/auth/partitions.yaml, Unpushed): a call made offline and answered unbound under another account's token was queued again, sent once the store entered that account's partition under its partition, and run as that account"
   },
   {
-    "side": "scale",
-    "harness": "core forwarded holder",
-    "gate": "a member whose device was handed a text field's document types their own mark into their own paragraph of the text they were shown, their call forwarded after another member's mark landed there: the deployment compiles the forwarded call from the view its capability names and keeps both marks (fields/disclosure.yaml, Capability; sync/push.yaml, Forward; principles.yaml, Lost)",
-    "owner": "watch-state (T-01a29e86-07e3-7309-86c0-7bb238ef65b7)",
-    "cause": "the member's call reads a note their device was never handed, so it is forwarded (fields/disclosure.yaml, Withheld) without the base its page showed; it returns and its own mark lands, but the deployment runs it at head through the hosted write, which diffs the whole value against a head holding the other member's landed mark and deletes that mark (packages/embedded/src/component/chunked/hosted.ts; docs/spec/fields/hosted.yaml, Write)"
-  },
-  {
     "side": "oracle",
     "class": "keyed | the deployment holds no keyring of private space \"#\"",
     "steps": [
@@ -10565,5 +10558,19 @@
     "gate": "runs of a forwarded call whose frame arrives again after a component reset",
     "owner": "encrypted stage (T-01a2a306-1a69-707a-8959-2b712f89d79a)",
     "cause": "the store the reset emptied seals its writer, whose collection pass deletes its receipts (packages/embedded/src/component/sequenced/replicas.ts, seal; component/steps.ts, retire), and a forward never reads that its writer ended, though the reset keeps the admission row that says so (docs/spec/sync/reset.md, Kept), so its frame arriving again runs the call again, 2 runs where the bound is 1. The fix runs no forward of an ended writer (docs/spec/storage/outbox.md, Twice)"
+  },
+  {
+    "side": "scale",
+    "harness": "core emptied writer",
+    "gate": "a member types into the text they are shown while an earlier write waits for their device's keys, another member's mark lands on their device, and their app empties its store, as it opens or in place before it closes and opens again: the deployment keeps that mark, and keeps the keystroke or their device its refusal, where storage/outbox.md, Crossed, lets the keystroke take the mark out (fields/base.yaml, Landed; principles.yaml, NoLoss)",
+    "owner": "watch-state (T-01a29e86-07e3-7309-86c0-7bb238ef65b7)",
+    "cause": "a proposed change of rule, not a fault against one: storage/outbox.md, Crossed, states that a waiting call an emptying carries names no landing and may take out what its client was never shown. The landing its author was shown is the store's record (Origin::PushLaid), which the emptying drops, and the outbox, all that is carried, holds no view of the author's, so the call is diffed against the newest document and deletes the mark that landed while it waited. To end: the owner decides whether the outbox saves the author's view, a change of its saved format, and that ruling changes Crossed or deletes this row"
+  },
+  {
+    "side": "scale",
+    "harness": "core forwarded holder",
+    "gate": "a member whose device was handed a text field's document types their own mark into their own paragraph of the text they were shown, their call forwarded after another member's mark landed there: the deployment compiles the forwarded call from the view its capability names and keeps both marks (fields/disclosure.yaml, Capability; sync/push.yaml, Forward; principles.yaml, NoLoss)",
+    "owner": "watch-state (T-01a29e86-07e3-7309-86c0-7bb238ef65b7)",
+    "cause": "the member's call reads a note their device was never handed, so it is forwarded (fields/disclosure.yaml, Withheld) without the base its page showed; it returns and its own mark lands, but the deployment runs it at head through the hosted write, which diffs the whole value against a head holding the other member's landed mark and deletes that mark (packages/embedded/src/component/chunked/hosted.ts; docs/spec/fields/hosted.yaml, Write)"
   }
 ]

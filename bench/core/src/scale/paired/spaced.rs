@@ -48,33 +48,35 @@ const TWO: u32 = 12;
 /// A part run alone: its faults, none when it holds.
 type Part = fn(&str, &str, &Path) -> Result<Vec<String>, String>;
 /// The behind part's verdict text.
-const BEHIND_RED: &str = "a member types into the text they are shown while an earlier write waits for their device's keys, and another member's mark lands before the keystroke runs, their app closed and opened between or not: the deployment keeps that mark, and keeps the keystroke or their device its refusal (storage/outbox.md, Parked; fields/base.yaml, Landed, Restart; principles.yaml, Lost)";
+const BEHIND_RED: &str = "a member types into the text they are shown while an earlier write waits for their device's keys, and another member's mark lands before the keystroke runs, their app closed and opened between or not: the deployment keeps that mark, and keeps the keystroke or their device its refusal (storage/outbox.md, Parked; fields/base.yaml, Landed, Restart; principles.yaml, NoLoss)";
+/// The emptied part's verdict text.
+const EMPTIED_RED: &str = "a member types into the text they are shown while an earlier write waits for their device's keys, another member's mark lands on their device, and their app empties its store, as it opens or in place before it closes and opens again: the deployment keeps that mark, and keeps the keystroke or their device its refusal, where storage/outbox.md, Crossed, lets the keystroke take the mark out (fields/base.yaml, Landed; principles.yaml, NoLoss)";
 /// The holder part's verdict text.
-const HOLDER_RED: &str = "a member whose device was handed a text field's document types their own mark into their own paragraph of the text they were shown, their call forwarded after another member's mark landed there: the deployment compiles the forwarded call from the view its capability names and keeps both marks (fields/disclosure.yaml, Capability; sync/push.yaml, Forward; principles.yaml, Lost)";
+const HOLDER_RED: &str = "a member whose device was handed a text field's document types their own mark into their own paragraph of the text they were shown, their call forwarded after another member's mark landed there: the deployment compiles the forwarded call from the view its capability names and keeps both marks (fields/disclosure.yaml, Capability; sync/push.yaml, Forward; principles.yaml, NoLoss)";
 /// The projection part's verdict text.
 const PROJECTION_RED: &str = "a member shown a text only through a query that returns its value, not its document, writes it whole: the deployment's text is the plain twin's, the later write alone (fields/merge.yaml, Turn; principles.yaml, Convex)";
 /// The reopened part's verdict text.
-const REOPENED_RED: &str = "a member whose page was handed a landing before another member's mark landed on their device types their own mark into the text that page shows after their core reopens: the keystroke is refused EMBEDDED_REJECTED to the caller, who hears it, the next, typed into the text the page then shows, lands, and the deployment keeps every mark (fields/base.yaml, Restart; principles.yaml, Lost)";
+const REOPENED_RED: &str = "a member whose page was handed a landing before another member's mark landed on their device types their own mark into the text that page shows after their core reopens: the keystroke is refused EMBEDDED_REJECTED to the caller, who hears it, the next, typed into the text the page then shows, lands, and the deployment keeps every mark (fields/base.yaml, Restart; principles.yaml, NoLoss)";
 /// The reoffline part's verdict text.
-const REOFFLINE_RED: &str = "the reopened part with the member's core reopened offline: the keystroke is refused EMBEDDED_REJECTED, the next lands offline, and once back the deployment keeps every mark (fields/base.yaml, Restart; principles.yaml, Lost)";
+const REOFFLINE_RED: &str = "the reopened part with the member's core reopened offline: the keystroke is refused EMBEDDED_REJECTED, the next lands offline, and once back the deployment keeps every mark (fields/base.yaml, Restart; principles.yaml, NoLoss)";
 /// The alone part's verdict text.
 const ALONE_RED: &str = "a member types their own mark from the landing their page was handed after their core reopens with no landing past it: the keystroke lands and keeps every mark (fields/base.yaml, Restart)";
 /// The own part's verdict text.
 const OWN_RED: &str = "a member's own mark lands from the landing their page was handed, their core reopens, and they type again from that landing: the keystroke lands and keeps every mark (fields/base.yaml, Restart)";
 /// The parked part's verdict text.
-const PARKED_RED: &str = "a page attached to a member's reopened core types their mark from a landing before another member's, its call parked until the core can run it, and its worker goes first: the call is refused EMBEDDED_REJECTED with no caller left and the device keeps exactly one rejected revision of it, which its live watch of the revisions shows (fields/base.yaml, Restart; mutations/revisions.yaml, Called; principles.yaml, Lost)";
+const PARKED_RED: &str = "a page attached to a member's reopened core types their mark from a landing before another member's, its call parked until the core can run it, and its worker goes first: the call is refused EMBEDDED_REJECTED with no caller left and the device keeps exactly one rejected revision of it, which its live watch of the revisions shows (fields/base.yaml, Restart; mutations/revisions.yaml, Called; principles.yaml, NoLoss)";
 /// The mixed part's verdict text.
-const MIXED_RED: &str = "a member types their own mark offline while another member's lands, both land on their device together once back, their core reopens, and they type again from the landing their page held before: the keystroke is refused EMBEDDED_REJECTED, the next lands, and the deployment keeps every mark (fields/base.yaml, Restart; principles.yaml, Lost)";
+const MIXED_RED: &str = "a member types their own mark offline while another member's lands, both land on their device together once back, their core reopens, and they type again from the landing their page held before: the keystroke is refused EMBEDDED_REJECTED, the next lands, and the deployment keeps every mark (fields/base.yaml, Restart; principles.yaml, NoLoss)";
 /// The newer part's verdict text.
 const NEWER_RED: &str = "a member types their own mark after their core reopens, from the landing their page was handed with another member's mark: the keystroke lands and keeps every mark (fields/base.yaml, Restart)";
 /// The older part's verdict text.
 const OLDER_RED: &str = "a member's app reopens, and another member's mark lands on their device after it: their next mark, typed into the text their page then shows, lands and keeps every mark; typed from the landing their page held before that mark, their app open since or reopened once more, it is refused EMBEDDED_REJECTED to them and their next lands (fields/base.yaml, Device, Restart; principles.yaml, NoLoss)";
 /// The stayed part's verdict text.
-const STAYED_RED: &str = "a member whose page was handed a landing before another member's mark landed on their device types their own mark into the text that page shows, their core open throughout: the deployment keeps both marks (fields/base.yaml, Landed; principles.yaml, Lost)";
+const STAYED_RED: &str = "a member whose page was handed a landing before another member's mark landed on their device types their own mark into the text that page shows, their core open throughout: the deployment keeps both marks (fields/base.yaml, Landed; principles.yaml, NoLoss)";
 /// The seeded part's verdict text.
-const SEEDED_RED: &str = "a member reads a text, goes offline, and types their own mark into the text they were shown while another member's mark lands: once back, the deployment and both devices keep both marks (fields/log.yaml, Unlanded; principles.yaml, Lost)";
+const SEEDED_RED: &str = "a member reads a text, goes offline, and types their own mark into the text they were shown while another member's mark lands: once back, the deployment and both devices keep both marks (fields/log.yaml, Unlanded; principles.yaml, NoLoss)";
 /// The outside part's verdict text.
-const OUTSIDE_RED: &str = "a member reads a text, goes offline, and types their own mark into the text they were shown while a plain write outside any device puts another mark into it: once back, the deployment and the member's device keep both marks (fields/log.yaml, Unlanded; principles.yaml, Lost)";
+const OUTSIDE_RED: &str = "a member reads a text, goes offline, and types their own mark into the text they were shown while a plain write outside any device puts another mark into it: once back, the deployment and the member's device keep both marks (fields/log.yaml, Unlanded; principles.yaml, NoLoss)";
 /// The unshown part's verdict text.
 const UNSHOWN_RED: &str = "a member reads a text, goes offline and types their own mark into it while another member's mark lands, and once back no open query returns the row: a page they closed merges both marks, a row that left the query is refused and kept as one rejected revision over the other's text, and a note they make next lands, their core reopened meanwhile or not (fields/log.yaml, Unlanded; principles.yaml, NoLoss)";
 /// The unnamed part's verdict text.
@@ -82,13 +84,13 @@ const UNNAMED_RED: &str = "a device whose notes, each disclosed by its own watch
 /// The backlog part's verdict text.
 const BACKLOG_RED: &str = "a member types a backlog of 10, 100 and 1,000 keystrokes offline into one text while another member's keystroke lands in it first, then returns, the other member done or landing one keystroke between each of its pushes and that push's answer until the backlog drains: the deployment keeps every mark, and the round trips, crossings, documents, index ranges and bytes read and wire bytes until the last record files grow at most twofold a record from each backlog to the next (sync/push.yaml, Resent; fields/log.yaml, Prepared; principles.yaml, Cost)";
 /// The undeleted part's verdict text.
-const UNDELETED_RED: &str = "a member types into their own block offline, a co-member offline beside them removes it, and the deployment refuses the removal once the co-member returns: the member's device, still offline, shows the block again with the text they typed (sync/peers.yaml, Released; principles.yaml, Lost)";
+const UNDELETED_RED: &str = "a member types into their own block offline, a co-member offline beside them removes it, and the deployment refuses the removal once the co-member returns: the member's device, still offline, shows the block again with the text they typed (sync/peers.yaml, Released; principles.yaml, NoLoss)";
 /// The unnamed part's first watch, one a note.
 const UNNAMED: u32 = 1_000;
 /// The two part's watch of the block row.
 const TYPED: u32 = 41;
 /// The two part's verdict text.
-const TWO_RED: &str = "two members each typing their own mark into their own paragraph of one block, both at once, for 12 rounds: at quiet after each round both devices show one text holding every mark typed so far, and a fresh device loads that text from the deployment (fields/log.yaml, Follow; principles.yaml, Lost)";
+const TWO_RED: &str = "two members each typing their own mark into their own paragraph of one block, both at once, for 12 rounds: at quiet after each round both devices show one text holding every mark typed so far, and a fresh device loads that text from the deployment (fields/log.yaml, Follow; principles.yaml, NoLoss)";
 /// The rounds of every device's turn the return may take before the world is called stalled.
 const ROUNDS: usize = 100_000;
 /// The application's settle module, whose jobs a push schedules.
@@ -1307,6 +1309,12 @@ enum Relaunch {
     Before,
     /// Alice's mark lands on his device, then his app closes and opens again.
     After,
+    /// Alice's mark lands on his device, then his app closes and opens again on a store whose layout
+    /// it cannot read, which it empties (docs/spec/storage/layout.md, Emptied).
+    Emptied,
+    /// Alice's mark lands on his device, the deployment's contract moves, so his app empties its
+    /// store in place, and then his app closes and opens again (docs/spec/sync/reset.md, Epoch).
+    Rotated,
 }
 
 /// The faults of `by` in the note's text the deployment ends with, none when it keeps both marks
@@ -1319,7 +1327,8 @@ fn kept_both(by: Relaunch, deployment: &str, codes: &[String]) -> Vec<String> {
             "{by:?}: the deployment's text lacks alice's [w0r1]: {deployment:?}"
         ));
     }
-    let kept = matches!(by, Relaunch::After) && codes == ["EMBEDDED_REJECTED"];
+    let kept = matches!(by, Relaunch::After | Relaunch::Emptied | Relaunch::Rotated)
+        && codes == ["EMBEDDED_REJECTED"];
     if !deployment.contains("[w1r1]") && !kept {
         faults.push(format!(
             "{by:?}: bob's [w1r1] is neither the deployment's nor kept as refused ({codes:?}): {deployment:?}"
@@ -1404,7 +1413,18 @@ fn waited_by(pack: &str, program: &str, dir: &Path, by: Relaunch) -> Result<Vec<
             "{by:?}: bob's device shows {waits:?} while his keystroke waits"
         ));
     }
-    if matches!(by, Relaunch::After) {
+    if matches!(by, Relaunch::After | Relaunch::Emptied | Relaunch::Rotated) {
+        match by {
+            Relaunch::Emptied => {
+                let bob = world.peers.get(FRESH).ok_or("no fresh device")?;
+                bob.driven.unlaid()?;
+            }
+            Relaunch::Rotated => {
+                world.socket.rotate()?;
+                world.settle_within(ROUNDS)?;
+            }
+            _ => {}
+        }
         world.restart_between(FRESH, true, &|_| Ok(()))?;
         read_text(&mut world, FRESH, &note)?;
         world.settle_within(ROUNDS)?;
@@ -1427,6 +1447,14 @@ fn waited_by(pack: &str, program: &str, dir: &Path, by: Relaunch) -> Result<Vec<
 fn behind(pack: &str, program: &str, dir: &Path) -> Result<Vec<String>, String> {
     let mut faults = Vec::new();
     for by in [Relaunch::Open, Relaunch::Before, Relaunch::After] {
+        faults.extend(waited_by(pack, program, &dir.join(format!("{by:?}")), by)?);
+    }
+    Ok(faults)
+}
+
+fn emptied(pack: &str, program: &str, dir: &Path) -> Result<Vec<String>, String> {
+    let mut faults = Vec::new();
+    for by in [Relaunch::Emptied, Relaunch::Rotated] {
         faults.extend(waited_by(pack, program, &dir.join(format!("{by:?}")), by)?);
     }
     Ok(faults)
@@ -4867,6 +4895,7 @@ pub(in crate::scale) fn run(args: &[String]) -> ExitCode {
         Some("parked") => Some((parked as Part, PARKED_RED)),
         Some("behind") => Some((behind as Part, BEHIND_RED)),
         Some("older") => Some((older as Part, OLDER_RED)),
+        Some("emptied") => Some((emptied as Part, EMPTIED_RED)),
         Some("stayed") => Some((stayed as Part, STAYED_RED)),
         Some("seeded") => Some((seeded as Part, SEEDED_RED)),
         Some("outside") => Some((outside as Part, OUTSIDE_RED)),
@@ -4881,7 +4910,7 @@ pub(in crate::scale) fn run(args: &[String]) -> ExitCode {
     if let Some((part, gate)) = part {
         let (Some(pack), Some(program)) = (args.get(1), args.get(2)) else {
             eprintln!(
-                "usage: bench-core scale spaced two|holder|projection|reopened|reoffline|alone|own|mixed|parked|behind|newer|older|stayed|seeded|outside|unshown|unnamed|backlog|undeleted|waited|unseen <pack> <socket.mjs> [dir]"
+                "usage: bench-core scale spaced two|holder|projection|reopened|reoffline|alone|own|mixed|parked|behind|emptied|newer|older|stayed|seeded|outside|unshown|unnamed|backlog|undeleted|waited|unseen <pack> <socket.mjs> [dir]"
             );
             return ExitCode::FAILURE;
         };
