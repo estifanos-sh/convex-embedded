@@ -6747,7 +6747,7 @@
     "harness": "core sealer",
     "gate": "sealer: a cold open of one sealed name at n members read",
     "owner": "oracle-reds (T-01a29b7a-90d2-732d-85bf-da1729d0e26a)",
-    "cause": "a reader's cold open of one sealed name, each subscription answered when it is new or changed (docs/spec/sync/remote.yaml, Keyrings), takes 1 keyring turn at 1 member, 3 at 10 and 9 at 1,000 (9, 76 and 6,530 documents): the ring answers the log's first page and a log past it continues one entries page a turn, the Key's recipients follow a page a turn once the Key arrives, and the device checks every recipient against that member's own account log before it opens the value (docs/spec/sync/sealer.yaml, Asked; lean/Embedded/NameOpen.lean, wraps, docs); the turns grow with the audience's members, never with the names a page shows"
+    "cause": "a reader's cold open of one sealed name, each subscription answered when it is new or changed (docs/spec/sync/remote.yaml, Keyrings), takes 9 keyring turns at 1,000 members where 4 suffice (3 at 10): a log past the ring's page continues one entries page a turn (3 turns) and the Key's recipients follow one page a turn (4 turns), though the ring answers the log's length and newest Key in its first turn and the entries name every member a recipient page is cursored by; asking every entries page once the length is known and every recipient page once the entries are held takes the ring, the pages, the account logs with the recipients, and the sender record (docs/spec/sync/sealer.yaml, Asked)"
   },
   {
     "side": "oracle",

@@ -66,6 +66,12 @@ const FAULTED: usize = PAGE + 44;
 /// counts them (`gated`).
 const COUNTED: [(usize, u64); 2] = [(10, 76), (1000, 6530)];
 
+/// The keyring turns a cold open takes at 10 and 1,000 members once every entries page and every
+/// recipient page is asked as soon as the ring has answered the log's length and newest `Key`:
+/// the ring; the log's other pages; every member's account log and the `Key`'s recipient pages;
+/// the sender record (docs/spec/sync/sealer.yaml, Asked).
+const TURNS: [(usize, u64); 2] = [(10, 3), (1000, 4)];
+
 /// The deployment's copy of every log, wrap and sender record, answering each read as
 /// `packages/embedded/src/component/keyring.ts` does.
 struct Paged {
@@ -723,14 +729,15 @@ pub(super) fn run(lines: &mut Vec<String>) -> Result<bool, String> {
     ));
     let warm = warm(lines)?;
     let continued = continued(lines)?;
-    let held = many.turns <= few.turns;
+    let held = matches!(TURNS, [(10, at_few), (1000, at_many)]
+        if few.turns <= at_few && many.turns <= at_many);
     lines.push(super::super::gate(
         "sealer: a cold open of one sealed name at n members",
         "read",
         "keyring turns",
         (10, 1000),
         (few.turns, many.turns),
-        "<= at n",
+        "<= 3 and 4",
         held,
     ));
     Ok(held && counted && refused == 3 && unsealed == 1 && warm && continued)
