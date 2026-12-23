@@ -209,15 +209,30 @@ export const pack = async (
   return compile(paths, js, join(out, "gate.pack"), schema);
 };
 
-/** The gate application's pack opened in the engine and one query run, no deployment. */
+/** The gate application's pack opened in the engine, one mutation run and one query reading its
+ * row back, no deployment. */
 export const smoke = async (paths: Paths): Promise<void> => {
   const packed = await pack(paths, modules(join(paths.root, GATE)));
-  const run = { run: { name: "bench:page", kind: "query", args: { limit: 1 }, trace: false } };
+  const runs = [
+    { run: { name: "bench:seed", kind: "mutation", args: { n: 7 }, trace: false } },
+    { run: { name: "bench:page", kind: "query", args: { limit: 1 }, trace: false } },
+  ];
   const out = execFileSync(paths.bench, ["gate", packed, icu(paths)], {
     encoding: "utf8",
-    input: `${JSON.stringify(run)}\n`,
+    input: runs.map((run) => `${JSON.stringify(run)}\n`).join(""),
   });
-  if (!out.includes('"outcome":"returned"')) throw new Error(`the bench gate's run: ${out}`);
+  const settled = out
+    .split("\n")
+    .filter((line) => line !== "")
+    .map((line) => {
+      const answer = record(record(JSON.parse(line))?.settled) ?? {};
+      return canonical({ outcome: answer.outcome, value: answer.value });
+    });
+  const expected = [
+    { outcome: "returned", value: null },
+    { outcome: "returned", value: [{ n: 7, note: null }] },
+  ].map((answer) => canonical(answer));
+  if (settled.join("\n") !== expected.join("\n")) throw new Error(`the bench gate's runs: ${out}`);
 };
 
 /** Each row's answer in Convex's own runtime: a private local backend the gate deploys to. */

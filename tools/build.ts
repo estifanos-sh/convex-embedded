@@ -3011,7 +3011,7 @@ const ARTIFACTS: Record<string, Artifact> = {
                          --rows: only the rows whose names start with these prefixes;
                          --core: run each row in the product's core through the Node host, over
                          the platform package and dist/icu, comparing values and failures; --smoke: only
-                         open the gate pack in the engine and run its first query and mutation)`,
+                         open the gate pack in the engine, run a mutation and read its row back)`,
     sources: ENGINE,
     build: async () => {
       const at = rest.indexOf("--rows");

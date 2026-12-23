@@ -16,7 +16,7 @@ fn main() -> ExitCode {
         Some((measure, rest)) if measure == "outcome" => outcome::run(rest),
         _ => {
             eprintln!(
-                "usage: bench-driver scale driver | resident | edge | counter | tails | wire | read | written | bench-driver outcome <oracle> <trace.json> [plain]"
+                "usage: bench-driver scale driver | resident | edge | counter | tails | read | written | bench-driver outcome <oracle> <trace.json> [plain]"
             );
             ExitCode::FAILURE
         }
@@ -44,7 +44,7 @@ fn scale(args: &[String]) -> ExitCode {
         }),
         _ => {
             eprintln!(
-                "usage: bench-driver scale driver | resident | edge | counter | tails | wire | read | written | bench-driver outcome <oracle> <trace.json> [plain]"
+                "usage: bench-driver scale driver | resident | edge | counter | tails | read | written | bench-driver outcome <oracle> <trace.json> [plain]"
             );
             ExitCode::FAILURE
         }
