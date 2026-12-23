@@ -3674,7 +3674,8 @@ const shapesAxis = async (size: number): Promise<void> => {
         /** A writer's client: the row's id as it names it, and its text once it shows `base`. */
         interface View {
           id: string;
-          shown(base: string): Promise<string>;
+          /** `guard` ends a wait that would never end: the owner's `rounds`, its STUCK. */
+          shown(base: string, guard: Promise<number>): Promise<string>;
           stop(): Promise<void>;
         }
         const views = await timed(`${window} seed`, async (): Promise<View[]> => {
@@ -3689,7 +3690,7 @@ const shapesAxis = async (size: number): Promise<void> => {
                   ),
                 )[0]) ?? "";
           if (arm === "device") await owner.ask("idle");
-          return await Promise.all(
+          const opened = await Promise.all(
             Array.from({ length: count }, async (_, by): Promise<View> => {
               const each = by === 0 ? owner : other;
               if (arm === "device") {
@@ -3704,7 +3705,8 @@ const shapesAxis = async (size: number): Promise<void> => {
                 return {
                   id,
                   shown: async (base) => {
-                    // The row's own `f0`, closed by its quote: `body` holds the seed too.
+                    // A device's wait fails by its own STUCK. The row's own `f0`, closed by its
+                    // quote: `body` holds the seed too.
                     await each.until("typed", `"f0":${JSON.stringify(base)}`);
                     return text(record(await each.ask("read", { tag: "typed" }))?.f0) ?? "";
                   },
@@ -3713,60 +3715,63 @@ const shapesAxis = async (size: number): Promise<void> => {
                   },
                 };
               }
-              // A plain watch answers once a commit changes the row, so a round of `count` writes
-              // shows its base within `count` answers; past that it waits on nothing.
+              // A watch error stays, failing every later wait; a wait that never sees its text
+              // fails by the owner's hang guard, as a device's stuck wait does.
               let last: string | undefined;
-              let answers = 0;
-              const waiting = new Set<
-                { base: string; from: number } & PromiseWithResolvers<string>
-              >();
+              let failed: Error | undefined;
+              const waiting = new Set<{ base: string } & PromiseWithResolvers<string>>();
               const unwatch = (by === 0 ? plain : plainOther).onUpdate(
                 makeFunctionReference<"query">(`${twin[arm]}:get`),
                 { id: first },
                 (answer: unknown) => {
                   last = text(record(answer)?.f0);
-                  answers += 1;
-                  for (const wait of waiting) {
-                    if (last === wait.base) wait.resolve(last);
-                    else if (answers - wait.from > count)
-                      wait.reject(
-                        new Error(
-                          `${window}: writer ${by}'s watch answered ${answers - wait.from} ` +
-                            "times without the round's text",
-                        ),
-                      );
-                    else continue;
-                    waiting.delete(wait);
-                  }
+                  for (const wait of waiting)
+                    if (last === wait.base) {
+                      wait.resolve(last);
+                      waiting.delete(wait);
+                    }
                 },
                 (error: Error) => {
+                  failed = error;
                   for (const wait of waiting) wait.reject(error);
                   waiting.clear();
                 },
               );
               return {
                 id: first,
-                shown: async (base) => {
+                shown: async (base, guard) => {
+                  if (failed !== undefined) throw failed;
                   if (last === base) return base;
-                  const wait = {
-                    base,
-                    from: answers - (last === undefined ? 0 : 1),
-                    ...Promise.withResolvers<string>(),
-                  };
+                  const wait = { base, ...Promise.withResolvers<string>() };
                   waiting.add(wait);
-                  return await wait.promise;
+                  const seen = await Promise.race([wait.promise, guard.then(() => undefined)]);
+                  waiting.delete(wait);
+                  if (seen === undefined)
+                    throw new Error(
+                      `${window}: writer ${by}'s watch still not showing the round's text after ` +
+                        "the owner's hang guard",
+                    );
+                  return seen;
                 },
                 stop: async () => unwatch(),
               };
             }),
           );
+          // Each editor's first answer, the seed, before the counted window opens.
+          const guard = owner.ask<number>("rounds", { parallel: true });
+          for (const [by, value] of (
+            await Promise.all(opened.map((view) => view.shown(seed, guard)))
+          ).entries())
+            if (value !== seed) throw new Error(`${window}: writer ${by} shows another text`);
+          return opened;
         });
         let passed = 0;
         let miss: string | undefined;
         await timed(window, async () => {
           let base = seed;
           for (let at = 0; at < samples; at++) {
-            const shown = await Promise.all(views.map((view) => view.shown(base)));
+            const guard = owner.ask<number>("rounds", { parallel: true });
+            const shown = await Promise.all(views.map((view) => view.shown(base, guard)));
             for (const [by, value] of shown.entries())
               if (value !== base) throw new Error(`${window}: writer ${by} shows another text`);
             const began = performance.now();

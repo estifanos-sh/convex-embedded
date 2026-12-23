@@ -95,6 +95,22 @@ class Device {
     return Promise.race([wait, stuck.promise]).finally(() => this.fetching.delete(seen));
   }
 
+  /**
+   * Resolves once the client has forced {@link STUCK} token fetches from now: the hang guard of a
+   * wait the harness makes outside this device, which a stuck wait inside it fails by.
+   */
+  rounds(): Promise<number> {
+    const from = this.fetched;
+    const passed = Promise.withResolvers<number>();
+    const seen = (): void => {
+      if (this.fetched - from < STUCK) return;
+      this.fetching.delete(seen);
+      passed.resolve(this.fetched - from);
+    };
+    this.fetching.add(seen);
+    return passed.promise;
+  }
+
   private get open(): ConvexEmbeddedClient {
     if (this.client === undefined) throw new Error("the store is closed");
     return this.client;
@@ -514,6 +530,8 @@ const handle = async (request: Record<string, unknown>): Promise<unknown> => {
       return device.burst(String(request.name), Array.isArray(request.list) ? request.list : []);
     case "idle":
       return device.idle();
+    case "rounds":
+      return device.rounds();
     case "memory":
       return device.memory();
     case "counters":
