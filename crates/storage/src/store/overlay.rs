@@ -12,7 +12,7 @@ use super::{
 };
 use crate::keyspace::counts::Count;
 use crate::room::{Shown, Unswitched, Whose};
-use crate::types::{Locus, MergeFieldKind, Residue, Rowed};
+use crate::types::{KeptIds, Locus, MergeFieldKind, Residue, Rowed};
 
 const CREATED: &str = "_creationTime";
 
@@ -291,6 +291,7 @@ impl Txn<'_> {
             }
             (None, None, false) => Base::Absent,
         };
+        let mut kept_ids = KeptIds::default();
         let rendered = match base {
             Base::Landed((mut fields, created)) | Base::Inserted((mut fields, created)) => {
                 collaborative(
@@ -306,7 +307,7 @@ impl Txn<'_> {
                     landed.as_ref().map(|(landed, _)| landed),
                 );
                 // docs/spec/storage/ids.md, First
-                self.local_bind(table, &mut fields)?;
+                kept_ids = self.local_bind(table, &mut fields)?;
                 // docs/spec/sync/peers.yaml, Released
                 if held.is_none() && !inserted {
                     let mut row = value::Shared::from(&Value::Object(fields));
@@ -321,7 +322,7 @@ impl Txn<'_> {
             Base::Hidden | Base::Absent => None,
         };
         let present = rendered.is_some();
-        let moved = self.room_written((table, id), held.as_ref(), rendered)?;
+        let moved = self.room_written((table, id), held.as_ref(), rendered, kept_ids)?;
         if moved {
             written.push(RowKey {
                 table: table.to_owned(),
@@ -350,6 +351,7 @@ impl Txn<'_> {
         (table, id): (&str, &str),
         held: Option<&(Object, f64)>,
         rendered: Option<(Object, f64)>,
+        kept: KeptIds,
     ) -> Result<bool, StorageError> {
         let mut batch = match (held, rendered) {
             (Some((now, at)), Some((fields, created)))
@@ -365,6 +367,7 @@ impl Txn<'_> {
                     creation_time: created,
                     insert: held.is_none(),
                 }],
+                kept,
                 ..WriteBatch::default()
             },
             (Some(_), None) => WriteBatch {

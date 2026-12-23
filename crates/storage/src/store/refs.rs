@@ -6,6 +6,7 @@ use std::borrow::Cow;
 use value::{Minted, Value};
 
 use super::documents::TableRuntime;
+use super::id::{Alias, Sought};
 use super::{
     CommitOptions, CommitResult, CommitSource, FxHashMap, FxHashSet, StorageError, Txn, WriteBatch,
 };
@@ -20,7 +21,16 @@ pub(super) struct Settled<'a> {
     pub(super) hosted: &'a str,
 }
 
+/// docs/spec/storage/ids.md, Unnamed
+pub(super) struct Landed {
+    pub(super) table: String,
+    pub(super) hosted: String,
+    pub(super) filed: String,
+}
+
 pub(crate) type Moved = Option<CommitResult>;
+
+type Rename<'a> = dyn Fn(&TableRuntime, &mut Value) -> Result<bool, StorageError> + 'a;
 
 impl Txn<'_> {
     /// docs/spec/storage/ids.md, Files
@@ -91,6 +101,96 @@ impl Txn<'_> {
     }
 
     /// docs/spec/storage/ids.md, Unnamed
+    pub(super) fn refs_written(&self, batch: &WriteBatch<'_>) -> Result<(), StorageError> {
+        for run in batch.doc_writes.chunk_by(|a, b| a.table == b.table) {
+            let Some(first) = run.first() else { continue };
+            let runtime = self.store().runtime(&first.table)?;
+            let Some(walk) = runtime.walk.as_ref() else {
+                continue;
+            };
+            for write in run {
+                let mut unnamed = Vec::new();
+                walk.rebound(&write.data, &mut |tables, id| {
+                    let named = match batch.kept.get(id) {
+                        Some(kept) if kept.sought == tables => kept.unnamed.clone(),
+                        _ => match self.local_sought(tables, id, Alias::Derive)? {
+                            Sought::Kept(unnamed) => unnamed,
+                            Sought::Unhosted | Sought::Filed(_) => return Ok(None),
+                        },
+                    };
+                    unnamed.extend(named.into_iter().map(|table| (table, id.to_owned())));
+                    Ok(None)
+                })?;
+                self.refs_unnamed((&write.table, &write.id), &unnamed)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// docs/spec/storage/ids.md, Unnamed
+    fn refs_unnamed(
+        &self,
+        (holder, row): (&str, &str),
+        unnamed: &[(String, String)],
+    ) -> Result<(), StorageError> {
+        if unnamed.is_empty() {
+            return Ok(());
+        }
+        let identity = self.identity_key.read();
+        self.driver.keys(&mut |keys| {
+            unnamed
+                .iter()
+                .try_for_each(|(table, id)| keys.ref_write(&identity, table, id, holder, row, true))
+        })
+    }
+
+    /// docs/spec/storage/ids.md, Unnamed
+    pub(super) fn refs_landed(&self, landed: &[Landed]) -> Result<Moved, StorageError> {
+        let identity = self.identity_key.read();
+        let mut noted: FxHashMap<&str, bool> = FxHashMap::default();
+        let mut rows = Vec::new();
+        for Landed {
+            table,
+            hosted,
+            filed,
+        } in landed
+        {
+            let any = if let Some(any) = noted.get(table.as_str()) {
+                *any
+            } else {
+                let any = self
+                    .driver
+                    .keys(&mut |keys| keys.refs_any(&identity, table))?;
+                noted.insert(table, any);
+                any
+            };
+            if !any {
+                continue;
+            }
+            let named = self.refs_take(table, hosted)?;
+            if filed == hosted {
+                continue;
+            }
+            self.refs_renamed(
+                named,
+                &|runtime, fields| {
+                    runtime.walk.as_ref().map_or(Ok(false), |walk| {
+                        walk.rewrite(fields, &mut |tables, id| {
+                            Ok((id == hosted && tables.contains(table)).then(|| filed.clone()))
+                        })
+                    })
+                },
+                &mut rows,
+            )?;
+        }
+        drop(identity);
+        if rows.is_empty() {
+            return Ok(None);
+        }
+        self.refs_commit(rows).map(Some)
+    }
+
+    /// docs/spec/storage/ids.md, Unnamed
     fn refs_reclaim(&self, batch: &WriteBatch<'_>) -> Result<(), StorageError> {
         let identity = self.identity_key.read();
         for delete in &batch.deletes {
@@ -136,17 +236,25 @@ impl Txn<'_> {
             return Ok(None);
         }
         let mut rows = Vec::new();
-        self.refs_renamed(named, &renamed, &mut rows)?;
+        self.refs_renamed(
+            named,
+            &|runtime, fields| {
+                held_renamed(&runtime.def.name, fields, &|value| {
+                    value.rename(&|text| renamed.get(text).cloned())
+                })
+                .map_err(|refusal| StorageError::unread("a revision's value", &refusal))
+            },
+            &mut rows,
+        )?;
         self.refs_commit(rows).map(Some)
     }
 
     fn refs_renamed(
         &self,
-        named: FxHashSet<(String, String)>,
-        renamed: &FxHashMap<String, String>,
+        named: impl IntoIterator<Item = (String, String)>,
+        rename: &Rename<'_>,
         rows: &mut Vec<RowKey>,
     ) -> Result<(), StorageError> {
-        let rename = |value: &mut Value| value.rename(&|text| renamed.get(text).cloned());
         for (table, id) in named {
             let runtime = match self.store().runtime(&table) {
                 Ok(runtime) => runtime,
@@ -156,7 +264,7 @@ impl Txn<'_> {
             let Some(doc) = self.documents(&runtime, |documents| documents.read(&id))? else {
                 continue;
             };
-            if self.doc_renamed(&runtime, &id, &doc, &rename)? {
+            if self.doc_renamed(&runtime, &id, &doc, rename)? {
                 rows.push(RowKey {
                     table,
                     document_id: id,
@@ -214,12 +322,10 @@ impl Txn<'_> {
         runtime: &TableRuntime,
         id: &str,
         doc: &Doc,
-        rename: &dyn Fn(&mut Value) -> bool,
+        rename: &Rename<'_>,
     ) -> Result<bool, StorageError> {
         let mut fields = Value::Object(runtime.layout.data.decode(doc.data())?);
-        if !held_renamed(&runtime.def.name, &mut fields, rename)
-            .map_err(|refusal| StorageError::unread("a revision's value", &refusal))?
-        {
+        if !rename(runtime, &mut fields)? {
             return Ok(false);
         }
         self.rows_write(

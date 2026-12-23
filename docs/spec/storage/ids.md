@@ -196,15 +196,24 @@ store files its row: a hosted id by the lineage its row's mapping names. A hoste
 no mapping naming it yet, is recorded among what the query read, as a `get` that misses it is, and
 filing its mapping, from a landing, a feed answer, a snapshot or a settlement, runs again exactly
 the queries that recorded it, whether they answered or are kept: a read records one key per such
-id, and a mapping raises one change, no scan. `[Refs]` records only the minted file ids a stored
-row names (Files), one entry per id as `[Refs]` and as
-`[RefsByHolder][identity][holder table][holder id][table][id]`, reclaimed when the row is deleted
-by one seek of its `[RefsByHolder]` prefix. A minted row id is never recorded: every store files
-its row under it (First), so no mapping renames it.
+id, and a mapping raises one change, no scan. A stored row's `v.id` field may hold such a hosted id
+too, where a row the deployment's own code wrote, which carries no pairs, lands before the row it
+names: the landing of that row rewrites each field naming it, and the index entry on it, to the id
+it is filed under, in its own commit, so an index asked by its `_id` finds every row naming it,
+whichever landed first (`lean/Embedded/Late.lean`, `named_filed`, `found`). `[Refs]` records what a
+stored row names that a later write renames, the minted file ids (Files) and the hosted ids no
+mapping names, one entry per id as `[Refs]` and as
+`[RefsByHolder][identity][holder table][holder id][table][id]`, written by every write of a row
+whoever made it (a landing, a run, a room's render, a refused write put back), so a page reads
+one entry a table it lands rows of, and where one stands the range of each row it lands first, and
+rewrites the rows listed, scanning no table (`noted`); an entry is reclaimed as its id is renamed
+or its row deleted, by one seek of the row's `[RefsByHolder]` prefix. A minted row id is never
+recorded: every store files its row under it (First), so no mapping renames it.
 
 ## Cost
 
-Localizing a row costs the references it holds, never a table's size.
+Localizing a row costs the references it holds, never a table's size: a write that names its row's
+ids looks each hosted id up once, and notes the ones no mapping names (Unnamed) from that answer.
 
 ## Kept
 

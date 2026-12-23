@@ -65,6 +65,10 @@ impl Keys<'_> {
         Ok(out)
     }
 
+    pub(crate) fn refs_any(&self, identity: &str, table: &str) -> Result<bool, StorageError> {
+        self.held(&self.tabled(Table::Refs, identity, table)?)
+    }
+
     pub(crate) fn refs_take(
         &mut self,
         identity: &str,

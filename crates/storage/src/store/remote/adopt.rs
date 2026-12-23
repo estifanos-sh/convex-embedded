@@ -1,10 +1,11 @@
+use super::super::refs::Landed;
 use super::super::{
     AuthoritativeApplyResult, AuthoritativeRow, CommitOptions, CommitResult, CommitSource,
     DeleteIn, DocWrite, FxHashMap, FxHashSet, IdMap, IdMappingContent, MapEntry, RemoteMember,
     StorageError, Txn, WriteBatch,
 };
 use crate::push::Image;
-use crate::types::{RecordOrder, RowKey};
+use crate::types::{KeptIds, RecordOrder, RowKey};
 use std::borrow::Cow;
 use value::Value;
 
@@ -66,7 +67,12 @@ impl Txn<'_> {
     ) -> Result<Option<CommitResult>, StorageError> {
         let accepted = accepted_row.is_some();
         let mut batch = match accepted_row {
-            Some(row) => {
+            Some(mut row) => {
+                // docs/spec/storage/ids.md, Queued
+                let kept = match &mut row {
+                    Value::Object(fields) => self.local_bind(table, fields)?,
+                    _ => KeptIds::default(),
+                };
                 let mut row = value::Shared::from(&row);
                 self.fields_overlay(table, local_id, &mut row)?;
                 let held = self.doc_read(table, local_id)?;
@@ -84,6 +90,7 @@ impl Txn<'_> {
                 WriteBatch {
                     doc_writes,
                     id_mappings: self.id_revived(table, local_id, now_ms)?,
+                    kept,
                     ..WriteBatch::default()
                 }
             }
@@ -252,6 +259,7 @@ impl Txn<'_> {
         let mut disclosed = FxHashSet::default();
         let mut delivered = FxHashSet::default();
         let mut resolved = FxHashMap::default();
+        let mut landed = Vec::new();
         for fresh in records {
             let (mut record, found) = fresh?;
             if record.table == super::super::revision::REVISIONS {
@@ -275,7 +283,14 @@ impl Txn<'_> {
             };
             let local_id = mapping.local_id;
             let stale_document_ids = mapping.stale_document_ids;
-            self.localize(&mut record, unfiled.as_ref(), &mut resolved)?;
+            let kept = self.localize(&mut record, unfiled.as_ref(), &mut resolved)?;
+            if mapping.hosted && existing.is_none() {
+                landed.push(Landed {
+                    table: record.table.clone(),
+                    hosted: record.server_document_id.clone(),
+                    filed: local_id.clone(),
+                });
+            }
             for stale_id in &stale_document_ids {
                 self.detach_stale_projection_document(&record, stale_id, &mut reroots)?;
             }
@@ -359,6 +374,7 @@ impl Txn<'_> {
                     }
                     let mut batch =
                         adopt_batch(&table, &record, row, &local_id, &stale_document_ids, filed)?;
+                    batch.kept = kept;
                     committed.push(self.commit(
                         &mut batch,
                         &CommitOptions {
@@ -397,6 +413,7 @@ impl Txn<'_> {
                 committed.push(commit);
             }
         }
+        committed.extend(self.refs_landed(&landed)?);
         Ok(AuthoritativeApplyResult {
             committed,
             reroots,

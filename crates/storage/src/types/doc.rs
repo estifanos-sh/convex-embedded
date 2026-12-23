@@ -1,7 +1,7 @@
 use std::borrow::Cow;
 use std::sync::Arc;
 
-use rustc_hash::FxHashSet;
+use rustc_hash::{FxHashMap, FxHashSet};
 use value::Value;
 
 use super::{CommitOptions, CommitSource};
@@ -398,6 +398,17 @@ pub struct WriteBatch<'a> {
     pub file_deletes: Vec<String>,
     pub files_stored: bool,
     pub commit_ts_doc_writes: Vec<usize>,
+    pub(crate) kept: KeptIds,
+}
+
+/// docs/spec/storage/ids.md, Cost, Unnamed
+pub(crate) type KeptIds = FxHashMap<String, KeptId>;
+
+/// docs/spec/storage/ids.md, Unnamed
+#[derive(Debug, Clone)]
+pub(crate) struct KeptId {
+    pub(crate) sought: Vec<String>,
+    pub(crate) unnamed: Vec<String>,
 }
 
 impl WriteBatch<'_> {

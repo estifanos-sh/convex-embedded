@@ -272,12 +272,13 @@ Corrupt).
 
 ## RefsKeys
 
-What holds an id this device minted for a file whose upload has not completed
-(docs/spec/storage/ids.md, Files): `[Refs][identity][table][id][holder table][holder id]` →
+What holds an id a later write renames: one this device minted for a file whose upload has not
+completed (docs/spec/storage/ids.md, Files), or a row's hosted id no mapping names yet
+(docs/spec/storage/ids.md, Unnamed): `[Refs][identity][table][id][holder table][holder id]` →
 empty, each id as a document key holds it (`super::documents::id_field`). A write keeps
-one for each such id its row holds, so the upload that answers the hosted id rewrites
-exactly the rows that name it, never scanning a table; a row id is never recorded
-(docs/spec/storage/ids.md, First). A queued push names its ids as its
+one for each such id its row holds, so the upload that answers the file's hosted id, or the landing
+of the row, rewrites exactly the rows that name it, never scanning a table; a minted row id is never
+recorded (docs/spec/storage/ids.md, First). A queued push names its ids as its
 mutation ran and is read through their lineage, so it keeps none. A row's plain
 fields name their ids again (docs/spec/storage/ids.md, Unnamed).
 
@@ -397,7 +398,8 @@ the deployment answered, its minted id kept as its lineage (docs/spec/storage/id
 The rows that name the file's minted id meanwhile are recorded as they are written (`[Refs]`),
 so the upload rewrites exactly those, in its own transaction; a queued push keeps the ids its
 mutation ran with and is read through their lineage. A row naming an id another replica minted names
-the id that row is filed under, so nothing records or rewrites it (docs/spec/storage/ids.md, Unnamed).
+the id that row is filed under, so nothing records or rewrites it; one naming a hosted id no mapping
+names is recorded alike and rewritten as that row lands (docs/spec/storage/ids.md, Unnamed).
 
 ## Snapshot
 

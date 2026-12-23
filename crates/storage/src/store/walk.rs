@@ -243,8 +243,26 @@ impl Walk {
         row: &value::Shared,
         bind: &mut Bind<'_>,
     ) -> Result<Option<value::Shared>, StorageError> {
+        let changed = self.rebound(row.bytes(), bind)?;
+        if changed.is_empty() {
+            return Ok(None);
+        }
+        let mut patch = changed
+            .iter()
+            .map(|(name, bytes)| (*name, Some(bytes.as_slice())))
+            .collect::<Vec<_>>();
+        let bytes = row.patched(&mut patch).map_err(unpulled)?;
+        Ok(Some(value::Shared::new(bytes)))
+    }
+
+    /// docs/spec/storage/ids.md, Cost, Unnamed
+    pub(crate) fn rebound<'r>(
+        &self,
+        row: &'r [u8],
+        bind: &mut Bind<'_>,
+    ) -> Result<Vec<(&'r str, Vec<u8>)>, StorageError> {
         let mut changed = Vec::new();
-        for (name, bytes) in value::Entries::new(row.bytes()).map_err(unpulled)? {
+        for (name, bytes) in value::Entries::new(row).map_err(unpulled)? {
             let child = self.child(name);
             if child.is_none() && self.values.is_none() {
                 continue;
@@ -261,15 +279,7 @@ impl Walk {
                 changed.push((name, field.encode()));
             }
         }
-        if changed.is_empty() {
-            return Ok(None);
-        }
-        let mut patch = changed
-            .iter()
-            .map(|(name, bytes)| (*name, Some(bytes.as_slice())))
-            .collect::<Vec<_>>();
-        let bytes = row.patched(&mut patch).map_err(unpulled)?;
-        Ok(Some(value::Shared::new(bytes)))
+        Ok(changed)
     }
 
     pub fn rewrite(

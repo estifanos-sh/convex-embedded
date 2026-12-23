@@ -768,6 +768,7 @@ impl Txn<'_> {
         source: CommitSource,
     ) -> Result<(&'b WriteBatch<'b>, BatchRows<'b>), StorageError> {
         self.refs_note(batch)?;
+        self.refs_written(batch)?;
         let batch: &'b WriteBatch<'_> = batch;
         let rows = BatchRows::new(batch);
         if source == CommitSource::Local {

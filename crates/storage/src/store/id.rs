@@ -1,5 +1,5 @@
 use crate::store::views::id::{HOSTED_NUMBER_META, HOSTED_TABLE_META};
-use crate::types::{LocalDocumentId, Locus};
+use crate::types::{KeptId, KeptIds, LocalDocumentId, Locus};
 
 use std::collections::hash_map::Entry;
 
@@ -481,13 +481,14 @@ impl Txn<'_> {
         record: &mut std::borrow::Cow<'_, AuthoritativeRow>,
         unfiled: Option<&IdMap>,
         resolved: &mut FxHashMap<String, FxHashMap<String, String>>,
-    ) -> Result<(), StorageError> {
+    ) -> Result<KeptIds, StorageError> {
+        let mut kept = KeptIds::default();
         let Some(row) = record.row.as_ref() else {
-            return Ok(());
+            return Ok(kept);
         };
         let runtime = self.store().runtime(&record.table)?;
         let Some(walk) = runtime.walk.as_ref() else {
-            return Ok(());
+            return Ok(kept);
         };
         let now = record.received_time;
         if let Some(bound) = walk.rewrite_encoded(row, &mut |tables, id| match unfiled {
@@ -496,7 +497,7 @@ impl Txn<'_> {
                 Ok((own.local_id != id).then(|| own.local_id.clone()))
             }
             _ => match record.pairs.lineage(tables, id) {
-                None => self.local_for(tables, id, Alias::Record(now)),
+                None => self.local_kept(tables, id, Alias::Record(now), &mut kept),
                 Some((table, lineage)) => {
                     let held = resolved.get(table).and_then(|filed| filed.get(id));
                     let local_id = match held {
@@ -511,7 +512,12 @@ impl Txn<'_> {
                     };
                     Ok(match local_id {
                         None => Some(lineage),
-                        Some(local_id) => (local_id != id).then_some(local_id),
+                        Some(local_id) if local_id != id => Some(local_id),
+                        Some(_) => {
+                            let (sought, unnamed) = (tables.to_vec(), Vec::new());
+                            kept.insert(id.to_owned(), KeptId { sought, unnamed });
+                            None
+                        }
                     })
                 }
             },
@@ -523,7 +529,7 @@ impl Txn<'_> {
                 }
             }
         }
-        Ok(())
+        Ok(kept)
     }
 
     pub(super) fn hosted_bind(
@@ -553,19 +559,39 @@ impl Txn<'_> {
         &self,
         table: &str,
         fields: &mut value::Object,
-    ) -> Result<(), StorageError> {
+    ) -> Result<KeptIds, StorageError> {
+        let mut kept = KeptIds::default();
         let runtime = self.store().runtime(table)?;
         let Some(walk) = runtime.walk.as_ref() else {
-            return Ok(());
+            return Ok(kept);
         };
         for (name, value) in fields.iter_mut() {
             if let Some(field) = walk.field(name) {
                 field.rewrite(value, &mut |tables, id| {
-                    self.local_for(tables, id, Alias::Derive)
+                    self.local_kept(tables, id, Alias::Derive, &mut kept)
                 })?;
             }
         }
-        Ok(())
+        Ok(kept)
+    }
+
+    /// docs/spec/storage/ids.md, Cost, Unnamed
+    fn local_kept(
+        &self,
+        tables: &[String],
+        id: &str,
+        alias: Alias,
+        kept: &mut KeptIds,
+    ) -> Result<Option<String>, StorageError> {
+        Ok(match self.local_sought(tables, id, alias)? {
+            Sought::Filed(local) => Some(local),
+            Sought::Unhosted => None,
+            Sought::Kept(unnamed) => {
+                let sought = tables.to_vec();
+                kept.insert(id.to_owned(), KeptId { sought, unnamed });
+                None
+            }
+        })
     }
 
     pub(super) fn local_for(
@@ -574,10 +600,24 @@ impl Txn<'_> {
         id: &str,
         alias: Alias,
     ) -> Result<Option<String>, StorageError> {
+        Ok(match self.local_sought(tables, id, alias)? {
+            Sought::Filed(local) => Some(local),
+            Sought::Unhosted | Sought::Kept(_) => None,
+        })
+    }
+
+    /// docs/spec/storage/ids.md, Unnamed
+    pub(super) fn local_sought(
+        &self,
+        tables: &[String],
+        id: &str,
+        alias: Alias,
+    ) -> Result<Sought, StorageError> {
         if value::Hosted::decode(id).is_none() {
-            return Ok(None);
+            return Ok(Sought::Unhosted);
         }
         let mut named = None;
+        let mut unnamed = Vec::new();
         let mut candidates = 0;
         for table in tables {
             let scheduled = table == "_scheduled_functions";
@@ -585,16 +625,23 @@ impl Txn<'_> {
                 continue;
             }
             if let Some(mapping) = self.id_hosted(table, id)? {
-                return Ok((mapping.local_id != id).then_some(mapping.local_id));
+                return Ok(if mapping.local_id == id {
+                    Sought::Kept(Vec::new())
+                } else {
+                    Sought::Filed(mapping.local_id)
+                });
             }
             if scheduled {
                 continue;
             }
             candidates += 1;
             named = Some(table);
+            if table != "_storage" {
+                unnamed.push(table.clone());
+            }
         }
         let Some(table) = named.filter(|table| candidates == 1 && *table == "_storage") else {
-            return Ok(None);
+            return Ok(Sought::Kept(unnamed));
         };
         let local = super::remote::remote_doc_id_encode(table, id);
         if let Alias::Record(now) = alias {
@@ -609,7 +656,7 @@ impl Txn<'_> {
             };
             self.id_write(&mapping)?;
         }
-        Ok(Some(local))
+        Ok(Sought::Filed(local))
     }
 
     /// docs/spec/storage/ids.md, First
@@ -687,6 +734,13 @@ impl Txn<'_> {
 pub(super) enum Alias {
     Record(i64),
     Derive,
+}
+
+/// docs/spec/storage/ids.md, First, Unnamed
+pub(super) enum Sought {
+    Unhosted,
+    Filed(String),
+    Kept(Vec<String>),
 }
 
 #[cold]

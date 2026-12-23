@@ -536,6 +536,7 @@ const rowsOf = (venue: Venue): readonly Row[] => {
     ["asks forgotten", store, ["scale", "asks"], "store"],
     ["archived removed", store, ["scale", "archived"], "store"],
     ["counted pairs", store, ["scale", "counted"], "store"],
+    ["late rows", store, ["scale", "late"], "store"],
     ["outbox elsewhere", store, ["scale", "outbox", "elsewhere"], "store"],
     ["outbox doubled", store, ["scale", "outbox", "doubled"], "store"],
     ["seal scale", store, ["scale", "seal"], "crypto"],

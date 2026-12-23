@@ -251,6 +251,7 @@ impl Table {
             )
             .to_owned(),
         );
+        manifest.push("refs=minted-files,unnamed-rows".to_owned());
         manifest.push(format!("wire={}", crate::CURRENT_WIRE_CONTRACT_ID));
         manifest
     }

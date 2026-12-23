@@ -95,7 +95,7 @@ pub(crate) fn pushed(
     Ok(finished.commit_seq)
 }
 
-pub(super) fn settle(
+pub(crate) fn settle(
     store: &EmbeddedStore,
     mutation: &str,
     commit_seq: i64,
