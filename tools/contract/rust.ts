@@ -1052,6 +1052,8 @@ export class Rust {
       const [only] = carrying;
       if (carrying.length === 1 && only !== undefined)
         body = `        if input.tag(${shape.variants.length})? == ${only} {\n${(skips[only] ?? "").replaceAll("                ", "            ")}        }\n`;
+      else if (carrying.length === skips.length && new Set(skips).size === 1)
+        body = `        input.tag(${shape.variants.length})?;\n${(skips[0] ?? "").replaceAll("                ", "        ")}`;
       else {
         const arms = Rust.grouped(
           skips.map((each) => (each === "" ? "{}" : `{\n${each}            }`)),

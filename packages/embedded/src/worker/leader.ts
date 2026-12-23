@@ -350,7 +350,7 @@ export class Leader {
           runner.post({ authRequestId, forceRefreshToken, op: "auth" });
         }),
       take: () => undefined,
-      change: (authenticated, account) => runner.post({ account, authenticated, op: "identity" }),
+      change: (reported) => runner.post({ op: "identity", reported }),
     };
   }
 

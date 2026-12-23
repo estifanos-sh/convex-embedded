@@ -10,6 +10,7 @@ import {
 } from "../lib/error";
 import type { ConnectionFrame, EmbeddedLocalConnectionState } from "../client/connection";
 import type { AdmissionCode, CapabilityCode, StorageCode } from "../lib/refusal";
+import type { Reported } from "../storage/call";
 import type { Program } from "../browser/program";
 
 /** {@link Persisted} */
@@ -173,7 +174,7 @@ export type WorkerResponse =
   // docs/spec/runtime/client.yaml, Signed
   | { authRequestId: number; forceRefreshToken: boolean; op: "auth" }
   // docs/spec/runtime/client.yaml, Signed
-  | { account: boolean; authenticated: boolean; op: "identity" }
+  | { op: "identity"; reported: Reported }
   // docs/spec/runtime/tabs.yaml, Leave
   | { op: "leased" }
   | { op: "attached" }

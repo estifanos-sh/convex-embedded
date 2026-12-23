@@ -10,6 +10,7 @@ import type {
   Logged,
   PackFile,
   ReadCounts,
+  Reported,
   Span,
   Stand,
   Status,
@@ -417,7 +418,7 @@ export interface AuthSource {
   /** {@link Signed} */
   take(token: string | null): void;
   /** {@link Admitted} {@link Paused} */
-  change(authenticated: boolean, account: boolean): void;
+  change(reported: Reported): void;
 }
 
 export interface RemoteTransportIngress {

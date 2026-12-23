@@ -4,7 +4,7 @@ mod token;
 
 use std::collections::BTreeMap;
 
-use binding::CoreEffect;
+use binding::{CoreEffect, Reported};
 use remote::{AcceptedIdentity, Claims, Operations};
 use storage::{EmbeddedStore, StorageError};
 use value::Value;
@@ -71,15 +71,10 @@ enum Named {
         subject: Option<Subject>,
         refused: bool,
         /// docs/spec/runtime/kernel.yaml, Admitted
-        reported: Option<Reported>,
+        reported: Option<bool>,
+        /// docs/spec/runtime/kernel.yaml, Admitted; docs/spec/sync/status.yaml, Paused
+        waits: bool,
     },
-}
-
-/// docs/spec/runtime/kernel.yaml, Admitted; docs/spec/sync/status.yaml, Paused
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Reported {
-    Signed(bool),
-    Account,
 }
 
 impl Named {
@@ -205,6 +200,7 @@ impl Identity {
                     subject: None,
                     refused: false,
                     reported: None,
+                    waits: false,
                 }
             } else {
                 Named::Unnamed
@@ -619,13 +615,12 @@ impl Identity {
             return;
         };
         if let Named::Named { reported, .. } = &mut entry.source.named
-            && *reported != Some(Reported::Signed(authenticated))
+            && *reported != Some(authenticated)
         {
-            *reported = Some(Reported::Signed(authenticated));
+            *reported = Some(authenticated);
             stage.outbox.effect(&CoreEffect::Identity {
                 provider,
-                authenticated,
-                account: false,
+                reported: Reported::Signed { authenticated },
             });
         }
     }
@@ -641,19 +636,16 @@ impl Identity {
         for (&provider, entry) in &mut self.providers {
             let account =
                 held && entry.state == State::Awaited && !entry.owns(&key, identity.as_ref());
-            let Named::Named { reported, .. } = &mut entry.source.named else {
+            let Named::Named { waits, .. } = &mut entry.source.named else {
                 continue;
             };
-            let next = match (*reported, account) {
-                (Some(Reported::Account), false) => Reported::Signed(false),
-                (Some(Reported::Signed(_)) | None, true) => Reported::Account,
-                _ => continue,
-            };
-            *reported = Some(next);
+            if *waits == account {
+                continue;
+            }
+            *waits = account;
             stage.outbox.effect(&CoreEffect::Identity {
                 provider,
-                authenticated: false,
-                account,
+                reported: Reported::Account { waits: account },
             });
         }
     }

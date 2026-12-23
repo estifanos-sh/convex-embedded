@@ -1000,12 +1000,15 @@ export class EmbeddedClient implements QuerySource {
             take: (token) => {
               if (this.installed?.source === source) this.held = token ?? undefined;
             },
-            change: (authenticated, account) => {
-              if (this.installed?.source === source) {
-                if (!authenticated && !account) this.held = undefined;
-                this.installed = { source, account };
+            change: (reported) => {
+              if (reported.kind === "account") {
+                if (this.installed?.source !== source) return;
+                this.installed = { source, account: reported.waits };
                 this.converge();
+                return;
               }
+              const { authenticated } = reported;
+              if (!authenticated && this.installed?.source === source) this.held = undefined;
               if (this.reporting !== source) return;
               try {
                 change?.(authenticated);
@@ -1017,6 +1020,7 @@ export class EmbeddedClient implements QuerySource {
     this.installed = { source, account: false };
     this.reporting = undefined;
     this.held = undefined;
+    this.converge();
     const { runner } = this.settings;
     const opened = this.opened;
     if (!opened) void this.begin();

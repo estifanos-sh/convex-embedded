@@ -496,6 +496,14 @@ export const BINDING_DECLARATION = {
     },
     // docs/spec/runtime/calls.yaml, Carried
     Fate: { values: ["run", "receipt", "done", "indeterminate", "fresh", "carried"] },
+    // docs/spec/runtime/kernel.yaml, Admitted
+    Reported: {
+      tag: "kind",
+      variants: {
+        signed: { authenticated: "bool" },
+        account: { waits: "bool" },
+      },
+    },
     // docs/spec/runtime/calls.yaml, Request
     CallRequest: {
       fields: {
@@ -650,7 +658,7 @@ export const BINDING_DECLARATION = {
         // docs/spec/runtime/calls.yaml, Download
         cancel: { op: "u32" },
         // docs/spec/runtime/calls.yaml, Providers
-        identity: { provider: "u32", authenticated: "bool", account: "bool" },
+        identity: { provider: "u32", reported: "Reported" },
         // docs/spec/runtime/calls.yaml, Providers
         holder: { provider: "u32?" },
         attend: { client: "str" },

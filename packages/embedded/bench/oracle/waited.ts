@@ -31,7 +31,7 @@ export class Waited {
     );
     const source = await promise;
     await source.token(false);
-    source.change(true, false);
+    source.change({ kind: "signed", authenticated: true });
     return source;
   }
 
@@ -49,17 +49,17 @@ export class Waited {
   async run(): Promise<string[]> {
     const first = await this.#signed();
     this.#expect("admission", null, true, [true]);
-    first.change(false, true);
+    first.change({ kind: "account", waits: true });
     this.#expect("the account wait began", "account", true, [true]);
-    first.change(false, false);
+    first.change({ kind: "account", waits: false });
     this.#expect("the account wait ended", null, true, [true]);
-    first.change(false, true);
+    first.change({ kind: "account", waits: true });
     this.#client.clearAuth();
     this.#expect("clear during the account wait", null, false, [true]);
     const second = await this.#signed();
-    second.change(false, true);
-    second.change(false, false);
-    second.change(false, false);
+    second.change({ kind: "account", waits: true });
+    second.change({ kind: "account", waits: false });
+    second.change({ kind: "signed", authenticated: false });
     this.#expect("a refusal once the account wait ended", null, false, [true, true, false]);
     await this.#client.close();
     return this.#failures;

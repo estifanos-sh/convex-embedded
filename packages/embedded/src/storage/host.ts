@@ -7,6 +7,7 @@ import type {
   FetchRequest,
   KeysReport,
   Logged,
+  Reported,
   Span,
   Status,
   Upload,
@@ -277,8 +278,8 @@ export class Host {
   }
 
   /** {@link Providers} */
-  change(provider: number, authenticated: boolean, account: boolean): void {
-    this.sources.get(provider)?.change(authenticated, account);
+  change(provider: number, reported: Reported): void {
+    this.sources.get(provider)?.change(reported);
   }
 
   /** {@link Sourced} */

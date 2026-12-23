@@ -7,7 +7,9 @@ use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, mpsc};
 
-use binding::{CallKind, CallRequest, CoreAnswer, CoreEffect, CoreInput, Reply, Stand, WatchEdit};
+use binding::{
+    CallKind, CallRequest, CoreAnswer, CoreEffect, CoreInput, Reply, Reported, Stand, WatchEdit,
+};
 use kernel::{Core, Time};
 use value::{Object, Value};
 
@@ -736,21 +738,21 @@ impl Driven {
                     }
                     CoreEffect::Identity {
                         provider,
-                        authenticated,
-                        account,
+                        reported: Reported::Account { waits },
                     } => {
-                        accounts.insert(provider, account);
-                        if !account {
-                            identities.push((
-                                provider,
-                                tokens
-                                    .get(&provider)
-                                    .cloned()
-                                    .flatten()
-                                    .filter(|_| authenticated),
-                            ));
-                        }
+                        accounts.insert(provider, waits);
                     }
+                    CoreEffect::Identity {
+                        provider,
+                        reported: Reported::Signed { authenticated },
+                    } => identities.push((
+                        provider,
+                        tokens
+                            .get(&provider)
+                            .cloned()
+                            .flatten()
+                            .filter(|_| authenticated),
+                    )),
                     CoreEffect::Landed { at } => {
                         *landed = Some(at);
                         if publishing && let Some(turns) = turns.as_mut() {
