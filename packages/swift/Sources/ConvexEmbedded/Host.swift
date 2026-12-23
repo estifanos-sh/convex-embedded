@@ -686,7 +686,23 @@ final class Host: CorePerformer, Owner, @unchecked Sendable {
     case .peers(let report):
       let next = PeersState(report)
       if peers.value != next { peers.send(next) }
-    case .taken, .identity, .holder, .attend, .deposed, .moved, .tick, .migrated, .log, .browse, .keyed,
+    case .identity(_, let reported):
+      switch reported {
+      case .signed, .account(waits: false): return
+      // docs/spec/storage/owner.yaml, Lease
+      case .account(waits: true):
+        fail(
+          Wire.Refused(
+            failure: Wire.Failure(
+              code: "EMBEDDED_INVARIANT", message: "the core reported an account wait to a store's only client")))
+      }
+    case .tick(let tick):
+      for event in tick.events {
+        switch event {
+        case .result, .refusal, .revision, .settlement, .diagnostic, .pushError: break
+        }
+      }
+    case .taken, .holder, .attend, .deposed, .moved, .migrated, .log, .browse, .keyed,
       .listen, .unlisten, .dial, .transmit, .channel, .unlink, .advertise, .keys, .urls:
       return
     }

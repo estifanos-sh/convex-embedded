@@ -325,7 +325,8 @@ private final class Watcher: Follower {
       case .failed(let failure)?:
         let error = ConvexClient.serverError(failure)
         return { subscriber.onError(error) }
-      default: return nil
+      case nil, .done?, .fenced?, .canceled?, .committed?, .left?, .provider?, .attached?, .transfer?, .written?:
+        return nil
       }
     } catch {
       let failure = ConvexClient.failure(error)

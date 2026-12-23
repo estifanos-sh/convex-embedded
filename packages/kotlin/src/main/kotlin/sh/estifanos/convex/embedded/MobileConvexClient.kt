@@ -360,11 +360,13 @@ class MobileConvexClient(
                 return null
             }
             return try {
-                when {
-                    answer is CoreAnswer.Returned -> landed(publication.whole(answer.value), Memo(), publication)
-                    answer is CoreAnswer.Threw -> deliver(failed(answer.failure))
-                    answer is CoreAnswer.Failed -> deliver(failed(answer.failure))
-                    else -> null
+                when (answer) {
+                    is CoreAnswer.Returned -> landed(publication.whole(answer.value), Memo(), publication)
+                    is CoreAnswer.Threw -> deliver(failed(answer.failure))
+                    is CoreAnswer.Failed -> deliver(failed(answer.failure))
+                    null, is CoreAnswer.Done, is CoreAnswer.Fenced, is CoreAnswer.Canceled, is CoreAnswer.Committed,
+                    is CoreAnswer.Left, is CoreAnswer.Provider, is CoreAnswer.Attached, is CoreAnswer.Transfer,
+                    is CoreAnswer.Written -> null
                 }
             } catch (error: Exception) {
                 deliver(Held.Error(error.message ?: "", (failure(error) as? ClientException.ConvexException)?.data))

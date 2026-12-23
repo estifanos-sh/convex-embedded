@@ -81,7 +81,12 @@ internal class Platform(private val owner: Owner, private val context: Context, 
         nearby?.close()
         nearby = null
       }
-      else -> Unit
+      is CoreEffect.Settle, is CoreEffect.Taken, is CoreEffect.Auth, is CoreEffect.Identity, is CoreEffect.Holder,
+      is CoreEffect.Attend, is CoreEffect.Deposed, is CoreEffect.Moved, is CoreEffect.Trace, is CoreEffect.Span,
+      is CoreEffect.Landed, is CoreEffect.Publish, is CoreEffect.Urls, is CoreEffect.Log, is CoreEffect.Tick,
+      is CoreEffect.Status, is CoreEffect.Migrated, is CoreEffect.Ended, is CoreEffect.Terminal, is CoreEffect.Took,
+      is CoreEffect.Keyed, is CoreEffect.Share, is CoreEffect.Listen, is CoreEffect.Dial, is CoreEffect.Transmit,
+      is CoreEffect.Channel, is CoreEffect.Unlink, is CoreEffect.Peers, is CoreEffect.Keys -> Unit
     }
   }
 

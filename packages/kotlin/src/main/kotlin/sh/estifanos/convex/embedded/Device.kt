@@ -20,8 +20,10 @@ import sh.estifanos.convex.embedded.wire.FileStoreInput
 import sh.estifanos.convex.embedded.wire.Minted
 import sh.estifanos.convex.embedded.wire.KeysReport
 import sh.estifanos.convex.embedded.wire.RemoteOptions
+import sh.estifanos.convex.embedded.wire.Reported
 import sh.estifanos.convex.embedded.wire.Stand
 import sh.estifanos.convex.embedded.wire.Status
+import sh.estifanos.convex.embedded.wire.TickEvent
 import sh.estifanos.convex.embedded.wire.Transport
 import sh.estifanos.convex.embedded.wire.WireFailure
 import sh.estifanos.convex.embedded.wire.Writer
@@ -364,7 +366,15 @@ internal class Device private constructor(
       is CoreEffect.Empty, is CoreEffect.Mark, is CoreEffect.Browse, is CoreEffect.Advertise, is CoreEffect.Unlisten ->
         if (state is State.Open) platform(effect) else if (effect is CoreEffect.Fill) effect.secret.fill(0)
       is CoreEffect.Taken -> Unit
-      is CoreEffect.Identity -> Unit
+      is CoreEffect.Identity ->
+        when (val reported = effect.reported) {
+          is Reported.Signed -> Unit
+          // docs/spec/storage/owner.yaml, Lease
+          is Reported.Account ->
+            if (reported.waits) {
+              fail(StoreFailure(Failure(code = "EMBEDDED_INVARIANT", message = "the core reported an account wait to a store's only client")))
+            }
+        }
       is CoreEffect.Holder -> Unit
       is CoreEffect.Attend -> Unit
       is CoreEffect.Deposed -> Unit
@@ -372,7 +382,13 @@ internal class Device private constructor(
       is CoreEffect.Trace -> Log.e("ConvexEmbedded", "${effect.span}: ${effect.failure.code ?: ""} ${effect.failure.message}")
       is CoreEffect.Span -> spans?.span(effect.span)
       is CoreEffect.Log -> Unit
-      is CoreEffect.Tick -> Unit
+      is CoreEffect.Tick ->
+        for (event in effect.tick.events) {
+          when (event) {
+            is TickEvent.Result, is TickEvent.Refusal, is TickEvent.Revision, is TickEvent.Settlement,
+            is TickEvent.Diagnostic, is TickEvent.PushError -> Unit
+          }
+        }
       is CoreEffect.Migrated -> Unit
       is CoreEffect.Status -> {
         status = effect.status

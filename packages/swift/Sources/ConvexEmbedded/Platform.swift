@@ -65,7 +65,10 @@ final class Platform {
       fill(op: op, name: name, secret: secret, synced: synced, count: count)
     case .empty(let op, let name, let synced): empty(op: op, name: name, synced: synced)
     case .mark(let op, let name, let count): mark(op: op, name: name, count: count)
-    default: return
+    case .settle, .taken, .auth, .identity, .holder, .attend, .deposed, .moved, .trace, .span, .landed, .publish,
+      .urls, .log, .tick, .status, .migrated, .ended, .terminal, .took, .browse, .keyed, .share, .listen,
+      .unlisten, .dial, .transmit, .channel, .unlink, .advertise, .peers, .keys:
+      return
     }
   }
 
