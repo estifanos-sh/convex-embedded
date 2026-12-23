@@ -191,6 +191,7 @@ export class ThreadRunner extends PortRunner<ThreadLink> {
       exited: exited.promise,
       port: thread,
       ready: Promise.resolve(),
+      reported: { keys: false, peers: false },
       runnerId,
       state: { kind: "unsent" },
       stop: () => {
@@ -219,10 +220,7 @@ export class ThreadRunner extends PortRunner<ThreadLink> {
             },
       runnerId,
       storagePath: path,
-    }).then((localConfigured) => {
-      this.local.configured = localConfigured === true;
-      if (this.observed) this.observe(link);
-    });
+    }).then((configured) => this.linked(link, configured));
     link.ready.catch((error: unknown) => this.fail(link, asError(error)));
     this.sent(link, true);
     return link;

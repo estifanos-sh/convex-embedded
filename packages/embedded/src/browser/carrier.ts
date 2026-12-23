@@ -94,6 +94,7 @@ export class Carrier extends PortRunner<Link> {
     worker.addEventListener("messageerror", onError);
     const link: Link = {
       gone: new AbortController(),
+      reported: { keys: false, peers: false },
       port: worker,
       ready: Promise.resolve(),
       runnerId,

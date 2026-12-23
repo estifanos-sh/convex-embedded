@@ -681,6 +681,7 @@ export class WorkerRunner extends PortRunner<Link> {
       ready: Promise.resolve(),
       state: { kind: "unsent" },
       released: Promise.withResolvers<void>(),
+      reported: { keys: false, peers: false },
       runnerId,
       stop: () => undefined,
     };
@@ -711,9 +712,7 @@ export class WorkerRunner extends PortRunner<Link> {
         this.sent(link);
         link.posted.resolve();
         if (compiling !== undefined) void compiling.then((program) => this.hand(link, program));
-        const localConfigured = await answered;
-        this.local.configured = localConfigured === true;
-        if (this.observed) this.observe(link);
+        this.linked(link, await answered);
       },
     );
     link.ready.catch((error: unknown) => this.fail(link, asError(error)));

@@ -90,6 +90,8 @@ export interface BaseLink {
   ready: Promise<void>;
   readonly runnerId: string;
   readonly port: Port;
+  /** {@link Reports} */
+  readonly reported: Record<Report, boolean>;
 }
 
 export interface TypedLink<L extends BaseLink> extends BaseLink {
@@ -158,6 +160,8 @@ export abstract class PortRunner<L extends TypedLink<L> = Link> implements Embed
   protected client = randomId("client");
   private nextWatchId = 1;
   protected observed = false;
+  /** {@link Reports} */
+  private readonly reports: Record<Report, boolean> = { keys: false, peers: false };
   private readonly pending = new Map<number, PendingRequest<L>>();
   /** {@link Taken} */
   private readonly untaken = new Set<PendingRequest<L>>();
@@ -199,8 +203,11 @@ export abstract class PortRunner<L extends TypedLink<L> = Link> implements Embed
     return this.invoke("flush", []);
   }
 
+  /** {@link Reports} */
   report(report: Report, on: boolean): Promise<void> {
-    return this.invoke("report", [report, on]);
+    this.reports[report] = on;
+    const { link } = this;
+    return link === undefined ? Promise.resolve() : this.tell(link);
   }
 
   abstract hosted(name: string): boolean | undefined;
@@ -433,10 +440,29 @@ export abstract class PortRunner<L extends TypedLink<L> = Link> implements Embed
     this.dispose(link, error, !this.forgone && this.carries(error, this.state), false);
   }
 
+  /** {@link Traced} {@link Reports} */
+  protected linked(link: L, configured: unknown): void {
+    this.local.configured = configured === true;
+    this.observe(link);
+  }
+
+  /** {@link Traced} {@link Reports} */
   protected observe(link: L): void {
     void link.ready
       .then(() => this.send(link, { op: "observe", spans: this.observed }))
       .catch(() => undefined);
+    void this.tell(link).catch(() => undefined);
+  }
+
+  /** {@link Reports} */
+  private async tell(link: L): Promise<void> {
+    await link.ready;
+    for (const report of ["peers", "keys"] as const) {
+      const on = this.reports[report];
+      if (this.link !== link || link.reported[report] === on) continue;
+      link.reported[report] = on;
+      await this.request(link, { args: [report, on], op: "call", path: "report" });
+    }
   }
 
   protected startWatch(link: L, watchId: number, watch: Watch): void {
