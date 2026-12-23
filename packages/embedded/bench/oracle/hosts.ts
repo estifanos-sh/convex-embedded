@@ -10,6 +10,7 @@ import {
   type EmbeddedRunner,
 } from "../../src/client/client";
 import type { FunctionReference } from "../../src/client/functions";
+import type { AuthSource } from "../../src/storage/types";
 import { Trace } from "../../src/client/trace";
 import { Signal } from "../../src/lib/signal";
 
@@ -35,16 +36,24 @@ class Launched extends EmbeddedClient {
 
 export class Hosts {
   /** A client that `launches` its runner or is given it, each call's function and arguments told
-   * to `took`. */
+   * to `took` and each auth source it installs to `set`. */
   static client(
     launches: boolean,
     took: (ref: FunctionReference, args: unknown) => void,
+    set: (source: AuthSource | undefined) => void = () => {},
   ): EmbeddedClient {
     const take = async (ref: FunctionReference, args: unknown) => {
       took(ref, args);
       return await Promise.resolve(null);
     };
     const fields = {
+      identity: {
+        read: async () => await Promise.resolve(undefined),
+        set: async (source: AuthSource | undefined) => {
+          set(source);
+          await Promise.resolve();
+        },
+      },
       local: { configured: false },
       persisted: new Signal(true),
       trace: new Trace("oracle"),

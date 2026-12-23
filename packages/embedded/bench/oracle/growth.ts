@@ -27,6 +27,7 @@ import { Bundled } from "./bundled";
 import { Carry, type Stand } from "./carry";
 import { Named } from "./named";
 import { Passed } from "./passed";
+import { Waited } from "./waited";
 import { type Jotted, Replay } from "./replay";
 import { MASK } from "./app";
 import { Builders } from "./builders";
@@ -3450,7 +3451,8 @@ export class Growth {
    * ({@link Replay.staled}), the writes it must seat
    * ({@link Replay.seated}) and defer ({@link Replay.deferred}), the room rows it writes alone
    * ({@link Replay.lodged}), the identity read it hands back
-   * ({@link Replay.knowing}), and what it may return ({@link Replay.bounded}). */
+   * ({@link Replay.knowing}), what it may return ({@link Replay.bounded}), and what a client
+   * tells its application while its provider waits on another account ({@link Waited}). */
   static async nested(
     this: void,
     _found: (red: Red) => void,
@@ -3470,6 +3472,7 @@ export class Growth {
       ...(await new Replay(SEED).bounded()),
       ...(await new Passed().run()).map((message) => ({ check: "passed", message })),
       ...(await new Named().run()).map((message) => ({ check: "named", message })),
+      ...(await new Waited().run()).map((message) => ({ check: "waited", message })),
     ];
     for (const reads of [0, 1, 2])
       for (const refused of [undefined, 0, 1, 2])
