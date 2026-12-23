@@ -456,7 +456,8 @@ impl Containers {
                 | Doc::Shown
                 | Doc::Token
                 | Doc::Address
-                | Doc::Retired => {
+                | Doc::Retired
+                | Doc::Spent => {
                     vec![(doc, number, None)]
                 }
             };
@@ -589,7 +590,7 @@ impl Containers {
             let unread = |refusal: Refusal| StorageError::unread("a held doc", &refusal);
             let held = pages.get(&at).unwrap_or(&unpaged);
             match doc {
-                Doc::Page | Doc::Address | Doc::Retired => continue,
+                Doc::Page | Doc::Address | Doc::Retired | Doc::Spent => continue,
                 Doc::Landed => {
                     let landing = Landed::decode(bytes, &field)?;
                     field.retained.insert(u64::from(*number), landing);
@@ -644,7 +645,8 @@ impl Containers {
                 | Doc::Shown
                 | Doc::Token
                 | Doc::Raw
-                | Doc::Retired => {}
+                | Doc::Retired
+                | Doc::Spent => {}
                 Doc::Slots => {
                     docs.slots
                         .insert(*number, Slots::decode(bytes, *number).map_err(unread)?);

@@ -42,6 +42,8 @@ pub enum Doc {
     Address = 12,
     /// docs/spec/fields/held.yaml, Flushed; docs/spec/sync/reclaim.yaml, Owners
     Retired = 13,
+    /// docs/spec/fields/held.yaml, Flushed; docs/spec/sync/peers.yaml, Indexed
+    Spent = 14,
 }
 
 impl Doc {
@@ -62,18 +64,19 @@ impl Doc {
             11 => Some(Self::Token),
             12 => Some(Self::Address),
             13 => Some(Self::Retired),
+            14 => Some(Self::Spent),
             _ => None,
         }
     }
 }
 
 /// docs/spec/fields/held.yaml, Flushed
-pub(super) fn retired(stored: &Stored) -> impl Iterator<Item = &[u8]> {
+pub(super) fn retired(stored: &Stored) -> impl Iterator<Item = (Doc, u32, &[u8])> {
     stored
         .docs
         .iter()
-        .filter(|doc| doc.1 == Doc::Retired)
-        .map(|doc| doc.3.as_slice())
+        .filter(|doc| matches!(doc.1, Doc::Retired | Doc::Spent))
+        .map(|doc| (doc.1, doc.2, doc.3.as_slice()))
 }
 
 pub(super) fn shown_doc(shown: Option<u64>) -> (u32, Doc, Inc, Option<Vec<u8>>) {
@@ -598,7 +601,7 @@ impl Saved {
                     by_inc.insert(*number, chunk);
                 }
                 Doc::Map => maps.insert(unmapped(bytes)?),
-                Doc::Retired => {}
+                Doc::Retired | Doc::Spent => {}
                 Doc::Ids | Doc::Slots | Doc::Page | Doc::Directory | Doc::Values | Doc::Address => {
                     return Err(lost("text field's index"));
                 }

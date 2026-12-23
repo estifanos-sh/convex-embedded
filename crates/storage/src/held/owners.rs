@@ -2,7 +2,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxHashMap, FxHashSet};
 use sequence::Writer;
 use sequence::chunk::key::{Inc, Tie};
 use value::{Reader, Refusal, Writer as Bytes};
@@ -38,11 +38,10 @@ impl Retired {
         out.i64(self.through);
         out.i64(self.minted);
         out.bool(self.framed);
-        out.u64(self.ordinal);
         out.finish()
     }
 
-    fn decode(bytes: &[u8]) -> Result<Self, Refusal> {
+    fn decode(ordinal: u64, bytes: &[u8]) -> Result<Self, Refusal> {
         let mut reader = Reader::new(bytes);
         let retired = Self {
             writer: Writer(reader.array()?),
@@ -51,10 +50,33 @@ impl Retired {
             through: reader.i64()?,
             minted: reader.i64()?,
             framed: reader.bool()?,
-            ordinal: reader.u64()?,
+            ordinal,
         };
         reader.finish()?;
         Ok(retired)
+    }
+}
+
+/// docs/spec/sync/peers.yaml, Indexed
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Spent {
+    pub index: u32,
+    pub ordinal: u64,
+}
+
+impl Spent {
+    fn encode(tie: Tie, index: u32) -> Vec<u8> {
+        let mut out = Bytes::new();
+        out.u64(tie);
+        out.u32(index);
+        out.finish()
+    }
+
+    fn decode(bytes: &[u8]) -> Result<(Tie, u32), Refusal> {
+        let mut reader = Reader::new(bytes);
+        let spent = (reader.u64()?, reader.u32()?);
+        reader.finish()?;
+        Ok(spent)
     }
 }
 
@@ -75,13 +97,21 @@ pub struct Owners {
     unnamed_ties: FxHashMap<Tie, Writer>,
     /// docs/spec/principles.yaml, Cost
     indexes: FxHashMap<u32, usize>,
+    /// docs/spec/principles.yaml, Cost
+    helds: FxHashSet<u32>,
+    /// docs/spec/principles.yaml, Cost
+    ties: FxHashMap<Tie, usize>,
+    /// docs/spec/sync/reclaim.yaml, Owners; docs/spec/principles.yaml, Cost
+    minteds: BTreeSet<(i64, u64)>,
     /// docs/spec/sync/peers.yaml, Indexed
     unframed: BTreeSet<u64>,
     /// docs/spec/fields/held.yaml, Flushed
     unsaved: BTreeSet<u64>,
     pub framed: Option<Writer>,
     /// docs/spec/sync/peers.yaml, Indexed
-    pub spent: BTreeMap<Tie, u32>,
+    pub spent: BTreeMap<Tie, Spent>,
+    /// docs/spec/fields/held.yaml, Flushed
+    unspent: BTreeSet<Tie>,
     /// docs/spec/sync/peers.yaml, Indexed
     pub(super) taken: Runs,
     /// docs/spec/principles.yaml, Explicit
@@ -128,9 +158,15 @@ impl Owners {
         self.unnamed_of.clear();
         self.unnamed_ties.clear();
         self.indexes.clear();
+        self.helds.clear();
+        self.ties.clear();
+        self.minteds.clear();
         self.unframed.clear();
         for (ordinal, retired) in &self.retired {
             self.throughs.insert((retired.through, *ordinal));
+            self.helds.insert(retired.held);
+            *self.ties.entry(retired.writer.tie()).or_default() += 1;
+            self.minteds.insert((retired.minted, *ordinal));
             self.entries
                 .entry(retired.writer)
                 .or_default()
@@ -222,12 +258,27 @@ impl Owners {
         self.retired.get(ordinal)
     }
 
+    /// docs/spec/sync/reclaim.yaml, Owners
     #[must_use]
     pub fn minter(&self, counter: i64) -> Option<&Retired> {
-        self.retired
-            .values()
-            .inspect(|_| owned(1))
-            .find(|retired| counter < retired.minted)
+        owned(1);
+        let (_, ordinal) = self
+            .minteds
+            .range((
+                std::ops::Bound::Excluded((counter, u64::MAX)),
+                std::ops::Bound::Unbounded,
+            ))
+            .next()?;
+        self.retired.get(ordinal)
+    }
+
+    /// docs/spec/sync/peers.yaml, Indexed
+    #[must_use]
+    pub fn owns(&self, held: u32, tie: Option<Tie>) -> bool {
+        owned(1);
+        self.helds.contains(&held)
+            || self.indexes.contains_key(&held)
+            || tie.is_some_and(|tie| self.ties.contains_key(&tie))
     }
 
     /// docs/spec/sync/reclaim.yaml, Owners
@@ -274,6 +325,9 @@ impl Owners {
             self.unframed.insert(ordinal);
         }
         self.throughs.insert((through, ordinal));
+        self.helds.insert(held);
+        *self.ties.entry(writer.tie()).or_default() += 1;
+        self.minteds.insert((minted, ordinal));
         self.unsaved.insert(ordinal);
         self.retired.insert(ordinal, retired);
         Ok(Some(retired))
@@ -305,7 +359,7 @@ impl Owners {
             .values()
             .find(|retired| retired.writer.tie() == tie)
             .map(Retired::holds)
-            .or_else(|| self.spent.get(&tie).copied())
+            .or_else(|| self.spent.get(&tie).map(|spent| spent.index))
     }
 
     /// docs/spec/sync/peers.yaml, Indexed
@@ -330,7 +384,9 @@ impl Owners {
         self.taken.free(retired.held);
         if let Some(index) = retired.index {
             if retired.framed {
-                self.spent.insert(retired.writer.tie(), index);
+                self.spent
+                    .insert(retired.writer.tie(), Spent { index, ordinal });
+                self.unspent.insert(retired.writer.tie());
             }
             if let Some(count) = self.indexes.get_mut(&index) {
                 *count = count.saturating_sub(1);
@@ -340,6 +396,14 @@ impl Owners {
             }
         }
         self.throughs.remove(&(retired.through, ordinal));
+        self.helds.remove(&retired.held);
+        if let Some(count) = self.ties.get_mut(&retired.writer.tie()) {
+            *count = count.saturating_sub(1);
+            if *count == 0 {
+                self.ties.remove(&retired.writer.tie());
+            }
+        }
+        self.minteds.remove(&(retired.minted, ordinal));
         self.unframed.remove(&ordinal);
         if let Some(at) = self.entries.get_mut(&retired.writer) {
             at.remove(&ordinal);
@@ -466,7 +530,7 @@ impl Owners {
     /// docs/spec/fields/held.yaml, Flushed
     #[must_use]
     pub fn flushed(&self) -> bool {
-        self.unsaved.is_empty()
+        self.unsaved.is_empty() && self.unspent.is_empty()
     }
 
     /// docs/spec/fields/held.yaml, Flushed
@@ -475,7 +539,6 @@ impl Owners {
         Self {
             writer: self.writer,
             framed: self.framed,
-            spent: self.spent.clone(),
             ordinal: self.ordinal,
             ..Self::default()
         }
@@ -495,19 +558,33 @@ impl Owners {
                 self.retired.get(&ordinal).map(Retired::encode),
             ));
         }
+        for tie in std::mem::take(&mut self.unspent) {
+            let Some(spent) = self.spent.get(&tie) else {
+                continue;
+            };
+            let number = u32::try_from(spent.ordinal).map_err(|_| exhausted())?;
+            docs.push((0, Doc::Spent, number, Some(Spent::encode(tie, spent.index))));
+        }
         Ok(())
     }
 
-    /// docs/spec/fields/held.yaml, Flushed
+    /// docs/spec/fields/held.yaml, Flushed; docs/spec/storage/layout.md, Held
     pub fn restore<'d>(
         &mut self,
-        docs: impl IntoIterator<Item = &'d [u8]>,
+        docs: impl IntoIterator<Item = (Doc, u32, &'d [u8])>,
     ) -> Result<(), StorageError> {
-        for bytes in docs {
-            let retired = Retired::decode(bytes)
-                .map_err(|refusal| StorageError::unread("a held retired owner", &refusal))?;
-            self.taken.hold(retired.held);
-            self.retired.insert(retired.ordinal, retired);
+        for (doc, number, bytes) in docs {
+            let ordinal = u64::from(number);
+            if doc == Doc::Spent {
+                let (tie, index) = Spent::decode(bytes)
+                    .map_err(|refusal| StorageError::unread("a held spent writer", &refusal))?;
+                self.spent.insert(tie, Spent { index, ordinal });
+            } else {
+                let retired = Retired::decode(ordinal, bytes)
+                    .map_err(|refusal| StorageError::unread("a held retired owner", &refusal))?;
+                self.taken.hold(retired.held);
+                self.retired.insert(ordinal, retired);
+            }
         }
         self.indexed();
         Ok(())
@@ -517,26 +594,15 @@ impl Owners {
         out.option(self.writer.as_ref(), &mut |out, writer| out.raw(&writer.0));
         out.option(self.framed.as_ref(), &mut |out, writer| out.raw(&writer.0));
         out.u64(self.ordinal);
-        out.count(self.spent.len());
-        for (tie, index) in &self.spent {
-            out.u64(*tie);
-            out.u32(*index);
-        }
     }
 
     pub fn decode(reader: &mut Reader<'_>) -> Result<Self, Refusal> {
         let writer = reader.option(&mut |reader| reader.array().map(Writer))?;
         let framed = reader.option(&mut |reader| reader.array().map(Writer))?;
         let ordinal = reader.u64()?;
-        let n = reader.count()?;
-        let mut spent = BTreeMap::new();
-        for _ in 0..n {
-            spent.insert(reader.u64()?, reader.u32()?);
-        }
         Ok(Self {
             writer,
             framed,
-            spent,
             ordinal,
             ..Self::default()
         })

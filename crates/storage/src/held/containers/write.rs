@@ -618,11 +618,7 @@ impl Containers {
             held == super::UNINDEXED
                 || held == self.own_index()
                 || self.members.ties(held, self.tie)
-                || self.owners.retired().any(|each| {
-                    each.held == held
-                        || each.index == Some(held)
-                        || self.members.ties(held, each.writer.tie())
-                })
+                || self.owners.owns(held, self.members.tie(held))
         };
         let named = |text: &str| {
             ItemId::decode(text).filter(|id| {

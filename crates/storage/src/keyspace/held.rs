@@ -231,12 +231,21 @@ impl Keys<'_> {
                 None,
                 lsm::Order::Asc,
                 usize::MAX,
-                &mut |_, bytes| {
-                    retired.push(bytes.to_vec());
+                &mut |mut fields, bytes| {
+                    let number = fields
+                        .fixed(4)?
+                        .try_into()
+                        .map(u32::from_be_bytes)
+                        .map_err(|_| unheld("a held doc's number"))?;
+                    retired.push((number, bytes.to_vec()));
                     Ok(true)
                 },
             )?;
-            owners.restore(retired.iter().map(Vec::as_slice))?;
+            owners.restore(
+                retired
+                    .iter()
+                    .map(|(number, bytes)| (Doc::Retired, *number, bytes.as_slice())),
+            )?;
             let mut ranges = Vec::new();
             let mut from = i64::MIN;
             for retired in owners.retired() {

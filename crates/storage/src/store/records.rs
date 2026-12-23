@@ -2332,27 +2332,36 @@ fn held_samples(keys: &mut Keys<'_>) -> Result<(), StorageError> {
 fn retiring(field: &mut crate::held::Chars) -> Result<(), StorageError> {
     let writer = |at: u8| sequence::Writer([at; sequence::WRITER]);
     field.owners.frame();
+    field.write_as(writer(7))?;
+    field.owners.name(writer(1), 6);
+    field.owners.spend(writer(1));
+    field.owners.frame();
     field.write_as(writer(2))?;
-    field.owners.name(writer(1), 5);
+    field.owners.name(writer(7), 5);
     field.insert(0, "w")?;
     field.mint(2, None)?;
     field.write_as(writer(3))?;
-    field.owners.spent.insert(3, 4);
     Ok(())
 }
 
 /// docs/spec/storage/layout.md, Samples
 fn retired(flush: &crate::held::Flush) -> Result<(), StorageError> {
-    let retired = flush
-        .docs
-        .iter()
-        .filter(|doc| doc.1 == crate::held::Doc::Retired)
-        .count();
-    if retired == 2 {
+    let held = |kind: crate::held::Doc| {
+        flush
+            .docs
+            .iter()
+            .filter(|doc| doc.1 == kind && doc.3.is_some())
+            .count()
+    };
+    let (retired, spent) = (
+        held(crate::held::Doc::Retired),
+        held(crate::held::Doc::Spent),
+    );
+    if (retired, spent) == (2, 1) {
         return Ok(());
     }
     Err(StorageError::Invariant(format!(
-        "the held sample retires {retired} owners, not a named framed one and an unnamed unframed one"
+        "the held sample retires {retired} owners and spends {spent}, not a named framed one and an unnamed unframed one beside a spent one"
     )))
 }
 

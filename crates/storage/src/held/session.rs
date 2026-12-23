@@ -77,9 +77,13 @@ impl Members {
     }
 
     pub(super) fn ties(&self, held: u32, tie: Tie) -> bool {
+        self.tie(held) == Some(tie)
+    }
+
+    pub(super) fn tie(&self, held: u32) -> Option<Tie> {
         held.checked_sub(MEMBER)
             .and_then(|slot| self.slots.get(&slot))
-            .is_some_and(|(_, each)| *each == tie)
+            .map(|(_, tie)| *tie)
     }
 
     pub fn encode(&self, out: &mut Bytes) {

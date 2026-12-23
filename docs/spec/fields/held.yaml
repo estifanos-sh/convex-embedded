@@ -197,7 +197,7 @@ Reranked:
 Flushed:
   rule: >-
     A flush writes what changed since the last one, so it costs what it touched: the header, each
-    retired owner that changed, under the order it retired in, the pages and nodes a fold changed,
+    retired owner that changed and each writer spent since, under the order it retired in, the pages and nodes a fold changed,
     the path from each page it wrote up to its root, and it takes out the ones they replaced, never
     the chunk whole. A retired owner comes to hold no record only when it changes or a record in its
     range leaves, so a flush looks for spent owners among those alone. A page or node the last flush
