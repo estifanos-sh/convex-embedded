@@ -456,12 +456,14 @@ impl Core {
             self.then(|core| core.run_job(now));
             self.then(|core| core.run_watches(now));
         }
-        // docs/spec/runtime/kernel.yaml, Freed; docs/spec/files/upload.yaml, Answer
+        // docs/spec/runtime/kernel.yaml, Freed, Reopened; docs/spec/files/upload.yaml, Answer
         self.then(|core| {
             if core.calls.quiet()
                 && (core.hosted.quiet() || core.carrying())
                 && !core.handlers.as_ref().is_some_and(Handlers::running)
-                && matches!(&core.client, ClientState::Idle(operations) if !operations.posting())
+                && matches!(&core.client, ClientState::Idle(operations)
+                    if !operations.posting()
+                        || matches!(core.phase, Phase::Halted(Stop::Reopen { .. })))
             {
                 core.fence();
             }
