@@ -208,6 +208,43 @@ impl Paged {
 
 /// docs/spec/sync/remote.yaml, Transited
 #[cfg(feature = "counters")]
+pub struct Statuses(u32);
+
+#[cfg(feature = "counters")]
+impl Statuses {
+    #[must_use]
+    pub const fn new(count: u32) -> Self {
+        Self(count)
+    }
+
+    /// docs/spec/sync/remote.yaml, Transited
+    #[must_use]
+    pub fn compared(&self) -> Option<u64> {
+        let name = Name([0; 32]);
+        let asker = Writer([u8::MAX; sequence::WRITER]);
+        let mut wants = Wants {
+            chunks: Some(None),
+            ..Wants::default()
+        };
+        for at in 0..self.0 {
+            let mut writer = [0; sequence::WRITER];
+            if let Some(head) = writer.first_chunk_mut::<4>() {
+                *head = at.to_be_bytes();
+            }
+            wants.status.insert(Writer(writer), Some(1));
+        }
+        let asks = Watch::reads(name, &wants, asker);
+        let before = crate::ASKS_COMPARED.load(std::sync::atomic::Ordering::Relaxed);
+        let unasked = Watch::default().unasked(name, &wants, asker, &asks);
+        let compared = crate::ASKS_COMPARED.load(std::sync::atomic::Ordering::Relaxed) - before;
+        unasked
+            .is_empty()
+            .then(|| compared / u64::from(self.0.max(1)))
+    }
+}
+
+/// docs/spec/sync/remote.yaml, Transited
+#[cfg(feature = "counters")]
 pub struct Wide(u32);
 
 #[cfg(feature = "counters")]
@@ -1362,16 +1399,10 @@ impl Watch {
                 .asked
                 .remove(&name)
                 .unwrap_or_else(|| (held.writer, Wants::default()));
-            for want in Self::reads(name, &last, asker) {
-                let want = match want {
-                    Want::Chunks(_, _, writer) => self.opened(name, writer).unwrap_or(want),
-                    Want::Status(..) | Want::Markers(..) => want,
-                };
-                if !asks.contains(&want) {
-                    self.close(session, &want);
-                    if let (Want::Chunks(..), Some(row)) = (&want, self.rows.get(&name)) {
-                        self.reasked.insert(std::sync::Arc::clone(row));
-                    }
+            for want in self.unasked(name, &last, asker, &asks) {
+                self.close(session, &want);
+                if let (Want::Chunks(..), Some(row)) = (&want, self.rows.get(&name)) {
+                    self.reasked.insert(std::sync::Arc::clone(row));
                 }
             }
             for writer in last
@@ -1544,6 +1575,24 @@ impl Watch {
                     .iter()
                     .map(|(writer, record)| Want::Status(writer.0, name, *record)),
             )
+            .collect()
+    }
+
+    /// docs/spec/sync/remote.yaml, Transited
+    fn unasked(&self, name: Name, last: &Wants, asker: Writer, asks: &[Want]) -> Vec<Want> {
+        Self::reads(name, last, asker)
+            .into_iter()
+            .map(|want| match want {
+                Want::Chunks(_, _, writer) => self.opened(name, writer).unwrap_or(want),
+                Want::Status(..) | Want::Markers(..) => want,
+            })
+            .filter(|want| {
+                !asks.iter().any(|ask| {
+                    #[cfg(feature = "counters")]
+                    crate::ASKS_COMPARED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    ask == want
+                })
+            })
             .collect()
     }
 

@@ -177,6 +177,10 @@ pub static HELD_VISITED: std::sync::atomic::AtomicU64 = std::sync::atomic::Atomi
 #[cfg(feature = "counters")]
 pub static NAMES_COMPARED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
+/// docs/spec/sync/remote.yaml, Transited
+#[cfg(feature = "counters")]
+pub static ASKS_COMPARED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
 /// docs/spec/sync/pages.yaml, Rewritten
 #[cfg(feature = "counters")]
 pub static UNPRINTED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);

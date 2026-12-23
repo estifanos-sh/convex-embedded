@@ -5414,7 +5414,7 @@ fn named(dir: &Path) -> Result<bool, String> {
 fn located(n: usize) -> bool {
     let mut held = true;
     let width = |n: usize| u32::try_from(n).unwrap_or(u32::MAX);
-    let decoded: [(&str, &str, Walked); 4] = [
+    let decoded: [(&str, &str, Walked); 5] = [
         (
             "names: a page row's lineages, one ref an item of one long array",
             "values walked a field",
@@ -5434,6 +5434,11 @@ fn located(n: usize) -> bool {
             "names: a row's held fields placed, one a field of one wide row",
             "names compared a field",
             |width| Some(remote::driver::Wide::new(width).placed()),
+        ),
+        (
+            "names: a field's status wants kept from one plan to the next, one a writer",
+            "asks compared a status",
+            |width| remote::driver::Statuses::new(width).compared(),
         ),
     ];
     for (gate, unit, walked) in decoded {
