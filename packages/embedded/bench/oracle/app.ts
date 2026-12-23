@@ -3042,8 +3042,13 @@ const notes = {
       beside: v.optional(v.id("notes")),
       label: v.optional(v.string()),
       blocks: v.optional(v.array(v.object({ t: v.string() }))),
+      items: v.optional(v.array(v.object({ k: v.string() }))),
+      refs: v.optional(v.array(v.object({ t: v.string(), ref: v.id("blocks") }))),
     },
-    handler: async (ctx, { key, room, value, id, body, note, beside, label, blocks }) => {
+    handler: async (
+      ctx,
+      { key, room, value, id, body, note, beside, label, blocks, items, refs },
+    ) => {
       if (id !== undefined)
         await ctx.db.patch("notes", id, { ...(body === undefined ? {} : { body }), note });
       for (
@@ -3057,7 +3062,12 @@ const notes = {
           pin: "p".repeat(Math.min(left - PADDED, LIMITS.documentBytes / 2)),
         });
       if (beside !== undefined)
-        await ctx.db.patch("notes", beside, { label, ...(blocks === undefined ? {} : { blocks }) });
+        await ctx.db.patch("notes", beside, {
+          label,
+          ...(blocks === undefined ? {} : { blocks }),
+          ...(items === undefined ? {} : { items }),
+          ...(refs === undefined ? {} : { refs }),
+        });
       return "v".repeat(value);
     },
   }),

@@ -330,6 +330,18 @@ const CROWDED = 4;
 /** {@link Replay.trailing}: the re-key maps kept, more than any push there may retire, and the ids its
  * record mints, past the rows its inserts take. */
 const TRAILING = 12;
+/** The minted rows a `paired` run names, each a pair its row's patch keeps. */
+const PAIRED = 1000;
+export type Trailed =
+  | "held"
+  | "unheld"
+  | "beside"
+  | "before"
+  | "hosted"
+  | "logged"
+  | "same"
+  | "later"
+  | "paired";
 const TRAILING_ROWS = 32;
 /** The inserts of each record {@link Replay.minting} pushes. */
 const MINTING = 20;
@@ -1568,11 +1580,13 @@ export class Replay {
    * leaving `room` bytes to write: the maps its fold retired, and the bytes the commit wrote. The
    * run is a push that holds both texts (`held`), one that holds neither (`unheld`), one that
    * holds the first alone, then a short one, and writes another row's label of {@link GROWN}
-   * characters (`beside`), the application's own call (`hosted`), or its own call writing a
-   * list too, another row's as long (`logged`) or half as long beside the short text (`same`). */
+   * characters (`beside`), one that holds both, the short one first (`before`), the application's
+   * own call (`hosted`), or its own call writing a list too: another row's logged one as long
+   * (`logged`), half as long beside the short text (`same`), another row's held one as long
+   * (`later`), or another row's naming {@link PAIRED} rows devices minted (`paired`). */
   async trailing(
     room: number,
-    run: "held" | "unheld" | "beside" | "hosted" | "logged" | "same",
+    run: Trailed,
   ): Promise<{ failure?: Failure; retired: number; written: number }> {
     const out = { retired: 0, written: 0 };
     return await this.#quiet(async () => {
@@ -1586,8 +1600,15 @@ export class Replay {
             this.#store.docs("chunkMaps").filter((doc) => doc.field === field).length;
           await this.#outweigh(field, TRAILING);
           const before = maps();
-          const beside = run === "beside" || run === "logged" ? await this.#inserted() : undefined;
-          const jot = await this.#jot(key, run === "same" ? [NOTE] : ["body", NOTE], "x");
+          const beside = ["beside", "logged", "later", "paired"].includes(run)
+            ? await this.#inserted()
+            : undefined;
+          const refs = run === "paired" ? await this.#paired(PAIRED) : undefined;
+          const jot = await this.#jot(
+            key,
+            run === "same" ? [NOTE] : run === "before" ? [NOTE, "body"] : ["body", NOTE],
+            "x",
+          );
           const args = {
             ...jot.args,
             key: this.#key(),
@@ -1596,10 +1617,12 @@ export class Replay {
             ...(beside === undefined ? {} : { beside: beside.id }),
             ...(run === "beside" ? { label: "l".repeat(GROWN) } : {}),
             ...(run === "logged" ? { blocks: [{ t: "b".repeat(GROWN) }] } : {}),
+            ...(run === "later" ? { items: [{ k: "i".repeat(GROWN) }] } : {}),
+            ...(refs === undefined ? {} : { refs: refs.map((ref) => ({ t: "", ref })) }),
             ...(run === "same" ? { beside: id, blocks: [{ t: "b".repeat(GROWN / 2) }] } : {}),
           };
-          if (run === "hosted" || run === "logged" || run === "same")
-            await this.#registry.mutation("notes:heavy", args);
+          const pushed = ["held", "unheld", "beside", "before"].includes(run);
+          if (!pushed) await this.#registry.mutation("notes:heavy", args);
           else
             await this.#push([
               {
@@ -1608,9 +1631,10 @@ export class Replay {
                 args,
                 minted: TRAILING_ROWS,
                 held: jot.held.filter(
-                  ({ name }) => run === "held" || (run === "beside" && name !== NOTE),
+                  ({ name }) =>
+                    run === "held" || run === "before" || (run === "beside" && name !== NOTE),
                 ),
-                ...(run === "held" ? {} : { apply: () => {} }),
+                ...(run === "held" || run === "before" ? {} : { apply: () => {} }),
               },
             ]);
           out.retired = before - maps();
@@ -1621,6 +1645,31 @@ export class Replay {
         if (error instanceof Stop) return { failure: error.failure, ...out };
         throw error;
       }
+    });
+  }
+
+  /** `n` blocks filed under lineages a device minted, so a row naming one keeps its pair. */
+  async #paired(n: number): Promise<string[]> {
+    return await this.#store.write(async (ctx) => {
+      const ids: string[] = [];
+      for (let ordinal = 0; ordinal < n; ordinal += 1) {
+        const lineage = Replay.#minted(App.BLOCKS, REPLICA, ordinal, 1);
+        const rowId = await ctx.app.insert(App.BLOCKS, {
+          key: this.#key(),
+          order: [],
+          [EMBEDDED]: Embedded.decode({}).filed(lineage, Pairs.NONE).value,
+        });
+        await ctx.db.insert("insertions", {
+          table: App.BLOCKS,
+          rowId,
+          owner: "",
+          counter: 0,
+          ordinal,
+          lineage,
+        });
+        ids.push(rowId);
+      }
+      return ids;
     });
   }
 

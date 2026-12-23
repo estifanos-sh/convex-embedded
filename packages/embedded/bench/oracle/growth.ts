@@ -29,7 +29,7 @@ import { Named } from "./named";
 import { Passed } from "./passed";
 import { Bearer } from "./bearer";
 import { Waited } from "./waited";
-import { type Jotted, Replay } from "./replay";
+import { type Jotted, Replay, type Trailed } from "./replay";
 import { MASK } from "./app";
 import { Builders } from "./builders";
 import { Transport } from "../../src/server/transport";
@@ -145,8 +145,19 @@ const SHRUNK = 20_000;
 /** {@link Growth.crowded}: the held texts a push writes, enough that their folds draft more
  * documents than the maps one fold may read. */
 const CROWDED = 8;
-/** {@link Growth.trailing}: the rooms a push's run leaves. */
-const TRAILING = 4;
+/** {@link Growth.trailing}: each run, and the rooms it is given: a `paired` run's pairs are about
+ * 32 KB, so its rooms stand closer than that. */
+const TRAILINGS: readonly (readonly [run: Trailed, rooms: number])[] = [
+  ["held", 4],
+  ["unheld", 4],
+  ["beside", 4],
+  ["before", 4],
+  ["hosted", 4],
+  ["logged", 4],
+  ["same", 4],
+  ["later", 4],
+  ["paired", 64],
+];
 /** {@link Growth.widened}: the characters its first run's refusal holds, and the bytes its second
  * leaves the admission row under a document's: past what the slot's fit keeps for the row's widest
  * retirement bounds, by less than a logged counter adds, so the call that logs one pages the
@@ -3388,13 +3399,13 @@ export class Growth {
   /** docs/spec/runtime/limits/transactions.yaml, Ranged ({@link Replay.trailing}): a fold after a
    * patch its run owes reads the maps it retires, and the one past them, each as large as a document, only
    * as they fit what the whole commit and the step's reserve leave, and one more would not, at
-   * {@link TRAILING} rooms a quarter of a document apart. */
+   * the rooms {@link TRAILINGS} spreads over a document. */
   static async trailing(this: void, print: (line: string) => void): Promise<number> {
     let failed = 0;
     const step = Budget.STEP.bytesWritten ?? 0;
-    for (const run of ["held", "unheld", "beside", "hosted", "logged", "same"] as const)
-      for (let at = 0; at < TRAILING; at += 1) {
-        const room = step + 3 * LIMITS.documentBytes + (at * LIMITS.documentBytes) / TRAILING;
+    for (const [run, rooms] of TRAILINGS)
+      for (let at = 0; at < rooms; at += 1) {
+        const room = step + 3 * LIMITS.documentBytes + (at * LIMITS.documentBytes) / rooms;
         const { failure, retired, written } = await new Replay(SEED).trailing(room, run);
         const left = LIMITS.bytesWritten - step - written - (retired + 1) * LIMITS.documentBytes;
         const red = failure !== undefined || left < 0 || left >= LIMITS.documentBytes;
