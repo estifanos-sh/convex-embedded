@@ -8627,11 +8627,33 @@ impl Rooms {
                 continue;
             }
             if !called && !savepoint && shown.as_ref().and_then(rejected).is_none() {
+                let (page, row, key) = (made.page, made.row.clone(), made.key.clone());
+                // A refusal the device keeps and its page does not show is no lost keystroke
+                // (docs/spec/mutations/revisions.yaml, Archive, Listed).
+                let mut kept = false;
+                if let (Some(id), Some(row)) = (self.named(at, page), row) {
+                    self.block_revisions(at, &id, &row, &mut |revision| {
+                        kept = rejected(revision).is_some()
+                            && (revision.get("value"))
+                                .and_then(|value| value.get("text"))
+                                .and_then(Value::as_str)
+                                .is_some_and(|text| text.contains('z'));
+                        kept
+                    })?;
+                }
+                if kept {
+                    self.failed.push((
+                        "closed",
+                        format!(
+                            "device {at}'s keystroke in block {key} is kept as a rejected revision its view's rev:newest does not show\n  rev:newest shows {shown:?}"
+                        ),
+                    ));
+                    continue;
+                }
                 self.failed.push((
                     "closed",
                     format!(
-                        "device {at}'s keystroke in block {} went with its app's close or its record's failure: the deployment holds {text:?} and its view's rev:newest shows {shown:?}",
-                        made.key
+                        "device {at}'s keystroke in block {key} went with its app's close or its record's failure: the deployment holds {text:?} and its view's rev:newest shows {shown:?}"
                     ),
                 ));
             }

@@ -10395,5 +10395,33 @@
     "entropy": 12,
     "owner": "oracle (T-01a29208-74ac-72f1-adfb-35f6109292d6)",
     "cause": "a sealed blocks:insert carried across a reset ran before the space's members row landed again, so its own member check threw NOT_FOUND and the write was kept rejected as the application's refusal; its throw after a read the emptied store holds no evidence for is EMBEDDED_UNHELD (docs/spec/storage/outbox.md, Crossed; docs/spec/mutations/online.yaml, Crossed); red before that rule at seeds 12, 51, 195, 222"
+  },
+  {
+    "side": "oracle",
+    "class": "closed | device #'s keystroke in block # is kept as a rejected revision its view's rev:newest does not show",
+    "steps": [
+      {
+        "op": "save",
+        "at": 1,
+        "page": 0
+      },
+      {
+        "op": "type",
+        "at": 0,
+        "block": 0
+      },
+      {
+        "op": "fail"
+      },
+      {
+        "op": "quiet"
+      }
+    ],
+    "entropy": 128,
+    "seeds": [
+      128
+    ],
+    "owner": "display redesign (T-01a2a0bd-8e42-7582-bbac-fd9ca0b8656e)",
+    "cause": "seed 128: a refused keystroke on a page with an earlier savepoint is kept, but online the page never says it was refused. rev:newest reads the savepoint and the newer refusal and returns the refusal, so the savepoint joins the rows the device's run read and did not return, though this page's own answer returned it whole; the digest of that set then never matches the deployment's, whose run returns the savepoint, and its copy answers instead (docs/spec/queries/watches.yaml, Unreturned; docs/spec/mutations/revisions.yaml, Listed, Own; crates/kernel/src/watches/hosted/serve.rs, digest). With revision rows left out of the digest the tape holds; without the savepoint it holds too"
   }
 ]
