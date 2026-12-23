@@ -97,6 +97,7 @@ import {
   LONG,
   NOTE,
   TEXTS,
+  PADDING,
 } from "./app";
 import type { RoomClaim } from "../../src/component/room";
 import { authSession } from "./auth";
@@ -119,6 +120,8 @@ const ASKED_ROOM = "ended asked no room";
 /** {@link Replay.rewritten}'s row in `reds.json`: two undeclared whole writes of one held text
  * merged where the later stands alone. */
 const REWRITTEN = "ended rewritten merged";
+/** {@link Replay.crossed}'s row in `reds.json`: a refusal's crossing past its transaction's reads. */
+const CROSSED = "nested refusal past a receipt";
 /** Arguments a query declaring none never named. */
 const ECHOED = { extra: "x", n: 1 };
 /** The writer the replica's held rows go under. */
@@ -3843,26 +3846,39 @@ export class Replay {
 
   /** docs/spec/mutations/nested.yaml, Seated: a record whose run defers its patches, one of them
    * the deployment's validator refuses, answers nothing and keeps none of them, however many reads
-   * its handler catches; with none refused, every one is kept. Answers the deferred patches its run
-   * walked, too. */
+   * its handler catches; with none refused, every one is kept. One whose handler leaves `room` bytes
+   * of its reads is answered too, refused `limitExceeded` and none kept where the push's crossing
+   * reads past them (docs/spec/runtime/limits/transactions.yaml, Replay), but where `reds.json` lists
+   * the whole push failing so instead (`thrown`). Answers the deferred patches its run walked, too. */
   async deferred(
     patches: number,
     reads: number,
     refused: number | undefined,
-  ): Promise<{ failures: Failure[]; walked: number }> {
+    room?: number,
+  ): Promise<{ failures: Failure[]; walked: number; limited: boolean; thrown: boolean }> {
     let walked = 0;
+    let limited = false;
+    let thrown = false;
     const failures = await this.#judged(async () => {
       const { key, id, viewed } = await this.#grown();
       const keys = Array.from({ length: patches }, () => this.#key());
       for (const each of keys) await this.#registry.mutation("notes:insert", { key: each });
       const ids = this.#rows("key", keys).map((doc) => doc._id);
+      const padding: string[] = [];
+      while (room !== undefined && padding.length * PADDING < LIMITS.bytesRead)
+        padding.push(
+          await this.#store.write(
+            async (ctx) =>
+              await ctx.app.insert(App.PARENTS, { key, n: 0, pin: "p".repeat(PADDING) }),
+          ),
+        );
       const viewing = await this.#view(key, "body", new Map(), new Map());
       const body = `${viewed}y`;
       this.#counter += 1;
       const sent = {
         ...this.#sent(
           "deferring",
-          { id, body, ids, reads },
+          { id, body, ids, reads, padding, room: room ?? 0 },
           this.#counter,
           key,
           false,
@@ -3886,23 +3902,65 @@ export class Replay {
       try {
         await this.#push([sent]);
       } catch (error) {
-        if (!message(error).includes(refusal)) throw error;
+        const data = record(error instanceof ConvexError ? error.data : undefined);
+        thrown =
+          room !== undefined &&
+          Replay.#listed(CROSSED) !== undefined &&
+          data?.code === "EMBEDDED_INADMISSIBLE" &&
+          data.refusal === "limitExceeded" &&
+          data.message === Limit.text("bytesRead");
+        if (!thrown && !message(error).includes(refusal)) throw error;
       } finally {
         Reflect.set(Rows.prototype, "entries", entries);
         this.#store.validator = undefined;
       }
       const answered = this.#answers.get(sent.counter) ?? "nothing";
       const kept = this.#rows("_id", ids).filter((doc) => doc.label === "deferred").length;
+      limited =
+        room !== undefined && answered === "limitExceeded EMBEDDED_INADMISSIBLE limitExceeded";
       if (
-        (answered === "nothing") !== (refused !== undefined) ||
-        kept !== (refused === undefined ? keys.length : 0)
+        (answered === "nothing") !== (refused !== undefined || thrown) ||
+        kept !== (refused === undefined && !limited && !thrown ? keys.length : 0)
       )
         this.#red(
           "refused",
           `deferring, the patch of row ${String(refused)} refused and ${reads} reads after it caught, answered ${answered} and kept ${kept} of its ${keys.length} labels, where plain Convex ${refused === undefined ? "keeps them all" : "refuses the call at that patch and keeps none"}`,
         );
     });
-    return { failures, walked };
+    return { failures, walked, limited, thrown };
+  }
+
+  /** docs/spec/runtime/limits/transactions.yaml, Replay: a push whose handler leaves its transaction
+   * half a document to a document and a half of reads is answered, its writer's admission row holding
+   * a receipt of 600 KB: some of them merge and some are refused. */
+  async crossed(): Promise<Failure[]> {
+    const failures: Failure[] = [];
+    const ended = new Set<string>();
+    for (const room of [0.5, 0.75, 1, 1.25, 1.5]) {
+      const run = await new Replay(this.seed).deferred(
+        3,
+        0,
+        undefined,
+        room * LIMITS.documentBytes,
+      );
+      failures.push(...run.failures);
+      if (run.failures.length === 0)
+        ended.add(run.thrown ? "thrown" : run.limited ? "refused" : "merged");
+    }
+    for (const each of ["merged", "refused"])
+      if (!ended.has(each))
+        failures.push({
+          step: 0,
+          check: "refused",
+          message: `no push of deferring's rooms was ${each}`,
+        });
+    if (Replay.#listed(CROSSED) !== undefined && !ended.has("thrown"))
+      failures.push({
+        step: 0,
+        check: "refused",
+        message: `every refusal of deferring's rooms was answered: delete its row ${CROSSED} in bench/oracle/reds.json`,
+      });
+    return failures;
   }
 
   /** docs/spec/sync/pages.yaml, Caller, Chunked: an open of `knowing`, whose nested calls alone read

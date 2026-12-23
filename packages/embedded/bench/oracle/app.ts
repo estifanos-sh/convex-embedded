@@ -94,6 +94,8 @@ import type { Registry } from "./registry";
 
 /** What a `heavy` row costs beside its `pin`: its writes leave their room within it. */
 const PADDED = 256;
+/** The bytes of one row a `deferring` reads to spend its transaction's. */
+export const PADDING = 100_000;
 
 /** What `forge` throws: Embedded's limit refusal, named by the application. */
 export const FORGED = { code: "EMBEDDED_INADMISSIBLE", refusal: "limitExceeded" };
@@ -2770,13 +2772,26 @@ const notes = {
     },
   }),
   /** docs/spec/mutations/nested.yaml, Seated: a held body and the label of each of `ids` written,
-   * then `reads` rows read, each one's throw caught. */
+   * then `reads` rows read, each one's throw caught, then each of `padding` its limit leaves `room`
+   * bytes of reads past. */
   deferring: replicated.mutation({
-    args: { id: v.id("notes"), body: v.string(), ids: v.array(v.id("notes")), reads: v.number() },
-    handler: async (ctx, { id, body, ids, reads }) => {
+    args: {
+      id: v.id("notes"),
+      body: v.string(),
+      ids: v.array(v.id("notes")),
+      reads: v.number(),
+      padding: v.array(v.id("parents")),
+      room: v.number(),
+    },
+    handler: async (ctx, { id, body, ids, reads, padding, room }) => {
       await ctx.db.patch("notes", id, { body });
       for (const each of ids) await ctx.db.patch("notes", each, { label: "deferred" });
       for (let at = 0; at < reads; at += 1) await ctx.db.get("notes", id).catch(() => null);
+      for (const each of padding) {
+        const { remaining } = (await ctx.meta.getTransactionMetrics()).bytesRead;
+        if (remaining - 2 * PADDING < room) break;
+        await ctx.db.get("parents", each);
+      }
       return null;
     },
   }),
