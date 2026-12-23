@@ -26,6 +26,8 @@ if (kind === "listed") {
   process.exitCode = (await Growth.unnamed(say)).failed === 0 ? 0 : 1;
 } else if (kind === "placed") {
   process.exitCode = (await Growth.placed(say)).failed === 0 ? 0 : 1;
+} else if (kind === "handed") {
+  process.exitCode = (await Growth.handed(say)).failed === 0 ? 0 : 1;
 } else if (kind === "refiled") {
   process.exitCode = (await Growth.refiled(say)).failed === 0 ? 0 : 1;
 } else if (kind === "receipted") {

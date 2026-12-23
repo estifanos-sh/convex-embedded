@@ -196,7 +196,7 @@ export const pairs = replicated.query({
 export const balloted = replicated.mutation({
   args: { n: v.number() },
   handler: async (ctx, { n }) => {
-    await ctx.db.insert("ballots", { n });
+    await ctx.db.insert("ballots", { n, title: "a" });
     return null;
   },
 });

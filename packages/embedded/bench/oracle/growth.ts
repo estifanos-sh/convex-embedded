@@ -67,8 +67,10 @@ import { Watched } from "../../src/server/watched";
 import { UnitRow } from "../../src/component/unitrow";
 import { Reference } from "../../src/sequence/room/reference";
 import { Hex } from "../../src/lib/hex";
+import { Minted } from "../../src/lib/minted";
 import { Reader } from "../../src/lib/reader";
 import { Writer } from "../../src/lib/writer";
+import { TableNumber } from "../../src/lib/table";
 import { valueObject } from "../../src/sequence/values";
 import { captured } from "../../src/runtime/context/values";
 import type { Spelled } from "../../../../docs/spec/runtime/shim.yaml";
@@ -841,6 +843,94 @@ export class Growth {
       `growth: ${copied ? "RED deployment" : "deployment"} a run's one-cell nested joins of one row, set entries added a join 100 -> 1000: ${joins.toFixed(1)} -> ${more.toFixed(1)}`,
     );
     return { failed: (red ? 1 : 0) + (crowded ? 1 : 0) + (copied ? 1 : 0) };
+  }
+
+  /** docs/spec/principles.yaml, Cost; docs/spec/fields/lineage.yaml, Shared: the pairs a nested call
+   * is handed for `n` strings of its arguments over `n` declared tables, each string an id of a row
+   * the run inserted or none an id: the map entries looked up a string, flat from `n` to `10n`. A
+   * table that does not compile, with a field that does, fails no lookup of another table's row
+   * (docs/spec/runtime/schema.yaml, Analyzed). */
+  static async handed(this: void, print: (line: string) => void): Promise<{ failed: number }> {
+    const component: EmbeddedComponent = Reflect.get(Object(componentsGeneric()), "embedded");
+    const looks = async (n: number, ids: boolean): Promise<number> => {
+      const names = Array.from({ length: n }, (_, at) => `t${at}`);
+      const installation = new Installation({
+        component,
+        schema: new Computed(
+          defineEmbeddedSchema(
+            Object.fromEntries(names.map((name) => [name, replicatedTable({ n: v.number() })])),
+          ),
+        ),
+      });
+      const store = new Versions(undefined, new Map(names.map((name, at) => [name, 10_001 + at])));
+      // oxlint-disable-next-line typescript/unbound-method -- applied to its own map, then restored
+      const get = Map.prototype.get;
+      let looked = 0;
+      await store.write(async (ctx) => {
+        const run: Run = Reflect.construct(Run, [ctx, installation, undefined]);
+        const pairs = names.map((table, at) => {
+          const bits = new Uint8Array(16).fill(at + 1);
+          return {
+            table,
+            id: TableNumber.encode(10_001 + at, bits),
+            lineage: Minted.text(table, bits),
+          };
+        });
+        run.capture.lineages.hand(pairs, []);
+        const strings = pairs.map(({ id }, at) => (ids ? id : `word ${at}`));
+        Map.prototype.get = function <K, V>(this: Map<K, V>, key: K): V | undefined {
+          looked += 1;
+          return Reflect.apply(get, this, [key]);
+        };
+        let named: readonly { id: string }[] = [];
+        try {
+          ({ named } = run.capture.lineages.given({ strings }));
+        } finally {
+          Map.prototype.get = get;
+        }
+        const want = ids ? strings.join() : "";
+        if (named.map(({ id }) => id).join() !== want)
+          throw new TypeError(`handed ${named.length} pairs of ${n} strings`);
+      });
+      return looked / n;
+    };
+    let failed = 0;
+    for (const ids of [true, false]) {
+      const [small, big] = [await looks(10, ids), await looks(100, ids)];
+      const red = big > 2 * Math.max(small, 1);
+      if (red) failed += 1;
+      print(
+        `growth: ${red ? "RED deployment" : "deployment"} the pairs a nested call is handed for the strings of its arguments, ${ids ? "each an id" : "none an id"}, map entries looked up a string, 10 strings and tables -> 100: ${small.toFixed(1)} -> ${big.toFixed(1)}`,
+      );
+    }
+    const votes = v.optional(v.record(v.id("rows"), v.number()));
+    for (const [where, ballots] of [
+      ["beside its collaborative field", replicatedTable({ title: e.text(), votes })],
+      ["inside its collaborative field", replicatedTable({ title: e.object({ votes }) })],
+    ] as const) {
+      const installation = new Installation({
+        component,
+        schema: new Computed(
+          defineEmbeddedSchema({
+            ballots,
+            rows: replicatedTable({ of: v.optional(v.id("rows")) }),
+          }),
+        ),
+      });
+      const id = TableNumber.encode(10_001, new Uint8Array(16).fill(1));
+      const read = await new Versions(undefined, new Map([["rows", 10_001]]))
+        .write(async (ctx) => {
+          const run: Run = Reflect.construct(Run, [ctx, installation, undefined]);
+          return (await run.capture.lineages.row("rows", id, { of: id })).id;
+        })
+        .catch(errorMessage);
+      const refused = read !== id;
+      if (refused) failed += 1;
+      print(
+        `growth: ${refused ? "RED deployment" : "deployment"} a row's lineage read while another table does not compile, its v.record keyed by v.id ${where}: ${refused ? read : "read"}, want read`,
+      );
+    }
+    return { failed };
   }
 
   /** docs/spec/mutations/replay.yaml, Deployment: a table no schema names, which its first insert
@@ -3587,6 +3677,7 @@ export class Growth {
       reds += (await Growth.stamping(print)).failed;
       reds += (await Growth.unnamed(print)).failed;
       reds += (await Growth.placed(print)).failed;
+      reds += (await Growth.handed(print)).failed;
     }
     if (kinds.length === KINDS.length && axes.length === AXES.length) {
       const units = await Growth.units(report);

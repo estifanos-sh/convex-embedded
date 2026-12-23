@@ -439,9 +439,11 @@ export default defineEmbeddedSchema({
     "one",
     "two",
   ]),
-  /** The `built` check's record keyed by a row's id, left out by every insert. */
+  /** The `built` check's record keyed by a row's id, left out by every insert, beside a text: no call
+   * that leaves this table alone compiles it (docs/spec/runtime/schema.yaml, Analyzed). */
   ballots: replicatedTable({
     n: v.number(),
+    title: e.text(),
     votes: v.optional(v.record(v.id("nests"), v.number())),
   }),
 });
