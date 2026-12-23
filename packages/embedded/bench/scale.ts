@@ -500,6 +500,16 @@ export const get = ${query}({
   args: { id: v.id("${table}") },
   handler: async (ctx, { id }) => await ctx.db.get(id),
 });
+
+export const latest = ${query}({
+  args: { group: v.string() },
+  handler: async (ctx, { group }) =>
+    await ctx.db
+      .query("${table}")
+      .withIndex("by_group", (q) => q.eq("group", group))
+      .order("desc")
+      .first(),
+});
 `,
   );
 const platform = join(
@@ -1274,9 +1284,12 @@ const pushedCountRows = (events: readonly Record<string, unknown>[]): void => {
       const push = side("embedded:push", "device");
       const plain = side("twins:write", "plain");
       const own = 1 + (write.inserts ?? 0);
-      const crossed =
-        rows.find((row) => row.operation === `crossings: ${name}: embedded:push`)?.counted
-          ?.embeddedMost ?? 0;
+      const crossed = rows.find(
+        (row) =>
+          row.axis === "shapes" &&
+          row.size === size &&
+          row.operation === `crossings: ${name}: embedded:push`,
+      )?.counted?.embeddedMost;
       Object.assign(documents, {
         [`${name}: pushReads`]: per(push.reads),
         [`${name}: pushWrites`]: per(push.writes),
@@ -1288,8 +1301,9 @@ const pushedCountRows = (events: readonly Record<string, unknown>[]): void => {
         [`${name}: plainRuns`]: per(plain.all),
         [`${name}: lost`]: per(push.lost),
         [`${name}: plainLost`]: per(plain.lost),
-        [`${name}: crossingsMost`]: crossed,
+        [`${name}: crossingsMost`]: crossed ?? NaN,
       });
+      if (crossed === undefined) busy.push(`${name}: no push of it ran under the call stamps`);
       if (push.runs === 0 || plain.runs < calls || push.unmetered + plain.unmetered > 0)
         unread.push(
           `${name}: the logs hold ${push.runs} metered pushes and ${plain.runs} metered plain runs (${push.unmetered + plain.unmetered} without usage) for ${calls} calls`,
@@ -1298,7 +1312,7 @@ const pushedCountRows = (events: readonly Record<string, unknown>[]): void => {
         over.push(
           `${name}: its ${calls} calls' pushes read ${push.reads} and wrote ${push.writes} where its plain twin read ${plain.reads} and wrote ${plain.writes}, and each record owns ${own} more`,
         );
-      if (push.all > plain.all || push.lost > plain.lost || crossed > 1)
+      if (push.all > plain.all || push.lost > plain.lost || (crossed ?? 0) > 1)
         busy.push(
           `${name}: its ${calls} calls ran ${push.all} functions, ${push.lost} of them lost to a conflict, where its plain twin ran ${plain.all} and lost ${plain.lost}; its pushes crossed into Embedded at most ${crossed} times`,
         );
@@ -1358,7 +1372,9 @@ const stampedRows = (events: readonly Record<string, unknown>[]): void => {
     const named = new Map<string, Record<string, unknown>[]>();
     for (const event of inside) {
       const name = text(event.identifier) ?? "";
-      named.set(name, [...(named.get(name) ?? []), event]);
+      const bucket = named.get(name);
+      if (bucket === undefined) named.set(name, [event]);
+      else bucket.push(event);
     }
     for (const [name, runs] of named) {
       if (axis === "shapes" && name.startsWith("ranges:")) continue;
@@ -3564,10 +3580,13 @@ const shapesAxis = async (size: number): Promise<void> => {
     arm: Arm,
     samples: number,
     window: string,
-  ): Promise<{ ms: number[]; local: number[] }> => {
+    showing = false,
+  ): Promise<{ ms: number[]; local: number[]; shown: number[]; offline: number[] }> => {
     const group = window.replaceAll(" ", "-");
     const ms: number[] = [];
     const local: number[] = [];
+    const shown: number[] = [];
+    const offline: number[] = [];
     // The shape before it, and the device's own start, leave nothing running into this window.
     await owner.ask("idle");
     await settled();
@@ -3590,9 +3609,19 @@ const shapesAxis = async (size: number): Promise<void> => {
         await other.hold("shapedOther", `${twin[arm]}:page`, page(group));
         return [first, pageIds(await other.ask("read", { tag: "shapedOther" }))[0] ?? ""];
       });
+      // Where `showing`, the device watches the row its write changes, as its screen would.
+      if (showing)
+        await owner.hold(
+          "shapedShown",
+          edit === undefined ? `${twin[arm]}:latest` : `${twin[arm]}:get`,
+          edit === undefined ? { group } : { id: targets[0] ?? "" },
+        );
       await timed(window, async () => {
         for (let at = 0; at < samples; at++) {
           if (shape.write?.idle === true) await settled();
+          const seen = showing
+            ? owner.until("shapedShown", `"${edit ?? "body"}":"${at + 1} `)
+            : undefined;
           const began = performance.now();
           const answered = await Promise.all(
             calling.map((writer, by) => {
@@ -3610,8 +3639,10 @@ const shapesAxis = async (size: number): Promise<void> => {
           ms.push(performance.now() - began);
           const called = answered[0]?.local;
           if (called !== undefined) local.push(called);
+          if (seen !== undefined) shown.push((await seen).ms);
         }
       });
+      if (showing) await owner.ask("drop", { tag: "shapedShown" });
       if (calling.length > 1 && arm === "device") await other?.ask("drop", { tag: "shapedOther" });
     }
     if (shape.read === "page") {
@@ -3624,7 +3655,6 @@ const shapesAxis = async (size: number): Promise<void> => {
           const args = page(`${group}-${at}`);
           if (arm === "device") {
             ms.push((await owner.hold(`shaped#${at}`, `${twin[arm]}:page`, args)).ms);
-            await owner.ask("drop", { tag: `shaped#${at}` });
             continue;
           }
           const began = performance.now();
@@ -3634,6 +3664,21 @@ const shapesAxis = async (size: number): Promise<void> => {
           opened.stop();
         }
       });
+      if (arm === "device") {
+        // The same pages, dropped, opened again offline: each answered from the store, which keeps
+        // what a dropped page listed (docs/spec/queries/watches.yaml, Upgraded).
+        for (let at = 0; at < samples; at++) await owner.ask("drop", { tag: `shaped#${at}` });
+        await owner.ask("unplug");
+        await timed(`${window} offline`, async () => {
+          for (let at = 0; at < samples; at++) {
+            offline.push(
+              (await owner.hold(`offline#${at}`, `${twin[arm]}:page`, page(`${group}-${at}`))).ms,
+            );
+            await owner.ask("drop", { tag: `offline#${at}` });
+          }
+        });
+        await owner.ask("replug");
+      }
     }
     if (shape.read === "rerun" || shape.read === "get") {
       let last = "";
@@ -3681,28 +3726,67 @@ const shapesAxis = async (size: number): Promise<void> => {
           ms.push(performance.now() - began);
         }
       });
+      if (shape.read === "get" && arm === "device") {
+        await owner.ask("unplug");
+        await timed(`${window} offline`, async () => {
+          for (let at = 0; at < samples; at++) {
+            const id = held[at % held.length] ?? "";
+            offline.push((await owner.hold(`offline#${at}`, `${twin[arm]}:get`, { id })).ms);
+            await owner.ask("drop", { tag: `offline#${at}` });
+          }
+        });
+        await owner.ask("replug");
+      }
       stop();
     }
-    return { ms, local };
+    return { ms, local, shown, offline };
   };
 
   for (const shape of shapes)
     for (const arm of ["device", "plain"] as const) {
       const window = `shapes ${size} ${shape.name} ${arm}`;
-      const { ms, local } = await measure(shape, arm, SAMPLES, window);
+      const { ms, local, offline } = await measure(shape, arm, SAMPLES, window);
+      // `local`: from the call until the device committed the write to its store and outbox.
+      const committed = spread(local);
       report(
         {
           axis: "shapes",
           size,
           operation: `${arm}: ${shape.name}`,
           ms: spread(ms),
-          ...(local.length === 0 ? {} : { counted: { callP50Ms: spread(local).p50 } }),
+          ...(local.length === 0
+            ? {}
+            : { counted: { localP50Ms: committed.p50, localP99Ms: committed.p99 } }),
         },
         window,
         SAMPLES * (shape.write?.records ?? 1) * (shape.write?.writers ?? 1),
       );
+      if (offline.length > 0)
+        report({
+          axis: "shapes",
+          size,
+          operation: `${arm}: ${shape.name}, offline from the store`,
+          ms: spread(offline),
+        });
     }
   const written = shapes.filter(({ write }) => write !== undefined);
+  // The time until the device's own watch of the row shows its write, apart from the counted
+  // windows, since that watch's reruns are no shape's calls.
+  for (const shape of written) {
+    const { shown } = await measure(
+      shape,
+      "device",
+      SAMPLES,
+      `shapes ${size} ${shape.name} shown`,
+      true,
+    );
+    report({
+      axis: "shapes",
+      size,
+      operation: `device: ${shape.name}, shown in its own watch`,
+      ms: spread(shown),
+    });
+  }
   if (written.length > 0) {
     await stamped(true);
     for (const shape of written)
@@ -3801,7 +3885,9 @@ try {
     for (const event of row.axis === "shapes" ? functions.within(found) : []) {
       if (unshaped(event)) continue;
       const name = `${text(event.componentPath) ? `${text(event.componentPath)}/` : ""}${text(event.identifier) ?? ""}`;
-      shaped.set(name, [...(shaped.get(name) ?? []), event]);
+      const bucket = shaped.get(name);
+      if (bucket === undefined) shaped.set(name, [event]);
+      else bucket.push(event);
     }
     const measured =
       row.axis === "shapes"
