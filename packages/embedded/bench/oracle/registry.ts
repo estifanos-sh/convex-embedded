@@ -254,7 +254,8 @@ export class Registry {
   readonly #reused = new Set<string>();
 
   /** The deployment's clock in milliseconds from its start, which only {@link elapse} moves: a
-   * job scheduled past it waits (Principle 3: a wake at the next deadline). */
+   * job scheduled past it waits (Principle 3: a wake at the next deadline), and a token whose
+   * `exp` it passes is refused. */
   #now = 0;
 
   /** The deployment's clock in milliseconds from its start. */
@@ -913,9 +914,13 @@ export class Registry {
     return this.#next() !== undefined;
   }
 
-  /** The clock moved to the next pending job's time, as the deployment's scheduler wakes at it:
-   * whether one was pending. */
-  elapse(): boolean {
+  /** The clock moved `by` milliseconds, as wall time passes while no client calls, else to the next
+   * pending job's time, as the deployment's scheduler wakes at it: whether it moved. */
+  elapse(by?: number): boolean {
+    if (by !== undefined) {
+      this.#now += by;
+      return true;
+    }
     let next: number | undefined;
     for (const job of this.store.docs(JOBS)) {
       const at = Number(job.scheduledTime);

@@ -552,6 +552,13 @@ impl Socket {
         self.exchange(r#"{"elapse":true}"#).map(drop)
     }
 
+    /// Moves the deployment's clock `ms` milliseconds, as wall time passes while its clients are
+    /// away, running each job then due as [`Self::elapse`] does: a token past its `exp` is refused
+    /// from then on.
+    pub(super) fn elapse_by(&mut self, ms: u64) -> Result<(), String> {
+        self.exchange(&format!(r#"{{"elapse":{ms}}}"#)).map(drop)
+    }
+
     /// Answers as [`Self::answer`] does until the core sends a frame `severs` names, which the
     /// deployment runs; the core hears nothing from it on. Whether such a frame was sent.
     pub(super) fn severed(&mut self, driven: &mut Driven, severs: Severs) -> Result<bool, String> {

@@ -235,6 +235,8 @@ struct Peer {
     /// The deployment refuses the device's every socket while its network stays up, as a proxy
     /// that resets each connection does: no `offline` reaches the core.
     refused: bool,
+    /// The dials the deployment refused while [`Self::refused`].
+    refusals: u32,
     socket: Option<u32>,
     endpoint: bool,
     /// The `listen`s the core asked.
@@ -347,6 +349,7 @@ impl Peer {
             taken: BTreeSet::new(),
             online: true,
             refused: false,
+            refusals: 0,
             socket: None,
             endpoint: false,
             listens: 0,
@@ -857,6 +860,7 @@ impl World {
             if peer.refused {
                 for effect in &wire {
                     if let CoreEffect::Connect { socket, .. } = effect {
+                        peer.refusals += 1;
                         inputs.push(CoreInput::Closed {
                             socket: *socket,
                             reason: "refused".to_owned(),

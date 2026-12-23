@@ -22,7 +22,8 @@
  * job a mutation schedules waits, as Convex's scheduler lags its commit) or released (`{"release":
  * true}`: every waiting job run as another client's commit), the
  * deployment's clock moved to its next scheduled job's time (`{"elapse": true}`: a job scheduled
- * after a delay waits for it, each then due run as another client's commit), another
+ * after a delay waits for it, each then due run as another client's commit) or by milliseconds
+ * (`{"elapse": ms}`, as wall time passes, a token past its `exp` then refused), another
  * client's commits handed to the core's session unasked (`{"moved": true}`: one transition), every
  * later mutation of one path, and each record of it a push carries, failed untyped, and every later
  * run of a query of it once its handler returned (`{"fail": path}`, `{"fail": null}` to stop), as
@@ -1230,10 +1231,11 @@ class Socket {
     return await this.#jobs(false, true);
   }
 
-  /** The deployment's clock moved to its next scheduled job's time: each job then due run, unless
-   * the scheduler is held, as another client's commits, which reach a core's session by `moved`. */
-  async elapse(): Promise<string[]> {
-    this.#registry.elapse();
+  /** The deployment's clock moved `by` milliseconds, else to its next scheduled job's time: each job
+   * then due run, unless the scheduler is held, as another client's commits, which reach a core's
+   * session by `moved`. */
+  async elapse(by?: number): Promise<string[]> {
+    this.#registry.elapse(by);
     return this.#held ? [] : await this.#jobs(false);
   }
 
@@ -1740,9 +1742,11 @@ for await (const line of createInterface({ input: process.stdin })) {
                     ? await socket.moved()
                     : Reflect.get(Object(asked), "elapse") === true
                       ? await socket.elapse()
-                      : Reflect.get(Object(asked), "lapse") === true
-                        ? socket.lapse()
-                        : socket.connect();
+                      : typeof Reflect.get(Object(asked), "elapse") === "number"
+                        ? await socket.elapse(Number(Reflect.get(Object(asked), "elapse")))
+                        : Reflect.get(Object(asked), "lapse") === true
+                          ? socket.lapse()
+                          : socket.connect();
   const closed = socket.closed;
   socket.closed = undefined;
   process.stdout.write(

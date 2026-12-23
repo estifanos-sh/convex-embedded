@@ -171,6 +171,9 @@ pub(super) struct Driven {
     /// The length of `published` as the core emptied its store, the first time since it was last
     /// taken, noted only where `turns` are kept.
     pub(super) emptied: Option<usize>,
+    /// Whether the core's watches read the deployment's copy after each turn, kept only for a
+    /// gate that reads them (docs/spec/runtime/dispatch.yaml, Reach).
+    pub(super) reaches: Option<Vec<bool>>,
     /// The store it opened, and the root its install placed, which [`Self::reopen`] opens again.
     db: String,
     root: Option<String>,
@@ -579,6 +582,7 @@ impl Driven {
             settles: None,
             turns: None,
             emptied: None,
+            reaches: None,
             db: db.to_owned(),
             root: None,
             host,
@@ -684,6 +688,9 @@ impl Driven {
             if self.turns.is_some() && self.core.empties() != empties {
                 let published = self.published.as_ref().map_or(0, Vec::len);
                 self.emptied.get_or_insert(published);
+            }
+            if let Some(reaches) = &mut self.reaches {
+                reaches.push(self.core.connected());
             }
             bench_trace::phases::enter("harness read");
             let busy = self.read(&reply)?;

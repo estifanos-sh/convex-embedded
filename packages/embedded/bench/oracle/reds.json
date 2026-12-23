@@ -10388,13 +10388,6 @@
     "cause": "seed 128: a refused keystroke on a page with an earlier savepoint is kept, but online the page never says it was refused. rev:newest reads the savepoint and the newer refusal and returns the refusal, so the savepoint joins the rows the device's run read and did not return, though this page's own answer returned it whole; the digest of that set then never matches the deployment's, whose run returns the savepoint, and its copy answers instead (docs/spec/queries/watches.yaml, Unreturned; docs/spec/mutations/revisions.yaml, Listed, Own; crates/kernel/src/watches/hosted/serve.rs, digest). With revision rows left out of the digest the tape holds; without the savepoint it holds too"
   },
   {
-    "side": "scale",
-    "harness": "core kept frames",
-    "gate": "kept: the frame bodies a device keeps once its creates settled",
-    "owner": "spaces-cold (T-01a29998-b77a-7530-a9e1-783a41e62e75)",
-    "cause": "a room frame is let go only once every write in it settles (storage/src/store/room/order.rs prune), and a write settles only on landing marks that come with a page holding its row, or the author's Applied release at rows a held page names: pages:create's meta row is held by no page, so each create's frame stays bodied on its author's device, 21 after 20 creates and 201 after 200 (docs/spec/sync/peers.yaml, Released, Frame; principles.Cost)"
-  },
-  {
     "side": "oracle",
     "class": "written | device # pages:create:  {\"code\":\"NOT_FOUND\",\"id\":\"#\"}",
     "steps": [
@@ -10572,5 +10565,19 @@
     "gate": "a member whose device was handed a text field's document types their own mark into their own paragraph of the text they were shown, their call forwarded after another member's mark landed there: the deployment compiles the forwarded call from the view its capability names and keeps both marks (fields/disclosure.yaml, Capability; sync/push.yaml, Forward; principles.yaml, NoLoss)",
     "owner": "watch-state (T-01a29e86-07e3-7309-86c0-7bb238ef65b7)",
     "cause": "the member's call reads a note their device was never handed, so it is forwarded (fields/disclosure.yaml, Withheld) without the base its page showed; it returns and its own mark lands, but the deployment runs it at head through the hosted write, which diffs the whole value against a head holding the other member's landed mark and deletes that mark (packages/embedded/src/component/chunked/hosted.ts; docs/spec/fields/hosted.yaml, Write)"
+  },
+  {
+    "side": "scale",
+    "harness": "core kept frames",
+    "gate": "P7 kept: the frame bodies a device keeps once its creates settled",
+    "owner": "spaces-cold (T-01a29998-b77a-7530-a9e1-783a41e62e75)",
+    "cause": "a room frame is let go only once every write in it settles (storage/src/store/room/order.rs prune), and a write settles only on landing marks that come with a page holding its row, or the author's Applied release at rows a held page names: pages:create's meta row is held by no page, so each create's frame stays bodied on its author's device, 21 after 20 creates and 201 after 200 (docs/spec/sync/peers.yaml, Released, Frame; principles.Cost)"
+  },
+  {
+    "side": "scale",
+    "harness": "core unopened titles",
+    "gate": "P3 unopened: a store reopened online whose every dial is refused answers its page list from the store at its first refused dial",
+    "owner": "spaces-cold (T-01a29998-b77a-7530-a9e1-783a41e62e75)",
+    "cause": "the ladder's last branch keeps a session not yet attached reachable after the first failed attempt of its socket (crates/kernel/src/replication.rs, ladder), so its watches read the deployment's copy and its list loads until the second refused dial, which the reconnect backoff waits for, gives `unreached`: 2 refused dials, where the first says the deployment is out of reach (docs/spec/runtime/dispatch.yaml, Reach; docs/spec/principles.yaml, Events, Deterministic)"
   }
 ]
