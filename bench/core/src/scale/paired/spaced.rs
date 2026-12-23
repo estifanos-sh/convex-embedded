@@ -73,6 +73,8 @@ const SEEDED_RED: &str = "a member reads a text, goes offline, and types their o
 const OUTSIDE_RED: &str = "a member reads a text, goes offline, and types their own mark into the text they were shown while a plain write outside any device puts another mark into it: once back, the deployment and the member's device keep both marks (fields/log.yaml, Unlanded; principles.yaml, Lost)";
 /// The unnamed part's verdict text.
 const UNNAMED_RED: &str = "a device whose notes, each disclosed by its own watch, were retitled and settled so none wants a name, keeps no follow of any once every watch is dropped, at 10, 100 and 1,000 notes, and the seeks that find whether a row keeps an active discloser grow at most twofold a note (sync/driver.yaml, Follow; principles.yaml, Cost)";
+/// The backlog part's verdict text.
+const BACKLOG_RED: &str = "a member types a backlog of 10, 100 and 1,000 keystrokes offline into one text while another member's keystroke lands in it first, then returns, the other member done or landing one keystroke between each of its pushes and that push's answer until the backlog drains: the deployment keeps every mark, and the round trips, crossings, documents, index ranges and bytes read and wire bytes until the last record files grow at most twofold a record from each backlog to the next (sync/push.yaml, Resent; fields/log.yaml, Prepared; principles.yaml, Cost)";
 /// The undeleted part's verdict text.
 const UNDELETED_RED: &str = "a member types into their own block offline, a co-member offline beside them removes it, and the deployment refuses the removal once the co-member returns: the member's device, still offline, shows the block again with the text they typed (sync/peers.yaml, Released; principles.yaml, Lost)";
 /// The unnamed part's first watch, one a note.
@@ -1567,6 +1569,349 @@ fn unnamed(pack: &str, program: &str, dir: &Path) -> Result<Vec<String>, String>
             faults.push(format!(
                 "dropping the watches took {few} seeks at {small} notes and {many} at {large}, more than twice as many a note"
             ));
+        }
+    }
+    Ok(faults)
+}
+
+/// Who writes the field beside the backlog: one keystroke landed before the device returns, or that
+/// and one more landed between each of the backlog's pushes and its answer until the backlog
+/// drains, the answer held after the push ran: typing between pushes at a window of one, never a
+/// transaction beside another.
+#[derive(Clone, Copy)]
+enum Other {
+    Ahead,
+    Beside,
+}
+
+/// What a backlog's writer spent until its last record filed, its pushes alone.
+#[derive(Default)]
+struct Drained {
+    pushes: u64,
+    crossings: u64,
+    /// The documents the pushes read, every table's, the component's included.
+    read: u64,
+    /// The documents Convex's `spent` counts for the pushes.
+    spent: u64,
+    /// The index ranges the pushes read.
+    ranged: u64,
+    /// Convex's `bytesRead` of the pushes.
+    bytes: u64,
+    /// The JSON bytes of the pushes' arguments and answers.
+    wire: u64,
+    outcomes: BTreeMap<String, u64>,
+    /// The most pushes a `stale` answer and the `out-of-order` answers straight after it took: the
+    /// records the writer had piped behind the stale one, and it.
+    window: u64,
+    /// The pushes whose footprint overlaps, either way, a push another device committed since the
+    /// writer's push before (the socket's `push` conflicts, jobs apart): a push overlap, not a
+    /// retry, for the socket runs one transaction at a time.
+    overlap: u64,
+    /// The other writer's keystrokes while the backlog drained.
+    beside: u64,
+    ms: f64,
+    /// The same texts written as plain Convex patches, one a mutation.
+    plain_ms: f64,
+}
+
+impl Drained {
+    /// The faults of a drain of `n` records beside `typed` of the other writer's keystrokes: none
+    /// when each record was answered `stale` once and merged once, and the deployment's text holds
+    /// her whole run of keystrokes and his last.
+    fn judged(&self, deployment: &str, n: usize, typed: usize) -> Vec<String> {
+        let mut faults = Vec::new();
+        let records = u64::try_from(n).unwrap_or(u64::MAX);
+        let answered = |outcome: &str| self.outcomes.get(outcome).copied().unwrap_or(0);
+        if answered("stale") != records
+            || answered("merge") != records
+            || self.outcomes.values().sum::<u64>() != 2 * records
+        {
+            faults.push(format!(
+                "{n} records: bob's answers were {:?}, not {n} stale and {n} merged",
+                self.outcomes
+            ));
+        }
+        let hers = format!("[w0r1]{} ", "y".repeat(typed));
+        let his = format!("[w1r1]{} ", "z".repeat(n));
+        for (mark, whose) in [
+            (hers, "alice's every keystroke"),
+            (his, "bob's last keystroke"),
+        ] {
+            if !deployment.contains(&mark) {
+                faults.push(format!("{n} records: the deployment's text lacks {whose}"));
+            }
+        }
+        faults
+    }
+
+    /// Adds the pushes not `alice`'s replica's.
+    fn tally(&mut self, pushes: Vec<serde_json::Value>, alice: &serde_json::Value) {
+        let mut run = None;
+        for push in pushes {
+            if &push["replica"] == alice {
+                continue;
+            }
+            self.pushes += 1;
+            self.crossings += components(&mut BTreeMap::new(), &push["crossed"]);
+            let mut tabled = BTreeMap::new();
+            tables(&mut tabled, &push["tabled"]);
+            self.read += tabled.values().map(|(read, _)| read).sum::<u64>();
+            self.spent += count(&push["read"]);
+            self.ranged += push["tabled"]["ranged"]
+                .as_object()
+                .into_iter()
+                .flatten()
+                .map(|(_, n)| count(n))
+                .sum::<u64>();
+            self.bytes += count(&push["bytes"]);
+            self.wire += count(&push["frame"]) + count(&push["reply"]);
+            run = match (run, &push["outcomes"]) {
+                (_, outcomes) if outcomes.get("stale").is_some() => Some(1),
+                (Some(piped), outcomes) if outcomes.get("out-of-order").is_some() => {
+                    Some(piped + 1)
+                }
+                _ => None,
+            };
+            self.window = self.window.max(run.unwrap_or(0));
+            components(&mut self.outcomes, &push["outcomes"]);
+            self.overlap += u64::from(push["push"].as_array().is_some_and(|met| !met.is_empty()));
+        }
+    }
+}
+
+/// Alice lands one keystroke between each of Bob's pushes and its answer, the answer held after the
+/// push ran, until his backlog drains: her keystrokes, a fault for each turn that held other than
+/// one of his answers.
+fn beside(
+    world: &mut World,
+    note: &Value,
+    n: usize,
+    faults: &mut Vec<String>,
+) -> Result<usize, String> {
+    let retitle = |title: String| object(&[("id", note.clone()), ("title", Value::String(title))]);
+    let mut typed = 0;
+    loop {
+        world.late = Some((1, "push", Vec::new()));
+        world.settle_within(ROUNDS)?;
+        let kept = world.late.take().map_or_else(Vec::new, |(_, _, kept)| kept);
+        if kept.is_empty() {
+            if unheard(world, 1)? == 0 {
+                return Ok(typed);
+            }
+            return Err("bob's backlog waits on no answer".to_owned());
+        }
+        if kept.len() != 1 {
+            faults.push(format!(
+                "{n} records: a turn held {} of bob's answers, not one",
+                kept.len()
+            ));
+        }
+        typed += 1;
+        let text =
+            extended(&shown_text(world, 0)?, 0, 'y', typed).ok_or("alice's text lost her mark")?;
+        let answered = retitled(world, 0, &retitle(text), None)?;
+        if answered != "returned" {
+            return Err(format!("alice's keystroke {typed} answered {answered}"));
+        }
+        world.settle_within(ROUNDS)?;
+        world
+            .peers
+            .get_mut(1)
+            .ok_or("no bob")?
+            .withheld
+            .extend(kept);
+    }
+}
+
+/// The calls device `at` queued whose answer it has not heard.
+fn unheard(world: &World, at: usize) -> Result<u64, String> {
+    let mut waiting = 0;
+    world
+        .peers
+        .get(at)
+        .ok_or("no such device")?
+        .driven
+        .core
+        .outbox_calls(&mut |queued| waiting += u64::from(!queued.answered))
+        .map_err(|error| error.to_string())?;
+    Ok(waiting)
+}
+
+/// The ms `texts` take written one after another as plain Convex patches of a fresh note.
+fn patched(world: &mut World, texts: &[String]) -> Result<f64, String> {
+    let plain = world.socket.write("notes:create", &serde_json::json!({}))?;
+    let began = std::time::Instant::now();
+    for text in texts {
+        world.socket.write(
+            "raw:patch",
+            &serde_json::json!({ "id": plain, "run": text }),
+        )?;
+    }
+    Ok(began.elapsed().as_secs_f64() * 1_000.0)
+}
+
+/// `text` with `count` of `fill` typed after writer `by`'s first-round mark.
+fn extended(text: &str, by: usize, fill: char, count: usize) -> Option<String> {
+    let mark = format!("[w{by}r1]");
+    let at = text.find(&mark)? + mark.len();
+    let (head, tail) = text.split_at_checked(at)?;
+    let typed = tail.chars().take_while(|char| *char == fill).count();
+    let rest = tail.get(typed..)?;
+    Some(format!("{head}{}{rest}", fill.to_string().repeat(count)))
+}
+
+/// Bob reads a note's text and goes offline; Alice's keystroke lands in it; Bob types `n`
+/// keystrokes into his own paragraph and returns, Alice typing one more each round while his
+/// backlog drains where `other` is [`Other::Beside`]: what his pushes spent until the last filed,
+/// and the faults, none when the deployment keeps her mark and his every keystroke.
+fn drained(
+    pack: &str,
+    program: &str,
+    dir: &Path,
+    n: usize,
+    other: Other,
+) -> Result<(Drained, Vec<String>), String> {
+    let mut world = World::open(program)?;
+    for (user, session) in [("alice", 1), ("bob", 2)] {
+        let mut peer = Peer::new(user, session, Driven::apart(pack, &dir.join(user))?);
+        peer.token = token(user);
+        peer.boot()?;
+        world.peers.push(peer);
+    }
+    world.settle_within(ROUNDS)?;
+    let id = world.socket.write("notes:create", &serde_json::json!({}))?;
+    let id = id.as_str().ok_or("the create returned no id")?.to_owned();
+    let seed = (0..4)
+        .map(|k| format!("p{k} {}", "lorem ipsum ".repeat(16).trim_end()))
+        .collect::<Vec<_>>()
+        .join("\n\n");
+    world
+        .socket
+        .write("notes:set", &serde_json::json!({ "id": id, "plain": seed }))?;
+    let note = Value::String(id);
+    for at in 0..2 {
+        read_text(&mut world, at, &note)?;
+    }
+    world.settle_within(ROUNDS)?;
+    let retitle = |title: String| object(&[("id", note.clone()), ("title", Value::String(title))]);
+    let shown = shown_text(&world, 1)?;
+    world.network(1, false)?;
+    let hers = marked(&shown, 0, 1).ok_or("the text has no paragraph to mark")?;
+    let answered = retitled(&mut world, 0, &retitle(hers), None)?;
+    if answered != "returned" {
+        return Err(format!("alice's keystroke answered {answered}"));
+    }
+    world.settle_within(ROUNDS)?;
+    let pushes = world.socket.pushes()?;
+    let alice = pushes
+        .last()
+        .map(|push| push["replica"].clone())
+        .ok_or("alice's keystroke pushed nothing")?;
+    let his = marked(&shown, 1, 1).ok_or("the text has no paragraph to mark")?;
+    let texts: Vec<String> = (1..=n)
+        .map(|k| extended(&his, 1, 'z', k).ok_or("bob's text lost his mark"))
+        .collect::<Result<_, _>>()?;
+    for text in &texts {
+        let answered = retitled(&mut world, 1, &retitle(text.clone()), None)?;
+        if answered != "returned" {
+            return Err(format!("bob's offline keystroke answered {answered}"));
+        }
+    }
+    let mut out = Drained::default();
+    let began = std::time::Instant::now();
+    let bob = world.peers.get_mut(1).ok_or("no bob")?;
+    bob.online = true;
+    bob.driven
+        .drive(vec![CoreInput::Network { online: true }])?;
+    let mut typed = 0;
+    let mut faults = Vec::new();
+    match other {
+        Other::Ahead => drop(world.settle_within(ROUNDS)?),
+        Other::Beside => typed = beside(&mut world, &note, n, &mut faults)?,
+    }
+    out.ms = began.elapsed().as_secs_f64() * 1_000.0;
+    out.beside = u64::try_from(typed).unwrap_or(u64::MAX);
+    out.tally(world.socket.pushes()?.split_off(pushes.len()), &alice);
+    out.plain_ms = patched(&mut world, &texts)?;
+    for at in 0..2 {
+        let left = unheard(&world, at)?;
+        if left != 0 {
+            faults.push(format!(
+                "{n} records: device {at} still waits on {left} answers"
+            ));
+        }
+    }
+    if matches!(other, Other::Beside) && out.beside != out.pushes {
+        faults.push(format!(
+            "{n} records: alice landed {typed} keystrokes beside bob's {} pushes, not one each",
+            out.pushes
+        ));
+    }
+    faults.extend(out.judged(&deployed(&mut world, &note)?, n, typed));
+    world.socket.close();
+    std::fs::remove_dir_all(dir).ok();
+    Ok((out, faults))
+}
+
+/// The faults of [`drained`] at 10, 100 and 1,000 records beside each [`Other`]: none when each
+/// drain keeps every mark and its round trips, crossings, documents and ranges read and bytes, a
+/// record, grow
+/// at most twofold from each backlog to the next.
+fn backlog(pack: &str, program: &str, dir: &Path) -> Result<Vec<String>, String> {
+    let mut faults = Vec::new();
+    for (other, name) in [(Other::Ahead, "ahead"), (Other::Beside, "beside")] {
+        let mut per: Vec<(u64, [u64; 6])> = Vec::new();
+        for n in [10_usize, 100, 1_000] {
+            let (out, mut found) =
+                drained(pack, program, &dir.join(format!("{name}-{n}")), n, other)?;
+            eprintln!(
+                "{}",
+                serde_json::json!({
+                    "other": name, "records": n, "round trips": out.pushes,
+                    "crossings": out.crossings, "documents read": out.read, "spent read": out.spent, "ranges read": out.ranged,
+                    "bytes read": out.bytes, "wire bytes": out.wire, "outcomes": out.outcomes,
+                    "window": out.window, "push overlap": out.overlap, "other's keystrokes": out.beside,
+                    "ms": out.ms.round(), "plain ms": out.plain_ms.round(),
+                })
+            );
+            faults.append(&mut found);
+            let records = u64::try_from(n).unwrap_or(u64::MAX);
+            per.push((
+                records,
+                [
+                    out.pushes,
+                    out.crossings,
+                    out.read,
+                    out.ranged,
+                    out.bytes,
+                    out.wire,
+                ],
+            ));
+        }
+        for pair in per.windows(2) {
+            let [(small, few), (large, many)] = pair else {
+                continue;
+            };
+            for (at, unit) in [
+                "round trips",
+                "crossings",
+                "documents read",
+                "ranges read",
+                "bytes read",
+                "wire bytes",
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                let (Some(few), Some(many)) = (few.get(at), many.get(at)) else {
+                    continue;
+                };
+                if many * small > 2 * few * large {
+                    faults.push(format!(
+                        "{name}: {few} {unit} drained {small} records and {many} drained {large}, more than twice as many a record"
+                    ));
+                }
+            }
         }
     }
     Ok(faults)
@@ -3736,6 +4081,7 @@ pub(in crate::scale) fn run(args: &[String]) -> ExitCode {
         Some("seeded") => Some((seeded as Part, SEEDED_RED)),
         Some("outside") => Some((outside as Part, OUTSIDE_RED)),
         Some("unnamed") => Some((unnamed as Part, UNNAMED_RED)),
+        Some("backlog") => Some((backlog as Part, BACKLOG_RED)),
         Some("undeleted") => Some((undeleted as Part, UNDELETED_RED)),
         Some("waited") => Some((waited as Part, WAITED)),
         _ => None,
@@ -3743,7 +4089,7 @@ pub(in crate::scale) fn run(args: &[String]) -> ExitCode {
     if let Some((part, gate)) = part {
         let (Some(pack), Some(program)) = (args.get(1), args.get(2)) else {
             eprintln!(
-                "usage: bench-core scale spaced two|holder|projection|reopened|reoffline|alone|own|mixed|parked|newer|stayed|seeded|outside|unnamed|undeleted|waited <pack> <socket.mjs> [dir]"
+                "usage: bench-core scale spaced two|holder|projection|reopened|reoffline|alone|own|mixed|parked|newer|stayed|seeded|outside|unnamed|backlog|undeleted|waited <pack> <socket.mjs> [dir]"
             );
             return ExitCode::FAILURE;
         };

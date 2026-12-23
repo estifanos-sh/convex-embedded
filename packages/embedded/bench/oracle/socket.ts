@@ -389,6 +389,11 @@ type Counted = {
   refusals: string[];
   /** The segments the answer's `trace` timed (docs/spec/sync/status.yaml, Hosted). */
   segments: Record<string, number>;
+  /** The push's answers by outcome (docs/spec/sync/push.yaml, Batch). */
+  outcomes: Record<string, number>;
+  /** The JSON bytes of the push's arguments and of its answer. */
+  frame: number;
+  reply: number;
 };
 
 /** What a scheduled job's transaction spent: by name, its calls and documents. */
@@ -403,6 +408,9 @@ type Ran = Omit<
   | "segments"
   | "stepped"
   | "bytes"
+  | "outcomes"
+  | "frame"
+  | "reply"
 > & {
   name: string;
 };
@@ -844,6 +852,9 @@ class Socket {
             acked: Socket.#acked(value),
             counter: Number(Reflect.get(Object(Reflect.get(Object(request), "record")), "c") ?? -1),
             named: Number(Reflect.get(Object(request), "acked") ?? -1),
+            outcomes: Socket.#outcomes(value),
+            frame: Buffer.byteLength(JSON.stringify(args ?? null)),
+            reply: Buffer.byteLength(JSON.stringify(convexToJson(Registry.value(value)))),
           },
           String(Reflect.get(Object(request), "replicaId")),
         );
@@ -1096,6 +1107,17 @@ class Socket {
   fail(path: string | undefined): string[] {
     this.#failing = path;
     return [];
+  }
+
+  /** A push's answers by outcome. */
+  static #outcomes(value: unknown): Record<string, number> {
+    const answers: unknown = Reflect.get(Object(value), "answers");
+    const outcomes: Record<string, number> = {};
+    for (const answer of Array.isArray(answers) ? answers : []) {
+      const outcome = String(Reflect.get(Object(answer), "outcome"));
+      outcomes[outcome] = (outcomes[outcome] ?? 0) + 1;
+    }
+    return outcomes;
   }
 
   /** A push's answers, the asked counters' in order and then its record's: each refused one of a
