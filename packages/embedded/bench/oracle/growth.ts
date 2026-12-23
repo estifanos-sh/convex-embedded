@@ -153,6 +153,13 @@ const TRAILING = 4;
  * receipt. */
 const DENIED = 1000;
 const SHORT = 50;
+/** {@link Growth.forwarded}: the bytes each forwarded id leaves of a document, and whether its call
+ * runs: 163 leaves its receipt one character of the widest, and 162 none. */
+const IDS: readonly (readonly [short: number, fits: boolean])[] = [
+  [163, true],
+  [162, false],
+  [0, false],
+];
 /** The settled pure records of a row's held texts {@link Growth.jotted} grows tenfold from. */
 const JOTTED = 100;
 /** The transports the records of {@link Growth.answered} run through. */
@@ -3415,6 +3422,28 @@ export class Growth {
     return failed;
   }
 
+  /** docs/spec/storage/outbox.md, Twice ({@link Replay.forwarded}): a call forwarded under an id
+   * {@link IDS} short of a document runs and its admission row stays a document once it retires, and
+   * one whose id leaves its receipt no room is refused `limitExceeded`, writing nothing. */
+  static async forwarded(this: void, print: (line: string) => void): Promise<number> {
+    let failed = 0;
+    for (const [short, fits] of IDS) {
+      const bytes = LIMITS.documentBytes - short;
+      const { failure, answers, wrote, most } = await new Replay(SEED).forwarded(bytes);
+      const answer = fits ? "answered" : "EMBEDDED_INADMISSIBLE limitExceeded";
+      const red =
+        failure !== undefined ||
+        answers.some((each) => each !== answer) ||
+        wrote > 0 !== fits ||
+        most > LIMITS.documentBytes;
+      if (red) failed += 1;
+      print(
+        `growth: ${red ? "RED deployment" : "deployment"} two calls forwarded under ids of ${bytes} B: ${failure === undefined ? `${answers.join(", ")}; ${wrote} documents written, the admission row took ${most} B of ${LIMITS.documentBytes}` : `${failure.check}: ${failure.message}`}; replay: sweep kept`,
+      );
+    }
+    return failed;
+  }
+
   /** docs/spec/mutations/admission.yaml, Slot: an admission row a settle fitted to
    * {@link SHORT} bytes short of a document stays a document as the pass that settle started names
    * a longer forwarded call, and the pass ends ({@link Replay.widened}); and as a call logs its
@@ -4457,7 +4486,7 @@ export class Growth {
       (await new Replay(SEED).stepped()) ??
       (await new Replay(SEED).minting()) ??
       (await new Replay(SEED).imported());
-    const widened = await Growth.widened(print);
+    const widened = (await Growth.widened(print)) + (await Growth.forwarded(print));
     if (failure === undefined) return { pairs: 0, failed: widened };
     print(`growth: RED deployment kept: ${failure.check}: ${failure.message}; replay: sweep kept`);
     return { pairs: 0, failed: widened + 1 };

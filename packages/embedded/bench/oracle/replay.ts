@@ -1675,6 +1675,64 @@ export class Replay {
     });
   }
 
+  /** docs/spec/storage/outbox.md, Twice: two calls forwarded under ids of `bytes` characters, each
+   * inserting a row, then a push acknowledging them and the pass it starts run to its end: what each
+   * call answered, the rows and receipts they wrote, and the most bytes the admission row took. */
+  async forwarded(bytes: number): Promise<{
+    failure?: Failure;
+    answers: string[];
+    wrote: number;
+    most: number;
+  }> {
+    const out = { answers: new Array<string>(), wrote: 0, most: 0 };
+    return await this.#quiet(async () => {
+      try {
+        await this.#guard(async () => {
+          const { key } = await this.#inserted();
+          const count = () =>
+            this.#store.count("receipts") + this.#store.count(this.#store.scoped(App.PARENTS));
+          const before = count();
+          for (const each of ["a", "b"])
+            out.answers.push(
+              await this.#registry
+                .mutation(App.PUSH, {
+                  request: {
+                    kind: "forward",
+                    replicaId: REPLICA,
+                    mutationId: each.repeat(bytes),
+                    partition: EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY,
+                    contract: CURRENT_WIRE_CONTRACT_ID,
+                    functionName: "notes:heavy",
+                    args: { key, room: LIMITS.bytesWritten - MARGIN, value: 1 },
+                  },
+                })
+                .then(
+                  () => "answered",
+                  (error: unknown) => {
+                    const data = error instanceof ConvexError ? record(error.data) : undefined;
+                    return data === undefined
+                      ? `untyped ${message(error)}`
+                      : `${String(data.code)} ${String(data.refusal ?? data.message)}`;
+                  },
+                ),
+            );
+          out.wrote = count() - before;
+          await this.#denied(key, 1);
+          out.most = this.#admission().bytes;
+          while (this.#registry.pending) {
+            const failed = await this.#registry.step();
+            if (failed !== undefined) this.#fail("threw", `a scheduled job failed: ${failed}`);
+            out.most = Math.max(out.most, this.#admission().bytes);
+          }
+        });
+        return out;
+      } catch (error) {
+        if (error instanceof Stop) return { failure: error.failure, ...out };
+        throw error;
+      }
+    });
+  }
+
   /** docs/spec/fields/merge.yaml, Floor: a device keys an append on its text's last chunk, hosted
    * edits grow the text until a fold re-keys that chunk, and the kept maps are set to outweigh the
    * field so the folds after it delete them, the re-key's map with them. A follow from the version
