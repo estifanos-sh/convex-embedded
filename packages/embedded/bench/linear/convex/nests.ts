@@ -680,6 +680,7 @@ type Next =
   | "other"
   | "stale"
   | "staleNone"
+  | "staleAt"
   | "pair"
   | "twice"
   | "named";
@@ -693,6 +694,7 @@ const next = v.optional(
     v.literal("other"),
     v.literal("stale"),
     v.literal("staleNone"),
+    v.literal("staleAt"),
     v.literal("pair"),
     v.literal("twice"),
     v.literal("named"),
@@ -700,7 +702,7 @@ const next = v.optional(
 );
 const rangesMutation = makeFunctionReference<
   "mutation",
-  Ranges & { next?: Next; owner?: GenericId<"parents"> },
+  Ranges & { next?: Next; owner?: GenericId<"parents">; limit?: number },
   number
 >("nests:ranged");
 const kindQuery = makeFunctionReference<"query", { run: string }>("kinds:get");
@@ -714,15 +716,28 @@ const rangesQuery = makeFunctionReference<"query", Ranges, number>("nests:ranged
  * a stale snapshot or not, and plain Convex counts no range for any of them; or schedules a
  * function of another module, one range, or calls a query of one that makes one range, two; or hands a
  * stale call no range, whose refusal it catches ({@link Load}); or gets `row` and `owner` together,
- * two ranges, `row` twice together, one, or `owner` alone, one.
+ * two ranges, `row` twice together, one, or `owner` alone, one; or answers instead how many of `count`
+ * ranges a stale call makes, handed `limit` where there is one, or -1 where it is refused.
  */
 export const ranged = replicated.internalMutation({
   args: {
     ...ranges,
     next,
     owner: v.optional(v.id("parents")),
+    limit: v.optional(v.number()),
   },
-  handler: async (ctx, { key, count, row, next, owner }): Promise<number> => {
+  handler: async (ctx, { key, count, row, next, owner, limit }): Promise<number> => {
+    if (next === "staleAt")
+      return await ctx
+        .runQuery(
+          rangesQuery,
+          { key, count },
+          {
+            useStaleSnapshot: true,
+            ...(limit === undefined ? {} : { transactionLimits: { databaseQueries: limit } }),
+          },
+        )
+        .catch(() => -1);
     const asked = next === "patch" || next === "pair" || next === "twice";
     if (row !== undefined && !asked) await ctx.db.get(row);
     const answered = await made(count, (n) =>
@@ -785,7 +800,7 @@ export const rangedQuery = replicated.query({
  * `before` of them those its caller read where `again`; a row says how many it made, or -1 where it
  * was refused. `kept` first gives the call the row its caller read by its id or patched to the text
  * it holds, one it inserts a row naming, one a nested call before it inserted a row naming, or two
- * its caller found by an index alone, and throws where there is none.
+ * its caller found by an index alone, and throws where there is none. `limit` is the stale call's.
  */
 export const handed = replicated.mutation({
   args: {
@@ -804,8 +819,9 @@ export const handed = replicated.mutation({
         v.literal("ranged"),
       ),
     ),
+    limit: v.optional(v.number()),
   },
-  handler: async (ctx, { n, query, before, again, count, next, kept }) => {
+  handler: async (ctx, { n, query, before, again, count, next, kept, limit }) => {
     for (let at = 0; at < before; at++)
       await ctx.db
         .query("nests")
@@ -850,6 +866,7 @@ export const handed = replicated.mutation({
             ...args,
             ...(next === undefined ? {} : { next }),
             ...(owner === null ? {} : { owner: owner._id }),
+            ...(limit === undefined ? {} : { limit }),
           },
           options,
         );

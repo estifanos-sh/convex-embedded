@@ -68,6 +68,37 @@ const CASES: [Case; 21] = [
 /// catches that and answers (docs/spec/runtime/meta.yaml, Load).
 const UNLOADED: Case = (false, 0, false, 3, Some("staleNone"), 3);
 
+/// A stale call by the ranges it is handed past its module's load, the ranges it asks for, and how
+/// many plain Convex let it make. Handed one fewer than its load plain Convex fails the whole
+/// mutation, uncatchably, where Embedded refuses the stale call to its caller, -1
+/// (docs/spec/runtime/meta.yaml, Load).
+const LOADED: [(i32, u32, i32); 4] = [(-1, 2, -1), (0, 2, 0), (1, 2, 1), (2, 2, 2)];
+/// A stale call handed no limit by a caller handed 20: the ranges it asks for, and how many plain
+/// Convex let it make, the transaction's count so far and those 20 less its load.
+const UNHANDED: (u32, i32) = (40, 22);
+
+/// The index ranges the build counted a load of `nests` to read.
+fn load() -> Result<i32, String> {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../packages/embedded/bench/linear/convex/_embedded/schema.ts");
+    std::fs::read_to_string(&path)
+        .map_err(|error| format!("{}: {error}", path.display()))?
+        .lines()
+        .find_map(|line| line.trim().strip_prefix("nests: ")?.strip_suffix(','))
+        .and_then(|count| count.parse().ok())
+        .ok_or_else(|| "the build counted no load of nests".to_owned())
+}
+
+/// The stale calls of `LOADED` and `UNHANDED`: each one's number, its limit and its ranges.
+fn stale(load: i32) -> Vec<(u32, Option<i32>, u32)> {
+    let (count, _) = UNHANDED;
+    (300_u32..)
+        .zip(LOADED)
+        .map(|(n, (past, count, _))| (n, Some(load + past), count))
+        .chain([(400, None, count)])
+        .collect()
+}
+
 /// Every call a device makes, in order: its number, what it reads and the row it is given.
 fn calls() -> Vec<(u32, Case, Option<&'static str>)> {
     (0_u32..)
@@ -81,6 +112,11 @@ fn calls() -> Vec<(u32, Case, Option<&'static str>)> {
                 }),
         )
         .chain([(200, UNLOADED, None)])
+        .chain(
+            stale(0)
+                .into_iter()
+                .map(|(n, _, count)| (n, (false, 0, false, count, Some("staleAt"), 0), None)),
+        )
         .collect()
 }
 
@@ -94,6 +130,7 @@ fn object(entries: &[(&str, Value)]) -> Value {
 
 /// The ranges each case's call made on the device and on the deployment.
 fn handed(pack: &str, program: &str, dir: &Path) -> Result<Vec<(String, String)>, String> {
+    let limits = stale(load()?);
     let mut driven = Driven::opened(pack, &dir.join("handed"), true, &|_| Ok(()))?;
     let mut socket = Socket::open(program)?;
     let ran = (|| -> Result<Vec<(String, String)>, String> {
@@ -120,6 +157,10 @@ fn handed(pack: &str, program: &str, dir: &Path) -> Result<Vec<(String, String)>
             ];
             args.extend(next.map(|next| ("next", Value::String(next.to_owned()))));
             args.extend(kept.map(|kept| ("kept", Value::String(kept.to_owned()))));
+            let limit = limits
+                .iter()
+                .find_map(|(at, limit, _)| limit.filter(|_| *at == n));
+            args.extend(limit.map(|limit| ("limit", Value::Float64(f64::from(limit)))));
             match driven
                 .call(CallKind::Mutation, "nests:handed", &object(&args))
                 .map_err(|error| format!("call {n}: {error}"))?
@@ -192,6 +233,7 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
     };
     let mut apart = [[0_u64; 2]; 7];
     let mut unloaded = [0_u64; 2];
+    let mut stale = [[0_u64; 2]; 2];
     for ((query, before, again, count, next, plain), (device, deployment)) in
         CASES.into_iter().zip(&made)
     {
@@ -229,7 +271,8 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
         }
     }
     let (.., answers) = UNLOADED;
-    for (device, deployment) in &made[CASES.len() + KEPT.len()..] {
+    let (rest, staled) = made[CASES.len() + KEPT.len()..].split_at(1);
+    for (device, deployment) in rest {
         println!(
             "handed: a mutation hands a stale call no range and catches its refusal: the device {device}, the deployment {deployment}, of {answers}",
         );
@@ -237,7 +280,20 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
             *apart += u64::from(*made != answers.to_string());
         }
     }
-    if gated(apart, unloaded) {
+    let (_, unhanded) = UNHANDED;
+    let asked = LOADED
+        .map(|(past, _, plain)| (0, format!("its module's load and {past}"), plain))
+        .into_iter()
+        .chain([(1, "no limit".to_owned(), unhanded)]);
+    for ((group, limit, plain), (device, deployment)) in asked.zip(staled) {
+        println!(
+            "handed: a mutation hands a stale call {limit}: plain Convex {plain}, the device {device}, the deployment {deployment}",
+        );
+        for (apart, made) in stale[group].iter_mut().zip([device, deployment]) {
+            *apart += u64::from(*made != plain.to_string());
+        }
+    }
+    if gated(apart, unloaded, stale) {
         ExitCode::SUCCESS
     } else {
         ExitCode::FAILURE
@@ -245,7 +301,7 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
 }
 
 /// The gates' verdicts printed, and whether every one holds.
-fn gated(apart: [[u64; 2]; 7], unloaded: [u64; 2]) -> bool {
+fn gated(apart: [[u64; 2]; 7], unloaded: [u64; 2], stale: [[u64; 2]; 2]) -> bool {
     for (calls, apart) in [
         "handed: nested calls handed 20 index ranges",
         "handed: nested calls handed 20 index ranges, which then insert a text,",
@@ -254,9 +310,11 @@ fn gated(apart: [[u64; 2]; 7], unloaded: [u64; 2]) -> bool {
         "handed: nested calls handed 20 index ranges, which then schedule a function,",
         "handed: nested calls handed 20 index ranges, which then get rows together,",
         "handed: nested calls handed 20 index ranges, which then get a row another only named,",
+        "handed: stale calls handed about their module's load of index ranges",
+        "handed: stale calls handed no limit by a call handed 20 index ranges",
     ]
     .into_iter()
-    .zip(apart)
+    .zip(apart.into_iter().chain(stale))
     {
         for (host, apart) in ["the device", "the deployment"].into_iter().zip(apart) {
             println!(
@@ -287,7 +345,7 @@ fn gated(apart: [[u64; 2]; 7], unloaded: [u64; 2]) -> bool {
             )
         );
     }
-    apart
+    [apart.concat(), stale.concat()]
         .concat()
         .iter()
         .chain(&unloaded)
