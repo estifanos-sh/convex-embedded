@@ -6680,41 +6680,6 @@
   },
   {
     "side": "oracle",
-    "class": "keyed | the deployment holds no keyring of private space \"#\"",
-    "steps": [
-      {
-        "op": "unmark",
-        "at": 0
-      },
-      {
-        "op": "retype",
-        "at": 0,
-        "block": 1
-      },
-      {
-        "op": "visit",
-        "at": 0,
-        "page": 0
-      },
-      {
-        "op": "invite",
-        "at": 0,
-        "sealed": true
-      },
-      {
-        "op": "rotate"
-      },
-      {
-        "op": "quiet"
-      }
-    ],
-    "entropy": 2,
-    "seeds": [2],
-    "owner": "oracle (T-01a29208-74ac)",
-    "cause": "after a reset (Act::Rotate, docs/spec/sync/reset.md) a private space a sealed invite was made in holds no keyring on the deployment once the world is quiet; drawn by the reset tail, not yet traced"
-  },
-  {
-    "side": "oracle",
     "class": "settled | device # _embedded/keys:invite never settled once the world is quiet",
     "steps": [
       {
@@ -7316,5 +7281,40 @@
     "gate": "a member whose device never held a text field types their own mark into their own paragraph of the text they were shown, after another member's mark landed there: the deployment runs the forwarded call from the base its caller was shown and keeps both marks (fields/hosted.yaml, Write; sync/push.yaml, Forward; principles.yaml, Lost)",
     "owner": "oracle (T-01a29263-1ba9)",
     "cause": "the member's keystroke is refused unheld (crates/storage/src/store/held.rs, the held read) and forwarded without the base its page showed (crates/kernel/src/dispatch.rs, decides); the deployment runs it at head through the hosted write, which diffs the whole value against a head holding the other member's landed mark and deletes it (packages/embedded/src/component/chunked/hosted.ts; docs/spec/fields/hosted.yaml, Write)"
+  },
+  {
+    "side": "oracle",
+    "class": "keyed | the deployment holds no keyring of private space \"#\"",
+    "steps": [
+      {
+        "op": "unmark",
+        "at": 0
+      },
+      {
+        "op": "retype",
+        "at": 0,
+        "block": 1
+      },
+      {
+        "op": "visit",
+        "at": 0,
+        "page": 0
+      },
+      {
+        "op": "invite",
+        "at": 0,
+        "sealed": true
+      },
+      {
+        "op": "rotate"
+      },
+      {
+        "op": "quiet"
+      }
+    ],
+    "entropy": 2,
+    "seeds": [2],
+    "owner": "durable (T-01a29381-9a89-7236-a7cd-1d2092d50a42), sealing (T-01a29208-8234-7692-980d-dcae0bac257d): format 26",
+    "cause": "the private space's keyring root is a borne append (_embedded/keyrings:append carried by spaces:create) its device's held keys sent and the reset's session end answered unanswered; retype and visit keep spaces:create unsent behind them, and after the emptying reopen the outbox replays it with empty seals, since production writes Seals::default() (crates/kernel/src/handlers/state.rs, pushed; crates/kernel/src/hosted.rs) and no driver reads them, so no driver is handed the root again and the space's keyring is never filed (docs/spec/storage/outbox.md, Seals; docs/spec/sync/keys.yaml, Borne)"
   }
 ]
