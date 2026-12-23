@@ -4,7 +4,16 @@
  * `target/bench`.
  */
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  appendFileSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, join, relative, resolve } from "node:path";
 import { parseArgs } from "node:util";
@@ -696,9 +705,11 @@ const wanted = (row: Row, groups: ReadonlySet<Group>): boolean =>
  * The rows of the table the run asked for, each a harness of its domain's bench binary
  * (`bench/*`) or of the TypeScript port (`bench/walker.ts`) run in turn over the artifacts its
  * arguments name. Each harness's temporary directory is the run's own: the harnesses name their
- * stores by gate alone, so two runs sharing one write into each other's stores.
+ * stores by gate alone, so two runs sharing one write into each other's stores. Each harness's
+ * own verdicts are appended to `PREFIX.gates.txt` once, as it ends, so a run stopped midway keeps
+ * every harness it finished.
  */
-const tableRows = async (groups: ReadonlySet<Group>): Promise<Ran[]> => {
+const tableRows = async (prefix: string, groups: ReadonlySet<Group>): Promise<Ran[]> => {
   const asked = rowsOf(PLACED).filter((row) => wanted(row, groups));
   if (asked.length === 0) return [];
   const names = new Set(asked.map(([name]) => name));
@@ -727,19 +738,31 @@ const tableRows = async (groups: ReadonlySet<Group>): Promise<Ran[]> => {
       socket: uses(PLACED.socket) ? (await oracleBuild()).socket : "",
       walker: uses(PLACED.walker) ? await walkerBuild() : "",
     };
-    return rowsOf(venue)
-      .filter(([name]) => names.has(name))
-      .map(([name, program, args]) => {
-        console.log(`gate row: ${name}`);
-        return {
-          harness: name,
-          prints: REPORTS.has(name) ? "report" : "gates",
-          ...workspace.outcome(program, args, { TMPDIR: temporary }),
-        };
-      });
+    rmSync(at(prefix, "gates.txt"), { force: true });
+    const ran: Ran[] = [];
+    for (const [name, program, args] of rowsOf(venue)) {
+      if (!names.has(name)) continue;
+      console.log(`gate row: ${name}`);
+      const one: Ran = {
+        harness: name,
+        prints: REPORTS.has(name) ? "report" : "gates",
+        ...workspace.outcome(program, args, { TMPDIR: temporary }),
+      };
+      ran.push(one);
+      appendFileSync(at(prefix, "gates.txt"), verdicts(new Scale([one])));
+    }
+    return ran;
   } finally {
     rmSync(stores, { recursive: true, force: true });
   }
+};
+
+/** `scale`'s table of gates and the failures they make, as `PREFIX.gates.txt` holds them. */
+const verdicts = (scale: Scale): string => {
+  const failures = scale.failures;
+  return failures.length === 0
+    ? `${scale.table.text}\n`
+    : `${scale.table.text}\n${failures.join("\n")}\n`;
 };
 
 /**
@@ -754,11 +777,13 @@ const gatesRace = async (prefix: string, groups: ReadonlySet<Group>): Promise<vo
   if (groups.has("peer")) failures.push(...(await peerRace()));
   if (groups.has("nearby")) failures.push(...(await nearbyRace()));
   if (groups.has("browser")) failures.push(...(await browserRace()));
-  const ran = await tableRows(groups);
+  const ran = await tableRows(prefix, groups);
   if (groups.has("enterprise")) ran.push(enterpriseRace(prefix));
   if (ran.length > 0) {
     const scale = new Scale(ran);
-    writeFileSync(at(prefix, "gates.txt"), scale.table.text);
+    const whole = at(prefix, "gates.txt.whole");
+    writeFileSync(whole, verdicts(scale));
+    renameSync(whole, at(prefix, "gates.txt"));
     console.log(scale.table.text);
     if (scale.listed.length > 0)
       console.log(`listed reds (bench/oracle/reds.json):\n${scale.listed.join("\n")}`);
