@@ -1741,7 +1741,7 @@ fn rewhole(dir: &Path, n: usize) -> Result<(u64, u64), String> {
 
 /// Page `id`'s answer of the rows `ids`, each carrying one room unit `body` with no cells, whole, the
 /// first `changed` titled `hash` and the rest `g`.
-fn roomed_answer(id: &str, ids: &[String], changed: usize, hash: &str) -> String {
+pub(super) fn roomed_answer(id: &str, ids: &[String], changed: usize, hash: &str) -> String {
     let puts = ids
         .iter()
         .enumerate()
@@ -5330,7 +5330,7 @@ type Group = (&'static str, fn(&Path) -> Result<bool, String>);
 
 /// Every group runs whatever an earlier one answered, so no group's rows go missing behind
 /// another's red or early stop.
-const GROUPS: [Group; 11] = [
+const GROUPS: [Group; 12] = [
     ("named", named),
     ("placed", placed),
     ("paired", paired),
@@ -5342,6 +5342,7 @@ const GROUPS: [Group; 11] = [
     ("relayed", relayed),
     ("directory", super::directory::directory),
     ("told", super::told::told),
+    ("mapped", super::mapped::mapped),
 ];
 
 /// A group that stopped before its last row prints a red gate line naming it and why, so an early

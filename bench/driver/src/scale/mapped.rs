@@ -1,0 +1,119 @@
+//! The `mapped` group: how often a landing resolves a row's hosted id (docs/spec/principles.yaml,
+//! Cost; docs/spec/storage/ids.md, First).
+//!
+//! - `page`: a watched page answered whole with `n` and `10n` new roomed rows. Gated: each row's
+//!   hosted id resolved at most once in each of the two transactions the answer takes, its held
+//!   write and the read naming its rows' fields.
+//! - `room`: `n` rows a page landed, then landed again through a seated room with one cell each
+//!   and with ten. Gated: the room's landing resolves each row's id at most once, whatever its
+//!   cells.
+
+use std::path::Path;
+use std::sync::atomic::Ordering;
+
+use super::driver::{Deployment, roomed_answer, watching};
+
+const TABLE: &str = "notes";
+
+fn line(
+    name: &str,
+    unit: &str,
+    sizes: (u64, u64),
+    counts: (u64, u64),
+    bound: &str,
+    pass: bool,
+) -> bool {
+    println!(
+        "{}",
+        super::gate("driver", name, unit, sizes, counts, bound, pass)
+    );
+    pass
+}
+
+fn hosted() -> u64 {
+    storage::HOSTED.load(Ordering::Relaxed)
+}
+
+/// A watched page answered with `n` new roomed rows: the driver, the rows' ids, and the hosted-id
+/// lookups the answer's held write made.
+fn paged(dir: &Path, name: &str, n: usize) -> Result<(Deployment, Vec<String>, u64), String> {
+    let mut deployment = watching(dir, name, 1, None)?;
+    let (query, id) = deployment
+        .watching
+        .first()
+        .cloned()
+        .ok_or("no page is watched")?;
+    let ids: Vec<String> = (1..=n).map(crate::fixture::convex_id).collect();
+    let query_set = deployment.version.0;
+    let before = hosted();
+    deployment.transition(query_set, &[(query, roomed_answer(&id, &ids, n, "g"))]);
+    deployment.drain()?;
+    let lookups = hosted() - before;
+    if deployment.driver.rooms().len() != n {
+        return Err("the answer did not hand every roomed row".to_owned());
+    }
+    Ok((deployment, ids, lookups))
+}
+
+/// A plain unit of `cells` cells, none sourced, as a page's `units` carries it
+/// (docs/spec/sync/peers.yaml, Ranked).
+fn unit(cells: usize) -> Vec<(String, Option<sequence::room::Reference>)> {
+    (0..cells).map(|cell| (format!("c{cell}"), None)).collect()
+}
+
+/// The hosted-id lookups a seated room's landing of `n` paged rows makes, each row a plain unit of
+/// `cells` cells.
+fn roomed(dir: &Path, n: usize, cells: usize) -> Result<u64, String> {
+    let (deployment, ids, _) = paged(dir, &format!("mapped-room-{cells}"), n)?;
+    let store = &deployment.store;
+    let me = sequence::room::Author {
+        account: 1,
+        device: 1,
+    };
+    let scope = sequence::room::Scope::Audience {
+        audience: "room".to_owned(),
+    };
+    let handle = store.rooms().seat(storage::room::Room::new(me, scope));
+    let units: Vec<storage::room::Unit> = vec![(
+        String::new(),
+        sequence::room::Marks::default(),
+        unit(cells),
+        None,
+    )];
+    let rows: Vec<(&str, &str, &[storage::room::Unit])> = ids
+        .iter()
+        .map(|id| (TABLE, id.as_str(), units.as_slice()))
+        .collect();
+    let before = hosted();
+    store
+        .rooms()
+        .event(|event| event.order((handle, "room"), |order| drop(order.land(&rows))))
+        .map_err(|error| error.to_string())?;
+    let lookups = hosted() - before;
+    store.rooms().close(handle);
+    Ok(lookups)
+}
+
+pub(super) fn mapped(dir: &Path) -> Result<bool, String> {
+    let n = 100;
+    let (_, _, small) = paged(dir, "mapped-page-n", n)?;
+    let (_, _, large) = paged(dir, "mapped-page-10n", 10 * n)?;
+    let mut held = line(
+        "mapped: a page's held write of new roomed rows",
+        "hosted-id lookups",
+        (n as u64, 10 * n as u64),
+        (small, large),
+        "<= two a row, one a transaction",
+        small <= 2 * n as u64 && large <= 20 * n as u64,
+    );
+    let (one, ten) = (roomed(dir, n, 1)?, roomed(dir, n, 10)?);
+    held &= line(
+        "mapped: a room's landing of paged rows, one cell a row and ten",
+        "hosted-id lookups",
+        (1, 10),
+        (one, ten),
+        &format!("<= {n}, one a row"),
+        one <= n as u64 && ten <= n as u64,
+    );
+    Ok(held)
+}

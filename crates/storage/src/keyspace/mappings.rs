@@ -339,6 +339,8 @@ impl Keys<'_> {
         table: &str,
         convex_id: &'c str,
     ) -> Result<Option<Held<'c>>, StorageError> {
+        #[cfg(feature = "counters")]
+        crate::HOSTED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let Some(bytes) = self.mapping_record(identity, table, convex_id)? else {
             return Ok(None);
         };

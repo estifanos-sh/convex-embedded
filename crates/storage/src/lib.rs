@@ -71,6 +71,9 @@ pub static WAS_KEPT: [std::sync::atomic::AtomicU64; 2] = [
 /// docs/spec/principles.yaml, Cost
 #[cfg(feature = "counters")]
 pub static GAPS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+/// docs/spec/principles.yaml, Cost
+#[cfg(feature = "counters")]
+pub static HOSTED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 #[cfg(feature = "counters")]
 pub static COMPARED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 #[cfg(feature = "counters")]

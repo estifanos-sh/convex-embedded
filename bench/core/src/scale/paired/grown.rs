@@ -38,6 +38,10 @@
 //! whether or not its handler returned it, in a watch the deployment could serve and in one it
 //! could not (queries/pagination.yaml, Split); and a run answering a page's landed copy, on
 //! decoding its value once (runtime/dispatch.yaml, Served).
+//!
+//! The notes list pinned at its first page's end, one fill and ten landing in one answer, is gated
+//! on the device resolving a row's hosted id at most once in each transaction that reads it
+//! (principles.yaml, Cost).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -1857,6 +1861,93 @@ fn reported(pack: &str, program: &str, dir: &Path) -> bool {
     }
 }
 
+/// The notes list pinned at its first page's end, then `fills` fills written before the device
+/// turns again, landing as one answer: the rows the pinned page lists after, and the hosted-id
+/// lookups the device made landing them (docs/spec/principles.yaml, Cost).
+fn looked(pack: &str, program: &str, dir: &Path, fills: usize) -> Result<(usize, u64), String> {
+    let mut world = alone(pack, program, "notes", &dir.join(format!("looked-{fills}")))?;
+    let (space, _) = seeded(&mut world, SEEDED)?;
+    let listed = Listed::Pages {
+        space: space.clone(),
+    };
+    let page = || ("numItems", Value::Float64(f64::from(PAGE)));
+    opened(
+        &mut world,
+        9000,
+        &listed,
+        &[page(), ("cursor", Value::Null)],
+    )?;
+    let end = answer(&world, 9000)
+        .and_then(|first| first.get("continueCursor").cloned())
+        .ok_or("the first page named no continueCursor")?;
+    opened(
+        &mut world,
+        9001,
+        &listed,
+        &[page(), ("cursor", Value::Null), ("endCursor", end)],
+    )?;
+    driven(&mut world)?.drive(vec![CoreInput::Unwatch { watch: 9000 }])?;
+    world.settle()?;
+    let Value::String(id) = &space else {
+        return Err("the space is no id".to_owned());
+    };
+    for fill in 0..fills {
+        world.socket.write(
+            "samples:filled",
+            &serde_json::json!({ "space": id, "from": SEEDED + fill * FILL, "count": FILL }),
+        )?;
+    }
+    let before = storage::HOSTED.load(std::sync::atomic::Ordering::Relaxed);
+    world.settle()?;
+    let lookups = storage::HOSTED.load(std::sync::atomic::Ordering::Relaxed) - before;
+    let rows = answer(&world, 9001)
+        .map(|listed| ids(&listed).len())
+        .ok_or("the pinned page never answered once its fills landed")?;
+    if rows < fills * FILL {
+        return Err(format!(
+            "the pinned page listed {rows} rows once {} landed inside it",
+            fills * FILL
+        ));
+    }
+    world.socket.close();
+    Ok((rows, lookups))
+}
+
+/// The transactions that read a new row's id as its answer lands: the driver's held write and its
+/// read naming the row's fields, the room's read of where the row stands, its read of the row's
+/// filed id and its landing, and the list's read of the device's own writes over it.
+const LOOKED: u64 = 6;
+
+/// [`looked`] at one fill and ten: held when the device resolves each new row's hosted id once in
+/// each of the [`LOOKED`] transactions that read it, and each row the list's answer names, its
+/// pages and the space it read, once in that answer.
+fn mapped(pack: &str, program: &str, dir: &Path) -> bool {
+    let landed = |fills| -> Result<(u64, u64, u64), String> {
+        let (rows, lookups) = looked(pack, program, dir, fills)?;
+        let rows = rows as u64;
+        Ok((lookups, LOOKED * (fills * FILL) as u64 + rows + 1, rows))
+    };
+    match (landed(1), landed(10)) {
+        (Ok((small, small_bound, small_rows)), Ok((large, large_bound, large_rows))) => {
+            let pass = small <= small_bound && large <= large_bound;
+            let line = format!(
+                "grown mapped: {small} hosted-id lookups landing {FILL} rows into a page listing {small_rows}, {large} landing {} into {large_rows}, where {LOOKED} a new row and one a row the answer names are {small_bound} and {large_bound}",
+                10 * FILL
+            );
+            if pass {
+                println!("{line}");
+            } else {
+                eprintln!("RED {line}");
+            }
+            pass
+        }
+        (Err(error), _) | (_, Err(error)) => {
+            eprintln!("RED grown mapped: {error}");
+            false
+        }
+    }
+}
+
 /// Holds one list, as [`grown`] names it, and reports it: whether it held.
 fn report(
     name: &str,
@@ -1917,6 +2008,7 @@ pub(in crate::scale) fn run(args: &[String]) -> ExitCode {
         Writes::Continuous,
     );
     let late = reported(notes, program, &dir);
+    let looked = mapped(notes, program, &dir);
     let paged = report(
         "grown paged",
         bench,
@@ -1956,7 +2048,7 @@ pub(in crate::scale) fn run(args: &[String]) -> ExitCode {
         }
     }
     std::fs::remove_dir_all(&dir).ok();
-    if settled && continuous && late && paged && shown && placing {
+    if settled && continuous && late && looked && paged && shown && placing {
         ExitCode::SUCCESS
     } else {
         ExitCode::FAILURE
