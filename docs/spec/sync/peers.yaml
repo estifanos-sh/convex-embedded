@@ -969,23 +969,26 @@ Waited:
     pushes with no wait, each keyed reset standing or skipped by its rank (fields/conflicts.yaml,
     Framed), and two ops that only read one entry, or touch apart ones, fold alike in either order.
     Each record waits only on what its author saw, so no two wait on each other. In a room a record
-    written while another principal's cells showed (Released) waits alike on each such record whose
-    cell its run read, a held field's as above or a row's plain field, read as Convex counts a read
-    (a `get`, a query's row or a row it wrote over), so the deployment, which folds two principals
-    in commit order (fields/conflicts.yaml, Framed), commits what the write read before the write. No member pushes another
-    principal's record (Carried), so online the wait stands, cell by cell, only while the cell its
-    run read still shows and a page of this end holding that cell's row has still to answer, or be
-    refused, on this connection: it is derived from those two and kept nowhere, so it ends at that
-    record's admission or refusal, at the last such page's answer, returning the row or not, or at
-    that page let go, at its author's conviction (Checked) and at its removal from the room (Room),
-    each in the step that brings it (`lean/Embedded/RoomSwitch.lean`, `wait_owed`, `wait_ends`,
-    `drop_ends`, `proof_ends`). A cell on a row that no page holds delays no record, even
-    while it shows, whatever the same record's cells on other rows do (`local_ends`). The record then goes
-    as it stands and the author's commits after it, last as Convex's commit order has it. What a
-    wait needs is an answer this end's own connection is owed, never a co-member's word, so no
-    member holds back another's records while that end is online, a member away a week holds back the
-    records that read its writes only while this end is offline too, and
-    later own records wait behind the first that waits, in counter order, no longer.
+    waits too on each row its run read (a `get`, a query's row or a row it wrote over) while another
+    principal's plain cell (a field's value, an insert or a delete) showed there (Released), so the
+    deployment, which folds two principals in commit order (fields/conflicts.yaml, Framed), commits
+    what the write read before the write. No member
+    pushes another principal's record (Carried), so online the wait stands, row by row, only while
+    such a cell shows there and a page of this end holding the row has still to answer, or be refused,
+    on this connection: the rows are kept with the record and the wait derived from those two, so it
+    ends at that page's answer, returning the row or not, or at that page let go, at the admission,
+    refusal or conviction (Checked) of the last such cell and at the author's removal from the room
+    (Room), each in the step that brings it (`lean/Embedded/RoomSwitch.lean`, `wait_owed`,
+    `wait_ends`, `drop_ends`, `proof_ends`). A row that no page holds delays no record, even while a
+    cell shows there, whatever the record's other rows do (`local_ends`), and a row that showed no
+    such cell as the run read it starts no wait when one comes (`place_keeps`). On a row kept with the
+    record, another such cell placed after the last one went starts the wait again, until the last
+    page holding the row that has still to answer does so or is let go. The record then goes as it
+    stands and the author's commits after it, last as Convex's commit order has it. What a wait needs
+    is an answer this end's own connection is owed, never a co-member's word, so no member holds back
+    another's records while that end is online, a member away a week holds back the records that read
+    its writes only while this end is offline too, and later own records wait behind the first that
+    waits, in counter order, no longer.
   from:
     [fields/conflicts.Framed, Stamp, Room, Released, Checked, principles.NoLoss, principles.Events]
 Carried:
