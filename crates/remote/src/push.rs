@@ -1244,11 +1244,27 @@ impl RecordAnswer {
         let asks = push
             .present("asks")
             .map(|bytes| {
-                let paid = Spans::exact(bytes, "push asks", &["written", "released", "swept"])?;
+                let paid = Spans::exact(
+                    bytes,
+                    "push asks",
+                    &["written", "released", "swept", "past"],
+                )?;
+                let past = paid
+                    .optional_string("past")?
+                    .map(|past| {
+                        value::Hex::array::<16>(&past).ok_or_else(|| {
+                            RemoteError::protocol("a push's asks name no slot as past")
+                        })
+                    })
+                    .transpose()?;
                 Ok::<_, RemoteError>(crate::driver::asks::Paid {
                     written: usize::try_from(paid.count("written")?).unwrap_or(usize::MAX),
                     released: usize::try_from(paid.count("released")?).unwrap_or(usize::MAX),
-                    swept: paid.boolean("swept")?,
+                    swept: if paid.boolean("swept")? {
+                        crate::driver::asks::Sweep::Swept
+                    } else {
+                        crate::driver::asks::Sweep::Owed { past }
+                    },
                 })
             })
             .transpose()?;

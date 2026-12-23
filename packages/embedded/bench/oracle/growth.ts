@@ -1289,7 +1289,7 @@ export class Growth {
         );
         most = Math.max(most, store.counted.read - read + store.counted.dead - walked);
         dead += store.counted.dead - walked;
-        if (answered === true) {
+        if (Reflect.get(Object(answered), "kind") === "swept") {
           const docs = await store.write(async (ctx) => await ctx.db.query("asks").collect());
           const own = docs.filter((doc) => doc.root === root);
           const ours = own.filter(

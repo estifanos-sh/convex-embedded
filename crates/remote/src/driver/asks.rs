@@ -35,9 +35,9 @@ enum Written {
 }
 
 /// docs/spec/sync/pages.yaml, Unreturned
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Sweep {
-    Owed,
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Sweep {
+    Owed { past: Option<[u8; 16]> },
     Swept,
 }
 
@@ -45,7 +45,7 @@ enum Sweep {
 pub(crate) struct Carry {
     written: Vec<([u8; 16], value::Digest)>,
     released: Vec<[u8; 16]>,
-    sweep: Option<[u8; 8]>,
+    sweep: Option<([u8; 8], Option<[u8; 16]>)>,
 }
 
 /// docs/spec/sync/pages.yaml, Unreturned
@@ -53,7 +53,7 @@ pub(crate) struct Carry {
 pub(crate) struct Paid {
     pub(crate) written: usize,
     pub(crate) released: usize,
-    pub(crate) swept: bool,
+    pub(crate) swept: Sweep,
 }
 
 /// docs/spec/sync/pages.yaml, Unreturned
@@ -87,7 +87,7 @@ impl Asks {
             slots: BTreeMap::new(),
             owed: BTreeSet::new(),
             released: BTreeSet::new(),
-            sweep: Sweep::Owed,
+            sweep: Sweep::Owed { past: None },
         }
     }
 
@@ -181,7 +181,10 @@ impl Asks {
         let mut carry = Carry {
             written: Vec::new(),
             released: Vec::new(),
-            sweep: (self.sweep == Sweep::Owed).then_some(self.tag),
+            sweep: match self.sweep {
+                Sweep::Owed { past } => Some((self.tag, past)),
+                Sweep::Swept => None,
+            },
         };
         let mut used = MEMBER + carry.json().measure();
         if used > room {
@@ -253,8 +256,8 @@ impl Asks {
                 self.put(*slot, None);
             }
         }
-        if paid.swept {
-            self.sweep = Sweep::Swept;
+        if carry.sweep.is_some() {
+            self.sweep = paid.swept;
         }
     }
 }
@@ -276,8 +279,11 @@ impl Carry {
                 Json::Owned(Value::Array(self.released.iter().map(Self::slot).collect())),
             ),
         ];
-        if let Some(tag) = &self.sweep {
+        if let Some((tag, past)) = &self.sweep {
             members.push(("sweep", Json::Owned(Value::String(value::Hex::encode(tag)))));
+            if let Some(past) = past {
+                members.push(("past", Json::Owned(Self::slot(past))));
+            }
         }
         Json::Object(members)
     }

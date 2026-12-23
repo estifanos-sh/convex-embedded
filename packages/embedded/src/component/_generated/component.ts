@@ -31,10 +31,10 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
           identity: string;
           released: Array<string>;
           root: string;
-          sweep?: { rows: number; tag: string };
+          sweep?: { past?: string; rows: number; tag: string };
           written: Array<{ digest: string; slot: string }>;
         },
-        boolean,
+        { kind: "swept" } | { kind: "owed"; past?: string },
         Name
       >;
     };
@@ -858,6 +858,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                 acked: number;
                 asked?: Array<{ counter: number; seed: string }>;
                 asks?: {
+                  past?: string;
                   released: Array<string>;
                   sweep?: string;
                   written: Array<{ digest: string; slot: string }>;

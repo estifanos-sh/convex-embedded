@@ -343,9 +343,13 @@ Unreturned:
     later push deletes its root's row; every slot a session draws starts with that session's own
     prefix, and its pushes delete, in the room left, its root's rows of any other prefix until none
     is left, so a root's rows are its live watches' and the retirement of any of its writers deletes
-    the rest. Until that push answers, the page answers `withheld` against the ask it holds, so the
-    device shows the deployment's live answers and runs nothing over the page (queries/watches.yaml,
-    Holds): after a write the device could not run (mutations/online.yaml, Deployment) or another
+    the rest. A push that leaves some answers the last slot it deleted, which the device's next push
+    names back to start past (principles.yaml, Cost); the deployment takes it only as where to
+    start, within the root the push binds, never one of the session's own prefix, and answers the
+    root swept only from a push that started from its first row, so a slot named wrongly costs a
+    walk and leaves no row for good. Until that push answers, the page answers `withheld` against
+    the ask it holds, so the device shows the deployment's live answers and runs nothing over the
+    page (queries/watches.yaml, Holds): after a write the device could not run (mutations/online.yaml, Deployment) or another
     client's write changes the set, the device's next write onto that page renders only once its
     push answers, one round trip later. The part answers nothing when the run withheld no
     row, `withheld` when the digest of the set it withheld is not the one asked, and otherwise the

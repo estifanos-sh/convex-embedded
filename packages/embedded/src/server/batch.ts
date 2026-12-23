@@ -389,6 +389,7 @@ const pushValidator = () =>
         written: v.array(slotAskValidator()),
         released: v.array(v.string()),
         sweep: v.optional(v.string()),
+        past: v.optional(v.string()),
       }),
     ),
   });
@@ -592,7 +593,14 @@ export const pushAnswerValidator = () =>
     grants: v.optional(pagedValidator(grantedValidator())),
     unbound: v.optional(v.literal(true)),
     /** {@link Unreturned} */
-    asks: v.optional(v.object({ written: v.number(), released: v.number(), swept: v.boolean() })),
+    asks: v.optional(
+      v.object({
+        written: v.number(),
+        released: v.number(),
+        swept: v.boolean(),
+        past: v.optional(v.string()),
+      }),
+    ),
     /** {@link Hosted} */
     trace: v.object({
       segments: v.array(v.object({ name: v.string(), ms: v.number() })),

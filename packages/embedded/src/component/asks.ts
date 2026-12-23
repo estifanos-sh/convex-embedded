@@ -14,11 +14,16 @@ export const write = mutation({
       identity: v.string(),
       written: v.array(slotAskValidator()),
       released: v.array(v.string()),
-      sweep: v.optional(v.object({ tag: v.string(), rows: v.number() })),
+      sweep: v.optional(
+        v.object({ tag: v.string(), rows: v.number(), past: v.optional(v.string()) }),
+      ),
     };
   },
   get returns() {
-    return v.boolean();
+    return v.union(
+      v.object({ kind: v.literal("swept") }),
+      v.object({ kind: v.literal("owed"), past: v.optional(v.string()) }),
+    );
   },
   handler: async (ctx, { root, identity, written, released, sweep }) => {
     const slotted = async (slot: string) =>
@@ -35,20 +40,37 @@ export const write = mutation({
       const held = await slotted(slot);
       if (held !== null && held.root === root) await ctx.db.delete("asks", held._id);
     }
-    if (sweep === undefined) return false;
-    const before = await ctx.db
-      .query("asks")
-      .withIndex("by_root_and_slot", (q) => q.eq("root", root).lt("slot", sweep.tag))
-      .take(sweep.rows + 1);
-    const after =
-      before.length > sweep.rows
+    if (sweep === undefined) return { kind: "owed" as const };
+    const { tag, rows, past } = sweep;
+    const above = `${tag}g`;
+    const from = past === undefined || (past >= tag && past < above) ? undefined : past;
+    const before =
+      from !== undefined && from >= above
         ? []
         : await ctx.db
             .query("asks")
-            .withIndex("by_root_and_slot", (q) => q.eq("root", root).gte("slot", `${sweep.tag}g`))
-            .take(sweep.rows - before.length + 1);
+            .withIndex("by_root_and_slot", (q) =>
+              (from === undefined ? q.eq("root", root) : q.eq("root", root).gt("slot", from)).lt(
+                "slot",
+                tag,
+              ),
+            )
+            .take(rows + 1);
+    const after =
+      before.length > rows
+        ? []
+        : await ctx.db
+            .query("asks")
+            .withIndex("by_root_and_slot", (q) =>
+              from !== undefined && from >= above
+                ? q.eq("root", root).gt("slot", from)
+                : q.eq("root", root).gte("slot", above),
+            )
+            .take(rows - before.length + 1);
     const stale = [...before, ...after];
-    for (const { _id } of stale.slice(0, sweep.rows)) await ctx.db.delete("asks", _id);
-    return stale.length <= sweep.rows;
+    const deleted = stale.slice(0, rows);
+    for (const { _id } of deleted) await ctx.db.delete("asks", _id);
+    if (stale.length > rows) return { kind: "owed" as const, past: deleted.at(-1)?.slot };
+    return from === undefined ? { kind: "swept" as const } : { kind: "owed" as const };
   },
 });

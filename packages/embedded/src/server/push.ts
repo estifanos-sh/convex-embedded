@@ -213,10 +213,16 @@ export class Push {
     if (
       asks.written.some((ask) => !slot.test(ask.slot) || !/^[0-9a-f]{64}$/.test(ask.digest)) ||
       asks.released.some((released) => !slot.test(released)) ||
-      (asks.sweep !== undefined && !/^[0-9a-f]{16}$/.test(asks.sweep))
+      (asks.sweep !== undefined && !/^[0-9a-f]{16}$/.test(asks.sweep)) ||
+      (asks.past !== undefined && (asks.sweep === undefined || !slot.test(asks.past)))
     )
       throw hostedError("EMBEDDED_INVALID_ARGUMENT", "A push's asks are not slots and digests.");
-    const unpaid = { written: 0, released: 0, swept: false };
+    const unpaid = {
+      written: 0,
+      released: 0,
+      swept: false,
+      ...(asks.past === undefined ? {} : { past: asks.past }),
+    };
     if (root === undefined) return unpaid;
     const row = DocumentSize.measure(
       { slot: "0".repeat(32), root, identity: Partition.encode(""), digest: "0".repeat(64) },
@@ -240,9 +246,23 @@ export class Push {
       identity,
       written,
       released,
-      ...(asks.sweep === undefined || rows === 0 ? {} : { sweep: { tag: asks.sweep, rows } }),
+      ...(asks.sweep === undefined || rows === 0
+        ? {}
+        : {
+            sweep: {
+              tag: asks.sweep,
+              rows,
+              ...(asks.past === undefined ? {} : { past: asks.past }),
+            },
+          }),
     });
-    return { written: written.length, released: released.length, swept };
+    const past = rows === 0 ? asks.past : swept.kind === "owed" ? swept.past : undefined;
+    return {
+      written: written.length,
+      released: released.length,
+      swept: swept.kind === "swept",
+      ...(past === undefined ? {} : { past }),
+    };
   }
 
   /** {@link Members} */
