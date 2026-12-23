@@ -9786,6 +9786,13 @@
   },
   {
     "side": "scale",
+    "harness": "core relaunched writer",
+    "gate": "a member makes a note offline and types into it, relaunches online without opening it, types into it again offline and relaunches online the same way, no other member writing it: the deployment holds both marks and their device keeps no rejected revision (fields/log.yaml, Unshown; principles.yaml, NoLoss)",
+    "owner": "read cost (T-01a2a0a8-b627-72af-85cf-d0ecd6ca2ec4)",
+    "cause": "a push's answer hands a capability for a row it inserted and none for a text it wrote, so the member's first text moves the note past the capability its insert was handed; the follow of the second is answered renew, for no page returns the note to hand another and a follow answers nothing past its capability without a query's run, by rule, its writer's own records included (principles.Authorization), and the write is refused EMBEDDED_REJECTED and kept as a rejected revision (fields/log.yaml, Unshown). What is left is a push's base: one based on the version its capability covers and its device's own earlier records, which discloses nothing and which no rule accepts yet"
+  },
+  {
+    "side": "scale",
     "harness": "core founded",
     "gate": "proposed, changing fields/sealed.yaml, Laid: the same call with its app killed and opened offline still waits as it waited with the app alive, for a relaunch moves no fact it waits on, its outbox holding it once with its run and its sealed pay as an envelope its rerun can open, never a stand-in, which would lose the pay the user gave (runtime/kernel.yaml, Loaded; storage/outbox.md, Parked; principles.NoLoss)",
     "owner": "kept roots (T-01a29381-9a89-7236-a7cd-1d2092d50a42)",

@@ -81,6 +81,8 @@ const OUTSIDE_RED: &str = "a member reads a text, goes offline, and types their 
 const UNSHOWN_RED: &str = "a member reads a text, goes offline and types their own mark into it while another member's mark lands, and once back no open query returns the row with its text: a page they closed merges both marks, though one still open returns the row without it, a row that left the query, or whose query now throws, is refused and kept as one rejected revision over the other's text, and a note they make next lands, their core open throughout or ended and opened again after any frame of their return, as a device an earlier version left waiting is, or their app opening another query before the last is answered, or closing one and opening it again while it waits, or having paged another list while away whose first page stands or is refused, or beside a page whose last answer was read again; where the capability they held was dropped, or the deployment refuses it, the same holds, the other's text never replaced; and where a query that returns the row opens beside the wait, the write merges if that query opened before the wait began, or is answered while the wait is owed another answer or in one transition with the last, and is otherwise refused before that query answers, whichever way the capability was lost (fields/log.yaml, Unshown; principles.yaml, NoLoss, Events)";
 /// The unanchored part's verdict text.
 const UNANCHORED_RED: &str = "a member pages a list offline past its first page, whose first page is then closed, left with one row, or answers no row whole, and types into a text no open query returns once they are back: the write is merged or refused as it is beside no list, a note they make next lands, and where the first page was closed the second is refused (sync/remote.yaml, Opened; fields/log.yaml, Unshown; principles.yaml, NoLoss, Events)";
+/// The relaunched part's verdict text.
+const RELAUNCHED_RED: &str = "a member makes a note offline and types into it, relaunches online without opening it, types into it again offline and relaunches online the same way, no other member writing it: the deployment holds both marks and their device keeps no rejected revision (fields/log.yaml, Unshown; principles.yaml, NoLoss)";
 /// The obliged part's verdict text.
 const OBLIGED_RED: &str = "a member types into 10, 100 and 1,000 texts offline whose rows leave every query meanwhile, beside as many settled queries and as many closed: once back each text is refused in turn, a note they make last lands, and what their device counts of the answers it is owed grows at most twofold a text from each size to the next (sync/driver.yaml, Follow; principles.yaml, Cost)";
 /// The unnamed part's verdict text.
@@ -1855,6 +1857,64 @@ fn unshown(pack: &str, program: &str, dir: &Path) -> Result<Vec<String>, String>
             }
         }
     }
+    Ok(faults)
+}
+
+/// The faults of [`RELAUNCHED_RED`]: Bob's note, which no page of his ever returns, typed into
+/// before each of two relaunches.
+fn relaunched(pack: &str, program: &str, dir: &Path) -> Result<Vec<String>, String> {
+    let (mut world, _) = noted(program, pack, dir, ("shown", false))?;
+    world.network(1, false)?;
+    let bob = world.peers.get_mut(1).ok_or("no bob")?;
+    let call = bob.driven.next_call();
+    let made = CallRequest {
+        stand: Stand::Provider {
+            provider: bob.provider,
+        },
+        ..request(CallKind::Mutation, "notes:create", &object(&[]))
+    };
+    bob.driven.drive(vec![CoreInput::Call {
+        call,
+        request: made,
+    }])?;
+    let Some(CoreAnswer::Returned { value }) = bob.driven.settled(call) else {
+        return Err("bob's create returned no id".to_owned());
+    };
+    let note = Value::decode(&value).map_err(|error| error.to_string())?;
+    let mut text = (0..4)
+        .map(|k| format!("p{k} {}", "lorem ipsum ".repeat(16).trim_end()))
+        .collect::<Vec<_>>()
+        .join("\n\n");
+    for round in [1, 2] {
+        world.network(1, false)?;
+        read_text(&mut world, 1, &note)?;
+        world.settle_within(ROUNDS)?;
+        if round == 2 {
+            text = shown_text(&world, 1)?;
+        }
+        let typed = marked(&text, 1, round).ok_or("the text has no paragraph to mark")?;
+        retitled(&mut world, 1, &titled(&note, typed), None)?;
+        world.restart_between(1, false, &|_| Ok(()))?;
+        world.network(1, true)?;
+        world.settle_within(ROUNDS)?;
+    }
+    let rows = world.socket.rows("notes")?;
+    let texts: Vec<&str> = rows
+        .iter()
+        .filter_map(|row| row["plain"].as_str())
+        .collect();
+    let mut faults: Vec<String> = ["[w1r1]", "[w1r2]"]
+        .into_iter()
+        .filter(|mark| !texts.iter().any(|text| text.contains(mark)))
+        .map(|mark| format!("the deployment holds no {mark}"))
+        .collect();
+    let refused = refusals(&mut world, 1, &note)?.len();
+    if refused != 0 {
+        faults.push(format!(
+            "bob's device keeps {refused} rejected revisions of a note he alone wrote"
+        ));
+    }
+    world.socket.close();
     Ok(faults)
 }
 
@@ -5609,6 +5669,7 @@ pub(in crate::scale) fn run(args: &[String]) -> ExitCode {
         Some("outside") => Some((outside as Part, OUTSIDE_RED)),
         Some("unshown") => Some((unshown as Part, UNSHOWN_RED)),
         Some("unanchored") => Some((unanchored as Part, UNANCHORED_RED)),
+        Some("relaunched") => Some((relaunched as Part, RELAUNCHED_RED)),
         Some("unnamed") => Some((unnamed as Part, UNNAMED_RED)),
         Some("obliged") => Some((obliged as Part, OBLIGED_RED)),
         Some("backlog") => Some((backlog as Part, BACKLOG_RED)),
@@ -5620,7 +5681,7 @@ pub(in crate::scale) fn run(args: &[String]) -> ExitCode {
     if let Some((part, gate)) = part {
         let (Some(pack), Some(program)) = (args.get(1), args.get(2)) else {
             eprintln!(
-                "usage: bench-core scale spaced two|holder|projection|reopened|reoffline|alone|own|mixed|parked|behind|emptied|newer|older|stayed|seeded|outside|unshown|unanchored|unnamed|obliged|backlog|undeleted|waited|unseen <pack> <socket.mjs> [dir]"
+                "usage: bench-core scale spaced two|holder|projection|reopened|reoffline|alone|own|mixed|parked|behind|emptied|newer|older|stayed|seeded|outside|unshown|relaunched|unanchored|unnamed|obliged|backlog|undeleted|waited|unseen <pack> <socket.mjs> [dir]"
             );
             return ExitCode::FAILURE;
         };
