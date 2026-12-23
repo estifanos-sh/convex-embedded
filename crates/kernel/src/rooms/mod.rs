@@ -509,19 +509,8 @@ impl Rooms {
             let ((again, me), mut moved) =
                 reading.lend_in(event, |_, order| (order.met(), order.room.me()))?;
             moved.join(reading.unseat_in(event)?);
-            let mut claimed = BTreeSet::new();
-            if !again.is_empty() {
-                for (at, other) in streams {
-                    if at == scope {
-                        continue;
-                    }
-                    let (met, shown) = other.lend_in(event, |_, order| order.met())?;
-                    claimed.extend(met);
-                    moved.join(shown);
-                }
-            }
-            let unclaimed: Vec<(String, String)> = again.difference(&claimed).cloned().collect();
-            moved.unprinted.extend(event.clear(&name, me, &unclaimed)?);
+            let again: Vec<(String, String)> = again.into_iter().collect();
+            moved.unprinted.extend(event.clear(&name, me, &again)?);
             Ok(moved)
         })
     }
