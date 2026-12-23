@@ -10,8 +10,8 @@
 //! Each list shows every title as online, opened: the store holds the space's key, and a value
 //! whose key is still loading loads, never delivered as its envelope (docs/spec/fields/sealed.yaml,
 //! Delivered, Unkeyed). The store opened with no deployment never asks its device slot, whose name
-//! the deployment's origin keys (docs/spec/runtime/kernel.yaml, Slotted), so its keys never load
-//! and every title is handed over as its envelope.
+//! the deployment's origin keys (docs/spec/runtime/kernel.yaml, Slotted), so its keys stay
+//! unloaded and its list loads, publishing no answer (docs/spec/fields/sealed.yaml, Unkeyed).
 
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -204,7 +204,10 @@ pub(in crate::scale) fn run(args: &[String]) -> ExitCode {
     );
     let opened = |(_, _, titles): &Shown| titles.iter().filter(|title| title.is_some()).count();
     let envelopes = online.0 + offline.0 + undeployed.0;
-    let held = envelopes == 0 && opened(&online) == CREATED && opened(&offline) == CREATED;
+    let held = envelopes == 0
+        && opened(&online) == CREATED
+        && opened(&offline) == CREATED
+        && undeployed.1 == "none";
     println!(
         "{}",
         gate(
@@ -213,7 +216,7 @@ pub(in crate::scale) fn run(args: &[String]) -> ExitCode {
             "envelopes over every answer, online and offline with its deployment, then with none",
             (CREATED as u64, CREATED as u64),
             ((online.0 + offline.0) as u64, undeployed.0 as u64),
-            "= 0, every title opened online and offline",
+            "= 0, every title opened online and offline, and no answer with none",
             held,
         )
     );

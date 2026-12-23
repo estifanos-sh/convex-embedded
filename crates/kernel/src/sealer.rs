@@ -1446,8 +1446,10 @@ impl Sealer {
                 None => None,
             };
             let named = row.is_some();
+            let keying = self.stance.keying
+                || matches!(self.held.phase(), Some(Unready::Unloaded | Unready::Unread));
             let (Some(keys), Some(row)) = (self.held.keys_mut(), row) else {
-                if self.stance.keying && named {
+                if keying && named {
                     walked.loading = true;
                     continue;
                 }

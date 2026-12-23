@@ -395,7 +395,8 @@ Unkeyed:
     alike, the value is delivered as its envelope in place (Delivered) and refuses nothing: that
     answer is the event the wait ends on, and a wrap arriving later is the event that delivers the
     answer again, opened. Until the device key's slot answered, a read loads too, and the slot's
-    answer delivers it.
+    answer delivers it; a store opened with no deployment names no slot (runtime/kernel.yaml,
+    Slotted), so such a read loads until the store opens with its deployment.
   from: [Call, Delivered, errors/codes.Unheld, principles.Events]
 
 Laid:
