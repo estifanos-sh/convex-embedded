@@ -7316,5 +7316,54 @@
     "gate": "a second memo moved offline between the same vaults leaves the list of the vault it left on that vault's member's device",
     "owner": "homes (T-01a29998-b77a-7530-a9e1-783a41e62e75)",
     "cause": "of two memos Alice moves from vault A to vault B in one offline session, Carol (A's member) lists the second still in A, whichever of the direct or nested move comes second, though the deployment holds both rows alike in B, refs and sealed memo included; Alice's device frames neither move into A (traffic.rs frames concerns only B), so what tells Carol's device the first left is unknown (docs/spec/sync/peers.yaml, Departed)"
+  },
+  {
+    "side": "scale",
+    "harness": "core bounded",
+    "gate": "bounded regions mapped and malloc in use, 10 watches, by stored rows",
+    "owner": "storage (T-01a2923c-e384-7670-a695-abbf93a42ab4)",
+    "cause": "8,976,048 bytes at 1,000 stored rows and 41,415,232 at 100,000, 4.6x where the bound is 1.6x: the memory 10 watches hold grows with the rows the store holds, not with what the watches return"
+  },
+  {
+    "side": "scale",
+    "harness": "core known prints",
+    "gate": "P7 known: a reopened page's rerun hands each row it holds as its member alone",
+    "owner": "watch-state (T-01a29e86-07e3-7309-86c0-7bb238ef65b7)",
+    "cause": "a reopened page's rerun hands 115,031 bytes a row at 101 rows against the open's 152,178 at 100, where the bound is under half the open's"
+  },
+  {
+    "side": "scale",
+    "harness": "core created page",
+    "gate": "pushed: a press's push reads no keyring, entry or mints row in its transaction",
+    "owner": "sealing (T-01a29208-8234-7692-980d-dcae0bac257d)",
+    "cause": "each push of a press on a shared page reads 2 keyrings rows in its transaction (0 entries, 0 mints; a private page's reads none), where its stale snapshot holds them; the question is whether both reads are needed"
+  },
+  {
+    "side": "scale",
+    "harness": "core pushed keystroke",
+    "gate": "a keystroke push's own code makes one nested call, fields:push, at depths 1, 19 and 1000",
+    "owner": "push redesign (T-01a2a0bd-8e42-7582-bbac-fd9ca0b8656e)",
+    "cause": "each push makes 2 own calls at depths 1, 19 and 1000, where the bound is 1; every push conflicts with `_settle:run` on the note's row (settle _embedded/transport/_settle:run /notes._id), 2 of 2, 38 of 38 and 2,000 of 2,000 pushes at depths 1, 19 and 1000, a settle the push redesign removes"
+  },
+  {
+    "side": "scale",
+    "harness": "core pushed keystroke",
+    "gate": "a warm push reads and writes at most each table's floor at depths 1, 19 and 1000: notes 2 and 1 a record answered, and 1 and 1 more where the call ends before its last record, chunkFolds 1 and 2, admissions 1 and 1, receipts 0 and 1, chunkHeads 1 and 1, contracts 1 and 0, any other table none",
+    "owner": "push redesign (T-01a2a0bd-8e42-7582-bbac-fd9ca0b8656e)",
+    "cause": "each push writes 1 chunkRows row, a table with no floor, at depths 1, 19 and 1000; every push conflicts with `_settle:run` on the note's row (settle _embedded/transport/_settle:run /notes._id), 2 of 2, 38 of 38 and 2,000 of 2,000 pushes at depths 1, 19 and 1000, a settle the push redesign removes"
+  },
+  {
+    "side": "scale",
+    "harness": "core pushed keystroke",
+    "gate": "two devices' pushes into disjoint rows meet no write conflict with each other or a job at depths 1, 19 and 1000",
+    "owner": "push redesign (T-01a2a0bd-8e42-7582-bbac-fd9ca0b8656e)",
+    "cause": "every push conflicts with `_settle:run` on the note's row (settle _embedded/transport/_settle:run /notes._id), 2 of 2, 38 of 38 and 2,000 of 2,000 pushes at depths 1, 19 and 1000, a settle the push redesign removes"
+  },
+  {
+    "side": "scale",
+    "harness": "core followed rows",
+    "gate": "a page's first follow answers every row of a page whose every title was written, in bounded steps of one crossing each whose work a row stays within 2x from 300 to 1000 rows (sync/driver.yaml, Follow)",
+    "owner": "oracle (T-01a29263-1ba9-7060-acde-0fc6fe676af3)",
+    "cause": "a whole page's first follow ran 0 follow runs and 0 crossings at 300 and at 1,000 rows, though all 300 and 1,000 rows are followed; the per-write and retitle parts hold"
   }
 ]

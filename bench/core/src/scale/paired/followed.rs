@@ -1285,6 +1285,9 @@ fn create(world: &mut World, space: &Value, title: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// The whole-page part of the row, a gate of its own so a listed red there hides no other check.
+const WHOLE_GATE: &str = "a page's first follow answers every row of a page whose every title was written, in bounded steps of one crossing each whose work a row stays within 2x from 300 to 1000 rows (sync/driver.yaml, Follow)";
+
 #[expect(
     clippy::too_many_lines,
     reason = "one gate: each part's counts, verdicts and the line that names them"
@@ -1449,20 +1452,24 @@ pub(in crate::scale) fn run(args: &[String]) -> ExitCode {
             *failed == 0 && *more > 0 && *more * *few as u64 <= 2 * runs * *many as u64
         })
     });
-    let pass = steady
+    let rest = steady
         && reopened
         && single
         && alone
         && regrant
         && renewal
         && unfollowed
-        && whole
         && linear
         && reconnected
         && settle;
+    let pass = rest && whole;
     println!(
         "gate {}",
-        serde_json::json!({ "gate": "the follow reads a device holds open track the rows its held queries return, not the rows it created, a reopened device follows none of the rows its lists return, a re-followed row leaves its page's read, one row's refused capability refuses that row alone, a row refused under a capability its page's equal answer succeeded is asked again under the later one, a follow a write renewed asks again under the page's later capability and lands the write, a closed page's rows are followed no more and show whole when it reopens, a page's first follow answers every row of a page whose every title was written in bounded steps of one crossing each whose work a row stays within 2x from 300 to 1000 rows, a follow's work a write stays within 2x from 300 to 3000 rows, a retitle's follow documents read keep within 2x their ratio to the documents the page query's own rerun reads, pages created offline drain with no follow run failed and follow runs a page within 2x from 20 to 1000 pages, and a settle's follow reads, the rows they name and the rows its page answers stage stay within 2x from 30 to 300 rows (sync/driver.yaml, Follow; sync/pages.yaml, Closed, Unchanged; fields/feeds.yaml, CapabilityRefused, Durable, Renewed)", "pass": pass })
+        serde_json::json!({ "gate": WHOLE_GATE, "pass": whole })
+    );
+    println!(
+        "gate {}",
+        serde_json::json!({ "gate": "the follow reads a device holds open track the rows its held queries return, not the rows it created, a reopened device follows none of the rows its lists return, a re-followed row leaves its page's read, one row's refused capability refuses that row alone, a row refused under a capability its page's equal answer succeeded is asked again under the later one, a follow a write renewed asks again under the page's later capability and lands the write, a closed page's rows are followed no more and show whole when it reopens, a follow's work a write stays within 2x from 300 to 3000 rows, a retitle's follow documents read keep within 2x their ratio to the documents the page query's own rerun reads, pages created offline drain with no follow run failed and follow runs a page within 2x from 20 to 1000 pages, and a settle's follow reads, the rows they name and the rows its page answers stage stay within 2x from 30 to 300 rows (sync/driver.yaml, Follow; sync/pages.yaml, Closed, Unchanged; fields/feeds.yaml, CapabilityRefused, Durable, Renewed)", "pass": rest })
     );
     if pass {
         ExitCode::SUCCESS
