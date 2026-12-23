@@ -185,6 +185,143 @@ impl Bench {
         self.keys.own(at, handle)
     }
 
+    /// docs/spec/sync/sealer.yaml, Asked, Counted
+    #[must_use]
+    pub fn paged(pages: u64) -> [u64; 2] {
+        let stride = super::PAGE.unsigned_abs() - 1;
+        let mut held = super::paged::Paged::default();
+        held.answered(pages * stride + 2);
+        for page in 1..=pages {
+            held.hold(page * stride, Value::Null);
+        }
+        let mut kept = stride + 1;
+        while held.take(kept).is_some() {
+            kept += stride;
+        }
+        let members: Vec<[u8; 32]> = (1..=pages * 256)
+            .map(|at| {
+                let mut member = [0; 32];
+                member[24..].copy_from_slice(&at.to_be_bytes());
+                member
+            })
+            .collect();
+        let mut unfiled = super::paged::Unfiled::new(0, members.iter(), 0);
+        let last = members.len().div_ceil(256);
+        for (at, chunk) in members.chunks(256).enumerate().rev() {
+            let after = at
+                .checked_sub(1)
+                .and_then(|before| members.get(before * 256 + 255))
+                .copied();
+            let page = chunk
+                .iter()
+                .map(|member| storage::KeyringRecipient {
+                    kind: 3,
+                    member: *member,
+                    recipient: *member,
+                })
+                .collect();
+            unfiled.answered(super::paged::Cursor::After(after), page, at + 1 == last);
+        }
+        [held.visited, unfiled.visited]
+    }
+
+    /// docs/spec/sync/keys.yaml, Staged; docs/spec/sync/sealer.yaml, Counted
+    pub fn rekeyed(names: u64, left: bool) -> Result<[u64; 2], String> {
+        use seal::layout::{Kind, Member, Name};
+        let fail = |error: seal::SealError| error.to_string();
+        let mut entropy = Entropy::new([67; 32]);
+        let device = seal::Device::new(&entropy.draw()).map_err(fail)?;
+        let public = seal::Key::fresh(&mut entropy)
+            .and_then(|key| key.holder())
+            .map_err(fail)?
+            .published()
+            .clone();
+        let member = |at: u64| {
+            let mut key = [0; 32];
+            key[24..].copy_from_slice(&at.to_be_bytes());
+            Member {
+                kind: Kind::Account,
+                key,
+            }
+        };
+        let root = Op::Root {
+            name: Name::Row {
+                table: "spaces".to_owned(),
+                row: "rekeyed".to_owned(),
+                keyed: true,
+            },
+            member: member(0),
+            public: None,
+        };
+        let added = (1..=names).map(|at| Op::Add {
+            member: member(at),
+            recipient: None,
+            via: Vec::new(),
+            public: None,
+        });
+        let removed = (1..=names)
+            .filter(|_| left)
+            .map(|at| Op::Remove { member: member(at) });
+        let keyed = (0..names).map(|at| {
+            let mut id = [0; 16];
+            id[8..].copy_from_slice(&at.to_be_bytes());
+            Op::Key {
+                id,
+                recipient: public.clone(),
+                members: [0; 32],
+                prev: None,
+            }
+        });
+        let mut ring = super::Ring::default();
+        let mut prev = [0; 32];
+        for op in std::iter::once(root)
+            .chain(added)
+            .chain(removed)
+            .chain(keyed)
+        {
+            let entry = Entry::signed(&device, prev, None, op).map_err(fail)?;
+            prev = entry.digest().map_err(fail)?;
+            ring.pushed(
+                KeyringEntry {
+                    bytes: super::encoded(&entry, Entry::encode),
+                    recipients: Vec::new(),
+                },
+                false,
+            )
+            .map_err(fail)?;
+        }
+        Ok(ring
+            .reading
+            .values()
+            .fold([0, 0], |[visited, asked], unfiled| {
+                [
+                    visited + unfiled.visited,
+                    asked + unfiled.asks().count() as u64,
+                ]
+            }))
+    }
+
+    /// docs/spec/sync/sealer.yaml, Asked, Counted
+    #[must_use]
+    pub fn logged(audiences: u64) -> u64 {
+        let stride = super::PAGE.unsigned_abs() - 1;
+        let mut ring = super::Ring::default();
+        if let super::Condition::Active(paged) = &mut ring.condition {
+            paged.answered(audiences * stride + 2);
+        }
+        let member = Hex::encode(&[7; 32]);
+        let mut logs = super::reads::Logs::default();
+        for audience in 0..audiences {
+            logs.log(
+                Some(&ring),
+                member.clone(),
+                vec![("via", Value::String(audience.to_string()))],
+            );
+        }
+        logs.read(&mut BTreeMap::new());
+        logs.visited
+    }
+
     /// docs/spec/sync/sealer.yaml, Counted
     #[must_use]
     pub const fn visited(&self) -> [u64; 3] {
@@ -560,6 +697,19 @@ impl Bench {
         Some((log.rooted(named, account).is_ok(), log.removing()))
     }
 
+    /// docs/spec/sync/sealer.yaml, Needed, Counted
+    #[must_use]
+    pub fn held_length(&self, audience: (&str, &str)) -> (bool, u64) {
+        let name = (audience.0.to_owned(), audience.1.to_owned());
+        (
+            self.keys.current(&name),
+            self.keys
+                .audiences
+                .get(&name)
+                .map_or_default(|held| held.ring.length()),
+        )
+    }
+
     /// docs/spec/sync/sealer.yaml, Counted
     #[must_use]
     pub fn sealing_root(&self, audience: (&str, &str)) -> (Option<[u8; 32]>, u64) {
@@ -656,7 +806,11 @@ impl Bench {
                 remote::KeyringAnswer::Read {
                     key,
                     result: Ok(value),
-                } => match key.strip_prefix("entries:") {
+                } => match key.strip_prefix("entries:").or_else(|| {
+                    key.strip_prefix("page:")
+                        .and_then(|rest| rest.split_once(':'))
+                        .map(|(root, _)| root)
+                }) {
                     Some(root) => Some((root.to_owned(), value.clone())),
                     // docs/spec/sync/sealer.yaml, Asked
                     None if key.starts_with("ring:") => value

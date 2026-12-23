@@ -33,7 +33,19 @@ enum Fault {
     /// Answers as a continuation the account log of a device that signed the value's sender
     /// record, the device's approval past the prefix the audience verifies.
     Signed(Continuation),
+    /// Answers each page ahead of the kept tip from an older version, [`STALE`] entries shorter
+    /// than the standing read's, on an owner whose account log runs past two pages.
+    Stale,
+    /// Answers each recipient read as a peer does (`docs/spec/sync/keys.yaml`, Staged): the
+    /// `Key`'s whole set, done, under the read's key without its cursor.
+    Whole,
+    /// Answers each page ahead of the kept tip of the audience's own log from an older version,
+    /// [`STALE`] entries shorter than the standing read's.
+    Behind,
 }
+
+/// How many entries shorter a [`Fault::Stale`] page's version is.
+const STALE: usize = 3;
 
 /// How a [`Fault::Continued`] answers that account log, the deployment's answer changing between.
 #[derive(Clone, Copy, Debug)]
@@ -53,8 +65,9 @@ impl Fault {
     const fn refusal(self) -> &'static str {
         match self {
             Self::Forged | Self::Omitted => "pending keyring",
-            Self::Account | Self::Continued(_) => "pending verified account log",
+            Self::Account | Self::Continued(_) | Self::Stale => "pending verified account log",
             Self::Signed(_) => "pending signer's log",
+            Self::Whole | Self::Behind => "opened",
         }
     }
 }
@@ -147,9 +160,22 @@ impl Paged {
         })
     }
 
-    fn entries(&self, root: &Digest, from: usize, take: usize, spent: &mut u64) -> Option<Value> {
+    fn entries(
+        &self,
+        root: &Digest,
+        (from, take): (usize, usize),
+        ahead: bool,
+        spent: &mut u64,
+    ) -> Option<Value> {
         let held = self.logs.get(root)?;
         let audience = self.rows.values().any(|each| each == root);
+        let held = match self.fault {
+            Some(Fault::Stale) if ahead => held.get(..held.len().saturating_sub(STALE))?,
+            Some(Fault::Behind) if ahead && audience => {
+                held.get(..held.len().saturating_sub(STALE))?
+            }
+            _ => held.as_slice(),
+        };
         let page: Vec<Value> = held
             .iter()
             .enumerate()
@@ -221,9 +247,10 @@ impl Paged {
         let from = unhex::<32>(after).map_or(0, |after| {
             held.recipients.partition_point(|each| each.member <= after)
         });
-        let rows: Vec<Value> = held.recipients[from..]
+        let whole = matches!(self.fault, Some(Fault::Whole));
+        let rows: Vec<Value> = held.recipients[if whole { 0 } else { from }..]
             .iter()
-            .take(PAGE + 1)
+            .take(if whole { usize::MAX } else { PAGE + 1 })
             .map(|each| {
                 let mut recipient = value::Object::with_capacity(3);
                 let kind = if each.kind == 3 { "account" } else { "device" };
@@ -234,11 +261,15 @@ impl Paged {
             })
             .collect();
         *spent += 1 + rows.len() as u64;
-        let done = rows.len() <= PAGE;
+        let done = whole || rows.len() <= PAGE;
         let mut answer = value::Object::with_capacity(2);
         answer.insert(
             "recipients",
-            Value::Array(rows.into_iter().take(PAGE).collect()),
+            Value::Array(
+                rows.into_iter()
+                    .take(if whole { usize::MAX } else { PAGE })
+                    .collect(),
+            ),
         );
         answer.insert("done", Value::Boolean(done));
         Some(Value::Object(answer))
@@ -279,7 +310,7 @@ impl Paged {
         ring.insert("from", read.args.get("from")?.clone());
         ring.insert(
             "entries",
-            self.entries(root, count(read, "from"), PAGE, spent)?,
+            self.entries(root, (count(read, "from"), PAGE), false, spent)?,
         );
         if let Some(member) = arg(read, "member") {
             ring.insert("wrap", self.wrap(root, &member, spent));
@@ -298,6 +329,18 @@ impl Paged {
             ring.insert("senders", Value::Object(senders));
         }
         Some(Value::Object(ring))
+    }
+
+    /// The key an answer to the read under `key` comes back under: a peer's whole recipient set
+    /// names no cursor.
+    fn keyed(&self, key: &str) -> String {
+        match self.fault {
+            Some(Fault::Whole) if key.starts_with("recipients:") => key
+                .rsplit_once(':')
+                .map_or(key, |(whole, _)| whole)
+                .to_owned(),
+            _ => key.to_owned(),
+        }
     }
 
     fn answer(
@@ -319,7 +362,12 @@ impl Paged {
                 Some(listed(self.users.get(rest)))
             }
             "ring" => self.ring(rest.split_once(':')?.1, read, spent),
-            "entries" => self.entries(&root?, count(read, "from"), count(read, "count"), spent),
+            "entries" | "page" => self.entries(
+                &root?,
+                (count(read, "from"), count(read, "count")),
+                kind == "page",
+                spent,
+            ),
             "wrap" => Some(self.wrap(&root?, &arg(read, "member")?, spent)),
             "recipients" => self.recipients(
                 &root?,
@@ -463,6 +511,9 @@ struct Prepared {
     envelope: Vec<u8>,
     /// Each standing subscription, by key: the read it holds and the answer it last took.
     held: BTreeMap<String, (remote::KeyringRead, Option<Value>)>,
+    /// The turns after which the audience counted as read whole while the device held fewer of
+    /// its entries than the deployment's log has.
+    early: u64,
 }
 
 impl Prepared {
@@ -474,7 +525,7 @@ impl Prepared {
             let now = self.paged.answer(key, read, self.user, &mut 0);
             if now != *answer {
                 answers.extend(now.clone().map(|value| remote::KeyringAnswer::Read {
-                    key: key.clone(),
+                    key: self.paged.keyed(key),
                     result: Ok(value),
                 }));
                 *answer = now;
@@ -518,7 +569,7 @@ impl Prepared {
                             self.paged
                                 .answer(&key, &read, self.user, &mut counted.documents);
                         answers.extend(answer.clone().map(|value| remote::KeyringAnswer::Read {
-                            key: key.clone(),
+                            key: self.paged.keyed(&key),
                             result: Ok(value),
                         }));
                         answer
@@ -535,6 +586,14 @@ impl Prepared {
             counted.turns += 1;
             counted.reads += fresh;
             self.device.answer(answers);
+            let named = self
+                .paged
+                .rows
+                .get("named")
+                .and_then(|root| self.paged.logs.get(root))
+                .map_or(0, Vec::len) as u64;
+            let (current, held) = self.device.held_length((TABLE, "named"));
+            self.early += u64::from(current && held < named);
         }
     }
 }
@@ -548,7 +607,12 @@ fn opened(members: usize, fault: Option<Fault>) -> Result<(Ended, Sealing, Vec<u
 fn prepared(members: usize, fault: Option<Fault>) -> Result<Prepared, String> {
     let row = "named";
     let mut entropy = Entropy::new([61; 32]);
-    let owner = Account::new(&mut entropy, "owner").map_err(fail)?;
+    let devices = if matches!(fault, Some(Fault::Stale)) {
+        2 * PAGE + 10
+    } else {
+        0
+    };
+    let owner = Account::with(&mut entropy, "owner", devices).map_err(fail)?;
     let others: Vec<Account> = (1..members)
         .map(|at| Account::new(&mut entropy, &format!("member{at}")))
         .collect::<Result<_, _>>()
@@ -639,20 +703,45 @@ fn prepared(members: usize, fault: Option<Fault>) -> Result<Prepared, String> {
         members,
         envelope,
         held: BTreeMap::new(),
+        early: 0,
     })
 }
 
+/// A cold open at `members` members, and how many page subscriptions stand once it opened.
+fn cold(lines: &mut Vec<String>, members: usize) -> Result<(Opened, u64), String> {
+    match opened(members, None)? {
+        (Ended::Opened(each), device, _) => {
+            let reads = device.reads();
+            let pages = reads
+                .keys()
+                .filter(|key| key.starts_with("page:") || key.starts_with("recipients:"))
+                .count();
+            lines.push(format!(
+                "sealer: subscriptions standing after a cold open at {members} members: {}, {pages} of them pages",
+                reads.len()
+            ));
+            Ok((each, pages as u64))
+        }
+        (Ended::Refused(error), _, _) => {
+            Err(format!("sealer: a cold open at {members} members: {error}"))
+        }
+        (Ended::Stalled(error), _, _) => Err(error),
+    }
+}
+
 pub(super) fn run(lines: &mut Vec<String>) -> Result<bool, String> {
-    let counted = MEMBERS
+    let (counted, paging): (Vec<Opened>, Vec<u64>) = MEMBERS
         .iter()
-        .map(|members| match opened(*members, None)?.0 {
-            Ended::Opened(each) => Ok(each),
-            Ended::Refused(error) => {
-                Err(format!("sealer: a cold open at {members} members: {error}"))
-            }
-            Ended::Stalled(error) => Err(error),
-        })
-        .collect::<Result<Vec<_>, _>>()?;
+        .map(|members| cold(lines, *members))
+        .collect::<Result<Vec<_>, _>>()?
+        .into_iter()
+        .unzip();
+    let paged = standing(lines, &paging)
+        && drained(lines)
+        && whole(lines)?
+        && behind(lines)?
+        && rekeyed(lines)?;
+    let unlowered = stale(lines)?;
     for (members, each) in MEMBERS.iter().zip(&counted) {
         lines.push(format!(
             "sealer: a cold open of one sealed name at {members} members: {} turns, {} reads, {} documents",
@@ -740,7 +829,184 @@ pub(super) fn run(lines: &mut Vec<String>) -> Result<bool, String> {
         "<= 3 and 4",
         held,
     ));
-    Ok(held && counted && refused == 3 && unsealed == 1 && warm && continued)
+    Ok(held && counted && refused == 3 && unsealed == 1 && warm && continued && paged && unlowered)
+}
+
+/// docs/spec/sync/sealer.yaml, Asked: once a cold open holds the log, only its tail stands, no page
+/// ahead of it and no recipient page.
+fn standing(lines: &mut Vec<String>, paging: &[u64]) -> bool {
+    let paged = paging.iter().all(|pages| *pages == 0);
+    lines.push(super::super::gate(
+        "sealer: subscriptions standing after a cold open of one sealed name at n members",
+        "read",
+        "page subscriptions",
+        (10, 1000),
+        (
+            paging.get(1).copied().unwrap_or_default(),
+            paging.get(2).copied().unwrap_or_default(),
+        ),
+        "= 0",
+        paged,
+    ));
+    paged
+}
+
+/// docs/spec/sync/sealer.yaml, Asked; docs/spec/sync/keys.yaml, Staged: a drain of n entries
+/// pages held ahead of the tip, the filing of a `Key`'s n recipient pages, and the reads of n
+/// audiences naming one account n pages ahead, cost what a page or an audience must, never a walk
+/// of the pages before it or of the account's pages again (principles.Cost).
+fn drained(lines: &mut Vec<String>) -> bool {
+    let [few_held, few_filed] = Sealing::paged(100);
+    let [many_held, many_filed] = Sealing::paged(1000);
+    let mut held = true;
+    for (unit, few, many) in [
+        (
+            "held pages visited a page",
+            few_held / 100,
+            many_held / 1000,
+        ),
+        (
+            "rows and waits visited a page",
+            few_filed / 100,
+            many_filed / 1000,
+        ),
+        (
+            "pages expanded an audience",
+            Sealing::logged(100) / 100,
+            Sealing::logged(1000) / 1000,
+        ),
+    ] {
+        let within = many <= 2 * few.max(1);
+        held &= within;
+        lines.push(super::super::gate(
+            "sealer: n pages ahead drained, n recipient pages filed, n audiences naming one account",
+            "read",
+            unit,
+            (100, 1000),
+            (few, many),
+            "<= 2x",
+            within,
+        ));
+    }
+    held
+}
+
+/// docs/spec/sync/keys.yaml, Staged: n re-keys read cold, after the n members its root added
+/// left or with all of them still in it, ask the pages their own recipients fill, cut from the
+/// members each adds, never a page for every member the log named once or still names
+/// (principles.Cost).
+fn rekeyed(lines: &mut Vec<String>) -> Result<bool, String> {
+    let mut held = true;
+    for (left, item) in [
+        (true, "sealer: n re-keys read cold after n members left"),
+        (
+            false,
+            "sealer: n re-keys read cold over n members, none added since the first",
+        ),
+    ] {
+        let few = Sealing::rekeyed(1000, left)?;
+        let many = Sealing::rekeyed(10_000, left)?;
+        for (unit, at) in [
+            ("members visited a re-key", 0),
+            ("recipient reads asked a re-key", 1),
+        ] {
+            let (few, many) = (few[at] / 1000, many[at] / 10_000);
+            let within = many <= 2 * few.max(1);
+            held &= within;
+            lines.push(super::super::gate(
+                item,
+                "read",
+                unit,
+                (1000, 10_000),
+                (few, many),
+                "<= 2x",
+                within,
+            ));
+        }
+    }
+    Ok(held)
+}
+
+/// docs/spec/sync/sealer.yaml, Needed: an audience whose pages ahead answer an older, shorter
+/// version than its standing read's opens only once the device holds every entry the standing
+/// read's answer named, never on a page's own shorter length.
+fn behind(lines: &mut Vec<String>) -> Result<bool, String> {
+    let mut prepared = prepared(1000, Some(Fault::Behind))?;
+    let ended = match prepared.drive() {
+        Ended::Opened(_) => "opened".to_owned(),
+        Ended::Refused(error) | Ended::Stalled(error) => error,
+    };
+    let early = prepared.early;
+    lines.push(format!(
+        "sealer: a cold open at 1000 members, pages ahead behind the standing read: {ended}, read whole short of the log after {early} turns"
+    ));
+    let held = early == 0 && ended == "opened";
+    lines.push(super::super::gate(
+        "sealer: a cold open whose pages ahead answer a shorter version than its standing read",
+        "read",
+        "turns read whole short of the log",
+        (1, 1),
+        (early, early),
+        "= 0, opened",
+        held,
+    ));
+    Ok(held)
+}
+
+/// docs/spec/sync/keys.yaml, Staged: a `Key`'s recipients a peer answers whole file at once at
+/// every member count, a cut past every 256th member or none, leaving no recipient wait.
+fn whole(lines: &mut Vec<String>) -> Result<bool, String> {
+    let mut held = true;
+    for members in [256, 257, 1000] {
+        let (ended, device, _) = opened(members, Some(Fault::Whole))?;
+        let ended = match ended {
+            Ended::Opened(_) => "opened".to_owned(),
+            Ended::Refused(error) | Ended::Stalled(error) => error,
+        };
+        let waits = device
+            .reads()
+            .keys()
+            .filter(|key| key.starts_with("recipients:"))
+            .count() as u64;
+        lines.push(format!(
+            "sealer: a cold open at {members} members, recipients answered whole: {ended}"
+        ));
+        let within = ended == "opened" && waits == 0;
+        held &= within;
+        lines.push(super::super::gate(
+            "sealer: a cold open at n members, recipients answered whole as a peer does",
+            "read",
+            "recipient waits",
+            (members as u64, members as u64),
+            (waits, waits),
+            "= 0, opened",
+            within,
+        ));
+    }
+    Ok(held)
+}
+
+/// docs/spec/sync/keys.yaml, Anchored: a page ahead answered at an older, shorter length and taken
+/// after the standing read's longer one leaves the length answered as it was, and the open opens.
+fn stale(lines: &mut Vec<String>) -> Result<bool, String> {
+    let stale = match opened(10, Some(Fault::Stale))?.0 {
+        Ended::Opened(_) => "opened".to_owned(),
+        Ended::Refused(error) | Ended::Stalled(error) => error,
+    };
+    lines.push(format!(
+        "sealer: a cold open over pages ahead answered at a shorter length: {stale}"
+    ));
+    let unlowered = u64::from(stale == "opened");
+    lines.push(super::super::gate(
+        "sealer: a cold open over pages ahead answered at a shorter length than the standing read",
+        "read",
+        "opened",
+        (1, 1),
+        (unlowered, unlowered),
+        "= 1",
+        unlowered == 1,
+    ));
+    Ok(unlowered == 1)
 }
 
 /// docs/spec/sync/keys.yaml, Anchored: a warm open reads the anchor wait its audience's last

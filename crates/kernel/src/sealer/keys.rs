@@ -6,6 +6,7 @@ mod answers;
 mod bench;
 mod invites;
 mod owed;
+mod paged;
 mod reads;
 mod reappends;
 mod records;
@@ -141,7 +142,7 @@ struct Ring {
     /// docs/spec/sync/sealer.yaml, Holdings
     filed: Vec<([u8; KEY_ID], Vec<Recipient>)>,
     /// docs/spec/sync/keys.yaml, Staged
-    reading: BTreeMap<[u8; KEY_ID], (usize, Vec<KeyringRecipient>)>,
+    reading: BTreeMap<[u8; KEY_ID], paged::Unfiled>,
     /// docs/spec/sync/keys.yaml, Ordered
     proposed: Option<Proposed>,
     /// docs/spec/sync/sealer.yaml, Holdings
@@ -157,14 +158,19 @@ struct Ring {
 }
 
 /// docs/spec/sync/keys.yaml, Condition
-#[derive(Default)]
 enum Condition {
-    #[default]
-    Active,
+    /// docs/spec/sync/sealer.yaml, Asked
+    Active(paged::Paged),
     /// docs/spec/sync/keys.yaml, Succeeded
     Split { apart: BTreeSet<[u8; 32]> },
     /// docs/spec/fields/sealed.yaml, Suited
     Unsuited(u32),
+}
+
+impl Default for Condition {
+    fn default() -> Self {
+        Self::Active(paged::Paged::default())
+    }
 }
 
 /// docs/spec/sync/keys.yaml, Ordered
@@ -370,7 +376,7 @@ impl Ring {
     /// docs/spec/sync/keys.yaml, Staged, Condition
     fn pushed(&mut self, stored: KeyringEntry, whole: bool) -> Result<(), seal::SealError> {
         match &self.condition {
-            Condition::Active => {}
+            Condition::Active(_) => {}
             Condition::Split { .. } => return Err(seal::SealError::split()),
             Condition::Unsuited(suite) => return Err(seal::SealError::unsuited(*suite)),
         }
@@ -378,7 +384,9 @@ impl Ring {
         let audience = matches!(self.name(), Some(Name::Row { .. }));
         match &entry.body.op {
             Op::Key { id, .. } if !whole && audience => {
-                self.reading.insert(*id, (self.stored.len(), Vec::new()));
+                let (joined, walked) = self.joined();
+                let reading = paged::Unfiled::new(self.stored.len(), joined.iter(), walked);
+                self.reading.insert(*id, reading);
             }
             Op::Key { id, .. } => {
                 self.filed.push((*id, recipients_of(&stored.recipients)));
@@ -402,6 +410,34 @@ impl Ring {
         self.entries.push(entry);
         self.stored.push(stored);
         Ok(())
+    }
+
+    /// docs/spec/sync/keys.yaml, Staged
+    fn joined(&self) -> (BTreeSet<Digest>, usize) {
+        let since = self
+            .entries
+            .iter()
+            .rposition(|entry| matches!(entry.body.op, Op::Key { .. }))
+            .map_or_default(|key| key + 1);
+        let mut joined = BTreeSet::new();
+        let walked = self.entries.get(since..).unwrap_or_default();
+        for entry in walked {
+            match &entry.body.op {
+                Op::Root { member, .. } | Op::Add { member, .. }
+                    if matches!(member.kind, Kind::Account | Kind::Sealer) =>
+                {
+                    joined.insert(member.key);
+                }
+                Op::Invited { member, .. } => {
+                    joined.insert(*member);
+                }
+                Op::Remove { member } => {
+                    joined.remove(&member.key);
+                }
+                _ => {}
+            }
+        }
+        (joined, walked.len())
     }
 
     fn root(&self) -> Option<Digest> {
@@ -475,7 +511,7 @@ impl Ring {
 
     /// docs/spec/sync/keys.yaml, Split
     const fn active(&self) -> bool {
-        matches!(self.condition, Condition::Active)
+        matches!(self.condition, Condition::Active(_))
     }
 
     /// docs/spec/sync/keys.yaml, Split
@@ -487,7 +523,7 @@ impl Ring {
     const fn unsuited(&self) -> Option<u32> {
         match self.condition {
             Condition::Unsuited(suite) => Some(suite),
-            Condition::Active | Condition::Split { .. } => None,
+            Condition::Active(_) | Condition::Split { .. } => None,
         }
     }
 
@@ -495,7 +531,7 @@ impl Ring {
     fn apart(&self) -> impl Iterator<Item = &[u8; 32]> {
         match &self.condition {
             Condition::Split { apart } => Some(apart),
-            Condition::Active | Condition::Unsuited(_) => None,
+            Condition::Active(_) | Condition::Unsuited(_) => None,
         }
         .into_iter()
         .flatten()
@@ -539,7 +575,7 @@ impl Ring {
     /// docs/spec/sync/keys.yaml, Added
     fn agree(&mut self, root: Digest, unkept: &mut KeyringsHeld) {
         if self.split() {
-            self.condition = Condition::Active;
+            self.condition = Condition::default();
             unkept.splits.retain(|split| split.root != root);
             unkept.unsplit.push(root);
         }
@@ -592,8 +628,8 @@ impl Ring {
         let mut stored = std::mem::take(&mut self.stored);
         stored.truncate(length);
         let mut reading = std::mem::take(&mut self.reading);
-        reading.retain(|_, (at, _)| *at < length);
-        let unread: BTreeSet<usize> = reading.values().map(|(at, _)| *at).collect();
+        reading.retain(|_, reading| reading.at < length);
+        let unread: BTreeSet<usize> = reading.values().map(|reading| reading.at).collect();
         let mut rebuilt = Self {
             log: self.log.take(),
             proposed: self.proposed.take(),
@@ -622,22 +658,79 @@ impl Ring {
         self.reading.clear();
     }
 
-    /// docs/spec/sync/keys.yaml, Staged
-    fn recipients(&mut self, id: &[u8; KEY_ID], page: Vec<KeyringRecipient>, done: bool) -> bool {
-        let Some((_, rows)) = self.reading.get_mut(id) else {
-            return false;
-        };
-        for row in page {
-            if rows.last().is_none_or(|last| last.member < row.member) {
-                rows.push(row);
+    /// docs/spec/sync/keys.yaml, Anchored; docs/spec/sync/sealer.yaml, Asked
+    fn answered(&mut self, read: u64) -> u64 {
+        match &mut self.condition {
+            Condition::Active(paged) => paged.answered(read),
+            Condition::Split { .. } | Condition::Unsuited(_) => read,
+        }
+    }
+
+    /// docs/spec/sync/sealer.yaml, Asked
+    fn ahead(&self) -> impl Iterator<Item = u64> + '_ {
+        match &self.condition {
+            Condition::Active(paged) => Some(paged.asked(self.length())),
+            Condition::Split { .. } | Condition::Unsuited(_) => None,
+        }
+        .into_iter()
+        .flatten()
+    }
+
+    /// docs/spec/sync/sealer.yaml, Asked
+    fn hold(&mut self, from: u64, page: &Value) -> bool {
+        let kept = self.length();
+        match &mut self.condition {
+            Condition::Active(paged) if from + 1 > kept => {
+                paged.hold(from, page.clone());
+                false
             }
+            Condition::Active(_) => from + 1 == kept,
+            Condition::Split { .. } | Condition::Unsuited(_) => false,
         }
-        if !done {
-            return true;
+    }
+
+    /// docs/spec/sync/sealer.yaml, Needed
+    fn named(&mut self, standing: bool, read: Option<u64>) -> Option<u64> {
+        match &mut self.condition {
+            Condition::Active(paged) => {
+                if standing {
+                    paged.stood(read);
+                }
+                paged.named()
+            }
+            Condition::Split { .. } | Condition::Unsuited(_) => None,
         }
-        let Some((at, rows)) = self.reading.remove(id) else {
-            return false;
+    }
+
+    /// docs/spec/sync/sealer.yaml, Asked
+    fn held(&mut self) -> Option<Value> {
+        let kept = self.length();
+        match &mut self.condition {
+            Condition::Active(paged) => paged.take(kept),
+            Condition::Split { .. } | Condition::Unsuited(_) => None,
+        }
+    }
+
+    /// docs/spec/sync/keys.yaml, Staged
+    fn recipients(
+        &mut self,
+        (id, cursor): (&[u8; KEY_ID], paged::Cursor),
+        page: Vec<KeyringRecipient>,
+        done: bool,
+        unkept: &mut KeyringsHeld,
+    ) -> Option<bool> {
+        let reading = self.reading.get_mut(id)?;
+        let rows = match reading.answered(cursor, page, done) {
+            paged::Filed::Short => return Some(false),
+            paged::Filed::Apart => {
+                if let Some(root) = self.root() {
+                    self.part(root, unkept);
+                }
+                return Some(true);
+            }
+            paged::Filed::Whole(rows) => rows,
         };
+        let at = self.reading.remove(id)?.at;
         for row in &rows {
             if row.kind == kind_byte(Kind::Account) {
                 self.named.insert(row.member);
@@ -647,7 +740,7 @@ impl Ring {
         if let Some(stored) = self.stored.get_mut(at) {
             stored.recipients = rows;
         }
-        true
+        Some(true)
     }
 
     fn length(&self) -> u64 {

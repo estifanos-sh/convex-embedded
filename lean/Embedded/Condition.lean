@@ -45,8 +45,10 @@ against are opaque to the machine and are not modelled.
   not active holds none; it takes only a page from its kept tip, as its standing read's answer,
   so an answer that agrees ends an account's split as it does without holds (`Added`).
 * **Order free** (`arrive_drain`, `arrive_comm`): an arrival after a walk is the walk of the holds
-  with that page put among them, so two pages of different starts, neither held, leave one ring
-  and one set of holds in either order, whatever the ring held.
+  with that page put among them, so two pages of different starts, neither held, leave an active
+  ring one ring and one set of holds in either order, whatever it held. A ring not active drops a
+  page ahead of its tip, so there the order moves only the turns: its standing read asks again
+  from the tip and reaches the same ring a turn later.
 * **No wait on a hold** (`tail_alone`): the holds dropped, the same pages answered afresh in order
   of their starts reach the same ring and holds, so a hold only saves turns and nothing waits on
   it.
@@ -850,6 +852,17 @@ theorem tail_alone (account : Bool) (p : Ahead) (ha : p.ring.cond = .Active)
   [true, false].all fun account =>
     arrive account (arrive account kept 3 [⟨3, 9⟩, ⟨4, 12⟩]) 1 [⟨1, 3⟩, ⟨3, 9⟩] ==
       { ring := { stored := [0, 3], cond := .Split }, held := [] }
+-- A split account log, two pages answered in each order: the page ahead dropped while split, the
+-- standing read's next answer from the new tip reaches the same ring.
+#guard
+  let split : Ahead := { ring := { stored := [0, 3], cond := .Split }, held := [] }
+  let a : List Entry := [⟨1, 3⟩, ⟨2, 6⟩]
+  let b : List Entry := [⟨2, 6⟩, ⟨3, 9⟩]
+  let whole : Ahead := { ring := { stored := [0, 3, 6, 9], cond := .Active }, held := [] }
+  arrive true (arrive true split 1 a) 2 b == whole &&
+    arrive true (arrive true split 2 b) 1 a ==
+      { ring := { stored := [0, 3, 6], cond := .Active }, held := [] } &&
+    arrive true (arrive true (arrive true split 2 b) 1 a) 2 b == whole
 -- A split account log's standing read answers in agreement: active, the entry taken.
 #guard arrive true { ring := { stored := [0, 3], cond := .Split }, held := [] } 1
     [⟨1, 3⟩, ⟨2, 6⟩] = { ring := { stored := [0, 3, 6], cond := .Active }, held := [] }

@@ -381,7 +381,7 @@ impl Keys {
         clippy::too_many_lines,
         reason = "one page of a log: each entry's way of joining it, then whether it read the root whole"
     )]
-    pub(super) fn entries_answered(&mut self, root: Digest, value: &Value) -> bool {
+    pub(super) fn entries_answered(&mut self, root: Digest, value: &Value, standing: bool) -> bool {
         let Some(Value::Array(entries)) = value.get("entries") else {
             return false;
         };
@@ -474,10 +474,13 @@ impl Keys {
         // docs/spec/sync/keys.yaml, Ordered
         let read = number(value.get("length"));
         // docs/spec/sync/sealer.yaml, Needed
+        let stood = ring.named(standing, read);
         let whole = !stopped
             && branch.is_none()
             && ring.active()
-            && read.is_some_and(|read| ring.length() >= read);
+            && stood.is_some_and(|stood| ring.length() >= stood);
+        // docs/spec/sync/keys.yaml, Anchored
+        let read = read.map(|read| ring.answered(read));
         let stalled = ring.behind > ring.length();
         if let Some(read) = read {
             ring.behind = ring.behind.min(read.max(ring.length()));
@@ -491,7 +494,8 @@ impl Keys {
         self.logs.entry(user).or_default().insert(root);
         // docs/spec/sync/keys.yaml, Anchored
         if let Some(read) = read {
-            self.holdings.answered.insert(root, read);
+            let answered = self.holdings.answered.entry(root).or_default();
+            *answered = (*answered).max(read);
         }
         moved || (read.is_some() && self.waiting.contains_key(&root))
     }
@@ -500,7 +504,7 @@ impl Keys {
     pub(super) fn recipients_answered(
         &mut self,
         root: Digest,
-        id: &[u8; KEY_ID],
+        cursor: (&[u8; KEY_ID], super::paged::Cursor),
         value: &Value,
     ) -> bool {
         let (Some(Value::Array(rows)), Some(done)) = (
@@ -519,14 +523,21 @@ impl Keys {
                 })
             })
             .collect();
-        let Some(audience) = self.audience(&root) else {
+        let Some(audience) = self
+            .roots
+            .get(&root)
+            .and_then(|name| self.audiences.get_mut(name))
+            .and_then(|audience| audience.chained(&root))
+        else {
             return false;
         };
-        let moved = audience.ring.recipients(id, page, done);
-        if moved && done {
+        let filed = audience
+            .ring
+            .recipients(cursor, page, done, &mut self.unkept);
+        if filed == Some(true) {
             self.touched.insert(root);
         }
-        moved
+        filed.is_some()
     }
 
     /// docs/spec/sync/keys.yaml, Succeeded

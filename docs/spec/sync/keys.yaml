@@ -1155,8 +1155,16 @@ Staged:
     altered or reordered row fails it, and each device reads, per re-key, its own wrap and the
     recipients that changed, but for a `Key` its own device signed, held with the recipients it
     filed whether a read of the log answers before the append's answer or after, so their order
-    never changes what verifies. A `Key` whose recipients a device has not read whole waits for the
-    read's last page, never refused for what is unread (Split), and seals nothing under the
+    never changes what verifies. A device reads a `Key`'s recipients at once: one page from the
+    start and one past every 256th member the log adds or invites after the `Key` before it and
+    does not remove before this one, every member for a keyring's first, in the deployment's order
+    of their 32 bytes, and one from the last row of any page that stops short of the next cut, so
+    a member the log no longer names costs no read and one whose recipient only its account changed
+    costs a continuation. They are whole once the top page answered done and every lower page, itself or by its
+    continuation, reaches the next cut, and are filed as the pages' rows in member order, one of
+    each; two different rows for one member are apart (Split), whichever page came first. A `Key`
+    whose recipients a device has not read whole waits for them, never refused for what is unread
+    (Split), and seals nothing under the
     generation before it (fields/sealed.yaml, Unkeyed); a deployment that serves recipients other
     than those filed makes an honest `Key` split evidence, as it can withhold one.
   from: [Paged, Keyring, Generation, principles.Events, principles.Cost]

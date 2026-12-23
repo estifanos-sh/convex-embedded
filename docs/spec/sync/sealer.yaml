@@ -195,7 +195,7 @@ Asked:
     `Key` or a newest `Key` whose wrap the device holds (a later `Key` reaches it through the
     entries read, which asks its wrap again, sync/keys.yaml, Held), each member account's log
     through the audience naming it, the sender records a value waits on, the recipients of each
-    `Key` held without them, from the last member read, the wraps an act reads, each escrow a join
+    `Key` held without them (sync/keys.yaml, Staged), the wraps an act reads, each escrow a join
     asks, and each user's directory row a membership waits on; a joiner no member yet reads by its
     invite's token (sync/keys.yaml, Invited). A root this device signed is read once the append
     carrying it is answered: until then the deployment holds nothing of it to answer, and the device
@@ -212,7 +212,13 @@ Asked:
     asked, this account's wrap of its newest `Key`, that `Key`'s first page of recipients and of
     sender records, each part the deployment refuses refused as its own read would be, so a cold
     audience costs one run whatever it waits on, and taking that answer asks nothing again. A log
-    past the ring's first page continues as its own entries read from the kept tip, its wrap and
+    past the ring's first page continues as its own entries read from the kept tip and, while its
+    keyring is active, one entries read for every later page up to the length its last answer
+    named, page k from k·255, so each page holds the tip of the page below it: a page answered past
+    the kept tip is held, moving no log, condition or wait until the kept tip reaches it, then taken
+    as the read from the kept tip would be; one below the kept tip is dropped; a keyring left split
+    or stopped drops every page it holds and asks only from its tip, and that read alone ends every
+    wait, its length the largest any taken page answered (sync/keys.yaml, Anchored). Its wrap and
     recipients read on their own as a held log's are, so no later page answers the ring's other
     parts again; once its log is held, its entries are read from the tip. The reads a turn hands are
     asked together, one subscription a keyring (sync/remote.yaml, Keyrings), so the audiences one
