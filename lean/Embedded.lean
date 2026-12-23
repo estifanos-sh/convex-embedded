@@ -57,3 +57,4 @@ import Embedded.Rejected
 import Embedded.Rekeyed
 import Embedded.Synced
 import Embedded.CounterOrder
+import Embedded.Law
