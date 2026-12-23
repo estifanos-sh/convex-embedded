@@ -132,18 +132,17 @@ const gates = (measured: readonly Row[]): object[] => {
     if (small.size === big.size) continue;
     for (const [counter, at] of Object.entries(small.counted ?? {})) {
       const atM = big.counted?.[counter];
-      if (!PER.test(counter) || atM === undefined || !Number.isFinite(at) || !Number.isFinite(atM))
-        continue;
+      if (!PER.test(counter) || atM === undefined) continue;
       lines.push({
         item: `${small.axis} ${small.operation}`,
         gate: counter,
         unit: "a unit",
         n: small.size,
         m: big.size,
-        at,
-        atM,
+        at: Number.isFinite(at) ? at : String(at),
+        atM: Number.isFinite(atM) ? atM : String(atM),
         bound: `at most twice, or ${SLACK} more`,
-        pass: atM <= 2 * at || atM - at < SLACK,
+        pass: Number.isFinite(at) && Number.isFinite(atM) && (atM <= 2 * at || atM - at < SLACK),
       });
     }
   }
@@ -180,6 +179,12 @@ const gates = (measured: readonly Row[]): object[] => {
     above: resent.map(
       ([size, { push, create }]) => `${push} pushes for ${create} creates at ${size}`,
     ),
+  });
+  const unsampled = measured.filter((row) => row.unsampled !== undefined);
+  lines.push({
+    gate: "every counted row sampled a unit",
+    pass: unsampled.length === 0,
+    above: unsampled.map((row) => `${row.axis} ${row.operation} at ${row.size}: ${row.unsampled}`),
   });
   // Each operation's red rows are one verdict gate, so `bench/oracle/reds.json` can list one alone.
   const red = new Map<string, Row[]>();
@@ -222,11 +227,14 @@ interface Row {
   counted?: Record<string, number>;
   /** Why the row is red; a red row fails the run. */
   red?: string;
+  /** Why its counted window holds no sample to divide, which no listed red covers. */
+  unsampled?: string;
 }
 const rows: Row[] = [];
 const windows: Window[] = [];
-/** Which window each row's counted work is read from, and how many operations it held. */
-const counting = new Map<Row, { window: string; units: number }>();
+/** Which window each row's counted work is read from, how many units it held, and the documents
+ * plain Convex reads a unit, past twice which the row is red. */
+const counting = new Map<Row, { window: string; units: number; plain?: number }>();
 
 const timed = async <T>(name: string, run: () => Promise<T>): Promise<T> => {
   const first = Date.now() / 1000;
@@ -240,9 +248,9 @@ const timed = async <T>(name: string, run: () => Promise<T>): Promise<T> => {
   }
 };
 
-const report = (row: Row, window?: string, units = 1): void => {
+const report = (row: Row, window?: string, units = 1, plain?: number): void => {
   rows.push(row);
-  if (window !== undefined) counting.set(row, { window, units });
+  if (window !== undefined) counting.set(row, { window, units, plain });
   const ms = row.ms === undefined ? "" : ` p50 ${row.ms.p50} p99 ${row.ms.p99} max ${row.ms.max}`;
   const red = row.red === undefined ? "" : ` RED: ${row.red}`;
   console.log(
@@ -2446,6 +2454,10 @@ const opening = (cold: Device, ids: string[], size: number) =>
     ),
   );
 
+/** The documents spaces:list reads a space it lists as plain Convex runs it: the membership, the
+ * space and its name. */
+const LISTED = 3;
+
 /**
  * One user in `size` private spaces of --fill pages each: a cold device listing them and every
  * space's top level, each answered with its titles opened, then reopening warm.
@@ -2478,11 +2490,13 @@ const spacesAxis = async (size: number): Promise<void> => {
     {
       axis: "spaces",
       size,
-      operation: "cold: spaces:list first answer",
+      operation: "cold: spaces:list first answer, a space it lists",
       ms: spread([listed.ms]),
-      counted: { bytes: listed.bytes, open: Math.round(start.ms) },
+      counted: { bytes: listed.bytes, open: Math.round(start.ms), spaces: listed.rows },
     },
     `spaces ${size} list`,
+    listed.rows,
+    LISTED,
   );
   const unopened = sidebar.filter((one) => one.unopened).length;
   report(
@@ -2516,11 +2530,12 @@ const spacesAxis = async (size: number): Promise<void> => {
     {
       axis: "spaces",
       size,
-      operation: "warm reopen: spaces:list first answer",
+      operation: "warm reopen: spaces:list first answer, a space it lists",
       ms: spread([warm.list.ms]),
-      counted: { open: Math.round(warm.start.ms) },
+      counted: { open: Math.round(warm.start.ms), spaces: warm.list.rows },
     },
     `spaces ${size} warm`,
+    warm.list.rows,
   );
   await cold.end();
 };
@@ -4180,9 +4195,13 @@ try {
   pushedCountRows(completions);
   absorbedRows(completions);
   openedRows(completions);
-  for (const [row, { window, units }] of counting) {
+  for (const [row, { window, units, plain }] of counting) {
     const found = windows.find((one) => one.name === window);
-    if (found === undefined) continue;
+    if (found === undefined || units === 0) {
+      row.unsampled =
+        found === undefined ? `its window ${window} was never timed` : "its window counted no unit";
+      continue;
+    }
     let runs = 0;
     let read = 0;
     let written = 0;
@@ -4245,6 +4264,15 @@ try {
           }
         : {}),
     };
+    // `Functions.stats` rounds each function's mean, so the bound sums the window's raw usage.
+    const raw = functions
+      .within(found)
+      .reduce(
+        (sum, event) => sum + Number(record(event.usageStats)?.databaseReadDocuments ?? 0),
+        0,
+      );
+    if (plain !== undefined && raw > 2 * plain * units)
+      row.red = `${raw} documents read over ${units} units, past twice plain Convex's ${plain} a unit`;
   }
   writeFileSync(join(OUT, "report.json"), JSON.stringify({ rows, windows }, null, 2));
   writeFileSync(join(OUT, "functions.json"), JSON.stringify(functions.report(), null, 2));
@@ -4266,6 +4294,7 @@ try {
   console.log(lines.join("\n"));
   for (const gate of gates(rows)) console.log(`gate ${JSON.stringify(gate)}`);
   await backend.close();
-  if (rows.some((row) => row.red !== undefined)) process.exitCode = 1;
+  if (rows.some((row) => row.red !== undefined || row.unsampled !== undefined))
+    process.exitCode = 1;
   if (!values.keep) rmSync(scratch, { recursive: true, force: true });
 }

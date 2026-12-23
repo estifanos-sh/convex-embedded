@@ -2817,51 +2817,9 @@
   {
     "side": "scale",
     "harness": "enterprise scale",
-    "gate": "spaces cold: spaces:list first answer runsPerOp",
-    "owner": "homes-page (T-01a29998-b77a-7530-a9e1-783a41e62e75)",
-    "cause": "the first answer opens its page's sealed names; a name whose log is not held is one ring read, its root, entries, wrap and newest Key's first page of recipients and sender records answered in one run (docs/spec/sync/sealer.yaml, Asked), and its senders and member logs follow; the page holds 10 spaces at N=10 and 64 (PAGE) at 1,000, so runs (22 and 74), documents (356 and 1,850), bytes (223k and 1.22M) and the room rows written (1 and 4) grow with the page's rows, flat a space and no larger past a full page"
-  },
-  {
-    "side": "scale",
-    "harness": "enterprise scale",
-    "gate": "spaces cold: spaces:list first answer docsReadPerOp",
-    "owner": "homes-page (T-01a29998-b77a-7530-a9e1-783a41e62e75)",
-    "cause": "the first answer opens its page's sealed names; a name whose log is not held is one ring read, its root, entries, wrap and newest Key's first page of recipients and sender records answered in one run (docs/spec/sync/sealer.yaml, Asked), and its senders and member logs follow; the page holds 10 spaces at N=10 and 64 (PAGE) at 1,000, so runs (22 and 74), documents (356 and 1,850), bytes (223k and 1.22M) and the room rows written (1 and 4) grow with the page's rows, flat a space and no larger past a full page"
-  },
-  {
-    "side": "scale",
-    "harness": "enterprise scale",
-    "gate": "spaces cold: spaces:list first answer docsWrittenPerOp",
-    "owner": "homes-page (T-01a29998-b77a-7530-a9e1-783a41e62e75)",
-    "cause": "the first answer opens its page's sealed names; a name whose log is not held is one ring read, its root, entries, wrap and newest Key's first page of recipients and sender records answered in one run (docs/spec/sync/sealer.yaml, Asked), and its senders and member logs follow; the page holds 10 spaces at N=10 and 64 (PAGE) at 1,000, so runs (22 and 74), documents (356 and 1,850), bytes (223k and 1.22M) and the room rows written (1 and 4) grow with the page's rows, flat a space and no larger past a full page"
-  },
-  {
-    "side": "scale",
-    "harness": "enterprise scale",
-    "gate": "spaces cold: spaces:list first answer bytesReadPerOp",
-    "owner": "homes-page (T-01a29998-b77a-7530-a9e1-783a41e62e75)",
-    "cause": "the first answer opens its page's sealed names; a name whose log is not held is one ring read, its root, entries, wrap and newest Key's first page of recipients and sender records answered in one run (docs/spec/sync/sealer.yaml, Asked), and its senders and member logs follow; the page holds 10 spaces at N=10 and 64 (PAGE) at 1,000, so runs (22 and 74), documents (356 and 1,850), bytes (223k and 1.22M) and the room rows written (1 and 4) grow with the page's rows, flat a space and no larger past a full page"
-  },
-  {
-    "side": "scale",
-    "harness": "enterprise scale",
-    "gate": "spaces warm reopen: spaces:list first answer docsReadPerOp",
-    "owner": "homes-page (T-01a29998-b77a-7530-a9e1-783a41e62e75)",
-    "cause": "the reopened first answer reads its page again, 10 spaces at N=10 and 64 (PAGE) at 1,000 (spaces:list's handler reads 58 and 166 ranges), and seats the kept rooms from their kept logs, asking no keyring past the two the session's answers name (docs/spec/sync/sealer.yaml, Needed), so its documents (71 and 273), bytes (22k and 100k) and room rows written (7 and 15) grow with the page's rows, not past a full page"
-  },
-  {
-    "side": "scale",
-    "harness": "enterprise scale",
-    "gate": "spaces warm reopen: spaces:list first answer docsWrittenPerOp",
-    "owner": "homes-page (T-01a29998-b77a-7530-a9e1-783a41e62e75)",
-    "cause": "the reopened first answer reads its page again, 10 spaces at N=10 and 64 (PAGE) at 1,000 (spaces:list's handler reads 58 and 166 ranges), and seats the kept rooms from their kept logs, asking no keyring past the two the session's answers name (docs/spec/sync/sealer.yaml, Needed), so its documents (71 and 273), bytes (22k and 100k) and room rows written (7 and 15) grow with the page's rows, not past a full page"
-  },
-  {
-    "side": "scale",
-    "harness": "enterprise scale",
-    "gate": "spaces warm reopen: spaces:list first answer bytesReadPerOp",
-    "owner": "homes-page (T-01a29998-b77a-7530-a9e1-783a41e62e75)",
-    "cause": "the reopened first answer reads its page again, 10 spaces at N=10 and 64 (PAGE) at 1,000 (spaces:list's handler reads 58 and 166 ranges), and seats the kept rooms from their kept logs, asking no keyring past the two the session's answers name (docs/spec/sync/sealer.yaml, Needed), so its documents (71 and 273), bytes (22k and 100k) and room rows written (7 and 15) grow with the page's rows, not past a full page"
+    "gate": "spaces cold: spaces:list first answer, a space it lists",
+    "owner": "oracle-reds (T-01a29b7a-90d2-732d-85bf-da1729d0e26a)",
+    "cause": "a cold first answer opens each sealed name it lists, and a name whose log is not held is one keyrings:reads run reading its keyring found by its row, its entries, this account's wrap, its newest Key's recipients and its sealer's records (docs/spec/sync/sealer.yaml, Asked): 19.5 documents a space at 10 spaces and 16.2 at 1,000 (63 listed), of which keyrings:reads is 69 runs of 11.7 documents (12.8 a space, 89% of the bytes) and spaces:list 3.1 a space, as plain Convex's 3 (the membership, the space and its name); flat a space from 10 to 1,000, every count's gate passing, red only past twice plain's documents; the cold name open's reads are owned here"
   },
   {
     "side": "planted",
