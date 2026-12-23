@@ -1306,6 +1306,22 @@ export class Growth {
     return { failed: red ? 1 : 0 };
   }
 
+  /** docs/spec/fields/log.yaml, Listed: a logged list's settle after 100 and 1,000 settles, each of
+   * which may mark a seed and drop an older one ({@link Replay.respaced}), walks the dead index
+   * entries of none of the marks those settles dropped. */
+  static async respaced(this: void, print: (line: string) => void): Promise<{ failed: number }> {
+    const [small, big] = [
+      await new Replay(SEED).respaced(100),
+      await new Replay(SEED).respaced(1000),
+    ];
+    const failure = small.failure ?? big.failure;
+    const red = failure !== undefined || big.walked > 2 * small.walked + SLACK;
+    print(
+      `growth: ${red ? "RED deployment" : "deployment"} a logged list's settle after 100 -> 1000 settles: dead seed-mark entries it walked ${small.walked} -> ${big.walked}, marks left ${small.marks} -> ${big.marks}${failure === undefined ? "" : `; ${failure.check}: ${failure.message}`}`,
+    );
+    return { failed: red ? 1 : 0 };
+  }
+
   /** docs/spec/mutations/admission.yaml, Slot, Amended: a writer's slot is empty once a seal or a
    * retirement's step ends it, so no resend finds its receipt there; a fold's amend of a sealed or
    * retired writer files nothing; a fold's amends of a live writer read none of its slot; and a

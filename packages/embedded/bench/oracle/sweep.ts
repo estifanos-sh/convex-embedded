@@ -34,6 +34,8 @@ if (kind === "listed") {
   process.exitCode = (await Growth.asked(say)).failed === 0 ? 0 : 1;
 } else if (kind === "taken") {
   process.exitCode = (await Growth.taken(say)).failed === 0 ? 0 : 1;
+} else if (kind === "respaced") {
+  process.exitCode = (await Growth.respaced(say)).failed === 0 ? 0 : 1;
 } else if (kind === "receipted") {
   process.exitCode = (await Growth.receipted(found, say)).failed === 0 ? 0 : 1;
 } else if (kind === "stamped") {
