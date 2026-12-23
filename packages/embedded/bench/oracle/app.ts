@@ -395,6 +395,7 @@ const NAMES = [
   "phantom",
   "misnamed",
   "misgot",
+  "unawaited",
   "refailed",
   "outer",
   "inner",
@@ -3023,6 +3024,26 @@ const notes = {
       const name = { long: "k".repeat(1025), dollar: "$bad", ascii: "\u00e9" }[kind];
       await ctx.db.patch("tallies", tally, { [name]: 1 });
       return null;
+    },
+  }),
+  /** docs/spec/mutations/nested.yaml, Serial: patches of `tally` the run does not await, one of a
+   * row it deleted between them, then a read: the read sees the writes in the order they were
+   * called, and the patch of the deleted row rejects. */
+  unawaited: replicated.mutation({
+    args: { tally: v.id("tallies") },
+    handler: async (ctx, { tally }) => {
+      const held = await ctx.db.get("tallies", tally);
+      if (held === null) return null;
+      const gone = await ctx.db.insert("tallies", { room: held.room, n: 0 });
+      await ctx.db.delete("tallies", gone);
+      void ctx.db.patch("tallies", tally, { n: 1 });
+      const failed = ctx.db.patch("tallies", gone, { n: 9 }).then(
+        () => "applied",
+        () => "rejected",
+      );
+      void ctx.db.patch("tallies", tally, { n: 2 });
+      const read = await ctx.db.get("tallies", tally);
+      return [read?.n ?? null, await failed];
     },
   }),
   /** docs/spec/mutations/nested.yaml, Serial: a patch of `tally` whose field getter throws an

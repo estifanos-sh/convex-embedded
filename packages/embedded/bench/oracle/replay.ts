@@ -801,6 +801,21 @@ export class Replay {
               "refused",
               `a patch whose field getter threw handed its catch another error: ${same}`,
             );
+          const unawaited = await this.#store.write(async (ctx) => {
+            const room = await ctx.app.insert(App.ROOMS, { kind: "shared" });
+            return await ctx.app.insert(App.TALLIES, { room, n: 0 });
+          });
+          const ordered = await this.#registry
+            .mutation("notes:unawaited", { tally: unawaited })
+            .then(
+              (answer: unknown) => JSON.stringify(answer),
+              (error: unknown) => String(error).slice(0, 200),
+            );
+          if (ordered !== '[2,"rejected"]')
+            this.#fail(
+              "refused",
+              `patches a run did not await, one of a row it deleted, read back ${ordered}, not [2,"rejected"]`,
+            );
           const cleared = await this.#store.write(async (ctx) => {
             const room = await ctx.app.insert(App.ROOMS, { kind: "shared" });
             return await ctx.app.insert(App.TALLIES, { room, n: 0 });
