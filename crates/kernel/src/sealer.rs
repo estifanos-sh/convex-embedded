@@ -753,20 +753,7 @@ impl Sealer {
             },
             borne => borne,
         };
-        let floor = match (self.held.keys(), self.unsent.as_ref()) {
-            (Some(keys), _) => keys.withheld(),
-            (None, Some(unsent)) if self.stood.as_deref() == Some(unsent.partition()) => {
-                unsent.withholds().then_some(0)
-            }
-            (None, _) => self
-                .stood
-                .as_deref()
-                .filter(|_| self.sealing())
-                .map(|partition| store.keyrings().unsent(partition))
-                .transpose()?
-                .and_then(|held| held.then_some(0)),
-        };
-        let Some(floor) = floor else {
+        let Some(floor) = self.held.keys().and_then(keys::Keys::withheld) else {
             return Ok(borne);
         };
         let floor = i64::try_from(floor).unwrap_or(i64::MAX);
@@ -1964,16 +1951,16 @@ impl Sealer {
             Ok(false) => {}
             Err(_) => return Ok(Value::Null),
         }
-        Ok(keys
-            .seal(
-                entropy,
-                (audience, row),
-                (table, field),
-                &plain.encode(),
-                &resolve,
-                false,
-            )
-            .map_or(Value::Null, Value::Bytes))
+        let sealed = keys.seal(
+            entropy,
+            (audience, row),
+            (table, field),
+            &plain.encode(),
+            &resolve,
+            false,
+        );
+        keys.drawn(store)?;
+        Ok(sealed.map_or(Value::Null, Value::Bytes))
     }
 
     /// docs/spec/fields/sealed.yaml, Call
@@ -2223,16 +2210,18 @@ impl Sealer {
         {
             return Ok(None);
         }
-        keys.seal(
-            entropy,
-            (&audience, &row),
-            (table, field),
-            &plain.encode(),
-            &resolve,
-            asking,
-        )
-        .map(Some)
-        .map_err(|unsealed| unsealed_of(&unsealed, &audience, &row))
+        let sealed = keys
+            .seal(
+                entropy,
+                (&audience, &row),
+                (table, field),
+                &plain.encode(),
+                &resolve,
+                asking,
+            )
+            .map_err(|unsealed| unsealed_of(&unsealed, &audience, &row))?;
+        keys.drawn(store).map_err(Failure::from)?;
+        Ok(Some(sealed))
     }
 
     /// docs/spec/sync/peers.yaml, Keyrings; docs/spec/sync/keys.yaml, Gone
@@ -2418,7 +2407,7 @@ impl Sealer {
         self.unloaded(store).map(|()| false)
     }
 
-    /// docs/spec/sync/keys.yaml, Ordered
+    /// docs/spec/sync/keys.yaml, Added
     pub(crate) fn binds(&self) -> bool {
         self.held.keys().is_some()
     }
@@ -2489,9 +2478,6 @@ impl Sealer {
             Ok(hosts.get(&(table.to_owned(), row.to_owned())).cloned())
         };
         let push = seq.map_or_default(i64::cast_unsigned);
-        if push > 0 {
-            keys.bind(push);
-        }
         if removed.is_empty()
             && moved.is_empty()
             && !rows.iter().any(|row| self.readers.contains_key(&row.table))

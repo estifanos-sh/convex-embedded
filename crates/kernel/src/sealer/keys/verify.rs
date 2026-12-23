@@ -225,19 +225,7 @@ impl Keys {
                 }
             }
         }
-        self.released();
         moved
-    }
-
-    /// docs/spec/sync/keys.yaml, Ordered, Borne
-    pub(super) fn released(&mut self) {
-        let rooting = self.resending.iter().all(|(unsent, resend)| {
-            *resend == Resend::Root && self.borne.contains_key(&unsent.root)
-        });
-        if rooting && self.borne_alone() {
-            self.sealing = None;
-            self.unbound = false;
-        }
     }
 
     /// docs/spec/sync/peers.yaml, Room; docs/spec/sync/keys.yaml, Borne

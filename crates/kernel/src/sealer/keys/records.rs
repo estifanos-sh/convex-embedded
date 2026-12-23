@@ -6,14 +6,6 @@ use super::{
 };
 
 impl Keys {
-    /// docs/spec/sync/keys.yaml, Ordered
-    pub(crate) fn bind(&mut self, push: u64) {
-        if std::mem::take(&mut self.unbound) && !self.borne_alone() {
-            let floor = push.saturating_sub(1);
-            self.sealing = Some(self.sealing.map_or(floor, |held| held.min(floor)));
-        }
-    }
-
     /// docs/spec/fields/sealed.yaml, Served
     pub(crate) fn own(&mut self, at: u32, handle: [u8; HANDLE]) -> Option<(String, String)> {
         let device = self.device.key();

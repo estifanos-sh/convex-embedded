@@ -186,14 +186,14 @@ impl Unsent {
         })
     }
 
-    fn call(&mut self, args: Object, carried: Option<Carrier>) -> u64 {
+    fn call(&mut self, args: Object, carried: Option<(Carrier, Digest)>) -> u64 {
         self.next += 1;
         let id = APART | self.next;
         self.appends.push(KeyringAppend {
             id,
             path: APPEND,
             args,
-            carried,
+            carried: carried.map(|((table, row), root)| remote::Ridden { table, row, root }),
         });
         id
     }
@@ -208,7 +208,7 @@ impl Unsent {
         call.insert("entries", Value::Array(Vec::new()));
         call.insert("wraps", Value::Array(Vec::new()));
         call.insert("senders", Value::Array(vec![Value::Object(entry)]));
-        let id = self.call(call, carried.clone());
+        let id = self.call(call, carried.clone().map(|carrier| (carrier, record.root)));
         self.sending.insert(id, (record, bytes, carried));
     }
 
@@ -233,14 +233,6 @@ impl Unsent {
     }
 
     /// docs/spec/sync/keys.yaml, Ordered, Borne
-    #[must_use]
-    pub(crate) fn withholds(&self) -> bool {
-        !self.again.is_empty()
-            || !self.owed.is_empty()
-            || self.sending.values().any(|(.., carried)| carried.is_none())
-    }
-
-    /// docs/spec/sync/keys.yaml, Ordered, Borne
     pub(crate) fn appends(
         &mut self,
         store: &storage::Step<'_>,
@@ -261,7 +253,7 @@ impl Unsent {
                 .get(&root)
                 .and_then(|held| held.calls.first().cloned());
             if let Some(call) = call {
-                let id = self.call(call, Some(carrier));
+                let id = self.call(call, Some((carrier, root)));
                 self.flying.insert(id, root);
             }
         }

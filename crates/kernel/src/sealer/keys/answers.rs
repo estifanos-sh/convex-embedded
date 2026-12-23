@@ -76,9 +76,13 @@ impl Keys {
             let id = self.sent(call.clone());
             sent = Some(id);
             // docs/spec/sync/keys.yaml, Borne
-            if let Some(carrier) = &carrier {
+            if let Some((table, row)) = &carrier {
                 for append in self.appends.iter_mut().filter(|each| each.id == id) {
-                    append.carried = Some(carrier.clone());
+                    append.carried = Some(remote::Ridden {
+                        table: table.clone(),
+                        row: row.clone(),
+                        root: rooting.root,
+                    });
                 }
                 break;
             }
@@ -126,7 +130,6 @@ impl Keys {
             self.unkept
                 .sent
                 .extend(gone.into_iter().map(|(unsent, _)| unsent));
-            self.released();
         }
         self.reowe(rooting.owed);
     }
@@ -152,7 +155,6 @@ impl Keys {
             } else {
                 self.resending.push((sent, Resend::Append));
             }
-            self.released();
         }
         if let Some(rooting) = self.answered_root(id) {
             let length = u64::try_from(rooting.entries.len()).unwrap_or(u64::MAX);

@@ -1257,9 +1257,6 @@ pub(crate) struct Keys {
     predecessors: BTreeMap<[u8; 32], u64>,
     /// docs/spec/sync/keys.yaml, Leave
     convicted: BTreeSet<[u8; 32]>,
-    /// docs/spec/sync/keys.yaml, Ordered
-    sealing: Option<u64>,
-    unbound: bool,
     /// docs/spec/sync/keys.yaml, Borne
     borne: BTreeMap<Digest, (String, String)>,
     /// docs/spec/sync/keys.yaml, Added
@@ -1661,8 +1658,6 @@ impl Keys {
             joined: BTreeMap::new(),
             predecessors: BTreeMap::new(),
             convicted: BTreeSet::new(),
-            sealing: None,
-            unbound: false,
             borne: BTreeMap::new(),
             healing: BTreeMap::new(),
             confirmed: None,
@@ -1773,10 +1768,6 @@ impl Keys {
     }
 
     /// docs/spec/sync/sealer.yaml, Stood
-    #[expect(
-        clippy::too_many_lines,
-        reason = "one open of everything the store keeps of the keys, in the order each part needs"
-    )]
     pub(crate) fn load(
         partition: String,
         user: String,
@@ -1879,10 +1870,6 @@ impl Keys {
                 })
                 .collect(),
         );
-        // docs/spec/sync/keys.yaml, Borne
-        if !keys.borne_alone() {
-            keys.sealing = Some(0);
-        }
         keys.retake(held.joins, held.minted);
         keys.prune();
         Ok(keys)

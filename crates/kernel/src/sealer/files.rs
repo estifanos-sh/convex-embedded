@@ -335,6 +335,7 @@ impl Sealer {
                 asking,
             )
             .map_err(|unsealed| unsealed_of(&unsealed, audience.0, audience.1))?;
+        keys.drawn(store).map_err(Failure::from)?;
         let size = u64::try_from(metadata.size).map_err(|_| oversized())?;
         let chunks = Stream::chunks(size).map_err(|_| oversized())?;
         let body = store

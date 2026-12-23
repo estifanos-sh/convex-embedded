@@ -41,7 +41,6 @@ impl Keys {
             .map(|owed| owed.push)
             .chain(holders)
             .chain(self.predecessors.values().copied())
-            .chain(self.sealing)
             .min()
     }
 

@@ -1516,10 +1516,20 @@ Ordered:
     again with the deployment's next answer that takes an append, never on that error itself, so a refusal nothing changes waits for an answer that can change it or the next open
     (principles.Events); the component files a sender record sent again with
     the bytes it holds as the one it holds. A device's sender record is ordered before any push
-    that seals under it: from the commit after the device filed one until the deployment answers
-    its append, no record that commit or a later one queued is pushed, unless every record still
-    unanswered is one the push holding its root's carrier carries (Borne), so the hold never
-    withholds the push its own answer waits on; and a store a reopen finds
+    that seals under it: from the device's drawing of one until the deployment answers its append,
+    no push sealing under it is pushed, unless every record still unanswered is one the push
+    holding its root's carrier carries (Borne), so the hold never withholds the push its own answer
+    waits on. The driver decides the hold at each push from its store, whether or not the keys are
+    loaded: the sender handle of each sealed value the push carries, and of each sealed file it
+    names, read from the file's own header since the push carries only its id (fields/sealed.yaml,
+    File), names the unanswered records it seals under, keyed by that handle first, and a record is
+    kept as it is drawn, ahead of the commit sealing under it, so no turn finds that push without
+    the record it waits on; a push sealing nothing and naming no file reads no record. A process
+    that ends between the record's commit and the run's leaves the record kept and no push sealing
+    under it: it is appended at the next open, holds only a push sealing under a key whose handle
+    is its own, under its own key but for two keys sharing a handle, a wait its answer ends, and
+    holds nothing once answered (`lean/Embedded/Ordered.lean`, `blocks_own`, `leftover_idle`,
+    `answered_releases`, `answered_stays`, `crashed`, `collided_holds`). A store a reopen finds
     holding one unanswered pushes nothing until its append is answered: the record is signed and
     kept already, so a device whose keys are not loaded appends it again from the bytes its store
     holds, and the answer ends the hold whether or not the keys ever load; a record whose root

@@ -48,28 +48,25 @@ impl Keys {
         before: u64,
     ) {
         let at = self.appends.partition_point(|each| each.id <= before);
-        let Some(first) = self.appends.get_mut(at) else {
-            return;
-        };
-        first.carried = Some(carrier.clone());
-        let id = first.id;
-        self.appends.truncate(at + 1);
         let Some(root) = self.audiences.get(name).and_then(|held| held.root()) else {
             return;
         };
+        let Some(first) = self.appends.get_mut(at) else {
+            return;
+        };
+        first.carried = Some(remote::Ridden {
+            table: carrier.0.clone(),
+            row: carrier.1.clone(),
+            root,
+        });
+        let id = first.id;
+        self.appends.truncate(at + 1);
         self.borne.insert(root, carrier.clone());
         if let Some(Signed::Sent { id: sent, .. }) = self.signing.get_mut(&root) {
             self.signed.remove(sent);
             *sent = id;
             self.signed.insert(id, root);
         }
-    }
-
-    /// docs/spec/sync/keys.yaml, Borne
-    pub(super) fn borne_alone(&self) -> bool {
-        self.unsent
-            .values()
-            .all(|unsent| self.borne.contains_key(&unsent.root))
     }
 
     pub(super) fn keyring_wrap(

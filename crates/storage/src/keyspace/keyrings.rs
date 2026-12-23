@@ -31,6 +31,14 @@ const STOPS: u8 = 17;
 /// docs/spec/sync/keys.yaml, Split
 const SPLITS: u8 = 18;
 
+/// docs/spec/fields/sealed.yaml, Envelope
+const HANDLE_DIGITS: usize = 16;
+
+/// docs/spec/fields/sealed.yaml, Envelope
+fn handle_of(sender: &str) -> Result<&[u8], StorageError> {
+    sender.as_bytes().get(..HANDLE_DIGITS).ok_or_else(malformed)
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct KeyringRecipient {
     pub kind: u8,
@@ -409,20 +417,49 @@ impl Keys<'_> {
         self.delete(key);
     }
 
-    fn keyrings_unsent_key(&self, principal: &str, unsent: &KeyringUnsent) -> Key {
-        self.keyrings(UNSENT, principal)
+    /// docs/spec/sync/keys.yaml, Ordered
+    fn keyrings_unsent_key(
+        &self,
+        principal: &str,
+        unsent: &KeyringUnsent,
+    ) -> Result<Key, StorageError> {
+        Ok(self
+            .keyrings(UNSENT, principal)
+            .fixed(handle_of(&unsent.sender)?)
             .fixed(&unsent.root)
             .fixed(&unsent.key)
-            .text(&unsent.sender)
+            .text(&unsent.sender))
     }
 
-    pub(crate) fn keyrings_unsent(&mut self, principal: &str, unsent: &KeyringUnsent, held: bool) {
-        let key = self.keyrings_unsent_key(principal, unsent).into_bytes();
+    pub(crate) fn keyrings_unsent(
+        &mut self,
+        principal: &str,
+        unsent: &KeyringUnsent,
+        held: bool,
+    ) -> Result<(), StorageError> {
+        let key = self.keyrings_unsent_key(principal, unsent)?.into_bytes();
         if held {
             self.write(key, Vec::new());
         } else {
             self.delete(key);
         }
+        Ok(())
+    }
+
+    /// docs/spec/sync/keys.yaml, Ordered
+    pub(crate) fn keyrings_unsent_any(&self, principal: &str) -> Result<bool, StorageError> {
+        let mut any = false;
+        self.range(
+            self.keyrings(UNSENT, principal),
+            None,
+            lsm::Order::Asc,
+            1,
+            &mut |_, _| {
+                any = true;
+                Ok(false)
+            },
+        )?;
+        Ok(any)
     }
 
     pub(crate) fn keyrings_pin(&mut self, principal: &str, pin: &KeyringPin) {
@@ -696,21 +733,24 @@ impl Keys<'_> {
     }
 
     /// docs/spec/sync/keys.yaml, Ordered
-    pub(crate) fn keyrings_unsent_held(&self, principal: &str) -> Result<bool, StorageError> {
-        let prefix = self.keyrings(UNSENT, principal);
-        let (lower, upper) = (prefix.as_bytes().to_vec(), prefix.end());
-        let mut held = false;
-        self.visit(
-            Bound::Included(&lower),
-            Bound::Excluded(&upper),
+    pub(crate) fn keyrings_unsent_roots(
+        &self,
+        principal: &str,
+        handle: &str,
+    ) -> Result<Vec<[u8; 32]>, StorageError> {
+        let prefix = self.keyrings(UNSENT, principal).fixed(handle_of(handle)?);
+        let mut roots = Vec::new();
+        self.range(
+            prefix,
+            None,
             lsm::Order::Asc,
-            1,
-            &mut |_, _| {
-                held = true;
-                ControlFlow::Break(())
+            usize::MAX,
+            &mut |mut fields, _| {
+                roots.push(root_of(fields.fixed(32)?)?);
+                Ok(true)
             },
         )?;
-        Ok(held)
+        Ok(roots)
     }
 
     pub(crate) fn keyrings_held(&self, principal: &str) -> Result<KeyringsHeld, StorageError> {
@@ -775,6 +815,7 @@ impl Keys<'_> {
             Ok(())
         })?;
         self.keyrings_visit(UNSENT, principal, &mut |mut fields, _| {
+            fields.fixed(HANDLE_DIGITS)?;
             let root = root_of(fields.fixed(32)?)?;
             let key = <[u8; 16]>::try_from(fields.fixed(16)?).map_err(|_| malformed())?;
             held.unsent.push(KeyringUnsent {

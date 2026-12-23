@@ -12,10 +12,22 @@ impl Keyrings<'_> {
     }
 
     /// docs/spec/sync/keys.yaml, Ordered
-    pub fn unsent(&self, principal: &str) -> Result<bool, StorageError> {
+    pub fn unsent_roots(
+        &self,
+        principal: &str,
+        handle: &str,
+    ) -> Result<Vec<[u8; 32]>, StorageError> {
         self.store.read(|txn| {
             txn.driver
-                .keys(&mut |keys| keys.keyrings_unsent_held(principal))
+                .keys(&mut |keys| keys.keyrings_unsent_roots(principal, handle))
+        })
+    }
+
+    /// docs/spec/sync/keys.yaml, Ordered
+    pub fn unsent_any(&self, principal: &str) -> Result<bool, StorageError> {
+        self.store.read(|txn| {
+            txn.driver
+                .keys(&mut |keys| keys.keyrings_unsent_any(principal))
         })
     }
 
@@ -40,10 +52,10 @@ impl Keyrings<'_> {
                         keys.keyrings_clear(principal, owed);
                     }
                     for unsent in &kept.unsent {
-                        keys.keyrings_unsent(principal, unsent, true);
+                        keys.keyrings_unsent(principal, unsent, true)?;
                     }
                     for sent in &kept.sent {
-                        keys.keyrings_unsent(principal, sent, false);
+                        keys.keyrings_unsent(principal, sent, false)?;
                     }
                     for pin in &kept.pins {
                         keys.keyrings_pin(principal, pin);

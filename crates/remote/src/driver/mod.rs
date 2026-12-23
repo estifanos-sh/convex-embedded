@@ -55,7 +55,7 @@ pub use directory::{Card, Home};
 use dispatch::PushLane;
 use downloads::Downloads;
 use hosted::Hosted;
-pub use keyrings::{KeyringAnswer, KeyringAppend, KeyringRead, KeyringRefusal};
+pub use keyrings::{KeyringAnswer, KeyringAppend, KeyringRead, KeyringRefusal, Ridden};
 use ops::{Completion, Host, OpId, Retry, Waiter};
 pub use ops::{Lent, Operations};
 use owed::Owed;

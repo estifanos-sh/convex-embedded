@@ -2015,6 +2015,7 @@ impl PushLane {
             envelope.runtime.clone_from(runtime);
             #[cfg(feature = "counters")]
             let resolving = crate::Resolutions::open();
+            let files = stored(&envelope);
             let mut ids = Resolved::new(store);
             if !bind(&mut ids, &mut envelope)? {
                 break;
@@ -2026,6 +2027,10 @@ impl PushLane {
                 .is_some_and(|through| envelope.counter > through)
                 || limit.below.is_some_and(|below| envelope.counter >= below)
             {
+                break;
+            }
+            // docs/spec/sync/keys.yaml, Ordered
+            if unordered(store, borne, &envelope, &files)? {
                 break;
             }
             let asks = limit.asked.is_some_and(|asked| envelope.counter < asked);
@@ -2560,4 +2565,93 @@ pub(super) fn told(tick: &mut RemoteTick, (settled, written): Taken) {
             tick.push_error(code.stated().to_owned());
         }
     }
+}
+
+/// docs/spec/fields/sealed.yaml, File
+fn stored(envelope: &PushEnvelope) -> std::collections::BTreeSet<String> {
+    let mut files = std::collections::BTreeSet::new();
+    let mut found = |id: &str| {
+        if id.starts_with("_storage|") {
+            files.insert(id.to_owned());
+        }
+    };
+    envelope.args.held_minted(&mut found);
+    for value in envelope.rows.iter().filter_map(|row| row.value.as_ref()) {
+        value.held_minted(&mut found);
+    }
+    files
+}
+
+/// docs/spec/fields/sealed.yaml, File; docs/spec/sync/seal.yaml, Streamed
+fn header(store: &storage::Step<'_>, file: &str) -> RemoteResult<Option<Vec<u8>>> {
+    let hosted = named(store, file)?.and_then(Locus::hosted);
+    let file = hosted.as_deref().unwrap_or(file);
+    let Some(metadata) = store.file().read(file)?.filter(|metadata| metadata.sealed) else {
+        return Ok(None);
+    };
+    let Some(body) = store.file().body(&metadata.sha256)? else {
+        return Ok(None);
+    };
+    let mut bytes = vec![0; storage::CHUNK_ROOM];
+    if !store
+        .file()
+        .read_chunk(body.content, 0, &mut bytes, &mut |_, _| {})?
+    {
+        return Ok(None);
+    }
+    Ok(Some(bytes.split_off(storage::CHUNK_ROOM)))
+}
+
+/// docs/spec/sync/keys.yaml, Ordered, Borne
+fn unordered(
+    store: &storage::Step<'_>,
+    borne: &super::keyrings::Borne,
+    envelope: &PushEnvelope,
+    files: &std::collections::BTreeSet<String>,
+) -> RemoteResult<bool> {
+    let arguments = match &envelope.args {
+        ::value::Value::Object(args) => args.values().collect(),
+        _ => Vec::new(),
+    };
+    let mut headers = Vec::new();
+    let principal = store.standing().key();
+    let owing = !files.is_empty() && {
+        #[cfg(feature = "counters")]
+        let _read = storage::Phase::enter("dispatch: ordered read");
+        store.keyrings().unsent_any(&principal)?
+    };
+    for file in files.iter().filter(|_| owing) {
+        #[cfg(feature = "counters")]
+        let _read = storage::Phase::enter("dispatch: ordered read");
+        headers.extend(header(store, file)?);
+    }
+    let handles: std::collections::BTreeSet<String> = arguments
+        .into_iter()
+        .filter_map(|value| match value {
+            ::value::Value::Bytes(bytes) => Some(bytes.as_slice()),
+            _ => None,
+        })
+        .chain(
+            envelope
+                .sealed
+                .iter()
+                .map(|image| image.envelope.as_slice()),
+        )
+        .chain(headers.iter().map(Vec::as_slice))
+        .filter_map(|bytes| seal::sealed_under(bytes).ok())
+        .map(|(_, handle)| ::value::Hex::encode(&handle))
+        .collect();
+    if handles.is_empty() {
+        return Ok(false);
+    }
+    let carried = borne.roots(&envelope.inserts);
+    for handle in handles {
+        #[cfg(feature = "counters")]
+        let _read = storage::Phase::enter("dispatch: ordered read");
+        let unsent = store.keyrings().unsent_roots(&principal, &handle)?;
+        if unsent.iter().any(|root| !carried.contains(root)) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }

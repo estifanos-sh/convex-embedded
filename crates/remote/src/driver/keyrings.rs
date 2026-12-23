@@ -23,7 +23,15 @@ pub struct KeyringAppend {
     pub path: &'static str,
     pub args: ::value::Object,
     /// docs/spec/sync/keys.yaml, Borne
-    pub carried: Option<(String, String)>,
+    pub carried: Option<Ridden>,
+}
+
+/// docs/spec/sync/keys.yaml, Borne
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Ridden {
+    pub table: String,
+    pub row: String,
+    pub root: [u8; 32],
 }
 
 /// docs/spec/sync/remote.yaml, Keyrings
@@ -116,15 +124,26 @@ impl Borne {
     ) -> Vec<(u64, ::value::Object)> {
         self.parked
             .values()
-            .filter(|append| {
-                append.carried.as_ref().is_some_and(|(table, row)| {
-                    inserts
-                        .iter()
-                        .any(|insert| insert.table == *table && insert.local_id == *row)
-                })
-            })
+            .filter(|append| Self::rides(append, inserts))
             .map(|append| (append.id, append.args.clone()))
             .collect()
+    }
+
+    /// docs/spec/sync/keys.yaml, Ordered
+    pub(crate) fn roots(&self, inserts: &[crate::push::InsertRef]) -> Vec<[u8; 32]> {
+        self.parked
+            .values()
+            .filter(|append| Self::rides(append, inserts))
+            .filter_map(|append| append.carried.as_ref().map(|ridden| ridden.root))
+            .collect()
+    }
+
+    fn rides(append: &KeyringAppend, inserts: &[crate::push::InsertRef]) -> bool {
+        append.carried.as_ref().is_some_and(|ridden| {
+            inserts
+                .iter()
+                .any(|insert| insert.table == ridden.table && insert.local_id == ridden.row)
+        })
     }
 
     /// docs/spec/sync/keys.yaml, Borne

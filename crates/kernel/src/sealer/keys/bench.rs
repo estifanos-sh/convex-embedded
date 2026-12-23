@@ -834,11 +834,6 @@ impl Bench {
         chain.last().map(|(_, era)| (era.successions, era.removals))
     }
 
-    /// docs/spec/sync/sealer.yaml, Counted
-    pub fn bind(&mut self, push: u64) {
-        self.keys.bind(push);
-    }
-
     /// docs/spec/sync/keys.yaml, Slot
     #[must_use]
     pub fn predecessors(&self) -> Vec<[u8; 32]> {

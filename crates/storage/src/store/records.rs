@@ -1309,6 +1309,15 @@ fn write(keys: &mut Keys<'_>, table: Table) -> Result<(), StorageError> {
                     bytes: vec![6],
                 },
             );
+            keys.keyrings_unsent(
+                IDENTITY,
+                &crate::KeyringUnsent {
+                    root: [7; 32],
+                    key: [6; 16],
+                    sender: "00".repeat(16),
+                },
+                true,
+            )?;
             keyrings_held(keys)?;
         }
         Table::Origin => {

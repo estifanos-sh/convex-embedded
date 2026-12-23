@@ -275,6 +275,13 @@ impl Keys {
             self.send(&unsent, bytes);
         }
         self.unkept.unsent.push(unsent);
-        self.unbound = true;
+    }
+
+    /// docs/spec/sync/keys.yaml, Ordered
+    pub(crate) fn drawn(&mut self, store: &storage::Step<'_>) -> Result<(), storage::StorageError> {
+        if self.unkept.unsent.is_empty() {
+            return Ok(());
+        }
+        self.keep(store)
     }
 }
