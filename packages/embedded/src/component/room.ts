@@ -484,24 +484,33 @@ export class Room {
 
   async #verify({ room, header, signature }: RoomFrame): Promise<Verified | undefined> {
     if (signature.byteLength !== SIGNATURE) return undefined;
-    const bytes = new Uint8Array(header);
-    const digest = Room.digest(room, bytes);
-    let decoded: Header;
-    try {
-      decoded = Header.decode(bytes, digest);
-    } catch {
-      // {@link RoomLaw}
-      return undefined;
-    }
-    const signer = await this.#key(room, decoded);
+    const read = Room.read(room, header);
+    if (read === undefined) return undefined;
+    const signer = await this.#key(room, read.header);
     const ed25519 = { name: "Ed25519" } as const;
     if (
       signer === null ||
-      Rank.eras(signer.era, decoded.era) !== 0 ||
-      !decoded.written(signer.raw) ||
-      !(await crypto.subtle.verify(ed25519, signer.key, signature, digest.slice()))
+      Rank.eras(signer.era, read.header.era) !== 0 ||
+      !read.header.written(signer.raw) ||
+      !(await crypto.subtle.verify(ed25519, signer.key, signature, read.digest.slice()))
     )
       return undefined;
+    return { ...read, room, digest: Hex.encode(read.digest) };
+  }
+
+  /** {@link Ranked}, {@link RoomLaw} */
+  static read(
+    this: void,
+    room: string,
+    header: ArrayBuffer,
+  ): { header: Header; digest: Uint8Array; reference: Reference; bytes: ArrayBuffer } | undefined {
+    const digest = Room.digest(room, new Uint8Array(header));
+    let decoded: Header;
+    try {
+      decoded = Header.decode(new Uint8Array(header), digest);
+    } catch {
+      return undefined;
+    }
     const reference = new Reference(
       decoded.author,
       decoded.turn,
@@ -510,9 +519,8 @@ export class Room {
       decoded.depth,
     );
     return {
-      room,
       header: decoded,
-      digest: Hex.encode(digest),
+      digest,
       reference,
       bytes: Writer.encode((out) => reference.encode(out), REFERENCE).slice().buffer,
     };

@@ -9,7 +9,7 @@ import type { Kind } from "../sequence/schema";
 import { Kinds } from "./kinds";
 import { Embedded } from "../schema/embedded";
 import type { Filed, Inline } from "../../../../docs/spec/fields/lineage.yaml";
-import type { Projected } from "../../../../docs/spec/sync/peers.yaml";
+import type { Projected, Ranked } from "../../../../docs/spec/sync/peers.yaml";
 import type { Scope } from "../../../../docs/spec/mutations/revisions.yaml";
 import type { Deployment } from "../../../../docs/spec/mutations/replay.yaml";
 
@@ -194,11 +194,22 @@ export class Installation {
     table: string,
     rowId: string,
     row: Record<string, unknown> | undefined,
-    { lineage, refs }: Embedded = Embedded.decode(row),
+    embedded: Embedded = Embedded.decode(row),
   ): unknown {
+    const known = this.known(table, row, embedded);
+    return known === undefined ? rowId : known.room;
+  }
+
+  /** {@link Projected}, {@link Ranked} */
+  known(
+    table: string,
+    row: Record<string, unknown> | undefined,
+    { lineage, refs }: Embedded,
+  ): { room: unknown } | undefined {
     const field = this.audiences[table];
-    if (field !== undefined) return refs[`/${field}`] ?? row?.[field];
-    return this.derived.audienced.has(table) ? (lineage ?? rowId) : undefined;
+    if (field !== undefined) return { room: refs[`/${field}`] ?? row?.[field] };
+    if (!this.derived.audienced.has(table)) return { room: undefined };
+    return lineage === undefined ? undefined : { room: lineage };
   }
 
   get sealed(): ReadonlyMap<string, readonly SealedFieldDef[]> {

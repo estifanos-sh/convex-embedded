@@ -754,12 +754,16 @@ export class Replays {
       );
       return own.length === 0 ? [] : [{ each, own }];
     });
-    const owed = owing.map(({ each: { table, id }, own }) => ({
-      table,
-      id,
-      set: Object.fromEntries(own.filter(([, value]) => value !== undefined)),
-      unset: own.flatMap(([name, value]) => (value === undefined ? [name] : [])),
-    }));
+    const owed = [
+      ...owing.map(({ each: { table, id }, own }) => ({
+        table,
+        id,
+        set: Object.fromEntries(own.filter(([, value]) => value !== undefined)),
+        unset: own.flatMap(([name, value]) => (value === undefined ? [name] : [])),
+      })),
+      // docs/spec/sync/peers.yaml, Ranked
+      ...capture.unplaced,
+    ];
     await run.owe(
       owing.map(({ each }) => each),
       rendering

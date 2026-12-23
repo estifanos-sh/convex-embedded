@@ -46,6 +46,8 @@ import { ConvexStore } from "../../src/component/chunked/store";
 import { ReplicaName } from "../../src/component/replicaname";
 import { Capture } from "../../src/server/capture";
 import { Run } from "../../src/server/run";
+import { Recorder } from "../../src/server/recorder";
+import { UnitPlacement } from "../../src/component/placing";
 import { Installation } from "../../src/server/installation";
 import { Computed } from "../../src/server/computed";
 import { defineEmbeddedSchema, replicatedTable } from "../../src/schema";
@@ -707,7 +709,9 @@ export class Growth {
   }
 
   /** docs/spec/principles.yaml, Cost: a run that inserts, normalizes, gets and queries a row of each
-   * of `n` declared tables: the table names it looks at to place each, flat from `n` to `10n`. */
+   * of `n` declared tables: the table names it looks at to place each, flat from `n` to `10n`; and a
+   * push's placements in each of `n` audience frames and its account frame read frames flat from `n`
+   * to `10n` (docs/spec/sync/peers.yaml, Ranked). */
   static async placed(this: void, print: (line: string) => void): Promise<{ failed: number }> {
     const component: EmbeddedComponent = Reflect.get(Object(componentsGeneric()), "embedded");
     const looks = async (n: number): Promise<number> => {
@@ -760,7 +764,33 @@ export class Growth {
     print(
       `growth: ${red ? "RED deployment" : "deployment"} a run reaching each of its declared tables, table names looked at a table 30 -> 300: ${small.toFixed(1)} -> ${big.toFixed(1)}`,
     );
-    return { failed: red ? 1 : 0 };
+    const framed = (n: number): number => {
+      let read = 0;
+      const rooms = Array.from({ length: n }, (_, at) => `room${at}`);
+      const frames = new Proxy(
+        [...rooms, "ab".repeat(32)].map((room) => ({ room, bytes: new ArrayBuffer(60) })),
+        {
+          get: (held, key): unknown => {
+            if (typeof key === "string" && /^\d+$/.test(key)) read += 1;
+            return Reflect.get(held, key);
+          },
+        },
+      );
+      const placing = new UnitPlacement("ab".repeat(16), 0, frames);
+      let found = 0;
+      for (const room of rooms) {
+        if (placing.at(room) !== undefined) found += 1;
+        if (placing.accounted && placing.at(undefined) !== undefined) found += 1;
+      }
+      if (found !== 2 * n) throw new TypeError(`placed ${found} of ${2 * n} frames`);
+      return read / (2 * n);
+    };
+    const [few, many] = [framed(100), framed(1000)];
+    const crowded = many > 2 * Math.max(few, 1);
+    print(
+      `growth: ${crowded ? "RED deployment" : "deployment"} a push's placements of rows in each of its audience frames and its account frame, frames read a placement 100 -> 1000: ${few.toFixed(1)} -> ${many.toFixed(1)}`,
+    );
+    return { failed: (red ? 1 : 0) + (crowded ? 1 : 0) };
   }
 
   /** docs/spec/mutations/replay.yaml, Deployment: a table no schema names, which its first insert
@@ -895,7 +925,8 @@ export class Growth {
 
   /** {@link Inserted}: the first reads of a row the run inserted, a revision's alone, beside a get in
    * either order, two gets and a hundred reads at once and beside a delete, read the row once for the `_creationTime` Convex stamped, which each
-   * answers. */
+   * answers; and a push's run that stores a row's plain unit at its insert reads back only the
+   * fields plain Convex's row holds (docs/spec/sync/peers.yaml, Ranked). */
   static async stamped(this: void, print: (line: string) => void): Promise<{ failed: number }> {
     const component: EmbeddedComponent = Reflect.get(Object(componentsGeneric()), "embedded");
     const schema = defineEmbeddedSchema({ notes: replicatedTable({ n: v.number() }) });
@@ -972,6 +1003,39 @@ export class Growth {
         `growth: ${red ? "RED deployment" : "deployment"} ${name} at once, the first of a row its run inserted: ${documents} document(s) read, stamps ${[...new Set(stamps)].join(", ")} of ${stamps.length}`,
       );
     }
+    const roomed = new Installation({
+      component,
+      schema: new Computed(
+        defineEmbeddedSchema({
+          rooms: replicatedTable({ name: v.string() }),
+          seats: replicatedTable({ room: v.id("rooms"), user: e.readers("room") }),
+          placed: replicatedTable({ room: e.audience(v.id("rooms")), n: v.number() }),
+        }),
+      ),
+    });
+    let units = 0;
+    let shown: string[] = [];
+    await store.write(async (ctx) => {
+      const room = await ctx.db.insert("rooms", { name: "r" });
+      const capture: Recorder = Reflect.construct(Recorder, [
+        ctx,
+        roomed,
+        undefined,
+        ctx.db,
+        undefined,
+        new UnitPlacement("ab".repeat(16), 0, []),
+      ]);
+      const id = await capture.insert("placed", { room, n: 0 });
+      units = Embedded.decode(await ctx.db.get(id)).units.length;
+      shown = [await capture.get("placed", id), await capture.visible("placed", id)].map((row) =>
+        Object.keys(Object(row)).sort().join(","),
+      );
+    });
+    const bare = shown.length === 2 && shown.every((keys) => keys === "_creationTime,_id,n,room");
+    if (units !== 1 || !bare) failed += 1;
+    print(
+      `growth: ${units === 1 && bare ? "deployment" : "RED deployment"} a get and a revision's read of a row its push's run inserted and placed: ${units} unit(s) stored, fields read ${shown.join(" | ")}`,
+    );
     return { failed };
   }
 

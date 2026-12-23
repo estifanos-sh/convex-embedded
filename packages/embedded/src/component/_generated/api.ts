@@ -73,6 +73,7 @@ import type * as outcome from "../outcome.js";
 import type * as overrun from "../overrun.js";
 import type * as pass from "../pass.js";
 import type * as peeked from "../peeked.js";
+import type * as placing from "../placing.js";
 import type * as protocol from "../protocol.js";
 import type * as pushed from "../pushed.js";
 import type * as reaper from "../reaper.js";
@@ -222,6 +223,7 @@ const fullApi: ApiFromModules<{
   overrun: typeof overrun;
   pass: typeof pass;
   peeked: typeof peeked;
+  placing: typeof placing;
   protocol: typeof protocol;
   pushed: typeof pushed;
   reaper: typeof reaper;

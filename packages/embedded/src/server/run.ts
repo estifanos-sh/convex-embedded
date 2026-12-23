@@ -1,5 +1,8 @@
 import { getFunctionName } from "convex/server";
 import { Loaded } from "../component/loaded";
+import { UnitPlacement } from "../component/placing";
+import { ReplicaName } from "../component/replicaname";
+import { Room } from "../component/room";
 import type {
   GenericDataModel,
   GenericMutationCtx,
@@ -125,6 +128,18 @@ export class Run {
       this.source,
       ctx.db,
       replayed === undefined && joining === undefined ? new Views(installation) : undefined,
+      replay === undefined
+        ? undefined
+        : new UnitPlacement(
+            ReplicaName.held(replay.replicaId).writer.hex,
+            replay.pushed.counter,
+            (replay.pushed.frames ?? []).flatMap(({ room, header, arrivals }) => {
+              const read = Room.read(room, header);
+              return read === undefined
+                ? []
+                : [{ room, bytes: read.bytes, arrivals: arrivals ?? [] }];
+            }),
+          ),
     );
     if (this.source !== undefined)
       this.capture.lineages.expect(

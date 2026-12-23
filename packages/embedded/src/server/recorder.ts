@@ -11,7 +11,9 @@ import { Cells } from "../lib/cells";
 import { Rows } from "../lib/rows";
 import { TableNumber } from "../lib/table";
 import { fieldValue } from "../schema/field";
-import { EMBEDDED, Embedded } from "../schema/embedded";
+import { EMBEDDED, Embedded, type Placement } from "../schema/embedded";
+import type { UnitPlacement } from "../component/placing";
+import type { Owed as Unplaced } from "./batch";
 import { pointerPart } from "../schema/id";
 import { root } from "../schema/disclosure";
 import { record } from "../lib/record";
@@ -41,6 +43,7 @@ import {
 import type { Gone } from "../../../../docs/spec/sync/keys.yaml";
 import type { Explicit } from "../../../../docs/spec/principles.yaml";
 import type { Born, Inserted, Removed, Rendered } from "../../../../docs/spec/fields/log.yaml";
+import type { Ranked } from "../../../../docs/spec/sync/peers.yaml";
 import type { Audience, Stated } from "../../../../docs/spec/fields/sealed.yaml";
 import type { Located } from "../../../../docs/spec/runtime/dispatch.yaml";
 import type { Assigned } from "../../../../docs/spec/fields/merge.yaml";
@@ -101,6 +104,7 @@ export class Recorder extends Capture implements HostedWriter {
     source: Bases | undefined,
     private readonly writes: HostedWriter,
     views?: Views,
+    private readonly placing?: UnitPlacement,
   ) {
     super(ctx, installation, source, false, undefined, views);
   }
@@ -166,9 +170,17 @@ export class Recorder extends Capture implements HostedWriter {
       }
     /** {@link Inline} */
     const lineage = this.lineages.minted(table, this.ledger.next(table));
-    const filed = decodeValue(
-      new Embedded({}, undefined, undefined, lineage, await this.lineages.refs(table, value)).value,
+    const embedded = new Embedded(
+      {},
+      undefined,
+      undefined,
+      lineage,
+      await this.lineages.refs(table, value),
     );
+    const known = this.installation.known(table, value, embedded);
+    const placed =
+      known === undefined ? undefined : this.#born(table, known.room, Object.keys(value));
+    const filed = decodeValue((placed === undefined ? embedded : embedded.placing([placed])).value);
     const written = filed === undefined ? value : { ...value, [EMBEDDED]: filed };
     const id = await this.writes.insert(table, written).catch((error: unknown) => {
       throw limited(error);
@@ -180,6 +192,33 @@ export class Recorder extends Capture implements HostedWriter {
     this.ledger.insert(table, id);
     if (declared !== undefined) this.recordInitialMerge(declared, table, id, value);
     return id;
+  }
+
+  /** {@link Ranked} */
+  #born(table: string, room: unknown, fields: readonly string[]): Placement | undefined {
+    const { placing } = this;
+    const cells = fields.filter((field) => !field.startsWith("_"));
+    if (
+      placing === undefined ||
+      cells.length === 0 ||
+      (!this.installation.roomed(table) && !placing.accounted)
+    )
+      return undefined;
+    return placing.born(typeof room === "string" ? room : undefined, cells);
+  }
+
+  /** {@link Ranked}, {@link Inserted} */
+  get unplaced(): Unplaced[] {
+    return [...this.cells.entries()].flatMap(([table, id, { cells }]) => {
+      const left = this.left(table, id);
+      if (!this.ledger.inserted(id) || left === undefined) return [];
+      const placed = this.#born(table, this.installation.room(table, id, left), [...cells]);
+      if (placed === undefined) return [];
+      const value = decodeValue(Embedded.decode(left).placing([placed]).value);
+      return value === undefined || equalValues(value, left[EMBEDDED] ?? null)
+        ? []
+        : [{ table, id, set: { [EMBEDDED]: value }, unset: [] }];
+    });
   }
 
   /** {@link Audience}, {@link Stated} */

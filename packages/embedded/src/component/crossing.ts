@@ -7,7 +7,6 @@ import { hashValue } from "../lib/hash";
 import { EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY } from "../contract/wire";
 import { Writer } from "../sequence/writer";
 import { ReplicaName } from "./replicaname";
-import { decodeNamed } from "../sequence/room/scope";
 import type { Kind } from "../sequence/schema";
 import { equalValues } from "../sequence/values";
 import { Embedded } from "../schema/embedded";
@@ -48,6 +47,8 @@ import {
 } from "./sequenced/admissions";
 import { Ancestry, type Move } from "./sequenced/ancestry";
 import { type Bond, Replicas } from "./sequenced/replicas";
+import { UnitPlacement } from "./placing";
+import { Taken } from "./sequenced/taken";
 import { Room as Rooms } from "./room";
 import { Stamp } from "./stamp";
 import { Tail, tailValidator } from "./sequenced/tail";
@@ -132,7 +133,8 @@ const unmoved = () =>
 interface Framed {
   readonly frames: Awaited<ReturnType<Rooms["admit"]>>;
   readonly at: (table: string, rowId: string) => ArrayBuffer | undefined;
-  readonly arrives: (table: string, rowId: string) => boolean;
+  readonly placing: UnitPlacement;
+  readonly rooms: Rows<string>;
 }
 
 /** {@link Ranked}, {@link SupersededLaw}, {@link Audience} */
@@ -142,12 +144,20 @@ const framing = async (
   signer: Signer | undefined,
 ): Promise<Framed> => {
   const pushed = record.room;
-  if (pushed === undefined) return { frames: [], at: () => undefined, arrives: () => false };
+  const writer = new Writer(new Uint8Array(record.writer)).hex;
+  const counter = record.envelope.mutationId;
+  if (pushed === undefined)
+    return {
+      frames: [],
+      at: () => undefined,
+      placing: new UnitPlacement(writer, counter, []),
+      rooms: new Rows(),
+    };
   await room.moved(pushed.sealed ?? []);
   const frames = await room.admit(
     {
-      writer: new Writer(new Uint8Array(record.writer)).hex,
-      counter: record.envelope.mutationId,
+      writer,
+      counter,
       ...(record.moved === undefined ? {} : { moved: record.moved }),
     },
     pushed.frames ?? [],
@@ -156,24 +166,15 @@ const framing = async (
   const rooms = new Rows<string>();
   for (const { table, rowId, room: named } of pushed.units ?? [])
     if (named !== undefined) rooms.set(table, rowId, named);
-  const arrived = new Cells();
-  for (const { room: framed, arrivals } of pushed.frames ?? [])
-    for (const { table, rowId } of arrivals ?? []) arrived.add(table, rowId, framed);
-  const accounted = frames.find(({ room: framed }) => decodeNamed(framed).kind === "account");
-  const framedAt = (table: string, rowId: string) => {
-    const named = rooms.get(table, rowId);
-    return named === undefined
-      ? (accounted ?? (frames.length === 1 ? frames[0] : undefined))
-      : frames.find((each) => each.room === named);
-  };
-  const at = (table: string, rowId: string): ArrayBuffer | undefined => {
-    const frame = framedAt(table, rowId);
-    return frame === undefined ? undefined : Rooms.framed(frame);
-  };
-  const arrives = (table: string, rowId: string): boolean => {
-    const frame = framedAt(table, rowId);
-    return frame !== undefined && arrived.has(table, rowId, frame.room);
-  };
+  const placing = new UnitPlacement(
+    writer,
+    counter,
+    frames.map(({ room: framed, bytes }, at) => ({
+      room: framed,
+      bytes,
+      arrivals: pushed.frames?.[at]?.arrivals ?? [],
+    })),
+  );
   if (frames.length > 0)
     await room.supersede(
       frames,
@@ -182,11 +183,16 @@ const framing = async (
       ),
       pushed.plain === true && record.fields.length === 0,
     );
-  return { frames, at, arrives };
+  return {
+    frames,
+    at: (table, rowId) => placing.at(rooms.get(table, rowId)),
+    placing,
+    rooms,
+  };
 };
 
 /** {@link Ranked}, {@link SupersededLaw} */
-const roomed = async (room: Rooms, record: Pushed, { at, arrives }: Framed): Promise<void> => {
+const roomed = async (room: Rooms, record: Pushed, { placing, rooms }: Framed): Promise<void> => {
   const pushed = record.room;
   if (pushed === undefined) return;
   const writer = new Writer(new Uint8Array(record.writer)).hex;
@@ -198,6 +204,7 @@ const roomed = async (room: Rooms, record: Pushed, { at, arrives }: Framed): Pro
     room.holds(table, rowId, units ?? [], placed);
   const rows = new Rows<true>();
   for (const { table, rowId } of pushed.units ?? []) rows.set(table, rowId, true);
+  const inserted = new Set(Taken.decode(record.effects?.inserts ?? ""));
   const units = [
     ...(pushed.units ?? []).filter(({ cells }) => cells.length > 0),
     ...(record.rendering
@@ -217,22 +224,13 @@ const roomed = async (room: Rooms, record: Pushed, { at, arrives }: Framed): Pro
     for (const { table, id, cell } of pushed.read) read.add(table, id, cell);
     await room.claim({ writer, counter }, pushed.claims ?? [], wrote, read);
   }
-  for (const unit of units) {
-    const bytes = at(unit.table, unit.rowId);
-    await room.render(
-      unit,
-      [
-        {
-          writer,
-          counter,
-          ...(bytes === undefined
-            ? {}
-            : { frame: Rooms.frame(bytes, arrives(unit.table, unit.rowId)) }),
-        },
-      ],
-      unit.cells,
-    );
-  }
+  for (const unit of units)
+    if (unit.unit !== "" || !inserted.has(unit.rowId))
+      await room.render(
+        unit,
+        [placing.rendered(unit.table, unit.rowId, rooms.get(unit.table, unit.rowId))],
+        unit.cells,
+      );
 };
 
 /** {@link Hold} */
