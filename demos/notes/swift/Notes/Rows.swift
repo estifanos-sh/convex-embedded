@@ -301,7 +301,7 @@ struct Unsaved: Decodable, Equatable, Identifiable {
   }
 
   /// Its page banner's line (demos/notes/lib/refused.ts, noticeLine).
-  var line: String { inHistory ? "\(why) It's kept in this page's history." : why }
+  var line: String { inHistory ? "\(why) It’s kept in the page’s history." : why }
 
   /// The text a refused block edit kept, to show and copy; a sealed block's reads locked
   /// (demos/notes/lib/refused.ts, keptText).

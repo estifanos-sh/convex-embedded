@@ -229,6 +229,7 @@ struct Notice: View {
           Text(context.isEmpty ? " " : context).font(.subheadline).foregroundStyle(Theme.contentPrimary).lineLimit(1)
         }
         Text(detail).font(.subheadline).foregroundStyle(Theme.contentSecondary)
+          .fixedSize(horizontal: false, vertical: true)
       }
       .frame(maxWidth: .infinity, alignment: .leading)
       if chevron { Chevron() }
