@@ -1634,7 +1634,6 @@ fn write(keys: &mut Keys<'_>, table: Table) -> Result<(), StorageError> {
                 }
                 .text(),
             )?;
-            keys.lineage_rename(IDENTITY, TABLE, "minted", "hosted")?;
         }
         Table::Sourced => keys.sourced_write(IDENTITY, &[6; 32], (TABLE, ROW), true)?,
         Table::Restores => {

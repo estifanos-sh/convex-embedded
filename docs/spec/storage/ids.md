@@ -73,27 +73,16 @@ hold. A hosted id that reaches the device out of band, from a hosted answer or a
 row the store holds under no mapping, is kept as written and reaches the row once a landing files
 its mapping (Unnamed).
 
-## Renamed
-
-A row a carried call inserts again under an id minted now (storage/outbox.md, Replay) keeps the id
-its first run minted, which the application may hold from that run's answer, as reaching the id
-minted now, unless the store already files a row under it or holds its pair: one entry keyed by the
-earlier id, as a lineage pair's is (fields/lineage.yaml, Pair), each id a call is handed reaching
-the row through every such rename and then as Reached says, and no other read of a pair taking it
-for one. So a write naming the row by the id its insert answered before a reset lands on that row,
-never on none (sync/reset.md, Ids: each row's `_id` stands).
-
 ## Reset
 
 A pair this device holds, its own insert's (Settled) or another replica's lineage
-(fields/lineage.yaml, Pair), and each rename (Renamed), is a fact a reset leaves true, since each
-row's `_id` stands (sync/reset.md, Ids): before an emptying the outbox keeps each one
+(fields/lineage.yaml, Pair), is a fact a reset leaves true, since each row's `_id` stands (sync/reset.md, Ids): before an emptying the outbox keeps each one
 (storage/outbox.md, Kept), an own insert's as its hosted id and then its minted one, and the
 restore files it again, an own insert's as the row's id mapping, so a page landing the row after
 the reset lands it under the id its device minted (First), and an id the application holds from
 before a reset reaches its row after it, online or offline, as before. Keeping costs one walk of
 the partition's lineage entries and of its mappings under minted ids, and one kept item a pair;
-restoring, one write each way a pair, one a rename. A store this build cannot read keeps none, its
+restoring, one write each way a pair. A store this build cannot read keeps none, its
 lineage unreadable, and reads hosted ids afterward.
 
 ## Replayed

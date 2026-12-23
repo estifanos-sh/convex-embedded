@@ -231,9 +231,9 @@ impl Txn<'_> {
         table: &str,
         id: &str,
     ) -> Result<Option<String>, StorageError> {
-        Ok(self
-            .lineage_entry(table, id)?
-            .filter(|other| !Self::renaming(id, other)))
+        let identity = self.identity_key.read();
+        self.driver
+            .keys(&mut |keys| keys.lineage_read(&identity, table, id))
     }
 
     /// docs/spec/storage/ids.md, Settled; docs/spec/fields/lineage.yaml, Pair
@@ -259,33 +259,6 @@ impl Txn<'_> {
         self.lineage_read(table, id)
     }
 
-    /// docs/spec/storage/ids.md, Renamed
-    pub(super) fn renamed_read(
-        &self,
-        table: &str,
-        id: &str,
-    ) -> Result<Option<String>, StorageError> {
-        Ok(self
-            .lineage_entry(table, id)?
-            .filter(|other| Self::renaming(id, other)))
-    }
-
-    fn lineage_entry(&self, table: &str, id: &str) -> Result<Option<String>, StorageError> {
-        let identity = self.identity_key.read();
-        self.driver
-            .keys(&mut |keys| keys.lineage_read(&identity, table, id))
-    }
-
-    fn renaming(id: &str, other: &str) -> bool {
-        let minted = |text| {
-            matches!(
-                value::RowId::decode(text),
-                Some(value::RowId::Minted { .. })
-            )
-        };
-        minted(id) && minted(other)
-    }
-
     /// docs/spec/storage/ids.md, Reset
     pub(super) fn id_keep(&self, pairs: &[(String, String, String)]) -> Result<(), StorageError> {
         let identity = self.identity_key.read();
@@ -293,7 +266,7 @@ impl Txn<'_> {
             let own = value::Hosted::decode(from).is_some()
                 && value::Minted::decode(to).is_some_and(|minted| minted.table == table);
             let key = if own { to } else { from };
-            if self.id_content(table, key)?.is_some() || self.lineage_entry(table, key)?.is_some() {
+            if self.id_content(table, key)?.is_some() || self.lineage_read(table, key)?.is_some() {
                 continue;
             }
             if own {
@@ -309,13 +282,8 @@ impl Txn<'_> {
                 })?;
                 continue;
             }
-            self.driver.keys(&mut |keys| {
-                if Self::renaming(from, to) {
-                    keys.lineage_rename(&identity, table, from, to)
-                } else {
-                    keys.lineage_write(&identity, table, to, from)
-                }
-            })?;
+            self.driver
+                .keys(&mut |keys| keys.lineage_write(&identity, table, to, from))?;
         }
         Ok(())
     }
@@ -351,24 +319,7 @@ impl Txn<'_> {
                         hosted: Some(hosted),
                     });
                 }
-                let renamed = self.renamed_read(minted, text)?;
-                Ok(
-                    match renamed
-                        .as_deref()
-                        .and_then(value::RowId::decode)
-                        .map(|row| self.id_resolve(table, row))
-                        .transpose()?
-                    {
-                        Some(Locus::Hosted(hosted)) => Locus::Hosted(hosted),
-                        Some(Locus::Minted { id, hosted }) => Locus::Minted {
-                            id: std::borrow::Cow::Owned(id.into_owned()),
-                            hosted,
-                        },
-                        Some(Locus::Unbound(_)) | None => {
-                            Locus::Unbound(std::borrow::Cow::Borrowed(text))
-                        }
-                    },
-                )
+                Ok(Locus::Unbound(std::borrow::Cow::Borrowed(text)))
             }
             value::RowId::Hosted { text, .. } => {
                 Ident::decode(table)?;
@@ -406,14 +357,8 @@ impl Txn<'_> {
                 if let Some(mapping) = self.id_read(table, text)? {
                     return Ok(Some(mapping));
                 }
-                if let Some(hosted) = self.lineage_read(table, text)? {
-                    return self.id_read(table, &hosted);
-                }
-                match self.renamed_read(table, text)? {
-                    Some(renamed) => match value::RowId::decode(&renamed) {
-                        Some(row) => self.id_mapping(table, row),
-                        None => Ok(None),
-                    },
+                match self.lineage_read(table, text)? {
+                    Some(hosted) => self.id_read(table, &hosted),
                     None => Ok(None),
                 }
             }

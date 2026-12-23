@@ -1,4 +1,4 @@
-//! docs/spec/fields/lineage.yaml, Pair; docs/spec/storage/ids.md, Renamed
+//! docs/spec/fields/lineage.yaml, Pair
 //! docs/spec/storage/layout.md, Lineages
 
 use super::Keys;
@@ -19,19 +19,6 @@ impl Keys<'_> {
             let key = self.rowed(Table::Lineages, identity, table, key)?;
             self.write(key, Record::default().packed(other).into_bytes());
         }
-        Ok(())
-    }
-
-    /// docs/spec/storage/ids.md, Renamed
-    pub(crate) fn lineage_rename(
-        &mut self,
-        identity: &str,
-        table: &str,
-        from: &str,
-        to: &str,
-    ) -> Result<(), StorageError> {
-        let key = self.rowed(Table::Lineages, identity, table, from)?;
-        self.write(key, Record::default().packed(to).into_bytes());
         Ok(())
     }
 

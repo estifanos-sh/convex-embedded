@@ -24,11 +24,6 @@ impl Id<'_> {
         self.store.snapshot(|txn| txn.id_resolve(table, id))
     }
 
-    /// docs/spec/storage/ids.md, Renamed
-    pub fn renamed(&self, table: &str, id: &str) -> Result<Option<String>, StorageError> {
-        self.store.snapshot(|txn| txn.renamed_read(table, id))
-    }
-
     pub fn mapping(
         &self,
         table: &str,

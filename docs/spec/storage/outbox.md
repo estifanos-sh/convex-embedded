@@ -710,7 +710,7 @@ emptying loses none of it, whatever empties the store but a format change before
 empties the outbox too (Frozen): each row of a local table and each `rejected`
 revision (mutations/revisions.yaml, Kept) from the commit that writes it, each job its device ended
 while its scheduling call waits (mutations/scheduler.yaml, Ended) from the commit that ends it, and each file stored on
-the device whose upload waits and each pair and rename keyed by a device id (storage/ids.md, Reset)
+the device whose upload waits and each pair keyed by a device id (storage/ids.md, Reset)
 from a keep before an emptying of a store this build reads.
 
 A commit that writes a local table's row carries the row's item, its values as the commit left
@@ -773,7 +773,7 @@ that held them.
 
 Before an emptying of a store this build reads (sync/reset.md, Epoch), the outbox takes, in frames
 written outside any transaction and made durable by one fence, each file stored on the device whose
-upload waits, with its bytes, one deleted while its upload waits not kept, and each pair and rename
+upload waits, with its bytes, one deleted while its upload waits not kept, and each pair
 keyed by a device id, read in one walk of the partition's lineage entries. A store this build cannot
 read (another layout's, or bytes a checksum refuses: storage/end.md, Corrupt) is emptied with no
 keep, its bytes unreadable: of what only it held, the rows and revisions its commits kept survive
@@ -839,8 +839,7 @@ whatever a failure stops between them. Then
 each row whose newest item stands, and each live kept file, of the partition the store does not
 hold is written under its id, a row's values read through every rename and a file awaiting its
 upload as when it was stored, streamed a chunk at a time, and each live kept pair whose device id
-the store neither files a row under nor holds an entry of is filed as its lineage, a rename where
-its other id is a device id too (storage/ids.md, Reset), in the transaction of the rows read beside
+the store neither files a row under nor holds an entry of is filed as its lineage (storage/ids.md, Reset), in the transaction of the rows read beside
 it; a pair of a table the schema no longer replicates stays kept, as such a row does. A row the
 store holds stands over every item, an earlier restore's write or the application's since, but for a
 job it holds pending, over which a `job` item stands, writing it as it ended or, past its retention (mutations/scheduler.yaml, Retention),
@@ -874,10 +873,9 @@ would have read the one the store lost (runtime/tabs.yaml, Suspended); a call th
 before the store was emptied is not live, and its receipt went with the store.
 
 A carry interrupted between calls is run again from the partition's live calls: each call is queued
-exactly once. The test for its queued push, its new ids and renames, its receipt and its push are
+exactly once. The test for its queued push, its receipt and its push are
 one transaction. A failed transaction leaves none of them; a committed one is skipped by every
-later carry, even if a later call or the restore failed. Fresh ids drawn by an attempt that did not
-commit name no row. The carry is a sequence of steps, each making one durable write as its last
+later carry, even if a later call or the restore failed. The carry is a sequence of steps, each making one durable write as its last
 fallible act: the carry's own transaction, one call's replay, the pin and the reads under it (no write),
 one batch of rows or one file of the restore, the fence and the shelf index, the commit ending what
 the partition owes, and the barriers' placement. Each step's landing records what the next

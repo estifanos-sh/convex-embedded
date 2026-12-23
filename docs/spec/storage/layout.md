@@ -177,8 +177,7 @@ Row lineage (docs/spec/fields/lineage.yaml, Pair): a hosted id paired with the i
 minted for its row offline, whether or not the store holds the row yet, and an uploaded file's
 hosted id with its minted one (storage/ids.md, Files): `[Lineages][identity][table][id]` → the
 other id of the pair, keyed once by the hosted id and once by the minted id, each as a document key
-holds it (`super::documents::id_field`), so the two never share a key. A minted id a replay renamed
-is keyed alone, naming the id minted for its row now (docs/spec/storage/ids.md, Renamed).
+holds it (`super::documents::id_field`), so the two never share a key.
 
 ## Mappings
 
