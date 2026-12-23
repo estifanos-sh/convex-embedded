@@ -3592,15 +3592,19 @@ const shapesAxis = async (size: number): Promise<void> => {
         );
       });
 
-    /** One shape's calls on one arm in `window`, `samples` of them: each call's time. */
+    /**
+     * One shape's calls on one arm in `window`, `samples` of them: each call's time. `pass` names
+     * the pass it serves: the counted one, the device's watch of its own write, or the stamps'.
+     */
     const measure = async (
       shape: Shape,
       arm: Arm,
       samples: number,
       window: string,
-      showing = false,
+      pass: "counted" | "shown" | "stamped" = "counted",
     ): Promise<{ ms: number[]; local: number[]; shown: number[]; offline: number[] }> => {
       const group = window.replaceAll(" ", "-");
+      const showing = pass === "shown";
       const ms: number[] = [];
       const local: number[] = [];
       const shown: number[] = [];
@@ -3666,9 +3670,10 @@ const shapesAxis = async (size: number): Promise<void> => {
           }
         });
         // Where several writers rewrite one field, each round's text as the deployment keeps it,
-        // apart from the counted window: the writers' rewrites merged (a held field's,
-        // docs/spec/fields/merge.yaml, Both) or the last committed one whole (a plain column's).
-        if (calling.length > 1 && edit !== undefined && samples === SAMPLES && !showing) {
+        // apart from the counted window: one writer's rewrite whole (a plain column's last
+        // committed write) or any other text (a held field's merge, docs/spec/fields/merge.yaml,
+        // Both).
+        if (calling.length > 1 && edit !== undefined && pass === "counted") {
           const kept = await timed(`${window} kept`, async () => {
             const texts: string[] = [];
             for (let at = 0; at < samples; at++) {
@@ -3687,7 +3692,8 @@ const shapesAxis = async (size: number): Promise<void> => {
                 ),
               );
               await settled();
-              // The device names its row by lineage: the deployment's copy is the one row rewritten.
+              // The device names its row by lineage: the deployment's copy is the one row
+              // rewritten.
               const listed = record(await hosted.query(`${twin[arm]}:page`, page(group)))?.page;
               const values = (Array.isArray(listed) ? listed : []).map(
                 (row: unknown) => text(record(row)?.[edit]) ?? "",
@@ -3699,17 +3705,17 @@ const shapesAxis = async (size: number): Promise<void> => {
             }
             return texts;
           });
-          // A plain column keeps the last committed rewrite whole; a held field merges them by
-          // character (`k3w0` and `k3w1` over `k2w1` keep `k33w0`: both writers' `3`, and the `1`
-          // one writer kept and the other removed gone), so a round is whole or merged.
+          // A round is whole where the field holds one writer's rewrite exactly, as a plain column
+          // keeps its last committed write; any other text is reported as other, not read as a
+          // merge.
           const whole = kept.filter((value, at) =>
-            calling.some((_, by) => value.split(" ")[0] === `k${at + 1}w${by}`),
+            calling.some((_, by) => value === shapedBody(`k${at + 1}w${by}`, bytes)),
           ).length;
           report({
             axis: "shapes",
             size,
             operation: `${arm}: ${shape.name}, rounds whose text is one writer's whole`,
-            counted: { rounds: kept.length, whole, merged: kept.length - whole },
+            counted: { rounds: kept.length, whole, other: kept.length - whole },
           });
           console.log(`kept ${arm}: ${JSON.stringify(kept.map((value) => value.split(" ")[0]))}`);
         }
@@ -3886,7 +3892,7 @@ const shapesAxis = async (size: number): Promise<void> => {
         "device",
         SAMPLES,
         `shapes ${size} ${shape.name} shown`,
-        true,
+        "shown",
       );
       report({
         axis: "shapes",
@@ -3899,7 +3905,13 @@ const shapesAxis = async (size: number): Promise<void> => {
       await stamped(true);
       try {
         for (const shape of written)
-          await measured(shape, "device", SHAPES_STAMPED, `shapes ${size} ${shape.name} stamped`);
+          await measured(
+            shape,
+            "device",
+            SHAPES_STAMPED,
+            `shapes ${size} ${shape.name} stamped`,
+            "stamped",
+          );
       } finally {
         await stamped(false);
       }
