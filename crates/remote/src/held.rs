@@ -1,7 +1,8 @@
 //! docs/spec/sync/link.yaml, Called, Folded; docs/spec/sync/push.yaml, Serial
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
-use std::ops::ControlFlow;
+use std::ops::{Bound, ControlFlow};
+use std::rc::Rc;
 use std::sync::Arc;
 
 use sequence::Writer;
@@ -577,8 +578,8 @@ impl Awaited {
             writers.sort_unstable();
             writers.dedup();
         }
-        writers.retain(|writer| self.holds(*writer));
         crate::visit(writers.len());
+        writers.retain(|writer| self.holds(*writer));
         writers
     }
 
@@ -622,28 +623,56 @@ impl Awaited {
 
     /// docs/spec/sync/link.yaml, Folded
     fn foldable(&self, writer: Writer, status: Option<&Status>, ts: u64) -> Vec<Dot> {
+        let cutoff = status.map_or(i64::MAX, |status| {
+            status
+                .counter
+                .saturating_sub(1)
+                .max(status.through.unwrap_or(i64::MIN))
+        });
         let mut out = Vec::new();
         for (index, hidden) in self.sources() {
-            let mut past: Option<Place> = None;
-            for dot in index.unfolded(writer) {
-                if past == Some(dot.place) {
-                    continue;
-                }
+            let mut from = Bound::Included((writer, LOWEST));
+            while let Some((of, first)) = index.unfolded.range((from, Bound::Unbounded)).next() {
                 crate::visit(1);
-                if hidden.is_some_and(|hidden| hidden.contains(&dot)) {
-                    continue;
+                if *of != writer {
+                    break;
                 }
-                if !folds(status, dot.counter) {
-                    past = Some(dot.place);
-                    continue;
+                let place = first.place;
+                for (_, dot) in index.unfolded.range(
+                    (
+                        writer,
+                        Dot {
+                            place,
+                            counter: i64::MIN,
+                        },
+                    )
+                        ..=(
+                            writer,
+                            Dot {
+                                place,
+                                counter: cutoff,
+                            },
+                        ),
+                ) {
+                    crate::visit(1);
+                    if hidden.is_some_and(|hidden| hidden.contains(dot)) {
+                        continue;
+                    }
+                    if index
+                        .tracked
+                        .get(dot)
+                        .is_some_and(|tracked| tracked.judged(ts))
+                    {
+                        out.push(*dot);
+                    }
                 }
-                if index
-                    .tracked
-                    .get(&dot)
-                    .is_some_and(|tracked| tracked.judged(ts))
-                {
-                    out.push(dot);
-                }
+                from = Bound::Excluded((
+                    writer,
+                    Dot {
+                        place,
+                        counter: i64::MAX,
+                    },
+                ));
             }
         }
         out
@@ -792,6 +821,7 @@ impl<K: Ord + Clone, V: Clone> Layer<K, V> {
     }
 
     fn keys(&self) -> Vec<K> {
+        crate::visit(self.base.len() + self.over.as_ref().map_or_default(BTreeMap::len));
         let mut keys: Vec<K> = self
             .base
             .keys()
@@ -810,7 +840,6 @@ impl<K: Ord + Clone, V: Clone> Layer<K, V> {
             );
             keys.sort_unstable();
         }
-        crate::visit(keys.len());
         keys
     }
 
@@ -1104,7 +1133,7 @@ struct Scan {
 /// docs/spec/sync/reclaim.yaml, Wait
 #[derive(Clone)]
 struct Deferred {
-    chunks: Chunks,
+    chunks: Rc<Chunks>,
     ts: u64,
     /// docs/spec/sync/reclaim.yaml, Owners
     from: i64,
@@ -1358,7 +1387,7 @@ impl Held {
             .get(name)
             .is_some_and(|Deferred { chunks, .. }| match self.heard {
                 Some((front, _)) if front != self.writer => true,
-                _ => matches!(chunks, Chunks::Started { writer, folded: Some(folded), .. }
+                _ => matches!(&**chunks, Chunks::Started { writer, folded: Some(folded), .. }
                 if *writer == self.writer
                     && self.heard.is_some_and(|(current, _)| current == *writer)
                     && counter <= *folded),
@@ -1788,6 +1817,7 @@ impl Held {
             return;
         };
         for named in members {
+            crate::visit(1);
             let writer = Hex::decode(&named.writer)
                 .and_then(|bytes| bytes.try_into().ok())
                 .map(Writer);
@@ -2174,11 +2204,10 @@ impl Held {
     fn arrive(
         &mut self,
         fields: &mut Fields,
-        (name, chunks, from): (&str, Chunks, i64),
+        (name, chunks, from): (&str, Rc<Chunks>, i64),
         (ts, at): (u64, u64),
         source: Option<&Self>,
     ) -> Out<Vec<Settled>> {
-        self.admit_members(fields, (name, &chunks), source);
         let mut scan = Scan::default();
         let admits = self.admits(
             name,
@@ -2220,6 +2249,7 @@ impl Held {
             .and_then(|source| source.fields.get(name))
             .map_or(&[][..], |prior| prior.statused.as_slice());
         statused(holding, field(fields, name)?, prior, (at, ts))?;
+        let chunks = Rc::unwrap_or_clone(chunks);
         let unkeyed = landing(holding, field(fields, name)?, chunks, current, (ts, at))?;
         Ok(self.unkeyed(name, unkeyed))
     }
@@ -2629,7 +2659,8 @@ impl Held {
         for (name, chunks) in transition.chunks {
             mark(&mut self.dirty, &name);
             if self.fields.contains_key(&name) {
-                let arrived = (name.as_str(), chunks, i64::MIN);
+                self.admit_members(fields, (&name, &chunks), Some(source));
+                let arrived = (name.as_str(), Rc::new(chunks), i64::MIN);
                 settled.extend(self.arrive(fields, arrived, (ts, at), Some(source))?);
             }
         }

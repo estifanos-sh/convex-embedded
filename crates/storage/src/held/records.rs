@@ -413,9 +413,9 @@ impl Records {
                     .map(|(_, counter)| *counter),
             );
         }
+        owned(counters.len());
         counters.sort_unstable();
         counters.dedup();
-        owned(counters.len());
         counters
     }
 }

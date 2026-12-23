@@ -759,6 +759,7 @@ impl Chars {
             .flat_map(|chunk| &chunk.text.segs)
             .flat_map(|seg| seg.run.iter())
         {
+            owners::owned(1);
             let (Some(Who::Index(index)), Some(tie)) =
                 (element.author().map(|author| author.who()), element.tie())
             else {

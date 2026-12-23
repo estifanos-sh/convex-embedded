@@ -40,6 +40,11 @@ pub(super) fn rows() -> bool {
             "status reaching a field whose started answer waits",
             statused,
         ),
+        grows(
+            "pending statused members",
+            "status reaching a field whose started answer of n members waits",
+            members,
+        ),
     ]
     .into_iter()
     .all(|held| held)
@@ -252,6 +257,16 @@ fn waits(n: u64) -> Out<u64> {
 /// retired writer: a transition stages only the statuses it queues, never the field's queue
 /// (docs/spec/sync/peers.yaml, Released).
 fn statused(n: u64) -> Out<u64> {
+    waiting(n, 0)
+}
+
+/// As [`statused`], the waiting answer naming `n` members: a status shares the answer and reads
+/// none of its members again (docs/spec/sync/reclaim.yaml, Wait).
+fn members(n: u64) -> Out<u64> {
+    waiting(n, n)
+}
+
+fn waiting(n: u64, named: u64) -> Out<u64> {
     let shared = Writer::replica("twin pending shared");
     let current = Writer::replica("twin pending current");
     let other = Writer::replica("twin pending other");
@@ -259,13 +274,19 @@ fn statused(n: u64) -> Out<u64> {
     let mut fields = Fields::new();
     fields.insert(NAME.to_owned(), pushed(&[(shared, 1), (current, 1)])?);
     driver.hold(NAME);
+    let mut answer = chunks(other, None, None);
+    if let Chunks::Started { members, .. } = &mut answer {
+        members.extend((0..named).map(|at| remote::held::Named {
+            writer: value::Hex::encode(&Writer::replica(&format!("twin pending member {at}")).0),
+            status: None,
+            admission: NAMELESS,
+            folded: None,
+        }));
+    }
     driver
         .land(
             &mut fields,
-            super::admitting(
-                &[(shared, NAME, 1)],
-                vec![(NAME.to_owned(), chunks(other, None, None))],
-            ),
+            super::admitting(&[(shared, NAME, 1)], vec![(NAME.to_owned(), answer)]),
         )
         .map_err(|error| format!("the started answer: {error}"))?;
     if driver.deferring().len() != 1 {
