@@ -9324,5 +9324,33 @@
     "entropy": 256,
     "owner": "one-resume (T-01a2a072-e83a-7381-a4bb-24e29e709768)",
     "cause": "a row whose own edit settled kept its page placement only while the driver had names for its fields (87b7994c, reverted), so a held page's row was unfollowed and the next edit of it refused; a row a held page lists keeps it (docs/spec/sync/driver.yaml, Follow)"
+  },
+  {
+    "side": "scale",
+    "harness": "core twice keyed",
+    "gate": "keys a record built from the device's own reads held for one row",
+    "owner": "server-ids (T-01a2a24a-0a56-7061-8f46-a79699173016)",
+    "cause": "a push writes each row's id as its hosted id at every value and key (crates/remote/src/driver/dispatch.rs, bind), and the landing writes the lineage back only where the validator declares v.id, so a v.any() record landed keyed by the hosted id is spread under the row's `_id`, its lineage, and holds the row twice"
+  },
+  {
+    "side": "scale",
+    "harness": "core twice keyed",
+    "gate": "records the deployment ends on other than plain Convex's one entry of every count",
+    "owner": "server-ids (T-01a2a24a-0a56-7061-8f46-a79699173016)",
+    "cause": "a record holding a row under both its ids has them become one key as the push binds it (crates/remote/src/driver/dispatch.rs, bind), so one entry is dropped with no refusal: three counts end on 1, where plain Convex ends on 3"
+  },
+  {
+    "side": "scale",
+    "harness": "core twice keyed",
+    "gate": "reads of an id kept in a v.any() apart from its row's `_id`",
+    "owner": "server-ids (T-01a2a24a-0a56-7061-8f46-a79699173016)",
+    "cause": "a push writes each row's id as its hosted id at every value and key (crates/remote/src/driver/dispatch.rs, bind), and the landing writes the lineage back only where the validator declares v.id: the field reads the hosted id in 5 of 5 reads, on the device that made the row and on another, online and offline"
+  },
+  {
+    "side": "scale",
+    "harness": "core twice keyed",
+    "gate": "first reads by an offline device that miss a row indexed by an id kept in a v.string()",
+    "owner": "server-ids (T-01a2a24a-0a56-7061-8f46-a79699173016)",
+    "cause": "a push writes each row's id as its hosted id at every value and key (crates/remote/src/driver/dispatch.rs, bind), and the landing writes the lineage back only where the validator declares v.id: the store indexes the row by the hosted id, so the `_id` a device reads finds no row in 2 of 2 first offline reads; a read asked online first is a kept answer, whose strings are translated (crates/kernel/src/watches/retained.rs, bound), and finds it"
   }
 ]

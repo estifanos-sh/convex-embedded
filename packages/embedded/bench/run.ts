@@ -655,6 +655,7 @@ const rowsOf = (venue: Venue): readonly Row[] => {
     ["core borne roots", core, ["scale", "borne", pack, socket, dir("borne")], "costs"],
     ["core rewound calls", core, ["scale", "rewound"], "costs"],
     ["core looked rows", core, ["scale", "looked", pack, socket, dir("looked")], "costs"],
+    ["core twice keyed", core, ["scale", "twice", pack, socket, dir("twice")], "costs"],
     ["core restored replay", core, ["scale", "restored", pack, socket, dir("restored")], "costs"],
     ["core copied replay", core, ["scale", "copied", pack, socket, dir("copied")], "costs"],
     ["core session shape", core, ["scale", "sessioned", pack, socket, dir("sessioned")], "costs"],
