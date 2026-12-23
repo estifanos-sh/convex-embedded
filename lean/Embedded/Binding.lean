@@ -21,7 +21,7 @@ stands in its partition with the session answered into it at the read it holds. 
 subject while a live call or frame of it remains: the sign-out that ends every unanswered call
 drops every other.
 
-`Rule` holds the five choices the design makes, each `true`; a `false` is the rule it replaces:
+`Rule` holds the six choices the design makes, each `true`; a `false` is the rule it replaces:
 
 - `perRead`: a grant belongs to one token read of the current install. Its replacement scopes it
   to the install, which a forced or scheduled refetch keeps (docs/spec/sync/auth/switch.yaml,
@@ -34,6 +34,16 @@ drops every other.
   frame naming a subject at a sign-out by its text.
 - `ordered`: a carrier's lookup runs after every message the dead page sent. Its replacement
   refuses a frame whose call is still on the core's queue.
+- `guessed`: a call sent once its source's read has failed with no read in flight, or waiting on
+  the read that failed, keeps the person the store stands for as its `guess` (`failed`), and the
+  source's next read binds it only to a token naming the guess, refusing it otherwise. A call sent
+  while a read is in flight takes no guess and is that read's, as Convex's client runs it
+  (`new_inflight`). In the model the core's ask and the link's are one `fetched`: the
+  deployment's admission of the source's session is a read the core hears (Guessed call
+  binding). Its replacement binds it to whatever the read names (crates/kernel/src/calls.rs,
+  `Calls::named`), so Ada's call runs as Bob (`old_rebound`). The
+  guess is the core's, held with the call's account, so it survives every restart the core keeps
+  a read across; a guess never binds, it only refuses.
 
 Ghosts: `ran`, the partition of the token on the socket at each push, which is what the
 deployment runs it as; `refused`, an `EMBEDDED_REJECTED` `signedOut` answer. `Call.maker` is the
@@ -42,6 +52,8 @@ at most once, and never beside a refusal.
 
 `State.Inv` holds at the start and `step_inv` proves every step of the design keeps it, so
 `new_safe` holds for every run, whatever its length or number of token changes and restarts.
+`Call.guessOk` likewise holds through every step (`guess_step`), so `guess_safe`: a call sent on
+a guess runs only as the guess.
 `push_enabled` shows a laid call is held only by events still to come: its subject's answer, its
 partition's grant of the current read, and the store standing in it. `old_*` reach each replaced
 rule's fault on one trace, which `safe`, and so `State.Inv`, rules out; `persist` and `byKey` fail
@@ -52,7 +64,9 @@ answer, across its carrier's death (8, 10), an answer of any position among thos
 arriving first (4), a stale frame at another account's sign-out (10), and seed 93 (6, 11).
 
 Outside the model: a live page's own worker restarting (the page hands its calls again from the
-install it made them under), and the stage's account switch (Laid.lean).
+install it made them under), the stage's account switch (Laid.lean), and a format-1 stage frame
+stamped with the store's identity, which a carrier runs as the store's person whoever's source
+made it: that needs the guess in the stage's stamp, the stage's next format.
 -/
 
 namespace Embedded.Binding
@@ -104,6 +118,9 @@ structure Call where
   source : Option Source := none
   ran : List Key := []
   refused : Bool := false
+  /-- The person the store stood for when the call was sent unread: a guess, which its read may
+  only confirm or refuse. -/
+  guess : Option Person := none
   deriving DecidableEq, Repr
 
 def Source.maker : Source → Option Key
@@ -123,6 +140,7 @@ structure Rule where
   persist : Bool := true
   lookup : Bool := true
   ordered : Bool := true
+  guessed : Bool := true
 
 /-- `since`: the first read of the source's install. `asks`: the admission questions on the wire,
 each the read it asks about and its token. `grant`: the read the session was answered at, and the
@@ -132,6 +150,8 @@ structure State where
   read : Nat := 0
   since : Nat := 0
   fetching : Bool := false
+  /-- The source's last read failed and no read is in flight since. -/
+  failed : Bool := false
   token : Option Subj := none
   asks : List (Nat × Option Subj) := []
   grant : Option (Nat × Key) := some (0, none)
@@ -147,6 +167,7 @@ inductive Event where
   | auth
   | refresh
   | fetched (t : Option Subj)
+  | failed
   | answer (i : Nat)
   | make
   | send
@@ -211,10 +232,20 @@ def State.signOut (r : Rule) (p : Person) (s : State) (c : Call) : Call :=
 def Call.names (c : Call) (u : Subj) : Bool :=
   (c.core.held || (c.core = .absent && c.frame.isSome)) && c.source = some (.token (some u))
 
-/-- The token read `n` brings: an `unread n` call becomes the token's. This, or the send, is the
-one moment a call's subject is fixed. -/
-def Call.read (n : Nat) (t : Option Subj) (c : Call) : Call :=
-  if c.source = some (.unread n) then { c with source := some (.token t) } else c
+/-- The token read `n` brings: an `unread n` call becomes the token's, or, where it was sent on a
+guess the token does not name, is refused. This, or the send, is the one moment a call's subject
+is fixed. -/
+def Call.read (r : Rule) (n : Nat) (t : Option Subj) (c : Call) : Call :=
+  if c.source = some (.unread n) then
+    match c.guess with
+    | some p => if !r.guessed || key t = some p then { c with source := some (.token t) } else c.refuse
+    | none => { c with source := some (.token t) }
+  else c
+
+/-- The read a call waits on failed with no other in flight: the call keeps the person the store
+stands for as its guess. -/
+def Call.failed (r : Rule) (n : Nat) (p : Key) (c : Call) : Call :=
+  if r.guessed && c.source = some (.unread n) && c.guess = none then { c with guess := p } else c
 
 /-- A new source: its unread calls end, as their source no longer survives. -/
 def Call.replaced (c : Call) : Call :=
@@ -229,8 +260,8 @@ def step (r : Rule) (s : State) : Event → Option State
     if s.changes = 0 then none
     else
       some { s with
-        changes := s.changes - 1, fetching := true, since := s.read + 1, grant := none,
-        call := s.call.replaced }
+        changes := s.changes - 1, fetching := true, failed := false, since := s.read + 1,
+        grant := none, call := s.call.replaced }
   | .refresh =>
     if s.changes = 0 || s.fetching then none
     else some { s with changes := s.changes - 1, fetching := true }
@@ -240,8 +271,11 @@ def step (r : Rule) (s : State) : Event → Option State
       let n := s.read + 1
       let grant := if r.perRead then none else s.grant
       some { s with
-        read := n, token := t, fetching := false, asks := s.asks ++ [(n, t)], grant,
-        call := s.call.read n t }
+        read := n, token := t, fetching := false, failed := false, asks := s.asks ++ [(n, t)],
+        grant, call := s.call.read r n t }
+  | .failed =>
+    if !s.fetching then none
+    else some { s with fetching := false, failed := true, call := s.call.failed r (s.read + 1) s.stand }
   | .answer i =>
     match s.asks[i]? with
     | none => none
@@ -267,8 +301,9 @@ def step (r : Rule) (s : State) : Event → Option State
         s.call.source ≠ none then
       none
     else
-      let source := if s.fetching then Source.unread (s.read + 1) else .token s.token
-      some (s.withCall { s.call with core := .sent, source := some source })
+      let source := if s.fetching || s.failed then Source.unread (s.read + 1) else .token s.token
+      let guess := if r.guessed && !s.fetching && s.failed then s.stand else none
+      some (s.withCall { s.call with core := .sent, source := some source, guess })
   | .receive =>
     if s.call.core ≠ .sent then none
     else some (s.withCall { s.call with core := .received })
@@ -345,6 +380,10 @@ def Call.ok (c : Call) : Prop :=
     | some (.subject x) => c.source = some (.token x)
     | _ => True)
 
+/-- A call sent on a guess is bound only to a token naming the guess. -/
+def Call.guessOk (c : Call) : Prop :=
+  ∀ p x, c.guess = some p → c.source = some (.token x) → key x = some p
+
 /-- An ask of the current read carries the current token, and a grant of it names its partition. -/
 def State.Inv (s : State) : Prop :=
   (∀ p ∈ s.asks, p.1 ≤ s.read ∧ (p.1 = s.read → p.2 = s.token)) ∧
@@ -372,14 +411,16 @@ theorem ownerOf_key {s : State} {x : Option Subj} {k : Key} (h : s.ownerOf x = s
   unfold State.ownerOf at h
   split at h <;> (try split at h) <;> simp_all [key]
 
-theorem Call.ok_read {c : Call} {n : Nat} {t : Option Subj} (h : c.ok) : (c.read n t).ok := by
+theorem Call.ok_read {c : Call} {n : Nat} {t : Option Subj} (h : c.ok) :
+    (c.read {} n t).ok := by
   unfold Call.read
   split
   · rename_i hs
-    obtain ⟨made, frame, core, source, ran, refused⟩ := c
+    obtain ⟨made, frame, core, source, ran, refused, guess⟩ := c
     simp only at hs; subst hs
-    rcases frame with _ | (_ | _) <;> cases core
-    all_goals simp_all [Call.ok, Call.maker, Source.maker]
+    rcases frame with _ | (_ | _) <;> cases core <;> rcases guess with _ | p
+    all_goals simp only [Call.ok, Call.maker, Call.refuse] at h ⊢
+    all_goals (try split) <;> (try split) <;> simp_all [Source.maker]
   · exact h
 
 theorem Call.ok_replaced {c : Call} (h : c.ok) : c.replaced.ok := by
@@ -409,6 +450,13 @@ theorem step_inv {s t : State} {e : Event} (hs : s.Inv) (h : step {} s e = some 
   | auth =>
     simp only [step] at h; split at h <;> simp at h; subst h
     exact ⟨ha, by simp, Call.ok_replaced hc⟩
+  | failed =>
+    simp only [step] at h; split at h <;> simp at h; subst h
+    refine ⟨ha, hg, ?_⟩
+    simp only [Call.failed]
+    split
+    · simp only [Call.ok] at hc ⊢; exact hc
+    · exact hc
   | refresh =>
     simp only [step] at h; split at h <;> simp at h; subst h
     exact ⟨ha, hg, hc⟩
@@ -565,7 +613,7 @@ theorem subject_fixed {r : Rule} {s t : State} {e : Event} {x : Option Subj}
   cases e <;> simp only [step] at h
   all_goals (repeat' split at h) <;> simp at h <;> (try subst h)
   all_goals simp_all [State.withCall, Call.replaced, Call.read, Call.refuse, State.signOut,
-    State.ended]
+    State.ended, Call.failed]
   all_goals (repeat' split) <;> simp_all
 
 /-- An unread call takes a subject only at its own generation's read, which gives it that read's
@@ -577,8 +625,61 @@ theorem unread_read {r : Rule} {s t : State} {e : Event} {n : Nat}
   cases e <;> simp only [step] at h
   all_goals (repeat' split at h) <;> simp at h <;> (try subst h)
   all_goals simp_all [State.withCall, Call.replaced, Call.read, Call.refuse, State.signOut,
-    State.ended]
+    State.ended, Call.failed]
   all_goals (repeat' split at hm) <;> simp_all
+
+/-! ## A guess may refuse a call, never run it as someone else -/
+
+/-- Every run of a call sent on a guess was as the guess. -/
+def guessed (s : State) : Bool :=
+  match s.call.guess with
+  | some p => s.call.ran.all (· = some p)
+  | none => true
+
+theorem guess_step {s t : State} {e : Event} (hs : s.call.guessOk) (h : step {} s e = some t) :
+    t.call.guessOk := by
+  cases e <;> simp only [step] at h
+  all_goals (repeat' split at h) <;> simp at h <;> (try subst h)
+  all_goals simp_all [Call.guessOk, State.withCall, Call.replaced, Call.read, Call.refuse,
+    State.signOut, State.ended, Call.failed]
+  all_goals (repeat' split) <;> simp_all
+
+theorem run_guess {s t : State} {es : List Event} (hs : s.call.guessOk)
+    (h : run {} s es = some t) : t.call.guessOk := by
+  induction es generalizing s with
+  | nil => simp [run] at h; exact h ▸ hs
+  | cons e es ih =>
+    simp only [run, Option.bind_eq_some_iff] at h
+    obtain ⟨u, hu, hr⟩ := h
+    exact ih (guess_step hs hu) hr
+
+theorem guessed_of {s : State} (h : s.call.ok) (g : s.call.guessOk) : guessed s = true := by
+  obtain ⟨hc, -⟩ := h
+  unfold guessed
+  cases hp : s.call.guess with
+  | none => rfl
+  | some p =>
+    simp only [List.all_eq_true, decide_eq_true_eq]
+    intro k hk
+    cases hcore : s.call.core <;> simp only [hcore] at hc
+    all_goals (try simp_all)
+    all_goals obtain ⟨⟨k', hr, hm⟩, -⟩ := hc
+    all_goals cases hs : s.call.source with
+      | none => simp [Call.maker, hs] at hm
+      | some src => cases src with
+        | unread n => simp [Call.maker, hs, Source.maker] at hm
+        | token x =>
+          simp [Call.maker, hs, Source.maker] at hm
+          have := g p x hp hs
+          simp_all
+
+/-- Every run of the design: a call sent while its source's read was still to come, with the store
+standing for a person, runs only as that person. -/
+theorem guess_safe {t : State} {es : List Event} {changes restarts : Nat}
+    (h : run {} { changes, restarts } es = some t) : guessed t = true :=
+  guessed_of
+    (run_inv (s := { changes, restarts }) ⟨by simp, by simp [key], by simp [Call.ok]⟩ h).2.2
+    (run_guess (by simp [Call.guessOk]) h)
 
 /-! ## Every earlier trace, replayed -/
 
@@ -751,5 +852,64 @@ theorem new_reread :
     ((run {} { changes := 4 } [.auth, .fetched (some .ada1), .answer 0, .refresh, .make, .send,
       .receive, .lay, .fetched (some .ada1), .auth, .fetched (some .ada2), .answer 1, .answer 0,
       .push]).map fun s => safe s && s.call.ran == [some .ada]) = some true := by decide +kernel
+
+/-- Ada's store under a new source: Ada's call is sent while its first read is in flight, laid,
+and the read fails; the link's next read then brings Bob's token, which is answered (the carried
+row's rebound block, the parked gate's admitted row). -/
+def rebound : List Event := ada ++ [.auth, .make, .send, .receive, .lay, .failed, .refresh,
+  .fetched (some .bob1), .answer 0]
+
+/-- Bound by the read alone, Ada's call runs as Bob. -/
+theorem old_rebound :
+    ((run { guessed := false } {} (rebound ++ [.push])).map fun s => s.call.ran) =
+      some [some .bob] := by
+  decide +kernel
+
+/-- Case 1 of the design: a call sent while the read is in flight takes the guess when that read
+fails, keeps waiting for the next read, and is refused when it names Bob; it never runs. A call
+sent after the failure takes the guess at its send. -/
+theorem new_rebound :
+    ((run {} {} (ada ++ [.auth, .make, .send, .receive, .lay, .failed])).map fun s =>
+      s.call.guess == some .ada && s.call.core == .laid && !s.call.refused) = some true ∧
+    ((run {} {} rebound).map fun s => s.call.refused && s.call.ran.isEmpty) = some true ∧
+    stuck {} {} rebound .push = true ∧
+    ((run {} {} (ada ++ [.auth, .failed, .make, .send, .receive, .lay, .refresh,
+      .fetched (some .bob1), .answer 0])).map fun s =>
+        s.call.refused && s.call.ran.isEmpty) = some true := by decide +kernel
+
+/-- The ruling: a call sent while its source's first read is in flight is that read's, and runs
+once as Bob when the read names him, as Convex's client runs it (the parked gate's inflight row). -/
+theorem new_inflight :
+    ((run {} {} (ada ++ [.auth, .make, .send, .receive, .lay, .fetched (some .bob1), .answer 0,
+      .push])).map fun s => safe s && s.call.guess == none && s.call.ran == [some .bob]) =
+      some true := by decide +kernel
+
+/-- A read naming the guess binds the call to it, and it runs once, as Ada. -/
+theorem new_confirmed :
+    ((run {} {} (ada ++ [.auth, .make, .send, .receive, .lay, .failed, .refresh,
+      .fetched (some .ada1), .answer 0, .push])).map fun s =>
+        safe s && guessed s && s.call.ran == [some .ada]) = some true := by
+  decide +kernel
+
+/-- Case 3 of the design: Ada's device opens offline in her partition and her source's read
+fails; her call, made after the failure, waits laid, as main lays a call its provider has not yet
+admitted, and runs once as Ada when a read names her. -/
+theorem new_offline :
+    stuck {} {} (ada ++ [.auth, .failed, .make, .send, .receive, .lay]) .push = true ∧
+    ((run {} {} (ada ++ [.auth, .failed, .make, .send, .receive, .lay, .refresh,
+      .fetched (some .ada1), .answer 0, .push])).map fun s =>
+        safe s && guessed s && s.call.ran == [some .ada]) = some true := by
+  decide +kernel
+
+/-- Case 2 of the design: a read that never returns leaves the call laid and unrefused, pushed by
+nothing; a new source ends it, as does a read naming no one after a failure. -/
+theorem new_guess_ends :
+    ((run {} {} (ada ++ [.auth, .make, .send, .receive, .lay])).map fun s =>
+      s.call.core == .laid && !s.call.refused) = some true ∧
+    stuck {} {} (ada ++ [.auth, .make, .send, .receive, .lay]) .push = true ∧
+    ((run {} {} (ada ++ [.auth, .make, .send, .receive, .lay, .auth])).map fun s =>
+      s.call.refused && s.call.ran.isEmpty) = some true ∧
+    ((run {} {} (ada ++ [.auth, .make, .send, .receive, .lay, .failed, .refresh, .fetched none])).map
+      fun s => s.call.refused && s.call.ran.isEmpty) = some true := by decide +kernel
 
 end Embedded.Binding
