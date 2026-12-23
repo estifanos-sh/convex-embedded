@@ -11,7 +11,8 @@ From the stable release (1.0) the outbox is one of Principle 9's three frozen su
 data (`docs/spec/fields/sealed.yaml`, Frozen) and the lane-negotiation envelopes
 (`docs/spec/sync/upgrade.yaml`, Envelope), all three frozen from 1.0 alike: from then every later
 version reads each of its versions, a change to what it holds is a new version, and no layout, engine, wire, pack or contract
-change can make it unreadable. Before 1.0 nothing of it is frozen: a change to its format is a new
+change can make it unreadable, the generation secrets its calls keep (Seals) among it, sealed at rest
+as every frame is (Frame). Before 1.0 nothing of it is frozen: a change to its format is a new
 format, which rotates as any contract does, and this version reads its own format alone (Version). An
 open whose files of calls hold no current file of this version's format but a file of another format
 (Version), and none a read of which fails (Left), empties everything: the store, both files of calls and both
@@ -56,10 +57,23 @@ refuses no open.
 Each entry is the plain Convex call: the mutation's id, its identity partition, the function's path,
 its arguments, the device ids of rows its run inserted, the plain values it left in
 each row it wrote, the envelopes its commit sealed (fields/sealed.yaml, Image), the upload URLs and
-scheduled jobs its run allocated (mutations/scheduler.yaml, Allocated), and for a call a client awaits the receipt its commit keeps (runtime/tabs.yaml,
+scheduled jobs its run allocated (mutations/scheduler.yaml, Allocated), what only its device holds
+that its replay needs for its values to open (Seals), and for a call a client awaits the receipt its commit keeps (runtime/tabs.yaml,
 Receipt): the client, its mutation id and the value its run returned, so a receipt
 lasts as long as the call that keeps it, whatever empties the store. A call its device ran keeps
 its claim (Claim). A call the deployment decides is one of no inserts and no images (Forwarded).
+
+## Seals
+
+A call keeps, in its own record, everything only its device holds that its replay needs for the
+values it sealed to open (`lean/Embedded/Rode.lean`, Kept): each keyring entry its run signed that
+the deployment had not answered filed when it committed, the root's own call, a `Key` or a sender
+record (sync/keys.yaml, Borne, Sender), and, for a keyed audience, the secret of the generation its
+values are sealed under. A power cut keeps them exactly when it keeps the call, and a corrupt end
+keeps them with the outbox, so a replay carries the root its run signed, never another, whether or
+not the device's keys are loaded. The entries ride the call's push (sync/keys.yaml, Borne). The
+secret is the device's alone: no push, peer's carried copy (sync/peers.yaml, Carried) or `rejected`
+item (Kept) holds it, and it leaves with its call, settled either way.
 
 ## Claim
 
@@ -122,7 +136,7 @@ store leaves them.
 
 ## Version
 
-This version writes and reads format 24 alone (the formats of betas before it are not read: Frozen): big-endian
+This version writes and reads format 25 alone (the formats of betas before it are not read: Frozen): big-endian
 integers, checksums the low 32 bits of XXH64 seed 0. A file of calls is an 88-byte header at byte 0,
 the same header again at byte 16384, zeros between, then frames from byte 16472; a kept file is
 frames alone, read through the kept index of a file of calls (Shelved). The copy is what orders the
@@ -132,7 +146,7 @@ the flash or of a 16 KiB kernel's cache holds both.
 | Bytes | Header field                                                                                                          |
 | ----- | --------------------------------------------------------------------------------------------------------------------- |
 | 0–7   | `CEOUTBOX`                                                                                                            |
-| 8     | the format, `0x18`                                                                                                    |
+| 8     | the format, `0x19`                                                                                                    |
 | 9     | `0x01` when the other file of calls is left (Left), `0x00` otherwise                                                  |
 | 10    | `0x01` when the outbox was shut (closed with its last sync landed), `0x00` otherwise                                  |
 | 11    | zero                                                                                                                  |
@@ -147,11 +161,11 @@ the flash or of a 16 KiB kernel's cache holds both.
 
 Each payload is sealed (Frame), so no two lays of one epoch mix and the region's checksum confirms
 no guess of a payload without the key. A header copy is valid when its magic and the checksum of
-its bytes 0–31 hold, and holds when it is valid and its byte 8 is `0x18` and its tag holds. A file
-of calls is of another format when a copy of its header is valid and its byte 8 is not `0x18`,
+its bytes 0–31 hold, and holds when it is valid and its byte 8 is `0x19` and its tag holds. A file
+of calls is of another format when a copy of its header is valid and its byte 8 is not `0x19`,
 whatever the other copy holds: copies that disagree on the format are never read as the one either
 names, and this version reads none of such a file (Frozen).
-This section, Frame, Records and Items are format 24's whole layout. The kept file a header names,
+This section, Frame, Records and Items are format 25's whole layout. The kept file a header names,
 a kept index's counts of the items a copy and the moves since it laid and of the partitions cleared
 since, a `cleared` item, and a chunk sealed apart from an item (Kept, Compact) are not laid out yet:
 no version writes them, and each is laid out here, as a new format, once the code writing it lands.
@@ -219,7 +233,9 @@ so a replay hands the deployment the envelopes its device sealed and never the r
 (Reconcile); then what its run allocated (mutations/scheduler.yaml, Allocated), the count of the
 upload URLs it minted, then its scheduled jobs, a count, then each one's id, its kind (`0` for a
 mutation, `1` for an action), its function's path, its arguments as a value, and its due and creation
-times, each a zigzag varint; then its outcome, one tag: `0` for a call its device ran, or `1` for one whose receipt it keeps,
+times, each a zigzag varint; then what only its device holds that its replay needs (Seals), a count,
+then each entry's root's 32 bytes and its bytes, a length and bytes, then the secret as an option of
+the root's 32 bytes, the generation's 16-byte id and its 32 bytes; then its outcome, one tag: `0` for a call its device ran, or `1` for one whose receipt it keeps,
 each followed by its claim (Claim), the root's 16 bytes, the writer's 16 bytes, its key as an
 option of 32 bytes, the counter, and
 the clock, the minted count and the run's time in milliseconds, each a zigzag varint, and
@@ -864,9 +880,9 @@ every call the outbox replays carries; each row it inserted keeps its id, the cl
 under the prefix its root owns (mutations/admission.yaml, Bound), so a peer that holds the row over a
 room holds the one the deployment files, and each hosted row an image names takes the id this store
 gives it, the one a disclosing page binds. So a keyed audience row a replay inserts keeps the id its
-keyring is rooted over, and the envelopes a later replayed call carries, sealed to that keyring and
-never sealed again (fields/sealed.yaml, Call), open under the row's root as they did before the
-emptying.
+keyring is rooted over, under the root its run signed, which the inserting call carries (Seals), and
+the envelopes a later replayed call carries, sealed to that keyring and never sealed again
+(fields/sealed.yaml, Call), open under that root as they did before the emptying.
 Its record carries the ordinals of what its run allocated (Coded), so the deployment's replay
 allocates the same (mutations/scheduler.yaml, Allocated), and its commit writes again, pending, each
 of the run's scheduled jobs the store does not hold, for their settlement to map
