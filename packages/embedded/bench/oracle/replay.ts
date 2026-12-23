@@ -337,12 +337,16 @@ export type Trailed =
   | "unheld"
   | "beside"
   | "before"
+  | "over"
+  | "nested"
   | "hosted"
   | "logged"
   | "same"
   | "later"
   | "paired"
   | "kept";
+/** What an `over` or `nested` run writes over the short text its record holds. */
+const OVERWRITTEN = "seedy";
 const TRAILING_ROWS = 32;
 /** The inserts of each record {@link Replay.minting} pushes. */
 const MINTING = 20;
@@ -1581,7 +1585,9 @@ export class Replay {
    * leaving `room` bytes to write: the maps its fold read and retired, and the bytes the commit wrote. The
    * run is a push that holds both texts (`held`), one that holds neither (`unheld`), one that
    * holds the first alone, then a short one, and writes another row's label of {@link GROWN}
-   * characters (`beside`), one that holds both, the short one first (`before`), the application's
+   * characters (`beside`), one that holds both, the short one first (`before`), one that holds both
+   * and writes the short one again, a value its record does not hold, itself (`over`) or in a
+   * nested call (`nested`), the application's
    * own call (`hosted`), or its own call writing a list too: another row's logged one as long
    * (`logged`), half as long beside the short text (`same`), another row's held one as long
    * (`later`), or another row's naming {@link PAIRED} rows devices minted (`paired`).
@@ -1637,9 +1643,13 @@ export class Replay {
             ...(run === "logged" ? { blocks: [{ t: "b".repeat(GROWN) }] } : {}),
             ...(run === "later" ? { items: [{ k: "i".repeat(GROWN) }] } : {}),
             ...(refs === undefined ? {} : { refs: refs.map((ref) => ({ t: "", ref })) }),
+            ...(run === "over" || run === "nested"
+              ? { over: { note: OVERWRITTEN, nested: run === "nested" } }
+              : {}),
             ...(run === "same" ? { beside: id, blocks: [{ t: "b".repeat(GROWN / 2) }] } : {}),
           };
-          const pushed = ["held", "unheld", "beside", "before"].includes(run);
+          const holds = ["held", "before", "over", "nested"].includes(run);
+          const pushed = holds || run === "unheld" || run === "beside";
           if (!pushed) await this.#registry.mutation("notes:heavy", args);
           else
             await this.#push([
@@ -1648,17 +1658,30 @@ export class Replay {
                 name: "heavy",
                 args,
                 minted: TRAILING_ROWS,
-                held: jot.held.filter(
-                  ({ name }) =>
-                    run === "held" || run === "before" || (run === "beside" && name !== NOTE),
-                ),
+                held: jot.held.filter(({ name }) => holds || (run === "beside" && name !== NOTE)),
                 ...(run === "held" || run === "before" ? {} : { apply: () => {} }),
               },
             ]);
+          if (run === "over" || run === "nested") {
+            const note = valueText(Registry.value(this.#row(key)[NOTE] ?? ""));
+            if (note !== OVERWRITTEN)
+              this.#fail("lost", `${field} holds ${note}, plain Convex holds ${OVERWRITTEN}`);
+          }
+          const kept = this.#store
+            .docs("chunkMaps")
+            .flatMap((doc) =>
+              doc.field === field && doc.map instanceof ArrayBuffer ? [doc.map.byteLength] : [],
+            )
+            .reduce((sum, bytes) => sum + bytes, 0);
+          if (this.#control(field).mapped !== kept)
+            this.#fail(
+              "invariant",
+              `${field} counts ${this.#control(field).mapped} B of maps and keeps ${kept} B`,
+            );
           out.retired = before - maps();
           out.read = this.#store.tabled.read["chunkMaps"] ?? 0;
           out.written = this.#store.spent?.bytesWritten ?? 0;
-          if (run === "kept" || run === "held" || run === "before") {
+          if (run === "kept" || holds) {
             const folded = run === "kept" ? Lineage.ref(App.TABLE, id, NOTE) : body;
             const fold = this.#store
               .docs("chunkFolds")

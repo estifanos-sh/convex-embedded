@@ -152,6 +152,8 @@ const TRAILINGS: readonly (readonly [run: Trailed, rooms: number])[] = [
   ["unheld", 4],
   ["beside", 4],
   ["before", 4],
+  ["over", 4],
+  ["nested", 4],
   ["hosted", 4],
   ["logged", 4],
   ["same", 4],

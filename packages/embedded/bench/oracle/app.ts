@@ -1087,6 +1087,7 @@ const spelled = (caught: unknown): string =>
 const labelled = makeFunctionReference<"mutation", { id: string; label: string }, null>(
   "notes:label",
 );
+const jotted = makeFunctionReference<"mutation", { id: string; note: string }, null>("notes:jot");
 const labelledEcho = makeFunctionReference<"mutation", { id: string; label: string }, unknown>(
   "notes:echo",
 );
@@ -3044,10 +3045,11 @@ const notes = {
       blocks: v.optional(v.array(v.object({ t: v.string() }))),
       items: v.optional(v.array(v.object({ k: v.string() }))),
       refs: v.optional(v.array(v.object({ t: v.string(), ref: v.id("blocks") }))),
+      over: v.optional(v.object({ note: v.string(), nested: v.boolean() })),
     },
     handler: async (
       ctx,
-      { key, room, value, id, body, note, beside, label, blocks, items, refs },
+      { key, room, value, id, body, note, beside, label, blocks, items, refs, over },
     ) => {
       if (id !== undefined)
         await ctx.db.patch("notes", id, { ...(body === undefined ? {} : { body }), note });
@@ -3068,6 +3070,10 @@ const notes = {
           ...(items === undefined ? {} : { items }),
           ...(refs === undefined ? {} : { refs }),
         });
+      if (id !== undefined && over?.nested === true)
+        await ctx.runMutation(jotted, { id, note: over.note });
+      else if (id !== undefined && over !== undefined)
+        await ctx.db.patch("notes", id, { note: over.note });
       return "v".repeat(value);
     },
   }),
