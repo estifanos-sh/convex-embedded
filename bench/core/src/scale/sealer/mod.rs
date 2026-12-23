@@ -21,6 +21,7 @@ mod attacks;
 mod frozen;
 pub(super) mod layouts;
 mod needed;
+mod opened;
 mod ops;
 mod owing;
 mod placed;
@@ -963,8 +964,10 @@ pub(crate) fn run() -> Result<Vec<String>, String> {
     let waking = woken::run(&mut lines)?;
     let borne = unborne::run(&mut lines)?;
     let placing = placed::run(&mut lines)?;
+    let named = opened::run(&mut lines)?;
     if needed::run(&mut lines)?
         && placing
+        && named
         && attacked
         && unrooted
         && opened

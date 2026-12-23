@@ -6766,6 +6766,13 @@
     "cause": "a seeded keystroke allocates 246 bytes at 100,000 and 198 at 1,000,000 characters, falling across the tenfold size, so no growth: it stands past its absolute floor of 1.6 x 135 bytes, a floor set before the bytes a keystroke now allocates; the engine resets the floor or cuts the allocation"
   },
   {
+    "side": "scale",
+    "harness": "core sealer",
+    "gate": "sealer: a cold open of one sealed name at n members read",
+    "owner": "oracle-reds (T-01a29b7a-90d2-732d-85bf-da1729d0e26a)",
+    "cause": "a reader's cold open of one sealed name, each subscription answered when it is new or changed (docs/spec/sync/remote.yaml, Keyrings), takes 1 keyring turn at 1 member, 3 at 10 and 8 at 1,000 (3, 25 and 2,011 reads asked; 9, 76 and 7,819 documents, about 8 a member): before it opens the value the device checks every recipient of the Key the value names against that member's own account log (docs/spec/sync/sealer.yaml, Asked; lean/Embedded/NameOpen.lean, wraps), so it reads the Key's recipients a page a turn and then each member's log; the cost grows with the audience's members, never with the names a page shows"
+  },
+  {
     "side": "device",
     "kind": "rich",
     "axis": "tails",
