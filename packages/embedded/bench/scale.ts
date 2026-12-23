@@ -1284,12 +1284,13 @@ const pushedCountRows = (events: readonly Record<string, unknown>[]): void => {
       const push = side("embedded:push", "device");
       const plain = side("twins:write", "plain");
       const own = 1 + (write.inserts ?? 0);
-      const crossed = rows.find(
+      const stamped = rows.find(
         (row) =>
           row.axis === "shapes" &&
           row.size === size &&
           row.operation === `crossings: ${name}: embedded:push`,
-      )?.counted?.embeddedMost;
+      )?.counted;
+      const crossed = stamped?.unstamped === 0 ? stamped.embeddedMost : undefined;
       Object.assign(documents, {
         [`${name}: pushReads`]: per(push.reads),
         [`${name}: pushWrites`]: per(push.writes),
@@ -1303,7 +1304,12 @@ const pushedCountRows = (events: readonly Record<string, unknown>[]): void => {
         [`${name}: plainLost`]: per(plain.lost),
         [`${name}: crossingsMost`]: crossed ?? NaN,
       });
-      if (crossed === undefined) busy.push(`${name}: no push of it ran under the call stamps`);
+      if (crossed === undefined)
+        busy.push(
+          stamped === undefined
+            ? `${name}: no push of it ran under the call stamps`
+            : `${name}: ${stamped.unstamped} of its ${stamped.runs} stamped pushes logged no stamp`,
+        );
       if (push.runs === 0 || plain.runs < calls || push.unmetered + plain.unmetered > 0)
         unread.push(
           `${name}: the logs hold ${push.runs} metered pushes and ${plain.runs} metered plain runs (${push.unmetered + plain.unmetered} without usage) for ${calls} calls`,
@@ -1407,6 +1413,8 @@ const stampedRows = (events: readonly Record<string, unknown>[]): void => {
           embeddedCallsPerRun: per(embedded),
           embeddedMost: Math.max(...embedded),
           sessionsPerRun: per(sessions),
+          // A run the stamps never reached counts no crossing, which is no evidence of one.
+          unstamped: runs.filter((event) => stamps(event).length === 0).length,
         },
       });
     }
@@ -3655,6 +3663,7 @@ const shapesAxis = async (size: number): Promise<void> => {
           const args = page(`${group}-${at}`);
           if (arm === "device") {
             ms.push((await owner.hold(`shaped#${at}`, `${twin[arm]}:page`, args)).ms);
+            await owner.ask("drop", { tag: `shaped#${at}` });
             continue;
           }
           const began = performance.now();
@@ -3666,18 +3675,25 @@ const shapesAxis = async (size: number): Promise<void> => {
       });
       if (arm === "device") {
         // The same pages, dropped, opened again offline: each answered from the store, which keeps
-        // what a dropped page listed (docs/spec/queries/watches.yaml, Upgraded).
-        for (let at = 0; at < samples; at++) await owner.ask("drop", { tag: `shaped#${at}` });
+        // what a dropped page listed (docs/spec/queries/watches.yaml, Upgraded), and checked to list
+        // every row its seed wrote.
         await owner.ask("unplug");
+        const short: number[] = [];
         await timed(`${window} offline`, async () => {
           for (let at = 0; at < samples; at++) {
-            offline.push(
-              (await owner.hold(`offline#${at}`, `${twin[arm]}:page`, page(`${group}-${at}`))).ms,
+            const opened = await owner.hold(
+              `offline#${at}`,
+              `${twin[arm]}:page`,
+              page(`${group}-${at}`),
             );
+            offline.push(opened.ms);
+            if (opened.rows !== SHAPED_PAGE) short.push(opened.rows);
             await owner.ask("drop", { tag: `offline#${at}` });
           }
         });
         await owner.ask("replug");
+        if (short.length > 0)
+          throw new Error(`offline pages listed ${short.join(", ")} rows, not ${SHAPED_PAGE}`);
       }
     }
     if (shape.read === "rerun" || shape.read === "get") {
@@ -3728,14 +3744,18 @@ const shapesAxis = async (size: number): Promise<void> => {
       });
       if (shape.read === "get" && arm === "device") {
         await owner.ask("unplug");
+        const missed: string[] = [];
         await timed(`${window} offline`, async () => {
           for (let at = 0; at < samples; at++) {
             const id = held[at % held.length] ?? "";
             offline.push((await owner.hold(`offline#${at}`, `${twin[arm]}:get`, { id })).ms);
+            if (text(record(await owner.ask("read", { tag: `offline#${at}` }))?._id) !== id)
+              missed.push(id);
             await owner.ask("drop", { tag: `offline#${at}` });
           }
         });
         await owner.ask("replug");
+        if (missed.length > 0) throw new Error(`offline point reads missed ${missed.join(", ")}`);
       }
       stop();
     }
