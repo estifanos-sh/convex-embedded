@@ -177,8 +177,8 @@ final class FailedTests: XCTestCase {
     XCTAssertEqual(
       events.compactMap(\.refusedWrite),
       [
-        "[CONVEX M(pages:add)] PAGE_LOCKED: The page is locked (mutation m1)",
-        "[CONVEX M(pages:add)] EMBEDDED_REJECTED: EMBEDDED_REJECTED (mutation m1)",
+        RefusedWrite(function: "pages:add", code: "PAGE_LOCKED", reason: "The page is locked", mutationId: "m1"),
+        RefusedWrite(function: "pages:add", code: "EMBEDDED_REJECTED", reason: "EMBEDDED_REJECTED", mutationId: "m1"),
       ])
   }
 
