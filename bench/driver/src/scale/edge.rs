@@ -748,16 +748,27 @@ fn chunks() -> Result<(), String> {
 }
 
 pub fn run() -> ExitCode {
-    let ran = parity().and_then(|()| chunks()).and_then(|()| {
-        [5, 3_400]
-            .into_iter()
-            .try_for_each(|n| hosted(n).and_then(|()| held(n)))
-    });
-    match ran {
-        Ok(()) => ExitCode::SUCCESS,
-        Err(error) => {
-            println!("edge: {error}");
-            ExitCode::FAILURE
-        }
+    let mut green = true;
+    for (gate, ran) in [
+        ("edge parity", parity()),
+        ("edge chunks", chunks()),
+        (
+            "edge updates",
+            [5, 3_400]
+                .into_iter()
+                .try_for_each(|n| hosted(n).and_then(|()| held(n))),
+        ),
+    ] {
+        let error = ran.err();
+        green &= error.is_none();
+        println!(
+            "gate {}",
+            serde_json::json!({ "gate": gate, "pass": error.is_none(), "error": error })
+        );
+    }
+    if green {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::FAILURE
     }
 }

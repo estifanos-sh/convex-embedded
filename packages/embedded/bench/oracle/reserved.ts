@@ -74,7 +74,7 @@ const outcome = await store.read(store.now, async (ctx: Ctx) =>
 const open = [firsts, paged, store.open];
 const pass = outcome === "spent" && open.every((ranges) => ranges === 0);
 process.stdout.write(
-  `${JSON.stringify({
+  `gate ${JSON.stringify({
     item: "P1",
     gate: "reserved: three parts read at once with room for one end typed, within Convex's read limit, and no range a reserved read begins left open",
     unit: "parts ending typed; ranges left open by a first, a stopped page and the refused parts",

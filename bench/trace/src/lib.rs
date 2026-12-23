@@ -39,7 +39,7 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 /// One gate's line, as `run.ts --race scale` reads it: `gate` and its JSON, the gate's audit
-/// item, name and unit, the sizes `n` and `m` it ran at (`10n`, or the larger size its own law
+/// item (empty for a gate no audit item names: the row names it by its harness), name and unit, the sizes `n` and `m` it ran at (`10n`, or the larger size its own law
 /// names), its count at each, the bound it is held to and whether it holds.
 pub fn gate<T: Display>(
     item: impl Display,

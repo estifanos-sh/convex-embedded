@@ -641,8 +641,7 @@ pub(in crate::scale) fn run(args: &[String]) -> ExitCode {
     let made = std::fs::create_dir_all(&parent)
         .and_then(|()| std::fs::DirBuilder::new().mode(0o700).create(&dir));
     if let Err(error) = made {
-        eprintln!("RED scrolled: {}: {error}", dir.display());
-        return ExitCode::FAILURE;
+        return stopped(&format!("{}: {error}", dir.display()));
     }
     let failed = journaled(program);
     let outcome = SIZES
@@ -653,8 +652,7 @@ pub(in crate::scale) fn run(args: &[String]) -> ExitCode {
     let sizes = match outcome {
         Ok(sizes) => sizes,
         Err(error) => {
-            eprintln!("RED scrolled: {error}");
-            return ExitCode::FAILURE;
+            return stopped(&error);
         }
     };
     let mut red = Vec::new();
@@ -712,13 +710,24 @@ pub(in crate::scale) fn run(args: &[String]) -> ExitCode {
             ));
         }
     }
+    println!(
+        "gate {}",
+        serde_json::json!({ "gate": GATE, "pass": red.is_empty(), "red": red })
+    );
     if red.is_empty() {
-        println!("scrolled: held");
         ExitCode::SUCCESS
     } else {
-        for each in &red {
-            eprintln!("RED scrolled: {each}");
-        }
         ExitCode::FAILURE
     }
+}
+
+const GATE: &str = "scrolled: a list scrolled through 10,000 and 100,000 pages loads every row, its last step and a step at the larger size cost at most twice a first, a held page that failed keeps its journal and recovers whole, and writes rerun the held pages Convex reruns";
+
+/// The row could not scroll: its gate red with why.
+fn stopped(error: &str) -> ExitCode {
+    println!(
+        "gate {}",
+        serde_json::json!({ "gate": GATE, "pass": false, "red": [error] })
+    );
+    ExitCode::FAILURE
 }

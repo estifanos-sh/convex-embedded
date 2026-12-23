@@ -7,8 +7,6 @@ use std::process::ExitCode;
 
 use bench_trace::gate;
 
-const ITEM: &str = "core rewound calls";
-
 pub(super) fn run() -> ExitCode {
     let mut pass = true;
     for (name, seated) in [("its seat", true), ("its answer", false)] {
@@ -24,7 +22,7 @@ pub(super) fn run() -> ExitCode {
         println!(
             "{}",
             gate(
-                ITEM,
+                "",
                 &format!("inserted rows and prefixes a call refused past {name} leaves"),
                 "entries",
                 (1, 1),

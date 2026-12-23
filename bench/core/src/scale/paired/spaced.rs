@@ -2124,6 +2124,15 @@ fn formula([n, f, one]: [u64; 3]) -> String {
     }
 }
 
+/// A scenario that could not run: a failing gate naming it and its error, so the row reads why.
+fn stopped(step: &str, error: &str) -> ExitCode {
+    println!(
+        "gate {}",
+        serde_json::json!({ "gate": "scenarios ran", "pass": false, "step": step, "error": error })
+    );
+    ExitCode::FAILURE
+}
+
 #[expect(
     clippy::too_many_lines,
     reason = "one row: its depths, its scenarios and their gates"
@@ -2177,8 +2186,7 @@ pub(in crate::scale) fn run(args: &[String]) -> ExitCode {
     let (switched, returned) = match ran {
         Ok(ran) => ran,
         Err(error) => {
-            eprintln!("switched: {error}");
-            return ExitCode::FAILURE;
+            return stopped("switched", &error);
         }
     };
     if only {
@@ -2196,23 +2204,20 @@ pub(in crate::scale) fn run(args: &[String]) -> ExitCode {
         match spaced(pack, program, &dir, depth) {
             Ok(spaced) => measured.push(spaced),
             Err(error) => {
-                eprintln!("spaced {depth}: {error}");
-                return ExitCode::FAILURE;
+                return stopped(&format!("spaced {depth}"), &error);
             }
         }
     }
     let follows_flat = match follows(pack, program, &dir) {
         Ok(flat) => flat,
         Err(error) => {
-            eprintln!("followed: {error}");
-            return ExitCode::FAILURE;
+            return stopped("followed", &error);
         }
     };
     let nested = match nested(pack, program, &dir) {
         Ok(nested) => nested,
         Err(error) => {
-            eprintln!("nested: {error}");
-            return ExitCode::FAILURE;
+            return stopped("nested", &error);
         }
     };
     let archived = match (
@@ -2231,29 +2236,25 @@ pub(in crate::scale) fn run(args: &[String]) -> ExitCode {
             linear && small_refused && large_refused
         }
         (Err(error), _) | (_, Err(error)) => {
-            eprintln!("archived: {error}");
-            return ExitCode::FAILURE;
+            return stopped("archived", &error);
         }
     };
     let placed = match placed(pack, program, &dir) {
         Ok(placed) => placed,
         Err(error) => {
-            eprintln!("placed: {error}");
-            return ExitCode::FAILURE;
+            return stopped("placed", &error);
         }
     };
     let (commented, argued) = match commented(pack, program, &dir) {
         Ok(both) => both,
         Err(error) => {
-            eprintln!("commented: {error}");
-            return ExitCode::FAILURE;
+            return stopped("commented", &error);
         }
     };
     let (shown, sealed, stood) = match cut(pack, program, &dir) {
         Ok(cut) => cut,
         Err(error) => {
-            eprintln!("cut: {error}");
-            return ExitCode::FAILURE;
+            return stopped("cut", &error);
         }
     };
     std::fs::remove_dir_all(&dir).ok();

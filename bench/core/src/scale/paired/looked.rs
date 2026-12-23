@@ -131,7 +131,7 @@ pub(in super::super) fn run(args: &[String]) -> ExitCode {
         ("lookup runs that failed", "runs", looked.failed, 0),
     ]
     .map(|(name, unit, count, bound)| {
-        bench_trace::exact("core looked", name, unit, count, bound)
+        bench_trace::exact("", name, unit, count, bound)
     });
     if passes.into_iter().all(|pass| pass) {
         ExitCode::SUCCESS

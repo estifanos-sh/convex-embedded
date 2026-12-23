@@ -403,9 +403,12 @@ const PAST = [
 ] as const;
 
 const rows: { of: string; n: number; small: Ran; big: Ran; growth: number }[] = [];
+/** A case that throws, its seed included, fails as itself and leaves the others to run. */
+const tried = (run: (n: number) => Promise<Ran>, n: number): Promise<Ran> =>
+  run(n).catch((error: unknown) => ({ failed: said(error) }));
 for (const [of, run, n, units] of CASES) {
-  const small = await run(n);
-  const big = await run(10 * n);
+  const small = await tried(run, n);
+  const big = await tried(run, 10 * n);
   const growth =
     "failed" in small || "failed" in big
       ? Number.POSITIVE_INFINITY
@@ -413,18 +416,19 @@ for (const [of, run, n, units] of CASES) {
   rows.push({ of, n, small, big, growth });
 }
 const past: { of: string; n: number; ran: Ran }[] = [];
-for (const [of, run, n] of PAST) past.push({ of, n, ran: await run(n) });
+for (const [of, run, n] of PAST) past.push({ of, n, ran: await tried(run, n) });
 
 const worst = Math.max(...rows.map(({ growth }) => growth));
 const pass = worst <= 2 && past.every(({ ran }) => !("failed" in ran));
 process.stdout.write(
-  `${JSON.stringify({
+  `gate ${JSON.stringify({
     item: "P7",
     gate: "reaped: every step of a keyring's reap fits Convex's limits and resumes where the last stopped, over 4,096 live stagings and past each limit, and a removal touches its own member's stagings alone",
     unit: "index ranges or documents read a row walked, at 1,000 over 100",
     n: SMALL,
     m: 10 * SMALL,
-    at: worst,
+    // A failed case grows without bound: JSON has no Infinity, so the count is spelled.
+    at: Number.isFinite(worst) ? worst : String(worst),
     atM: 1,
     bound: "<= 2",
     pass,

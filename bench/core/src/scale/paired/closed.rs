@@ -310,7 +310,7 @@ pub(in super::super) fn run(args: &[String]) -> ExitCode {
         ),
     ]
     .map(|(name, count, bound)| {
-        bench_trace::exact("core close forwarded", name, "calls", count, bound)
+        bench_trace::exact("", name, "calls", count, bound)
     });
     if passes.into_iter().all(|pass| pass) {
         ExitCode::SUCCESS

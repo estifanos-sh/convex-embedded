@@ -177,7 +177,7 @@ pub(in super::super) fn run(args: &[String]) -> ExitCode {
         ),
     ]
     .map(|(name, unit, count, bound)| {
-        bench_trace::exact("core copied replay", name, unit, count, bound)
+        bench_trace::exact("", name, unit, count, bound)
     });
     if passes.into_iter().all(|pass| pass) {
         ExitCode::SUCCESS

@@ -535,9 +535,7 @@ pub(in super::super) fn run(args: &[String]) -> ExitCode {
         &unresolved,
         &malformed,
     ])
-    .map(|(name, count, bound)| {
-        bench_trace::exact("core laid arguments", name, "calls", count, bound)
-    });
+    .map(|(name, count, bound)| bench_trace::exact("", name, "calls", count, bound));
     if passes.into_iter().all(|pass| pass) {
         ExitCode::SUCCESS
     } else {

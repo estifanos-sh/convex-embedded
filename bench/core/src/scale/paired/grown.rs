@@ -2039,15 +2039,26 @@ pub(in crate::scale) fn run(args: &[String]) -> ExitCode {
         ("decoded", decoded),
     ] {
         let faults = scenario(bench, program, &dir).unwrap_or_else(|error| vec![error]);
-        if faults.is_empty() {
-            println!("grown {name}: held");
-        }
+        println!(
+            "gate {}",
+            serde_json::json!({ "gate": format!("grown {name}"), "pass": faults.is_empty() })
+        );
         placing &= faults.is_empty();
         for fault in faults {
             eprintln!("RED grown {name}: {fault}");
         }
     }
     std::fs::remove_dir_all(&dir).ok();
+    for (gate, pass) in [
+        ("grown", settled),
+        ("grown continuous", continuous),
+        ("grown late", late),
+        ("grown mapped", looked),
+        ("grown paged", paged),
+        ("grown filtered", shown),
+    ] {
+        println!("gate {}", serde_json::json!({ "gate": gate, "pass": pass }));
+    }
     if settled && continuous && late && looked && paged && shown && placing {
         ExitCode::SUCCESS
     } else {

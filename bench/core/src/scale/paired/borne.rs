@@ -18,8 +18,6 @@ use value::{Limits, Value};
 
 use super::{Driven, Peer, Socket, World, object, request};
 
-const ITEM: &str = "core borne roots";
-
 fn opened(pack: &str, program: &str, dir: &Path) -> Result<World, String> {
     let mut world = World {
         socket: Socket::open(program)?,
@@ -284,7 +282,7 @@ pub(in super::super) fn run(args: &[String]) -> ExitCode {
         println!(
             "{}",
             gate(
-                ITEM,
+                "",
                 &format!("index ranges the device holds back for {name}"),
                 "ranges",
                 (1, 1),

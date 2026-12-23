@@ -1672,13 +1672,14 @@ const pass =
       "read" in past && past.read <= LIMITS.documentsRead && past.ranges <= LIMITS.indexRanges,
   );
 process.stdout.write(
-  `${JSON.stringify({
+  `gate ${JSON.stringify({
     item: "P7",
     gate: "signers: one uncached signer lookup reads the same documents over 100 and 1,000 Removes before its anchor, and answers past Convex's 32,000 documents read",
     unit: "documents read a lookup, 1,000 Removes over 100",
     n: SMALL,
     m: 10 * SMALL,
-    at: worst,
+    // A failed case grows without bound: JSON has no Infinity, so the count is spelled.
+    at: Number.isFinite(worst) ? worst : String(worst),
     atM: 1,
     bound: "<= 2",
     pass,

@@ -685,9 +685,7 @@ pub(in super::super) fn run(args: &[String]) -> ExitCode {
         ],
         &replaced,
     )
-    .map(|(name, count, bound)| {
-        bench_trace::exact("core parked action", name, "calls", count, bound)
-    });
+    .map(|(name, count, bound)| bench_trace::exact("", name, "calls", count, bound));
     let n = 100;
     let visited = [n, 10 * n].map(|total| {
         let at = dir.join(format!("accounted-{total}"));
@@ -697,7 +695,7 @@ pub(in super::super) fn run(args: &[String]) -> ExitCode {
     });
     let accounted = match visited {
         [Ok(small), Ok(large)] => bench_trace::flat(
-            "core parked action",
+            "",
             "same-account token calls visited",
             "waiting calls visited, all bound to its account and standing as a live provider",
             u64::from(n),

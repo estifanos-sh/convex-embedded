@@ -32,7 +32,6 @@ use value::Value;
 use super::{World, object};
 
 const RUN: &str = "audiences";
-const ITEM: &str = "core audience rows";
 /// The vaults `vaults:nine` writes: 8.35 MiB, read once within Convex's 16 MiB, twice past it.
 const NINE: usize = 9;
 /// The vaults a call reads before its write at the read limit's edge.
@@ -526,7 +525,7 @@ fn gated(at: (&str, u64, u64)) -> bool {
 
 /// One gate of `unit`: what it names came to `count`, against `bound`.
 fn counted(unit: &str, (name, count, bound): (&str, u64, u64)) -> bool {
-    bench_trace::exact(ITEM, name, unit, count, bound)
+    bench_trace::exact("", name, unit, count, bound)
 }
 
 fn edged(at: (&str, &str, &Path)) -> Result<[bool; 7], String> {
@@ -722,7 +721,7 @@ fn stamped((pack, program, dir): (&str, &str, &Path)) -> bool {
     println!(
         "{}",
         gate(
-            ITEM,
+            "",
             "reads of a row the call inserted and patched, two at once and a query, that answer the creation time Convex stamped",
             "calls",
             (1, 1),
@@ -809,7 +808,7 @@ pub(in super::super) fn run(args: &[String]) -> ExitCode {
     passes.push(serial);
     passes.push(moved);
     passes.push(one(
-        ITEM,
+        "",
         "reads of each vault the nine-vault call writes, by the bytes its push reads over theirs",
         "reads",
         kib,
@@ -817,7 +816,7 @@ pub(in super::super) fn run(args: &[String]) -> ExitCode {
         reads(&large, BYTES),
     ));
     passes.push(flat(
-        ITEM,
+        "",
         "documents the nine-vault call's push reads as its vaults grow",
         "documents",
         kib,
