@@ -581,6 +581,10 @@ if (process.env.FRESH_TTL !== undefined) {
 writeFileSync(join(project, "convex.json"), JSON.stringify({ functions: relative(project, demo) }));
 const options = { cwd: project, env: backend.env };
 await exec(CONVEX, ["dev", "--once", "--typecheck", "disable", "--codegen", "disable"], options);
+// A backend holds a component's modules in memory only where the component stood at its boot
+// (convex-backend `APP_TABLES_TO_LOAD_IN_MEMORY`). Until it restarts, each call into a component
+// this deploy installed reads every one of that component's modules from the database.
+await backend.restart();
 
 /**
  * Redeploys the demo with the linear bench's call stamps (`linear/convex/calls.ts`) on, or as it
