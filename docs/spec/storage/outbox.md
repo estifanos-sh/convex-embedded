@@ -122,7 +122,8 @@ Receipt) settles it in the transaction that reads that receipt, so a replay that
 no call behind it, and one the deployment decides lays it forwarded in the transaction that
 settles it. An open puts every waiting call of its partition back, parked and gated alike in the
 order the outbox holds them, ahead of the calls made since, to wait as it waited, its receipt key claimed as a running call's (runtime/tabs.yaml, Receipt) so
-its client's replay joins it; a close answers its caller and keeps it, and with no caller left its
+its client's replay joins it, naming the landing its client named (fields/base.yaml, Landed), which
+the store keeps in the call's witness record (Crossed); a close answers its caller and keeps it, and with no caller left its
 answer goes where a relaunched forwarded call's does (mutations/online.yaml, Offline). A
 mutation its token provider's admission binds (runtime/kernel.yaml, Gated) is laid the same way,
 marked gated with the account it is bound to, or none while its provider's token is unread, before
@@ -146,8 +147,10 @@ another partition (Parked) moves the witness with the call, in its transaction, 
 its place and its witness. An open's carry reads the witness of each waiting call it puts back: it
 keeps the witness it finds, and writes one it finds none of crossed, in the carry's transaction.
 Only an emptying (storage/layout.md, Emptied; sync/reset.md, Epoch) loses witnesses, since they are
-the store's, never the outbox's, whose format does not change (Frozen). So a relaunch never crosses
-a call, and the first open after an emptying crosses each call the outbox carried across it,
+the store's, never the outbox's, whose format does not change (Frozen), and with each the landing
+its call named (Parked): a waiting call the outbox carries across an emptying, a contract change's
+among them, runs naming none, so its write is diffed as such a call's is (fields/base.yaml,
+Declared) and may take out what its client was never shown. So a relaunch never crosses a call, and the first open after an emptying crosses each call the outbox carried across it,
 whatever power cuts, relaunches and emptyings come between (`lean/Embedded/Crossed.lean`,
 `emptied_crosses`, `unemptied_uncrossed`, `relaid_crosses`, `carried_crosses`). The transaction
 that settles the call deletes its witness. A crossed call runs as Crossed (mutations/online.yaml)

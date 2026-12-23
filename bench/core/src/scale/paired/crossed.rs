@@ -91,7 +91,7 @@ fn reopened(path: &Path, standing: &str) -> Result<(usize, usize, usize), String
     let crossed = requeued
         .loading
         .iter()
-        .filter(|(_, witness)| *witness == storage::Witness::Crossed)
+        .filter(|(_, waited)| waited.witness == storage::Witness::Crossed)
         .count();
     let uncrossed = requeued.loading.len() - crossed;
     let plain = requeued

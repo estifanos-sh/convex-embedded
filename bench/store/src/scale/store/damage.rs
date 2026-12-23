@@ -11,6 +11,12 @@ use value::Object;
 
 use super::{DRAFTS, NOTES, keeper, keeping, note, notes, number, settle, stage};
 
+/// What the store keeps beside a call first laid by its caller, which named no landing.
+const UNCROSSED: storage::Waited = storage::Waited {
+    witness: storage::Witness::Uncrossed,
+    landed: None,
+};
+
 pub fn put(store: &EmbeddedStore, mutation: &str, at: usize) -> Result<i64, StorageError> {
     put_effects(store, mutation, at, (RunEffects::default(), "0"))
 }
@@ -139,7 +145,7 @@ pub fn overtaken(dir: &Path, n: usize) -> Result<u64, StorageError> {
     store.outbox().wait(
         "parked",
         ("notes:put", &args),
-        (&storage::Outcome::Parked(None), storage::Witness::Uncrossed),
+        (&storage::Outcome::Parked(None), UNCROSSED),
     )?;
     for at in 0..n {
         put(&store, &format!("held{at}"), at)?;
@@ -168,7 +174,7 @@ pub fn regated(dir: &Path, n: usize) -> Result<u64, StorageError> {
         store.outbox().wait(
             &format!("held{at}"),
             ("notes:put", &args),
-            (&gated, storage::Witness::Uncrossed),
+            (&gated, UNCROSSED),
         )?;
     }
     store
@@ -776,7 +782,7 @@ pub fn parked(dir: &Path, held: usize, resident: bool) -> Result<(u64, u64), Sto
     store.outbox().wait(
         "parked",
         ("notes:put", &args),
-        (&storage::Outcome::Parked(None), storage::Witness::Uncrossed),
+        (&storage::Outcome::Parked(None), UNCROSSED),
     )?;
     if resident {
         store.outbox().carry(&[], &[])?;

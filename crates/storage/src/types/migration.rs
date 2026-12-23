@@ -283,7 +283,7 @@ fn origin_structural_encoding(kind: OriginKind) -> &'static str {
         OriginKind::RemovedBase => "removed-base-record",
         OriginKind::PushRooms => "push-rooms-record",
         OriginKind::PushSeals => "push-seals-record",
-        OriginKind::PushLaid => "push-laid-witness-record",
+        OriginKind::PushLaid => "push-waited-record",
     }
 }
 

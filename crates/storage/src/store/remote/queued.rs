@@ -3,6 +3,7 @@ use super::super::{
     push_record,
 };
 use crate::push::{Image, Push};
+use crate::store::views::outbox::{Waited, Witness};
 
 impl Txn<'_> {
     pub(in super::super) fn write_projection_head(
@@ -424,9 +425,9 @@ impl Txn<'_> {
         &self,
         identity: &str,
         mutation_id: &str,
-    ) -> Result<Option<crate::store::views::outbox::Witness>, StorageError> {
+    ) -> Result<Option<Waited>, StorageError> {
         match self.identity_origin(identity, OriginKind::PushLaid, mutation_id.as_bytes())? {
-            Some(crate::types::Origin::PushLaid(witness)) => Ok(Some(witness)),
+            Some(crate::types::Origin::PushLaid(waited)) => Ok(Some(waited)),
             _ => Ok(None),
         }
     }
@@ -435,11 +436,11 @@ impl Txn<'_> {
     pub(in super::super) fn laid_write(
         &self,
         mutation_id: &str,
-        witness: crate::store::views::outbox::Witness,
+        waited: Waited,
     ) -> Result<(), StorageError> {
         self.origin_record_put(
             mutation_id.as_bytes(),
-            &crate::types::Origin::PushLaid(witness),
+            &crate::types::Origin::PushLaid(waited),
         )
     }
 
@@ -448,11 +449,14 @@ impl Txn<'_> {
         &self,
         identity: &str,
         mutation_id: &str,
-    ) -> Result<crate::store::views::outbox::Witness, StorageError> {
-        if let Some(witness) = self.laid_read(identity, mutation_id)? {
-            return Ok(witness);
+    ) -> Result<Waited, StorageError> {
+        if let Some(waited) = self.laid_read(identity, mutation_id)? {
+            return Ok(waited);
         }
-        let crossed = crate::store::views::outbox::Witness::Crossed;
+        let crossed = Waited {
+            witness: Witness::Crossed,
+            landed: None,
+        };
         self.laid_write(mutation_id, crossed)?;
         Ok(crossed)
     }

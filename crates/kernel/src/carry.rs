@@ -356,9 +356,9 @@ impl Core {
     }
 
     /// docs/spec/runtime/kernel.yaml, Loaded; docs/spec/storage/outbox.md, Parked, Reconcile
-    fn reload(&mut self, loading: Vec<(Carried, storage::Witness)>) {
+    fn reload(&mut self, loading: Vec<(Carried, storage::Waited)>) {
         let (mut reloaded, mut regated) = (Vec::new(), Vec::new());
-        for (carried, witness) in loading {
+        for (carried, waited) in loading {
             let given = self.outbox.given(&carried.id);
             let account = given.and_then(|given| given.account.clone());
             let (args, stand) = given.map_or_else(
@@ -386,7 +386,8 @@ impl Core {
                 _ => continue,
             };
             let call = self.hosted.relaunched();
-            self.outbox.relaid(call, carried.id, carried.args, witness);
+            self.outbox
+                .relaid(call, carried.id, carried.args, waited.witness);
             if let Some(receipt) = &receipt {
                 self.scope.relaunched(call, receipt.clone());
             }
@@ -402,7 +403,7 @@ impl Core {
                     carried: true,
                 }),
                 job: None,
-                landed: None,
+                landed: waited.landed,
             };
             let arrival = self.calls.relaunching();
             match gated {

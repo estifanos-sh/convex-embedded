@@ -315,7 +315,10 @@ impl Core {
         let Some(mut args) = self.objected(call, request) else {
             return false;
         };
-        let witness = self.outbox.witness(call);
+        let waited = storage::Waited {
+            witness: self.outbox.witness(call),
+            landed: request.landed,
+        };
         let store = std::sync::Arc::clone(&self.store);
         let (handlers, sealer, entropy) = (
             self.handlers.as_ref(),
@@ -334,7 +337,7 @@ impl Core {
                     })
                     .and_then(|()| {
                         step.outbox()
-                            .wait(&durable, (&request.name, &args), (parked, witness))
+                            .wait(&durable, (&request.name, &args), (parked, waited))
                             .map_err(binding::Failure::from)
                     });
                 Ok(())

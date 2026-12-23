@@ -9012,13 +9012,6 @@
   },
   {
     "side": "scale",
-    "harness": "core waiting writer",
-    "gate": "a member types into the text they are shown while an earlier write waits for their device's keys, and another member's mark lands before the keystroke runs, their app closed and opened between or not: the deployment keeps that mark, and keeps the keystroke or their device its refusal (storage/outbox.md, Parked; fields/base.yaml, Landed, Restart; principles.yaml, Lost)",
-    "owner": "watch-state (T-01a29e86-07e3-7309-86c0-7bb238ef65b7)",
-    "cause": "a waiting call an open puts back carries no landing (crates/kernel/src/carry.rs, reload), so its write is diffed against the newest document and deletes the mark that landed while it waited"
-  },
-  {
-    "side": "scale",
     "harness": "core forwarded holder",
     "gate": "a member whose device was handed a text field's document types their own mark into their own paragraph of the text they were shown, their call forwarded after another member's mark landed there: the deployment compiles the forwarded call from the view its capability names and keeps both marks (fields/disclosure.yaml, Capability; sync/push.yaml, Forward; principles.yaml, Lost)",
     "owner": "watch-state (T-01a29e86-07e3-7309-86c0-7bb238ef65b7)",

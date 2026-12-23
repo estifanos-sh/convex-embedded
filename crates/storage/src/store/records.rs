@@ -603,9 +603,12 @@ fn origin(kind: OriginKind) -> Vec<Origin> {
             Origin::PushForwarded(crate::types::Forwarded { barrier: 7 }),
             Origin::PushForwarded(crate::types::Forwarded { barrier: 9 }),
         ],
-        OriginKind::PushLaid => [crate::Witness::Uncrossed, crate::Witness::Crossed]
-            .map(Origin::PushLaid)
-            .to_vec(),
+        OriginKind::PushLaid => [
+            (crate::Witness::Uncrossed, Some(7)),
+            (crate::Witness::Crossed, None),
+        ]
+        .map(|(witness, landed)| Origin::PushLaid(crate::Waited { witness, landed }))
+        .to_vec(),
         OriginKind::PushSeals => vec![
             Origin::PushSeals(crate::outbox::Seals::default()),
             Origin::PushSeals(seals()),

@@ -90,7 +90,8 @@ Landed:
     so a row filed but not yet shown (a tail that waits for more) is in no base. A transition the
     core releases names the landing the store stands at (queries/watches.yaml, Landed), and a
     mutation names the last its client applied, so a call replayed across a core's restart or a
-    tab's failover still names the same rows.
+    tab's failover, or put back by an open while it waits (storage/outbox.md, Parked), still names
+    the same rows.
   from: [principles.Deterministic, principles.NoLoss]
 
 Restart:
