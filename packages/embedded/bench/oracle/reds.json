@@ -6379,18 +6379,7 @@
     "owner": "sealing (T-01a29208-8234-7692-980d-dcae0bac257d)",
     "cause": "plant: a run's commit lands after the keys hand the session the root calls its run signed (docs/spec/sync/keys.yaml, Borne): after a refused marker write's reopen, supervise stepped the driver before the turn's keys handoff and spaces:create's push went with no carried root, so the space was filed rootless and its page refused"
   },
-  {
-    "side": "replay",
-    "check": "ended handing framed open",
-    "owner": "homes (T-01a29998-b77a-7530-a9e1-783a41e62e75)",
-    "cause": "a page's nested query is refused typed limitExceeded at arguments 567 bytes within Convex's argument limit, which its stated framing leaves room for: it answers only 584 within, since its call carries the page's whole transport, its query's ask (scoped, withheld, known) beside the component path, call chain and keyring it reads (packages/embedded/src/server/query.ts, the carried transport a nested call hands; docs/spec/sync/pages.yaml, Nested)"
-  },
-  {
-    "side": "replay",
-    "check": "ended handing asked",
-    "owner": "homes (T-01a29998-b77a-7530-a9e1-783a41e62e75)",
-    "cause": "a page naming 1,000 rows it holds, 8,000 bytes of known fingerprints, refuses its nested query typed limitExceeded at arguments its stated framing leaves room for, since the call carries the page's ask, which grows with the rows the page holds and which the nested query never reads (packages/embedded/src/server/query.ts; docs/spec/sync/pages.yaml, Nested)"
-  },
+
   {
     "side": "replay",
     "check": "ended weighs",

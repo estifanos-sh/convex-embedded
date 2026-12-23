@@ -318,8 +318,14 @@ export class QueryRun {
                     options,
                     drawn,
                     {
-                      ...carried.transport,
+                      installation: carried.transport.installation,
                       stack: carried.stack,
+                      ...(carried.transport.page === undefined
+                        ? {}
+                        : { page: carried.transport.page }),
+                      ...(carried.transport.keys === undefined
+                        ? {}
+                        : { keys: carried.transport.keys }),
                     },
                   ),
                 ),

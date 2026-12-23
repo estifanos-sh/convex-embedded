@@ -49,8 +49,9 @@ Nested:
     module's load nor its transport is spend of its own and its `remaining` stays within the room
     its caller had; chunk 0's run records every count its handler, its transport and each call
     beneath it take, in order, as numbers alone, each count the mask of what moved since the one
-    before and those moves, a run of counts that moved nothing one word however long, so the counts
-    grow only with what the transaction's own limits bound, and answers them beside chunk 0 or in its throw, and each run again
+    before and those moves, a run of counts that moved nothing one word however long, and each call
+    beneath it one word beside that call's own counts, and answers them beside chunk 0 or in its
+    throw, and each run again
     answers those counts in that order and hands each call beneath it its own, since Convex counts a
     read of an interval its transaction read before as none, a run again asking a count or making a
     call its first run did not refused `EMBEDDED_INVARIANT`, and counts past chunk 0's return
@@ -60,11 +61,27 @@ Nested:
     `limitExceeded` by chunk 0's run, carrying the cells its run read, where the room its caller had
     lacks what that run spent once for each run, or once in all for a stale call, since Convex
     charges a run's reads again, a stale one's to its own transaction, and holds each to its own
-    `transactionLimits` (backend-probed). Each call's arguments beside its token and the fields
-    above are held to Convex's argument limit before it starts. Those two, a run again without room
-    and arguments within the limit whose call fields carry them past it (`bench/oracle/reds.json`,
-    side `replay`), and a run whose counts pass chunk 0's return or a call beneath it its arguments,
-    are the only calls Convex carries that are refused. A value or arguments past a bound are
+    `transactionLimits` (backend-probed). Each call's arguments are held to Convex's argument limit
+    beside its framing before it starts, so a nested query's arguments reach Convex's limit less
+    that framing and past it are refused as Convex's own refusal is, typed and catchable. Its
+    framing is its token (32 hex digits), its draw (seed, clock and a page's snapshot), its chunk and
+    argument room, its caller's used and remaining counts (11 each), its `transactionLimits` where
+    handed, a mark where it watches its reads and two where it reads a stale snapshot (one beside
+    its chunk, one beside its token), the deployment's loaded-module mask (one hex digit for every
+    four modules), where its caller is a page's run that page's component path, the names on its
+    call chain (each once) and its keyring's 32-byte caps, never the page's ask, and on a run again
+    its first run's counts. A run again's call is held to the argument room chunk 0's call left,
+    Convex's limit less its arguments and chunk 0's framing, so its counts, at least 18 bytes even
+    for one run of counts that moved nothing, refuse it `limitExceeded` wherever that room is
+    smaller. In the replay's handing fixture, every number at its largest (9 bytes in Convex's
+    size), a run again's framing is 405 bytes for a hosted call and 567 for a page's. With
+    arguments that leave the room whole, the counts alone grow 18 bytes a call followed by a count,
+    so they pass Convex's limit only after about 930,000 of them (16 MiB ÷ 18), Convex charging a
+    nested call nothing; a count that moved costs at most four words and needs a read, which
+    Convex's `documentsRead` and `databaseQueries` limits cap at 36,096 a transaction, at most
+    1.3 MB (backend-probed). Those, a run again without room or whose counts pass the argument room
+    chunk 0's call left, and a run whose counts pass chunk 0's return or a call beneath it its
+    arguments, are the only calls Convex carries that are refused. A value or arguments past a bound are
     refused `EMBEDDED_INADMISSIBLE` `limitExceeded`, typed, catchable and, for a value, carrying the
     cells its run read, and a call already on the stack `EMBEDDED_DEFINITION`.
   from:
