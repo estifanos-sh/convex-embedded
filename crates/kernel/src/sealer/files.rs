@@ -3,7 +3,7 @@
 use std::collections::BTreeSet;
 
 use binding::Failure;
-use seal::{Bound, Entropy, HANDLE, Key, Stream};
+use seal::{Bound, Entropy, HANDLE, Key, Stream, Under};
 use storage::{CHUNK_ROOM, FileMetadata, StorageError};
 use value::{Digest, RowId, Value};
 
@@ -159,7 +159,7 @@ fn forged_chunk() -> StorageError {
 }
 
 /// docs/spec/fields/sealed.yaml, Served
-type Enveloped = (Envelope, Vec<u8>, (u32, [u8; HANDLE]));
+type Enveloped = (Envelope, Vec<u8>, Under);
 
 /// docs/spec/fields/sealed.yaml, Served, Unkeyed
 enum Tried {
@@ -191,7 +191,7 @@ impl Tried {
 }
 
 /// docs/spec/sync/sealer.yaml, Streamed; docs/spec/fields/sealed.yaml, Suited
-fn header(bytes: &[u8], metadata: &FileMetadata) -> Result<(u32, [u8; HANDLE]), Unread> {
+fn header(bytes: &[u8], metadata: &FileMetadata) -> Result<Under, Unread> {
     seal::sealed_under(bytes).map_err(|error| match error {
         seal::SealError::Unsuited(suite) => Unread::Refused(sealed(
             "unsuited",
@@ -543,8 +543,9 @@ impl Sealer {
     }
 
     /// docs/spec/fields/sealed.yaml, Served
-    fn own_audience(&mut self, (at, handle): (u32, [u8; HANDLE])) -> Vec<Audience> {
-        let Some(audience) = self.held.keys_mut().and_then(|keys| keys.own(at, handle)) else {
+    fn own_audience(&mut self, under: Under) -> Vec<Audience> {
+        let own = |keys: &mut super::keys::Keys| keys.own(under.generation, under.handle);
+        let Some(audience) = self.held.keys_mut().and_then(own) else {
             return Vec::new();
         };
         let places: Vec<(String, String)> = self
@@ -657,7 +658,7 @@ impl Sealer {
         store: &storage::Step<'_>,
         envelope: &mut Envelope,
         prefix: &[u8],
-        (at, handle): (u32, [u8; HANDLE]),
+        found: Under,
         audiences: &[Audience],
         tried: &mut Tried,
     ) -> Result<(), Unread> {
@@ -666,6 +667,7 @@ impl Sealer {
         let mut last = Vec::new();
         let mut opened = None;
         let mut failed = None;
+        let mut lacking = Vec::new();
         for ((table, row), places) in audiences {
             #[cfg(feature = "counters")]
             crate::OPENINGS
@@ -719,7 +721,7 @@ impl Sealer {
                 }
                 false
             };
-            let found = keys.sender((table, row), at, handle, online, &mut opens);
+            let found = keys.sender((table, row), found, online, &mut opens);
             if let Some(error) = failed.take() {
                 return Err(Unread::Refused(Failure::from(error)));
             }
@@ -735,11 +737,16 @@ impl Sealer {
                     "a file of audience {table}.{row} is sealed under suite {suite}, which this version does not read"
                 )),
                 Err(Unopened::Forged) => Tried::Forged,
+                Err(Unopened::Lacked(under)) => {
+                    lacking.push((table.clone(), row.clone(), under));
+                    Tried::Forged
+                }
             });
             if matches!(tried, Tried::Opened(_)) {
                 break;
             }
         }
+        self.lacking.extend(lacking);
         Ok(())
     }
 

@@ -21,7 +21,7 @@ const PAGE: usize = 256;
 
 /// What the deployment does to the audience's entry at [`FAULTED`], past the ring's page.
 #[derive(Clone, Copy, Debug)]
-enum Fault {
+pub(super) enum Fault {
     /// Answers it with its bytes altered.
     Forged,
     /// Leaves it out of the page that holds it.
@@ -45,6 +45,16 @@ enum Fault {
     /// Answers the audience's log past the owner's removal of its last member and the `Key`
     /// after it, which nobody joined (`docs/spec/sync/keys.yaml`, Staged).
     Removed,
+    /// The same removal and `Key`, the value sealed under that `Key`: the audience's log answered
+    /// without the two entries, then with them (`docs/spec/sync/keys.yaml`, Sender).
+    Rekeyed(Ordered),
+}
+
+/// Whether the deployment has ordered a [`Fault::Rekeyed`]'s `Key`.
+#[derive(Clone, Copy, Debug)]
+pub(super) enum Ordered {
+    Before,
+    After,
 }
 
 /// How many entries shorter a [`Fault::Stale`] page's version is.
@@ -52,7 +62,7 @@ const STALE: usize = 3;
 
 /// How a [`Fault::Continued`] answers that account log, the deployment's answer changing between.
 #[derive(Clone, Copy, Debug)]
-enum Continuation {
+pub(super) enum Continuation {
     /// Its first entry alone, the length the whole log's: a page that ends before its length.
     Short,
     /// Every entry but the second: a continuation that skips a place.
@@ -70,7 +80,7 @@ impl Fault {
             Self::Forged | Self::Omitted => "pending keyring",
             Self::Account | Self::Continued(_) | Self::Stale => "pending verified account log",
             Self::Signed(_) => "pending signer's log",
-            Self::Whole | Self::Behind | Self::Removed => "opened",
+            Self::Whole | Self::Behind | Self::Removed | Self::Rekeyed(_) => "opened",
         }
     }
 }
@@ -90,21 +100,21 @@ const TURNS: [(usize, u64); 2] = [(10, 3), (1000, 4)];
 
 /// The deployment's copy of every log, wrap and sender record, answering each read as
 /// `packages/embedded/src/component/keyring.ts` does.
-struct Paged {
-    fault: Option<Fault>,
+pub(super) struct Paged {
+    pub(super) fault: Option<Fault>,
     /// The account log a [`Fault::Continued`] or [`Fault::Signed`] continues, and the place its
     /// verified prefix ends at.
     continued: Option<(Digest, usize)>,
     logs: BTreeMap<Digest, Vec<KeyringEntry>>,
     users: BTreeMap<String, Digest>,
     rows: BTreeMap<String, Digest>,
-    wraps: BTreeMap<(Digest, Digest), KeyringWrap>,
+    wraps: BTreeMap<(Digest, Digest), Vec<KeyringWrap>>,
     senders: Vec<KeyringSender>,
 }
 
 /// What a cold open cost: keyring turns, reads asked and documents answered.
 #[derive(Default)]
-struct Opened {
+pub(super) struct Opened {
     turns: u64,
     reads: u64,
     documents: u64,
@@ -113,7 +123,7 @@ struct Opened {
 }
 
 /// How a cold open ended.
-enum Ended {
+pub(super) enum Ended {
     Opened(Opened),
     /// The device refused the open, as the bench renders it.
     Refused(String),
@@ -149,20 +159,29 @@ fn count(read: &remote::KeyringRead, name: &str) -> usize {
 }
 
 impl Paged {
+    /// `root`'s log as the deployment has ordered it.
+    fn log(&self, root: &Digest) -> Option<&[KeyringEntry]> {
+        let held = self.logs.get(root)?;
+        let short = matches!(self.fault, Some(Fault::Rekeyed(Ordered::Before)))
+            && self.rows.values().any(|each| each == root);
+        held.get(..held.len() - if short { 2 } else { 0 })
+    }
+
     /// The newest `Key` of `root`'s log, or the one `named`, and the recipients it filed.
     fn key(
         &self,
         root: &Digest,
         named: Option<&str>,
     ) -> Option<([u8; seal::KEY_ID], &KeyringEntry)> {
-        self.logs.get(root)?.iter().rev().find_map(|held| {
-            match decoded(&held.bytes).ok()?.body.op {
+        self.log(root)?
+            .iter()
+            .rev()
+            .find_map(|held| match decoded(&held.bytes).ok()?.body.op {
                 Op::Key { id, .. } if named.is_none_or(|named| Hex::encode(&id) == named) => {
                     Some((id, held))
                 }
                 _ => None,
-            }
-        })
+            })
     }
 
     fn entries(
@@ -172,14 +191,14 @@ impl Paged {
         ahead: bool,
         spent: &mut u64,
     ) -> Option<Value> {
-        let held = self.logs.get(root)?;
+        let held = self.log(root)?;
         let audience = self.rows.values().any(|each| each == root);
         let held = match self.fault {
             Some(Fault::Stale) if ahead => held.get(..held.len().saturating_sub(STALE))?,
             Some(Fault::Behind) if ahead && audience => {
                 held.get(..held.len().saturating_sub(STALE))?
             }
-            _ => held.as_slice(),
+            _ => held,
         };
         let page: Vec<Value> = held
             .iter()
@@ -227,7 +246,15 @@ impl Paged {
     }
 
     fn wrap(&self, root: &Digest, member: &str, spent: &mut u64) -> Value {
-        let Some(wrap) = unhex::<32>(member).and_then(|member| self.wraps.get(&(*root, member)))
+        let newest = self.key(root, None).map(|(id, _)| id);
+        let Some(wrap) = unhex::<32>(member)
+            .and_then(|member| self.wraps.get(&(*root, member)))
+            .and_then(|wraps| {
+                wraps
+                    .iter()
+                    .find(|wrap| Some(wrap.key) == newest)
+                    .or_else(|| wraps.last())
+            })
         else {
             return Value::Null;
         };
@@ -367,7 +394,7 @@ impl Paged {
                 Some(listed(self.users.get(rest)))
             }
             "ring" => self.ring(rest.split_once(':')?.1, read, spent),
-            "entries" | "page" => self.entries(
+            "entries" | "page" | "past" => self.entries(
                 &root?,
                 (count(read, "from"), count(read, "count")),
                 kind == "page",
@@ -490,7 +517,7 @@ fn approved(
     let (device, _) = approved.first().ok_or("no device approved")?;
     let (record, sender) = signed(entropy, root, key, device)?;
     senders.push(record);
-    let (at, _) = seal::sealed_under(envelope).map_err(fail)?;
+    let at = seal::sealed_under(envelope).map_err(fail)?.generation;
     envelope.clear();
     seal::Bound::new(root, FIELD.0, FIELD.1)
         .and_then(|bound| {
@@ -508,12 +535,12 @@ fn approved(
 }
 
 /// A reader's device before its cold open of one sealed name, and the deployment answering it.
-struct Prepared {
-    device: Sealing,
-    paged: Paged,
+pub(super) struct Prepared {
+    pub(super) device: Sealing,
+    pub(super) paged: Paged,
     user: &'static str,
     members: usize,
-    envelope: Vec<u8>,
+    pub(super) envelope: Vec<u8>,
     /// Each standing subscription, by key: the read it holds and the answer it last took.
     held: BTreeMap<String, (remote::KeyringRead, Option<Value>)>,
     /// The turns after which the audience counted as read whole while the device held fewer of
@@ -524,7 +551,7 @@ struct Prepared {
 impl Prepared {
     /// Hands each standing subscription whose answer the deployment changed its new answer, and
     /// no other, as the driver does; returns how many changed.
-    fn changed(&mut self) -> usize {
+    pub(super) fn changed(&mut self) -> usize {
         let mut answers = Vec::new();
         for (key, (read, answer)) in &mut self.held {
             let now = self.paged.answer(key, read, self.user, &mut 0);
@@ -541,9 +568,93 @@ impl Prepared {
         changed
     }
 
+    /// The answers of each read `asked` that is new or changed, and how many are.
+    pub(super) fn asked(
+        &mut self,
+        asked: BTreeMap<String, remote::KeyringRead>,
+        counted: &mut Opened,
+    ) -> (u64, Vec<remote::KeyringAnswer>) {
+        // docs/spec/sync/remote.yaml, Keyrings: an unchanged subscription keeps its answer.
+        let mut held = BTreeMap::new();
+        let mut answers = Vec::new();
+        let mut fresh = 0_u64;
+        for (key, read) in asked {
+            let answer = match self.held.remove(&key) {
+                Some((before, answer)) if before == read => answer,
+                _ => {
+                    fresh += 1;
+                    counted.recipients += u64::from(key.starts_with("recipients:"));
+                    let answer = self
+                        .paged
+                        .answer(&key, &read, self.user, &mut counted.documents);
+                    answers.extend(answer.clone().map(|value| remote::KeyringAnswer::Read {
+                        key: self.paged.keyed(&key),
+                        result: Ok(value),
+                    }));
+                    answer
+                }
+            };
+            held.insert(key, (read, answer));
+        }
+        self.held = held;
+        (fresh, answers)
+    }
+
+    /// Every new read of the device answered once, save its wrap of the audience, which stays
+    /// unanswered; returns how many were new.
+    pub(super) fn unwrapped(&mut self) -> Result<u64, String> {
+        let root = *self.paged.rows.get("named").ok_or("no audience")?;
+        let wrap = format!("wrap:{}", Hex::encode(&root));
+        let asked = self.device.reads();
+        let (fresh, mut answers) = self.asked(asked, &mut Opened::default());
+        answers.retain_mut(|answer| {
+            let remote::KeyringAnswer::Read {
+                key,
+                result: Ok(value),
+            } = answer
+            else {
+                return true;
+            };
+            if key.starts_with("ring:")
+                && let Value::Object(ring) = value
+            {
+                ring.remove("wrap");
+            }
+            *key != wrap
+        });
+        if let Some((_, answer)) = self.held.get_mut(&wrap) {
+            *answer = None;
+        }
+        self.device.answer(answers);
+        Ok(fresh)
+    }
+
+    /// Leaves every member the wraps of the audience's first generation alone, as a member the
+    /// `Key` after it removed holds.
+    pub(super) fn unshared(&mut self) {
+        for wraps in self.paged.wraps.values_mut() {
+            wraps.truncate(1);
+        }
+    }
+
+    /// Hands the device the sender record its value names, as a link that carries it does.
+    pub(super) fn recorded(&mut self) -> Result<(), String> {
+        let under = seal::sealed_under(&self.envelope).map_err(fail)?;
+        let root = *self.paged.rows.get("named").ok_or("no audience")?;
+        let (id, _) = self.paged.key(&root, None).ok_or("no `Key`")?;
+        let handle = Hex::encode(&under.handle);
+        let key = Hex::encode(&id);
+        let records = self.paged.senders(&root, &key, &handle, &mut 0);
+        self.device.answer(vec![remote::KeyringAnswer::Read {
+            key: format!("senders:{}:{key}:{handle}", Hex::encode(&root)),
+            result: Ok(records),
+        }]);
+        Ok(())
+    }
+
     /// Drives the open until it opens, is refused or loads with nothing new to ask, answering each
     /// subscription only when it is new or its read changed.
-    fn drive(&mut self) -> Ended {
+    pub(super) fn drive(&mut self) -> Ended {
         let mut counted = Opened::default();
         let members = self.members;
         loop {
@@ -560,30 +671,8 @@ impl Prepared {
                     "sealer: a cold open at {members} members never opened"
                 ));
             }
-            // docs/spec/sync/remote.yaml, Keyrings: an unchanged subscription keeps its answer.
             let asked = self.device.reads();
-            let mut held = BTreeMap::new();
-            let mut answers = Vec::new();
-            let mut fresh = 0_u64;
-            for (key, read) in asked {
-                let answer = match self.held.remove(&key) {
-                    Some((before, answer)) if before == read => answer,
-                    _ => {
-                        fresh += 1;
-                        counted.recipients += u64::from(key.starts_with("recipients:"));
-                        let answer =
-                            self.paged
-                                .answer(&key, &read, self.user, &mut counted.documents);
-                        answers.extend(answer.clone().map(|value| remote::KeyringAnswer::Read {
-                            key: self.paged.keyed(&key),
-                            result: Ok(value),
-                        }));
-                        answer
-                    }
-                };
-                held.insert(key, (read, answer));
-            }
-            self.held = held;
+            let (fresh, answers) = self.asked(asked, &mut counted);
             if fresh == 0 {
                 return Ended::Stalled(format!(
                     "sealer: a cold open at {members} members loads with no read to answer"
@@ -614,7 +703,7 @@ fn opened(members: usize, fault: Option<Fault>) -> Result<(Ended, Sealing, Vec<u
     clippy::too_many_lines,
     reason = "one reader's device and the deployment's copy, each fault's change beside it"
 )]
-fn prepared(members: usize, fault: Option<Fault>) -> Result<Prepared, String> {
+pub(super) fn prepared(members: usize, fault: Option<Fault>) -> Result<Prepared, String> {
     let row = "named";
     let mut entropy = Entropy::new([61; 32]);
     let devices = if matches!(fault, Some(Fault::Stale)) {
@@ -674,6 +763,24 @@ fn prepared(members: usize, fault: Option<Fault>) -> Result<Prepared, String> {
             &mut envelope,
         )?);
     }
+    if matches!(fault, Some(Fault::Rekeyed(_))) {
+        let rekey = removed(&mut entropy, (&owner, &others), (&root, &key), &mut held)?;
+        let (record, sender) = signed(&mut entropy, &root, &rekey, &owner.device)?;
+        senders.push(record);
+        envelope.clear();
+        seal::Bound::new(&root, FIELD.0, FIELD.1)
+            .and_then(|bound| {
+                bound.seal(
+                    &mut entropy,
+                    &seal::Place::Value,
+                    1,
+                    &sender,
+                    &Value::Null.encode(),
+                    &mut envelope,
+                )
+            })
+            .map_err(fail)?;
+    }
     senders.sort_by(|a, b| a.sender.cmp(&b.sender));
     senders.dedup_by(|a, b| a.sender == b.sender);
     if matches!(fault, Some(Fault::Removed)) {
@@ -694,18 +801,20 @@ fn prepared(members: usize, fault: Option<Fault>) -> Result<Prepared, String> {
     }
     let mut rows = BTreeMap::new();
     rows.insert(row.to_owned(), root);
+    let mut wraps: BTreeMap<(Digest, Digest), Vec<KeyringWrap>> = BTreeMap::new();
+    for wrap in held.wraps.iter().chain(&own.wraps) {
+        wraps
+            .entry((wrap.root, wrap.member))
+            .or_default()
+            .push(wrap.clone());
+    }
     let paged = Paged {
         fault,
         continued,
         logs: held.logs.iter().cloned().collect(),
         users,
         rows,
-        wraps: held
-            .wraps
-            .iter()
-            .chain(&own.wraps)
-            .map(|wrap| ((wrap.root, wrap.member), wrap.clone()))
-            .collect(),
+        wraps,
         senders,
     };
     let device = Sealing::load(&reader.seed, user, own)?;
@@ -721,13 +830,13 @@ fn prepared(members: usize, fault: Option<Fault>) -> Result<Prepared, String> {
 }
 
 /// [`Fault::Removed`]: the owner removes its last member and keys again, nobody joining, the `Key`
-/// filing each remaining member's recipient unchanged.
+/// filing each remaining member's recipient unchanged: the `Key`.
 fn removed(
     entropy: &mut Entropy,
     (owner, others): (&Account, &[Account]),
     (root, key): (&Digest, &Key),
     held: &mut KeyringsHeld,
-) -> Result<(), String> {
+) -> Result<Key, String> {
     let leaver = others.last().ok_or("a removal of no member")?;
     let mut recipients = Vec::with_capacity(others.len());
     let kept = others.split_last().map_or(&[][..], |(_, kept)| kept);
@@ -798,7 +907,7 @@ fn removed(
             })
             .collect(),
     });
-    Ok(())
+    Ok(rekey)
 }
 
 /// docs/spec/sync/keys.yaml, Staged: online, a `Key` after a removal nobody joined is whole by its

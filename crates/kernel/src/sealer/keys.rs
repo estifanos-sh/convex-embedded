@@ -18,6 +18,7 @@ mod rows;
 mod seals;
 mod senders;
 mod tips;
+mod unordered;
 mod verify;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -27,7 +28,7 @@ use remote::link::room;
 pub(crate) use seal::layout::Public;
 use seal::layout::{Anchor, Entry, Kind, Link, Member, Name, Op, Sender, Wrap};
 use seal::{
-    Bound, Code, Device, Entropy, HANDLE, Held, Holder, KEY_ID, Key, Log, Place, Recipient,
+    Bound, Code, Device, Entropy, HANDLE, Held, Holder, KEY_ID, Key, Log, Place, Recipient, Under,
 };
 use storage::{
     KeyringDeleted, KeyringEntry, KeyringOwed, KeyringPin, KeyringProposed, KeyringRecipient,
@@ -62,9 +63,14 @@ pub(crate) enum Unopened {
     /// docs/spec/fields/sealed.yaml, Unkeyed
     Unheld(&'static str),
     Forged,
+    /// docs/spec/sync/keys.yaml, Sender
+    Lacked(Under),
     /// docs/spec/fields/sealed.yaml, Suited
     Unsuited(u32),
 }
+
+/// docs/spec/sync/keys.yaml, Sender; docs/spec/sync/sealer.yaml, Withheld
+pub(crate) type Lacked = (String, String, Under);
 
 /// docs/spec/sync/sealer.yaml, Holdings
 #[derive(Default)]
@@ -716,6 +722,29 @@ impl Ring {
         }
     }
 
+    /// docs/spec/sync/keys.yaml, Sender
+    const fn unordered(&mut self) -> Option<&mut unordered::Unordered> {
+        match &mut self.condition {
+            Condition::Active(paged) => Some(&mut paged.unordered),
+            Condition::Split { .. } | Condition::Unsuited(_) => None,
+        }
+    }
+
+    /// docs/spec/sync/keys.yaml, Sender; docs/spec/sync/sealer.yaml, Asked
+    const fn past(&self) -> Option<u64> {
+        match &self.condition {
+            Condition::Active(paged) => paged.unordered.asked(),
+            Condition::Split { .. } | Condition::Unsuited(_) => None,
+        }
+    }
+
+    /// docs/spec/sync/keys.yaml, Sender
+    fn landed(&mut self) {
+        if let (Condition::Active(paged), Some(log)) = (&mut self.condition, &self.log) {
+            paged.unordered.verified(log.newest(), log.length());
+        }
+    }
+
     /// docs/spec/sync/sealer.yaml, Needed
     fn named(&mut self, standing: bool, read: Option<u64>) -> Option<u64> {
         match &mut self.condition {
@@ -859,6 +888,13 @@ impl Wrapped {
 
     const fn answered(&self) -> bool {
         matches!(self, Self::Answered(_))
+    }
+
+    /// docs/spec/sync/keys.yaml, Held; docs/spec/sync/sealer.yaml, Asked
+    fn ask(&mut self, before: &[u8; KEY_ID]) {
+        if self.held().is_some_and(|held| held.key == *before) {
+            *self = Self::Unanswered;
+        }
     }
 
     /// docs/spec/sync/keys.yaml, Held
@@ -1335,6 +1371,8 @@ pub(crate) struct Keys {
     unkept: KeyringsHeld,
     /// docs/spec/sync/keys.yaml, Labeled
     label: String,
+    /// docs/spec/sync/sealer.yaml, Needed
+    pub(crate) session: u64,
     /// docs/spec/sync/keys.yaml, Linked
     shows: Option<Digest>,
     /// docs/spec/sync/keys.yaml, Linked
@@ -1766,6 +1804,7 @@ impl Keys {
             account_wraps: Tracked::new(BTreeMap::new()),
             unkept: KeyringsHeld::default(),
             label: String::new(),
+            session: 0,
             shows: None,
             shown: std::cell::RefCell::new(None),
             act: Tracked::new(None),

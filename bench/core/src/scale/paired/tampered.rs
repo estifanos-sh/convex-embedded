@@ -10,7 +10,9 @@
 //! audience of it is known, so its opening is refused as unheld, until a row's sealed field names it,
 //! a new row's or one that named it plain before, by its member's write or the device's own. A file
 //! many rows of one vault name is tried once for each field they name it in, whatever their number.
-//! A device action refused a file's URL reads it anew after each effect it awaits.
+//! A device action refused a file's URL reads it anew after each effect it awaits. A file or a value
+//! that names a generation its keyring's log lacks is forged only as far as the deployment last
+//! answered (docs/spec/sync/keys.yaml, Sender).
 
 #![expect(clippy::use_debug, reason = "a red row says what each list answered")]
 
@@ -18,11 +20,12 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::atomic::Ordering;
 
+use bench_driver::scale::driver::{base64, unbase64};
 use bench_trace::{exact, flat, linear};
 use binding::{CallKind, CoreAnswer, CoreEffect, CoreInput, FetchReply};
 use value::Value;
 
-use super::ordered::{Vault, apart, booted, filed, opened, watch};
+use super::ordered::{Vault, apart, booted, filed, member, opened, watch};
 use super::parked::drive;
 use super::{World, object};
 
@@ -53,9 +56,13 @@ const SWAPPED: [u32; 2] = [9_115, 9_116];
 const REOPENED: [u32; 2] = [9_117, 9_118];
 /// Bob's watch of the list that catches a refusal alone.
 const FORGIVEN: u32 = 9_119;
+/// Bob's watches of a file's URL and of a pay, each sealed under a generation not yet ordered.
+const UNORDERED: [u32; 2] = [9_120, 9_121];
 
 /// Where a sealed file's header names its sender's handle.
-const HANDLE: usize = 10;
+const HANDLE: usize = 2;
+/// Where an envelope's header names its generation.
+const GENERATION: usize = 1;
 
 /// What stands in the altered file's place.
 #[derive(Clone, Copy)]
@@ -68,6 +75,8 @@ enum Tamper {
     Elsewhere,
     /// The envelope under a handle no sender's record names.
     Unfiled,
+    /// The envelope naming the generation the vault's next `Key` orders.
+    Unordered,
 }
 
 impl Tamper {
@@ -81,6 +90,11 @@ impl Tamper {
                 .iter()
                 .enumerate()
                 .map(|(at, byte)| if at == HANDLE { !byte } else { *byte })
+                .collect(),
+            Self::Unordered => sealed
+                .iter()
+                .enumerate()
+                .map(|(at, byte)| if at == GENERATION { byte + 1 } else { *byte })
                 .collect(),
         }
     }
@@ -131,7 +145,7 @@ fn planted(world: &mut World, tamper: Tamper) -> Result<String, String> {
     let (id, mut row) = stored(world, tamper)?;
     row["file"] = serde_json::json!(id);
     let table = match tamper {
-        Tamper::Suite | Tamper::Plain | Tamper::Unfiled => "sealedFiles",
+        Tamper::Suite | Tamper::Plain | Tamper::Unfiled | Tamper::Unordered => "sealedFiles",
         Tamper::Elsewhere => {
             row["run"] = serde_json::json!(RUN);
             if let Some(row) = row.as_object_mut() {
@@ -605,6 +619,113 @@ fn awaited(pack: &str, program: &str, dir: &Path) -> Result<bool, String> {
     ))
 }
 
+/// The vault's secret stored again, its pay naming the generation the vault's next `Key` orders:
+/// its id.
+fn repaid(world: &mut World) -> Result<String, String> {
+    let mut row = world
+        .socket
+        .rows("secrets")?
+        .into_iter()
+        .next()
+        .ok_or("the deployment holds no secret")?;
+    let pay = row["pay"]["$bytes"].as_str().ok_or("a pay is no bytes")?;
+    let pay = Tamper::Unordered.alter(&unbase64(pay));
+    let named = row.as_object_mut().ok_or("a row is no object")?;
+    let before = named.remove("_id");
+    named.remove("_creationTime");
+    named.remove("embedded");
+    row["pay"] = serde_json::json!({ "$bytes": base64(&pay) });
+    row["n"] = serde_json::json!(7.0);
+    world.socket.insert("secrets", &[row])?;
+    world.settle()?;
+    world
+        .socket
+        .rows("secrets")?
+        .into_iter()
+        .find(|row| Some(&row["_id"]) != before.as_ref() && row["n"] == 7.0)
+        .and_then(|row| row["_id"].as_str().map(str::to_owned))
+        .ok_or_else(|| "the altered secret is not stored".to_owned())
+}
+
+/// A file and a pay of the vault that name a generation no `Key` has ordered, which Bob watches,
+/// the file offline first, until Alice's removal of Carol orders it: what each answers.
+fn unordered(pack: &str, program: &str, dir: &Path) -> Result<bool, String> {
+    let mut world = booted(pack, program, dir, &["bob", "carol"])?;
+    let vault = opened(&mut world, 2, RUN)?;
+    let carol = member(&mut world, &vault.local, "carol")?;
+    filed(&mut world, 0, &vault, 0.0)?;
+    world.settle()?;
+    let rows = object(&[("vault", vault.hosted.clone())]);
+    watch(&mut world, 1, ROWS, "vaults:attached", &rows)?;
+    let file = planted(&mut world, Tamper::Unordered)?;
+    let secret = repaid(&mut world)?;
+    let link = object(&[("id", Value::String(file))]);
+    let secret = object(&[("secret", Value::String(secret))]);
+    let [linked, sealed] = UNORDERED;
+    let both = |world: &World| UNORDERED.map(|at| shown(world, at));
+    world.network(1, false)?;
+    watch(&mut world, 1, linked, "vaults:link", &link)?;
+    let offline = shown(&world, linked);
+    let before = heard(&world);
+    world.network(1, true)?;
+    watch(&mut world, 1, sealed, "vaults:secret", &secret)?;
+    let online = both(&world);
+    let refused = failures(&world, before, &UNORDERED);
+    world.network(1, false)?;
+    let after = both(&world);
+    world.network(1, true)?;
+    world.settle()?;
+    let before = heard(&world);
+    world.call(
+        0,
+        CallKind::Mutation,
+        "vaults:remove",
+        &object(&[("vault", vault.local), ("user", Value::String(carol))]),
+    )?;
+    world.settle()?;
+    let again = failures(&world, before, &UNORDERED)
+        .iter()
+        .filter(|failure| failure.contains("does not authenticate"))
+        .count() as u64;
+    let landed = both(&world);
+    world.socket.close();
+    eprintln!(
+        "tampered: unordered offline {offline:?}, online {online:?} by {refused:?}, offline again {after:?}, landed {landed:?}"
+    );
+    let unheld = Shown::Refused("EMBEDDED_UNHELD".to_owned(), String::new());
+    let [linked, sealed] = &landed;
+    let delivered =
+        matches!(sealed, Shown::Returned(row) if matches!(row.get("pay"), Some(Value::Bytes(_))));
+    let forged = |shown: &[Shown; 2]| {
+        shown
+            .iter()
+            .filter(|shown| **shown != refusal("forged"))
+            .count() as u64
+    };
+    let mut pass = true;
+    for (name, wrong) in [
+        (
+            "a sealed file naming a generation its keyring's log lacks is unheld to a device offline",
+            u64::from(offline != unheld),
+        ),
+        (
+            "online it and a sealed value naming one are each forged once a read of the log asked after it was met answers, no other failure shown",
+            forged(&online) + (refused.len() as u64).abs_diff(2),
+        ),
+        (
+            "each stays forged as the device goes offline again",
+            forged(&after),
+        ),
+        (
+            "the landing of the `Key` that orders the generation runs each again, neither forged nor its refusal shown again",
+            u64::from(*linked != unheld) + u64::from(!delivered) + again,
+        ),
+    ] {
+        pass &= exact(ITEM, name, "answers wrong", wrong, 0);
+    }
+    Ok(pass)
+}
+
 /// Whether Bob's device refuses a call of `name` for the file it names.
 fn refuses(world: &mut World, name: &str, args: &[(&str, Value)]) -> bool {
     let called = world.loaded(1, CallKind::Mutation, name, &object(args));
@@ -1056,6 +1177,7 @@ pub(in super::super) fn run(args: &[String]) -> ExitCode {
         apart(&dir, "partial", |dir| partial(pack, program, dir)),
         apart(&dir, "unopened", |dir| unopened(pack, program, dir)),
         apart(&dir, "awaited", |dir| awaited(pack, program, dir)),
+        apart(&dir, "unordered", |dir| unordered(pack, program, dir)),
         apart(&dir, "unsealed", |dir| unsealed(pack, program, dir)),
         apart(&dir, "elsewhere", |dir| elsewhere(pack, program, dir)),
         apart(&dir, "renamed", |dir| renamed(pack, program, dir)),

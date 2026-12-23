@@ -21,7 +21,7 @@ pub(crate) use kept::{Inputs, Kept, Marked, Place, marked};
 #[cfg(feature = "counters")]
 pub use keys::Bench;
 pub use keys::Share;
-use keys::{Keys, Unopened};
+use keys::{Keys, Lacked, Unopened};
 pub(crate) use keys::{Listed, Moved, Read, Seated, Status, Unverified, Wanted};
 #[cfg(feature = "counters")]
 pub use queue::Carriers;
@@ -101,6 +101,8 @@ impl From<Failure> for Unsealed {
 struct Walked {
     loading: bool,
     unopened: u64,
+    /// docs/spec/sync/keys.yaml, Sender
+    lacking: Option<Lacked>,
 }
 
 /// docs/spec/sync/peers.yaml, Departed
@@ -236,6 +238,8 @@ enum Opened {
     Changed(CoreAnswer),
     /// docs/spec/fields/sealed.yaml, Delivered
     Kept(CoreAnswer),
+    /// docs/spec/sync/keys.yaml, Sender
+    Lacked(Lacked, CoreAnswer),
     Unloaded,
 }
 
@@ -277,11 +281,15 @@ pub(crate) struct Sealer {
     keyed: bool,
     /// docs/spec/sync/keys.yaml, Held
     reloaded: bool,
+    /// docs/spec/sync/sealer.yaml, Needed
+    sessions: u64,
     waiting: Vec<Withheld>,
     /// docs/spec/fields/sealed.yaml, Delivered; docs/spec/sync/sealer.yaml, Withheld
-    withheld: BTreeMap<u32, Withheld>,
+    withheld: BTreeMap<u32, (Option<Lacked>, Withheld)>,
     /// docs/spec/sync/sealer.yaml, Withheld
     file_waited: bool,
+    /// docs/spec/sync/keys.yaml, Sender; docs/spec/sync/sealer.yaml, Withheld
+    lacking: BTreeSet<Lacked>,
     /// docs/spec/sync/keys.yaml, Added; docs/spec/sync/sealer.yaml, Noted
     members: BTreeMap<(String, String), (String, String)>,
     /// docs/spec/sync/sealer.yaml, Noted
@@ -361,7 +369,7 @@ fn unsealed_of(unsealed: &Unopened, table: &str, row: &str) -> Unsealed {
     let (what, loading) = match *unsealed {
         Unopened::Unloaded => ("answer", true),
         Unopened::Unheld(what) => (what, false),
-        Unopened::Forged => ("verified keyring", false),
+        Unopened::Forged | Unopened::Lacked(_) => ("verified keyring", false),
         Unopened::Unsuited(suite) => {
             return Unsealed::from(sealed(
                 "unsuited",
@@ -672,6 +680,8 @@ impl Sealer {
                     .map_or_default(|(_, newest)| newest.cast_unsigned()),
             );
             keys.label(&self.label);
+            self.sessions += 1;
+            keys.session = self.sessions;
             keys.sealers.clone_from(&self.sealers);
             // docs/spec/sync/sealer.yaml, Needed
             for (table, row) in unmet {
@@ -1070,7 +1080,10 @@ impl Sealer {
             self.unopened = self.unopened.saturating_add(walked.unopened);
         }
         match moved {
-            Err(failure) => Opened::Changed(CoreAnswer::Failed { failure }),
+            Err(failure) => match walked.lacking {
+                Some(lacked) => Opened::Lacked(lacked, CoreAnswer::Failed { failure }),
+                None => Opened::Changed(CoreAnswer::Failed { failure }),
+            },
             Ok(_) if walked.loading => Opened::Unloaded,
             Ok(false) if kept => Opened::Kept(answer.clone()),
             Ok(false) => Opened::Same,
@@ -1127,8 +1140,9 @@ impl Sealer {
                 self.waiting.push(waiting);
                 return None;
             }
-            Opened::Changed(answer) => (answer, false),
-            Opened::Kept(answer) => (answer, true),
+            Opened::Changed(answer) => (answer, None),
+            Opened::Kept(answer) => (answer, Some(None)),
+            Opened::Lacked(lacked, answer) => (answer, Some(Some(lacked))),
         };
         Some(match waiting {
             Withheld::Publish {
@@ -1136,15 +1150,10 @@ impl Sealer {
                 at,
                 answer: sealed,
             } => {
-                if kept {
-                    self.withheld.insert(
-                        watch,
-                        Withheld::Publish {
-                            watch,
-                            at,
-                            answer: sealed,
-                        },
-                    );
+                if let Some(lacked) = kept {
+                    let answer = sealed;
+                    self.withheld
+                        .insert(watch, (lacked, Withheld::Publish { watch, at, answer }));
                 }
                 Withheld::Publish { watch, at, answer }
             }
@@ -1163,7 +1172,18 @@ impl Sealer {
     /// docs/spec/sync/sealer.yaml, Withheld
     pub(crate) fn unheld(&mut self) -> Vec<Withheld> {
         let mut unheld = std::mem::take(&mut self.waiting);
-        unheld.extend(std::mem::take(&mut self.withheld).into_values());
+        // docs/spec/sync/keys.yaml, Sender
+        let keys = self.held.keys();
+        let forged = |lacked: &Lacked| keys.is_some_and(|keys| keys.forges(lacked));
+        let (kept, moved) = std::mem::take(&mut self.withheld)
+            .into_iter()
+            .partition(|(_, (lacked, _))| lacked.as_ref().is_some_and(forged));
+        self.withheld = kept;
+        let moved: BTreeMap<u32, (Option<Lacked>, Withheld)> = moved;
+        unheld.extend(moved.into_values().map(|(_, waiting)| waiting));
+        let before = self.lacking.len();
+        self.lacking.retain(forged);
+        self.file_waited |= self.lacking.len() < before;
         unheld
     }
 
@@ -1481,7 +1501,10 @@ impl Sealer {
                     walked.unopened = walked.unopened.saturating_add(1);
                     continue;
                 }
-                Err(Unopened::Forged) => {
+                Err(unopened @ (Unopened::Forged | Unopened::Lacked(_))) => {
+                    if let Unopened::Lacked(under) = unopened {
+                        walked.lacking = Some((field.table.clone(), row, under));
+                    }
                     self.forged = self.forged.saturating_add(1);
                     return Err(sealed(
                         "forged",
@@ -3491,7 +3514,7 @@ fn resealed(
     keys.seal(entropy, to, place, &plain, resolve, asking)
         .map_err(|unopened| match unopened {
             Unopened::Unloaded | Unopened::Unsuited(_) => unsealed_of(&unopened, to.0, to.1),
-            Unopened::Unheld(_) | Unopened::Forged => Unsealed::from(refused(
+            Unopened::Unheld(_) | Unopened::Forged | Unopened::Lacked(_) => Unsealed::from(refused(
                 "EMBEDDED_INVALID_ARGUMENT",
                 &format!(
                     "a move of {}.{} to audience {}.{}, which this device holds no generation of to seal it again under",

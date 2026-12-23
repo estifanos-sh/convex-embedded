@@ -537,8 +537,7 @@ impl Core {
         );
         let reached = self.reach_keys();
         if loaded || reached {
-            self.outbox.unsealed((&self.store, &mut self.broken));
-            self.calls.landed();
+            self.unseal();
         }
     }
 

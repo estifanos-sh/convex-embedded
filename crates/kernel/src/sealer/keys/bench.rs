@@ -126,7 +126,7 @@ impl Bench {
         match unsealed {
             Unopened::Unloaded => "loading".to_owned(),
             Unopened::Unheld(what) => (*what).to_owned(),
-            Unopened::Forged => "forged".to_owned(),
+            Unopened::Forged | Unopened::Lacked(_) => "forged".to_owned(),
             Unopened::Unsuited(_) => "unsuited".to_owned(),
         }
     }
@@ -198,8 +198,8 @@ impl Bench {
     /// docs/spec/sync/sealer.yaml, Counted
     #[must_use]
     pub fn own(&mut self, envelope: &[u8]) -> Option<(String, String)> {
-        let (at, handle) = seal::sealed_under(envelope).ok()?;
-        self.keys.own(at, handle)
+        let under = seal::sealed_under(envelope).ok()?;
+        self.keys.own(under.generation, under.handle)
     }
 
     /// docs/spec/sync/peers.yaml, Keyrings
@@ -440,9 +440,9 @@ impl Bench {
 
     /// docs/spec/fields/sealed.yaml, Served
     pub fn under(&mut self, audience: (&str, &str), envelope: &[u8]) -> Result<(), String> {
-        let (at, handle) = seal::sealed_under(envelope).map_err(|_| "forged".to_owned())?;
+        let under = seal::sealed_under(envelope).map_err(|_| "forged".to_owned())?;
         self.keys
-            .sender(audience, at, handle, false, &mut |_, _| false)
+            .sender(audience, under, false, &mut |_, _| false)
             .map_err(|unopened| refusal(&unopened))
     }
 
@@ -1373,7 +1373,7 @@ fn refusal(unopened: &Unopened) -> String {
     match unopened {
         Unopened::Unloaded => "loading".to_owned(),
         Unopened::Unheld(what) => format!("pending {what}"),
-        Unopened::Forged => "forged".to_owned(),
+        Unopened::Forged | Unopened::Lacked(_) => "forged".to_owned(),
         Unopened::Unsuited(_) => "unsuited".to_owned(),
     }
 }

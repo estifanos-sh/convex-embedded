@@ -1,9 +1,9 @@
 //! docs/spec/sync/keys.yaml, Sender, Trusted
 
 use super::{
-    BTreeSet, Bound, Digest, Entropy, Found, HANDLE, Hex, KEY_ID, Key, KeyringDeleted,
-    KeyringSender, Keys, Log, Name, Owed, Place, Resolve, Sender, Tended, Unopened, Wrapped,
-    audience_name, pending, removed_since, sender_of,
+    Audience, BTreeSet, Bound, Condition, Digest, Entropy, Found, HANDLE, Hex, KEY_ID, Key,
+    KeyringDeleted, KeyringSender, Keys, Log, Name, Owed, Place, Resolve, Sender, Tended, Under,
+    Unopened, Wrapped, audience_name, pending, removed_since, sender_of,
 };
 
 impl Keys {
@@ -301,6 +301,20 @@ impl Keys {
         }
     }
 
+    /// docs/spec/sync/keys.yaml, Sender
+    pub(crate) fn forges(&self, (table, row, under): &super::Lacked) -> bool {
+        self.audiences
+            .get(&(table.clone(), row.clone()))
+            .and_then(|held| held.era_of(under.generation))
+            .is_some_and(|(held, generation)| match &held.ring.condition {
+                Condition::Active(paged) => paged.unordered.forged(&Under {
+                    generation,
+                    ..*under
+                }),
+                Condition::Split { .. } | Condition::Unsuited(_) => false,
+            })
+    }
+
     /// docs/spec/fields/sealed.yaml, Delivered
     pub(crate) fn open(
         &mut self,
@@ -309,12 +323,12 @@ impl Keys {
         envelope: &[u8],
         asking: bool,
     ) -> Result<Vec<u8>, Unopened> {
-        let (at, handle) = seal::sealed_under(envelope).map_err(|error| match error {
+        let under = seal::sealed_under(envelope).map_err(|error| match error {
             seal::SealError::Unsuited(suite) => Unopened::Unsuited(suite),
             _ => Unopened::Forged,
         })?;
         let mut out = Vec::new();
-        self.sender(audience, at, handle, asking, &mut |root, key| {
+        self.sender(audience, under, asking, &mut |root, key| {
             out.clear();
             Bound::new(root, place.0, place.1)
                 .and_then(|bound| bound.open(&Place::Value, key, envelope, &mut out))
@@ -328,12 +342,11 @@ impl Keys {
     pub(crate) fn sender(
         &mut self,
         audience: (&str, &str),
-        at: u32,
-        handle: [u8; HANDLE],
+        under: Under,
         asking: bool,
         opens: &mut dyn FnMut(&Digest, &Key) -> bool,
     ) -> Result<(), Unopened> {
-        self.sought(audience, at, handle, asking, opens)
+        self.sought(audience, under, asking, opens)
             .map_err(|unopened| self.past(audience, unopened))
     }
 
@@ -345,12 +358,12 @@ impl Keys {
     fn sought(
         &mut self,
         audience: (&str, &str),
-        at: u32,
-        handle: [u8; HANDLE],
+        under: Under,
         asking: bool,
         opens: &mut dyn FnMut(&Digest, &Key) -> bool,
     ) -> Result<(), Unopened> {
         let name = (audience.0.to_owned(), audience.1.to_owned());
+        let handle = under.handle;
         let wait = |what| {
             if asking {
                 Unopened::Unloaded
@@ -367,7 +380,9 @@ impl Keys {
         }
         self.need(&name);
         let row = self.audiences.hold(&name, Tended::kept);
-        let Some((held, at)) = row.era(at) else {
+        // docs/spec/sync/sealer.yaml, Asked
+        let seated = under.generation >= row.succession().1;
+        let Some((held, at)) = row.era(under.generation) else {
             return Err(Unopened::Forged);
         };
         // docs/spec/fields/sealed.yaml, Unkeyed; docs/spec/sync/keys.yaml, Split
@@ -385,22 +400,22 @@ impl Keys {
                 wait("keyring")
             });
         }
-        if held.opened.is_empty() {
-            // docs/spec/fields/sealed.yaml, Unkeyed; docs/spec/sync/keys.yaml, Held
+        // docs/spec/fields/sealed.yaml, Unkeyed; docs/spec/sync/keys.yaml, Held
+        let unwrapped = |held: &Audience| {
             let ended = match &held.wrap {
-                Wrapped::Answered(Some(wrap)) => held
-                    .ring
-                    .log
-                    .as_ref()
-                    .and_then(Log::key)
-                    .is_some_and(|(id, _)| *id == wrap.key),
+                Wrapped::Answered(Some(wrap)) => {
+                    (held.ring.log.as_ref()).is_some_and(|log| log.ordinal(&wrap.key).is_some())
+                }
                 wrapped => wrapped.answered(),
             };
-            return Err(if ended {
+            if ended {
                 Unopened::Unheld("wrap")
             } else {
                 wait("wrap")
-            });
+            }
+        };
+        if held.opened.is_empty() {
+            return Err(unwrapped(held));
         }
         let root = held.ring.root().ok_or(Unopened::Forged)?;
         let (mut lower, mut upper) = ([0; KEY_ID], [u8::MAX; KEY_ID]);
@@ -414,7 +429,33 @@ impl Keys {
             return Ok(());
         }
         let Some(generation_key) = Self::generation(held, at).map(|(key, _)| key.clone()) else {
-            return Err(Unopened::Unheld("generation"));
+            let ordered = (held.ring.log.as_ref()).is_some_and(|log| log.generation(at).is_some());
+            if ordered {
+                return Err(if seated && !held.failed {
+                    unwrapped(held)
+                } else {
+                    Unopened::Unheld("generation")
+                });
+            }
+            // docs/spec/sync/keys.yaml, Anchored
+            if held.unanchored.is_some() {
+                return Err(Unopened::Unheld("verified account log"));
+            }
+            // docs/spec/sync/keys.yaml, Sender, Split
+            let named = Under {
+                generation: at,
+                ..under
+            };
+            return Err(match held.ring.unordered() {
+                Some(unordered) if !held.failed => {
+                    if unordered.meet(named, asking) {
+                        Unopened::Lacked(under)
+                    } else {
+                        wait("generation")
+                    }
+                }
+                _ => Unopened::Unheld("keyring"),
+            });
         };
         let generation_holder = generation_key.holder().map_err(|_| Unopened::Forged)?;
         let log = held.ring.log.as_ref().ok_or(Unopened::Forged)?;

@@ -6,7 +6,7 @@ use std::collections::btree_map::Entry;
 use storage::KeyringRecipient;
 use value::{Limits, Value};
 
-use super::PAGE;
+use super::{PAGE, unordered::Unordered};
 
 /// docs/spec/sync/sealer.yaml, Asked
 const STRIDE: u64 = PAGE.unsigned_abs() - 1;
@@ -22,6 +22,8 @@ pub(super) struct Paged {
     /// docs/spec/sync/sealer.yaml, Needed
     named: Option<u64>,
     held: BTreeMap<u64, Value>,
+    /// docs/spec/sync/keys.yaml, Sender
+    pub(super) unordered: Unordered,
     /// docs/spec/sync/sealer.yaml, Counted
     #[cfg(feature = "counters")]
     pub(super) visited: u64,

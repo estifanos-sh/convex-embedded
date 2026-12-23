@@ -21,6 +21,7 @@ mod attacks;
 mod brought;
 mod frozen;
 pub(super) mod layouts;
+mod met;
 mod needed;
 mod opened;
 mod ops;
@@ -975,6 +976,7 @@ pub(crate) fn run() -> Result<Vec<String>, String> {
     let refiled = unfiled::run(&mut lines)?;
     let carried = brought::run(&mut lines)?;
     let named = opened::run(&mut lines)?;
+    let met = met::run(&mut lines)?;
     let tips = tipped(&mut lines)?;
     let ranges = ranged(&mut lines)?;
     if needed::run(&mut lines)?
@@ -985,6 +987,7 @@ pub(crate) fn run() -> Result<Vec<String>, String> {
         && carried
         && trusting
         && named
+        && met
         && attacked
         && unrooted
         && opened

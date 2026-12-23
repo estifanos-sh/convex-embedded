@@ -605,6 +605,7 @@ impl Keys {
             audience.wrap = Wrapped::Answered(wrap);
         } else if !audience.wrap.answered() {
             audience.wrap = Wrapped::Answered(None);
+            return true;
         }
         moved
     }

@@ -2926,7 +2926,7 @@ fn unordered(
         )
         .chain(headers.iter().map(Vec::as_slice))
         .filter_map(|bytes| seal::sealed_under(bytes).ok())
-        .map(|(_, handle)| ::value::Hex::encode(&handle))
+        .map(|under| ::value::Hex::encode(&under.handle))
         .collect();
     if handles.is_empty() {
         return Ok(false);

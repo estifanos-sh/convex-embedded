@@ -784,12 +784,12 @@ fn team(seed: Digest, members: usize, writers: usize, notes: usize) -> Result<Si
     }
     let mut plain = Vec::with_capacity(BODY + seal::OVERHEAD);
     for envelope in &envelopes {
-        let (generation, under) = seal::sealed_under(envelope)?;
-        if team_log.generation(generation).map(|(id, _)| id) != Some(team_key.id()) {
+        let under = seal::sealed_under(envelope)?;
+        if team_log.generation(under.generation).map(|(id, _)| id) != Some(team_key.id()) {
             return Err(SealError::unadmitted("a value under no held generation"));
         }
         let sender = opened
-            .get(&under)
+            .get(&under.handle)
             .ok_or_else(|| SealError::unadmitted("a value under no admitted sender"))?;
         plain.clear();
         let opened = bound.open(&Place::Value, sender, envelope, &mut plain)?;
@@ -1568,7 +1568,8 @@ fn envelopes(seed: Digest) -> Result<Envelopes, SealError> {
     bound.seal(&mut entropy, &Place::Value, 200, &key, &first, &mut later)?;
     refusals.push((
         "a value's generation named in its envelope",
-        seal::sealed_under(&later).ok() == Some((200, handle(&key)))
+        seal::sealed_under(&later)
+            .is_ok_and(|under| (under.generation, under.handle) == (200, handle(&key)))
             && seal::generation(&before) == Some(0),
     ));
     // docs/spec/fields/sealed.yaml, Suited: the retired suite and one a later version declares

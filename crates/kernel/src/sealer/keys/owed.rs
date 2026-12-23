@@ -214,7 +214,8 @@ impl Keys {
                             .split_once(':')
                             .map(|(table, row)| Concern::Row((table.to_owned(), row.to_owned()))),
                         "user" => Some(Concern::User(rest.to_owned())),
-                        "entries" | "wrap" | "senders" | "recipients" | "link" | "rescue" => rest
+                        "entries" | "past" | "wrap" | "senders" | "recipients" | "link"
+                        | "rescue" => rest
                             .split(':')
                             .next()
                             .and_then(fixed::<32>)

@@ -211,15 +211,27 @@ impl Bound {
     }
 }
 
+/// docs/spec/sync/seal.yaml, Enveloped
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Under {
+    pub generation: u32,
+    pub handle: [u8; HANDLE],
+    pub nonce: [u8; NONCE],
+}
+
 /// docs/spec/sync/seal.yaml, Enveloped; docs/spec/fields/sealed.yaml, Suited
-pub fn sealed_under(envelope: &[u8]) -> Result<(u32, [u8; HANDLE]), SealError> {
+pub fn sealed_under(envelope: &[u8]) -> Result<Under, SealError> {
     match Suite::leading(envelope)? {
         Suite::Hybrid => {}
     }
     let mut input = Reader::new(envelope);
     let header = Header::decode(&mut input).map_err(SealError::layout)?;
     let named = Named::decode(&mut input).map_err(SealError::layout)?;
-    Ok((header.generation, named.sender))
+    Ok(Under {
+        generation: header.generation,
+        handle: named.sender,
+        nonce: named.nonce,
+    })
 }
 
 /// docs/spec/sync/seal.yaml, Enveloped

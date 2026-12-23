@@ -81,7 +81,10 @@ Withheld:
     moves, every held delivery and kept publication is handed back to deliver, to open, wait or
     keep its envelope again (fields/sealed.yaml, Unkeyed, Delivered). A watch's publication
     supersedes every earlier one of it held or kept, so none lands after it; and a sealed file's read that loaded for a key runs the watches
-    again at that key's answer.
+    again at that key's answer. A publication refused for a value whose generation the log lacks
+    (sync/keys.yaml, Sender) is kept beside that value, and it is handed back, or for a file the
+    watches run again, only at the key that ends the keys' own hold of it as forged: the log that
+    holds the generation landing, the log splitting or succeeded, or the keys loading again.
   from: [fields/sealed.Unkeyed, principles.Deterministic, principles.Events]
 
 Noted:
@@ -200,7 +203,9 @@ Asked:
     and entries (Needed) and this account's wrap of it until its verified log is held and names no
     `Key` or a newest `Key` whose wrap the device holds (a later `Key` reaches it through the
     entries read, which asks its wrap again, sync/keys.yaml, Held), each member account's log
-    through the audience naming it, the sender records a value waits on, the recipients of each
+    through the audience naming it, the sender records a value waits on, an audience's entries from
+    the kept tip once more, named by the session of the keys and the ordinal of the ask, while a
+    value waits on a read of the log asked after it was met (sync/keys.yaml, Sender), the recipients of each
     `Key` held without them (sync/keys.yaml, Staged), the wraps an act reads, each escrow a join
     asks, and each user's directory row a membership waits on; a joiner no member yet reads by its
     invite's token (sync/keys.yaml, Invited). A root this device signed is read once the append

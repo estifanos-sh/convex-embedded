@@ -649,6 +649,9 @@ impl Keys {
             self.reowe(ordered.owed);
         }
         self.succeed(name);
+        if let Some(audience) = self.audiences.get_mut(name) {
+            audience.ring.landed();
+        }
         self.index(name);
         awaits
     }

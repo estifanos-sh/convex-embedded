@@ -191,7 +191,7 @@ pub(super) fn sealed(device: &mut Sealing, row: &str) -> Option<u32> {
         .seal((TABLE, row), FIELD, &Value::Null.encode())
         .ok()
         .and_then(|envelope| seal::sealed_under(&envelope).ok())
-        .map(|(at, _)| at)
+        .map(|under| under.generation)
 }
 
 /// N1: an audience `mallory` rooted and admitted the victim to, with `n` other members, its key

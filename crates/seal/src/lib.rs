@@ -19,7 +19,7 @@ mod wrap;
 pub use code::{CODE, Code, Pin, joined, label, labelable, unjoined, unlabel};
 pub use entropy::Entropy;
 pub use envelope::{
-    Bound, HANDLE, NONCE, OVERHEAD, Place, TAG, generation, link, sealed_under, unlink,
+    Bound, HANDLE, NONCE, OVERHEAD, Place, TAG, Under, generation, link, sealed_under, unlink,
 };
 pub use error::SealError;
 pub use file::Stream;

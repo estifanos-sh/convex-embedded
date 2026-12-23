@@ -64,6 +64,18 @@ impl Handed {
     }
 }
 
+/// docs/spec/sync/keys.yaml, Held
+fn wrapped(answers: &[remote::KeyringAnswer]) -> BTreeSet<Digest> {
+    answers
+        .iter()
+        .filter_map(|answer| match answer {
+            remote::KeyringAnswer::Read { key, .. } => key.strip_prefix("wrap:"),
+            _ => None,
+        })
+        .filter_map(fixed::<32>)
+        .collect()
+}
+
 /// docs/spec/sync/sealer.yaml, Asked
 pub(super) fn entries(ring: Option<&Ring>, hex: &str, extra: &Object, reads: &mut Reads) {
     let from = ring.map_or_default(Ring::from);
@@ -478,6 +490,16 @@ impl Keys {
         };
         if !ringed {
             entries(Some(&audience.ring), hex, &named(Object::new()), reads);
+            // docs/spec/sync/keys.yaml, Sender
+            if let Some(asked) = audience.ring.past() {
+                let fields = args(&[
+                    ("root", text(hex)),
+                    ("from", float(audience.ring.from())),
+                    ("count", float(PAGE.unsigned_abs())),
+                ]);
+                let key = format!("past:{hex}:{}:{asked}", self.session);
+                reads.insert(key, read(ENTRIES, named(fields)));
+            }
         }
         if !ringed
             && let Some(account) = &*self.account
@@ -765,6 +787,24 @@ impl Keys {
         moved
     }
 
+    /// docs/spec/sync/keys.yaml, Held
+    fn verify_answered(&mut self, name: &(String, String), wrapped: &BTreeSet<Digest>) -> bool {
+        let newest = |held: &Audience| held.ring.log.as_ref()?.key().map(|(id, _)| *id);
+        let before = self
+            .audiences
+            .get(name)
+            .and_then(|held| held.root().zip(newest(held)))
+            .filter(|(root, _)| !wrapped.contains(root));
+        let waits = self.verify_audience(name);
+        if let Some((root, key)) = before
+            && let Some(audience) = self.audience(&root)
+            && newest(audience) != Some(key)
+        {
+            audience.wrap.ask(&key);
+        }
+        waits
+    }
+
     /// docs/spec/sync/sealer.yaml, Asked
     pub(super) fn took(
         &mut self,
@@ -780,6 +820,7 @@ impl Keys {
             .filter(|(_, wraps)| wraps.answered())
             .map(|(root, _)| *root)
             .collect();
+        let wrapped = wrapped(&answers);
         for answer in answers {
             // docs/spec/sync/sealer.yaml, Asked
             answering |= match &answer {
@@ -863,7 +904,7 @@ impl Keys {
                 }
             }
             for name in audiences {
-                let waits = self.verify_audience(&name);
+                let waits = self.verify_answered(&name, &wrapped);
                 self.sendered(&senders, Some(&name));
                 let opened = self.open_audience(&name, waits);
                 self.unkept.wraps.extend(opened);
@@ -991,7 +1032,7 @@ impl Keys {
                 audience.failed = true;
                 true
             }
-            "entries" | "wrap" | "senders" | "recipients" => {
+            "entries" | "past" | "wrap" | "senders" | "recipients" => {
                 let Some(root) = fixed::<32>(rest.split(':').next().unwrap_or("")) else {
                     return false;
                 };
@@ -1069,7 +1110,7 @@ impl Keys {
                     .get_mut(&(table.to_owned(), row.to_owned()))
                     .map(|tended| &mut tended.audience)
             }),
-            "entries" | "wrap" | "senders" | "recipients" => {
+            "entries" | "past" | "wrap" | "senders" | "recipients" => {
                 let Some(root) = fixed::<32>(rest.split(':').next().unwrap_or("")) else {
                     return false;
                 };
@@ -1112,6 +1153,27 @@ impl Keys {
                 .is_some_and(|ring| ring.hold(from, value)),
         };
         tip && self.entries_taken(root, value, false)
+    }
+
+    /// docs/spec/sync/keys.yaml, Sender
+    fn past_answered(&mut self, rest: &str, value: &Value) -> bool {
+        let mut parts = rest.split(':');
+        let (Some(root), Some(session), Some(read)) = (
+            parts.next().and_then(fixed::<32>),
+            parts.next().and_then(|session| session.parse::<u64>().ok()),
+            parts.next().and_then(|read| read.parse::<u64>().ok()),
+        ) else {
+            return false;
+        };
+        let moved = self.entries_taken(root, value, false);
+        // docs/spec/sync/keys.yaml, Sender
+        let length = number(value.get("length")).filter(|_| session == self.session);
+        let answered = length.is_some_and(|length| {
+            self.audience(&root)
+                .and_then(|audience| audience.ring.unordered())
+                .is_some_and(|unordered| unordered.answered(read, length))
+        });
+        moved || answered
     }
 
     pub(super) fn read_taken(&mut self, key: &str, value: &Value) -> bool {
@@ -1171,6 +1233,7 @@ impl Keys {
                 fixed::<32>(rest).is_some_and(|root| self.entries_taken(root, value, true))
             }
             "page" => self.page_answered(rest, value),
+            "past" => self.past_answered(rest, value),
             "escrow" => self.escrowed(rest, value),
             "recipients" => {
                 let mut parts = rest.split(':');
