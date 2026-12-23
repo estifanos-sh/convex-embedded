@@ -300,11 +300,15 @@ impl Literal {
             Value::String(text) => Self::String(text.as_str().into()),
             Value::Boolean(value) => Self::Boolean(*value),
             Value::Null => Self::Null,
-            Value::Object(fields) if fields.len() == 1 => fields
-                .get("$integer")
-                .and_then(Value::as_str)
-                .and_then(int64)
-                .map_or(Self::Never, Self::Int64),
+            Value::Object(fields) if fields.len() == 1 => {
+                let tagged = |tag| fields.get(tag).and_then(Value::as_str).and_then(eight);
+                tagged("$integer")
+                    .map(|bytes| Self::Int64(i64::from_le_bytes(bytes)))
+                    .or_else(|| {
+                        tagged("$float").map(|bytes| Self::Number(f64::from_le_bytes(bytes)))
+                    })
+                    .unwrap_or(Self::Never)
+            }
             _ => Self::Never,
         }
     }
@@ -540,7 +544,7 @@ fn crossed(path: &str, table: &str, found: &str, text: &str) -> String {
 }
 
 /// docs/spec/runtime/schema.yaml, Checked
-fn int64(base64: &str) -> Option<i64> {
+fn eight(base64: &str) -> Option<[u8; 8]> {
     let mut bits: u32 = 0;
     let mut held = 0;
     let mut bytes = [0u8; 8];
@@ -563,5 +567,5 @@ fn int64(base64: &str) -> Option<i64> {
             filled += 1;
         }
     }
-    (filled == 8).then(|| i64::from_le_bytes(bytes))
+    (filled == 8).then_some(bytes)
 }
