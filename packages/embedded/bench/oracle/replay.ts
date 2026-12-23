@@ -3281,6 +3281,22 @@ export class Replay {
     });
   }
 
+  /** docs/spec/principles.yaml, Cost: a row read, a revision made of another and the row read again
+   * counts it once. */
+  async reread(): Promise<Failure[]> {
+    return await this.#judged(async () => {
+      const keys = [this.#key(), this.#key()];
+      for (const key of keys) await this.#registry.mutation("notes:insert", { key });
+      const [id, of] = this.#rows("key", keys).map((doc) => doc._id);
+      const again = Registry.value(await this.#registry.mutation("notes:reread", { id, of }));
+      if (again !== 0)
+        this.#red(
+          "read",
+          `a row read again past a revision of another counted ${JSON.stringify(again)} document(s) read, where a run reads a row once`,
+        );
+    });
+  }
+
   /** docs/spec/runtime/meta.yaml, Stale, Uncharged: a watched `staled`'s stale calls each count
    * from none to their caller's limits, which the run's hold a settle's reserve below Convex's,
    * whatever their caller read or has left. */

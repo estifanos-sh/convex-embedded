@@ -290,6 +290,7 @@ const NAMES = [
   "unseated",
   "overspending",
   "overspent",
+  "reread",
   "deferring",
   "known",
   "knownOver",
@@ -1912,6 +1913,27 @@ const notes = {
           () => true,
           () => false,
         ),
+  }),
+  /** docs/spec/principles.yaml, Cost: the documents a second read of `id` counts, past a revision
+   * made of `of`. */
+  reread: replicated.mutation({
+    args: { id: v.id("notes"), of: v.id("notes") },
+    handler: async (ctx, { id, of }) => {
+      const row = await ctx.db.get("notes", of);
+      if (row === null) return -1;
+      const { _id, _creationTime, ...value } = row;
+      await ctx.db.get("notes", id);
+      await ctx.runMutation(component.rev.create, {
+        table: "notes",
+        rowId: of,
+        deleted: false,
+        value,
+      });
+      const before = await ctx.meta.getTransactionMetrics();
+      await ctx.db.get("notes", id);
+      const after = await ctx.meta.getTransactionMetrics();
+      return after.documentsRead.used - before.documentsRead.used;
+    },
   }),
   /** docs/spec/sync/pages.yaml, Caller: reads the caller's identity and answers nothing of it, or
    * throws. */
