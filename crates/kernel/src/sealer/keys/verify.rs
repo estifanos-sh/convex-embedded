@@ -661,11 +661,23 @@ impl Keys {
         let Some(audience) = self.audiences.get(name) else {
             return;
         };
-        // docs/spec/sync/keys.yaml, Trusted
-        if let Some(account) = &*self.account
-            && let Some(by) = admitter(audience, &account.root)
-        {
-            self.leans.entry(by).or_default().insert(name.clone());
+        let own = (self.account.as_ref())
+            .map(|account| account.root)
+            .filter(|own| audience.admits(own));
+        // docs/spec/sync/keys.yaml, Trusted; docs/spec/sync/peers.yaml, Room
+        let by = own.and_then(|own| admitter(audience, &own));
+        for account in &audience.ring.named {
+            let (leant, member) = (
+                by.as_ref() == Some(account),
+                own.is_some() && audience.admits(account),
+            );
+            file(&mut self.leans, account, name, leant);
+            file(&mut self.membership, account, name, leant || member);
+            let added = member
+                && audience
+                    .heard(account)
+                    .any(|held| admitter(held, account).is_some());
+            file(&mut self.added_in, account, name, added);
         }
         // docs/spec/sync/keys.yaml, Hosted
         let rooted = match audience.ring.name() {
@@ -680,12 +692,6 @@ impl Keys {
                     .or_default()
                     .insert(name.clone());
             }
-        }
-        for account in &audience.ring.named {
-            self.membership
-                .entry(*account)
-                .or_default()
-                .insert(name.clone());
         }
         let behind = audience
             .ring
@@ -937,15 +943,10 @@ impl Keys {
                             every |= Some(member) == own;
                         }
                         self.admissions.entry(*by).or_default().insert(member);
-                        self.added_in
-                            .entry(member)
-                            .or_default()
-                            .insert(name.clone());
                     }
                     // docs/spec/sync/keys.yaml, Trusted
                     if Some(*by) == own && self.vouched.insert(member) {
                         vouched.push(member);
-                        leaning.insert(member);
                     }
                     // docs/spec/sync/keys.yaml, Trusted
                     if Some(member) == own
@@ -985,12 +986,15 @@ impl Keys {
                 self.counted.leaned += u64::try_from(self.owed.len()).unwrap_or(u64::MAX);
                 self.owed.wake_all();
             }
+            for by in &vouched {
+                self.leaning(by);
+            }
             for members in vouched.iter().filter_map(|by| self.admissions.get(by)) {
                 self.counted.leaned += u64::try_from(members.len()).unwrap_or(u64::MAX);
                 leaning.extend(members);
             }
             for member in leaning {
-                self.leaning(&member);
+                self.unsettled(&member);
             }
         }
         awaits
@@ -1072,9 +1076,16 @@ impl Keys {
         let stated = successions
             .checked_add(1)
             .zip(base.checked_add(generations));
-        if !derived || stated != Some(successor.succession()) {
+        if stated != Some(successor.succession()) {
             return;
         }
+        if let Some(left) = derived {
+            self.supplant(name, left);
+        }
+    }
+
+    /// docs/spec/sync/keys.yaml, Succeeded, Trusted
+    fn supplant(&mut self, name: &(String, String), left: BTreeSet<Digest>) {
         let Some(audience) = self.audiences.get_mut(name) else {
             return;
         };
@@ -1082,13 +1093,20 @@ impl Keys {
             return;
         };
         let prior = std::mem::replace(&mut audience.audience, *next);
+        // docs/spec/sync/keys.yaml, Trusted
+        for account in &prior.ring.named {
+            file(&mut self.leans, account, name, false);
+            file(&mut self.membership, account, name, false);
+            file(&mut self.added_in, account, name, false);
+        }
         audience.prior = Some(Box::new(prior));
         // docs/spec/sync/sealer.yaml, Needed
         if audience.need == Need::Read {
             audience.need = Need::Asked;
         }
         self.counted.succeeded += 1;
-        let members: Vec<Digest> = audience.ring.named.iter().copied().collect();
+        let members: Vec<Digest> = audience.ring.named.union(&left).copied().collect();
+        audience.left = left;
         if let (Some(root), Some(length)) = (
             audience.ring.root(),
             audience.ring.log.as_ref().map(Log::length),
@@ -1096,7 +1114,7 @@ impl Keys {
             audience.ring.keep(root, length, &mut self.unkept);
         }
         for member in members {
-            self.leaning(&member);
+            self.unsettled(&member);
         }
     }
 
@@ -1108,7 +1126,7 @@ impl Keys {
         touched: &BTreeMap<Digest, bool>,
         next: &Audience,
         creator: &Digest,
-    ) -> bool {
+    ) -> Option<BTreeSet<Digest>> {
         let member = |key: &Digest| {
             touched.get(key).copied().unwrap_or_else(|| {
                 log.members()
@@ -1138,14 +1156,14 @@ impl Keys {
             .chain(audience.ring.apart())
             .filter_map(|signer| log.signs_for(&*self.holdings, signer))
             .collect();
-        added
-            && log
-                .members()
-                .filter(|each| each.kind == Kind::Account)
-                .map(|each| each.key)
-                .chain(touched.keys().copied())
-                .filter(|key| member(key))
-                .all(|key| key == *creator || adds.contains(&key) || apart.contains(&key))
+        let left: BTreeSet<Digest> = log
+            .members()
+            .filter(|each| each.kind == Kind::Account)
+            .map(|each| each.key)
+            .chain(touched.keys().copied())
+            .filter(|key| member(key) && key != creator && !adds.contains(key))
+            .collect();
+        (added && left.is_subset(&apart)).then_some(left)
     }
 
     /// docs/spec/sync/sealer.yaml, Opened; docs/spec/sync/keys.yaml, Held
@@ -1224,7 +1242,24 @@ pub(super) fn awaited(
 }
 
 /// docs/spec/sync/keys.yaml, Trusted
-pub(super) fn admitter(audience: &Audience, own: &Digest) -> Option<Digest> {
+fn admitter(audience: &Audience, own: &Digest) -> Option<Digest> {
     let (by, _) = audience.ring.log.as_ref()?.admitted(own)?;
     (by != own).then_some(*by)
+}
+
+/// docs/spec/sync/keys.yaml, Trusted
+fn file(
+    filed: &mut BTreeMap<Digest, BTreeSet<(String, String)>>,
+    account: &Digest,
+    name: &(String, String),
+    stands: bool,
+) {
+    if stands {
+        filed.entry(*account).or_default().insert(name.clone());
+    } else if let Some(names) = filed.get_mut(account) {
+        names.remove(name);
+        if names.is_empty() {
+            filed.remove(account);
+        }
+    }
 }

@@ -270,17 +270,17 @@ impl Keys {
     /// docs/spec/sync/sealer.yaml, Asked, Needed
     pub(super) fn unlocks(&mut self) {
         self.audiences.touch_all();
-        let own = self.account.as_ref().map(|account| account.root);
         for (name, held) in &*self.audiences {
             self.seats.touch(name);
             // docs/spec/sync/peers.yaml, Room
             for root in held.links().filter_map(Audience::root) {
                 self.keeps.touch(&root);
             }
-            // docs/spec/sync/keys.yaml, Trusted
-            if let Some(by) = own.and_then(|own| super::verify::admitter(held, &own)) {
-                self.leans.entry(by).or_default().insert(name.clone());
-            }
+        }
+        // docs/spec/sync/keys.yaml, Trusted
+        let names: Vec<(String, String)> = self.audiences.keys().cloned().collect();
+        for name in &names {
+            self.index(name);
         }
     }
 
@@ -327,6 +327,15 @@ impl Keys {
         for name in self.leans.get(account).into_iter().flatten() {
             self.counted.leaned += 1;
             self.seats.touch(name);
+        }
+    }
+
+    /// docs/spec/sync/keys.yaml, Trusted
+    pub(super) fn unsettled(&mut self, account: &Digest) {
+        if self.direct(account) {
+            self.counted.leaned += 1;
+        } else {
+            self.leaning(account);
         }
     }
 

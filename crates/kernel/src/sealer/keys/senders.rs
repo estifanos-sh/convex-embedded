@@ -179,16 +179,14 @@ impl Keys {
     /// docs/spec/sync/keys.yaml, Trusted
     pub(super) fn via<'v>(&'v self, root: &'v Digest) -> impl Iterator<Item = Vec<Digest>> + 'v {
         let own = self.account.as_ref().map(|account| account.root);
-        let chains = self
+        let heard = self
             .added_in
             .get(root)
             .into_iter()
             .flatten()
             .filter_map(|name| self.audiences.get(name))
-            .flat_map(|audience| {
-                std::iter::successors(Some(&audience.audience), |held| held.prior.as_deref())
-            });
-        chains.filter_map(move |audience| {
+            .flat_map(|held| held.heard(root));
+        heard.filter_map(move |audience| {
             #[cfg(feature = "counters")]
             self.trusting.set(self.trusting.get() + 1);
             let own = own?;

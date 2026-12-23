@@ -1040,6 +1040,8 @@ struct Audience {
     /// docs/spec/sync/keys.yaml, Succeeded
     next: Successor,
     prior: Option<Box<Self>>,
+    /// docs/spec/sync/keys.yaml, Succeeded, Trusted
+    left: BTreeSet<Digest>,
     /// docs/spec/sync/keys.yaml, Reappended
     reappending: (u64, u64),
     /// docs/spec/sync/sealer.yaml, Asked
@@ -1086,6 +1088,7 @@ impl Audience {
             unanchored: None,
             next: Successor::Unsigned,
             prior: None,
+            left: BTreeSet::new(),
             reappending: (0, 0),
             asked: None,
         }
@@ -1094,6 +1097,20 @@ impl Audience {
     /// docs/spec/sync/keys.yaml, Succeeded
     fn succession(&self) -> (u32, u32) {
         self.ring.log.as_ref().map_or_default(Log::succession)
+    }
+
+    /// docs/spec/sync/keys.yaml, Trusted; docs/spec/sync/peers.yaml, Room
+    fn admits(&self, account: &Digest) -> bool {
+        (self.ring.log.as_ref()).is_some_and(|log| log.member(account))
+    }
+
+    /// docs/spec/sync/keys.yaml, Trusted
+    fn heard(&self, account: &Digest) -> impl Iterator<Item = &Self> {
+        std::iter::successors(Some(self), move |held| {
+            let removed = |log: &Log| log.removed(account).is_some();
+            let taken = held.left.contains(account) || held.ring.log.as_ref().is_some_and(removed);
+            held.prior.as_deref().filter(|_| !taken)
+        })
     }
 
     /// docs/spec/sync/keys.yaml, Succeeded
