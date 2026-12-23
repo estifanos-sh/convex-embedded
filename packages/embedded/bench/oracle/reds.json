@@ -10572,12 +10572,5 @@
     "entropy": 181,
     "owner": "watch-state (T-01a29e86-07e3-7309-86c0-7bb238ef65b7)",
     "cause": "control of seed 181: a block made after the quiet its page's revert landed by is one no revert deletes, so a keystroke into it that is refused NOT_FOUND, or its loss, is a failure; with the revert excusing every block its savepoint lacks, the oracle passed both (docs/spec/mutations/revisions.yaml, Restore)"
-  },
-  {
-    "side": "scale",
-    "harness": "core relaunched writer",
-    "gate": "a member's app reopens, and another member's mark lands on their device after it: their next mark, typed into the text their page then shows, lands and keeps every mark; typed from the landing their page held before that mark, their app open since or reopened once more, it is refused EMBEDDED_REJECTED to them and their next lands (fields/base.yaml, Device, Restart; principles.yaml, Lost)",
-    "owner": "watch-state (T-01a29e86-07e3-7309-86c0-7bb238ef65b7)",
-    "cause": "a text answered as whole chunks lands every writer's chars under the device's own index (crates/remote/src/held.rs, lay_text), so another member's landing is neither kept nor recorded as carrying their change, and a call naming the landing before it is diffed at the head and deletes it"
   }
 ]

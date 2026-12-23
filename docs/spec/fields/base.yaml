@@ -109,7 +109,9 @@ Restart:
     never reads a version before a landing the store kept, for a write diffed there would author
     that landing's change again (a count's increment). The store keeps with the field the token of
     its last landing that carried another writer's record, beside the device's own or not, for a
-    landing of the device's own records alone moves nothing its client was not shown, and a token
+    landing of the device's own records alone moves nothing its client was not shown (a landing of
+    whole chunks files each character under the author its run names and each delete, whose author
+    no chunk names, as another writer's), and a token
     before the one it held when the field was read in names a state the device no longer holds: a
     declared write from it is refused `EMBEDDED_REJECTED`, online or not, as any refusal of its own
     run is, a parked call no caller is left to hear keeping its `rejected` revision

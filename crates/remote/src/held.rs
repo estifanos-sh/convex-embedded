@@ -3529,19 +3529,22 @@ fn lay_text(
     chunks: &[Chunk],
     maps: Vec<Map>,
 ) -> Out<()> {
-    {
-        {
-            field.name_ties(chunks)?;
-            field.apply(&[], maps, router.clone(), own)?;
-            let mut ops = Vec::new();
-            for chunk in chunks {
-                relay(field, chunk, &mut ops)?;
-            }
-            if !ops.is_empty() {
-                let index = own.unwrap_or(0);
-                field.apply(&[(index, None, ops.as_slice())], Vec::new(), router, own)?;
-            }
-        }
+    let born = field.sequence == 0;
+    field.name_ties(chunks)?;
+    field.apply(&[], maps, router.clone(), own)?;
+    let mut ops = Vec::new();
+    for chunk in chunks {
+        relay(field, chunk, &mut ops)?;
+    }
+    if ops.is_empty() {
+        return Ok(());
+    }
+    if born {
+        // docs/spec/fields/base.yaml, Landed
+        let index = own.unwrap_or(0);
+        field.apply(&[(index, None, ops.as_slice())], Vec::new(), router, own)?;
+    } else {
+        field.relayed(ops, router)?;
     }
     Ok(())
 }

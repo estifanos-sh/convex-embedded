@@ -732,25 +732,31 @@ impl Chars {
                 text,
             })
             .collect();
-        let index = self.own.unwrap_or(0);
-        if !ops.is_empty() {
-            self.land(
-                &[(index, None, ops.as_slice())],
-                Vec::new(),
-                router.clone(),
-                &|_| false,
-            )?;
-        }
-        if !own.is_empty() {
-            self.land(
-                &[(index, None, own.as_slice())],
-                Vec::new(),
-                router,
-                &|_| true,
-            )?;
-        }
+        self.lay(&ops, &own, router)?;
         for chunk in chunks {
             self.unsaved.received(chunk);
+        }
+        Ok(())
+    }
+
+    /// docs/spec/fields/base.yaml, Restart
+    pub fn relayed(&mut self, ops: Vec<Op>, router: Router) -> Result<(), StorageError> {
+        let (own, others): (Vec<Op>, Vec<Op>) = ops.into_iter().partition(|op| match op {
+            Op::Insert { spans, .. } => spans.iter().all(|span| self.authored(&span.run)),
+            _ => false,
+        });
+        self.lay(&others, &own, router)
+    }
+
+    /// docs/spec/fields/base.yaml, Device
+    fn lay(&mut self, others: &[Op], own: &[Op], router: Router) -> Result<(), StorageError> {
+        let index = self.own.unwrap_or(0);
+        if !others.is_empty() {
+            let router = router.clone();
+            self.land(&[(index, None, others)], Vec::new(), router, &|_| false)?;
+        }
+        if !own.is_empty() {
+            self.land(&[(index, None, own)], Vec::new(), router, &|_| true)?;
         }
         Ok(())
     }
