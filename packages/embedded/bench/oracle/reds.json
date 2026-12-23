@@ -7309,5 +7309,12 @@
     "seeds": [282],
     "owner": "queued-credits (T-01a291cd-debc-75cf-8d45-9fa9e3ef3f85)",
     "cause": "an oracle gap, no write lost: the closed keystroke's call waits queued in its device's outbox in the partition the reauth left until that partition's next session (docs/spec/sync/auth/partitions.yaml, Unpushed), and the oracle does not yet count calls queued there"
+  },
+  {
+    "side": "scale",
+    "harness": "core forwarded writer",
+    "gate": "a member whose device never held a text field types their own mark into their own paragraph of the text they were shown, after another member's mark landed there: the deployment runs the forwarded call from the base its caller was shown and keeps both marks (fields/hosted.yaml, Write; sync/push.yaml, Forward; principles.yaml, Lost)",
+    "owner": "oracle (T-01a29263-1ba9)",
+    "cause": "the member's keystroke is refused unheld (crates/storage/src/store/held.rs, the held read) and forwarded without the base its page showed (crates/kernel/src/dispatch.rs, decides); the deployment runs it at head through the hosted write, which diffs the whole value against a head holding the other member's landed mark and deletes it (packages/embedded/src/component/chunked/hosted.ts; docs/spec/fields/hosted.yaml, Write)"
   }
 ]
