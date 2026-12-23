@@ -52,3 +52,4 @@ import Embedded.Rode
 import Embedded.Released
 import Embedded.NameOpen
 import Embedded.Rejected
+import Embedded.Synced
