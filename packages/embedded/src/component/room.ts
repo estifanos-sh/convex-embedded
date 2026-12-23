@@ -222,10 +222,11 @@ export class Room {
     claims: readonly RoomClaim[],
     wrote: Cells,
     read: Cells,
+    inserted: ReadonlySet<string | null>,
   ): Promise<number> {
     const blind = ({ table, rowId, cell }: Cell) =>
       !read.has(table, rowId, cell) && !read.has(table, rowId, "");
-    let standing = await this.#taken(by, wrote, blind);
+    let standing = await this.#taken(by, wrote, blind, inserted);
     for (const claim of claims) {
       const digest = await this.#claimed(claim);
       if (digest === undefined) continue;
@@ -275,15 +276,11 @@ export class Room {
     by: { writer: string; counter: number },
     wrote: Cells,
     blind: (cell: Cell) => boolean,
+    inserted: ReadonlySet<string | null>,
   ): Promise<number> {
-    const passed = await this.ctx.db
-      .query("passed")
-      .withIndex("by_writer", (q) => q.eq("writer", by.writer))
-      .first();
-    if (passed === null) return 0;
     let standing = 0;
     for (const [table, rowId, cell] of wrote.entries()) {
-      if (!blind({ table, rowId, cell })) continue;
+      if (inserted.has(rowId) || !blind({ table, rowId, cell })) continue;
       const rows = await this.ctx.db
         .query("passed")
         .withIndex("by_writer", (q) =>

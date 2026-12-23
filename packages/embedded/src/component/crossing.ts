@@ -224,7 +224,7 @@ const roomed = async (room: Rooms, record: Pushed, { placing, rooms }: Framed): 
       for (const cell of cells) wrote.add(table, rowId, cell);
     const read = new Cells();
     for (const { table, id, cell } of pushed.read) read.add(table, id, cell);
-    await room.claim({ writer, counter }, pushed.claims ?? [], wrote, read);
+    await room.claim({ writer, counter }, pushed.claims ?? [], wrote, read, inserted);
   }
   const placed = new Rows<ReadonlySet<string>>();
   for (const { table, rowId, room: named, units: held, placed: stood } of pushed.units ?? []) {

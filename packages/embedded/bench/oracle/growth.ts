@@ -1237,7 +1237,8 @@ export class Growth {
 
   /** docs/spec/sync/peers.yaml, Superseded: a push's blind write of one cell, after `rows` cells
    * its writer passed have stood and gone, reads that cell's passed rows and no other cell's, and
-   * stands the one passed row it touches while another writer's stay. */
+   * stands the one passed row it touches while another writer's stay; a row the record inserted
+   * reads none. */
   static async taken(this: void, print: (line: string) => void): Promise<{ failed: number }> {
     const [writer, other] = ["a1".repeat(16), "b2".repeat(16)];
     const passed = (owner: string, rowId: string) => ({
@@ -1274,7 +1275,7 @@ export class Growth {
         const room: Room = Reflect.construct(Room, [ctx]);
         const wrote = new Cells();
         wrote.add("notes", "touched", "title");
-        return await room.claim({ writer, counter: 1 }, [], wrote, new Cells());
+        return await room.claim({ writer, counter: 1 }, [], wrote, new Cells(), new Set());
       });
       const walked = store.counted.read - read + store.counted.dead - dead;
       const others = await store.write(
@@ -1285,12 +1286,22 @@ export class Growth {
     };
     const small = await claimed(100);
     const big = await claimed(1000);
+    const fresh = new Versions();
+    const ranges = fresh.counted.ranges;
+    await fresh.write(async (ctx) => {
+      const room: Room = Reflect.construct(Room, [ctx]);
+      const wrote = new Cells();
+      for (const cell of ["title", "body", "n"]) wrote.add("notes", "inserted", cell);
+      await room.claim({ writer, counter: 1 }, [], wrote, new Cells(), new Set(["inserted"]));
+    });
+    const inserted = fresh.counted.ranges - ranges;
     const red =
       big.walked > 2 * small.walked + SLACK ||
       small.standing + big.standing !== 2 ||
-      small.others + big.others !== 0;
+      small.others + big.others !== 0 ||
+      inserted > 0;
     print(
-      `growth: ${red ? "RED deployment" : "deployment"} a blind write of one cell after its writer's 100 -> 1000 passed cells stood: entries walked ${small.walked} -> ${big.walked}, stood ${small.standing} + ${big.standing} of 2, another writer's passed rows lost ${-(small.others + big.others)}`,
+      `growth: ${red ? "RED deployment" : "deployment"} a blind write of one cell after its writer's 100 -> 1000 passed cells stood: entries walked ${small.walked} -> ${big.walked}, stood ${small.standing} + ${big.standing} of 2, another writer's passed rows lost ${-(small.others + big.others)}, ranges for three cells of a row the record inserted ${inserted}`,
     );
     return { failed: red ? 1 : 0 };
   }
