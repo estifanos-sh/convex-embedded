@@ -3234,6 +3234,32 @@ export class Replay {
     return { room, id };
   }
 
+  /** docs/spec/runtime/meta.yaml, Nested: a nested call's own limits on writes, bytes and schedules
+   * refuse what passes them and show in its metrics, as plain Convex's `capping` answers. */
+  async capped(): Promise<Failure[]> {
+    return await this.#judged(async () => {
+      const answered = Registry.value(
+        await this.#registry.mutation(`${App.PLAIN}:capping`, { key: this.#key() }),
+      );
+      const expect = [
+        [
+          1,
+          1,
+          "answered",
+          Limit.text("documentsWritten"),
+          "answered",
+          Limit.text("functionsScheduled"),
+        ],
+        Limit.text("bytesWritten"),
+      ];
+      if (!equalValues(answered, expect))
+        this.#red(
+          "refused",
+          `capping's nested calls, handed one write and one schedule, then one byte, answered ${JSON.stringify(answered, int64s)}, where plain Convex answers ${JSON.stringify(expect)}`,
+        );
+    });
+  }
+
   /** docs/spec/runtime/meta.yaml, Stale, Uncharged: a watched `staled`'s stale calls each count
    * from none to their caller's limits, which the run's hold a settle's reserve below Convex's,
    * whatever their caller read or has left. */

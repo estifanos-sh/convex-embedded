@@ -526,9 +526,11 @@ const echoedJob = makeFunctionReference<"mutation", Record<string, unknown>, unk
 );
 const echoedBare = makeFunctionReference<"query", Record<string, never>, unknown>("notes:echoed");
 const plainBare = makeFunctionReference<"query", Record<string, never>, unknown>("plain:echoed");
+const plainEcho = makeFunctionReference<"mutation", Record<string, unknown>, unknown>("plain:echo");
 const plainEchoed = makeFunctionReference<"query", Record<string, unknown>, unknown>(
   "plain:echoed",
 );
+const plainCapped = makeFunctionReference<"mutation", { key: string }, unknown[]>("plain:capped");
 const count = makeFunctionReference<"query", Record<string, never>, number>("notes:count");
 const padded = makeFunctionReference<"query", Record<string, Value>, unknown>("notes:padded");
 const bulky = makeFunctionReference<"query", Record<string, Value>, { pad: string }>("notes:bulky");
@@ -1180,6 +1182,40 @@ const plain = {
       await ctx.db.insert("notes", { key, ...FIRST });
       return caught;
     },
+  }),
+  /** docs/spec/runtime/meta.yaml, Nested: the writes and schedules it has left, then what two
+   * inserts and two schedules each answer or throw. */
+  capped: mutationGeneric({
+    args: { key: v.string() },
+    handler: async (ctx, { key }) => {
+      const { documentsWritten, functionsScheduled } = await ctx.meta.getTransactionMetrics();
+      const out: unknown[] = [documentsWritten.remaining, functionsScheduled.remaining];
+      for (const act of [
+        async () => await ctx.db.insert("notes", { key, ...FIRST }),
+        async () => await ctx.scheduler.runAfter(0, plainEcho, {}),
+      ])
+        for (let turn = 0; turn < 2; turn += 1)
+          out.push(
+            await act().then(
+              () => "answered",
+              (error: unknown) => (error instanceof Error ? error.message : "untyped"),
+            ),
+          );
+      return out;
+    },
+  }),
+  /** docs/spec/runtime/meta.yaml, Nested: what `capped` answers handed one write and one schedule,
+   * and handed one byte to write. */
+  capping: mutationGeneric({
+    args: { key: v.string() },
+    handler: async (ctx, { key }) => [
+      await ctx.runMutation(
+        plainCapped,
+        { key },
+        { transactionLimits: { documentsWritten: 1, functionsScheduled: 1 } },
+      ),
+      (await ctx.runMutation(plainCapped, { key }, { transactionLimits: { bytesWritten: 1 } }))[2],
+    ],
   }),
   /** docs/spec/principles.yaml, Cost: `notes:absorb`'s walk as plain Convex runs it. */
   absorb: mutationGeneric({

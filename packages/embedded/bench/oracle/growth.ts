@@ -2706,7 +2706,8 @@ export class Growth {
   }
 
   /** What a nested call hands the function it calls: every input a run again reads
-   * ({@link Replay.drawn}), as the call took it ({@link Replay.copied}), the meter a stale one runs
+   * ({@link Replay.drawn}), as the call took it ({@link Replay.copied}), the limits it is handed
+   * ({@link Replay.capped}), the meter a stale one runs
    * on ({@link Replay.staled}), the identity read it hands back ({@link Replay.knowing}), and what
    * it may return ({@link Replay.bounded}). */
   static async nested(
@@ -2717,6 +2718,7 @@ export class Growth {
     const failures = [
       ...(await new Replay(SEED).drawn()),
       ...(await new Replay(SEED).copied()),
+      ...(await new Replay(SEED).capped()),
       ...(await new Replay(SEED).staled()),
       ...(await new Replay(SEED).knowing()),
       ...(await new Replay(SEED).bounded()),
