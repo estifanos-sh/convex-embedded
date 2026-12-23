@@ -344,7 +344,8 @@ export class Receipts {
     if (
       this.#filed.length === 0 &&
       !this.#moved &&
-      (row === null || DocumentSize.measure(row, LIMITS.longestId) <= LIMITS.documentBytes)
+      (row === null ||
+        DocumentSize.measure({ ...row, ...WIDEST }, LIMITS.longestId) <= LIMITS.documentBytes)
     )
       return undefined;
     const held = [...this.#slot, ...this.#filed].filter(({ counter }) => counter > acked);
