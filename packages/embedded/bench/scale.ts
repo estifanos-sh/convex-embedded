@@ -3665,6 +3665,54 @@ const shapesAxis = async (size: number): Promise<void> => {
             if (watched !== undefined) shown.push(watched.ms);
           }
         });
+        // Where several writers rewrite one field, each round's text as the deployment keeps it,
+        // apart from the counted window: the writers' rewrites merged (a held field's,
+        // docs/spec/fields/merge.yaml, Both) or the last committed one whole (a plain column's).
+        if (calling.length > 1 && edit !== undefined && samples === SAMPLES && !showing) {
+          const kept = await timed(`${window} kept`, async () => {
+            const texts: string[] = [];
+            for (let at = 0; at < samples; at++) {
+              await Promise.all(
+                calling.map((writer, by) =>
+                  writer.call([
+                    {
+                      group,
+                      reads,
+                      inserts,
+                      fields,
+                      body: shapedBody(`k${at + 1}w${by}`, bytes),
+                      edit: { id: targets[by] ?? "", field: edit },
+                    },
+                  ]),
+                ),
+              );
+              await settled();
+              // The device names its row by lineage: the deployment's copy is the one row rewritten.
+              const listed = record(await hosted.query(`${twin[arm]}:page`, page(group)))?.page;
+              const values = (Array.isArray(listed) ? listed : []).map(
+                (row: unknown) => text(record(row)?.[edit]) ?? "",
+              );
+              const edited = values.filter((value) => value.startsWith("k"));
+              if (edited.length !== 1)
+                throw new Error(`${window}: ${edited.length} rows edited, not the writers' one`);
+              texts.push(edited[0] ?? "");
+            }
+            return texts;
+          });
+          // A plain column keeps the last committed rewrite whole; a held field merges them by
+          // character (`k3w0` and `k3w1` over `k2w1` keep `k33w0`: both writers' `3`, and the `1`
+          // one writer kept and the other removed gone), so a round is whole or merged.
+          const whole = kept.filter((value, at) =>
+            calling.some((_, by) => value.split(" ")[0] === `k${at + 1}w${by}`),
+          ).length;
+          report({
+            axis: "shapes",
+            size,
+            operation: `${arm}: ${shape.name}, rounds whose text is one writer's whole`,
+            counted: { rounds: kept.length, whole, merged: kept.length - whole },
+          });
+          console.log(`kept ${arm}: ${JSON.stringify(kept.map((value) => value.split(" ")[0]))}`);
+        }
         if (showing) await owner.ask("drop", { tag: "shapedShown" });
         if (calling.length > 1 && arm === "device")
           await other?.ask("drop", { tag: "shapedOther" });
