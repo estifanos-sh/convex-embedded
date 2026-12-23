@@ -370,8 +370,7 @@ Unkeyed:
     which would carry its plaintext: where a device run would let the deployment decide a call
     (mutations/online.yaml, Unheld; fields/disclosure.yaml, Forwarded), one with a sealed argument
     waits or refuses as this rule states instead. While the deployment is reachable it waits in
-    memory, its plaintext held there alone as a call's arguments are while a field lands
-    (fields/disclosure.yaml, Unlanded; Laid), and runs again at each event that moves what it waits on:
+    memory, its plaintext held there alone (Laid), and runs again at each event that moves what it waits on:
     an answer of the device's keyrings or of the directory, the lookup of a hosted id it names that
     the store maps to no row (Looked), the last page of a `Key`'s recipients
     read (sync/keys.yaml, Staged), the answer of an append this device owes, a held file's bytes landing, or reachability
@@ -397,7 +396,7 @@ Unkeyed:
     answer is the event the wait ends on, and a wrap arriving later is the event that delivers the
     answer again, opened. Until the device key's slot answered, a read loads too, and the slot's
     answer delivers it.
-  from: [Call, Delivered, errors/codes.Unheld, fields/disclosure.Unlanded, principles.Events]
+  from: [Call, Delivered, errors/codes.Unheld, principles.Events]
 
 Laid:
   rule: >-

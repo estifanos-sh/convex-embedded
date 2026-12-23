@@ -357,9 +357,9 @@ Recorded:
     A run reports what it read, which a watch matches commits against, and ends returning, throwing
     the handler's own failure or refused in the lexicon's words; a run that caught a refusal of a
     collaborative field the device does not hold is marked unreached (fields/disclosure.yaml,
-    Manifest). A mutation refused `EMBEDDED_UNHELD` on an unreached field (the store's count of such
-    reads moved) or on a sealed argument whose keys are still to answer committed and recorded
-    nothing, and runs again once the field lands or the answer moves (fields/disclosure.yaml,
+    Manifest). A mutation refused `EMBEDDED_UNHELD` on a sealed argument whose keys are still to
+    answer committed and recorded nothing, and runs again once the answer moves (fields/sealed.yaml,
+    Unkeyed); one refused on an unreached field is the deployment's (fields/disclosure.yaml,
     Unlanded). A commit reports the rows it changed, its system tables' rows by id, as the watches
     hear them (queries/watches.yaml, Rerun), and seals each sealed field of a row its pushed run
     moved to another audience again to the destination (sync/peers.yaml, Departed). A run that pushes

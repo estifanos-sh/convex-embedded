@@ -107,7 +107,8 @@ Manifest:
 Forwarded:
   rule: >-
     A mutation reading a field whose value the row does not hold commits and records nothing:
-    reachable, it loads; out of reach, the deployment runs the call once it is reached
+    reachable, the deployment runs the call (mutations/online.yaml, Deployment); out of reach, it
+    runs it once it is reached
     (mutations/online.yaml, Offline), and with no deployment to answer it is refused
     `EMBEDDED_UNHELD`. A write of a field whose value the row
     holds, or a blind `patch` of one it does not, is the device's (fields/log.yaml, Unlanded).
@@ -138,10 +139,11 @@ Withheld:
 
 Unlanded:
   rule: >-
-    A mutation reading a disclosed field not yet landed commits nothing and, while reachable, reruns when
-    the feed answer lands or reachability moves; unreachable, it is the deployment's to answer
-    once reached (mutations/online.yaml, Offline).
-  from: [principles.Deterministic, principles.Events]
+    A field held only as a manifest is waited for by a query (queries/watches.yaml, Fields) and
+    never by a mutation: a mutation reading it commits nothing on the device and is the
+    deployment's to answer, forwarded while reachable (Forwarded) and once reached while it is not
+    (mutations/online.yaml, Offline).
+  from: [Forwarded, principles.Deterministic, principles.Events]
 
 Behind:
   rule: Mutations called after a waiting one run behind it, in order, as Convex's client runs them.

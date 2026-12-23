@@ -154,8 +154,9 @@ service or credential, or shared infrastructure goes to the owner.
    transaction, a page, a peer frame, a settlement) is applied and seen whole, never row by row, and
    a list is the in-order prefix of loaded pages. A shown answer changes only when the version it
    was read at, or the pending writes it ran over, change, and every commit that changes them reruns
-   it through the one commit path. A read of a field held only as a manifest is waited for online
-   and refused `EMBEDDED_UNHELD` offline. A device-authored or peer-placed image never satisfies a
+   it through the one commit path. A query's read of a field held only as a manifest is waited for
+   online and refused `EMBEDDED_UNHELD` offline, and a mutation's is the deployment's
+   (`docs/spec/fields/disclosure.yaml`, Unlanded). A device-authored or peer-placed image never satisfies a
    deployment settlement, release or authoritative-read barrier.
 5. **No write is lost** (`docs/spec/principles.yaml`, NoLoss). A mutation the device accepted, laid
    in the outbox

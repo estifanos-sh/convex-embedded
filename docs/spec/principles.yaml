@@ -77,8 +77,9 @@ Deterministic:
     a settlement) is applied and seen whole, never row by row, and a list is the in-order prefix of
     loaded pages. A shown answer changes only when the version it was read at, or the pending writes
     it ran over, change, and every commit that changes them reruns it through the one commit path. A
-    read of a field held only as a manifest is waited for online and refused `EMBEDDED_UNHELD`
-    offline. A device-authored or peer-placed image never satisfies a deployment settlement, release
+    query's read of a field held only as a manifest is waited for online and refused
+    `EMBEDDED_UNHELD` offline, and a mutation's is the deployment's (fields/disclosure.yaml,
+    Unlanded). A device-authored or peer-placed image never satisfies a deployment settlement, release
     or authoritative-read barrier.
   from: []
 
