@@ -17,17 +17,23 @@ export class Principal {
   static async open(
     this: void,
     ctx: Pick<GenericQueryCtx<GenericDataModel>, "auth" | "runQuery">,
-    sessions?: ReadonlyMap<string, Promise<unknown>>,
+    users?: ReadonlyMap<string, string>,
   ): Promise<Principal | undefined> {
     const identity = await ctx.auth.getUserIdentity();
     if (identity === null) return undefined;
     const session = Session.decode(identity);
     if (session === undefined) return new Principal(identity, undefined);
-    const answer: unknown = await (sessions?.get(session) ??
-      ctx.runQuery(GET_SESSION, { sessionId: session }));
+    const user =
+      users?.get(session) ??
+      Principal.user(await ctx.runQuery(GET_SESSION, { sessionId: session }));
+    return user === undefined ? undefined : new Principal(identity, user);
+  }
+
+  /** {@link Rule} */
+  static user(this: void, answer: unknown): string | undefined {
     const user: unknown =
       typeof answer === "object" && answer !== null ? Reflect.get(answer, "userId") : undefined;
-    return typeof user === "string" ? new Principal(identity, user) : undefined;
+    return typeof user === "string" ? user : undefined;
   }
 
   /** {@link Unreturned} */

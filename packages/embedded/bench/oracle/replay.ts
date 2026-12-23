@@ -4807,6 +4807,129 @@ export class Replay {
     }
   }
 
+  /** docs/spec/sync/pages.yaml, Caller: a page whose handler read the caller's Convex Auth
+   * session and then changed that answer's `userId`, or made a call Convex Auth refuses and caught
+   * it, seals its capabilities for the caller still: a follow under each is served. */
+  async signed(): Promise<Failure | undefined> {
+    const cloud = process.env.CONVEX_CLOUD_URL;
+    process.env.CONVEX_CLOUD_URL = "https://oracle.convex.cloud";
+    try {
+      return await this.#quiet(async () => {
+        try {
+          await this.#guard(async () => {
+            await this.#registry.mutation(App.PUSH, {
+              request: { kind: "reset", contract: CURRENT_WIRE_CONTRACT_ID },
+            });
+            const key = this.#key();
+            this.#counter += 1;
+            await this.#push([
+              this.#sent(
+                "insert",
+                { key },
+                this.#counter,
+                key,
+                false,
+                [],
+                this.#local(),
+                (rows) => {
+                  rows.set(key, { ...EMPTY, key });
+                },
+              ),
+            ]);
+            await this.#settle();
+            await this.#push([await this.#jot(key, ["body"], "seen")]);
+            await this.#settle();
+            const id = this.#ids.get(key);
+            if (id === undefined) this.#fail("threw", "the insert answered no hosted id");
+            this.#registry.define("auth/public:getSession", async (args) => {
+              const session: unknown = Reflect.get(Object(args), "sessionId");
+              // Convex Auth's `getSession` validates `{ sessionId }` alone.
+              if (Object.keys(Object(args)).some((named) => named !== "sessionId"))
+                throw new EmbeddedInvariantError("oracle: getSession takes its sessionId alone");
+              return await Promise.resolve(
+                session === "session-alice"
+                  ? { userId: "alice", scopes: ["notes"] }
+                  : session === "session-bob"
+                    ? { userId: "bob", scopes: ["notes"] }
+                    : null,
+              );
+            });
+            this.#registry.identity = {
+              tokenIdentifier: "oracle|alice",
+              subject: "session-alice",
+              issuer: "https://oracle.convex.cloud/components/auth",
+            };
+            const changes = [
+              { change: "none" },
+              { change: "user" },
+              { change: "refused" },
+              ...[0, 1, 2].map((odd) => ({ change: "none", odd }) as const),
+            ] as const;
+            for (const asked of changes) {
+              const change = "odd" in asked ? `getter ${asked.odd}` : asked.change;
+              let page: Value;
+              try {
+                page = await this.#landed(`${Transport.READS}/notes:signed`, {
+                  [Transport.READ]: { kind: "open" },
+                  [Transport.ARGS]: { paginationOpts: { numItems: 1, cursor: null }, ...asked },
+                });
+              } catch (error) {
+                this.#fail(
+                  "read",
+                  `signed (${change}) threw ${String(error).slice(0, 200)}, where a page whose handler changed or failed its own session read is answered`,
+                );
+              }
+              const upTo = valueField(page, "upTo");
+              const [change0] = valueItems(valueField(page, "changes") ?? []).filter(
+                (row) => valueField(row, "rowId") === id,
+              );
+              const [held] = valueItems(valueField(change0 ?? null, "caps") ?? []).filter(
+                (cap) => valueField(cap, "field") === "body",
+              );
+              const handed = fieldValue(valueField(change0 ?? null, "fields"), "body");
+              if (held === undefined || handed === undefined || typeof upTo !== "bigint")
+                this.#fail("read", `signed (${change}) disclosed no capability for body`);
+              const cap = Seal.held(valueText(valueField(held, "tag")), handed);
+              const answer = Registry.value(
+                await this.#registry.query("embedded:pull", {
+                  request: {
+                    kind: "follow",
+                    writer: WRITER,
+                    rows: [
+                      {
+                        table: App.TABLE,
+                        rowId: id,
+                        fields: [
+                          { name: "body", field: Lineage.ref(App.TABLE, id, "body"), cap, upTo },
+                        ],
+                      },
+                    ],
+                  },
+                }),
+              );
+              const [row] = valueItems(valueField(answer, "follow"));
+              const [field] = valueItems(row ?? null);
+              const kind = valueField(field ?? null, "kind");
+              if (kind !== "started")
+                this.#fail(
+                  "read",
+                  `a follow by the caller under signed (${change})'s capability for body answered ${JSON.stringify(field ?? null, int64s).slice(0, 200)}, where the page sealed it for the caller's own session`,
+                );
+            }
+          });
+          return undefined;
+        } catch (error) {
+          if (error instanceof Stop) return error.failure;
+          throw error;
+        }
+      });
+    } finally {
+      this.#registry.identity = null;
+      if (cloud === undefined) Reflect.deleteProperty(process.env, "CONVEX_CLOUD_URL");
+      else process.env.CONVEX_CLOUD_URL = cloud;
+    }
+  }
+
   /** What `name` answers `args`, or the text of its refusal. */
   /** docs/spec/sync/pages.yaml, Chunked: a read's answer as the device lands it, each later chunk
    * read at its index, every chunk naming one digest and the text they spell digesting to it. */

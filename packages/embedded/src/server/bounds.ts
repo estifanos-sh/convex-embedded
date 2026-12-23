@@ -13,7 +13,7 @@ import { Seal } from "../lib/seal";
 import type { EmbeddedComponent } from "./define";
 import { referencePath } from "./hosted";
 import { Principal } from "./principal";
-import { GET_SESSION } from "./session";
+import { GET_SESSION, Session } from "./session";
 import type { Caller, Sealed, Unreturned } from "../../../../docs/spec/sync/pages.yaml";
 import type { Capability } from "../../../../docs/spec/fields/disclosure.yaml";
 
@@ -23,7 +23,8 @@ export type Keyring = Infer<ReturnType<typeof keysValidator>>;
 
 /** {@link Sealed} */
 export class Bounds {
-  readonly #sessions = new Map<string, Promise<unknown>>();
+  readonly #users = new Map<string, string>();
+  #sessioned = false;
   #caps: Promise<Seal> | undefined;
   #ring: Promise<Keyring> | undefined;
   #observed = false;
@@ -40,7 +41,7 @@ export class Bounds {
 
   /** {@link Caller} */
   observe<Ctx extends Pick<GenericQueryCtx<GenericDataModel>, "runQuery">>(ctx: Ctx): Ctx {
-    const sessions = this.#sessions;
+    const users = this.#users;
     const named = referencePath(GET_SESSION);
     const runQuery = <
       Query extends
@@ -50,15 +51,17 @@ export class Bounds {
       query: Query,
       ...args: ArgsAndOptions<Query, AdvancedRunQueryOptions>
     ): Promise<FunctionReturnType<Query>> => {
-      const answer = ctx.runQuery(query, ...args);
+      if (referencePath(query) !== named) return ctx.runQuery(query, ...args);
       const session: unknown = Reflect.get(Object(args[0]), "sessionId");
-      if (
-        Reflect.get(Object(args[1]), "useStaleSnapshot") !== true &&
-        typeof session === "string" &&
-        referencePath(query) === named
-      )
-        sessions.set(session, answer);
-      return answer;
+      if (Reflect.get(Object(args[1]), "useStaleSnapshot") === true || typeof session !== "string")
+        return ctx.runQuery(query, ...args);
+      this.#sessioned = true;
+      if (!Session.same(args, session)) return ctx.runQuery(query, ...args);
+      return ctx.runQuery(GET_SESSION, { sessionId: session }).then((read: unknown) => {
+        const user = Principal.user(read);
+        if (user !== undefined) users.set(session, user);
+        return read;
+      });
     };
     const auth: unknown = Reflect.get(ctx, "auth");
     const getUserIdentity: unknown = Reflect.get(Object(auth), "getUserIdentity");
@@ -80,7 +83,7 @@ export class Bounds {
 
   /** {@link Caller} */
   get observed(): boolean {
-    return this.#observed || this.#sessions.size > 0;
+    return this.#observed || this.#sessioned;
   }
 
   /** {@link Caller} */
@@ -88,7 +91,7 @@ export class Bounds {
     ctx: Pick<GenericQueryCtx<GenericDataModel>, "auth" | "runQuery">,
   ): Promise<string | undefined> {
     this.#observed = true;
-    return (await Principal.open(ctx, this.#sessions))?.key;
+    return (await Principal.open(ctx, this.#users))?.key;
   }
 
   /** {@link Unreturned}, {@link Caller} */

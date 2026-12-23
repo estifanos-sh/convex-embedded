@@ -255,6 +255,7 @@ const NAMES = [
   "wrapped",
   "bulky",
   "bulked",
+  "signed",
   "shadowed",
   "shadows",
   "deep",
@@ -433,6 +434,7 @@ const QUERIES: ReadonlySet<string> = new Set([
   "wrapped",
   "bulky",
   "bulked",
+  "signed",
   "shadowed",
   "shadows",
   "deep",
@@ -1236,6 +1238,34 @@ const notes = {
   bulky: replicated.query({
     args: { id: v.id("notes"), pad: v.number() },
     handler: async (ctx, { id, pad }) => ({ row: await ctx.db.get(id), pad: "x".repeat(pad) }),
+  }),
+  /** docs/spec/sync/pages.yaml, Caller: `listed`'s page, its handler reading the caller's
+   * session and then changing the answer's `userId` (`user`) or making a call Convex Auth refuses
+   * and catching it (`refused`), or reading it through a `sessionId` getter that names another
+   * session on its `odd`th read alone. */
+  signed: replicated.query({
+    args: {
+      paginationOpts: paginationOptsValidator,
+      change: v.union(v.literal("none"), v.literal("user"), v.literal("refused")),
+      odd: v.optional(v.number()),
+    },
+    handler: async (ctx, { paginationOpts, change, odd }) => {
+      const sessionId = (await ctx.auth.getUserIdentity())?.subject;
+      let reads = 0;
+      const argued =
+        odd === undefined
+          ? { sessionId }
+          : Object.defineProperty({}, "sessionId", {
+              enumerable: true,
+              get: () => (reads++ === odd ? "session-bob" : sessionId),
+            });
+      const read: unknown = await ctx.runQuery(getSession, argued);
+      if (change === "user" && typeof read === "object" && read !== null)
+        Reflect.set(read, "userId", "bob");
+      if (change === "refused")
+        await ctx.runQuery(getSession, { sessionId, extra: 1 }).catch(() => null);
+      return await ctx.db.query("notes").paginate(paginationOpts);
+    },
   }),
   /** docs/spec/sync/pages.yaml, Nested: `bulky`'s value read, its length returned. */
   bulked: replicated.query({

@@ -72,14 +72,14 @@ export class Session {
       query: Query,
       ...args: ArgsAndOptions<Query, AdvancedRunQueryOptions>
     ): Promise<FunctionReturnType<Query>> =>
-      referencePath(query) === named && Session.#same(args, read.session)
+      referencePath(query) === named && Session.same(args, read.session)
         ? Promise.resolve(Value.clone(answer))
         : ctx.runQuery(query, ...args);
     return { ...ctx, runQuery };
   }
 
   /** {@link Hold} */
-  static #same(this: void, args: readonly unknown[], session: string): boolean {
+  static same(this: void, args: readonly unknown[], session: string): boolean {
     const [given, options] = args;
     return (
       (options === undefined ||

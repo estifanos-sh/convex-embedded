@@ -874,9 +874,11 @@ Reduced:
     at most once and tested for disclosure once, where it was read, and the read seals each
     capability as it builds the answer, a keyed seal begun once a row over its identity and row
     and finished for each field, under the key its crossing read
-    (fields/disclosure.yaml, Capability), for the identity of the run (Caller): the session the
-    handler's own `getSession` answered in the same transaction, read by the read itself only where
-    the handler read none. A value the run returns that is no Convex value is refused as Convex's
+    (fields/disclosure.yaml, Capability), for the identity of the run (Caller): the user of the
+    handler's own successful matching read of its session in the same transaction (a `getSession`
+    call taking `{ sessionId }` alone), captured before its answer is handed to the handler, so
+    nothing the handler does to that answer or to a call that failed moves it; read by the read
+    itself only where the handler made no such read. A value the run returns that is no Convex value is refused as Convex's
     own crossing refuses it, and the reads of the files the rows name (`_storage`), each read once
     a read with its URL, draw on the read's transaction as the handler's reads do
     (runtime/limits/transactions.yaml, Line). A read making any other call into the component, a
