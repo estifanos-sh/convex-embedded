@@ -357,9 +357,49 @@ export const ledgerRevisions = replicated.query({
     ),
 });
 
-/** `vault`'s memos, which only its member may list. */
+/** `memo` of `vault` given `to` with no read of its row, by a member of `vault`. */
+export const given = replicated.mutation({
+  args: {
+    vault: v.id("vaults"),
+    memo: v.id("memos"),
+    to: v.object({ label: v.optional(v.string()), pad: v.optional(v.string()) }),
+  },
+  handler: async (ctx, { vault, memo, to }) => {
+    await member(ctx, vault);
+    await ctx.db.patch(memo, to);
+    return null;
+  },
+});
+
+/** `memo` deleted, which only a member of its vault may. */
+export const discard = replicated.mutation({
+  args: { memo: v.id("memos") },
+  handler: async (ctx, { memo }) => {
+    const row = await ctx.db.get(memo);
+    if (row === null) throw new ConvexError({ code: "NOT_FOUND", id: memo });
+    await member(ctx, row.vault);
+    await ctx.db.delete(memo);
+    return null;
+  },
+});
+
+/** `beside` labelled by whether `memo` is there, `alone` where it is not: the label it wrote. */
+export const noted = replicated.mutation({
+  args: { memo: v.id("memos"), beside: v.id("memos") },
+  handler: async (ctx, { memo, beside }) => {
+    const row = await ctx.db.get(memo);
+    const held = await ctx.db.get(beside);
+    if (held === null) throw new ConvexError({ code: "NOT_FOUND", id: beside });
+    await member(ctx, held.vault);
+    const label = row === null ? "alone" : "together";
+    await ctx.db.patch(beside, { label });
+    return label;
+  },
+});
+
+/** `vault`'s memos, which only its member may list; each `view` of them is a page of its own. */
 export const memos = replicated.query({
-  args: { vault: v.id("vaults") },
+  args: { vault: v.id("vaults"), view: v.optional(v.number()) },
   handler: async (ctx, { vault }) => {
     await member(ctx, vault);
     return await ctx.db

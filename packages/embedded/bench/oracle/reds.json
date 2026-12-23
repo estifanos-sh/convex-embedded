@@ -9730,6 +9730,13 @@
   },
   {
     "side": "scale",
+    "harness": "core unseen writer",
+    "gate": "W2: a member away whose run finds a row a co-member deleted gone, or writes one the co-member wrote with no read of it, and who returns alone does not push that write before its reconnect's answers land (sync/peers.yaml, Waited)",
+    "owner": "watch-state (T-01a29e86-07e3-7309-86c0-7bb238ef65b7)",
+    "cause": "No push waits: Alice's vaults:noted, whose get finds the memo Bob deleted away gone, and her vaults:given, which patches a memo he padded away with no read of it, each leave at her reconnect before any answer of that socket lands (sync/peers.yaml, Waited; bench-core scale spaced unseen)"
+  },
+  {
+    "side": "scale",
     "harness": "core moved rows",
     "gate": "a memo labelled in a vault as it left, labelled again elsewhere and returned, shows the later label to a member offline",
     "owner": "moved-rows (T-01a2a249-f6f1-77e2-97cf-e1a0c3486c48)",

@@ -184,7 +184,7 @@ fn relabel(world: &mut World, at: usize, memo: &str, label: &str) -> Result<(), 
 }
 
 /// Alice's world with Bob beside her, both in vaults A and B, and a memo of hers in A.
-fn pair(
+pub(super) fn pair(
     (pack, program, dir): (&str, &str, &Path),
     name: &str,
 ) -> Result<(World, [String; 2], [String; 2]), String> {

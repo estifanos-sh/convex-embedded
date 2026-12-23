@@ -116,6 +116,9 @@ pub static PENDED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::
 /// docs/spec/runtime/limits/documents.yaml, Measured
 #[cfg(feature = "counters")]
 pub static KEYED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+/// docs/spec/sync/peers.yaml, Released
+#[cfg(feature = "counters")]
+pub static PROJECTED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 /// docs/spec/mutations/revisions.yaml, Archive
 #[cfg(feature = "counters")]
 pub static DECODED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
