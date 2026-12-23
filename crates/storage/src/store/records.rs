@@ -331,6 +331,20 @@ fn pushed_frames() -> Vec<Origin> {
     ]
 }
 
+fn seals() -> crate::outbox::Seals {
+    crate::outbox::Seals {
+        entries: vec![crate::outbox::SealEntry {
+            root: [5; 32],
+            bytes: vec![1, 2, 3],
+        }],
+        secrets: vec![crate::outbox::Secret {
+            root: [5; 32],
+            key: [6; 16],
+            wrapped: vec![7; 48],
+        }],
+    }
+}
+
 fn origin(kind: OriginKind) -> Vec<Origin> {
     match kind {
         OriginKind::PushEnvelope => vec![Origin::PushEnvelope(vec![1, 2, 3])],
@@ -403,14 +417,7 @@ fn origin(kind: OriginKind) -> Vec<Origin> {
         ],
         OriginKind::PushSeals => vec![
             Origin::PushSeals(crate::outbox::Seals::default()),
-            Origin::PushSeals(crate::outbox::Seals {
-                entries: vec![([5; 32], vec![1, 2, 3])],
-                secrets: vec![crate::outbox::Secret {
-                    root: [5; 32],
-                    key: [6; 16],
-                    bytes: [7; 32],
-                }],
-            }),
+            Origin::PushSeals(seals()),
         ],
         OriginKind::PushAllocated => vec![
             Origin::PushAllocated(Vec::new()),

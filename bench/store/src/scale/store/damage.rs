@@ -1283,12 +1283,15 @@ pub fn retimed(dir: &Path, n: usize, rotated: bool) -> Result<(u64, u64), Storag
 pub fn sealed(dir: &Path, n: usize) -> Result<u64, StorageError> {
     let byte = |at: usize| u8::try_from(at % 251).unwrap_or_default();
     let kept = |at: usize| storage::Seals {
-        entries: vec![([byte(at); 32], format!("entry {at}").into_bytes())],
+        entries: vec![storage::SealEntry {
+            root: [byte(at); 32],
+            bytes: format!("entry {at}").into_bytes(),
+        }],
         secrets: (0..at % 3)
             .map(|audience| storage::Secret {
                 root: [byte(at + audience); 32],
                 key: [byte(at); 16],
-                bytes: [byte(at).wrapping_add(1); 32],
+                wrapped: vec![byte(at).wrapping_add(1); 48],
             })
             .collect(),
     };
@@ -1309,7 +1312,7 @@ pub fn sealed(dir: &Path, n: usize) -> Result<u64, StorageError> {
     let mut wrong = 0;
     let store = reopen(&path, false)?;
     for at in 0..n {
-        wrong += u64::from(store.remote().envelope().seals(&id(at))? != kept(at));
+        wrong += u64::from(store.remote().envelope().seals_kept(&id(at))? != kept(at));
     }
     store.close()?;
     drop(store);
@@ -1317,7 +1320,8 @@ pub fn sealed(dir: &Path, n: usize) -> Result<u64, StorageError> {
     store.migration().prepare(&notes())?;
     carrying(&store)?;
     for at in 0..n {
-        wrong += u64::from(store.remote().envelope().seals(&id(at))? != kept(at));
+        wrong += u64::from(store.remote().envelope().seals_kept(&id(at))? != kept(at));
+        wrong += u64::from(store.remote().envelope().seals(&id(at))? != kept(at).entries);
         let Some(push) = store.remote().envelope().push(&id(at))? else {
             wrong += 1;
             continue;
@@ -1351,7 +1355,7 @@ pub fn sealed(dir: &Path, n: usize) -> Result<u64, StorageError> {
     store.migration().prepare(&notes())?;
     carrying(&store)?;
     for at in 0..n {
-        wrong += u64::from(!store.remote().envelope().seals(&id(at))?.is_empty());
+        wrong += u64::from(!store.remote().envelope().seals_kept(&id(at))?.is_empty());
     }
     store.close()?;
     Ok(wrong)

@@ -74,7 +74,12 @@ keeping each. A power cut keeps them exactly when it keeps the call, and a corru
 keeps them with the outbox, so a replay carries the root its run signed, never another, whether or
 not the device's keys are loaded. The entries ride the call's push (sync/keys.yaml, Borne). The
 secrets are the device's alone: no push, peer's carried copy (sync/peers.yaml, Carried) or
-`rejected` item (Kept) holds one, and they leave with their call, settled either way.
+`rejected` item (Kept) holds one, and they leave with their call, settled either way. Each is kept
+sealed to its author's account key (sync/keys.yaml, Recipient) as well as the store's, so it opens
+only while that account's keys are loaded: a clear keeps the call and its unsent write
+(sync/auth/partitions.yaml, Clear), and the next user of the device, who holds the store's key, opens
+none of them. A corrupt end leaves the account's keys where they are held, so a replay still opens
+its author's values once they load.
 
 ## Claim
 
@@ -236,8 +241,9 @@ upload URLs it minted, then its scheduled jobs, a count, then each one's id, its
 mutation, `1` for an action), its function's path, its arguments as a value, and its due and creation
 times, each a zigzag varint; then what only its device holds that its replay needs (Seals), a count,
 then each entry's root's 32 bytes and its bytes, a length and bytes, then the secrets, a count, then
-each one's root's 32 bytes, its generation's 16-byte id and its 32 bytes, one per audience and
-generation its values are sealed under; then its outcome, one tag: `0` for a call its device ran, or `1` for one whose receipt it keeps,
+each one's root's 32 bytes, its generation's 16-byte id and the secret sealed to its author's
+account key (Seals), a length and bytes, one per audience and generation its values are sealed
+under; then its outcome, one tag: `0` for a call its device ran, or `1` for one whose receipt it keeps,
 each followed by its claim (Claim), the root's 16 bytes, the writer's 16 bytes, its key as an
 option of 32 bytes, the counter, and
 the clock, the minted count and the run's time in milliseconds, each a zigzag varint, and

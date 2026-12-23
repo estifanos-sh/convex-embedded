@@ -828,9 +828,16 @@ impl<'a> Item<'a> {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Seals {
     /// docs/spec/sync/keys.yaml, Borne, Sender
-    pub entries: Vec<([u8; 32], Vec<u8>)>,
+    pub entries: Vec<SealEntry>,
     /// docs/spec/fields/sealed.yaml, Call
     pub secrets: Vec<Secret>,
+}
+
+/// docs/spec/sync/keys.yaml, Borne, Sender
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SealEntry {
+    pub root: [u8; 32],
+    pub bytes: Vec<u8>,
 }
 
 /// docs/spec/storage/outbox.md, Seals
@@ -838,7 +845,8 @@ pub struct Seals {
 pub struct Secret {
     pub root: [u8; 32],
     pub key: [u8; 16],
-    pub bytes: [u8; 32],
+    /// docs/spec/storage/outbox.md, Seals
+    pub wrapped: Vec<u8>,
 }
 
 impl std::fmt::Debug for Secret {
@@ -858,15 +866,15 @@ impl Seals {
 
     pub(crate) fn write(&self, out: &mut value::Writer) {
         out.count(self.entries.len());
-        for (root, bytes) in &self.entries {
-            out.raw(root);
-            out.bytes(bytes);
+        for entry in &self.entries {
+            out.raw(&entry.root);
+            out.bytes(&entry.bytes);
         }
         out.count(self.secrets.len());
         for secret in &self.secrets {
             out.raw(&secret.root);
             out.raw(&secret.key);
-            out.raw(&secret.bytes);
+            out.bytes(&secret.wrapped);
         }
     }
 
@@ -874,7 +882,10 @@ impl Seals {
         let count = input.count()?;
         let mut entries = Vec::with_capacity(count.min(input.rest().len()));
         for _ in 0..count {
-            entries.push((input.array()?, input.bytes()?));
+            entries.push(SealEntry {
+                root: input.array()?,
+                bytes: input.bytes()?,
+            });
         }
         let count = input.count()?;
         let mut secrets = Vec::with_capacity(count.min(input.rest().len()));
@@ -882,7 +893,7 @@ impl Seals {
             secrets.push(Secret {
                 root: input.array()?,
                 key: input.array()?,
-                bytes: input.array()?,
+                wrapped: input.bytes()?,
             });
         }
         Ok(Self { entries, secrets })

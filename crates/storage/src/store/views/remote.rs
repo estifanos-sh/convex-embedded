@@ -302,7 +302,14 @@ impl Envelope<'_> {
     }
 
     /// docs/spec/storage/outbox.md, Seals
-    pub fn seals(&self, mutation_id: &str) -> Result<crate::outbox::Seals, StorageError> {
+    pub fn seals(&self, mutation_id: &str) -> Result<Vec<crate::outbox::SealEntry>, StorageError> {
+        self.store
+            .read(|txn| Ok(txn.queued_seals(mutation_id)?.entries))
+    }
+
+    /// docs/spec/storage/outbox.md, Seals
+    #[cfg(feature = "counters")]
+    pub fn seals_kept(&self, mutation_id: &str) -> Result<crate::outbox::Seals, StorageError> {
         self.store.read(|txn| txn.queued_seals(mutation_id))
     }
 
