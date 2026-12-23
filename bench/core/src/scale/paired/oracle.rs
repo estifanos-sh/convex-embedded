@@ -1001,8 +1001,9 @@ impl Ledger {
     }
 }
 
-/// A closed keystroke a quiet judges: its device, block, the account it waits for, its edit.
-type Closed = (usize, usize, Option<&'static str>, u64);
+/// A closed keystroke a quiet judges: its device, block, the account it waits for, its edit, and
+/// the savepoints its page took before it.
+type Closed = (usize, usize, Option<&'static str>, u64, u64);
 
 /// A keystroke credit of a device's partition: `(device, partition, block, edit)`.
 type Credit = (usize, String, Handle, u64);
@@ -1048,7 +1049,7 @@ impl Outboxes {
     /// Parks closed keystroke `closed` into the block named `key` on a credit of its device that
     /// no other parked keystroke holds, where one is.
     fn typed(&mut self, closed: Closed, key: &str) -> bool {
-        let (device, block, _, edit) = closed;
+        let (device, block, _, edit, _) = closed;
         let Some(ledger) = self.devices.get(device) else {
             return false;
         };
@@ -1240,6 +1241,8 @@ enum Then {
     Typed {
         block: usize,
         typed: String,
+        /// The savepoints its page took before it (**closed**).
+        saved: u64,
     },
     /// The cell at `column` of `block`'s table row `row` (its `_id`) set to `text`.
     Celled {
@@ -2186,12 +2189,12 @@ pub(super) struct Rooms {
     /// device's page view shows its refusal (**closed**); one laid while a sign-in was pending
     /// names the account it waits for, judged once its device signs in to it
     /// (docs/spec/runtime/kernel.yaml, Gated).
-    typed: Vec<(usize, usize, u64)>,
+    typed: Vec<(usize, usize, u64, u64)>,
     closed: Vec<Closed>,
-    /// The blocks of `closed` whose page a savepoint took after their keystroke: `pages:newest`
-    /// answers the page's newest revision across its row and its blocks, so the savepoint stands
-    /// over the keystroke's refusal on the page view (docs/spec/mutations/revisions.yaml, Scope).
-    shadowed: BTreeSet<usize>,
+    /// The savepoints each page took: one taken after a keystroke of `closed` stands over its
+    /// refusal on the page view, since `pages:newest` answers the page's newest revision across
+    /// its row and its blocks (docs/spec/mutations/revisions.yaml, Scope).
+    saves: BTreeMap<usize, u64>,
     /// The cell edits each table block took, which pick its next edit's cell, and those that
     /// returned since the last quiet, each `(block, row, column, text)` (**tabled**).
     edits: BTreeMap<usize, usize>,
@@ -2339,7 +2342,7 @@ impl Rooms {
             reverts: Vec::new(),
             typed: Vec::new(),
             closed: Vec::new(),
-            shadowed: BTreeSet::new(),
+            saves: BTreeMap::new(),
             edits: BTreeMap::new(),
             celled: Vec::new(),
             unanswered_splits: Vec::new(),
@@ -3631,15 +3634,22 @@ impl Rooms {
                 column,
                 text,
             } => self.celled.push((block, row, column, text)),
-            Then::Typed { block, typed } => {
+            Then::Typed {
+                block,
+                typed,
+                saved,
+            } => {
                 if self.formatted.contains_key(&block) {
                     self.formatted.insert(block, Formatted::Contested);
                 }
                 if typed.contains('z') {
                     match self.handler {
-                        Handler::Sound => self.typed.push((at, block, Ledger::edit(&typed))),
+                        Handler::Sound => {
+                            self.typed.push((at, block, Ledger::edit(&typed), saved));
+                        }
                         Handler::Failed => {
-                            self.closed.push((at, block, None, Ledger::edit(&typed)));
+                            self.closed
+                                .push((at, block, None, Ledger::edit(&typed), saved));
                         }
                     }
                 }
@@ -4766,7 +4776,7 @@ impl Rooms {
         | Act::Split { block, .. }
         | Act::Remove { block, .. } = *act
         {
-            self.typed.retain(|(_, typed, _)| *typed != block);
+            self.typed.retain(|(_, typed, ..)| *typed != block);
             self.closed.retain(|(_, closed, ..)| *closed != block);
             self.outboxes.drop_block(block);
         }
@@ -5153,7 +5163,11 @@ impl Rooms {
                 self.world.socket.fail(Some(TYPED))?;
                 self.handler = Handler::Failed;
                 for pending in &self.pending {
-                    if let Then::Typed { block, typed } = &pending.then
+                    if let Then::Typed {
+                        block,
+                        typed,
+                        saved,
+                    } = &pending.then
                         && typed.contains('z')
                     {
                         self.closed.push((
@@ -5161,13 +5175,14 @@ impl Rooms {
                             *block,
                             pending.signed.waits(),
                             Ledger::edit(typed),
+                            *saved,
                         ));
                     }
                 }
                 self.closed.extend(
                     std::mem::take(&mut self.typed)
                         .into_iter()
-                        .map(|(at, block, typed)| (at, block, None, typed)),
+                        .map(|(at, block, typed, saved)| (at, block, None, typed, saved)),
                 );
             }
             Act::Mend => {
@@ -5503,7 +5518,11 @@ impl Rooms {
                         ("base", Value::String(base)),
                     ]),
                     excused,
-                    Then::Typed { block, typed },
+                    Then::Typed {
+                        block,
+                        typed,
+                        saved: self.saved(block),
+                    },
                 )?;
             }
             Act::Cell { at, block } => {
@@ -6206,20 +6225,7 @@ impl Rooms {
                     self.untaken(act, "its device names no such page");
                     return Ok(());
                 };
-                let typed = self
-                    .pending
-                    .iter()
-                    .filter_map(|pending| match &pending.then {
-                        Then::Typed { block, typed } if typed.contains('z') => Some(*block),
-                        _ => None,
-                    });
-                let typed: Vec<usize> = typed
-                    .chain(self.typed.iter().map(|(_, block, _)| *block))
-                    .chain(self.closed.iter().map(|(_, block, ..)| *block))
-                    .chain(self.outboxes.blocks.keys().copied())
-                    .filter(|&block| self.blocks.get(block).is_some_and(|made| made.page == page))
-                    .collect();
-                self.shadowed.extend(typed);
+                *self.saves.entry(page).or_default() += 1;
                 self.call(
                     at,
                     "rev:create",
@@ -6410,11 +6416,18 @@ impl Rooms {
                     ..
                 } in &self.pending
                 {
-                    if let (true, Then::Typed { block, typed }) = (*device == at, then)
+                    if let (
+                        true,
+                        Then::Typed {
+                            block,
+                            typed,
+                            saved,
+                        },
+                    ) = (*device == at, then)
                         && typed.contains('z')
                     {
                         self.closed
-                            .push((at, *block, signed.waits(), Ledger::edit(typed)));
+                            .push((at, *block, signed.waits(), Ledger::edit(typed), *saved));
                     }
                     if let (
                         true,
@@ -6441,7 +6454,7 @@ impl Rooms {
                 self.closed.extend(
                     closed
                         .into_iter()
-                        .map(|(device, block, typed)| (device, block, None, typed)),
+                        .map(|(device, block, typed, saved)| (device, block, None, typed, saved)),
                 );
                 let mut behind = false;
                 for Unsettled {
@@ -7942,13 +7955,9 @@ impl Rooms {
         // docs/spec/storage/outbox.md, Recovery; Principle 5
         self.typed.clear();
         let rows = self.world.socket.rows("blocks")?;
-        let mut shadowed = std::mem::take(&mut self.shadowed);
-        for (at, block, waits, typed) in std::mem::take(&mut self.closed) {
+        for (at, block, waits, typed, saved) in std::mem::take(&mut self.closed) {
             if waits.is_some() && waits != self.account(at) {
-                self.closed.push((at, block, waits, typed));
-                if shadowed.remove(&block) {
-                    self.shadowed.insert(block);
-                }
+                self.closed.push((at, block, waits, typed, saved));
                 continue;
             }
             let Some(made) = self.blocks.get(block) else {
@@ -8012,20 +8021,17 @@ impl Rooms {
                 }),
                 _ => false,
             });
-            let saved = shadowed.contains(&block)
+            let savepoint = self.saves.get(&made.page).copied().unwrap_or(0) > saved
                 && shown.as_ref().is_some_and(|shown| {
                     shown.get("origin") == Some(&Value::String("savepoint".to_owned()))
                 });
             // A keystroke its device's outbox holds unanswered in a partition the device has left
             // waits for that partition's next session, judged again at the next quiet
             // (docs/spec/sync/auth/partitions.yaml, Unpushed).
-            if credits.typed((at, block, waits, typed), &made.key) {
-                if shadowed.contains(&block) {
-                    self.shadowed.insert(block);
-                }
+            if credits.typed((at, block, waits, typed, saved), &made.key) {
                 continue;
             }
-            if !called && !saved && shown.as_ref().and_then(rejected).is_none() {
+            if !called && !savepoint && shown.as_ref().and_then(rejected).is_none() {
                 self.failed.push((
                     "closed",
                     format!(
@@ -9344,6 +9350,15 @@ impl Rooms {
         self.world
             .peer(at)
             .is_ok_and(|peer| peer.keychain == Keychain::Refused)
+    }
+
+    /// The savepoints block `block`'s page took so far.
+    fn saved(&self, block: usize) -> u64 {
+        self.blocks
+            .get(block)
+            .and_then(|made| self.saves.get(&made.page))
+            .copied()
+            .unwrap_or(0)
     }
 
     /// Whether device `at` is signed in as its own account.

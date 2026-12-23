@@ -3334,7 +3334,7 @@ pub struct Outbox {
     pub fencing: Handoff,
     /// docs/spec/storage/maintenance.md, Ordered
     started: u64,
-    /// What a watcher has not yet drained of the live calls' changes.
+    /// docs/spec/storage/outbox.md, Live
     #[cfg(feature = "counters")]
     journal: Journal,
     /// docs/spec/storage/end.md, Sync
@@ -4732,8 +4732,7 @@ impl Outbox {
         Ok(first)
     }
 
-    /// Indexes each record laid, and journals it where a watcher asked
-    /// ([`Self::watch`]).
+    /// docs/spec/storage/outbox.md, Live
     fn take_laid(&mut self, laid: &Lay<'_>) -> Result<(), StorageError> {
         for &(from, size, taken) in &laid.records {
             self.index.taken(taken, laid.spot((from, size)))?;
@@ -4854,14 +4853,13 @@ impl Outbox {
         Ok(anatomy)
     }
 
-    /// Journals each change of a live call from now on, until a retract or the next open.
+    /// docs/spec/storage/outbox.md, Live
     #[cfg(feature = "counters")]
     pub fn watch(&mut self) {
         self.journal = Journal::On(Changed::default());
     }
 
-    /// What changed since the last drain, or `None` where nothing journals: an outbox opened or
-    /// retracted since [`Self::watch`].
+    /// docs/spec/storage/outbox.md, Live
     #[cfg(feature = "counters")]
     pub fn drained(&mut self) -> Option<Changed> {
         match &mut self.journal {
@@ -4870,22 +4868,17 @@ impl Outbox {
         }
     }
 
-    /// The live call `id`, as [`Self::calls`] hands it, or `None` where none is live.
+    /// docs/spec/storage/outbox.md, Live
     #[cfg(feature = "counters")]
     pub fn call(&mut self, id: &str) -> Result<Option<Queued>, StorageError> {
         self.rows()?;
-        let Some(rows) = self.index.rows.rows() else {
-            return Ok(None);
-        };
-        let Some(call) = rows.at.get(id).and_then(|&at| rows.calls.get(at)?.as_ref()) else {
-            return Ok(None);
-        };
-        self.queued(call).map(Some)
+        let rows = self.index.rows.rows();
+        rows.and_then(|rows| rows.calls.get(*rows.at.get(id)?)?.as_ref())
+            .map(|call| self.queued(call))
+            .transpose()
     }
 
-    /// Hands `visit` each live call, one at a time: its arguments and the rows it inserted with
-    /// their ids renamed to the ones its partition bound, as [`Self::read`] renames them
-    /// (docs/spec/storage/outbox.md, Live, Renames).
+    /// docs/spec/storage/outbox.md, Live, Renames
     #[cfg(feature = "counters")]
     pub fn calls(&mut self, visit: &mut dyn FnMut(Queued)) -> Result<(), StorageError> {
         self.rows()?;
@@ -6803,20 +6796,19 @@ pub struct Anatomy {
     pub parts: std::collections::BTreeMap<&'static str, u64>,
 }
 
-/// Whether the outbox journals its live calls' changes for a watcher (counters only).
+/// docs/spec/storage/outbox.md, Live
 #[cfg(feature = "counters")]
 enum Journal {
     Off,
     On(Changed),
 }
 
-/// The live calls' changes a watcher has not drained: the calls laid or settled, by id, and the
-/// renames bound, in log order.
+/// docs/spec/storage/outbox.md, Live, Renames
 #[cfg(feature = "counters")]
 #[derive(Default)]
 pub struct Changed {
     pub calls: std::collections::BTreeSet<String>,
-    /// Each `(partition, from, to)`.
+    /// docs/spec/storage/outbox.md, Live, Renames
     pub renamed: Vec<(String, String, String)>,
 }
 
@@ -6838,8 +6830,7 @@ impl Changed {
     }
 }
 
-/// A live call of the outbox: the partition it was made in, its function, arguments and the
-/// rows it inserted, and whether the deployment answered it.
+/// docs/spec/storage/outbox.md, Live
 #[cfg(feature = "counters")]
 pub struct Queued {
     pub id: String,

@@ -174,7 +174,7 @@ impl Core {
         self.store.maintenance().outbox_anatomy()
     }
 
-    /// The partition the store stands in (docs/spec/sync/auth/partitions.yaml, Unpushed).
+    /// docs/spec/sync/auth/partitions.yaml, Unpushed
     #[cfg(feature = "counters")]
     #[must_use]
     pub fn store_partition(&self) -> String {
