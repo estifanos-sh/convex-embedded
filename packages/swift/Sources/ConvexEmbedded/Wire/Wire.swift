@@ -1038,6 +1038,11 @@ extension Wire {
     case carried = "carried"
   }
 
+  enum Reported {
+    case signed(authenticated: Bool)
+    case account(waits: Bool)
+  }
+
   struct CallRequest {
     var kind: CallKind
     var name: String
@@ -1181,7 +1186,7 @@ extension Wire {
     case upload(op: UInt32, upload: Upload)
     case download(op: UInt32, url: String, chunk: UInt32)
     case cancel(op: UInt32)
-    case identity(provider: UInt32, authenticated: Bool)
+    case identity(provider: UInt32, reported: Reported)
     case holder(provider: UInt32? = nil)
     case attend(client: String)
     case deposed(failure: Failure)
@@ -2875,6 +2880,28 @@ extension Wire {
     }
   }
 
+  static func writeReported(_ out: Writer, _ value: Reported) throws {
+    switch value {
+      case .signed(let f_authenticated):
+      out.u32(0)
+      out.bool(f_authenticated)
+      case .account(let f_waits):
+      out.u32(1)
+      out.bool(f_waits)
+    }
+  }
+
+  static func readReported(_ input: Reader) throws -> Reported {
+    switch try input.tag(2) {
+      case 0:
+      let f_authenticated = try input.bool()
+      return .signed(authenticated: f_authenticated)
+      default:
+      let f_waits = try input.bool()
+      return .account(waits: f_waits)
+    }
+  }
+
   static func writeCallRequest(_ out: Writer, _ value: CallRequest) throws {
     try Wire.writeCallKind(out, value.kind)
     out.str(value.name)
@@ -3515,10 +3542,10 @@ extension Wire {
       case .cancel(let f_op):
       out.u32(8)
       out.u32(f_op)
-      case .identity(let f_provider, let f_authenticated):
+      case .identity(let f_provider, let f_reported):
       out.u32(9)
       out.u32(f_provider)
-      out.bool(f_authenticated)
+      try Wire.writeReported(out, f_reported)
       case .holder(let f_provider):
       out.u32(10)
       try out.option(f_provider) { o0 in out.u32(o0) }
@@ -3692,8 +3719,8 @@ extension Wire {
       return .cancel(op: f_op)
       case 9:
       let f_provider = try input.u32()
-      let f_authenticated = try input.bool()
-      return .identity(provider: f_provider, authenticated: f_authenticated)
+      let f_reported = try Wire.readReported(input)
+      return .identity(provider: f_provider, reported: f_reported)
       case 10:
       let f_provider = try input.option { try input.u32() }
       return .holder(provider: f_provider)

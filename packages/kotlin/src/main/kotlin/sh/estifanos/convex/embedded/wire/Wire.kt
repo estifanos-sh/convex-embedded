@@ -355,6 +355,11 @@ enum class Fate(val text: String) {
   }
 }
 
+sealed interface Reported {
+  data class Signed(val authenticated: Boolean) : Reported
+  data class Account(val waits: Boolean) : Reported
+}
+
 data class CallRequest(val kind: sh.estifanos.convex.embedded.wire.CallKind, val name: String, val args: ByteArray, val stand: sh.estifanos.convex.embedded.wire.Stand, val internal: Boolean = false, val replay: sh.estifanos.convex.embedded.wire.Replay? = null, val job: String? = null, val landed: Long? = null)
 
 data class Header(val name: String, val value: String)
@@ -444,7 +449,7 @@ sealed interface CoreEffect {
   data class Upload(val op: Long, val upload: sh.estifanos.convex.embedded.wire.Upload) : CoreEffect
   data class Download(val op: Long, val url: String, val chunk: Long) : CoreEffect
   data class Cancel(val op: Long) : CoreEffect
-  data class Identity(val provider: Long, val authenticated: Boolean) : CoreEffect
+  data class Identity(val provider: Long, val reported: sh.estifanos.convex.embedded.wire.Reported) : CoreEffect
   data class Holder(val provider: Long? = null) : CoreEffect
   data class Attend(val client: String) : CoreEffect
   data class Deposed(val failure: sh.estifanos.convex.embedded.wire.Failure) : CoreEffect
@@ -2190,6 +2195,32 @@ internal fun readFate(input: Reader): Fate {
   }
 }
 
+internal fun writeReported(out: Writer, value: Reported) {
+  when (value) {
+    is Reported.Signed -> {
+      out.u32(0L)
+      out.bool(value.authenticated)
+    }
+    is Reported.Account -> {
+      out.u32(1L)
+      out.bool(value.waits)
+    }
+  }
+}
+
+internal fun readReported(input: Reader): Reported {
+  return when (input.tag(2)) {
+    0 -> {
+      val f_authenticated = input.bool()
+      Reported.Signed(authenticated = f_authenticated)
+    }
+    else -> {
+      val f_waits = input.bool()
+      Reported.Account(waits = f_waits)
+    }
+  }
+}
+
 internal fun writeCallRequest(out: Writer, value: CallRequest) {
   writeCallKind(out, value.kind)
   out.str(value.name)
@@ -2972,7 +3003,7 @@ internal fun writeCoreEffect(out: Writer, value: CoreEffect) {
     is CoreEffect.Identity -> {
       out.u32(9L)
       out.u32(value.provider)
-      out.bool(value.authenticated)
+      writeReported(out, value.reported)
     }
     is CoreEffect.Holder -> {
       out.u32(10L)
@@ -3189,8 +3220,8 @@ internal fun readCoreEffect(input: Reader): CoreEffect {
     }
     9 -> {
       val f_provider = input.u32()
-      val f_authenticated = input.bool()
-      CoreEffect.Identity(provider = f_provider, authenticated = f_authenticated)
+      val f_reported = readReported(input)
+      CoreEffect.Identity(provider = f_provider, reported = f_reported)
     }
     10 -> {
       val f_provider = input.option { input.u32() }

@@ -3353,6 +3353,60 @@ impl Fate {
 }
 
 #[derive(Clone, Debug, PartialEq)]
+pub enum Reported {
+    Signed { authenticated: bool },
+    Account { waits: bool },
+}
+
+impl Reported {
+    pub fn encode(&self, out: &mut Writer) {
+        match self {
+            Self::Signed { .. } => self.encode_signed(out),
+            Self::Account { .. } => self.encode_account(out),
+        }
+    }
+
+    #[inline(never)]
+    fn encode_signed(&self, out: &mut Writer) {
+        let Self::Signed { authenticated } = self else {
+            return;
+        };
+        out.u64(0);
+        out.bool(*authenticated);
+    }
+
+    #[inline(never)]
+    fn encode_account(&self, out: &mut Writer) {
+        let Self::Account { waits } = self else {
+            return;
+        };
+        out.u64(1);
+        out.bool(*waits);
+    }
+
+    pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
+        Ok(match input.tag(2)? {
+            0 => Self::decode_signed(input)?,
+            _ => Self::decode_account(input)?,
+        })
+    }
+
+    #[inline(never)]
+    fn decode_signed(input: &mut Reader<'_>) -> Result<Self, Refusal> {
+        Ok(Self::Signed {
+            authenticated: input.bool()?,
+        })
+    }
+
+    #[inline(never)]
+    fn decode_account(input: &mut Reader<'_>) -> Result<Self, Refusal> {
+        Ok(Self::Account {
+            waits: input.bool()?,
+        })
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
 pub struct CallRequest {
     pub kind: CallKind,
     pub name: String,
@@ -5332,7 +5386,7 @@ pub enum CoreEffect {
     },
     Identity {
         provider: u32,
-        authenticated: bool,
+        reported: Reported,
     },
     Holder {
         provider: Option<u32>,
@@ -5616,16 +5670,12 @@ impl CoreEffect {
 
     #[inline(never)]
     fn encode_identity(&self, out: &mut Writer) {
-        let Self::Identity {
-            provider,
-            authenticated,
-        } = self
-        else {
+        let Self::Identity { provider, reported } = self else {
             return;
         };
         out.u64(9);
         out.u32(*provider);
-        out.bool(*authenticated);
+        reported.encode(out);
     }
 
     #[inline(never)]
@@ -6137,7 +6187,7 @@ impl CoreEffect {
     fn decode_identity(input: &mut Reader<'_>) -> Result<Self, Refusal> {
         Ok(Self::Identity {
             provider: input.u32()?,
-            authenticated: input.bool()?,
+            reported: Reported::decode(input)?,
         })
     }
 
@@ -6446,7 +6496,7 @@ impl CoreEffect {
             }
             9 => {
                 input.u32()?;
-                input.bool()?;
+                Reported::skip(input)?;
                 Err(Unread::Passed)
             }
             10 => {
@@ -7174,6 +7224,14 @@ impl Upload {
 impl Fate {
     pub fn skip(input: &mut Reader<'_>) -> Result<(), Refusal> {
         input.tag(6)?;
+        Ok(())
+    }
+}
+
+impl Reported {
+    pub fn skip(input: &mut Reader<'_>) -> Result<(), Refusal> {
+        input.tag(2)?;
+        input.bool()?;
         Ok(())
     }
 }

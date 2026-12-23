@@ -207,6 +207,13 @@ impl Identity {
             },
             ..Source::default()
         };
+        // docs/spec/sync/status.yaml, Paused
+        if source {
+            stage.outbox.effect(&CoreEffect::Identity {
+                provider,
+                reported: Reported::Account { waits: false },
+            });
+        }
         let next = if source {
             Self::ask(provider, false, stage)
                 .map_or(State::Awaited, |op| State::Asked { op, forced: false })

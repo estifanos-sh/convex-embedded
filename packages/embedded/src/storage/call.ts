@@ -486,6 +486,9 @@ export interface Carried {
   owner: string;
 }
 export type Fate = "run" | "receipt" | "done" | "indeterminate" | "fresh" | "carried";
+export type Reported =
+  | { kind: "signed"; authenticated: boolean }
+  | { kind: "account"; waits: boolean };
 export interface CallRequest {
   kind: CallKind;
   name: string;
@@ -609,7 +612,7 @@ export type CoreEffect =
   | { kind: "upload"; op: number; upload: Upload }
   | { kind: "download"; op: number; url: string; chunk: number }
   | { kind: "cancel"; op: number }
-  | { kind: "identity"; provider: number; authenticated: boolean }
+  | { kind: "identity"; provider: number; reported: Reported }
   | { kind: "holder"; provider?: number }
   | { kind: "attend"; client: string }
   | { kind: "deposed"; failure: Failure }
@@ -2008,6 +2011,23 @@ function readFate(input: Reader): Fate {
       return "carried";
   }
 }
+function readReported(input: Reader): Reported {
+  switch (input.tag(2)) {
+    case 0: {
+      const $authenticated = input.bool();
+      const result: Extract<Reported, { kind: "signed" }> = {
+        kind: "signed",
+        authenticated: $authenticated,
+      };
+      return result;
+    }
+    default: {
+      const $waits = input.bool();
+      const result: Extract<Reported, { kind: "account" }> = { kind: "account", waits: $waits };
+      return result;
+    }
+  }
+}
 function writeCallRequest(out: Writer, value: CallRequest): void {
   writeCallKind(out, value.kind);
   out.str(value.name);
@@ -2612,11 +2632,11 @@ function readCoreEffect(input: Reader): CoreEffect {
     }
     case 9: {
       const $provider = input.u32();
-      const $authenticated = input.bool();
+      const $reported = readReported(input);
       const result: Extract<CoreEffect, { kind: "identity" }> = {
         kind: "identity",
         provider: $provider,
-        authenticated: $authenticated,
+        reported: $reported,
       };
       return result;
     }
