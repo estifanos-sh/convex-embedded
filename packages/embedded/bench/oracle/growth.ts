@@ -1456,6 +1456,84 @@ export class Growth {
     return { failed: red ? 1 : 0 };
   }
 
+  /** docs/spec/mutations/admission.yaml, Retired, Amended: a settle whose `acked` passes none of
+   * its writer's forwards and receipt pages walks no range of them, nor of its amends while `acked`
+   * stands; one whose `acked` moves walks the amends it newly covers and no more; and once `acked`
+   * passes each, it goes. */
+  static async idled(this: void, print: (line: string) => void): Promise<{ failed: number }> {
+    const writer = ReplicaName.held("c4".repeat(16)).writer.hex;
+    const store = new Versions();
+    const receipt: Receipt = {
+      counter: 5,
+      at: 1n,
+      claim: "c".repeat(64),
+      seed: new ArrayBuffer(32),
+      outcome: "merge",
+      effects: { inserts: "", schedules: [], uploads: [], revisions: [] },
+    };
+    await store.write(async (ctx) => {
+      await ctx.db.insert("admissions", {
+        writer,
+        clock: 0,
+        acked: 0,
+        readyThrough: 6,
+        collection: "idle",
+      });
+      await ctx.db.insert("receipts", { writer, ready: 5, forwarded: "call", part: 0, text: "x" });
+      await ctx.db.insert("receipts", { writer, from: 5, through: 5, entries: [receipt] });
+      await ctx.db.insert("amends", {
+        writer,
+        counter: 5,
+        kind: "flipped",
+        code: "EMBEDDED_REJECTED",
+      });
+    });
+    const settle = (acked: number): Promise<number> =>
+      store.write(async (ctx) => {
+        const row: Doc<"admissions"> | null = await Reflect.apply(Replicas.row, undefined, [
+          ctx.db,
+          writer,
+        ]);
+        if (row === null) throw new TypeError("the writer's admission row is gone");
+        const { receipts }: Awaited<ReturnType<typeof Receipts.open>> = await Reflect.apply(
+          Receipts.open,
+          undefined,
+          [ctx.db, writer],
+        );
+        const before = store.counted.ranges;
+        const { through, forwards, amends } = await receipts.retire(
+          row.retiredThrough ?? -1,
+          acked,
+          row.retiredForwards,
+          row.retiredAmends,
+        );
+        const ranges = store.counted.ranges - before;
+        await ctx.db.patch("admissions", row._id, {
+          acked,
+          retiredThrough: through,
+          retiredForwards: forwards,
+          retiredAmends: amends,
+        });
+        return ranges;
+      });
+    await settle(0);
+    let stood = 0;
+    for (let at = 0; at < 5; at += 1) stood = Math.max(stood, await settle(0));
+    let moved = 0;
+    for (let acked = 1; acked < 5; acked += 1) moved = Math.max(moved, await settle(acked));
+    for (let at = 0; at < 3; at += 1) await settle(5);
+    const left = await store.write(
+      async (ctx) =>
+        (await ctx.db.query("receipts").collect()).length +
+        (await ctx.db.query("amends").collect()).length,
+    );
+    const red = stood > 0 || moved > 1 || left > 0;
+    print(
+      `growth: ${red ? "RED deployment" : "deployment"} settles whose acked passes none of a writer's forward, amend and receipt page: the most ranges one retire walked ${stood} as acked stood, ${moved} as it moved, rows left once acked passes them ${left}`,
+    );
+    return { failed: red ? 1 : 0 };
+  }
+
   /** docs/spec/mutations/admission.yaml, Slot, Amended: a writer's slot is empty once a seal or a
    * retirement's step ends it, so no resend finds its receipt there; a fold's amend of a sealed or
    * retired writer files nothing; a fold's amends of a live writer read none of its slot; and a

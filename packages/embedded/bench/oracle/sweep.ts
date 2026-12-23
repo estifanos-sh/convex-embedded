@@ -38,6 +38,8 @@ if (kind === "listed") {
   process.exitCode = (await Growth.respaced(say)).failed === 0 ? 0 : 1;
 } else if (kind === "amended") {
   process.exitCode = (await Growth.amended(say)).failed === 0 ? 0 : 1;
+} else if (kind === "idled") {
+  process.exitCode = (await Growth.idled(say)).failed === 0 ? 0 : 1;
 } else if (kind === "receipted") {
   process.exitCode = (await Growth.receipted(found, say)).failed === 0 ? 0 : 1;
 } else if (kind === "stamped") {
