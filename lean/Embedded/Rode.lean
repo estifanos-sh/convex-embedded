@@ -14,6 +14,15 @@ root's own call (`S.kept`), so a device whose keys are not loaded sends it whole
 bytes and no state holds one without the others (`kept_whole`). The deployment files the carrier's
 rows, the root, the `Key`, the wrap and the sender record together or refuses them all
 (`refused_whole`); a reply lost is answered from its receipt, rerunning nothing (`resend_reruns`).
+The members the creating run adds are owed `Add`s the run signs with the root's own call and keeps
+in the keyring store as trailing calls, as Borne keeps a root's: a debt lasts until its `Add` is
+ordered or its membership row deleted, never only while the carrier's record is queued
+(`docs/spec/sync/sealer.yaml, Owes`), so the carrier's settling drops none (`rows_owed`). A store
+lost before they land loses its debts, but the membership rows stand on the deployment, and any
+device of the creator's account owes an `Add` for each membership row of the audience the log does
+not name, derived from those rows as Borne derives a root owed for an audience row no filed root
+names (`rederive`), so every standing membership row can still be named (`named_reachable`).
+
 The wrap is to the creator's account, the generation of its account log every device of that
 account holds, never to one device (Recipient), so the author's device lost right after the call
 leaves every other device of the account opening the carrier (`reported_opens`).
@@ -25,7 +34,9 @@ generation its removal keys (`removed_unwrapped`); a member the creating run add
 removed before its `Add` landed never holds a wrap (`cancelled_unwrapped`); no settled root lacks
 its creator's `Key`, the oracle tape main fails (`settled_keyed`); and an `Add` or `Invite` another
 device of the creator's account signs, which an app can make before main's first `Key` lands,
-wraps a generation already keyed (`joins_keyed`).
+wraps a generation already keyed (`joins_keyed`); while no store loss is unrederived, every
+membership row the deployment holds is named or owed (`rows_owed`), and every one can be named
+(`named_reachable`).
 
 The four rounds before it fail where this holds: `Recovered` round 1 reported a copy under a dead
 generation (here `reported_opens`); round 2 relabelled a copy whose answer was lost and could
@@ -59,12 +70,16 @@ structure S where
   members : List Nat
   /-- Every account the log ever named a member. -/
   ever : List Nat
-  /-- Accounts the creating run's membership rows add, their `Add`s not yet appended. -/
+  /-- `Add`s owed, kept in the keyring store until each is ordered or its membership row deleted. -/
   owed : List Nat
   used : List Nat
+  /-- The membership rows of the audience the deployment holds, by account. -/
+  rows : List Nat
+  /-- A store lost whose debts no device of the creator's account derived again yet. -/
+  stale : Bool
 
 def S.init : S :=
-  ⟨none, none, false, none, false, [], none, [], [(0, creator)], [], [], [], []⟩
+  ⟨none, none, false, none, false, [], none, [], [(0, creator)], [], [], [], [], [], false⟩
 
 def S.opens (s : S) (d g : Nat) : Prop := g ∈ s.keyed ∧ ∃ a, (d, a) ∈ s.devices ∧ (g, a) ∈ s.wraps
 
@@ -75,25 +90,33 @@ inductive Step : S → S → Prop
   | apply (s : S) (g : Nat) (o : s.outbox = some g) (k : s.kept = some g) (r : s.row = none) :
       Step s { s with row := some g, receipt := true, keyed := g :: s.keyed, newest := some g,
                       wraps := (g, creator) :: s.wraps, members := [creator],
-                      ever := creator :: s.ever }
+                      ever := creator :: s.ever, rows := s.owed }
   | refuse (s : S) (g : Nat) (o : s.outbox = some g) (r : s.row = none) :
       Step s { s with kept := none, outbox := none, owed := [] }
   | answer (s : S) (g : Nat) (o : s.outbox = some g) (r : s.receipt = true) :
       Step s { s with kept := none, outbox := none, reported := true }
   | resend (s : S) (g : Nat) (o : s.outbox = some g) (r : s.receipt = true) :
       Step s { s with kept := none, outbox := none, reported := true }
-  | storeLoss (s : S) : Step s { s with kept := none, outbox := none, owed := [] }
+  | storeLoss (s : S) : Step s { s with kept := none, outbox := none, owed := [], stale := true }
+  /-- A device of the creator's account owes an `Add` for each membership row the log does not
+  name. -/
+  | rederive (s : S) (d : Nat) (h : (d, creator) ∈ s.devices) :
+      Step s { s with owed := s.rows.filter (· ∉ s.members), stale := false }
   | landAdd (s : S) (a n : Nat) (o : a ∈ s.owed) (w : s.newest = some n) :
       Step s { s with members := a :: s.members, ever := a :: s.ever,
                       wraps := (n, a) :: s.wraps, owed := s.owed.filter (· != a) }
-  | cancel (s : S) (a : Nat) (o : a ∈ s.owed) : Step s { s with owed := s.owed.filter (· != a) }
+  /-- The app deletes a membership row whose `Add` has not landed. -/
+  | cancel (s : S) (a : Nat) (n : a ∉ s.members) :
+      Step s { s with owed := s.owed.filter (· != a), rows := s.rows.filter (· != a) }
   /-- An `Add` or an `Invite`'s escrow another device signs, of the creator's account or another
   member's: the log takes it only past the root, so it wraps the newest keyed generation. -/
   | join (s : S) (a n : Nat) (w : s.newest = some n) :
-      Step s { s with members := a :: s.members, ever := a :: s.ever, wraps := (n, a) :: s.wraps }
+      Step s { s with members := a :: s.members, ever := a :: s.ever, wraps := (n, a) :: s.wraps,
+                      rows := a :: s.rows }
   | remove (s : S) (a g' n : Nat) (m : a ∈ s.members) (c : a ≠ creator) (w : s.newest = some n)
       (f : g' ∉ s.used) :
-      Step s { s with members := s.members.filter (· != a), keyed := g' :: s.keyed,
+      Step s { s with members := s.members.filter (· != a), rows := s.rows.filter (· != a),
+                      keyed := g' :: s.keyed,
                       newest := some g', used := g' :: s.used,
                       wraps := (s.members.filter (· != a)).map (fun m => (g', m)) ++ s.wraps }
   | addDevice (s : S) (d a : Nat) : Step s { s with devices := (d, a) :: s.devices }
@@ -184,7 +207,9 @@ theorem step_inv {s t : S} (i : Inv s) (st : Step s t) : Inv t := by
       rcases hx with rfl | hx
       · exact List.mem_cons_self
       · exact List.mem_cons_of_mem _ (i.members x hx)
-  | cancel a o =>
+  | cancel a n =>
+    exact ⟨i.whole, i.filed, i.receipt, i.reported, i.newest, i.used, i.ever, i.members⟩
+  | rederive d h =>
     exact ⟨i.whole, i.filed, i.receipt, i.reported, i.newest, i.used, i.ever, i.members⟩
   | join a n w =>
     have nu : n ∈ s.used := i.used (n, creator) (i.newest n w).2.1
@@ -239,6 +264,99 @@ theorem step_inv {s t : S} (i : Inv s) (st : Step s t) : Inv t := by
     exact ⟨i.whole, i.filed, i.receipt, i.reported, i.newest, i.used, i.ever, i.members⟩
   | depart d =>
     exact ⟨i.whole, i.filed, i.receipt, i.reported, i.newest, i.used, i.ever, i.members⟩
+
+/-- What the deployment's membership rows and the device's debts keep in step. -/
+structure Rows (s : S) : Prop where
+  unfiled : s.row = none → s.rows = []
+  keyedRow : ∀ g, s.row = some g → ∃ n, s.newest = some n
+  filedRow : ∀ n, s.newest = some n → ∃ g, s.row = some g
+  named : s.stale = false → ∀ a ∈ s.rows, a ∈ s.members ∨ a ∈ s.owed
+
+theorem rows_step {s t : S} (j : Rows s) (st : Step s t) : Rows t := by
+  cases st with
+  | run g adds k o r f =>
+    have e := j.unfiled r
+    exact ⟨fun _ => e, j.keyedRow, j.filedRow, fun _ a ha => by simp [e] at ha⟩
+  | apply g o k r =>
+    refine ⟨fun h => by simp at h, fun _ _ => ⟨g, rfl⟩, fun _ _ => ⟨g, rfl⟩, ?_⟩
+    intro _ a ha
+    exact Or.inr ha
+  | refuse g o r =>
+    have e := j.unfiled r
+    exact ⟨fun _ => e, j.keyedRow, j.filedRow, fun _ a ha => by simp [e] at ha⟩
+  | answer g o r => exact ⟨j.unfiled, j.keyedRow, j.filedRow, j.named⟩
+  | resend g o r => exact ⟨j.unfiled, j.keyedRow, j.filedRow, j.named⟩
+  | storeLoss => exact ⟨j.unfiled, j.keyedRow, j.filedRow, fun h => by simp at h⟩
+  | rederive d h =>
+    refine ⟨j.unfiled, j.keyedRow, j.filedRow, fun _ a ha => ?_⟩
+    by_cases m : a ∈ s.members
+    · exact Or.inl m
+    · exact Or.inr (List.mem_filter.2 ⟨ha, by simp [m]⟩)
+  | landAdd a n o w =>
+    refine ⟨j.unfiled, j.keyedRow, j.filedRow, fun st b hb => ?_⟩
+    rcases j.named st b hb with m | m
+    · exact Or.inl (List.mem_cons_of_mem _ m)
+    · by_cases e : b = a
+      · subst e; exact Or.inl List.mem_cons_self
+      · exact Or.inr (List.mem_filter.2 ⟨m, by simp [e]⟩)
+  | cancel a n =>
+    refine ⟨(fun r => by simp [j.unfiled r]), j.keyedRow, j.filedRow, fun st b hb => ?_⟩
+    obtain ⟨hb, ne⟩ := List.mem_filter.1 hb
+    rcases j.named st b hb with m | m
+    · exact Or.inl m
+    · exact Or.inr (List.mem_filter.2 ⟨m, ne⟩)
+  | join a n w =>
+    obtain ⟨g, hg⟩ := j.filedRow n w
+    refine ⟨(fun r => by rw [hg] at r; cases r), j.keyedRow, j.filedRow, fun st b hb => ?_⟩
+    simp only [List.mem_cons] at hb
+    rcases hb with rfl | hb
+    · exact Or.inl List.mem_cons_self
+    · rcases j.named st b hb with m | m
+      · exact Or.inl (List.mem_cons_of_mem _ m)
+      · exact Or.inr m
+  | remove a g' n m c w f =>
+    obtain ⟨g, hg⟩ := j.filedRow n w
+    refine ⟨(fun r => by rw [hg] at r; cases r), fun _ _ => ⟨g', rfl⟩, fun _ _ => ⟨g, hg⟩,
+      fun st b hb => ?_⟩
+    obtain ⟨hb, ne⟩ := List.mem_filter.1 hb
+    rcases j.named st b hb with m | m
+    · exact Or.inl (List.mem_filter.2 ⟨m, ne⟩)
+    · exact Or.inr m
+  | addDevice d a => exact ⟨j.unfiled, j.keyedRow, j.filedRow, j.named⟩
+  | depart d => exact ⟨j.unfiled, j.keyedRow, j.filedRow, j.named⟩
+
+theorem reach_rows {s : S} (h : Reach s) : Rows s := by
+  induction h with
+  | init => exact ⟨fun _ => rfl, fun _ h => by simp [S.init] at h, fun _ h => by simp [S.init] at h,
+      fun _ a ha => by simp [S.init] at ha⟩
+  | step _ st ih => exact rows_step ih st
+
+inductive Star : S → S → Prop
+  | refl (s : S) : Star s s
+  | tail {s t u : S} : Star s t → Step t u → Star s u
+
+/-- While no store loss is unrederived, every membership row the deployment holds is named by the
+log or owed an `Add`: the carrier's settling drops no debt. -/
+theorem rows_owed {s : S} (h : Reach s) (st : s.stale = false) {a : Nat} (r : a ∈ s.rows) :
+    a ∈ s.members ∨ a ∈ s.owed :=
+  (reach_rows h).named st a r
+
+/-- Every membership row the deployment holds can be named, whatever store was lost: a device of
+the creator's account derives its debt from the row and appends its `Add`. -/
+theorem named_reachable {s : S} (h : Reach s) {a d : Nat} (r : a ∈ s.rows)
+    (dv : (d, creator) ∈ s.devices) : ∃ t, Star s t ∧ a ∈ t.members := by
+  by_cases m : a ∈ s.members
+  · exact ⟨s, Star.refl s, m⟩
+  have j := reach_rows h
+  obtain ⟨g, hg⟩ : ∃ g, s.row = some g := by
+    cases e : s.row with
+    | none => rw [j.unfiled e] at r; cases r
+    | some g => exact ⟨g, rfl⟩
+  obtain ⟨n, hn⟩ := j.keyedRow g hg
+  let s1 : S := { s with owed := s.rows.filter (· ∉ s.members), stale := false }
+  have o : a ∈ s1.owed := List.mem_filter.2 ⟨r, by simp [m]⟩
+  exact ⟨_, Star.tail (Star.tail (Star.refl s) (Step.rederive s d dv)) (Step.landAdd s1 a n o hn),
+    List.mem_cons_self⟩
 
 theorem reach_inv {s : S} (h : Reach s) : Inv s := by
   induction h with
