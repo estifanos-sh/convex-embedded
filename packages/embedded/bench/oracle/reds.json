@@ -1581,7 +1581,7 @@
     "side": "scale",
     "harness": "core spaced keystroke",
     "gate": "C1: a member's reaction to a comment, a write through the comments package, makes exactly one component call a push and a settle, as the same write inline does, and the deployment counts every member's; a draft kept offline through the package's device half survives a relaunch, pushes nothing, and its send pushes once with one component call and leaves none (storage/component/tables.md, Crossed; runtime/local.yaml, Device)",
-    "owner": "engine (T-01a291c9-fad6-7731-b26b-fd0bb6953449) for the settles; withheld redesign (T-01a2a072-e83a-7381-a4bb-24e29e709768) for the draft's push",
+    "owner": "push redesign (T-01a2a0bd-8e42-7582-bbac-fd9ca0b8656e)",
     "cause": "two members' offline reactions return as 2 pushes of 1 component call each and 4 settles, two of which make 3 (fields:driving, fields:fold, and fields:hand when the fold reports more and reschedules: packages/embedded/src/server/settle.ts, fold and run's again); and the draft's send pushes once with 2 component calls, its fields:push and the page ask's asks:write that push.ts's #asked makes as a crossing of its own (storage/component/tables.md, Crossed)"
   },
   {
@@ -6368,7 +6368,7 @@
   {
     "side": "replay",
     "check": "ended weighs",
-    "owner": "protocol (T-01a291cd-debc-75cf-8d45-9fa9e3ef3f85)",
+    "owner": "nested frames (T-01a29e68-36cd-76c3-a7b0-162f833e14dc)",
     "cause": "Embedded's transport framing, a red Principle 1 counts: a framed nested answer past one return crosses by running its query again, and Convex charges the run again's reads, so it is refused typed limitExceeded where plain Convex answers only when the application's own return already passes one return beside the framing and its first run spent more than half the room its transaction had (docs/spec/sync/pages.yaml, Nested)"
   },
   {
@@ -6380,7 +6380,7 @@
   {
     "side": "replay",
     "check": "nested refusal past a receipt",
-    "owner": "push redesign (T-01a2a0bd-8e42-7582-bbac-fd9ca0b8656e)",
+    "owner": "read limit (T-01a2a392-de73-7196-bd0e-c997387fb416)",
     "cause": "the crossing that files a refusal reads its writer's admission row whole, and that row's slot can hold a 600 KB receipt (docs/spec/mutations/admission.yaml, Slot): a record's run holds back one document's bytes (1 MiB: packages/embedded/src/component/meter.ts, Meter.file; crates/kernel/src/handlers/meter.rs, Meter::file) for that row and for the one read its nested call counts past its cap, two reads, so a push whose handler left 740,000 to 1,220,000 bytes of Convex's 16 MiB with three patches, or 600,000 to 700,000 with none, failed whole, throwing EMBEDDED_INADMISSIBLE limitExceeded in the words of `Too many bytes read`, where it owes its record that refusal as an answer. The record still ends refused in those words, after it is sent again alone and then as a stub, but as EMBEDDED_REJECTED: read from docs/spec/sync/push.yaml, Resent, and crates/remote/src/driver/dispatch.rs, and not run. Only the oracle has reached this; no device has been seen to. Holding back 2 MiB answers every refusal and refuses four calls of `core audience rows` after reads of 15,570,416 bytes that plain Convex runs and that land today, so the fix is a push that reads no receipt of its writer"
   },
   {
@@ -6494,21 +6494,21 @@
     "side": "scale",
     "harness": "core withheld rows",
     "gate": "reads:flagged: a device's own offline write that turns a query to an index range the deployment's run never read, where the deployment holds a row the device lacks, keeps the deployment's last answer until the next lands, never a run over the rows the device holds (docs/spec/queries/watches.yaml, Unreturned, Holds; principles.Deterministic)",
-    "owner": "homes (T-01a29998-b77a-7530-a9e1-783a41e62e75)",
+    "owner": "withheld rows (T-01a2a072-e83a-7381-a4bb-24e29e709768)",
     "cause": "the device runs a query over its own write where the range the write turns it to was never read by the deployment's run: it compares only the hidden rows it can see with the asked digest (crates/kernel/src/watches/hosted/serve.rs, landed, unreturned), both name row 0, so reads:flagged shows the device's count of 0 offline where the deployment answers 1, never keeping its \"off\""
   },
   {
     "side": "scale",
     "harness": "core withheld rows",
     "gate": "reads:counted: a device's own offline write that turns a query to an index range the deployment's run never read, where the deployment holds a row the device lacks, keeps the deployment's last answer until the next lands, never a run over the rows the device holds (docs/spec/queries/watches.yaml, Unreturned, Holds; principles.Deterministic)",
-    "owner": "homes (T-01a29998-b77a-7530-a9e1-783a41e62e75)",
+    "owner": "withheld rows (T-01a2a072-e83a-7381-a4bb-24e29e709768)",
     "cause": "a query returning its rows whole runs over the device's own write with nothing checking that the store covers the range the write turns it to (crates/kernel/src/watches/hosted/form.rs, values pass through hosted and only failures through landed; tracker.rs; retained.rs; serve.rs): reads:counted shows {flag: on, count: 0} offline where the deployment answers count 1"
   },
   {
     "side": "scale",
     "harness": "core withheld rows",
     "gate": "reads:counting: a device's own offline write that turns a query to an index range the deployment's run never read, where the deployment holds a row the device lacks, keeps the deployment's last answer until the next lands, never a run over the rows the device holds (docs/spec/queries/watches.yaml, Unreturned, Holds; principles.Deterministic)",
-    "owner": "homes (T-01a29998-b77a-7530-a9e1-783a41e62e75)",
+    "owner": "withheld rows (T-01a2a072-e83a-7381-a4bb-24e29e709768)",
     "cause": "as reads:counted, and the run's refusal over the uncovered range reaches serve.rs, landed, which keeps no copy for it: reads:counting throws `uncounted` offline where the deployment answers {flag: on, count: 1}"
   },
   {
@@ -6522,49 +6522,49 @@
     "side": "scale",
     "harness": "core audience rows",
     "gate": "calls writing only collaborative fields of one row, placed in no hold, held as chunks, both in one patch or two held in one patch, after reads of 16 vaults of 950 KiB, leaving the read limit more and less than its row, that the device holds and the deployment lands",
-    "owner": "push redesign (T-01a2a0bd-8e42-7582-bbac-fd9ca0b8656e)",
+    "owner": "read limit (T-01a2a392-de73-7196-bd0e-c997387fb416)",
     "cause": "4 of 8: the four pure calls after reads of 16,061,936 bytes, which Embedded's pure push spends without a read of its row (fields/log.yaml, Hold) and plain Convex's patch would refuse (17,034,826 bytes with its read of the 972,890-byte row), are refused; red since dc78f189, a cost the push redesign replaces: a record's run holds back, for the crossing that would file its judgment outside its nested call, the one read that call's transaction counts past its cap, a whole document's bytes (1 MiB of bytesRead: crates/kernel/src/handlers/meter.rs, Meter::file; packages/embedded/src/component/meter.ts, Meter.file), on the device and the deployment alike (docs/spec/runtime/limits/transactions.yaml, Replay), so every run is held 1 MiB short of Convex's 16 MiB and the device refuses EMBEDDED_INADMISSIBLE limitExceeded before its push; with that term dropped on both sides all 15 of the row's gates pass, on the device alone the deployment refuses the same call limitExceeded; the current protocol has no fix, since a rolled-back run is filed by a second crossing of its own transaction and dropping the holdback could lose that refusal"
   },
   {
     "side": "scale",
     "harness": "core audience rows",
     "gate": "calls writing only collaborative fields of one row whose push schedules one wake of the row, which each log line it writes of the row, placed or held, names",
-    "owner": "push redesign (T-01a2a0bd-8e42-7582-bbac-fd9ca0b8656e)",
+    "owner": "read limit (T-01a2a392-de73-7196-bd0e-c997387fb416)",
     "cause": "4 of 8: the same four pure calls are refused, so their wakes never run; red since dc78f189, a cost the push redesign replaces: a record's run holds back, for the crossing that would file its judgment outside its nested call, the one read that call's transaction counts past its cap, a whole document's bytes (1 MiB of bytesRead: crates/kernel/src/handlers/meter.rs, Meter::file; packages/embedded/src/component/meter.ts, Meter.file), on the device and the deployment alike (docs/spec/runtime/limits/transactions.yaml, Replay), so every run is held 1 MiB short of Convex's 16 MiB and the device refuses EMBEDDED_INADMISSIBLE limitExceeded before its push; with that term dropped on both sides all 15 of the row's gates pass, on the device alone the deployment refuses the same call limitExceeded; the current protocol has no fix, since a rolled-back run is filed by a second crossing of its own transaction and dropping the holdback could lose that refusal"
   },
   {
     "side": "scale",
     "harness": "core audience rows",
     "gate": "calls of a mixed record writing a row's held field, then its plain run in a second patch, after reads leaving the read limit room for one read of the row, that the device holds and the deployment lands whole",
-    "owner": "push redesign (T-01a2a0bd-8e42-7582-bbac-fd9ca0b8656e)",
+    "owner": "read limit (T-01a2a392-de73-7196-bd0e-c997387fb416)",
     "cause": "0 of 1: plain Convex's run reads 16,543,306 bytes, 233,910 under the limit; red since dc78f189, a cost the push redesign replaces: a record's run holds back, for the crossing that would file its judgment outside its nested call, the one read that call's transaction counts past its cap, a whole document's bytes (1 MiB of bytesRead: crates/kernel/src/handlers/meter.rs, Meter::file; packages/embedded/src/component/meter.ts, Meter.file), on the device and the deployment alike (docs/spec/runtime/limits/transactions.yaml, Replay), so every run is held 1 MiB short of Convex's 16 MiB and the device refuses EMBEDDED_INADMISSIBLE limitExceeded before its push; with that term dropped on both sides all 15 of the row's gates pass, on the device alone the deployment refuses the same call limitExceeded; the current protocol has no fix, since a rolled-back run is filed by a second crossing of its own transaction and dropping the holdback could lose that refusal"
   },
   {
     "side": "scale",
     "harness": "core audience rows",
     "gate": "calls retrying a nested write they caught after reads of 15 vaults of 950 KiB, whose caught write's read stays counted as plain Convex counts it, landing where two reads of their row fit and refused on the device where one does, a caught plain write's too",
-    "owner": "push redesign (T-01a2a0bd-8e42-7582-bbac-fd9ca0b8656e)",
+    "owner": "read limit (T-01a2a392-de73-7196-bd0e-c997387fb416)",
     "cause": "1 of 3: the two calls plain Convex runs within the limit (16,543,306 and 16,283,120 bytes) are refused; red since dc78f189, a cost the push redesign replaces: a record's run holds back, for the crossing that would file its judgment outside its nested call, the one read that call's transaction counts past its cap, a whole document's bytes (1 MiB of bytesRead: crates/kernel/src/handlers/meter.rs, Meter::file; packages/embedded/src/component/meter.ts, Meter.file), on the device and the deployment alike (docs/spec/runtime/limits/transactions.yaml, Replay), so every run is held 1 MiB short of Convex's 16 MiB and the device refuses EMBEDDED_INADMISSIBLE limitExceeded before its push; with that term dropped on both sides all 15 of the row's gates pass, on the device alone the deployment refuses the same call limitExceeded; the current protocol has no fix, since a rolled-back run is filed by a second crossing of its own transaction and dropping the holdback could lose that refusal"
   },
   {
     "side": "scale",
     "harness": "core audience rows",
     "gate": "calls whose reads grew on the deployment past what the read limit leaves the row they write, that the deployment refuses typed as plain Convex refuses them",
-    "owner": "push redesign (T-01a2a0bd-8e42-7582-bbac-fd9ca0b8656e)",
+    "owner": "read limit (T-01a2a392-de73-7196-bd0e-c997387fb416)",
     "cause": "0 of 1: plain Convex's run reads 16,735,818 bytes on the device's snapshot, which fits, and 16,801,354 on the deployment's, which Convex refuses, but the device refuses it first; red since dc78f189, a cost the push redesign replaces: a record's run holds back, for the crossing that would file its judgment outside its nested call, the one read that call's transaction counts past its cap, a whole document's bytes (1 MiB of bytesRead: crates/kernel/src/handlers/meter.rs, Meter::file; packages/embedded/src/component/meter.ts, Meter.file), on the device and the deployment alike (docs/spec/runtime/limits/transactions.yaml, Replay), so every run is held 1 MiB short of Convex's 16 MiB and the device refuses EMBEDDED_INADMISSIBLE limitExceeded before its push; with that term dropped on both sides all 15 of the row's gates pass, on the device alone the deployment refuses the same call limitExceeded; the current protocol has no fix, since a rolled-back run is filed by a second crossing of its own transaction and dropping the holdback could lose that refusal"
   },
   {
     "side": "scale",
     "harness": "core audience rows",
     "gate": "calls whose push writes a second vault's plain run after its handler, landing where one read of that vault fits and refused typed where the deployment grew a read past it, as plain Convex reads it once",
-    "owner": "push redesign (T-01a2a0bd-8e42-7582-bbac-fd9ca0b8656e)",
+    "owner": "read limit (T-01a2a392-de73-7196-bd0e-c997387fb416)",
     "cause": "0 of 2: plain Convex's run reads 16,735,818 bytes, which fits; red since dc78f189, a cost the push redesign replaces: a record's run holds back, for the crossing that would file its judgment outside its nested call, the one read that call's transaction counts past its cap, a whole document's bytes (1 MiB of bytesRead: crates/kernel/src/handlers/meter.rs, Meter::file; packages/embedded/src/component/meter.ts, Meter.file), on the device and the deployment alike (docs/spec/runtime/limits/transactions.yaml, Replay), so every run is held 1 MiB short of Convex's 16 MiB and the device refuses EMBEDDED_INADMISSIBLE limitExceeded before its push; with that term dropped on both sides all 15 of the row's gates pass, on the device alone the deployment refuses the same call limitExceeded; the current protocol has no fix, since a rolled-back run is filed by a second crossing of its own transaction and dropping the holdback could lose that refusal"
   },
   {
     "side": "scale",
     "harness": "core audience rows",
     "gate": "calls whose push writes a row its handler inserted and patched after its handler, landing where one read of that row fits and refused typed where the deployment grew a read past it, as plain Convex reads it once",
-    "owner": "push redesign (T-01a2a0bd-8e42-7582-bbac-fd9ca0b8656e)",
+    "owner": "read limit (T-01a2a392-de73-7196-bd0e-c997387fb416)",
     "cause": "0 of 2: plain Convex's run reads 16,543,306 bytes, which fits; red since dc78f189, a cost the push redesign replaces: a record's run holds back, for the crossing that would file its judgment outside its nested call, the one read that call's transaction counts past its cap, a whole document's bytes (1 MiB of bytesRead: crates/kernel/src/handlers/meter.rs, Meter::file; packages/embedded/src/component/meter.ts, Meter.file), on the device and the deployment alike (docs/spec/runtime/limits/transactions.yaml, Replay), so every run is held 1 MiB short of Convex's 16 MiB and the device refuses EMBEDDED_INADMISSIBLE limitExceeded before its push; with that term dropped on both sides all 15 of the row's gates pass, on the device alone the deployment refuses the same call limitExceeded; the current protocol has no fix, since a rolled-back run is filed by a second crossing of its own transaction and dropping the holdback could lose that refusal"
   },
   {
@@ -6691,7 +6691,7 @@
     ],
     "entropy": 226,
     "seeds": [226],
-    "owner": "sealing (T-01a29208-8234-7692-980d-dcae0bac257d)",
+    "owner": "lost spaces (T-01a29208-74ac-72f1-adfb-35f6109292d6)",
     "cause": "an unslot leaves device 1's borne keyless root unsent, its append in flight when the reset ends the session; the emptying reopen keeps no proposal of it, so no later driver sends the root and the page it roots never shows (docs/spec/sync/keys.yaml, Borne; docs/spec/storage/outbox.md, Kept)"
   },
   {
@@ -8981,7 +8981,7 @@
     "side": "scale",
     "harness": "core forwarded holder",
     "gate": "a member whose device was handed a text field's document types their own mark into their own paragraph of the text they were shown, their call forwarded after another member's mark landed there: the deployment compiles the forwarded call from the view its capability names and keeps both marks (fields/disclosure.yaml, Capability; sync/push.yaml, Forward; principles.yaml, Lost)",
-    "owner": "oracle (T-01a29263-1ba9)",
+    "owner": "watch-state (T-01a29e86-07e3-7309-86c0-7bb238ef65b7)",
     "cause": "the member's call reads a note their device was never handed, so it is forwarded (fields/disclosure.yaml, Withheld) without the base its page showed; it returns and its own mark lands, but the deployment runs it at head through the hosted write, which diffs the whole value against a head holding the other member's landed mark and deletes that mark (packages/embedded/src/component/chunked/hosted.ts; docs/spec/fields/hosted.yaml, Write)"
   },
   {
@@ -9495,7 +9495,7 @@
     "side": "scale",
     "harness": "core created page",
     "gate": "pushed: a press's push reads no keyring, entry or mints row in its transaction",
-    "owner": "sealing (T-01a29208-8234-7692-980d-dcae0bac257d)",
+    "owner": "protocol (T-01a291cd-debc-75cf-8d45-9fa9e3ef3f85)",
     "cause": "each push of a press on a shared page reads 2 keyrings rows in its transaction (0 entries, 0 mints; a private page's reads none), where its stale snapshot holds them; the question is whether both reads are needed"
   },
   {
@@ -9586,7 +9586,7 @@
     "side": "scale",
     "harness": "core mistaken calls",
     "gate": "nested call past 16 MiB sides that catch what plain Convex throws",
-    "owner": "nested-inputs (T-01a29e68-36cd-76c3-a7b0-162f833e14dc)",
+    "owner": "nested frames (T-01a29e68-36cd-76c3-a7b0-162f833e14dc)",
     "cause": "item 1: the deployment's handler catches Convex's words as a coded ConvexError where plain Convex's catches a plain Error (docs/spec/errors/names.yaml, Convex); the arguments' size is refused EMBEDDED_INADMISSIBLE limitExceeded"
   },
   {
@@ -9788,7 +9788,7 @@
     "side": "scale",
     "harness": "core audience rows",
     "gate": "a mutation reading past Convex's read limit catches Convex's own words, its limit named, and its insert after the catch lands, as plain Convex's handler does",
-    "owner": "redesign (T-01a2a0bd-8e42-7582-bbac-fd9ca0b8656e)",
+    "owner": "read limit (T-01a2a392-de73-7196-bd0e-c997387fb416)",
     "cause": "plain Convex's handler catches \"Too many bytes read in a single function execution (limit: 16777216 bytes)\" and its insert after the catch commits; Embedded refuses the run whole: Convex's read counts never fall, and the deployment's own end-of-step reads (verdicts, admits, writes, settles) share the replayed handler's transaction (packages/embedded/src/server/runs.ts, run), so once a handler read is refused every later read throws and the step is refused; the device refuses alike, so no write it shows succeeds and returns rejected (docs/spec/runtime/limits/transactions.yaml, Convex)"
   },
   {

@@ -231,7 +231,7 @@
     "demos/notes/convex/invites.ts:48-52|demos/notes/convex/members.ts:145-149",
     "packages/embedded/src/runtime/globals/fetch/request.ts:188-192|packages/embedded/src/runtime/globals/fetch/response.ts:110-114",
     "packages/embedded/src/component/fields.ts:368-372|packages/embedded/src/server/batch.ts:231-240",
-    "packages/embedded/src/component/schema.ts:643-647|packages/embedded/src/server/batch.ts:137-145",
+    "packages/embedded/src/component/schema.ts:646-650|packages/embedded/src/server/batch.ts:137-145",
     "packages/embedded/src/component/fields.ts:1147-1152|packages/embedded/src/server/batch.ts:95-100",
     "demos/notes/convex/lib/rows.ts:96-104|demos/notes/convex/schema.ts:136-157",
     "demos/notes/convex/blocks.ts:338-353|demos/notes/convex/blocks.ts:362-372",
