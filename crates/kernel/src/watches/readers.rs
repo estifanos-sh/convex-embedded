@@ -1109,6 +1109,97 @@ impl Sparse {
 
 /// docs/spec/runtime/kernel.yaml, Gauged; docs/spec/runtime/dispatch.yaml, Readers
 #[cfg(feature = "counters")]
+pub struct Windowed {
+    _reads: ReadSet,
+    _readers: Readers,
+}
+
+#[cfg(feature = "counters")]
+impl Windowed {
+    fn read(width: usize, row: &str, ranks: &[f64]) -> ReadSet {
+        let text = || ColValue::Text("w".repeat(width));
+        let end = |side: i8| {
+            Some(crate::handlers::meter::End {
+                key: vec![text()],
+                side,
+            })
+        };
+        let mut tracker = crate::handlers::tracker::Tracker::default();
+        tracker.doc("notes", row);
+        tracker.range(
+            "notes",
+            "by_title",
+            vec!["title".to_owned()],
+            crate::handlers::meter::Interval {
+                lower: end(-1),
+                upper: end(1),
+            },
+            crate::handlers::tracker::Match {
+                fields: vec!["title".to_owned()],
+                bounds: vec![storage::Bound::Eq { value: text() }],
+            },
+        );
+        for rank in ranks {
+            let rank = ColValue::Real(*rank);
+            let bounds = vec![
+                storage::Bound::Eq {
+                    value: rank.clone(),
+                },
+                storage::Bound::Eq { value: text() },
+            ];
+            tracker.scan(
+                "notes",
+                crate::handlers::tracker::Match {
+                    fields: vec!["rank".to_owned(), "title".to_owned()],
+                    bounds,
+                },
+                "rank",
+                rank,
+            );
+        }
+        tracker.wire().0
+    }
+
+    /// docs/spec/runtime/dispatch.yaml, Tracked
+    #[must_use]
+    pub fn read_alone(width: usize) -> Self {
+        Self {
+            _reads: Self::read(width, "first", &[1.0]),
+            _readers: Readers::default(),
+        }
+    }
+
+    /// docs/spec/runtime/dispatch.yaml, Readers
+    #[must_use]
+    pub fn filed(width: usize) -> Self {
+        let reads = Self::read(width, "first", &[1.0]);
+        let mut readers = Readers::default();
+        readers.refile(1, &ReadSet::empty(), &reads, false);
+        Self {
+            _reads: reads,
+            _readers: readers,
+        }
+    }
+
+    /// docs/spec/runtime/dispatch.yaml, Readers
+    #[must_use]
+    pub fn rerun(width: usize) -> Self {
+        let Self {
+            _reads: last,
+            _readers: mut readers,
+        } = Self::filed(width);
+        let mut reads = Self::read(width, "second", &[1.0, 2.0]);
+        readers.refile(1, &last, &reads, false);
+        readers.records.share(&mut reads);
+        Self {
+            _reads: reads,
+            _readers: readers,
+        }
+    }
+}
+
+/// docs/spec/runtime/kernel.yaml, Gauged; docs/spec/runtime/dispatch.yaml, Readers
+#[cfg(feature = "counters")]
 pub struct Fields {
     fields: u32,
 }

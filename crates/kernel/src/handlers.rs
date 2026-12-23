@@ -12,7 +12,7 @@ pub(crate) mod convert;
 pub(crate) mod cursor;
 pub(crate) mod ids;
 mod keys;
-mod meter;
+pub(crate) mod meter;
 
 pub(crate) use meter::Appended;
 

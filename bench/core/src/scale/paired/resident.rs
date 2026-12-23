@@ -620,11 +620,29 @@ fn weighed<T>(held: impl FnOnce() -> T) -> u64 {
     u64::try_from(live).unwrap_or_default()
 }
 
-/// The rows: bytes each scope keeps of a released wide end pin beside a held short one.
+/// The rows: bytes the readers keep of a window and a scan beside their read set, and each scope of a released
+/// wide end pin beside a held short one.
 fn unpinned() -> bool {
     let [small, large] = QUERIES;
     let mut pass = true;
+    let beside = |held: fn(usize) -> kernel::Windowed, width: usize| {
+        weighed(|| held(width)).saturating_sub(weighed(|| kernel::Windowed::read_alone(width)))
+    };
     for (name, per) in [
+        (
+            "bytes filing a window and a scan adds beside their run's read set, ends and residuals wide",
+            (
+                beside(kernel::Windowed::filed, small),
+                beside(kernel::Windowed::filed, large),
+            ),
+        ),
+        (
+            "bytes filing a window and a scan adds once a rerun read them again, ends and residuals wide",
+            (
+                beside(kernel::Windowed::rerun, small),
+                beside(kernel::Windowed::rerun, large),
+            ),
+        ),
         (
             "bytes the kernel's scope keeps once a wide end pin left a short one's result",
             (
