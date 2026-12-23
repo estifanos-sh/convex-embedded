@@ -188,9 +188,7 @@ impl Bench {
     /// docs/spec/sync/sealer.yaml, Asked, Counted
     #[must_use]
     pub fn paged(pages: u64) -> [u64; 2] {
-        let stride = super::PAGE.unsigned_abs() - 1;
-        let mut held = super::paged::Paged::default();
-        held.answered(pages * stride + 2);
+        let (stride, mut held) = ahead(pages);
         for page in 1..=pages {
             held.hold(page * stride, Value::Null);
         }
@@ -223,6 +221,23 @@ impl Bench {
             unfiled.answered(super::paged::Cursor::After(after), page, at + 1 == last);
         }
         [held.visited, unfiled.visited]
+    }
+
+    /// docs/spec/sync/sealer.yaml, Asked, Counted
+    #[must_use]
+    pub fn asking(pages: u64) -> [u64; 2] {
+        let (stride, mut held) = ahead(pages);
+        let named = held.asked(stride + 1).count() as u64;
+        let mut asked = 0;
+        let mut kept = stride + 1;
+        for page in 1..=pages {
+            asked += held.asked(kept).count() as u64;
+            held.hold(page * stride, Value::Null);
+            while held.take(kept).is_some() {
+                kept += stride;
+            }
+        }
+        [named, asked]
     }
 
     /// docs/spec/sync/keys.yaml, Staged; docs/spec/sync/sealer.yaml, Counted
@@ -1202,6 +1217,14 @@ impl Bench {
 }
 
 /// docs/spec/sync/sealer.yaml, Counted
+/// docs/spec/sync/sealer.yaml, Asked
+fn ahead(pages: u64) -> (u64, super::paged::Paged) {
+    let stride = super::PAGE.unsigned_abs() - 1;
+    let mut held = super::paged::Paged::default();
+    held.answered(pages * stride + 2);
+    (stride, held)
+}
+
 fn refusal(unopened: &Unopened) -> String {
     match unopened {
         Unopened::Unloaded => "loading".to_owned(),

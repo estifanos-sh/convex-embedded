@@ -4,12 +4,15 @@ use std::collections::BTreeMap;
 use std::collections::btree_map::Entry;
 
 use storage::KeyringRecipient;
-use value::Value;
+use value::{Limits, Value};
 
 use super::PAGE;
 
 /// docs/spec/sync/sealer.yaml, Asked
 const STRIDE: u64 = PAGE.unsigned_abs() - 1;
+
+/// docs/spec/sync/sealer.yaml, Asked
+const AHEAD: u64 = Limits::DOCUMENTS_READ as u64 / PAGE.unsigned_abs();
 
 /// docs/spec/sync/sealer.yaml, Asked
 #[derive(Default)]
@@ -43,7 +46,8 @@ impl Paged {
 
     /// docs/spec/sync/sealer.yaml, Asked
     pub(super) fn asked(&self, kept: u64) -> impl Iterator<Item = u64> + '_ {
-        (kept.div_ceil(STRIDE).max(1)..)
+        let first = kept.div_ceil(STRIDE).max(1);
+        (first..first + AHEAD)
             .map(|page| page * STRIDE)
             .take_while(|from| from + 1 < self.length)
             .filter(|from| !self.held.contains_key(from))

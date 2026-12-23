@@ -217,7 +217,10 @@ Asked:
     audience costs one run whatever it waits on, and taking that answer asks nothing again. A log
     past the ring's first page continues as its own entries read from the kept tip and, while its
     keyring is active, one entries read for every later page up to the length its last answer
-    named, page k from k·255, so each page holds the tip of the page below it: a page answered past
+    named, page k from k·255, so each page holds the tip of the page below it, but none past as many
+    pages from the kept tip as one subscription can answer, each entry a document read
+    (runtime/limits/transactions.yaml, Reserved): a length an answer names describes the range and
+    never asks more, and the pages past it are asked as the kept tip moves. A page answered past
     the kept tip is held, moving no log, condition or wait until the kept tip reaches it, then taken
     as the read from the kept tip would be; one below the kept tip is dropped; a keyring left split
     or stopped drops every page it holds and asks only from its tip, and that read alone ends every
@@ -227,7 +230,14 @@ Asked:
     asked together, one subscription a keyring (sync/remote.yaml, Keyrings), so the audiences one
     answer names cost one frame a step, never one crossing an audience.
   from:
-    [sync/keys.Held, sync/keys.Staged, sync/keys.Sender, sync/remote.Keyrings, principles.Events]
+    [
+      sync/keys.Held,
+      sync/keys.Staged,
+      sync/keys.Sender,
+      sync/remote.Keyrings,
+      runtime/limits/transactions.Reserved,
+      principles.Events,
+    ]
 
 Turn:
   rule: >-

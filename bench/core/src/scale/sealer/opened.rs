@@ -854,35 +854,60 @@ fn standing(lines: &mut Vec<String>, paging: &[u64]) -> bool {
 /// docs/spec/sync/sealer.yaml, Asked; docs/spec/sync/keys.yaml, Staged: a drain of n entries
 /// pages held ahead of the tip, the filing of a `Key`'s n recipient pages, and the reads of n
 /// audiences naming one account n pages ahead, cost what a page or an audience must, never a walk
-/// of the pages before it or of the account's pages again (principles.Cost).
+/// of the pages before it or of the account's pages again; a log length an answer names, true or
+/// false, asks no more pages ahead than one subscription answers, however many it names and
+/// however few each answer carries (principles.Cost).
 fn drained(lines: &mut Vec<String>) -> bool {
+    const ITEM: &str =
+        "sealer: n pages ahead drained, n recipient pages filed, n audiences naming one account";
     let [few_held, few_filed] = Sealing::paged(100);
     let [many_held, many_filed] = Sealing::paged(1000);
     let mut held = true;
-    for (unit, few, many) in [
+    for (item, unit, sizes, few, many) in [
         (
+            ITEM,
             "held pages visited a page",
+            (100, 1000),
             few_held / 100,
             many_held / 1000,
         ),
         (
+            ITEM,
             "rows and waits visited a page",
+            (100, 1000),
             few_filed / 100,
             many_filed / 1000,
         ),
         (
+            ITEM,
             "pages expanded an audience",
+            (100, 1000),
             Sealing::logged(100) / 100,
             Sealing::logged(1000) / 1000,
+        ),
+        (
+            ITEM,
+            "pages asked for a log length one answer names",
+            (100, 1000),
+            Sealing::asking(100)[0],
+            Sealing::asking(1000)[0],
+        ),
+        // Past the pages one subscription answers, so the step across that bound is no red.
+        (
+            "sealer: n pages answered one at a time",
+            "pages asked a page",
+            (1000, 10_000),
+            Sealing::asking(1000)[1] / 1000,
+            Sealing::asking(10_000)[1] / 10_000,
         ),
     ] {
         let within = many <= 2 * few.max(1);
         held &= within;
         lines.push(super::super::gate(
-            "sealer: n pages ahead drained, n recipient pages filed, n audiences naming one account",
+            item,
             "read",
             unit,
-            (100, 1000),
+            sizes,
             (few, many),
             "<= 2x",
             within,
