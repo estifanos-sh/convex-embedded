@@ -168,6 +168,8 @@ const ASKED_ROOM = "ended asked no room";
 /** {@link Replay.rewritten}'s row in `reds.json`: two undeclared whole writes of one held text
  * merged where the later stands alone. */
 const REWRITTEN = "ended rewritten merged";
+/** {@link Replay.doubled}'s listed red: the record refused once prepared first. */
+const DOUBLED = "argued one argument two fields";
 /** {@link Replay.crossed}'s row in `reds.json`: a refusal's crossing past its transaction's reads. */
 const CROSSED = "nested refusal past a receipt";
 /** {@link Replay.argued}'s row in `reds.json`: a mutation handed arguments that are no object. */
@@ -265,6 +267,7 @@ interface Sent {
     | "twin"
     | "jot"
     | "strict"
+    | "doubled"
     | "denied"
     | "memoing"
     | "filing"
@@ -322,6 +325,8 @@ interface Sent {
   readonly claims?: readonly RoomClaim[];
   /** The files its run stored, by the hosted id each upload bound (`f`). */
   readonly files?: readonly { ordinal: number; storageId: string; frame: Frame }[];
+  /** Sent again prepared first, once answered `stale` (`v`, fields/log.yaml, Hold). */
+  readonly prepared?: true;
 }
 
 interface LoggedSent {
@@ -490,6 +495,7 @@ export class Replay {
   #forge: Value | undefined;
   /** The `opened` record's answered error. */
   #opened: Value | undefined;
+  #doubled: Value | undefined;
   /** Each answered record's outcome, code and refusal, by counter. */
   readonly #answers = new Map<number, string>();
   /** The last counter the device spent: a replica's first record is its push 0. */
@@ -6535,6 +6541,96 @@ export class Replay {
     });
   }
 
+  /** docs/spec/fields/base.yaml, Declared; docs/spec/fields/log.yaml, Prepared; principles.NoLoss:
+   * a record whose handler writes one declared argument to two held texts of a row, a hosted
+   * write having grown one of them since its device's view, is applied, sent again prepared
+   * first where it is answered `stale`: each text takes the record's edit at its own head and the
+   * hosted write stands. The listed red is the record refused: any other end fails. */
+  async doubled(): Promise<Failure | undefined> {
+    return await this.#quiet(async () => {
+      try {
+        await this.#guard(async () => {
+          const [other] = TEXTS;
+          const { key, id } = await this.#inserted();
+          await this.#push([await this.#jot(key, ["body", other], "seed")]);
+          await this.#settle();
+          const body = await this.#view(key, "body", new Map(), new Map());
+          const text = await this.#view(key, other, new Map(), new Map());
+          const viewed = valueText(await body.field.render());
+          await this.#registry.mutation("notes:jot", { id, body: `${viewed}x` });
+          const typed = `${viewed}y`;
+          this.#counter += 1;
+          const counter = this.#counter;
+          const record: Sent = {
+            ...this.#sent(
+              "doubled",
+              { id, body: typed },
+              counter,
+              key,
+              false,
+              [
+                { ...(await this.#held(body, "body", typed, counter)), argument: "body" },
+                { ...(await this.#held(text, other, typed, counter)), argument: "body" },
+              ],
+              undefined,
+              () => undefined,
+            ),
+            asked: true,
+          };
+          const ended = async (sent: Sent): Promise<string> => {
+            try {
+              await this.#push([sent]);
+            } catch (error) {
+              if (error instanceof Stop && error.failure.check === "invariant")
+                return error.failure.message;
+              throw error;
+            }
+            return this.#answers.get(sent.counter) ?? "none";
+          };
+          const first = await ended(record);
+          const answered = first === "stale" ? await ended({ ...record, prepared: true }) : first;
+          await this.#registry.drain(JOBS);
+          const [left, twin] = await this.#store.read(this.#store.now, async (ctx) => {
+            const row = await ctx.app.get("notes", id);
+            const held = (name: string): string => {
+              const value: unknown = row?.[name];
+              return typeof value === "string" ? value : "";
+            };
+            return [held("body"), held(other)];
+          });
+          const whole =
+            answered === "none" &&
+            (left === `${viewed}xy` || left === `${viewed}yx`) &&
+            twin === typed;
+          const cause = valueField(this.#doubled ?? null, "data") ?? null;
+          const refused =
+            first === "stale" &&
+            answered === "rejected EMBEDDED_REJECTED" &&
+            valueText(valueField(cause, "code")) === "EMBEDDED_INVARIANT" &&
+            valueText(valueField(cause, "message")) === "a record prepared first went stale" &&
+            left === `${viewed}x` &&
+            twin === viewed;
+          const said = `doubled, one argument written to two held texts, one grown by a hosted write since its device's view, answered ${first} then ${answered.slice(0, 160)} carrying ${JSON.stringify(cause)}, its body ending ${JSON.stringify(left.slice(-3))} and its other text ${JSON.stringify(twin.slice(-3))}`;
+          const listed = Replay.#listed(DOUBLED) !== undefined;
+          if (whole && listed)
+            this.#red(
+              "refused",
+              `${said}, as its handler's writes merge: delete its row ${DOUBLED} in bench/oracle/reds.json`,
+            );
+          if (!whole && !(listed && refused))
+            this.#fail(
+              "refused",
+              `${said}, where the record is applied, each text taking its edit at its own head`,
+            );
+        });
+        return undefined;
+      } catch (error) {
+        if (error instanceof Stop) return error.failure;
+        throw error;
+      }
+    });
+  }
+
   /** docs/spec/fields/log.yaml, Hold; docs/spec/runtime/limits/transactions.yaml, Replay: a run
    * holding a field that spends its transaction to within fewer index ranges than the crossing
    * after it reads and throws, or to its own limit, is filed refused `limitExceeded`, its writes
@@ -7493,6 +7589,7 @@ export class Replay {
         ...(record.logged === undefined ? {} : { w: Paged.encode([...record.logged]) }),
         ...(record.claims === undefined ? {} : { z: record.claims }),
         ...(record.files === undefined ? {} : { f: record.files }),
+        ...(record.prepared === undefined ? {} : { v: true }),
         ...this.#read(record),
       },
     };
@@ -7547,6 +7644,7 @@ export class Replay {
       record.name === "twin" ||
       record.name === "jot" ||
       record.name === "strict" ||
+      record.name === "doubled" ||
       record.name === "memoing" ||
       record.name === "span" ||
       record.name === "tag" ||
@@ -7653,7 +7751,7 @@ export class Replay {
       record.counter,
       [outcome, code, refusal].filter((each) => each !== "").join(" "),
     );
-    this.#acked = Math.max(this.#acked, record.counter);
+    if (outcome !== "stale") this.#acked = Math.max(this.#acked, record.counter);
     this.#say(
       `#${record.counter} ${record.name} ${record.key} ${JSON.stringify(record.args, int64s).slice(0, 80)}: ${outcome}${code === "" ? "" : ` ${code}`}`,
     );
@@ -7662,6 +7760,7 @@ export class Replay {
     if (["forge", "forgeNested", "drewLate"].includes(record.name))
       this.#forge = valueField(answer, "error");
     if (record.name === "opened") this.#opened = valueField(answer, "error");
+    if (record.name === "doubled") this.#doubled = valueField(answer, "error");
     if (record.asked === true) return;
     this.#verdicts.set(
       record.counter,

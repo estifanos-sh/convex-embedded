@@ -3791,6 +3791,7 @@ export class Growth {
       (await new Replay(SEED).argued()) ??
       (await new Replay(SEED).mapped()) ??
       (await new Replay(SEED).rolled()) ??
+      (await new Replay(SEED).doubled()) ??
       (await new Replay(SEED).drained()) ??
       (await new Replay(SEED).sessioned()) ??
       (await new Replay(SEED).signed());

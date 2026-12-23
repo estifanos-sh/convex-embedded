@@ -378,6 +378,7 @@ const NAMES = [
   "twin",
   "jot",
   "strict",
+  "doubled",
   "denied",
   "memoing",
   "span",
@@ -2866,6 +2867,14 @@ const notes = {
       if (body.length <= String(row?.body ?? "").length)
         throw new ConvexError("a body that shrank");
       await ctx.db.patch("notes", id, { body });
+      return null;
+    },
+  }),
+  /** docs/spec/fields/base.yaml, Declared: one argument written to two held texts of a row. */
+  doubled: replicated.mutation({
+    args: { id: v.id("notes"), body: v.string() },
+    handler: async (ctx, { id, body }) => {
+      await ctx.db.patch("notes", id, { body, [TEXTS[0]]: body });
       return null;
     },
   }),
