@@ -6759,16 +6759,6 @@
     "cause": "a reader's cold open of one sealed name, each subscription answered when it is new or changed (docs/spec/sync/remote.yaml, Keyrings), takes 1 keyring turn at 1 member, 3 at 10 and 8 at 1,000 (3, 25 and 2,011 reads asked; 9, 76 and 7,819 documents, about 8 a member): before it opens the value the device checks every recipient of the Key the value names against that member's own account log (docs/spec/sync/sealer.yaml, Asked; lean/Embedded/NameOpen.lean, wraps), so it reads the Key's recipients a page a turn and then each member's log; the cost grows with the audience's members, never with the names a page shows"
   },
   {
-    "side": "device",
-    "kind": "rich",
-    "axis": "tails",
-    "op": "step:idle",
-    "counter": "file bytes",
-    "within": 86434,
-    "owner": "storage (T-01a2923c-e384-7670-a695-abbf93a42ab4)",
-    "cause": "an idle wake's maintenance step over the rich kind's history writes 348,578 bytes in one round, 86,434 past the one lsm::STEP (262,144 bytes) a step may write"
-  },
-  {
     "side": "oracle",
     "class": "online | device # shows no page # once the world is quiet",
     "steps": [
