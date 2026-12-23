@@ -44,12 +44,14 @@ import { Submission } from "../../lib/submission";
 type Kind = "shared" | "private";
 
 /**
- * Creates a space and opens its empty page list. A sealed space's name is sealed by the call that
- * creates it: the deployment never holds it.
+ * Creates a space, then opens its empty page list once the screen's latest submit made it. A
+ * sealed space's name is sealed by the call that creates it: the deployment never holds it.
  */
-async function create(kind: Kind, name: string): Promise<void> {
-  const space = await client.mutation(api.spaces.create, { kind, name: name.trim() });
-  router.go({ kind: "space", id: space });
+async function create(submission: Submission, kind: Kind, name: string): Promise<boolean> {
+  const space = client.mutation(api.spaces.create, { kind, name: name.trim() });
+  if (!(await submission.run(space))) return false;
+  router.go({ kind: "space", id: await space });
+  return true;
 }
 
 /** The two kinds of space, as the dialog offers them: Swift's labels and the sidebar's glyphs. */
@@ -87,7 +89,7 @@ export function NewSpace(props: {
   const lock = useLock();
   const submit = async (event: FormEvent): Promise<void> => {
     event.preventDefault();
-    if (!(await submission.run(create(kind, name)))) return;
+    if (!(await create(submission, kind, name))) return;
     setName("");
     props.onOpenChange(false);
   };
@@ -174,7 +176,7 @@ export function FirstSpace(props: { onMore: () => void }): ReactElement {
   const lock = useLock();
   const submit = async (event: FormEvent): Promise<void> => {
     event.preventDefault();
-    if (await submission.run(create("shared", name))) setName("");
+    if (await create(submission, "shared", name)) setName("");
   };
   return (
     <Empty className="duration-300 animate-in fade-in-0 slide-in-from-bottom-2 motion-reduce:animate-none">
