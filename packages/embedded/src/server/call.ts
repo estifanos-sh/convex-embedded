@@ -589,7 +589,10 @@ export class Call {
       units.group(table, rowId, placed);
     }
     const patched = [...patches.entries()].filter(([table, rowId]) => !gone.has(table, rowId));
-    await this.#read(patched.map(([table, rowId]) => ({ table, rowId })));
+    // docs/spec/fields/log.yaml, Inserted
+    await this.#read(
+      patched.flatMap(([table, rowId]) => (born.has(table, rowId) ? [] : [{ table, rowId }])),
+    );
     for (const [table, rowId, { patch, versions }] of patched) {
       const id = db.normalizeId(table, rowId);
       if (id === null) continue;
