@@ -107,6 +107,19 @@ enum Tracked {
     },
 }
 
+impl Tracked {
+    /// docs/spec/storage/outbox.md, Parked, Forwarded
+    fn durable(&self) -> Option<&str> {
+        match self {
+            Self::Called => None,
+            Self::Forwarded(durable)
+            | Self::Reopened(durable)
+            | Self::Parked { durable, .. }
+            | Self::Reparked { durable, .. } => Some(durable),
+        }
+    }
+}
+
 /// docs/spec/runtime/kernel.yaml, Released; docs/spec/queries/watches.yaml, Landed
 enum Gate {
     Waits(BTreeMap<Option<Client>, Writer<'static>>),
@@ -521,18 +534,18 @@ impl Outbox {
     pub(crate) fn durable(&self) -> Vec<&str> {
         self.tracked
             .values()
-            .filter_map(|tracked| match tracked {
-                Tracked::Called => None,
-                Tracked::Forwarded(durable)
-                | Tracked::Reopened(durable)
-                | Tracked::Parked { durable, .. }
-                | Tracked::Reparked { durable, .. } => Some(durable.as_str()),
-            })
+            .filter_map(Tracked::durable)
             .chain(self.ended.iter().filter_map(|ended| match ended {
                 Ended::Called(_) => None,
                 Ended::Forwarded { durable, .. } => Some(durable.as_str()),
             }))
             .collect()
+    }
+
+    /// docs/spec/storage/outbox.md, Parked, Forwarded
+    #[cfg(feature = "counters")]
+    pub(crate) fn durable_of(&self, call: CallId) -> Option<&str> {
+        self.tracked.get(&call)?.durable()
     }
 
     /// docs/spec/storage/outbox.md, Parked

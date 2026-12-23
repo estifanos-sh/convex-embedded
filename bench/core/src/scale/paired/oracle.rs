@@ -1455,6 +1455,9 @@ struct Unsettled {
     /// Held unanswered when its store's durable sync failed or a rot took its base
     /// ([`Act::Unsync`], [`Act::Unflush`], [`Act::Rot`]; docs/spec/storage/end.md, Sync).
     unsynced: bool,
+    /// The durable id its outbox call was laid or forwarded under, once it has one
+    /// (docs/spec/storage/outbox.md, Parked, Forwarded).
+    mutation: Option<String>,
 }
 
 /// How a call is bound to the account it runs as (docs/spec/runtime/kernel.yaml, Gated;
@@ -2153,7 +2156,7 @@ pub(super) struct Rooms {
     /// (docs/spec/storage/outbox.md, Twice), or, made in another account's partition or one its
     /// device has left since, waits laid for that partition's keys or next session
     /// (docs/spec/runtime/kernel.yaml, Loaded; docs/spec/sync/auth/partitions.yaml, Unpushed).
-    orphaned: Vec<(usize, bool)>,
+    orphaned: Vec<(usize, bool, Option<String>)>,
     /// Where each device's sync thread turned slow ([`Act::Slow`]): the pages made until then.
     slowed: [Option<usize>; DEVICES],
     /// The pages made while a disk that then lost frames held them unsynced: each lost with them
@@ -2729,6 +2732,7 @@ impl Rooms {
         if let (Some(user), Excuse::None) = (waits, &excuse) {
             excuse = Excuse::Closed(user);
         }
+        let mutation = peer.driven.core.durable_of(call).map(str::to_owned);
         let pending = Unsettled {
             at,
             call,
@@ -2744,6 +2748,7 @@ impl Rooms {
             signed,
             retired: false,
             unsynced: false,
+            mutation,
         };
         if let Some(answer) = peer.driven.settled(call) {
             return self.answered(pending, answer);
@@ -2844,6 +2849,7 @@ impl Rooms {
             excuse,
             then,
             unsynced,
+            mutation,
             ..
         }: Unsettled,
         answer: CoreAnswer,
@@ -2912,10 +2918,11 @@ impl Rooms {
         } else if let Then::Page { ref space, .. } = then
             && laid
             && unsynced
-            && *space == self.space
         {
-            self.orphaned.push((at, true));
             *self.left.entry((at, name.into(), Left::Went)).or_default() += 1;
+            if *space == self.space {
+                self.orphaned.push((at, true, mutation));
+            }
         } else if let Then::Reacted { comment: ref id } = then
             && let Some((_, made)) = self.reacted.get_mut(id)
         {
@@ -6390,6 +6397,7 @@ impl Rooms {
                     at: device,
                     call,
                     then,
+                    mutation,
                     ..
                 } in &self.pending
                 {
@@ -6400,7 +6408,7 @@ impl Rooms {
                         && *device == at
                         && *space == self.space
                     {
-                        self.orphaned.push((at, own));
+                        self.orphaned.push((at, own, mutation.clone()));
                     }
                     let (Then::Trash { page } | Then::Restore { page } | Then::Purge { page }) =
                         *then
@@ -8216,37 +8224,61 @@ impl Rooms {
             .filter(|made| made.alone.is_none() && made.bin == Bin::Out)
             .count()
             - kept;
-        // An orphaned page its device refused is kept as a `rejected` revision of its call in its
-        // maker's partition, which `rev:unsaved` lists once that account stands again
-        // (docs/spec/mutations/revisions.yaml, Called; docs/spec/runtime/kernel.yaml, Gated).
+        // An orphaned page its device refused is kept as a `rejected` revision of its own call in
+        // its maker's partition, which `rev:unsaved` lists once that account stands again, unless
+        // the app dismissed it (docs/spec/mutations/revisions.yaml, Called;
+        // docs/spec/runtime/kernel.yaml, Gated).
         let mut landing = 0;
         for at in 0..DEVICES {
-            let orphans = self
+            let orphans: Vec<_> = self
                 .orphaned
                 .iter()
-                .filter(|(of, own)| *of == at && *own && self.own(at))
-                .count();
-            if orphans == 0 {
+                .filter(|(of, own, _)| *of == at && *own && self.own(at))
+                .map(|(.., mutation)| mutation.as_deref())
+                .collect();
+            if orphans.is_empty() {
                 continue;
             }
-            let opts = object(&[("numItems", Value::Float64(256.0)), ("cursor", Value::Null)]);
-            let listed = self.world.loaded(
-                at,
-                CallKind::Query,
-                "rev:unsaved",
-                &object(&[("paginationOpts", opts)]),
-            )?;
-            let refused = match listed.as_ref().and_then(|listed| listed.get("page")) {
-                Some(Value::Array(revisions)) => revisions
-                    .iter()
-                    .filter(|revision| {
-                        rejected(revision).is_some()
-                            && revision.get("path").and_then(Value::as_str) == Some("pages:create")
+            let mut refused = BTreeSet::new();
+            let mut cursor = Value::Null;
+            loop {
+                let opts = object(&[("numItems", Value::Float64(256.0)), ("cursor", cursor)]);
+                let Some(listed) = self.world.loaded(
+                    at,
+                    CallKind::Query,
+                    "rev:unsaved",
+                    &object(&[("paginationOpts", opts)]),
+                )?
+                else {
+                    break;
+                };
+                if let Some(Value::Array(revisions)) = listed.get("page") {
+                    refused.extend(
+                        revisions
+                            .iter()
+                            .filter(|revision| {
+                                rejected(revision).is_some()
+                                    && revision.get("path").and_then(Value::as_str)
+                                        == Some("pages:create")
+                            })
+                            .filter_map(|revision| revision.get("mutationId")?.as_str())
+                            .map(str::to_owned),
+                    );
+                }
+                match (listed.get("isDone"), listed.get("continueCursor")) {
+                    (Some(Value::Boolean(false)), Some(next)) => cursor = next.clone(),
+                    _ => break,
+                }
+            }
+            landing += orphans
+                .iter()
+                .filter(|mutation| {
+                    mutation.is_none_or(|mutation| {
+                        !refused.contains(mutation)
+                            && !self.dismissed.contains(&(at, mutation.to_owned()))
                     })
-                    .count(),
-                _ => 0,
-            };
-            landing += orphans.saturating_sub(refused);
+                })
+                .count();
         }
         if held + parted.len() < made {
             self.failed.push((

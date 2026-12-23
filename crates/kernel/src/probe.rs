@@ -229,6 +229,13 @@ impl Core {
         self.store.fields().rendered()
     }
 
+    /// docs/spec/storage/outbox.md, Parked, Forwarded
+    #[cfg(feature = "counters")]
+    #[must_use]
+    pub fn durable_of(&self, call: u32) -> Option<&str> {
+        self.outbox.durable_of(crate::calls::CallId::Made(call))
+    }
+
     /// docs/spec/runtime/kernel.yaml, Released, Gated
     #[cfg(feature = "counters")]
     #[must_use]
