@@ -2306,8 +2306,7 @@ fn discussed(world: &mut World, space: &Value) -> Result<Value, String> {
 /// held, and shows its count. Bob, still away, reacts, which her list never shows until he returns
 /// and it lands. Whether it held, and the watches her return ran.
 fn reacted(pack: &str, program: &str, dir: &Path, made: &[f64]) -> Result<(bool, u64), String> {
-    let dir = dir.join("reacted");
-    let (mut world, space, _) = space(pack, program, &dir, 0)?;
+    let (mut world, space, _) = space(pack, program, dir, 0)?;
     let ran = (|| -> Result<(bool, u64), String> {
         let page = within(&mut world.socket, "pages", "space", &space)?;
         world.socket.write(
@@ -2375,7 +2374,6 @@ fn reacted(pack: &str, program: &str, dir: &Path, made: &[f64]) -> Result<(bool,
         Ok((held, ran))
     })();
     world.socket.close();
-    std::fs::remove_dir_all(&dir).ok();
     ran
 }
 
@@ -3086,6 +3084,21 @@ fn formula([n, f, one]: [u64; 3]) -> String {
     }
 }
 
+/// `work` in a directory this call makes under `base` and alone removes.
+fn apart<T>(
+    base: &Path,
+    named: &str,
+    work: impl FnOnce(&Path) -> Result<T, String>,
+) -> Result<T, String> {
+    let dir = base.join(format!("spaced-{named}-{}", std::process::id()));
+    std::fs::create_dir_all(base)
+        .and_then(|()| std::fs::create_dir(&dir))
+        .map_err(|error| format!("{}: {error}", dir.display()))?;
+    let ran = work(&dir);
+    std::fs::remove_dir_all(&dir).ok();
+    ran
+}
+
 /// A scenario that could not run: a failing gate naming it and its error, so the row reads why.
 fn stopped(step: &str, error: &str) -> ExitCode {
     println!(
@@ -3125,19 +3138,8 @@ pub(in crate::scale) fn run(args: &[String]) -> ExitCode {
             return ExitCode::FAILURE;
         };
         let named = args.first().map_or("part", String::as_str);
-        let dir = args
-            .get(3)
-            .map_or_else(std::env::temp_dir, PathBuf::from)
-            .join(format!("spaced-{named}-{}", std::process::id()));
-        let ran = std::fs::create_dir_all(dir.parent().unwrap_or(&dir))
-            .and_then(|()| std::fs::create_dir(&dir))
-            .map_err(|error| format!("{}: {error}", dir.display()))
-            .and_then(|()| {
-                let ran = part(pack, program, &dir);
-                std::fs::remove_dir_all(&dir).ok();
-                ran
-            });
-        let faults = match ran {
+        let base = args.get(3).map_or_else(std::env::temp_dir, PathBuf::from);
+        let faults = match apart(&base, named, |dir| part(pack, program, dir)) {
             Ok(faults) => faults,
             Err(error) => {
                 eprintln!("spaced {named}: {error}");
@@ -3169,9 +3171,11 @@ pub(in crate::scale) fn run(args: &[String]) -> ExitCode {
     );
     let ran = switched(pack, program, &dir, Return::After).and_then(|after| {
         let before = switched(pack, program, &dir, Return::Before)?;
-        let (unstood, runs) = reacted(pack, program, &dir, &[])?;
-        let (stood, _) = reacted(pack, program, &dir, &[1.0])?;
-        let (summed, again) = reacted(pack, program, &dir, &[1.0, -1.0])?;
+        let (unstood, runs) = apart(&dir, "reacted", |dir| reacted(pack, program, dir, &[]))?;
+        let (stood, _) = apart(&dir, "reacted", |dir| reacted(pack, program, dir, &[1.0]))?;
+        let (summed, again) = apart(&dir, "reacted", |dir| {
+            reacted(pack, program, dir, &[1.0, -1.0])
+        })?;
         Ok((after, before, stood && summed, unstood, again == runs))
     });
     let (switched, returned, reacted, unstood, cancelled) = match ran {
