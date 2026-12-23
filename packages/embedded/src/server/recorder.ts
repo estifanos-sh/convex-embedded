@@ -455,20 +455,21 @@ export class Recorder extends Capture implements HostedWriter {
   ): Promise<Embedded | undefined> {
     const was = current[EMBEDDED] === next[EMBEDDED] ? embedded : Embedded.decode(current);
     const stray = this.installation.stray(table, current, was);
+    const walk = this.installation.walks.get(table);
+    const audience = this.installation.audiences[table];
     if (written !== undefined && was === embedded && stray === undefined) {
       let own = true;
       for (const field of written)
-        own &&= await this.lineages.own(table, field, next[field], current[field], was);
+        if (field === audience || walk?.names(field) === true)
+          own &&= await this.lineages.own(table, field, next[field], current[field], was);
       if (own) {
-        const field = this.installation.audiences[table];
-        const [left, entered] = field === undefined ? [] : [current[field], next[field]];
+        const [left, entered] = audience === undefined ? [] : [current[audience], next[audience]];
         if (typeof left !== "string" || typeof entered !== "string" || left === entered)
           return undefined;
         const { [left]: _left, ...pairs } = was.pairs;
         return embedded.filed(embedded.lineage, { ...pairs, [entered]: entered });
       }
     }
-    const walk = this.installation.walks.get(table);
     const standing = new Map(walk?.references(current).map(({ path, id }) => [path, id]));
     const pairs = await this.lineages.refs(table, next, (path, id) =>
       id === stray || standing.get(path) !== id ? undefined : (was.paired(id) ?? id),
