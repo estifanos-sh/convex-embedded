@@ -1,4 +1,4 @@
-import { convexToJson, v } from "convex/values";
+import { convexToJson, jsonToConvex, v } from "convex/values";
 
 import { EmbeddedDefinitionError } from "../lib/error";
 import type { Container } from "./shape";
@@ -91,6 +91,31 @@ export function encodeValidator(validator: GenericValidator): ValidatorJSON {
       };
     default:
       return { type: validator.kind };
+  }
+}
+
+/** docs/spec/runtime/bundler.yaml, Finite */
+export function ensureFinite(validator: ValidatorJSON, declared: string): void {
+  switch (validator.type) {
+    case "literal": {
+      const value = jsonToConvex(validator.value);
+      if (typeof value === "number" && !Number.isFinite(value))
+        throw new EmbeddedDefinitionError(
+          `${declared}: Infinite or NaN values are not supported in literal validators.`,
+        );
+      return;
+    }
+    case "array":
+      ensureFinite(validator.value, declared);
+      return;
+    case "object":
+      for (const { fieldType } of Object.values(validator.value)) ensureFinite(fieldType, declared);
+      return;
+    case "record":
+      ensureFinite(validator.values.fieldType, declared);
+      return;
+    case "union":
+      for (const member of validator.value) ensureFinite(member, declared);
   }
 }
 

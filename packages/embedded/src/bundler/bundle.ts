@@ -19,7 +19,9 @@ import type { Device } from "../../../../docs/spec/runtime/local.yaml";
 import { Hasher, Hex } from "../lib/digest";
 import { Domain } from "../lib/domain";
 import { EmbeddedDefinitionError, EmbeddedInvariantError } from "../lib/error";
+import { ensureFinite } from "../schema/meta";
 import { parse } from "cjs-module-lexer";
+import type { ValidatorJSON } from "convex/values";
 import { rm, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
 
@@ -212,6 +214,11 @@ export class Bundle {
         throw new EmbeddedInvariantError(`Convex module ${file} was never evaluated`);
       const registrations = module.registrations;
       if (Object.keys(registrations).length === 0) continue;
+      for (const [name, exported] of module.validators) {
+        // docs/spec/runtime/bundler.yaml, Finite
+        const validator: ValidatorJSON | null = JSON.parse(exported);
+        if (validator !== null) ensureFinite(validator, `${moduleId}:${name}`);
+      }
       if (moduleId === "local" || moduleId.startsWith("local/")) {
         throw new EmbeddedDefinitionError(
           `Convex module ${moduleId} uses the reserved local/ function namespace; move it outside convex/local`,

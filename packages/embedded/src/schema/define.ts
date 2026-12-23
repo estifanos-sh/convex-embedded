@@ -29,6 +29,7 @@ import { compare } from "../lib/compare";
 import {
   Annotated,
   encodeValidator,
+  ensureFinite,
   fieldMeta,
   audienceMeta,
   keyedMeta,
@@ -305,6 +306,7 @@ function place(
     placements[`${placement}Tables`].push(name);
     const merge = mergeFieldsForValidator(table.validator);
     const exported = exportDefinition<ExportedTableDefinition>(table);
+    if (placement !== "local") ensureFinite(exported.documentType, `Table "${name}"`);
     const indexes: EmbeddedIndexPlacements = { local: [], remote: [], replicated: [] };
     // docs/spec/runtime/schema.yaml, Stored
     for (const index of exportedIndexes(exported)) {

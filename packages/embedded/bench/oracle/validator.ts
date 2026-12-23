@@ -5,9 +5,10 @@
  * field holding `undefined` standing absent as `convexToJson` drops it; a function declaring no
  * validator admits anything.
  */
-import { convexToJson, type ValidatorJSON, type Value } from "convex/values";
+import { convexToJson, jsonToConvex, type ValidatorJSON, type Value } from "convex/values";
 
 import { sortedFields, validatorText, valueText } from "../../src/client/shown";
+import { ApplicationError } from "../../src/lib/error";
 
 const decodeObject = (value: unknown): Readonly<Record<string, unknown>> | undefined =>
   typeof value === "object" &&
@@ -30,6 +31,33 @@ export class Validator {
     private readonly owner?: Owner,
   ) {
     this.#shape = JSON.parse(exported);
+    if (this.#shape !== null) Validator.#pushed(this.#shape);
+  }
+
+  /** Refuses, as the deployment refuses its push, a validator declaring a literal of no finite
+   * number. */
+  static #pushed(this: void, shape: ValidatorJSON): void {
+    switch (shape.type) {
+      case "literal": {
+        const value = jsonToConvex(shape.value);
+        if (typeof value === "number" && !Number.isFinite(value))
+          throw new ApplicationError(
+            "Infinite or NaN values are not supported in literal validators.",
+          );
+        return;
+      }
+      case "array":
+        Validator.#pushed(shape.value);
+        return;
+      case "object":
+        for (const { fieldType } of Object.values(shape.value)) Validator.#pushed(fieldType);
+        return;
+      case "record":
+        Validator.#pushed(shape.values.fieldType);
+        return;
+      case "union":
+        for (const member of shape.value) Validator.#pushed(member);
+    }
   }
 
   /** Convex's `ValidationError` of `value`, or nothing where Convex admits it (convex-backend

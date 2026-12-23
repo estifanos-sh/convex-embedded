@@ -400,8 +400,11 @@ export class Registry {
     );
     if (typeof held !== "function" || kind === undefined) return;
     const exported: unknown = Reflect.get(Object(registration), "exportArgs");
-    if (typeof exported !== "function")
-      throw new EmbeddedInvariantError(`oracle: ${name}'s args not exported`);
+    const returned: unknown = Reflect.get(Object(registration), "exportReturns");
+    if (typeof exported !== "function" || typeof returned !== "function")
+      throw new EmbeddedInvariantError(`oracle: ${name}'s validators not exported`);
+    // A push declares its returns too, though no call here is held to them.
+    new Validator(String(Reflect.apply(returned, registration, [])));
     const inside =
       this.component(name) || [...this.#mounts].some((held) => name.startsWith(`${held}/`));
     const validator = new Validator(

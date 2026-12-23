@@ -7,10 +7,11 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { Worker } from "node:worker_threads";
 
 import { record } from "../lib/record";
+import { encodeAnalysis } from "../schema/analysis";
 import type { EmbeddedSchemaAnalysis } from "../schema/define";
 import type { Project } from "./project";
 import { Resolver } from "./resolver";
-import type { Evaluated, Stripped } from "../../../../docs/spec/runtime/bundler.yaml";
+import type { Evaluated, Finite, Stripped } from "../../../../docs/spec/runtime/bundler.yaml";
 import type { Rooted } from "../../../../docs/spec/fields/sealed.yaml";
 
 /** {@link Evaluated} */
@@ -25,6 +26,8 @@ export interface Registration {
 /** {@link Evaluated} */
 export interface EvaluatedModule {
   registrations: Record<string, Registration>;
+  /** {@link Finite} */
+  validators: (readonly [name: string, exported: string])[];
   /** {@link Evaluated} */
   analysis?: EmbeddedSchemaAnalysis;
 }
@@ -137,7 +140,7 @@ function workerMain(): void {
     for (const { file, url } of entries) {
       try {
         const namespace: Record<string, unknown> = await load(url);
-        const module: EvaluatedModule = { registrations: {} };
+        const module: EvaluatedModule = { registrations: {}, validators: [] };
         const exported = namespace.default;
         if (typeof exported === "object" && exported !== null) {
           const analysis = Reflect.get(exported, "analysis");
@@ -145,7 +148,13 @@ function workerMain(): void {
         }
         for (const [name, value] of Object.entries(namespace)) {
           const found = registration(value);
-          if (found !== undefined) module.registrations[name] = found;
+          if (found === undefined) continue;
+          module.registrations[name] = found;
+          for (const key of ["exportArgs", "exportReturns"]) {
+            const read: unknown = Reflect.get(Object(value), key);
+            if (typeof read === "function")
+              module.validators.push([name, String(Reflect.apply(read, value, []))]);
+          }
         }
         results.push({ file, module });
       } catch (error) {
@@ -326,7 +335,7 @@ export class Evaluator {
       contents: `import { Module } from "@estifanos-sh/convex-embedded/internal/replicated";
 export const { replicated, revisions } = new Module({
   component: {},
-  analysis: ${JSON.stringify(JSON.stringify(project.analysis))},
+  analysis: ${JSON.stringify(encodeAnalysis(project.analysis))},
 });
 `,
       loader: "js",
