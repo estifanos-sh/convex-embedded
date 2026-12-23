@@ -42,16 +42,21 @@ export class Application {
     return project;
   }
 
-  /** What the deployment answers `path` called as `kind` with `args`, as plain Convex's HTTP API. */
+  /** What the deployment answers `path` called as `kind` with `args`, as plain Convex's HTTP API, signed
+   * in by `token` where one is given. */
   async called(
     backend: Backend,
     kind: "query" | "mutation",
     path: string,
     args: Record<string, unknown>,
+    token?: string,
   ): Promise<unknown> {
     const response = await fetch(`${backend.url}/api/${kind}`, {
       method: "POST",
-      headers: { "content-type": "application/json" },
+      headers: {
+        "content-type": "application/json",
+        ...(token === undefined ? {} : { authorization: `Bearer ${token}` }),
+      },
       body: JSON.stringify({ path, args, format: "json" }),
     });
     const body: unknown = await response.json();

@@ -19,6 +19,7 @@ import { basename, dirname, join, relative, resolve } from "node:path";
 import { parseArgs } from "node:util";
 
 import { signingKey } from "./benchkey.ts";
+import { CarriedCheck } from "./runner/carried.ts";
 import { Folds } from "./runner/merge.ts";
 import { NearbyCheck } from "./runner/nearby.ts";
 import { StagedCheck } from "./runner/staged.ts";
@@ -60,6 +61,9 @@ const HELP = `node packages/embedded/bench/run.ts --race oracle|gates [options] 
                               staged      a Chromium device's sealed call waiting for its keys, its
                                           worker killed and its account signed out: what the page
                                           leaves in localStorage (bench/runner/staged.ts)
+                              carried     a signed-in Chromium page's staged call, its worker killed
+                                          and its browser closed, run once by its own account's next
+                                          page and by no other's (bench/runner/carried.ts)
                               slow        the fold's gate at 2000 steps and the LSM's scale rows, which
                                           take over 40 CPU-minutes and 8 minutes: the integrator's
                                           scale gates run them once on main
@@ -83,6 +87,7 @@ const GROUPS = [
   "host",
   "nearby",
   "staged",
+  "carried",
   "browser",
   "enterprise",
   "slow",
@@ -799,6 +804,7 @@ const gatesRace = async (prefix: string, groups: ReadonlySet<Group>): Promise<vo
   if (groups.has("nearby")) failures.push(...(await nearbyRace()));
   if (groups.has("browser")) failures.push(...(await browserRace()));
   if (groups.has("staged")) failures.push(...(await stagedRace()));
+  if (groups.has("carried")) failures.push(...(await carriedRace()));
   const ran = await tableRows(prefix, groups);
   if (groups.has("enterprise")) ran.push(enterpriseRace(prefix));
   if (ran.length > 0) {
@@ -957,6 +963,17 @@ const stagedRace = async (): Promise<string[]> => {
     cached(""),
   ).run();
   return passed ? [] : ["staged failed"];
+};
+
+/** Who runs the call an ended signed-in page left staged (bench/runner/carried.ts). */
+const carriedRace = async (): Promise<string[]> => {
+  const passed = await new CarriedCheck(
+    await tabsBuild(),
+    workspace.bin("convex"),
+    join(workspace.package, "bench/linear/convex"),
+    cached(""),
+  ).run();
+  return passed ? [] : ["carried failed"];
 };
 
 /**

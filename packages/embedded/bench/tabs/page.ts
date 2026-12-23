@@ -90,6 +90,7 @@ const SEAT = makeFunctionReference<
   { vault: string; seats: number; count: number; pay: { owner: string; salary: number } },
   string
 >("vaults:seat");
+const ADD = makeFunctionReference<"mutation", { run: string; n: number }, string>("owned:add");
 const CALLED = makeFunctionReference<"query", Record<string, never>, unknown>("vaults:called");
 const TEXT = makeFunctionReference<"query", { id: string }, string | null>("notes:text");
 
@@ -157,6 +158,14 @@ export class Typist {
         () => "resolved",
         (error: unknown) => `refused ${described(error)}`,
       );
+  }
+
+  /** Adds the account's row of `run`: how the call ended. */
+  async add(run: string): Promise<string> {
+    return await this.client.mutation(ADD, { run, n: 0 }).then(
+      () => "resolved",
+      (error: unknown) => `refused ${described(error)}`,
+    );
   }
 
   /** The device's call revisions, as JSON (docs/spec/mutations/revisions.yaml, Called). */
