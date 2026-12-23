@@ -3473,18 +3473,10 @@ impl Rooms {
                     Left::Unread(pending.mutation.clone()),
                 ))
                 .or_default() += 1;
-            match &pending.then {
-                Then::Visited { page } => {
-                    if let Some(made) = self.visited.get_mut(page) {
-                        *made = made.saturating_sub(1);
-                    }
-                }
-                Then::Reacted { comment } => {
-                    if let Some((_, made)) = self.reacted.get_mut(comment) {
-                        *made = made.saturating_sub(1);
-                    }
-                }
-                _ => {}
+            if let Then::Visited { page } = &pending.then
+                && let Some(made) = self.visited.get_mut(page)
+            {
+                *made = made.saturating_sub(1);
             }
         }
         ended
@@ -6794,6 +6786,17 @@ impl Rooms {
                 // anyone before the process went, and it never runs (docs/spec/runtime/kernel.yaml,
                 // Gated).
                 let unnamed = self.end_unread(at, (true, true));
+                for pending in self
+                    .pending
+                    .iter()
+                    .filter(|pending| pending.at == at && unnamed.contains(&pending.call))
+                {
+                    if let Then::Reacted { comment } = &pending.then
+                        && let Some((_, made)) = self.reacted.get_mut(comment)
+                    {
+                        *made = made.saturating_sub(1);
+                    }
+                }
                 self.hand(at)?;
                 let online = self.online(at);
                 let crash = matches!(act, Act::Crash { .. });
