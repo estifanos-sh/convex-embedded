@@ -68,6 +68,16 @@ export const list = replicated.query({
   },
 });
 
+/** The rows of `run` whole, by `n`, reading nothing of the files they name. */
+export const bare = replicated.query({
+  args: { run: v.string() },
+  handler: async (ctx, { run }) =>
+    await ctx.db
+      .query("attachments")
+      .withIndex("by_run", (q) => q.eq("run", run))
+      .collect(),
+});
+
 /** Each row of `run` whole, with a URL for its file's bytes, by `n` ({@link Unreturned}). */
 export const urls = replicated.query({
   args: { run: v.string() },

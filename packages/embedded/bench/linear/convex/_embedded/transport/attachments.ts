@@ -9,6 +9,7 @@ export const experimental_reuseContext = true;
 
 const $transports = new Transports($app, "attachments").register([
   "attach",
+  "bare",
   "jot",
   "link",
   "list",
@@ -24,6 +25,7 @@ const $transports = new Transports($app, "attachments").register([
 
 export const {
   attach,
+  bare,
   jot,
   link,
   list,

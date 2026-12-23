@@ -5,7 +5,9 @@
 //! wrote and nothing more. Alice's device makes the row; Bob's writes its id and lists his own. Then,
 //! shown one row of Alice's, he counts on from its id to the next her device made, which a query that
 //! gets a row by its id is asked for. Convex's ids carry 14 random bytes (convex-backend
-//! `transaction_id_generator.rs`), so there he could name no row he was not shown.
+//! `transaction_id_generator.rs`), so there he could name no row he was not shown. Last, he writes the
+//! id of a file of hers into a row of his own: plain Convex hands him that id back, and the file's
+//! URL and metadata only from a function that reads the file.
 
 use std::path::Path;
 use std::process::ExitCode;
@@ -15,6 +17,9 @@ use value::Value;
 
 use super::{Driven, Peer, World, object};
 use crate::scale::scratch;
+
+/// The bytes of Alice's file.
+const FILE: usize = 64;
 
 fn seed(world: &mut World, at: usize, run: &str) -> Result<(), String> {
     let args = object(&[
@@ -136,6 +141,77 @@ fn read(world: &mut World, at: usize, run: &str) -> Result<String, String> {
         .ok_or_else(|| format!("the row of {run} reads no id"))
 }
 
+/// The bytes Bob's device answers of a file Alice stored: `unshown` before he names it, `named` once
+/// a query returned a row of his own naming it, `shown` once a query answered him its URL.
+struct Opened {
+    unshown: u64,
+    named: u64,
+    shown: u64,
+}
+
+fn opened(pack: &str, program: &str, dir: &Path) -> Result<Opened, String> {
+    let mut world = World::open(program)?;
+    world.alice(pack, dir)?;
+    let mut bob = Peer::new("bob", 2, Driven::apart(pack, &dir.join("bob"))?);
+    bob.boot()?;
+    world.peers.push(bob);
+    world.settle()?;
+    let hers = object(&[
+        ("run", Value::String("hers".to_owned())),
+        ("n", Value::Float64(0.0)),
+        ("bytes", Value::Bytes(vec![7; FILE])),
+        ("type", Value::String("text/plain".to_owned())),
+    ]);
+    world.call(0, CallKind::Mutation, "attachments:store", &hers)?;
+    world.settle()?;
+    let file = (world.socket.rows("attachments")?.iter())
+        .find_map(|row| row["file"].as_str().map(str::to_owned))
+        .ok_or("the deployment holds no file of alice's")?;
+    let held = |world: &mut World| {
+        let args = object(&[
+            ("id", Value::String(file.clone())),
+            ("reads", Value::Float64(1.0)),
+        ]);
+        match world.call(1, CallKind::Action, "local/files:fileGet", &args) {
+            Ok(Value::Array(sizes)) => match sizes.first() {
+                Some(Value::Float64(size)) => size
+                    .to_string()
+                    .parse()
+                    .map_err(|error| format!("a file read answers {size} bytes: {error}")),
+                _ => Ok(0),
+            },
+            Ok(answer) => Err(format!("a file read answers {answer:?}")),
+            Err(refused) if refused.contains("EMBEDDED_UNHELD") => Ok(0),
+            Err(error) => Err(error),
+        }
+    };
+    let unshown = held(&mut world)?;
+    let his = object(&[
+        ("run", Value::String("his".to_owned())),
+        ("n", Value::Float64(0.0)),
+        ("file", Value::String(file.clone())),
+    ]);
+    world.call(1, CallKind::Mutation, "attachments:attach", &his)?;
+    world.settle()?;
+    let run = object(&[("run", Value::String("his".to_owned()))]);
+    let listed = |world: &mut World, query: &str| {
+        let answer = world.call(1, CallKind::Query, query, &run)?;
+        world.settle()?;
+        match answer {
+            Value::Array(rows) if rows.len() == 1 => held(world),
+            answer => Err(format!("{query} answers {answer:?}")),
+        }
+    };
+    let named = listed(&mut world, "attachments:bare")?;
+    let shown = listed(&mut world, "attachments:urls")?;
+    world.socket.close();
+    Ok(Opened {
+        unshown,
+        named,
+        shown,
+    })
+}
+
 fn measured(pack: &str, program: &str, dir: &Path) -> Result<Named, String> {
     let mut world = World::open(program)?;
     world.alice(pack, dir)?;
@@ -186,7 +262,13 @@ pub(in super::super) fn run(args: &[String]) -> ExitCode {
             let aside = dir.join("counted");
             let measured = measured(pack, program, &dir).and_then(|named| {
                 std::fs::create_dir_all(&aside).map_err(|error| error.to_string())?;
-                Ok((named, reached(pack, program, &aside)?))
+                let files = dir.join("files");
+                std::fs::create_dir_all(&files).map_err(|error| error.to_string())?;
+                Ok((
+                    named,
+                    reached(pack, program, &aside)?,
+                    opened(pack, program, &files)?,
+                ))
             });
             std::fs::remove_dir_all(&dir).ok();
             measured
@@ -198,6 +280,7 @@ pub(in super::super) fn run(args: &[String]) -> ExitCode {
             read,
         },
         reached,
+        opened,
     ) = match measured {
         Ok(found) => found,
         Err(error) => {
@@ -207,7 +290,7 @@ pub(in super::super) fn run(args: &[String]) -> ExitCode {
     };
     println!(
         "guessed {}",
-        serde_json::json!({ "wrote": wrote, "minted": minted, "reads": read, "got": reached.got, "named": reached.named, "stored": reached.stored })
+        serde_json::json!({ "wrote": wrote, "minted": minted, "reads": read, "got": reached.got, "named": reached.named, "stored": reached.stored, "unshown": opened.unshown, "named_file": opened.named, "shown": opened.shown })
     );
     let disclosed = bench_trace::exact(
         "",
@@ -238,7 +321,22 @@ pub(in super::super) fn run(args: &[String]) -> ExitCode {
         ),
     ]
     .map(|(gate, count)| bench_trace::exact("", gate, "rows", count, 0));
-    if disclosed && strange && uncounted.into_iter().all(|pass| pass) {
+    let files = [
+        (
+            "bytes of a file no query showed a member that his device reads by its id",
+            opened.unshown,
+        ),
+        (
+            "bytes of a file whose id a member wrote into a row of his own, no query answering him its URL, that his device reads",
+            opened.named,
+        ),
+        (
+            "bytes of a file whose URL a query answered a member that his device does not read",
+            (FILE as u64).abs_diff(opened.shown),
+        ),
+    ]
+    .map(|(gate, count)| bench_trace::exact("", gate, "bytes", count, 0));
+    if disclosed && strange && uncounted.into_iter().chain(files).all(|pass| pass) {
         ExitCode::SUCCESS
     } else {
         ExitCode::FAILURE

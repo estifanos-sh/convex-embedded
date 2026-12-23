@@ -32,6 +32,7 @@ export const { replicated, revisions } = new Module<typeof schema>({
     actions: { echo: "remote action", linger: "remote action", refuse: "remote action" },
     attachments: {
       attach: "mutation",
+      bare: "query",
       jot: "mutation",
       link: "query",
       list: "query",

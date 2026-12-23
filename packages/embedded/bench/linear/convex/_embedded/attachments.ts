@@ -23,6 +23,7 @@ export const { replicated, revisions } = new Module<typeof schema>({
   manifest: {
     attachments: {
       attach: "mutation",
+      bare: "query",
       jot: "mutation",
       link: "query",
       list: "query",
