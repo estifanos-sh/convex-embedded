@@ -448,11 +448,12 @@ impl Heard<'_> {
         Ok(self.held(store, (id, None), output)? != Hold::Free)
     }
 
-    /// docs/spec/queries/watches.yaml, `OwnWrites`
+    /// docs/spec/queries/watches.yaml, `OwnWrites`; docs/spec/mutations/revisions.yaml, Listed
     pub(super) fn read(
         &mut self,
         store: &storage::Step<'_>,
         docs: &Ids,
+        online: bool,
     ) -> Result<(Hold, bool), StorageError> {
         let (mut held, mut archived) = (Hold::Free, false);
         'reads: for ids in docs.values() {
@@ -466,7 +467,7 @@ impl Heard<'_> {
                     Hold::Applied(_) | Hold::Rendered(_) | Hold::Free => {}
                 }
                 // docs/spec/mutations/revisions.yaml, Listed
-                if held == Hold::Edit && archived {
+                if held == Hold::Edit && (archived || !online) {
                     break 'reads;
                 }
             }

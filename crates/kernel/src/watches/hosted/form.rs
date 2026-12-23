@@ -479,10 +479,11 @@ impl Watches {
             let _touching = storage::Phase::enter("watch readback");
             reading.touch(step, &moved)?;
         }
-        let (held, archived) = view
-            .edits
-            .hearing(&mut self.readers.records, watch)
-            .read(step, &reads.set.docs)?;
+        let (held, archived) = view.edits.hearing(&mut self.readers.records, watch).read(
+            step,
+            &reads.set.docs,
+            online,
+        )?;
         // docs/spec/runtime/dispatch.yaml, Served; docs/spec/queries/watches.yaml, OwnWrites
         let bare = match key {
             Some(key)
