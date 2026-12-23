@@ -987,7 +987,9 @@ impl Sealer {
                         "sealed argument {argument} names an audience row of {table} the deployment has not filed"
                     ))),
                     unready: self.stance.online().then(|| match named_row {
-                        Some(row) => crate::handlers::Unready::Unmapped(vec![(table, row)]),
+                        Some(row) => {
+                            crate::handlers::Unready::Unmapped(BTreeSet::from([(table, row)]))
+                        }
                         None => crate::handlers::Unready::Unlanded,
                     }),
                 });
@@ -1633,7 +1635,10 @@ impl Sealer {
                     place.table, place.field
                 ))),
                 unready: self.stance.online().then(|| {
-                    crate::handlers::Unready::Unmapped(vec![(audience.clone(), row.clone())])
+                    crate::handlers::Unready::Unmapped(BTreeSet::from([(
+                        audience.clone(),
+                        row.clone(),
+                    )]))
                 }),
             });
         };
@@ -2194,9 +2199,10 @@ impl Sealer {
                 "{table}.{field} names an audience row of {audience} the deployment has not filed"
             ))),
             unready: self.stance.online().then(|| match row {
-                Some(row) => {
-                    crate::handlers::Unready::Unmapped(vec![(audience.to_owned(), row.to_owned())])
-                }
+                Some(row) => crate::handlers::Unready::Unmapped(BTreeSet::from([(
+                    audience.to_owned(),
+                    row.to_owned(),
+                )])),
                 None => crate::handlers::Unready::Unlanded,
             }),
         })

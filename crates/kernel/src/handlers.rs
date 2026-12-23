@@ -314,7 +314,7 @@ pub(crate) enum Unready {
     /// docs/spec/mutations/online.yaml, Unheld
     Unheld,
     /// docs/spec/mutations/online.yaml, Unheld; docs/spec/fields/sealed.yaml, Looked
-    Unmapped(Vec<(String, String)>),
+    Unmapped(std::collections::BTreeSet<(String, String)>),
 }
 
 /// docs/spec/runtime/kernel.yaml, Recorded
@@ -335,12 +335,9 @@ impl From<Fault> for Refused {
 
 impl From<crate::sealer::Unsealed> for Refused {
     fn from(unsealed: crate::sealer::Unsealed) -> Self {
-        match unsealed.unready {
-            Some(Unready::Unmapped(rows)) => parked(rows, unsealed.failure),
-            unready => Self {
-                fault: unsealed.failure,
-                unready,
-            },
+        Self {
+            fault: unsealed.failure,
+            unready: unsealed.unready,
         }
     }
 }
@@ -830,12 +827,10 @@ fn record(failure: &Failure) -> String {
 }
 
 /// docs/spec/fields/sealed.yaml, Looked
-fn parked(mut rows: Vec<(String, String)>, fault: Fault) -> Refused {
-    rows.sort_unstable();
-    rows.dedup();
+fn parked(rows: Vec<(String, String)>, fault: Fault) -> Refused {
     Refused {
         fault,
-        unready: Some(Unready::Unmapped(rows)),
+        unready: Some(Unready::Unmapped(rows.into_iter().collect())),
     }
 }
 
