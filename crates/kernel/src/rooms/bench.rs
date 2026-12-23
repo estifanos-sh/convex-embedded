@@ -361,17 +361,21 @@ impl Bench {
         reason = "docs/spec/runtime/dispatch.yaml, Harness"
     )]
     pub fn shows(&mut self, table: &str, row: &str, field: &str) -> bool {
-        self.rooms.held.values_mut().any(|room| {
-            room.stream
-                .render(table, row, field)
-                .expect("render room")
-                .is_some_and(|rendered| rendered.standing.is_some())
-        })
+        self.rooms
+            .held
+            .lend_all()
+            .map(|(_, room)| room)
+            .any(|room| {
+                room.stream
+                    .render(table, row, field)
+                    .expect("render room")
+                    .is_some_and(|rendered| rendered.standing.is_some())
+            })
     }
 
     /// docs/spec/runtime/dispatch.yaml, Harness; docs/spec/storage/durability.md, Savepoint
     pub fn fail(&mut self) -> Result<(), StorageError> {
-        for room in self.rooms.held.values_mut() {
+        for room in self.rooms.held.lend_all().map(|(_, room)| room) {
             room.stream.fail()?;
         }
         Ok(())
@@ -473,7 +477,7 @@ impl Bench {
     }
 
     fn read(&mut self) -> Result<(), StorageError> {
-        for room in self.rooms.held.values_mut() {
+        for room in self.rooms.held.lend_all().map(|(_, room)| room) {
             let pending: Vec<_> = room.stream.pending().collect();
             for link in pending {
                 self.rooms.reported = None;
@@ -492,7 +496,7 @@ impl Bench {
     /// docs/spec/runtime/dispatch.yaml, Harness; docs/spec/sync/peers.yaml, Observed
     pub fn user(&mut self, root: Digest, user: &str) {
         self.rooms.reported = None;
-        for room in self.rooms.held.values_mut() {
+        for room in self.rooms.held.lend_all().map(|(_, room)| room) {
             room.users.insert(root, user.to_owned());
         }
     }

@@ -22,6 +22,7 @@ use crate::sealer::Seated;
 mod account;
 #[cfg(feature = "counters")]
 mod bench;
+mod held;
 mod links;
 mod placed;
 mod report;
@@ -212,7 +213,7 @@ impl Seat {
 
 #[derive(Default)]
 pub(crate) struct Rooms {
-    held: BTreeMap<Scope, Room>,
+    held: held::Held,
     links: BTreeMap<u32, Link>,
     /// docs/spec/sync/peers.yaml, Room
     carried: BTreeMap<u32, Carried>,
@@ -262,9 +263,7 @@ struct Unanswered {
 impl Rooms {
     pub(crate) fn publish(&mut self, landing: Delta) {
         for (scope, landing) in landing.0 {
-            if let Some(room) = self.held.get_mut(&scope) {
-                room.stream.publish(landing);
-            }
+            self.held.publish(&scope, landing);
         }
     }
 
@@ -311,9 +310,10 @@ impl Rooms {
     }
 
     pub(crate) fn drive(&mut self, store: &EmbeddedStore, broken: &mut Broken) {
-        for room in self.held.values_mut() {
-            #[cfg(feature = "counters")]
-            VISITED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        for scope in self.held.due() {
+            let Some(room) = self.held.visit(&scope) else {
+                continue;
+            };
             let pending: Vec<_> = room.stream.pending().collect();
             for link in pending {
                 self.reported = None;
@@ -335,6 +335,7 @@ impl Rooms {
                     Took::Answer(_) | Took::Broke => return,
                 }
             }
+            self.held.settle(&scope);
         }
     }
 
@@ -367,7 +368,7 @@ impl Rooms {
             {
                 let (stream, shown) = self.opened(store, &mut seat, stood)?;
                 self.unshown.join(shown);
-                if let Some(old) = self.held.get_mut(&seat.scope) {
+                if let Some(old) = self.held.lend(&seat.scope) {
                     Self::release(
                         step,
                         &mut old.stream,
@@ -388,7 +389,7 @@ impl Rooms {
                     },
                 );
             }
-            let Some(room) = self.held.get_mut(&seat.scope) else {
+            let Some(room) = self.held.lend(&seat.scope) else {
                 continue;
             };
             if room.members != seat.members || room.stream.me() != Some(seat.me) {
@@ -486,7 +487,7 @@ impl Rooms {
 
     /// docs/spec/sync/peers.yaml, Room, Released
     fn unseat(&mut self, store: &storage::Step<'_>, scope: &Scope) -> Result<Moved, StorageError> {
-        let Some(room) = self.held.get_mut(scope) else {
+        let Some(room) = self.held.lend(scope) else {
             return Ok(Moved::default());
         };
         Self::release(
@@ -499,7 +500,8 @@ impl Rooms {
         if self.seat.is_none() {
             return Ok(Moved::default());
         }
-        self.event(store, None, |event, streams, _| {
+        let only = BTreeSet::from([scope.clone()]);
+        self.event(store, Some(&only), |event, streams, _| {
             let Some((_, reading)) = streams.iter_mut().find(|(at, _)| at == scope) else {
                 return Ok(Moved::default());
             };

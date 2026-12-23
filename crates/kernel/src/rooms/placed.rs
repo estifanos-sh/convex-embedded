@@ -419,15 +419,16 @@ impl Rooms {
     ) -> Result<Moved, StorageError> {
         self.tell(store, outbox)?;
         if matches!(endpoint, Reach::Open(_)) && std::mem::take(&mut self.redial) {
-            for room in self.held.values_mut() {
+            for room in self.held.lend_all().map(|(_, room)| room) {
                 room.stream.dial();
             }
         }
         let withdrawn = self.withdraw(store)?;
         self.unshown.join(withdrawn);
-        for room in self.held.values_mut() {
-            #[cfg(feature = "counters")]
-            VISITED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        for scope in self.held.due() {
+            let Some(room) = self.held.visit(&scope) else {
+                continue;
+            };
             let dials = Self::release(
                 store,
                 &mut room.stream,
@@ -442,6 +443,7 @@ impl Rooms {
                     *dial = Dial::Dialed(link);
                 }
             }
+            self.held.settle(&scope);
         }
         if let Some((sends, fence)) = self.fenced.take() {
             outbox.mark(sends, fence);
@@ -480,7 +482,7 @@ impl Rooms {
             return Ok(());
         }
         let tips = outbox.sealer.tips(store)?;
-        for room in self.held.values_mut() {
+        for room in self.held.lend_all().map(|(_, room)| room) {
             self.unshown.join(room.stream.keyrings(&tips)?);
         }
         self.told = Some(keeps);
@@ -495,9 +497,10 @@ impl Rooms {
         outbox: &mut Outbox,
     ) -> Result<(bool, Moved), StorageError> {
         let mut brought = Vec::new();
-        for (audience, room) in &mut self.held {
-            #[cfg(feature = "counters")]
-            VISITED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        for audience in self.held.due() {
+            let Some(room) = self.held.visit(&audience) else {
+                continue;
+            };
             let (tips, records) = room.stream.asked();
             self.unanswered.tips.extend(
                 tips.into_iter()
@@ -520,7 +523,7 @@ impl Rooms {
         self.tell(store, outbox)?;
         while let Some((audience, link, tips, reply)) = self.unanswered.tips.front() {
             let (records, more) = outbox.sealer.lacks(store, tips)?;
-            if let Some(room) = self.held.get_mut(audience) {
+            if let Some(room) = self.held.lend(audience) {
                 room.stream.keys(*link, records)?;
                 if more && !*reply {
                     self.unshown.join(room.stream.tell(*link, true)?);
@@ -530,7 +533,7 @@ impl Rooms {
         }
         while let Some((audience, link, root, ranges)) = self.unanswered.ranges.front() {
             let records = outbox.sealer.ranged(store, root, ranges)?;
-            if let (Some(records), Some(room)) = (records, self.held.get_mut(audience)) {
+            if let (Some(records), Some(room)) = (records, self.held.lend(audience)) {
                 room.stream.keys(*link, vec![records])?;
             }
             self.unanswered.ranges.pop_front();
@@ -540,7 +543,7 @@ impl Rooms {
 
     /// docs/spec/sync/peers.yaml, Departed; docs/spec/storage/durability.md, Savepoint
     pub(super) fn withdraw(&mut self, store: &storage::Step<'_>) -> Result<Moved, StorageError> {
-        if self.held.is_empty() {
+        if self.held.is_empty() || store.rooms().departing().is_empty() {
             return Ok(Moved::default());
         }
         self.event(store, None, |event, streams, seed| {

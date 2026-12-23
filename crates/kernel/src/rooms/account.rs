@@ -80,12 +80,16 @@ impl super::Rooms {
         store: &storage::Step<'_>,
         up: bool,
     ) -> Result<Vec<remote::Carry>, storage::StorageError> {
-        let Some((scope, room)) = self
+        let Some(scope) = self
             .held
-            .iter_mut()
-            .find(|(scope, _)| matches!(scope, Scope::Account { .. }))
+            .keys()
+            .find(|scope| matches!(scope, Scope::Account { .. }))
+            .cloned()
         else {
             self.custodied = None;
+            return Ok(Vec::new());
+        };
+        let Some(room) = self.held.lend(&scope) else {
             return Ok(Vec::new());
         };
         room.stream.lane(up);
@@ -143,7 +147,7 @@ impl super::Rooms {
             .iter()
             .map(|(replica, push)| self.carried(&replica.writer(), push.counter))
             .collect::<Result<Vec<_>, _>>()?;
-        let Some(room) = self.held.get_mut(&scope) else {
+        let Some(room) = self.held.lend(&scope) else {
             return Ok(Vec::new());
         };
         Ok(room

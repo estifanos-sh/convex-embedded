@@ -17,6 +17,8 @@ pub(crate) struct Orders {
     held: BTreeMap<u64, Seat>,
     next: u64,
     lent: Vec<u64>,
+    /// docs/spec/sync/peers.yaml, Departed; docs/spec/principles.yaml, Cost
+    departing: BTreeMap<u64, String>,
 }
 
 /// docs/spec/sync/peers.yaml, Seat
@@ -39,6 +41,7 @@ impl Orders {
 
     pub(super) fn close(&mut self, handle: u64) {
         self.held.remove(&handle);
+        self.departing.remove(&handle);
     }
 
     pub(super) const fn mark(&self) -> usize {
@@ -48,6 +51,7 @@ impl Orders {
     /// docs/spec/storage/durability.md, Savepoint
     pub(super) fn undo(&mut self, to: usize) {
         for handle in self.lent.drain(to.min(self.lent.len())..) {
+            self.departing.remove(&handle);
             if let Some(seat) = self.held.get_mut(&handle)
                 && let Seat::Seated(room) = seat
             {
@@ -68,6 +72,11 @@ impl Orders {
 
     pub(crate) fn len(&self) -> usize {
         self.held.len()
+    }
+
+    /// docs/spec/sync/peers.yaml, Departed
+    pub(crate) fn departing(&self) -> Vec<String> {
+        self.departing.values().cloned().collect()
     }
 }
 
@@ -750,8 +759,14 @@ impl Txn<'_> {
         let failed = order.facts.failed.take();
         let mut orders = self.store().rooms.lock();
         if let Some(error) = failed {
+            orders.departing.remove(&handle);
             orders.held.insert(handle, Seat::Dropped(lent.bare()));
             return Err(error);
+        }
+        if lent.departing() {
+            orders.departing.insert(handle, room.to_owned());
+        } else {
+            orders.departing.remove(&handle);
         }
         orders.held.insert(handle, Seat::Seated(lent));
         orders.lent.push(handle);

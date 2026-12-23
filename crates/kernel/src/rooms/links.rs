@@ -182,7 +182,7 @@ impl Rooms {
     }
 
     pub(super) fn carry(&mut self, link: u32, stream: u32, scope: Scope) -> Moved {
-        let (Some(room), Some(at)) = (self.held.get_mut(&scope), self.links.get_mut(&link)) else {
+        let (Some(room), Some(at)) = (self.held.lend(&scope), self.links.get_mut(&link)) else {
             return Moved::default();
         };
         let handle = self.next;
@@ -261,7 +261,7 @@ impl Rooms {
             Channel::Carried(handle) => {
                 let handle = *handle;
                 if let Some(carried) = self.carried.get(&handle)
-                    && let Some(room) = self.held.get_mut(&carried.scope)
+                    && let Some(room) = self.held.lend(&carried.scope)
                 {
                     room.stream.append(handle, bytes);
                 }
@@ -349,7 +349,7 @@ impl Rooms {
         for channel in at.channels.into_values() {
             if let Channel::Carried(handle) = channel
                 && let Some(carried) = self.carried.remove(&handle)
-                && let Some(room) = self.held.get_mut(&carried.scope)
+                && let Some(room) = self.held.lend(&carried.scope)
             {
                 room.stream.unlinked(handle);
             }

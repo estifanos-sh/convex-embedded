@@ -368,6 +368,15 @@ impl Stream {
         self.out.iter().any(|out| matches!(out, Out::Fence))
     }
 
+    /// docs/spec/sync/peers.yaml, Due
+    #[must_use]
+    pub fn owes(&self) -> bool {
+        !self.out.is_empty()
+            || !self.asked.is_empty()
+            || !self.brought.is_empty()
+            || self.pending().next().is_some()
+    }
+
     /// docs/spec/sync/peers.yaml, Forked
     pub fn effects(&mut self) -> std::vec::Drain<'_, Out> {
         self.out.drain(..)

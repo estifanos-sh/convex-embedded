@@ -2323,6 +2323,16 @@ Seat:
       Seated: { Undo: Dropped, Reseat: Seated }
       Dropped: { Undo: Dropped, Reseat: Seated }
 
+Due:
+  rule: >-
+    A turn's drive, release and keyring asks visit only the rooms with work due: a room is due from
+    the event or input that lends it until its stream owes nothing, no input pending, no ask
+    unanswered and no output unsent, so a step that fails leaves it due and a turn costs the rooms
+    it touches. A standing departure is no work due: it outlasts the turn that framed it, standing
+    until its arrival lands or its loss is withdrawn, so the store finds the rooms departing by its
+    own index of them, kept where a lent room returns (Departed), never by the rooms due.
+  from: [Room, Departed, Seat, principles.Cost, principles.Explicit, storage/end.Failed]
+
 Frame:
   rule: >-
     Where a held room frame stands: its signed header alone, its body awaited, or anchored past the

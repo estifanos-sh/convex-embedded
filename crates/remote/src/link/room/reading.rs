@@ -16,6 +16,14 @@ pub struct Delta {
     counts: Counts,
 }
 
+impl Delta {
+    /// docs/spec/sync/peers.yaml, Due
+    #[must_use]
+    pub fn moves(&self) -> bool {
+        !self.effects.is_empty() || !self.told.is_empty()
+    }
+}
+
 pub(super) enum Effect {
     Out(Out),
     Consumed(u32, usize),
