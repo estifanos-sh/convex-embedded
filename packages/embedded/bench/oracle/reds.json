@@ -9870,5 +9870,12 @@
     "gate": "a member removed and seated again is removed once and stays seated",
     "owner": "sealing (T-01a29208-8234-7692-980d-dcae0bac257d)",
     "cause": "the deletion of a removed member's row is noted after the Remove its own push owed has landed, at a log length past that Remove, so `resolve` (crates/kernel/src/sealer/keys/senders.rs) finds no removal since and keeps it pending; once his `Invited` seats him again it owes a second Remove, signed by the remover, of the seat it never named: the keyring counts 2 removals and seats Alice alone"
+  },
+  {
+    "side": "scale",
+    "harness": "core unshown writer",
+    "gate": "a member reads a text, goes offline and types their own mark into it while another member's mark lands, and once back no open query returns the row: a page they closed merges both marks, a row that left the query is refused and kept as one rejected revision over the other's text, and a note they make next lands, their core reopened meanwhile or not (fields/log.yaml, Unlanded; principles.yaml, NoLoss)",
+    "owner": "read cost (T-01a2a0a8-b627-72af-85cf-d0ecd6ca2ec4)",
+    "cause": "the follow a waiting record needs is dropped with nothing ending the record's wait: the deployment answers the follow renew, for another member's fold wrote the row past its capability, no subscribed page discloses the row to hand a newer one, and refollow unfollows the row without asking whether a write of this device waits on it (crates/remote/src/driver/held.rs, refollow), so the record is never keyed and every later push waits behind it; red in all 8 cases, the page closed or the row gone from the query, a core reopened stuck again"
   }
 ]

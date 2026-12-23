@@ -71,6 +71,8 @@ const STAYED_RED: &str = "a member whose page was handed a landing before anothe
 const SEEDED_RED: &str = "a member reads a text, goes offline, and types their own mark into the text they were shown while another member's mark lands: once back, the deployment and both devices keep both marks (fields/log.yaml, Unlanded; principles.yaml, Lost)";
 /// The outside part's verdict text.
 const OUTSIDE_RED: &str = "a member reads a text, goes offline, and types their own mark into the text they were shown while a plain write outside any device puts another mark into it: once back, the deployment and the member's device keep both marks (fields/log.yaml, Unlanded; principles.yaml, Lost)";
+/// The unshown part's verdict text.
+const UNSHOWN_RED: &str = "a member reads a text, goes offline and types their own mark into it while another member's mark lands, and once back no open query returns the row: a page they closed merges both marks, a row that left the query is refused and kept as one rejected revision over the other's text, and a note they make next lands, their core reopened meanwhile or not (fields/log.yaml, Unlanded; principles.yaml, NoLoss)";
 /// The unnamed part's verdict text.
 const UNNAMED_RED: &str = "a device whose notes, each disclosed by its own watch, were retitled and settled so none wants a name, keeps no follow of any once every watch is dropped, at 10, 100 and 1,000 notes, and the seeks that find whether a row keeps an active discloser grow at most twofold a note (sync/driver.yaml, Follow; principles.yaml, Cost)";
 /// The backlog part's verdict text.
@@ -1462,6 +1464,188 @@ fn moved(pack: &str, program: &str, dir: &Path, mover: Mover) -> Result<Vec<Stri
     }
     world.socket.close();
     Ok(faults)
+}
+
+/// Why no open query of Bob's returns the row once he is back online.
+#[derive(Clone, Copy, Debug)]
+enum Unshown {
+    /// He dropped the query's watch before he went.
+    Closed,
+    /// The row left the query while he was away.
+    Left,
+}
+
+/// [`UNSHOWN_RED`] for each way the row goes unshown, its text started by Alice's first mark or
+/// still its seed, and Bob's core reopened once he is back or open throughout.
+fn unshown(pack: &str, program: &str, dir: &Path) -> Result<Vec<String>, String> {
+    let mut faults = Vec::new();
+    for by in [Unshown::Closed, Unshown::Left] {
+        for started in [false, true] {
+            for reopened in [false, true] {
+                let named = format!("{by:?}, started {started}, reopened {reopened}");
+                faults.extend(
+                    apart(dir, "unshown", |dir| {
+                        unshown_by(pack, program, dir, by, (started, reopened))
+                    })
+                    .map_err(|error| format!("{named}: {error}"))?
+                    .into_iter()
+                    .map(|fault| format!("{named}: {fault}")),
+                );
+            }
+        }
+    }
+    Ok(faults)
+}
+
+fn unshown_by(
+    pack: &str,
+    program: &str,
+    dir: &Path,
+    by: Unshown,
+    (started, reopened): (bool, bool),
+) -> Result<Vec<String>, String> {
+    let mut world = World::open(program)?;
+    for (user, session) in [("alice", 1), ("bob", 2)] {
+        let mut peer = Peer::new(user, session, Driven::apart(pack, &dir.join(user))?);
+        peer.token = token(user);
+        peer.boot()?;
+        world.peers.push(peer);
+    }
+    world.settle_within(ROUNDS)?;
+    let id = world.socket.write("notes:create", &serde_json::json!({}))?;
+    let seed = (0..4)
+        .map(|k| format!("p{k} {}", "lorem ipsum ".repeat(16).trim_end()))
+        .collect::<Vec<_>>()
+        .join("\n\n");
+    world.socket.write(
+        "notes:setRun",
+        &serde_json::json!({ "id": id, "plain": seed, "run": "shown" }),
+    )?;
+    let note = Value::String(id.as_str().ok_or("the create returned no id")?.to_owned());
+    let retitle = |title: String| object(&[("id", note.clone()), ("title", Value::String(title))]);
+    read_text(&mut world, 0, &note)?;
+    world.settle_within(ROUNDS)?;
+    if started {
+        let text = shown_text(&world, 0)?;
+        let first = marked(&text, 0, 0).ok_or("the text has no paragraph to mark")?;
+        retitled(&mut world, 0, &retitle(first), None)?;
+        world.settle_within(ROUNDS)?;
+    }
+    let bob = world.peers.get_mut(1).ok_or("no bob")?;
+    let provider = bob.provider;
+    bob.driven.published = Some(Vec::new());
+    bob.driven.drive(vec![CoreInput::Watch {
+        watch: TYPED,
+        provider,
+        request: request(
+            CallKind::Query,
+            "notes:first",
+            &object(&[("run", Value::String("shown".to_owned()))]),
+        ),
+        hosted: true,
+    }])?;
+    world.settle_within(ROUNDS)?;
+    let shown = shown_text(&world, 1)?;
+    if matches!(by, Unshown::Closed) {
+        let bob = world.peers.get_mut(1).ok_or("no bob")?;
+        bob.driven
+            .drive(vec![CoreInput::Unwatch { watch: TYPED }])?;
+        world.settle_within(ROUNDS)?;
+    }
+    world.network(1, false)?;
+    let hers = marked(&shown, 0, 1).ok_or("the text has no paragraph to mark")?;
+    retitled(&mut world, 0, &retitle(hers), None)?;
+    world.settle_within(ROUNDS)?;
+    if matches!(by, Unshown::Left) {
+        world.socket.write(
+            "notes:rerun",
+            &serde_json::json!({ "id": id, "run": "left" }),
+        )?;
+        world.settle_within(ROUNDS)?;
+    }
+    let his = marked(&shown, 1, 1).ok_or("the text has no paragraph to mark")?;
+    let offline = retitled(&mut world, 1, &retitle(his), None)?;
+    if offline != "returned" {
+        return Err(format!(
+            "bob's offline write answered {offline} within its turn"
+        ));
+    }
+    world.network(1, true)?;
+    world.settle_within(ROUNDS)?;
+    if reopened {
+        world.restart_between(1, true, &|_| Ok(()))?;
+        world.settle_within(ROUNDS)?;
+    }
+    let notes = world.socket.rows("notes")?.len();
+    world.call(1, CallKind::Mutation, "notes:create", &object(&[]))?;
+    world.settle_within(ROUNDS)?;
+    let made = world.socket.rows("notes")?.len() - notes;
+    let deployment = deployed(&mut world, &note)?;
+    let revisions = refusals(&mut world, 1, &note)?;
+    world.socket.close();
+    Ok(unshown_faults(by, made, &deployment, &revisions))
+}
+
+/// What a run of [`unshown_by`] left that `by` does not allow: the notes Bob made next, the
+/// deployment's text, and the revisions his device keeps.
+fn unshown_faults(by: Unshown, made: usize, deployment: &str, revisions: &[String]) -> Vec<String> {
+    let mut faults = Vec::new();
+    if made != 1 {
+        faults.push(format!(
+            "the deployment holds {made} of the 1 note bob made next"
+        ));
+    }
+    let (kept, refused) = match by {
+        Unshown::Closed => (&["[w0r1]", "[w1r1]"][..], 0),
+        Unshown::Left => (&["[w0r1]"][..], 1),
+    };
+    let held: Vec<&str> = ["[w0r1]", "[w1r1]"]
+        .into_iter()
+        .filter(|mark| deployment.contains(mark))
+        .collect();
+    if held != kept {
+        faults.push(format!(
+            "the deployment's text holds {held:?}, not {kept:?}"
+        ));
+    }
+    let his = revisions
+        .iter()
+        .filter(|text| text.contains("[w1r1]"))
+        .count();
+    if (revisions.len(), his) != (refused, refused) {
+        faults.push(format!(
+            "bob's device keeps {} rejected revisions of the note, {his} holding his mark, not {refused}",
+            revisions.len()
+        ));
+    }
+    faults
+}
+
+/// The text of each `rejected` revision of `note` device `at` keeps, read offline, where its store
+/// is the whole truth (docs/spec/mutations/revisions.yaml, Archive, `AfterImage`, Own).
+fn refusals(world: &mut World, at: usize, note: &Value) -> Result<Vec<String>, String> {
+    world.network(at, false)?;
+    let listed = world.loaded(
+        at,
+        CallKind::Query,
+        "history:page",
+        &object(&[("id", note.clone()), ("numItems", Value::Float64(10.0))]),
+    )?;
+    let Some(Value::Array(revisions)) = listed else {
+        return Err(format!("history:page answered {listed:?}"));
+    };
+    Ok(revisions
+        .iter()
+        .filter(|revision| revision.get("origin").and_then(Value::as_str) == Some("rejected"))
+        .map(|revision| {
+            revision
+                .get("value")
+                .and_then(|value| value.get("plain"))
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_owned()
+        })
+        .collect())
 }
 
 /// The follows Alice's driver keeps of `n` notes once each was disclosed by its own watch of
@@ -4080,6 +4264,7 @@ pub(in crate::scale) fn run(args: &[String]) -> ExitCode {
         Some("stayed") => Some((stayed as Part, STAYED_RED)),
         Some("seeded") => Some((seeded as Part, SEEDED_RED)),
         Some("outside") => Some((outside as Part, OUTSIDE_RED)),
+        Some("unshown") => Some((unshown as Part, UNSHOWN_RED)),
         Some("unnamed") => Some((unnamed as Part, UNNAMED_RED)),
         Some("backlog") => Some((backlog as Part, BACKLOG_RED)),
         Some("undeleted") => Some((undeleted as Part, UNDELETED_RED)),
@@ -4089,7 +4274,7 @@ pub(in crate::scale) fn run(args: &[String]) -> ExitCode {
     if let Some((part, gate)) = part {
         let (Some(pack), Some(program)) = (args.get(1), args.get(2)) else {
             eprintln!(
-                "usage: bench-core scale spaced two|holder|projection|reopened|reoffline|alone|own|mixed|parked|newer|stayed|seeded|outside|unnamed|backlog|undeleted|waited <pack> <socket.mjs> [dir]"
+                "usage: bench-core scale spaced two|holder|projection|reopened|reoffline|alone|own|mixed|parked|newer|stayed|seeded|outside|unshown|unnamed|backlog|undeleted|waited <pack> <socket.mjs> [dir]"
             );
             return ExitCode::FAILURE;
         };
