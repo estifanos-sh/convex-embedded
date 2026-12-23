@@ -123,14 +123,28 @@ impl Txn<'_> {
         };
         let (mut ranked, offered) =
             self.search_ranked(&runtime, &spec.index, &spec.query, &wanted, &staged)?;
-        let capped = offered >= value::Limits::SEARCH_RESULTS;
+        let mut capped = offered >= value::Limits::SEARCH_RESULTS;
         sort(&mut ranked, &mut rank);
-        if let Some(after) = &spec.after {
+        let stood = |hit: &SearchHit| -> Result<_, StorageError> {
             let identity = self.identity_key.read();
             let hosted = self.driver.keys(&mut |keys| {
-                keys.id_mapping_internal(&identity, &runtime.def.name, &after.id)
+                keys.id_mapping_internal(&identity, &runtime.def.name, &hit.id)
             })?;
-            let stand = (after.id.clone(), after.score, after.creation_time, hosted);
+            Ok((hit.id.clone(), hit.score, hit.creation_time, hosted))
+        };
+        if let Some(until) = &spec.until {
+            let stand = stood(until)?;
+            let kept = ranked.partition_point(|row| rank(row, &stand) != Ordering::Greater);
+            // docs/spec/search/rank.yaml, Candidates
+            capped &= kept == ranked.len()
+                && kept
+                    .checked_sub(1)
+                    .and_then(|last| ranked.get(last))
+                    .is_none_or(|last| rank(last, &stand) != Ordering::Equal);
+            ranked.truncate(kept);
+        }
+        if let Some(after) = &spec.after {
+            let stand = stood(after)?;
             let past = ranked.partition_point(|row| rank(row, &stand) != Ordering::Greater);
             ranked.drain(..past);
         }

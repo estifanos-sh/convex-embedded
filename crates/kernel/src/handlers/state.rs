@@ -300,6 +300,8 @@ pub(crate) struct Search {
     pub(crate) filters: Vec<(String, Value)>,
     /// docs/spec/search/rank.yaml, Cursor
     pub(crate) after: Option<storage::SearchHit>,
+    /// docs/spec/search/rank.yaml, Cursor; docs/spec/queries/pagination.yaml, Pass
+    pub(crate) until: Option<storage::SearchHit>,
     /// docs/spec/search/rank.yaml, Candidates
     pub(crate) resumed: bool,
     /// docs/spec/runtime/dispatch.yaml, Searched

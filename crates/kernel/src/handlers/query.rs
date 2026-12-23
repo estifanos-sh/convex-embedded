@@ -500,6 +500,7 @@ impl Session<'_, '_> {
                     query: String::new(),
                     filters: Vec::new(),
                     after: None,
+                    until: None,
                     resumed: false,
                     inputs: None,
                 };
@@ -855,6 +856,7 @@ impl Session<'_, '_> {
                 .collect(),
             deleted: std::mem::take(&mut inputs.deleted),
             after: search.after.take(),
+            until: search.until.clone(),
         };
         let ranked = self
             .env
@@ -914,10 +916,7 @@ impl Session<'_, '_> {
             if !ended || !ranked.capped || search.resumed || stream.emitted >= limit {
                 stream.exhausted = true;
             } else {
-                return Err(invalid(&format!(
-                    "Search query scanned too many documents (fetched {}). Consider using a smaller limit, paginating the query, or using a filter field to limit the number of documents pulled from the search index.",
-                    Limits::SEARCH_RESULTS
-                )));
+                return Err(scanned_too_many());
             }
         }
         stream.hint = stream.hint.saturating_mul(2);
@@ -1435,21 +1434,29 @@ impl Session<'_, '_> {
             ));
         }
         // docs/spec/search/rank.yaml, Cursor
-        let after = match answer.start.as_ref().and_then(Cursor::key) {
-            None => None,
-            Some(key) => Some(stand(key).ok_or_else(|| invalid("Failed to parse cursor"))?),
-        };
+        let [after, until] = [answer.start.as_ref(), answer.end.as_ref()].map(|cursor| {
+            cursor
+                .and_then(Cursor::key)
+                .map(|key| stand(key).ok_or_else(|| invalid("Failed to parse cursor")))
+                .transpose()
+        });
+        let (after, until) = (after?, until?);
         if let Some(search) = stream.search.as_mut() {
+            // docs/spec/search/rank.yaml, Candidates
             search.resumed = after.is_some();
             search.after = after;
+            search.until = until;
         }
-        stream.limit = Some(stream.limit.unwrap_or(usize::MAX).min(size));
+        // docs/spec/queries/pagination.yaml, Pass
+        if !answer.pinned() {
+            stream.limit = Some(stream.limit.unwrap_or(usize::MAX).min(size));
+        }
         stream.hint = usize::MAX;
         while !stream.exhausted && stream.limit != Some(0) {
             self.fetch(stream)?;
         }
         let rows = &stream.buffer;
-        let exhausted = rows.len() < size;
+        let exhausted = answer.pinned() || rows.len() < size;
         let last = stream
             .search
             .as_ref()
@@ -2155,4 +2162,15 @@ fn unexpected(held: &Value) -> String {
         Value::Array(_) => "sequence".to_owned(),
         Value::Object(_) | Value::Bytes(_) | Value::CommitTs => "map".to_owned(),
     }
+}
+
+/// docs/spec/search/rank.yaml, Candidates
+#[cold]
+#[optimize(size)]
+#[inline(never)]
+fn scanned_too_many() -> Fault {
+    invalid(&format!(
+        "Search query scanned too many documents (fetched {}). Consider using a smaller limit, paginating the query, or using a filter field to limit the number of documents pulled from the search index.",
+        Limits::SEARCH_RESULTS
+    ))
 }

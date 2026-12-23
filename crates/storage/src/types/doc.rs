@@ -664,6 +664,8 @@ pub struct SearchSpec<'a> {
     pub deleted: Vec<String>,
     /// docs/spec/search/rank.yaml, Cursor
     pub after: Option<SearchHit>,
+    /// docs/spec/search/rank.yaml, Cursor; docs/spec/queries/pagination.yaml, Pass
+    pub until: Option<SearchHit>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
