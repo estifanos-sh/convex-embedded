@@ -1,5 +1,5 @@
 use super::super::{
-    AuthoritativeRow, FxHashSet, IdMap, IdMappingContent, Ident, ProjectionRemoteIdMap,
+    AuthoritativeRow, FxHashSet, IdMap, IdMappingContent, Ident, MapEntry, ProjectionRemoteIdMap,
     RemoteMember, RowHead, StorageError, Txn,
 };
 use crate::types::HeldRow;
@@ -16,7 +16,7 @@ impl Txn<'_> {
         from: Delivered<'_>,
     ) -> Result<(), StorageError> {
         let mut record = Cow::Borrowed(record);
-        self.localize(&mut record)?;
+        self.localize(&mut record, None)?;
         let existing = self.remote_doc_read(&record.table, local_id)?;
         let logical_clock = record.clock(existing.as_ref());
         let is_born = record.row.is_some() && from.is_born(&record.table, local_id);
@@ -182,12 +182,17 @@ impl Txn<'_> {
         at: Option<i64>,
     ) -> Result<ProjectionRemoteIdMap, StorageError> {
         let held_mapping = self.id_hosted(table, server_document_id)?;
-        self.projection_map_held(
+        let mut mapped = self.projection_map_held(
             (table, server_document_id),
             proposed_local_document_id,
             (now_ms, at),
             held_mapping.as_ref(),
-        )
+        )?;
+        if let MapEntry::Unfiled(mapping) = &mapped.filing {
+            self.id_write(mapping)?;
+            mapped.filing = MapEntry::Filed;
+        }
+        Ok(mapped)
     }
 
     /// docs/spec/storage/ids.md, First
@@ -229,10 +234,15 @@ impl Txn<'_> {
                 .keys(&mut |keys| keys.id_mapping_delete(&identity, table, stale_document_id))?;
         }
         // docs/spec/storage/ids.md, Settled
-        let placed = value::Minted::decode(&local_id).is_some()
-            && self
-                .id_read(table, &local_id)?
-                .is_none_or(|own| matches!(own.mapping, IdMappingContent::Placed { .. }));
+        let own = if value::Minted::decode(&local_id).is_some() {
+            Some(self.id_read(table, &local_id)?)
+        } else {
+            None
+        };
+        let placed = own.as_ref().is_some_and(|own| {
+            own.as_ref()
+                .is_none_or(|own| matches!(own.mapping, IdMappingContent::Placed { .. }))
+        });
         let convex_id = server_document_id.to_owned();
         let mapping = match mapped_local_id.as_deref() {
             Some(mapped) if mapped == local_id && mapped_is_deleted => IdMappingContent::Deleted {
@@ -245,20 +255,32 @@ impl Txn<'_> {
         let held = stale_document_ids.is_empty()
             && mapped_local_id.as_deref() == Some(local_id.as_str())
             && matches!(held_mapping, Some(held) if held.mapping == mapping);
-        if !held {
-            self.id_write(&IdMap {
+        let filing = if held {
+            MapEntry::Owed
+        } else {
+            let mapping = IdMap {
                 created_time: now_ms,
                 local_id: local_id.clone(),
                 mapping,
                 table: table.to_owned(),
                 updated_time: now_ms,
-            })?;
-        }
+            };
+            if held_mapping.is_none() && own.flatten().is_none() {
+                MapEntry::Unfiled(mapping)
+            } else {
+                self.id_write(&mapping)?;
+                if hosted && stale_document_ids.is_empty() {
+                    MapEntry::Filed
+                } else {
+                    MapEntry::Owed
+                }
+            }
+        };
         Ok(ProjectionRemoteIdMap {
-            filed: !held && hosted && stale_document_ids.is_empty(),
             local_id,
             stale_document_ids,
             hosted,
+            filing,
         })
     }
 }

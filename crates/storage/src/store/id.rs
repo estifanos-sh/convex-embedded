@@ -20,7 +20,18 @@ impl Txn<'_> {
     pub(super) fn id_write(&self, mapping: &IdMap) -> Result<(), StorageError> {
         let identity = self.identity_key.read();
         self.driver
-            .keys(&mut |keys| keys.id_mapping_write(&identity, mapping))
+            .keys(&mut |keys| keys.id_mapping_write(&identity, mapping, None))
+    }
+
+    /// docs/spec/storage/ids.md, First
+    pub(super) fn id_landed(
+        &self,
+        mapping: &IdMap,
+        head: &crate::types::RowHead,
+    ) -> Result<(), StorageError> {
+        let identity = self.identity_key.read();
+        self.driver
+            .keys(&mut |keys| keys.id_mapping_write(&identity, mapping, Some(head)))
     }
 
     pub(super) fn id_minted(&self, mapping: &IdMap) -> Result<(), StorageError> {
@@ -461,6 +472,7 @@ impl Txn<'_> {
     pub(super) fn localize(
         &self,
         record: &mut std::borrow::Cow<'_, AuthoritativeRow>,
+        unfiled: Option<&IdMap>,
     ) -> Result<(), StorageError> {
         let Some(row) = record.row.as_ref() else {
             return Ok(());
@@ -470,8 +482,12 @@ impl Txn<'_> {
             return Ok(());
         };
         let now = record.received_time;
-        if let Some(bound) = walk.rewrite_encoded(row, &mut |tables, id| {
-            self.local_for(tables, id, Alias::Record(now))
+        if let Some(bound) = walk.rewrite_encoded(row, &mut |tables, id| match unfiled {
+            // docs/spec/storage/ids.md, Reached
+            Some(own) if own.convex_id() == Some(id) && tables.contains(&own.table) => {
+                Ok((own.local_id != id).then(|| own.local_id.clone()))
+            }
+            _ => self.local_for(tables, id, Alias::Record(now)),
         })? {
             match record {
                 std::borrow::Cow::Owned(owned) => owned.row = Some(bound),

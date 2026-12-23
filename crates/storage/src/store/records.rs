@@ -1538,7 +1538,7 @@ fn write(keys: &mut Keys<'_>, table: Table) -> Result<(), StorageError> {
         }
         Table::IdMappings => {
             for (n, content) in mappings().enumerate() {
-                keys.id_mapping_write(IDENTITY, &mapping(n, content))?;
+                keys.id_mapping_write(IDENTITY, &mapping(n, content), None)?;
             }
             for (own, mapping) in [
                 (
@@ -1563,6 +1563,7 @@ fn write(keys: &mut Keys<'_>, table: Table) -> Result<(), StorageError> {
                         updated_time: 2,
                         table: TABLE.to_owned(),
                     },
+                    None,
                 )?;
             }
             for (n, full) in [(1, true), (2, false)] {

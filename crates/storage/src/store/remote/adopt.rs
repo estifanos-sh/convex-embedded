@@ -1,7 +1,7 @@
 use super::super::{
     AuthoritativeApplyResult, AuthoritativeRow, CommitOptions, CommitResult, CommitSource,
-    DeleteIn, DocWrite, FxHashSet, IdMap, IdMappingContent, RemoteMember, StorageError, Txn,
-    WriteBatch,
+    DeleteIn, DocWrite, FxHashSet, IdMap, IdMappingContent, MapEntry, RemoteMember, StorageError,
+    Txn, WriteBatch,
 };
 use crate::push::Image;
 use crate::types::{RecordOrder, RowKey};
@@ -226,6 +226,10 @@ impl Txn<'_> {
         self.remote_doc_located(resolved, from, &mut Located::default())
     }
 
+    fn id_filed(&self, unfiled: Option<IdMap>) -> Result<(), StorageError> {
+        unfiled.map_or(Ok(()), |mapping| self.id_write(&mapping))
+    }
+
     /// docs/spec/sync/pages.yaml, Adopt; docs/spec/storage/ids.md, First
     #[expect(
         clippy::too_many_lines,
@@ -261,22 +265,28 @@ impl Txn<'_> {
                     mapping.local_id.clone(),
                 );
             }
-            let filed = mapping.filed;
+            let (filed, mut unfiled) = match mapping.filing {
+                MapEntry::Owed => (false, None),
+                MapEntry::Filed => (true, None),
+                MapEntry::Unfiled(mapping) => (true, Some(mapping)),
+            };
             let local_id = mapping.local_id;
             let stale_document_ids = mapping.stale_document_ids;
-            self.localize(&mut record)?;
+            self.localize(&mut record, unfiled.as_ref())?;
             for stale_id in &stale_document_ids {
                 self.detach_stale_projection_document(&record, stale_id, &mut reroots)?;
             }
             let existing = self.remote_doc_read(&record.table, &local_id)?;
-            if record.table == super::super::revision::REVISIONS
-                && self.rev_beneath(&record, &local_id, existing.as_ref())?
-            {
-                continue;
+            if record.table == super::super::revision::REVISIONS {
+                self.id_filed(unfiled.take())?;
+                if self.rev_beneath(&record, &local_id, existing.as_ref())? {
+                    continue;
+                }
             }
             let order = record.order(existing.as_ref());
             // docs/spec/sync/pages.yaml, Echo
             if self.row_has_pending_edit(&record.table, &local_id)? {
+                self.id_filed(unfiled)?;
                 if !matches!(order, RecordOrder::Stale) {
                     self.remote_doc_base_write(&record, &local_id, from)?;
                 }
@@ -295,6 +305,9 @@ impl Txn<'_> {
             } else {
                 order
             };
+            if !matches!(order, RecordOrder::Adopt) || record.row.is_none() {
+                self.id_filed(unfiled.take())?;
+            }
             match order {
                 RecordOrder::Stale => {}
                 RecordOrder::Known => {
@@ -331,6 +344,9 @@ impl Txn<'_> {
                     if let Some(row) = row.as_mut() {
                         self.fields_overlay(&record.table, &local_id, row)?;
                     }
+                    if let Some(mapping) = &unfiled {
+                        self.id_landed(mapping, &head)?;
+                    }
                     let mut batch =
                         adopt_batch(&table, &record, row, &local_id, &stale_document_ids, filed)?;
                     committed.push(self.commit(
@@ -352,7 +368,9 @@ impl Txn<'_> {
                             document_id: local_id.clone(),
                         });
                     }
-                    self.remote_doc_write(&head)?;
+                    if unfiled.is_none() {
+                        self.remote_doc_write(&head)?;
+                    }
                     self.origin_base_forget(&record.table, &local_id)?;
                     self.clear_current_rev(&record.table, &local_id)?;
                     continue;

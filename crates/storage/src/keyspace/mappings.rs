@@ -372,6 +372,7 @@ impl Keys<'_> {
         &mut self,
         identity: &str,
         mapping: &IdMap,
+        landed: Option<&RowHead>,
     ) -> Result<(), StorageError> {
         let record = self.mapping_record(identity, &mapping.table, &mapping.local_id)?;
         let mut head = None;
@@ -430,7 +431,8 @@ impl Keys<'_> {
             .into_bytes();
         #[cfg(feature = "counters")]
         crate::FILED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        self.write(key, encode(mapping, head));
+        let landed = landed.map(head_encode);
+        self.write(key, encode(mapping, landed.as_deref().or(head)));
         if let Some(entry) = self.deleted_key(identity, mapping)? {
             self.write(entry, Vec::new());
         }

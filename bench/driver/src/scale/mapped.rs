@@ -3,16 +3,23 @@
 //!
 //! - `page`: a watched page answered whole with `n` and `10n` new roomed rows. Gated: each row's
 //!   hosted id resolved at most once in each of the two transactions the answer takes, its held
-//!   write and the read naming its rows' fields. And each row's id record written at most twice, its
-//!   mapping and then its head.
+//!   write and the read naming its rows' fields. And each row's id record written once, its mapping
+//!   and its head together.
+//! - `own`: a page of `n` and `10n` new rows, each filed under its lineage and naming itself by its
+//!   hosted id in a `v.id` field. Gated: each id record written once, and every row's document
+//!   names the row by its lineage (docs/spec/storage/ids.md, Reached). The same page carrying each
+//!   row twice is refused before it writes.
 //! - `room`: `n` rows a page landed, then landed again through a seated room with one cell each
 //!   and with ten. Gated: the room's landing resolves each row's id at most once, whatever its
 //!   cells.
 
 use std::path::Path;
+use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
-use super::driver::{Deployment, roomed_answer, watching};
+use super::driver::{Deployment, entries_under, roomed_answer, watching};
+use crate::fixture::{convex_id, device, minted};
+use value::Value;
 
 const TABLE: &str = "notes";
 
@@ -48,7 +55,7 @@ fn paged(dir: &Path, name: &str, n: usize) -> Result<(Deployment, Vec<String>, [
         .first()
         .cloned()
         .ok_or("no page is watched")?;
-    let ids: Vec<String> = (1..=n).map(crate::fixture::convex_id).collect();
+    let ids: Vec<String> = (1..=n).map(convex_id).collect();
     let query_set = deployment.version.0;
     let before = [hosted(), filed()];
     deployment.transition(query_set, &[(query, roomed_answer(&id, &ids, n, "g"))]);
@@ -58,6 +65,61 @@ fn paged(dir: &Path, name: &str, n: usize) -> Result<(Deployment, Vec<String>, [
         return Err("the answer did not hand every roomed row".to_owned());
     }
     Ok((deployment, ids, made))
+}
+
+/// A page of `n` new rows, each naming itself and carried `times` times: the id-record writes of
+/// its landing, and how many rows' documents name the row by its lineage.
+fn own(dir: &Path, n: usize, times: usize) -> Result<[u64; 2], String> {
+    let mut schema = device::schema();
+    for table in &mut schema.tables {
+        Arc::make_mut(table).document = Some(
+            r#"{"type":"object","value":{"parent":{"fieldType":{"type":"id","tableName":"notes"},"optional":false}}}"#
+                .to_owned(),
+        );
+    }
+    let mut deployment = entries_under(dir, &format!("mapped-own-{n}-{times}"), 1, None, &schema)?;
+    let puts = (0..times * n)
+        .map(|put| {
+            let at = put % n + 1;
+            let (row, lineage) = (convex_id(at), minted(TABLE, at));
+            format!(
+                r#"{{"table":"notes","rowId":"{row}","lineage":"{lineage}","fields":{{"parent":"{row}"}}}}"#
+            )
+        })
+        .collect::<Vec<_>>()
+        .join(",");
+    let rows = (1..=n)
+        .map(|at| {
+            let row = convex_id(at);
+            format!(
+                r#"{{"path":"/page/{}","table":"notes","rowId":"{row}"}}"#,
+                at - 1
+            )
+        })
+        .collect::<Vec<_>>()
+        .join(",");
+    let skeleton = vec!["null"; n].join(",");
+    deployment.hold_page(
+        0,
+        &format!(
+            r#"{{"changes":[[{puts}]],"files":[],"result":{{"page":[{skeleton}],"isDone":true,"continueCursor":"c"}},"resultRows":[{rows}],"resultHash":"h","upTo":1}}"#
+        ),
+    );
+    let before = filed();
+    deployment.drain()?;
+    let writes = filed() - before;
+    let mut named = 0;
+    for at in 1..=n {
+        let id = minted(TABLE, at);
+        let image = deployment
+            .store
+            .doc()
+            .image(TABLE, &id)
+            .map_err(|error| error.to_string())?;
+        let parent = image.as_ref().and_then(|image| image.get("parent"));
+        named += u64::from(parent.and_then(Value::as_str) == Some(id.as_str()));
+    }
+    Ok([writes, named])
 }
 
 /// A plain unit of `cells` cells, none sourced, as a page's `units` carries it
@@ -116,8 +178,34 @@ pub(super) fn mapped(dir: &Path) -> Result<bool, String> {
         "id-record writes",
         (n as u64, 10 * n as u64),
         (few, many),
-        "<= two a row, its mapping and its head",
-        few <= 2 * n as u64 && many <= 20 * n as u64,
+        "<= one a row",
+        few <= n as u64 && many <= 10 * n as u64,
+    );
+    let [[few, named], [many, all]] = [own(dir, n, 1)?, own(dir, 10 * n, 1)?];
+    held &= line(
+        "mapped: a page's landing of new rows each naming itself files each id record",
+        "id-record writes",
+        (n as u64, 10 * n as u64),
+        (few, many),
+        "<= one a row",
+        few <= n as u64 && many <= 10 * n as u64,
+    );
+    held &= line(
+        "mapped: a landed row naming itself by its hosted id names its lineage",
+        "rows",
+        (n as u64, 10 * n as u64),
+        (named, all),
+        "every row",
+        named == n as u64 && all == 10 * n as u64,
+    );
+    let [[few, named], [many, all]] = [own(dir, n, 2)?, own(dir, 10 * n, 2)?];
+    held &= line(
+        "mapped: a page carrying each new row twice is refused whole",
+        "id-record writes and documents",
+        (n as u64, 10 * n as u64),
+        (few + named, many + all),
+        "0",
+        few + named + many + all == 0,
     );
     let (one, ten) = (roomed(dir, n, 1)?, roomed(dir, n, 10)?);
     held &= line(

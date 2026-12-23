@@ -95,8 +95,14 @@ struct ProjectionRemoteIdMap {
     stale_document_ids: FxHashSet<String>,
     /// docs/spec/storage/ids.md, First
     hosted: bool,
-    /// docs/spec/principles.yaml, Cost
-    filed: bool,
+    filing: MapEntry,
+}
+
+/// docs/spec/storage/ids.md, First, Kept
+enum MapEntry {
+    Owed,
+    Filed,
+    Unfiled(IdMap),
 }
 
 struct DirtyHead {
