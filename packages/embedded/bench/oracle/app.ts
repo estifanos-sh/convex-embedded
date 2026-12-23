@@ -254,6 +254,7 @@ const NAMES = [
   "padded",
   "wrapped",
   "bulky",
+  "stored",
   "bulked",
   "signed",
   "shadowed",
@@ -439,6 +440,7 @@ const QUERIES: ReadonlySet<string> = new Set([
   "padded",
   "wrapped",
   "bulky",
+  "stored",
   "bulked",
   "signed",
   "shadowed",
@@ -1284,6 +1286,11 @@ const notes = {
   bulky: replicated.query({
     args: { id: v.id("notes"), pad: v.number() },
     handler: async (ctx, { id, pad }) => ({ row: await ctx.db.get(id), pad: "x".repeat(pad) }),
+  }),
+  /** docs/spec/storage/ids.md, Behind: a file's metadata by its id. */
+  stored: replicated.query({
+    args: { file: v.id("_storage") },
+    handler: async (ctx, { file }) => await ctx.db.system.get(file),
   }),
   /** docs/spec/sync/pages.yaml, Caller: `listed`'s page, its handler reading the caller's
    * session and then changing the answer's `userId` (`user`) or making a call Convex Auth refuses

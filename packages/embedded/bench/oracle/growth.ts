@@ -2587,6 +2587,7 @@ export class Growth {
   ): Promise<{ pairs: number; failed: number }> {
     const failure =
       (await new Replay(SEED).argued()) ??
+      (await new Replay(SEED).mapped()) ??
       (await new Replay(SEED).rolled()) ??
       (await new Replay(SEED).drained()) ??
       (await new Replay(SEED).sessioned()) ??

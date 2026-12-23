@@ -4592,6 +4592,101 @@ export class Replay {
     });
   }
 
+  /** docs/spec/storage/ids.md, Behind; docs/spec/sync/pages.yaml, Transport: a page's read and a
+   * forwarded call handed the id a device minted for a row answer as the row's hosted id does,
+   * and one no replay inserted as a deleted row's, each paying one component call past the hosted
+   * id's; a minted id of another table, one of a file and a text that is no id are refused as
+   * Convex refuses an argument. */
+  async mapped(): Promise<Failure | undefined> {
+    return await this.#quiet(async () => {
+      try {
+        await this.#guard(async () => {
+          const { id } = await this.#grown();
+          const gone = await this.#grown();
+          await this.#store.write(async (ctx) => {
+            await ctx.app.delete("notes", gone.id);
+          });
+          const known = this.#store.docs("mints").find(({ rowId }) => rowId === id);
+          if (typeof known?.counter !== "number")
+            this.#fail("threw", `the insert of ${id} filed no minted id`);
+          const lineage = Replay.#minted(App.TABLE, REPLICA, known.counter);
+          const wrong: string[] = [];
+          const called = async (run: () => Promise<string>): Promise<[string, string]> => {
+            const before = new Map(this.#registry.entered);
+            const answer = await run();
+            const calls = [...this.#registry.entered]
+              .map(([name, count]) => [name, count - (before.get(name) ?? 0)] as const)
+              .filter(([, count]) => count > 0)
+              .map(([name, count]) => `${name} ${count}`)
+              .sort();
+            return [answer, calls.join(", ")];
+          };
+          const read = async (name: string, args: Record<string, unknown>) =>
+            await called(
+              async () =>
+                await this.#answer(`${Transport.READS}/notes:${name}`, {
+                  [Transport.READ]: { kind: "open" },
+                  [Transport.ARGS]: args,
+                }),
+            );
+          const forward = async (target: string) =>
+            await called(async () => {
+              this.#counter += 1;
+              const request = {
+                kind: "forward",
+                replicaId: REPLICA,
+                mutationId: `mapped-${this.#counter}`,
+                partition: EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY,
+                contract: CURRENT_WIRE_CONTRACT_ID,
+                functionName: "notes:label",
+                args: { id: target, label: "forwarded" },
+              };
+              return await this.#registry.mutation(App.PUSH, { request }).then(
+                (answer) => JSON.stringify(Registry.value(answer), int64s),
+                (error: unknown) =>
+                  error instanceof ConvexError ? JSON.stringify(error.data) : String(error),
+              );
+            });
+          const named = (calls: string): string =>
+            [...calls.split(", "), "rows:named 1"].sort().join(", ");
+          const compared = (
+            what: string,
+            [answer, calls]: [string, string],
+            [want, hosted]: [string, string],
+          ): void => {
+            const ids = /\b[0-9a-z]{32}\b/g;
+            if (answer.replaceAll(ids, "id") !== want.replaceAll(ids, "id"))
+              wrong.push(`${what} answered ${answer.slice(0, 240)}, want ${want.slice(0, 240)}`);
+            if (calls !== named(hosted))
+              wrong.push(`${what} called ${calls}, want ${named(hosted)}`);
+          };
+          const unknown = Replay.#minted(App.TABLE, REPLICA, 0xffff);
+          const page = async (target: string) => await read("bulky", { id: target, pad: 1 });
+          const live = await page(id);
+          if (live[1] !== "rows:page 1") wrong.push(`a hosted id's read called ${live[1]}`);
+          compared("a minted id's read", await page(lineage), live);
+          compared("a missing minted id's read", await page(unknown), await page(gone.id));
+          compared("a minted id's forward", await forward(lineage), await forward(id));
+          compared("a missing minted id's forward", await forward(unknown), await forward(gone.id));
+          for (const [what, name, args] of [
+            ["another table's", "bulky", { id: Replay.#minted(App.ROOMS, REPLICA, 1), pad: 1 }],
+            ["a malformed", "bulky", { id: "nonsense", pad: 1 }],
+            ["a file's minted", "stored", { file: Replay.#minted("_storage", REPLICA, 1) }],
+          ] as const) {
+            const [refused] = await read(name, args);
+            if (!/ArgumentValidationError|"code":"EMBEDDED_INVALID_ARGUMENT"/.test(refused))
+              wrong.push(`${what} id's read answered ${refused.slice(0, 240)}`);
+          }
+          if (wrong.length > 0) this.#fail("refused", wrong.join("; "));
+        });
+        return undefined;
+      } catch (error) {
+        if (error instanceof Stop) return error.failure;
+        throw error;
+      }
+    });
+  }
+
   /** docs/spec/queries/watches.yaml, Arguments; docs/spec/queries/pagination.yaml, Asked: a nested
    * query whose arguments are omitted or name the transport's own field, and a read handed
    * `paginationOpts` a query never pages by, or ones naming a `null` `endCursor`, each answer as
@@ -4612,11 +4707,7 @@ export class Replay {
             ["echoed", { paginationOpts: { numItems: 0, cursor: null } }],
             ["echoed", { paginationOpts: { numItems: 2, cursor: null, endCursor: null } }],
             ["paged", { paginationOpts: { numItems: 2, cursor: null, endCursor: null } }],
-            [
-              "paged",
-              { paginationOpts: { numItems: 0, cursor: null } },
-              "Server Error",
-            ],
+            ["paged", { paginationOpts: { numItems: 0, cursor: null } }, "Server Error"],
           ];
           for (const [name, args, refused] of cases) {
             const plain =
