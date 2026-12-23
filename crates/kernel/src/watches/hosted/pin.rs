@@ -10,7 +10,7 @@ use crate::handlers::{End, Ends, Opened, Pins, Reads, Split};
 use crate::outbox::Outbox;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
-use storage::StorageError;
+use storage::{ResultEntry, StorageError};
 use value::{Digest, Value};
 
 use super::{
@@ -25,7 +25,7 @@ impl Watches {
         step: &storage::Step<'_>,
         watch: Watch,
         reads: &Reads,
-        kept: &mut Kept,
+        (kept, result): (&mut Kept, &ResultEntry),
         run: Option<&Value>,
         lens: &Lens<'_>,
     ) -> Result<Option<Cache>, StorageError> {
@@ -35,7 +35,6 @@ impl Watches {
             Opened::Named(urls) => urls.clone(),
             Opened::Unopened => BTreeMap::new(),
         };
-        let result = &kept.held.decode()?;
         let reading = match &mut kept.reading {
             Some(reading) => reading,
             None => kept.reading.insert(Readback::new(result, step)?),

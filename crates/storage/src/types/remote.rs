@@ -88,7 +88,8 @@ pub enum Unreturned {
 #[derive(Debug, Clone, PartialEq)]
 pub struct ResultSince {
     pub digest: [u8; 32],
-    pub entry: Option<ResultParts>,
+    /// docs/spec/storage/layout.md, Parts
+    pub entry: Option<(ResultParts, ResultEntry)>,
 }
 
 /// docs/spec/storage/layout.md, Parts; docs/spec/runtime/dispatch.yaml, Readback
@@ -106,7 +107,7 @@ impl ResultParts {
     pub(crate) fn held(
         key: &str,
         parts: Vec<(String, Vec<u8>)>,
-    ) -> Result<Option<Self>, StorageError> {
+    ) -> Result<Option<(Self, ResultEntry)>, StorageError> {
         let held = Self {
             key: key.to_owned(),
             parts: parts
@@ -114,7 +115,7 @@ impl ResultParts {
                 .map(|(position, bytes)| (position.into_boxed_str(), bytes.into_boxed_slice()))
                 .collect(),
         };
-        Ok(held.join()?.map(|_| held))
+        Ok(held.join()?.map(|joined| (held, joined)))
     }
 
     fn join(&self) -> Result<Option<ResultEntry>, StorageError> {

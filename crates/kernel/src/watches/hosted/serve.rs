@@ -275,7 +275,10 @@ impl Watches {
         else {
             return Ok(Ok(Landed::Run(false)));
         };
-        let copy = self.copy(step, watch, reads, &mut kept, None, lens);
+        let copy = match kept.held.decode() {
+            Ok(result) => self.copy(step, watch, reads, (&mut kept, &result), None, lens),
+            Err(error) => Err(error),
+        };
         let unread = withheld && !self.online();
         let Some(entry) = self.watched.get_mut(&watch) else {
             return Ok(Ok(Landed::Run(false)));
@@ -387,12 +390,13 @@ impl Watches {
         (kept, edits, own): (&mut Kept, &mut Edits, bool),
         lens: &Lens<'_>,
     ) -> Result<Served, StorageError> {
-        let reading = match &mut kept.reading {
-            Some(reading) => reading,
-            None => kept
-                .reading
-                .insert(Readback::new(&kept.held.decode()?, step)?),
+        let (reading, decoded) = if let Some(reading) = kept.reading.take() {
+            (reading, None)
+        } else {
+            let result = kept.held.decode()?;
+            (Readback::new(&result, step)?, Some(result))
         };
+        let reading = kept.reading.insert(reading);
         let standing = reading.stands(
             step,
             &mut edits.hearing(&mut self.readers.records, watch),
@@ -445,7 +449,18 @@ impl Watches {
         let copy = if held && !reopened {
             None
         } else {
-            self.copy(step, watch, reads, kept, Some(returned.value()?), lens)?
+            let result = match decoded {
+                Some(result) => result,
+                None => kept.held.decode()?,
+            };
+            self.copy(
+                step,
+                watch,
+                reads,
+                (kept, &result),
+                Some(returned.value()?),
+                lens,
+            )?
         };
         Ok(match copy {
             // docs/spec/queries/watches.yaml, Holds

@@ -1189,7 +1189,7 @@ fn retained(store: &storage::Step<'_>, view: &mut View, key: &str) -> Result<boo
         view.retained = None;
         return Ok(false);
     };
-    let held = match since.entry {
+    let (held, decoded) = match since.entry {
         Some(held) => held,
         None if known.is_some() => return Ok(true),
         None => {
@@ -1197,7 +1197,6 @@ fn retained(store: &storage::Step<'_>, view: &mut View, key: &str) -> Result<boo
             return Ok(false);
         }
     };
-    let decoded = held.decode()?;
     let text = |field: &str| {
         decoded
             .skeleton

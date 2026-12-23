@@ -724,6 +724,7 @@ const entries = {
       audiences: { vault: "vaults" },
     },
     retry: { kind: "mutation", placement: "replicated", visibility: "public" },
+    rewrite: { kind: "mutation", placement: "replicated", visibility: "public" },
     rooted: { kind: "mutation", placement: "replicated", visibility: "public" },
     seat: {
       kind: "mutation",
@@ -791,7 +792,7 @@ const entries = {
 
 export const embeddedManifest = /* @__PURE__ */ stampManifest(entries, analysis, contexts);
 
-export const moduleGraphHash = "943468a59cb9219c2a980a987cf2028418c291488c91de73a99f9b64408372aa";
+export const moduleGraphHash = "f6c27a1fecd559e4cf1339c99d85e4070d9bf258785a7f1dffb7e20b3517e6c6";
 
 export const schemaHash = "88107caabc40101f5db621b462acb319f03a24e98b7e1008817308d9f60d238a";
 
