@@ -6616,7 +6616,7 @@
     "entropy": 8,
     "seeds": [8, 39, 283],
     "owner": "oracle (T-01a29208-74ac)",
-    "cause": "a page created after a reset in a space made before it is refused NOT_FOUND for that space (docs/spec/sync/reset.md); drawn by the reset tail, not yet traced, and tested with the blocks:insert row for one cause"
+    "cause": "traced on main 8fbc8134 (tapes of seeds 8 and 12, kernel probes): a sealed pages:create carried across the reset runs after the reset's emptying reopen and before the space's members row lands again, so its `member` check (demos/notes/convex/lib/access.ts) reads members.by_space_and_user empty, where the same read before the reset found the row and the deployment still holds it; the run's NOT_FOUND carries no unready mark, since the store has no evidence the read is uncovered, and a sealed call is never handed to the deployment (crates/kernel/src/dispatch.rs, decides; docs/spec/fields/sealed.yaml, Unkeyed), so the application's throw is taken as final and kept rejected (docs/spec/sync/reset.md; tested with the blocks:insert row for one cause)"
   },
   {
     "side": "oracle",
@@ -6638,7 +6638,7 @@
     "entropy": 12,
     "seeds": [12, 51, 195, 222],
     "owner": "oracle (T-01a29208-74ac)",
-    "cause": "a block inserted after a reset in a space made before it is refused NOT_FOUND for that space (docs/spec/sync/reset.md); drawn by the reset tail, not yet traced, and tested with the pages:create row for one cause"
+    "cause": "traced on main 8fbc8134 (tapes of seeds 8 and 12, kernel probes): a sealed blocks:insert carried across the reset runs after the reset's emptying reopen and before the space's members row lands again, so its `member` check (demos/notes/convex/lib/access.ts) reads members.by_space_and_user empty, where the same read before the reset found the row and the deployment still holds it; the run's NOT_FOUND carries no unready mark, since the store has no evidence the read is uncovered, and a sealed call is never handed to the deployment (crates/kernel/src/dispatch.rs, decides; docs/spec/fields/sealed.yaml, Unkeyed), so the application's throw is taken as final and kept rejected (docs/spec/sync/reset.md; tested with the pages:create row for one cause)"
   },
   {
     "side": "oracle",
