@@ -382,20 +382,19 @@ fn moved_gates(moved: &Moved) -> bool {
 }
 
 /// What [`refused`] came to for one kind of row: the records of the failed function the deployment
-/// filed refused, whether the write after them settled answered, and how many sender records of
-/// hers the deployment holds for the vault.
+/// filed refused, whether her first memo settled answered, whether the socket carried her sender
+/// append twice, the same request, both answered at one head and length, whether the write after
+/// them settled answered, and how many sender records of hers the deployment holds for the vault.
 struct Refused {
     failed: usize,
+    first: bool,
+    resent: bool,
     next: Result<Option<Value>, String>,
     senders: usize,
 }
 
-/// The calls `calls` on Alice's device driven in one turn, then the world settled: what each
-/// answered, none while it never settled.
-fn together(
-    world: &mut World,
-    calls: &[(&str, Value)],
-) -> Result<Vec<Option<Result<Value, String>>>, String> {
+/// The calls `calls` on Alice's device driven in one turn, then the world settled: each call's id.
+fn together(world: &mut World, calls: &[(&str, Value)]) -> Result<Vec<u32>, String> {
     let peer = world.peers.first_mut().ok_or("no device")?;
     let provider = peer.provider;
     let mut ids = Vec::new();
@@ -413,23 +412,38 @@ fn together(
     }
     peer.driven.drive(inputs)?;
     world.settle()?;
+    Ok(ids)
+}
+
+/// Whether Alice's call `call` settled answered.
+fn answered(world: &mut World, call: u32) -> Result<bool, String> {
     let peer = world.peers.first_mut().ok_or("no device")?;
-    Ok(ids
-        .into_iter()
-        .map(|call| {
-            peer.driven.settled(call).map(|answer| match answer {
-                CoreAnswer::Returned { value } => {
-                    Value::decode(&value).map_err(|_| "bytes that are not a value".to_owned())
-                }
-                CoreAnswer::Threw { failure } | CoreAnswer::Failed { failure } => Err(format!(
-                    "{} {}",
-                    failure.code.unwrap_or_default(),
-                    failure.message
-                )),
-                other => Err(format!("{other:?}")),
-            })
-        })
-        .collect())
+    Ok(matches!(
+        peer.driven.settled(call),
+        Some(CoreAnswer::Returned { .. })
+    ))
+}
+
+/// Her sender appends the deployment took over the frames `heard`, each by its request: how many
+/// frames sent each and the answers each was given, in order.
+fn appends(heard: &[String]) -> BTreeMap<u64, (usize, Vec<serde_json::Value>)> {
+    let mut appends: BTreeMap<u64, (usize, Vec<serde_json::Value>)> = BTreeMap::new();
+    for text in heard {
+        let Ok(frame) = serde_json::from_str::<serde_json::Value>(text) else {
+            continue;
+        };
+        let Some(id) = frame["requestId"].as_u64() else {
+            continue;
+        };
+        if frame["type"] == "Mutation" && frame["udfPath"] == "_embedded/keyrings:append" {
+            appends.entry(id).or_default().0 += 1;
+        } else if frame["type"] == "MutationResponse"
+            && let Some((_, answers)) = appends.get_mut(&id)
+        {
+            answers.push(frame["result"].clone());
+        }
+    }
+    appends
 }
 
 /// Online, a push the deployment fails untyped while her first seal's sender record is on its way
@@ -452,12 +466,25 @@ fn refused(pack: &str, program: &str, dir: &Path, sealed: bool) -> Result<Refuse
     };
     let failed = object(&[("run", Value::String("borne-failed".to_owned()))]);
     world.socket.fail(Some("vaults:open"))?;
-    together(
+    world.socket.heard = Some(Vec::new());
+    let calls = together(
         &mut world,
         &[("vaults:open", failed), ("vaults:memo", memo(0.0))],
     )?;
     world.socket.fail(None)?;
     world.settle()?;
+    let first = match calls.get(1) {
+        Some(call) => answered(&mut world, *call)?,
+        None => false,
+    };
+    let heard = world.socket.heard.take().unwrap_or_default();
+    let resent = appends(&heard).into_values().any(|(sent, answers)| {
+        sent == 2
+            && answers.len() == 2
+            && answers.iter().all(|answer| answer["length"].is_number())
+            && answers[0]["head"] == answers[1]["head"]
+            && answers[0]["length"] == answers[1]["length"]
+    });
     let next = if sealed {
         world.loaded(0, CallKind::Mutation, "vaults:memo", &memo(1.0))
     } else {
@@ -495,6 +522,8 @@ fn refused(pack: &str, program: &str, dir: &Path, sealed: bool) -> Result<Refuse
     world.socket.close();
     Ok(Refused {
         failed,
+        first,
+        resent,
         next,
         senders,
     })
@@ -520,6 +549,16 @@ fn refused_gates(runs: &[Refused; 2]) -> bool {
                 format!("the deployment files the failed push's record refused, before {how} row"),
                 run.failed == 1,
                 format!("{} filed", run.failed),
+            ),
+            (
+                format!("her first memo, its append on the wire as the push failed, settles answered, before {how} row"),
+                run.first,
+                String::from("unsettled"),
+            ),
+            (
+                format!("the socket carries her sender append again on rejoin, the same request, answered at the head and length it first took, before {how} row"),
+                run.resent,
+                String::from("not resent and answered held"),
             ),
             (
                 format!("{how} row written after a push the deployment failed settles answered"),
