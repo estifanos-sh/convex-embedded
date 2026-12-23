@@ -8,11 +8,16 @@ import * as $app from "../../joined.js";
 export const experimental_reuseContext = true;
 
 const $transports = new Transports($app, "joined").register([
+  "balloted",
   "counted",
   "denied",
   "got",
   "held",
+  "keyed",
   "listed",
+  "paired",
+  "pairing",
+  "pairs",
   "rejoined",
   "reversed",
   "revised",
@@ -22,11 +27,16 @@ const $transports = new Transports($app, "joined").register([
 ]);
 
 export const {
+  balloted,
   counted,
   denied,
   got,
   held,
+  keyed,
   listed,
+  paired,
+  pairing,
+  pairs,
   rejoined,
   reversed,
   revised,

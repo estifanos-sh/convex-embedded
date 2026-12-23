@@ -431,4 +431,14 @@ export default defineEmbeddedSchema({
     n: v.number(),
     pay: v.object({ owner: v.string(), salary: v.number() }),
   }).index("by_vault", ["vault", "n"]),
+  /** The `built` check's pair of rows, each in a field of its own. */
+  pairs: replicatedTable({ one: v.id("nests"), two: v.id("nests") }).index("by_pair", [
+    "one",
+    "two",
+  ]),
+  /** The `built` check's record keyed by a row's id, left out by every insert. */
+  ballots: replicatedTable({
+    n: v.number(),
+    votes: v.optional(v.record(v.id("nests"), v.number())),
+  }),
 });

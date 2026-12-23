@@ -9421,5 +9421,33 @@
     "gate": "P7 rooms: a lost move's withdrawal visits only the rooms its row moved between",
     "owner": "moved-rows (T-01a2a249-f6f1-77e2-97cf-e1a0c3486c48)",
     "cause": "54 rooms more at 30 vaults beside than at 3 (134 against 80), two a vault: a withdrawal visits every room the device holds for losses, then every room again for each loss (crates/kernel/src/rooms/placed.rs, withdraw; docs/spec/principles.yaml, Cost)"
+  },
+  {
+    "side": "scale",
+    "harness": "core built keys",
+    "gate": "strings a handler builds around a row's id that a device reads apart from its own",
+    "owner": "server-ids (T-01a2a24a-0a56-7061-8f46-a79699173016)",
+    "cause": "plain Convex reads `dm:${id}` equal to the same string built again, 8 of 8. A device names a row by its lineage and the deployment by its hosted id, and only a whole string is translated (docs/spec/storage/ids.md, First, Bound), so the deployment's run stores the hosted id inside and 32 of 32 reads differ, on the device that made the row and on another, online and offline. Ids inside longer strings stay untranslated by decision: the limit goes to the owner, and an application keeps each id in a v.id field of its own"
+  },
+  {
+    "side": "scale",
+    "harness": "core built keys",
+    "gate": "strings a client builds around a row's id that the deployment holds apart from its own",
+    "owner": "server-ids (T-01a2a24a-0a56-7061-8f46-a79699173016)",
+    "cause": "plain Convex holds the string its client built, which names the row to every function. A device names a row by its lineage and the deployment by its hosted id, and only a whole string is translated (docs/spec/storage/ids.md, First, Bound), so the deployment holds the lineage inside the string and a function there building `dm:${row._id}` never matches it. Untranslated by decision, as a handler's string is"
+  },
+  {
+    "side": "scale",
+    "harness": "core built keys",
+    "gate": "strings a handler builds of two sorted ids that a device reads apart from its own",
+    "owner": "server-ids (T-01a2a24a-0a56-7061-8f46-a79699173016)",
+    "cause": "plain Convex reads `[a, b].sort().join(\":\")` equal to the same string built again, 8 of 8. A device names a row by its lineage and the deployment by its hosted id, and only a whole string is translated (docs/spec/storage/ids.md, First, Bound), so 32 of 32 reads differ, and no translation mends it: Convex's ids carry no order (9,916 of 19,900 pairs sort as inserted on the pinned local backend), so the device and the deployment sort about half of all pairs differently. An application holds the pair in two v.id fields under one index and asks both ways round, which this row's passing gates hold"
+  },
+  {
+    "side": "scale",
+    "harness": "core built keys",
+    "gate": "inserts into a table declaring a v.record keyed by v.id that the deployment refuses",
+    "owner": "server-ids (T-01a2a24a-0a56-7061-8f46-a79699173016)",
+    "cause": "plain Convex answers the insert. The deployment refuses every write to the table EMBEDDED_DEFINITION, the field left out or not, since compiling the table's ids refuses a record's v.id key as untranslatable (packages/embedded/src/schema/id.ts, Walk), and the device, which accepted the write, takes it back. The refusal goes once a landing translates record keys"
   }
 ]

@@ -1,7 +1,7 @@
 import { makeFunctionReference } from "convex/server";
 import { ConvexError, type GenericId, v } from "convex/values";
 
-import { replicated, revisions } from "./_embedded/joined";
+import { type QueryCtx, replicated, revisions } from "./_embedded/joined";
 import type { Snapshot } from "../../../../../docs/spec/fields/log.yaml";
 import type { Serial } from "../../../../../docs/spec/mutations/nested.yaml";
 import type { Made, Replicas } from "../../../../../docs/spec/mutations/revisions.yaml";
@@ -152,5 +152,51 @@ export const held = replicated.query({
       status,
       bytes: JSON.stringify(value).length,
     }));
+  },
+});
+
+/** `id` in a string of `other`'s, and both ids sorted and joined in another. */
+export const keyed = replicated.mutation({
+  args: { id: v.id("nests"), other: v.id("nests") },
+  handler: async (ctx, { id, other }) => {
+    const pair = [id, other].sort().join(":");
+    await ctx.db.patch(other, { spent: { one: `dm:${id}`, pair } });
+    return null;
+  },
+});
+
+const both = { one: v.id("nests"), two: v.id("nests") };
+type Both = { one: GenericId<"nests">; two: GenericId<"nests"> };
+
+/** The row pairing two others, whichever way round it was written. */
+const pairOf = async (ctx: Pick<QueryCtx, "db">, { one, two }: Both) => {
+  const read = (first: GenericId<"nests">, second: GenericId<"nests">) =>
+    ctx.db
+      .query("pairs")
+      .withIndex("by_pair", (q) => q.eq("one", first).eq("two", second))
+      .first();
+  return (await read(one, two)) ?? (await read(two, one));
+};
+
+export const paired = replicated.mutation({
+  args: both,
+  handler: async (ctx, args) => {
+    if ((await pairOf(ctx, args)) === null) await ctx.db.insert("pairs", args);
+    return null;
+  },
+});
+
+export const pairing = replicated.query({ args: both, handler: pairOf });
+
+export const pairs = replicated.query({
+  args: {},
+  handler: (ctx) => ctx.db.query("pairs").take(100),
+});
+
+export const balloted = replicated.mutation({
+  args: { n: v.number() },
+  handler: async (ctx, { n }) => {
+    await ctx.db.insert("ballots", { n });
+    return null;
   },
 });

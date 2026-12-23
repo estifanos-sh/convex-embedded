@@ -7,6 +7,12 @@ import * as $app from "../../joined.js";
 
 export const experimental_reuseContext = true;
 
-const $reads = new Transports($app, "joined").reads(["counted", "held", "listed"]);
+const $reads = new Transports($app, "joined").reads([
+  "counted",
+  "held",
+  "listed",
+  "pairing",
+  "pairs",
+]);
 
-export const { counted, held, listed } = $reads;
+export const { counted, held, listed, pairing, pairs } = $reads;
