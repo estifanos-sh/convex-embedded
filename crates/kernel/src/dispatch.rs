@@ -912,12 +912,14 @@ impl Core {
             self.authors.insert(mutation, provider);
         }
         let answer = answer_of(done);
+        // docs/spec/storage/outbox.md, Parked
+        if commit.is_some() || matches!(answer, CoreAnswer::Returned { .. }) {
+            self.outbox.replaced(call);
+        }
         match commit {
-            Some(commit) => {
-                self.outbox.pushed(call);
-                self.landings
-                    .push_back(Tail::new(commit, Some((call, answer))));
-            }
+            Some(commit) => self
+                .landings
+                .push_back(Tail::new(commit, Some((call, answer)))),
             None => self
                 .outbox
                 .settle((&self.store, &mut self.broken), call, answer),

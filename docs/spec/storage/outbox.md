@@ -117,7 +117,9 @@ mutation id's: the run names the waiting call it runs, so its commit reads no in
 to find it, and that commit queues its push under the id and, in the same transaction, settles the
 waiting call before it lays any base, then lays the run's call whole under the same id, its
 inserts, images and receipt (Call), so an emptying carries the run and never runs it again; a run that throws or is
-refused settles the call, and one the deployment decides lays it forwarded in the transaction that
+refused settles the call, and a run its client's receipt answers as committed (runtime/tabs.yaml,
+Receipt) settles it in the transaction that reads that receipt, so a replay that waited laid leaves
+no call behind it, and one the deployment decides lays it forwarded in the transaction that
 settles it. An open puts every waiting call of its partition back, parked and gated alike in the
 order the outbox holds them, ahead of the calls made since, to wait as it waited, its receipt key claimed as a running call's (runtime/tabs.yaml, Receipt) so
 its client's replay joins it; a close answers its caller and keeps it, and with no caller left its

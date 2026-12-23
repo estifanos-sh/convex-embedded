@@ -194,8 +194,8 @@ Gated:
     a read binds it), written where the call is laid, changed only by the binding step
     (`Ticket::bind`, which sets the call's account and its entry together and is the only writer of
     either), read only when an open reloads the call, and deleted in the turn of the store transaction that
-    replaces or settles its laid row: its run's commit (its push), its forward, or its settle as
-    refused or indeterminate; a requeue drops an entry whose row it finds the outbox no longer
+    replaces or settles its laid row: its run's commit (its push), the receipt that answers its run,
+    its forward, or its settle as refused or indeterminate; a requeue drops an entry whose row it finds the outbox no longer
     holds, as when the frames laying it were lost unsynced; an outbox call with no entry is one
     this process never laid and ends as above. A `clear`, or a token naming no one,
     is that account's signout on its provider, which ends the calls waiting there as it unless

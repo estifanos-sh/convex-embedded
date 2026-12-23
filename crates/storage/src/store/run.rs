@@ -759,8 +759,22 @@ impl Txn<'_> {
             return Err(open_run());
         }
         let time = self.store().clock.lock().reading.wall_ms();
-        let receipt = match &start.call {
-            Some(call) if call.carried => self.mutation_record(&call.owner, &call.mutation_id)?,
+        let laid = start.push.as_ref().filter(|push| push.parked);
+        let receipt = match (&start.call, laid) {
+            // docs/spec/storage/outbox.md, Parked
+            (Some(call), Some(laid)) if call.carried => self.atomic(|| {
+                let receipt = self.mutation_record(&call.owner, &call.mutation_id)?;
+                if receipt.as_ref().is_some_and(|receipt| {
+                    receipt.status == crate::types::MutationStatus::Committed
+                }) {
+                    self.driver
+                        .outbox_stage(crate::outbox::Frame::Settled(laid.mutation_id.clone()))?;
+                }
+                Ok(receipt)
+            })?,
+            (Some(call), None) if call.carried => {
+                self.mutation_record(&call.owner, &call.mutation_id)?
+            }
             _ => None,
         };
         if receipt.is_none() {

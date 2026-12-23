@@ -563,7 +563,7 @@ impl Outbox {
     }
 
     /// docs/spec/runtime/kernel.yaml, Gated; docs/spec/storage/outbox.md, Parked
-    pub(crate) fn pushed(&mut self, call: CallId) {
+    pub(crate) fn replaced(&mut self, call: CallId) {
         if let Some(Tracked::Parked { durable, .. } | Tracked::Reparked { durable, .. }) =
             self.tracked.get(&call)
         {
