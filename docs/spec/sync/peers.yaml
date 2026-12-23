@@ -600,7 +600,7 @@ Released:
     is withheld (fields/disclosure.yaml, Withheld), its foreign cells leaving with that answer, so
     each row a page holds and a shown foreign cell is on switches once each page holding it has
     answered, returning it or not (`lean/Embedded/RoomSwitch.lean`, `withdrawn_hides`,
-    `reconnect_ends_waits`). A page owes that landing from the
+    `reconnect_hides`). A page owes that landing from the
     reconnect to its first answer after it, changed or not, and at no other answer, so a page whose
     answers change nothing between reconnects lands no row and costs nothing; a landed row goes to
     the rooms its own scope names (Scope) and the rooms whose render stands on it, which the store
@@ -972,17 +972,19 @@ Waited:
     written while another principal's cells showed (Released) waits alike on each such record whose
     cell its run read, a held field's as above or a row's plain field, read as Convex counts a read
     (a `get`, a query's row or a row it wrote over), so the deployment, which folds two principals
-    in commit order (fields/conflicts.yaml, Framed), commits what the write read before the write: a
-    record written online, which shows no such cell, waits on none. No member pushes another
-    principal's record (Carried), so the wait also ends, beside that record's admission or refusal,
-    at the switch of each row its cells were on (Released), which the answers at this end's
-    reconnect bring for every such row a page holds, returned or not, whatever the co-members do
-    (`lean/Embedded/RoomSwitch.lean`, `reconnect_ends_waits`), at its author's conviction (Checked)
-    or at its removal from the room
-    (Room): the record then goes as it stands and the author's commits after it, last as Convex's
-    commit order has it. The switch is an answer this end's own reconnect is owed, never a
-    co-member's word, so no member holds back another's records while that end is online, a member
-    away a week holds back the records that read its writes only while this end is offline too, and
+    in commit order (fields/conflicts.yaml, Framed), commits what the write read before the write. No member pushes another
+    principal's record (Carried), so online the wait stands, cell by cell, only while the cell its
+    run read still shows and a page of this end holding that cell's row has still to answer, or be
+    refused, on this connection: it is derived from those two and kept nowhere, so it ends at that
+    record's admission or refusal, at the last such page's answer, returning the row or not, or at
+    that page let go, at its author's conviction (Checked) and at its removal from the room (Room),
+    each in the step that brings it (`lean/Embedded/RoomSwitch.lean`, `wait_owed`, `wait_ends`,
+    `drop_ends`, `proof_ends`). A cell on a row that no page holds delays no record, even
+    while it shows, whatever the same record's cells on other rows do (`local_ends`). The record then goes
+    as it stands and the author's commits after it, last as Convex's commit order has it. What a
+    wait needs is an answer this end's own connection is owed, never a co-member's word, so no
+    member holds back another's records while that end is online, a member away a week holds back the
+    records that read its writes only while this end is offline too, and
     later own records wait behind the first that waits, in counter order, no longer.
   from:
     [fields/conflicts.Framed, Stamp, Room, Released, Checked, principles.NoLoss, principles.Events]

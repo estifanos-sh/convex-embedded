@@ -17,9 +17,12 @@ revision 7 states them.
   foreign record the answer has not decided places again, so two ends holding one answer and one
   set of records render alike whatever their online histories (causal's `switch_splits`, repair's
   `dropped_splits`); a record the answer decided, committed or refused, never returns.
-* **The reconnect's answers** (`reconnect_owes`, `owed_commit`, `reconnect_ends_waits`): once every
-  page has answered since the reconnect, each returning the row or not, no row a page held then
-  shows a foreign cell and no wait on one is left.
+* **The reconnect's answers** (`reconnect_owes`, `owed_commit`, `reconnect_hides`): once every page
+  has answered since the reconnect, each returning the row or not, no row a page held then shows a
+  foreign cell.
+* **What ends a wait** (`wait_owed`, `wait_ends`, `drop_ends`, `proof_ends`): a wait is derived from
+  the cells the run read and the pages still to answer, so it ends at the page's answer, at the
+  page let go or at the cell gone, whichever comes first, and none outlives them.
 * **One snapshot** (`same_snapshot_once`, `thru_ahead_hides`, `thru_behind_doubles`): a cell's
   content and its unit's fold mark land from one snapshot, or a sum is hidden or counted twice;
   `RoomOrder.counter_exact` is the mark that does.
@@ -88,8 +91,8 @@ structure End where
   by history. -/
   held : List FCell
   own : List (Nat × Nat)
-  /-- Foreign records an own record waits on (peers.yaml, Waited). -/
-  waits : List Nat
+  /-- The foreign cells the own records' runs read, each a cell of one row (peers.yaml, Waited). -/
+  reads : List FCell
   /-- Rows marked switched. -/
   settled : List Nat
   /-- Each row's floor, the rank of the source its last landed answer carries (review 6, N2). -/
@@ -104,7 +107,8 @@ structure End where
 
 inductive Ev where
   | place (c : FCell)
-  | read (r : Nat)
+  /-- An own record's run reads the row, with the foreign cells it shows. -/
+  | read (row : Nat)
   | write (row v : Nat)
   | down
   | reconnect
@@ -151,6 +155,15 @@ def End.answers (e : End) (row : Nat) : Bool :=
 def unanswered (ps : List Page) : List Page :=
   ps.map fun p => { p with answered := false, staged := none }
 
+/-- A page holding the row has still to answer on this connection. -/
+def End.owes (e : End) (row : Nat) : Bool :=
+  e.pages.any fun p => !p.answered && p.rows.contains row
+
+/-- The cells the own records wait on: those a run read that still show, on a row a page has still
+to answer. It is derived, so whatever ends one of the two ends the wait. -/
+def End.waits (e : End) : List FCell :=
+  e.reads.filter fun c => e.shown.contains c && e.owes c.row
+
 def End.others (e : End) (p : Nat) : List Page := e.pages.filter (·.id != p)
 
 def End.stagedOf (e : End) (p : Nat) : Option Answer :=
@@ -182,7 +195,7 @@ def End.swept (e : End) : End :=
 
 def End.step (e : End) : Ev → End
   | .place c => e.placed c
-  | .read r => if e.shown.any (·.record == r) then { e with waits := e.waits ++ [r] } else e
+  | .read row => { e with reads := e.reads ++ e.shown.filter (·.row == row) }
   | .write row v => { e with own := e.own ++ [(row, v)] }
   | .down => { e with settled := [], pages := unanswered e.pages, due := [] }
   | .reconnect => { e with pages := unanswered e.pages }
@@ -194,7 +207,7 @@ def End.step (e : End) : Ev → End
   | .commit p => match e.stagedOf p with
     | some a => e.committed p a
     | none => e
-  | .mark => { e.swept with waits := e.waits.filter fun r => e.swept.shown.any (·.record == r) }
+  | .mark => e.swept
 
 def End.run (e : End) (es : List Ev) : End := es.foldl End.step e
 
@@ -281,7 +294,7 @@ theorem run_sorted : ∀ (es : List Ev) (e : End), SortedF e.held → SortedF (e
     apply run_sorted es
     cases ev with
     | place c => exact place_sorted c h
-    | read r => simp only [End.step]; split <;> exact h
+    | read r => simp only [End.step]; exact h
     | write _ _ => exact h
     | down => exact h
     | reconnect => exact h
@@ -317,7 +330,7 @@ theorem shown_row_step (row : Nat) (e : End) (ev : Ev) (hq : Quiet row e ev) :
       simp only [vis, hx, hm]
     · have : (x.row == row) = false := by simpa using hx
       simp [this]
-  | read r => simp only [End.step]; split <;> exact ⟨rfl, rfl⟩
+  | read _ => exact ⟨rfl, rfl⟩
   | write r v =>
     simp only [Quiet] at hq
     refine ⟨?_, rfl⟩
@@ -483,7 +496,7 @@ theorem marked_step (e : End) (h : e.Marked) : ∀ ev, (e.step ev).Marked
         · exact absurd (List.any_eq_true.2 ⟨x, hx, hr⟩) hst
       subst hrow
       simp [hst, ha]
-  | .read r => by simp only [End.step]; split <;> exact h
+  | .read _ => h
   | .write _ _ => h
   | .proof _ _ => h
   | .down => fun row _ ha => by
@@ -615,8 +628,8 @@ theorem steps :
 cell and the wait on it go. Held by a second page too, the row keeps the cell until that one answers
 without it. -/
 theorem empty_answer :
-    (eP.run ([.place fP, .read 50] ++ lP 1 [])).shown = [] ∧
-    (eP.run ([.place fP, .read 50] ++ lP 1 [])).waits = [] ∧
+    (eP.run ([.place fP, .read 0] ++ lP 1 [])).shown = [] ∧
+    (eP.run ([.place fP, .read 0] ++ lP 1 [])).waits = [] ∧
     (({ eP with pages := ⟨2, [0], false, none⟩ :: eP.pages } : End).run
       (.place fP :: lP 1 [])).render 0 = 7 ∧
     (({ eP with pages := ⟨2, [0], false, none⟩ :: eP.pages } : End).run
@@ -681,7 +694,7 @@ theorem decided_stays_gone (r : Nat) : ∀ (es : List Ev) (e : End), e.dec r = t
   | ev :: es, e, h => by
     have h' : (e.step ev).dec r = true := by
       cases ev with
-      | read _ => simp only [End.step]; split <;> exact h
+      | read _ => simp only [End.step]; exact h
       | commit _ =>
         simp only [End.step]
         split
@@ -772,20 +785,102 @@ theorem owed_mark (e : End) (h : e.Owed) : (e.step .mark).Owed := by
   · exact Or.inl hp
   · exact absurd hd hn
 
-/-- **Reconnect ends waits.** Once every page has answered and the landings ran, no foreign cell
-shows and no own record waits on one, whatever the answers returned. -/
-theorem reconnect_ends_waits (e : End) (h : e.Owed) (ha : ∀ p ∈ e.pages, p.answered = true) :
-    (e.step .mark).shown = [] ∧ (e.step .mark).waits = [] := by
-  have hs : (e.step .mark).shown = [] := by
-    rw [List.eq_nil_iff_forall_not_mem]
-    intro c hc
-    rcases owed_mark e h c hc with ⟨p, hp, hu, _⟩ | hd
-    · rw [ha p hp] at hu
-      cases hu
-    · exact absurd hd (by simp [End.step, End.swept])
-  refine ⟨hs, ?_⟩
-  have hs : e.swept.shown = [] := hs
-  simp [End.step, hs]
+/-- **Reconnect hides.** Once every page has answered and the landings ran, no foreign cell shows,
+whatever the answers returned. -/
+theorem reconnect_hides (e : End) (h : e.Owed) (ha : ∀ p ∈ e.pages, p.answered = true) :
+    (e.step .mark).shown = [] := by
+  rw [List.eq_nil_iff_forall_not_mem]
+  intro c hc
+  rcases owed_mark e h c hc with ⟨p, hp, hu, _⟩ | hd
+  · rw [ha p hp] at hu
+    cases hu
+  · exact absurd hd (by simp [End.step, End.swept])
+
+/-! ## What ends a wait
+
+An own record waits on a cell its run read while the cell shows and a page holding its row has still
+to answer. No event of a co-member is among those it needs: each connection answers each page, or
+the page goes. -/
+
+/-- **Wait owed.** A wait names the page of this end whose answer ends it, in every state. -/
+theorem wait_owed (e : End) (c : FCell) (h : c ∈ e.waits) :
+    c ∈ e.shown ∧ ∃ p ∈ e.pages, p.answered = false ∧ c.row ∈ p.rows := by
+  obtain ⟨_, hw⟩ := List.mem_filter.1 h
+  simp only [Bool.and_eq_true] at hw
+  obtain ⟨p, hp, hr⟩ := List.any_eq_true.1 hw.2
+  exact ⟨by simpa using hw.1, p, hp, by simpa using hr⟩
+
+/-- **Wait ends.** After any run a row whose every page has answered, or that no page holds, holds
+back no record, whether or not its cell still shows and whatever else its author's record wrote. -/
+theorem wait_ends (e : End) (es : List Ev) (c : FCell)
+    (h : ∀ p ∈ (e.run es).pages, c.row ∈ p.rows → p.answered = true) :
+    c ∉ (e.run es).waits := by
+  intro hc
+  obtain ⟨_, p, hp, hu, hr⟩ := wait_owed _ c hc
+  rw [h p hp hr] at hu
+  cases hu
+
+/-- **Reconnect ends waits.** Once every page has answered no own record waits, before the landings
+run, whatever the answers returned and whichever rows no page holds. -/
+theorem reconnect_ends_waits (e : End) (ha : ∀ p ∈ e.pages, p.answered = true) : e.waits = [] :=
+  List.eq_nil_iff_forall_not_mem.2 fun c =>
+    wait_ends e [] c fun p hp _ => ha p hp
+
+/-- **Drop ends.** Letting go the last page that holds the row ends the wait in that step. -/
+theorem drop_ends (e : End) (p : Nat) (c : FCell) (h : holds (e.others p) c.row = false) :
+    c ∉ (e.step (.drop p)).waits :=
+  wait_ends e [.drop p] c fun x hx hr => by
+    have : holds (e.others p) c.row = true :=
+      List.any_eq_true.2 ⟨x, hx, by simpa using hr⟩
+    rw [h] at this
+    cases this
+
+/-- **Proof ends.** Its author's conviction ends the wait in that step. -/
+theorem proof_ends (e : End) (a t : Nat) (c : FCell) (ha : c.k.author = a) (ht : t ≤ c.k.turn) :
+    c ∉ (e.step (.proof a t)).waits := by
+  intro hc
+  have hv := (List.mem_filter.1 (wait_owed _ c hc).1).2
+  simp [vis, End.live, End.step, ha, ht] at hv
+
+/-- **Place keeps.** Placing another cell starts no wait. -/
+theorem place_keeps (e : End) (x c : FCell) (hh : c ∈ e.held) (h : c ∉ e.waits) :
+    c ∉ (e.step (.place x)).waits := by
+  intro hc
+  apply h
+  obtain ⟨hr, hw⟩ := List.mem_filter.1 hc
+  simp only [Bool.and_eq_true] at hw
+  refine List.mem_filter.2 ⟨hr, ?_⟩
+  have hv := (List.mem_filter.1 (show c ∈ (e.step (.place x)).shown by simpa using hw.1)).2
+  have hs : c ∈ e.shown := by
+    refine List.mem_filter.2 ⟨hh, ?_⟩
+    have hv : vis e.dec (e.placed x).settled e.live c = true := hv
+    simp only [vis, Bool.and_eq_true] at hv ⊢
+    refine ⟨⟨hv.1.1, ?_⟩, hv.2⟩
+    have hn := hv.1.2
+    simp only [End.placed] at hn
+    split at hn
+    · simp at hn; simpa using hn.2
+    · exact hn
+  have ho : e.owes c.row = true := hw.2
+  simp [hs, ho]
+
+/-- A second cell of the same record, on a row no page holds. -/
+def gP : FCell := ⟨50, 9, 8, ⟨1, 0, 1, 5, 1, 0⟩⟩
+
+/-- **Local ends.** A write that read a co-member's cell waits on its page's answer after a
+reconnect. It waits no longer once that answer commits, with the record's other row, which no page
+holds, still shown; once the page is let go, the cell still shown; or once the author is convicted.
+One that read a row no page holds does not wait. -/
+theorem local_ends :
+    (eP.run [.place fP, .read 0, .down, .reconnect]).waits = [fP] ∧
+    (eP.run ([.place fP, .place gP, .read 0, .read 9, .down, .reconnect] ++ lP 1 [0])).waits = [] ∧
+    (eP.run ([.place fP, .place gP, .read 0, .read 9, .down, .reconnect] ++ lP 1 [0])).shown = [gP] ∧
+    (eP.run [.place fP, .read 0, .reconnect, .drop 1]).waits = [] ∧
+    (eP.run [.place fP, .read 0, .reconnect, .drop 1, .mark]).render 0 = 7 ∧
+    (eP.run (lP 1 [0] ++ [.drop 1, .place fP, .read 0])).waits = [] ∧
+    (eP.run (lP 1 [0] ++ [.drop 1, .place fP, .read 0])).render 0 = 7 ∧
+    (eP.run [.place fP, .read 0, .reconnect, .proof 5 0]).waits = [] := by
+  decide
 
 /-! ## One snapshot
 
