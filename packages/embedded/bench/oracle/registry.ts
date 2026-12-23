@@ -87,6 +87,16 @@ class Globals {
     }
   }
 
+  /** `body`, a root run, then the syscalls its context installed taken off, as its isolate ends with
+   * it: a registry made after it holds none of it. */
+  static async root<T>(this: void, body: () => Promise<T>): Promise<T> {
+    try {
+      return await body();
+    } finally {
+      Reflect.deleteProperty(globalThis, "Convex");
+    }
+  }
+
   #put(): void {
     for (const { of, key, own } of this.#held)
       if (own === undefined) Reflect.deleteProperty(of, key);
@@ -786,7 +796,7 @@ export class Registry {
       this.#crossed = [];
       ctx.load(this.contexts[name] ?? 0);
       const answered = await this.#within(name, async () =>
-        crossed(await run(this.ctx(ctx, name, true), crossed(given))),
+        Globals.root(async () => crossed(await run(this.ctx(ctx, name, true), crossed(given)))),
       );
       this.used = { ...ctx.used };
       return answered;
@@ -839,7 +849,8 @@ export class Registry {
     const { run } = this.#handler(Registry.reference(name));
     return await this.store.read(
       this.store.now,
-      async (ctx) => crossed(await run(this.ctx(ctx, name, false), crossed(args))),
+      async (ctx) =>
+        Globals.root(async () => crossed(await run(this.ctx(ctx, name, false), crossed(args)))),
       subscribed,
     );
   }
@@ -898,9 +909,9 @@ export class Registry {
       await this.store.write(async (ctx) => {
         this.#crossed = [];
         await ctx.db.patch(JOBS, next._id, { state: { kind: "inProgress" } });
-        await this.#within(name, async () => {
-          await run(this.ctx(ctx, name, true, next._id), crossed(next.args));
-        });
+        await this.#within(name, async () =>
+          Globals.root(async () => run(this.ctx(ctx, name, true, next._id), crossed(next.args))),
+        );
         await ctx.db.patch(JOBS, next._id, { state: { kind: "success" } });
         this.jobBytes = Math.max(this.jobBytes, ctx.used.bytesWritten);
       }, snapshot);
