@@ -329,15 +329,6 @@ export class Nest {
     return { ...ctx, meta: { ...meta, getTransactionMetrics } };
   }
 
-  /** {@link NestedLimits} */
-  static async within(
-    this: void,
-    ctx: { meta: { getTransactionMetrics(): Promise<TransactionMetrics> } },
-    budget: TransactionLimits | undefined,
-  ): Promise<void> {
-    if (budget !== undefined) Meter.held(await ctx.meta.getTransactionMetrics(), {});
-  }
-
   /** {@link Nested} */
   static part(this: void, token: string, chunk: unknown): ConvexError<Record<string, ConvexValue>> {
     return new ConvexError({ [Nest.TOKEN]: token, chunk: Value.check(chunk) });

@@ -30,8 +30,7 @@ Nested:
     each call spends is its own and its throw reaches its caller as Convex spells it: its arguments
     cross as Convex's JSON within Convex's argument limit and are held to its validator
     (runtime/client.yaml, Validated), `ctx.meta.getFunctionMetadata()` answers its own name and
-    visibility, the metrics its `transactionLimits` name grow that much past the transaction's spend
-    as it starts, its module's context among them (runtime/meta.yaml, Nested), a `paginate` it reads
+    visibility, its `transactionLimits` hold it (runtime/meta.yaml, Nested), a `paginate` it reads
     spends its caller's one only where it returns (queries/pagination.yaml, Single), and its value
     is held to Convex's return limit by its own Convex size, to its array length and nesting, and to
     its `returns`, `undefined` as `null`; a page's call hands its caller its rows, its paginate and

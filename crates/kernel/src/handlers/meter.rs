@@ -841,17 +841,6 @@ impl Meter {
         }
     }
 
-    /// docs/spec/runtime/meta.yaml, Nested
-    fn fits(&self, budget: &[(Metric, u64)], context: usize) -> Result<(), StorageError> {
-        let metric = Metric::DatabaseQueries;
-        match budget.iter().find(|(held, _)| *held == metric) {
-            Some(&(_, amount)) if Self::reserved(context) as u64 > amount => {
-                Err(refuse(metric, self.inside(metric).saturating_add(amount)))
-            }
-            _ => Ok(()),
-        }
-    }
-
     /// docs/spec/runtime/dispatch.yaml, Nested
     fn start(&mut self, replaying: bool, ranges: usize) -> Result<(), StorageError> {
         if replaying {
@@ -1399,40 +1388,22 @@ impl Meter {
             self.mixed()?;
         }
         self.guarded(context)?;
-        if let Some(budget) = budget {
-            self.fits(budget, context)?;
-        }
         let load = Self::load(&mut self.loaded, name);
         self.start(replaying, load)?;
-        let held = budget.map(|budget| self.within(budget));
-        let started = self.start(replaying, context).and_then(|()| {
-            if replaying && mutation && component {
-                self.predict(&[
-                    (Metric::DocumentsRead, 1),
-                    (Metric::BytesRead, Limits::COMPONENT_ROW_BYTES),
-                    (Metric::DocumentsWritten, 1),
-                    (Metric::BytesWritten, Limits::COMPONENT_ROW_BYTES),
-                ])
-            } else {
-                Ok(())
-            }
-        });
-        if let Err(error) = started {
-            if let Some(held) = held {
-                self.restore(held);
-            }
-            return Err(error);
+        self.start(replaying, context)?;
+        if replaying && mutation && component {
+            self.predict(&[
+                (Metric::DocumentsRead, 1),
+                (Metric::BytesRead, Limits::COMPONENT_ROW_BYTES),
+                (Metric::DocumentsWritten, 1),
+                (Metric::BytesWritten, Limits::COMPONENT_ROW_BYTES),
+            ])?;
         }
         if !component && let Some(replay) = self.mode.replay_mut() {
-            if let Err(error) = Self::frame(replay) {
-                if let Some(held) = held {
-                    self.restore(held);
-                }
-                return Err(error);
-            }
+            Self::frame(replay)?;
             replay.frames.push(Frame::default());
         }
-        Ok(held)
+        Ok(budget.map(|budget| self.within(budget)))
     }
 
     /// docs/spec/runtime/dispatch.yaml, Nested, Foreseen

@@ -13,20 +13,15 @@ Members:
 
 Nested:
   rule: >-
-    A nested `runQuery` or `runMutation` may grow each metric its `transactionLimits` names that
-    much past the transaction's spend before it starts, never past the limit in force, until it
-    ends: Convex validates the call in its caller's transaction, then sets them, then runs the
-    call's context, so the reads loading a module the transaction has not loaded (a first load, at
-    most `loadIndexRanges`) spend before them, a load past the transaction's room failing only the
-    call, which its caller catches, and the index ranges its context reads
-    (runtime/limits/transactions.yaml, Guarded) inside them. A replicated run's call carries them to
-    the deployment's, a record's replay and a hosted run alike, which hands them to Convex's call of
-    the function's transport, its join and answer inside them as its handler's reads are. Embedded's
-    own reads are no application's: the caller widens each named metric by its transport module's
-    context load before Convex sets them, and the transport holds only the handler's reads to the
-    budget the application named, so a call answers or is refused where plain Convex's would, a
-    refusal `EMBEDDED_INADMISSIBLE` `limitExceeded`, typed and catchable, with the reads its run
-    made, on the device and the deployment alike.
+    A nested `runQuery` or `runMutation` may spend, of each metric its `transactionLimits` names,
+    that much past what the transaction spent before its handler starts, never past the limit in
+    force, until it ends: the application's own reads and writes as Convex counts them, an index
+    range the transaction already read counting none. Embedded's own reads are no application's and
+    count none: the device spends the start of the call (runtime/limits/transactions.yaml, Guarded)
+    before the limit, and the deployment, where Convex counts it inside, widens the limit by it. The
+    read or write that crosses it is refused `EMBEDDED_INADMISSIBLE` `limitExceeded`, typed and
+    catchable, and a call that catches the refusal goes on and answers, on the device and the
+    deployment alike.
   from: [principles.Convex, principles.Typed]
 
 Stale:

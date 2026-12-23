@@ -230,9 +230,8 @@ Nested:
     reference, admitted by its kind and placement, counted as its caller's n-th call of the function
     before anything refuses it (mutations/nested.yaml, Framed), and refused past convex-backend's
     `MAX_REACTOR_CALL_DEPTH`, 8, as `async_syscall.rs` refuses it (mutations/nested.yaml, Depth). Its
-    `transactionLimits` narrow each metric it names to what it may grow by past what the
-    transaction spent, its start among it, never past the limit in force, and its return restores
-    them (runtime/meta.yaml, Nested); a call refused before its frame undoes that narrowing and any
+    `transactionLimits` hold from its start's end to its return (runtime/meta.yaml, Nested); a call
+    refused before its frame undoes that narrowing and any
     stale meter it set aside, and one refused after its start drops the frame and what it staged. A
     mutation that throws rolls back its writes, record edits, effects and checkpoints, so a
     replicated caller's record holds exactly what its nested calls left. Convex Auth's `getSession`

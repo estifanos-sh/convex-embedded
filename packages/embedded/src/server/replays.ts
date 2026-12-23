@@ -297,16 +297,9 @@ export class Replays {
     const run = new Run(metered, this.mutation.installation, undefined, join, opened);
     if (join.watched === true) run.capture.watch();
     try {
-      const joined = await this.#joined(metered, run, authored);
-      await Nest.within(metered, join.budget);
-      return joined;
+      return await this.#joined(metered, run, authored);
     } catch (error) {
       const modules = (await Loaded.decode(metered)?.delta()) ?? "";
-      try {
-        await Nest.within(metered, join.budget);
-      } catch (spent) {
-        throw Nest.thrown(spent, join.token, run.capture, modules);
-      }
       throw await run.evaluated(() => Nest.thrown(error, join.token, run.capture, modules));
     }
   }
