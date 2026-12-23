@@ -5,16 +5,15 @@
  * {@link Rows}, persistent, so a commit costs the documents it wrote and a version shares the rest.
  */
 import type { PaginationOptions, PaginationResult } from "convex/server";
-import { filterBuilderImpl } from "convex-js/filter";
+import { filterBuilderImpl, serializeExpression } from "convex-js/filter";
 import { convexToJson } from "convex/values";
 
 import { Value } from "../../src/client/value";
 import { Answer } from "../../src/lib/answer";
-import { Filter } from "../../src/client/filter";
 import { Scan as Scanned } from "../../src/client/scan";
 import { Expression } from "../../src/server/expression";
 import { commitTsPlaceholder } from "../../src/lib/commit";
-import { EmbeddedInvariantError } from "../../src/lib/error";
+import { ApplicationError, EmbeddedInvariantError, errorMessage } from "../../src/lib/error";
 import { Limit } from "../../src/lib/limit";
 import { LIMITS } from "../../src/lib/limits";
 import { DocumentSize } from "../../src/lib/size";
@@ -22,6 +21,8 @@ import { TableNumber } from "../../src/lib/table";
 import { validateJson, type HostedIds } from "../../src/client/validate";
 import { encodeValidator } from "../../src/schema/meta";
 import schema from "../../src/component/schema";
+import { Refusals } from "./refusals";
+import type { Validator } from "./validator";
 import { Rows } from "./rows";
 
 export type Doc = Record<string, unknown> & { _id: string; _creationTime: number };
@@ -167,7 +168,11 @@ type Searched = { readonly field: string; readonly query: string };
 type Scored = { readonly doc: Doc; readonly score: number };
 
 class Scan implements AsyncIterable<Doc> {
+  /** convex-js's one use of a query: a table's own is chained as often as it is asked, and each
+   * query chained from it once (`QueryInitializerImpl`, `QueryImpl`). */
+  #state: "table" | "query" | "chained" = "table";
   #index = "by_creation_time";
+  #ordered = false;
   readonly #bounds: Bound[] = [];
   #desc = false;
   /** The row a page resumes past (`paginate`). */
@@ -185,9 +190,28 @@ class Scan implements AsyncIterable<Doc> {
     private readonly table: string,
   ) {}
 
-  withIndex(index: string, range?: (q: unknown) => unknown): this {
-    this.#index = index;
-    const bounds = this.#bounds;
+  /** The query a call chains from this one, which takes no other. */
+  #chain(): Scan {
+    if (this.#state === "chained")
+      throw new ApplicationError(
+        "A query can only be chained once and can't be chained after iteration begins.",
+      );
+    if (this.#state === "query") this.#state = "chained";
+    const next = new Scan(this.txn, this.table);
+    next.#state = "query";
+    next.#index = this.#index;
+    next.#bounds.push(...this.#bounds);
+    next.#desc = this.#desc;
+    next.#ordered = this.#ordered;
+    next.#search = this.#search;
+    next.#tests.push(...this.#tests);
+    return next;
+  }
+
+  withIndex(index: string, range?: (q: unknown) => unknown): Scan {
+    const next = this.#chain();
+    next.#index = index;
+    const bounds = next.#bounds;
     const builder = {
       eq: (field: string, value: unknown) => (bounds.push(Scan.bound(field, "eq", value)), builder),
       gt: (field: string, value: unknown) => (bounds.push(Scan.bound(field, "gt", value)), builder),
@@ -210,16 +234,17 @@ class Scan implements AsyncIterable<Doc> {
       },
     };
     range?.(builder);
-    return this;
+    return next;
   }
 
   /**
    * Convex's `withSearchIndex`, its `eq` filters held as bounds. Its read is the whole table, so
    * every write to the table runs it again (docs/spec/search/consistency.yaml, Watch).
    */
-  withSearchIndex(index: string, build: (q: unknown) => unknown): this {
-    this.#index = index;
-    const bounds = this.#bounds;
+  withSearchIndex(index: string, build: (q: unknown) => unknown): Scan {
+    const next = this.#chain();
+    next.#index = index;
+    const bounds = next.#bounds;
     const filters = {
       eq: (field: string, value: unknown) => (bounds.push(Scan.bound(field, "eq", value)), filters),
       /** convex-js `SearchFilterBuilderImpl`'s record of the search it built. */
@@ -233,11 +258,11 @@ class Scan implements AsyncIterable<Doc> {
         ];
       },
     };
-    const searched = (): Searched | undefined => this.#search;
+    const searched = (): Searched | undefined => next.#search;
     build({
-      search: (field: string, query: string) => ((this.#search = { field, query }), filters),
+      search: (field: string, query: string) => ((next.#search = { field, query }), filters),
     });
-    return this;
+    return next;
   }
 
   /** A bound as convex-js's builders take it: its operand copied and encoded at the call. */
@@ -332,24 +357,34 @@ class Scan implements AsyncIterable<Doc> {
     return order(key[0], score) > 0 || (order(key[0], score) === 0 && order(key[1], created) > 0);
   }
 
-  order(direction: "asc" | "desc"): this {
-    this.#desc = direction === "desc";
-    return this;
+  order(direction: "asc" | "desc"): Scan {
+    const next = this.#chain();
+    if (next.#search !== undefined)
+      throw new ApplicationError(
+        "Search queries must always be in relevance order. Can not set order manually.",
+      );
+    if (next.#ordered) throw new ApplicationError("Queries may only specify order at most once");
+    next.#ordered = true;
+    next.#desc = direction === "desc";
+    return next;
   }
 
   /** Convex's `filter`: the expression convex-js's builder built tests each row the index range
    * read, so the read counts every row it takes and a page lists the ones that pass. */
-  filter(predicate: (q: typeof filterBuilderImpl) => unknown): this {
-    const built = Filter.decode(predicate(filterBuilderImpl));
-    if (built === undefined)
-      throw new EmbeddedInvariantError("oracle store: a filter convex-js's builder did not build");
-    this.#tests.push(Expression.decode(built));
-    return this;
+  filter(predicate: (q: typeof filterBuilderImpl) => unknown): Scan {
+    const next = this.#chain();
+    const built = serializeExpression(predicate(filterBuilderImpl));
+    next.#tests.push(Expression.decode(Value.decodeJson(built)));
+    return next;
   }
 
   #passes(doc: Doc): boolean {
     const row = Value.object(doc);
-    return this.#tests.every((test) => test.passes(row));
+    try {
+      return this.#tests.every((test) => test.passes(row));
+    } catch (error) {
+      throw new ApplicationError(errorMessage(error));
+    }
   }
 
   async *[Symbol.asyncIterator](): AsyncGenerator<Doc> {
@@ -369,6 +404,12 @@ class Scan implements AsyncIterable<Doc> {
       `${this.table}\0${this.#index}\0${JSON.stringify(this.#bounds, Scan.keyed)}\0${String(this.#desc)}\0${JSON.stringify(this.#after ?? null, Scan.keyed)}\0${JSON.stringify(this.#search ?? null)}`,
     );
     const search = this.#search;
+    if (search === undefined)
+      Refusals.range(
+        `${Versions.named(this.table)}.${this.#index}`,
+        this.txn.versions.fields(this.table, this.#index),
+        this.#bounds,
+      );
     const read: Read = {
       table: this.table,
       index: search === undefined ? this.#index : "by_creation_time",
@@ -538,7 +579,12 @@ class Scan implements AsyncIterable<Doc> {
   }
 
   static decode(this: void, text: string): Cursor | undefined {
-    const parsed: unknown = JSON.parse(text);
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(text);
+    } catch {
+      return undefined;
+    }
     if (typeof parsed !== "object" || parsed === null) return undefined;
     if ("start" in parsed) return { kind: "start" };
     if ("end" in parsed) return { kind: "end" };
@@ -557,15 +603,25 @@ class Scan implements AsyncIterable<Doc> {
    * come and go. A query journals the end its page answered.
    */
   async paginate(options: PaginationOptions): Promise<PaginationResult<Doc>> {
+    return await this.#chain().#paginate(options);
+  }
+
+  async #paginate(options: PaginationOptions): Promise<PaginationResult<Doc>> {
+    // convex-backend `async_syscall.rs`, `query_page`
+    try {
+      Answer.check(options);
+    } catch (error) {
+      throw new ApplicationError(errorMessage(error));
+    }
+    // A cursor left out crosses as none, `undefined` leaving no JSON.
+    const given: string | null | undefined = options.cursor;
     const start: Cursor | undefined =
-      options.cursor === null ? { kind: "start" } : Scan.decode(options.cursor);
+      given === null || given === undefined ? { kind: "start" } : Scan.decode(given);
     const pinned =
       (options.endCursor ?? (this.txn.writable ? undefined : this.txn.prior)) || undefined;
     const end = pinned === undefined ? undefined : Scan.decode(pinned);
-    // convex-backend `async_syscall.rs`, `query_page`
-    Answer.check(options);
     if (start === undefined || (pinned !== undefined && end === undefined))
-      throw new EmbeddedInvariantError("oracle store: a cursor this store did not write");
+      throw new ApplicationError("Failed to parse cursor");
     // docs/spec/queries/pagination.yaml, Single: Convex's journal refuses a query's second page.
     if (!this.txn.writable) {
       if (this.txn.paginated)
@@ -630,12 +686,17 @@ class Scan implements AsyncIterable<Doc> {
   }
 
   async first(): Promise<Doc | null> {
-    for await (const doc of this) return doc;
+    for await (const doc of this.#chain()) return doc;
     return null;
   }
 
   async unique(): Promise<Doc | null> {
-    return await this.first();
+    const [found, second] = await this.take(2);
+    if (found !== undefined && second !== undefined)
+      throw new ApplicationError(
+        `unique() query returned more than one result from table ${Versions.named(this.table)}:\n [${found._id}, ${second._id}, ...]`,
+      );
+    return found ?? null;
   }
 
   async collect(): Promise<Doc[]> {
@@ -645,8 +706,11 @@ class Scan implements AsyncIterable<Doc> {
   }
 
   async take(n: number): Promise<Doc[]> {
+    Refusals.given(n, 1, "n", "take");
+    if (!Number.isInteger(n) || n < 0)
+      throw new TypeError("Arg 1 `n` to `take` must be a non-negative integer");
     const out: Doc[] = [];
-    for await (const doc of this) {
+    for await (const doc of this.#chain()) {
       if (out.length >= n) break;
       out.push(doc);
     }
@@ -738,7 +802,9 @@ class Txn {
     readonly versions: Versions,
     readonly writable: boolean,
     private readonly version: number,
-  ) {}
+  ) {
+    this.app = this.#refused(this.#view((table) => versions.rooted(table)));
+  }
 
   /** What each nested call running under `transactionLimits` may spend through, by metric: the
    * transaction's spend as it started plus what was handed it, innermost last. */
@@ -984,11 +1050,12 @@ class Txn {
       const bits = new Uint8Array(16);
       new DataView(bits.buffer).setUint32(12, created);
       const _id =
-        typeof value._id === "string"
+        typeof value._id === "string" && !this.versions.applied(table)
           ? value._id
           : number === undefined
             ? `${table}:${created}`
             : TableNumber.encode(number, bits);
+      if (this.versions.applied(table)) Refusals.system(_id, created, value);
       const doc: Doc = { ...value, _id, _creationTime: created };
       this.versions.stored(table, doc);
       this.versions.wrote(doc);
@@ -1002,7 +1069,7 @@ class Txn {
       const [table, id, value] = this.#args(args);
       const tableOf = this.#mutable(table);
       const held = tableOf.get(id) ?? this.versions.outside(table, this.version, id) ?? undefined;
-      if (held === undefined) throw new EmbeddedInvariantError(`oracle store: no ${id}`);
+      if (held === undefined) throw new ApplicationError(`Update on nonexistent document ID ${id}`);
       this.#rewrites(table, id, held);
       const doc: Doc = { ...held };
       for (const [key, next] of Object.entries(value))
@@ -1011,6 +1078,7 @@ class Txn {
           convexToJson({ [key]: null });
           Reflect.deleteProperty(doc, key);
         } else doc[key] = next;
+      if (this.versions.applied(table)) Refusals.system(id, held._creationTime, doc);
       if (Value.equal(doc, held)) return;
       const refused = this.versions.validator?.(Versions.named(table), doc);
       // Convex's validator refuses a patch with a plain `Error`, which a settle tells from its own
@@ -1028,8 +1096,10 @@ class Txn {
       const [table, id, value] = this.#args(args);
       const tableOf = this.#mutable(table);
       const held = tableOf.get(id);
-      if (held === undefined) throw new EmbeddedInvariantError(`oracle store: no ${id}`);
+      if (held === undefined)
+        throw new ApplicationError(`Replace on nonexistent document ID ${id}`);
       this.#rewrites(table, id, held);
+      if (this.versions.applied(table)) Refusals.system(id, held._creationTime, value);
       const doc: Doc = { ...value, _id: held._id, _creationTime: held._creationTime };
       for (const [key, next] of Object.entries(doc))
         if (next === undefined) Reflect.deleteProperty(doc, key);
@@ -1046,6 +1116,8 @@ class Txn {
       const id = String(args.length >= 2 ? args[1] : args[0]);
       const tableOf = this.#mutable(table);
       const held = tableOf.get(id);
+      if (held === undefined && this.versions.applied(table))
+        throw new ApplicationError(`Delete on nonexistent document ID ${id}`);
       if (held !== undefined) this.#rewrites(table, id, held);
       this.writes.push({ table, id, before: held, after: undefined, by: this.versions.by });
       this.versions.meter("written", 1);
@@ -1067,12 +1139,69 @@ class Txn {
 
   /** {@link db} as the application's functions reach it: its tables are the root component's,
    * which the component's own tables of the same name never meet ({@link Versions.rooted}). */
-  readonly app: Txn["db"] = this.#view((table) => this.versions.rooted(table));
+  readonly app: Txn["db"];
 
   /** {@link db} as the functions of the component installed at `mount` reach it: its tables are
    * keyed by its path, as Convex keys a component's tables, so no other component's meet them. */
   mounted(mount: string): Txn["db"] {
     return this.#view((table) => `${mount}/${table}`);
+  }
+
+  /** The application's `db` refusing the calls Convex refuses, where the application's tables have
+   * their numbers: a harness's own application, which numbers none, names its rows by table. */
+  #refused(db: Txn["db"]): Txn["db"] {
+    const { refusals } = this.versions;
+    if (refusals === undefined) return db;
+    const row = (args: readonly unknown[]): [string | undefined, unknown, unknown] =>
+      args[2] === undefined ? [undefined, args[0], args[1]] : [String(args[0]), args[1], args[2]];
+    const rewrite =
+      (method: "patch" | "replace") =>
+      async (...args: unknown[]): Promise<void> => {
+        const [table, id, value] = row(args);
+        Refusals.given(id, 1, "id", method);
+        Refusals.given(value, 2, "value", method);
+        refusals.written(`db.${method}`, table, id);
+        Refusals.value(`db.${method}`, value);
+        await db[method](...(table === undefined ? [id, value] : [table, id, value]));
+      };
+    const side = (system: boolean) => ({
+      query: (table: string) => {
+        Refusals.sided(table, system, "query");
+        return (system ? db.system : db).query(table);
+      },
+      normalizeId: (table: string, id: string) => {
+        Refusals.given(table, 1, "tableName", "normalizeId");
+        Refusals.given(id, 2, "id", "normalizeId");
+        Refusals.sided(table, system, "normalizeId");
+        return (system ? db.system : db).normalizeId(table, id);
+      },
+      get: async (first: string, second?: string) => {
+        const [table, id] = second === undefined ? [undefined, first] : [first, second];
+        refusals.read(table, id, system);
+        const { get } = system ? db.system : db;
+        return table === undefined ? await get(id) : await get(table, id);
+      },
+    });
+    return {
+      ...db,
+      ...side(false),
+      system: side(true),
+      insert: async (table: string, value: Record<string, unknown>) => {
+        if (table.startsWith("_"))
+          throw new ApplicationError("System tables (prefixed with `_`) are read-only.");
+        Refusals.given(value, 2, "value", "insert");
+        Refusals.value("db.insert", value);
+        return await db.insert(table, value);
+      },
+      patch: rewrite("patch"),
+      replace: rewrite("replace"),
+      delete: async (first: unknown, second?: unknown) => {
+        const [table, id] = second === undefined ? [undefined, first] : [String(first), second];
+        Refusals.given(id, 1, "id", "delete");
+        refusals.written("db.delete", table, id);
+        await db.delete(...(table === undefined ? [id] : [table, id]));
+      },
+    };
   }
 
   /** {@link db} with every table it names keyed by `scoped`. */
@@ -1217,6 +1346,7 @@ export class Versions implements HostedIds {
    * @param numbers each application table's number, which its inserts' ids spell as Convex's do
    * @param indexes each application table's indexes, by name, with the fields each orders by
    * @param mounted each installed component's tables' indexes, keyed by its mount ({@link Txn.mounted})
+   * @param documents each application table's validator, which Convex holds its documents to
    */
   constructor(
     readonly outside: (table: string, version: number, id: string) => Doc | null | undefined = () =>
@@ -1224,11 +1354,21 @@ export class Versions implements HostedIds {
     numbers: ReadonlyMap<string, number> = new Map(),
     indexes: ReadonlyMap<string, ReadonlyMap<string, string[]>> = new Map(),
     mounted: ReadonlyMap<string, ReadonlyMap<string, string[]>> = new Map(),
+    documents: (owner: Refusals["owner"]) => ReadonlyMap<string, Validator> = () => new Map(),
   ) {
     this.#named = new Set(numbers.keys());
-    // Convex's file table, a system table its uploads number as an application's table is.
+    // Convex's file and job tables, system tables numbered as an application's table is.
     this.#file("_storage", Versions.STORAGE);
+    this.#file("_scheduled_functions", Versions.SCHEDULED);
     for (const [table, number] of numbers) this.#file(ROOT + table, number);
+    this.refusals =
+      numbers.size === 0
+        ? undefined
+        : new Refusals((number) => {
+            const key = this.owner(number);
+            return key === undefined ? undefined : Versions.named(key);
+          });
+    this.#documents = documents(this.refusals?.owner ?? (() => undefined));
     this.indexes = new Map([
       ...[...indexes].map(([table, held]) => [ROOT + table, held] as const),
       ...mounted,
@@ -1237,6 +1377,16 @@ export class Versions implements HostedIds {
 
   /** The tables the application's schema names, none for a harness's own application. */
   readonly #named: ReadonlySet<string>;
+  /** What Convex refuses of the application's calls, where its tables have numbers. */
+  readonly refusals: Refusals | undefined;
+  readonly #documents: ReadonlyMap<string, Validator>;
+
+  /** Whether a write of `table` is the application's, which Convex holds to its schema and gives
+   * its system fields: a preparation's rows ({@link unlimited}) keep theirs, as an import's do. */
+  applied(table: string): boolean {
+    return this.refusals !== undefined && !this.unlimited && table.startsWith(ROOT);
+  }
+
   /** Each application table's number, which its inserts' ids spell as Convex's do, by its key. */
   readonly #numbers = new Map<string, number>();
   /** Each number's table key. */
@@ -1245,6 +1395,8 @@ export class Versions implements HostedIds {
   #next = 0;
   /** `_storage`'s number, below every application table's (from 10,001). */
   static readonly STORAGE = 10_000;
+  /** `_scheduled_functions`' number, below it. */
+  static readonly SCHEDULED = 9_999;
   /** Each application table's indexes, by name, with the fields each orders by, by its key. */
   private readonly indexes: ReadonlyMap<string, ReadonlyMap<string, string[]>>;
 
@@ -1340,6 +1492,17 @@ export class Versions implements HostedIds {
       const fields = Object.entries(doc).filter(([key]) => !key.startsWith("_"));
       validateJson(resolved(Object.fromEntries(fields), 0n), declared, table, this);
     }
+    if (this.applied(table)) {
+      const validator = this.#documents.get(Versions.named(table));
+      if (validator !== undefined)
+        Refusals.schema(
+          Versions.named(table),
+          validator,
+          Value.object(resolved(doc, 2n ** 63n - 1n)),
+        );
+      const refused = DocumentSize.refusal(DocumentSize.value(doc));
+      if (refused !== undefined) throw new ApplicationError(refused);
+    }
     const what = `a ${table} document`;
     this.bounded(what, doc);
     const bytes = DocumentSize.measure(doc, LIMITS.longestId);
@@ -1364,8 +1527,8 @@ export class Versions implements HostedIds {
     const found =
       this.indexes.get(table)?.get(index) ??
       declared?.[" indexes"]().find(({ indexDescriptor }) => indexDescriptor === index)?.fields;
-    if (found === undefined) throw new EmbeddedInvariantError(`oracle store: no index ${key}`);
-    const fields = [...found, "_creationTime"];
+    if (found === undefined) throw new ApplicationError(`Index ${Versions.named(key)} not found.`);
+    const fields = [...found.filter((field) => field !== "_creationTime"), "_creationTime"];
     this.#indexed.set(key, fields);
     return fields;
   }

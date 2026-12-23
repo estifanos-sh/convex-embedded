@@ -492,7 +492,7 @@ pub(super) fn space(
         &serde_json::json!({
             "user": "alice",
             "name": "alice",
-            "image": { "storageId": "kg2oracle", "size": 0 },
+            "image": { "storageId": "j1700000000000000000000000001qje", "size": 0 },
         }),
     )?;
     let seeded: Vec<serde_json::Value> = world.socket.rows("spaces")?;

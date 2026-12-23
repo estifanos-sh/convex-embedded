@@ -38,6 +38,7 @@ import { Limit } from "../../src/lib/limit";
 import { LIMITS } from "../../src/lib/limits";
 import { DocumentSize } from "../../src/lib/size";
 import { Transport } from "../../src/server/transport";
+import { Refusals } from "./refusals";
 import { type Ctx, type Doc, type Handed, type Tabled, type Used, Versions } from "./store";
 import { Validator } from "./validator";
 
@@ -171,10 +172,33 @@ const crossing = (value: unknown): { held: unknown; json: JSONValue } => {
 };
 const crossed = (value: unknown): unknown => crossing(value).held;
 
+/** A call's arguments as convex-js takes them (`common/index.ts`, `parseArgs`). */
+const parsed = (args: unknown): unknown => {
+  if (args === undefined) return {};
+  if (typeof args === "object" && args !== null) {
+    const prototype: unknown = Reflect.getPrototypeOf(args);
+    if (prototype === null || prototype === Object.prototype) return args;
+    if (Object(Reflect.get(Object(prototype), "constructor")).name === "Object") return args;
+  }
+  throw new ApplicationError(
+    `The arguments to a Convex function must be an object. Received: ${Reflect.apply(String, undefined, [args])}`,
+  );
+};
+
+/** What convex-backend refuses of a call before its function runs, whose words cross a nested call
+ * as they are (`udf/src/validation.rs`, `JsError::from_message`). */
+class Unrun extends ApplicationError {}
+
+/** A function by its handler, and its kind but where another component's stands in for it. */
+interface Registered {
+  readonly kind?: "Query" | "Mutation";
+  readonly run: Handler;
+}
+
 export class Registry {
   /** Where the deployment's files read and its uploads post: a host the World answers itself. */
   static readonly FILES = "https://oracle.invalid/files";
-  readonly #handlers = new Map<string, Handler>();
+  readonly #handlers = new Map<string, Registered>();
   /** The jobs {@link drain} ran, by name. */
   readonly ran = new Map<string, number>();
   /** Each writer a retire step ran for while another of its writer waited: two collection passes
@@ -321,6 +345,19 @@ export class Registry {
     };
   }
 
+  /** A file's id as convex-backend parses it (`model/src/file_storage/mod.rs`, `FileStorageId`):
+   * a hosted id, or the UUID it was named by before. */
+  static #stored(this: void, method: string, id: string): void {
+    if (
+      Refusals.undecoded(id) === undefined ||
+      /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(id)
+    )
+      return;
+    throw new ApplicationError(
+      `Invalid argument \`storageId\` for \`${method}\`: Invalid storage ID: "${id}". Storage ID should be an\n                    Id of '_storage' table, or a UUID string.`,
+    );
+  }
+
   /** The limits a nested call was handed, which Convex serializes as the call is made, after its
    * arguments (convex-js `runUdf`). */
   static #limits(this: void, asked: Handed | undefined): Handed | undefined {
@@ -351,27 +388,32 @@ export class Registry {
 
   /** `handler` under `name`, as a function another component mounts registers it. */
   define(name: string, handler: (args: unknown) => Promise<unknown>): void {
-    this.#handlers.set(name, async (_, args) => await handler(args));
+    this.#handlers.set(name, { run: async (_, args) => await handler(args) });
   }
 
   /** `registration` under `name`, where it is a registered Convex function: arguments its `args`
    * validator refuses are refused before its handler runs, as Convex refuses them. */
   add(name: string, registration: unknown): void {
     const held: unknown = Reflect.get(Object(registration), "_handler");
-    const kind =
-      Reflect.get(Object(registration), "isQuery") === true ||
-      Reflect.get(Object(registration), "isMutation") === true;
-    if (typeof held !== "function" || !kind) return;
+    const kind = (["Query", "Mutation"] as const).find(
+      (each) => Reflect.get(Object(registration), `is${each}`) === true,
+    );
+    if (typeof held !== "function" || kind === undefined) return;
     const exported: unknown = Reflect.get(Object(registration), "exportArgs");
     if (typeof exported !== "function")
       throw new EmbeddedInvariantError(`oracle: ${name}'s args not exported`);
-    const validator = new Validator(String(Reflect.apply(exported, registration, [])));
-    this.#handlers.set(name, async (ctx, args) => {
+    const inside =
+      this.component(name) || [...this.#mounts].some((held) => name.startsWith(`${held}/`));
+    const validator = new Validator(
+      String(Reflect.apply(exported, registration, [])),
+      inside ? undefined : this.store.refusals?.owner,
+    );
+    const run: Handler = async (ctx, args) => {
       const refused = validator.refusal(args);
-      if (refused !== undefined)
-        throw new ApplicationError(`ArgumentValidationError: ${refused} in ${name}'s arguments`);
+      if (refused !== undefined) throw new Unrun(`ArgumentValidationError: ${refused}`);
       return await Promise.resolve(Reflect.apply(held, undefined, [ctx, args]));
-    });
+    };
+    this.#handlers.set(name, { kind, run });
   }
 
   /** The tables `name` reads and writes: its component's, the embedded one's or the
@@ -382,11 +424,16 @@ export class Registry {
     return this.component(name) ? ctx.db : ctx.app;
   }
 
-  #handler(reference: unknown): { name: string; run: Handler } {
+  /** The function `reference` names, refused where it is no `asked` (`udf/src/validation.rs`). */
+  #handler(reference: unknown, asked?: Registered["kind"]): { name: string; run: Handler } {
     const name = named(reference);
-    const run = this.#handlers.get(name);
-    if (run === undefined) throw new EmbeddedInvariantError(`oracle: no function ${name}`);
-    return { name, run };
+    const held = this.#handlers.get(name);
+    if (held === undefined) throw new EmbeddedInvariantError(`oracle: no function ${name}`);
+    if (asked !== undefined && held.kind !== undefined && held.kind !== asked)
+      throw new ApplicationError(
+        `Trying to execute ${name.replace(":", ".js:")} as ${asked}, but it is defined as ${held.kind}.`,
+      );
+    return { name, run: held.run };
   }
 
   /**
@@ -402,7 +449,7 @@ export class Registry {
       ctx.scheduled();
       return await ctx.db.insert(JOBS, {
         name: named(reference),
-        args: crossed(args ?? {}),
+        args: crossed(parsed(args)),
         scheduledTime: at,
         // Convex's own `_scheduled_functions` state, spelled as Convex spells it.
         // ast-grep-ignore: no-ing-name-ts
@@ -444,10 +491,20 @@ export class Registry {
         },
       },
       storage: {
-        getUrl: async (id: string) =>
-          (await ctx.db.system.get("_storage", id)) === null ? null : `${Registry.FILES}/${id}`,
+        getUrl: async (id: string) => {
+          Refusals.given(id, 1, "storageId", "getUrl");
+          Registry.#stored("storage.getUrl", id);
+          return (await ctx.db.system.get("_storage", id)) === null
+            ? null
+            : `${Registry.FILES}/${id}`;
+        },
         generateUploadUrl: async () => `${Registry.FILES}/upload`,
-        delete: async (id: string) => await ctx.db.delete("_storage", id),
+        delete: async (id: string) => {
+          Registry.#stored("storage.delete", id);
+          if ((await ctx.db.system.get("_storage", id)) === null)
+            throw new ApplicationError(`storage id ${id} not found`);
+          await ctx.db.delete("_storage", id);
+        },
       },
       ...(writable
         ? {
@@ -467,6 +524,11 @@ export class Registry {
                 return await schedule(when, reference, args);
               },
               cancel: async (id: string) => {
+                const undecoded = Refusals.undecoded(id);
+                if (undecoded !== undefined)
+                  throw new ApplicationError(
+                    `Invalid argument \`id\` for \`db.cancel_job\`: ${undecoded}`,
+                  );
                 await ctx.db.patch(JOBS, id, { state: { kind: "canceled" } });
               },
             },
@@ -475,10 +537,10 @@ export class Registry {
       runQuery: Registry.#asking(
         writable ? "read" : "refused",
         async (reference, args, asked, stale) => {
-          const { name: called, run } = this.#handler(reference);
+          const { name: called, run } = this.#handler(reference, "Query");
           this.calls += 1;
           this.called.set(called, (this.called.get(called) ?? 0) + 1);
-          const { held: given, json } = crossing(args ?? {});
+          const { held: given, json } = crossing(parsed(args));
           const limits = Registry.#limits(asked);
           const sized = DocumentSize.value([Registry.value(given)]);
           if (sized > LIMITS.functionArgumentBytes) throw new Error(Limit.arguments(called, sized));
@@ -522,10 +584,10 @@ export class Registry {
       ),
       runMutation: Registry.#asking("unread", async (reference, args, asked) => {
         if (!writable) throw new EmbeddedInvariantError("oracle: a query ran a mutation");
-        const { name: called, run } = this.#handler(reference);
+        const { name: called, run } = this.#handler(reference, "Mutation");
         this.calls += 1;
         this.called.set(called, (this.called.get(called) ?? 0) + 1);
-        const { held: given, json } = crossing(args ?? {});
+        const { held: given, json } = crossing(parsed(args));
         const limits = Registry.#limits(asked);
         const sized = DocumentSize.value([Registry.value(given)]);
         if (sized > LIMITS.functionArgumentBytes) throw new Error(Limit.arguments(called, sized));
@@ -590,6 +652,7 @@ export class Registry {
    * (`format_uncaught_error`, or V8's message of a value no `Error` is) and convex-js rethrows a
    * `ConvexError` of that message and its data, or an `Error` of it (`performAsyncSyscall`). */
   static failed(this: void, error: unknown): Error {
+    if (error instanceof Unrun) return new ApplicationError(error.message);
     const { name, message, data } = Registry.#thrown(error);
     const formatted =
       name !== "" && message.startsWith(`Uncaught ${name}: `)

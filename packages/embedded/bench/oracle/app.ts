@@ -2497,21 +2497,19 @@ const notes = {
   }),
   /** docs/spec/fields/lineage.yaml, Inline: `parent`, named by `before`, deleted here or by a
    * nested call, then named by `after`, written here or by a nested call, which names a row no
-   * longer there; `spelled`, the parent's minted id behind one `~`, is what the nested writer is
-   * passed, so its run binds that spelling itself. */
+   * longer there. */
   orphaned: replicated.mutation({
     args: {
       parent: v.id("parents"),
       key: v.string(),
       nested: v.boolean(),
       adopts: v.boolean(),
-      spelled: v.optional(v.string()),
     },
-    handler: async (ctx, { parent, key, nested, adopts, spelled }) => {
+    handler: async (ctx, { parent, key, nested, adopts }) => {
       await ctx.db.insert("parents", { key, n: 1, up: parent });
       if (nested) await ctx.runMutation(droppedRef, { id: parent });
       else await ctx.db.delete("parents", parent);
-      if (adopts) await ctx.runMutation(adoptedRef, { parent: spelled?.slice(1) ?? parent, key });
+      if (adopts) await ctx.runMutation(adoptedRef, { parent, key });
       else await ctx.db.insert("parents", { key, n: 2, up: parent });
       return null;
     },

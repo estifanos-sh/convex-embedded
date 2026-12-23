@@ -1104,12 +1104,10 @@ export class Replay {
         kept.byteLength === want.length &&
         new Uint8Array(kept).every((byte, at) => byte === want[at]);
       const orphaned: string[] = [];
-      for (const [nested, adopts, by] of [
-        [false, false, "hosted"],
-        [true, false, "hosted"],
-        [false, false, "minted"],
-        [false, true, "hosted"],
-        [false, true, "minted"],
+      for (const [nested, adopts] of [
+        [false, false],
+        [true, false],
+        [false, true],
       ] as const) {
         this.#counter += 1;
         const key = this.#key();
@@ -1130,11 +1128,10 @@ export class Replay {
           return id;
         });
         await this.#registry.mutation("notes:orphaned", {
-          parent: by === "hosted" ? parent : minted,
+          parent,
           key,
           nested,
           adopts,
-          ...(by === "minted" ? { spelled: `~${minted}` } : {}),
         });
         await this.#registry.drain(JOBS);
         const [before, after] = await this.#store.read(this.#store.now, async (ctx) => {
@@ -1152,7 +1149,7 @@ export class Replay {
           };
           return [await at(1), await at(2)];
         });
-        const how = `${nested ? "a nested call" : "its run"} deleted its parent, named by its ${by} id, and ${adopts ? "a nested call" : "it"} wrote`;
+        const how = `${nested ? "a nested call" : "its run"} deleted its parent, and ${adopts ? "a nested call" : "it"} wrote`;
         if (before?.up !== parent || before.refs["/up"] !== minted)
           orphaned.push(
             `the row named before ${how} holds up ${String(before?.up)} refs ${String(before?.refs["/up"])}, not ${parent} by its minted lineage ${minted}`,
@@ -4598,8 +4595,8 @@ export class Replay {
   /** docs/spec/queries/watches.yaml, Arguments; docs/spec/queries/pagination.yaml, Asked: a nested
    * query whose arguments are omitted or name the transport's own field, and a read handed
    * `paginationOpts` a query never pages by, or ones naming a `null` `endCursor`, each answer as
-   * plain Convex's controls of the same name do, and a page of no item is refused with the
-   * backend's own text, which this deployment's controls do not raise; a read handed authored
+   * plain Convex's controls of the same name do, and a page of no item is refused as
+   * a production deployment redacts Convex's own error (docs/spec/errors/redaction.yaml, Always); a read handed authored
    * arguments named as its own and the transports' fields, apart from its request, and a mutation
    * called and pushed with them, answer them as plain Convex's `echoed` and `echo` do. */
   async argued(): Promise<Failure | undefined> {
@@ -4618,7 +4615,7 @@ export class Replay {
             [
               "paged",
               { paginationOpts: { numItems: 0, cursor: null } },
-              "Must request at least 1 document while paginating",
+              "Server Error",
             ],
           ];
           for (const [name, args, refused] of cases) {

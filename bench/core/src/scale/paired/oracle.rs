@@ -8738,16 +8738,20 @@ impl Rooms {
         self.read_as(Some(&token), name, args)
     }
 
-    /// What the deployment answers a client holding `token` asking `name` of `args`, with the
-    /// deployment's version as its transition names it.
+    /// What the deployment answers a client holding `token` asking `name` of `args`, each row they
+    /// name by its hosted id as such a client names it ([`Self::hosting`]), with the deployment's
+    /// version as its transition names it.
     fn read_as(
         &mut self,
         token: Option<&str>,
         name: &str,
         args: &Value,
     ) -> Result<(Option<Value>, Option<String>), String> {
-        let args: serde_json::Value =
-            serde_json::from_str(&storage::json::text(args)).map_err(|error| error.to_string())?;
+        let hosted = self
+            .hosting(args, &mut BTreeMap::new(), true)?
+            .ok_or("an argument names no row")?;
+        let args: serde_json::Value = serde_json::from_str(&storage::json::text(&hosted))
+            .map_err(|error| error.to_string())?;
         let frame = serde_json::json!({
             "type": "ModifyQuerySet",
             "baseVersion": 1,
