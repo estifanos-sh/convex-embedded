@@ -100,8 +100,8 @@ export function address(reference: unknown): Record<string, JSONValue> {
       : { name: reference };
   }
   const target = Object(reference);
-  const name: unknown = Reflect.get(target, FUNCTION_NAME);
-  if (name) return { name: captured(name) };
+  if (Reflect.get(target, FUNCTION_NAME))
+    return { name: captured(Reflect.get(target, FUNCTION_NAME)) };
   const path: unknown = Reflect.get(target, REFERENCE_PATH);
   if (path) return { reference: captured(path) };
   throw new Error(`${String(reference)} is not a functionReference`);
