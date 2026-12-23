@@ -1563,25 +1563,51 @@ export class Replay {
     });
   }
 
-  /** docs/spec/runtime/limits/transactions.yaml, Ranged: a push writing a text of {@link GROWN}
-   * characters, then a short one of the same row whose {@link TRAILING} re-key maps outweigh it, its
-   * run leaving `room` bytes to write: the maps its fold retired, and the bytes the commit wrote. */
-  async trailing(room: number): Promise<{ failure?: Failure; retired: number; written: number }> {
+  /** docs/spec/runtime/limits/transactions.yaml, Ranged: a run writing a text of {@link GROWN}
+   * characters, then a short one of the same row whose {@link TRAILING} re-key maps outweigh it,
+   * leaving `room` bytes to write: the maps its fold retired, and the bytes the commit wrote. The
+   * run is a push that holds both texts (`held`), one that holds neither (`unheld`), one that
+   * holds the first alone, then a short one, and writes another row's label of {@link GROWN}
+   * characters (`beside`), or the application's own call (`hosted`). */
+  async trailing(
+    room: number,
+    run: "held" | "unheld" | "beside" | "hosted",
+  ): Promise<{ failure?: Failure; retired: number; written: number }> {
     const out = { retired: 0, written: 0 };
     return await this.#quiet(async () => {
       try {
         await this.#guard(async () => {
-          const { key, id } = await this.#grown();
-          await this.#push([await this.#jot(key, [NOTE], "seed")]);
+          const { key, id } = run === "beside" ? await this.#inserted() : await this.#grown();
+          await this.#push([await this.#jot(key, ["body", NOTE], "seed")]);
           await this.#settle();
           const field = Lineage.ref(App.TABLE, id, NOTE);
           const maps = () =>
             this.#store.docs("chunkMaps").filter((doc) => doc.field === field).length;
           await this.#outweigh(field, TRAILING);
           const before = maps();
+          const beside = run === "beside" ? await this.#inserted() : undefined;
           const jot = await this.#jot(key, ["body", NOTE], "x");
-          const args = { ...jot.args, key: this.#key(), room, value: 0 };
-          await this.#push([{ ...jot, name: "heavy", args, minted: TRAILING_ROWS }]);
+          const args = {
+            ...jot.args,
+            key: this.#key(),
+            room,
+            value: 0,
+            ...(beside === undefined ? {} : { beside: beside.id, label: "l".repeat(GROWN) }),
+          };
+          if (run === "hosted") await this.#registry.mutation("notes:heavy", args);
+          else
+            await this.#push([
+              {
+                ...jot,
+                name: "heavy",
+                args,
+                minted: TRAILING_ROWS,
+                held: jot.held.filter(
+                  ({ name }) => run === "held" || (run === "beside" && name !== NOTE),
+                ),
+                ...(run === "held" ? {} : { apply: () => {} }),
+              },
+            ]);
           out.retired = before - maps();
           out.written = this.#store.spent?.bytesWritten ?? 0;
         });

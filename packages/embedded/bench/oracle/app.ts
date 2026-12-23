@@ -3039,9 +3039,12 @@ const notes = {
       id: v.optional(v.id("notes")),
       body: v.optional(v.string()),
       note: v.optional(v.string()),
+      beside: v.optional(v.id("notes")),
+      label: v.optional(v.string()),
     },
-    handler: async (ctx, { key, room, value, id, body, note }) => {
-      if (id !== undefined) await ctx.db.patch("notes", id, { body, note });
+    handler: async (ctx, { key, room, value, id, body, note, beside, label }) => {
+      if (id !== undefined)
+        await ctx.db.patch("notes", id, { ...(body === undefined ? {} : { body }), note });
       for (
         let left = (await ctx.meta.getTransactionMetrics()).bytesWritten.remaining - room;
         left > PADDED;
@@ -3052,6 +3055,7 @@ const notes = {
           n: 0,
           pin: "p".repeat(Math.min(left - PADDED, LIMITS.documentBytes / 2)),
         });
+      if (beside !== undefined) await ctx.db.patch("notes", beside, { label });
       return "v".repeat(value);
     },
   }),

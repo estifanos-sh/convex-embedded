@@ -3378,23 +3378,24 @@ export class Growth {
     return { pairs: 3, failed: (await Growth.crowded(print)) + (await Growth.trailing(print)) };
   }
 
-  /** docs/spec/runtime/limits/transactions.yaml, Ranged ({@link Replay.trailing}): a fold after a text
-   * of its row reads the maps it retires, and the one past them, each as large as a document, only
+  /** docs/spec/runtime/limits/transactions.yaml, Ranged ({@link Replay.trailing}): a fold after a
+   * patch its run owes reads the maps it retires, and the one past them, each as large as a document, only
    * as they fit what the whole commit and the step's reserve leave, and one more would not, at
    * {@link TRAILING} rooms a quarter of a document apart. */
   static async trailing(this: void, print: (line: string) => void): Promise<number> {
     let failed = 0;
     const step = Budget.STEP.bytesWritten ?? 0;
-    for (let at = 0; at < TRAILING; at += 1) {
-      const room = step + 3 * LIMITS.documentBytes + (at * LIMITS.documentBytes) / TRAILING;
-      const { failure, retired, written } = await new Replay(SEED).trailing(room);
-      const left = LIMITS.bytesWritten - step - written - (retired + 1) * LIMITS.documentBytes;
-      const red = failure !== undefined || left < 0 || left >= LIMITS.documentBytes;
-      if (red) failed += 1;
-      print(
-        `growth: ${red ? "RED deployment" : "deployment"} retired, a text written after one its row's patch owes, ${room} B left: ${failure === undefined ? `${retired} maps retired, ${left} B left past them, the step and a commit of ${written} B` : `${failure.check}: ${failure.message}`}; replay: sweep retired`,
-      );
-    }
+    for (const run of ["held", "unheld", "beside", "hosted"] as const)
+      for (let at = 0; at < TRAILING; at += 1) {
+        const room = step + 3 * LIMITS.documentBytes + (at * LIMITS.documentBytes) / TRAILING;
+        const { failure, retired, written } = await new Replay(SEED).trailing(room, run);
+        const left = LIMITS.bytesWritten - step - written - (retired + 1) * LIMITS.documentBytes;
+        const red = failure !== undefined || left < 0 || left >= LIMITS.documentBytes;
+        if (red) failed += 1;
+        print(
+          `growth: ${red ? "RED deployment" : "deployment"} retired, a text written after a patch its run owes (${run}), ${room} B left: ${failure === undefined ? `${retired} maps retired, ${left} B left past them, the step and a commit of ${written} B` : `${failure.check}: ${failure.message}`}; replay: sweep retired`,
+        );
+      }
     return failed;
   }
 
