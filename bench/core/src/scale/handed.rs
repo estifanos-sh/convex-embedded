@@ -79,10 +79,11 @@ const UNHANDED: (u32, i32) = (40, 22);
 
 /// What a call does once it asked for its ranges with a job or a file it is given: a cancel and a
 /// delete read one range and change it, a file's URL reads one and a job two, and a job it cancelled
-/// or scheduled before reads none to cancel. The ranges it asks for, and what it answers on plain
-/// Convex, how many it made, 100 more where it caught a refusal of the act and 1,000 more where the
-/// job is canceled or the file gone.
-const EFFECTS: [(&str, u32, i32); 12] = [
+/// or scheduled before reads none to cancel, though one it only cancelled reads its arguments to be
+/// read. The ranges it asks for, and what it answers on plain Convex, how many it made, 100 more
+/// where it caught a refusal of an act, 1,000 more where the job is canceled and 2,000 more where the
+/// file is gone.
+const EFFECTS: [(&str, u32, i32); 17] = [
     ("job", 18, 18),
     ("job", 19, 119),
     ("url", 19, 19),
@@ -92,7 +93,12 @@ const EFFECTS: [(&str, u32, i32); 12] = [
     ("cancel", 21, 120),
     ("cancelTwice", 19, 1019),
     ("cancelOwn", 20, 20),
-    ("delete", 19, 1019),
+    ("cancelOwnDelete", 19, 2019),
+    ("cancelOwnDelete", 20, 120),
+    ("cancelJob", 18, 1018),
+    ("cancelJob", 19, 1119),
+    ("jobCancelDelete", 18, 1118),
+    ("delete", 19, 2019),
     ("delete", 20, 120),
     ("delete", 21, 120),
 ];
@@ -215,7 +221,10 @@ fn handed(pack: &str, program: &str, dir: &Path) -> Result<Vec<(String, String)>
         socket.answer(&mut driven)?;
         let mut files = Vec::new();
         for (n, (next, ..)) in (500_u32..).zip(EFFECTS) {
-            if matches!(next, "url" | "delete") {
+            if matches!(
+                next,
+                "url" | "delete" | "cancelOwnDelete" | "jobCancelDelete"
+            ) {
                 files.push((n, stored(&mut driven, &mut socket, n)?));
             }
         }
@@ -240,7 +249,10 @@ fn handed(pack: &str, program: &str, dir: &Path) -> Result<Vec<(String, String)>
             if let Some((_, file)) = files.iter().find(|(at, _)| *at == n) {
                 args.push(("file", file.clone()));
             }
-            if matches!(next, Some("job" | "cancel" | "cancelTwice")) {
+            if matches!(
+                next,
+                Some("job" | "cancel" | "cancelTwice" | "cancelJob" | "jobCancelDelete")
+            ) {
                 let job = driven
                     .call(CallKind::Mutation, "nests:job", &object(&[]))?
                     .ok_or("nests:job did not run offline")?;
