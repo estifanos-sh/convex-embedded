@@ -375,6 +375,7 @@ const NAMES = [
   "twin",
   "jot",
   "strict",
+  "denied",
   "memoing",
   "span",
   "twain",
@@ -2745,6 +2746,7 @@ const notes = {
   jot: replicated.mutation({
     args: {
       id: v.id("notes"),
+      label: v.optional(v.string()),
       ...Object.fromEntries(
         ["body", NOTE, ...TEXTS].map((field) => [field, v.optional(v.string())]),
       ),
@@ -2795,6 +2797,13 @@ const notes = {
         throw new ConvexError("a body that shrank");
       await ctx.db.patch("notes", id, { body });
       return null;
+    },
+  }),
+  /** docs/spec/mutations/admission.yaml, Slot: a refusal whose receipt holds the caller's `data`. */
+  denied: replicated.mutation({
+    args: { data: v.string() },
+    handler: async (_ctx, { data }) => {
+      throw new ConvexError(data);
     },
   }),
   tag: replicated.mutation({

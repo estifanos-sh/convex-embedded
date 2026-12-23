@@ -159,6 +159,13 @@ const DRAINED = 20;
  * and the incarnation its padding map takes, past every one the text's folds mint. */
 const ACROSS = 3900;
 const PADDED = 1_000_000_000;
+/** {@link Replay.widened}: the forwarded calls kept, whose values pass what one collection step
+ * reads, the characters each answers, and those of every id past the first's one. */
+const FORWARDED = 12;
+const ANSWERED = 1_000_000;
+const NAMED = 300;
+/** {@link Replay.crowded}: the pushes that each write every text. */
+const CROWDED = 4;
 /** The inserts of each record {@link Replay.minting} pushes. */
 const MINTING = 20;
 /** The rows one `fill` call of {@link Replay.absorbed} inserts. */
@@ -207,6 +214,7 @@ interface Sent {
     | "twin"
     | "jot"
     | "strict"
+    | "denied"
     | "memoing"
     | "filing"
     | "weighty"
@@ -1233,6 +1241,115 @@ export class Replay {
               "lost",
               `${field} holds ${value.length} characters after its edits, plain Convex holds ${body.length}`,
             );
+        });
+        return out;
+      } catch (error) {
+        if (error instanceof Stop) return { failure: error.failure, ...out };
+        throw error;
+      }
+    });
+  }
+
+  /** docs/spec/fields/merge.yaml, Floor; docs/spec/runtime/limits/transactions.yaml, Ranged:
+   * {@link CROWDED} pushes, each folding its record in its own transaction, for it writes a plain
+   * column too, and each appending a character to `texts` held texts of one row, the last of which keeps re-key maps {@link OVER} bytes past its stored bytes: the maps' bytes past the
+   * field's after each push, before any job runs. */
+  async crowded(texts: number): Promise<{ failure?: Failure; excess: number[] }> {
+    const excess: number[] = [];
+    return await this.#quiet(async () => {
+      try {
+        await this.#guard(async () => {
+          const named = ["body", NOTE, ...TEXTS].slice(0, texts);
+          const { key, id } = await this.#inserted();
+          await this.#push([await this.#jot(key, named, "seed")]);
+          await this.#settle();
+          const field = Lineage.ref(App.TABLE, id, named.at(-1) ?? "body");
+          const control = () => {
+            const doc = this.#store.docs("chunkHeads").find((each) => each.field === field);
+            if (doc === undefined || typeof doc.weight !== "number")
+              return this.#fail("threw", `the held text ${field} has no control`);
+            const mapped = record(doc.mapped)?.weight;
+            return {
+              id: doc._id,
+              weight: doc.weight,
+              mapped: typeof mapped === "number" ? mapped : 0,
+            };
+          };
+          const { id: head, weight, mapped } = control();
+          await this.#store.write(async (ctx) => {
+            for (let inc = -1; inc >= -2; inc -= 1)
+              await ctx.db.insert("chunkMaps", {
+                field,
+                inc,
+                version: 1,
+                map: new Uint8Array(weight + OVER).buffer,
+              });
+            await ctx.db.patch("chunkHeads", head, {
+              mapped: { weight: mapped + 2 * (weight + OVER), least: -2 },
+            });
+          });
+          for (let at = 0; at < CROWDED; at += 1) {
+            await this.#push([await this.#jot(key, named, "x", `label ${at}`)]);
+            const now = control();
+            excess.push(now.mapped - now.weight);
+            await this.#settle();
+          }
+        });
+        return { excess };
+      } catch (error) {
+        if (error instanceof Stop) return { failure: error.failure, excess };
+        throw error;
+      }
+    });
+  }
+
+  /** docs/spec/mutations/admission.yaml, Slot, Retired; docs/spec/storage/outbox.md, Twice: a push
+   * refused with `data` characters, whose acknowledgement covers {@link FORWARDED} forwarded calls'
+   * kept values, the first's id one character and every later one's {@link NAMED}: the bytes its
+   * settle left the admission row, the most the row took while the pass it started ran to its end,
+   * the forwarded receipts and the collection left, and whether the refusal's resend is answered
+   * from its receipt. */
+  async widened(data: number): Promise<{
+    failure?: Failure;
+    fitted: number;
+    most: number;
+    left: number;
+    collection: string;
+    resent: string;
+  }> {
+    const out = { fitted: 0, most: 0, left: 0, collection: "", resent: "" };
+    return await this.#quiet(async () => {
+      try {
+        await this.#guard(async () => {
+          const { key } = await this.#inserted();
+          for (let at = 0; at < FORWARDED; at += 1)
+            await this.#registry.mutation(App.PUSH, {
+              request: {
+                kind: "forward",
+                replicaId: REPLICA,
+                mutationId:
+                  at === 0 ? "a" : `${"b".repeat(NAMED - 2)}${String(at).padStart(2, "0")}`,
+                partition: EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY,
+                contract: CURRENT_WIRE_CONTRACT_ID,
+                functionName: "notes:heavy",
+                args: { key, room: LIMITS.bytesWritten, value: ANSWERED },
+              },
+            });
+          const before = this.#acked;
+          const denied = await this.#denied(key, data);
+          out.fitted = this.#admission().bytes;
+          out.most = out.fitted;
+          while (this.#registry.pending) {
+            const failed = await this.#registry.step();
+            if (failed !== undefined) this.#fail("threw", `a scheduled job failed: ${failed}`);
+            out.most = Math.max(out.most, this.#admission().bytes);
+          }
+          out.left = this.#store.docs("receipts").filter((doc) => "forwarded" in doc).length;
+          out.collection = String(this.#admission().row.collection);
+          this.#acked = before;
+          this.#answers.delete(denied.counter);
+          await this.#push([denied]);
+          out.resent = this.#answers.get(denied.counter) ?? "none";
         });
         return out;
       } catch (error) {
@@ -6722,9 +6839,70 @@ export class Replay {
     });
   }
 
-  /** A row inserted and its held `body` grown to {@link GROWN} characters, settled: its key, its
-   * hosted id and the body a view of it renders. */
-  async #grown(): Promise<{ key: string; id: string; viewed: string }> {
+  /** docs/spec/mutations/admission.yaml, Slot: a push refused with `data` characters, then a call of
+   * the component's `chunks:log` naming the writer's newest logged counter, which its admission row
+   * held none of: the row's bytes after each, and what a resend of the refusal answers. */
+  async logged(
+    data: number,
+  ): Promise<{ failure?: Failure; fitted: number; most: number; resent: string }> {
+    const out = { fitted: 0, most: 0, resent: "" };
+    return await this.#quiet(async () => {
+      try {
+        await this.#guard(async () => {
+          const { key } = await this.#inserted();
+          const before = this.#acked;
+          const denied = await this.#denied(key, data);
+          out.fitted = this.#admission().bytes;
+          await this.#registry.mutation("chunks:log", {
+            writer: WRITER,
+            rows: [],
+            forget: [],
+            held: denied.counter,
+          });
+          const { row, bytes } = this.#admission();
+          if (row.logged !== denied.counter) this.#fail("threw", "the call logged no counter");
+          out.most = bytes;
+          this.#acked = before;
+          this.#answers.delete(denied.counter);
+          await this.#push([denied]);
+          out.resent = this.#answers.get(denied.counter) ?? "none";
+        });
+        return out;
+      } catch (error) {
+        if (error instanceof Stop) return { failure: error.failure, ...out };
+        throw error;
+      }
+    });
+  }
+
+  /** The device's admission row and its bytes as a document. */
+  #admission(): { row: Doc; bytes: number } {
+    const row = this.#store.docs("admissions").find((each) => each.writer === WRITER);
+    if (row === undefined) return this.#fail("threw", "the writer has no admission row");
+    const { _id, _creationTime, ...held } = row;
+    return { row, bytes: DocumentSize.measure(held, LIMITS.longestId) };
+  }
+
+  /** A `denied` record pushed, its receipt holding `data` characters. */
+  async #denied(key: string, data: number): Promise<Sent> {
+    this.#counter += 1;
+    const args = { data: "d".repeat(data) };
+    const sent = this.#sent(
+      "denied",
+      args,
+      this.#counter,
+      key,
+      true,
+      [],
+      undefined,
+      () => undefined,
+    );
+    await this.#push([sent]);
+    return sent;
+  }
+
+  /** A row the device inserted, settled: its key and its hosted id. */
+  async #inserted(): Promise<{ key: string; id: string }> {
     const key = this.#key();
     const local = this.#local();
     this.#counter += 1;
@@ -6734,10 +6912,17 @@ export class Replay {
       }),
     ]);
     await this.#settle();
-    await this.#push([await this.#jot(key, ["body"], "a".repeat(GROWN))]);
-    await this.#settle();
     const id = this.#ids.get(key);
     if (id === undefined) this.#fail("threw", "the insert answered no hosted id");
+    return { key, id };
+  }
+
+  /** {@link #inserted}, its held `body` grown to {@link GROWN} characters, settled: its key, its
+   * hosted id and the body a view of it renders. */
+  async #grown(): Promise<{ key: string; id: string; viewed: string }> {
+    const { key, id } = await this.#inserted();
+    await this.#push([await this.#jot(key, ["body"], "a".repeat(GROWN))]);
+    await this.#settle();
     const viewed = await this.#view(key, "body", new Map(), new Map());
     return { key, id, viewed: valueText(await viewed.field.render()) };
   }
@@ -6753,8 +6938,13 @@ export class Replay {
   }
 
   /** A `jot` record appending `typing` to each held text of `key`'s row that `written` names, each
-   * viewed as the deployment settled it. */
-  async #jot(key: string, written: readonly string[], typing: string): Promise<Sent> {
+   * viewed as the deployment settled it, and setting its plain `label` where one is given. */
+  async #jot(
+    key: string,
+    written: readonly string[],
+    typing: string,
+    label?: string,
+  ): Promise<Sent> {
     const id = this.#ids.get(key);
     if (id === undefined) this.#fail("threw", `the device holds no id for ${key}`);
     this.#counter += 1;
@@ -6769,7 +6959,8 @@ export class Replay {
       values[field] = value;
       held.push({ ...(await this.#held(viewed, name, value, counter)), argument: field });
     }
-    return this.#sent("jot", { id, ...values }, counter, key, false, held, undefined, (model) => {
+    const args = { id, ...values, ...(label === undefined ? {} : { label }) };
+    return this.#sent("jot", args, counter, key, false, held, undefined, (model) => {
       const row = model.get(key);
       if (row !== undefined) model.set(key, { ...row, ...values });
     });

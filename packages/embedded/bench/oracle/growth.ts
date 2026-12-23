@@ -132,6 +132,13 @@ const CHAINED = 100;
  * shrink keeps: more than a transaction's `documentsWritten`. */
 const MAPS = 100;
 const SHRUNK = 20_000;
+/** {@link Growth.crowded}: the held texts a push writes, enough that their folds draft more
+ * documents than the maps one fold may read. */
+const CROWDED = 8;
+/** {@link Growth.widened}: the characters its first run's refusal holds, and the bytes its second
+ * leaves the admission row under a document's. */
+const DENIED = 1000;
+const SHORT = 10;
 /** The settled pure records of a row's held texts {@link Growth.jotted} grows tenfold from. */
 const JOTTED = 100;
 /** The transports the records of {@link Growth.answered} run through. */
@@ -2306,7 +2313,68 @@ export class Growth {
         units: [1, 1],
         seed: SEED,
       });
-    return { pairs: 3, failed: 0 };
+    return { pairs: 3, failed: await Growth.crowded(print) };
+  }
+
+  /** docs/spec/runtime/limits/transactions.yaml, Ranged ({@link Replay.crowded}): a push writing
+   * one text retires its maps, and one writing {@link CROWDED} texts retires the last's too, its
+   * maps no longer past the field's bytes after the last push. */
+  static async crowded(this: void, print: (line: string) => void): Promise<number> {
+    let failed = 0;
+    for (const texts of [1, CROWDED]) {
+      const { failure, excess } = await new Replay(SEED).crowded(texts);
+      const red = failure !== undefined || (excess.at(-1) ?? 1) > 0;
+      if (red) failed += 1;
+      print(
+        `growth: ${red ? "RED deployment" : "deployment"} retired, the last of ${texts} texts each push writes: ${failure === undefined ? `its maps' bytes past the field's after each push ${excess.join(", ")}` : `${failure.check}: ${failure.message}`}; replay: sweep retired`,
+      );
+    }
+    return failed;
+  }
+
+  /** docs/spec/mutations/admission.yaml, Slot: an admission row a settle fitted to
+   * {@link SHORT} bytes short of a document stays a document as the pass that settle started names
+   * a longer forwarded call, and the pass ends ({@link Replay.widened}); and as a call logs its
+   * writer's first counter ({@link Replay.logged}). The refusal its slot held is answered again. */
+  static async widened(this: void, print: (line: string) => void): Promise<number> {
+    let failed = 0;
+    for (const [name, run] of [
+      [
+        "a collection",
+        async (data: number) => {
+          const { left, collection, ...ran } = await new Replay(SEED).widened(data);
+          return {
+            ...ran,
+            ended: left === 0 && collection === "idle",
+            said: `, forwarded receipts left ${left}, collection ${collection}`,
+          };
+        },
+      ],
+      [
+        "a logged counter",
+        async (data: number) => ({
+          ...(await new Replay(SEED).logged(data)),
+          ended: true,
+          said: "",
+        }),
+      ],
+    ] as const) {
+      const trial = await run(DENIED);
+      const fit = LIMITS.documentBytes - SHORT;
+      const ran = trial.failure === undefined ? await run(fit - (trial.fitted - DENIED)) : trial;
+      const red =
+        ran.failure !== undefined ||
+        ran.fitted !== fit ||
+        ran.most > LIMITS.documentBytes ||
+        !ran.ended ||
+        !ran.resent.startsWith("rejected") ||
+        ran.resent !== trial.resent;
+      if (red) failed += 1;
+      print(
+        `growth: ${red ? "RED deployment" : "deployment"} ${name} over an admission row its settle fitted to ${ran.fitted} B: ${ran.failure === undefined ? `the row took ${ran.most} B of ${LIMITS.documentBytes}${ran.said}, the refusal's resend answered ${ran.resent}` : `${ran.failure.check}: ${ran.failure.message}`}; replay: sweep kept`,
+      );
+    }
+    return failed;
   }
 
   /** docs/spec/mutations/replay.yaml, Owned ({@link Replay.absorbed}): a merge reading each row's
@@ -3299,9 +3367,10 @@ export class Growth {
       (await new Replay(SEED).stepped()) ??
       (await new Replay(SEED).minting()) ??
       (await new Replay(SEED).imported());
-    if (failure === undefined) return { pairs: 0, failed: 0 };
+    const widened = await Growth.widened(print);
+    if (failure === undefined) return { pairs: 0, failed: widened };
     print(`growth: RED deployment kept: ${failure.check}: ${failure.message}; replay: sweep kept`);
-    return { pairs: 0, failed: 1 };
+    return { pairs: 0, failed: widened + 1 };
   }
 
   /** docs/spec/queries/watches.yaml, Arguments: a query declaring no arguments, called and read
