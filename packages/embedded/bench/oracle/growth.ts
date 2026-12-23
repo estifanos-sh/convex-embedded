@@ -3083,7 +3083,8 @@ export class Growth {
    * sent too much ({@link Replay.oversent}), the rows it has read ({@link Replay.reread}), the
    * meter a stale one runs on
    * ({@link Replay.staled}), the writes it must seat
-   * ({@link Replay.seated}) and defer ({@link Replay.deferred}), the identity read it hands back
+   * ({@link Replay.seated}) and defer ({@link Replay.deferred}), the room rows it writes alone
+   * ({@link Replay.lodged}), the identity read it hands back
    * ({@link Replay.knowing}), and what it may return ({@link Replay.bounded}). */
   static async nested(
     this: void,
@@ -3099,6 +3100,7 @@ export class Growth {
       ...(await new Replay(SEED).reread()),
       ...(await new Replay(SEED).staled()),
       ...(await new Replay(SEED).seated()),
+      ...(await new Replay(SEED).lodged()),
       ...(await new Replay(SEED).knowing()),
       ...(await new Replay(SEED).bounded()),
       ...(await new Passed().run()).map((message) => ({ check: "passed", message })),

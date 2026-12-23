@@ -398,6 +398,8 @@ const NAMES = [
   "seat",
   "tallied",
   "tally",
+  "lodged",
+  "lodge",
   "memoed",
   "planted",
   "unmemoed",
@@ -517,6 +519,14 @@ const unroomed = async (ctx: { db: object }, tally: string): Promise<void> => {
   if (taken) throw new ConvexError({ code: "replaced" });
 };
 const refailed = makeFunctionReference<"mutation", { tally: string }, null>("notes:refailed");
+/** docs/spec/sync/peers.yaml, Ranked: a tally inserted in `room`, or `id`'s count set to `n`. */
+type Lodging = { room: string; id?: string; n: number };
+const lodged = makeFunctionReference<"mutation", Lodging, null>("notes:lodged");
+const lodging = {
+  room: v.id("rooms"),
+  id: v.optional(v.id("tallies")),
+  n: v.number(),
+};
 const droppedRef = makeFunctionReference<"mutation", { id: string }, null>("notes:dropped");
 const adoptedRef = makeFunctionReference<"mutation", { parent: string; key: string }, null>(
   "notes:adopted",
@@ -3306,6 +3316,27 @@ const notes = {
       const tally = await ctx.db.get("tallies", id);
       for (let at = 0; at < (probes ?? 0); at += 1) Reflect.get(tally ?? {}, `p${at}`);
       return handedCount(lazy, () => tally?.n ?? 0);
+    },
+  }),
+  /** docs/spec/sync/peers.yaml, Ranked: `lodged`'s write. */
+  lodged: replicated.mutation({
+    args: lodging,
+    handler: async (ctx, { room, id, n }) => {
+      if (id === undefined) await ctx.db.insert("tallies", { room, n });
+      else await ctx.db.patch("tallies", id, { n });
+      return null;
+    },
+  }),
+  /** docs/spec/sync/peers.yaml, Ranked: `lodged`'s write made by this run, or by a nested
+   * call of it alone where `nested`. */
+  lodge: replicated.mutation({
+    args: { ...lodging, nested: v.boolean() },
+    handler: async (ctx, { nested, ...write }) => {
+      if (nested) await ctx.runMutation(lodged, write);
+      else if (write.id === undefined)
+        await ctx.db.insert("tallies", { room: write.room, n: write.n });
+      else await ctx.db.patch("tallies", write.id, { n: write.n });
+      return null;
     },
   }),
   /** docs/spec/sync/peers.yaml, Superseded: a tally's count written one past what `tallied` read. */
