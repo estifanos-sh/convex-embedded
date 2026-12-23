@@ -1443,6 +1443,7 @@ fn held_samples(keys: &mut Keys<'_>) -> Result<(), StorageError> {
     use std::rc::Rc;
 
     let mut field = crate::held::Chars::seed("abc")?;
+    field.write_as(sequence::Writer([1; sequence::WRITER]))?;
     field.insert(0, "x")?;
     field.insert(3, "y")?;
     field.insert(1, "z")?;
@@ -1450,6 +1451,7 @@ fn held_samples(keys: &mut Keys<'_>) -> Result<(), StorageError> {
     field.delete(1, 1)?;
     field.mint(1, None)?;
     field.show(Some(1))?;
+    retiring(&mut field)?;
     let mut flush = field.flush()?;
     let map = Map {
         inc: 1,
@@ -1535,6 +1537,19 @@ fn held_samples(keys: &mut Keys<'_>) -> Result<(), StorageError> {
         },
         &flush,
     )
+}
+
+/// docs/spec/sync/reclaim.yaml, Owners
+fn retiring(field: &mut crate::held::Chars) -> Result<(), StorageError> {
+    let writer = |at: u8| sequence::Writer([at; sequence::WRITER]);
+    field.owners.frame();
+    field.write_as(writer(2))?;
+    field.owners.name(writer(1), 5);
+    field.insert(0, "w")?;
+    field.mint(2, None)?;
+    field.write_as(writer(3))?;
+    field.owners.spent.insert(3, 4);
+    Ok(())
 }
 
 /// docs/spec/sync/peers.yaml, Ranked

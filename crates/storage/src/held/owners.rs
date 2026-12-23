@@ -19,6 +19,8 @@ pub struct Retired {
     pub through: i64,
     pub minted: i64,
     pub framed: bool,
+    /// docs/spec/principles.yaml, Explicit
+    pub ordinal: u64,
 }
 
 impl Retired {
@@ -46,6 +48,8 @@ pub struct Owners {
     pub spent: BTreeMap<Tie, u32>,
     /// docs/spec/sync/peers.yaml, Indexed
     pub(super) taken: Runs,
+    /// docs/spec/principles.yaml, Explicit
+    ordinal: u64,
 }
 
 /// docs/spec/sync/peers.yaml, Indexed
@@ -180,7 +184,9 @@ impl Owners {
             through,
             minted,
             framed: self.framed == Some(writer),
+            ordinal: self.ordinal,
         };
+        self.ordinal += 1;
         self.entries
             .entry(writer)
             .or_default()
@@ -314,15 +320,18 @@ impl Owners {
         self.unnamed_ties.get(&tie).copied()
     }
 
-    /// docs/spec/sync/reclaim.yaml, Owners
+    /// docs/spec/sync/reclaim.yaml, Owners; docs/spec/principles.yaml, Explicit
     #[must_use]
-    pub fn retirements(&self) -> usize {
-        self.retired.len()
+    pub const fn ordinal(&self) -> u64 {
+        self.ordinal
     }
 
-    /// docs/spec/sync/reclaim.yaml, Owners
-    pub fn unnamed_from(&self, at: usize) -> impl Iterator<Item = Writer> + '_ {
-        self.unnamed_at.range(at..).filter_map(|at| {
+    /// docs/spec/sync/reclaim.yaml, Owners; docs/spec/principles.yaml, Explicit
+    pub fn unnamed_from(&self, ordinal: u64) -> impl Iterator<Item = Writer> + '_ {
+        let from = self
+            .retired
+            .partition_point(|retired| retired.ordinal < ordinal);
+        self.unnamed_at.range(from..).filter_map(|at| {
             owned(1);
             self.retired.get(*at).map(|retired| retired.writer)
         })
@@ -347,7 +356,9 @@ impl Owners {
             out.i64(retired.through);
             out.i64(retired.minted);
             out.bool(retired.framed);
+            out.u64(retired.ordinal);
         }
+        out.u64(self.ordinal);
         out.count(self.spent.len());
         for (tie, index) in &self.spent {
             out.u64(*tie);
@@ -368,8 +379,10 @@ impl Owners {
                 through: reader.i64()?,
                 minted: reader.i64()?,
                 framed: reader.bool()?,
+                ordinal: reader.u64()?,
             });
         }
+        let ordinal = reader.u64()?;
         let n = reader.count()?;
         let mut spent = BTreeMap::new();
         for _ in 0..n {
@@ -385,6 +398,7 @@ impl Owners {
             framed,
             spent,
             taken,
+            ordinal,
             ..Self::default()
         };
         owners.indexed();

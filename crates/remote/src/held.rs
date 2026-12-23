@@ -962,7 +962,7 @@ struct Hold {
     /// docs/spec/sync/reclaim.yaml, Owners
     naming: Layer<Writer, ()>,
     /// docs/spec/sync/reclaim.yaml, Owners
-    unnamed_from: usize,
+    unnamed_from: u64,
     rooms: Roomed,
     /// docs/spec/sync/link.yaml, Folded
     fresh: u64,
@@ -1774,8 +1774,7 @@ impl Held {
         let Some(holding) = self.fields.get_mut(name) else {
             return Ok(());
         };
-        let retirements = owners.retirements();
-        let from = if holding.naming.is_empty() || holding.unnamed_from > retirements {
+        let from = if holding.naming.is_empty() {
             0
         } else {
             holding.unnamed_from
@@ -1784,7 +1783,7 @@ impl Held {
         for writer in owners.unnamed_from(from) {
             grew |= holding.naming.insert(writer, ()).is_none();
         }
-        holding.unnamed_from = retirements;
+        holding.unnamed_from = owners.ordinal();
         if grew {
             mark(&mut self.dirty, name);
         }

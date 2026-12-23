@@ -2674,8 +2674,7 @@ fn unasked() -> Out<usize> {
         .forget(storage::held::Dot::own(*first))
         .map_err(held)?;
     let a = Writer::replica("twin cursor a");
-    if field.owners().unnamed_writers().collect::<Vec<_>>()
-        != [a, Writer::replica("twin cursor b")]
+    if field.owners().unnamed_writers().collect::<Vec<_>>() != [a, Writer::replica("twin cursor b")]
     {
         return Err("A and B are not the unnamed retired writers".to_owned());
     }
@@ -2695,15 +2694,16 @@ fn unasked() -> Out<usize> {
         next: None,
         sealed: false,
     };
-    driver.land(
-        &mut fields,
-        Transition {
-            ts: 1,
-            status: vec![(a, NAME.to_owned(), None, unlisted)],
-            ..Transition::default()
-        },
-    )
-    .map_err(|error| format!("the driver's landing: {error}"))?;
+    driver
+        .land(
+            &mut fields,
+            Transition {
+                ts: 1,
+                status: vec![(a, NAME.to_owned(), None, unlisted)],
+                ..Transition::default()
+            },
+        )
+        .map_err(|error| format!("the driver's landing: {error}"))?;
     let field = fields.get_mut(NAME).ok_or("no field")?;
     if field.owners().retires(a) {
         return Err("the unlisted writer stays retired".to_owned());
@@ -2721,7 +2721,10 @@ fn unasked() -> Out<usize> {
     let field = fields.get(NAME).ok_or("no field")?;
     let unnamed: Vec<Writer> = field.owners().unnamed_writers().collect();
     if unnamed.len() != 2 {
-        return Err(format!("{} unnamed retired writers, not B and W", unnamed.len()));
+        return Err(format!(
+            "{} unnamed retired writers, not B and W",
+            unnamed.len()
+        ));
     }
     Ok(unnamed
         .iter()
