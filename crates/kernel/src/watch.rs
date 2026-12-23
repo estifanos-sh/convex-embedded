@@ -233,8 +233,10 @@ impl Core {
             self.peers.network(online);
         }
         match input {
-            input @ CoreInput::Uploaded { .. } if matches!(self.client, ClientState::Idle(_)) => {
-                self.posted.push_back(input.owned());
+            CoreInput::Uploaded { op, reply, failure }
+                if matches!(self.client, ClientState::Idle(_)) =>
+            {
+                operations(&mut self.client).answer(op, &crate::client::uploaded(reply, failure));
             }
             CoreInput::Network { online } if matches!(self.client, ClientState::Idle(_)) => {
                 operations(&mut self.client).network(online);

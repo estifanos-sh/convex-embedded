@@ -551,10 +551,11 @@ impl Client {
                 op,
                 result: failure.map_or(Ok(token), |failure| Err(failure.message)),
             },
-            CoreInput::Uploaded { op, reply, failure } => Input::Uploaded {
-                op,
-                result: uploaded(reply, failure),
-            },
+            CoreInput::Uploaded { op, reply, failure } => {
+                let result = uploaded(reply, failure);
+                self.operations_mut().answer(op, &result);
+                Input::Uploaded { op, result }
+            }
             CoreInput::Downloaded {
                 op,
                 status,
@@ -616,6 +617,13 @@ impl Client {
             | CoreInput::Pressed => return,
         };
         self.wait(input);
+    }
+
+    /// docs/spec/files/upload.yaml, Answer; docs/spec/runtime/kernel.yaml, Reopened
+    pub(crate) fn answers(&mut self) {
+        for (op, result) in self.operations().answers() {
+            self.wait(Input::Uploaded { op, result });
+        }
     }
 
     /// docs/spec/storage/owner.yaml, Suspended

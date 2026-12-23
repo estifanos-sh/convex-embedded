@@ -213,8 +213,6 @@ pub struct Core {
     entropy: Entropy,
     store: Arc<EmbeddedStore>,
     client: ClientState,
-    /// docs/spec/runtime/kernel.yaml, Driven
-    posted: VecDeque<CoreInput<'static>>,
     outbox: Outbox,
     calls: Calls,
     hosted: Hosted,
@@ -563,7 +561,6 @@ impl Core {
             client: ClientState::default(),
             replication: Replication::default(),
             acks: acks::Acks::default(),
-            posted: VecDeque::new(),
             outbox: Outbox::default(),
             calls: Calls::new(Tenure {
                 key: standing_key,

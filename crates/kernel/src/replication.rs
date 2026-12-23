@@ -569,9 +569,7 @@ impl Core {
         });
         match opened {
             Ok(mut client) => {
-                for input in self.posted.drain(..) {
-                    client.give(input);
-                }
+                client.answers();
                 self.client = ClientState::Active(client);
                 self.replication.attach = match self.replication.attach {
                     Attach::Reopened | Attach::Reasked(_) => Attach::Reasked(Hold::default()),

@@ -2,7 +2,6 @@
 
 use crate::client::Arrived;
 use binding::{CoreAnswer, CoreInput, Failure};
-use remote::Operations;
 use std::borrow::Cow;
 use std::collections::VecDeque;
 use storage::{Batch, Carried, Opened, Owed, Requeued, Restored, StorageError};
@@ -700,23 +699,6 @@ impl Core {
             }
             Phase::Closed(_) => Decided::Landed(IDLE),
         }
-    }
-
-    /// docs/spec/runtime/kernel.yaml, Driven
-    pub(super) fn uploaded(
-        store: &storage::Step<'_>,
-        now: Time,
-        operations: &mut Operations,
-        input: &CoreInput<'static>,
-    ) -> Result<(), remote::RemoteError> {
-        if let CoreInput::Uploaded { op, reply, failure } = input {
-            let reply = match (reply, failure) {
-                (Some(reply), None) => Ok((reply.status, reply.body.as_str())),
-                (_, failure) => Err(failure.as_ref().map_or_default(|f| f.message.as_str())),
-            };
-            operations.uploaded(store, now, *op, reply)?;
-        }
-        Ok(())
     }
 }
 

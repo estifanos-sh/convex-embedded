@@ -279,20 +279,24 @@ impl Core {
             .read(&self.store, &mut self.budgets.peer_offline, |store| {
                 self.peers.offline(store)
             });
-        // docs/spec/runtime/kernel.yaml, Driven
-        while let Some(input) = self.posted.front() {
+        // docs/spec/runtime/kernel.yaml, Driven, Reopened; docs/spec/files/upload.yaml, Answer
+        for (op, answer) in operations.answers() {
+            let reply = answer
+                .as_ref()
+                .map(|reply| (reply.status, reply.body.as_str()))
+                .map_err(String::as_str);
             let settled =
                 self.broken.read(
                     &self.store,
                     &mut self.budgets.posted,
-                    |step| match Self::uploaded(step, now, operations, input) {
+                    |step| match operations.uploaded(step, now, op, reply) {
                         Ok(()) => Ok(Ok(())),
                         Err(remote::RemoteError::Storage(error)) => Err(error),
                         Err(other) => Ok(Err(other)),
                     },
                 );
             match settled {
-                Some(Ok(())) => drop(self.posted.pop_front()),
+                Some(Ok(())) => {}
                 Some(Err(other)) => {
                     self.broken.fail(other.into());
                     break;

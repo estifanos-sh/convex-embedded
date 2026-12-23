@@ -278,6 +278,28 @@ impl Operations {
             .collect();
     }
 
+    /// docs/spec/files/upload.yaml, Answer; docs/spec/runtime/kernel.yaml, Reopened
+    pub fn answer(&mut self, op: OpId, answer: &Result<crate::upload::RemoteUploadReply, String>) {
+        if let Some(Host::Post(posted)) = self.host.get_mut(&op) {
+            posted.answer = Some(answer.clone());
+        }
+    }
+
+    /// docs/spec/files/upload.yaml, Answer; docs/spec/runtime/kernel.yaml, Reopened
+    #[must_use]
+    pub fn answers(&self) -> Vec<(OpId, Result<crate::upload::RemoteUploadReply, String>)> {
+        self.host
+            .iter()
+            .filter_map(|(op, host)| match host {
+                Host::Post(Posted {
+                    answer: Some(answer),
+                    ..
+                }) => Some((*op, answer.clone())),
+                _ => None,
+            })
+            .collect()
+    }
+
     /// docs/spec/sync/remote.yaml, Tabled
     pub fn admission(&mut self, provider: u32) -> RemoteResult<OpId> {
         self.issue(Host::Admission { provider })
