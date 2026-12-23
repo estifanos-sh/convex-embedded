@@ -1723,6 +1723,12 @@ impl Log {
         self.members.get(key) == Some(&Kind::Device)
     }
 
+    /// docs/spec/sync/seal.yaml, Verifier; docs/spec/sync/peers.yaml, Room
+    #[must_use]
+    pub fn member(&self, key: &[u8; 32]) -> bool {
+        matches!(self.members.get(key), Some(Kind::Account | Kind::Sealer))
+    }
+
     /// docs/spec/sync/seal.yaml, Verifier; docs/spec/sync/keys.yaml, Succeeded
     #[must_use]
     pub const fn succeeds(&self) -> Option<&Succession> {

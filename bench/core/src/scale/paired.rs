@@ -464,21 +464,36 @@ fn framed(bytes: &[u8]) -> Option<[u8; 12]> {
     message.slice().ok()?.first_chunk::<12>().copied()
 }
 
-/// The audience wraps `bytes` carries when it is a room stream's keyring records
-/// (docs/spec/sync/peers.yaml, Room).
-fn wrapped(bytes: &[u8]) -> u64 {
+/// The audience wraps `bytes` carries when it is a room stream's keyring records, and the tips it
+/// marks wrapless when it is a room stream's tips (docs/spec/sync/peers.yaml, Room).
+fn wrapped(bytes: &[u8]) -> (u64, u64) {
     let mut message = value::Reader::new(bytes);
-    if message.count().is_err() || message.u64().ok() != Some(remote::link::room::KEYS) {
-        return 0;
+    if message.count().is_err() {
+        return (0, 0);
     }
-    message
-        .list(&mut remote::link::wire::decode_keys)
-        .map_or(0, |records| {
-            records
-                .iter()
-                .filter(|records| records.wrap.is_some())
-                .count() as u64
-        })
+    match message.u64().ok() {
+        Some(remote::link::room::KEYS) => (
+            message
+                .list(&mut remote::link::wire::decode_keys)
+                .map_or(0, |records| {
+                    records
+                        .iter()
+                        .filter(|records| records.wrap.is_some())
+                        .count() as u64
+                }),
+            0,
+        ),
+        Some(remote::link::room::TIPS) => (
+            0,
+            message
+                .bool()
+                .and_then(|_| remote::link::wire::decode_tips(&mut message))
+                .map_or(0, |tips| {
+                    tips.iter().filter(|tip| tip.wrapless).count() as u64
+                }),
+        ),
+        _ => (0, 0),
+    }
 }
 
 /// Performs the marker writes `peer`'s core asked a round before, each answered onto `inputs`:
@@ -571,9 +586,9 @@ struct World {
     sent: BTreeMap<(usize, usize), u64>,
     /// The room frames each device's streams carried to each other device.
     frames: BTreeMap<(usize, usize), u64>,
-    /// Audience wraps in the keyring records each peer sent another (docs/spec/sync/peers.yaml,
-    /// Room).
-    wrapped: BTreeMap<(usize, usize), u64>,
+    /// Audience wraps in the keyring records each peer sent another, and the tips it marked
+    /// wrapless (docs/spec/sync/peers.yaml, Room).
+    wrapped: BTreeMap<(usize, usize), (u64, u64)>,
     /// The links each device dialed to each other device that opened.
     opened: BTreeMap<(usize, usize), u64>,
     /// The messages streams carried to a device that hold each text a row looks for.
@@ -1228,7 +1243,9 @@ impl World {
                         if framed.is_some() {
                             *self.frames.entry((at, other)).or_default() += 1;
                         }
-                        *self.wrapped.entry((at, other)).or_default() += wrapped(&bytes);
+                        let (wraps, marks) = wrapped(&bytes);
+                        let carried = self.wrapped.entry((at, other)).or_default();
+                        *carried = (carried.0 + wraps, carried.1 + marks);
                         for (text, carried) in &mut self.texts {
                             let held = bytes.windows(text.len());
                             *carried += u64::from(held.into_iter().any(|at| at == text.as_bytes()));

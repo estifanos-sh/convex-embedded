@@ -38,6 +38,7 @@ import Embedded.RoomPin
 import Embedded.RoomHome
 import Embedded.RoomJoin
 import Embedded.RoomRemove
+import Embedded.RoomWrap
 import Embedded.Reappend
 import Embedded.RoomStore
 import Embedded.Ledger

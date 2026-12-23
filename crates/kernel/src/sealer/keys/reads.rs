@@ -273,6 +273,10 @@ impl Keys {
         let own = self.account.as_ref().map(|account| account.root);
         for (name, held) in &*self.audiences {
             self.seats.touch(name);
+            // docs/spec/sync/peers.yaml, Room
+            for root in held.links().filter_map(Audience::root) {
+                self.keeps.touch(&root);
+            }
             // docs/spec/sync/keys.yaml, Trusted
             if let Some(by) = own.and_then(|own| super::verify::admitter(held, &own)) {
                 self.leans.entry(by).or_default().insert(name.clone());

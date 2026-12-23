@@ -39,7 +39,7 @@ pub use self::traffic::{Claims, Framer, Ours, Stood, concerned, frames};
 pub use self::types::{
     Claim, Deletion, Device, Member, Message, Motion, Named, Place, Principal, statement,
 };
-pub use self::wired::{FRAME, KEYS, Told, Unit, body, digest, landed, units};
+pub use self::wired::{FRAME, KEYS, TIPS, Told, Unit, body, digest, landed, units};
 pub use storage::room::Record;
 
 pub use storage::room::{Tables, projected};

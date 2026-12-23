@@ -481,6 +481,14 @@ impl Bench {
     }
 
     /// docs/spec/sync/sealer.yaml, Counted
+    pub fn seed(&self, store: &EmbeddedStore, held: &KeyringsHeld) -> Result<(), String> {
+        crate::broken::stepped(store, |step| {
+            step.keyrings().keep(&self.keys.partition, held)
+        })
+        .map_err(|error| error.to_string())
+    }
+
+    /// docs/spec/sync/sealer.yaml, Counted
     pub fn keep(&mut self, store: &EmbeddedStore) -> Result<(), String> {
         crate::broken::stepped(store, |step| self.keys.keep(step))
             .map_err(|error| error.to_string())
@@ -874,13 +882,13 @@ impl Bench {
     }
 
     /// docs/spec/sync/peers.yaml, Room, Keyrings
-    pub fn offered(&self, store: &EmbeddedStore) -> Result<u64, String> {
+    pub fn offered(
+        &self,
+        store: &EmbeddedStore,
+        far: &[remote::link::wire::Tip],
+    ) -> Result<u64, String> {
         crate::broken::stepped(store, |step| {
-            let mut far = Vec::new();
-            for root in self.keys.audiences.values().filter_map(|held| held.root()) {
-                far.extend(self.keys.tip(step, &root)?);
-            }
-            let (records, _) = self.keys.lacks(step, &far)?;
+            let (records, _) = self.keys.lacks(step, far)?;
             Ok(records
                 .iter()
                 .filter(|records| records.wrap.is_some())
@@ -897,6 +905,18 @@ impl Bench {
     ) -> Result<bool, String> {
         crate::broken::stepped(store, |step| self.keys.linked(step, records))
             .map_err(|error| error.to_string())
+    }
+
+    /// docs/spec/sync/peers.yaml, Room, Keyrings
+    pub fn tips(&self, store: &EmbeddedStore) -> Result<Vec<remote::link::wire::Tip>, String> {
+        crate::broken::stepped(store, |step| {
+            let mut far = Vec::new();
+            for root in self.keys.audiences.values().filter_map(|held| held.root()) {
+                far.extend(self.keys.tip(step, &root)?);
+            }
+            Ok(far)
+        })
+        .map_err(|error| error.to_string())
     }
 
     /// docs/spec/sync/peers.yaml, Room, Keyrings

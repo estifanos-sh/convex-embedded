@@ -21,7 +21,8 @@ pub(super) const HEADS: u64 = 3;
 pub(super) const ACKED: u64 = 4;
 pub(super) const TAKE: u64 = 5;
 pub(super) const PROOF: u64 = 7;
-pub(super) const TIPS: u64 = 8;
+/// docs/spec/sync/peers.yaml, Keyrings
+pub const TIPS: u64 = 8;
 /// docs/spec/sync/peers.yaml, Keyrings
 pub const KEYS: u64 = 9;
 pub(super) const UNDECIDED: u64 = 10;

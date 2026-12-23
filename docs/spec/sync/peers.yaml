@@ -1343,9 +1343,14 @@ Room:
     as a link's tips are (Keyrings) with that keyring's log entries and sender records, with the
     newest wrap, sealed to the recipient its account's verified log names now, only on a link
     whose far device that log seats as a current device of its own account, and never to an
-    account a delete or `Remove` it holds removed; the wrap rides only beside entries the far end
-    lacks, so a device that took the `Key`'s entries from another member is handed it over no link
-    until the deployment answers. A device takes a brought wrap of its own account only as held
+    account a delete or `Remove` it holds removed. The wrap rides beside entries the far end lacks,
+    or where the two logs stand at one tip, on a tip the far end marked wrapless: its log names its
+    account a member and it holds no wrap of the log's newest `Key`. The mark is outside the
+    tip's comparison, so it never makes two tips differ, and crosses only a link whose far device
+    the end's account log seats, cleared on every other and ignored arriving on one; an offer that
+    does not open is offered again only once the tips change, an account log's landing among them
+    (`lean/Embedded/RoomWrap.lean`, `foreign_unmarked`, `removed_unmarked`, `mark_same`,
+    `delivered`, `unopened_untold`, `landed_opens`, `drain_linear`). A device takes a brought wrap of its own account only as held
     material, never as the deployment's answer of a read (sync/sealer.yaml, Needed), never in place
     of a wrap it holds of that generation, and keeps it only once it opens the newest generation
     under its verified `Key` and the recipient its own account's log gives it (sync/keys.yaml,

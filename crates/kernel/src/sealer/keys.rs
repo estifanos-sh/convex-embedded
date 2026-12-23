@@ -1097,6 +1097,12 @@ impl Audience {
     }
 
     /// docs/spec/sync/keys.yaml, Succeeded
+    fn links(&self) -> impl Iterator<Item = &Self> {
+        std::iter::successors(Some(self), |each| each.prior.as_deref())
+            .flat_map(|each| std::iter::once(each).chain(each.next.held()))
+    }
+
+    /// docs/spec/sync/keys.yaml, Succeeded
     fn chained(&mut self, root: &Digest) -> Option<&mut Self> {
         if self.root() == Some(*root) {
             return Some(self);
@@ -1161,6 +1167,16 @@ impl Audience {
             .find(|wrap| Some(wrap.key) == newest)
             .cloned()
             .map_or(Wrapped::Unanswered, |wrap| Wrapped::Answered(Some(wrap)));
+    }
+
+    /// docs/spec/sync/peers.yaml, Room
+    pub(super) fn wrapless(&self, account: &Digest) -> bool {
+        self.ring.log.as_ref().is_some_and(|log| {
+            log.member(account)
+                && log
+                    .key()
+                    .is_some_and(|(id, _)| self.wrap.keyed(id).is_none())
+        })
     }
 
     /// docs/spec/sync/sealer.yaml, Asked

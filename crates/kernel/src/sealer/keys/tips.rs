@@ -79,6 +79,7 @@ fn logs(held: &KeyringsHeld) -> BTreeMap<[u8; 32], Held<'_>> {
                     length: entries.len() as u64,
                     tip,
                     senders: senders(held, root).whole(),
+                    wrapless: false,
                 },
             },
         );
@@ -121,7 +122,10 @@ impl Keys {
         root: &[u8; 32],
     ) -> Result<Option<Tip>, StorageError> {
         let held = store.keyrings().rooted(&self.partition, root)?;
-        Ok(logs(&held).remove(root).map(|log| log.tip))
+        Ok(logs(&held).remove(root).map(|log| Tip {
+            wrapless: log.audience && self.wrapless(root),
+            ..log.tip
+        }))
     }
 
     /// docs/spec/sync/peers.yaml, Keyrings
@@ -156,7 +160,7 @@ impl Keys {
             } else {
                 Vec::new()
             };
-            let key = (!entries.is_empty() && mine.audience)
+            let key = ((!entries.is_empty() || (theirs.wrapless && !differs)) && mine.audience)
                 .then(|| newest(mine))
                 .flatten();
             let wrap = match key {
@@ -171,7 +175,7 @@ impl Keys {
             .filter(|wrap| Some(wrap.recipient) == current);
             let (senders, ranges) =
                 senders(&held, &theirs.root).answer(std::slice::from_ref(&theirs.senders));
-            if entries.is_empty() && senders.is_empty() && ranges.is_empty() {
+            if entries.is_empty() && wrap.is_none() && senders.is_empty() && ranges.is_empty() {
                 continue;
             }
             records.push(Records {
@@ -298,6 +302,22 @@ impl Keys {
 }
 
 impl Keys {
+    /// docs/spec/sync/peers.yaml, Room
+    fn wrapless(&self, root: &[u8; 32]) -> bool {
+        let Some(account) = self.account.as_ref().map(|account| account.root) else {
+            return false;
+        };
+        self.roots
+            .get(root)
+            .and_then(|name| self.audiences.get(name))
+            .and_then(|held| {
+                held.links()
+                    .inspect(|_| tipped(1))
+                    .find(|each| each.root() == Some(*root))
+            })
+            .is_some_and(|held| held.wrapless(&account))
+    }
+
     /// docs/spec/sync/peers.yaml, Room, Keyrings; docs/spec/sync/keys.yaml, Held
     pub(super) fn brought(&mut self, wrap: KeyringWrap) -> bool {
         if self.account.as_ref().map(|account| account.root) != Some(wrap.member) {

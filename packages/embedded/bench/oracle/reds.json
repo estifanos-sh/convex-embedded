@@ -10274,13 +10274,6 @@
     "cause": "a gated call is bound to its token's issuer and subject (crates/kernel/src/identity/token.rs, Subject), and Convex Auth's subject is the session, so the same user's later sign-in names another subject and never frees it, though the store's partition is keyed by the user (docs/spec/sync/auth/partitions.yaml, Principal); a fix keeps the verified owner apart from the partition a call sits in, which carry.rs moves (Call binding design)"
   },
   {
-    "side": "scale",
-    "harness": "core sealer",
-    "gate": "sealer: a wrap a link offers a device of its account whose log stands at its Key offered",
-    "owner": "oracle-reds (T-01a29b7a-90d2-732d-85bf-da1729d0e26a)",
-    "cause": "a room link carries an audience's newest wrap only beside entries the far end lacks (crates/kernel/src/sealer/keys/tips.rs, lacks), and tips name no wrap, so a device of the account whose log already stands at the Key, its entries brought by another member, is offered no wrap over any link until the deployment answers (docs/spec/sync/peers.yaml, Room)"
-  },
-  {
     "side": "replay",
     "check": "argued one argument two fields",
     "owner": "push redesign (T-01a2a0bd-8e42-7582-bbac-fd9ca0b8656e)",

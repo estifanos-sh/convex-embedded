@@ -115,10 +115,12 @@ fn brought() -> Result<[u64; 8], String> {
     ])
 }
 
-/// docs/spec/sync/peers.yaml, Room: whether a device holding its account's wrap of the newest
-/// generation offers it to a device of its account whose log stands at that `Key`, its entries
-/// brought by another member: 1 where it does.
-fn standing(dir: &Path) -> Result<u64, String> {
+/// docs/spec/sync/peers.yaml, Room: what a device holding its account's wrap of the newest
+/// generation offers a device of its account whose log stands at that `Key`, its entries brought
+/// by another member and no wrap of it held (1 where it offers it), and its own tips (0); whether
+/// either device's tips are marked wrapless, the one holding the wrap and the other; and whether a
+/// device of the member the re-key removed marks its tip (0).
+fn standing(dir: &Path) -> Result<[u64; 5], String> {
     let mut vault = vault([78; 32], ROW, 3)?;
     let mut remover = Sealing::load(&vault.owner.seed, "owner", copied(&vault.held))?;
     remover.remove((TABLE, ROW), "member0")?;
@@ -131,11 +133,53 @@ fn standing(dir: &Path) -> Result<u64, String> {
         .into_iter()
         .find(|wrap| wrap.root == root && wrap.key != first)
         .ok_or("the remover kept no wrap of its re-key")?;
-    let mut device = fresh(&vault)?;
-    device.bring(own);
-    let store = super::blank(dir, "scale-sealer-standing").map_err(|error| error.to_string())?;
-    device.keep(&store)?;
-    device.offered(&store)
+    let store = |name: &str| super::blank(dir, name).map_err(|error| error.to_string());
+    let mut phone = fresh(&vault)?;
+    phone.bring(own);
+    let phone_store = store("scale-sealer-standing-phone")?;
+    phone.seed(&phone_store, &vault.held)?;
+    phone.keep(&phone_store)?;
+    let mut laptop = fresh(&vault)?;
+    let laptop_store = store("scale-sealer-standing-laptop")?;
+    laptop.seed(&laptop_store, &vault.held)?;
+    laptop.keep(&laptop_store)?;
+    let member0 = vault.others.first().ok_or("an audience of no members")?;
+    let accounts: Vec<&super::Account> = std::iter::once(&vault.owner)
+        .chain(vault.others.iter())
+        .collect();
+    let gone_held = super::member(
+        &mut vault.entropy,
+        member0,
+        Some(&vault.owner),
+        &accounts,
+        &vault.held,
+        (root, &vault.key),
+    )?;
+    let mut gone = Sealing::load(&member0.seed, "member0", copied(&gone_held))?;
+    let length = vault.deployment.entries.len() as u64;
+    sealed(&mut gone, ROW);
+    for _ in 0..4 {
+        if gone.held_length((TABLE, ROW)).1 >= length {
+            break;
+        }
+        vault.deployment.served(&mut gone);
+    }
+    let gone_store = store("scale-sealer-standing-gone")?;
+    gone.seed(&gone_store, &gone_held)?;
+    gone.keep(&gone_store)?;
+    let marked = |tips: &[remote::link::wire::Tip]| {
+        tips.iter()
+            .filter(|tip| tip.root == root && tip.wrapless)
+            .count() as u64
+    };
+    let (mine, theirs) = (phone.tips(&phone_store)?, laptop.tips(&laptop_store)?);
+    Ok([
+        phone.offered(&phone_store, &theirs)?,
+        phone.offered(&phone_store, &mine)?,
+        marked(&mine),
+        marked(&theirs),
+        marked(&gone.tips(&gone_store)?),
+    ])
 }
 
 pub(super) fn run(lines: &mut Vec<String>) -> Result<bool, String> {
@@ -178,16 +222,49 @@ pub(super) fn run(lines: &mut Vec<String>) -> Result<bool, String> {
         ));
     }
     let dir = std::env::temp_dir().join("device-harness");
-    let offered = standing(&dir)?;
-    held &= offered == 1;
-    lines.push(super::super::gate(
-        "sealer: a wrap a link offers a device of its account whose log stands at its Key",
-        "offered",
-        "wraps",
-        (1, 1),
-        (offered, offered),
-        "= 1",
-        offered == 1,
-    ));
+    let [offered, own, holding, standing_marked, gone] = standing(&dir)?;
+    for (case, unit, at, bound) in [
+        (
+            "a wrap a link offers a device of its account whose log stands at its Key",
+            "offered",
+            offered,
+            1,
+        ),
+        (
+            "a wrap a link offers tips at its own place with no mark",
+            "offered",
+            own,
+            0,
+        ),
+        (
+            "tips of a device holding the newest wrap marked wrapless",
+            "marked",
+            holding,
+            0,
+        ),
+        (
+            "tips of a device at the newest Key holding no wrap of it marked wrapless",
+            "marked",
+            standing_marked,
+            1,
+        ),
+        (
+            "tips of a device of the member the re-key removed marked wrapless",
+            "marked",
+            gone,
+            0,
+        ),
+    ] {
+        held &= at == bound;
+        lines.push(super::super::gate(
+            format!("sealer: {case}"),
+            unit,
+            "wraps",
+            (1, 1),
+            (at, at),
+            &format!("= {bound}"),
+            at == bound,
+        ));
+    }
     Ok(held)
 }

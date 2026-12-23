@@ -168,12 +168,10 @@ impl Stream {
         if !self.tips.is_empty() {
             for link in links {
                 self.counts.tips += 1;
+                let tips = self.tips_to(link);
                 self.out.push(Out::Send {
                     link,
-                    message: Box::new(Message::Tips {
-                        tips: self.tips.clone(),
-                        reply: false,
-                    }),
+                    message: Box::new(Message::Tips { tips, reply: false }),
                 });
             }
         }
@@ -199,17 +197,27 @@ impl Draft<'_> {
 
     fn send_tips(&mut self, link: u32, reply: bool) {
         self.counts.tips += 1;
+        let tips = self.tips_to(link);
         self.out.push(Out::Send {
             link,
-            message: Box::new(Message::Tips {
-                tips: self.tips.clone(),
-                reply,
-            }),
+            message: Box::new(Message::Tips { tips, reply }),
         });
     }
 }
 
 impl Stream {
+    /// docs/spec/sync/peers.yaml, Room
+    fn tips_to(&self, link: u32) -> Vec<Tip> {
+        let own = self.own(link);
+        self.tips
+            .iter()
+            .map(|tip| Tip {
+                wrapless: tip.wrapless && own,
+                ..*tip
+            })
+            .collect()
+    }
+
     /// docs/spec/sync/peers.yaml, Room, Keyrings
     fn own(&self, link: u32) -> bool {
         let own = self.members.author(&self.key).map(|author| author.account);
@@ -268,9 +276,14 @@ impl Draft<'_> {
         tips: Vec<Tip>,
         reply: bool,
     ) {
+        let own = self.own(link);
         let tips: Vec<Tip> = tips
             .into_iter()
             .filter(|tip| tip.root == self.ring)
+            .map(|tip| Tip {
+                wrapless: tip.wrapless && own,
+                ..tip
+            })
             .collect();
         if let Some(length) = tips.iter().map(|tip| tip.length).max()
             && let Some(Greeted::Held { log, first }) = self.greeted(link)

@@ -32,6 +32,8 @@ pub struct Tip {
     pub length: u64,
     pub tip: [u8; 32],
     pub senders: Range,
+    /// docs/spec/sync/peers.yaml, Room
+    pub wrapless: bool,
 }
 
 /// docs/spec/sync/peers.yaml, Keyrings
@@ -51,16 +53,19 @@ pub(super) fn tips(out: &mut Writer, tips: &[Tip]) {
         out.u64(tip.length);
         out.raw(&tip.tip);
         tip.senders.encode(out);
+        out.bool(tip.wrapless);
     });
 }
 
-pub(super) fn decode_tips(input: &mut Reader<'_>) -> Result<Vec<Tip>, Refusal> {
+/// docs/spec/sync/peers.yaml, Keyrings
+pub fn decode_tips(input: &mut Reader<'_>) -> Result<Vec<Tip>, Refusal> {
     input.list(&mut |input| {
         Ok(Tip {
             root: input.array::<32>()?,
             length: input.u64()?,
             tip: input.array::<32>()?,
             senders: Range::decode(input)?,
+            wrapless: input.bool()?,
         })
     })
 }

@@ -47,8 +47,9 @@ struct Seen {
     landed: u64,
     /// How each of its two writes after the removal answered, where one failed.
     failed: String,
-    /// Audience wraps the phone's links carried the laptop, and every device's carried Bob.
-    wraps: (u64, u64),
+    /// Audience wraps the phone's links carried the laptop, and every device's carried Bob, and
+    /// the tips marked wrapless every device's links carried Bob.
+    wraps: (u64, u64, u64),
 }
 
 fn frames(world: &World) -> u64 {
@@ -215,8 +216,9 @@ fn stale(pack: &str, program: &str, dir: &Path, away: Away) -> Result<Seen, Stri
     let wrapped =
         |from: usize, to: usize| world.wrapped.get(&(from, to)).copied().unwrap_or_default();
     let wraps = (
-        wrapped(0, 2),
-        (0..world.peers.len()).map(|from| wrapped(from, 1)).sum(),
+        wrapped(0, 2).0,
+        (0..world.peers.len()).map(|from| wrapped(from, 1).0).sum(),
+        (0..world.peers.len()).map(|from| wrapped(from, 1).1).sum(),
     );
     Ok(Seen {
         wraps,
@@ -353,6 +355,13 @@ pub(in super::super) fn run(args: &[String]) -> ExitCode {
             OWN,
             &unit("audience wraps carried to the removed member's device"),
             seen.wraps.1,
+            0,
+            detail,
+        );
+        row(
+            OWN,
+            &unit("tips marked wrapless carried to the removed member's device"),
+            seen.wraps.2,
             0,
             detail,
         );
