@@ -38,6 +38,8 @@ pub struct Owners {
     /// docs/spec/principles.yaml, Cost
     unnamed_at: std::collections::BTreeSet<usize>,
     /// docs/spec/principles.yaml, Cost
+    unnamed_ties: FxHashMap<Tie, Writer>,
+    /// docs/spec/principles.yaml, Cost
     indexes: FxHashSet<u32>,
     pub framed: Option<Writer>,
     /// docs/spec/sync/peers.yaml, Indexed
@@ -83,11 +85,14 @@ impl Owners {
     fn indexed(&mut self) {
         self.entries.clear();
         self.unnamed_at.clear();
+        self.unnamed_ties.clear();
         self.indexes.clear();
         for (at, retired) in self.retired.iter().enumerate() {
             self.entries.entry(retired.writer).or_default().push(at);
             if retired.index.is_none() {
                 self.unnamed_at.insert(at);
+                self.unnamed_ties
+                    .insert(retired.writer.tie(), retired.writer);
             }
             self.indexes.extend(retired.index);
         }
@@ -116,9 +121,13 @@ impl Owners {
             return None;
         }
         retired.index = Some(index);
+        let named = *retired;
         self.unnamed_at.remove(&at);
         self.indexes.insert(index);
-        Some(*retired)
+        if !self.unnamed_entry(writer) {
+            self.unnamed_ties.remove(&writer.tie());
+        }
+        Some(named)
     }
 
     /// docs/spec/sync/reclaim.yaml, Rotate
@@ -178,6 +187,7 @@ impl Owners {
             .push(self.retired.len());
         if index.is_none() {
             self.unnamed_at.insert(self.retired.len());
+            self.unnamed_ties.insert(writer.tie(), writer);
         }
         self.indexes.extend(index);
         self.retired.push(retired);
@@ -295,6 +305,13 @@ impl Owners {
                     .map_or(i64::MIN, |before| before.through.saturating_add(1));
                 Some((from, self.retired.get(*at)?.through))
             })
+    }
+
+    /// docs/spec/sync/reclaim.yaml, Owners
+    #[must_use]
+    pub fn unnamed_tie(&self, tie: Tie) -> Option<Writer> {
+        owned(1);
+        self.unnamed_ties.get(&tie).copied()
     }
 
     /// docs/spec/sync/reclaim.yaml, Owners

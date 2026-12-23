@@ -2619,6 +2619,7 @@ fn retired() -> bool {
         && reversed()
         && text()
         && texts()
+        && ties()
 }
 
 /// The retired writers one delivery of two records by writers that never retired reads as the
@@ -3182,22 +3183,63 @@ fn texts() -> bool {
     held
 }
 
-/// Reads as `n` records, each naming one of the `n` retired writers that typed one character each,
-/// land one a delivery, their records held.
-fn named_each(n: u64) -> Out<u64> {
+/// The retired writers `n` laid chunks naming none of them read beside `n` unnamed retired writers:
+/// a laying looks up only the ties its chunks name (docs/spec/sync/reclaim.yaml, Owners;
+/// docs/spec/principles.yaml, Cost).
+fn ties() -> bool {
+    let mut read = Vec::new();
+    for n in [100_u64, 1000] {
+        match laid_beside(n) {
+            Ok(count) => {
+                println!(
+                    "retired ties: n {n}: {count} retired writers read laying {n} chunks naming none of {n} unnamed retired writers"
+                );
+                read.push(count / n);
+            }
+            Err(error) => {
+                println!("retired ties: RED n {n}: {error}");
+                return false;
+            }
+        }
+    }
+    let [small, large] = read.as_slice() else {
+        return false;
+    };
+    let held = *large <= 2 * small.max(&1);
+    if !held {
+        println!(
+            "retired ties: RED one laying's retired writers read grew more than 2x as the unnamed writers grew from 100 to 1000"
+        );
+    }
+    held
+}
+
+fn laid_beside(n: u64) -> Out<u64> {
+    let mut field = unnamed_field(n)?;
+    let Field::Text(chars) = &mut field else {
+        return Err("a text seeded another kind".to_owned());
+    };
+    let before = storage::held::OWNED.load(std::sync::atomic::Ordering::Relaxed);
+    for _ in 0..n {
+        chars.name_ties(&[]).map_err(held)?;
+    }
+    let read = storage::held::OWNED.load(std::sync::atomic::Ordering::Relaxed) - before;
+    if field.owners().unnamed_writers().count() as u64 != n {
+        return Err("a retired writer was named".to_owned());
+    }
+    Ok(read)
+}
+
+/// A text field `n` retired unnamed writers typed one character each into, before a named one.
+fn unnamed_field(n: u64) -> Out<Field> {
     let mut field =
         Field::seed(&sequence::Kind::Text, Some(&Value::String(String::new()))).map_err(held)?;
     let mut text = String::new();
-    let unnamed: Vec<Writer> = (0..n)
-        .map(|at| Writer::replica(&format!("twin unnamed {at}")))
-        .collect();
     let last = Writer::replica("twin named last");
-    for writer in unnamed.iter().chain([&last]) {
-        field.write_as(*writer).map_err(held)?;
-        if *writer == last {
-            field.named_as(last, 1).map_err(held)?;
-            break;
-        }
+    for at in 0..n {
+        field
+            .write_as(Writer::replica(&format!("twin unnamed {at}")))
+            .map_err(held)?;
         text.insert(0, 'x');
         let version = field.sequence();
         field
@@ -3209,10 +3251,22 @@ fn named_each(n: u64) -> Out<u64> {
             )
             .map_err(held)?;
     }
-    let counters: Vec<i64> = field.recorded().map(|record| record.counter).collect();
+    field.write_as(last).map_err(held)?;
+    field.named_as(last, 1).map_err(held)?;
     if field.owners().unnamed_writers().count() as u64 != n {
         return Err("not every retired writer unnamed".to_owned());
     }
+    Ok(field)
+}
+
+/// Reads as `n` records, each naming one of the `n` retired writers that typed one character each,
+/// land one a delivery, their records held.
+fn named_each(n: u64) -> Out<u64> {
+    let mut field = unnamed_field(n)?;
+    let unnamed: Vec<Writer> = (0..n)
+        .map(|at| Writer::replica(&format!("twin unnamed {at}")))
+        .collect();
+    let counters: Vec<i64> = field.recorded().map(|record| record.counter).collect();
     let Field::Text(chars) = &mut field else {
         return Err("a text seeded another kind".to_owned());
     };

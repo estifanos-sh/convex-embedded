@@ -749,27 +749,29 @@ impl Chars {
 
     /// docs/spec/sync/reclaim.yaml, Owners
     pub fn name_ties(&mut self, chunks: &[Chunk]) -> Result<(), StorageError> {
-        let unnamed: Vec<(Writer, Tie)> = self
-            .owners
-            .retired()
+        if self.owners.unnamed_writers().next().is_none() {
+            return Ok(());
+        }
+        let mut named: Vec<(Writer, u32)> = Vec::new();
+        let mut seen: FxHashSet<Writer> = FxHashSet::default();
+        for element in chunks
             .iter()
-            .filter(|retired| retired.index.is_none())
-            .map(|retired| (retired.writer, retired.writer.tie()))
-            .collect();
-        for (writer, tie) in unnamed {
-            let index = chunks
-                .iter()
-                .flat_map(|chunk| &chunk.text.segs)
-                .flat_map(|seg| seg.run.iter())
-                .find_map(
-                    |element| match element.author().map(|author| author.who()) {
-                        Some(Who::Index(index)) if element.tie() == Some(tie) => Some(index),
-                        _ => None,
-                    },
-                );
-            if let Some(index) = index {
-                self.named_as(writer, index)?;
+            .flat_map(|chunk| &chunk.text.segs)
+            .flat_map(|seg| seg.run.iter())
+        {
+            let (Some(Who::Index(index)), Some(tie)) =
+                (element.author().map(|author| author.who()), element.tie())
+            else {
+                continue;
+            };
+            if let Some(writer) = self.owners.unnamed_tie(tie)
+                && seen.insert(writer)
+            {
+                named.push((writer, index));
             }
+        }
+        for (writer, index) in named {
+            self.named_as(writer, index)?;
         }
         Ok(())
     }
