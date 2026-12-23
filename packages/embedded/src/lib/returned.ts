@@ -19,6 +19,13 @@ export interface Handed {
   readonly merged: readonly string[];
 }
 
+/** {@link Unreturned} */
+interface Candidate<R> {
+  readonly row: R;
+  readonly fields: Record<string, unknown>;
+  readonly keys: readonly string[];
+}
+
 /** {@link Unreturned} {@link Installed} */
 export class Returned {
   readonly #read: Record<string, Record<string, true>> = CREATE(null);
@@ -66,29 +73,34 @@ export class Returned {
 
   /** {@link Unreturned} {@link Lazy} */
   returned<R extends Handed>(result: unknown, rows: readonly R[]): R[] {
-    const named: Record<string, R> = CREATE(null);
+    const documents: Record<string, Candidate<R>> = CREATE(null);
+    const revisions: Record<string, Candidate<R>> = CREATE(null);
     for (let at = 0; at < rows.length; at += 1) {
       const row = rows[at];
-      if (row !== undefined) named[row.name] = row;
+      if (row?.fields === undefined || !this.#merged(row)) continue;
+      const named = OWN(row.fields, "_id") ? documents : revisions;
+      named[row.name] = { row, fields: row.fields, keys: KEYS(row.fields) };
     }
     const added: Record<string, true> = CREATE(null);
     const returned: R[] = [];
-    const match = (held: Record<string, unknown>, name: unknown): void => {
-      const row = typeof name === "string" ? named[name] : undefined;
+    const match = (
+      held: Record<string, unknown>,
+      named: Record<string, Candidate<R>>,
+      name: unknown,
+    ): void => {
+      const candidate = typeof name === "string" ? named[name] : undefined;
       if (
-        row !== undefined &&
-        row.fields !== undefined &&
-        added[row.name] !== true &&
-        this.#merged(row) &&
-        Returned.#whole(held, row.fields)
+        candidate !== undefined &&
+        added[candidate.row.name] !== true &&
+        Returned.#whole(held, candidate)
       ) {
-        added[row.name] = true;
-        returned[returned.length] = row;
+        added[candidate.row.name] = true;
+        returned[returned.length] = candidate.row;
       }
     };
     Returned.#objects(result, (held) => {
-      match(held, Returned.#own(held, "_id"));
-      match(held, Returned.#own(held, "revId"));
+      match(held, documents, Returned.#own(held, "_id"));
+      match(held, revisions, Returned.#own(held, "revId"));
     });
     return returned;
   }
@@ -130,11 +142,14 @@ export class Returned {
     return OWN(held, key) ? held[key] : undefined;
   }
 
-  static #whole(held: Record<string, unknown>, row: Record<string, unknown>): boolean {
-    const keys = KEYS(row);
+  static #whole(
+    held: Record<string, unknown>,
+    { fields, keys }: { fields: Record<string, unknown>; keys: readonly string[] },
+  ): boolean {
     for (let at = 0; at < keys.length; at += 1) {
       const key = keys[at];
-      if (key !== undefined && (!OWN(held, key) || !Value.equal(held[key], row[key]))) return false;
+      if (key !== undefined && (!OWN(held, key) || !Value.equal(held[key], fields[key])))
+        return false;
     }
     return true;
   }
