@@ -583,6 +583,7 @@ impl Txn<'_> {
                     taken,
                     &row.document_id,
                     &FxHashSet::default(),
+                    false,
                 )?,
                 &CommitOptions {
                     source: CommitSource::Remote,

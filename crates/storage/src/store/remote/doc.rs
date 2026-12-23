@@ -255,6 +255,7 @@ impl Txn<'_> {
             })?;
         }
         Ok(ProjectionRemoteIdMap {
+            filed: !held && hosted && stale_document_ids.is_empty(),
             local_id,
             stale_document_ids,
             hosted,

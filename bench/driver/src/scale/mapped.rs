@@ -3,7 +3,8 @@
 //!
 //! - `page`: a watched page answered whole with `n` and `10n` new roomed rows. Gated: each row's
 //!   hosted id resolved at most once in each of the two transactions the answer takes, its held
-//!   write and the read naming its rows' fields.
+//!   write and the read naming its rows' fields. And each row's id record written at most twice, its
+//!   mapping and then its head.
 //! - `room`: `n` rows a page landed, then landed again through a seated room with one cell each
 //!   and with ten. Gated: the room's landing resolves each row's id at most once, whatever its
 //!   cells.
@@ -34,9 +35,13 @@ fn hosted() -> u64 {
     storage::HOSTED.load(Ordering::Relaxed)
 }
 
+fn filed() -> u64 {
+    storage::FILED.load(Ordering::Relaxed)
+}
+
 /// A watched page answered with `n` new roomed rows: the driver, the rows' ids, and the hosted-id
-/// lookups the answer's held write made.
-fn paged(dir: &Path, name: &str, n: usize) -> Result<(Deployment, Vec<String>, u64), String> {
+/// lookups and id-record writes the answer's held write made.
+fn paged(dir: &Path, name: &str, n: usize) -> Result<(Deployment, Vec<String>, [u64; 2]), String> {
     let mut deployment = watching(dir, name, 1, None)?;
     let (query, id) = deployment
         .watching
@@ -45,14 +50,14 @@ fn paged(dir: &Path, name: &str, n: usize) -> Result<(Deployment, Vec<String>, u
         .ok_or("no page is watched")?;
     let ids: Vec<String> = (1..=n).map(crate::fixture::convex_id).collect();
     let query_set = deployment.version.0;
-    let before = hosted();
+    let before = [hosted(), filed()];
     deployment.transition(query_set, &[(query, roomed_answer(&id, &ids, n, "g"))]);
     deployment.drain()?;
-    let lookups = hosted() - before;
+    let made = [hosted() - before[0], filed() - before[1]];
     if deployment.driver.rooms().len() != n {
         return Err("the answer did not hand every roomed row".to_owned());
     }
-    Ok((deployment, ids, lookups))
+    Ok((deployment, ids, made))
 }
 
 /// A plain unit of `cells` cells, none sourced, as a page's `units` carries it
@@ -96,8 +101,8 @@ fn roomed(dir: &Path, n: usize, cells: usize) -> Result<u64, String> {
 
 pub(super) fn mapped(dir: &Path) -> Result<bool, String> {
     let n = 100;
-    let (_, _, small) = paged(dir, "mapped-page-n", n)?;
-    let (_, _, large) = paged(dir, "mapped-page-10n", 10 * n)?;
+    let (_, _, [small, few]) = paged(dir, "mapped-page-n", n)?;
+    let (_, _, [large, many]) = paged(dir, "mapped-page-10n", 10 * n)?;
     let mut held = line(
         "mapped: a page's held write of new roomed rows",
         "hosted-id lookups",
@@ -105,6 +110,14 @@ pub(super) fn mapped(dir: &Path) -> Result<bool, String> {
         (small, large),
         "<= two a row, one a transaction",
         small <= 2 * n as u64 && large <= 20 * n as u64,
+    );
+    held &= line(
+        "mapped: a page's landing of new rows files each id record",
+        "id-record writes",
+        (n as u64, 10 * n as u64),
+        (few, many),
+        "<= two a row, its mapping and its head",
+        few <= 2 * n as u64 && many <= 20 * n as u64,
     );
     let (one, ten) = (roomed(dir, n, 1)?, roomed(dir, n, 10)?);
     held &= line(

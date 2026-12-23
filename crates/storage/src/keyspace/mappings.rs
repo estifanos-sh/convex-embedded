@@ -428,6 +428,8 @@ impl Keys<'_> {
         let key = self
             .mapping_key(identity, &mapping.table, &mapping.local_id)?
             .into_bytes();
+        #[cfg(feature = "counters")]
+        crate::FILED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         self.write(key, encode(mapping, head));
         if let Some(entry) = self.deleted_key(identity, mapping)? {
             self.write(entry, Vec::new());
@@ -584,6 +586,8 @@ impl Keys<'_> {
             .flatten()
             .ok_or_else(unmapped)?;
         let key = self.mapping_key(identity, &head.table, local_id)?;
+        #[cfg(feature = "counters")]
+        crate::FILED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         self.write(key, record);
         Ok(())
     }

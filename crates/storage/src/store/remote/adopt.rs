@@ -261,6 +261,7 @@ impl Txn<'_> {
                     mapping.local_id.clone(),
                 );
             }
+            let filed = mapping.filed;
             let local_id = mapping.local_id;
             let stale_document_ids = mapping.stale_document_ids;
             self.localize(&mut record)?;
@@ -331,7 +332,7 @@ impl Txn<'_> {
                         self.fields_overlay(&record.table, &local_id, row)?;
                     }
                     let mut batch =
-                        adopt_batch(&table, &record, row, &local_id, &stale_document_ids)?;
+                        adopt_batch(&table, &record, row, &local_id, &stale_document_ids, filed)?;
                     committed.push(self.commit(
                         &mut batch,
                         &CommitOptions {

@@ -178,6 +178,7 @@ pub(super) fn adopt_batch(
     row: Option<value::Shared>,
     local_id: &str,
     stale_document_ids: &FxHashSet<String>,
+    filed: bool,
 ) -> Result<WriteBatch<'static>, StorageError> {
     let delete = |id: &str| DeleteIn {
         id: id.to_owned(),
@@ -198,9 +199,13 @@ pub(super) fn adopt_batch(
                 std::borrow::Cow::Borrowed(row.bytes()),
                 record.received_time,
             )?],
-            id_mappings: vec![mapping(IdMappingContent::Mapped {
-                convex_id: record.server_document_id.clone(),
-            })],
+            id_mappings: if filed {
+                Vec::new()
+            } else {
+                vec![mapping(IdMappingContent::Mapped {
+                    convex_id: record.server_document_id.clone(),
+                })]
+            },
             deletes: stale_document_ids.iter().map(|id| delete(id)).collect(),
             ..WriteBatch::default()
         },
