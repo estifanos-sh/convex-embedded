@@ -607,8 +607,11 @@ Released:
     never to every room (principles.Cost). Reaching the deployment moves nothing, nor
     does an answer read before the reconnect, so a row never renders an answer older than what it
     showed, and moves once, from the room's value to the copy, under this end's own pending writes
-    (`reconnect_holds`, `switch_lands`, `switch_once`); a row whose answer so landed takes no
-    foreign cell until this end is offline again. A room frame is decided at each cell by the
+    (`reconnect_holds`, `switch_lands`, `switch_once`); a row held by a page
+    that has answered since this end's reconnect takes no foreign cell until this end is offline
+    again: a landing marks the rows a foreign cell is on, and the first foreign cell placed on a
+    row reads whether a page holding the row has answered, which the driver alone keeps, never
+    every row of an answer (`answered_hides`, `place_work_else`). A room frame is decided at each cell by the
     mark of the snapshot that cell landed with (Ranked) and by signed facts alone, its
     author's `rejected` verdict, a proof (Checked) or a `Remove`, its held fields' cells as its
     others, never by an end's history or by the writer markers below, so a
