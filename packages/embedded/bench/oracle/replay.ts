@@ -2736,6 +2736,23 @@ export class Replay {
             name: { kind: "row", table, row: named, keyed: false },
             member: by,
           });
+          // Rows the deployment's own code made are filed under their hosted ids, so a root by one names
+          // a row: one no keyring roots, and one a keyring does.
+          const [made, held, keyring] = await this.#store.write(async (ctx) => {
+            const made = await ctx.app.insert(App.PARENTS, { key: "made", n: 0 });
+            const held = await ctx.app.insert(App.PARENTS, { key: "held", n: 0 });
+            const keyring = await ctx.db.insert("keyrings", {
+              root: "8".repeat(64),
+              table: App.PARENTS,
+              row: held,
+              head: "8".repeat(64),
+              length: 1,
+              generations: 0,
+              removals: 0,
+              status: { kind: "keyed", key: "8".repeat(64) },
+            });
+            return [made, held, keyring] as const;
+          });
           for (const [caller, identity] of [
             ["its owner", this.#registry.identity],
             [
@@ -2754,8 +2771,19 @@ export class Replay {
                 "refused",
                 `${caller}'s root naming no row answered ${absent.root ?? absent.data}, one naming a row by its hosted id ${alias.root ?? alias.data}`,
               );
+            for (const [kind, named] of [
+              ["an unrooted", made],
+              ["a rooted", held],
+            ] as const) {
+              const direct = await append(row(named), anchor);
+              if (direct.root !== undefined || direct.data !== absent.data)
+                this.#fail(
+                  "refused",
+                  `${caller}'s root naming ${kind} row by its hosted id, which files it, answered ${direct.root ?? direct.data}, one naming no row ${absent.data}`,
+                );
+            }
             // A keyless root no push carries tells no caller whether its name is a lineage.
-            for (const named of [missing, hosted, lineage]) {
+            for (const named of [missing, hosted, lineage, made, held]) {
               const direct = await append(keyless(named), anchor);
               if (direct.root !== undefined || direct.data !== alias.data)
                 this.#fail(
@@ -2764,6 +2792,7 @@ export class Replay {
                 );
             }
           }
+          await this.#store.write(async (ctx) => await ctx.db.delete(keyring));
           this.#registry.identity = {
             tokenIdentifier: principal,
             subject: "alice",
