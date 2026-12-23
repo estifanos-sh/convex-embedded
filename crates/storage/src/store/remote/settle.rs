@@ -280,8 +280,11 @@ impl Txn<'_> {
                 ))
             })
             .collect();
-        let written = self.queued_written(settlement.mutation_id)?;
-        let wrote = written.as_ref().map(crate::types::Writes::rows);
+        // docs/spec/sync/peers.yaml, Effects
+        let written = self
+            .queued_written(settlement.mutation_id)?
+            .unwrap_or_default();
+        let wrote = written.rows();
         let unwritten = value::Object::new();
         let mut committed = Vec::new();
         for (at, viewed) in envelope.after_images.iter().enumerate() {
@@ -295,44 +298,26 @@ impl Txn<'_> {
                     .and_then(|push| push.after_images.get(at)),
                 _ => None,
             };
-            if let (
-                Some(Image::Value {
-                    value,
-                    creation_time,
-                    ..
-                }),
-                Some(at),
-            ) = (image, committed_at)
-            {
+            if let (Some(Image::Value { creation_time, .. }), Some(at)) = (image, committed_at) {
                 let inserts = born.contains(&(table, row_id));
-                let mut accepted = None;
-                let advance = match (&wrote, value) {
-                    (Some(wrote), _) => {
-                        let (set, unset) = wrote
-                            .get(&(table, row_id))
-                            .copied()
-                            .unwrap_or((&unwritten, &[]));
-                        Some((set, Some(unset)))
-                    }
-                    (None, value::Value::Object(image)) => Some((image, None)),
-                    (None, _) => None,
-                };
-                if let Some(advance) = advance {
-                    if inserts {
-                        self.remote_settle_headed(
-                            table,
-                            row_id,
-                            settlement.expected_commit_seq,
-                            (at, settlement.now_ms),
-                        )?;
-                    }
-                    accepted = self.origin_base_advance(
+                let (set, unset) = wrote
+                    .get(&(table, row_id))
+                    .copied()
+                    .unwrap_or((&unwritten, &[]));
+                if inserts {
+                    self.remote_settle_headed(
                         table,
                         row_id,
-                        advance,
-                        (*creation_time, inserts),
+                        settlement.expected_commit_seq,
+                        (at, settlement.now_ms),
                     )?;
                 }
+                let accepted = self.origin_base_advance(
+                    table,
+                    row_id,
+                    (set, unset),
+                    (*creation_time, inserts),
+                )?;
                 if self.remote_settle_unanswered(
                     table,
                     row_id,

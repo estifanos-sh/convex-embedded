@@ -1536,7 +1536,7 @@ impl Txn<'_> {
         } = self.run_batch(
             run,
             changes,
-            (rowed, project.as_ref().map(|(_, audience)| *audience)),
+            project.as_ref().map(|(_, audience)| *audience),
         )?;
         batch.id_mappings = std::mem::take(&mut run.mappings);
         let shown = if rowed {
@@ -1550,11 +1550,12 @@ impl Txn<'_> {
         if let Some(push) = push.as_mut() {
             push.reads = self.run_reads(&effects.read, &push.record.inserted())?;
             push.shown = shown;
+            // docs/spec/sync/peers.yaml, Effects
             if let Some(written) = written {
-                if rowed {
-                    push.written = written.clone();
+                if project.is_some() {
+                    queued = Some((push.mutation_id.clone(), written.clone()));
                 }
-                queued = Some((push.mutation_id.clone(), written));
+                push.written = written;
             }
         }
         batch.schedules = effects.schedules;
@@ -1615,11 +1616,11 @@ impl Txn<'_> {
         &self,
         run: &mut Run,
         changes: bool,
-        (rowed, audience): (bool, Option<&crate::room::Audience<'_>>),
+        audience: Option<&crate::room::Audience<'_>>,
     ) -> Result<Built, StorageError> {
         let pushed = run.push.is_some();
         let mut built = Built {
-            written: (pushed && (rowed || audience.is_some())).then(crate::types::Writes::default),
+            written: pushed.then(crate::types::Writes::default),
             ..Built::default()
         };
         built.batch.doc_writes = std::mem::take(&mut run.doc_writes);

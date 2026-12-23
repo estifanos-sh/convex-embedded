@@ -606,7 +606,7 @@ impl Txn<'_> {
         &self,
         table: &str,
         local_id: &str,
-        (set, unset): (&Object, Option<&[String]>),
+        (set, unset): (&Object, &[String]),
         (creation_time, inserts): (f64, bool),
     ) -> Result<Option<Value>, StorageError> {
         let key = origin_key(&[table.as_bytes(), local_id.as_bytes()]);
@@ -651,19 +651,9 @@ impl Txn<'_> {
             // docs/spec/sync/pages.yaml, Dropped
             _ => return Ok(None),
         };
-        match unset {
-            Some(unset) => {
-                for field in unset {
-                    if plain(field, accepted.get(field)) {
-                        accepted.remove(field);
-                    }
-                }
-            }
-            None => {
-                accepted = accepted
-                    .into_iter()
-                    .filter(|(field, value)| !plain(field, Some(value)))
-                    .collect();
+        for field in unset {
+            if plain(field, accepted.get(field)) {
+                accepted.remove(field);
             }
         }
         for (field, value) in set
