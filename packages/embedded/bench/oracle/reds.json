@@ -8901,6 +8901,196 @@
     "cause": "a reaction made while its device's sign-in read is pending is laid naming no account; its provider answers that read with no token, forced or not, and the deployment's identity read admits the device signed out: the call ends signedOut before that admission opens its gate, never running signed out (docs/spec/runtime/kernel.yaml, Gated; planted: Identity::admit opening the gate with the call still laid)"
   },
   {
+    "side": "planted",
+    "class": "filed | the deployment holds no file of attachment # device # made, and the device keeps no rejected revision of its block",
+    "steps": [
+      {
+        "op": "attach",
+        "at": 0,
+        "page": 0
+      },
+      {
+        "op": "corrupt",
+        "at": 0
+      },
+      {
+        "op": "unslot",
+        "at": 0
+      },
+      {
+        "op": "quiet"
+      }
+    ],
+    "entropy": 276,
+    "owner": "oracle-reds (T-01a29b7a-90d2-732d-85bf-da1729d0e26a)",
+    "cause": "device 0 attaches a file and its store reads as corrupt before the upload: the emptying loses the file, so the outbox's blocks:image replay settles refused, which changes what the page withholds; the slot's ask rides the next push, from a writer of the same root that has admitted no record and carries none, whose crossing read no admission row and filed no root, so the ask went unpaid, no later push came, and the page kept answering withheld over the rejected revision. That writer files under the root whose last writer the caller filed (docs/spec/sync/pages.yaml, Unreturned; docs/spec/mutations/admission.yaml, Bound)"
+  },
+  {
+    "side": "planted",
+    "class": "written | device # _embedded/keys:invite: EMBEDDED_REJECTED The account this call was made as signed out on this device before the call ran.",
+    "steps": [
+      {
+        "op": "relaunch",
+        "at": 0
+      },
+      {
+        "op": "invite",
+        "at": 0,
+        "sealed": true
+      },
+      {
+        "op": "serve",
+        "at": 0
+      },
+      {
+        "op": "signout",
+        "at": 0
+      }
+    ],
+    "entropy": 69,
+    "owner": "livelock (T-01a29249-b36a-7135-a6a6-e7f3ce2e8bc8)",
+    "cause": "red since d35365ca (a run that parks keeps the account its call was admitted as): Calls::arrive binds every provider mutation naming no account to its admitted identity's account, device-only `_embedded/keys` calls too, so a signout ends a pending `keys:invite` `EMBEDDED_REJECTED` signedOut (crates/kernel/src/calls.rs, arrive), where Gated binds only replicated mutations and a signed-out device's keys call is refused `EMBEDDED_UNHELD` (docs/spec/runtime/kernel.yaml, Gated; docs/spec/sync/keys.yaml, Unlocked)"
+  },
+  {
+    "side": "planted",
+    "class": "closed | device #'s keystroke in block # went with its app's close or its record's failure: the deployment holds Some(\"\") and its view's rev:newest shows Some(Null)",
+    "steps": [
+      {
+        "op": "page",
+        "at": 0
+      },
+      {
+        "op": "block",
+        "at": 0,
+        "page": 0
+      },
+      {
+        "op": "quiet"
+      },
+      {
+        "op": "fail"
+      },
+      {
+        "op": "type",
+        "at": 0,
+        "block": 0
+      },
+      {
+        "op": "quiet"
+      }
+    ],
+    "owner": "oracle (T-01a29263-1ba9-7060-acde-0fc6fe676af3)",
+    "cause": "planted in component/outcome.ts: a stub admitted next answered acked, not refused, so a keystroke whose record the deployment failed untyped, alone and again alone, went with no rejected revision (docs/spec/sync/push.yaml, Resent; docs/spec/mutations/settlement.yaml, Outcomes; Principle 5)"
+  },
+  {
+    "side": "planted",
+    "class": "written | device # _embedded/keys:unlock: EMBEDDED_INVALID_ARGUMENT keys.unlock: the invite's log holds no `Invite` its text names",
+    "steps": [
+      {
+        "op": "invite",
+        "at": 0,
+        "sealed": true
+      },
+      {
+        "op": "quiet"
+      },
+      {
+        "op": "join",
+        "at": 1
+      },
+      {
+        "op": "quiet"
+      },
+      {
+        "op": "leave",
+        "at": 1
+      },
+      {
+        "op": "quiet"
+      },
+      {
+        "op": "invite",
+        "at": 0,
+        "sealed": true
+      },
+      {
+        "op": "quiet"
+      },
+      {
+        "op": "join",
+        "at": 1
+      },
+      {
+        "op": "quiet"
+      }
+    ],
+    "owner": "oracle (T-01a29263-1ba9)",
+    "cause": "d39d2599, which paired's `left` guarded: a device whose own user leaves an audience appends its Remove alone (crates/kernel/src/sealer/keys/rekeys.rs, depart), and a join waits for the log past an escrowed Invite (invites.rs, escrowed; docs/spec/sync/keys.yaml, Added, Invited). Reverted, Bob's leave of Alice's private space leaves her next invite never settled, or his unlock of her fresh link finds no Invite"
+  },
+  {
+    "side": "planted",
+    "class": "written | device # comments:react:  {\"code\":\"NOT_FOUND\",\"id\":\"#\"}",
+    "steps": [
+      {
+        "op": "close",
+        "at": 0,
+        "page": 0
+      },
+      {
+        "op": "network",
+        "at": 0,
+        "online": false
+      },
+      {
+        "op": "react",
+        "at": 0
+      },
+      {
+        "op": "reauth",
+        "at": 0,
+        "other": true
+      },
+      {
+        "op": "network",
+        "at": 0,
+        "online": true
+      },
+      {
+        "op": "serve",
+        "at": 0
+      },
+      {
+        "op": "serve",
+        "at": 0
+      },
+      {
+        "op": "serve",
+        "at": 0
+      },
+      {
+        "op": "serve",
+        "at": 0
+      },
+      {
+        "op": "reauth",
+        "at": 0
+      },
+      {
+        "op": "serve",
+        "at": 0
+      },
+      {
+        "op": "serve",
+        "at": 0
+      },
+      {
+        "op": "quiet"
+      }
+    ],
+    "owner": "forward-partition (T-01a29381-9a89-7236-a7cd-1d2092d50a42)",
+    "cause": "a forwarded call names the partition it was made in, and a store leaving a partition holds none of its forwarded calls in memory (docs/spec/sync/auth/switch.yaml, PartitionedLane; docs/spec/sync/auth/partitions.yaml, Unpushed): a call made offline and answered unbound under another account's token was queued again, sent once the store entered that account's partition under its partition, and run as that account"
+  },
+  {
     "side": "scale",
     "harness": "core forwarded holder",
     "gate": "a member whose device was handed a text field's document types their own mark into their own paragraph of the text they were shown, their call forwarded after another member's mark landed there: the deployment compiles the forwarded call from the view its capability names and keeps both marks (fields/disclosure.yaml, Capability; sync/push.yaml, Forward; principles.yaml, Lost)",
