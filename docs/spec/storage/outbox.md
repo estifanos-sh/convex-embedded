@@ -66,11 +66,19 @@ its claim (Claim). A call the deployment decides is one of no inserts and no ima
 A call its device ran keeps the record its commit minted for it as the deployment files it: the
 replica's root, the writer and the key it derives under (fields/ids.yaml, Owner), the counter, and
 the clock and count of the ids it minted, its seed being its mutation id (sync/push.yaml, Sent), so
-a store emptied replays it under the writer its ids were minted under.
+a store emptied replays it under the writer its ids were minted under; and the time its run ran at, its
+reading of the store's clock (mutations/commit/timestamps.yaml, Creation) in whole milliseconds, set once by its commit, which every send of
+the call carries whatever emptied the store or moved its writer between, so a replay hands its
+handler the time the device's run did. A replay raises the clock's `last` to the call's time, no
+further than the commit that read it did, so a write made after the replay is not before it:
+with the clock 10 s ahead a call commits at t; the store is emptied and reopens with the clock back
+at t − 10 s; its replay sends t, and the next write is stamped t or later. A call with no claim
+(Forwarded, Parked) carries no time: the run that decides it, the device's when its provider admits
+it or the deployment's, sets its own.
 Its commit lays them in the call, for the record's writer and counter are fixed when it is minted
 (sync/reclaim.yaml, Fresh), and a rotation that moves the record to a fresh writer (sync/reclaim.yaml,
 Rotate) settles the call and lays it again whole, its images as their values and its claim the
-record's new writer and counter, in the rotation's transaction. So whatever empties the store, its
+record's new writer and counter and its time the commit's, in the rotation's transaction. So whatever empties the store, its
 call names the one record the deployment can have run of it (Reconcile, Twice).
 
 ## Forwarded
@@ -117,7 +125,7 @@ store leaves them.
 
 ## Version
 
-This version writes and reads format 23 alone (the formats of betas before it are not read: Frozen): big-endian
+This version writes and reads format 24 alone (the formats of betas before it are not read: Frozen): big-endian
 integers, checksums the low 32 bits of XXH64 seed 0. A file of calls is an 88-byte header at byte 0,
 the same header again at byte 16384, zeros between, then frames from byte 16472; a kept file is
 frames alone, read through the kept index of a file of calls (Shelved). The copy is what orders the
@@ -127,7 +135,7 @@ the flash or of a 16 KiB kernel's cache holds both.
 | Bytes | Header field                                                                                                          |
 | ----- | --------------------------------------------------------------------------------------------------------------------- |
 | 0–7   | `CEOUTBOX`                                                                                                            |
-| 8     | the format, `0x17`                                                                                                    |
+| 8     | the format, `0x18`                                                                                                    |
 | 9     | `0x01` when the other file of calls is left (Left), `0x00` otherwise                                                  |
 | 10    | `0x01` when the outbox was shut (closed with its last sync landed), `0x00` otherwise                                  |
 | 11    | zero                                                                                                                  |
@@ -142,11 +150,11 @@ the flash or of a 16 KiB kernel's cache holds both.
 
 Each payload is sealed (Frame), so no two lays of one epoch mix and the region's checksum confirms
 no guess of a payload without the key. A header copy is valid when its magic and the checksum of
-its bytes 0–31 hold, and holds when it is valid and its byte 8 is `0x17` and its tag holds. A file
-of calls is of another format when a copy of its header is valid and its byte 8 is not `0x17`,
+its bytes 0–31 hold, and holds when it is valid and its byte 8 is `0x18` and its tag holds. A file
+of calls is of another format when a copy of its header is valid and its byte 8 is not `0x18`,
 whatever the other copy holds: copies that disagree on the format are never read as the one either
 names, and this version reads none of such a file (Frozen).
-This section, Frame, Records and Items are format 23's whole layout. The kept file a header names,
+This section, Frame, Records and Items are format 24's whole layout. The kept file a header names,
 a kept index's counts of the items a copy and the moves since it laid and of the partitions cleared
 since, a `cleared` item, and a chunk sealed apart from an item (Kept, Compact) are not laid out yet:
 no version writes them, and each is laid out here, as a new format, once the code writing it lands.
@@ -217,7 +225,7 @@ mutation, `1` for an action), its function's path, its arguments as a value, and
 times, each a zigzag varint; then its outcome, one tag: `0` for a call its device ran, or `1` for one whose receipt it keeps,
 each followed by its claim (Claim), the root's 16 bytes, the writer's 16 bytes, its key as an
 option of 32 bytes, the counter, and
-the clock and the minted count, each a zigzag varint, and
+the clock, the minted count and the run's time in milliseconds, each a zigzag varint, and
 `1` then by the receipt's client, its mutation id and its result as a value (Call), for a call the deployment decides `2` with the 16
 bytes of its replica and its key as an option of 32 bytes (Named), or `3` with them and its
 receipt's mutation id and client (Forwarded), and
