@@ -29,6 +29,7 @@ const $transports = new Transports($app, "joined").register([
   "revised",
   "saved",
   "swapped",
+  "swung",
   "tallied",
   "unread",
 ]);
@@ -55,6 +56,7 @@ export const {
   revised,
   saved,
   swapped,
+  swung,
   tallied,
   unread,
 } = $transports;

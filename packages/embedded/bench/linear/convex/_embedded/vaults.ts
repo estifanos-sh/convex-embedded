@@ -197,6 +197,7 @@ export const { replicated, revisions } = new Module<typeof schema>({
       revised: "mutation",
       saved: "mutation",
       swapped: "mutation",
+      swung: "mutation",
       tallied: "query",
       unread: "mutation",
     },

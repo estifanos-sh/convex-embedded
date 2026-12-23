@@ -68,6 +68,7 @@ pub(super) mod spaced;
 pub(super) mod spelled;
 pub(super) mod stale;
 pub(super) mod stored;
+pub(super) mod swung;
 pub(super) mod tampered;
 pub(super) mod terminal;
 pub(super) mod twice;

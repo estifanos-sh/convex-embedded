@@ -201,6 +201,18 @@ export const copied = replicated.mutation({
   },
 });
 
+/** The `swung` check's write: `one` moved to the row's `two`, then back, leaving the row as it was. */
+export const swung = replicated.mutation({
+  args: { id: v.id("pairs") },
+  handler: async (ctx, { id }) => {
+    const row = await ctx.db.get(id);
+    if (row === null) return null;
+    await ctx.db.patch(id, { one: row.two });
+    await ctx.db.patch(id, { one: row.one });
+    return null;
+  },
+});
+
 export const kinds = replicated.query({
   args: {},
   handler: (ctx) => ctx.db.query("pairs").take(100),
