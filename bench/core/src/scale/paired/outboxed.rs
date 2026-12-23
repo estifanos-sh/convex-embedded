@@ -113,6 +113,9 @@ struct Session {
     idled: u64,
     /// The field reads a held turn made again in the drain (docs/spec/sync/remote.yaml, Transited).
     replaced: u64,
+    /// The row ids a push's dispatch resolved again after it had resolved them
+    /// (docs/spec/storage/ids.md, Behind).
+    repeated: u64,
     /// The drain's dispatches entered and run to the queue, the runs a keys wait made again with no
     /// event that could key it, and the sends no such event preceded (docs/spec/fields/log.yaml,
     /// Unlanded).
@@ -228,6 +231,7 @@ fn session(
     let operations = peer.driven.core.store_operations();
     let idled = peer.driven.core.store_idled();
     remote::PLACED.with_borrow_mut(|placed| placed.1 = 0);
+    remote::REPEATED.with_borrow_mut(|repeated| repeated.again = 0);
     let _unwalked = storage::Walked::take();
     let keyless = remote::KEYLESS.with_borrow(|keyless| {
         [
@@ -261,6 +265,7 @@ fn session(
     let operations = peer.driven.core.store_operations() - operations;
     let idled = peer.driven.core.store_idled() - idled;
     let replaced = remote::PLACED.with_borrow(|placed| placed.1);
+    let repeated = remote::REPEATED.with_borrow(|repeated| repeated.again);
     let walked = storage::Walked::take();
     let keyless = remote::KEYLESS.with_borrow(|after| {
         [
@@ -323,6 +328,7 @@ fn session(
         work: [usage.blocks, usage.allocated, operations, examined],
         idled,
         replaced,
+        repeated,
         keyless,
         walked,
         sited,
@@ -440,6 +446,7 @@ fn report(kind: &str, session: &Session) {
         work,
         idled,
         replaced: _,
+        repeated: _,
         keyless,
         walked,
         pushes,
@@ -594,6 +601,12 @@ fn paired(kind: &str, small: &Session, large: &Session, red: &mut Vec<String>) {
             [small.replaced, large.replaced],
             "= 0",
             small.replaced == 0 && large.replaced == 0,
+        ),
+        (
+            "row ids a push's dispatch resolves again",
+            [small.repeated, large.repeated],
+            "= 0",
+            small.repeated == 0 && large.repeated == 0,
         ),
     ];
     for (gate, [at, at_m], bound, pass) in counts {

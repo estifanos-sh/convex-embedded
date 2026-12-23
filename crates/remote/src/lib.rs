@@ -121,6 +121,54 @@ pub(crate) fn reread(read: &str, name: &str) {
 #[cfg(feature = "counters")]
 pub static RESOLVED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
+/// docs/spec/storage/ids.md, Behind
+#[cfg(feature = "counters")]
+pub struct Repeated {
+    seen: Option<std::collections::BTreeSet<(String, String)>>,
+    pub again: u64,
+}
+
+#[cfg(feature = "counters")]
+thread_local! {
+    /// docs/spec/storage/ids.md, Behind
+    pub static REPEATED: std::cell::RefCell<Repeated> =
+        const { std::cell::RefCell::new(Repeated { seen: None, again: 0 }) };
+}
+
+/// docs/spec/storage/ids.md, Behind
+#[cfg(feature = "counters")]
+pub(crate) struct Resolutions;
+
+#[cfg(feature = "counters")]
+impl Resolutions {
+    /// docs/spec/storage/ids.md, Behind
+    pub(crate) fn open() -> Self {
+        REPEATED
+            .with_borrow_mut(|repeated| repeated.seen = Some(std::collections::BTreeSet::new()));
+        Self
+    }
+
+    /// docs/spec/storage/ids.md, Behind
+    pub(crate) fn resolved(table: &str, text: &str) {
+        REPEATED.with_borrow_mut(|repeated| {
+            let again = repeated
+                .seen
+                .as_mut()
+                .is_some_and(|seen| !seen.insert((table.to_owned(), text.to_owned())));
+            if again {
+                repeated.again += 1;
+            }
+        });
+    }
+}
+
+#[cfg(feature = "counters")]
+impl Drop for Resolutions {
+    fn drop(&mut self) {
+        REPEATED.with_borrow_mut(|repeated| repeated.seen = None);
+    }
+}
+
 /// docs/spec/sync/link.yaml, Counted
 #[cfg(feature = "counters")]
 pub static HELD_VISITED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);

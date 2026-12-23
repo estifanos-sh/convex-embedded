@@ -1976,6 +1976,8 @@ impl PushLane {
                 )));
             }
             envelope.runtime.clone_from(runtime);
+            #[cfg(feature = "counters")]
+            let resolving = crate::Resolutions::open();
             if !bind(store, &mut envelope)? {
                 break;
             }
@@ -2007,6 +2009,8 @@ impl PushLane {
                 unkeyed = Mints::unkeyed(store, &mut envelope)?;
                 minting = Mints::mint(store, held, &mut envelope)?;
             }
+            #[cfg(feature = "counters")]
+            drop(resolving);
             let (went, entry) = if unkeyed {
                 (
                     Entry::Stub(Refusal::Rejected),
@@ -2212,6 +2216,8 @@ impl Resolved<'_, '_> {
         }
         #[cfg(feature = "counters")]
         crate::RESOLVED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        #[cfg(feature = "counters")]
+        crate::Resolutions::resolved(table, text);
         let locus = self.store.id().resolve(table, id)?.into_owned();
         self.resolved.insert(key, locus.clone());
         Ok(Some(locus))
@@ -2297,6 +2303,8 @@ pub(super) fn named<'a>(
     };
     #[cfg(feature = "counters")]
     crate::RESOLVED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    #[cfg(feature = "counters")]
+    crate::Resolutions::resolved(id.table().unwrap_or_default(), text);
     Ok(Some(
         store.id().resolve(id.table().unwrap_or_default(), id)?,
     ))
@@ -2312,6 +2320,8 @@ pub(super) fn filing<'a>(
         Some(id) => {
             #[cfg(feature = "counters")]
             crate::RESOLVED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            #[cfg(feature = "counters")]
+            crate::Resolutions::resolved(table, row_id);
             Some(store.id().resolve(table, id)?)
         }
         None => None,
@@ -2333,6 +2343,8 @@ pub(super) fn hosted_id_of(
         Some(id) => {
             #[cfg(feature = "counters")]
             crate::RESOLVED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            #[cfg(feature = "counters")]
+            crate::Resolutions::resolved(table, text);
             store.id().resolve(table, id)?.hosted()
         }
         None => None,
