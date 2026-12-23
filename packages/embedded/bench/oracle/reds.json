@@ -9890,52 +9890,10 @@
   },
   {
     "side": "scale",
-    "harness": "index order",
-    "gate": "bodies a plan read of stored rows behind five staged rows naming five of its ten tables fetches, by its stored rows",
-    "owner": "homes (T-01a29998-b77a-7530-a9e1-783a41e62e75)",
-    "cause": "105 bodies for 100 stored rows: each staged row naming a table whose hosted length the scan has not resolved stops the scan at the stored row it sorts before, after that row's body is fetched, and once the table is resolved the scan starts again before the same stored row and fetches its body again, once a staged table (crates/storage/src/store/plan.rs, plan_row's staged_before; Principle 7)"
-  },
-  {
-    "side": "scale",
-    "harness": "index order",
-    "gate": "bodies a plan read takes of a stored row of 10 KB behind 10 staged rows naming 10 tables, fetched or kept",
-    "owner": "homes (T-01a29998-b77a-7530-a9e1-783a41e62e75)",
-    "cause": "11 bodies where one fetch and one kept copy serve: each staged row naming a table whose hosted length the scan has not resolved stops the scan at the stored row it sorts before, and the scan starts again before that row, taking its body again once a staged table, so the bytes a read takes grow as the staged tables times the row's size (crates/storage/src/store/plan.rs, plan_row's staged_before; Principle 7)"
-  },
-  {
-    "side": "scale",
-    "harness": "index order",
-    "gate": "bodies a plan read takes of a stored row of 100 KB behind 100 staged rows naming 100 tables, fetched or kept",
-    "owner": "homes (T-01a29998-b77a-7530-a9e1-783a41e62e75)",
-    "cause": "101 bodies where one fetch and one kept copy serve: each staged row naming a table whose hosted length the scan has not resolved stops the scan at the stored row it sorts before, and the scan starts again before that row, taking its body again once a staged table, so the bytes a read takes grow as the staged tables times the row's size (crates/storage/src/store/plan.rs, plan_row's staged_before; Principle 7)"
-  },
-  {
-    "side": "scale",
-    "harness": "index order",
-    "gate": "order keys a plan read encodes of a stored row behind 10 staged rows naming 10 tables",
-    "owner": "homes (T-01a29998-b77a-7530-a9e1-783a41e62e75)",
-    "cause": "11 keys where one serves: each staged stop resumes the stored row and encodes its index key again (crates/storage/src/store/plan.rs, plan_stored's write_keys; Principle 7)"
-  },
-  {
-    "side": "scale",
-    "harness": "index order",
-    "gate": "order keys a plan read encodes of a stored row behind 100 staged rows naming 100 tables",
-    "owner": "homes (T-01a29998-b77a-7530-a9e1-783a41e62e75)",
-    "cause": "101 keys where one serves: each staged stop resumes the stored row and encodes its index key again (crates/storage/src/store/plan.rs, plan_stored's write_keys; Principle 7)"
-  },
-  {
-    "side": "scale",
     "harness": "core search pages",
     "gate": "a search page pinned to an end 1,024 better matches pushed past Convex's candidates refuses as a search scanning too many documents",
     "owner": "homes (T-01a29998-b77a-7530-a9e1-783a41e62e75)",
     "cause": "the page pinned from null to B answers the 1,024 better matches and steps to B without reaching it: page_search counts an end alone as a resumed start (crates/kernel/src/handlers/query.rs, page_search's resumed), which exempts it from the scan-too-many refusal a read from the start past the 1,024th candidate takes (docs/spec/search/rank.yaml, Candidates)"
-  },
-  {
-    "side": "scale",
-    "harness": "index order",
-    "gate": "bodies a plan read of rows whose references meet ten tables fetches, by its rows",
-    "owner": "homes (T-01a29998-b77a-7530-a9e1-783a41e62e75)",
-    "cause": "a plan scan that meets a reference to a table whose hosted length it has not resolved stops before the row's cursor advances and, once it resolves the table outside the document lock, scans again from the previous row, fetching that row's body a second time, once a table a scan meets (crates/storage/src/store/plan.rs, plan and plan_row; Principle 7)"
   },
   {
     "side": "scale",

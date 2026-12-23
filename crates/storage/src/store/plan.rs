@@ -30,6 +30,35 @@ impl Reads {
     }
 }
 
+/// docs/spec/runtime/limits/documents.yaml, Measured
+#[derive(Default)]
+enum Unresolved<'p> {
+    #[default]
+    None,
+    Staged(Vec<&'p str>),
+    Stored {
+        tables: Vec<&'p str>,
+        index: usize,
+        body: Vec<u8>,
+    },
+}
+
+impl<'p> Unresolved<'p> {
+    fn tables(&self) -> &[&'p str] {
+        match self {
+            Self::None => &[],
+            Self::Staged(tables) | Self::Stored { tables, .. } => tables,
+        }
+    }
+}
+
+/// docs/spec/runtime/limits/documents.yaml, Measured
+enum Step<'p> {
+    Go,
+    Stop,
+    Unmet(Vec<&'p str>),
+}
+
 #[derive(Clone, Copy)]
 enum Body<'b> {
     Stored,
@@ -61,7 +90,6 @@ enum Next {
 #[derive(Clone, Copy)]
 struct Scanner<'r> {
     runtime: &'r TableRuntime,
-    reads: &'r Reads,
     run: Option<&'r Run>,
 }
 
@@ -199,8 +227,7 @@ struct Walk<'p> {
     after_at: Option<usize>,
     last: Option<Place>,
     measure: super::walk::Measure<'p>,
-    /// docs/spec/runtime/limits/documents.yaml, Measured
-    unknown: Vec<&'p str>,
+    unresolved: Unresolved<'p>,
 }
 
 impl<'p> Walk<'p> {
@@ -227,7 +254,7 @@ impl<'p> Walk<'p> {
             after_at: None,
             last: None,
             measure,
-            unknown: Vec::new(),
+            unresolved: Unresolved::None,
         }
     }
 
@@ -326,8 +353,9 @@ impl<'p> Walk<'p> {
             return Ok(Next::Go);
         };
         let ids = self.measure.object(fields);
-        self.unknown = self.measure.unknown(&ids);
-        if !self.unknown.is_empty() {
+        let tables = self.measure.unknown(&ids);
+        if !tables.is_empty() {
+            self.unresolved = Unresolved::Staged(tables);
             if let Some(staging) = &mut self.staging {
                 staging.next = Some((key, index));
             }
@@ -387,7 +415,6 @@ impl Txn<'_> {
         };
         let reading = Scanner {
             runtime: &runtime,
-            reads: &reads,
             run: run.map(|(_, run)| run),
         };
         let staging = match run {
@@ -410,9 +437,12 @@ impl Txn<'_> {
         let mut walk = Walk::new(plan, staging, measure);
         let mut chunk = plan.take.clamp(1, DEFAULT_READ_PAGE);
         let mut kept: Vec<Found> = Vec::new();
+        let read: Vec<&str> = reads.read.iter().map(String::as_str).collect();
         loop {
             scan.after.clone_from(&walk.after);
-            let (found, done) = self.plan_chunk(&reading, &mut walk, &scan, chunk, kept.len())?;
+            let place = kept.len();
+            let (found, done) =
+                self.plan_chunk(&reading, &mut walk, (&scan, &read), chunk, place)?;
             let bodies = found.read;
             #[cfg(feature = "counters")]
             crate::FETCHED.fetch_add(bodies as u64, std::sync::atomic::Ordering::Relaxed);
@@ -421,8 +451,14 @@ impl Txn<'_> {
                 walk.after = Some(found.columns(&found.hits[at])?);
             }
             kept.push(found);
-            if self.learned(&mut walk)? {
-                continue;
+            let resumed = match kept.last() {
+                Some(found) => self.resume(&reading, &mut walk, found, place, &read)?,
+                None => None,
+            };
+            match resumed {
+                Some(true) => break,
+                Some(false) => continue,
+                None => {}
             }
             if done {
                 break;
@@ -430,7 +466,7 @@ impl Txn<'_> {
             if !more {
                 while walk.ahead().is_some() {
                     if let Next::Stop = walk.staged()?
-                        && !self.learned(&mut walk)?
+                        && matches!(self.learned(&mut walk)?, Unresolved::None)
                     {
                         break;
                     }
@@ -447,38 +483,127 @@ impl Txn<'_> {
     }
 
     /// docs/spec/runtime/limits/documents.yaml, Measured
-    fn learned(&self, walk: &mut Walk<'_>) -> Result<bool, StorageError> {
-        let unknown = std::mem::take(&mut walk.unknown);
-        for table in &unknown {
+    fn resume(
+        &self,
+        reading: &Scanner<'_>,
+        walk: &mut Walk<'_>,
+        found: &Found,
+        place: usize,
+        read: &[&str],
+    ) -> Result<Option<bool>, StorageError> {
+        loop {
+            match self.learned(walk)? {
+                Unresolved::None => return Ok(None),
+                Unresolved::Staged(_) => return Ok(Some(false)),
+                Unresolved::Stored { index, body, .. } => {
+                    let step =
+                        Self::plan_stored(reading, walk, found, (place, index, true), &body, read)?;
+                    if let Some(at) = walk.after_at.take() {
+                        walk.after = Some(found.columns(&found.hits[at])?);
+                    }
+                    match step {
+                        Step::Go => return Ok(Some(false)),
+                        Step::Stop => return Ok(Some(true)),
+                        Step::Unmet(tables) => {
+                            walk.unresolved = Unresolved::Stored {
+                                tables,
+                                index,
+                                body,
+                            };
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// docs/spec/runtime/limits/documents.yaml, Measured
+    fn learned<'p>(&self, walk: &mut Walk<'p>) -> Result<Unresolved<'p>, StorageError> {
+        let unresolved = std::mem::take(&mut walk.unresolved);
+        for table in unresolved.tables() {
             walk.measure.learn(table, self.hosted_length(table)?);
         }
-        Ok(!unknown.is_empty())
+        Ok(unresolved)
     }
 
     fn plan_chunk(
         &self,
         reading: &Scanner<'_>,
         walk: &mut Walk<'_>,
-        scan: &crate::keyspace::documents::Scan,
+        (scan, read): (&crate::keyspace::documents::Scan, &[&str]),
         chunk: usize,
         place: usize,
     ) -> Result<(Found, bool), StorageError> {
-        let Scanner { runtime, reads, .. } = *reading;
-        let data = &runtime.layout.data;
-        let filtered = !walk.plan.filters.is_empty();
-        let read: Vec<&str> = reads.read.iter().map(String::as_str).collect();
         let mut done = false;
         let found = doc_scan_run(
             self,
-            runtime,
+            reading.runtime,
             scan.clone(),
             chunk + 1,
             chunk,
             &mut |found, index, stored| {
-                let id = found.id(&found.hits[index]);
-                let shadowed = reading.shadowed(id);
-                let picked = if filtered && !shadowed {
-                    Some(data.pick(stored, &read)?)
+                Ok(
+                    match Self::plan_stored(
+                        reading,
+                        walk,
+                        found,
+                        (place, index, false),
+                        stored,
+                        read,
+                    )? {
+                        Step::Go => true,
+                        Step::Stop => {
+                            done = true;
+                            false
+                        }
+                        Step::Unmet(tables) => {
+                            #[cfg(feature = "counters")]
+                            crate::PENDED.fetch_add(
+                                stored.len() as u64,
+                                std::sync::atomic::Ordering::Relaxed,
+                            );
+                            walk.unresolved = Unresolved::Stored {
+                                tables,
+                                index,
+                                body: stored.to_vec(),
+                            };
+                            false
+                        }
+                    },
+                )
+            },
+        )?;
+        Ok((found, done))
+    }
+
+    /// docs/spec/runtime/limits/documents.yaml, Measured
+    fn plan_stored<'p>(
+        reading: &Scanner<'_>,
+        walk: &mut Walk<'p>,
+        found: &Found,
+        (place, index, keyed): (usize, usize, bool),
+        stored: &[u8],
+        read: &[&str],
+    ) -> Result<Step<'p>, StorageError> {
+        let hit = &found.hits[index];
+        let mut probe = std::mem::take(&mut walk.probe);
+        let key = if walk.compares() {
+            if !keyed {
+                found.write_keys(hit, &mut probe)?;
+            }
+            Some(probe.as_slice())
+        } else {
+            None
+        };
+        let step = match walk.staged_before(key)? {
+            Next::Stop => match std::mem::take(&mut walk.unresolved) {
+                Unresolved::Staged(tables) => Step::Unmet(tables),
+                Unresolved::None | Unresolved::Stored { .. } => Step::Stop,
+            },
+            Next::Go => {
+                let id = found.id(hit);
+                let picked = if !walk.plan.filters.is_empty() && !reading.shadowed(id) {
+                    Some(reading.runtime.layout.data.pick(stored, read)?)
                 } else {
                     None
                 };
@@ -486,45 +611,33 @@ impl Txn<'_> {
                     Some((fields, size)) => Body::Picked(fields, *size),
                     None => Body::Stored,
                 };
-                let stop = Self::plan_row(reading, walk, found, (place, index), stored, body)?;
-                done = stop && walk.unknown.is_empty();
-                Ok(!stop)
-            },
-        )?;
-        Ok((found, done))
+                Self::plan_row(reading, walk, (found, key), (place, index), stored, body)?
+            }
+        };
+        walk.probe = probe;
+        Ok(step)
     }
 
-    fn plan_row(
+    fn plan_row<'p>(
         reading: &Scanner<'_>,
-        walk: &mut Walk<'_>,
-        found: &Found,
+        walk: &mut Walk<'p>,
+        (found, key): (&Found, Option<&[Vec<u8>]>),
         (place, index): (usize, usize),
         stored: &[u8],
         body: Body<'_>,
-    ) -> Result<bool, StorageError> {
+    ) -> Result<Step<'p>, StorageError> {
         let Scanner { runtime, .. } = *reading;
         let data = &runtime.layout.data;
         let hit = &found.hits[index];
         let id = found.id(hit);
-        let mut probe = std::mem::take(&mut walk.probe);
-        let key = if walk.compares() {
-            found.write_keys(hit, &mut probe)?;
-            Some(probe.as_slice())
-        } else {
-            None
-        };
-        if let Next::Stop = walk.staged_before(key)? {
-            return Ok(true);
-        }
         if reading.shadowed(id) {
             walk.after_at = Some(index);
-            return Ok(false);
+            return Ok(Step::Go);
         }
         let ids = data.references(stored, &walk.measure)?;
-        walk.unknown = walk.measure.unknown(&ids);
-        if !walk.unknown.is_empty() {
-            walk.probe = probe;
-            return Ok(true);
+        let tables = walk.measure.unknown(&ids);
+        if !tables.is_empty() {
+            return Ok(Step::Unmet(tables));
         }
         let mark = walk.rows.mark();
         let (size, copied, fields) = match body {
@@ -548,7 +661,6 @@ impl Txn<'_> {
                 walk.hand(data, id, hit.creation_time, stored)
             };
         })?;
-        walk.probe = probe;
         if !handed {
             walk.rows.truncate(mark);
         }
@@ -556,7 +668,10 @@ impl Txn<'_> {
         if walk.answer.read > read {
             walk.after_at = Some(index);
         }
-        Ok(matches!(next, Next::Stop))
+        Ok(match next {
+            Next::Stop => Step::Stop,
+            Next::Go => Step::Go,
+        })
     }
 
     fn plan_answer(walk: Walk<'_>, kept: &[Found]) -> Result<PlanAnswer, StorageError> {
