@@ -55,6 +55,7 @@ import Embedded.Insert
 import Embedded.Mints
 import Embedded.Rode
 import Embedded.Released
+import Embedded.Unattached
 import Embedded.NameOpen
 import Embedded.Rejected
 import Embedded.Rekeyed

@@ -364,16 +364,20 @@ Reach:
   rule: >-
     A watch reads the deployment's copy while its store replicates and the deployment is reachable
     as the replication supervisor derives it: reachable from a client's start, since no event has
-    yet said otherwise, and while its link renews (sync/driver.yaml, Dial); lost while the session's socket is otherwise lost and the network up,
-    where watches read the store; offline; or failed by a pull diagnostic, a second failed attempt
-    in a row or a replication ended or stopped, whose failure every watch reading the copy answers,
-    a stop keeping the terminal failure that ended replication before it (sync/replication.yaml,
+    yet said otherwise, and while its link renews (sync/driver.yaml, Dial); lost while the session's
+    socket is otherwise lost and the network up, where watches read the store, an attached session
+    from its socket's loss and a session not yet attached from the first failed attempt of its
+    socket, its link not renewing, the event that says the deployment is out of reach, for it holds
+    no live answer to keep; offline; or failed by a pull diagnostic, a second failed attempt in a
+    row or a replication ended or stopped, whose failure every watch reading the copy answers, a
+    stop keeping the terminal failure that ended replication before it (sync/replication.yaml,
     Terminal).
     Writes count the deployment in reach while it is reachable or lost and no attempt has failed
     since the socket last held (mutations/online.yaml, Offline). One ladder decides the status and
     this reach, held as one value with whether the store replicates and the ended failure, so a
-    session `unopened` after its first failed attempt stays reachable (sync/status.yaml, States;
-    queries/watches.yaml, Connected). Every watch answers again when its reachability or that
+    session `unopened` after its first failed attempt reads the store while its status stays
+    `unopened` (sync/status.yaml, States; queries/watches.yaml, Connected;
+    `lean/Embedded/Unattached.lean`). Every watch answers again when its reachability or that
     failure moves.
   from:
     [
@@ -383,6 +387,12 @@ Reach:
       sync/replication.Terminal,
       principles.Events,
     ]
+  lean:
+    - Embedded.Unattached.once_releases
+    - Embedded.Unattached.attached_alike
+    - Embedded.Unattached.renewing_copy
+    - Embedded.Unattached.unsaid_copy
+    - Embedded.Unattached.down_store
 
 Scoped:
   rule: >-
