@@ -19,6 +19,7 @@ const kinds = [
   "synced",
   "unsettled",
   "unsigned",
+  "elsewhere",
   "offline",
   "dialed",
   "outdated",
@@ -75,6 +76,7 @@ function glyph(sync: Stance): LucideIcon {
       return CloudCheck;
     case "unsettled":
     case "unsigned":
+    case "elsewhere":
     case "dialed":
       return RefreshCw;
     case "offline":
@@ -106,7 +108,9 @@ export function sentences(sync: Stance): string | null {
         ? `Reload to keep syncing. ${here}`
         : sync.kind === "stopped"
           ? `Syncing stopped. ${here} It starts again when this page reloads.`
-          : null;
+          : sync.kind === "elsewhere"
+            ? `Another account is signed in on another tab of this browser. This tab catches up once that tab is closed or hidden. ${here}`
+            : null;
   const joined = [said, linkedTo(sync.links)].filter((part) => part !== null).join(" ");
   return joined === "" ? null : joined;
 }

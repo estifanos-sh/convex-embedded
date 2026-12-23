@@ -333,7 +333,7 @@ function Properties(props: {
 
 The status line follows the connection with `client.connectionState()`; a write the device
 committed counts in `inflightMutations` until the deployment settles it, `client.paused()` says
-while sync waits to sign in, and `client.failure()` says when sync stopped for good:
+while sync waits to sign in or, as `account`, while another account's tab holds the session, and `client.failure()` says when sync stopped for good:
 
 <!-- sample: demos/notes/lib/stance.ts -->
 
@@ -346,7 +346,9 @@ while sync waits to sign in, and `client.failure()` says when sync stopped for g
     const failure = this.client.failure();
     if (failure !== null) return { kind: "stopped", unsent, links, code: failure.code };
     if (away(connection)) return { kind: "offline", unsent, links };
-    if (this.client.paused() !== null) return { kind: "unsigned", links };
+    const paused = this.client.paused();
+    if (paused === "account") return { kind: "elsewhere", links };
+    if (paused !== null) return { kind: "unsigned", links };
     if (connection.isWebSocketConnected)
       return unsent === 0 ? { kind: "synced", links } : { kind: "unsettled", unsent, links };
     return { kind: "dialed", links };

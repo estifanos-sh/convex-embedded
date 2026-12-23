@@ -231,6 +231,7 @@ impl Core {
         ) {
             self.idle();
         }
+        self.judged(|_, _| ());
         self.renamed();
         self.outbox
             .depart((&self.store, &mut self.broken), provider);

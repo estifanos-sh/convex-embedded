@@ -61,6 +61,8 @@ export function spoken(state: Stance): string {
       return "Connecting";
     case "unsigned":
       return "Waiting to sign in";
+    case "elsewhere":
+      return "Another account is active";
     default:
       return sentence(state) ?? "";
   }

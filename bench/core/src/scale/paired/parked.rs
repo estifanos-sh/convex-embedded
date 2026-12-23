@@ -437,17 +437,6 @@ fn awaiting(pack: &str, program: &str, dir: &Path) -> Result<Vec<String>, String
                 ..request(CallKind::Mutation, "notes:flag", &flag)
             },
         }])?;
-        let paused = peer
-            .driven
-            .heard
-            .iter()
-            .flatten()
-            .rev()
-            .find_map(|effect| match effect {
-                CoreEffect::Status { status } => Some(status.paused),
-                _ => None,
-            })
-            .flatten();
         world.settle()?;
         let mut faults = Vec::new();
         let peer = world.peers.get_mut(1).ok_or("no bob")?;
@@ -457,15 +446,20 @@ fn awaiting(pack: &str, program: &str, dir: &Path) -> Result<Vec<String>, String
         if peer.driven.settled(call).is_some() {
             return Err("bob's call answered while alice's tab held the session".to_owned());
         }
-        faults.push(format!(
-            "bob's provider {own} waits while alice's tab holds the session, and its status names no reason of its own (the core's one paused is {paused:?})"
-        ));
+        if peer.driven.accounts.get(&own) != Some(&true) {
+            faults.push(format!(
+                "bob's provider {own} waits while alice's tab holds the session, and its client was not told paused account"
+            ));
+        }
         peer.driven.drive(vec![CoreInput::Visibility {
             provider: alice,
             visible: false,
         }])?;
         world.settle()?;
         let peer = world.peers.get_mut(1).ok_or("no bob")?;
+        if peer.driven.accounts.get(&own) == Some(&true) {
+            faults.push("bob's client still reads paused account once alice's tab hid".to_owned());
+        }
         if !matches!(peer.driven.settled(call), Some(CoreAnswer::Returned { .. })) {
             faults.push(format!(
                 "bob's call did not return once alice's tab hid: {:?}",

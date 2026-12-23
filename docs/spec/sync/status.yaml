@@ -93,8 +93,8 @@ Paused:
     read (sync/auth/claims.yaml, Frozen); `identity` while the deployment has yet to answer whom its
     token names (sync/auth/switch.yaml, Paused); none otherwise. A client whose provider awaits its
     own identity while another identity's provider holds the session reads `account` instead
-    (runtime/kernel.yaml, Admitted): the one value a client reads that is its own provider's, not
-    the session's. The `remote.tick` span carries it as
+    (runtime/kernel.yaml, Admitted), naming neither that identity nor its provider: the one value
+    a client reads that is its own provider's, not the session's. The `remote.tick` span carries it as
     `queued.paused`, and the status carries the running session's latest as one value, `token`,
     `identity` or none, never beside it a flag; a closed, ended or reopening replication waits on
     none. Every host publishes it beside `ConnectionState` (`paused`, `subscribeToPaused`;

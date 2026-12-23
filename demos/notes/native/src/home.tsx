@@ -409,6 +409,7 @@ function glyph(state: Stance): "nearby" | "synced" | "unsettled" | "offline" | "
       return "synced";
     case "unsettled":
     case "unsigned":
+    case "elsewhere":
     case "dialed":
       return "unsettled";
     case "stopped":

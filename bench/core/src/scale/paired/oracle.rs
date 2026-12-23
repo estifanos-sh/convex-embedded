@@ -4769,6 +4769,18 @@ impl Rooms {
         self.tabs[at].is_some_and(|tab| tab.other)
     }
 
+    /// Whether device `at`'s own views load as the stated limit: its second tab, signed in to
+    /// another account, holds the session, and its own client says so (`paused` `account`), never
+    /// on the tab alone (docs/spec/runtime/kernel.yaml, Admitted; docs/spec/sync/status.yaml,
+    /// Paused).
+    fn turned(&self, at: usize) -> bool {
+        self.ousted(at)
+            && self
+                .world
+                .peer(at)
+                .is_ok_and(|peer| peer.driven.accounts.get(&peer.provider) == Some(&true))
+    }
+
     /// The reactions to or visits of `id` still waiting for a provider naming their account
     /// (docs/spec/runtime/kernel.yaml, Gated).
     fn waiting(&self, id: &str) -> u32 {
@@ -6722,6 +6734,7 @@ impl Rooms {
                 self.outboxes = credits;
                 judged?;
                 self.called()?;
+                self.told()?;
                 self.episodes = Default::default();
                 self.asked = Default::default();
                 for made in self
@@ -7087,6 +7100,32 @@ impl Rooms {
         Ok(())
     }
 
+    /// A client reads `paused` `account` only while another account's provider on its device holds
+    /// the session: a device's own client only while its second tab, of another account, is open,
+    /// and never it and that tab both (**online**; docs/spec/runtime/kernel.yaml, Admitted;
+    /// docs/spec/sync/status.yaml, Paused).
+    fn told(&mut self) -> Result<(), String> {
+        for at in 0..DEVICES {
+            let peer = self.world.peer(at)?;
+            let told = |provider: u32| peer.driven.accounts.get(&provider) == Some(&true);
+            let own = told(peer.provider);
+            let tab = self.tabs[at].is_some_and(|tab| told(tab.provider));
+            if own && !self.ousted(at) {
+                self.failed.push((
+                    "online",
+                    format!("device {at}'s client reads paused account with no tab of another account open"),
+                ));
+            }
+            if own && tab {
+                self.failed.push((
+                    "online",
+                    format!("device {at}'s client and its second tab both read paused account"),
+                ));
+            }
+        }
+        Ok(())
+    }
+
     /// Each call revision a device holds names a forward of its own the deployment refused, by
     /// mutation id, with that refusal's path and code, each once; and each visit the deployment
     /// refused that no caller heard is one of them (**called**; docs/spec/mutations/revisions.yaml,
@@ -7099,7 +7138,7 @@ impl Rooms {
         let refused = self.world.socket.refused()?;
         let pages = self.world.socket.rows("pages")?;
         for at in 0..DEVICES {
-            if self.lock(at) != Lock::Open {
+            if self.lock(at) != Lock::Open || self.turned(at) {
                 continue;
             }
             let seat = u64::from(self.world.peer(at)?.session);
@@ -8945,6 +8984,7 @@ impl Rooms {
                     || self.removed[at]
                         .as_ref()
                         .is_some_and(|expelled| expelled.space == made.space)
+                    || self.turned(at)
                 {
                     continue;
                 }
@@ -9311,7 +9351,7 @@ impl Rooms {
                     continue;
                 };
                 let made = &self.pages[page];
-                if made.bin != Bin::Out || made.space != self.space {
+                if made.bin != Bin::Out || made.space != self.space || self.turned(at) {
                     continue;
                 }
                 let id = made.id.clone();

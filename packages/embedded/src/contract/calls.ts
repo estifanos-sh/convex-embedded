@@ -650,7 +650,7 @@ export const BINDING_DECLARATION = {
         // docs/spec/runtime/calls.yaml, Download
         cancel: { op: "u32" },
         // docs/spec/runtime/calls.yaml, Providers
-        identity: { provider: "u32", authenticated: "bool" },
+        identity: { provider: "u32", authenticated: "bool", account: "bool" },
         // docs/spec/runtime/calls.yaml, Providers
         holder: { provider: "u32?" },
         attend: { client: "str" },

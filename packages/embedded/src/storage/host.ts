@@ -277,8 +277,8 @@ export class Host {
   }
 
   /** {@link Providers} */
-  change(provider: number, authenticated: boolean): void {
-    this.sources.get(provider)?.change(authenticated);
+  change(provider: number, authenticated: boolean, account: boolean): void {
+    this.sources.get(provider)?.change(authenticated, account);
   }
 
   /** {@link Sourced} */

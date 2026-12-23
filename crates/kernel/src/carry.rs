@@ -121,7 +121,9 @@ impl Core {
             &mut self.watches,
             &self.tally,
         );
-        judge(&mut self.identity, &mut stage)
+        let judged = judge(&mut self.identity, &mut stage);
+        self.identity.waits(&mut stage);
+        judged
     }
 
     /// docs/spec/runtime/kernel.yaml, Driven

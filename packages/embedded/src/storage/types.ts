@@ -30,6 +30,7 @@ import type {
 } from "../../../../docs/spec/queries/watches.yaml";
 import type { Refetch } from "../../../../docs/spec/sync/auth/switch.yaml";
 import type { Emitted, Paused } from "../../../../docs/spec/sync/status.yaml";
+import type { Admitted } from "../../../../docs/spec/runtime/kernel.yaml";
 import type { Drained } from "../../../../docs/spec/storage/close.md";
 import type { Device } from "../../../../docs/spec/fields/base.yaml";
 import type { Answered } from "../../../../docs/spec/sync/auth/partitions.yaml";
@@ -415,7 +416,8 @@ export interface AuthSource {
   token(forceRefreshToken: boolean): Promise<string | null>;
   /** {@link Signed} */
   take(token: string | null): void;
-  change(authenticated: boolean): void;
+  /** {@link Admitted} {@link Paused} */
+  change(authenticated: boolean, account: boolean): void;
 }
 
 export interface RemoteTransportIngress {

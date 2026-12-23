@@ -147,6 +147,9 @@ pub(super) struct Driven {
     /// the token its host last answered that provider's read with, where it authenticated
     /// (docs/spec/runtime/kernel.yaml, Admitted).
     pub(super) identities: Vec<(u32, Option<String>)>,
+    /// Whether the core last told each provider's client that another account's provider holds the
+    /// session (docs/spec/runtime/kernel.yaml, Admitted; docs/spec/sync/status.yaml, Paused).
+    pub(super) accounts: BTreeMap<u32, bool>,
     /// The provider each token read the core asked and its host has not answered names.
     asked: BTreeMap<u32, u32>,
     /// The token the host last answered each provider's read with.
@@ -551,6 +554,7 @@ impl Driven {
             logged: BTreeMap::new(),
             landed: None,
             identities: Vec::new(),
+            accounts: BTreeMap::new(),
             asked: BTreeMap::new(),
             tokens: BTreeMap::new(),
             ended: false,
@@ -695,6 +699,7 @@ impl Driven {
         let logged = &mut self.logged;
         let landed = &mut self.landed;
         let identities = &mut self.identities;
+        let accounts = &mut self.accounts;
         let watched = &self.watched;
         let (asked, tokens) = (&mut self.asked, &self.tokens);
         let ended = &mut self.ended;
@@ -732,14 +737,20 @@ impl Driven {
                     CoreEffect::Identity {
                         provider,
                         authenticated,
-                    } => identities.push((
-                        provider,
-                        tokens
-                            .get(&provider)
-                            .cloned()
-                            .flatten()
-                            .filter(|_| authenticated),
-                    )),
+                        account,
+                    } => {
+                        accounts.insert(provider, account);
+                        if !account {
+                            identities.push((
+                                provider,
+                                tokens
+                                    .get(&provider)
+                                    .cloned()
+                                    .flatten()
+                                    .filter(|_| authenticated),
+                            ));
+                        }
+                    }
                     CoreEffect::Landed { at } => {
                         *landed = Some(at);
                         if publishing && let Some(turns) = turns.as_mut() {

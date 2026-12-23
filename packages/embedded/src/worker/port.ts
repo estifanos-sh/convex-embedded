@@ -830,7 +830,7 @@ export abstract class PortRunner<L extends TypedLink<L> = Link> implements Embed
       case "auth":
         return this.answerAuth(link, message);
       case "identity":
-        return this.installed?.source?.change(message.authenticated);
+        return this.installed?.source?.change(message.authenticated, message.account);
       case "owner":
         return this.owned(message.runner);
       case "leased":

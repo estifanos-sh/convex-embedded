@@ -60,6 +60,7 @@ import {
 } from "./connection";
 import type { Peers } from "../storage/peer";
 import type { Refetch } from "../../../../docs/spec/sync/auth/switch.yaml";
+import type { Admitted } from "../../../../docs/spec/runtime/kernel.yaml";
 import type { Observed } from "../../../../docs/spec/sync/peers.yaml";
 import type { Experimental } from "../../../../docs/spec/queries/pagination.yaml";
 import type { Online } from "../../../../docs/spec/queries/watches.yaml";
@@ -198,8 +199,8 @@ export class EmbeddedClient implements QuerySource {
   private readonly watches = new Set<QueryWatch>();
   protected readonly settings: EmbeddedClientOptions;
   protected readonly hosted: ConvexEmbeddedRemoteOptions | undefined;
-  /** {@link Signed} */
-  private installed: { source: AuthSource | undefined } | undefined;
+  /** {@link Signed} {@link Admitted} */
+  private installed: { source: AuthSource | undefined; account: boolean } | undefined;
   /** {@link Signed} */
   private reporting: AuthSource | undefined;
   /** {@link Signed} */
@@ -983,7 +984,7 @@ export class EmbeddedClient implements QuerySource {
     this.convex.write(convexState(session));
     this.protocolState.write(protocol);
     this.failureState.write(failure);
-    this.pausedState.write(paused);
+    this.pausedState.write(this.installed?.account === true ? "account" : paused);
   }
 
   /** {@link Signed} */
@@ -999,8 +1000,12 @@ export class EmbeddedClient implements QuerySource {
             take: (token) => {
               if (this.installed?.source === source) this.held = token ?? undefined;
             },
-            change: (authenticated) => {
-              if (!authenticated && this.installed?.source === source) this.held = undefined;
+            change: (authenticated, account) => {
+              if (this.installed?.source === source) {
+                if (!authenticated && !account) this.held = undefined;
+                this.installed = { source, account };
+                this.converge();
+              }
               if (this.reporting !== source) return;
               try {
                 change?.(authenticated);
@@ -1009,7 +1014,7 @@ export class EmbeddedClient implements QuerySource {
               }
             },
           };
-    this.installed = { source };
+    this.installed = { source, account: false };
     this.reporting = undefined;
     this.held = undefined;
     const { runner } = this.settings;

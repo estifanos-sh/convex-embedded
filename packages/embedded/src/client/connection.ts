@@ -61,7 +61,7 @@ export interface EmbeddedConnectionState {
 export type ProtocolState = Upgrade | "tabs";
 
 /** {@link Paused} */
-export type PausedState = "token" | "identity" | null;
+export type PausedState = "token" | "identity" | "account" | null;
 
 /** {@link Gated} */
 export type PeerRefusal = "contract" | "schema" | "identity" | "limit";

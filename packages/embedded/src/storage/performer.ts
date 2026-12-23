@@ -360,7 +360,7 @@ export class Performer {
         return;
       }
       case "identity":
-        this.host.change(effect.provider, effect.authenticated);
+        this.host.change(effect.provider, effect.authenticated, effect.account);
         return;
       case "moved":
         this.host.enter(effect.key);

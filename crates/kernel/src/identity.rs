@@ -71,8 +71,15 @@ enum Named {
         subject: Option<Subject>,
         refused: bool,
         /// docs/spec/runtime/kernel.yaml, Admitted
-        reported: Option<bool>,
+        reported: Option<Reported>,
     },
+}
+
+/// docs/spec/runtime/kernel.yaml, Admitted; docs/spec/sync/status.yaml, Paused
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Reported {
+    Signed(bool),
+    Account,
 }
 
 impl Named {
@@ -612,12 +619,41 @@ impl Identity {
             return;
         };
         if let Named::Named { reported, .. } = &mut entry.source.named
-            && *reported != Some(authenticated)
+            && *reported != Some(Reported::Signed(authenticated))
         {
-            *reported = Some(authenticated);
+            *reported = Some(Reported::Signed(authenticated));
             stage.outbox.effect(&CoreEffect::Identity {
                 provider,
                 authenticated,
+                account: false,
+            });
+        }
+    }
+
+    /// docs/spec/runtime/kernel.yaml, Admitted; docs/spec/sync/status.yaml, Paused
+    pub(crate) fn waits(&mut self, stage: &mut Stage<'_>) {
+        let key = stage.calls.standing().key.clone();
+        let identity = stage.calls.identity();
+        let held = self
+            .providers
+            .values()
+            .any(|entry| entry.state == State::Admitted);
+        for (&provider, entry) in &mut self.providers {
+            let account =
+                held && entry.state == State::Awaited && !entry.owns(&key, identity.as_ref());
+            let Named::Named { reported, .. } = &mut entry.source.named else {
+                continue;
+            };
+            let next = match (*reported, account) {
+                (Some(Reported::Account), false) => Reported::Signed(false),
+                (Some(Reported::Signed(_)) | None, true) => Reported::Account,
+                _ => continue,
+            };
+            *reported = Some(next);
+            stage.outbox.effect(&CoreEffect::Identity {
+                provider,
+                authenticated: false,
+                account,
             });
         }
     }

@@ -173,7 +173,7 @@ export type WorkerResponse =
   // docs/spec/runtime/client.yaml, Signed
   | { authRequestId: number; forceRefreshToken: boolean; op: "auth" }
   // docs/spec/runtime/client.yaml, Signed
-  | { authenticated: boolean; op: "identity" }
+  | { account: boolean; authenticated: boolean; op: "identity" }
   // docs/spec/runtime/tabs.yaml, Leave
   | { op: "leased" }
   | { op: "attached" }
