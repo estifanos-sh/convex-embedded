@@ -15,10 +15,11 @@
 //! returns (docs/spec/mutations/settlement.yaml, Local), and every host resumes its caller on the
 //! reply that carries that settle; and the page's own queries, opened at once as the app opens them, answer from the
 //! device, since each reads the device's pending write (docs/spec/queries/watches.yaml,
-//! `OwnWrites`). Gated once the deployment answered: each press's push reads no keyring or entry
-//! in its transaction, since it reads them on its stale snapshot, and no `mints` row, since its
-//! inserts write theirs and read none (docs/spec/fields/log.yaml, Snapshot; fields/lineage.yaml,
-//! Filed). Reported, not gated: `members:list`, whose range no answer has disclosed, and the
+//! `OwnWrites`). Gated once the deployment answered: each press's push reads its space's keyring
+//! once at most in its transaction, the roots its plain sealed arguments are checked against, one
+//! read an audience however many arguments name it (docs/spec/fields/sealed.yaml, Rooted), no entry
+//! there, since it reads them on its stale snapshot, and no `mints` row, since its inserts write
+//! theirs and read none (docs/spec/fields/log.yaml, Snapshot; fields/lineage.yaml, Filed). Reported, not gated: `members:list`, whose range no answer has disclosed, and the
 //! view opened once the deployment answered the push, which loads until its copy lands
 //! (docs/spec/queries/watches.yaml, Online, `OwnWrites`).
 
@@ -38,9 +39,10 @@ const SPACE: u32 = 42;
 const LIST: u32 = 43;
 const RECENT: u32 = 44;
 const PINS: u32 = 45;
-/// The gate of each press's push's reads in its transaction (docs/spec/fields/log.yaml, Snapshot).
-const PUSHED: &str =
-    "pushed: a press's push reads no keyring, entry or mints row in its transaction";
+/// The gate of each press's push's reads in its transaction (docs/spec/fields/sealed.yaml, Rooted;
+/// fields/log.yaml, Snapshot).
+const PUSHED: &str = "pushed: a press's push reads its space's keyring once at most, and no entry \
+     or mints row, in its transaction";
 /// The first of a press's view watches, each press's ten past the last's.
 const VIEW: u32 = 50;
 
@@ -368,11 +370,12 @@ fn pressed(
              in its transaction, writing {shares} mints row(s)",
             press + 1
         );
-        if keyrings + entries + mints > 0 {
+        if keyrings > 1 || entries + mints > 0 {
             past.push(format!(
                 "{label} push {}: read keyrings {keyrings}, entries {entries} and mints {mints} in \
-                 its transaction where its stale snapshot holds the first two and its {shares} \
-                 mints row(s) are inserts that read nothing (docs/spec/fields/log.yaml, Snapshot; \
+                 its transaction where its one space's roots are read once, its stale snapshot \
+                 holds the entries and its {shares} mints row(s) are inserts that read nothing \
+                 (docs/spec/fields/sealed.yaml, Rooted; fields/log.yaml, Snapshot; \
                  fields/lineage.yaml, Filed)",
                 press + 1
             ));

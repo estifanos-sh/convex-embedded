@@ -6590,7 +6590,9 @@
       }
     ],
     "entropy": 163,
-    "seeds": [163],
+    "seeds": [
+      163
+    ],
     "owner": "kept-roots (T-01a29381-9a89-7236-a7cd-1d2092d50a42)",
     "cause": "seed 163: a corrupt end empties the keyring store that held the root the space's run signed, so the outbox replays the space's insert with no root, the deployment files it unrooted, and the invite waits on a log no act can root (docs/spec/sync/keys.yaml, Borne; the fix is Rode round 4, rift/rode-model-4, lean/Embedded/Rode.lean, Kept.later_unrooted)"
   },
@@ -6665,7 +6667,9 @@
       }
     ],
     "entropy": 163,
-    "seeds": [163],
+    "seeds": [
+      163
+    ],
     "owner": "kept-roots (T-01a29381-9a89-7236-a7cd-1d2092d50a42)",
     "cause": "seed 163 with a sealed space: a corrupt end empties the keyring store that held the root, first Key and sender record the space's run signed, so the replay files the space unrooted and the invite never settles (docs/spec/sync/keys.yaml, Borne; the fix is Rode round 4, rift/rode-model-4, lean/Embedded/Rode.lean, Kept.later_unrooted)"
   },
@@ -6690,7 +6694,9 @@
       }
     ],
     "entropy": 226,
-    "seeds": [226],
+    "seeds": [
+      226
+    ],
     "owner": "lost spaces (T-01a29208-74ac-72f1-adfb-35f6109292d6)",
     "cause": "an unslot leaves device 1's borne keyless root unsent, its append in flight when the reset ends the session; the emptying reopen keeps no proposal of it, so no later driver sends the root and the page it roots never shows (docs/spec/sync/keys.yaml, Borne; docs/spec/storage/outbox.md, Kept). Read at quiet (audit, T-01a29208-74ac): device 1 stands in its own partition and its outbox there still holds the invite space's spaces:create unanswered, so no call waits on another account's session; not the partitioned wait of entropy 96 and 178"
   },
@@ -9015,7 +9021,9 @@
       }
     ],
     "entropy": 2,
-    "seeds": [2],
+    "seeds": [
+      2
+    ],
     "owner": "durable (T-01a29381-9a89-7236-a7cd-1d2092d50a42), sealing (T-01a29208-8234-7692-980d-dcae0bac257d): format 26",
     "cause": "the private space's keyring root is a borne append (_embedded/keyrings:append carried by spaces:create) its device's held keys sent and the reset's session end answered unanswered; retype and visit keep spaces:create unsent behind them, and after the emptying reopen the outbox replays it with empty seals, since production writes Seals::default() (crates/kernel/src/handlers/state.rs, pushed; crates/kernel/src/hosted.rs) and no driver reads them, so no driver is handed the root again and the space's keyring is never filed (docs/spec/storage/outbox.md, Seals; docs/spec/sync/keys.yaml, Borne)"
   },
@@ -9490,13 +9498,6 @@
     "gate": "foreseen: records near Convex's limit of bytes read accepted by the device and refused by the deployment",
     "owner": "nested frames (T-01a29e68-36cd-76c3-a7b0-162f833e14dc)",
     "cause": "a nested call's write of a row's collaborative field costs its push four reads of the row, and the device's meter counts one (crates/kernel/src/handlers/meter.rs, Replay): over other shapes of call it was short of the documents read by 154 of 637 whole pushes measured on the bench deployment, by up to 13, so near a limit a device accepts a record the deployment refuses (docs/spec/runtime/dispatch.yaml, Foreseen). The frames of lean/Embedded/Framed.lean on rift/nested-frames replace the meter"
-  },
-  {
-    "side": "scale",
-    "harness": "core created page",
-    "gate": "pushed: a press's push reads no keyring, entry or mints row in its transaction",
-    "owner": "protocol (T-01a291cd-debc-75cf-8d45-9fa9e3ef3f85)",
-    "cause": "each push of a press on a shared page reads 2 keyrings rows in its transaction (0 entries, 0 mints; a private page's reads none), where its stale snapshot holds them; the question is whether both reads are needed"
   },
   {
     "side": "scale",
@@ -10134,7 +10135,9 @@
       }
     ],
     "entropy": 70,
-    "seeds": [70],
+    "seeds": [
+      70
+    ],
     "owner": "borne-sender (T-01a29249-b36a-7135-a6a6-e7f3ce2e8bc8)",
     "cause": "seed 70: device 0, unslotted after making a private space, holds its queue until its keys load: the space's first Key trails until they do, and the device's sender record under that generation trails the Key (docs/spec/sync/keys.yaml, Borne), so the page made in the space, which seals under that record, and the retype queued behind it wait (docs/spec/sync/keys.yaml, Ordered) and land after the relaunch; to end: an unslotted device sends its root's trailing calls from the bytes it signed and kept (coordinator, 2026-12-23, once E1 agrees)"
   },
@@ -10392,5 +10395,12 @@
     "entropy": 12,
     "owner": "oracle (T-01a29208-74ac-72f1-adfb-35f6109292d6)",
     "cause": "a sealed blocks:insert carried across a reset ran before the space's members row landed again, so its own member check threw NOT_FOUND and the write was kept rejected as the application's refusal; its throw after a read the emptied store holds no evidence for is EMBEDDED_UNHELD (docs/spec/storage/outbox.md, Crossed; docs/spec/mutations/online.yaml, Crossed); red before that rule at seeds 12, 51, 195, 222"
+  },
+  {
+    "side": "scale",
+    "harness": "core created page",
+    "gate": "pushed: a press's push reads its space's keyring once at most, and no entry or mints row, in its transaction",
+    "owner": "push cost (T-01a291cd-debc-75cf-8d45-9fa9e3ef3f85)",
+    "cause": "each push of a press on a shared page reads its space's keyring twice in its transaction (0 entries, 0 mints; a private page's reads none): the crossing's audit of the plain sealed arguments it deferred (packages/embedded/src/component/crossing.ts, #audited) reads the roots of their audience once an argument, and both of the press's name the one space (docs/spec/fields/sealed.yaml, Rooted)"
   }
 ]
