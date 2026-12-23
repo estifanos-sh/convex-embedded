@@ -206,6 +206,97 @@ fn online(pack: &str, program: &str, dir: &Path) -> Result<([u32; 2], Vec<String
     Ok((mosts, refusals))
 }
 
+/// Whether the deployment held the vault's keyring, and her memo's answer or refusal.
+type Sealed = (bool, Result<(), String>);
+
+/// Her first seat in a vault the deployment inserted, made online or offline: whether the
+/// deployment holds the vault's keyring once it lands, and her memo sealed to it, answered or
+/// refused (docs/spec/sync/keys.yaml, Borne).
+fn sealable(pack: &str, program: &str, dir: &Path, offline: bool) -> Result<Sealed, String> {
+    let mut world = opened(pack, program, &dir.join(format!("sealable-{offline}")))?;
+    let vault = vaults(&mut world, "borne-sealable", (1, 1))?
+        .pop()
+        .ok_or("no vault")?;
+    if offline {
+        world.network(0, false)?;
+    }
+    if !accepted(&mut world, Probe::Seat(1.0).call(&vault, 0))? {
+        return Err("the device refused her first seat".to_owned());
+    }
+    if offline {
+        world.network(0, true)?;
+        world.settle()?;
+    }
+    let keyed = world
+        .socket
+        .rows("keyrings")?
+        .iter()
+        .any(|ring| ring["table"] == "vaults" && ring["row"].as_str() == Some(vault.as_str()));
+    let memo = world
+        .call(
+            0,
+            CallKind::Mutation,
+            "vaults:memo",
+            &object(&[
+                ("vault", Value::String(vault)),
+                ("n", Value::Float64(0.0)),
+                ("text", Value::String("sealed".to_owned())),
+            ]),
+        )
+        .map(drop);
+    world.settle()?;
+    world.socket.close();
+    Ok((keyed, memo))
+}
+
+/// [`sealable`] online, then offline.
+fn sealed(pack: &str, program: &str, dir: &Path) -> Result<[Sealed; 2], String> {
+    Ok([
+        sealable(pack, program, dir, false)?,
+        sealable(pack, program, dir, true)?,
+    ])
+}
+
+/// The gates of [`sealable`]'s runs, online then offline: whether every one passed.
+fn sealed_gates(sealed: &[Sealed; 2]) -> bool {
+    let checks = sealed.iter().zip(["online", "offline"]).flat_map(|((keyed, memo), how)| {
+        [
+            (
+                format!(
+                    "the deployment holds the keyring of a vault it inserted once her first seat, made {how}, lands"
+                ),
+                *keyed,
+                String::from(if *keyed { "held" } else { "none" }),
+            ),
+            (
+                format!("her memo in that vault, seated {how}, is answered"),
+                memo.is_ok(),
+                memo.as_ref().err().cloned().unwrap_or_default(),
+            ),
+        ]
+    });
+    let mut pass = true;
+    for (name, ok, found) in checks {
+        pass &= ok;
+        println!(
+            "{}",
+            gate(
+                "",
+                &name,
+                "",
+                (1, 1),
+                (u64::from(ok), u64::from(ok)),
+                "= 1",
+                ok,
+            )
+        );
+        if !ok {
+            println!("  {found}");
+        }
+    }
+    pass
+}
+
 pub(in super::super) fn run(args: &[String]) -> ExitCode {
     let (Some(pack), Some(program)) = (args.first(), args.get(1)) else {
         eprintln!("usage: bench-core scale borne <pack> <socket> [dir]");
@@ -217,20 +308,24 @@ pub(in super::super) fn run(args: &[String]) -> ExitCode {
         .map_err(|error| format!("{}: {error}", dir.display()))
         .and_then(|()| {
             let measured = offline(pack, program, &dir)
-                .and_then(|mosts| online(pack, program, &dir).map(|landed| (mosts, landed)));
+                .and_then(|mosts| online(pack, program, &dir).map(|landed| (mosts, landed)))
+                .and_then(|measured| sealed(pack, program, &dir).map(|sealed| (measured, sealed)));
             std::fs::remove_dir_all(&dir).ok();
             measured
         });
     let (
-        [
-            once,
-            twice,
-            caught,
-            signed_once,
-            signed_twice,
-            signed_caught,
-        ],
-        ([online, signed_online], refusals),
+        (
+            [
+                once,
+                twice,
+                caught,
+                signed_once,
+                signed_twice,
+                signed_caught,
+            ],
+            ([online, signed_online], refusals),
+        ),
+        sealed,
     ) = match measured {
         Ok(measured) => measured,
         Err(error) => {
@@ -290,6 +385,7 @@ pub(in super::super) fn run(args: &[String]) -> ExitCode {
             )
         );
     }
+    pass &= sealed_gates(&sealed);
     if pass {
         ExitCode::SUCCESS
     } else {
