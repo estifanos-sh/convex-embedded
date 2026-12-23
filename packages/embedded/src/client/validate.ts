@@ -133,8 +133,9 @@ function check(value: unknown, validator: ValidatorJSON, path: Trail): string | 
       }
       for (const key in validator.value) {
         const field = validator.value[key];
-        if (fields[key] === undefined && field.optional) continue;
-        const error = path.under(key, fields[key], field.fieldType);
+        const held = Object.hasOwn(fields, key) ? fields[key] : undefined;
+        if (held === undefined && field.optional) continue;
+        const error = path.under(key, held, field.fieldType);
         if (error !== undefined) return error;
       }
       return undefined;
