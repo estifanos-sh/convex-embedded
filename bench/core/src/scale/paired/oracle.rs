@@ -8201,11 +8201,24 @@ impl Rooms {
         // partition's next session (docs/spec/sync/auth/partitions.yaml, Unpushed;
         // docs/spec/storage/outbox.md, Live).
         let mut parted = BTreeSet::new();
+        let refused: BTreeSet<String> = if unheld.is_empty() {
+            BTreeSet::new()
+        } else {
+            self.world
+                .socket
+                .rejected()?
+                .iter()
+                .filter(|record| record["path"].as_str() == Some("pages:create"))
+                .flat_map(|record| record["inserts"].as_array().into_iter().flatten())
+                .filter_map(|row| row.as_str().map(str::to_owned))
+                .collect()
+        };
         for (page, by, id, space) in unheld {
             if !self.own(by) && credits.inserted(by, id.as_str()) {
                 parted.insert(page);
                 continue;
             }
+            let pushed = id.as_str().is_some_and(|id| refused.contains(id));
             let newest = self
                 .world
                 .call(by, CallKind::Query, "rev:newest", &object(&[("id", id)]));
@@ -8214,13 +8227,14 @@ impl Rooms {
             // page's space, the app's own access check refuses to read it back (Principle 6). The
             // page's create ran on the device and wrote its row, so its refusal is a revision of
             // that row, never of the call, and `rev:unsaved` does not list it
-            // (docs/spec/mutations/revisions.yaml, Called): no read the app leaves ungated shows it.
+            // (docs/spec/mutations/revisions.yaml, Called): no read the app leaves ungated shows it,
+            // so the deployment's refusal of the pushed create stands for it (keys.yaml, Sender).
             let expelled = self
                 .removed
                 .get(by)
                 .and_then(Option::as_ref)
                 .is_some_and(|expelled| expelled.space == space);
-            if newest.map_or(expelled, |newest| rejected(&newest).is_some()) {
+            if newest.map_or(expelled && pushed, |newest| rejected(&newest).is_some()) {
                 kept += 1;
             }
         }
