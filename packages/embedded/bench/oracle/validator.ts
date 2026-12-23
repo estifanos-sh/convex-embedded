@@ -103,7 +103,7 @@ export class Validator {
         const shown = (): string =>
           `${context}\nObject: ${Validator.value(object)}\nValidator: ${Validator.#shown(shape)}`;
         for (const [key, field] of fields(shape.value)) {
-          const held = object[key];
+          const held = Object.hasOwn(object, key) ? object[key] : undefined;
           if (held === undefined) {
             if (field.optional) continue;
             return `Object is missing the required field \`${key}\`. Consider wrapping the field validator in \`v.optional(...)\` if this is expected.\n${shown()}`;

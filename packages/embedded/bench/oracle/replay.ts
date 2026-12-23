@@ -4704,6 +4704,8 @@ export class Replay {
           const cases: [string, Record<string, unknown>, string?][] = [
             ["omitted", {}],
             ["carried", {}],
+            ["inherited", {}],
+            ["inherited", { toString: "own" }],
             ["echoed", { paginationOpts: { numItems: 0, cursor: null } }],
             ["echoed", { paginationOpts: { numItems: 2, cursor: null, endCursor: null } }],
             ["paged", { paginationOpts: { numItems: 2, cursor: null, endCursor: null } }],

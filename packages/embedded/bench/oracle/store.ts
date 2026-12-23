@@ -168,12 +168,14 @@ type Searched = { readonly field: string; readonly query: string };
 type Scored = { readonly doc: Doc; readonly score: number };
 
 class Scan implements AsyncIterable<Doc> {
-  /** convex-js's one use of a query: a table's own is chained as often as it is asked, and each
-   * query chained from it once (`QueryInitializerImpl`, `QueryImpl`). */
-  #state: "table" | "query" | "chained" = "table";
+  /** convex-js's one use of a query: a table's own is chained and iterated as often as it is asked,
+   * and each query chained from it once (`QueryInitializerImpl`, `QueryImpl`). */
+  #state: "table" | "query" | "chained" | "begun" | "ended" = "table";
+  /** convex-js's `MAX_QUERY_OPERATORS`. */
+  static readonly #OPERATORS = 256;
   #index = "by_creation_time";
   #ordered = false;
-  readonly #bounds: Bound[] = [];
+  #bounds: Bound[] = [];
   #desc = false;
   /** The row a page resumes past (`paginate`). */
   #after: Key | undefined;
@@ -183,7 +185,7 @@ class Scan implements AsyncIterable<Doc> {
   /** Each row a search ranked, by id, with its score. */
   readonly #scores = new Map<string, number>();
   /** The scan's `filter` expressions, which test each row after the index range reads it. */
-  readonly #tests: Expression[] = [];
+  #tests: Expression[] = [];
 
   constructor(
     private readonly txn: Txn,
@@ -192,19 +194,20 @@ class Scan implements AsyncIterable<Doc> {
 
   /** The query a call chains from this one, which takes no other. */
   #chain(): Scan {
-    if (this.#state === "chained")
+    const next = new Scan(this.txn, this.table);
+    if (this.#state === "query") {
+      this.#state = "chained";
+      next.#bounds = this.#bounds;
+      next.#tests = this.#tests;
+    } else if (this.#state !== "table")
       throw new ApplicationError(
         "A query can only be chained once and can't be chained after iteration begins.",
       );
-    if (this.#state === "query") this.#state = "chained";
-    const next = new Scan(this.txn, this.table);
     next.#state = "query";
     next.#index = this.#index;
-    next.#bounds.push(...this.#bounds);
     next.#desc = this.#desc;
     next.#ordered = this.#ordered;
     next.#search = this.#search;
-    next.#tests.push(...this.#tests);
     return next;
   }
 
@@ -373,6 +376,10 @@ class Scan implements AsyncIterable<Doc> {
    * read, so the read counts every row it takes and a page lists the ones that pass. */
   filter(predicate: (q: typeof filterBuilderImpl) => unknown): Scan {
     const next = this.#chain();
+    if (next.#tests.length >= Scan.#OPERATORS)
+      throw new ApplicationError(
+        `Can't construct query with more than ${Scan.#OPERATORS} operators`,
+      );
     const built = serializeExpression(predicate(filterBuilderImpl));
     next.#tests.push(Expression.decode(Value.decodeJson(built)));
     return next;
@@ -387,8 +394,35 @@ class Scan implements AsyncIterable<Doc> {
     }
   }
 
-  async *[Symbol.asyncIterator](): AsyncGenerator<Doc> {
-    for await (const doc of this.#read()) if (this.#passes(doc)) yield doc;
+  [Symbol.asyncIterator](): AsyncGenerator<Doc> {
+    return this.#begun().#rows();
+  }
+
+  /** The query an iteration reads, which begins once (`QueryImpl.startQuery`). */
+  #begun(): Scan {
+    switch (this.#state) {
+      case "table":
+        return this.#chain().#begun();
+      case "query":
+        this.#state = "begun";
+        return this;
+      case "begun":
+        throw new ApplicationError("Iteration can only begin on a query once.");
+      case "chained":
+        throw new ApplicationError(
+          "This query has been chained with another operator and can't be reused.",
+        );
+      case "ended":
+        throw new ApplicationError("This query is closed and can't emit any more values.");
+    }
+  }
+
+  async *#rows(): AsyncGenerator<Doc> {
+    try {
+      for await (const doc of this.#read()) if (this.#passes(doc)) yield doc;
+    } finally {
+      this.#state = "ended";
+    }
   }
 
   /** The rows the index range reads, in order, before the scan's filters test them. As Convex's

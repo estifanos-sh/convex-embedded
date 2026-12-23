@@ -326,6 +326,7 @@ const NAMES = [
   "echoed",
   "omitted",
   "carried",
+  "inherited",
   "paged",
   "echo",
   "insert",
@@ -494,6 +495,7 @@ const QUERIES: ReadonlySet<string> = new Set([
   "echoed",
   "omitted",
   "carried",
+  "inherited",
   "paged",
   "skimmed",
 ]);
@@ -1119,7 +1121,7 @@ export const column = (field: string): Column => {
 };
 
 /** Plain Convex's `echoed` and `echo`, declaring no arguments as `notes:echoed` and `notes:echo`
- * do, its `omitted`, `carried` and `paged` as the `notes` ones of those names, `retally`, what a
+ * do, its `omitted`, `carried`, `inherited` and `paged` as the `notes` ones of those names, `retally`, what a
  * caller catches of its nested `untallied`'s throw, and `validated`, a call of a module its
  * caller's cap leaves no index range to load, or one. */
 const plain = {
@@ -1133,6 +1135,10 @@ const plain = {
   carried: queryGeneric({
     args: {},
     handler: async (ctx) => await ctx.runQuery(plainEchoed, { embeddedTransport: 1 }),
+  }),
+  inherited: queryGeneric({
+    args: { toString: v.optional(v.string()) },
+    handler: async (_ctx, args) => await Promise.resolve(Object.keys(args)),
   }),
   paged: queryGeneric({
     args: { paginationOpts: paginationOptsValidator },
@@ -2291,6 +2297,11 @@ const notes = {
   carried: replicated.query({
     args: {},
     handler: async (ctx) => await ctx.runQuery(echoedRef, { embeddedTransport: 1 }),
+  }),
+  /** An optional argument named as a property every object inherits. */
+  inherited: replicated.query({
+    args: { toString: v.optional(v.string()) },
+    handler: async (_ctx, args) => await Promise.resolve(Object.keys(args)),
   }),
   /** A paginated query that answers the `paginationOpts` its handler saw beside its page. */
   paged: replicated.query({
