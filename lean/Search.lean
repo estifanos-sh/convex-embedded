@@ -2,11 +2,12 @@ import Embedded.Framed.Cases
 
 /-!
 Puts every small tree, then random large ones, to `Embedded.Framed` and to `Embedded.Flat`: under no
-limit, and under each limit of one metric at a time from 0 to what the tree comes to, at most 13.
+limit, and under each limit of one metric at a time from 0 to the most its acts and calls could come
+to were none refused or undone (`Tree.most`), which is read off the tree and not off either model.
 Prints how many runs end apart, and the first of them.
 
-`lake exe search` takes half a minute, `lake exe search all` far longer; `lake exe search random
-<seed> <n>` draws n trees of up to 25 acts and calls.
+`lake exe search` takes some minutes, `lake exe search all` far longer, with drawn limits; `lake exe search random
+<seed> <n>` draws n trees of up to 25 acts and calls, and 12 limits of each metric.
 -/
 
 open Embedded Embedded.Framed
@@ -74,6 +75,23 @@ partial def each (ends : List Tree) (ops : List Op) (calls : List Call) (n : Nat
         each ends ops calls inside fun body =>
           each ends ops calls (n - 1 - inside) fun rest => visit (.call c body rest)
 
+/-- The most an act or a call may spend and leave to the push, of any run it is in. -/
+def Embedded.Framed.Op.most : Op → Amount
+  | .spend all => all.foldl (init := nothing) fun sum a =>
+      sum.and (a.and (push 0 (a .filesWritten) (2 * a .filesWritten) 0))
+  | .get row => oneRead row
+  | .insert row _ => oneWrite.and ((push 2 1 1 0).and (oneRead row))
+  | .sit _ => push 0 10 160 0
+  | .fence _ => push 2 0 0 1
+  | .place row _ _ => push 5 10 (17 + 4 * row) 1
+  | .hold row _ _ => push 8 8 (17 + 6 * row) 1
+  | .patch row => push 1 3 (3 * row) 0
+
+def Embedded.Framed.Tree.most : Tree → Amount
+  | .done | .throw | .lost => nothing
+  | .op o _ rest => o.most.and rest.most
+  | .call c body rest => (c.load.and (c.context.and c.crossing)).and (body.most.and rest.most)
+
 structure Tally where
   trees : Nat := 0
   runs : Nat := 0
@@ -81,7 +99,7 @@ structure Tally where
   answered : Nat := 0
   threw : Nat := 0
 
-def judge (tally : IO.Ref Tally) (t : Tree) : IO Unit := do
+def judge (limits : Nat → IO (List Nat)) (tally : IO.Ref Tally) (t : Tree) : IO Unit := do
   let (t, _, _) := number t 10 1
   let compare (convex : Metric → Option Nat) (limit : String) : IO Verdict := do
     let design := t.design convex
@@ -96,14 +114,18 @@ def judge (tally : IO.Ref Tally) (t : Tree) : IO Unit := do
       tally.modify fun y => { y with apart := y.apart + 1 }
     pure reference
   tally.modify fun y => { y with trees := y.trees + 1 }
-  let (spent, owed, _) ← compare (fun _ => none) "unlimited"
-  for (m, spent, owed) in Metric.all.zip (spent.zip owed) do
-    for most in List.range (min (spent + owed + 1) 14) do
-      let _ ← compare (upto m most) s!"{Metric.name m}<={most}"
+  let unlimited ← compare (fun _ => none) "unlimited"
+  for m in Metric.all do
+    let most := t.most m
+    for limit in (← limits most) do
+      let ended ← compare (upto m limit) s!"{Metric.name m}<={limit}"
+      if limit = most && ended ≠ unlimited then
+        throw <| IO.userError s!"{Metric.name m} of {showTree t} comes to more than {most}"
 
-def report (name : String) (visit : (Tree → IO Unit) → IO Unit) : IO Unit := do
+def report (name : String) (visit : (Tree → IO Unit) → IO Unit)
+    (limits : Nat → IO (List Nat) := fun most => return List.range (most + 1)) : IO Unit := do
   let tally ← IO.mkRef ({} : Tally)
-  visit (judge tally)
+  visit (judge limits tally)
   let y ← tally.get
   IO.println s!"{name}: {y.trees} trees, {y.runs} runs, {y.answered} answered, {y.threw} threw, \
     {y.apart} apart"
@@ -111,16 +133,18 @@ def report (name : String) (visit : (Tree → IO Unit) → IO Unit) : IO Unit :=
 
 def ends : List Tree := [.done, .throw, .lost]
 
+/-- A device holds a field as chunks or whole, so no field is both held and placed. -/
 def allOps : List Op := [
   .get 1, .get 9, .patch 1, .patch 9, .hold 1 1 1, .hold 1 1 0, .hold 9 2 1, .hold 2 1 1,
-  .place 1 1 1, .place 1 2 1, .insert 0 1, .insert 0 2, .sit 1, .fence 1, .fence 9,
+  .place 1 3 1, .place 1 4 1, .insert 0 1, .insert 0 2, .sit 1, .fence 1, .fence 9,
   .spend [oneRead 1, oneRead 2], .spend [oneRead 3, oneWrite, oneJob], .spend [oneJob],
   .spend [file, oneJob]]
 
 def allCalls : List Call :=
   [({} : Call), { caught := false }, { fate := .value }, { fate := .invalid },
     { fate := .carried }, { fate := .start },
-    { load := oneRead 5, context := oneRead 6, crossing := (oneRead 7).and oneWrite }] ++
+    { load := oneRead 5, context := oneRead 6, crossing := (oneRead 7).and oneWrite },
+    { handed := upto .documentsRead 0, context := oneRead 6 }] ++
   [Metric.documentsRead, .documentsWritten].flatMap (fun m =>
     [0, 1, 2].map fun n => { handed := upto m n }) ++
   [{ handed := upto .functionsScheduled 0 }, { handed := upto .bytesRead 2 },
@@ -128,7 +152,7 @@ def allCalls : List Call :=
       crossing := oneRead 7 }]
 
 def someOps : List Op := [
-  .get 1, .patch 1, .hold 1 1 1, .hold 2 1 1, .place 1 1 1, .insert 0 1, .hold 9 1 1, .sit 1,
+  .get 1, .patch 1, .hold 1 1 1, .hold 2 1 1, .place 1 3 1, .insert 0 1, .hold 9 1 1, .sit 1,
   .spend [oneRead 1, oneRead 2], .spend [oneJob]]
 
 def someCalls : List Call := [
@@ -148,6 +172,10 @@ def draw (seed : IO.Ref UInt64) (n : Nat) : IO Nat := do
 def pick {α : Type} (seed : IO.Ref UInt64) (first : α) (rest : List α) : IO α :=
   return (first :: rest).getD (← draw seed (rest.length + 1)) first
 
+/-- The most and `n` drawn limits up to it. -/
+def some (seed : IO.Ref UInt64) (n most : Nat) : IO (List Nat) :=
+  return most :: (← (List.range n).mapM fun _ => draw seed (most + 1))
+
 partial def random (seed : IO.Ref UInt64) (depth size : Nat) : IO Tree := do
   if size = 0 then return if (← draw seed 5) = 0 then .throw else .done
   let kind ← draw seed 100
@@ -164,7 +192,7 @@ partial def random (seed : IO.Ref UInt64) (depth size : Nat) : IO Tree := do
   let field := (← draw seed 2) + 1
   let value ← draw seed 3
   let o ← pick seed (.get row) [
-    .patch row, .hold row field value, .hold row field value, .place row field value,
+    .patch row, .hold row field value, .hold row field value, .place row (field + 2) value,
     .insert 0 field, .sit field, .fence row, .spend [oneRead 1, oneRead 2, oneWrite],
     .spend [oneJob, oneRead 1], .spend [file, oneJob]]
   return .op o ((← draw seed 3) = 0) (← random seed depth (size - 1))
@@ -172,7 +200,7 @@ partial def random (seed : IO.Ref UInt64) (depth size : Nat) : IO Tree := do
 def main : List String → IO Unit
   | ["random", seed, n] => do
     let state ← IO.mkRef seed.toNat!.toUInt64
-    report s!"{n} random trees of up to 25, seed {seed}" fun visit => do
+    report s!"{n} random trees of up to 25, seed {seed}" (limits := some state 12) fun visit => do
       for _ in List.range n.toNat! do visit (← random state 0 (3 + (← draw state 23)))
   | args => do
     for n in [0, 1, 2] do
@@ -180,5 +208,8 @@ def main : List String → IO Unit
         (each ends allOps allCalls n)
     report "every tree of 3, 10 acts and 4 calls" (each [.done, .throw] someOps someCalls 3)
     if args = ["all"] then
-      report "every tree of 3, whole alphabet" (each ends allOps allCalls 3)
-      report "every tree of 4, 5 acts and 3 calls" (each [.done, .throw] fewOps fewCalls 4)
+      let state ← IO.mkRef 1
+      report "every tree of 3, whole alphabet, 3 limits of each metric" (limits := some state 3)
+        (each ends allOps allCalls 3)
+      report "every tree of 4, 5 acts and 3 calls, 3 limits of each metric" (limits := some state 3)
+        (each [.done, .throw] fewOps fewCalls 4)

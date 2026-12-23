@@ -38,8 +38,12 @@ inductive Line where
   | fence (row : Nat)
   /-- A collaborative field written, `chunked` where the device holds it as chunks. -/
   | field (row field : Nat) (chunked : Bool)
-  /-- A row a patch landed on. -/
-  | patched (row : Nat)
+  /-- A nested call starting, or a plain write, a schedule or a file: past any the record is mixed. -/
+  | called
+  | plain
+  /-- A row the run inserted that waits for a value of the record's own, and one it then got. -/
+  | waits (row : Nat)
+  | seated (row : Nat)
   /-- The value a seat left a field at. -/
   | left (row field value : Nat)
   /-- Function `fn` has the row in memory, `whole` once it read it in the transaction. -/
@@ -66,7 +70,17 @@ def Log.fields (log : Log) : List (Nat × Nat × Bool) :=
       else (row, field, chunked) :: known
     | _ => known
 
-/-- What the push does once the handler returned, for what the log then holds. -/
+/-- What function `fn` has of a row: the newest line that says. A write by any other function since
+is one its memory misses. -/
+def Log.memory (fn row : Nat) : Log → Option (Option Bool)
+  | [] => none
+  | .has f r whole :: rest => if f == fn && r == row then some (some whole) else memory fn row rest
+  | .wrote f r :: rest => if f != fn && r == row then some none else memory fn row rest
+  | _ :: rest => memory fn row rest
+
+/-- What the push does once the handler returned, for what the log then holds: measured of whole
+pushes on the bench deployment, but for what a field's log and view are declared at
+(`packages/embedded/src/contract/limits.ts`). Its bytes are in the 256 of a component's row. -/
 def Log.owed (log : Log) (k : Kind) : Nat :=
   let born := log.filterMap fun | .insert row _ => some row | _ => none
   let prefixes := distinct (log.filterMap fun | .insert _ pre => some pre | _ => none)
@@ -75,21 +89,29 @@ def Log.owed (log : Log) (k : Kind) : Nat :=
     | .fence row => if born.contains row then none else some row
     | _ => none)
   let placed := log.fields.filter fun (_, _, chunked) => !chunked
-  let held := log.fields.filter fun (_, _, chunked) => chunked
-  /- A row with a chunked field is read once, unless it is new or a patch already read it. -/
-  let unread := distinct (log.filterMap fun
-    | .field row _ true =>
-      if born.contains row || log.contains (.patched row) then none else some row
-    | _ => none)
+  /- A held field of a row the run inserted is bare: the insert wrote its value. -/
+  let held := log.fields.filter fun (row, _, chunked) => chunked && !born.contains row
+  let mixed := !(born.isEmpty && sat.isEmpty) || (distinct (log.fields.map (·.1))).length > 1 ||
+    log.any fun | .fence _ | .called | .plain => true | _ => false
+  /- A mixed record's rows are settled, each read once more. A pure record appends, and reads none. -/
+  let settled := if mixed then distinct (held.map (·.1)) else []
+  /- A row a nested call wrote after the record's own function last had it is read again. -/
+  let again := (distinct (log.filterMap fun | .wrote _ row => some row | _ => none)).filter fun row =>
+    log.memory 0 row == some none
+  /- A row the run inserted is read and written once more for a value that waits. -/
+  let flushed := (distinct (log.filterMap fun | .waits row => some row | _ => none)).filter fun row =>
+    log.find? (fun line => line == .waits row || line == .seated row) == some (.waits row)
   let any (l : List (Nat × Nat × Bool)) : Nat := if l.isEmpty then 0 else 1
+  let files := log.spent .file
   match k with
   | .write => born.length + prefixes.length + fenced.length + (fenced.length + 8191) / 8192 +
-      4 * placed.length + any placed + 4 * held.length + any held
-  | .read => born.length + prefixes.length + sat.length + 5 * placed.length + any placed +
-      held.length + any held + unread.length
-  | .bytes => unread.sum
+      4 * placed.length + 4 * held.length + 2 * any held + flushed.length
+  | .read => prefixes.length + 10 * sat.length + files + 5 * placed.length + any placed +
+      held.length + any held + settled.length + again.length + flushed.length
+  | .bytes => prefixes.length + 160 * sat.length + 2 * files + 16 * placed.length + any placed +
+      16 * held.length + any held + settled.sum + again.sum + flushed.sum
   | .file => 0
-  | .job => any placed + any held
+  | .job => any placed + any held + (fenced.length + 8191) / 8192
 
 /-- A limit a call was handed: how much more it may spend of a kind than the log held then. -/
 structure Handed where
@@ -105,14 +127,6 @@ def past (convex : Kind → Option Nat) (handed : List Handed) (a b : Log) : Boo
       | some most => decide (b.spent k + b.owed k > most)
       | none => false) ||
     (b.spent k > a.spent k && handed.any fun h => h.kind == k && b.spent k > h.from_ + h.amount)
-
-/-- What function `fn` has of a row: the newest line that says. A write by any other function since
-is one its memory misses. -/
-def Log.memory (fn row : Nat) : Log → Option (Option Bool)
-  | [] => none
-  | .has f r whole :: rest => if f == fn && r == row then some (some whole) else memory fn row rest
-  | .wrote f r :: rest => if f != fn && r == row then some none else memory fn row rest
-  | _ :: rest => memory fn row rest
 
 def Log.value (log : Log) (row field : Nat) : Nat :=
   (log.findSome? fun
@@ -195,21 +209,20 @@ def fetch (log : Log) (row : Nat) : Log × Bool :=
     if fn == 0 then (.has fn row false :: log, true)
     else spend convex handed log (one row) [.has fn row true]
 
-/-- A row patched: Convex reads it, then writes it. The read stands for the push's own if the write
-lands, and for nothing if it does not. -/
-def patch (log : Log) (row : Nat) (leaves : List Line) : Log × Bool :=
-  let landed (l : Log) : Log := .patched row :: l
+/-- A row patched: Convex reads it, then writes it, and what the write leaves is what `lands`. The
+read alone may stand for one of the push's, which `reading` says, and for none if the write does not
+land. -/
+def patch (log : Log) (row : Nat) (reading lands : List Line) : Log × Bool :=
   let read := .spent .read 1 :: .spent .bytes row :: log
-  if past convex handed (landed log) (landed read) then (read, false)
+  if past convex handed log (reading ++ read) then (read, false)
   else
     let wrote := .spent .write 1 :: read
-    if past convex handed (landed read) (landed wrote) then (wrote, false)
-    else
-      let fresh := log.contains (.has fn row false) && log.any fun
-        | .insert r _ => r == row
-        | _ => false
-      (leaves ++ [.has fn row (!fresh || log.contains (.has fn row true)), .wrote fn row,
-        .patched row] ++ wrote, true)
+    let fresh := log.contains (.has fn row false) && log.any fun
+      | .insert r _ => r == row
+      | _ => false
+    let after := lands ++ [.has fn row (!fresh || log.contains (.has fn row true)), .wrote fn row] ++
+      reading ++ wrote
+    if past convex handed (reading ++ read) after then (wrote, false) else (after, true)
 
 def wait (row field value : Nat) (differs : Bool) :
     List (Nat × List (Nat × Nat)) → List (Nat × List (Nat × Nat))
@@ -228,7 +241,8 @@ def Run.with (r : Run) (out : Log × Bool) : Run × Bool := ({ r with log := out
 
 def Run.step (r : Run) : Step → Run × Bool
   | .spend all => r.with (all.foldl (init := (r.log, true)) fun (log, ok) ks =>
-      if ok then spend convex handed log ks else (log, false))
+      let plain := ks.any fun (k, _) => k == .job || k == .file
+      if ok then spend convex handed log ks (if plain then [.plain] else []) else (log, false))
   | .get row =>
     if r.log.memory fn row == some (some true) then (r, true)
     else r.with (spend convex handed r.log (one row) [.has fn row true])
@@ -238,13 +252,20 @@ def Run.step (r : Run) : Step → Run × Bool
   | .fence row => r.with (note convex handed r.log [.fence row])
   | .patch row =>
     let (log, ok) := fetch convex handed fn r.log row
-    r.with (if ok then patch convex handed fn log row [] else (log, false))
+    r.with (if ok then
+        patch convex handed fn log row [] [.plain]
+      else (log, false))
   | .field row field value chunked =>
     let (log, ok) := fetch convex handed fn r.log row
+    let differs := log.value row field != value
+    let waits := chunked && fn == 0 && differs && log.any fun | .insert r _ => r == row | _ => false
     let (log, ok) :=
-      if ok then note convex handed log [.wrote fn row, .field row field chunked] else (log, false)
+      if ok then
+        note convex handed log
+          ([.wrote fn row, .field row field chunked] ++ if waits then [.waits row] else [])
+      else (log, false)
     let waiting :=
-      if ok && !r.stuck then wait row field value (log.value row field != value) r.waiting
+      if ok && !r.stuck then wait row field value differs r.waiting
       else r.waiting
     ({ r with log, waiting }, ok)
 
@@ -258,7 +279,8 @@ def Run.seat (r : Run) : Run × Bool :=
       (log, ok && one)
     let (log, ok) := r.waiting.foldl (init := (log, ok)) fun (log, ok) (row, fields) =>
       if !ok || fields.isEmpty then (log, ok)
-      else patch convex handed fn log row (fields.map fun (f, v) => .left row f v)
+      else patch convex handed fn log row (if fn == 0 then [.seated row] else [])
+        (fields.map fun (f, v) => .left row f v)
     ({ r with log, waiting := [], stuck := !ok }, ok)
 
 end
@@ -290,35 +312,37 @@ def go (convex : Kind → Option Nat) (handed : List Handed) (fn : Nat) (r : Run
     else
       let (r, ok) := r.seat convex handed fn
       if !ok then threw r
-      else if past convex handed r.log
-          ((c.context.map fun (k, n) => Line.spent k n) ++ r.log) then threw r
       else
-        let (log, ok) := spend convex handed r.log c.load
-        if !ok then threw { r with log := struck r.log log }
+        let lines (l : List (Kind × Nat)) : Log := l.map fun (k, n) => Line.spent k n
+        let (log, ok) := note convex handed r.log [.called]
+        let r : Run := { r with log }
+        /- Room for its load and its context together, and for its context in what it is handed. -/
+        if !ok || past convex handed log (lines (c.context ++ c.load) ++ log) ||
+            c.context.any (fun (k, n) => c.handed.any fun (kind, amount) => kind == k && n > amount)
+          then threw r
         else
+          let log := lines c.load ++ r.log
           let within :=
             (c.handed.map fun (kind, amount) => { kind, amount, from_ := log.spent kind }) ++ handed
-          let (log, ok) := spend convex within log c.context
-          if !ok then threw { r with log := struck r.log log }
-          else
-            let me := r.next
-            let (b, ended) := go convex within me { log, next := me + 1 } body
-            let throws (log : Log) := threw { r with log := struck r.log log, next := b.next }
-            match ended with
-            | .lost => (r, .lost)
-            | .threw => throws b.log
-            | .answered =>
-              if c.fate = .big then throws b.log
+          let log := lines c.context ++ log
+          let me := r.next
+          let (b, ended) := go convex within me { log, next := me + 1 } body
+          let throws (log : Log) := threw { r with log := struck r.log log, next := b.next }
+          match ended with
+          | .lost => (r, .lost)
+          | .threw => throws b.log
+          | .answered =>
+            if c.fate = .big then throws b.log
+            else
+              let (b, ok) := b.seat convex within me
+              if !ok then throws b.log
               else
-                let (b, ok) := b.seat convex within me
-                if !ok then throws b.log
+                let (log, ok) := spend convex within b.log c.answer
+                if !ok || (!c.handed.isEmpty && over convex within log) then throws log
+                else if c.fate = .heavy then (r, .lost)
                 else
-                  let (log, ok) := spend convex within b.log c.answer
-                  if !ok || (!c.handed.isEmpty && over convex within log) then throws log
-                  else if c.fate = .heavy then (r, .lost)
-                  else
-                    let r := { r with log, next := b.next }
-                    if c.fate = .invalid then threw r else go convex handed fn r rest
+                  let r := { r with log, next := b.next }
+                  if c.fate = .invalid then threw r else go convex handed fn r rest
 
 /-- A record's run: what it spent, what its push then owes, and how it ends, held to all it spent
 as its handler returns. -/
