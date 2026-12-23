@@ -291,6 +291,8 @@ const NAMES = [
   "unseated",
   "overspending",
   "overspent",
+  "oversent",
+  "oversending",
   "reread",
   "deferring",
   "known",
@@ -1926,6 +1928,37 @@ const notes = {
           () => true,
           () => false,
         ),
+  }),
+  /** docs/spec/runtime/limits/transactions.yaml, Carried: what it catches of a call whose arguments
+   * alone pass Convex's limit. */
+  oversent: replicated.mutation({
+    args: {},
+    handler: async (ctx) =>
+      await ctx.runMutation(stamp, { key: "x".repeat(LIMITS.functionArgumentBytes) }).then(
+        () => "answered",
+        (error: unknown) =>
+          error instanceof ConvexError ? String(record(error.data)?.message) : "untyped",
+      ),
+  }),
+  /** docs/spec/runtime/limits/transactions.yaml, Carried: a held body and the label of each of
+   * `ids` written, then, where `sent`, `oversent`'s call; it throws where it catches anything but
+   * that call's own refusal. */
+  oversending: replicated.mutation({
+    args: { id: v.id("notes"), body: v.string(), ids: v.array(v.id("notes")), sent: v.boolean() },
+    handler: async (ctx, { id, body, ids, sent }) => {
+      await ctx.db.patch("notes", id, { body });
+      for (const each of ids) await ctx.db.patch("notes", each, { label: "deferred" });
+      if (!sent) return null;
+      const caught = await ctx
+        .runMutation(stamp, { key: "x".repeat(LIMITS.functionArgumentBytes) })
+        .then(
+          () => "answered",
+          (error: unknown) =>
+            error instanceof ConvexError ? String(record(error.data)?.message) : String(error),
+        );
+      if (!caught.startsWith("Arguments for ")) throw new ConvexError(`oracle: caught ${caught}`);
+      return null;
+    },
   }),
   /** docs/spec/principles.yaml, Cost: the documents a second read of `id` counts, past a revision
    * made of `of`. */

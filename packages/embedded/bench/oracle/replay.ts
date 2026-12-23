@@ -214,7 +214,8 @@ interface Sent {
     | "drew"
     | "drewLate"
     | "staled"
-    | "deferring";
+    | "deferring"
+    | "oversending";
   readonly args: Record<string, Value>;
   readonly counter: number;
   readonly key: string;
@@ -3339,6 +3340,83 @@ export class Replay {
           `a call past a caught write its limit refused started idle ${ran} time(s) and ${answered === true ? "answered" : "threw"}, where plain Convex starts it once and the call answers`,
         );
     });
+  }
+
+  /** docs/spec/runtime/limits/transactions.yaml, Carried: a call whose own arguments pass Convex's
+   * limit is refused to its caller, which catches it and goes on, as plain Convex's does. */
+  async oversent(): Promise<Failure[]> {
+    return await this.#judged(async () => {
+      const sent = DocumentSize.value([{ key: "x".repeat(LIMITS.functionArgumentBytes) }]);
+      const expect = Limit.arguments("notes:stamp", sent);
+      const answered = await this.#registry.mutation("notes:oversent", {}).then(
+        (caught) => Registry.value(caught),
+        (error: unknown) => `its caller failed: ${String(error)}`,
+      );
+      if (answered !== expect)
+        this.#red(
+          "refused",
+          `a call sent more than Convex's arguments answered ${JSON.stringify(answered)}, where plain Convex's handler catches ${JSON.stringify(expect)}`,
+        );
+      const [without, past] = [
+        await new Replay(this.seed).#oversending(false, false),
+        await new Replay(this.seed).#oversending(true, false),
+      ];
+      if (!equalValues(without, past))
+        this.#red(
+          "refused",
+          `a pushed record that caught a call sent too much came to ${JSON.stringify(past)}, where one that never made it came to ${JSON.stringify(without)}`,
+        );
+      const deferred = await new Replay(this.seed).#oversending(true, true);
+      if (deferred.answered !== "nothing")
+        this.#red(
+          "refused",
+          `a call sent too much, made past a deferred patch the deployment refuses, had its record answered ${deferred.answered}, where the call is refused for its arguments with the patch still owed`,
+        );
+    });
+  }
+
+  /** What a pushed `oversending` was answered and spent, one plain patch deferred before its call
+   * and refused by the deployment's validator where `refused`. */
+  async #oversending(
+    sent: boolean,
+    refused: boolean,
+  ): Promise<{ answered: string; read: number; written: number; ranges: number }> {
+    const { key, id, viewed } = await this.#grown();
+    const other = this.#key();
+    if (refused) await this.#registry.mutation("notes:insert", { key: other });
+    const ids = refused ? [this.#row(other)._id] : [];
+    const viewing = await this.#view(key, "body", new Map(), new Map());
+    const body = `${viewed}y`;
+    this.#counter += 1;
+    const pushed = {
+      ...this.#sent(
+        "oversending",
+        { id, body, ids, sent },
+        this.#counter,
+        key,
+        false,
+        [{ ...(await this.#held(viewing, "body", body, this.#counter)), argument: "body" }],
+        undefined,
+        () => undefined,
+      ),
+      asked: true as const,
+    };
+    const refusal = "Value does not match validator.";
+    this.#store.validator = (_table, doc) => (ids.includes(doc._id) ? refusal : undefined);
+    try {
+      await this.#push([pushed]);
+    } catch (error) {
+      if (!message(error).includes(refusal)) throw error;
+    } finally {
+      this.#store.validator = undefined;
+    }
+    const used = this.#registry.used;
+    return {
+      answered: this.#answers.get(pushed.counter) ?? "nothing",
+      read: used?.documentsRead ?? 0,
+      written: used?.documentsWritten ?? 0,
+      ranges: used?.databaseQueries ?? 0,
+    };
   }
 
   /** docs/spec/principles.yaml, Cost: a row read, a revision made of another and the row read again
