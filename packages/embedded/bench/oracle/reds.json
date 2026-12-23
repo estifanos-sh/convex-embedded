@@ -1510,15 +1510,6 @@
     "cause": "engine-rekey: a seeded held field's record goes at once keyed on its seed (fields/log.yaml, Unlanded), never stubbed UNKEYED by the landing's re-key"
   },
   {
-    "side": "device",
-    "kind": "rich",
-    "axis": "history",
-    "op": "sync",
-    "counter": "file reads",
-    "most": 2,
-    "owner": "engine-rekey (T-01a291cd-debc-75cf-8d45-9fa9e3ef3f85): 0, 2, 0 reads at history 100, 1000, 10000, a step across the store's flush bound, at SLACK"
-  },
-  {
     "side": "planted",
     "class": "online | device # shows no page # once the world is quiet",
     "steps": [
@@ -7034,5 +7025,29 @@
     "seeds": [163],
     "owner": "kept-roots (T-01a29381-9a89-7236-a7cd-1d2092d50a42)",
     "cause": "seed 163 with a sealed space: a corrupt end empties the keyring store that held the root, first Key and sender record the space's run signed, so the replay files the space unrooted and the invite never settles (docs/spec/sync/keys.yaml, Borne; the fix is Rode round 4, rift/rode-model-4, lean/Embedded/Rode.lean, Kept.later_unrooted)"
+  },
+  {
+    "side": "scale",
+    "harness": "chunk laws",
+    "gate": "20 keystroke bytes floor",
+    "owner": "engine (T-01a291c9-fad6-7731-b26b-fd0bb6953449)",
+    "cause": "a keystroke allocates 144 bytes at 100,000 and at 1,000,000 characters, constant across the tenfold size, so no growth: it stands past its absolute floor of 1.6 x 80 bytes, a floor set before the bytes a keystroke now allocates; the engine resets the floor or cuts the allocation"
+  },
+  {
+    "side": "scale",
+    "harness": "chunk laws",
+    "gate": "20 seeded keystroke bytes floor",
+    "owner": "engine (T-01a291c9-fad6-7731-b26b-fd0bb6953449)",
+    "cause": "a seeded keystroke allocates 246 bytes at 100,000 and 198 at 1,000,000 characters, falling across the tenfold size, so no growth: it stands past its absolute floor of 1.6 x 135 bytes, a floor set before the bytes a keystroke now allocates; the engine resets the floor or cuts the allocation"
+  },
+  {
+    "side": "device",
+    "kind": "rich",
+    "axis": "tails",
+    "op": "step:idle",
+    "counter": "file bytes",
+    "within": 86434,
+    "owner": "storage (T-01a2923c-e384-7670-a695-abbf93a42ab4)",
+    "cause": "an idle wake's maintenance step over the rich kind's history writes 348,578 bytes in one round, 86,434 past the one lsm::STEP (262,144 bytes) a step may write"
   }
 ]

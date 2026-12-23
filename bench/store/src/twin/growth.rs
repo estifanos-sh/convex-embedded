@@ -137,6 +137,10 @@ pub(super) const IDLE: &str = "step:idle";
 /// The bytes an operation's file reads fetched, which bound a reopen's writes ([`REOPEN`]); the
 /// growth sweep leaves it out.
 const FETCHED: &str = "file fetched";
+
+/// The bytes an operation wrote to its files, which `twin tails` holds to their bound.
+const FILE_BYTES: &str = "file bytes";
+
 /// An operation's wall time in nanoseconds on this machine: reported, never judged
 /// (`spike-method`: counted work is the truth).
 const WALL: &str = "wall ns";
@@ -1163,8 +1167,9 @@ fn overspent(rounds: &[(f64, f64)]) -> usize {
 }
 
 /// A step's or a reopen's written bytes against their bound (`twin tails`): a step's one
-/// `lsm::STEP` write, a reopen's bytes the open read. Answers whether one wrote past it.
-fn bounded(kind: &str, op: &str, at: &[Sample]) -> bool {
+/// `lsm::STEP` write, a reopen's bytes the open read. Answers whether one wrote past it unlisted;
+/// a listed row bounds the most bytes a round may write past it.
+fn bounded(baseline: &mut Baseline, kind: &str, op: &str, at: &[Sample]) -> bool {
     let count = |sample: &Sample, name: &str| {
         COUNTERS
             .iter()
@@ -1177,26 +1182,51 @@ fn bounded(kind: &str, op: &str, at: &[Sample]) -> bool {
         REOPEN => Some(count(sample, FETCHED)),
         _ => None,
     };
-    let Some(most) = at
+    let rounds: Vec<(u64, u64)> = at
         .iter()
         .skip(1)
-        .filter_map(|sample| Some((count(sample, "file bytes"), bound(sample)?)))
-        .max_by_key(|(written, _)| *written)
-    else {
+        .filter_map(|sample| Some((count(sample, FILE_BYTES), bound(sample)?)))
+        .collect();
+    let Some(most) = rounds.iter().copied().max_by_key(|(written, _)| *written) else {
         return false;
     };
-    let over = at
+    let over = rounds
         .iter()
-        .skip(1)
-        .filter(|sample| bound(sample).is_some_and(|bound| count(sample, "file bytes") > bound))
+        .filter(|(written, bound)| written > bound)
         .count();
+    let past = rounds
+        .iter()
+        .map(|(written, bound)| written.saturating_sub(*bound))
+        .max()
+        .unwrap_or(0);
+    #[expect(clippy::cast_precision_loss, reason = "bytes far below 2^52")]
+    let judged = Judged {
+        small: 0.0,
+        big: 0.0,
+        units: [1.0, 1.0],
+        growth: 1.0,
+        bound: Some((past as f64, 0.0)),
+    };
+    let within = (over > 0)
+        .then(|| {
+            baseline
+                .within([kind, TAILS, op, FILE_BYTES], &judged)
+                .map(Baseline::line)
+        })
+        .flatten();
+    let red = over > 0 && within.is_none();
     println!(
-        "tails: {}{kind} {op} written within its bound: {over} over, most written {} of {}",
-        if over > 0 { "RED " } else { "" },
+        "tails: {}{kind} {op} written within its bound: {over} over, most written {} of {}{}",
+        match (red, &within) {
+            (true, _) => "RED ",
+            (false, Some(_)) => "listed ",
+            (false, None) => "",
+        },
         most.0,
         most.1,
+        within.map_or_else(String::new, |row| format!("; {row}")),
     );
-    over > 0
+    red
 }
 
 /// `twin tails [kind] [rounds]`: the tail gate's rule over the growth sweep's histories, `rounds`
@@ -1242,7 +1272,7 @@ pub(super) fn tails(model: &mut Model, kind: Option<&str>, rounds: usize) -> boo
             }
         };
         for (op, at) in &samples {
-            reds += usize::from(bounded(kind.name(), op, at));
+            reds += usize::from(bounded(&mut baseline, kind.name(), op, at));
             reds += usize::from(spans(&mut baseline, kind.name(), op, at));
             reds += usize::from(refetched(kind.name(), op, at));
             for (index, counter) in COUNTERS.iter().enumerate() {

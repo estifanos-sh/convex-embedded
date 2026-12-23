@@ -849,7 +849,13 @@ fn keystroke_lines() -> Out<Vec<String>> {
             ],
         ));
         out.push(within(name, "allocations", (small[0], large[0]), 2));
-        out.push(within(name, "bytes allocated", (small[1], large[1]), floor));
+        // The bytes' floor its own gate, so a listed red of it leaves the line's other gates held.
+        out.push(within(
+            &format!("{name} bytes floor"),
+            "bytes allocated",
+            (small[1], large[1]),
+            floor,
+        ));
         out.push(within(name, "elements weighed", (small[2], large[2]), 4));
     }
     let (small, large) = (typed_at_end(1_000)?, typed_at_end(10_000)?);
