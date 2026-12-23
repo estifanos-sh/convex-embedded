@@ -38,6 +38,7 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import {
   cpSync,
+  existsSync,
   mkdirSync,
   mkdtempSync,
   readdirSync,
@@ -102,6 +103,12 @@ const sizes = (list: string): number[] => list.split(",").map(Number);
 const axes = new Set(values.axes.split(","));
 if (values.axes === "pages,blocks,history,spaces,devices")
   for (const axis of ["web", "absorb", "pushed"]) axes.add(axis);
+// The demo's build copies the browser module from dist/wasm; without it the page's worker dies at
+// boot and every wait in the page times out.
+if (axes.has("web") && !existsSync(join(ROOT, "packages/embedded/dist/wasm/index.wasm")))
+  throw new Error(
+    "the web axis needs the browser module: run `node tools/build.ts wasm`, then remove demos/notes/web/dist",
+  );
 const SAMPLES = Number(values.samples);
 /** `SPLIT=1`: the pages axis holds pages:list as `usePaginatedQuery` does, split when it grows. */
 const SPLITTING = process.env.SPLIT === "1";
