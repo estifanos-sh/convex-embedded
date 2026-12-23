@@ -26,9 +26,9 @@
 //! (sync/driver.yaml, Follow; sync/pages.yaml, Closed).
 //!
 //! Alice holds one list page of the pages the deployment seeded, in two parts. The whole-page part,
-//! at 300 and 1000 rows, writes every title as it stands in one turn: once every row holds a write
-//! the device opens the page again and its first follow asks every row's title whole in one
-//! query, in bounded steps, Convex's 4,096 index ranges a run, each run crossing into the
+//! at 300 and 1000 rows, writes every title as it stands in one turn offline: once every row holds
+//! a write the device closes the page, opens it again and reconnects, and its first follow asks
+//! every row's title whole in one query, in bounded steps, Convex's 4,096 index ranges a run, each run crossing into the
 //! component once. Gated: every row is held at the deployment's version, answered by a follow or
 //! landed by the answer of a push sent before the first, each follow letting its read go once its
 //! answer agrees with its page, the first follow runs, no run fails, each run crosses once, the
@@ -284,6 +284,33 @@ struct Stepped {
     bytes: u64,
 }
 
+/// `written` in one turn through [`retitle`]; given the held list's `reopened` request, offline,
+/// the list then closed and opened again before the device reconnects.
+fn wrote(
+    world: &mut World,
+    space: &Value,
+    written: &[(String, String)],
+    reopened: Option<CallRequest>,
+) -> Result<(), String> {
+    let Some(list) = reopened else {
+        return retitle(world, space, written);
+    };
+    world.network(0, false)?;
+    retitle(world, space, written)?;
+    let peer = world.peers.first_mut().ok_or("no device")?;
+    let provider = peer.provider;
+    peer.driven.drive(vec![
+        CoreInput::Unwatch { watch: LIST },
+        CoreInput::Watch {
+            watch: REOPENED,
+            provider,
+            request: list,
+            hosted: true,
+        },
+    ])?;
+    world.network(0, true)
+}
+
 /// `titles` written in one turn, each `(page, title)` through `pages:editTitle`.
 pub(super) fn retitle(
     world: &mut World,
@@ -379,14 +406,15 @@ fn stepped(
         ("numItems", Value::Float64(f64::from(listed))),
         ("cursor", Value::Null),
     ]);
+    let list = request(
+        CallKind::Query,
+        "pages:list",
+        &object(&[("space", space.clone()), ("paginationOpts", opts)]),
+    );
     peer.driven.drive(vec![CoreInput::Watch {
         watch: LIST,
         provider,
-        request: request(
-            CallKind::Query,
-            "pages:list",
-            &object(&[("space", space.clone()), ("paginationOpts", opts)]),
-        ),
+        request: list.clone(),
         hosted: true,
     }])?;
     world.settle()?;
@@ -411,7 +439,7 @@ fn stepped(
             .collect()
     };
     let before = world.socket.heard.as_ref().map_or(0, Vec::len);
-    retitle(&mut world, &space, &written)?;
+    wrote(&mut world, &space, &written, whole.then_some(list))?;
     let followed = world.socket.pulls("follow")?;
     let listed = world.socket.pulls("open")?;
     let heard = world.socket.heard.as_ref().map_or(0, Vec::len);
