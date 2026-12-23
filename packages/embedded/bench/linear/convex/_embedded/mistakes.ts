@@ -613,6 +613,7 @@ export const { replicated, revisions } = new Module<typeof schema>({
       refused: "query",
       rehome: "mutation",
       relabel: "mutation",
+      reline: "mutation",
       remove: "mutation",
       rename: "mutation",
       repad: "mutation",

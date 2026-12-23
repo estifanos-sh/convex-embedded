@@ -760,7 +760,7 @@ pub(in super::super) fn run(args: &[String]) -> ExitCode {
     let read = read_limits(at);
     let [caught, queried] = catches(at);
     let forged = super::forged::forgeries(at);
-    let referenced = references(at).into_iter().chain([lines(at)]);
+    let referenced = references(at).into_iter().chain(lines(at));
     std::fs::remove_dir_all(&dir).ok();
     let ((n, answered, ended), small, large, both) = match (padded, small, large, both) {
         (Ok(padded), Ok(small), Ok(large), Ok(both)) => (padded, small, large, both),
@@ -1653,8 +1653,9 @@ fn references(at: (&str, &str, &Path)) -> [bool; 5] {
 const LINED: std::ops::RangeInclusive<u32> = 1_047_680..=1_048_280;
 
 /// The pads of [`LINED`] whose patch, made offline, is neither stored nor kept as a rejected
-/// revision once online.
-fn lined((pack, program, dir): (&str, &str, &Path)) -> Result<Vec<String>, String> {
+/// revision once online: of the pad and the list, or of the list alone beside a pad `stored` before,
+/// by a nested call, whose push folds the list as it lands (docs/spec/fields/log.yaml, Hold).
+fn lined((pack, program, dir): (&str, &str, &Path), stored: bool) -> Result<Vec<String>, String> {
     let (mut world, pay) = opened(pack, program, dir)?;
     let vaults = vaults(&mut world, &pay, (1, 1), "lined")?;
     let vault = vaults.first().ok_or("no vault")?.clone();
@@ -1674,18 +1675,29 @@ fn lined((pack, program, dir): (&str, &str, &Path)) -> Result<Vec<String>, Strin
         else {
             return Err("vaults:memo answered nothing".to_owned());
         };
+        if stored {
+            let pad = "p".repeat(length as usize);
+            world.loaded(
+                0,
+                CallKind::Mutation,
+                "vaults:repad",
+                &object(&[
+                    ("memo", memo.clone()),
+                    ("pad", Value::String(pad)),
+                    ("nested", Value::Boolean(false)),
+                ]),
+            )?;
+        }
         world.settle()?;
         world.network(0, false)?;
-        let patched = world.loaded(
-            0,
-            CallKind::Mutation,
-            "vaults:memoLined",
-            &object(&[
-                ("memo", memo.clone()),
-                ("length", Value::Float64(n)),
-                ("line", Value::String("a".to_owned())),
-            ]),
-        );
+        let line = ("line", Value::String("a".to_owned()));
+        let (function, written) = if stored {
+            ("vaults:reline", ("nested", Value::Boolean(true)))
+        } else {
+            ("vaults:memoLined", ("length", Value::Float64(n)))
+        };
+        let args = object(&[("memo", memo.clone()), line, written]);
+        let patched = world.loaded(0, CallKind::Mutation, function, &args);
         world.network(0, true)?;
         world.settle()?;
         if let Err(error) = &patched
@@ -1693,9 +1705,10 @@ fn lined((pack, program, dir): (&str, &str, &Path)) -> Result<Vec<String>, Strin
         {
             continue;
         }
-        let stored = world.socket.rows("memos")?.iter().any(|row| {
+        let held = world.socket.rows("memos")?.iter().any(|row| {
             row["n"].as_f64() == Some(n)
                 && row["pad"].as_str().map(str::len) == Some(length as usize)
+                && row["lines"].is_array()
         });
         let revisions = world.loaded(
             0,
@@ -1703,33 +1716,37 @@ fn lined((pack, program, dir): (&str, &str, &Path)) -> Result<Vec<String>, Strin
             "vaults:memoRevisions",
             &object(&[("memo", memo)]),
         );
-        if stored == rejected(&revisions) {
+        if held == rejected(&revisions) {
             wrong.push(format!(
-                "a pad of {length}: patched {patched:?}, stored {stored}, revisions {revisions:?}"
+                "a pad of {length}: patched {patched:?}, stored {held}, revisions {revisions:?}"
             ));
         }
     }
     Ok(wrong)
 }
 
-/// [`lined`], gated.
-fn lines(at: (&str, &str, &Path)) -> bool {
-    let count = match &lined((at.0, at.1, &at.2.join("lined"))) {
-        Ok(wrong) => {
-            for wrong in wrong {
-                eprintln!("lined: {wrong}");
+/// [`lined`], gated, of the pad and the list and of the list alone.
+fn lines(at: (&str, &str, &Path)) -> [bool; 2] {
+    [(false, "lined", LINES), (true, "lined-alone", ALONE)].map(|(stored, name, gate)| {
+        let count = match &lined((at.0, at.1, &at.2.join(name)), stored) {
+            Ok(wrong) => {
+                for wrong in wrong {
+                    eprintln!("{name}: {wrong}");
+                }
+                wrong.len() as u64
             }
-            wrong.len() as u64
-        }
-        Err(error) => {
-            eprintln!("lined: {error}");
-            u64::MAX
-        }
-    };
-    bench_trace::exact("", LINES, "checks", count, 0)
+            Err(error) => {
+                eprintln!("{name}: {error}");
+                u64::MAX
+            }
+        };
+        bench_trace::exact("", gate, "checks", count, 0)
+    })
 }
 
 const LINES: &str = "memos near the document limit whose patch writes a merged list, made offline, are each stored whole or kept on their device as a rejected revision";
+
+const ALONE: &str = "memos near the document limit whose merged list alone a patch writes, made offline, are each stored whole or kept on their device as a rejected revision";
 
 /// [`read_limited`], gated.
 fn read_limits(at: (&str, &str, &Path)) -> bool {

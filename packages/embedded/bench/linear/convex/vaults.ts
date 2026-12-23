@@ -167,6 +167,21 @@ export const memoLined = replicated.mutation({
   },
 });
 
+/** `memo`'s merged `lines` written alone, by itself or by a nested call of this. */
+export const reline = replicated.mutation({
+  args: { memo: v.id("memos"), line: v.string(), nested: v.boolean() },
+  handler: async (ctx, { memo, line, nested }) => {
+    if (nested)
+      await ctx.runMutation(makeFunctionReference<"mutation">("vaults:reline"), {
+        memo,
+        line,
+        nested: false,
+      });
+    else await ctx.db.patch(memo, { lines: [{ text: line }] });
+    return null;
+  },
+});
+
 /** The origin and code of each of `memo`'s revisions, newest first. */
 export const memoRevisions = replicated.query({
   args: { memo: v.id("memos") },
