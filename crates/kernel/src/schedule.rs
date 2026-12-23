@@ -8,6 +8,7 @@ use value::{Time, Wall};
 
 use crate::broken::{Broken, Took};
 use crate::calls::Calls;
+use crate::quoted::Recorded;
 
 /// docs/spec/runtime/kernel.yaml, Leased
 #[derive(Clone, Copy)]
@@ -53,7 +54,7 @@ pub static OWED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::ne
 pub(crate) enum Outcome {
     Committed,
     Completed,
-    Failed(String),
+    Failed(Recorded),
 }
 
 pub(crate) struct Schedule {
@@ -372,6 +373,9 @@ fn settle(
     match outcome {
         Outcome::Committed => Ok(()),
         Outcome::Completed => store.schedule().complete(job, at).map(drop),
-        Outcome::Failed(error) => store.schedule().fail(job, at, error).map(drop),
+        Outcome::Failed(recorded) => store
+            .schedule()
+            .fail(job, at, &recorded.uncaught())
+            .map(drop),
     }
 }

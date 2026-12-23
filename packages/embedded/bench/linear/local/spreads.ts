@@ -59,6 +59,30 @@ export const divulgeLater = local.mutation({
   },
 });
 
+const seated = makeFunctionReference<"mutation">("vaults:seat");
+
+/** Reads `secret`'s row, its pay opened for the action, then runs a mutation past Convex's limit of
+ * index ranges. */
+export const overspend = local.action({
+  args: { secret: v.string(), vault: v.string() },
+  handler: async (ctx, { secret, vault }): Promise<null> => {
+    await ctx.runQuery(read, { secret });
+    await ctx.runMutation(seated, { vault, seats: 0, count: 5_000 });
+    return null;
+  },
+});
+
+const overspending = makeFunctionReference<"action">("local/spreads:overspend");
+
+/** Schedules {@link overspend} of `secret` at once. */
+export const overspendLater = local.mutation({
+  args: { secret: v.string(), vault: v.string() },
+  handler: async (ctx, { secret, vault }) => {
+    await ctx.scheduler.runAfter(0, overspending, { secret, vault });
+    return null;
+  },
+});
+
 /** How each scheduled run stands, as JSON. */
 export const outcomes = local.query({
   args: {},

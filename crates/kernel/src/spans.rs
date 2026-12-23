@@ -9,6 +9,7 @@ use binding::{
 use value::Time;
 
 use crate::calls::CallId;
+use crate::quoted::Recorded;
 
 /// docs/spec/sync/status.yaml, Observed
 #[derive(Default)]
@@ -40,7 +41,7 @@ pub(crate) struct Traced {
     now: f64,
     next: u32,
     calls: BTreeMap<CallId, Called>,
-    mutations: BTreeMap<String, Applied>,
+    mutations: BTreeMap<String, Open>,
     watches: BTreeMap<u32, Open>,
     links: BTreeMap<u32, Link>,
     connect: Connect,
@@ -68,12 +69,6 @@ impl Traced {
 enum Called {
     Open(Open),
     Applied(String),
-}
-
-/// docs/spec/sync/status.yaml, Emitted; docs/spec/fields/sealed.yaml, Quoted
-struct Applied {
-    open: Open,
-    sealed: bool,
 }
 
 struct Open {
@@ -198,7 +193,12 @@ impl Trace<'_> {
         open
     }
 
-    fn close(&mut self, mut open: Open, attributes: Vec<SpanAttribute>, failure: Option<Failure>) {
+    fn close(
+        &mut self,
+        mut open: Open,
+        attributes: Vec<SpanAttribute>,
+        recorded: Option<Recorded>,
+    ) {
         open.attributes.extend(attributes);
         let end = self.traced.now;
         self.emit(Span {
@@ -207,15 +207,15 @@ impl Trace<'_> {
             name: open.name.to_owned(),
             start: open.start,
             attributes: open.attributes,
-            phase: match failure {
+            phase: match recorded {
                 None => SpanPhase::Closed {
                     end,
                     events: open.events,
                 },
-                Some(failure) => SpanPhase::Failed {
+                Some(recorded) => SpanPhase::Failed {
                     end,
                     events: open.events,
-                    failure,
+                    failure: recorded.failure(),
                 },
             },
         });
@@ -261,16 +261,14 @@ impl Trace<'_> {
     }
 
     /// docs/spec/runtime/kernel.yaml, Traced
-    pub(crate) fn applied(&mut self, call: CallId, mutation: &str, sealed: bool) {
+    pub(crate) fn applied(&mut self, call: CallId, mutation: &str) {
         let Some(Called::Open(mut open)) = self.traced.calls.remove(&call) else {
             return;
         };
         let applied = self.event("applied", Vec::new());
         open.events.push(applied);
         open.attributes.push(text("mutation", mutation));
-        self.traced
-            .mutations
-            .insert(mutation.to_owned(), Applied { open, sealed });
+        self.traced.mutations.insert(mutation.to_owned(), open);
         self.traced
             .calls
             .insert(call, Called::Applied(mutation.to_owned()));
@@ -285,12 +283,12 @@ impl Trace<'_> {
     }
 
     /// docs/spec/runtime/kernel.yaml, Traced
-    pub(crate) fn settled(&mut self, call: CallId, failure: Option<Failure>) {
+    pub(crate) fn settled(&mut self, call: CallId, recorded: Option<Recorded>) {
         match self.traced.calls.remove(&call) {
-            Some(Called::Open(open)) => self.close(open, Vec::new(), failure),
+            Some(Called::Open(open)) => self.close(open, Vec::new(), recorded),
             Some(Called::Applied(mutation)) => {
                 let settled = self.event("settled", Vec::new());
-                if let Some(Applied { open, .. }) = self.traced.mutations.get_mut(&mutation) {
+                if let Some(open) = self.traced.mutations.get_mut(&mutation) {
                     open.events.push(settled);
                 }
             }
@@ -337,28 +335,22 @@ impl Trace<'_> {
 
     /// docs/spec/runtime/kernel.yaml, Traced
     fn deployed(&mut self, settlement: &Settlement) {
-        let Some(Applied { open, sealed }) = self.traced.mutations.remove(&settlement.mutation_id)
-        else {
+        let Some(open) = self.traced.mutations.remove(&settlement.mutation_id) else {
             return;
         };
         let applied = matches!(settlement.outcome, binding::Outcome::Applied);
-        let failure = (!applied).then(|| Failure {
-            code: settlement.code.clone(),
-            refusal: settlement.refusal.clone(),
-            message: settlement.cause.as_ref().map_or_else(
-                || settlement.code.clone().unwrap_or_default(),
-                |cause| cause.message.clone(),
-            ),
-            name: None,
-            data: None,
-            path: None,
-        });
-        let failure = failure.map(|failure| {
-            if sealed {
-                super::outbox::bare(&failure)
-            } else {
-                failure
-            }
+        let recorded = (!applied).then(|| {
+            Recorded::Whole(Failure {
+                code: settlement.code.clone(),
+                refusal: settlement.refusal.clone(),
+                message: settlement.cause.as_ref().map_or_else(
+                    || settlement.code.clone().unwrap_or_default(),
+                    |cause| cause.message.clone(),
+                ),
+                name: None,
+                data: None,
+                path: None,
+            })
         });
         self.close(
             open,
@@ -375,7 +367,7 @@ impl Trace<'_> {
                         .collect::<Vec<_>>(),
                 ),
             ],
-            failure,
+            recorded,
         );
     }
 
@@ -438,10 +430,12 @@ impl Trace<'_> {
             attributes.push(text("error", cause));
         }
         if let Some(cause) = tick.events.iter().find_map(|event| match event {
-            TickEvent::PushError { cause } => Some(cause.as_str()),
+            TickEvent::PushError { cause } => Some(cause.clone()),
+            // docs/spec/sync/link.yaml, Failed
+            TickEvent::Settlement { settlement } => settlement.cause.as_ref().map(stated),
             _ => None,
         }) {
-            attributes.push(text("push.error", cause));
+            attributes.push(text("push.error", &cause));
         }
         if let Some(pending) = pending {
             attributes.extend([
@@ -715,5 +709,13 @@ impl Trace<'_> {
             ],
             None,
         );
+    }
+}
+
+/// docs/spec/sync/link.yaml, Failed
+fn stated(cause: &binding::Cause) -> String {
+    match &cause.code {
+        Some(code) if *code != cause.message => format!("{code}: {}", cause.message),
+        _ => cause.message.clone(),
     }
 }

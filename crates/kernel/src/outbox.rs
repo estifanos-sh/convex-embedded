@@ -2,7 +2,8 @@
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
-use binding::{CallRequest, CoreAnswer, CoreEffect, Failure, HostFailure, Stand, Writer};
+use crate::quoted::{Recorded, Told};
+use binding::{CallRequest, CoreAnswer, CoreEffect, HostFailure, Stand, Writer};
 use storage::EmbeddedStore;
 use value::Value;
 
@@ -69,7 +70,7 @@ pub(crate) enum Ended {
     Forwarded {
         call: CallId,
         durable: String,
-        answer: CoreAnswer,
+        told: Told,
         reopened: bool,
     },
 }
@@ -155,22 +156,6 @@ enum Hold {
         next: Mark,
         after: Queued,
     },
-}
-
-pub(crate) const fn failure(answer: &CoreAnswer) -> Option<&Failure> {
-    match answer {
-        CoreAnswer::Threw { failure } | CoreAnswer::Failed { failure } => Some(failure),
-        _ => None,
-    }
-}
-
-/// docs/spec/fields/sealed.yaml, Quoted
-pub(crate) fn bare(failure: &Failure) -> Failure {
-    let code = failure.code.as_deref().unwrap_or("EMBEDDED_REJECTED");
-    Failure {
-        refusal: failure.refusal.clone(),
-        ..Failure::coded(code, code)
-    }
 }
 
 impl Default for Hold {
@@ -435,7 +420,7 @@ impl Outbox {
     /// docs/spec/runtime/kernel.yaml, Released, Stored
     pub(crate) fn stored(&mut self, call: u32, answer: CoreAnswer) {
         if let Some(mut trace) = self.traced() {
-            trace.settled(CallId::Made(call), failure(&answer).cloned());
+            trace.settled(CallId::Made(call), Recorded::of(&answer, false));
         }
         self.settled.push(CallId::Made(call));
         sized(&CoreEffect::Settle { call, answer }, &mut self.released);
@@ -443,6 +428,8 @@ impl Outbox {
 
     /// docs/spec/runtime/kernel.yaml, Released
     fn delivered(&mut self, call: CallId, answer: CoreAnswer) {
+        // docs/spec/fields/sealed.yaml, Quoted
+        let told = Told::of(answer, self.sealed.remove(&call));
         let tracked = self.tracked.remove(&call);
         let reopened = matches!(
             tracked,
@@ -454,8 +441,7 @@ impl Outbox {
                 Tracked::Forwarded(durable) | Tracked::Reopened(durable) => Some(durable),
                 // docs/spec/storage/outbox.md, Parked
                 Tracked::Parked { durable, .. } | Tracked::Reparked { durable, .. } => {
-                    matches!(answer, CoreAnswer::Threw { .. } | CoreAnswer::Failed { .. })
-                        .then_some(durable)
+                    told.recorded().is_some().then_some(durable)
                 }
             };
             // docs/spec/mutations/online.yaml, Offline
@@ -463,36 +449,34 @@ impl Outbox {
                 return self.ended.push(Ended::Forwarded {
                     call,
                     durable,
-                    answer,
+                    told,
                     reopened,
                 });
             }
             self.ended.push(Ended::Called(call));
         }
-        self.forwarded(call, answer, reopened);
+        self.forwarded(call, told, reopened);
     }
 
     /// docs/spec/runtime/kernel.yaml, Released; docs/spec/mutations/online.yaml, Offline
-    pub(crate) fn forwarded(&mut self, call: CallId, answer: CoreAnswer, reopened: bool) {
+    pub(crate) fn forwarded(&mut self, call: CallId, told: Told, reopened: bool) {
         if let Some(joined) = self.joined.remove(&call) {
-            if matches!(answer, CoreAnswer::Left) {
+            if told.left() {
                 self.unjoined.extend(joined);
             } else {
                 for (replay, _) in joined {
-                    self.reply(CallId::Made(replay), answer.clone());
+                    self.reply(CallId::Made(replay), told.heard());
                 }
             }
         }
-        let recorded = self.recorded(call, &answer);
-        self.sealed.remove(&call);
         if let Some(mut trace) = self.traced() {
-            trace.settled(call, recorded.clone());
+            trace.settled(call, told.recorded().cloned());
         }
         // docs/spec/mutations/online.yaml, Offline
         if reopened {
-            return self.reopened(recorded);
+            return self.reopened(told.recorded().cloned());
         }
-        self.reply(call, answer);
+        self.reply(call, told.caller());
     }
 
     /// docs/spec/runtime/kernel.yaml, Released; docs/spec/storage/outbox.md, Parked
@@ -504,11 +488,11 @@ impl Outbox {
     }
 
     /// docs/spec/storage/outbox.md, Reconcile
-    pub(crate) fn reopened(&mut self, failure: Option<Failure>) {
-        if let Some(failure) = failure {
+    pub(crate) fn reopened(&mut self, recorded: Option<Recorded>) {
+        if let Some(recorded) = recorded {
             CoreEffect::Trace {
                 span: "store.reopen".to_owned(),
-                failure,
+                failure: recorded.failure(),
             }
             .encode(&mut self.released);
         }
@@ -941,24 +925,6 @@ impl Outbox {
     /// docs/spec/fields/sealed.yaml, Quoted
     pub(crate) fn seal(&mut self, call: CallId) {
         self.sealed.insert(call);
-    }
-
-    /// docs/spec/fields/sealed.yaml, Quoted
-    pub(crate) fn recorded(&self, call: CallId, answer: &CoreAnswer) -> Option<Failure> {
-        let failure = failure(answer)?;
-        Some(if self.sealed.contains(&call) {
-            bare(failure)
-        } else {
-            failure.clone()
-        })
-    }
-
-    /// docs/spec/fields/sealed.yaml, Quoted
-    pub(crate) fn applied(&mut self, call: CallId, mutation: &str) {
-        let sealed = self.sealed.contains(&call);
-        if let Some(mut trace) = self.traced() {
-            trace.applied(call, mutation, sealed);
-        }
     }
 
     /// docs/spec/mutations/revisions.yaml, Called

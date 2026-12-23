@@ -1046,6 +1046,14 @@ impl Handlers {
             .any(|arg| object.get(&arg.name).is_some())
     }
 
+    /// docs/spec/fields/sealed.yaml, Quoted
+    pub(crate) fn declares(&self, name: &str) -> bool {
+        self.registry
+            .get(canonical(name))
+            .and_then(|function| self.registry.declared(function).ok())
+            .is_none_or(|declared| !declared.sealed.is_empty())
+    }
+
     /// docs/spec/fields/sealed.yaml, Laid; docs/spec/storage/outbox.md, Parked
     pub(crate) fn seal_laid(
         &self,

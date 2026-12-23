@@ -343,6 +343,14 @@ impl Core {
             if matches!(call, CallId::Relaunched(_)) {
                 self.outbox.reopen(call, durable);
             }
+            // docs/spec/fields/sealed.yaml, Quoted
+            if self
+                .handlers
+                .as_ref()
+                .is_none_or(|handlers| handlers.seals(&request.name, &request.args))
+            {
+                self.outbox.seal(call);
+            }
             let replicated = self.replicated(&request);
             self.calls.carried(call, request, (None, replicated));
         }

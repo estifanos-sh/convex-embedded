@@ -18,6 +18,7 @@ mod identity;
 mod journal;
 mod outbox;
 mod peers;
+mod quoted;
 mod reads;
 mod receipts;
 mod replication;
@@ -666,7 +667,9 @@ impl Core {
     pub(crate) fn answer(&mut self, asker: journal::Asker, answer: CoreAnswer) {
         match asker {
             journal::Asker::Host(call) => self.settle(calls::CallId::Made(call), answer),
-            journal::Asker::Replayed => self.outbox.reopened(outbox::failure(&answer).cloned()),
+            journal::Asker::Replayed => {
+                self.outbox.reopened(quoted::Recorded::of(&answer, false));
+            }
         }
     }
 

@@ -16,6 +16,7 @@ use crate::handlers::{
     Reads, Rerun, Runner, Wait, system_row,
 };
 use crate::outbox::On;
+use crate::quoted::Recorded;
 use crate::schedule::Outcome;
 use crate::watches::Lens;
 use crate::{ClientState, Core};
@@ -69,34 +70,6 @@ pub(crate) fn answer_of(done: Done) -> CoreAnswer {
             failure: reason.error().into(),
         },
         Done::Unsettled(..) => crate::failed(&crate::indeterminate().into()),
-    }
-}
-
-/// docs/spec/runtime/kernel.yaml, Dispatched
-fn uncaught(done: &Done) -> String {
-    match done {
-        Done::Threw(failure) => match &failure.name {
-            Some(name) => format!("Uncaught {name}: {}", failure.message),
-            None => format!("Uncaught Error: {}", failure.message),
-        },
-        Done::Failed(failure) => format!("Uncaught Error: {}", failure.message),
-        Done::Unread(error) => {
-            format!(
-                "Uncaught Error: {}",
-                binding::Failure::from(error.clone()).message
-            )
-        }
-        Done::Unsettled(..) => format!(
-            "Uncaught Error: {}",
-            binding::Failure::from(crate::indeterminate()).message
-        ),
-        Done::Refused(reason) => {
-            format!(
-                "Uncaught Error: {}",
-                binding::Failure::from(reason.error()).message
-            )
-        }
-        Done::Returned(_) => String::new(),
     }
 }
 
@@ -894,8 +867,9 @@ impl Core {
         let Some((call, answer)) = settles else {
             return;
         };
-        if let Some(mutation) = commit.pushed.as_deref() {
-            self.outbox.applied(call, mutation);
+        if let (Some(mut trace), Some(mutation)) = (self.outbox.traced(), commit.pushed.as_deref())
+        {
+            trace.applied(call, mutation);
         }
         self.outbox.settle_at(
             (&self.store, &mut self.broken),
@@ -1106,18 +1080,16 @@ impl Core {
             return;
         };
         let outcome = match (ran.done, kind) {
-            (Done::Returned(_), storage::ScheduledFunctionKind::Mutation) => Outcome::Committed,
-            (Done::Returned(_), storage::ScheduledFunctionKind::Action) => Outcome::Completed,
             (Done::Unread(error), storage::ScheduledFunctionKind::Mutation) => {
                 return self.schedule.unread(error, &mut self.broken);
             }
             (Done::Refused(_), _) => return self.schedule.refused(),
             // docs/spec/fields/sealed.yaml, Quoted
-            (Done::Threw(failure) | Done::Failed(failure), _) if ran.opened => {
-                let bare = crate::outbox::bare(&failure);
-                Outcome::Failed(uncaught(&Done::Threw(Box::new(bare))))
-            }
-            (done, _) => Outcome::Failed(uncaught(&done)),
+            (done, kind) => match (Recorded::of(&answer_of(done), ran.opened), kind) {
+                (Some(recorded), _) => Outcome::Failed(recorded),
+                (None, storage::ScheduledFunctionKind::Mutation) => Outcome::Committed,
+                (None, storage::ScheduledFunctionKind::Action) => Outcome::Completed,
+            },
         };
         self.schedule
             .finished(now, &self.store, &self.calls, outcome, &mut self.broken);

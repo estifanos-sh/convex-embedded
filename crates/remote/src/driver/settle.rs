@@ -118,9 +118,6 @@ impl Settlement<'_> {
             tick.ended(table, row_id.clone());
         }
         let cause = self.cause();
-        if let Some(cause) = &cause {
-            tick.push_error(cause.describe());
-        }
         let (outcome, mapped) = match self.settled {
             Ok(_) => {
                 tick.push_accepted += 1;

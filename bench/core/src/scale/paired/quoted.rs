@@ -248,6 +248,9 @@ enum Later {
     Answered,
     /// [`Later::Opened`]'s action as a scheduled run, whose outcome is its job's.
     Scheduled,
+    /// A scheduled run answered the row, its pay opened, and then past Convex's limit of index
+    /// ranges.
+    Overspent,
     /// A sealed argument, committed on the device and then refused by the deployment.
     Refused,
     /// A sealed argument, its run past Convex's limit of index ranges.
@@ -255,10 +258,11 @@ enum Later {
 }
 
 impl Later {
-    const ALL: [Self; 5] = [
+    const ALL: [Self; 6] = [
         Self::Opened,
         Self::Answered,
         Self::Scheduled,
+        Self::Overspent,
         Self::Refused,
         Self::Limited,
     ];
@@ -268,6 +272,7 @@ impl Later {
             Self::Opened => "sealed row opened",
             Self::Answered => "sealed row answered to an action",
             Self::Scheduled => "sealed row opened by a scheduled run",
+            Self::Overspent => "sealed row answered to a scheduled run past a limit",
             Self::Refused => "refused by the deployment",
             Self::Limited => "refused past a limit",
         }
@@ -278,7 +283,7 @@ impl Later {
         match self {
             Self::Opened | Self::Answered | Self::Scheduled => SAID,
             Self::Refused => "Server Error",
-            Self::Limited => "Too many reads",
+            Self::Overspent | Self::Limited => "Too many reads",
         }
     }
 
@@ -289,6 +294,7 @@ impl Later {
                 r#"Failure { code: Some("EMBEDDED_REJECTED"), refusal: None, message: "EMBEDDED_REJECTED", name: None, data: None, path: None }"#
             }
             Self::Scheduled => "Uncaught Error: EMBEDDED_REJECTED",
+            Self::Overspent => "Uncaught Error: EMBEDDED_INADMISSIBLE limitExceeded",
             Self::Limited => {
                 r#"Failure { code: Some("EMBEDDED_INADMISSIBLE"), refusal: Some("limitExceeded"), message: "EMBEDDED_INADMISSIBLE", name: None, data: None, path: None }"#
             }
@@ -311,6 +317,11 @@ impl Later {
                 CallKind::Mutation,
                 "local/spreads:divulgeLater",
                 object(&[("secret", secret)]),
+            ),
+            Self::Overspent => (
+                CallKind::Mutation,
+                "local/spreads:overspendLater",
+                object(&[("secret", secret), ("vault", vault)]),
             ),
             Self::Refused => (
                 CallKind::Mutation,
@@ -389,6 +400,7 @@ fn later(
         let answer = world.peer_mut(1)?.driven.settled(call);
         let outcomes = world.call(1, CallKind::Query, "local/spreads:outcomes", &object(&[]))?;
         let mut records = std::mem::take(&mut world.peer_mut(1)?.traces);
+        records.append(&mut world.peer_mut(1)?.unpushed);
         for outcome in outcomes.as_array().into_iter().flatten() {
             let Value::String(outcome) = outcome else {
                 return Err("an outcome is no text".to_owned());
@@ -426,7 +438,10 @@ fn settled_later(pack: &str, program: &str, dir: &Path) -> bool {
                 Later::Opened | Later::Answered | Later::Limited,
                 Some(CoreAnswer::Threw { failure } | CoreAnswer::Failed { failure }),
             ) => failure.message.contains(case.words()),
-            (Later::Scheduled | Later::Refused, Some(CoreAnswer::Returned { .. })) => true,
+            (
+                Later::Scheduled | Later::Overspent | Later::Refused,
+                Some(CoreAnswer::Returned { .. }),
+            ) => true,
             _ => false,
         };
         let count = |text: &str| {

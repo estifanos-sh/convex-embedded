@@ -214,6 +214,8 @@ struct Peer {
     reach: String,
     /// Every failure the core traced to its host.
     traces: Vec<String>,
+    /// The words of each push failure a tick, which the client logs, or its span told its host.
+    unpushed: Vec<String>,
     /// The code and message of each failure that ended its replication.
     ended: Vec<String>,
     /// The token the host answers the core's auth with; none while it is empty, as a host whose
@@ -315,6 +317,7 @@ impl Peer {
             rings: Vec::new(),
             reach: String::new(),
             traces: Vec::new(),
+            unpushed: Vec::new(),
             ended: Vec::new(),
             token: token(user),
             lapse: Lapse::Valid,
@@ -869,7 +872,23 @@ impl World {
                 CoreEffect::Trace { span, failure } => {
                     peer.traces.push(format!("{span}: {}", failure.message));
                 }
+                CoreEffect::Tick { tick } => {
+                    peer.unpushed
+                        .extend(tick.events.iter().filter_map(|event| match event {
+                            binding::TickEvent::Settlement { settlement } => {
+                                settlement.cause.as_ref().map(|cause| format!("{cause:?}"))
+                            }
+                            binding::TickEvent::PushError { cause } => Some(cause.clone()),
+                            _ => None,
+                        }));
+                }
                 CoreEffect::Span { span } => {
+                    peer.unpushed.extend(
+                        span.attributes
+                            .iter()
+                            .filter(|attribute| attribute.key == "push.error")
+                            .map(|attribute| format!("{attribute:?}")),
+                    );
                     if let binding::SpanPhase::Failed { failure, .. } = &span.phase {
                         peer.traces.push(format!("{}: {failure:?}", span.name));
                     }

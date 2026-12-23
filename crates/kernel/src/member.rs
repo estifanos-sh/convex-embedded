@@ -3,6 +3,7 @@
 use crate::calls::CallId;
 use crate::journal::Asker;
 use crate::outbox::{Ended, On};
+use crate::quoted::Recorded;
 use crate::receipts::Receipt;
 use crate::scope::{Attachment, Claim};
 use binding::{CoreAnswer, CoreInput, Failure};
@@ -136,16 +137,14 @@ impl Core {
                 Ended::Forwarded {
                     call,
                     durable,
-                    answer,
+                    told,
                     reopened,
                 } => {
                     // docs/spec/mutations/revisions.yaml, Called
-                    let recorded = self
-                        .outbox
-                        .unheard(call, reopened)
-                        .then(|| self.outbox.recorded(call, &answer))
-                        .flatten();
-                    let refused = recorded.as_ref().map(refusal);
+                    let refused = told
+                        .recorded()
+                        .filter(|_| self.outbox.unheard(call, reopened))
+                        .map(Recorded::kept);
                     let open = self.phase == Phase::Open;
                     let signed_out = self.identity.signed_out().to_owned();
                     let kept = if open {
@@ -174,7 +173,7 @@ impl Core {
                             self.outbox.unsettled(Ended::Forwarded {
                                 call,
                                 durable,
-                                answer,
+                                told,
                                 reopened,
                             });
                             continue;
@@ -187,7 +186,7 @@ impl Core {
                         .collect();
                     self.watches
                         .placed(&kept, &mut self.outbox, &mut self.broken);
-                    self.outbox.forwarded(call, answer, reopened);
+                    self.outbox.forwarded(call, told, reopened);
                     call
                 }
             };
@@ -437,17 +436,4 @@ impl Core {
             self.watch(CoreInput::Unwatch { watch });
         }
     }
-}
-
-/// docs/spec/mutations/revisions.yaml, Called
-fn refusal(failure: &Failure) -> (&str, value::Value) {
-    let mut kept =
-        value::Object::from([("message", value::Value::String(failure.message.clone()))]);
-    if let Some(data) = &failure.data {
-        kept.insert("data", data.clone());
-    }
-    (
-        failure.code.as_deref().unwrap_or("EMBEDDED_REJECTED"),
-        value::Value::Object(kept),
-    )
 }

@@ -492,10 +492,13 @@ Quoted:
     A failure of a call that has a sealed argument, or whose run opened a sealed value or was
     answered one opened (Delivered), may quote its plaintext, so every record of the call outside
     its caller, its trace, span and devtools entry and a scheduled run's outcome, carries the
-    failure's code and typed reason alone, the code in its message's place: `EMBEDDED_REJECTED` for
-    the handler's own error, never its message, name or data. Its `rejected` revision (mutations/revisions.yaml, Called) keeps the code alone, not
-    the reason. Its caller hears it as thrown, and its receipt (runtime/tabs.yaml, Receipt), the
-    caller's own channel, answers the caller's replay whole until the receipt goes.
+    failure's code and typed reason alone, the code in its message's place, the reason after it in
+    an outcome's one text: `EMBEDDED_REJECTED` for the handler's own error, never its message, name
+    or data. A deployment's refusal of a function that declares a sealed argument is recorded so in
+    its tick, span and log. The call's `rejected` revision (mutations/revisions.yaml, Called) keeps
+    the code alone, not the reason. Its caller hears it as thrown, and its receipt
+    (runtime/tabs.yaml, Receipt), the caller's own channel, answers the caller's replay whole until
+    the receipt goes.
   from: [Opened, Delivered, Laid, runtime/tabs.Receipt, principles.Authorization, principles.Typed]
 
 Image:

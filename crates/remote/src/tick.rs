@@ -94,15 +94,6 @@ impl RemoteMutationCause {
             message: bounded_cause(message),
         }
     }
-
-    /// docs/spec/sync/link.yaml, Failed
-    #[must_use]
-    pub fn describe(&self) -> String {
-        match &self.code {
-            Some(code) => format!("{code}: {}", self.message),
-            None => self.message.clone(),
-        }
-    }
 }
 
 impl From<String> for RemoteMutationCause {

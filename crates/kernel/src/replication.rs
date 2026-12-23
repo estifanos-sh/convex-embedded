@@ -1081,8 +1081,27 @@ impl Core {
         }
     }
 
+    /// docs/spec/fields/sealed.yaml, Quoted
+    fn unquoted(&self, settlement: &mut RemoteMutationSettlement) {
+        let handlers = self.handlers.as_ref();
+        if let Some(cause) = &mut settlement.cause
+            && handlers.is_none_or(|handlers| handlers.declares(&settlement.function))
+        {
+            let code = settlement.outcome.code().unwrap_or("EMBEDDED_REJECTED");
+            *cause = remote::RemoteMutationCause {
+                code: Some(code.to_owned()),
+                message: code.to_owned(),
+            };
+        }
+    }
+
     /// docs/spec/sync/status.yaml, Emitted
     fn ticked(&mut self, mut tick: remote::RemoteTick) {
+        for event in &mut tick.events {
+            if let TickEvent::Settlement(settlement) = event {
+                self.unquoted(settlement);
+            }
+        }
         let reconnected = tick.reconnected;
         let hosted = std::mem::take(&mut tick.hosted);
         let tick: binding::Tick = tick.into();
