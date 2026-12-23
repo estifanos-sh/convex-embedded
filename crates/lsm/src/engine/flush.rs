@@ -143,7 +143,7 @@ impl Engine {
             } else if self.held(&state) {
                 return Ok((0, Progress::Held));
             } else {
-                self.fold_plan(&mut state)
+                Self::fold_plan(&mut state)
             }
         };
         let sliced = match planned {
@@ -208,11 +208,8 @@ impl Engine {
     }
 
     /// docs/spec/storage/segments.md, Fold
-    pub(super) fn fold_plan(
-        &self,
-        state: &mut State,
-    ) -> Option<(Mem, Vec<Arc<Segment>>, bool, u64)> {
-        let writes = self.levels(state) as u64 + 1;
+    pub(super) fn fold_plan(state: &mut State) -> Option<(Mem, Vec<Arc<Segment>>, bool, u64)> {
+        let writes = Self::levels(state) as u64 + 1;
         let free = Self::free(state);
         let frozen = state.frozen.as_ref()?;
         let own = frozen.mem.work();

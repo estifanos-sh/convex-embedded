@@ -151,17 +151,21 @@ impl Engine {
 
     /// docs/spec/storage/lsm.yaml, Bounded
     pub(crate) fn bound(&self, state: &State) -> usize {
-        let wanted = self.options.files.max(4 * self.levels(state) + 2);
+        let wanted = self.options.files.max(4 * Self::levels(state) + 2);
         self.io.capacity().map_or(wanted, |capacity| {
             wanted.min(capacity.saturating_sub(2 + self.options.reserved))
         })
     }
 
-    /// docs/spec/storage/lsm.yaml, Bounded
-    pub(super) fn levels(&self, state: &State) -> usize {
-        let stored: u64 = state.segments.iter().map(|segment| segment.work).sum();
-        let folds = (stored / self.options.backlog.max(1)).max(1);
-        folds.ilog(3) as usize + 1
+    /// docs/spec/storage/lsm.yaml, Bounded; docs/spec/storage/segments.md, Tier
+    pub(super) fn levels(state: &State) -> usize {
+        let mut newer: u64 = 0;
+        let mut levels = 0;
+        for segment in state.segments.iter() {
+            levels += usize::from(segment.weight() > newer.saturating_mul(2));
+            newer = newer.saturating_add(segment.weight());
+        }
+        levels.max(1)
     }
 
     pub(crate) fn merging(state: &State) -> bool {
