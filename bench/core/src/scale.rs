@@ -67,6 +67,7 @@ mod paired;
 mod pushed;
 mod queried;
 mod revised;
+mod rewound;
 mod sealer;
 mod searched;
 mod sign;
@@ -208,6 +209,7 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
         Some("resident") => paired::resident::run(&args[1..]),
         Some("audiences") => paired::audiences::run(&args[1..]),
         Some("borne") => paired::borne::run(&args[1..]),
+        Some("rewound") => rewound::run(),
         Some("looked") => paired::looked::run(&args[1..]),
         Some("scrolled") => paired::scrolled::run(&args[1..]),
         Some("grown") => paired::grown::run(&args[1..]),

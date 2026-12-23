@@ -32,6 +32,12 @@ pub(crate) fn meter_nested(
     meter::Meter::nesting(calls, size, context)
 }
 
+/// docs/spec/runtime/kernel.yaml, Gauged
+#[cfg(feature = "counters")]
+pub(crate) fn meter_rewound(seated: bool) -> Result<[usize; 2], storage::StorageError> {
+    meter::Meter::rewound(seated)
+}
+
 mod nest;
 mod open;
 mod query;

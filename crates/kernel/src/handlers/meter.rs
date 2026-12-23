@@ -1560,6 +1560,43 @@ impl Meter {
         Ok(replay.used[ranges] + replay.predicted[ranges])
     }
 
+    /// docs/spec/runtime/dispatch.yaml, Harness, Foreseen
+    #[cfg(feature = "counters")]
+    pub(crate) fn rewound(seated: bool) -> Result<[usize; 2], StorageError> {
+        const WRITE: &str = "ceilings:write";
+        const ID: &str = "nests:0";
+        let mut replay = Self::new(true);
+        replay.replays(
+            &Value::Null,
+            Held {
+                epoch: true,
+                answered: true,
+            },
+            [0; 5],
+        )?;
+        let merged = [RunMerged {
+            field: Arc::from("body"),
+            containers: 0,
+            held: true,
+            keyed: false,
+        }];
+        let mark = replay.mark();
+        replay.called(WRITE, true, 0, 0, None)?;
+        replay.inserted("nests", ID, 64, false)?;
+        if seated {
+            replay.merged("nests", ID, Limits::BYTES_WRITTEN, &merged, false)?;
+        }
+        replay.returned(WRITE);
+        if replay.answered(WRITE).is_ok() == seated {
+            return Err(StorageError::Invariant(
+                "the harness's call refused at another step".to_owned(),
+            ));
+        }
+        replay.rewind(mark);
+        let replay = replay.mode.replay().ok_or_else(missing)?;
+        Ok([replay.born.len(), replay.prefixes.len()])
+    }
+
     /// docs/spec/runtime/dispatch.yaml, Foreseen
     pub(crate) const fn replaying(&self) -> bool {
         self.mode.replay().is_some()
