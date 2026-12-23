@@ -394,8 +394,16 @@ class Scan implements AsyncIterable<Doc> {
     }
   }
 
-  [Symbol.asyncIterator](): AsyncGenerator<Doc> {
-    return this.#begun().#rows();
+  [Symbol.asyncIterator](): AsyncIterator<Doc> {
+    const scan = this.#begun();
+    const rows = scan.#rows();
+    return {
+      next: async () => await rows.next(),
+      return: async () => {
+        scan.#state = "ended";
+        return await rows.return(undefined);
+      },
+    };
   }
 
   /** The query an iteration reads, which begins once (`QueryImpl.startQuery`). */
@@ -418,11 +426,8 @@ class Scan implements AsyncIterable<Doc> {
   }
 
   async *#rows(): AsyncGenerator<Doc> {
-    try {
-      for await (const doc of this.#read()) if (this.#passes(doc)) yield doc;
-    } finally {
-      this.#state = "ended";
-    }
+    for await (const doc of this.#read()) if (this.#passes(doc)) yield doc;
+    this.#state = "ended";
   }
 
   /** The rows the index range reads, in order, before the scan's filters test them. As Convex's
