@@ -416,6 +416,19 @@ impl Builder {
         self.flush()
     }
 
+    /// docs/spec/storage/lsm.yaml, Built; docs/spec/storage/maintenance.md, Bounded
+    pub(crate) fn unbuffer(&mut self) -> Result<bool, Error> {
+        let take = self.out.len().min(WRITE);
+        if take == 0 {
+            return Ok(false);
+        }
+        self.file.write(self.at, &self.out[..take])?;
+        self.at += take as u64;
+        self.out.drain(..take);
+        self.flushed()?;
+        Ok(true)
+    }
+
     fn flush(&mut self) -> Result<(), Error> {
         self.file.write(self.at, &self.out)?;
         self.at += self.out.len() as u64;
@@ -440,7 +453,11 @@ impl Builder {
         } else {
             0
         };
-        (self.block.len() + part + Table::encoded(&self.parts, 0, self.last.len()) + FOOTER) as u64
+        (self.out.len()
+            + self.block.len()
+            + part
+            + Table::encoded(&self.parts, 0, self.last.len())
+            + FOOTER) as u64
     }
 
     /// docs/spec/storage/lsm.yaml, Built

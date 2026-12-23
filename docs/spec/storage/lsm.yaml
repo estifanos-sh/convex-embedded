@@ -278,8 +278,12 @@ Built:
     block and each list's first page start with room for no more than the entries it folds hold, a write growing, once
     what it appends outgrows that room, to the whole write or that append, whichever is larger, so
     a fold allocates what it folds; the write, the page lists and the packer's table are kept from
-    one builder to the next. Its seal writes the open block,
-    the open partition, the table whole and the footer, then syncs; the file is a segment only once
+    one builder to the next. Its seal writes what its write still
+    holds, the open block, the open partition, the table whole and the footer, then syncs, and a
+    step whose own writes and seal would pass its budget leaves the seal to the next step, first
+    writing at most one write of what it holds where it wrote none, and seals where it has
+    nothing to write, so no step answers with no write tried (storage/maintenance.md, Bounded;
+    storage/lifecycle.yaml, Asked); the file is a segment only once
     that sync returns, and a builder's salt is drawn as it truncates its file, sealing no other.
   from: [Format, storage/segments.Partitions, storage/maintenance.Bounded, storage/cipher.Nonce]
 

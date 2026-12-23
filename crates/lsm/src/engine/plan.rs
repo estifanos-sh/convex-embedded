@@ -305,7 +305,13 @@ impl Engine {
         if wrote > 0 {
             self.wrote()?;
         }
-        if finished && wrote > 0 && wrote + job.builder.sealing() > budget as u64 {
+        if finished
+            && wrote + job.builder.sealing() > budget as u64
+            && (wrote > 0 || job.builder.unbuffer()?)
+        {
+            if wrote == 0 {
+                self.wrote()?;
+            }
             job.resume = Resume::Drained;
             return Ok((slice.written, false));
         }
