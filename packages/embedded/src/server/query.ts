@@ -294,12 +294,11 @@ export class QueryRun {
           installation,
           capture.lineages,
           transport === undefined
-            ? (reference, args, options) =>
-                turn.after(() => runQuery(ctx, reference, args, options))
+            ? (reference, args, options) => turn.after(() => ctx.runQuery(reference, args, options))
             : (reference, args, options) =>
                 turn.after(() =>
                   disclosedRevisions(
-                    (held, heldArgs, heldOptions) => runQuery(ctx, held, heldArgs, heldOptions),
+                    (held, heldArgs, heldOptions) => ctx.runQuery(held, heldArgs, heldOptions),
                     capture,
                     reference,
                     args,
@@ -518,18 +517,6 @@ export function componentIdentity(component: EmbeddedComponent): string {
     );
   }
   return path;
-}
-
-async function runQuery(
-  ctx: GenericQueryCtx<GenericDataModel>,
-  reference: FunctionReference<"query", "public" | "internal">,
-  args: Record<string, unknown>,
-  options: Called = {},
-): Promise<unknown> {
-  return await ctx.runQuery(reference, args, {
-    ...options,
-    transactionLimits: options.transactionLimits ?? {},
-  });
 }
 
 function ineligibleQuery(message: string) {

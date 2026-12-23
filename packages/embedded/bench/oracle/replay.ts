@@ -6201,7 +6201,8 @@ export class Replay {
 
   /** docs/spec/sync/pages.yaml, Caller: a page whose handler read the caller's Convex Auth
    * session and then changed that answer's `userId`, or made a call Convex Auth refuses and caught
-   * it, seals its capabilities for the caller still: a follow under each is served. */
+   * it, seals its capabilities for the caller still, reading no session its handler read: a follow
+   * under each is served. */
   async signed(): Promise<Failure | undefined> {
     const cloud = process.env.CONVEX_CLOUD_URL;
     process.env.CONVEX_CLOUD_URL = "https://oracle.convex.cloud";
@@ -6233,15 +6234,17 @@ export class Replay {
             await this.#settle();
             const id = this.#ids.get(key);
             if (id === undefined) this.#fail("threw", "the insert answered no hosted id");
+            let read: string[] = [];
             this.#registry.add(
               "auth/public:getSession",
-              authSession((session) =>
-                session === "session-alice"
+              authSession((session) => {
+                read.push(session);
+                return session === "session-alice"
                   ? { userId: "alice" }
                   : session === "session-bob"
                     ? { userId: "bob" }
-                    : null,
-              ),
+                    : null;
+              }),
             );
             this.#registry.identity = {
               tokenIdentifier: "oracle|alice",
@@ -6257,6 +6260,7 @@ export class Replay {
             for (const asked of changes) {
               const change = "odd" in asked ? `getter ${asked.odd}` : asked.change;
               let page: Value;
+              read = [];
               try {
                 page = await this.#landed(`${Transport.READS}/notes:signed`, {
                   [Transport.READ]: { kind: "open" },
@@ -6268,6 +6272,11 @@ export class Replay {
                   `signed (${change}) threw ${String(error).slice(0, 200)}, where a page whose handler changed or failed its own session read is answered`,
                 );
               }
+              if (new Set(read).size !== read.length)
+                this.#fail(
+                  "read",
+                  `signed (${change}) read ${read.join(", ")}, where the page seals under the read its handler made of the caller's session`,
+                );
               const upTo = valueField(page, "upTo");
               const [change0] = valueItems(valueField(page, "changes") ?? []).filter(
                 (row) => valueField(row, "rowId") === id,
