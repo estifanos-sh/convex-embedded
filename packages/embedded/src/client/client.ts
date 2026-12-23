@@ -835,7 +835,7 @@ export class EmbeddedClient implements QuerySource {
   /** {@link Copied} */
   private args(args: Record<string, Value> | undefined): Record<string, Value | undefined> {
     this.ensureNotClosed();
-    return RuntimeValue.object(args ?? {}, 1, "freeze");
+    return RuntimeValue.object(args === undefined ? {} : args, 1, "freeze");
   }
 
   protected async launch(): Promise<ClientState> {

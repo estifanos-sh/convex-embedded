@@ -22,7 +22,7 @@ import { Domain } from "../lib/domain";
 import { hostedError, inadmissible } from "../lib/error";
 import { Limit } from "../lib/limit";
 import { LIMITS } from "../lib/limits";
-import { Minted } from "../lib/minted";
+import { Lineages } from "./lineage";
 import { DocumentSize } from "../lib/size";
 import { hashValue } from "../lib/hash";
 import { worded, validateJson } from "../client/validate";
@@ -97,6 +97,7 @@ import type {
 import type { Forward as ForwardLaw } from "../../../../docs/spec/sync/push.yaml";
 import type {
   Admitted,
+  Argued,
   Calls,
   Transport as ReplayTransport,
 } from "../../../../docs/spec/mutations/replay.yaml";
@@ -144,10 +145,17 @@ export class Replays {
 
   /** docs/spec/fields/sealed.yaml, Rooted */
   invalid(ctx: Ctx, authored: unknown): boolean {
-    return this.mutation.declaration.sealed.invalid(
-      recordOf(authored) ?? {},
-      (table, id) => Minted.owner(id) === table || ctx.db.normalizeId(table, id) !== null,
+    const lineages = this.#lineages(ctx);
+    return this.mutation.declaration.sealed.invalid(recordOf(authored) ?? {}, (table, id) =>
+      lineages.takes(table, id),
     );
+  }
+
+  /** {@link Argued}; docs/spec/storage/ids.md, Spelled */
+  #lineages(ctx: Ctx): Lineages {
+    return new Lineages(ctx, this.mutation.installation, {
+      get: async (_table, id) => await ctx.db.get(id),
+    });
   }
 
   registered(): RegisteredMutation<"internal", Record<string, unknown>, unknown> {
@@ -161,7 +169,7 @@ export class Replays {
         {
           [Transport.FIELD]: crossed,
           [Transport.ARGS]: authored,
-        }: { [Transport.FIELD]: unknown; [Transport.ARGS]: Record<string, unknown> },
+        }: { [Transport.FIELD]: unknown; [Transport.ARGS]: unknown },
       ): Promise<unknown> =>
         transportedCrossing.encode(
           await this.#handle(ctx, mutationTransportCrossing.decode(crossed), authored),
@@ -172,9 +180,11 @@ export class Replays {
   async #handle(
     ctx: Ctx,
     transport: Infer<ReturnType<typeof mutationTransportValidator>>,
-    authored: Record<string, unknown>,
+    sent: unknown,
   ): Promise<Joined | Forwarded> {
     const { installation } = this.mutation;
+    const authored = this.mutation.declaration.argued(sent);
+    validateJson(authored, this.mutation.args, worded.argument, this.#lineages(ctx));
     const opened: Opened = { count: 0, state: { kind: "open" } };
     const guarded = Transport.ctx(
       Meter.guard(
@@ -258,7 +268,7 @@ export class Replays {
   /** {@link ForwardLaw} {@link Added}; docs/spec/storage/outbox.md, Twice */
   async forwarded(
     ctx: Ctx,
-    authored: Record<string, unknown>,
+    authored: unknown,
     {
       forward,
     }: Extract<Infer<ReturnType<typeof mutationTransportValidator>>, { forward: unknown }>,
@@ -277,7 +287,7 @@ export class Replays {
     return ran.answered;
   }
 
-  async #forwarded(ctx: Ctx, authored: Record<string, unknown>): Promise<Forwarded> {
+  async #forwarded(ctx: Ctx, authored: unknown): Promise<Forwarded> {
     const { result, capture } = await this.mutation.run(ctx, authored);
     await capture.decides(new Digests(undefined, new Map(), "", new Map()));
     const value = result === undefined ? null : result;
@@ -286,12 +296,7 @@ export class Replays {
     return { value };
   }
 
-  async joined(
-    ctx: Ctx,
-    authored: Record<string, unknown>,
-    join: Join,
-    opened: Opened,
-  ): Promise<Joined> {
+  async joined(ctx: Ctx, authored: unknown, join: Join, opened: Opened): Promise<Joined> {
     const metered = await Nest.metered(ctx, join.budget);
     const run = new Run(metered, this.mutation.installation, undefined, join, opened);
     if (join.watched === true) run.capture.watch();
@@ -303,7 +308,7 @@ export class Replays {
     }
   }
 
-  async #joined(ctx: Ctx, run: Run, authored: Record<string, unknown>): Promise<Joined> {
+  async #joined(ctx: Ctx, run: Run, authored: unknown): Promise<Joined> {
     await this.mutation.declaration.sealed.ensure(run.capture, authored);
     const handled = await run.handle(
       async (called, args) =>
@@ -348,13 +353,15 @@ export class Replays {
    * Convex validates a call's own.
    */
   handed(
-    authored: Record<string, unknown>,
+    authored: unknown,
     argued: readonly { argument: string; value: Value }[],
     fields: readonly { argument: string; value: Value }[],
-  ): Record<string, unknown> {
-    let handed = authored;
+  ): unknown {
+    if (argued.length === 0 && fields.length === 0) return authored;
+    const sent = recordOf(authored) ?? {};
+    let handed = sent;
     const rewrite = (argument: string, expected: unknown) => {
-      if (handed === authored) handed = { ...authored };
+      if (handed === sent) handed = { ...sent };
       handed[argument] = expected;
     };
     for (const { argument, value } of argued) {
@@ -387,11 +394,12 @@ export class Replays {
   }
 
   /** docs/spec/fields/log.yaml, Prepared */
-  static #argued(this: void, pushed: Step["pushed"], handed: Record<string, unknown>) {
+  static #argued(this: void, pushed: Step["pushed"], handed: unknown) {
     const argued = new Map<string, string>();
+    const sent = recordOf(handed) ?? {};
     for (const { argument } of pushed.held ?? [])
-      if (argument !== undefined && Object.hasOwn(handed, argument))
-        argued.set(argument, digest(handed[argument]));
+      if (argument !== undefined && Object.hasOwn(sent, argument))
+        argued.set(argument, digest(sent[argument]));
     return argued;
   }
 
@@ -401,7 +409,7 @@ export class Replays {
     run: Run,
     pushed: Step["pushed"],
     prepared: Step["prepared"],
-    authored: Record<string, unknown>,
+    authored: unknown,
   ) {
     await this.mutation.declaration.sealed.ensure(run.capture, authored);
     const handed = this.handed(
@@ -452,11 +460,12 @@ export class Replays {
   async replay(
     ctx: Ctx,
     functionName: string,
-    authored: Record<string, unknown>,
+    sent: unknown,
     step: Step,
     opened: Opened,
   ): Promise<Ran> {
     const { installation } = this.mutation;
+    const authored = this.mutation.declaration.argued(sent);
     const { pushed, identity } = step;
     const contractId = wireContractId(step.contractId);
     const writer = ReplicaName.held(step.replicaId).writer.bytes.slice().buffer;

@@ -2773,7 +2773,11 @@ const notes = {
   }),
   /** docs/spec/queries/watches.yaml, Arguments: a write whose every argument is optional. */
   optioned: replicated.mutation({
-    args: { pin: v.optional(v.string()) },
+    args: {
+      pin: v.optional(v.string()),
+      file: v.optional(v.id("_storage")),
+      parents: v.optional(v.array(v.id("parents"))),
+    },
     handler: async (ctx, { pin = "none" }) => {
       await ctx.db.insert("parents", { key: "optioned", n: 0, pin });
       return null;

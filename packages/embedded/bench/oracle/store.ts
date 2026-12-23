@@ -1118,9 +1118,15 @@ class Txn {
     return named ?? id.split(":")[0] ?? "";
   }
 
+  /** convex-backend `normalize_id`: an id in any spelling it still reads answered in its one
+   * canonical spelling (docs/spec/storage/ids.md, Spelled), here its upper-case one. */
   #id(table: string, id: string): string | null {
+    this.versions.counted.normalized += 1;
     const number = this.versions.numbered(table);
-    if (number !== undefined) return TableNumber.decode(id) === number ? id : null;
+    if (number !== undefined) {
+      const canonical = id.toLowerCase();
+      return TableNumber.decode(canonical) === number ? canonical : null;
+    }
     return id.startsWith(`${table}:`) ? id : null;
   }
 
@@ -1406,7 +1412,15 @@ export class Versions implements HostedIds {
   /** Every transaction's index ranges and point reads, as Convex counts `databaseQueries` and the
    * documents a `get` reads, the documents they read, and the documents the ranges looked at to
    * find them (docs/spec/principles.yaml, Cost). */
-  readonly counted = { ranges: 0, gets: 0, read: 0, examined: 0, sited: 0, dead: 0 };
+  readonly counted = {
+    ranges: 0,
+    gets: 0,
+    read: 0,
+    examined: 0,
+    sited: 0,
+    dead: 0,
+    normalized: 0,
+  };
   /** Where set, each commit's deleted rows and moved index keys, as the index entries Convex keeps
    * until its retention prunes them, which a later range walks past and {@link counted} `dead`
    * counts: every one stands for the bench's whole run, which retention's minutes outlast. */

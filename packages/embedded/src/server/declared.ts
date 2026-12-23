@@ -1,10 +1,15 @@
 import { asObjectValidator, v } from "convex/values";
 import type { GenericValidator, PropertyValidators, ValidatorJSON } from "convex/values";
 
+import { valueText } from "../client/shown";
+import { worded } from "../client/validate";
+import { Value } from "../client/value";
+import { EmbeddedInvalidArgumentError } from "../lib/error";
 import { declaredKinds, encodeValidator, redactedFields } from "../schema/meta";
 import { SealedArgs } from "./sealed";
 import { Transport } from "./transport";
 import type { Analysis } from "../../../../docs/engineering/size.yaml";
+import type { Argued } from "../../../../docs/spec/mutations/replay.yaml";
 import type { Arguments } from "../../../../docs/spec/queries/watches.yaml";
 
 // docs/engineering/size.yaml, Analysis
@@ -38,9 +43,20 @@ export class Declared {
         ? v.any()
         : v.object({
             [Transport.FIELD]: v.any(),
-            [Transport.ARGS]: v.object(redactedFields(this.fields)),
+            [Transport.ARGS]: v.any(),
           });
     return this.#transport;
+  }
+
+  /** {@link Argued} */
+  argued(value: unknown): unknown {
+    if (this.fields !== undefined && Value.plain(value) === undefined)
+      throw new EmbeddedInvalidArgumentError(
+        worded.argument(
+          `Expected to receive an object as the function's argument. Instead received: ${valueText(value)}`,
+        ),
+      );
+    return value;
   }
 
   get sealed(): SealedArgs {

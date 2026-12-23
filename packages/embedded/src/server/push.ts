@@ -14,7 +14,6 @@ import { unbase64 } from "../lib/base64";
 import { Hasher, Hex } from "../lib/digest";
 import { Domain } from "../lib/domain";
 import { hostedError, peerRefused, replicaRefused } from "../lib/error";
-import { record as recordOf } from "../lib/record";
 import {
   contractValidator,
   decodeSentPush,
@@ -339,9 +338,9 @@ export class Push {
     const { functionName } = request;
     ensureReplicated(this.installation.manifest, functionName, "mutation");
     /** {@link Behind} */
-    const authored = await new Lineages(ctx, this.installation, {
+    const { bound: authored } = await new Lineages(ctx, this.installation, {
       get: async (_table, id) => await ctx.db.get(id),
-    }).bind(recordOf(request.args) ?? {});
+    }).bind({ bound: request.args });
     const forward = { replicaId: request.replicaId, mutationId: request.mutationId };
     try {
       return await ctx.runMutation(new Transport(functionName).reference<"mutation">(), {

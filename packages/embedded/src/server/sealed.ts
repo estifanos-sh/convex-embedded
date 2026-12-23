@@ -3,6 +3,7 @@ import type { PropertyValidators, ValidatorJSON } from "convex/values";
 import { worded, validateJson } from "../client/validate";
 import { EmbeddedError, hostedError, unsuited } from "../lib/error";
 import { Minted } from "../lib/minted";
+import { record } from "../lib/record";
 import { Reader } from "../lib/reader";
 import { readHeader, readNamed } from "../lib/sealed";
 import { Suite } from "../lib/suite";
@@ -48,16 +49,17 @@ export class SealedArgs {
   }
 
   /** {@link Redacted}, {@link Suited}, {@link Audience}, {@link Rooted}, {@link Behind} */
-  async ensure(capture: Capture, authored: Record<string, unknown>): Promise<void> {
+  async ensure(capture: Capture, authored: unknown): Promise<void> {
+    const sent = record(authored) ?? {};
     for (const { name, audience, inner } of this.#named) {
-      const value = authored[name];
+      const value = sent[name];
       if (value === undefined && this.fields[name]?.isOptional === "optional") continue;
       if (SealedArgs.#envelope(value)) continue;
       const unsealed = `Argument ${name} is a sealed field: an Embedded client seals it at the call, and any other value is refused unread.`;
       const validator = this.fields[audience];
       if (
         validator !== undefined &&
-        (validator.kind !== "id" || typeof authored[audience] !== "string")
+        (validator.kind !== "id" || typeof sent[audience] !== "string")
       )
         throw hostedError("EMBEDDED_INVALID_ARGUMENT", unsealed);
       let invalid: unknown;
@@ -73,7 +75,7 @@ export class SealedArgs {
         if (invalid !== undefined) throw invalid;
         continue;
       }
-      const { named } = await capture.lineages.bind({ named: authored[audience] });
+      const { named } = await capture.lineages.bind({ named: sent[audience] });
       const id = capture.normalized(validator.tableName, String(named));
       if (invalid === undefined) {
         await capture.argued(validator.tableName, id, unsealed);
@@ -104,9 +106,10 @@ export class SealedArgs {
   }
 
   /** {@link Call} */
-  envelopes(authored: Record<string, unknown>): ArrayBuffer[] {
+  envelopes(authored: unknown): ArrayBuffer[] {
+    const sent = record(authored) ?? {};
     return this.#named.flatMap(({ name }) => {
-      const value = authored[name];
+      const value = sent[name];
       return value instanceof ArrayBuffer ? [value] : [];
     });
   }

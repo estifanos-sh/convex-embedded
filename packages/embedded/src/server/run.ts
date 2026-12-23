@@ -66,7 +66,7 @@ import type { Guarded, Replay } from "../../../../docs/spec/runtime/limits/trans
 import type { Forged } from "../../../../docs/spec/errors/codes.yaml";
 
 type Ctx = GenericMutationCtx<GenericDataModel>;
-type MutationHandler = (ctx: MutationCtx, args: Record<string, unknown>) => unknown;
+type MutationHandler = (ctx: MutationCtx, args: unknown) => unknown;
 
 export interface Replayed {
   readonly replay: Step;
@@ -222,8 +222,8 @@ export class Run {
   }
 
   /** {@link Owned} */
-  async handle(handler: MutationHandler, authored: Record<string, unknown>): Promise<unknown> {
-    const args = await this.capture.lineages.bind(Value.clone(authored));
+  async handle(handler: MutationHandler, authored: unknown): Promise<unknown> {
+    const { bound: args } = await this.capture.lineages.bind({ bound: Value.clone(authored) });
     const clones = new Clones();
     clones.open();
     try {

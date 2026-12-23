@@ -86,8 +86,7 @@ export class Runs {
     const reserve = Runs.#reserve(step, target.installation);
     // docs/spec/mutations/replay.yaml, Budget
     try {
-      const authored = recordOf(step.args) ?? {};
-      const ran = await target.replay(guarded, step.functionName, authored, step, opened);
+      const ran = await target.replay(guarded, step.functionName, step.args, step, opened);
       await Runs.#held(ctx, standing, reserve);
       return { kind: "ran", ran };
     } catch (error) {

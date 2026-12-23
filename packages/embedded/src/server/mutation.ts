@@ -51,7 +51,7 @@ export type MutationDefinition<Ctx> = {
   handler: (ctx: Ctx, ...args: never) => unknown;
 };
 
-type MutationHandler = (ctx: MutationCtx, args: Record<string, unknown>) => unknown;
+type MutationHandler = (ctx: MutationCtx, args: unknown) => unknown;
 type Ctx = GenericMutationCtx<GenericDataModel>;
 
 export function replicatedMutation<Visibility extends FunctionVisibility, Definition>(
@@ -74,7 +74,7 @@ export function replicatedMutation<Visibility extends FunctionVisibility, Defini
     get returns() {
       return declared.returned;
     },
-    handler: async (ctx: Ctx, authored: Record<string, unknown>) =>
+    handler: async (ctx: Ctx, authored: unknown) =>
       await run.hosted(
         Meter.guard(ctx, new Loaded(ctx.meta, installation.loads, { kind: "unstarted" })),
         authored,
@@ -108,16 +108,13 @@ export class Mutation {
   }
 
   /** {@link Added} */
-  async hosted(ctx: Ctx, authored: Record<string, unknown>): Promise<unknown> {
+  async hosted(ctx: Ctx, authored: unknown): Promise<unknown> {
     const { result, capture } = await this.run(ctx, authored);
     await capture.decides(new Digests(undefined, new Map(), "", new Map()));
     return result;
   }
 
-  async run(
-    ctx: Ctx,
-    authored: Record<string, unknown>,
-  ): Promise<{ result: unknown; capture: Recorder }> {
+  async run(ctx: Ctx, authored: unknown): Promise<{ result: unknown; capture: Recorder }> {
     const { component } = this.installation;
     const run = new Run(ctx, this.installation, undefined);
     run.capture.place();

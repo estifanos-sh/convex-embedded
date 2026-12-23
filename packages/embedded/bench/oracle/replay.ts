@@ -7732,6 +7732,62 @@ export class Replay {
         equalValues(echoed, { value: {} }),
       );
     }
+    // docs/spec/mutations/replay.yaml, Argued: a system table's id is held as Convex holds it.
+    const file = await this.#store.write(
+      async (ctx) => await ctx.db.insert("_storage", { sha256: "", size: 0 }),
+    );
+    const before = written();
+    const filed = await asked({
+      kind: "forward",
+      mutationId: "unobjected-file",
+      functionName: "notes:optioned",
+      args: { file },
+    });
+    if (!equalValues(filed, { value: null }) || written() - before !== 1)
+      this.#fail(
+        "refused",
+        `a forward of notes:optioned handed a stored file's id answered ${JSON.stringify(filed, int64s).slice(0, 240)}`,
+      );
+    // docs/spec/storage/ids.md, Spelled: a run asks `normalizeId` once a table, and refuses an
+    // older spelling only `normalizeId` still reads.
+    const parents = await this.#store.write(async (ctx) => {
+      const ids: string[] = [];
+      for (let at = 0; at < 100; at += 1)
+        ids.push(await ctx.app.insert(App.PARENTS, { key: this.#key(), n: 0 }));
+      return ids;
+    });
+    const normalized = async (count: number): Promise<number> => {
+      const from = this.#store.counted.normalized;
+      const answered = await asked({
+        kind: "forward",
+        mutationId: `unobjected-parents-${count}`,
+        functionName: "notes:optioned",
+        args: { parents: parents.slice(0, count) },
+      });
+      if (!equalValues(answered, { value: null }))
+        this.#fail(
+          "refused",
+          `a forward of ${count} parents' ids answered ${JSON.stringify(answered, int64s).slice(0, 160)}`,
+        );
+      return this.#store.counted.normalized - from;
+    };
+    const [one, hundred] = [await normalized(1), await normalized(100)];
+    if (hundred !== one)
+      wrong.push(`a forward of 100 parents' ids asked normalizeId ${hundred} times, of 1 ${one}`);
+    const canonical = parents[0] ?? "";
+    const older = canonical.toUpperCase();
+    if (older === canonical) this.#fail("threw", `parent id ${canonical} spells no letter`);
+    const spelt = written();
+    const respelled = await asked({
+      kind: "forward",
+      mutationId: "unobjected-older",
+      functionName: "notes:optioned",
+      args: { parents: [older] },
+    });
+    if (respelled !== "refused" || written() !== spelt)
+      wrong.push(
+        `a forward of an older spelling ${older} of ${canonical} answered ${JSON.stringify(respelled, int64s).slice(0, 160)}`,
+      );
     const listed = Replay.#listed(ARGUED) !== undefined;
     if (wrong.length > 0 && !listed) this.#fail("refused", wrong.join("; "));
     if (wrong.length === 0 && listed)
