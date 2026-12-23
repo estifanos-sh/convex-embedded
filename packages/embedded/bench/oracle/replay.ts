@@ -1032,6 +1032,20 @@ export class Replay {
               "refused",
               `a run that wrote plain in an unrooted room, then moved the row to a keyless room it inserted, was refused: ${rehoused}`,
             );
+          for (const [how, expected] of [
+            ["insert", "EMBEDDED_INVALID_ARGUMENT"],
+            ["replace", "EMBEDDED_INVALID_ARGUMENT"],
+            ["optional", "removed"],
+          ] as const) {
+            const misheld = await this.#registry
+              .mutation("notes:misheld", { how })
+              .catch((error: unknown) => String(error));
+            if (misheld !== expected)
+              this.#fail(
+                "refused",
+                `${how} of a row without a text named as an inherited method answered ${String(misheld)}, not ${expected}`,
+              );
+          }
           for (const how of ["patch", "replace"]) {
             const key = this.#key();
             await this.#registry.mutation("notes:insert", { key });

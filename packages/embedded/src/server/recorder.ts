@@ -835,8 +835,8 @@ export class Recorder extends Capture implements HostedWriter {
     for (const field of whole ? (kinds?.keys() ?? []) : Object.keys(value)) {
       const kind = HeldKind.decode(kinds?.get(field));
       if (kind === undefined) continue;
-      const written: ConvexValue | undefined = value[field];
-      const held: ConvexValue | undefined = current?.[field];
+      const written = Object.hasOwn(value, field) ? value[field] : undefined;
+      const held = current !== null && Object.hasOwn(current, field) ? current[field] : undefined;
       if (written === undefined) {
         if ((whole || Object.hasOwn(value, field)) && held !== undefined)
           (out ??= new Map()).set(field, undefined);

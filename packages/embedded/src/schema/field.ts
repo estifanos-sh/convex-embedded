@@ -10,7 +10,8 @@ export function fieldValue(document: Value | undefined, field: string): Value | 
       cursor !== null &&
       !Array.isArray(cursor) &&
       !(cursor instanceof ArrayBuffer) &&
-      !(cursor instanceof CommitTsPlaceholder)
+      !(cursor instanceof CommitTsPlaceholder) &&
+      Object.hasOwn(cursor, segment)
         ? cursor[segment]
         : undefined;
   }

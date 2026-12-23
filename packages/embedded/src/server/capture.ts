@@ -1291,12 +1291,11 @@ export class Capture implements HostedReader {
     if (!declared) return merged;
     for (const field of whole ? declared.keys() : Object.keys(value)) {
       const definition = declared.get(field);
-      if (definition === undefined || Veiled.decode(value[field]) !== undefined) continue;
-      const named = Object.hasOwn(value, field) && value[field] !== undefined;
-      const removed = !named && (whole || Object.hasOwn(value, field));
-      if (!named && !removed) continue;
-      Capture.present(table, field, value[field], definition.optional === true);
-      merged.set(field, named ? (value[field] ?? null) : null);
+      if (definition === undefined || !(whole || Object.hasOwn(value, field))) continue;
+      const held = Object.hasOwn(value, field) ? value[field] : undefined;
+      if (Veiled.decode(held) !== undefined) continue;
+      Capture.present(table, field, held, definition.optional === true);
+      merged.set(field, held ?? null);
     }
     return merged;
   }

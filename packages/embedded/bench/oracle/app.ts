@@ -254,6 +254,9 @@ const schema = defineEmbeddedSchema({
     /** docs/spec/sync/peers.yaml, Ranked: written by a caught call alone. */
     caught: v.optional(v.number()),
   }),
+  /** docs/spec/fields/log.yaml, Removed: required and optional texts named as every object's own
+   * inherited methods are. */
+  namesakes: replicatedTable({ n: v.number(), toString: e.text(), valueOf: v.optional(e.text()) }),
 });
 
 const MODULE = "notes";
@@ -420,6 +423,7 @@ const NAMES = [
   "implanted",
   "rehoused",
   "relapsed",
+  "misheld",
   "phantom",
   "misnamed",
   "misgot",
@@ -3430,6 +3434,28 @@ const notes = {
         () => false,
         () => true,
       );
+    },
+  }),
+  /** docs/spec/fields/log.yaml, Removed: a namesake inserted, or one replaced, without the text
+   * `toString`, the code it was refused with, else `taken`; or, `optional`, one replaced without
+   * the text `valueOf`: whether the row still holds it. */
+  misheld: replicated.mutation({
+    args: { how: v.union(v.literal("insert"), v.literal("replace"), v.literal("optional")) },
+    handler: async (ctx, { how }): Promise<string> => {
+      const write = (method: string, ...args: unknown[]): Promise<unknown> => {
+        const run: unknown = Reflect.get(ctx.db, method);
+        if (typeof run !== "function") throw new ConvexError({ code: "unwritable" });
+        return Promise.resolve(Reflect.apply(run, ctx.db, ["namesakes", ...args]));
+      };
+      const refused = (error: unknown): string =>
+        error instanceof ConvexError ? String(record(error.data)?.["code"]) : String(error);
+      if (how === "insert") return await write("insert", { n: 1 }).then(() => "taken", refused);
+      const id = await write("insert", { n: 1, toString: "a", valueOf: "b" });
+      if (how === "replace")
+        return await write("replace", id, { n: 2 }).then(() => "taken", refused);
+      await write("replace", id, { n: 2, toString: "c" });
+      const left = record(await ctx.db.query("namesakes").order("desc").first());
+      return left !== undefined && Object.hasOwn(left, "valueOf") ? "kept" : "removed";
     },
   }),
   /** docs/spec/sync/peers.yaml, Superseded: a tally's count, read by the call `tally` nests, past
