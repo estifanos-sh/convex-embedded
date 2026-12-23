@@ -59,12 +59,16 @@ PartitionedLane:
     sign-in began), or the session opens a socket anew, or its store leaves the partition. A store
     that leaves a partition holds none of its forwarded calls in memory: each answers its caller
     `left` (runtime/calls.yaml, Stand) and keeps its call in the outbox, which that partition's next
-    session places at its barrier and sends (mutations/online.yaml, Offline).
+    session places at its barrier and sends (mutations/online.yaml, Offline). A reopen is no leave:
+    the reopened instance keeps every call it carried, whatever partition its emptied store reads
+    before its account is admitted again, until the reopened store first stands, admitted or signed
+    out, which judges them as a leave would (sync/reset.md, Carried).
   from:
     [
       mutations/admission.Bound,
       sync/auth/partitions.Partition,
       sync/auth/partitions.Unpushed,
+      sync/reset.Carried,
       principles.Authorization,
     ]
 

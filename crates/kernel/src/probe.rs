@@ -462,6 +462,13 @@ impl Core {
         self.calls.unordered()
     }
 
+    /// docs/spec/sync/reset.md, Carried
+    #[cfg(feature = "counters")]
+    #[must_use]
+    pub const fn reopen_held(&self) -> bool {
+        matches!(self.reopen, crate::Reopen::Held)
+    }
+
     /// docs/spec/runtime/kernel.yaml, Gauged
     #[cfg(feature = "counters")]
     #[must_use]

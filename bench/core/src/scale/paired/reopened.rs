@@ -12,7 +12,11 @@
 //! the forward's outbox item rots first, so the reopened outbox reads past it
 //! (docs/spec/storage/outbox.md, Damaged), and the call answers the same, never sent;
 //! she signs in before she is online, and the call answers `left` and is never run in her account
-//! (docs/spec/sync/auth/switch.yaml, `PartitionedLane`).
+//! (docs/spec/sync/auth/switch.yaml, `PartitionedLane`). Made signed in, the call answers `left`
+//! when she signs out before her reopened store is admitted, or a second tab holding the store
+//! signs out, with her provider standing or retired, and is never sent while the store stands
+//! signed out, the reopen judged at the holder's stand, whoever holds it; the hosted calls the core visits
+//! per claim a signed-out reopened store makes offline stay flat from 10 claims to 100.
 //!
 //! The rewatched rows end a store corrupt under four subscribers of three watches: two of one
 //! hosted list, one of a list no subscriber asks the deployment for, and one hosted list opened
@@ -57,6 +61,14 @@ enum Case {
     Failed,
     /// She signs in, so her store leaves the signed-out partition.
     Signed,
+    /// Signed in when she makes the call, she signs out before her reopened store is admitted.
+    Out,
+    /// Signed in when she makes the call, a second tab arrives and signs out before her reopened
+    /// store is admitted.
+    Tabbed,
+    /// Signed in when she makes the call, a second tab arrives, her own provider retires, and the
+    /// second tab signs out before her reopened store is admitted.
+    Retired,
     /// The kept forward's outbox item rots before the store ends, so the reopened outbox reads
     /// past it.
     Rotted,
@@ -71,6 +83,8 @@ struct Reopened {
     sent: usize,
     /// Whether the core said its store ended for good.
     ended: bool,
+    /// Whether the reopened core still holds its carried calls unjudged.
+    held: bool,
 }
 
 impl Reopened {
@@ -106,25 +120,43 @@ fn claim(body: &str, refuse: bool) -> Value {
     ])
 }
 
-fn measured(pack: &str, program: &str, dir: &Path, case: Case) -> Result<Reopened, String> {
+/// Alice's device offline with row 0 claimed and a second claim of it, refused where it is taken,
+/// waiting at its barrier; `out` signs her out first.
+fn waiting(
+    pack: &str,
+    program: &str,
+    dir: &Path,
+    out: bool,
+) -> Result<(World, String, u32), String> {
     let mut world = World::open(program)?;
     world.alice(pack, dir)?;
     let peer = world.peers.first_mut().ok_or("no device")?;
-    let signed_in = std::mem::take(&mut peer.token);
-    let provider = peer.provider;
-    let auth = peer.driven.next_call();
-    peer.driven.drive(vec![CoreInput::Auth {
-        call: auth,
-        provider,
-        source: false,
-        fresh: true,
-    }])?;
-    world.settle()?;
+    let signed_in = if out {
+        std::mem::take(&mut peer.token)
+    } else {
+        peer.token.clone()
+    };
+    if out {
+        let auth = peer.driven.next_call();
+        peer.driven.drive(vec![CoreInput::Auth {
+            call: auth,
+            provider: peer.provider,
+            source: false,
+            fresh: true,
+        }])?;
+        world.settle()?;
+    }
     let peer = world.peers.first_mut().ok_or("no device")?;
     peer.online = false;
     peer.driven
         .drive(vec![CoreInput::Network { online: false }])?;
     world.call(0, CallKind::Mutation, "reads:claim", &claim("first", false))?;
+    let call = taken(&mut world, "second")?;
+    Ok((world, signed_in, call))
+}
+
+/// A claim of row 0, refused where it is taken, made by Alice's device.
+fn taken(world: &mut World, body: &str) -> Result<u32, String> {
     let peer = world.peers.first_mut().ok_or("no device")?;
     let call = peer.driven.next_call();
     let stand = Stand::Provider {
@@ -134,11 +166,22 @@ fn measured(pack: &str, program: &str, dir: &Path, case: Case) -> Result<Reopene
         call,
         request: CallRequest {
             stand,
-            ..request(CallKind::Mutation, "reads:claim", &claim("second", true))
+            ..request(CallKind::Mutation, "reads:claim", &claim(body, true))
         },
     }])?;
+    Ok(call)
+}
+
+fn measured(pack: &str, program: &str, dir: &Path, case: Case) -> Result<Reopened, String> {
+    let (mut world, signed_in, call) = waiting(
+        pack,
+        program,
+        dir,
+        !matches!(case, Case::Out | Case::Tabbed | Case::Retired),
+    )?;
     world.settle()?;
     let peer = world.peers.first_mut().ok_or("no device")?;
+    let provider = peer.provider;
     if let Some(answer) = peer.driven.settled(call) {
         return Err(format!(
             "the claim settled before the store ended: {}",
@@ -169,6 +212,36 @@ fn measured(pack: &str, program: &str, dir: &Path, case: Case) -> Result<Reopene
                 fresh: true,
             }])?;
         }
+        Case::Out => {
+            peer.token = String::new();
+            let auth = peer.driven.next_call();
+            peer.driven.drive(vec![CoreInput::Auth {
+                call: auth,
+                provider,
+                source: false,
+                fresh: true,
+            }])?;
+        }
+        Case::Tabbed | Case::Retired => {
+            let arrive = peer.driven.next_call();
+            peer.driven.drive(vec![CoreInput::Arrive {
+                call: arrive,
+                hosted: true,
+            }])?;
+            let Some(CoreAnswer::Provider { provider: tab }) = peer.driven.settled(arrive) else {
+                return Err("arrive numbered no provider".to_owned());
+            };
+            if matches!(case, Case::Retired) {
+                peer.driven.drive(vec![CoreInput::Retire { provider }])?;
+            }
+            let auth = peer.driven.next_call();
+            peer.driven.drive(vec![CoreInput::Auth {
+                call: auth,
+                provider: tab,
+                source: false,
+                fresh: true,
+            }])?;
+        }
     }
     let peer = world.peers.first_mut().ok_or("no device")?;
     peer.online = true;
@@ -178,12 +251,14 @@ fn measured(pack: &str, program: &str, dir: &Path, case: Case) -> Result<Reopene
     let peer = world.peers.first_mut().ok_or("no device")?;
     let answered = peer.driven.settled(call).map(|answer| kind(&answer));
     let ended = peer.driven.ended;
+    let held = peer.driven.core.reopen_held();
     let sent = claimed(&mut world.socket)?;
     world.socket.close();
     Ok(Reopened {
         answered,
         sent,
         ended,
+        held,
     })
 }
 
@@ -747,56 +822,30 @@ fn kind(answer: &CoreAnswer) -> String {
     }
 }
 
-/// Every case, each in its own directory under `dir`.
-fn measured_all(pack: &str, program: &str, dir: &Path) -> Result<Vec<Reopened>, String> {
-    let cases = [
-        ("carried", Case::Carried),
-        ("twice", Case::Twice),
-        ("failed", Case::Failed),
-        ("signed", Case::Signed),
-        ("rotted", Case::Rotted),
-    ];
-    let mut shown = Vec::new();
-    for (name, case) in cases {
-        let measured = measured(pack, program, &dir.join(name), case);
-        std::fs::remove_dir_all(dir.join(name)).ok();
-        shown.push(measured.map_err(|error| format!("{name}: {error}"))?);
+/// The hosted calls the core visits while Alice's signed-out device, its store reopened empty,
+/// makes `claims` more claims offline, each refused where it is taken and waiting at its barrier
+/// (docs/spec/sync/auth/switch.yaml, `PartitionedLane`).
+fn grown(pack: &str, program: &str, dir: &Path, claims: u32) -> Result<u64, String> {
+    let (mut world, _, _) = waiting(pack, program, dir, true)?;
+    world.settle()?;
+    let peer = world.peers.first_mut().ok_or("no device")?;
+    peer.driven.corrupted();
+    peer.driven.drive(Vec::new())?;
+    let before = peer.driven.core.hosted_visits();
+    for claim in 0..claims {
+        taken(&mut world, &format!("grown {claim}"))?;
     }
+    let peer = world.peers.first_mut().ok_or("no device")?;
+    let visits = peer.driven.core.hosted_visits() - before;
+    world.socket.close();
     std::fs::remove_dir_all(dir).ok();
-    Ok(shown)
+    Ok(visits)
 }
 
-pub(in super::super) fn run(args: &[String]) -> ExitCode {
-    let (Some(pack), Some(program)) = (args.first(), args.get(1)) else {
-        eprintln!("usage: bench-core scale reopened <pack> <socket> [dir]");
-        return ExitCode::FAILURE;
-    };
-    let dir = args.get(2).map_or_else(
-        || std::env::temp_dir().join("device-harness").join("reopened"),
-        PathBuf::from,
-    );
-    let shown = match measured_all(pack, program, &dir) {
-        Ok(shown) => shown,
-        Err(error) => {
-            eprintln!("reopened {error}");
-            return ExitCode::FAILURE;
-        }
-    };
-    let again = [
-        rewatched(pack, program, &dir.join("rewatched")).map(|shown| rewatching(&shown)),
-        remade(pack, program, &dir.join("remade")).map(|shown| remaking(&shown)),
-        posting(pack, program, &dir),
-        posting_many(pack, program, &dir),
-    ]
-    .map(|stands| {
-        stands.unwrap_or_else(|error| {
-            eprintln!("reopened watches: {error}");
-            false
-        })
-    });
-    std::fs::remove_dir_all(&dir).ok();
-    let [carried, twice, failed, signed, rotted] = shown.as_slice() else {
-        return ExitCode::FAILURE;
+/// Prints what each case showed and its rows; whether every row stands.
+fn forwarding(shown: &[Reopened]) -> bool {
+    let [carried, twice, failed, signed, rotted, out, tabbed, retired] = shown else {
+        return false;
     };
     println!(
         "reopened {}",
@@ -806,6 +855,9 @@ pub(in super::super) fn run(args: &[String]) -> ExitCode {
             "failed": failed.shown(),
             "signed": signed.shown(),
             "rotted": rotted.shown(),
+            "out": out.shown(),
+            "tabbed": tabbed.shown(),
+            "retired": retired.shown(),
         })
     );
     let forwarded = [
@@ -849,8 +901,118 @@ pub(in super::super) fn run(args: &[String]) -> ExitCode {
             signed.sent as u64,
             0,
         ),
+        (
+            "forwarded calls at their barrier when their store ends corrupt that answer left once it signs out before it is admitted",
+            u64::from(out.answered.as_deref() == Some("left")),
+            1,
+        ),
+        (
+            "forwarded calls at their barrier when their store ends corrupt the deployment runs once it signs out before it is admitted",
+            out.sent as u64,
+            0,
+        ),
+        (
+            "forwarded calls at their barrier when their store ends corrupt that answer left once a second tab, holding the store, signs out before it is admitted",
+            u64::from(tabbed.answered.as_deref() == Some("left")),
+            1,
+        ),
+        (
+            "forwarded calls at their barrier when their store ends corrupt the deployment runs once a second tab, holding the store, signs out before it is admitted",
+            tabbed.sent as u64,
+            0,
+        ),
+        (
+            "forwarded calls at their barrier when their store ends corrupt the deployment runs once their provider retires and the next tab signs out before it is admitted",
+            retired.sent as u64,
+            0,
+        ),
+        (
+            "reopened stores still holding their carried calls unjudged once the provider holding them stood",
+            [out, tabbed, retired]
+                .iter()
+                .filter(|case| case.held)
+                .count() as u64,
+            0,
+        ),
+        (
+            "forwarded calls at their barrier when their store ends corrupt that answer left once their provider retires and the next tab signs out before it is admitted",
+            u64::from(retired.answered.as_deref() == Some("left")),
+            1,
+        ),
     ];
-    if rows("core reopen forwarded", &forwarded) && again == [true; 4] {
+    rows("core reopen forwarded", &forwarded)
+}
+
+/// Whether the hosted calls the core visits a claim stay flat from 10 claims to 100.
+fn grows(pack: &str, program: &str, dir: &Path) -> bool {
+    let [Ok(few), Ok(many)] = [10, 100].map(|claims| {
+        grown(pack, program, &dir.join(format!("grown-{claims}")), claims)
+            .map_err(|error| eprintln!("reopened grown: {error}"))
+    }) else {
+        return false;
+    };
+    bench_trace::flat(
+        "core reopen forwarded",
+        "hosted calls visited per claim a signed-out reopened store makes offline",
+        "visits",
+        10,
+        few.div_ceil(10),
+        many.div_ceil(100),
+    )
+}
+
+/// Every case, each in its own directory under `dir`.
+fn measured_all(pack: &str, program: &str, dir: &Path) -> Result<Vec<Reopened>, String> {
+    let cases = [
+        ("carried", Case::Carried),
+        ("twice", Case::Twice),
+        ("failed", Case::Failed),
+        ("signed", Case::Signed),
+        ("rotted", Case::Rotted),
+        ("out", Case::Out),
+        ("tabbed", Case::Tabbed),
+        ("retired", Case::Retired),
+    ];
+    let mut shown = Vec::new();
+    for (name, case) in cases {
+        let measured = measured(pack, program, &dir.join(name), case);
+        std::fs::remove_dir_all(dir.join(name)).ok();
+        shown.push(measured.map_err(|error| format!("{name}: {error}"))?);
+    }
+    std::fs::remove_dir_all(dir).ok();
+    Ok(shown)
+}
+
+pub(in super::super) fn run(args: &[String]) -> ExitCode {
+    let (Some(pack), Some(program)) = (args.first(), args.get(1)) else {
+        eprintln!("usage: bench-core scale reopened <pack> <socket> [dir]");
+        return ExitCode::FAILURE;
+    };
+    let dir = args.get(2).map_or_else(
+        || std::env::temp_dir().join("device-harness").join("reopened"),
+        PathBuf::from,
+    );
+    let shown = match measured_all(pack, program, &dir) {
+        Ok(shown) => shown,
+        Err(error) => {
+            eprintln!("reopened {error}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let again = [
+        rewatched(pack, program, &dir.join("rewatched")).map(|shown| rewatching(&shown)),
+        remade(pack, program, &dir.join("remade")).map(|shown| remaking(&shown)),
+        posting(pack, program, &dir),
+        posting_many(pack, program, &dir),
+    ]
+    .map(|stands| {
+        stands.unwrap_or_else(|error| {
+            eprintln!("reopened watches: {error}");
+            false
+        })
+    });
+    std::fs::remove_dir_all(&dir).ok();
+    if forwarding(&shown) && grows(pack, program, &dir) && again == [true; 4] {
         ExitCode::SUCCESS
     } else {
         ExitCode::FAILURE

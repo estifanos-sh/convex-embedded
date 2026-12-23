@@ -181,6 +181,9 @@ impl Core {
         #[cfg(feature = "counters")]
         fresh.store.carry_fault(&self.store);
         fresh.recovered = std::mem::take(&mut self.recovered);
+        if emptied {
+            fresh.reopen = crate::Reopen::Held;
+        }
         #[cfg(feature = "counters")]
         {
             fresh.reending = reending;
@@ -227,10 +230,6 @@ impl Core {
         for (call, request, account) in deferred {
             let replicated = self.replicated(&request);
             self.calls.carried(call, request, (account, replicated));
-        }
-        // docs/spec/storage/outbox.md, Crossed; docs/spec/sync/reset.md, Carried
-        for (call, ..) in &reloaded {
-            self.outbox.cross(*call);
         }
         self.reseat(reloaded);
         for input in carried {
@@ -364,6 +363,10 @@ impl Core {
 
     /// docs/spec/runtime/kernel.yaml, Reopened, Gated; docs/spec/sync/reset.md, Carried
     fn reseat(&mut self, reloaded: Vec<crate::calls::Bound>) {
+        // docs/spec/storage/outbox.md, Crossed; docs/spec/sync/reset.md, Carried
+        for (call, ..) in &reloaded {
+            self.outbox.cross(*call);
+        }
         let (gated, reloaded): (Vec<_>, Vec<_>) = reloaded
             .into_iter()
             .map(|bound| (bound, self.calls.relaunching()))

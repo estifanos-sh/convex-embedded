@@ -276,6 +276,8 @@ pub struct Core {
     unread: Option<Unread>,
     /// docs/spec/storage/end.md, Watches
     recovered: Vec<Recovered>,
+    /// docs/spec/sync/reset.md, Carried
+    reopen: Reopen,
     /// docs/spec/runtime/kernel.yaml, Fenced
     receipts: receipts::Receipts,
     asked: Asked,
@@ -385,6 +387,13 @@ enum Stored {
     Reset {
         call: u32,
     },
+}
+
+/// docs/spec/sync/auth/switch.yaml, `PartitionedLane`; docs/spec/sync/reset.md, Carried
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Reopen {
+    Held,
+    Judged,
 }
 
 /// docs/spec/storage/lifecycle.yaml, Core
@@ -630,6 +639,7 @@ impl Core {
             deferred: Vec::new(),
             unrouted: Vec::new(),
             recovered: Vec::new(),
+            reopen: Reopen::Judged,
             peers: Peers::default(),
             reports: report::Reports::default(),
             slot: Slot::new(selector_key),

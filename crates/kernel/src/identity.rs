@@ -295,6 +295,13 @@ impl Identity {
         ))
     }
 
+    /// docs/spec/sync/auth/switch.yaml, `PartitionedLane`; docs/spec/sync/reset.md, Carried
+    pub(crate) fn stood(&self, provider: u32) -> bool {
+        self.providers
+            .get(&provider)
+            .is_some_and(|entry| matches!(entry.state, State::Admitted | State::SignedOut))
+    }
+
     /// docs/spec/runtime/kernel.yaml, Admitted
     pub(crate) fn made_as(&self, provider: u32) -> u32 {
         match self.providers.get(&provider) {

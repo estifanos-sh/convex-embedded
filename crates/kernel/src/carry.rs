@@ -198,6 +198,18 @@ impl Core {
     /// docs/spec/runtime/kernel.yaml, Lent
     pub(super) fn entered(&mut self, before: u32) {
         let entered = self.calls.moves() != before;
+        if self.reopen == crate::Reopen::Held {
+            let stood = self
+                .identity
+                .holder()
+                .is_some_and(|(provider, _)| self.identity.stood(provider));
+            if entered || stood {
+                self.reopen = crate::Reopen::Judged;
+            }
+            if stood && !entered {
+                self.fence_left(Vec::new());
+            }
+        }
         if entered {
             self.urls.keep(Some(self.calls.partition()));
         }

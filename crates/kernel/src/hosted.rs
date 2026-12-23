@@ -789,6 +789,14 @@ impl Hosted {
 
     /// docs/spec/sync/auth/partitions.yaml, Unpushed; docs/spec/sync/auth/switch.yaml, `PartitionedLane`
     fn leave(&mut self, partition: &str) -> Vec<CallId> {
+        #[cfg(feature = "counters")]
+        {
+            self.visits += (self.mutations.len()
+                + self.deferred.len()
+                + self.placing.len()
+                + self.rejoining.len()
+                + self.awaiting.parked.len()) as u64;
+        }
         let mut left = Vec::new();
         self.mutations
             .retain(|asked| asked.stays(partition, &mut left));
@@ -1204,9 +1212,12 @@ impl Core {
         self.place();
     }
 
-    /// docs/spec/sync/auth/partitions.yaml, Unpushed; docs/spec/sync/auth/switch.yaml, `PartitionedLane`
+    /// docs/spec/sync/auth/partitions.yaml, Unpushed; docs/spec/sync/auth/switch.yaml, `PartitionedLane`; docs/spec/sync/reset.md, Carried
     pub(crate) fn fence_left(&mut self, unsent: Vec<Asked>) {
         self.hosted.unsent(unsent);
+        if self.reopen == crate::Reopen::Held {
+            return;
+        }
         let left: Vec<CallId> = self
             .hosted
             .leave(self.calls.partition())

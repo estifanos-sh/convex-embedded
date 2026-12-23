@@ -6665,33 +6665,6 @@
   },
   {
     "side": "oracle",
-    "class": "settled | device # _embedded/keys:invite never settled once the world is quiet",
-    "steps": [
-      {
-        "op": "visit",
-        "at": 0,
-        "page": 0
-      },
-      {
-        "op": "invite",
-        "at": 0,
-        "sealed": false
-      },
-      {
-        "op": "corrupt",
-        "at": 0
-      },
-      {
-        "op": "quiet"
-      }
-    ],
-    "entropy": 163,
-    "seeds": [163],
-    "owner": "kept-roots (T-01a29381-9a89-7236-a7cd-1d2092d50a42)",
-    "cause": "seed 163: a corrupt end empties the keyring store that held the root the space's run signed, so the outbox replays the space's insert with no root, the deployment files it unrooted, and the invite waits on a log no act can root (docs/spec/sync/keys.yaml, Borne; the fix is Rode round 4, rift/rode-model-4, lean/Embedded/Rode.lean, Kept.later_unrooted)"
-  },
-  {
-    "side": "oracle",
     "class": "keyed | the deployment holds the keyring of private space \"#\" with no Key once the world is quiet",
     "steps": [
       {
@@ -6737,33 +6710,6 @@
     "entropy": 154,
     "owner": "sealing (T-01a29208-8234-7692-980d-dcae0bac257d)",
     "cause": "the root commits and settles without its first Key: Bob's store ends corrupt between his root's replay and his first Key, so the space's only keyring stays staged and its sealed name opens for no one (docs/spec/sync/keys.yaml, Borne); planted before as: the outbox's call frame kept no sealed after-images, so a call a corrupt end replayed (Reconcile) was queued with none: the deployment's replay of pages:create stored its own ctx.open mark in pages.title where the device's envelope belonged, and every device then refused the page EMBEDDED_SEALED unsuited (docs/spec/storage/outbox.md, Call; docs/spec/fields/sealed.yaml, Image)"
-  },
-  {
-    "side": "oracle",
-    "class": "settled | device # _embedded/keys:invite never settled once the world is quiet",
-    "steps": [
-      {
-        "op": "visit",
-        "at": 0,
-        "page": 0
-      },
-      {
-        "op": "invite",
-        "at": 0,
-        "sealed": true
-      },
-      {
-        "op": "corrupt",
-        "at": 0
-      },
-      {
-        "op": "quiet"
-      }
-    ],
-    "entropy": 163,
-    "seeds": [163],
-    "owner": "kept-roots (T-01a29381-9a89-7236-a7cd-1d2092d50a42)",
-    "cause": "seed 163 with a sealed space: a corrupt end empties the keyring store that held the root, first Key and sender record the space's run signed, so the replay files the space unrooted and the invite never settles (docs/spec/sync/keys.yaml, Borne; the fix is Rode round 4, rift/rode-model-4, lean/Embedded/Rode.lean, Kept.later_unrooted)"
   },
   {
     "side": "oracle",
@@ -10616,5 +10562,184 @@
     "gate": "outboxed shared: reconnect deployment documents its index ranges examined a write",
     "owner": "moved-rows (T-01a2a249-f6f1-77e2-97cf-e1a0c3486c48)",
     "cause": "a device back from a long offline session in a shared space makes the deployment look at more documents for each write the more it queued: 288.6 a write at 1,000 writes and 2,544.6 at 10,000, 8.82x, measured on 8ad7b85b; a private space's stay at 19.1 and 23.8. The gate passed at 1.19x on 1ea692b9. Which read grows is not found yet (docs/spec/principles.yaml, Cost)"
+  },
+  {
+    "side": "planted",
+    "class": "settled | device # _embedded/keys:invite never settled once the world is quiet",
+    "steps": [
+      {
+        "op": "visit",
+        "at": 0,
+        "page": 0
+      },
+      {
+        "op": "invite",
+        "at": 0,
+        "sealed": false
+      },
+      {
+        "op": "corrupt",
+        "at": 0
+      },
+      {
+        "op": "quiet"
+      }
+    ],
+    "entropy": 163,
+    "seeds": [163],
+    "owner": "kept-roots (T-01a29381-9a89-7236-a7cd-1d2092d50a42)",
+    "cause": "a deployment mutation carried across the emptying stays carried while the reopened store reads the unauthenticated partition before its account is admitted again (docs/spec/sync/auth/switch.yaml, PartitionedLane; docs/spec/sync/reset.md, Carried); was: seed 163: a corrupt end empties the keyring store that held the root the space's run signed, so the outbox replays the space's insert with no root, the deployment files it unrooted, and the invite waits on a log no act can root (docs/spec/sync/keys.yaml, Borne; the fix is Rode round 4, rift/rode-model-4, lean/Embedded/Rode.lean, Kept.later_unrooted)"
+  },
+  {
+    "side": "planted",
+    "class": "settled | device # _embedded/keys:invite never settled once the world is quiet",
+    "steps": [
+      {
+        "op": "visit",
+        "at": 0,
+        "page": 0
+      },
+      {
+        "op": "invite",
+        "at": 0,
+        "sealed": true
+      },
+      {
+        "op": "corrupt",
+        "at": 0
+      },
+      {
+        "op": "quiet"
+      }
+    ],
+    "entropy": 163,
+    "seeds": [163],
+    "owner": "kept-roots (T-01a29381-9a89-7236-a7cd-1d2092d50a42)",
+    "cause": "a deployment mutation carried across the emptying stays carried while the reopened store reads the unauthenticated partition before its account is admitted again (docs/spec/sync/auth/switch.yaml, PartitionedLane; docs/spec/sync/reset.md, Carried); was: seed 163 with a sealed space: a corrupt end empties the keyring store that held the root, first Key and sender record the space's run signed, so the replay files the space unrooted and the invite never settles (docs/spec/sync/keys.yaml, Borne; the fix is Rode round 4, rift/rode-model-4, lean/Embedded/Rode.lean, Kept.later_unrooted)"
+  },
+  {
+    "side": "planted",
+    "class": "left | device # invites:create answered Left",
+    "steps": [
+      {
+        "op": "invite",
+        "at": 1,
+        "sealed": true
+      },
+      {
+        "op": "corrupt",
+        "at": 1
+      },
+      {
+        "op": "signout",
+        "at": 2
+      },
+      {
+        "op": "rotate"
+      },
+      {
+        "op": "refuse",
+        "at": 1,
+        "refused": true
+      },
+      {
+        "op": "quiet"
+      }
+    ],
+    "entropy": 143,
+    "owner": "audit (T-01a29208-74ac-72f1-adfb-35f6109292d6)",
+    "cause": "a deployment mutation carried across a second emptying stays carried while the reopened store reads the unauthenticated partition before its account is admitted again; a reopen is no leave (docs/spec/sync/auth/switch.yaml, PartitionedLane; docs/spec/sync/reset.md, Carried)"
+  },
+  {
+    "side": "planted",
+    "class": "left | device # invites:create answered Left",
+    "steps": [
+      {
+        "op": "invite",
+        "at": 1,
+        "sealed": true
+      },
+      {
+        "op": "corrupt",
+        "at": 1
+      },
+      {
+        "op": "signout",
+        "at": 0
+      },
+      {
+        "op": "rotate"
+      },
+      {
+        "op": "refuse",
+        "at": 1,
+        "refused": true
+      },
+      {
+        "op": "quiet"
+      }
+    ],
+    "entropy": 143,
+    "owner": "audit (T-01a29208-74ac-72f1-adfb-35f6109292d6)",
+    "cause": "a deployment mutation carried across a second emptying stays carried while the reopened store reads the unauthenticated partition before its account is admitted again; a reopen is no leave (docs/spec/sync/auth/switch.yaml, PartitionedLane; docs/spec/sync/reset.md, Carried)"
+  },
+  {
+    "side": "oracle",
+    "class": "settled | device # _embedded/keys:invite never settled once the world is quiet",
+    "steps": [
+      {
+        "op": "comment",
+        "at": 0,
+        "page": 0
+      },
+      {
+        "op": "visit",
+        "at": 0,
+        "page": 0
+      },
+      {
+        "op": "invite",
+        "at": 0,
+        "sealed": false
+      },
+      {
+        "op": "corrupt",
+        "at": 0
+      },
+      {
+        "op": "quiet"
+      }
+    ],
+    "entropy": 163,
+    "owner": "kept-roots (T-01a29381-9a89-7236-a7cd-1d2092d50a42)",
+    "cause": "seed 163 shrunk again once a carried invite stays carried across the emptying (docs/spec/sync/auth/switch.yaml, PartitionedLane): a corrupt end empties the keyring store that held the root the space's run signed, so the outbox replays the space's insert with no root, the deployment files it unrooted, and the invite waits on a log no act can root (docs/spec/sync/keys.yaml, Borne)"
+  },
+  {
+    "side": "planted",
+    "class": "left | device # invites:create answered Left",
+    "steps": [
+      {
+        "op": "invite",
+        "at": 1,
+        "sealed": true
+      },
+      {
+        "op": "corrupt",
+        "at": 1
+      },
+      {
+        "op": "signout",
+        "at": 1
+      },
+      {
+        "op": "rotate"
+      },
+      {
+        "op": "quiet"
+      }
+    ],
+    "entropy": 143,
+    "owner": "audit (T-01a29208-74ac-72f1-adfb-35f6109292d6)",
+    "cause": "a sign-out during the reopen is the reopened store's first stand though it keeps the emptied store's key, so it judges the carried call as a leave does, answering it left and keeping it in the outbox (docs/spec/sync/auth/switch.yaml, PartitionedLane)"
   }
 ]

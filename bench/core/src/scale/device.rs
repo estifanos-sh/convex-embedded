@@ -2,7 +2,7 @@
 //! feeds the core its inputs and collects what it published and settled, with a deployment
 //! configured that never answers unless the row plays one (`heavy.rs`'s `Socket`, `landed.rs`).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, mpsc};
@@ -156,6 +156,9 @@ pub(super) struct Driven {
     asked: BTreeMap<u32, u32>,
     /// The token the host last answered each provider's read with.
     tokens: BTreeMap<u32, Option<String>>,
+    /// The providers whose source the host last set to none: signed out, so the host answers each
+    /// of their token reads with no token (docs/spec/runtime/kernel.yaml, Admitted).
+    pub(super) sourceless: BTreeSet<u32>,
     /// Whether the core said its store ended for good (docs/spec/runtime/calls.yaml, Ended).
     pub(super) ended: bool,
     /// The idle answers the core gave owing maintenance a wake would pay, counted only for a gate
@@ -565,6 +568,7 @@ impl Driven {
             published: None,
             read: 0,
             watched: BTreeMap::new(),
+            sourceless: BTreeSet::new(),
             heard: None,
             staged: 0,
             peered: None,
@@ -664,6 +668,15 @@ impl Driven {
             inputs.extend(std::mem::take(&mut self.owed));
             for input in &inputs {
                 match input {
+                    CoreInput::Auth {
+                        provider, source, ..
+                    } => {
+                        if *source {
+                            self.sourceless.remove(provider);
+                        } else {
+                            self.sourceless.insert(*provider);
+                        }
+                    }
                     CoreInput::Watch { watch, request, .. } => {
                         let made = match request.stand {
                             Stand::Provider { provider } => Some(provider),

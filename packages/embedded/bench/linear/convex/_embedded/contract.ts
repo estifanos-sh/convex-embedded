@@ -424,6 +424,7 @@ const entries = {
     status: { kind: "mutation", placement: "remote", visibility: "internal" },
     twice: { kind: "mutation", placement: "remote", visibility: "internal" },
     vault: { kind: "mutation", placement: "remote", visibility: "internal" },
+    vaulted: { kind: "mutation", placement: "remote", visibility: "public" },
   },
   reads: {
     all: { kind: "query", placement: "replicated", visibility: "public" },
@@ -809,7 +810,7 @@ const entries = {
 
 export const embeddedManifest = /* @__PURE__ */ stampManifest(entries, analysis, contexts);
 
-export const moduleGraphHash = "583c9a5515dec4a6700457731197088a61dd4a9d8887da580daf52d762fec69b";
+export const moduleGraphHash = "70a9445c707be6b87bef6368685193bebf9552190b018ed61fa6428a2a0bdb0c";
 
 export const schemaHash = "41de72343d2afd6700da9cccdf2637c445c410d50d7f9a94bbdfc026c7850d04";
 

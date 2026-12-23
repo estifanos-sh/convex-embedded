@@ -394,6 +394,7 @@ export const { replicated, revisions } = new Module<typeof schema>({
       status: "remote mutation",
       twice: "remote mutation",
       vault: "remote mutation",
+      vaulted: "remote mutation",
     },
     reads: {
       all: "query",
