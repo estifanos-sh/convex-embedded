@@ -29,6 +29,8 @@
 //   --web 300,3000          pages in a space the web demo shows, scrolls and adds to
 //   --absorb 4000           children of a block `blocks:merge` moves into its sibling, beside
 //                           plain Convex's same walk (`plain:absorb`)
+//   --pushed 100,1000       one-insert calls one writer makes one after another inside Convex's index
+//                           retention: what its last pushes cost beyond its first
 //   --shapes insert,edit    the shapes axis's rows by key (default every shape): a synthetic app's
 //                           writes and reads on a device beside their plain twins (`SHAPES`)
 //   --samples 50            creates, keystrokes and remote changes measured a size
@@ -87,6 +89,7 @@ const { values } = parseArgs({
     devices: { type: "string", default: "5,50" },
     web: { type: "string", default: "300,3000" },
     absorb: { type: "string", default: "4000" },
+    pushed: { type: "string", default: "100,1000" },
     samples: { type: "string", default: "50" },
     keep: { type: "boolean", default: false },
     out: { type: "string", default: "target/bench/scale" },
@@ -98,7 +101,7 @@ const OUT = join(ROOT, values.out);
 const sizes = (list: string): number[] => list.split(",").map(Number);
 const axes = new Set(values.axes.split(","));
 if (values.axes === "pages,blocks,history,spaces,devices")
-  for (const axis of ["web", "absorb"]) axes.add(axis);
+  for (const axis of ["web", "absorb", "pushed"]) axes.add(axis);
 const SAMPLES = Number(values.samples);
 /** `SPLIT=1`: the pages axis holds pages:list as `usePaginatedQuery` does, split when it grows. */
 const SPLITTING = process.env.SPLIT === "1";
@@ -3285,6 +3288,83 @@ const heapAxis = async (size: number): Promise<void> => {
   await reader.ask("release");
 };
 
+/**
+ * One writer's `size` one-insert calls, each pushed before the next, all inside Convex's index
+ * retention (`INDEX_RETENTION_DELAY`, 4 minutes), so an index entry a push rewrites stays behind it
+ * as a tombstone every later read of that index walks. Its first and last {@link SAMPLES} calls are
+ * timed apart ({@link pushedRows}): a push costs what it touches (Principle 7), never what the
+ * writer pushed before it.
+ */
+const pushedAxis = async (size: number): Promise<void> => {
+  const owner = await writing();
+  await owner.hold("keys", "_embedded/keys:state");
+  await owner.until("keys", '"kind":"unlocked"');
+  await owner.ask("drop", { tag: "keys" });
+  const call = async (at: number) =>
+    await owner.ask("burst", {
+      name: "shapes:write",
+      list: [
+        {
+          group: `pushed ${size}`,
+          reads: 0,
+          inserts: 1,
+          fields: 0,
+          body: shapedBody(`${at}`, 100),
+        },
+      ],
+    });
+  await timed(`pushed ${size} first`, async () => {
+    for (let at = 0; at < SAMPLES; at++) await call(at);
+  });
+  await timed(`pushed ${size} between`, async () => {
+    for (let at = SAMPLES; at < size - SAMPLES; at++) await call(at);
+  });
+  await timed(`pushed ${size} last`, async () => {
+    for (let at = Math.max(SAMPLES, size - SAMPLES); at < size; at++) await call(at);
+  });
+};
+
+/** Each pushed size's median push in its last calls less in its first, none where faster: grown, it
+ * is red; a window untimed or holding fewer than its calls is unsampled. */
+const pushedRows = (events: readonly Record<string, unknown>[]): void => {
+  const median = (name: string): number | string => {
+    const window = windows.find((one) => one.name === name);
+    if (window === undefined) return `its window ${name} was never timed`;
+    const ms = events
+      .filter(
+        (event) =>
+          text(event.identifier) === "embedded:push" &&
+          !event.occInfo &&
+          typeof event.timestamp === "number" &&
+          window.first <= event.timestamp &&
+          event.timestamp <= window.last,
+      )
+      .map((event) => Number(event.executionTime) * 1000)
+      .sort((a, b) => a - b);
+    if (ms.length < SAMPLES) return `its window ${name} holds ${ms.length} of ${SAMPLES} pushes`;
+    return ms[Math.floor(ms.length / 2)] ?? 0;
+  };
+  for (const size of sizes(values.pushed)) {
+    const first = median(`pushed ${size} first`);
+    const last = median(`pushed ${size} last`);
+    const operation = "a writer's push past its first, its exec ms beyond theirs";
+    if (typeof first === "string") {
+      rows.push({ axis: "pushed", size, operation, unsampled: first });
+      continue;
+    }
+    if (typeof last === "string") {
+      rows.push({ axis: "pushed", size, operation, unsampled: last });
+      continue;
+    }
+    report({
+      axis: "pushed",
+      size,
+      operation,
+      counted: { laterMsPerOp: Math.max(0, Math.round((last - first) * 10) / 10) },
+    });
+  }
+};
+
 /** Each absorb size's merge: refused, with Convex's message, or applied. */
 const absorbed: { size: number; refused: string | undefined }[] = [];
 
@@ -4151,6 +4231,7 @@ const AXES: Record<string, [string, (size: number) => Promise<void>]> = {
   devices: [values.devices, devicesAxis],
   web: [values.web, webAxis],
   absorb: [values.absorb, absorbAxis],
+  pushed: [values.pushed, pushedAxis],
 };
 
 try {
@@ -4201,6 +4282,7 @@ try {
   grownRows(completions);
   pushedCountRows(completions);
   absorbedRows(completions);
+  if (axes.has("pushed")) pushedRows(completions);
   openedRows(completions);
   for (const [row, { window, units, plain }] of counting) {
     const found = windows.find((one) => one.name === window);
