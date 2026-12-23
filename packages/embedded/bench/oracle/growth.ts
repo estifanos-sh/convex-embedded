@@ -45,6 +45,8 @@ import { Replicas } from "../../src/component/sequenced/replicas";
 import type { Receipt } from "../../src/component/sequenced/answers";
 import { Retirement } from "../../src/component/retirement";
 import { write as asksWrite } from "../../src/component/asks";
+import { Room } from "../../src/component/room";
+import { Cells } from "../../src/lib/cells";
 import { Meter as Budget } from "../../src/component/meter";
 import { ConvexStore } from "../../src/component/chunked/store";
 import { ConvexReads } from "../../src/component/chunked/reads";
@@ -1231,6 +1233,66 @@ export class Growth {
       `growth: ${units === 1 && bare ? "deployment" : "RED deployment"} a get and a revision's read of a row its push's run inserted and placed: ${units} unit(s) stored, fields read ${shown.join(" | ")}`,
     );
     return { failed };
+  }
+
+  /** docs/spec/sync/peers.yaml, Superseded: a push's blind write of one cell, after `rows` cells
+   * its writer passed have stood and gone, reads that cell's passed rows and no other cell's, and
+   * stands the one passed row it touches while another writer's stay. */
+  static async taken(this: void, print: (line: string) => void): Promise<{ failed: number }> {
+    const [writer, other] = ["a1".repeat(16), "b2".repeat(16)];
+    const passed = (owner: string, rowId: string) => ({
+      digest: `${owner}${rowId}`.padEnd(64, "0"),
+      table: "notes",
+      rowId,
+      cell: "title",
+      writer: owner,
+      claimed: "c3".repeat(16),
+      at: 0,
+    });
+    const claimed = async (
+      rows: number,
+    ): Promise<{ walked: number; standing: number; others: number }> => {
+      const store = new Versions();
+      store.unlimited = true;
+      await store.write(async (ctx) => {
+        for (let at = 0; at < rows; at += 1) {
+          await ctx.db.insert("passed", passed(writer, `gone${at}`));
+          await ctx.db.insert("passed", passed(other, `kept${at}`));
+        }
+        await ctx.db.insert("passed", passed(writer, "touched"));
+      });
+      store.unlimited = false;
+      store.tombs = new Map();
+      await store.write(async (ctx) => {
+        for (const { _id, rowId } of await ctx.db.query("passed").collect())
+          if (typeof rowId === "string" && rowId.startsWith("gone"))
+            await ctx.db.delete("passed", _id);
+      });
+      const before = store.counted;
+      const [read, dead] = [before.read, before.dead];
+      const standing = await store.write(async (ctx) => {
+        const room: Room = Reflect.construct(Room, [ctx]);
+        const wrote = new Cells();
+        wrote.add("notes", "touched", "title");
+        return await room.claim({ writer, counter: 1 }, [], wrote, new Cells());
+      });
+      const walked = store.counted.read - read + store.counted.dead - dead;
+      const others = await store.write(
+        async (ctx) =>
+          (await ctx.db.query("passed").collect()).filter((row) => row.writer === other).length,
+      );
+      return { walked, standing, others: others - rows };
+    };
+    const small = await claimed(100);
+    const big = await claimed(1000);
+    const red =
+      big.walked > 2 * small.walked + SLACK ||
+      small.standing + big.standing !== 2 ||
+      small.others + big.others !== 0;
+    print(
+      `growth: ${red ? "RED deployment" : "deployment"} a blind write of one cell after its writer's 100 -> 1000 passed cells stood: entries walked ${small.walked} -> ${big.walked}, stood ${small.standing} + ${big.standing} of 2, another writer's passed rows lost ${-(small.others + big.others)}`,
+    );
+    return { failed: red ? 1 : 0 };
   }
 
   /** docs/spec/mutations/admission.yaml, Slot, Amended: a writer's slot is empty once a seal or a
