@@ -10560,10 +10560,52 @@
   },
   {
     "side": "scale",
-    "harness": "core stuck follows",
-    "gate": "her read of the row showing what its query returns, a page returning another value at the text's path",
+    "harness": "core removed list",
+    "gate": "her paged removal that settled, 10 rows",
     "owner": "coverage (T-01a29381-9a89-7236-a7cd-1d2092d50a42)",
-    "cause": "a page returning the text in capitals hands a capability whose digest is of a value the row never stores; after Bob writes the text the device's follow ends unasked and its row is reported caught, so no answer is held, but the device keeps `seed` and shows `SEED` for good where Convex's client shows `HIS` (docs/spec/fields/disclosure.yaml, Capability; docs/spec/sync/driver.yaml, Follow; docs/spec/principles.yaml, Deterministic)"
+    "cause": "her first page's removal answered, a removed text's follow is answered renew once the row lost its key and stays Renewed for good, as no page hands a capability for a field the row no longer holds, so the row's watch stalls into `late` and its unpaid answer holds every later answer and settlement on her client, her second removal and her read loading until a relaunch (docs/spec/queries/watches.yaml, Late; docs/spec/sync/driver.yaml, Follow)"
+  },
+  {
+    "side": "scale",
+    "harness": "core removed list",
+    "gate": "her read of another row that settled after her paged removal, 10 rows",
+    "owner": "coverage (T-01a29381-9a89-7236-a7cd-1d2092d50a42)",
+    "cause": "her first page's removal answered, a removed text's follow is answered renew once the row lost its key and stays Renewed for good, as no page hands a capability for a field the row no longer holds, so the row's watch stalls into `late` and its unpaid answer holds every later answer and settlement on her client, her second removal and her read loading until a relaunch (docs/spec/queries/watches.yaml, Late; docs/spec/sync/driver.yaml, Follow)"
+  },
+  {
+    "side": "scale",
+    "harness": "core removed list",
+    "gate": "her paged removal that settled, 100 rows",
+    "owner": "coverage (T-01a29381-9a89-7236-a7cd-1d2092d50a42)",
+    "cause": "her first page's removal answered, a removed text's follow is answered renew once the row lost its key and stays Renewed for good, as no page hands a capability for a field the row no longer holds, so the row's watch stalls into `late` and its unpaid answer holds every later answer and settlement on her client, her second removal and her read loading until a relaunch (docs/spec/queries/watches.yaml, Late; docs/spec/sync/driver.yaml, Follow)"
+  },
+  {
+    "side": "scale",
+    "harness": "core removed list",
+    "gate": "her read of another row that settled after her paged removal, 100 rows",
+    "owner": "coverage (T-01a29381-9a89-7236-a7cd-1d2092d50a42)",
+    "cause": "her first page's removal answered, a removed text's follow is answered renew once the row lost its key and stays Renewed for good, as no page hands a capability for a field the row no longer holds, so the row's watch stalls into `late` and its unpaid answer holds every later answer and settlement on her client, her second removal and her read loading until a relaunch (docs/spec/queries/watches.yaml, Late; docs/spec/sync/driver.yaml, Follow)"
+  },
+  {
+    "side": "scale",
+    "harness": "core removed list",
+    "gate": "her paged removal that settled, 1000 rows",
+    "owner": "coverage (T-01a29381-9a89-7236-a7cd-1d2092d50a42)",
+    "cause": "her first page's removal answered, a removed text's follow is answered renew once the row lost its key and stays Renewed for good, as no page hands a capability for a field the row no longer holds, so the row's watch stalls into `late` and its unpaid answer holds every later answer and settlement on her client, her second removal and her read loading until a relaunch (docs/spec/queries/watches.yaml, Late; docs/spec/sync/driver.yaml, Follow)"
+  },
+  {
+    "side": "scale",
+    "harness": "core removed list",
+    "gate": "her read of another row that settled after her paged removal, 1000 rows",
+    "owner": "coverage (T-01a29381-9a89-7236-a7cd-1d2092d50a42)",
+    "cause": "her first page's removal answered, a removed text's follow is answered renew once the row lost its key and stays Renewed for good, as no page hands a capability for a field the row no longer holds, so the row's watch stalls into `late` and its unpaid answer holds every later answer and settlement on her client, her second removal and her read loading until a relaunch (docs/spec/queries/watches.yaml, Late; docs/spec/sync/driver.yaml, Follow)"
+  },
+  {
+    "side": "scale",
+    "harness": "core removed follows",
+    "gate": "rejected revisions her device shows without a relaunch, removed by another device while its own refused write is pending",
+    "owner": "coverage (T-01a29381-9a89-7236-a7cd-1d2092d50a42)",
+    "cause": "her refused write is kept as a rejected revision, but her device never shows it: the removed text's follow stays Renewed for good and its stalled watch holds every later answer on her client, her revisions read included, until a relaunch (docs/spec/queries/watches.yaml, Late; docs/spec/mutations/revisions.yaml, Called; docs/spec/principles.yaml, NoLoss)"
   },
   {
     "side": "scale",

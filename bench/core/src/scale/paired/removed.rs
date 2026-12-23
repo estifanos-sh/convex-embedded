@@ -358,8 +358,8 @@ fn acted(world: &mut World, id: &Value, case: Case) -> Result<u64, String> {
 /// One case over Alice's and Bob's devices: the writes that settled of its three, whether her last
 /// read settled, whether her read and the deployment's row, as a device opened after it all reads
 /// it, end with the case's text, both devices' revision reads that settled, and the `rejected`
-/// revisions they hold that the application's run decided and that none did.
-fn followed(pack: &str, program: &str, dir: &Path, case: Case) -> Result<[u64; 7], String> {
+/// revisions they hold that the application's run decided and that none did, and those her device shows.
+fn followed(pack: &str, program: &str, dir: &Path, case: Case) -> Result<[u64; 8], String> {
     let mut world = World::open(program)?;
     world.alice(pack, dir)?;
     let mut bob = super::Peer::new("bob", 2, super::Driven::apart(pack, &dir.join("bob"))?);
@@ -413,6 +413,7 @@ fn followed(pack: &str, program: &str, dir: &Path, case: Case) -> Result<[u64; 7
     let device = read && shown == case.shown();
     let mut histories = 0;
     let mut codes = Vec::new();
+    let mut heard = 0;
     for at in 0..2 {
         let history = world.loaded(
             at,
@@ -430,6 +431,9 @@ fn followed(pack: &str, program: &str, dir: &Path, case: Case) -> Result<[u64; 7
                 .flatten()
                 .filter_map(super::oracle::rejected),
         );
+        if at == 0 {
+            heard = codes.len() as u64;
+        }
     }
     let decided = codes.iter().filter(|code| *code == "REMOVED").count() as u64;
     let undecided = codes.len() as u64 - decided;
@@ -454,6 +458,7 @@ fn followed(pack: &str, program: &str, dir: &Path, case: Case) -> Result<[u64; 7
         histories,
         decided,
         undecided,
+        heard,
     ])
 }
 
@@ -576,22 +581,112 @@ fn page_runs(world: &mut World) -> Result<u64, String> {
     }))
 }
 
-/// Alice's list of `count` rows, each's text then removed by her one mutation: whether it and her
-/// read of another row settle, the page runs from the removal until that read settled, and the
-/// rounds the world took to settle each.
-fn listed(pack: &str, program: &str, dir: &Path, count: u32) -> Result<[u64; 4], String> {
+/// Who removes the text from every row of Alice's list, and in how many mutations.
+#[derive(Clone, Copy)]
+enum Remover {
+    /// Alice, by her one `borns:unsetAll`.
+    Alice,
+    /// Alice, by ten `borns:unsetPage` of a tenth of the list each: every one after the first
+    /// lands behind the follows the one before renewed.
+    Paged,
+    /// Bob, by `borns:unsetPage` a page of 100 rows at a time, so 1,000 rows stay inside Convex's
+    /// read limit.
+    Bob,
+}
+
+impl Remover {
+    const fn name(self) -> &'static str {
+        match self {
+            Self::Alice => "her",
+            Self::Paged => "her paged",
+            Self::Bob => "Bob's",
+        }
+    }
+
+    const fn counts(self) -> &'static [u32] {
+        match self {
+            Self::Alice => &[10, 100],
+            Self::Paged | Self::Bob => &[10, 100, 1000],
+        }
+    }
+
+    /// Removes the text from every row of the list: whether every call settled, and the rounds
+    /// they took.
+    fn remove(self, world: &mut World, count: u32) -> Result<(bool, usize), String> {
+        let run = Value::String("listed".to_owned());
+        let (at, size) = match self {
+            Self::Paged => (0, count / 10),
+            _ => (1, 100),
+        };
+        match self {
+            Self::Alice => {
+                let (unset, rounds) = world.loaded_within(
+                    0,
+                    CallKind::Mutation,
+                    "borns:unsetAll",
+                    &object(&[("run", run)]),
+                    (super::ROUNDS, &mut |_| Ok(())),
+                )?;
+                Ok((unset.is_some(), rounds))
+            }
+            Self::Paged | Self::Bob => {
+                let (mut cursor, mut took) = (Value::Null, 0);
+                loop {
+                    let (next, rounds) = world.loaded_within(
+                        at,
+                        CallKind::Mutation,
+                        "borns:unsetPage",
+                        &object(&[
+                            ("run", run.clone()),
+                            ("cursor", cursor),
+                            ("size", Value::Float64(f64::from(size))),
+                        ]),
+                        (super::ROUNDS, &mut |_| Ok(())),
+                    )?;
+                    took += rounds;
+                    match next {
+                        Some(Value::Null) => return Ok((true, took)),
+                        Some(next) => cursor = next,
+                        None => return Ok((false, took)),
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Alice's list of `count` rows, each's text then removed by `by`: whether the removal and her read
+/// of another row settle, the page runs from the removal until that read settled, and the rounds
+/// the world took to settle each.
+fn listed(
+    pack: &str,
+    program: &str,
+    dir: &Path,
+    (count, by): (u32, Remover),
+) -> Result<[u64; 4], String> {
     let mut world = World::open(program)?;
     world.alice(pack, dir)?;
+    if let Remover::Bob = by {
+        let mut bob = super::Peer::new("bob", 2, super::Driven::apart(pack, &dir.join("bob"))?);
+        bob.boot()?;
+        world.peers.push(bob);
+        world.settle()?;
+    }
     let run = || object(&[("run", Value::String("listed".to_owned()))]);
-    world.call(
-        0,
-        CallKind::Mutation,
-        "borns:seedMany",
-        &object(&[
-            ("run", Value::String("listed".to_owned())),
-            ("count", Value::Float64(f64::from(count))),
-        ]),
-    )?;
+    for seeded in (0..count).step_by(100) {
+        world.call(
+            0,
+            CallKind::Mutation,
+            "borns:seedMany",
+            &object(&[
+                ("run", Value::String("listed".to_owned())),
+                (
+                    "count",
+                    Value::Float64(f64::from((count - seeded).min(100))),
+                ),
+            ]),
+        )?;
+    }
     let other = inserted(&mut world, 0, "other")?;
     let alice = world.peers.first_mut().ok_or("no device")?;
     let provider = alice.provider;
@@ -603,13 +698,7 @@ fn listed(pack: &str, program: &str, dir: &Path, count: u32) -> Result<[u64; 4],
     }])?;
     world.settle()?;
     let before = page_runs(&mut world)?;
-    let (unset, removing) = world.loaded_within(
-        0,
-        CallKind::Mutation,
-        "borns:unsetAll",
-        &run(),
-        (super::ROUNDS, &mut |_| Ok(())),
-    )?;
+    let (unset, removing) = by.remove(&mut world, count)?;
     let (read, reading) = world.loaded_within(
         0,
         CallKind::Query,
@@ -620,7 +709,7 @@ fn listed(pack: &str, program: &str, dir: &Path, count: u32) -> Result<[u64; 4],
     let runs = page_runs(&mut world)? - before;
     world.socket.close();
     Ok([
-        u64::from(unset.is_some()),
+        u64::from(unset),
         u64::from(read.is_some()),
         runs,
         (removing + reading) as u64,
@@ -636,8 +725,16 @@ fn gate_follows(pack: &str, program: &str, dir: &Path) -> Result<bool, String> {
         std::fs::remove_dir_all(&at).ok();
         let counted = followed(pack, program, &at, case);
         std::fs::remove_dir_all(&at).ok();
-        let [settled, read, device, hosted, histories, decided, undecided] =
-            counted.map_err(|error| format!("{}: {error}", case.name()))?;
+        let [
+            settled,
+            read,
+            device,
+            hosted,
+            histories,
+            decided,
+            undecided,
+            heard,
+        ] = counted.map_err(|error| format!("{}: {error}", case.name()))?;
         let name = case.name();
         for (what, count, bound) in [
             ("writes that settled", settled, 3),
@@ -651,6 +748,11 @@ fn gate_follows(pack: &str, program: &str, dir: &Path) -> Result<bool, String> {
             ),
             ("revision reads of both devices that settled", histories, 2),
             ("rejected revisions no run decided", undecided, 0),
+            (
+                "rejected revisions her device shows without a relaunch",
+                heard,
+                case.rejected(),
+            ),
         ] {
             pass &= bench_trace::exact(
                 "core removed follows",
@@ -694,37 +796,50 @@ fn gate_stuck(pack: &str, program: &str, dir: &Path) -> Result<bool, String> {
     Ok(pass)
 }
 
-/// The `core removed list` gates, a field removed from every row of one list: whether every one
-/// passed.
+/// The `core removed list` gates, a field removed from every row of one list by either device:
+/// whether every one passed.
 fn gate_list(pack: &str, program: &str, dir: &Path) -> Result<bool, String> {
     let mut pass = true;
-    let mut base = None;
-    for count in [10, 100] {
-        let at = dir.join("listed");
-        std::fs::remove_dir_all(&at).ok();
-        let counted = listed(pack, program, &at, count);
-        std::fs::remove_dir_all(&at).ok();
-        let [unset, read, runs, rounds] =
-            counted.map_err(|error| format!("listed {count}: {error}"))?;
-        let (runs_at, rounds_at) = *base.get_or_insert((runs, rounds));
-        for (what, unit, value, bound) in [
-            ("her removal that settled", "calls", unset, 1),
-            ("her read of another row that settled", "calls", read, 1),
-            (
-                "page runs from the removal until her read settled",
-                "runs",
-                runs,
-                runs_at,
-            ),
-            ("rounds until her read settled", "rounds", rounds, rounds_at),
-        ] {
-            pass &= bench_trace::exact(
-                "core removed list",
-                &format!("{what}, {count} rows"),
-                unit,
-                value,
-                bound,
-            );
+    for by in [Remover::Alice, Remover::Paged, Remover::Bob] {
+        let mut base = None;
+        for &count in by.counts() {
+            let at = dir.join("listed");
+            std::fs::remove_dir_all(&at).ok();
+            let counted = listed(pack, program, &at, (count, by));
+            std::fs::remove_dir_all(&at).ok();
+            let [unset, read, runs, rounds] =
+                counted.map_err(|error| format!("listed {count}: {error}"))?;
+            let (runs_at, rounds_at) = *base.get_or_insert((runs, rounds));
+            let who = by.name();
+            for (what, unit, value, bound) in [
+                (format!("{who} removal that settled"), "calls", unset, 1),
+                (
+                    format!("her read of another row that settled after {who} removal"),
+                    "calls",
+                    read,
+                    1,
+                ),
+                (
+                    format!("page runs from {who} removal until her read settled"),
+                    "runs",
+                    runs,
+                    runs_at,
+                ),
+                (
+                    format!("rounds until her read settled after {who} removal"),
+                    "rounds",
+                    rounds,
+                    rounds_at,
+                ),
+            ] {
+                pass &= bench_trace::exact(
+                    "core removed list",
+                    &format!("{what}, {count} rows"),
+                    unit,
+                    value,
+                    bound,
+                );
+            }
         }
     }
     Ok(pass)

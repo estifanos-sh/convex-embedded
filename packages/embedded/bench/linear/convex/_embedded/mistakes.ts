@@ -64,6 +64,7 @@ export const { replicated, revisions } = new Module<typeof schema>({
       typed: "mutation",
       unset: "mutation",
       unsetAll: "mutation",
+      unsetPage: "mutation",
       unsetRequired: "mutation",
       write: "internal mutation",
     },

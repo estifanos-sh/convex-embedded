@@ -203,6 +203,19 @@ export const unsetAll = replicated.mutation({
   },
 });
 
+/** Removes the text of the page of `size` rows of `run` at `cursor`: the cursor after it. */
+export const unsetPage = replicated.mutation({
+  args: { run: v.string(), cursor: v.union(v.string(), v.null()), size: v.number() },
+  handler: async (ctx, { run, cursor, size }) => {
+    const page = await ctx.db
+      .query("borns")
+      .withIndex("by_run", (q) => q.eq("run", run))
+      .paginate({ numItems: size, cursor });
+    for (const row of page.page) await ctx.db.patch(row._id, { text: undefined });
+    return page.isDone ? null : page.continueCursor;
+  },
+});
+
 export const rows = replicated.query({
   args: { run: v.string() },
   handler: (ctx, { run }) =>

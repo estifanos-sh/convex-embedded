@@ -26,6 +26,7 @@ const $transports = new Transports($app, "borns").register([
   "typed",
   "unset",
   "unsetAll",
+  "unsetPage",
   "unsetRequired",
   "write",
 ]);
@@ -49,6 +50,7 @@ export const {
   typed,
   unset,
   unsetAll,
+  unsetPage,
   unsetRequired,
   write,
 } = $transports;
