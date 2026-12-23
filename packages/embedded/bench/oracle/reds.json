@@ -5862,8 +5862,8 @@
     "cause": "the oracle judged only a tab's first call unnamed at its retire, though a second call the tab made before its read answered was unnamed too and ends signedOut (docs/spec/runtime/kernel.yaml, Gated)"
   },
   {
-    "side": "planted",
-    "class": "called | device # keeps a revision of call # (Some(\"blocks:insert\") Some(\"EMBEDDED_REJECTED\")) the deployment refused as None, or keeps it twice",
+    "side": "oracle",
+    "class": "act | bob rev:unsaved:  Field name $laid starts with a '$', which is reserved.",
     "steps": [
       {
         "op": "tab",
@@ -5885,8 +5885,8 @@
       }
     ],
     "entropy": 56,
-    "owner": "livelock (T-01a29249-b36a-7135-a6a6-e7f3ce2e8bc8)",
-    "cause": "the oracle judged only another account's tab's first call unnamed at its retire, so the signedOut revision a second unnamed call keeps was taken for one the deployment refused (docs/spec/runtime/kernel.yaml, Gated)"
+    "owner": "trust (T-01a29993-0724-72f2-a033-e5a854aa645a)",
+    "cause": "a call laid holding a sealed argument and refused once no caller was left keeps a rejected revision whose data holds its arguments as laid, each sealed one a $laid mark, and since a111124452 every row handed to the application is spelled by Convex's convexToJson, which refuses a field starting with '$', so rev:unsaved throws; a mark never reaches the application (docs/spec/mutations/revisions.yaml, Called; docs/spec/fields/sealed.yaml, Laid, Delivered); planted before as \"called | device # keeps a revision of call # (Some(\"blocks:insert\") Some(\"EMBEDDED_REJECTED\")) the deployment refused as None, or keeps it twice\" (the oracle judged only another account's tab's first call unnamed at its retire, so the signedOut revision a second unnamed call keeps was taken for one the deployment refused (docs/spec/runtime/kernel.yaml, Gated)), replanted once this class is fixed"
   },
   {
     "side": "planted",
