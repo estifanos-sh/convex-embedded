@@ -35,6 +35,7 @@ pub(super) mod laid;
 pub(super) mod left;
 pub(super) mod looked;
 pub(super) mod lost;
+pub(super) mod mistaken;
 pub(super) mod oracle;
 pub(super) mod outboxed;
 pub(super) mod parked;

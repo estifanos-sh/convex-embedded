@@ -1,7 +1,7 @@
 /**
  * `socket.mjs`: the bench application's deployment behind one sync socket, in process, for a
  * device core a Rust gate drives (`bench-core scale`). Its functions are the bench
- * application's own (`bench/linear/convex`: the `reads`, `borns`, `ceilings`, `notes`, `history`, `joined`, `kinds`, `nests`,
+ * application's own (`bench/linear/convex`: the `reads`, `borns`, `ceilings`, `mistakes`, `notes`, `history`, `joined`, `kinds`, `nests`,
  * `papers`, `parts`, `settled`, `spreads`, `structured`, `titles`, `vaults` and `watch` modules and `settledJobs`, the job `settled:approve` schedules, their transports and run, the settle module, `embedded:push`,
  * `embedded:pull` and `_embedded/keyrings`), each run by its registered handler over a
  * {@link Versions} store by the {@link Registry}, so every answer the device reads is the one the
@@ -110,6 +110,8 @@ import * as notes from "../linear/convex/notes";
 import * as papers from "../linear/convex/papers";
 import * as parts from "../linear/convex/parts";
 import * as raw from "../linear/convex/raw";
+import * as mistakes from "../linear/convex/mistakes";
+import * as mistakesPlain from "../linear/convex/mistakesPlain";
 import * as reads from "../linear/convex/reads";
 import * as spreads from "../linear/convex/spreads";
 import * as structured from "../linear/convex/structured";
@@ -127,6 +129,7 @@ import * as nestsTransport from "../linear/convex/_embedded/transport/nests";
 import * as notesTransport from "../linear/convex/_embedded/transport/notes";
 import * as papersTransport from "../linear/convex/_embedded/transport/papers";
 import * as partsTransport from "../linear/convex/_embedded/transport/parts";
+import * as mistakesTransport from "../linear/convex/_embedded/transport/mistakes";
 import * as readsTransport from "../linear/convex/_embedded/transport/reads";
 import * as secretsTransport from "../linear/convex/_embedded/transport/secrets";
 import * as spreadsTransport from "../linear/convex/_embedded/transport/spreads";
@@ -274,6 +277,7 @@ const APPLICATIONS: Readonly<Record<string, Application>> = {
       ["attachments", attachments, attachmentsTransport],
       ["borns", borns, bornsTransport],
       ["ceilings", ceilings, ceilingsTransport],
+      ["mistakes", mistakes, mistakesTransport],
       ["notes", notes, notesTransport],
       ["history", history, historyTransport],
       ["joined", joined, joinedTransport],
@@ -292,6 +296,7 @@ const APPLICATIONS: Readonly<Record<string, Application>> = {
     others: [
       ["_embedded/transport/_settle", settled],
       ["raw", raw],
+      ["mistakesPlain", mistakesPlain],
       ["settledJobs", settledJobs],
       ["_embedded/keyrings", keyrings],
       ["_embedded/read/attachments", attachmentsRead],

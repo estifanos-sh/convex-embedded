@@ -613,6 +613,7 @@ const rowsOf = (venue: Venue): readonly Row[] => {
     ["core lost answer", core, ["scale", "lost", pack, socket, dir("lost")], "costs"],
     ["core first key", core, ["scale", "keyed", pack, socket, dir("keyed")], "costs"],
     ["core close forwarded", core, ["scale", "closed", pack, socket, dir("closed")], "costs"],
+    ["core mistaken calls", core, ["scale", "mistaken", pack, socket, dir("mistaken")], "costs"],
     ["core reopen forwarded", core, ["scale", "reopened", pack, socket, dir("reopened")], "costs"],
     ["core audience rows", core, ["scale", "audiences", pack, socket, dir("audiences")], "costs"],
     ["core borne roots", core, ["scale", "borne", pack, socket, dir("borne")], "costs"],
