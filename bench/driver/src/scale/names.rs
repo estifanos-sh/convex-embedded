@@ -136,6 +136,17 @@ impl Driven {
         }
     }
 
+    /// docs/spec/sync/pages.yaml, Unreturned: the digests of the hosted rows each read's latest run
+    /// read and did not return, as the kernel hands them.
+    pub fn asked(
+        &mut self,
+        now: value::Time,
+        asked: Vec<(Arc<remote::RemoteSubscription>, value::Digest)>,
+    ) {
+        let (driver, turn) = self.turn(now);
+        driver.asked(turn, asked);
+    }
+
     pub fn input(&mut self, now: value::Time, input: Input<'_>) {
         let (driver, turn) = self.turn(now);
         driver.input(turn, input);
