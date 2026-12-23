@@ -1,17 +1,14 @@
-import { execFile } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, relative } from "node:path";
-import { promisify } from "node:util";
+import { join } from "node:path";
 
 import { type Browser, type BrowserContext, chromium, type Page, webkit } from "playwright";
 
 import { Backend } from "../../../../tools/backend.ts";
 import type { Told } from "../tabs/page.ts";
+import { Application } from "./application.ts";
 import { record } from "./json.ts";
 import { Origin } from "./origin.ts";
-
-const run = promisify(execFile);
 
 /**
  * The longest any one wait of the row may take before it fails: a hang guard for the harness,
@@ -122,7 +119,8 @@ class Tab {
     else if (told.kind === "invoked") this.invoked.add(told.text);
     else if (told.kind === "staged") this.staged.add(told.text);
     else if (told.kind === "linked" || told.kind === "reported") this.asks.push(told);
-    else this.refusals.push({ error: told.error, connected: this.state.connected });
+    else if (told.kind === "refused")
+      this.refusals.push({ error: told.error, connected: this.state.connected });
     this.wake();
   }
 
@@ -248,8 +246,8 @@ const TOKEN = /(chromiuma|chromiumb|webkitc)\d+\./y;
 export class TypistsCheck {
   private readonly page: string;
   private readonly convex: string;
-  private readonly functions: string;
   private readonly cache: string;
+  private readonly application: Application;
   private readonly typed: Keystroke[] = [];
   private readonly counts = new Map<string, number>();
   /** Each tab the row ended, how, and its keystrokes seen staged and unanswered at the end. */
@@ -260,8 +258,8 @@ export class TypistsCheck {
   constructor(page: string, convex: string, functions: string, cache: string) {
     this.page = page;
     this.convex = convex;
-    this.functions = functions;
     this.cache = cache;
+    this.application = new Application(convex, functions, cache);
   }
 
   async run(): Promise<boolean> {
@@ -271,8 +269,8 @@ export class TypistsCheck {
     const scratch: string[] = [];
     let origin: Origin | undefined;
     try {
-      scratch.push(await this.deploy(backend));
-      const note = await this.called(backend, "mutation", "notes:create", {});
+      scratch.push(await this.application.deploy(backend));
+      const note = await this.application.called(backend, "mutation", "notes:create", {});
       if (typeof note !== "string") throw new Error(`notes:create answered ${String(note)}`);
       const served = await Origin.open(this.page, this.page);
       origin = served;
@@ -338,7 +336,7 @@ export class TypistsCheck {
       const devices = [last, away, safari];
       for (const tab of devices)
         await tab.until("settled", () => tab.state.connected && tab.state.inflight === 0);
-      const held = await this.called(backend, "query", "notes:text", { id: note });
+      const held = await this.application.called(backend, "query", "notes:text", { id: note });
       const text = typeof held === "string" ? held : "";
       for (const tab of devices)
         await tab.until("the deployment's text", () => tab.answer === text).catch(() => undefined);
@@ -466,43 +464,5 @@ export class TypistsCheck {
       `gate browser devices agree: ${agree ? "pass" : "FAIL"} (deployment ${text.length} characters; ${devices.map((tab) => `${tab.name} ${tab.died !== undefined ? tab.died : tab.answer === text ? "same" : tab.answer === undefined ? "unanswered" : `${tab.answer?.length ?? "no"} characters`}`).join(", ")})`,
     );
     return landed && clean && witnessed && agree;
-  }
-
-  /** The application deployed to `backend`: the deploy project's directory. */
-  private async deploy(backend: Backend): Promise<string> {
-    mkdirSync(this.cache, { recursive: true });
-    const project = mkdtempSync(join(this.cache, "typists-app-"));
-    writeFileSync(
-      join(project, "package.json"),
-      JSON.stringify({ private: true, dependencies: { convex: "*" } }),
-    );
-    writeFileSync(
-      join(project, "convex.json"),
-      JSON.stringify({ functions: relative(project, this.functions) }),
-    );
-    await run(this.convex, ["dev", "--once", "--typecheck", "disable", "--codegen", "disable"], {
-      cwd: project,
-      env: { ...process.env, ...backend.env },
-      maxBuffer: 1 << 26,
-    });
-    return project;
-  }
-
-  /** What the deployment answers `path` called as `kind` with `args`, as plain Convex's HTTP API. */
-  private async called(
-    backend: Backend,
-    kind: "query" | "mutation",
-    path: string,
-    args: Record<string, unknown>,
-  ): Promise<unknown> {
-    const response = await fetch(`${backend.url}/api/${kind}`, {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({ path, args, format: "json" }),
-    });
-    const body: unknown = await response.json();
-    if (!record(body) || body.status !== "success")
-      throw new Error(`${path} answered ${JSON.stringify(body).slice(0, 300)}`);
-    return body.value;
   }
 }

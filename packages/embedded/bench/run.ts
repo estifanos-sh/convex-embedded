@@ -21,6 +21,7 @@ import { parseArgs } from "node:util";
 import { signingKey } from "./benchkey.ts";
 import { Folds } from "./runner/merge.ts";
 import { NearbyCheck } from "./runner/nearby.ts";
+import { StagedCheck } from "./runner/staged.ts";
 import { TypistsCheck } from "./runner/typists.ts";
 import { Oracle, type Port } from "./runner/oracle.ts";
 import { type Ran, Scale } from "./runner/scale.ts";
@@ -56,6 +57,9 @@ const HELP = `node packages/embedded/bench/run.ts --race oracle|gates [options] 
                                           note on a private local backend, through going offline,
                                           a backend restart and the leader tab closed and crashed
                                           (bench/runner/typists.ts)
+                              staged      a Chromium device's sealed call waiting for its keys, its
+                                          worker killed and its account signed out: what the page
+                                          leaves in localStorage (bench/runner/staged.ts)
                               slow        the fold's gate at 2000 steps and the LSM's scale rows, which
                                           take over 40 CPU-minutes and 8 minutes: the integrator's
                                           scale gates run them once on main
@@ -78,6 +82,7 @@ const GROUPS = [
   "peer",
   "host",
   "nearby",
+  "staged",
   "browser",
   "enterprise",
   "slow",
@@ -793,6 +798,7 @@ const gatesRace = async (prefix: string, groups: ReadonlySet<Group>): Promise<vo
   if (groups.has("peer")) failures.push(...(await peerRace()));
   if (groups.has("nearby")) failures.push(...(await nearbyRace()));
   if (groups.has("browser")) failures.push(...(await browserRace()));
+  if (groups.has("staged")) failures.push(...(await stagedRace()));
   const ran = await tableRows(prefix, groups);
   if (groups.has("enterprise")) ran.push(enterpriseRace(prefix));
   if (ran.length > 0) {
@@ -918,22 +924,39 @@ const nearbyRace = async (): Promise<string[]> => {
   return passed ? [] : ["nearby failed"];
 };
 
-/** Two Chromium devices and a WebKit device typing into one note of the bench's application on a
- * private local backend (bench/runner/typists.ts). */
-const browserRace = async (): Promise<string[]> => {
+/** The browser rows' page: the bench's application built over the packed browser entry. */
+const tabsBuild = async (): Promise<string> => {
   await workspace.must(workspace.vp, ["pack"], { cwd: workspace.package });
   await workspace.build("wasm");
   await deviceArtifacts();
   await workspace.must(workspace.vp, ["build", "--config", "bench/tabs.config.ts"], {
     cwd: workspace.package,
   });
+  return cached("tabs-build");
+};
+
+/** Two Chromium devices and a WebKit device typing into one note of the bench's application on a
+ * private local backend (bench/runner/typists.ts). */
+const browserRace = async (): Promise<string[]> => {
   const passed = await new TypistsCheck(
-    cached("tabs-build"),
+    await tabsBuild(),
     workspace.bin("convex"),
     join(workspace.package, "bench/linear/convex"),
     cached(""),
   ).run();
   return passed ? [] : ["browser failed"];
+};
+
+/** What a sealed call waiting for its keys leaves in a page's localStorage
+ * (bench/runner/staged.ts). */
+const stagedRace = async (): Promise<string[]> => {
+  const passed = await new StagedCheck(
+    await tabsBuild(),
+    workspace.bin("convex"),
+    join(workspace.package, "bench/linear/convex"),
+    cached(""),
+  ).run();
+  return passed ? [] : ["staged failed"];
 };
 
 /**

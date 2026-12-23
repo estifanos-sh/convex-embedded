@@ -6,6 +6,8 @@ declare global {
   var typist: Typist;
   /** Each report of the tab, handed to the row. */
   function typistTold(report: Told): Promise<void>;
+  /** A token the row mints anew for the session the tab signs in to. */
+  function typistToken(): Promise<string>;
 }
 
 /** What a tab reports to the row. */
@@ -19,7 +21,9 @@ export type Told =
   | { readonly kind: "invoked"; readonly text: string }
   | { readonly kind: "staged"; readonly text: string }
   | { readonly kind: "linked"; readonly runner: string }
-  | { readonly kind: "reported"; readonly report: string; readonly on: boolean };
+  | { readonly kind: "reported"; readonly report: string; readonly on: boolean }
+  | { readonly kind: "stored"; readonly value: string }
+  | { readonly kind: "signed"; readonly authenticated: boolean };
 
 /** A refusal as the row reads it: its code (`error.data.code`, as an application reads a
  * `ConvexError`'s), or `untyped`, its name and message. */
@@ -40,6 +44,7 @@ function witnessed(): void {
   const write = Storage.prototype.setItem.bind(localStorage);
   Storage.prototype.setItem = (key: string, value: string): void => {
     write(key, value);
+    typistTold({ kind: "stored", value }).catch(() => undefined);
     if (!key.includes(":stage:1:") || key.includes(":stage:1:identity:")) return;
     try {
       const { path, args } = Object(JSON.parse(value));
@@ -80,6 +85,12 @@ function asked(): void {
 }
 
 const TYPE = makeFunctionReference<"mutation", { id: string; text: string }, null>("notes:type");
+const SEAT = makeFunctionReference<
+  "mutation",
+  { vault: string; seats: number; count: number; pay: { owner: string; salary: number } },
+  string
+>("vaults:seat");
+const CALLED = makeFunctionReference<"query", Record<string, never>, unknown>("vaults:called");
 const TEXT = makeFunctionReference<"query", { id: string }, string | null>("notes:text");
 
 /**
@@ -126,6 +137,31 @@ export class Typist {
   /** Holds a listener of the client's peers report for the rest of the tab's life. */
   report(): void {
     this.client.subscribeToPeers(() => undefined);
+  }
+
+  /** Signs the tab in to the row's session, or out; the row hears once the session is accepted. */
+  sign(signed: boolean): void {
+    if (!signed) this.client.clearAuth();
+    else
+      this.client.setAuth(
+        () => typistToken(),
+        (authenticated) => void typistTold({ kind: "signed", authenticated }),
+      );
+  }
+
+  /** Pays `vault` a sealed pay whose owner is `owner`: how the call ended. */
+  async pay(vault: string, owner: string): Promise<string> {
+    return await this.client
+      .mutation(SEAT, { vault, seats: 0, count: 0, pay: { owner, salary: 1 } })
+      .then(
+        () => "resolved",
+        (error: unknown) => `refused ${described(error)}`,
+      );
+  }
+
+  /** The device's call revisions, as JSON (docs/spec/mutations/revisions.yaml, Called). */
+  async revised(): Promise<string> {
+    return JSON.stringify(await this.client.query(CALLED, {}));
   }
 
   /** Hands each answer of note `id`'s text to the row. */
