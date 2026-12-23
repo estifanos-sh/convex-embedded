@@ -11,6 +11,7 @@ const ENTRY = 2 * ID;
 /** {@link Packed} */
 interface Block {
   readonly table: string;
+  readonly head: Uint8Array;
   readonly entries: Uint8Array;
 }
 
@@ -19,6 +20,13 @@ export interface Pair {
   readonly table: string;
   readonly id: string;
   readonly lineage: string;
+}
+
+/** {@link Packed} */
+export interface Located {
+  readonly pair: Pair;
+  readonly number: number;
+  readonly at: number;
 }
 
 /** {@link Packed} */
@@ -80,13 +88,16 @@ export class Pairs {
   static #read(this: void, bytes: ArrayBuffer): ReadonlyMap<number, Block> {
     if (bytes.byteLength === 0) return new Map();
     try {
-      return Reader.whole(new Uint8Array(bytes), (input) => {
+      const whole = new Uint8Array(bytes);
+      return Reader.whole(whole, (input) => {
         const blocks = new Map<number, Block>();
         for (let left = input.count(); left > 0; left -= 1) {
+          const from = input.offset;
           const table = input.str();
           const number = input.u32();
+          const head = whole.subarray(from, input.offset);
           if (blocks.has(number)) input.refuse("one block of pairs a table number");
-          blocks.set(number, { table, entries: input.take(input.count() * ENTRY) });
+          blocks.set(number, { table, head, entries: input.take(input.count() * ENTRY) });
         }
         return blocks;
       });
@@ -97,6 +108,11 @@ export class Pairs {
 
   /** {@link Packed} */
   of(id: string): Pair | undefined {
+    return this.located(id)?.pair;
+  }
+
+  /** {@link Packed} */
+  located(id: string): Located | undefined {
     if (this.empty) return undefined;
     const hosted = TableNumber.parts(id);
     if (hosted === undefined) return undefined;
@@ -108,11 +124,47 @@ export class Pairs {
     while (low < high) {
       const at = (low + high) >>> 1;
       const order = Pairs.#order(entries, at * ENTRY, hosted.internal);
-      if (order === 0) return Pairs.#pair(table, id, entries, at * ENTRY);
+      if (order === 0)
+        return {
+          pair: Pairs.#pair(table, id, entries, at * ENTRY),
+          number: hosted.number,
+          at: at * ENTRY,
+        };
       if (order < 0) low = at + 1;
       else high = at;
     }
     return undefined;
+  }
+
+  /** {@link Packed} */
+  refs(kept: Iterable<Located>): Pairs {
+    const chosen = new Map<number, number[]>();
+    for (const { number, at } of kept) {
+      let ats = chosen.get(number);
+      if (ats === undefined) {
+        ats = [];
+        chosen.set(number, ats);
+      }
+      ats[ats.length] = at;
+    }
+    if (chosen.size === 0) return Pairs.NONE;
+    let size = Writer.width(chosen.size);
+    for (const [number, { head }] of this.blocks) {
+      const ats = chosen.get(number);
+      if (ats === undefined) continue;
+      ats.sort((a, b) => a - b);
+      size += head.length + Writer.width(ats.length) + ats.length * ENTRY;
+    }
+    const out = new Writer(size);
+    out.count(chosen.size);
+    for (const [number, { head, entries }] of this.blocks) {
+      const ats = chosen.get(number);
+      if (ats === undefined) continue;
+      out.raw(head);
+      out.count(ats.length);
+      for (const at of ats) out.raw(entries.subarray(at, at + ENTRY));
+    }
+    return new Pairs(out.finish().buffer);
   }
 
   /** {@link Packed} */

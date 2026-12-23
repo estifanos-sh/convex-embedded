@@ -10,7 +10,7 @@ import { Walk } from "../schema/id";
 import type { Kind } from "../sequence/schema";
 import { Kinds } from "./kinds";
 import { EMBEDDED, Embedded } from "../schema/embedded";
-import type { Pair, Pairs } from "../schema/pairs";
+import { type Located, type Pair, Pairs } from "../schema/pairs";
 import type { Filed, Inline } from "../../../../docs/spec/fields/lineage.yaml";
 import type { Projected, Ranked } from "../../../../docs/spec/sync/peers.yaml";
 import type { Scope } from "../../../../docs/spec/mutations/revisions.yaml";
@@ -237,21 +237,25 @@ export class Installation {
   }
 
   /** {@link Inline} */
-  refs(table: string, row: unknown, pairs: Pairs): (Pair & { readonly path: string })[] {
-    if (pairs.empty) return [];
-    const found = new Map<string, Pair>();
+  refs(table: string, row: unknown, pairs: Pairs): Referenced {
+    if (pairs.empty) return { named: [], packed: Pairs.NONE };
+    const found = new Map<string, Located>();
     const held = (id: string) => {
       if (found.has(id)) return true;
-      const pair = pairs.of(id);
-      if (pair === undefined || pair.lineage === id) return false;
-      found.set(id, pair);
+      const located = pairs.located(id);
+      if (located === undefined || located.pair.lineage === id) return false;
+      found.set(id, located);
       return true;
     };
     const references = this.walks.get(table)?.references(row, held) ?? [];
-    return references.flatMap(({ path, tables, id }) => {
-      const pair = found.get(id);
-      return pair !== undefined && tables.includes(pair.table) ? [{ ...pair, path }] : [];
+    const kept = new Map<string, Located>();
+    const named = references.flatMap(({ path, tables, id }) => {
+      const located = found.get(id);
+      if (located === undefined || !tables.includes(located.pair.table)) return [];
+      kept.set(id, located);
+      return [{ ...located.pair, path }];
     });
+    return { named, packed: pairs.refs(kept.values()) };
   }
 
   get sealed(): ReadonlyMap<string, readonly SealedFieldDef[]> {
@@ -278,4 +282,9 @@ export class Installation {
   get named(): ReadonlySet<string> {
     return this.derived.named;
   }
+}
+/** {@link Inline} */
+export interface Referenced {
+  readonly named: readonly (Pair & { readonly path: string })[];
+  readonly packed: Pairs;
 }

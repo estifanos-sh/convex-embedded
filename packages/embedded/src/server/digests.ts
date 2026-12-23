@@ -8,7 +8,7 @@ import { Sip } from "../lib/sip";
 import { Pairs } from "../schema/pairs";
 import { Veiled } from "./veiled";
 import type { changeValidator } from "../component/model";
-import type { Installation } from "./installation";
+import type { Installation, Referenced } from "./installation";
 import type { Answered } from "../../../../docs/spec/sync/push.yaml";
 import type { Added } from "../../../../docs/spec/sync/keys.yaml";
 import type { Inline } from "../../../../docs/spec/fields/lineage.yaml";
@@ -62,7 +62,7 @@ export class Digests {
   static #named(
     this: void,
     row: GenericDocument | null,
-    refs: ReturnType<Installation["refs"]>,
+    { named: refs }: Referenced,
   ): GenericDocument | null {
     if (row === null || refs.length === 0) return row;
     const named = Value.clone(row);
@@ -88,7 +88,7 @@ export class Digests {
     rowId: string,
     row: GenericDocument | null,
     omitted: readonly string[],
-    refs: ReturnType<Installation["refs"]>,
+    refs: Referenced,
   ): string {
     return Digests.#key(this.digest(rowId, Digests.#named(row, refs), omitted), 0);
   }
@@ -121,7 +121,7 @@ export class Digests {
     const at = this.#at.get(key);
     if (at === undefined) {
       if (row === null) return { table, rowId };
-      const named = refs.length === 0 ? {} : { refs: Pairs.encode(refs).bytes };
+      const named = refs.packed.empty ? {} : { refs: refs.packed.bytes };
       if (!inserted) return { table, rowId, fields: row, ...named };
       const { _creationTime: _created, ...made } = row;
       return { table, rowId, fields: { ...made, _id: rowId }, ...named };

@@ -1058,7 +1058,7 @@ export class Growth {
       ],
     ];
     const packed = (row: Record<string, unknown>, pairs: Pairs): ArrayBuffer =>
-      Pairs.encode(installation.refs("pages", row, pairs)).bytes;
+      installation.refs("pages", row, pairs).packed.bytes;
     // oxlint-disable-next-line typescript/unbound-method -- restored below
     const parts = TableNumber.parts;
     // oxlint-disable-next-line typescript/unbound-method -- applied to its own array, then restored

@@ -14,7 +14,6 @@ import type {
 import { ensureReplicatedTable } from "../schema/define";
 import { fieldValue } from "../schema/field";
 import { EMBEDDED, Embedded, type Placement, type Written as Placed } from "../schema/embedded";
-import { Pairs } from "../schema/pairs";
 import { root } from "../schema/disclosure";
 import { ProjectedQuery } from "./hosted";
 import { DocumentSize } from "../lib/size";
@@ -857,7 +856,7 @@ export class Capture implements HostedReader {
         captured,
         Embedded.inline({
           lineage: embedded.lineage,
-          refs: Pairs.encode(this.installation.refs(table, fields, embedded.pairs)).bytes,
+          refs: this.installation.refs(table, fields, embedded.pairs).packed.bytes,
         }),
       );
       this.#members.set(rowId, captured);
