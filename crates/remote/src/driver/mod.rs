@@ -610,7 +610,7 @@ impl RemoteDriver {
             fault: None,
         };
         driver.authenticate(reader, provider)?;
-        match driver.session.identity(reader) {
+        match driver.session.identity(reader, false) {
             Err(RemoteError::Storage(error)) => {
                 driver.run = Run::Unread(Box::new(Interrupted {
                     next: storage::Owed::Fresh(Next::Authenticate(reader)).unread(error)?,
@@ -1289,7 +1289,10 @@ impl RemoteDriver {
             Next::Late(op, ref reply, _) => self.late(op, reply).map(|()| None),
             Next::Frame(ref mut received, ref mut logs) => self.received(received, logs).map(Some),
             Next::Refresh => self.refreshed().map(|()| Some(Next::Stamp)),
-            Next::Authenticate(call) => self.session.identity(call).map(|()| Some(Next::Turn)),
+            Next::Authenticate(call) => self
+                .session
+                .identity(call, false)
+                .map(|()| Some(Next::Turn)),
             Next::Transition => Ok(Some(self.transition())),
             Next::Subscriber(subscriber, waiter, parked) => self
                 .subscriber(names, subscriber, waiter, parked, tick)
@@ -1520,7 +1523,14 @@ impl RemoteDriver {
                             self.identify()?;
                         }
                     }
-                    Some(Host::Identity { call }) => match result {
+                    // docs/spec/runtime/kernel.yaml, Admitted
+                    Some(Host::Identity {
+                        call,
+                        forced: false,
+                    }) if session::unnamed(&result) => {
+                        self.session.identity(call, true)?;
+                    }
+                    Some(Host::Identity { call, .. }) => match result {
                         Ok(token) => {
                             self.session.identity_token(token);
                             *next = Next::Identity(call);

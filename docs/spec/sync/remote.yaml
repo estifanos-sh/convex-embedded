@@ -98,7 +98,9 @@ Linked:
 Tokens:
   rule: >-
     A connection asks the provider for a token only when the session holds none, forced fresh
-    after the deployment refused one; a plain reconnect sends the token it holds, so no host keeps
+    after the deployment refused one, and asks once more forced, as an identity read does, when an
+    unforced ask answers none, as the core reads a token (runtime/kernel.yaml, Admitted) and
+    Convex's client does; a plain reconnect sends the token it holds, so no host keeps
     a token of its own, and a held token is refetched before it expires (sync/auth/switch.yaml,
     Refetch). An `AuthError` forces the next token, asked at once and not on the clock
     (sync/auth/switch.yaml, Refreshed), and one identical to the token just refused ends the provider

@@ -192,6 +192,8 @@ pub(crate) enum Link {
         op: OpId,
         dial: Dial,
         drops: u32,
+        /// docs/spec/runtime/kernel.yaml, Admitted
+        forced: bool,
     },
     /// docs/spec/sync/remote.yaml, Linked, Clocked
     Dialed {
@@ -655,21 +657,25 @@ impl Session {
             }
         };
         match self.provider() {
-            Some(provider) => {
-                let op = self.ops.issue(Host::Link)?;
-                self.effects.push(Effect::Auth {
-                    op,
-                    provider,
-                    force_refresh,
-                });
-                self.link = Link::Token {
-                    op,
-                    dial,
-                    drops: self.link.drops(),
-                };
-            }
-            None => self.connect(dial)?,
+            Some(provider) => self.ask(provider, dial, force_refresh),
+            None => self.connect(dial),
         }
+    }
+
+    /// docs/spec/sync/remote.yaml, Tokens
+    fn ask(&mut self, provider: u32, dial: Dial, forced: bool) -> RemoteResult<()> {
+        let op = self.ops.issue(Host::Link)?;
+        self.effects.push(Effect::Auth {
+            op,
+            provider,
+            force_refresh: forced,
+        });
+        self.link = Link::Token {
+            op,
+            dial,
+            drops: self.link.drops(),
+            forced,
+        };
         Ok(())
     }
 
@@ -696,13 +702,25 @@ impl Session {
         op: OpId,
         token: Result<Option<String>, String>,
     ) -> RemoteResult<()> {
-        let dial = match self.link {
-            Link::Token { op: held, dial, .. } if held == op => dial,
+        let (dial, forced) = match self.link {
+            Link::Token {
+                op: held,
+                dial,
+                forced,
+                ..
+            } if held == op => (dial, forced),
             _ => {
                 self.ops.stale = self.ops.stale.saturating_add(1);
                 return Ok(());
             }
         };
+        // docs/spec/runtime/kernel.yaml, Admitted
+        if !forced
+            && unnamed(&token)
+            && let Some(provider) = self.provider()
+        {
+            return self.ask(provider, dial, true);
+        }
         match token {
             Ok(token) => {
                 let token = token.map_or(AuthenticationToken::None, AuthenticationToken::User);
@@ -1236,13 +1254,13 @@ impl Session {
     }
 
     /// docs/spec/sync/remote.yaml, Tokens
-    pub(crate) fn identity(&mut self, call: u64) -> RemoteResult<()> {
+    pub(crate) fn identity(&mut self, call: u64, forced: bool) -> RemoteResult<()> {
         if let Some(provider) = self.provider() {
-            let op = self.ops.issue(Host::Identity { call })?;
+            let op = self.ops.issue(Host::Identity { call, forced })?;
             self.effects.push(Effect::Auth {
                 op,
                 provider,
-                force_refresh: false,
+                force_refresh: forced,
             });
             self.need()?;
             return Ok(());
@@ -2014,4 +2032,9 @@ fn denial_unread() -> RemoteError {
 #[inline(never)]
 fn epoch_unread() -> RemoteError {
     RemoteError::protocol("embedded:pull identity epoch is neither an epoch nor null")
+}
+
+/// docs/spec/runtime/kernel.yaml, Admitted
+pub(crate) fn unnamed(token: &Result<Option<String>, String>) -> bool {
+    matches!(token, Ok(token) if token.as_deref().is_none_or(str::is_empty))
 }

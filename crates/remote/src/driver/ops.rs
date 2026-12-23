@@ -70,6 +70,8 @@ pub(crate) enum Host {
     /// docs/spec/sync/remote.yaml, Tokens
     Identity {
         call: u64,
+        /// docs/spec/runtime/kernel.yaml, Admitted
+        forced: bool,
     },
     /// docs/spec/sync/auth/switch.yaml, Refetch
     Refetch,
@@ -650,7 +652,7 @@ impl Operations {
     pub(crate) fn calls(&mut self) -> Vec<(u64, Option<SubscriberId>)> {
         let mut calls = Vec::new();
         self.host.retain(|_, host| match host {
-            Host::Identity { call } => {
+            Host::Identity { call, .. } => {
                 calls.push((*call, None));
                 false
             }
