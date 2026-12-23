@@ -62,6 +62,15 @@ impl Txn<'_> {
             if newer.is_some() {
                 continue;
             }
+            // docs/spec/sync/peers.yaml, Frame
+            if let Some(document_id) = self.remote_doc_id_read(table, hosted)?
+                && self.room_stands(table, &document_id)?
+            {
+                projection.released.push(super::super::RowKey {
+                    table: table.clone(),
+                    document_id,
+                });
+            }
             // docs/spec/sync/pages.yaml, Rewritten
             self.driver.keys(&mut |keys| {
                 keys.membership_row_unprint(

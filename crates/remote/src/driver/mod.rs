@@ -2918,6 +2918,8 @@ impl RemoteDriver {
             for row in released.kept {
                 tick.kept(row);
             }
+            tick.events
+                .extend(released.released.into_iter().map(crate::TickEvent::Landed));
             if !(remaining && full) {
                 return Ok(());
             }

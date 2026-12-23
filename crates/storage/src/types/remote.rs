@@ -811,6 +811,8 @@ pub struct AuthoritativeApplyResult {
     pub kept: Vec<super::doc::RowKey>,
     /// docs/spec/sync/pages.yaml, Rewritten
     pub unprinted: Vec<(String, [u8; 8])>,
+    /// docs/spec/sync/pages.yaml, Applied; docs/spec/sync/peers.yaml, Frame
+    pub released: Vec<super::doc::RowKey>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

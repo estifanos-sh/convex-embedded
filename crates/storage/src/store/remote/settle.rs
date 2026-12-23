@@ -650,6 +650,7 @@ impl Txn<'_> {
             deleted: authoritative.deleted,
             kept: Vec::new(),
             unprinted: Vec::new(),
+            released: Vec::new(),
         })
     }
 
