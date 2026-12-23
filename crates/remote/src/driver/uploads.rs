@@ -94,8 +94,6 @@ pub(crate) struct Posted {
     pub(crate) claim: UploadClaim,
     pub(crate) replica: [u8; 16],
     pub(crate) content: u64,
-    /// docs/spec/files/upload.yaml, Answer; docs/spec/runtime/kernel.yaml, Reopened
-    pub(crate) answer: Option<Result<crate::upload::RemoteUploadReply, String>>,
 }
 
 /// docs/spec/sync/remote.yaml, Uploaded
@@ -482,7 +480,6 @@ impl Uploads {
             claim,
             replica,
             content,
-            answer: None,
         }))?;
         session.effects.push(Effect::Upload {
             op,

@@ -147,6 +147,8 @@ pub struct Operations {
     mutations: BTreeMap<SessionRequestSeqNumber, Waiter>,
     /// docs/spec/sync/remote.yaml, Tabled
     posts: Arc<[UploadClaim]>,
+    /// docs/spec/files/upload.yaml, Answer; docs/spec/runtime/kernel.yaml, Reopened
+    answers: BTreeMap<OpId, Result<crate::upload::RemoteUploadReply, String>>,
     /// docs/spec/sync/remote.yaml, Tabled
     pub(crate) stale: usize,
     /// docs/spec/sync/remote.yaml, Retried
@@ -280,27 +282,21 @@ impl Operations {
 
     /// docs/spec/files/upload.yaml, Answer; docs/spec/runtime/kernel.yaml, Reopened
     pub fn answer(&mut self, op: OpId, answer: &Result<crate::upload::RemoteUploadReply, String>) {
-        if let Some(Host::Post(posted)) = self.host.get_mut(&op) {
-            posted.answer = Some(answer.clone());
+        if matches!(self.host.get(&op), Some(Host::Post(_))) {
+            self.answers.insert(op, answer.clone());
         }
     }
 
     /// docs/spec/files/upload.yaml, Answer; docs/spec/runtime/kernel.yaml, Reopened
     #[must_use]
     pub fn answers(&self) -> Vec<(OpId, Result<crate::upload::RemoteUploadReply, String>)> {
-        self.host
+        self.answers
             .iter()
             .inspect(|_| {
                 #[cfg(feature = "counters")]
                 crate::ANSWERS_VISITED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             })
-            .filter_map(|(op, host)| match host {
-                Host::Post(Posted {
-                    answer: Some(answer),
-                    ..
-                }) => Some((*op, answer.clone())),
-                _ => None,
-            })
+            .map(|(op, answer)| (*op, answer.clone()))
             .collect()
     }
 
@@ -348,6 +344,7 @@ impl Operations {
 
     pub(super) fn posted(&mut self, op: OpId) {
         self.host.remove(&op);
+        self.answers.remove(&op);
         self.sync_posts();
     }
 
