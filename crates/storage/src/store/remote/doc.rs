@@ -148,9 +148,9 @@ impl Txn<'_> {
             return Ok(true);
         };
         let unread = |refusal| StorageError::unread("a page's row", &refusal);
-        let (value::Value::Object(mut row), Some(value::Value::Object(mut held))) = (
+        let (value::Value::Object(mut row), Some((value::Value::Object(mut held), _))) = (
             row.value().map_err(unread)?,
-            self.doc_read(&record.table, local_id)?,
+            self.origin_answered_row(&record.table, local_id)?,
         ) else {
             return Ok(false);
         };
@@ -165,7 +165,7 @@ impl Txn<'_> {
             let [rows, otherwise, reads, decodes] = &crate::HELD_COMPARED;
             rows.fetch_add(1, Relaxed);
             otherwise.fetch_add(u64::from(!same), Relaxed);
-            reads.fetch_add(1 + crate::HOSTED.load(Relaxed) - hosted, Relaxed);
+            reads.fetch_add(crate::HOSTED.load(Relaxed) - hosted, Relaxed);
             decodes.fetch_add(2, Relaxed);
         }
         Ok(same)

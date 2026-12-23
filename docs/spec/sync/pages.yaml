@@ -439,8 +439,8 @@ Unchanged:
     membership moves it, and a row the answer lists as one of its page's members being held. So a
     watch whose one row changed reads and writes that row, whatever its page holds. A whole row
     whose plain hash the store holds is kept as held unless its `refs`, or their absence, bind a
-    reference otherwise than the held row names it (fields/lineage.yaml, Inline), which the store
-    then writes.
+    reference otherwise than the row the deployment last answered names it as the store holds it,
+    never as an unsent edit shows it (fields/lineage.yaml, Inline), which the store then writes.
   from: [Watch, Rewritten, fields/lineage.Inline, principles.Cost]
 
 Untaken:
