@@ -61,6 +61,7 @@ import { Meter as Budget } from "../../src/component/meter";
 import { ConvexReads } from "../../src/component/chunked/reads";
 import { ReplicaName } from "../../src/component/replicaname";
 import { Capture } from "../../src/server/capture";
+import { Lineages } from "../../src/server/lineage";
 import { Run } from "../../src/server/run";
 import { Recorder } from "../../src/server/recorder";
 import { UnitPlacement } from "../../src/component/placing";
@@ -1236,6 +1237,45 @@ export class Growth {
       );
     }
     return { failed };
+  }
+
+  /** docs/spec/storage/ids.md, Spelled: the ids a run asks `normalizeId` of to learn the number of
+   * the last of `n` tables, and of one the deployment lacks, holding an id of neither. */
+  static async numbered(this: void, print: (line: string) => void): Promise<{ failed: number }> {
+    const component: EmbeddedComponent = Reflect.get(Object(componentsGeneric()), "embedded");
+    const installation = new Installation({
+      component,
+      schema: new Computed(defineEmbeddedSchema({ notes: replicatedTable({ n: v.number() }) })),
+    });
+    const asks = async (n: number, table: string, number?: number): Promise<number> => {
+      const store = new Versions(
+        undefined,
+        new Map(Array.from({ length: n }, (_, at) => [`t${at}`, 10_001 + at])),
+      );
+      return await store.read(store.now, async (ctx) => {
+        let asked = 0;
+        const normalizeId = (table: string, id: string): string | null => {
+          asked += 1;
+          if (asked > 10 * n) throw new TypeError(`${table} of ${n} tables: past ${10 * n} ids`);
+          return ctx.app.normalizeId(table, id);
+        };
+        const lineages: Lineages = Reflect.construct(Lineages, [
+          { ...ctx, db: { ...ctx.app, normalizeId } },
+          installation,
+          { get: async () => null },
+        ]);
+        const learned = lineages.number(table);
+        if (learned !== number) throw new TypeError(`${table} of ${n} tables: number ${learned}`);
+        return asked;
+      });
+    };
+    const [small, big] = [await asks(100, "t99", 10_100), await asks(1000, "t999", 11_000)];
+    const lacked = await asks(100, "lacked").catch(String);
+    const red = big > 2 * small || lacked !== small;
+    print(
+      `growth: ${red ? "RED deployment" : "deployment"} the number of the last of 100 -> 1000 tables, ids asked of normalizeId: ${small} -> ${big}; of a table it lacks: ${lacked}${red ? "; replay: sweep numbered" : ""}`,
+    );
+    return { failed: red ? 1 : 0 };
   }
 
   /** docs/spec/mutations/replay.yaml, Deployment: a table no schema names, which its first insert
@@ -5410,6 +5450,7 @@ export class Growth {
       reds += (await Growth.filed(print)).failed;
       reds += (await Growth.identified(print)).failed;
       reds += (await Growth.unitised(print)).failed;
+      reds += (await Growth.numbered(print)).failed;
     }
     if (kinds.length === KINDS.length && axes.length === AXES.length) {
       const units = await Growth.units(report);

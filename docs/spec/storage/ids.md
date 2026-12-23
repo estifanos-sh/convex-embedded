@@ -117,8 +117,9 @@ On the deployment a hosted id holds a `v.id` as Convex's schema judges one (conv
 `crates/common/src/schemas/validator.rs`): its text decodes, in its one canonical spelling, to a
 table number's varint, sixteen bytes and their Fletcher-16 footer, and the number is the table's.
 A run learns a table's number from the first id `normalizeId` takes for it (`_storage` and
-`_scheduled_functions` through `db.system`) and asks no other id of it once known, for on Convex
-each call is an operation of its own. An id of another table, a malformed one, one of a table the
+`_scheduled_functions` through `db.system`), or, holding none, from the one it answers for sixteen
+bytes in the spelling that carried no number, `null` where the deployment lacks the table, and asks
+no other id of it once known, for on Convex each call is an operation of its own. An id of another table, a malformed one, one of a table the
 deployment does not hold and an older spelling only `normalizeId` still reads are refused.
 
 ## Decoded

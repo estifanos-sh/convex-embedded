@@ -1132,11 +1132,15 @@ class Txn {
   }
 
   /** convex-backend `normalize_id`: an id in any spelling it still reads answered in its one
-   * canonical spelling (docs/spec/storage/ids.md, Spelled), here its upper-case one. */
+   * canonical spelling (docs/spec/storage/ids.md, Spelled): here its upper-case one, and the
+   * sixteen bytes in base64 an id was before it carried its table's number, read as an id of the
+   * table asked (`crates/value/src/document_id.rs`). */
   #id(table: string, id: string): string | null {
     this.versions.counted.normalized += 1;
     const number = this.versions.numbered(table);
     if (number !== undefined) {
+      if (/^[\w-]{21}[AQgw]$/.test(id))
+        return TableNumber.encode(number, Buffer.from(id, "base64url"));
       const canonical = id.toLowerCase();
       return TableNumber.decode(canonical) === number ? canonical : null;
     }

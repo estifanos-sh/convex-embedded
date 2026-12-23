@@ -18,7 +18,6 @@ import type { Cut } from "../component/sequenced/cut";
 import { Lineage as Minting, type Named, type Positions } from "../component/sequenced/lineage";
 import type { Installation } from "./installation";
 import { Inserts } from "./inserts";
-import { Numbers } from "./numbers";
 import { Value } from "../client/value";
 import { Embedded } from "../schema/embedded";
 import { type Pair, Pairs } from "../schema/pairs";
@@ -40,6 +39,9 @@ import type {
   Carried,
   Inline,
 } from "../../../../docs/spec/fields/lineage.yaml";
+
+/** {@link Spelled} */
+const UNNUMBERED = "A".repeat(22);
 
 /** {@link Carried}, {@link Behind} */
 interface Hosted {
@@ -474,7 +476,10 @@ export class Lineages {
 
   /** {@link Behind} */
   number(table: string): number | undefined {
-    if (!this.#numbers.has(table)) this.#learn(table, new Numbers(this.ctx.db).read(table));
+    if (!this.#numbers.has(table)) {
+      const found = this.ctx.db.normalizeId(table, UNNUMBERED);
+      this.#learn(table, found === null ? undefined : TableNumber.decode(found));
+    }
     return this.#numbers.get(table);
   }
 

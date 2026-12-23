@@ -196,20 +196,11 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
           >,
         Name
       >;
-      markers: FunctionReference<
+      member: FunctionReference<
         "query",
         "internal",
-        { writer: { current: string } | { member: string } },
-        {
-          clock?: number;
-          markers: Array<{
-            _id: string;
-            field: string;
-            flipped: Array<{ code: string; counter: number }>;
-          }>;
-          ready?: number;
-          sealed?: true;
-        },
+        { writer: string },
+        { clock?: number; ready?: number; sealed?: true },
         Name
       >;
       status: FunctionReference<
@@ -480,7 +471,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
           control?: string;
           digests: Array<{ digest: string; field: string }>;
           job: string;
-          narrowed?: number;
+          narrowed?: { kind: "rows"; limit: number } | { kind: "flip" };
           rowId: string;
           table: string;
           term: number;

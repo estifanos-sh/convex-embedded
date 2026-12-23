@@ -18,12 +18,19 @@ import { Reds } from "../oracle/reds.ts";
 import type { Unbound } from "../../../../docs/spec/runtime/limits/local.yaml";
 import type { Rethrown } from "../../../../docs/spec/errors/codes.yaml";
 import type { Split } from "../../../../docs/spec/queries/pagination.yaml";
+import type { Spelled } from "../../../../docs/spec/storage/ids.md";
 
 // The bundler imports the package's modules without extensions, which Vite resolves and Node's
 // type stripping does not.
 const { Device } = (
   await runnerImport<typeof import("../../src/bundler/device.ts")>(
     join(import.meta.dirname, "../../src/bundler/device.ts"),
+    { configFile: false, logLevel: "silent" },
+  )
+).module;
+const { TableNumber } = (
+  await runnerImport<typeof import("../../src/lib/table.ts")>(
+    join(import.meta.dirname, "../../src/lib/table.ts"),
     { configFile: false, logLevel: "silent" },
   )
 ).module;
@@ -79,11 +86,13 @@ const PUSHED = [
 const UNCOMPARED = new Set(["bench", "armed", "hoard"]);
 /**
  * Rows with no device answer to compare: they draw or derive secrets inside an action, which the
- * deployment alone runs, or bound a local function's transaction, which the device's meter never
- * does ({@link Unbound}).
+ * deployment alone runs, bound a local function's transaction, which the device's meter never
+ * does ({@link Unbound}), or ask the deployment's own ids ({@link NUMBERED}).
  */
 const DEPLOYMENT_ONLY =
-  /(?:InAction|^crypto_secret:generate(?:Secret|Wrapping)|^database:nestedBound)$/;
+  /(?:InAction|^crypto_secret:generate(?:Secret|Wrapping)|^database:nestedBound|^database:numbered)$/;
+/** The row asking Convex for a table's number as the replicated server does ({@link Spelled}). */
+const NUMBERED: Row = { name: "database:numbered", kind: "mutation" };
 /**
  * Rows whose answer the core decides after the handler returns (docs/spec/runtime/kernel.yaml,
  * Bounded), which the engine over the stub core never sees: they run under `--core` alone.
@@ -535,11 +544,27 @@ const rowsGate = async (paths: Paths, only: string[]): Promise<Row[]> => {
     return verdicts(listed, convex, device);
   }
   const device = await engine(paths, packed, listed);
-  const convex = await reference(paths, listed);
+  const asked = only.length === 0 || only.some((prefix) => NUMBERED.name.startsWith(prefix));
+  const convex = await reference(paths, asked ? [...listed, NUMBERED] : listed);
   const differ = verdicts(listed, convex, device);
+  if (asked) differ.push(...numbered(convex.get(NUMBERED.name)));
   if (only.length === 0 || only.some((prefix) => prefix.startsWith("hoard")))
     differ.push(...(await hoarded(paths, packed)));
   return differ;
+};
+
+/** {@link Spelled}: `normalizeId` answers sixteen bytes in the spelling that carried no table
+ * number as an id of the table asked, whose number is a stored row's, and `null` for a table the
+ * deployment lacks. */
+const numbered = (answered: Answer | undefined): Row[] => {
+  const { stored, held, lacked } = record(answered?.value) ?? {};
+  const number = TableNumber.decode(decodeText(stored));
+  const passed =
+    number !== undefined && TableNumber.decode(decodeText(held)) === number && lacked === null;
+  console.log(`${passed ? "pass" : "FAIL"}  ${NUMBERED.name}`);
+  if (passed) return [];
+  console.log(`      convex ${canonical(answered ?? {})}`);
+  return [NUMBERED];
 };
 
 /**

@@ -377,6 +377,19 @@ export const nestedLarge = mutationGeneric({
   },
 });
 
+// docs/spec/storage/ids.md, Spelled
+export const numbered = mutationGeneric({
+  args: {},
+  handler: async (ctx) => {
+    const unnumbered = "A".repeat(22);
+    return {
+      stored: await ctx.db.insert("items", { n: 1 }),
+      held: ctx.db.normalizeId("items", unnumbered),
+      lacked: ctx.db.normalizeId("lacked", unnumbered),
+    };
+  },
+});
+
 // docs/spec/runtime/limits/transactions.yaml, Worded
 export const nestedBound = mutationGeneric({
   args: {},
