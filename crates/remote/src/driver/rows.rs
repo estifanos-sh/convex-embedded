@@ -26,11 +26,10 @@ use crate::{
     sync::{FunctionResult, QueryId, SubscriberId, SyncClient, Timestamp, Value},
 };
 
-/// docs/spec/sync/remote.yaml, Watched; docs/spec/sync/peers.yaml, Released
+/// docs/spec/sync/remote.yaml, Watched
 type Answers = (
     Vec<(PageAnswer, HeldPage)>,
     Vec<(Arc<str>, SubscriberId, Option<u64>)>,
-    Vec<Arc<str>>,
 );
 const PAGE_KEY: &str = "page:";
 /// docs/spec/sync/remote.yaml, Restored
@@ -961,6 +960,8 @@ pub(crate) struct RowsLane {
     refusing: BTreeMap<Arc<str>, (Vec<u8>, Option<String>)>,
     /// docs/spec/queries/watches.yaml, `StoreRefused`
     desynced: Vec<(Arc<str>, RemoteError)>,
+    /// docs/spec/sync/peers.yaml, Released
+    landing: BTreeSet<Arc<str>>,
     /// docs/spec/sync/remote.yaml, Watched
     answered: usize,
     answered_order: BTreeSet<(Timestamp, Arc<str>)>,
@@ -2341,6 +2342,7 @@ impl RowsLane {
         self.printed.clear();
         self.unheld.clear();
         self.untaken.clear();
+        self.landing.clear();
         self.fenced.clear();
         self.refusing.clear();
         self.backlog.clear();
@@ -2829,24 +2831,29 @@ impl RowsLane {
             return Ok(None);
         }
         self.sweep(session, pulls)?;
-        let ((watched, results, held), fault) = self.watch_answers(session, names);
-        self.land_held(session, names, &held, tick)?;
+        self.changed(session);
+        // docs/spec/storage/durability.md, Cached
         self.tail_answers(session, names, pulls, tick)?;
-        for (page_id, error) in std::mem::take(&mut self.desynced) {
-            tick.diagnostic(error.cause());
-            self.refuse(session, names, pulls, (&[&page_id], 0, 0), &error)?;
-        }
-        if !watched.is_empty() {
+        let ((watched, results), fault) = self.watch_answers(session, names);
+        let answered = !watched.is_empty();
+        if answered {
             if let Err(error) = self.apply(session, names, pulls, watched, None, tick) {
                 self.untaken
                     .extend(results.into_iter().map(|(page_id, ..)| page_id));
                 return Err(error);
             }
             self.took(results);
-            return fault.map_or(Ok(None), Err);
+        }
+        self.land_held(session, names, tick)?;
+        for (page_id, error) in std::mem::take(&mut self.desynced) {
+            tick.diagnostic(error.cause());
+            self.refuse(session, names, pulls, (&[&page_id], 0, 0), &error)?;
         }
         if let Some(fault) = fault {
             return Err(fault);
+        }
+        if answered {
+            return Ok(None);
         }
         self.behind &= !self.reaches(session);
         let mut rerun = None;
@@ -4005,11 +4012,7 @@ impl RowsLane {
     }
 
     /// docs/spec/sync/remote.yaml, Watched
-    fn watch_answers(
-        &mut self,
-        session: &mut Session,
-        names: &mut dyn Namer,
-    ) -> (Answers, Option<RemoteError>) {
+    fn changed(&mut self, session: &Session) {
         let results = session.base.latest_results();
         for query in results.since(self.seen) {
             self.untaken
@@ -4017,6 +4020,14 @@ impl RowsLane {
             self.tails.changed(query);
         }
         self.seen = results.latest();
+    }
+
+    /// docs/spec/sync/remote.yaml, Watched
+    fn watch_answers(
+        &mut self,
+        session: &mut Session,
+        names: &mut dyn Namer,
+    ) -> (Answers, Option<RemoteError>) {
         let reached = session.base.version().ts;
         let mut past = BTreeSet::new();
         while self.fenced.first().is_some_and(|(at, _)| *at <= reached) {
@@ -4025,7 +4036,7 @@ impl RowsLane {
                 self.untaken.insert(page_id);
             }
         }
-        let mut answers = (Vec::new(), Vec::new(), Vec::new());
+        let mut answers = (Vec::new(), Vec::new());
         let mut settled = Vec::new();
         let mut fault = None;
         while let Some(page_id) = self.untaken.pop_first() {
@@ -4171,7 +4182,7 @@ impl RowsLane {
                         .get_mut(&**page_id)
                         .is_some_and(|page| std::mem::take(&mut page.switch) == Switch::Owed)
                     {
-                        answers.2.push(Arc::clone(page_id));
+                        self.landing.insert(Arc::clone(page_id));
                     }
                 }
                 Effect::Stands => {
@@ -4359,19 +4370,19 @@ impl RowsLane {
 
     /// docs/spec/sync/peers.yaml, Released
     fn land_held(
-        &self,
+        &mut self,
         session: &Session,
         names: &dyn Namer,
-        held: &[Arc<str>],
         tick: &mut RemoteTick,
     ) -> RemoteResult<()> {
         let mut prints = Vec::new();
-        for page_id in held {
+        for page_id in &self.landing {
             if let Some(page) = self.pages.get(&**page_id) {
                 prints.extend(page.prints.spell(names)?.iter().cloned());
             }
         }
         if prints.is_empty() {
+            self.landing.clear();
             return Ok(());
         }
         let landed = session.store.step(Partition, |store| {
@@ -4389,6 +4400,7 @@ impl RowsLane {
             }
             Ok(landed)
         })?;
+        self.landing.clear();
         tick.events
             .extend(landed.into_iter().map(crate::TickEvent::Landed));
         Ok(())

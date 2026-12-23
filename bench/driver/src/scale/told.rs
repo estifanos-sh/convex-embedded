@@ -417,6 +417,34 @@ fn foreign(dir: &Path, unread: Unread) -> Result<Told, String> {
     })
 }
 
+/// A page answered with a row more in the transition that refuses its fields' tails: the row
+/// reported changed, and held (docs/spec/sync/pages.yaml, Watch).
+fn joined(dir: &Path, unread: Unread) -> Result<Told, String> {
+    let store = tails::settled(dir, "joined", 2)?;
+    let mut deployment = tails::held(Arc::clone(&store), 1, "A")?;
+    let before = counted(&store, "notes")?;
+    let page = tails::page_of(0..3, 0, ("A", 1), "g", "x");
+    deployment.hold_page(0, &page);
+    let mut updates = tails::answers(
+        &deployment,
+        &|follow| serde_json::json!({ "field": follow["field"], "refusal": "capabilityForeign" }),
+    );
+    updates.push((tails::watched(&deployment, 0)?, page));
+    drop(events(&mut deployment));
+    let set = deployment.version.0;
+    let reached = unread.over(&mut deployment, &|| (), |deployment| {
+        deployment.transition(set, &updates);
+    });
+    let joined = tails::hosted(2);
+    let mut heard = events(&mut deployment);
+    heard.retain(|event| matches!(event, TickEvent::Row(row) if row.id == joined));
+    Ok(Told {
+        heard: rows(&heard, "notes"),
+        kept: counted(&store, "notes")? - before,
+        reached,
+    })
+}
+
 /// A co-member's row a verdict refused, asked of the log, which holds no such row: the row it
 /// was shown in reported changed, and the ask settled (docs/spec/fields/log.yaml, Spent).
 fn unlogged(dir: &Path, unread: Unread) -> Result<Told, String> {
@@ -510,7 +538,7 @@ type Case = (
     fn(&Path, Unread) -> Result<Told, String>,
 );
 
-const CASES: [Case; 10] = [
+const CASES: [Case; 11] = [
     (
         "a held record refused as its writer resumes in the held turn",
         (1, "refusals"),
@@ -539,6 +567,12 @@ const CASES: [Case; 10] = [
         seeded,
     ),
     ("two tails refused", (2, "refusals"), &[1, 2], foreign),
+    (
+        "a page answered as its tails are refused",
+        (1, "rows"),
+        &[1, 2],
+        joined,
+    ),
     (
         "a record the log never held",
         (1, "rows"),

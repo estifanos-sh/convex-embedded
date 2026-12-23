@@ -71,7 +71,7 @@ fn failed(error: impl ToString) -> String {
     error.to_string()
 }
 
-fn hosted(row: usize) -> String {
+pub(super) fn hosted(row: usize) -> String {
     format!("r{row}")
 }
 
@@ -195,7 +195,7 @@ fn page_titled(at: usize, (cap, up_to): (&str, i64), hash: &str, first: &str) ->
 }
 
 /// The page `at` returning `rows`, its first row's title `first`.
-fn page_of(
+pub(super) fn page_of(
     rows: std::ops::Range<usize>,
     at: usize,
     (cap, up_to): (&str, i64),
@@ -262,7 +262,7 @@ fn tails(deployment: &Deployment) -> Vec<(u64, Vec<serde_json::Value>)> {
 }
 
 /// The page read of the page `at`.
-fn watched(deployment: &Deployment, at: usize) -> Result<u64, String> {
+pub(super) fn watched(deployment: &Deployment, at: usize) -> Result<u64, String> {
     let id = format!("pg{at}");
     deployment
         .watching
