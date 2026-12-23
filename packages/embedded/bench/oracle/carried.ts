@@ -242,7 +242,7 @@ export class Carried {
   #row(
     { table, rowId, name, kind }: Omit<Place, "row">,
     left: Left["kind"],
-    framed: ReadonlyMap<string, { base: number; stored: number }>,
+    framed: ReadonlyMap<string, ReturnType<typeof Folds.framed>>,
   ): Place["row"] {
     const key = Carried.#key({ table, rowId });
     const row = this.#born.has(key) ? null : (this.#rows.get(key) ?? null);
@@ -251,7 +251,7 @@ export class Carried {
       held === undefined ? null : valueOf(row ?? this.#rows.get(key) ?? null, name, held);
     const entry = entryOf(row, name);
     const entries = Embedded.decode(row).shown;
-    const at = framed.get(`${key}\u0000${name}`) ?? { base: 0, stored: 0 };
+    const { base = 0, versions = 0, stored } = framed.get(key) ?? {};
     const stood = row?.[name] !== undefined;
     const room = row === null ? undefined : this.installation.room(table, rowId, row);
     return {
@@ -266,48 +266,27 @@ export class Carried {
       ...(row === null ? { gone: true as const } : {}),
       framed: {
         row: { table, id: rowId },
-        base: at.base,
-        stored: at.stored,
+        base,
+        versions,
+        stored: stored?.get(name) ?? 0,
         ...(stood ? {} : { absent: true as const }),
       },
     };
   }
 
   /** docs/spec/fields/log.yaml, Hold */
-  #framed(places: readonly Omit<Place, "row">[]): Map<string, { base: number; stored: number }> {
+  #framed(places: readonly Omit<Place, "row">[]): Map<string, ReturnType<typeof Folds.framed>> {
     const names = new Map<string, Set<string>>();
     for (const { table, rowId, name } of places) {
       const key = Carried.#key({ table, rowId });
       names.set(key, (names.get(key) ?? new Set()).add(name));
     }
-    const out = new Map<string, { base: number; stored: number }>();
+    const out = new Map<string, ReturnType<typeof Folds.framed>>();
     for (const [key, held] of names) {
       const row = this.#born.has(key) ? null : (this.#rows.get(key) ?? null);
-      if (row === null) continue;
-      const framed: Record<string, unknown> = { ...row };
-      const embedded = Embedded.decode(row);
-      const entries: Record<string, unknown> = { ...embedded.versions };
-      const stored = new Map<string, number>();
-      for (const name of held) {
-        const value: unknown = row[name];
-        stored.set(name, value === undefined ? 0 : Carried.#size(name) + DocumentSize.value(value));
-        delete framed[name];
-        delete entries[name];
-      }
-      const kept = embedded.with(entries).value;
-      const base = DocumentSize.value({
-        ...framed,
-        ...(kept === undefined ? {} : { embedded: kept }),
-      });
-      for (const [name, bytes] of stored) out.set(`${key}\u0000${name}`, { base, stored: bytes });
+      if (row !== null) out.set(key, Folds.framed(row, held));
     }
     return out;
-  }
-
-  static #size(this: void, name: string): number {
-    const size = new DocumentSize();
-    size.key(name);
-    return size.bytes;
   }
 
   static #key(this: void, { table, rowId }: Row): string {

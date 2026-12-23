@@ -477,14 +477,14 @@ export class Call {
 
   #row(
     { table, rowId, name, kind }: Omit<Place, "row">,
-    framed: Rows<ReadonlyMap<string, { base: number; stored: number }>>,
+    framed: Rows<ReturnType<typeof Folds.framed>>,
   ): Place["row"] {
     const row = this.#rows.get(table, rowId) ?? null;
     const held = HeldKind.decode(kind);
     const value = held === undefined ? null : valueOf(row, name, held);
     const entry = entryOf(row, name);
     const entries = Embedded.decode(row).shown;
-    const at = framed.get(table, rowId)?.get(name) ?? { base: 0, stored: 0 };
+    const { base = 0, versions = 0, stored } = framed.get(table, rowId) ?? {};
     const stood = row?.[name] !== undefined;
     const room = row === null ? undefined : this.installation.room(table, rowId, row);
     return {
@@ -499,27 +499,20 @@ export class Call {
       ...(row === null ? { gone: true as const } : {}),
       framed: {
         row: { table, id: rowId },
-        base: at.base,
-        stored: at.stored,
+        base,
+        versions,
+        stored: stored?.get(name) ?? 0,
         ...(stood ? {} : { absent: true as const }),
       },
     };
   }
 
   /** {@link Hold} */
-  #framed(
-    places: readonly Omit<Place, "row">[],
-  ): Rows<Map<string, { base: number; stored: number }>> {
-    const out = new Rows<Map<string, { base: number; stored: number }>>();
+  #framed(places: readonly Omit<Place, "row">[]): Rows<ReturnType<typeof Folds.framed>> {
+    const out = new Rows<ReturnType<typeof Folds.framed>>();
     for (const [table, rowId, held] of Call.#fielded(places).rows()) {
       const row = this.#rows.get(table, rowId) ?? null;
-      if (row === null) continue;
-      const { base, stored } = Folds.framed(row, held.keys());
-      out.set(
-        table,
-        rowId,
-        new Map([...stored].map(([name, bytes]) => [name, { base, stored: bytes }])),
-      );
+      if (row !== null) out.set(table, rowId, Folds.framed(row, held.keys()));
     }
     return out;
   }

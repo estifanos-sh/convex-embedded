@@ -8,6 +8,7 @@ import {
 } from "convex/server";
 import { v } from "convex/values";
 
+import type { Framed } from "../component/chunked/patched";
 import type { Version } from "../component/chunked/version";
 import { DocumentSize } from "../lib/size";
 import { EMBEDDED, Embedded } from "../schema/embedded";
@@ -58,7 +59,7 @@ export class Folds {
     this: void,
     row: GenericDocument,
     names: Iterable<string>,
-  ): { readonly base: number; readonly stored: ReadonlyMap<string, number> } {
+  ): Pick<Framed, "base" | "versions"> & { readonly stored: ReadonlyMap<string, number> } {
     const framed: Record<string, unknown> = { ...row };
     const embedded = Embedded.decode(row);
     const entries: Record<string, unknown> = { ...embedded.versions };
@@ -70,10 +71,9 @@ export class Folds {
       delete entries[name];
     }
     const kept = embedded.with(entries).value;
-    return {
-      base: DocumentSize.value({ ...framed, ...(kept === undefined ? {} : { embedded: kept }) }),
-      stored,
-    };
+    const versioned = DocumentSize.value({ ...framed, [EMBEDDED]: { versions: {}, ...kept } });
+    const base = embedded.shown === undefined ? DocumentSize.value(framed) : versioned;
+    return { base, versions: versioned - base, stored };
   }
 
   static #size(this: void, name: string): number {

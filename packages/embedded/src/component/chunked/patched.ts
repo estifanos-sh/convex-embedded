@@ -14,6 +14,7 @@ export const framedValidator = () =>
     row: v.object({ table: v.string(), id: v.string() }),
     base: v.number(),
     stored: v.number(),
+    versions: v.number(),
     absent: v.optional(v.literal(true)),
     owed: v.optional(v.literal(true)),
   });
@@ -21,7 +22,7 @@ export type Framed = Infer<ReturnType<typeof framedValidator>>;
 
 /** {@link Replay} {@link Hold} */
 export class Patched {
-  readonly #rows = new Rows<{ bytes: number; written: boolean }>();
+  readonly #rows = new Rows<{ bytes: number; versions: number; written: boolean }>();
 
   add(
     {
@@ -44,6 +45,7 @@ export class Patched {
     const { table, id } = framed.row;
     const row = this.#rows.get(table, id) ?? {
       bytes: framed.base,
+      versions: framed.versions,
       written: framed.owed === true,
     };
     this.#rows.set(table, id, row);
@@ -59,7 +61,10 @@ export class Patched {
       row.bytes += key + DocumentSize.value(value);
     else row.bytes += framed.stored;
     const version = shown ? folded.version : entry;
-    if (version !== undefined) row.bytes += key + DocumentSize.value(version);
+    if (version !== undefined) {
+      row.bytes += row.versions + key + DocumentSize.value(version);
+      row.versions = 0;
+    }
     row.written ||= shown || restored;
     if (!row.written) return { bytesWritten: 0, documentsWritten: 0 };
     return {

@@ -1283,7 +1283,7 @@ export class System {
           rest: 0,
           ...(before.entry === undefined ? {} : { entry: before.entry }),
           written: next,
-          framed: { row: { table: PLACE.table, id: PLACE.rowId }, base: 0, stored: 0 },
+          framed: { row: { table: PLACE.table, id: PLACE.rowId }, base: 0, versions: 0, stored: 0 },
         }),
     );
     const resolved = intents.map((intent) => this.#model.ids(intent));

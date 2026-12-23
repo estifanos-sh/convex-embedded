@@ -264,6 +264,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
               owed?: true;
               row: { id: string; table: string };
               stored: number;
+              versions: number;
             };
             kind: any;
             name: string;
@@ -736,6 +737,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
               owed?: true;
               row: { id: string; table: string };
               stored: number;
+              versions: number;
             };
             kind: any;
             name: string;
@@ -909,6 +911,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                         owed?: true;
                         row: { id: string; table: string };
                         stored: number;
+                        versions: number;
                       };
                       gone?: true;
                       present: boolean;

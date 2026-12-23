@@ -254,13 +254,13 @@ export class Mutation {
     const framed = new Keyed<ReturnType<typeof Folds.framed>>();
     for (const [table, rowId, fields] of names.entries()) {
       const row = (await capture.known(table, rowId)) ?? {};
-      const { base } = Folds.framed(due?.get(table, rowId) ?? row, fields);
-      framed.set(table, rowId, { base, stored: Folds.framed(row, fields).stored });
+      const { base, versions } = Folds.framed(due?.get(table, rowId) ?? row, fields);
+      framed.set(table, rowId, { base, versions, stored: Folds.framed(row, fields).stored });
       if (owing.has(table, rowId)) owing.set(table, rowId, base);
     }
     const asked = held.map(({ table, rowId, field, ref, value, kind, row }) => {
       const entry = entryOf(row, field);
-      const { base = 0, stored } = framed.get(table, rowId) ?? {};
+      const { base = 0, versions = 0, stored } = framed.get(table, rowId) ?? {};
       return {
         field: ref,
         table,
@@ -274,6 +274,7 @@ export class Mutation {
         framed: {
           row: { table, id: rowId },
           base,
+          versions,
           stored: stored?.get(field) ?? 0,
           ...(row?.[field] === undefined ? { absent: true as const } : {}),
           ...(owing.has(table, rowId) ? { owed: true as const } : {}),

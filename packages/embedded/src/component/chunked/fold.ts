@@ -354,25 +354,40 @@ export class Folder {
     const waiting = folders.flatMap((folder) => {
       const unclosed = folder.#unclosed;
       if (unclosed === undefined) return [];
-      const { control, patch, mapped, record } = unclosed;
-      const head = DocumentSize.measure({ ...control, ...patch, mapped }, LIMITS.longestId);
-      const filed = record === undefined ? 0 : DocumentSize.measure(record, LIMITS.longestId);
-      bytesWritten += head + filed;
-      documentsWritten += record === undefined ? 1 : 2;
-      return [{ folder, unclosed, head, filed }];
+      const { retired, whole } = Folder.#left(unclosed);
+      bytesWritten += whole;
+      documentsWritten += unclosed.record === undefined ? 1 : 2;
+      return [{ folder, unclosed, retired, whole }];
     });
-    for (const { folder, unclosed, head, filed } of waiting) {
-      bytesWritten -= filed;
-      if (unclosed.record !== undefined) documentsWritten -= 1;
-      const { mapped, retired } = await folder.#retire(unclosed, {
-        bytesWritten,
-        documentsWritten,
+    for (const { folder, unclosed, retired, whole } of waiting) {
+      bytesWritten -= whole;
+      documentsWritten -= unclosed.record === undefined ? 1 : 2;
+      const left = await folder.#retire(unclosed, {
+        bytesWritten: bytesWritten + retired,
+        documentsWritten: documentsWritten + 1,
       });
-      await folder.#close(unclosed, mapped, retired);
+      await folder.#close(unclosed, left.mapped, left.retired);
       folder.#unclosed = undefined;
-      bytesWritten -= head;
-      documentsWritten -= 1;
     }
+  }
+
+  /** {@link Ranged} */
+  static #left(
+    this: void,
+    { control, patch, mapped, record }: Unclosed,
+  ): { readonly retired: number; readonly whole: number } {
+    const { weight = 0, least = 0, collected = 0 } = mapped ?? {};
+    const head = { ...control, ...patch };
+    const retired = DocumentSize.measure(
+      { ...head, mapped: { weight, least, collected } },
+      LIMITS.longestId,
+    );
+    if (record === undefined) return { retired, whole: retired };
+    const kept = control.kept ?? { weight: 0, oldest: 0 };
+    const whole =
+      DocumentSize.measure({ ...head, kept, mapped }, LIMITS.longestId) +
+      DocumentSize.measure(record, LIMITS.longestId);
+    return { retired, whole: Math.max(retired, whole) };
   }
 
   /** {@link Floor} */
