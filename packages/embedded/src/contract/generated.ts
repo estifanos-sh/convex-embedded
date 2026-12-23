@@ -2,7 +2,7 @@
 export const CURRENT_WIRE_CONTRACT_ID =
   "sha256:7e9902e66bf914d7345801afd402986cc3dfb9c275e20e1b2f26ec435b73d047" as const;
 export const CURRENT_LINK_CONTRACT_ID =
-  "sha256:a71579cdd49f55b35a0fc327362d7c05aab5508ccc2c31bf87996191b81b60a2" as const;
+  "sha256:3bef0816c412189a2f8809fcef01c813559ab90363b2f4668607d0036735ede6" as const;
 export const RELEASE = "0.0.19";
 export const WIRE_REASON_CHARS = 512;
 export const WIRE_SURFACE = {
