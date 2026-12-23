@@ -41,16 +41,8 @@ impl Keys {
     }
 
     /// docs/spec/sync/keys.yaml, Borne
-    pub(super) fn bear(
-        &mut self,
-        name: &(String, String),
-        carrier: &(String, String),
-        before: u64,
-    ) {
+    pub(super) fn bear(&mut self, root: Digest, carrier: &(String, String), before: u64) {
         let at = self.appends.partition_point(|each| each.id <= before);
-        let Some(root) = self.audiences.get(name).and_then(|held| held.root()) else {
-            return;
-        };
         let Some(first) = self.appends.get_mut(at) else {
             return;
         };
@@ -800,11 +792,12 @@ impl Keys {
             let (members, owed): (Vec<Grantee>, Vec<Owed>) = members.into_iter().unzip();
             let staged: Vec<Debt> = owed.iter().map(owing).collect();
             let before = self.appended;
-            if self
-                .root_audience(entropy, (&name, keyed), account, &members, owed, None)
-                .is_ok()
+            if let Ok(root) =
+                self.root_audience(entropy, (&name, keyed), account, &members, owed, None)
             {
-                self.bear(&name, &carrier.clone(), before);
+                if let Some(root) = root {
+                    self.bear(root, &carrier.clone(), before);
+                }
                 for each in &staged {
                     self.lift(each);
                 }

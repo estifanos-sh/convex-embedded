@@ -224,9 +224,9 @@ impl Keys {
             return Ok(false);
         };
         let before = self.appended;
-        self.root_audience(entropy, (name, keyed), account, &[], Vec::new(), None)?;
-        if carried {
-            self.bear(name, name, before);
+        let root = self.root_audience(entropy, (name, keyed), account, &[], Vec::new(), None)?;
+        if let Some(root) = root.filter(|_| carried) {
+            self.bear(root, name, before);
         }
         Ok(true)
     }
@@ -244,7 +244,7 @@ impl Keys {
         members: &[(Digest, [u8; 32])],
         owed: Vec<Owed>,
         succeeds: Option<Op>,
-    ) -> Result<(), seal::SealError> {
+    ) -> Result<Option<Digest>, seal::SealError> {
         let Some((own_public, own)) = self
             .holdings
             .accounts
@@ -252,7 +252,7 @@ impl Keys {
             .and_then(Log::key)
             .map(|(_, public)| (*public, account))
         else {
-            return Ok(());
+            return Ok(None);
         };
         let mut joined: BTreeMap<Digest, [u8; 32]> = BTreeMap::from([(own, own_public)]);
         for (root, public) in members {
@@ -329,7 +329,7 @@ impl Keys {
             self.sign(appended, rooting(owed));
             // docs/spec/sync/keys.yaml, Hosted, Ordered; docs/spec/fields/sealed.yaml, Unkeyed
             self.rooted(rooting(Vec::new()))?;
-            return Ok(());
+            return Ok(Some(root));
         }
         let key = Key::fresh(entropy)?;
         let holder = key.holder()?;
@@ -415,6 +415,6 @@ impl Keys {
         if value::Minted::decode(&name.1).is_some() {
             self.rooted(eager)?;
         }
-        Ok(())
+        Ok(Some(root))
     }
 }
