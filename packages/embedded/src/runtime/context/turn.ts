@@ -1,7 +1,10 @@
+import type { JSONValue } from "convex/values";
+
 import type { Handouts } from "./handouts";
 import type { Port } from "./port";
+import type { Ported } from "../ported";
 import type { Serial } from "../../../../../docs/spec/mutations/nested.yaml";
-import type { Asked } from "../../../../../docs/spec/runtime/shim.yaml";
+import type { Asked, Spelled } from "../../../../../docs/spec/runtime/shim.yaml";
 import type { Unreturned } from "../../../../../docs/spec/sync/pages.yaml";
 
 /** {@link Asked} {@link Serial}  */
@@ -10,7 +13,7 @@ export class Turn implements Port {
   private queued = 0;
 
   constructor(
-    private readonly port: Port,
+    private readonly port: Ported,
     readonly depth: number,
     readonly handouts: Handouts | undefined,
   ) {}
@@ -31,20 +34,30 @@ export class Turn implements Port {
     });
   }
 
-  read(op: number, argument: unknown): Promise<unknown> {
-    return this.after(() => this.port.read(op, argument));
+  read(op: number, argument: JSONValue): Promise<unknown> {
+    return this.spelled("read", op, argument);
   }
 
-  write(op: number, argument: unknown): Promise<unknown> {
-    return this.after(() => this.port.write(op, argument));
+  write(op: number, argument: JSONValue): Promise<unknown> {
+    return this.spelled("write", op, argument);
   }
 
-  sync(op: number, argument: unknown): unknown {
-    return this.port.sync(op, Object.assign({ frame: this.depth }, argument));
+  sync(op: number, argument: { [key: string]: JSONValue }): unknown {
+    return this.port.sync(op, { frame: this.depth, ...argument });
   }
 
-  effect(op: number, argument: unknown): Promise<unknown> {
-    return this.after(() => this.port.effect(op, argument));
+  effect(op: number, argument: JSONValue): Promise<unknown> {
+    return this.spelled("effect", op, argument);
+  }
+
+  /** {@link Serial} {@link Spelled} */
+  private spelled(
+    verb: "read" | "write" | "effect",
+    op: number,
+    argument: JSONValue,
+  ): Promise<unknown> {
+    const text = this.port.spelled(argument);
+    return this.after(() => this.port.native[verb](op, text));
   }
 
   private readonly settled = (): undefined => {

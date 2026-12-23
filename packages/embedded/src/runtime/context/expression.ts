@@ -1,3 +1,5 @@
+import type { JSONValue } from "convex/values";
+
 import { captured } from "./values";
 import type { Built, Checked } from "../../../../../docs/spec/runtime/shim.yaml";
 import type { Filter } from "../../../../../docs/spec/search/vector.yaml";
@@ -5,17 +7,17 @@ import type { Filter } from "../../../../../docs/spec/search/vector.yaml";
 /** {@link Built} */
 
 /** {@link Built} */
-export class Expression<T = unknown> {
+export class Expression<T extends JSONValue = JSONValue> {
   constructor(readonly tree: T) {}
 
-  static serialize(this: void, operand: unknown): unknown {
+  static serialize(this: void, operand: unknown): JSONValue {
     if (operand instanceof Expression) return operand.tree;
     return operand === undefined ? { $undefined: null } : { $literal: literal(operand) };
   }
 }
 
 /** {@link Built} */
-export class FilterBuilder<T = unknown> {
+export class FilterBuilder<T extends JSONValue = JSONValue> {
   constructor(private readonly encode: (operand: unknown) => T) {}
 
   eq = (left: unknown, right: unknown): Expression<{ [operator: string]: T | T[] }> =>
@@ -74,24 +76,24 @@ export class VectorFilterBuilder {
   or = (...operands: unknown[]): Expression =>
     new Expression({ $or: operands.map((operand) => VectorFilterBuilder.serialize(operand)) });
 
-  static serialize(this: void, operand: unknown): unknown {
+  static serialize(this: void, operand: unknown): JSONValue {
     if (operand instanceof Expression) return operand.tree;
     return { $literal: operand === undefined ? [] : [literal(operand)] };
   }
 }
 
 /** {@link Built} */
-export interface RangeBound {
+export type RangeBound = {
   type: "Eq" | "Gt" | "Gte" | "Lt" | "Lte";
   fieldPath: string;
-  value: unknown;
-}
+  value?: JSONValue;
+};
 
 /** {@link Built} */
 export class RangeBuilder {
   private consumed = false;
 
-  constructor(private readonly bounds: readonly RangeBound[] = []) {}
+  constructor(private readonly bounds: RangeBound[] = []) {}
 
   eq(fieldName: string, value: unknown): RangeBuilder {
     return this.bound("Eq", fieldName, value);
@@ -113,14 +115,17 @@ export class RangeBuilder {
     return this.bound("Lte", fieldName, value);
   }
 
-  export(): readonly RangeBound[] {
+  export(): RangeBound[] {
     this.consume();
     return this.bounds;
   }
 
   private bound(type: RangeBound["type"], fieldPath: string, value: unknown): RangeBuilder {
     this.consume();
-    return new RangeBuilder([...this.bounds, { type, fieldPath, value: literal(value) }]);
+    return new RangeBuilder([
+      ...this.bounds,
+      { type, fieldPath, ...(value === undefined ? {} : { value: literal(value) }) },
+    ]);
   }
 
   private consume(): void {
@@ -135,14 +140,14 @@ export class RangeBuilder {
 
 /** {@link Built} */
 export type SearchFilter =
-  | { type: "Search"; fieldPath: unknown; value: unknown }
-  | { type: "Eq"; fieldPath: unknown; value: unknown };
+  | { type: "Search"; fieldPath: JSONValue; value: JSONValue }
+  | { type: "Eq"; fieldPath: JSONValue; value?: JSONValue };
 
 /** {@link Built} */
 export class SearchBuilder {
   private consumed = false;
 
-  constructor(private readonly filters: readonly SearchFilter[] = []) {}
+  constructor(private readonly filters: SearchFilter[] = []) {}
 
   search(fieldName: unknown, query: unknown): SearchBuilder {
     required(fieldName, 1, "search", "fieldName");
@@ -150,7 +155,7 @@ export class SearchBuilder {
     this.consume();
     return new SearchBuilder([
       ...this.filters,
-      { type: "Search", fieldPath: fieldName, value: query },
+      { type: "Search", fieldPath: captured(fieldName), value: captured(query) },
     ]);
   }
 
@@ -162,11 +167,15 @@ export class SearchBuilder {
     this.consume();
     return new SearchBuilder([
       ...this.filters,
-      { type: "Eq", fieldPath: fieldName, value: literal(value) },
+      {
+        type: "Eq",
+        fieldPath: captured(fieldName),
+        ...(value === undefined ? {} : { value: literal(value) }),
+      },
     ]);
   }
 
-  export(): readonly SearchFilter[] {
+  export(): SearchFilter[] {
     this.consume();
     return this.filters;
   }
@@ -182,8 +191,8 @@ export class SearchBuilder {
 }
 
 /** {@link Built} {@link Checked} */
-function literal(operand: unknown): unknown {
-  return operand === undefined ? operand : captured(operand);
+function literal(operand: unknown): JSONValue {
+  return captured(operand);
 }
 
 /** {@link Built} */

@@ -1,3 +1,5 @@
+import type { JSONValue } from "convex/values";
+
 import { Op } from "../context/port";
 import type { Globals } from "./globals";
 import type { Syscalls as Refused, Jwt } from "../../../../../docs/spec/errors/unsupported.yaml";
@@ -16,8 +18,8 @@ export class Syscalls {
 
   /** {@link Jwt} {@link Deployment} */
   private async read(op: number, json: unknown): Promise<string> {
-    const parsed: unknown = typeof json === "string" ? JSON.parse(json) : undefined;
-    const options: Record<string, unknown> = {};
+    const parsed: JSONValue | undefined = typeof json === "string" ? JSON.parse(json) : undefined;
+    const options: Record<string, JSONValue> = {};
     if (typeof parsed === "object" && parsed !== null) {
       for (const [key, value] of Object.entries(parsed)) {
         if (key !== "version") options[key] = value;

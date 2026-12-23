@@ -1,6 +1,6 @@
 import { record } from "../../lib/record";
 import { required } from "./expression";
-import { captured } from "./values";
+import { captured, patched, present } from "./values";
 import { Op, type Port } from "./port";
 import type { Turn } from "./turn";
 import { QueryInitializer } from "./query";
@@ -72,7 +72,7 @@ async function read(port: Turn, system: boolean, table: unknown, id: unknown): P
       `Invalid argument \`id\` for \`db.get\`, expected string but got '${typeof id}': ${String(id)}`,
     );
   }
-  const answer = record(await port.read(Op.get, { id, table, system }));
+  const answer = record(await port.read(Op.get, { id, ...present("table", table), system }));
   port.hand(answer, "row");
   return answer?.row ?? null;
 }
@@ -195,23 +195,28 @@ async function insert(port: Port, table: string, value: unknown): Promise<unknow
 async function patch(port: Port, table: unknown, id: unknown, value: unknown): Promise<void> {
   required(id, 1, "patch", "id");
   required(value, 2, "patch", "value");
-  const unset: string[] = [];
   const row = captured(id);
-  const taken = captured(value, "kept");
-  if (typeof taken === "object" && taken !== null && !Array.isArray(taken)) {
-    for (const [name, field] of Object.entries(taken)) if (field === undefined) unset.push(name);
-  }
-  await port.write(Op.patch, { id: row, table, value: taken, unset });
+  const { value: taken, unset } = patched(value);
+  await port.write(Op.patch, {
+    id: row,
+    ...present("table", table),
+    value: taken,
+    unset,
+  });
 }
 
 /** {@link Serial} */
 async function replace(port: Port, table: unknown, id: unknown, value: unknown): Promise<void> {
   required(id, 1, "replace", "id");
   required(value, 2, "replace", "value");
-  await port.write(Op.replace, { id: captured(id), table, value: captured(value) });
+  await port.write(Op.replace, {
+    id: captured(id),
+    ...present("table", table),
+    value: captured(value),
+  });
 }
 
 async function remove(port: Port, table: unknown, id: unknown): Promise<void> {
   required(id, 1, "delete", "id");
-  await port.write(Op.delete, { id, table });
+  await port.write(Op.delete, { id: captured(id), ...present("table", table) });
 }

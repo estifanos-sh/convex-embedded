@@ -8,8 +8,11 @@ import {
   type RangeBound,
   type SearchFilter,
 } from "./expression";
+import type { JSONValue } from "convex/values";
+
 import { record } from "../../lib/record";
 import { Op } from "./port";
+import { captured, present } from "./values";
 import type { Turn } from "./turn";
 import type { Ahead, Built } from "../../../../../docs/spec/runtime/shim.yaml";
 
@@ -23,22 +26,22 @@ type Source =
   | {
       type: "IndexRange";
       indexName: string;
-      range: readonly RangeBound[];
+      range: RangeBound[];
       order: "asc" | "desc" | null;
     }
-  | { type: "Search"; indexName: string; filters: readonly SearchFilter[] };
+  | { type: "Search"; indexName: string; filters: SearchFilter[] };
 
-type Operator = { filter: unknown } | { limit: unknown };
+type Operator = { filter: JSONValue } | { limit: JSONValue };
 
-interface Serialized {
+type Serialized = {
   source: Source;
   operators: Operator[];
-}
+};
 
 /** {@link Ahead} */
 interface Streamed {
   readonly kind: "streamed";
-  readonly stream: unknown;
+  readonly stream: JSONValue;
   rows: unknown[];
   at: number;
   /** {@link Ahead} */
@@ -178,7 +181,7 @@ export class Query implements AsyncIterableIterator<unknown> {
   limit(n: unknown): Query {
     required(n, 1, "limit", "n");
     const query = this.take_();
-    query.operators.push({ limit: n });
+    query.operators.push({ limit: captured(n) });
     return new Query(this.port, query);
   }
 
@@ -225,11 +228,11 @@ export class Query implements AsyncIterableIterator<unknown> {
     const query = this.take_();
     const page = await this.port.read(Op.page, {
       query,
-      cursor: fields.cursor,
-      endCursor: fields.endCursor ?? null,
+      ...present("cursor", fields.cursor),
+      endCursor: captured(fields.endCursor ?? null),
       pageSize: numItems,
-      maximumRowsRead: fields.maximumRowsRead ?? null,
-      maximumBytesRead: fields.maximumBytesRead,
+      maximumRowsRead: captured(fields.maximumRowsRead ?? null),
+      ...present("maximumBytesRead", fields.maximumBytesRead),
     });
     this.port.hand(page, "page");
     return page;
@@ -295,7 +298,7 @@ export class Query implements AsyncIterableIterator<unknown> {
       throw new Error("Iteration can only begin on a query once.");
     }
     if (this.state.kind === "closed" || this.state.kind === "consumed") closed(this.state.kind);
-    const stream = this.port.sync(Op.stream, { query: this.state.query });
+    const stream = captured(this.port.sync(Op.stream, { query: this.state.query }));
     const executing: Streamed = { kind: "streamed", stream, rows: [], at: 0, ended: false };
     this.state = executing;
     return executing;

@@ -15,7 +15,7 @@ import { EMBEDDED, Embedded } from "../schema/embedded";
 import { pointerPart } from "../schema/id";
 import { root } from "../schema/disclosure";
 import { DocumentSize } from "../lib/size";
-import { captured, decodeValue } from "../runtime/context/values";
+import { copied, decodeValue } from "../runtime/context/values";
 import { Pointer } from "../lib/pointer";
 import { Lineage } from "../component/sequenced/lineage";
 import { Field } from "../component/chunked/field";
@@ -144,10 +144,10 @@ export class Recorder extends Capture implements HostedWriter {
 
   async insert<T extends string>(table: T, handed: GenericDocument): Promise<GenericId<T>> {
     if (this.hosts(table)) {
-      const value = captured(handed, "dropped", "hosted");
+      const value = copied(handed, "dropped", "hosted");
       return await this.turn.write(() => this.writes.insert(table, value));
     }
-    const value = Capture.bare(captured(handed, "dropped", "hosted"));
+    const value = Capture.bare(copied(handed, "dropped", "hosted"));
     return await this.turn.write(() => this.#insert(table, value));
   }
 
@@ -679,12 +679,12 @@ export class Recorder extends Capture implements HostedWriter {
     if (address.length === 2) {
       if (typeof address[1] === "string")
         throw hostedError("EMBEDDED_INVALID_ARGUMENT", "A table write needs the document value.");
-      return [...this.located(address[0]), captured(address[1], absent, "hosted")];
+      return [...this.located(address[0]), copied(address[1], absent, "hosted")];
     }
     const [table, id, value] = address;
     if (value === undefined)
       throw hostedError("EMBEDDED_INVALID_ARGUMENT", "A table write needs the document value.");
-    return [table, id, captured(value, absent, "hosted")];
+    return [table, id, copied(value, absent, "hosted")];
   }
 
   /** {@link Removed} */

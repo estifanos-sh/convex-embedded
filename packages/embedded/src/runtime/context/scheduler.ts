@@ -1,5 +1,7 @@
 import { required } from "./expression";
-import { argsOf, called, captured } from "./values";
+import type { JSONValue } from "convex/values";
+
+import { argsOf, argued, captured } from "./values";
 import { Effect, Op, type Port } from "./port";
 import type { Serial } from "../../../../../docs/spec/mutations/nested.yaml";
 import type { Checked, Surfaced } from "../../../../../docs/spec/runtime/shim.yaml";
@@ -42,12 +44,12 @@ export class Scheduler {
 
   async cancel(id: unknown): Promise<void> {
     required(id, 1, "cancel", "id");
-    if (this.action) await this.port.effect(Effect.cancel, { id });
-    else await this.port.write(Op.cancel, { id });
+    if (this.action) await this.port.effect(Effect.cancel, { id: captured(id) });
+    else await this.port.write(Op.cancel, { id: captured(id) });
   }
 
   /** {@link Checked} */
-  private async schedule(job: { ts: number; args: unknown }): Promise<unknown> {
+  private async schedule(job: { [key: string]: JSONValue; ts: number }): Promise<unknown> {
     return await (this.action
       ? this.port.effect(Effect.schedule, job)
       : this.port.write(Op.schedule, job));
@@ -76,7 +78,7 @@ export function handed<Target, Rest extends readonly unknown[]>(
 ): [Target, ...Rest];
 export function handed(reference: unknown, rest: readonly unknown[]): unknown[] {
   const target = pinned(reference);
-  return [target, ...rest.map((args) => called(args))];
+  return rest.length === 0 ? [target] : [target, argued(rest[0])];
 }
 
 /** {@link Serial} */
@@ -91,15 +93,16 @@ const FUNCTION_NAME = Symbol.for("functionName");
 const REFERENCE_PATH = Symbol.for("toReferencePath");
 
 /** {@link Surfaced} */
-export function address(reference: unknown): Record<string, unknown> {
+export function address(reference: unknown): Record<string, JSONValue> {
   if (typeof reference === "string") {
     return reference.startsWith("function://")
       ? { functionHandle: reference }
       : { name: reference };
   }
   const target = Object(reference);
-  if (Reflect.get(target, FUNCTION_NAME)) return { name: Reflect.get(target, FUNCTION_NAME) };
+  const name: unknown = Reflect.get(target, FUNCTION_NAME);
+  if (name) return { name: captured(name) };
   const path: unknown = Reflect.get(target, REFERENCE_PATH);
-  if (path) return { reference: path };
+  if (path) return { reference: captured(path) };
   throw new Error(`${String(reference)} is not a functionReference`);
 }

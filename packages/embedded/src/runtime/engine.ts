@@ -1,12 +1,12 @@
 /** {@link Installed} */
 
-import type { Value } from "convex/values";
+import type { JSONValue } from "convex/values";
 
 import type { Forged } from "../../../../docs/spec/errors/codes.yaml";
 import type { Embedded } from "../../../../docs/spec/errors/names.yaml";
 import type { EmbeddedData } from "../lib/error";
 import type { NativeShim } from "./chunks";
-import type { Described } from "./registry";
+import { Ported } from "./ported";
 import type { IntlNatives } from "./globals/intl/natives";
 import type { Syscalls } from "../../../../docs/spec/errors/unsupported.yaml";
 import type {
@@ -20,6 +20,7 @@ import type {
   Keyed,
   Parsed,
   Recorded,
+  Spelled,
   Timed,
   Uncaught,
 } from "../../../../docs/spec/runtime/shim.yaml";
@@ -28,16 +29,24 @@ import type { Seeded } from "../../../../docs/spec/runtime/handlers.yaml";
 import type { Drawn } from "../../../../docs/spec/runtime/globals.yaml";
 
 // docs/engineering/lexicon.yaml, Port
-/** {@link Asked} */
+/** {@link Asked} {@link Spelled} */
 export interface EnginePort {
   /** {@link Asked} */
-  read(op: number, argument: unknown): Promise<unknown>;
+  read(op: number, argument: JSONValue): Promise<unknown>;
   /** {@link Asked} */
-  write(op: number, argument: unknown): Promise<unknown>;
+  write(op: number, argument: JSONValue): Promise<unknown>;
   /** {@link Asked} */
-  sync(op: number, argument: unknown): unknown;
+  sync(op: number, argument: JSONValue): unknown;
   /** {@link Asked} */
-  effect(op: number, argument: unknown): Promise<unknown>;
+  effect(op: number, argument: JSONValue): Promise<unknown>;
+}
+
+/** {@link Asked} {@link Spelled} */
+export interface NativePort {
+  read(op: number, argument: string): Promise<unknown>;
+  write(op: number, argument: string): Promise<unknown>;
+  sync(op: number, argument: string): unknown;
+  effect(op: number, argument: string): Promise<unknown>;
 }
 
 /** {@link Timed} */
@@ -345,38 +354,30 @@ export interface NativeModule {
 }
 
 /** {@link Recorded} */
-export type Steps = readonly (string | number)[];
-/** {@link Recorded} */
-export type Placed = readonly [answer: unknown, steps: Steps];
-
-/** {@link Recorded} */
 export interface ScriptEntry {
-  run(name: string, args: unknown): unknown;
-  /** {@link Recorded} */
-  describe(): Described[];
-  /** {@link Recorded} */
-  invalid(value: unknown): string;
+  /** {@link Spelled} */
+  run(name: string, args: unknown): Promise<string>;
+  /** {@link Recorded} {@link Spelled} */
+  describe(): string;
+  /** {@link Spelled} */
+  spelled(value: unknown): string;
   /** {@link Forged} */
   decoded(text: string): unknown;
   /** {@link Embedded} */
   refused(message: string, data: EmbeddedData): unknown;
   /** {@link Recorded} */
-  mapped(list: Value[], root: Value, steps: Steps): unknown;
-  /** {@link Recorded} */
-  joined(value: Value, answers: readonly Placed[]): Value | undefined;
-  /** {@link Recorded} */
   commitTs: unknown;
 }
 
 declare global {
-  var __port: EnginePort | undefined;
+  var __port: NativePort | undefined;
   var __native: Natives | undefined;
   var __script: ScriptEntry | undefined;
 }
 
 /** {@link Installed} */
 export class Engine {
-  readonly port: EnginePort;
+  readonly port: Ported;
   readonly natives: Natives;
 
   constructor() {
@@ -384,7 +385,7 @@ export class Engine {
     if (port === undefined || natives === undefined) {
       throw new TypeError("The device pack runs only inside the engine.");
     }
-    this.port = port;
+    this.port = new Ported(port);
     this.natives = natives;
     delete globalThis.__port;
     delete globalThis.__native;

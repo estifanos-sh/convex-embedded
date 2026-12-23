@@ -1,6 +1,7 @@
 //! docs/spec/runtime/handlers.yaml, Engine; docs/spec/runtime/engine.yaml, Patched, Compiled, Warm, Port
 
 mod budget;
+mod built;
 #[cfg(feature = "compile")]
 mod compile;
 mod contract;
@@ -15,7 +16,6 @@ mod spelling;
 mod sys;
 #[cfg(feature = "tally")]
 pub mod tally;
-mod walk;
 
 #[cfg(feature = "compile")]
 pub use compile::Compiler;

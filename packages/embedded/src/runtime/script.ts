@@ -1,4 +1,4 @@
-import { convexToJson, jsonToConvex, type Value } from "convex/values";
+import { jsonToConvex } from "convex/values";
 
 import { commitTsPlaceholder } from "../lib/commit";
 import { serialized } from "../lib/error";
@@ -6,15 +6,17 @@ import { errors } from "./chunks";
 import { Context } from "./context/context";
 import { Handouts } from "./context/handouts";
 import { Op } from "./context/port";
-import { mapped, refusal } from "./context/values";
+import { spelled } from "./context/values";
 import type { Globals } from "./globals/globals";
 import { devtools, DEVTOOLS } from "./devtools";
 import { Keys, KEYS } from "./keys";
 import { type Hosted, Registry } from "./registry";
-import type { Placed, Steps } from "./engine";
-import type { Encoded } from "../../../../docs/spec/runtime/engine.yaml";
-import type { Installed, Recorded } from "../../../../docs/spec/runtime/shim.yaml";
+import type { Installed, Recorded, Spelled } from "../../../../docs/spec/runtime/shim.yaml";
 import type { Unreturned } from "../../../../docs/spec/sync/pages.yaml";
+
+/** {@link Spelled} */
+const STRINGIFY = JSON.stringify;
+const PARSE = JSON.parse;
 
 /** {@link Recorded} {@link Installed} */
 export class Script {
@@ -53,50 +55,24 @@ export class Script {
         } catch (thrown) {
           throw serialized(thrown);
         }
-        return handouts === undefined ? ran : this.#returned(handouts, ran);
+        return handouts === undefined
+          ? spelled(ran === undefined ? null : ran)
+          : this.#returned(handouts, ran);
       },
-      describe: () => registry.describe(),
-      invalid: (value) => refusal(value)?.message ?? "",
-      decoded: (text) => jsonToConvex(JSON.parse(text)),
+      describe: () => spelled(registry.describe()),
+      spelled,
+      decoded: (text) => jsonToConvex(PARSE(text)),
       refused: (message, data) => errors().hostedFailure({ message, data }),
-      mapped: Script.#mapped,
-      joined: Script.#joined,
       commitTs,
     };
   }
 
-  /** {@link Encoded} */
-  static #mapped(this: void, list: Value[], root: Value, steps: Steps): unknown {
-    return mapped(list, root, steps);
-  }
-
-  /** {@link Encoded} */
-  static #joined(this: void, value: Value, answers: readonly Placed[]): Value | undefined {
-    const whole: { json: unknown } = { json: convexToJson(value) };
-    for (const [answer, steps] of answers) {
-      const [last, ...under] = [...steps, "json"];
-      const held = under.reduceRight<unknown>((at, step) => Reflect.get(Object(at), step), whole);
-      Reflect.set(Object(held), last, answer);
-    }
-    const text = JSON.stringify(whole.json);
-    return text === undefined ? undefined : Script.#read(text);
-  }
-
-  /** {@link Encoded} */
-  static #read(this: void, text: string): Value | undefined {
-    try {
-      return jsonToConvex(JSON.parse(text));
-    } catch {
-      return undefined;
-    }
-  }
-
-  /** {@link Unreturned} */
-  #returned(handouts: Handouts, result: unknown): unknown {
+  /** {@link Unreturned} {@link Spelled} */
+  #returned(handouts: Handouts, result: unknown): string {
     const { port, engine } = this.globals;
     const { shim } = engine.natives;
     const { value, ids } = handouts.returned(result, (row, root) => shim.read(row, root));
     port.sync(Op.returned, { ids });
-    return value;
+    return STRINGIFY(value);
   }
 }

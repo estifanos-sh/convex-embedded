@@ -1,5 +1,6 @@
 import { EmbeddedInvalidArgumentError } from "./error";
 import type { Scoped } from "../../../../docs/spec/queries/pagination.yaml";
+import type { Installed } from "../../../../docs/spec/runtime/shim.yaml";
 
 const BASE64 = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
 
@@ -20,15 +21,28 @@ export function base64(bytes: Uint8Array): string {
 const DIGITS = new Int8Array(128).fill(-1);
 for (let index = 0; index < BASE64.length; index++) DIGITS[BASE64.charCodeAt(index)] = index;
 
+// docs/spec/runtime/shim.yaml, Installed
+const APPLY = Reflect.apply;
+const CODE: unknown = Reflect.getOwnPropertyDescriptor(String.prototype, "charCodeAt")?.value;
+const BUFFER = ArrayBuffer;
+const BYTES = Uint8Array;
+
 export function unbase64(value: string): Uint8Array<ArrayBuffer> {
+  return new BYTES(unbase64Buffer(value));
+}
+
+/** {@link Installed} */
+export function unbase64Buffer(value: string): ArrayBuffer {
   const length = value.length;
   if (length % 4 !== 0) throw new EmbeddedInvalidArgumentError("Invalid base64");
-  const padding = value.endsWith("==") ? 2 : value.endsWith("=") ? 1 : 0;
-  const bytes = new Uint8Array((length / 4) * 3 - padding);
+  const padding = value[length - 1] !== "=" ? 0 : value[length - 2] === "=" ? 2 : 1;
+  const size = (length / 4) * 3 - padding;
+  const buffer = new BUFFER(size);
+  const bytes = new BYTES(buffer);
   let offset = 0;
   const digit = (at: number): number => {
-    const code = value.charCodeAt(at);
-    const found = code < 128 ? DIGITS[code] : -1;
+    const code: unknown = typeof CODE === "function" ? APPLY(CODE, value, [at]) : undefined;
+    const found = typeof code === "number" && code < 128 ? DIGITS[code] : -1;
     if (found === undefined || found < 0) throw new EmbeddedInvalidArgumentError("Invalid base64");
     return found;
   };
@@ -41,11 +55,11 @@ export function unbase64(value: string): Uint8Array<ArrayBuffer> {
     if ((at + 2 >= body && value[at + 2] !== "=") || (at + 3 >= body && value[at + 3] !== "="))
       throw new EmbeddedInvalidArgumentError("Invalid base64");
     const triple = (a << 18) | (b << 12) | (c << 6) | d;
-    if (offset < bytes.length) bytes[offset++] = triple >> 16;
-    if (offset < bytes.length) bytes[offset++] = triple >> 8;
-    if (offset < bytes.length) bytes[offset++] = triple;
+    if (offset < size) bytes[offset++] = triple >> 16;
+    if (offset < size) bytes[offset++] = triple >> 8;
+    if (offset < size) bytes[offset++] = triple;
   }
-  return bytes;
+  return buffer;
 }
 
 /** {@link Scoped} */

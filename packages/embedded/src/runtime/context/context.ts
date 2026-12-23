@@ -1,3 +1,5 @@
+import type { JSONValue } from "convex/values";
+
 import { errors } from "../chunks";
 import type { NativeRandom } from "../engine";
 import type { Kind, Registered, Registry } from "../registry";
@@ -8,11 +10,11 @@ import { Effect, Op, type Port } from "./port";
 import { address, Scheduler } from "./scheduler";
 import { ActionStorage, Storage, StorageWriter } from "./storage";
 import { Turn } from "./turn";
-import { Value as Values } from "../../client/value";
-import { called, limited, staled } from "./values";
+import type { Ported } from "../ported";
+import { called, captured, limited, present, staled } from "./values";
 import type { Random, Serial } from "../../../../../docs/spec/mutations/nested.yaml";
 import type { Principal } from "../../../../../docs/spec/sync/auth/partitions.yaml";
-import type { Nested, Surfaced } from "../../../../../docs/spec/runtime/shim.yaml";
+import type { Nested, Spelled, Surfaced } from "../../../../../docs/spec/runtime/shim.yaml";
 import type { Opened } from "../../../../../docs/spec/fields/sealed.yaml";
 import type { Rethrown } from "../../../../../docs/spec/errors/codes.yaml";
 import type { Unreturned } from "../../../../../docs/spec/sync/pages.yaml";
@@ -28,7 +30,7 @@ interface NestedOptions {
 type Call = (reference: unknown, args?: unknown, options?: NestedOptions) => Promise<unknown>;
 
 /** {@link Nested} {@link Rethrown} */
-async function nestedCall(port: Port, argument: unknown): Promise<unknown> {
+async function nestedCall(port: Port, argument: JSONValue): Promise<unknown> {
   try {
     return await port.effect(Effect.call, argument);
   } catch (error) {
@@ -53,7 +55,7 @@ export class Context {
   private readonly parts: Parts;
 
   constructor(
-    private readonly port: Port,
+    private readonly port: Ported,
     private readonly random: NativeRandom,
     private readonly registry: Registry,
     private readonly commitTs: unknown,
@@ -66,7 +68,7 @@ export class Context {
       actionStorage: new ActionStorage(port),
       actionScheduler: new Scheduler(port, true),
       getUserIdentity: async () => await port.read(Op.identity, {}),
-      signJwt: async (options) => await port.read(Op.signJwt, Values.clone(options)),
+      signJwt: async (options) => await port.read(Op.signJwt, captured(options)),
       actionQuery: effect("query"),
       actionMutation: effect("mutation"),
       actionAction: effect("action"),
@@ -79,10 +81,10 @@ export class Context {
           throw new Error("`vector` must be a non-empty Array in vectorSearch");
         }
         return await port.effect(Effect.vectorSearch, {
-          table: tableName,
-          index: indexName,
-          vector,
-          limit,
+          table: captured(tableName),
+          index: captured(indexName),
+          vector: captured(vector),
+          ...(limit === undefined ? {} : { limit: captured(limit) }),
           filter: filter ? VectorFilterBuilder.serialize(filter(new VectorFilterBuilder())) : null,
         });
       },
@@ -146,60 +148,61 @@ export class Context {
     limits: object | undefined,
     stale: boolean,
   ): Promise<unknown> {
-    let where: Record<string, unknown>;
-    let given: Record<string, unknown>;
-    let options: NestedOptions;
+    let where: Record<string, JSONValue>;
+    let call: string;
     try {
-      given = called(args);
+      const given = called(args);
       where = address(reference);
-      options = { useStaleSnapshot: stale, ...limited(limits) };
+      call = this.spelled(kind, where, given, { useStaleSnapshot: stale, ...limited(limits) });
     } catch (error) {
       return Promise.reject(error);
     }
     const seed =
       "name" in where ? new DataView(this.random.bytes(4)).getUint32(0, true) : undefined;
     const depth = turn.depth + 1;
-    return turn.queue(
-      async () => await this.begun(kind, where, given, options, seed, depth, turn.handouts),
-    );
+    return turn.queue(async () => await this.begun(call, seed, depth, turn.handouts));
   }
 
-  /** {@link Random} */
-  private begun(
+  /** {@link Serial} {@link Spelled} */
+  private spelled(
     kind: Kind,
-    where: Record<string, unknown>,
-    args: unknown,
+    where: Record<string, JSONValue>,
+    args: JSONValue,
     options: NestedOptions,
-    seed: number | undefined,
-    depth: number,
-    handouts: Handouts | undefined,
-  ): Promise<unknown> {
-    if (seed === undefined) return this.call(kind, where, args, options, depth, handouts);
-    const caller = this.random.enter(seed);
-    try {
-      return this.call(kind, where, args, options, depth, handouts);
-    } finally {
-      this.random.leave(caller);
-    }
-  }
-
-  private async call(
-    kind: Kind,
-    where: Record<string, unknown>,
-    args: unknown,
-    options: NestedOptions,
-    depth: number,
-    handouts: Handouts | undefined,
-  ): Promise<unknown> {
-    const started = this.port.sync(Op.nest, {
+  ): string {
+    return this.port.spelled({
       kind,
       ...where,
       args,
       useStaleSnapshot: options.useStaleSnapshot === true,
       ...(options.transactionLimits === undefined
         ? {}
-        : { transactionLimits: options.transactionLimits }),
+        : { transactionLimits: captured(options.transactionLimits) }),
     });
+  }
+
+  /** {@link Random} */
+  private begun(
+    call: string,
+    seed: number | undefined,
+    depth: number,
+    handouts: Handouts | undefined,
+  ): Promise<unknown> {
+    if (seed === undefined) return this.call(call, depth, handouts);
+    const caller = this.random.enter(seed);
+    try {
+      return this.call(call, depth, handouts);
+    } finally {
+      this.random.leave(caller);
+    }
+  }
+
+  private async call(
+    call: string,
+    depth: number,
+    handouts: Handouts | undefined,
+  ): Promise<unknown> {
+    const started = this.port.native.sync(Op.nest, call);
     const fields = typeof started === "object" && started !== null ? started : {};
     if ("answered" in fields) return Reflect.get(fields, "answered");
     const name: unknown = Reflect.get(fields, "name");
@@ -214,12 +217,12 @@ export class Context {
       result = await registered.handler(this.for(registered, depth, handouts), checked);
       handouts?.revised(name, result, from);
       if (restoring && Reflect.get(Object(result), "origin") === "rejected")
-        result = this.port.sync(Op.revision, { step: "refused", revision: result });
+        result = this.port.sync(Op.revision, { step: "refused", revision: captured(result) });
     } catch (error) {
       this.port.sync(Op.rewind, {});
       throw error;
     }
-    return this.port.sync(Op.unnest, { result: result === undefined ? null : result });
+    return this.port.sync(Op.unnest, { result: captured(result === undefined ? null : result) });
   }
 
   /** {@link Nested} */
@@ -229,18 +232,24 @@ export class Context {
     handouts: Handouts | undefined,
   ): Promise<void> {
     const held = await this.call(
-      "query",
-      { reference: `${EMBEDDED}/get` },
-      restore,
-      {},
+      this.spelled("query", { reference: `${EMBEDDED}/get` }, captured(restore), {}),
       depth,
       handouts,
     );
     const table: unknown = Reflect.get(Object(restore), "table");
     const rowId: unknown = Reflect.get(Object(restore), "rowId");
-    const retain = this.port.sync(Op.revision, { step: "held", table, rowId, held });
+    const retain = this.port.sync(Op.revision, {
+      step: "held",
+      ...present("table", table),
+      ...present("rowId", rowId),
+      held: captured(held),
+    });
     if (retain !== null)
-      await this.call("mutation", { reference: `${EMBEDDED}/retain` }, retain, {}, depth, handouts);
+      await this.call(
+        this.spelled("mutation", { reference: `${EMBEDDED}/retain` }, captured(retain), {}),
+        depth,
+        handouts,
+      );
   }
 }
 
@@ -249,7 +258,9 @@ async function open(port: Port, inputs: unknown, compute: unknown): Promise<unkn
   if (!Array.isArray(inputs) || typeof compute !== "function")
     throw new TypeError("ctx.open takes an array of values and a function over them.");
   const answered: unknown = port.sync(Op.open, {
-    inputs: Array.from(inputs, (input: unknown) => (input instanceof ArrayBuffer ? input : null)),
+    inputs: Array.from(inputs, (input: unknown) =>
+      input instanceof ArrayBuffer ? captured(input) : null,
+    ),
   });
   const opened: unknown = Reflect.get(Object(answered), "opened");
   const sealed = Reflect.get(Object(answered), "sealed") === true;
@@ -264,7 +275,7 @@ async function open(port: Port, inputs: unknown, compute: unknown): Promise<unkn
     port.sync(Op.opened, { value: null });
     return plain;
   }
-  return port.sync(Op.opened, { value: plain });
+  return port.sync(Op.opened, { value: captured(plain) });
 }
 
 /** {@link Serial} */

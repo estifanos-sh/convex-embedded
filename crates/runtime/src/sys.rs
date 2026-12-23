@@ -19,15 +19,12 @@ pub(crate) const JS_TAG_BOOL: i64 = 1;
 pub(crate) const JS_TAG_NULL: i64 = 2;
 pub(crate) const JS_TAG_UNDEFINED: i64 = 3;
 pub(crate) const JS_TAG_EXCEPTION: i64 = 6;
-pub(crate) const JS_TAG_SHORT_BIG_INT: i64 = 7;
 pub(crate) const JS_TAG_FLOAT64: i64 = 8;
 
 pub(crate) const JS_PROP_CONFIGURABLE_WRITABLE: c_int = 0b011;
 pub(crate) const JS_PROP_CONFIGURABLE_WRITABLE_ENUMERABLE: c_int = 0b111;
 pub(crate) const JS_PROP_CONFIGURABLE_ENUMERABLE: c_int = 0b101;
 pub(crate) const JS_PROP_GETSET: c_int = 1 << 4;
-pub(crate) const JS_PROP_ENUMERABLE: c_int = 1 << 2;
-pub(crate) const JS_GPN_STRING_MASK: c_int = 1;
 pub(crate) const JS_CFUNC_GENERIC: c_int = 0;
 pub(crate) const JS_CFUNC_GENERIC_MAGIC: c_int = 1;
 pub(crate) const JS_CFUNC_CONSTRUCTOR_OR_FUNC: c_int = 4;
@@ -130,21 +127,10 @@ impl JSValue {
         unsafe { self.u.int32 }
     }
 
-    pub(crate) fn float64(self) -> f64 {
-        // SAFETY: docs/spec/runtime/engine.yaml, Declared
-        unsafe { self.u.float64 }
-    }
-
     pub(crate) fn ptr(self) -> *mut c_void {
         // SAFETY: docs/spec/runtime/engine.yaml, Declared
         unsafe { self.u.ptr }
     }
-}
-
-#[repr(C)]
-pub(crate) struct JSPropertyEnum {
-    pub(crate) is_enumerable: bool,
-    pub(crate) atom: JSAtom,
 }
 
 #[repr(C)]
@@ -324,8 +310,6 @@ unsafe extern "C" {
         description: *const c_char,
         is_global: bool,
     ) -> JSValue;
-    pub(crate) fn JS_NewAtomUInt32(ctx: *mut JSContext, n: u32) -> JSAtom;
-    pub(crate) fn JS_HasProperty(ctx: *mut JSContext, obj: JSValue, prop: JSAtom) -> c_int;
     pub(crate) fn JS_ValueToAtom(ctx: *mut JSContext, v: JSValue) -> JSAtom;
     pub(crate) fn JS_GetOwnProperty(
         ctx: *mut JSContext,
@@ -333,7 +317,7 @@ unsafe extern "C" {
         obj: JSValue,
         prop: JSAtom,
     ) -> c_int;
-    pub(crate) fn JS_AtomToString(ctx: *mut JSContext, atom: JSAtom) -> JSValue;
+    #[cfg(feature = "tally")]
     pub(crate) fn JS_AtomToCStringLen(
         ctx: *mut JSContext,
         plen: *mut usize,
@@ -348,14 +332,12 @@ unsafe extern "C" {
     ) -> *const c_char;
     pub(crate) fn JS_FreeCString(ctx: *mut JSContext, s: *const c_char);
     pub(crate) fn JS_NewBigInt64(ctx: *mut JSContext, v: i64) -> JSValue;
-    pub(crate) fn JS_ToBigInt64(ctx: *mut JSContext, out: *mut i64, v: JSValue) -> c_int;
     pub(crate) fn JS_ToInt32(ctx: *mut JSContext, out: *mut i32, v: JSValue) -> c_int;
     pub(crate) fn JS_ToFloat64(ctx: *mut JSContext, out: *mut f64, v: JSValue) -> c_int;
     pub(crate) fn JS_ToBool(ctx: *mut JSContext, v: JSValue) -> c_int;
     pub(crate) fn JS_NewObject(ctx: *mut JSContext) -> JSValue;
     pub(crate) fn JS_GetShapeRef(ctx: *mut JSContext, obj: JSValue, count: c_int) -> *mut JSShape;
     pub(crate) fn JS_FreeShapeRef(ctx: *mut JSContext, sh: *mut JSShape);
-    pub(crate) fn JS_GetShapeId(obj: JSValue) -> *const JSShape;
     pub(crate) fn JS_NewObjectFromShapeRef(
         ctx: *mut JSContext,
         sh: *mut JSShape,
@@ -414,14 +396,6 @@ unsafe extern "C" {
         value: JSValue,
         flags: c_int,
     ) -> c_int;
-    pub(crate) fn JS_GetOwnPropertyNames(
-        ctx: *mut JSContext,
-        tab: *mut *mut JSPropertyEnum,
-        len: *mut u32,
-        v: JSValue,
-        flags: c_int,
-    ) -> c_int;
-    pub(crate) fn JS_FreePropertyEnum(ctx: *mut JSContext, tab: *mut JSPropertyEnum, len: u32);
     pub(crate) fn JS_GetGlobalObject(ctx: *mut JSContext) -> JSValue;
     pub(crate) fn JS_NewCFunction2(
         ctx: *mut JSContext,

@@ -343,7 +343,7 @@ pub(crate) fn parse(call: &mut Call<'_>) -> Result<JSValue, Fault> {
     let source = call.text(1)?;
     let text = source.str();
     let bytes = text.as_bytes();
-    let check = !call.arg(2).is_object();
+    let check = !call.arg(2).is_string();
     let value = call.value(2).unwrap_or(value::Value::Null);
     let record = Record::of(&value);
     let held = match kind.str() {

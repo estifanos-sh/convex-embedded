@@ -8,7 +8,6 @@ use value::Value;
 
 use crate::engine::{Abort, State, state};
 use crate::sys::{self, JSContext, JSValue};
-use crate::walk::Encoder;
 
 /// docs/spec/runtime/engine.yaml, Natives
 #[derive(Debug)]
@@ -275,13 +274,8 @@ impl<'a> Call<'a> {
 
     /// docs/spec/runtime/engine.yaml, Natives
     pub(crate) fn value(&self, at: usize) -> Result<Value, Fault> {
-        let held = state(self.ctx);
-        let realm = held.realm(self.ctx);
-        let mut encoder = Encoder::default();
-        encoder
-            .encode(realm, self.arg(at))
-            .map_err(|unencodable| Fault::kind(unencodable.message()))?;
-        Value::decode(&encoder.out).map_err(|_| Fault::kind("a value the engine cannot read"))
+        let text = self.text(at)?;
+        Value::parse(text.str()).map_err(|_| Fault::kind("a record the engine cannot read"))
     }
 
     pub(crate) fn string(&self, text: &str) -> JSValue {

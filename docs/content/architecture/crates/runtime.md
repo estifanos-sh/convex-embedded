@@ -71,7 +71,9 @@ Only an action may draw the operating system's entropy (for key generation).
 - `native/`: the functions the shim takes from `__native` and then deletes: text encoding, URLs
   and multipart bodies, randomness, the clock, async context, `crypto` (over RustCrypto), and
   `Intl` (over `crates/icu`) and `Temporal` (over `temporal_rs`).
-- `walk.rs`: value bytes to and from JavaScript values without building a `value::Value`.
+- `built.rs`: an answer's value bytes to JavaScript values without building a `value::Value`;
+  every value the shim hands the engine arrives as Convex JSON text
+  (`docs/spec/runtime/shim.yaml`, Spelled).
 - `budget.rs`: the execution budget. `sys.rs`: the hand-declared QuickJS C API.
 - `region.rs`: QuickJS's allocator hooks over the engine's own region (`value::region`), so the
   engine's memory is returned to the system when it closes (`docs/spec/storage/arenas.md`,

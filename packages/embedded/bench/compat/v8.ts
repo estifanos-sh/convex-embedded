@@ -29,31 +29,7 @@ const canonical = (value: unknown): string =>
     );
   });
 
-/** A Convex value as Convex JSON, as the bench gate prints QuickJS-ng's: `$integer`, `$bytes`, `$float`. */
-export const json = (value: unknown): unknown => {
-  if (typeof value === "bigint") {
-    const bytes = Buffer.alloc(8);
-    bytes.writeBigInt64LE(value);
-    return { $integer: bytes.toString("base64") };
-  }
-  if (value instanceof ArrayBuffer) return { $bytes: Buffer.from(value).toString("base64") };
-  if (typeof value === "number" && (!Number.isFinite(value) || Object.is(value, -0))) {
-    const bytes = Buffer.alloc(8);
-    bytes.writeDoubleLE(value);
-    return { $float: bytes.toString("base64") };
-  }
-  if (Array.isArray(value)) return value.map(json);
-  const fields = record(value);
-  if (fields !== undefined) {
-    const out: Record<string, unknown> = {};
-    for (const [key, inner] of Object.entries(fields))
-      if (inner !== undefined) out[key] = json(inner);
-    return out;
-  }
-  return value === undefined ? null : value;
-};
-
-/** Convex JSON back to the value a port answer built: the inverse of `json`. */
+/** Convex JSON back to the value a port answer built. */
 const value_ = (encoded: unknown): unknown => {
   if (Array.isArray(encoded)) return encoded.map(value_);
   const fields = record(encoded);
@@ -89,10 +65,10 @@ class Replay {
     this.diverged = undefined;
   }
 
-  private answer(verb: string, op: number, argument: unknown): { value?: unknown; error?: string } {
+  private answer(verb: string, op: number, argument: string): { value?: unknown; error?: string } {
     const expected = this.trace[this.at];
     this.at += 1;
-    const made = canonical(json(argument));
+    const made = canonical(JSON.parse(argument));
     if (
       this.diverged === undefined &&
       (expected === undefined ||
@@ -109,13 +85,13 @@ class Replay {
     return expected?.answer ?? { error: "QuickJS made no such call" };
   }
 
-  sync(verb: string, op: number, argument: unknown): unknown {
+  sync(verb: string, op: number, argument: string): unknown {
     const answer = this.answer(verb, op, argument);
     if (answer.error !== undefined) throw new Error(answer.error);
     return value_(answer.value);
   }
 
-  deferred(verb: string, op: number, argument: unknown): Promise<unknown> {
+  deferred(verb: string, op: number, argument: string): Promise<unknown> {
     const answer = this.answer(verb, op, argument);
     return new Promise((resolve, reject) => {
       if (this.batch.length === 0) setImmediate(() => this.flush());
@@ -233,9 +209,9 @@ const installEngine = (
     configurable: true,
     writable: true,
     value: {
-      read: (op: number, argument: unknown) => port.deferred("read", op, argument),
-      write: (op: number, argument: unknown) => port.deferred("write", op, argument),
-      sync: (op: number, argument: unknown) => port.sync("read", op, argument),
+      read: (op: number, argument: string) => port.deferred("read", op, argument),
+      write: (op: number, argument: string) => port.deferred("write", op, argument),
+      sync: (op: number, argument: string) => port.sync("read", op, argument),
       effect: () => Promise.reject(new Error("the replay performs no effect")),
     },
   });
@@ -344,7 +320,7 @@ for (const recorded of Array.isArray(runs) ? runs : []) {
       String(fields.name),
       value_(fields.args),
     ]);
-    answer = canonical({ value: json(value) });
+    answer = canonical({ value: typeof value === "string" ? JSON.parse(value) : value });
   } catch (error) {
     answer = canonical({
       error: error instanceof Error ? `${error.name}: ${error.message}` : String(error),

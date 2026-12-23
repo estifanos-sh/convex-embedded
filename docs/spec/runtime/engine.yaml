@@ -89,7 +89,7 @@ Warm:
   rule: >-
     An engine is one QuickJS runtime and one context, warm for its life: the open evaluates the
     pack's entry module at the open clock and seed, which defines `__script` (its `run`, called with
-    a function's name and arguments; `describe`; `invalid`; `mapped`; `joined`; and `commitTs`, the
+    a function's name and arguments; `describe`; `spelled`; `decoded`; `refused`; and `commitTs`, the
     object a pending commit timestamp is built as), takes those members and deletes `__script` from
     the global object, so no application module reaches it. A module is read from the pack at its
     first import or call, by name, and is that same module after; `Intl` reads the same pack's `icu`
@@ -210,11 +210,10 @@ Unhandled:
 
 Returned:
   rule: >-
-    What a handler returns is encoded as it settles: a getter the encode reads (a collaborative
-    field built on first read) runs then, and what it throws is the run's failure, as Convex's
-    serialization of the result throws it; `undefined` alone is written as `null`, as Convex answers
-    a handler that returns nothing; a value that is no Convex value fails with the shim's
-    `__script.invalid` text, Convex's `convexToJson` wording, else the encoder's own. A run's throw
+    What a handler returns is spelled as it settles (runtime/shim.yaml, Spelled): a getter
+    `convexToJson` reads (a collaborative field built on first read) runs then, and what it or
+    `convexToJson` throws is the run's failure, as Convex's serialization of the result throws it;
+    `undefined` alone is spelled as `null`, as Convex answers a handler that returns nothing. A run's throw
     is first serialized as convex-js serializes it (`serializeConvexErrorData`: an object holding
     `Symbol.for("ConvexError")` has its data read, converted to Convex JSON and set back as that
     text, and its `ConvexErrorSymbol` set), a throw of that serialization thrown in its place; then
@@ -281,27 +280,12 @@ Built:
 
 Encoded:
   rule: >-
-    A JavaScript value is written as the value encoding straight into one kept buffer: an object's
-    own enumerable string-keyed fields, `undefined` ones left out, in ascending UTF-8 order of their
-    names, the layout read once a shape when that shape holds only data properties, every field read
-    in the object's own order before one is converted, as `Object.entries` reads them. A proxy, and
-    an array whose `map`, `constructor` or `Array[Symbol.species]` is not the builtin one (read by
-    their descriptors, so a getter is left for convex-js to run, as the builtin `map`'s species
-    lookup reads the last two), is written as Convex writes it: convex-js converts
-    it at its place in the whole value, which its errors name, asking a proxy for its prototype as
-    often as convex-js does and calling an array's own `map`; what each answers is kept as it is
-    until the whole value is converted, then the whole is spelled as JSON text once, each answer at
-    its own key, and read back as Convex JSON, text that reads as none refused with no message, as
-    Convex's backend answers JSON it cannot read. What it reads is written with no array asked again
-    for its `map` or species, as is a port call's value, which the shim took in Convex's order
-    (mutations/nested.yaml, Serial). An
-    array's hole, an index neither it nor its prototypes hold, is null and never read, as Convex
-    sends it, and refused in an array longer than Convex admits, since holes cost their array
-    nothing. A function, a symbol, an `undefined` element, a class instance or a `BigInt` past 64
-    bits is refused as a kind Convex does not store, a value nested deeper than Convex admits as too
-    deep, and a getter or proxy that throws as thrown. An encode a getter runs may call the port,
-    which encodes into a buffer of its own.
-  from: [runtime/value.Encoded, runtime/limits/documents.Document]
+    A value the shim hands the engine is read from its Convex JSON text (runtime/shim.yaml,
+    Spelled) straight into the value encoding, with no JavaScript value read and no `value::Value`
+    between them: a value nested deeper than Convex admits is refused as too deep, and text that
+    reads as no Convex JSON is refused with no message, as Convex's backend answers JSON it cannot
+    read.
+  from: [runtime/value.Encoded, runtime/limits/documents.Document, runtime/shim.Spelled]
 
 Natives:
   rule: >-

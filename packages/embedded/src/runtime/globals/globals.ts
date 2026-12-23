@@ -1,4 +1,4 @@
-import type { Port } from "../context/port";
+import type { Ported } from "../ported";
 import type { Engine } from "../engine";
 import { Blobs } from "./blobs";
 import { Clone } from "./clone";
@@ -24,7 +24,7 @@ import type { Defined } from "../../../../../docs/spec/runtime/shim.yaml";
 export class Globals {
   constructor(
     readonly engine: Engine,
-    readonly port: Port,
+    readonly port: Ported,
   ) {}
 
   install(): void {

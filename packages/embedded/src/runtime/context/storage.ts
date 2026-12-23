@@ -1,9 +1,11 @@
+import type { JSONValue } from "convex/values";
 import type { ReadableByteStreamController } from "web-streams-polyfill";
 
 import { streams } from "../chunks";
 import { Blob } from "../globals/blobs/blob";
 import { required } from "./expression";
 import { Effect, Op, type Port } from "./port";
+import { captured, present } from "./values";
 import type { Surfaced } from "../../../../../docs/spec/runtime/shim.yaml";
 import type { Fetched } from "../../../../../docs/spec/runtime/dispatch.yaml";
 
@@ -24,11 +26,11 @@ export class Storage {
 
   async getUrl(storageId: unknown): Promise<unknown> {
     required(storageId, 1, "getUrl", "storageId");
-    return await this.port.read(Op.fileUrl, { storageId });
+    return await this.port.read(Op.fileUrl, { storageId: captured(storageId) });
   }
 
   async getMetadata(storageId: unknown): Promise<unknown> {
-    return await this.port.read(Op.fileMetadata, { storageId });
+    return await this.port.read(Op.fileMetadata, present("storageId", storageId));
   }
 }
 
@@ -52,7 +54,7 @@ export class StorageWriter extends Storage {
   }
 
   async delete(storageId: unknown): Promise<void> {
-    await this.port.write(Op.fileDelete, { storageId });
+    await this.port.write(Op.fileDelete, { storageId: captured(storageId) });
   }
 
   async store(blob: unknown, options?: { sha256?: string }): Promise<unknown> {
@@ -60,17 +62,17 @@ export class StorageWriter extends Storage {
   }
 
   async get(storageId: unknown): Promise<Blob | null> {
-    return this.blob(storageId, await this.file("fileGet", { storageId }));
+    return this.blob(storageId, await this.file("fileGet", { storageId: captured(storageId) }));
   }
 
   /** {@link Fetched} */
   async chunk(storageId: unknown, index: number): Promise<unknown> {
-    return await this.file("fileChunk", { storageId, index });
+    return await this.file("fileChunk", { storageId: captured(storageId), index });
   }
 
   protected async file(
     name: "fileStore" | "fileGet" | "fileChunk",
-    argument: unknown,
+    argument: JSONValue,
   ): Promise<unknown> {
     return name === "fileStore"
       ? await this.port.write(Op.fileStore, argument)
@@ -81,14 +83,18 @@ export class StorageWriter extends Storage {
   protected static async stored(
     blob: unknown,
     options: { sha256?: string } | undefined,
-  ): Promise<{ bytes: ArrayBuffer; contentType: string; sha256: string | undefined }> {
+  ): Promise<{ [key: string]: JSONValue }> {
     if (!(blob instanceof Blob)) {
       throw new Error(
         "store() expects a Blob. If you are trying to store a Request, `await request.blob()` will give you the correct input.",
       );
     }
     const sha256 = options?.sha256;
-    return { bytes: await blob.arrayBuffer(), contentType: blob.type, sha256 };
+    return {
+      bytes: captured(await blob.arrayBuffer()),
+      contentType: blob.type,
+      ...(sha256 === undefined ? {} : { sha256 }),
+    };
   }
 
   /** {@link Fetched} */
@@ -130,7 +136,7 @@ class Chunks {
 export class ActionStorage extends StorageWriter {
   protected override async file(
     name: "fileStore" | "fileGet" | "fileChunk",
-    argument: unknown,
+    argument: JSONValue,
   ): Promise<unknown> {
     return await this.port.effect(Effect[name], argument);
   }

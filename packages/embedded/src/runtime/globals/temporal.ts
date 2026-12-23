@@ -9,6 +9,7 @@ import { PlainDate } from "./temporal/plain-date";
 import { PlainDateTime } from "./temporal/plain-date-time";
 import { PlainMonthDay } from "./temporal/plain-month-day";
 import { PlainTime } from "./temporal/plain-time";
+import { Records } from "./temporal/natives";
 import { PlainYearMonth } from "./temporal/plain-year-month";
 import { type Getter, Surface } from "./temporal/surface";
 import { ZonedDateTime } from "./temporal/zoned-date-time";
@@ -49,7 +50,7 @@ export class Temporals {
 
   constructor(readonly globals: Globals) {
     const natives = globals.engine.natives.intl;
-    this.core = new Core(natives, new Icu(natives, (value) => Locale.tag(value)));
+    this.core = new Core(new Records(natives), new Icu(natives, (value) => Locale.tag(value)));
   }
 
   install(): void {

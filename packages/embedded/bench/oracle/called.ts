@@ -3,15 +3,15 @@
  * one run, over a port that records each operation's argument as the core takes it, once and at the
  * operation's turn.
  */
-import { convexToJson, type JSONValue } from "convex/values";
+import type { JSONValue } from "convex/values";
 
 import { commitTsPlaceholder } from "../../src/lib/commit";
-import type { NativeRandom } from "../../src/runtime/engine";
+import type { NativePort, NativeRandom } from "../../src/runtime/engine";
 import { Context } from "../../src/runtime/context/context";
 import type { QueryInitializer } from "../../src/runtime/context/query";
-import { Op, type Port } from "../../src/runtime/context/port";
+import { Op } from "../../src/runtime/context/port";
+import { Ported } from "../../src/runtime/ported";
 import { Registered, Registry as Functions } from "../../src/runtime/registry";
-import { Registry } from "./registry";
 
 type Call = (...args: unknown[]) => Promise<unknown>;
 
@@ -29,7 +29,7 @@ interface Surface {
   readonly storage: { readonly store: Call };
 }
 
-export class Called implements Port, NativeRandom {
+export class Called implements NativePort, NativeRandom {
   /** Each operation's number and argument, in the order the core took them. */
   readonly taken: { op: number; argument: JSONValue }[] = [];
   /** How many seeds the run drew for its nested calls (docs/spec/mutations/nested.yaml, Random). */
@@ -43,7 +43,7 @@ export class Called implements Port, NativeRandom {
     const registered = Registered.decode({ kind, handler });
     if (registered === undefined) return undefined;
     const functions = new Functions({}, () => ({}), {});
-    const context = new Context(this, this, functions, commitTsPlaceholder);
+    const context = new Context(new Ported(this), this, functions, commitTsPlaceholder);
     return await Promise.resolve(registered.handler(context.for(registered), {}));
   }
 
@@ -59,25 +59,26 @@ export class Called implements Port, NativeRandom {
     );
   }
 
-  #take(op: number, argument: unknown): unknown {
-    this.taken.push({ op, argument: convexToJson(Registry.value(argument)) });
+  #take(op: number, argument: string): unknown {
+    const taken: JSONValue = JSON.parse(argument);
+    this.taken.push({ op, argument: taken });
     if (op === Op.next) return { rows: [], done: true };
     return op === Op.nest ? { answered: null } : null;
   }
 
-  sync(op: number, argument: unknown): unknown {
+  sync(op: number, argument: string): unknown {
     return this.#take(op, argument);
   }
 
-  async read(op: number, argument: unknown): Promise<unknown> {
+  async read(op: number, argument: string): Promise<unknown> {
     return await Promise.resolve(this.#take(op, argument));
   }
 
-  async write(op: number, argument: unknown): Promise<unknown> {
+  async write(op: number, argument: string): Promise<unknown> {
     return await Promise.resolve(this.#take(op, argument));
   }
 
-  async effect(op: number, argument: unknown): Promise<unknown> {
+  async effect(op: number, argument: string): Promise<unknown> {
     return await Promise.resolve(this.#take(op, argument));
   }
 

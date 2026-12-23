@@ -62,6 +62,7 @@ sha2 = { workspace = true }
 sha3 = { workspace = true }
 shake = { workspace = true }
 spki = { workspace = true }
+storage = { workspace = true }
 temporal_rs = { workspace = true }
 url = { workspace = true }
 value = { workspace = true }

@@ -1,6 +1,8 @@
-import { Value } from "../../client/value";
+import type { JSONValue } from "convex/values";
+
 import { record } from "../../lib/record";
 import { type Handed, Returned } from "../../lib/returned";
+import { captured } from "./values";
 import type { Unreturned } from "../../../../../docs/spec/sync/pages.yaml";
 import type { Returned as Wrote } from "../../../../../docs/spec/fields/disclosure.yaml";
 
@@ -40,7 +42,7 @@ export class Handouts {
         if (descriptor.get !== undefined) {
           merged.push(name);
           accessors.set(name, descriptor.get);
-        } else if (descriptor.value !== undefined) copied[name] = Value.clone(descriptor.value);
+        } else if (descriptor.value !== undefined) copied[name] = captured(descriptor.value);
       this.#accessors.set(fields, accessors);
       this.#rows.push({
         id: fields._id,
@@ -72,30 +74,17 @@ export class Handouts {
       const held = byRevision.get(revId);
       if (held === undefined) continue;
       held.name = revId;
-      held.fields = Value.clone(handed);
+      held.fields = { ...record(captured(handed)) };
     }
   }
 
-  /** {@link Unreturned} */
+  /** {@link Unreturned} {@link Wrote} */
   returned(
     result: unknown,
     read: (row: object, root: string) => readonly [unknown] | null,
-  ): { readonly value: unknown; readonly ids: string[] } {
+  ): { readonly value: JSONValue; readonly ids: string[] } {
+    const value = captured(result === undefined ? null : result);
     const returned = new Returned();
-    const rows = new Map<object, string>(this.#rows.map(({ row, name }) => [row, name]));
-    const value = returned.wrote(result, (row) => {
-      const name = rows.get(row);
-      const accessors = this.#accessors.get(row);
-      return name === undefined
-        ? undefined
-        : {
-            name,
-            handed: (root: string) => {
-              const get = accessors?.get(root);
-              return get !== undefined && Reflect.getOwnPropertyDescriptor(row, root)?.get === get;
-            },
-          };
-    });
     const handed = new Map<string, Held>();
     for (const held of this.#rows) {
       let first = handed.get(held.name);
@@ -109,7 +98,7 @@ export class Handouts {
         if (original === null) continue;
         returned.read(held.name, root);
         if (original[0] !== undefined && !Object.hasOwn(first.fields, root))
-          first.fields[root] = original[0];
+          first.fields[root] = captured(original[0]);
       }
     }
     const ids = [...returned.returned(value, [...handed.values()])].map(({ id }) => id);

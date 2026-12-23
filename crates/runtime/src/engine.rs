@@ -7,14 +7,14 @@ use rustc_hash::FxHashMap;
 
 use crate::ScriptError;
 use crate::budget;
+use crate::built::Builder;
 use crate::disclosure::Disclosure;
 use crate::modules;
 use crate::native::{self, Natives, Text};
 use crate::port::{Answered, Effect, Kind, Now, Outcome, Port, Rejected, Run, RunId, Thrown};
 use crate::region;
 use crate::spelling::Speller;
-use crate::sys::{self, JSAtom, JSContext, JSMallocFunctions, JSModuleDef, JSRuntime, JSValue};
-use crate::walk::{Builder, Encoder, Pass, Realm, Unencodable};
+use crate::sys::{self, JSContext, JSMallocFunctions, JSModuleDef, JSRuntime, JSValue};
 
 /// docs/spec/runtime/engine.yaml, Warm
 const ENTRY: &CStr = c"__script";
@@ -63,31 +63,19 @@ pub(crate) struct State {
     pub(crate) builder: Builder,
     /// docs/spec/fields/disclosure.yaml, Accessors
     pub(crate) disclosure: Disclosure,
-    encoder: Encoder,
+    /// docs/spec/runtime/engine.yaml, Encoded
+    out: Vec<u8>,
     placeholder: JSValue,
-    object_prototype: JSValue,
-    /// docs/spec/runtime/engine.yaml, Encoded
-    array_map: JSValue,
-    /// docs/spec/runtime/engine.yaml, Encoded
-    array: JSValue,
-    /// docs/spec/runtime/engine.yaml, Encoded
-    species: JSAtom,
-    /// docs/spec/runtime/engine.yaml, Encoded
-    array_species: JSValue,
     /// docs/spec/runtime/engine.yaml, Returned
     spelling: Speller,
     date: JSValue,
     entry: JSValue,
     /// docs/spec/runtime/engine.yaml, Returned
-    invalid: JSValue,
-    /// docs/spec/runtime/engine.yaml, Returned
     decoded: JSValue,
+    /// docs/spec/runtime/shim.yaml, Spelled
+    spelled: JSValue,
     /// docs/spec/errors/names.yaml, Embedded
     refused: JSValue,
-    /// docs/spec/runtime/engine.yaml, Encoded
-    pub(crate) mapped: JSValue,
-    /// docs/spec/runtime/engine.yaml, Encoded
-    pub(crate) joined: JSValue,
     /// docs/spec/runtime/engine.yaml, Registered
     #[cfg(feature = "compile")]
     describe: JSValue,
@@ -404,19 +392,6 @@ impl State {
         import.ended
     }
 
-    pub(crate) fn realm(&self, ctx: *mut JSContext) -> Realm {
-        Realm {
-            ctx,
-            placeholder: self.placeholder,
-            object_prototype: self.object_prototype,
-            array_map: self.array_map,
-            array: self.array,
-            species: self.species,
-            array_species: self.array_species,
-            pass: Pass::Handed,
-        }
-    }
-
     /// docs/spec/runtime/engine.yaml, Clock
     pub(crate) fn wall(&self) -> f64 {
         self.now.wall_ms.trunc()
@@ -495,21 +470,14 @@ impl Engine {
             },
             builder: Builder::default(),
             disclosure: Disclosure::default(),
-            encoder: Encoder::default(),
+            out: Vec::new(),
             placeholder: JSValue::UNDEFINED,
-            object_prototype: JSValue::UNDEFINED,
-            array_map: JSValue::UNDEFINED,
-            array: JSValue::UNDEFINED,
-            species: 0,
-            array_species: JSValue::UNDEFINED,
             spelling: Speller::default(),
             date: JSValue::UNDEFINED,
             entry: JSValue::UNDEFINED,
-            invalid: JSValue::UNDEFINED,
             decoded: JSValue::UNDEFINED,
+            spelled: JSValue::UNDEFINED,
             refused: JSValue::UNDEFINED,
-            mapped: JSValue::UNDEFINED,
-            joined: JSValue::UNDEFINED,
             #[cfg(feature = "compile")]
             describe: JSValue::UNDEFINED,
             names: FxHashMap::default(),
@@ -593,30 +561,7 @@ impl Engine {
             enumerable(ctx, math, c"random", function(ctx, random, c"random", 0));
             sys::JS_FreeValue(ctx, math);
 
-            let object = sys::JS_GetPropertyStr(ctx, global, c"Object".as_ptr());
             let state = state(ctx);
-            state.object_prototype = sys::JS_GetPropertyStr(ctx, object, c"prototype".as_ptr());
-            sys::JS_FreeValue(ctx, object);
-            let array = sys::JS_GetPropertyStr(ctx, global, c"Array".as_ptr());
-            let prototype = sys::JS_GetPropertyStr(ctx, array, c"prototype".as_ptr());
-            state.array_map = sys::JS_GetPropertyStr(ctx, prototype, c"map".as_ptr());
-            sys::JS_FreeValue(ctx, prototype);
-            let symbol = sys::JS_GetPropertyStr(ctx, global, c"Symbol".as_ptr());
-            let species = sys::JS_GetPropertyStr(ctx, symbol, c"species".as_ptr());
-            state.species = sys::JS_ValueToAtom(ctx, species);
-            sys::JS_FreeValue(ctx, species);
-            sys::JS_FreeValue(ctx, symbol);
-            let mut descriptor = std::mem::MaybeUninit::<sys::JSPropertyDescriptor>::uninit();
-            state.array_species =
-                if sys::JS_GetOwnProperty(ctx, descriptor.as_mut_ptr(), array, state.species) > 0 {
-                    let descriptor = descriptor.assume_init();
-                    sys::JS_FreeValue(ctx, descriptor.setter);
-                    sys::JS_FreeValue(ctx, descriptor.value);
-                    descriptor.getter
-                } else {
-                    JSValue::UNDEFINED
-                };
-            state.array = array;
             state.spelling = Speller::open(ctx, global);
 
             let original = sys::JS_GetPropertyStr(ctx, global, c"Date".as_ptr());
@@ -708,11 +653,9 @@ impl Engine {
             sys::JS_FreeAtom(ctx, atom);
             sys::JS_FreeValue(ctx, global);
             let run = sys::JS_GetPropertyStr(ctx, entry, c"run".as_ptr());
-            let invalid = sys::JS_GetPropertyStr(ctx, entry, c"invalid".as_ptr());
             let decoded = sys::JS_GetPropertyStr(ctx, entry, c"decoded".as_ptr());
+            let spelled = sys::JS_GetPropertyStr(ctx, entry, c"spelled".as_ptr());
             let refused = sys::JS_GetPropertyStr(ctx, entry, c"refused".as_ptr());
-            let mapped = sys::JS_GetPropertyStr(ctx, entry, c"mapped".as_ptr());
-            let joined = sys::JS_GetPropertyStr(ctx, entry, c"joined".as_ptr());
             #[cfg(feature = "compile")]
             let describe = sys::JS_GetPropertyStr(ctx, entry, c"describe".as_ptr());
             let placeholder = sys::JS_GetPropertyStr(ctx, entry, c"commitTs".as_ptr());
@@ -720,11 +663,9 @@ impl Engine {
             let state = state(ctx);
             state.placeholder = placeholder;
             state.entry = run;
-            state.invalid = invalid;
             state.decoded = decoded;
+            state.spelled = spelled;
             state.refused = refused;
-            state.mapped = mapped;
-            state.joined = joined;
             #[cfg(feature = "compile")]
             {
                 state.describe = describe;
@@ -930,14 +871,13 @@ impl Engine {
         if answer.is_exception() {
             return Err(ScriptError::load(self.exception()));
         }
-        let (encoder, written) = encode(ctx, answer, Pass::Handed);
+        let mut out = Vec::new();
+        let written = texted(ctx, answer, &mut out);
         // SAFETY: docs/spec/runtime/engine.yaml, Freed
         unsafe { sys::JS_FreeValue(ctx, answer) };
-        let bytes = written
-            .map(|()| encoder.out.clone())
-            .map_err(|unencodable| ScriptError::engine(unencodable.message()));
-        state(ctx).encoder = encoder;
-        bytes
+        written
+            .map(|()| out)
+            .map_err(|_| ScriptError::engine("the manifest is no Convex JSON"))
     }
 
     /// docs/spec/runtime/engine.yaml, Warm
@@ -1195,74 +1135,28 @@ impl Engine {
     /// docs/spec/runtime/engine.yaml, Returned
     fn returned(&mut self, run: RunId, value: JSValue) {
         let ctx = self.ctx();
-        let (encoder, written) = encode(ctx, value, Pass::Handed);
-        if written == Err(Unencodable::Thrown) {
-            state(ctx).encoder = encoder;
-            // SAFETY: docs/spec/runtime/engine.yaml, Freed
-            let thrown = unsafe {
-                sys::JS_FreeValue(ctx, value);
-                sys::JS_GetException(ctx)
-            };
-            if state(ctx).ended() {
-                // SAFETY: docs/spec/runtime/engine.yaml, Freed
-                unsafe { sys::JS_FreeValue(ctx, thrown) };
-                self.exceeded(run);
-            } else {
-                self.forget_rejections(run);
-                self.threw(run, thrown);
-            }
-            return;
-        }
-        let refused = written
-            .err()
-            .map(|unencodable| self.invalid(value, unencodable));
+        let mut out = std::mem::take(&mut state(ctx).out);
+        let written = texted(ctx, value, &mut out);
         // SAFETY: docs/spec/runtime/engine.yaml, Freed
         unsafe { sys::JS_FreeValue(ctx, value) };
         self.forget(run);
         if let Some(port) = self.port() {
-            match &refused {
-                None => port.finish(run, Outcome::Returned(&encoder.out)),
-                Some(message) => port.finish(
+            match written {
+                Ok(()) => port.finish(run, Outcome::Returned(&out)),
+                Err(unspelled) => port.finish(
                     run,
                     Outcome::Threw(Thrown {
                         code: None,
                         refusal: None,
                         name: "Error",
-                        message,
+                        message: unspelled.message(),
                         stack: "",
                         data: None,
                     }),
                 ),
             }
         }
-        state(ctx).encoder = encoder;
-    }
-
-    /// docs/spec/runtime/engine.yaml, Returned
-    #[cold]
-    #[optimize(size)]
-    #[inline(never)]
-    fn invalid(&mut self, value: JSValue, unencodable: Unencodable) -> String {
-        let ctx = self.ctx();
-        let invalid = state(ctx).invalid;
-        // SAFETY: docs/spec/runtime/engine.yaml, Freed
-        unsafe {
-            if !sys::JS_IsFunction(ctx, invalid) {
-                return unencodable.message().to_owned();
-            }
-            let answer = sys::JS_Call(ctx, invalid, JSValue::UNDEFINED, 1, &raw const value);
-            if answer.is_exception() {
-                sys::JS_FreeValue(ctx, sys::JS_GetException(ctx));
-                return unencodable.message().to_owned();
-            }
-            let text = Text::of(ctx, answer);
-            sys::JS_FreeValue(ctx, answer);
-            if text.str().is_empty() {
-                unencodable.message().to_owned()
-            } else {
-                text.str().to_owned()
-            }
-        }
+        state(ctx).out = out;
     }
 
     fn threw(&mut self, run: RunId, thrown: JSValue) {
@@ -1318,7 +1212,11 @@ impl Engine {
             // SAFETY: docs/spec/runtime/engine.yaml, Freed
             unsafe { sys::JS_DupValue(ctx, held) }
         };
-        let data = (!kept.is_undefined()).then(|| encode(ctx, kept, Pass::Handed));
+        let data = if kept.is_undefined() {
+            None
+        } else {
+            spelled(ctx, kept)
+        };
         self.forget(run);
         // SAFETY: docs/spec/runtime/engine.yaml, Freed
         unsafe {
@@ -1333,7 +1231,6 @@ impl Engine {
                 coded.free(ctx);
             }
         }
-        let data = data.and_then(|(encoder, written)| written.is_ok().then_some(encoder));
         if let Some(port) = self.port() {
             port.finish(
                 run,
@@ -1352,12 +1249,9 @@ impl Engine {
                     stack: extracted
                         .as_ref()
                         .map_or_default(|read| read.stack.as_str()),
-                    data: data.as_ref().map(|encoder| encoder.out.as_slice()),
+                    data: data.as_deref(),
                 }),
             );
-        }
-        if let Some(encoder) = data {
-            state(ctx).encoder = encoder;
         }
     }
 
@@ -1481,21 +1375,14 @@ impl Drop for Engine {
             let state = state(ctx);
             for value in [
                 state.placeholder,
-                state.object_prototype,
-                state.array_map,
-                state.array,
-                state.array_species,
                 state.date,
                 state.entry,
-                state.invalid,
                 state.decoded,
+                state.spelled,
                 state.refused,
-                state.mapped,
-                state.joined,
             ] {
                 sys::JS_FreeValue(ctx, value);
             }
-            sys::JS_FreeAtom(ctx, state.species);
             state.spelling.free(ctx);
             #[cfg(feature = "compile")]
             sys::JS_FreeValue(ctx, state.describe);
@@ -1653,24 +1540,6 @@ unsafe fn function(
 }
 
 /// docs/spec/sync/pages.yaml, Unreturned
-pub(crate) fn copied(ctx: *mut JSContext, realm: Option<Realm>, value: JSValue) -> Box<[u8]> {
-    let Some(realm) = realm else {
-        return Box::default();
-    };
-    let mut encoder = Encoder::default();
-    match encoder.encode(realm, value) {
-        Ok(()) => encoder.out.into_boxed_slice(),
-        Err(unencodable) => {
-            if unencodable == Unencodable::Thrown {
-                // SAFETY: docs/spec/runtime/engine.yaml, Freed
-                unsafe { sys::JS_FreeValue(ctx, sys::JS_GetException(ctx)) };
-            }
-            Box::default()
-        }
-    }
-}
-
-/// docs/spec/sync/pages.yaml, Unreturned
 pub(crate) fn rebuilt(ctx: *mut JSContext, bytes: &[u8]) -> JSValue {
     let state = state(ctx);
     state
@@ -1680,15 +1549,76 @@ pub(crate) fn rebuilt(ctx: *mut JSContext, bytes: &[u8]) -> JSValue {
 }
 
 /// docs/spec/runtime/engine.yaml, Encoded
-fn encode(ctx: *mut JSContext, value: JSValue, pass: Pass) -> (Encoder, Result<(), Unencodable>) {
-    let state = state(ctx);
-    let realm = Realm {
-        pass,
-        ..state.realm(ctx)
-    };
-    let mut encoder = std::mem::take(&mut state.encoder);
-    let written = encoder.encode(realm, value);
-    (encoder, written)
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Unspelled {
+    /// docs/spec/runtime/engine.yaml, Encoded
+    Deep,
+    /// docs/spec/runtime/engine.yaml, Encoded
+    Unread,
+}
+
+impl Unspelled {
+    pub(crate) fn message(self) -> &'static str {
+        match self {
+            Self::Deep => "a value nested deeper than Convex admits",
+            Self::Unread => "",
+        }
+    }
+}
+
+/// docs/spec/runtime/engine.yaml, Encoded
+pub(crate) fn texted(
+    ctx: *mut JSContext,
+    text: JSValue,
+    out: &mut Vec<u8>,
+) -> Result<(), Unspelled> {
+    if !text.is_string() {
+        return Err(Unspelled::Unread);
+    }
+    let mut len = 0;
+    // SAFETY: docs/spec/runtime/engine.yaml, Freed
+    let ptr = unsafe { sys::JS_ToCStringLen2(ctx, &raw mut len, text, false) };
+    if ptr.is_null() {
+        // SAFETY: docs/spec/runtime/engine.yaml, Freed
+        unsafe { sys::JS_FreeValue(ctx, sys::JS_GetException(ctx)) };
+        return Err(Unspelled::Unread);
+    }
+    // SAFETY: docs/spec/runtime/engine.yaml, Freed
+    let bytes = unsafe { std::slice::from_raw_parts(ptr.cast::<u8>(), len) };
+    let read = std::str::from_utf8(bytes)
+        .map_err(|_| Unspelled::Unread)
+        .and_then(|text| {
+            storage::json::encode_into(text, out).map_err(|error| match error {
+                storage::StorageError::Decode { got, .. }
+                    if got.starts_with(storage::json::NESTED) =>
+                {
+                    Unspelled::Deep
+                }
+                _ => Unspelled::Unread,
+            })
+        });
+    // SAFETY: docs/spec/runtime/engine.yaml, Freed
+    unsafe { sys::JS_FreeCString(ctx, ptr) };
+    #[cfg(feature = "tally")]
+    crate::tally::encoded(out.len());
+    read
+}
+
+/// docs/spec/runtime/shim.yaml, Spelled
+fn spelled(ctx: *mut JSContext, value: JSValue) -> Option<Vec<u8>> {
+    let spell = state(ctx).spelled;
+    // SAFETY: docs/spec/runtime/engine.yaml, Freed
+    let text = unsafe { sys::JS_Call(ctx, spell, JSValue::UNDEFINED, 1, &raw const value) };
+    if text.is_exception() {
+        // SAFETY: docs/spec/runtime/engine.yaml, Freed
+        unsafe { sys::JS_FreeValue(ctx, sys::JS_GetException(ctx)) };
+        return None;
+    }
+    let mut out = Vec::new();
+    let written = texted(ctx, text, &mut out);
+    // SAFETY: docs/spec/runtime/engine.yaml, Freed
+    unsafe { sys::JS_FreeValue(ctx, text) };
+    written.ok().map(|()| out)
 }
 
 /// docs/spec/runtime/engine.yaml, Returned
@@ -1933,11 +1863,10 @@ enum Verb {
 }
 
 /// docs/spec/runtime/engine.yaml, Port
-fn ported(
-    ctx: *mut JSContext,
-    count: c_int,
-    values: *mut JSValue,
-) -> Result<(u32, NonNull<dyn Port>, Encoder), JSValue> {
+type Ported = (u32, NonNull<dyn Port>, Vec<u8>);
+
+/// docs/spec/runtime/engine.yaml, Port
+fn ported(ctx: *mut JSContext, count: c_int, values: *mut JSValue) -> Result<Ported, JSValue> {
     let mut op = 0;
     // SAFETY: docs/spec/runtime/engine.yaml, Freed
     if unsafe { sys::JS_ToInt32(ctx, &raw mut op, argument(values, count, 0)) } < 0 {
@@ -1946,25 +1875,25 @@ fn ported(
     let Some(port) = live(ctx) else {
         return Err(throw(ctx, "the port is called outside a run"));
     };
-    let (encoder, written) = encode(ctx, argument(values, count, 1), Pass::Captured);
-    if let Err(unencodable) = written {
-        state(ctx).encoder = encoder;
-        return Err(throw(ctx, unencodable.message()));
+    let mut out = std::mem::take(&mut state(ctx).out);
+    if let Err(unspelled) = texted(ctx, argument(values, count, 1), &mut out) {
+        state(ctx).out = out;
+        return Err(throw(ctx, unspelled.message()));
     }
-    Ok((op.cast_unsigned(), port, encoder))
+    Ok((op.cast_unsigned(), port, out))
 }
 
 /// docs/spec/runtime/engine.yaml, Port, Batched
 fn call(ctx: *mut JSContext, count: c_int, values: *mut JSValue, verb: Verb) -> JSValue {
-    let (op, port, encoder) = match ported(ctx, count, values) {
+    let (op, port, out) = match ported(ctx, count, values) {
         Ok(ported) => ported,
         Err(thrown) => return thrown,
     };
     // SAFETY: docs/spec/runtime/engine.yaml, Entered
     let port = unsafe { &mut *port.as_ptr() };
     let answer = match verb {
-        Verb::Read | Verb::Sync => port.read(op, &encoder.out),
-        Verb::Write => port.write(op, &encoder.out),
+        Verb::Read | Verb::Sync => port.read(op, &out),
+        Verb::Write => port.write(op, &out),
     };
     let state = state(ctx);
     let (reject, value) = match answer {
@@ -1977,7 +1906,7 @@ fn call(ctx: *mut JSContext, count: c_int, values: *mut JSValue, verb: Verb) -> 
         },
         Err(rejected) => (true, refused(ctx, &rejected)),
     };
-    state.encoder = encoder;
+    state.out = out;
     if verb == Verb::Sync {
         if reject {
             // SAFETY: docs/spec/runtime/engine.yaml, Freed
@@ -2034,7 +1963,17 @@ fn built(ctx: *mut JSContext, state: &mut State, answered: &Answered<'_>) -> Res
         }
     }
     if let Some((handed, under)) = answered.handed
-        && Disclosure::hand(ctx, value, handed, under).is_err()
+        && Disclosure::hand(
+            ctx,
+            value,
+            handed,
+            under,
+            (
+                answered.row.unwrap_or(answered.value),
+                answered.row.is_some(),
+            ),
+        )
+        .is_err()
     {
         // SAFETY: docs/spec/runtime/engine.yaml, Freed
         unsafe { sys::JS_FreeValue(ctx, value) };
@@ -2044,7 +1983,7 @@ fn built(ctx: *mut JSContext, state: &mut State, answered: &Answered<'_>) -> Res
 }
 
 /// docs/spec/fields/disclosure.yaml, Unbuilt
-pub(crate) fn asked(ctx: *mut JSContext, op: u32, args: &[u8]) -> Result<JSValue, ()> {
+pub(crate) fn asked(ctx: *mut JSContext, op: u32, args: &[u8]) -> Result<(JSValue, Box<[u8]>), ()> {
     let Some(port) = live(ctx) else {
         throw(ctx, "the port is called outside a run");
         return Err(());
@@ -2057,6 +1996,7 @@ pub(crate) fn asked(ctx: *mut JSContext, op: u32, args: &[u8]) -> Result<JSValue
             state
                 .builder
                 .build(ctx, answered.value, state.placeholder)
+                .map(|value| (value, answered.value.into()))
                 .map_err(|_| {
                     throw(ctx, "the port answered bytes that are not a value");
                 })
@@ -2103,12 +2043,12 @@ unsafe extern "C" fn effect(
     count: c_int,
     values: *mut JSValue,
 ) -> JSValue {
-    let (op, port, encoder) = match ported(ctx, count, values) {
+    let (op, port, out) = match ported(ctx, count, values) {
         Ok(ported) => ported,
         Err(thrown) => return thrown,
     };
     let state = state(ctx);
-    state.encoder = encoder;
+    state.out = out;
     let mut funcs = [JSValue::UNDEFINED; 2];
     // SAFETY: docs/spec/runtime/engine.yaml, Freed
     let promise = unsafe { sys::JS_NewPromiseCapability(ctx, funcs.as_mut_ptr()) };
@@ -2119,7 +2059,7 @@ unsafe extern "C" fn effect(
     state.next_effect += 1;
     // SAFETY: docs/spec/runtime/engine.yaml, Entered
     let port = unsafe { &mut *port.as_ptr() };
-    match port.effect(op, &state.encoder.out, id) {
+    match port.effect(op, &state.out, id) {
         Ok(()) => {
             let run = state.segment.run;
             state.effects.insert(id.0, Awaited { run, settle: funcs });

@@ -1,4 +1,5 @@
 import { Core } from "../temporal/core";
+import { Records } from "../temporal/natives";
 import { Builtins } from "./builtins";
 import { Caller, Icu, Service } from "./icu";
 import { ListFormat } from "./list";
@@ -180,7 +181,7 @@ export class DurationFormat {
   /** {@link Located} */
   #record(value: unknown): Record10 {
     const natives = this.#icu.natives;
-    const duration = new Core(natives, this.#icu).duration(value);
+    const duration = new Core(new Records(natives), this.#icu).duration(value);
     const out: Partial<Record10> = {};
     for (const unit of UNITS) out[unit] = Number(natives.temporalGet(duration, unit));
     return {

@@ -1,3 +1,5 @@
+import { convexToJson, type JSONValue } from "convex/values";
+
 import { Effect, type Port } from "../context/port";
 import type { Natives } from "../engine";
 import { FormData } from "./blobs/form";
@@ -166,7 +168,7 @@ class Fetcher {
   }
 
   /** {@link Fetched} */
-  private async send(request: RequestObject): Promise<object> {
+  private async send(request: RequestObject): Promise<{ [key: string]: JSONValue }> {
     const headers = [...request.headers.entries()];
     const declared = request[length];
     if (declared !== null && !request.headers.has("content-length")) {
@@ -189,6 +191,11 @@ class Fetcher {
       }
       body = bytes.buffer;
     }
-    return { url: request.url, method: request.method, headers, body };
+    return {
+      url: request.url,
+      method: request.method,
+      headers,
+      body: body === null ? null : convexToJson(body),
+    };
   }
 }

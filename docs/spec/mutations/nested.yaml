@@ -66,15 +66,8 @@ Serial:
     their turns alike; and a database, storage, scheduler or `ctx.meta` call made after a nested
     call runs once that call settled, so it lands in the run's own frame and a nested query made
     before its caller's insert reads none of it. Every call Convex serializes, nested or not, takes its
-    values and options once, as it is made, before it draws a seed (Random) or waits its turn: an
-    object's own enumerable string keys are read once, in their order, then each field's own by
-    name, a patch's removed fields among them, as `convexToJson` reads them, and a list whose `map`,
-    `constructor` and `Array[Symbol.species]` are the built-ins by their descriptors and one read
-    of its `map`, the one test both hosts have, item by item, and any other by convex-js's own `convexToJson` over the
-    application's list at its place, its answer kept at its key until the whole call is spelled as
-    JSON text once (a proxy whose get trap answers other than its descriptors show, and an
-    application's species getter that counts its reads, are reds `bench/oracle/reds.json` lists).
-    Error text that differs only between V8 and the device's engine is no difference this rule
+    values and options once, as it is made, before it draws a seed (Random) or waits its turn
+    (runtime/shim.yaml, Spelled). Error text that differs only between V8 and the device's engine is no difference this rule
     holds. So a value changed
     after the call is not sent, and one that is no Convex value is refused as the call is made, at
     the first fault that order meets, with nothing after it read and nothing drawn. A write takes its turn as it is called, so a read made before it is awaited answers it.
@@ -87,11 +80,6 @@ Serial:
     unhandled rejection, and the record is refused `EMBEDDED_REJECTED` with nothing written.
   from: [Seated, principles.Convex, principles.NoLoss, principles.Events, principles.Typed]
   source:
-    - name: convex `convexToJsonInternal`
-      what: >-
-        an object's entries are read once by `Object.entries`, sorted by key, then each value
-        serialized in that order (`src/values/value.ts`)
-      url: https://github.com/get-convex/convex-js/blob/main/src/values/value.ts
     - name: Convex isolate
       what: >-
         `runMutation` captures its arguments when called and queues one `1.0/runUdf` syscall; the

@@ -35,7 +35,7 @@ import {
 import { Value } from "../client/value";
 import type { Readings } from "./readings";
 import { pinned } from "../runtime/context/scheduler";
-import { called as given, limited, staled } from "../runtime/context/values";
+import { argued as given, limited, staled } from "../runtime/context/values";
 import { answeredValidator, type Answered, type Ask } from "./answer";
 import type { QueryTransport } from "./queried";
 import { Bounds } from "./bounds";

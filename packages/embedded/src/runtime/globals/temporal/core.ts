@@ -5,7 +5,7 @@ import { Options } from "../intl/options";
 import { Duration } from "./duration";
 import { Instant } from "./instant";
 import type { TemporalKind, TemporalSlots } from "./fields";
-import type { TemporalNatives, TemporalRecord } from "./natives";
+import type { Records, TemporalRecord } from "./natives";
 import { PlainDate } from "./plain-date";
 import { PlainDateTime } from "./plain-date-time";
 import { PlainMonthDay } from "./plain-month-day";
@@ -68,7 +68,7 @@ const MODES = [
 /** {@link Laid} */
 export class Core {
   constructor(
-    readonly natives: TemporalNatives,
+    readonly natives: Records,
     readonly icu: Icu,
   ) {}
 

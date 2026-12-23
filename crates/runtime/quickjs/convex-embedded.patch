@@ -1,6 +1,6 @@
 --- a/quickjs-amalgam.c	2026-10-17 23:50:36
 +++ b/quickjs-amalgam.c	2026-10-17 23:50:36
-@@ -8633,6 +8633,17 @@
+@@ -8633,6 +8633,14 @@
  JS_EXTERN JSValue JS_NewObjectProto(JSContext *ctx, JSValueConst proto);
  JS_EXTERN JSValue JS_NewObject(JSContext *ctx);
  // takes ownership of the values
@@ -9,9 +9,6 @@
 +   JS_FreeShapeRef; NULL otherwise. */
 +JS_EXTERN struct JSShape *JS_GetShapeRef(JSContext *ctx, JSValueConst obj, int count);
 +JS_EXTERN void JS_FreeShapeRef(JSContext *ctx, struct JSShape *sh);
-+/* convex-embedded: the shape of the object `obj`, unreferenced: an identity that stays the
-+   object's while nothing adds, deletes or reconfigures its properties. */
-+JS_EXTERN const struct JSShape *JS_GetShapeId(JSValueConst obj);
 +/* convex-embedded: a new plain object of shape `sh`, from JS_GetShapeRef, its properties holding
 +   `values` in order, which it takes. */
 +JS_EXTERN JSValue JS_NewObjectFromShapeRef(JSContext *ctx, struct JSShape *sh, JSValue *values);
@@ -466,7 +463,7 @@
      p->is_prototype = 0;
      p->first_weak_ref = NULL;
      p->u.opaque = NULL;
-@@ -17217,6 +17356,57 @@
+@@ -17217,6 +17356,52 @@
      return JS_EXCEPTION;
  }
  
@@ -496,11 +493,6 @@
 +void JS_FreeShapeRef(JSContext *ctx, JSShape *sh)
 +{
 +    js_free_shape(ctx->rt, sh);
-+}
-+
-+const JSShape *JS_GetShapeId(JSValueConst obj)
-+{
-+    return JS_VALUE_GET_OBJ(obj)->shape;
 +}
 +
 +JSValue JS_NewObjectFromShapeRef(JSContext *ctx, JSShape *sh, JSValue *values)
@@ -8106,7 +8098,7 @@
  
 --- a/quickjs.h	2026-10-17 23:50:36
 +++ b/quickjs.h	2026-10-17 23:50:36
-@@ -928,6 +928,17 @@
+@@ -928,6 +928,14 @@
  JS_EXTERN JSValue JS_NewObjectProto(JSContext *ctx, JSValueConst proto);
  JS_EXTERN JSValue JS_NewObject(JSContext *ctx);
  // takes ownership of the values
@@ -8115,9 +8107,6 @@
 +   JS_FreeShapeRef; NULL otherwise. */
 +JS_EXTERN struct JSShape *JS_GetShapeRef(JSContext *ctx, JSValueConst obj, int count);
 +JS_EXTERN void JS_FreeShapeRef(JSContext *ctx, struct JSShape *sh);
-+/* convex-embedded: the shape of the object `obj`, unreferenced: an identity that stays the
-+   object's while nothing adds, deletes or reconfigures its properties. */
-+JS_EXTERN const struct JSShape *JS_GetShapeId(JSValueConst obj);
 +/* convex-embedded: a new plain object of shape `sh`, from JS_GetShapeRef, its properties holding
 +   `values` in order, which it takes. */
 +JS_EXTERN JSValue JS_NewObjectFromShapeRef(JSContext *ctx, struct JSShape *sh, JSValue *values);

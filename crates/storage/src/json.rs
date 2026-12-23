@@ -25,6 +25,9 @@ fn invalid(what: &str) -> StorageError {
     }
 }
 
+/// docs/spec/runtime/engine.yaml, Encoded
+pub const NESTED: &str = "a value nests past the depth limit";
+
 pub fn read(text: &str) -> Result<Json, StorageError> {
     serde_json::from_str(text).map_err(|_| invalid("not JSON"))
 }
@@ -136,10 +139,17 @@ pub fn value(text: &str) -> Result<Value, StorageError> {
 }
 
 pub fn encode(text: &str) -> Result<Vec<u8>, StorageError> {
-    let (plan, size) = Plan::read(text)?;
-    let mut out = vec![0_u8; size];
-    plan.fill(&mut out, size)?;
+    let mut out = Vec::new();
+    encode_into(text, &mut out)?;
     Ok(out)
+}
+
+/// docs/spec/runtime/engine.yaml, Encoded
+pub fn encode_into(text: &str, out: &mut Vec<u8>) -> Result<(), StorageError> {
+    let (plan, size) = Plan::read(text)?;
+    out.clear();
+    out.resize(size, 0);
+    plan.fill(out, size)
 }
 
 pub fn shared(text: &str) -> Result<value::Shared, StorageError> {
@@ -489,7 +499,7 @@ impl<'de> Visitor<'de> for Planner<'_, '_> {
 
 fn nested<E: de::Error>(depth: usize) -> Result<usize, E> {
     if depth >= value::Limits::VALUE_NESTING {
-        return Err(E::custom("a value nests past the depth limit"));
+        return Err(E::custom(NESTED));
     }
     Ok(depth + 1)
 }

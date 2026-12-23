@@ -1,57 +1,47 @@
 import type { PaginationOptions } from "convex/server";
-import {
-  CommitTsPlaceholder,
-  convexToJson,
-  jsonToConvex,
-  type JSONValue,
-  type Value,
-} from "convex/values";
+import { convexToJson, type JSONValue, jsonToConvex, type Value } from "convex/values";
 import { fieldRefusal, Value as Values } from "../../client/value";
-import { compare } from "../../lib/compare";
+import { unbase64Buffer } from "../../lib/base64";
+import { commitTsPlaceholder } from "../../lib/commit";
 import { hostedError, inadmissible } from "../../lib/error";
 import { LIMITS } from "../../lib/limits";
-import { data, record } from "../../lib/record";
+import { record } from "../../lib/record";
 import type { Serial } from "../../../../../docs/spec/mutations/nested.yaml";
 import type { Document } from "../../../../../docs/spec/runtime/limits/documents.yaml";
 import type { Stale } from "../../../../../docs/spec/runtime/meta.yaml";
-import type { Checked, Surfaced } from "../../../../../docs/spec/runtime/shim.yaml";
-import type { Encoded } from "../../../../../docs/spec/runtime/engine.yaml";
+import type {
+  Checked,
+  Installed,
+  Spelled,
+  Surfaced,
+} from "../../../../../docs/spec/runtime/shim.yaml";
 
-/** {@link Serial} */
-interface Answer {
-  readonly steps: readonly (string | number)[];
-  readonly answer: unknown;
-}
+/** {@link Installed} */
+const STRINGIFY = JSON.stringify;
+const PARSE = JSON.parse;
+const ENTRIES = Object.entries;
+const KEYS = Object.keys;
+const LISTED = Array.isArray;
+const PROTOTYPE = Object.getPrototypeOf;
+const SET = Reflect.set;
+const APPLY = Reflect.apply;
+const VIEW = DataView;
+const INT64 = DataView.prototype.getBigInt64;
+const FLOAT64 = DataView.prototype.getFloat64;
 
-/** {@link Checked} */
-interface Walk {
-  check(value: unknown): unknown;
-}
+/** {@link Document} */
+type Refused = "plain" | "hosted";
 
-const VALUES: Walk = { check: convexToJson };
-/** {@link Encoded} */
-const ARRAY = Array;
-const MAP = ARRAY.prototype.map;
-const SPECIES = Reflect.getOwnPropertyDescriptor(ARRAY, Symbol.species)?.get;
-
-/** {@link Encoded} */
-export function mapped(list: unknown, root: unknown, steps: readonly (string | number)[]): unknown {
-  const placed = steps.reduce<unknown>((held, step) => {
-    if (typeof step === "string") return { [step]: held };
-    const map = (each: (item: unknown, at: number) => unknown) => [each(held, step)];
-    return Object.defineProperty([], "map", { value: map });
-  }, list);
-  if (steps.length > 0) Object.setPrototypeOf(placed, { toJSON: () => root });
-  return steps.reduceRight<unknown>(
-    (held, step) => Reflect.get(Object(held), typeof step === "string" ? step : 0),
-    VALUES.check(placed),
-  );
+/** {@link Spelled} */
+export interface Patched {
+  readonly value: JSONValue;
+  readonly unset: string[];
 }
 
 /** {@link Checked} */
 export function refusal(value: unknown): Error | undefined {
   try {
-    VALUES.check(value);
+    convexToJson(value as Value);
     return undefined;
   } catch (error) {
     return error instanceof Error ? error : undefined;
@@ -62,10 +52,8 @@ export function refusal(value: unknown): Error | undefined {
 export function argsOf(args: unknown): Record<string, unknown> {
   if (args === undefined) return {};
   const fields = record(args);
-  if (
-    fields === undefined ||
-    (Object.getPrototypeOf(args) !== Object.prototype && Object.getPrototypeOf(args) !== null)
-  ) {
+  const prototype: unknown = fields === undefined ? undefined : PROTOTYPE(fields);
+  if (fields === undefined || (prototype !== Object.prototype && prototype !== null)) {
     throw new Error(
       `The arguments to a Convex function must be an object. Received: ${String(args)}`,
     );
@@ -73,153 +61,148 @@ export function argsOf(args: unknown): Record<string, unknown> {
   return fields;
 }
 
-/** {@link Serial} {@link Checked} */
-class Capture {
-  readonly #trail: string[] = [];
-  readonly #steps: (string | number)[] = [];
-  readonly #answers: Answer[] = [];
-
-  constructor(
-    private readonly original: unknown,
-    private readonly refused: "plain" | "hosted",
-  ) {}
-
-  /** {@link Serial} */
-  whole(value: unknown, absent: "dropped" | "kept"): unknown {
-    const taken = this.take(value, absent);
-    if (this.#answers.length === 0) return taken;
-    const sent: JSONValue = JSON.parse(
-      JSON.stringify(this.#embedded(taken, this.#answers.splice(0))),
-    );
-    const read = jsonToConvex(sent);
-    const fields = record(taken);
-    const out = record(read);
-    if (fields !== undefined && out !== undefined)
-      for (const [key, entry] of Object.entries(fields))
-        if (entry === undefined) Values.put(out, key, undefined);
-    return read;
+/** {@link Serial} {@link Spelled} */
+export function captured(value: unknown, refused: Refused = "plain"): JSONValue {
+  try {
+    return convexToJson(value as Value);
+  } catch (error) {
+    throw refused === "hosted" ? hosted(error) : error;
   }
+}
 
-  take(value: unknown, absent: "dropped" | "kept"): unknown {
-    if (value === null) return value;
-    switch (typeof value) {
-      case "boolean":
-      case "number":
-      case "string":
-        return value;
-      case "bigint":
-        if (BigInt.asIntN(64, value) !== value)
-          throw new Error(`BigInt ${value} does not fit into a 64-bit signed integer.`);
-        return value;
-      case "undefined":
-        throw new Error(
-          `undefined is not a valid Convex value${this.#present()}. To learn about Convex's supported types, see https://docs.convex.dev/using/types.`,
-        );
-    }
-    if (value instanceof ArrayBuffer) return value.slice(0);
-    if (value instanceof CommitTsPlaceholder) return value;
-    if (Array.isArray(value)) return this.#listed(value);
-    const fields = Values.plain(value);
-    if (fields === undefined) this.#unsupported(value);
-    const entries = Object.entries(fields);
-    const out: Record<string, unknown> = {};
-    for (const [key, entry] of entries)
-      if (entry !== undefined || absent === "kept") Values.put(out, key, entry);
-    entries.sort(([left], [right]) => compare(left, right));
-    for (const [key, entry] of entries) {
-      if (entry === undefined && absent === "dropped") continue;
-      this.#named(key);
-      if (entry !== undefined) Values.put(out, key, this.#under(`.${key}`, key, entry));
+/** {@link Spelled} */
+export function present(key: string, value: unknown): Record<string, JSONValue> {
+  return value === undefined ? {} : { [key]: captured(value) };
+}
+
+/** {@link Serial} {@link Spelled} */
+export function patched(value: unknown, refused: Refused = "plain"): Patched {
+  const fields = Values.plain(value);
+  if (fields === undefined || LISTED(value)) return { value: captured(value, refused), unset: [] };
+  const defined: Record<string, unknown> = {};
+  const unset: string[] = [];
+  const entries = ENTRIES(fields);
+  for (let at = 0; at < entries.length; at += 1) {
+    const entry = entries[at];
+    if (entry === undefined) continue;
+    if (entry[1] === undefined) unset[unset.length] = entry[0];
+    else Values.put(defined, entry[0], entry[1]);
+  }
+  for (let at = 0; at < unset.length; at += 1) {
+    const key = unset[at];
+    if (key !== undefined) named(key, refused);
+  }
+  return { value: captured(defined, refused), unset };
+}
+
+/** {@link Serial} {@link Spelled} */
+export function copied<T>(value: T, absent: "dropped" | "kept", refused: Refused): T;
+export function copied(value: unknown, absent: "dropped" | "kept", refused: Refused): unknown {
+  if (absent === "dropped") return read(snapshot(captured(value, refused)));
+  const taken = patched(value, refused);
+  const out = read(snapshot(taken.value));
+  for (let at = 0; at < taken.unset.length; at += 1) SET(Object(out), taken.unset[at], undefined);
+  return out;
+}
+
+/** {@link Spelled} */
+function snapshot(json: JSONValue): JSONValue {
+  return PARSE(STRINGIFY(json));
+}
+
+/** {@link Serial} */
+export function called(args: unknown): JSONValue {
+  return captured(argsOf(args));
+}
+
+/** {@link Serial} */
+export function argued(args: unknown): Record<string, unknown> {
+  return copied(argsOf(args), "dropped", "plain");
+}
+
+/** {@link Serial} {@link Document} */
+function named(key: string, refused: Refused): void {
+  if (key.length > LIMITS.fieldNameLength) {
+    const message = `Field name ${key} exceeds maximum field name length ${LIMITS.fieldNameLength}.`;
+    throw refused === "hosted" ? inadmissible("limitExceeded", message) : new Error(message);
+  }
+  const refusal = fieldRefusal(key);
+  if (refusal !== undefined)
+    throw refused === "hosted"
+      ? hostedError("EMBEDDED_INVALID_ARGUMENT", refusal)
+      : new Error(refusal);
+}
+
+/** {@link Document} */
+function hosted(error: unknown): unknown {
+  if (!(error instanceof Error) || !error.message.startsWith("Field name ")) return error;
+  return error.message.includes(" exceeds maximum field name length ")
+    ? inadmissible("limitExceeded", error.message)
+    : hostedError("EMBEDDED_INVALID_ARGUMENT", error.message);
+}
+
+/** {@link Installed} */
+function read(json: JSONValue): unknown {
+  if (json === null || typeof json !== "object") return json;
+  if (LISTED(json)) {
+    const out: unknown[] = json;
+    for (let at = 0; at < json.length; at += 1) {
+      const item = json[at];
+      if (item !== undefined) out[at] = read(item);
     }
     return out;
   }
-
-  /** {@link Serial}, {@link Encoded} */
-  #listed(list: unknown[]): unknown {
-    if (
-      data(list, "map") === MAP &&
-      data(list, "constructor") === ARRAY &&
-      Reflect.getOwnPropertyDescriptor(ARRAY, Symbol.species)?.get === SPECIES &&
-      Reflect.get(list, "map") === MAP
-    ) {
-      const out: unknown[] = [];
-      const { length } = list;
-      for (let at = 0; at < length; at += 1)
-        out.push(at in list ? this.#under(`[${at}]`, at, list[at]) : null);
-      return out;
-    }
-    const steps = [...this.#steps];
-    this.#answers.push({ steps, answer: mapped(list, this.original, [...steps].reverse()) });
-    return null;
+  const keys = KEYS(json);
+  const first = keys[0];
+  if (keys.length === 1 && first !== undefined && first[0] === "$")
+    return tagged(first, json[first]) ?? jsonToConvex(json);
+  for (let at = 0; at < keys.length; at += 1) {
+    const key = keys[at];
+    if (key !== undefined && !field(key)) return jsonToConvex(json);
   }
-
-  /** {@link Serial} */
-  #embedded(value: unknown, answers: readonly Answer[]): unknown {
-    const whole: { json: unknown } = { json: VALUES.check(value) };
-    for (const { steps, answer } of answers) {
-      const path = ["json", ...steps];
-      const last = path.pop() ?? "json";
-      const held = path.reduce<unknown>((at, step) => Reflect.get(Object(at), step), whole);
-      Reflect.set(Object(held), last, answer);
-    }
-    return whole.json;
+  const out: Record<string, unknown> = json;
+  for (let at = 0; at < keys.length; at += 1) {
+    const key = keys[at];
+    const entry = key === undefined ? undefined : json[key];
+    if (key !== undefined && entry !== undefined) out[key] = read(entry);
   }
-
-  #under(step: string, key: string | number, value: unknown): unknown {
-    this.#trail.push(step);
-    this.#steps.push(key);
-    try {
-      return this.take(value, "dropped");
-    } finally {
-      this.#steps.pop();
-      this.#trail.pop();
-    }
-  }
-
-  /** {@link Serial} {@link Document} */
-  #named(key: string): void {
-    if (key.length > LIMITS.fieldNameLength) {
-      const message = `Field name ${key} exceeds maximum field name length ${LIMITS.fieldNameLength}.`;
-      throw this.refused === "hosted" ? inadmissible("limitExceeded", message) : new Error(message);
-    }
-    const refused = fieldRefusal(key);
-    if (refused !== undefined)
-      throw this.refused === "hosted"
-        ? hostedError("EMBEDDED_INVALID_ARGUMENT", refused)
-        : new Error(refused);
-  }
-
-  #present(): string {
-    return this.#trail.length === 0
-      ? ""
-      : ` (present at path ${this.#trail.join("")} in original object ${Values.shown(this.original)})`;
-  }
-
-  #unsupported(value: unknown): never {
-    const listed = value instanceof Set || value instanceof Map;
-    const type: unknown = Reflect.get(Object(value), "constructor")?.name;
-    const name = value instanceof Set ? "Set" : listed ? "Map" : type ? `${String(type)} ` : "";
-    const shown = Values.shown(listed ? [...value] : value);
-    const present = this.#present();
-    throw new Error(
-      `${name}${shown} is not a supported Convex type${present}.${present === "" ? "" : " To learn about Convex's supported types, see https://docs.convex.dev/using/types."}`,
-    );
-  }
+  return out;
 }
 
-/** {@link Serial} */
-export function captured<T>(value: T, absent?: "dropped" | "kept", refused?: "plain" | "hosted"): T;
-export function captured(
-  value: unknown,
-  absent: "dropped" | "kept" = "dropped",
-  refused: "plain" | "hosted" = "plain",
-): unknown {
-  return new Capture(value, refused).whole(value, absent);
+/** {@link Installed} */
+function tagged(key: string, held: unknown): unknown {
+  if (key === "$commitTs") return held === null ? commitTsPlaceholder : undefined;
+  if (typeof held !== "string") return undefined;
+  let buffer: ArrayBuffer;
+  try {
+    buffer = unbase64Buffer(held);
+  } catch {
+    return undefined;
+  }
+  if (key === "$bytes") return buffer;
+  if (buffer.byteLength !== 8) return undefined;
+  const view = new VIEW(buffer);
+  if (key === "$integer") return APPLY(INT64, view, [0, true]);
+  if (key !== "$float") return undefined;
+  const float: number = APPLY(FLOAT64, view, [0, true]);
+  const special =
+    float !== float || float === Infinity || float === -Infinity || (float === 0 && 1 / float < 0);
+  return special ? float : undefined;
 }
 
-/** {@link Serial} */
-export function called(args: unknown): Record<string, unknown> {
-  return captured(argsOf(args));
+/** {@link Installed} */
+function field(key: string): boolean {
+  if (key.length > LIMITS.fieldNameLength || key[0] === "$") return false;
+  for (let at = 0; at < key.length; at += 1) {
+    const char = key[at];
+    if (char === undefined || char < " " || char > "~") return false;
+  }
+  return true;
+}
+
+/** {@link Spelled} */
+export function spelled(value: unknown): string {
+  return STRINGIFY(convexToJson(value as Value));
 }
 
 /** {@link Stale} */
