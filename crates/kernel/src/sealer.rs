@@ -102,9 +102,6 @@ struct Walked {
     unopened: u64,
 }
 
-/// docs/spec/fields/sealed.yaml, Laid
-const LAID: &str = "$laid";
-
 /// docs/spec/sync/peers.yaml, Departed
 pub(crate) type Resealed = (String, Vec<u8>, Vec<u8>);
 
@@ -1890,7 +1887,7 @@ impl Sealer {
                 None => Value::Null,
             };
             let mut mark = value::Object::with_capacity(1);
-            mark.insert(LAID, laid);
+            mark.insert(storage::LAID, laid);
             object.insert(arg.name.as_str(), Value::Object(mark));
         }
         Ok(())
@@ -1901,9 +1898,7 @@ impl Sealer {
         let Ok(Value::Object(object)) = Value::decode(args) else {
             return false;
         };
-        object
-            .values()
-            .any(|value| matches!(value, Value::Object(mark) if mark.len() == 1 && mark.contains_key(LAID)))
+        object.values().any(|value| matches!(value, Value::Object(mark) if mark.len() == 1 && mark.contains_key(storage::LAID)))
     }
 
     /// docs/spec/fields/sealed.yaml, Laid
@@ -1916,15 +1911,7 @@ impl Sealer {
         let Value::Object(object) = args else {
             return Ok(());
         };
-        let marked: Vec<(String, Value)> = object
-            .iter()
-            .filter_map(|(name, value)| match value {
-                Value::Object(mark) if mark.len() == 1 => {
-                    Some((name.to_owned(), mark.get(LAID)?.clone()))
-                }
-                _ => None,
-            })
-            .collect();
+        let marked = storage::marks(object);
         let refused = |message: String| Unsealed {
             failure: Box::new(unheld(&message)),
             loading: false,

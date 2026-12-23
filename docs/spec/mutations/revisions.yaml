@@ -343,12 +343,23 @@ Called:
     forwarded call refused once no caller is left (mutations/online.yaml, Offline) wrote no row and
     names none, so it keeps a `rejected` revision of the call, keyed by its path and the mutation id
     it was laid under, its `revId` a hash of the two: `code` the refusal's typed code, the handler's
-    own refusal `EMBEDDED_REJECTED`, and `data` the call's arguments and its failure. The transaction
+    own refusal `EMBEDDED_REJECTED`, and `data` the call's arguments and its failure, each sealed
+    argument laid as a mark (fields/sealed.yaml, Laid) held as what it holds: its envelope's bytes,
+    as an answer carries a sealed value apart from its document (fields/sealed.yaml, Delivered), a
+    keyless audience's plaintext, or null for a stand-in, so no mark reaches the application. The transaction
     that settles the call writes it, and no row state beside it, since no row is restored from it.
     `revisions.calls.list(ctx, paginationOpts)` pages the device's call revisions newest first, and
     `revisions.calls.remove(ctx, revId)` removes one through the one `remove`, which names any
     revision by its `revId` and the subject it must have.
-  from: [principles.NoLoss, principles.Explicit, principles.Typed, mutations/online.Offline]
+  from:
+    [
+      principles.NoLoss,
+      principles.Explicit,
+      principles.Typed,
+      mutations/online.Offline,
+      fields/sealed.Laid,
+      fields/sealed.Delivered,
+    ]
 
 Validators:
   rule: >-

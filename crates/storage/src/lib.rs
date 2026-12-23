@@ -56,7 +56,8 @@ pub use keyspace::vector::dotted;
 pub use lsm::STEP;
 pub use objects::{Document, Objects};
 pub use outbox::{
-    Carried, Claim, Forward, Outcome, Restored, SealEntry, Seals, Secret, Survived, Unsure,
+    Carried, Claim, Forward, LAID, Outcome, Restored, SealEntry, Seals, Secret, Survived, Unsure,
+    marks,
 };
 pub use owed::Owed;
 /// docs/spec/storage/outbox.md, Restored

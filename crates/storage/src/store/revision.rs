@@ -14,6 +14,24 @@ pub const REVISIONS: &str = "__e_revisions";
 
 const SETTLED: i64 = 0;
 
+/// docs/spec/mutations/revisions.yaml, Called; docs/spec/fields/sealed.yaml, Laid, Delivered
+fn delivered(args: value::Value) -> value::Value {
+    let value::Value::Object(mut object) = args else {
+        return args;
+    };
+    for (name, laid) in crate::outbox::marks(&object) {
+        object.insert(
+            name,
+            match laid {
+                value::Value::Bytes(envelope) => value::Value::Bytes(envelope),
+                value::Value::Array(mut kept) if kept.len() == 1 => kept.remove(0),
+                _ => value::Value::Null,
+            },
+        );
+    }
+    value::Value::Object(object)
+}
+
 pub(super) struct Archive<'a> {
     pub(super) mutation_id: &'a str,
     pub(super) time: f64,
@@ -334,7 +352,7 @@ impl Txn<'_> {
         row.insert(
             "data".to_owned(),
             value::Value::Object(value::Object::from([
-                ("args", args),
+                ("args", delivered(args)),
                 ("failure", failure.clone()),
             ])),
         );
