@@ -123,7 +123,7 @@ const REPLICA = "d1".repeat(16);
 /** {@link Replay.parted}'s calls: the acts, the index ranges handed, and what a local Convex backend
  * answered and left, rows and then jobs. */
 const PARTED: readonly (readonly [
-  acts: readonly ("call" | "read" | "schedule" | "other" | "handle")[],
+  acts: readonly ("call" | "read" | "schedule" | "other" | "handle" | "mint" | "own")[],
   ranges: number,
   answered: string,
   rows: number,
@@ -159,6 +159,21 @@ const PARTED: readonly (readonly [
   [["handle", "other"], 2, "done done", 0, 2],
   [["schedule", "handle"], 2, "done done", 0, 2],
   [["schedule", "handle"], 1, "done refused", 0, 1],
+  [["mint"], 2, "done", 0, 0],
+  [["mint"], 1, "refused", 0, 0],
+  [["mint"], 0, "refused", 0, 0],
+  [["mint", "mint"], 2, "done done", 0, 0],
+  [["mint", "schedule"], 2, "done done", 0, 1],
+  [["schedule", "mint"], 2, "done done", 0, 1],
+  [["schedule", "mint"], 1, "done refused", 0, 1],
+  [["call", "mint"], 3, "done done", 1, 0],
+  [["call", "mint"], 2, "done refused", 1, 0],
+  [["mint", "call"], 3, "done done", 1, 0],
+  [["mint", "call"], 2, "done refused", 0, 0],
+  [["mint", "handle"], 3, "done done", 0, 1],
+  [["mint", "handle"], 2, "done refused", 0, 0],
+  [["own", "own"], 1, "done done", 0, 0],
+  [["own"], 0, "refused", 0, 0],
 ];
 /** {@link Replay.spent}'s row in `reds.json`, naming each spend whose transaction a first call's
  * module loads lose, leaving its context too little room. */
@@ -4507,7 +4522,8 @@ export class Replay {
   /** docs/spec/runtime/meta.yaml, Nested: a call handed `ranges` index ranges that calls another
    * component's mutation or schedules it, as a local Convex backend answered each: the first call
    * reads the component's configuration and its module, then what its handler reads, a schedule the
-   * module alone, one by a handle an earlier transaction made the handle's row too, and an act that is refused leaves no row and no job. */
+   * module alone, one by a handle an earlier transaction made the handle's row too, a handle created the module and the
+   * handle's index entry, the application's own the entry alone, and an act that is refused leaves no row and no job. */
   async parted(): Promise<Failure[]> {
     return await this.#judged(async () => {
       const write = mutationGeneric({

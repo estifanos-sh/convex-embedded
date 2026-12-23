@@ -60,9 +60,11 @@ class Calls {
   }
 }
 
-/** The globals a function draws and reads its clock from (docs/spec/runtime/globals.yaml, Drawn). */
+/** The globals a function draws from, reads its clock from (docs/spec/runtime/globals.yaml, Drawn)
+ * and asks Convex through outside its `ctx`. */
 class Globals {
   readonly #held = [
+    { of: globalThis, key: "Convex" },
     { of: globalThis, key: "Date" },
     { of: Date, key: "now" },
     { of: Math, key: "random" },
@@ -122,9 +124,7 @@ const COUNTED = "_component/embedded/";
 /** A function handle as the oracle's `createFunctionHandle` gives it: the function's name. */
 const HANDLE = "function://";
 
-const named = (reference: unknown): string => {
-  // convex-js's own lookup, which reads a name twice and a path once.
-  const address: object = getFunctionAddress(reference);
+const addressed = (address: object): string => {
   const handle: unknown = Reflect.get(address, "functionHandle");
   if (typeof handle === "string") return handle.slice(HANDLE.length);
   const name: unknown = Reflect.get(address, "name");
@@ -137,6 +137,8 @@ const named = (reference: unknown): string => {
   const at = rest.lastIndexOf("/");
   return `${rest.slice(0, at)}:${rest.slice(at + 1)}`;
 };
+// convex-js's own lookup, which reads a name twice and a path once.
+const named = (reference: unknown): string => addressed(getFunctionAddress(reference));
 
 /** A value's nesting as `ConvexValue::nesting` counts it, each array within `MAX_ARRAY_LEN` and
  * each object within `MAX_OBJECT_FIELDS` (convex-backend `value/src/array.rs`, `check_array_len`;
@@ -273,18 +275,6 @@ export class Registry {
     private readonly store: Versions,
     private readonly contexts: Readonly<Record<string, number>> = {},
   ) {
-    // convex-js's `createFunctionHandle` and `log.audit` are the syscalls the deployment's code
-    // makes outside `ctx` (`performAsyncSyscall`); the oracle answers the first with the function's
-    // name and takes the second's line.
-    Reflect.set(globalThis, "Convex", {
-      asyncSyscall: async (op: string, args: string): Promise<string> => {
-        if (op === "1.0/auditLog") return JSON.stringify(null);
-        const name: unknown = Reflect.get(Object(JSON.parse(args)), "name");
-        if (op !== "1.0/createFunctionHandle" || typeof name !== "string")
-          throw new EmbeddedInvariantError(`oracle: no syscall ${op}`);
-        return JSON.stringify(`${HANDLE}${name}`);
-      },
-    });
     for (const [module, exports] of Object.entries({
       asks,
       chunks,
@@ -487,6 +477,21 @@ export class Registry {
         state: { kind: "pending" },
       });
     };
+    // convex-js's `createFunctionHandle` and `log.audit` are the syscalls a function makes outside
+    // `ctx` (`performAsyncSyscall`): the first reads an installed component's module, then the
+    // function's handle by its path (convex-backend `components/handles.rs`, `get`), and the
+    // second's line is taken.
+    Reflect.set(globalThis, "Convex", {
+      asyncSyscall: async (op: string, args: string): Promise<string> => {
+        if (op === "1.0/auditLog") return JSON.stringify(null);
+        if (op !== "1.0/createFunctionHandle")
+          throw new EmbeddedInvariantError(`oracle: no syscall ${op}`);
+        const target = addressed(Object(JSON.parse(args)));
+        if (this.#mount(target) !== undefined) ctx.loads(name, target);
+        ctx.interval(`_function_handles\0by_component_path\0${target}`);
+        return JSON.stringify(`${HANDLE}${target}`);
+      },
+    });
     return {
       db: this.#db(ctx, name),
       meta: {

@@ -64,6 +64,7 @@
  * endpoint.
  */
 import {
+  createFunctionHandle,
   componentsGeneric,
   type FunctionReference,
   makeFunctionReference,
@@ -622,6 +623,8 @@ const partAct = v.union(
   v.literal("schedule"),
   v.literal("other"),
   v.literal("handle"),
+  v.literal("mint"),
+  v.literal("own"),
 );
 const parting = makeFunctionReference<
   "mutation",
@@ -1985,8 +1988,8 @@ const notes = {
   }),
   /** docs/spec/runtime/meta.yaml, Nested: `acts` in order, each a call of `part`'s mutation, of
    * its mutation that reads an index range first, or a schedule of the first, of the second, the `other` in its module,
-   * or of the first by its `handle`, and whether each was let through or caught Convex's text for a
-   * limit. */
+   * or of the first by its `handle`, or a handle created, `mint` of the first and `own` of this
+   * function, and whether each was let through or caught Convex's text for a limit. */
   parting: replicated.mutation({
     args: { acts: v.array(partAct), handle: v.any() },
     handler: async (ctx, { acts, handle }) => {
@@ -1996,6 +1999,8 @@ const notes = {
         schedule: () => ctx.scheduler.runAfter(3_600_000, partWrite, {}),
         other: () => ctx.scheduler.runAfter(3_600_000, partRead, {}),
         handle: () => ctx.scheduler.runAfter(3_600_000, handle, {}),
+        mint: () => createFunctionHandle(partWrite),
+        own: () => createFunctionHandle(parting),
       };
       const answered = [];
       for (const act of acts)
