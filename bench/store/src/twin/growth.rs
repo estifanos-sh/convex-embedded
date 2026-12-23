@@ -112,6 +112,12 @@ const REFUSE: &str = "refuse";
 /// (docs/spec/storage/close.md, Steps), as the engine states them before the close. The growth
 /// sweep judges every counter so too, for what a close closes grows with the axis.
 const CLOSE: &str = "close:held";
+/// [`CLOSE`] where the close's fold opened its builder cold, with no scratch a build since the
+/// store's open kept (docs/spec/storage/lsm.yaml, Built): judged apart, so whether a merge ran
+/// between the open and the close never moves a sample from one cost to the other between sizes.
+const CLOSE_COLD: &str = "close:cold";
+/// [`CLOSE`] and [`CLOSE_COLD`].
+const CLOSES: [&str; 2] = [CLOSE, CLOSE_COLD];
 /// The held device's open after its close, which runs a due compaction of the outbox whole, its
 /// writes within the bytes the open read (docs/spec/storage/outbox.md, Compact). It places the
 /// field whole again with no answer, every counter judged against the row's value bytes, its records
@@ -183,7 +189,7 @@ type Spent = [u64; COUNTERS.len()];
 thread_local! {
     static SPENT: Cell<Spent> = const { Cell::new([0; COUNTERS.len()]) };
     /// A close's counts and the bytes it closes, judged apart from the open after it.
-    static CLOSED: Cell<Option<(Spent, u64)>> = const { Cell::new(None) };
+    static CLOSED: Cell<Option<(Spent, u64, &'static str)>> = const { Cell::new(None) };
     /// The elements the answers an operation landed carried: a text's segments, a list's items,
     /// the ids, slots and values beside them, and a fold's edits (`twin/deployment.rs`, `chunks`).
     static CARRIED: Cell<u64> = const { Cell::new(0) };
@@ -335,13 +341,24 @@ impl Probe {
     }
 
     /// A close's work since [`Self::now`], set aside with `closes`, the bytes it closes, for the
-    /// step's meter to judge as [`CLOSE`].
-    pub(super) fn closed(self, closes: u64) {
+    /// step's meter to judge as [`CLOSE`], or as [`CLOSE_COLD`] where a builder opened cold during
+    /// it, `cold` being [`Self::cold`] before it.
+    pub(super) fn closed(self, closes: u64, cold: u64) {
         let mut spent = [0; COUNTERS.len()];
         for (at, count) in self.since(None) {
             spent[at] = count;
         }
-        CLOSED.set(Some((spent, closes)));
+        let op = if Self::cold() > cold {
+            CLOSE_COLD
+        } else {
+            CLOSE
+        };
+        CLOSED.set(Some((spent, closes, op)));
+    }
+
+    /// The builders opened cold so far (`lsm::counted::COLD`).
+    pub(super) fn cold() -> u64 {
+        lsm::counted::COLD.load(std::sync::atomic::Ordering::Relaxed)
     }
 }
 
@@ -387,11 +404,11 @@ impl Meter {
         for ((count, now), before) in counts.iter_mut().zip(now).zip(before) {
             *count = now.saturating_sub(before);
         }
-        if let Some((closed, closes)) = closed {
+        if let Some((closed, closes, op)) = closed {
             for (count, closed) in counts.iter_mut().zip(closed) {
                 *count = count.saturating_sub(closed);
             }
-            self.samples.entry(CLOSE).or_default().push(Sample {
+            self.samples.entry(op).or_default().push(Sample {
                 counts: closed,
                 bytes: closes,
                 records: 1,
@@ -653,7 +670,7 @@ fn inputs(op: &str, index: usize) -> &'static [Input] {
         &[records, valued, carried]
     } else if LANDS.contains(&op) {
         &[records, answered]
-    } else if op == REOPEN || op == CLOSE {
+    } else if op == REOPEN || CLOSES.contains(&op) {
         &[records, valued]
     } else {
         &[records]
@@ -1235,7 +1252,7 @@ pub(super) fn tails(model: &mut Model, kind: Option<&str>, rounds: usize) -> boo
                     .skip(1)
                     .map(|(round, sample)| {
                         let count = sample.counts.get(index).copied().unwrap_or(0) as f64;
-                        if *op == CLOSE {
+                        if CLOSES.contains(op) {
                             (count * 1000.0 / sample.bytes.max(1) as f64, round)
                         } else {
                             (count, round)
@@ -1260,7 +1277,7 @@ pub(super) fn tails(model: &mut Model, kind: Option<&str>, rounds: usize) -> boo
                 } else if *op == REOPEN {
                     COUNTED.contains(counter) && *counter != "file writes"
                 } else {
-                    COUNTED.contains(counter) || (*op == CLOSE && *counter == "file bytes")
+                    COUNTED.contains(counter) || (CLOSES.contains(op) && *counter == "file bytes")
                 };
                 let red = judged && max > TAIL * p50 && max - p50 >= SLACK;
                 reds += usize::from(red);

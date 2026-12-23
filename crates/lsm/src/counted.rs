@@ -411,6 +411,9 @@ pub static HELD: AtomicU64 = AtomicU64::new(0);
 pub static RESERVED: AtomicU64 = AtomicU64::new(0);
 
 /// docs/spec/storage/lsm.yaml, Built
+pub static COLD: AtomicU64 = AtomicU64::new(0);
+
+/// docs/spec/storage/lsm.yaml, Built
 pub static OUTGROWN: AtomicU64 = AtomicU64::new(0);
 
 /// docs/spec/storage/lsm.yaml, Built

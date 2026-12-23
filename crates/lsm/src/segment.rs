@@ -143,6 +143,10 @@ impl Builder {
             packer,
         } = scratch;
         out.clear();
+        #[cfg(feature = "counters")]
+        if packer.is_none() {
+            crate::counted::COLD.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        }
         let writes = usize::try_from(writes).unwrap_or(usize::MAX);
         Self::hold(&mut out, writes.min(WRITE) + BLOCK + HEADER + TAG);
         blocks.hold(writes);

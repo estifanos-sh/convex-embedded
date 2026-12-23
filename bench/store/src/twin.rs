@@ -607,9 +607,10 @@ impl Device {
         if let Some(store) = self.store.take() {
             if close {
                 let [unfolded, owed] = store.maintenance().closing().map_err(held)?;
+                let cold = growth::Probe::cold();
                 let probe = growth::Probe::now(None);
                 store.close().map_err(held)?;
-                probe.closed(unfolded + owed);
+                probe.closed(unfolded + owed, cold);
             }
             drop(store);
         }
