@@ -982,6 +982,17 @@ impl PushLane {
     pub(crate) fn rebind(&mut self) {
         self.unbound = false;
         self.keys = Keys::Free;
+        self.watch.reconnected();
+    }
+
+    /// docs/spec/sync/driver.yaml, Follow
+    pub(crate) fn spend(
+        &mut self,
+        session: &Session,
+        newest: Option<u64>,
+        answered: &dyn Fn(u64) -> bool,
+    ) -> RemoteResult<bool> {
+        self.watch.spend(session, newest, answered)
     }
 
     /// docs/spec/sync/remote.yaml, Settled

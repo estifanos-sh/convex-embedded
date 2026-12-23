@@ -111,7 +111,7 @@ Renewed:
     now (fields/disclosure.yaml, Capability), as a write no fold made leaves it, answers that field
     `renew`, carrying nothing of its state, unstarted or adopted: the device keeps the version
     it holds, reports nothing, and asks again under the capability the next page hands (Reasked),
-    its read standing asked meanwhile (queries/watches.yaml, Late). That fold or write wrote the row, so
+    its read holding while its wait stands (queries/watches.yaml, Late; sync/driver.yaml, Follow). That fold or write wrote the row, so
     every held page returning it runs again past `at` and hands one; a row no page returns any
     more is no longer followed, once no record of this device waits on it (sync/driver.yaml, Follow).
   from:

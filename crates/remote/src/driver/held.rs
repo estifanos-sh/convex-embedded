@@ -406,6 +406,8 @@ pub(crate) enum Waits {
     Owed(u64),
     /// docs/spec/sync/driver.yaml, Follow
     Reasked(u64),
+    /// docs/spec/sync/driver.yaml, Follow
+    Spent,
 }
 
 /// docs/spec/sync/driver.yaml, Follow
@@ -527,6 +529,8 @@ pub(crate) struct Watch {
     told: BTreeMap<Row, (storage::RowKey, Vec<String>)>,
     /// docs/spec/queries/watches.yaml, Late
     stirred: BTreeSet<Row>,
+    /// docs/spec/sync/driver.yaml, Follow
+    owing: BTreeSet<Row>,
 }
 
 #[derive(Default)]
@@ -759,6 +763,18 @@ impl Watch {
                     other => other,
                 };
             }
+            // docs/spec/sync/driver.yaml, Follow
+            if matches!(response, Response::Refused | Response::Renewed) {
+                if let Some(RowFollow {
+                    follow: Follow::Refused { waits, .. } | Follow::Renewed { waits, .. },
+                    ..
+                }) = self.follows.get_mut(&row)
+                    && let Waits::Spent = waits
+                {
+                    *waits = Waits::Unwaited;
+                }
+                self.owing.insert(std::sync::Arc::clone(&row));
+            }
             // docs/spec/fields/feeds.yaml, Unrevoked
             if matches!(response, Response::Refused) {
                 let names: Vec<Name> = self.names(&row).collect();
@@ -935,10 +951,13 @@ impl Watch {
         session.store.step(Partition, |store| {
             while let Some(row) = self.stirred.first().cloned() {
                 // docs/spec/fields/feeds.yaml, Renewed; docs/spec/queries/watches.yaml, Late
-                let asked = matches!(
-                    self.follows.get(&row).map(|followed| &followed.follow),
-                    Some(Follow::Asked { .. } | Follow::Renewed { .. } | Follow::Queued { .. })
-                );
+                let asked = match self.follows.get(&row).map(|followed| &followed.follow) {
+                    Some(Follow::Asked { .. } | Follow::Queued { .. }) => true,
+                    Some(Follow::Renewed { waits, .. } | Follow::Refused { waits, .. }) => {
+                        !matches!(waits, Waits::Spent)
+                    }
+                    _ => false,
+                };
                 if asked && !self.told.contains_key(&row) {
                     let mut stored = None;
                     let mut fields = Vec::new();
@@ -963,6 +982,54 @@ impl Watch {
             }
             Ok(())
         })
+    }
+
+    /// docs/spec/sync/driver.yaml, Follow
+    pub(crate) fn spend(
+        &mut self,
+        session: &Session,
+        newest: Option<u64>,
+        answered: &dyn Fn(u64) -> bool,
+    ) -> RemoteResult<bool> {
+        let mut spent = false;
+        for row in std::mem::take(&mut self.owing) {
+            let landed = match self.follows.get(&row).map(|followed| &followed.follow) {
+                Some(Follow::Refused { waits, .. } | Follow::Renewed { waits, .. }) => {
+                    match waits {
+                        Waits::Unwaited => newest.is_some_and(answered),
+                        Waits::Owed(through) => answered(*through),
+                        Waits::Reasked(_) | Waits::Spent => false,
+                    }
+                }
+                _ => continue,
+            };
+            let spent_now = landed && !self.waited(session, &row)?;
+            let Some(RowFollow {
+                follow: Follow::Refused { waits, .. } | Follow::Renewed { waits, .. },
+                ..
+            }) = self.follows.get_mut(&row)
+            else {
+                continue;
+            };
+            if spent_now {
+                *waits = Waits::Spent;
+            } else if let (Waits::Unwaited, Some(newest)) = (&waits, newest) {
+                *waits = Waits::Owed(newest);
+            }
+            if let Waits::Spent = waits {
+                self.stirred.insert(row);
+                spent = true;
+            } else {
+                self.owing.insert(row);
+            }
+        }
+        Ok(spent)
+    }
+
+    /// docs/spec/queries/watches.yaml, Late
+    pub(crate) fn reconnected(&mut self) {
+        self.stirred
+            .extend(std::mem::take(&mut self.told).into_keys());
     }
 
     /// docs/spec/sync/remote.yaml, Transited

@@ -2561,7 +2561,7 @@ impl RemoteDriver {
         let Some((row, waits)) = self.pushes.unhanded()? else {
             return Ok(false);
         };
-        if let Waits::Unwaited = waits {
+        if let Waits::Unwaited | Waits::Spent = waits {
             let Some(newest) = self.rows.newest(&self.session) else {
                 return Ok(false);
             };
@@ -2579,9 +2579,21 @@ impl RemoteDriver {
         {
             return Ok(false);
         }
-        *waits = Waits::Unwaited;
+        *waits = Waits::Spent;
         self.pushes.unshown(&self.session, tick, &row)?;
         Ok(true)
+    }
+
+    /// docs/spec/sync/driver.yaml, Follow; docs/spec/queries/watches.yaml, Late
+    fn spent(&mut self) -> RemoteResult<bool> {
+        if !self.session.open() || !self.rows.scoped() {
+            return Ok(false);
+        }
+        self.rows.reckon(&self.session);
+        let newest = self.rows.newest(&self.session);
+        let rows = &self.rows;
+        self.pushes
+            .spend(&self.session, newest, &|through| rows.answered_by(through))
     }
 
     /// docs/spec/fields/merge.yaml, Holds
@@ -2635,6 +2647,9 @@ impl RemoteDriver {
             self.held(names, tick)?;
         }
         if self.unhanded(names, tick)? {
+            self.held(names, tick)?;
+        }
+        if self.spent()? {
             self.held(names, tick)?;
         }
         Ok(())

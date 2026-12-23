@@ -491,15 +491,15 @@ Late:
     so between them the store holds the field at the version before; and a held page that already
     landed whose transition answer waits on its watch replacement, re-run, push fence or id resolve
     (sync/pages.yaml, Watch, Echo) lands once that follow-up answers while the transition's other
-    pages land in their turn. While that read is asked and
-    the device online, a run that read a field of the row, or a watch of that held page, answers
-    nothing and its watch still owes its run, so the core releases none of its client's answers
-    (Landed), the other pages' answers included, until the read answers, is refused or leaves,
-    which runs every such watch again:
-    every answer of one transition reaches the client at one version, as Convex's client lands a
-    transition whole, never a list of rows beside an outline or another page still naming the
-    version before. A reconnect ends every such wait, and offline none holds, the store being the
-    device's whole truth.
+    pages land in their turn. While that read is asked, or answered `renew` or refused with its wait
+    standing (sync/driver.yaml, Follow), and the device online, a run that read a field of the row,
+    or a watch of that held page, answers nothing and its watch still owes its run, so the core
+    releases none of its client's answers (Landed), the other pages' answers included, until the
+    read answers, leaves or its wait is spent, which runs every such watch again over what the
+    device holds: every answer of one transition reaches the client at one version, as Convex's
+    client lands a transition whole, never a list of rows beside an outline or another page still
+    naming the version before. A reconnect ends every such wait, and offline none holds, the store
+    being the device's whole truth.
   from:
     [
       Landed,

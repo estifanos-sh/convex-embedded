@@ -338,17 +338,18 @@ Follow:
     that field's records, and every later push of the row's behind them, wait on the landing its
     answer brings (fields/log.yaml, Unlanded); ungranted while a field of the row holds no capability, asked
     under no query and waiting on its row until a page carrying the row hands one
-    (fields/feeds.yaml, Reasked). Where a record of this device waits on a refused, renewed or
-    ungranted row's field (sync/remote.yaml, Keyless), the state holds that wait, which begins once
-    the device knows the capability lost: ungranted, at its return online; refused or renewed, at
-    that answer. The
+    (fields/feeds.yaml, Reasked). A refused or renewed row's state holds a wait, which begins at
+    that answer, or when a record of this device comes to wait on the row already renewed or
+    refused (sync/remote.yaml, Keyless); an ungranted row's holds one where a record of this device
+    waits on its field, begun at its return online. The
     device numbers each answer it is owed when it comes to be owed, sent for or not: a page's next
     landing, and the first landing of a query it holds no page of. A landing ends the number, a page
     still owing one taking a new one; an answer that needs no landing, the page leaving and the
     query closing each end it too, so a query opened again is owed anew. The wait records the newest
     number when it begins and passes once none at or below it stands, so nothing opened later
     lengthens it, and it costs one look at the oldest number however many pages the device holds
-    (principles.Cost). Then each held page that discloses the row, one asleep woken for it
+    (principles.Cost). Where no record of this device waits on the row the wait is then spent
+    (`Spent`) and asks no page again; where one waits, each held page that discloses the row, one asleep woken for it
     (sync/pages.yaml, Closed), is asked again once naming the row, and the wait passes once each of
     those has answered or left. A page so asked keeps its number until the ask that names the row
     is answered, the one exception to a landing ending it, for an ask sent before may land first. A capability any page hands meanwhile, one opened since
