@@ -163,7 +163,8 @@ runs, the deployment maps each minted argument id to the row a replay inserted f
 other one to an id of its table naming no row, so a write built on a refused insert reads it
 missing. Dispatching a record resolves each id it names once, however many of its writes, reads,
 images, checkpoints and held entries name it and whichever of its binding, keys check or mints
-asks (docs/spec/principles.yaml, Cost).
+asks, and a held turn resolves each row its placements name once, however many of the row's
+fields it places (docs/spec/principles.yaml, Cost).
 
 ## Absent
 
