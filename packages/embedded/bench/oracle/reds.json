@@ -6574,7 +6574,11 @@
       }
     ],
     "entropy": 8,
-    "seeds": [8, 39, 283],
+    "seeds": [
+      8,
+      39,
+      283
+    ],
     "owner": "oracle (T-01a29208-74ac)",
     "cause": "traced on main 8fbc8134 (tapes of seeds 8 and 12, kernel probes): a sealed pages:create carried across the reset runs after the reset's emptying reopen and before the space's members row lands again, so its `member` check (demos/notes/convex/lib/access.ts) reads members.by_space_and_user empty, where the same read before the reset found the row and the deployment still holds it; the run's NOT_FOUND carries no unready mark, since the store has no evidence the read is uncovered, and a sealed call is never handed to the deployment (crates/kernel/src/dispatch.rs, decides; docs/spec/fields/sealed.yaml, Unkeyed), so the application's throw is taken as final and kept rejected (docs/spec/sync/reset.md; tested with the blocks:insert row for one cause)"
   },
@@ -6596,7 +6600,12 @@
       }
     ],
     "entropy": 12,
-    "seeds": [12, 51, 195, 222],
+    "seeds": [
+      12,
+      51,
+      195,
+      222
+    ],
     "owner": "oracle (T-01a29208-74ac)",
     "cause": "traced on main 8fbc8134 (tapes of seeds 8 and 12, kernel probes): a sealed blocks:insert carried across the reset runs after the reset's emptying reopen and before the space's members row lands again, so its `member` check (demos/notes/convex/lib/access.ts) reads members.by_space_and_user empty, where the same read before the reset found the row and the deployment still holds it; the run's NOT_FOUND carries no unready mark, since the store has no evidence the read is uncovered, and a sealed call is never handed to the deployment (crates/kernel/src/dispatch.rs, decides; docs/spec/fields/sealed.yaml, Unkeyed), so the application's throw is taken as final and kept rejected (docs/spec/sync/reset.md; tested with the pages:create row for one cause)"
   },
@@ -6623,7 +6632,9 @@
       }
     ],
     "entropy": 163,
-    "seeds": [163],
+    "seeds": [
+      163
+    ],
     "owner": "kept-roots (T-01a29381-9a89-7236-a7cd-1d2092d50a42)",
     "cause": "seed 163: a corrupt end empties the keyring store that held the root the space's run signed, so the outbox replays the space's insert with no root, the deployment files it unrooted, and the invite waits on a log no act can root (docs/spec/sync/keys.yaml, Borne; the fix is Rode round 4, rift/rode-model-4, lean/Embedded/Rode.lean, Kept.later_unrooted)"
   },
@@ -6698,7 +6709,9 @@
       }
     ],
     "entropy": 163,
-    "seeds": [163],
+    "seeds": [
+      163
+    ],
     "owner": "kept-roots (T-01a29381-9a89-7236-a7cd-1d2092d50a42)",
     "cause": "seed 163 with a sealed space: a corrupt end empties the keyring store that held the root, first Key and sender record the space's run signed, so the replay files the space unrooted and the invite never settles (docs/spec/sync/keys.yaml, Borne; the fix is Rode round 4, rift/rode-model-4, lean/Embedded/Rode.lean, Kept.later_unrooted)"
   },
@@ -6723,7 +6736,9 @@
       }
     ],
     "entropy": 226,
-    "seeds": [226],
+    "seeds": [
+      226
+    ],
     "owner": "sealing (T-01a29208-8234-7692-980d-dcae0bac257d)",
     "cause": "an unslot leaves device 1's borne keyless root unsent, its append in flight when the reset ends the session; the emptying reopen keeps no proposal of it, so no later driver sends the root and the page it roots never shows (docs/spec/sync/keys.yaml, Borne; docs/spec/storage/outbox.md, Kept)"
   },
@@ -9048,7 +9063,9 @@
       }
     ],
     "entropy": 2,
-    "seeds": [2],
+    "seeds": [
+      2
+    ],
     "owner": "durable (T-01a29381-9a89-7236-a7cd-1d2092d50a42), sealing (T-01a29208-8234-7692-980d-dcae0bac257d): format 26",
     "cause": "the private space's keyring root is a borne append (_embedded/keyrings:append carried by spaces:create) its device's held keys sent and the reset's session end answered unanswered; retype and visit keep spaces:create unsent behind them, and after the emptying reopen the outbox replays it with empty seals, since production writes Seals::default() (crates/kernel/src/handlers/state.rs, pushed; crates/kernel/src/hosted.rs) and no driver reads them, so no driver is handed the root again and the space's keyring is never filed (docs/spec/storage/outbox.md, Seals; docs/spec/sync/keys.yaml, Borne)"
   },
@@ -9946,7 +9963,9 @@
       }
     ],
     "entropy": 70,
-    "seeds": [70],
+    "seeds": [
+      70
+    ],
     "owner": "borne-sender (T-01a29249-b36a-7135-a6a6-e7f3ce2e8bc8)",
     "cause": "a refused honest write: at an unslotted launch the kernel's unsent sender records (crates/kernel/src/sealer/unsent.rs, Unsent::appends) send a kept sender record whose root's carrier is still queued as a call riding that carrier, so the private space's spaces:create carries the root's call and a sender call (`g`); the deployment's Carrier refuses any carried call but a root's own (docs/spec/sync/keys.yaml, Borne) as DENIED, twice, the device sends the record as a stub (docs/spec/sync/push.yaml, Untyped) and it is filed EMBEDDED_REJECTED, so the space never exists on the deployment and the device keeps it as a rejected revision; the page and retype queued behind it land after the next launch"
   },
@@ -9984,8 +10003,39 @@
       }
     ],
     "entropy": 70,
-    "seeds": [70],
+    "seeds": [
+      70
+    ],
     "owner": "borne-sender (T-01a29249-b36a-7135-a6a6-e7f3ce2e8bc8)",
     "cause": "seed 70: the refused space of the row above; the retype queued behind its spaces:create is held until the next launch, so device 0 shows its block other than the deployment holds it at the first quiet"
+  },
+  {
+    "side": "planted",
+    "class": "called | device # keeps call # (blocks:insert), which its account's signout ended, in the signed-out partition",
+    "steps": [
+      {
+        "op": "tab",
+        "at": 0,
+        "page": 0,
+        "other": false
+      },
+      {
+        "op": "serve",
+        "at": 0
+      },
+      {
+        "op": "retire",
+        "at": 0
+      },
+      {
+        "op": "signout",
+        "at": 0
+      },
+      {
+        "op": "quiet"
+      }
+    ],
+    "owner": "bound-swap (T-01a291c9-fad6-7731-b26b-fd0bb6953449)",
+    "cause": "plant: a retired tab's call, laid in its account's partition, waits for a provider naming that account, and the signout of the device's provider, its token's re-read still unanswered, ends it signedOut while the store stands signed out; forward_refused files its rejected revision in the partition the call was laid in, so the signed-out partition never lists it and its account's does (docs/spec/mutations/revisions.yaml, Called; docs/spec/runtime/kernel.yaml, Gated). The oracle credits that end though the re-read is unanswered, since the provider still names the account its last token named, and fails a signed-out partition that keeps such a call"
   }
 ]

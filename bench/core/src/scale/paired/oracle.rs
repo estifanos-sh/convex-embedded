@@ -1814,8 +1814,9 @@ enum Left {
     /// whatever code its device refused it with.
     Went,
     /// Ended `signedOut`, its revision refused `EMBEDDED_REJECTED`, by the signout of the account
-    /// it was laid naming (docs/spec/runtime/kernel.yaml, Gated).
-    SignedOut,
+    /// it was laid naming, with the durable id it was laid under (docs/spec/runtime/kernel.yaml,
+    /// Gated).
+    SignedOut(String),
     /// Ended `signedOut` before a token named anyone, its revision refused `EMBEDDED_REJECTED`:
     /// laid naming no account, it runs as no account (docs/spec/runtime/kernel.yaml, Gated), with
     /// the durable id it was laid under.
@@ -1834,6 +1835,13 @@ struct Bindable {
     orphan: Option<usize>,
 }
 
+/// A retired tab's call its account's signout ended: its device, durable id, path and that
+/// account's partition.
+type SignedOff = (usize, String, String, String);
+
+/// A device's [`SignedOff`] entries and dismissed calls as its backup held them.
+type SignedBackup = (Vec<SignedOff>, Vec<(usize, String)>);
+
 /// Whether a call revision of device `at` that no forward names, laid under `mutation` and refusing
 /// `(path, code)`, is a call of `left`, counting it: first an unread call laid under that id, then
 /// one its account's signout ended, then one whose app went, then an unread call whose id is
@@ -1848,7 +1856,7 @@ fn left(
     let rejected = code.as_deref() == Some("EMBEDDED_REJECTED");
     [
         (Left::Unread(Some(mutation.to_owned())), rejected),
-        (Left::SignedOut, rejected),
+        (Left::SignedOut(mutation.to_owned()), rejected),
         (Left::Went, true),
         (Left::Unread(None), rejected),
     ]
@@ -2100,6 +2108,13 @@ pub(super) struct Rooms {
     /// Each device's admissions counted as its Signout or Reauth act signed it in again, while
     /// that sign-in is not admitted.
     signing: [Option<(usize, Option<&'static str>)>; DEVICES],
+    /// Each retired tab's call its account's signout ended, by device, durable id, path and the
+    /// partition of that account: its revision is kept there alone
+    /// (docs/spec/mutations/revisions.yaml, Called).
+    signed_off: Vec<SignedOff>,
+    /// Each backed-up device's `signed_off` entries and dismissed calls as its backup held them,
+    /// which a rewind restores with the store.
+    signed_backup: BTreeMap<usize, SignedBackup>,
     /// Each device's second tab while it is open.
     tabs: [Option<Tab>; DEVICES],
     /// Every check that failed, its name and what it found.
@@ -2372,6 +2387,8 @@ impl Rooms {
             forwards: BTreeMap::new(),
             pending: Vec::new(),
             signing: [None; DEVICES],
+            signed_off: Vec::new(),
+            signed_backup: BTreeMap::new(),
             tabs: [None; DEVICES],
             failed: Vec::new(),
             watches: WATCHES,
@@ -6170,16 +6187,29 @@ impl Rooms {
                 // A retired tab's call still waiting is its account's, which the signout of the
                 // provider naming it ends, kept as a revision in that account's partition with its
                 // tab gone (docs/spec/runtime/kernel.yaml, Gated; docs/spec/mutations/
-                // revisions.yaml, Called).
+                // revisions.yaml, Called). A read of that provider's token still unanswered leaves
+                // it naming the account its last token named, unless a sign-in installed it.
                 let peer = self.world.peer(at)?;
-                if !unread && self.world.renewed(&peer.token) == super::token(peer.user) {
+                if (!unread || self.signing[at].is_none())
+                    && self.world.renewed(&peer.token) == super::token(peer.user)
+                {
+                    let partition = peer.driven.core.store_partition();
                     for pending in self.pending.iter_mut().filter(|pending| {
                         pending.at == at && pending.retired && !held.contains(&pending.call)
                     }) {
                         pending.excuse = Excuse::Ended;
+                        let Some(mutation) = pending.mutation.clone() else {
+                            continue;
+                        };
+                        self.signed_off.push((
+                            at,
+                            mutation.clone(),
+                            pending.name.clone(),
+                            partition.clone(),
+                        ));
                         *self
                             .left
-                            .entry((at, pending.name.clone(), Left::SignedOut))
+                            .entry((at, pending.name.clone(), Left::SignedOut(mutation)))
                             .or_default() += 1;
                     }
                 }
@@ -6567,8 +6597,20 @@ impl Rooms {
                     }
                 })?;
                 self.backed[at] |= backed;
+                if backed {
+                    let signed = self.signed_off.iter().filter(|(of, ..)| *of == at).cloned();
+                    let dismissed = self.dismissed.iter().filter(|(of, _)| *of == at).cloned();
+                    self.signed_backup
+                        .insert(at, (signed.collect(), dismissed.collect()));
+                }
                 if rewound {
                     self.forget(at);
+                    let (signed, dismissed) =
+                        self.signed_backup.get(&at).cloned().unwrap_or_default();
+                    self.signed_off.retain(|(of, ..)| *of != at);
+                    self.signed_off.extend(signed);
+                    self.dismissed.retain(|(of, _)| *of != at);
+                    self.dismissed.extend(dismissed);
                 }
                 // A device standing in an account it never rooted has no slot of that account's
                 // code (docs/spec/sync/keys.yaml, Slot): its other device approves it.
@@ -7319,6 +7361,31 @@ impl Rooms {
                         format!(
                             "device {at} keeps a revision of call {mutation} ({:?} {:?}) the deployment refused as {named:?}, or keeps it twice",
                             held.0, held.1
+                        ),
+                    ));
+                }
+            }
+            let core = &self.world.peer(at)?.driven.core;
+            for (_, mutation, path, partition) in
+                self.signed_off.iter().filter(|(of, ..)| *of == at)
+            {
+                let unread = |error: storage::StorageError| {
+                    format!("device {at}'s revision of call {mutation} does not read: {error}")
+                };
+                let kept = core
+                    .called_in(partition, mutation, path)
+                    .map_err(unread)?
+                    .is_some();
+                let leaked = core
+                    .called_signed_out(mutation, path)
+                    .map_err(unread)?
+                    .is_some();
+                let dismissed = self.dismissed.contains(&(at, mutation.clone()));
+                if leaked || !kept && !dismissed {
+                    self.failed.push((
+                        "called",
+                        format!(
+                            "device {at} keeps call {mutation} ({path}), which its account's signout ended, in its account's partition {kept} and in the signed-out partition {leaked}"
                         ),
                     ));
                 }
