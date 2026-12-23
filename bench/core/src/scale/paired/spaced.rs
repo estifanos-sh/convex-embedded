@@ -67,6 +67,8 @@ const PARKED_RED: &str = "a page attached to a member's reopened core types thei
 const MIXED_RED: &str = "a member types their own mark offline while another member's lands, both land on their device together once back, their core reopens, and they type again from the landing their page held before: the keystroke is refused EMBEDDED_REJECTED, the next lands, and the deployment keeps every mark (fields/base.yaml, Restart; principles.yaml, Lost)";
 /// The newer part's verdict text.
 const NEWER_RED: &str = "a member types their own mark after their core reopens, from the landing their page was handed with another member's mark: the keystroke lands and keeps every mark (fields/base.yaml, Restart)";
+/// The older part's verdict text.
+const OLDER_RED: &str = "a member's app reopens, and another member's mark lands on their device after it: their next mark, typed into the text their page then shows, lands and keeps every mark; typed from the landing their page held before that mark, their app open since or reopened once more, it is refused EMBEDDED_REJECTED to them and their next lands (fields/base.yaml, Device, Restart; principles.yaml, NoLoss)";
 /// The stayed part's verdict text.
 const STAYED_RED: &str = "a member whose page was handed a landing before another member's mark landed on their device types their own mark into the text that page shows, their core open throughout: the deployment keeps both marks (fields/base.yaml, Landed; principles.yaml, Lost)";
 /// The seeded part's verdict text.
@@ -967,7 +969,7 @@ fn judged(
 
 /// What happens between Alice's first mark landing and her keystroke from the landing her page was
 /// handed then.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug)]
 enum Kept {
     /// Bob's mark lands on her device and her core reopens.
     Reopened,
@@ -975,6 +977,16 @@ enum Kept {
     Offline,
     /// Bob's mark lands on her device; her core stays open.
     Stayed,
+    /// As `Stayed`, her core reopened before Bob's mark lands, so no write of hers since the reopen
+    /// keeps the field in memory.
+    Relaunched,
+    /// As `Relaunched`, her keystroke typed into the text her page then shows, from the landing it
+    /// was handed with it.
+    Latest,
+    /// As `Latest`, Bob's mark landing while her device is off the network and her core reopened.
+    Away,
+    /// As `Relaunched`, her core reopened again once Bob's mark landed.
+    Twice,
     /// Her core reopens with no landing past hers.
     Alone,
     /// Her own mark lands, from that landing, and her core reopens.
@@ -990,7 +1002,10 @@ impl Kept {
     /// Whether her keystroke from the landing she was handed is refused as written from a state
     /// her reopened store no longer holds (fields/base.yaml, Restart).
     const fn refused(self) -> bool {
-        matches!(self, Self::Reopened | Self::Offline | Self::Mixed)
+        matches!(
+            self,
+            Self::Reopened | Self::Offline | Self::Mixed | Self::Relaunched | Self::Twice
+        )
     }
 }
 
@@ -1004,6 +1019,15 @@ fn reoffline(pack: &str, program: &str, dir: &Path) -> Result<Vec<String>, Strin
 
 fn stayed(pack: &str, program: &str, dir: &Path) -> Result<Vec<String>, String> {
     restarted(pack, program, dir, Kept::Stayed)
+}
+
+fn older(pack: &str, program: &str, dir: &Path) -> Result<Vec<String>, String> {
+    let mut faults = Vec::new();
+    for kept in [Kept::Relaunched, Kept::Twice, Kept::Latest, Kept::Away] {
+        let found = restarted(pack, program, &dir.join(format!("{kept:?}")), kept)?;
+        faults.extend(found.iter().map(|fault| format!("{kept:?}: {fault}")));
+    }
+    Ok(faults)
 }
 
 fn alone(pack: &str, program: &str, dir: &Path) -> Result<Vec<String>, String> {
@@ -1100,6 +1124,11 @@ fn restarted(pack: &str, program: &str, dir: &Path, kept: Kept) -> Result<Vec<St
         outcomes.push(retitled(&mut world, at, &retitle(first), landed)?);
         world.settle_within(ROUNDS)?;
     }
+    if matches!(kept, Kept::Relaunched | Kept::Latest | Kept::Twice) {
+        world.restart_between(0, true, &|_| Ok(()))?;
+        read_text(&mut world, 0, &note)?;
+        world.settle_within(ROUNDS)?;
+    }
     let shown = shown_text(&world, 0)?;
     if !shown.contains("[w0r0]") || !shown.contains("[w1r0]") {
         return Err(format!("the first marks never reached alice: {shown:?}"));
@@ -1136,11 +1165,31 @@ fn restarted(pack: &str, program: &str, dir: &Path, kept: Kept) -> Result<Vec<St
             base = hers;
             marks.extend(["[w0r1]", "[w1r1]"]);
         }
-        Kept::Reopened | Kept::Offline | Kept::Stayed | Kept::Newer => {
+        Kept::Reopened
+        | Kept::Offline
+        | Kept::Stayed
+        | Kept::Relaunched
+        | Kept::Latest
+        | Kept::Away
+        | Kept::Twice
+        | Kept::Newer => {
+            if matches!(kept, Kept::Away) {
+                world.network(0, false)?;
+            }
             let his = marked(&shown, 1, 1).ok_or("the text has no paragraph to mark")?;
             let landed = world.peers.get(1).ok_or("no bob")?.driven.landed;
             outcomes.push(retitled(&mut world, 1, &retitle(his), landed)?);
             world.settle_within(ROUNDS)?;
+            if matches!(kept, Kept::Away) {
+                world.restart_between(0, false, &|_| Ok(()))?;
+                read_text(&mut world, 0, &note)?;
+                world.settle_within(ROUNDS)?;
+                if shown_text(&world, 0)?.contains("[w1r1]") {
+                    return Err("bob's mark reached alice off the network".to_owned());
+                }
+                world.network(0, true)?;
+                world.settle_within(ROUNDS)?;
+            }
             if !shown_text(&world, 0)?.contains("[w1r1]") {
                 return Err("bob's mark never reached alice".to_owned());
             }
@@ -1157,17 +1206,19 @@ fn restarted(pack: &str, program: &str, dir: &Path, kept: Kept) -> Result<Vec<St
         }
     }
     match kept {
-        Kept::Stayed => {}
+        Kept::Stayed | Kept::Relaunched | Kept::Latest | Kept::Away => {}
         Kept::Offline => {
             world.network(0, false)?;
             world.restart_between(0, false, &|_| Ok(()))?;
         }
-        Kept::Reopened | Kept::Alone | Kept::Own | Kept::Mixed | Kept::Newer => {
+        Kept::Reopened | Kept::Alone | Kept::Own | Kept::Mixed | Kept::Twice | Kept::Newer => {
             world.restart_between(0, true, &|_| Ok(()))?;
         }
     }
-    read_text(&mut world, 0, &note)?;
-    world.settle_within(ROUNDS)?;
+    if !matches!(kept, Kept::Relaunched | Kept::Latest | Kept::Away) {
+        read_text(&mut world, 0, &note)?;
+        world.settle_within(ROUNDS)?;
+    }
     let pushed = world.socket.pushes()?.len();
     let round = if matches!(kept, Kept::Own | Kept::Mixed) {
         2
@@ -1175,7 +1226,7 @@ fn restarted(pack: &str, program: &str, dir: &Path, kept: Kept) -> Result<Vec<St
         1
     };
     let (text, from) = match kept {
-        Kept::Newer => (
+        Kept::Newer | Kept::Latest | Kept::Away => (
             shown_text(&world, 0)?,
             world.peers.first().ok_or("no alice")?.driven.landed,
         ),
@@ -4815,6 +4866,7 @@ pub(in crate::scale) fn run(args: &[String]) -> ExitCode {
         Some("mixed") => Some((mixed as Part, MIXED_RED)),
         Some("parked") => Some((parked as Part, PARKED_RED)),
         Some("behind") => Some((behind as Part, BEHIND_RED)),
+        Some("older") => Some((older as Part, OLDER_RED)),
         Some("stayed") => Some((stayed as Part, STAYED_RED)),
         Some("seeded") => Some((seeded as Part, SEEDED_RED)),
         Some("outside") => Some((outside as Part, OUTSIDE_RED)),
@@ -4829,7 +4881,7 @@ pub(in crate::scale) fn run(args: &[String]) -> ExitCode {
     if let Some((part, gate)) = part {
         let (Some(pack), Some(program)) = (args.get(1), args.get(2)) else {
             eprintln!(
-                "usage: bench-core scale spaced two|holder|projection|reopened|reoffline|alone|own|mixed|parked|behind|newer|stayed|seeded|outside|unshown|unnamed|backlog|undeleted|waited|unseen <pack> <socket.mjs> [dir]"
+                "usage: bench-core scale spaced two|holder|projection|reopened|reoffline|alone|own|mixed|parked|behind|newer|older|stayed|seeded|outside|unshown|unnamed|backlog|undeleted|waited|unseen <pack> <socket.mjs> [dir]"
             );
             return ExitCode::FAILURE;
         };
