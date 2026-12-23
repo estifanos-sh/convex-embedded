@@ -9,7 +9,6 @@ import type { Address } from "../../sequence/chunk/fold";
 import type { Snap } from "./snapshot";
 import type { Owned } from "./fold";
 import type { Version } from "./version";
-import type { Landed } from "../../server/batch";
 import type { Kind } from "../../sequence/schema";
 import type { Born, Hold, Reseeded, Snapshot } from "../../../../../docs/spec/fields/log.yaml";
 import type { Cut, Versioned } from "../../../../../docs/spec/fields/merge.yaml";
@@ -124,11 +123,7 @@ export interface Source {
   hold(
     fields: readonly Holds[],
     keep: { bytes: number; documents: number },
-  ): Promise<{
-    held: ReadonlySet<string>;
-    entered: readonly Entered[];
-    adopted: readonly Landed[];
-  }>;
+  ): Promise<{ held: ReadonlySet<string>; entered: readonly Entered[] }>;
   /** {@link Hold} */
   log(logs: Logs, verdicts: readonly Kept[], admitted: Admitted<Logged>): Promise<void>;
   refuse(error: unknown): Promise<Error | undefined>;

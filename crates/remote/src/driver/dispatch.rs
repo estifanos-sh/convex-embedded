@@ -1077,12 +1077,8 @@ impl PushLane {
         } else {
             held.stirring(heard)
         });
-        if let Answer::Ran {
-            chunks, adopted, ..
-        } = &answer
-        {
+        if let Answer::Ran { chunks, .. } = &answer {
             names.extend(chunks.iter().map(|(name, _)| name.clone()));
-            names.extend(adopted.iter().map(|(name, ..)| name.clone()));
         }
         names.sort_unstable();
         names.dedup();
@@ -1440,9 +1436,9 @@ impl PushLane {
                 .flat_map(|envelope| envelope.held.iter().map(|_| Verdict::NotRun))
                 .collect();
             let ts = committed_at.map_or_default(|at| u64::try_from(at.nanos()).unwrap_or(0));
-            let (chunks, adopted) = match self.held.as_ref() {
+            let chunks = match self.held.as_ref() {
                 Some(held) => self.watch.landed(held, &call.landed)?,
-                None => (Vec::new(), Vec::new()),
+                None => Vec::new(),
             };
             told(
                 tick,
@@ -1453,7 +1449,6 @@ impl PushLane {
                         ts,
                         verdicts,
                         chunks,
-                        adopted,
                     },
                 )?,
             );

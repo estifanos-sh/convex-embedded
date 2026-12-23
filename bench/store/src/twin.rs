@@ -1995,7 +1995,6 @@ impl<'a> System<'a> {
                         .chain(flight.taken.is_none().then_some(flight.chunks))
                         .map(|chunks| (NAME.to_owned(), chunks))
                         .collect(),
-                    adopted: Vec::new(),
                 },
             )
         });
@@ -3159,7 +3158,6 @@ fn answer_each(driver: &mut Held, fields: &mut Fields, counters: &[i64]) -> Out<
                     ts: 2,
                     verdicts: vec![Verdict::Applied],
                     chunks: Vec::new(),
-                    adopted: Vec::new(),
                 },
             )
             .map_err(|error| format!("the answer: {error}"))?;

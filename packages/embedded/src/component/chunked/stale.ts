@@ -19,7 +19,6 @@ import { Amends } from "../sequenced/amends";
 import { hostedError } from "../../lib/error";
 import { LIMITS } from "../../lib/limits";
 import { Paged } from "../../server/paged";
-import type { Landed } from "../../server/batch";
 import type { Kind } from "../../sequence/schema";
 import type { Hold } from "../../../../../docs/spec/fields/log.yaml";
 import type { Stale as StaleLaw } from "../../../../../docs/spec/runtime/meta.yaml";
@@ -138,11 +137,7 @@ export class Stale implements Source {
   async hold(
     fields: readonly Holds[],
     keep: { bytes: number; documents: number },
-  ): Promise<{
-    held: ReadonlySet<string>;
-    entered: readonly Entered[];
-    adopted: readonly Landed[];
-  }> {
+  ): Promise<{ held: ReadonlySet<string>; entered: readonly Entered[] }> {
     const kept = { ...keep };
     const snapped: Rowed[] = [];
     const stepped: Rowed[] = [];
@@ -156,8 +151,7 @@ export class Stale implements Source {
     }
     const held = new Set<string>();
     const entered: Entered[] = [];
-    const adopted: Landed[] = [];
-    if (snapped.length === 0 && stepped.length === 0) return { held, entered, adopted };
+    if (snapped.length === 0 && stepped.length === 0) return { held, entered };
     const reserve = { bytesWritten: 0, documentsWritten: 0 };
     const meter = new Meter(this.ctx);
     const left = await meter.residual({
@@ -174,8 +168,7 @@ export class Stale implements Source {
         { fields: Paged.encode(page.map(({ each, row }) => Stale.#asked(each, row))), room },
         { useStaleSnapshot: true },
       );
-      if (drafted.full)
-        return { held, entered: Stale.#unfolded([...snapped, ...stepped]), adopted };
+      if (drafted.full) return { held, entered: Stale.#unfolded([...snapped, ...stepped]) };
       const answered = Paged.decode(drafted.answers).length;
       if (answered === 0)
         throw hostedError("EMBEDDED_INVARIANT", "a push's hold answered no field");
@@ -191,11 +184,13 @@ export class Stale implements Source {
         await amends.file({ writer, counter, kind: "flipped", code });
       reserve.bytesWritten += drafted.reserve.bytesWritten;
       reserve.documentsWritten += drafted.reserve.documentsWritten;
-      await this.#entered(page, Paged.decode(drafted.answers), Paged.decode(drafted.taken), {
+      await this.#entered(
+        page,
+        Paged.decode(drafted.answers),
+        Paged.decode(drafted.taken),
         held,
         entered,
-        adopted,
-      });
+      );
     }
     if (stepped.length > 0) {
       const live = Stale.#byRow(stepped);
@@ -208,12 +203,12 @@ export class Stale implements Source {
       );
       reserve.bytesWritten += folded.reserve.bytesWritten;
       reserve.documentsWritten += folded.reserve.documentsWritten;
-      await this.#entered(live, folded.answers, folded.taken, { held, entered, adopted });
+      await this.#entered(live, folded.answers, folded.taken, held, entered);
     }
     await new Meter(this.ctx).hold(
       Meter.plus(reserve, { bytesWritten: kept.bytes, documentsWritten: kept.documents }),
     );
-    return { held, entered, adopted };
+    return { held, entered };
   }
 
   static #byRow(this: void, holding: readonly Rowed[]): Rowed[] {
@@ -230,7 +225,8 @@ export class Stale implements Source {
     page: readonly Rowed[],
     answers: Folded["answers"],
     taken: Folded["taken"],
-    { held, entered, adopted }: { held: Set<string>; entered: Entered[]; adopted: Landed[] },
+    held: Set<string>,
+    entered: Entered[],
   ): Promise<void> {
     for (const [at, answer] of answers.entries()) {
       const one = page[at];
@@ -241,11 +237,6 @@ export class Stale implements Source {
       if (!answer.held) continue;
       held.add(each.place.field);
       const { folded } = answer;
-      if (folded.kind === "folded" && folded.adopt !== undefined)
-        adopted.push({
-          field: each.place.field,
-          chunks: { kind: "adopted", control: folded.version, adopt: folded.adopt },
-        });
       if (folded.kind !== "folded" || !folded.entered) continue;
       const { table, rowId, name } = each.place;
       entered.push({

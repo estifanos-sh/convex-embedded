@@ -840,7 +840,7 @@ export class Push {
     const verdicts = this.#kept(bare.map(({ holding }) => holding));
     const folded =
       handed.length === 0 || pure !== undefined
-        ? { held: new Set<string>(), entered: [], adopted: [] }
+        ? { held: new Set<string>(), entered: [] }
         : await this.source.hold(
             handed.map(({ holding, row }) => this.#holds(holding, row)),
             {
@@ -849,17 +849,14 @@ export class Push {
             },
           );
     const holds = new Set([...folded.held, ...bare.map(({ holding }) => holding.place.field)]);
-    const landed: Landed[] = [
-      ...bare.map(({ holding }) => ({
-        field: holding.place.field,
-        chunks: {
-          kind: "unstarted" as const,
-          row: { digest: holding.row },
-          own: holding.head.own,
-        },
-      })),
-      ...folded.adopted,
-    ];
+    const landed: Landed[] = bare.map(({ holding }) => ({
+      field: holding.place.field,
+      chunks: {
+        kind: "unstarted" as const,
+        row: { digest: holding.row },
+        own: holding.head.own,
+      },
+    }));
     const left = logged.filter(({ holding }) => !holds.has(holding.place.field));
     const woken = new Rows<Wake>();
     for (const { holding } of pure === undefined ? left : []) {

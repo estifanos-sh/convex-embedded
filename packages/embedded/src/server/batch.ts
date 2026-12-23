@@ -33,7 +33,7 @@ import { appendValidator, appendedValidator } from "../component/keyring";
 import { stoodValidator } from "../component/carrier";
 import { droppedValidator } from "../component/sequenced/collect";
 import { roomClaimValidator, roomFrameValidator } from "../component/room";
-import { adoptValidator, pairValidator, versionValidator } from "../component/chunked/version";
+import { pairValidator, versionValidator } from "../component/chunked/version";
 import { writtenValidator } from "../schema/embedded";
 import { enteredValidator, heldLeftValidator, placeValidator } from "../component/chunked/heads";
 import { nextValidator, statusValidator } from "../component/status";
@@ -46,7 +46,6 @@ import type {
 } from "../../../../docs/spec/mutations/admission.yaml";
 import type { Run } from "../../../../docs/spec/mutations/replay.yaml";
 import type { Hosted } from "../../../../docs/spec/sync/status.yaml";
-import type { Adopted } from "../../../../docs/spec/sync/driver.yaml";
 import type {
   Answered,
   Batch,
@@ -571,14 +570,7 @@ export const unstartedValidator = () =>
 /** A held field the call folded in its write, and its chunks at the call's commit
  * ({@link Hold}); one born in the call, bare, unstarted with its row's digest ({@link Born}). */
 export const landedValidator = () =>
-  v.object({
-    field: v.string(),
-    chunks: v.union(unstartedValidator(), startedValidator(), adoptedValidator()),
-  });
-
-/** {@link Adopted} */
-export const adoptedValidator = () =>
-  v.object({ kind: v.literal("adopted"), control: versionValidator(), adopt: adoptValidator() });
+  v.object({ field: v.string(), chunks: v.union(unstartedValidator(), startedValidator()) });
 export type Landed = Infer<ReturnType<typeof landedValidator>>;
 
 /** {@link Reasked} */

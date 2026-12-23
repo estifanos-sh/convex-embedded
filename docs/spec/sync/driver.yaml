@@ -441,39 +441,6 @@ Follow:
       Queued:
         { Pushed: [Asked, Ungranted, Queued], Returned: [Asked, Ungranted, Queued], Left: Unasked }
 
-Adopted:
-  rule: >-
-    A held field's base moves at every fold of the device's own records, by the writer's own push
-    answer, which carries for each held field its push folded from that writer's records alone,
-    each as sent and unranked, with no adoption chain, numbering no document and giving no writer
-    an index but that writer its own, as minted, which the answer carries as the index a pull
-    names it by: the fold's
-    version, the version and digest it went from, the writer and its index, the last of its records
-    the fold took, their count, the fold's next and router entries (fields/log.yaml, Follow), and
-    the row's version entry and digest after it.
-    The answer names only the writer's own records, which it sent, so it discloses nothing the
-    device does not hold (principles.Authorization). Where the fold went from the base the device
-    holds, and the device's pending holds exactly that count of its records through that last
-    one, the device replays them, numbered from that next, through the replay a followed fold takes
-    (Follow), and where that ends at the fold's next it adopts the fold, asking nothing: its base
-    moves to the fold's version and those records leave its pending, whether or not the row still
-    stands on a held page. Any other fold is pulled by its follow, whose answer moves the base and
-    drops the records the writer's folded marker names. So a device's base is the deployment's at
-    the version it holds, and its pending records are those it wrote past the last fold it read,
-    never its history (`lean/Embedded/Adopted.lean`, `run_bounded`, `pending_bounded`,
-    `alone_adopts`); a fold taken by its digest with the base left where it was keeps its records
-    pending for good, and every later write of the row rebases over every landing since that base
-    (`unmoved_grows`).
-  from:
-    [
-      Follow,
-      fields/merge.Holds,
-      fields/log.Hold,
-      principles.Cost,
-      principles.Events,
-      principles.Authorization,
-    ]
-
 Url:
   rule: >-
     A deployment URL is accepted as Convex's clients accept one (convex `validateDeploymentUrl`)
