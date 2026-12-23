@@ -3520,332 +3520,346 @@ const shapesAxis = async (size: number): Promise<void> => {
   await owner.ask("drop", { tag: "keys" });
   const plain = new ConvexClient(backend.url, { logger: false });
   const plainOther = new ConvexClient(backend.url, { logger: false });
-  let other: Device | undefined;
-  const twin = { device: "shapes", plain: "twins", unreused: "colds" } as const;
-  type Arm = keyof typeof twin;
-  const writers = async (arm: Arm, count: number): Promise<ShapeWriter[]> => {
-    const name = `${twin[arm]}:write`;
-    if (arm !== "device")
-      return [plain, plainOther].slice(0, count).map((client) => ({
+  try {
+    let other: Device | undefined;
+    const twin = { device: "shapes", plain: "twins", unreused: "colds" } as const;
+    type Arm = keyof typeof twin;
+    const writers = async (arm: Arm, count: number): Promise<ShapeWriter[]> => {
+      const name = `${twin[arm]}:write`;
+      if (arm !== "device")
+        return [plain, plainOther].slice(0, count).map((client) => ({
+          call: async (list) => {
+            await Promise.all(
+              list.map((args) => client.mutation(makeFunctionReference<"mutation">(name), args)),
+            );
+            return {};
+          },
+        }));
+      if (count > 1 && other === undefined) {
+        other = device();
+        await other.start();
+        await linked(other);
+      }
+      return [owner, other].slice(0, count).map((each) => ({
         call: async (list) => {
-          await Promise.all(
-            list.map((args) => client.mutation(makeFunctionReference<"mutation">(name), args)),
-          );
-          return {};
+          if (each === undefined) throw new Error("no second device");
+          return await each.ask<{ local: number }>("burst", { name, list });
         },
       }));
-    if (count > 1 && other === undefined) {
-      other = device();
-      await other.start();
-      await linked(other);
-    }
-    return [owner, other].slice(0, count).map((each) => ({
-      call: async (list) => {
-        if (each === undefined) throw new Error("no second device");
-        return await each.ask<{ local: number }>("burst", { name, list });
-      },
-    }));
-  };
-  const write = { reads: 0, inserts: 0, fields: 0 };
-  const seeded = (group: string, inserts: number) => ({
-    ...write,
-    group,
-    inserts,
-    fields: 1,
-    body: shapedBody("0", 100),
-  });
-  const ids = (value: unknown): string[] =>
-    Array.isArray(value) ? value.map((id) => text(id) ?? "") : [];
-  const pageIds = (answer: unknown): string[] => {
-    const rows = record(answer)?.page;
-    return ids((Array.isArray(rows) ? rows : []).map((row: unknown) => record(row)?._id));
-  };
-  const page = (group: string) => ({
-    group,
-    paginationOpts: { numItems: SHAPED_PAGE, cursor: null },
-  });
-  /** Plain's first answer of `name(args)`, and each later one to `answered`. */
-  const watched = (
-    name: string,
-    args: Record<string, Value>,
-    answered: (answer: unknown) => void = () => undefined,
-  ): { first: Promise<unknown>; stop: () => void } => {
-    const first = Promise.withResolvers<unknown>();
-    const stop = plain.onUpdate(makeFunctionReference<"query">(name), args, (answer: unknown) => {
-      first.resolve(answer);
-      answered(answer);
+    };
+    const write = { reads: 0, inserts: 0, fields: 0 };
+    const seeded = (group: string, inserts: number) => ({
+      ...write,
+      group,
+      inserts,
+      fields: 1,
+      body: shapedBody("0", 100),
     });
-    return { first: first.promise, stop };
-  };
-  /** Resolves once the deployment's newest scheduled jobs have all run. */
-  const settled = (): Promise<void> =>
-    new Promise((resolve) => {
-      const stop = watcher.onUpdate(
-        makeFunctionReference<"query">("ranges:pending"),
-        {},
-        (count) => {
-          if (count !== 0) return;
-          stop();
-          resolve();
-        },
-      );
+    const ids = (value: unknown): string[] =>
+      Array.isArray(value) ? value.map((id) => text(id) ?? "") : [];
+    const pageIds = (answer: unknown): string[] => {
+      const rows = record(answer)?.page;
+      return ids((Array.isArray(rows) ? rows : []).map((row: unknown) => record(row)?._id));
+    };
+    const page = (group: string) => ({
+      group,
+      paginationOpts: { numItems: SHAPED_PAGE, cursor: null },
     });
-
-  /** One shape's calls on one arm in `window`, `samples` of them: each call's time. */
-  const measure = async (
-    shape: Shape,
-    arm: Arm,
-    samples: number,
-    window: string,
-    showing = false,
-  ): Promise<{ ms: number[]; local: number[]; shown: number[]; offline: number[] }> => {
-    const group = window.replaceAll(" ", "-");
-    const ms: number[] = [];
-    const local: number[] = [];
-    const shown: number[] = [];
-    const offline: number[] = [];
-    // The shape before it, and the device's own start, leave nothing running into this window.
-    await owner.ask("idle");
-    await settled();
-    if (shape.write !== undefined) {
-      const { reads = 0, inserts = 0, fields = 0, bytes = 100, edit, records = 1 } = shape.write;
-      const calling = await writers(arm, shape.write.writers ?? 1);
-      // Each writer's id of the seeded row it edits: the second device's from the page it holds.
-      const targets = await timed(`${window} seed`, async () => {
-        const [first = ""] =
-          arm === "device"
-            ? ids((await owner.mutate(`${twin[arm]}:write`, seeded(group, 10))).value)
-            : ids(
-                await plain.mutation(
-                  makeFunctionReference<"mutation">(`${twin[arm]}:write`),
-                  seeded(group, 10),
-                ),
-              );
-        if (arm === "device") await owner.ask("idle");
-        if (calling.length === 1 || arm !== "device" || other === undefined) return [first, first];
-        await other.hold("shapedOther", `${twin[arm]}:page`, page(group));
-        return [first, pageIds(await other.ask("read", { tag: "shapedOther" }))[0] ?? ""];
+    /** Plain's first answer of `name(args)`, and each later one to `answered`. */
+    const watched = (
+      name: string,
+      args: Record<string, Value>,
+      answered: (answer: unknown) => void = () => undefined,
+    ): { first: Promise<unknown>; stop: () => void } => {
+      const first = Promise.withResolvers<unknown>();
+      const stop = plain.onUpdate(makeFunctionReference<"query">(name), args, (answer: unknown) => {
+        first.resolve(answer);
+        answered(answer);
       });
-      // Where `showing`, the device watches the row its write changes, as its screen would.
-      if (showing)
-        await owner.hold(
-          "shapedShown",
-          edit === undefined ? `${twin[arm]}:latest` : `${twin[arm]}:get`,
-          edit === undefined ? { group } : { id: targets[0] ?? "" },
+      return { first: first.promise, stop };
+    };
+    /** Resolves once the deployment's newest scheduled jobs have all run. */
+    const settled = (): Promise<void> =>
+      new Promise((resolve) => {
+        const stop = watcher.onUpdate(
+          makeFunctionReference<"query">("ranges:pending"),
+          {},
+          (count) => {
+            if (count !== 0) return;
+            stop();
+            resolve();
+          },
         );
-      await timed(window, async () => {
-        for (let at = 0; at < samples; at++) {
-          if (shape.write?.idle === true) await settled();
-          const seen = showing
-            ? owner.until("shapedShown", `"${edit ?? "body"}":"${at + 1} `)
-            : undefined;
-          const began = performance.now();
-          const answered = await Promise.all(
-            calling.map((writer, by) => {
-              const args = {
-                group,
-                reads,
-                inserts,
-                fields,
-                body: shapedBody(`${at + 1}${by === 0 ? "" : "b"}`, bytes),
-                ...(edit === undefined ? {} : { edit: { id: targets[by] ?? "", field: edit } }),
-              };
-              return writer.call(Array.from({ length: records }, () => args));
-            }),
-          );
-          ms.push(performance.now() - began);
-          const called = answered[0]?.local;
-          if (called !== undefined) local.push(called);
-          if (seen !== undefined) shown.push((await seen).ms);
-        }
       });
-      if (showing) await owner.ask("drop", { tag: "shapedShown" });
-      if (calling.length > 1 && arm === "device") await other?.ask("drop", { tag: "shapedOther" });
-    }
-    if (shape.read === "page") {
-      await timed(`${window} seed`, async () => {
-        for (let at = 0; at < samples; at++)
-          await hosted.mutation(`${twin[arm]}:write`, seeded(`${group}-${at}`, SHAPED_PAGE));
-      });
-      await timed(window, async () => {
-        for (let at = 0; at < samples; at++) {
-          const args = page(`${group}-${at}`);
-          if (arm === "device") {
-            ms.push((await owner.hold(`shaped#${at}`, `${twin[arm]}:page`, args)).ms);
-            await owner.ask("drop", { tag: `shaped#${at}` });
-            continue;
-          }
-          const began = performance.now();
-          const opened = watched(`${twin[arm]}:page`, args);
-          await opened.first;
-          ms.push(performance.now() - began);
-          opened.stop();
-        }
-      });
-      if (arm === "device") {
-        // The same pages, dropped, opened again offline: each answered from the store, which keeps
-        // what a dropped page listed (docs/spec/queries/watches.yaml, Upgraded), and checked to list
-        // every row its seed wrote.
-        await owner.ask("unplug");
-        const short: number[] = [];
-        await timed(`${window} offline`, async () => {
-          for (let at = 0; at < samples; at++) {
-            const opened = await owner.hold(
-              `offline#${at}`,
-              `${twin[arm]}:page`,
-              page(`${group}-${at}`),
-            );
-            offline.push(opened.ms);
-            if (opened.rows !== SHAPED_PAGE) short.push(opened.rows);
-            await owner.ask("drop", { tag: `offline#${at}` });
-          }
-        });
-        await owner.ask("replug");
-        if (short.length > 0)
-          throw new Error(`offline pages listed ${short.join(", ")} rows, not ${SHAPED_PAGE}`);
-      }
-    }
-    if (shape.read === "rerun" || shape.read === "get") {
-      let last = "";
-      const waiting: (() => void)[] = [];
-      const { rows, held, stop } = await timed(`${window} seed`, async () => {
-        const rows = ids(await hosted.mutation(`${twin[arm]}:write`, seeded(group, SHAPED_PAGE)));
-        if (arm === "device") {
-          await owner.hold("shaped", `${twin[arm]}:page`, page(group));
-          return {
-            rows,
-            held: pageIds(await owner.ask("read", { tag: "shaped" })),
-            stop: () => void owner.ask("drop", { tag: "shaped" }),
-          };
-        }
-        const opened = watched(`${twin[arm]}:page`, page(group), (answer) => {
-          last = JSON.stringify(answer);
-          for (const wake of waiting.splice(0)) wake();
-        });
-        return { rows, held: pageIds(await opened.first), stop: opened.stop };
-      });
-      const shown = async (needle: string): Promise<void> => {
-        if (arm === "device") await owner.until("shaped", needle);
-        else while (!last.includes(needle)) await new Promise<void>((wake) => waiting.push(wake));
-      };
-      await timed(window, async () => {
-        for (let at = 0; at < samples; at++) {
-          const began = performance.now();
-          const id = held[at % held.length] ?? "";
-          if (shape.read === "rerun") {
-            const needle = `Rerun ${group}-${at}`;
-            const seen = shown(needle);
-            await hosted.mutation(`${twin[arm]}:write`, {
-              ...write,
-              group,
-              body: needle,
-              edit: { id: rows[(at * 37) % rows.length] ?? "", field: "body" },
-            });
-            await seen;
-          } else if (arm === "device") {
-            // The device's own time to the first answer; dropping the watch after it is no read's.
-            ms.push((await owner.hold(`got#${at}`, `${twin[arm]}:get`, { id })).ms);
-            await owner.ask("drop", { tag: `got#${at}` });
-            continue;
-          } else await plain.query(makeFunctionReference<"query">(`${twin[arm]}:get`), { id });
-          ms.push(performance.now() - began);
-        }
-      });
-      if (shape.read === "get" && arm === "device") {
-        await owner.ask("unplug");
-        const missed: string[] = [];
-        await timed(`${window} offline`, async () => {
-          for (let at = 0; at < samples; at++) {
-            const id = held[at % held.length] ?? "";
-            offline.push((await owner.hold(`offline#${at}`, `${twin[arm]}:get`, { id })).ms);
-            if (text(record(await owner.ask("read", { tag: `offline#${at}` }))?._id) !== id)
-              missed.push(id);
-            await owner.ask("drop", { tag: `offline#${at}` });
-          }
-        });
-        await owner.ask("replug");
-        if (missed.length > 0) throw new Error(`offline point reads missed ${missed.join(", ")}`);
-      }
-      stop();
-    }
-    return { ms, local, shown, offline };
-  };
-  /**
-   * `measure`, its shape's row reported red as not measured where an online device's step never
-   * ends (the device's `STUCK writer` error, which names it and what it waited for); the axis then
-   * ends, since that device takes no further step.
-   */
-  const measured = async (...args: Parameters<typeof measure>): ReturnType<typeof measure> => {
-    try {
-      return await measure(...args);
-    } catch (error) {
-      const [shape, arm] = args;
-      if (String(error).includes("STUCK writer"))
-        report({
-          axis: "shapes",
-          size,
-          operation: `${arm}: ${shape.name}`,
-          red: `not measured, writer stuck: ${String(error).slice(0, 600)}`,
-        });
-      throw error;
-    }
-  };
 
-  for (const shape of shapes)
-    for (const arm of ["device", "plain", "unreused"] as const) {
-      const window = `shapes ${size} ${shape.name} ${arm}`;
-      const { ms, local, offline } = await measured(shape, arm, SAMPLES, window);
-      // `local`: from the call until the device committed the write to its store and outbox.
-      const committed = spread(local);
-      report(
-        {
-          axis: "shapes",
-          size,
-          operation: `${arm === "unreused" ? "plain without context reuse" : arm}: ${shape.name}`,
-          ms: spread(ms),
-          ...(local.length === 0
-            ? {}
-            : { counted: { localP50Ms: committed.p50, localP99Ms: committed.p99 } }),
-        },
-        window,
-        SAMPLES * (shape.write?.records ?? 1) * (shape.write?.writers ?? 1),
-      );
-      if (offline.length > 0)
-        report({
-          axis: "shapes",
-          size,
-          operation: `${arm}: ${shape.name}, offline from the store`,
-          ms: spread(offline),
+    /** One shape's calls on one arm in `window`, `samples` of them: each call's time. */
+    const measure = async (
+      shape: Shape,
+      arm: Arm,
+      samples: number,
+      window: string,
+      showing = false,
+    ): Promise<{ ms: number[]; local: number[]; shown: number[]; offline: number[] }> => {
+      const group = window.replaceAll(" ", "-");
+      const ms: number[] = [];
+      const local: number[] = [];
+      const shown: number[] = [];
+      const offline: number[] = [];
+      // The shape before it, and the device's own start, leave nothing running into this window.
+      await owner.ask("idle");
+      await settled();
+      if (shape.write !== undefined) {
+        const { reads = 0, inserts = 0, fields = 0, bytes = 100, edit, records = 1 } = shape.write;
+        const calling = await writers(arm, shape.write.writers ?? 1);
+        // Each writer's id of the seeded row it edits: the second device's from the page it holds.
+        const targets = await timed(`${window} seed`, async () => {
+          const [first = ""] =
+            arm === "device"
+              ? ids((await owner.mutate(`${twin[arm]}:write`, seeded(group, 10))).value)
+              : ids(
+                  await plain.mutation(
+                    makeFunctionReference<"mutation">(`${twin[arm]}:write`),
+                    seeded(group, 10),
+                  ),
+                );
+          if (arm === "device") await owner.ask("idle");
+          if (calling.length === 1 || arm !== "device" || other === undefined)
+            return [first, first];
+          await other.hold("shapedOther", `${twin[arm]}:page`, page(group));
+          return [first, pageIds(await other.ask("read", { tag: "shapedOther" }))[0] ?? ""];
         });
+        // Where `showing`, the device watches the row its write changes, as its screen would.
+        if (showing)
+          await owner.hold(
+            "shapedShown",
+            edit === undefined ? `${twin[arm]}:latest` : `${twin[arm]}:get`,
+            edit === undefined ? { group } : { id: targets[0] ?? "" },
+          );
+        await timed(window, async () => {
+          for (let at = 0; at < samples; at++) {
+            if (shape.write?.idle === true) await settled();
+            const seen = showing
+              ? owner.until("shapedShown", `"${edit ?? "body"}":"${at + 1} `)
+              : undefined;
+            const began = performance.now();
+            const writes = Promise.all(
+              calling.map((writer, by) => {
+                const args = {
+                  group,
+                  reads,
+                  inserts,
+                  fields,
+                  body: shapedBody(`${at + 1}${by === 0 ? "" : "b"}`, bytes),
+                  ...(edit === undefined ? {} : { edit: { id: targets[by] ?? "", field: edit } }),
+                };
+                return writer.call(Array.from({ length: records }, () => args));
+              }),
+            ).then((answered) => {
+              ms.push(performance.now() - began);
+              return answered;
+            });
+            // Awaited together, so a stuck watch rejects into this step rather than unhandled.
+            const [answered, watched] = await Promise.all([writes, seen]);
+            const called = answered[0]?.local;
+            if (called !== undefined) local.push(called);
+            if (watched !== undefined) shown.push(watched.ms);
+          }
+        });
+        if (showing) await owner.ask("drop", { tag: "shapedShown" });
+        if (calling.length > 1 && arm === "device")
+          await other?.ask("drop", { tag: "shapedOther" });
+      }
+      if (shape.read === "page") {
+        await timed(`${window} seed`, async () => {
+          for (let at = 0; at < samples; at++)
+            await hosted.mutation(`${twin[arm]}:write`, seeded(`${group}-${at}`, SHAPED_PAGE));
+        });
+        await timed(window, async () => {
+          for (let at = 0; at < samples; at++) {
+            const args = page(`${group}-${at}`);
+            if (arm === "device") {
+              ms.push((await owner.hold(`shaped#${at}`, `${twin[arm]}:page`, args)).ms);
+              await owner.ask("drop", { tag: `shaped#${at}` });
+              continue;
+            }
+            const began = performance.now();
+            const opened = watched(`${twin[arm]}:page`, args);
+            await opened.first;
+            ms.push(performance.now() - began);
+            opened.stop();
+          }
+        });
+        if (arm === "device") {
+          // The same pages, dropped, opened again offline: each answered from the store, which keeps
+          // what a dropped page listed (docs/spec/queries/watches.yaml, Upgraded), and checked to list
+          // every row its seed wrote.
+          await owner.ask("unplug");
+          const short: number[] = [];
+          await timed(`${window} offline`, async () => {
+            for (let at = 0; at < samples; at++) {
+              const opened = await owner.hold(
+                `offline#${at}`,
+                `${twin[arm]}:page`,
+                page(`${group}-${at}`),
+              );
+              offline.push(opened.ms);
+              if (opened.rows !== SHAPED_PAGE) short.push(opened.rows);
+              await owner.ask("drop", { tag: `offline#${at}` });
+            }
+          });
+          await owner.ask("replug");
+          if (short.length > 0)
+            throw new Error(`offline pages listed ${short.join(", ")} rows, not ${SHAPED_PAGE}`);
+        }
+      }
+      if (shape.read === "rerun" || shape.read === "get") {
+        let last = "";
+        const waiting: (() => void)[] = [];
+        const { rows, held, stop } = await timed(`${window} seed`, async () => {
+          const rows = ids(await hosted.mutation(`${twin[arm]}:write`, seeded(group, SHAPED_PAGE)));
+          if (arm === "device") {
+            await owner.hold("shaped", `${twin[arm]}:page`, page(group));
+            return {
+              rows,
+              held: pageIds(await owner.ask("read", { tag: "shaped" })),
+              stop: () => void owner.ask("drop", { tag: "shaped" }),
+            };
+          }
+          const opened = watched(`${twin[arm]}:page`, page(group), (answer) => {
+            last = JSON.stringify(answer);
+            for (const wake of waiting.splice(0)) wake();
+          });
+          return { rows, held: pageIds(await opened.first), stop: opened.stop };
+        });
+        const shown = async (needle: string): Promise<void> => {
+          if (arm === "device") await owner.until("shaped", needle);
+          else while (!last.includes(needle)) await new Promise<void>((wake) => waiting.push(wake));
+        };
+        await timed(window, async () => {
+          for (let at = 0; at < samples; at++) {
+            const began = performance.now();
+            const id = held[at % held.length] ?? "";
+            if (shape.read === "rerun") {
+              const needle = `Rerun ${group}-${at}`;
+              // Awaited together, so a stuck watch rejects into this step rather than unhandled.
+              await Promise.all([
+                shown(needle),
+                hosted.mutation(`${twin[arm]}:write`, {
+                  ...write,
+                  group,
+                  body: needle,
+                  edit: { id: rows[(at * 37) % rows.length] ?? "", field: "body" },
+                }),
+              ]);
+            } else if (arm === "device") {
+              // The device's own time to the first answer; dropping the watch after it is no read's.
+              ms.push((await owner.hold(`got#${at}`, `${twin[arm]}:get`, { id })).ms);
+              await owner.ask("drop", { tag: `got#${at}` });
+              continue;
+            } else await plain.query(makeFunctionReference<"query">(`${twin[arm]}:get`), { id });
+            ms.push(performance.now() - began);
+          }
+        });
+        if (shape.read === "get" && arm === "device") {
+          await owner.ask("unplug");
+          const missed: string[] = [];
+          await timed(`${window} offline`, async () => {
+            for (let at = 0; at < samples; at++) {
+              const id = held[at % held.length] ?? "";
+              offline.push((await owner.hold(`offline#${at}`, `${twin[arm]}:get`, { id })).ms);
+              if (text(record(await owner.ask("read", { tag: `offline#${at}` }))?._id) !== id)
+                missed.push(id);
+              await owner.ask("drop", { tag: `offline#${at}` });
+            }
+          });
+          await owner.ask("replug");
+          if (missed.length > 0) throw new Error(`offline point reads missed ${missed.join(", ")}`);
+        }
+        stop();
+      }
+      return { ms, local, shown, offline };
+    };
+    /**
+     * `measure`, its shape's row reported red as not measured where an online device's step never
+     * ends (the device's `STUCK writer` error, which names it and what it waited for); the axis then
+     * ends, since that device takes no further step.
+     */
+    const measured = async (...args: Parameters<typeof measure>): ReturnType<typeof measure> => {
+      try {
+        return await measure(...args);
+      } catch (error) {
+        const [shape, arm] = args;
+        if (String(error).includes("STUCK writer"))
+          report({
+            axis: "shapes",
+            size,
+            operation: `${arm}: ${shape.name}`,
+            red: `not measured, writer stuck: ${String(error).slice(0, 600)}`,
+          });
+        throw error;
+      }
+    };
+
+    for (const shape of shapes)
+      for (const arm of ["device", "plain", "unreused"] as const) {
+        const window = `shapes ${size} ${shape.name} ${arm}`;
+        const { ms, local, offline } = await measured(shape, arm, SAMPLES, window);
+        // `local`: from the call until the device committed the write to its store and outbox.
+        const committed = spread(local);
+        report(
+          {
+            axis: "shapes",
+            size,
+            operation: `${arm === "unreused" ? "plain without context reuse" : arm}: ${shape.name}`,
+            ms: spread(ms),
+            ...(local.length === 0
+              ? {}
+              : { counted: { localP50Ms: committed.p50, localP99Ms: committed.p99 } }),
+          },
+          window,
+          SAMPLES * (shape.write?.records ?? 1) * (shape.write?.writers ?? 1),
+        );
+        if (offline.length > 0)
+          report({
+            axis: "shapes",
+            size,
+            operation: `${arm}: ${shape.name}, offline from the store`,
+            ms: spread(offline),
+          });
+      }
+    const written = shapes.filter(({ write }) => write !== undefined);
+    // The time until the device's own watch of the row shows its write, apart from the counted
+    // windows, since that watch's reruns are no shape's calls. A shape of several writers has no
+    // such event: their rewrites of the one field merge (docs/spec/fields/merge.yaml, Both), so the
+    // watch shows neither writer's text whole.
+    for (const shape of written.filter(({ write }) => (write?.writers ?? 1) === 1)) {
+      const { shown } = await measured(
+        shape,
+        "device",
+        SAMPLES,
+        `shapes ${size} ${shape.name} shown`,
+        true,
+      );
+      report({
+        axis: "shapes",
+        size,
+        operation: `device: ${shape.name}, shown in its own watch`,
+        ms: spread(shown),
+      });
     }
-  const written = shapes.filter(({ write }) => write !== undefined);
-  // The time until the device's own watch of the row shows its write, apart from the counted
-  // windows, since that watch's reruns are no shape's calls. A shape of several writers has no such
-  // event: their rewrites of the one field merge (docs/spec/fields/merge.yaml, Both), so the watch
-  // shows neither writer's text whole.
-  for (const shape of written.filter(({ write }) => (write?.writers ?? 1) === 1)) {
-    const { shown } = await measured(
-      shape,
-      "device",
-      SAMPLES,
-      `shapes ${size} ${shape.name} shown`,
-      true,
-    );
-    report({
-      axis: "shapes",
-      size,
-      operation: `device: ${shape.name}, shown in its own watch`,
-      ms: spread(shown),
-    });
+    if (written.length > 0) {
+      await stamped(true);
+      try {
+        for (const shape of written)
+          await measured(shape, "device", SHAPES_STAMPED, `shapes ${size} ${shape.name} stamped`);
+      } finally {
+        await stamped(false);
+      }
+    }
+  } finally {
+    await plain.close();
+    await plainOther.close();
   }
-  if (written.length > 0) {
-    await stamped(true);
-    for (const shape of written)
-      await measured(shape, "device", SHAPES_STAMPED, `shapes ${size} ${shape.name} stamped`);
-    await stamped(false);
-  }
-  await plain.close();
-  await plainOther.close();
 };
 
 const AXES: Record<string, [string, (size: number) => Promise<void>]> = {

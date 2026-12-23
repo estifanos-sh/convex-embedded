@@ -390,9 +390,15 @@ class Device {
     const stop = client.subscribeToConnectionState(seen);
     const began = now();
     this.written = name;
-    await Promise.all(
-      list.map((args) => client.mutation(makeFunctionReference<"mutation">(name), args)),
-    );
+    await this.unstuck(
+      `the ${list.length} ${name} calls`,
+      Promise.all(
+        list.map((args) => client.mutation(makeFunctionReference<"mutation">(name), args)),
+      ),
+    ).catch((error: unknown) => {
+      stop();
+      throw error;
+    });
     const local = now() - began;
     called = true;
     seen(client.connectionState());
