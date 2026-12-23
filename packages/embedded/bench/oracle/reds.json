@@ -6607,7 +6607,11 @@
       }
     ],
     "entropy": 8,
-    "seeds": [8, 39, 283],
+    "seeds": [
+      8,
+      39,
+      283
+    ],
     "owner": "oracle (T-01a29208-74ac)",
     "cause": "traced on main 8fbc8134 (tapes of seeds 8 and 12, kernel probes): a sealed pages:create carried across the reset runs after the reset's emptying reopen and before the space's members row lands again, so its `member` check (demos/notes/convex/lib/access.ts) reads members.by_space_and_user empty, where the same read before the reset found the row and the deployment still holds it; the run's NOT_FOUND carries no unready mark, since the store has no evidence the read is uncovered, and a sealed call is never handed to the deployment (crates/kernel/src/dispatch.rs, decides; docs/spec/fields/sealed.yaml, Unkeyed), so the application's throw is taken as final and kept rejected (docs/spec/sync/reset.md; tested with the blocks:insert row for one cause)"
   },
@@ -6629,7 +6633,12 @@
       }
     ],
     "entropy": 12,
-    "seeds": [12, 51, 195, 222],
+    "seeds": [
+      12,
+      51,
+      195,
+      222
+    ],
     "owner": "oracle (T-01a29208-74ac)",
     "cause": "traced on main 8fbc8134 (tapes of seeds 8 and 12, kernel probes): a sealed blocks:insert carried across the reset runs after the reset's emptying reopen and before the space's members row lands again, so its `member` check (demos/notes/convex/lib/access.ts) reads members.by_space_and_user empty, where the same read before the reset found the row and the deployment still holds it; the run's NOT_FOUND carries no unready mark, since the store has no evidence the read is uncovered, and a sealed call is never handed to the deployment (crates/kernel/src/dispatch.rs, decides; docs/spec/fields/sealed.yaml, Unkeyed), so the application's throw is taken as final and kept rejected (docs/spec/sync/reset.md; tested with the pages:create row for one cause)"
   },
@@ -6656,7 +6665,9 @@
       }
     ],
     "entropy": 163,
-    "seeds": [163],
+    "seeds": [
+      163
+    ],
     "owner": "kept-roots (T-01a29381-9a89-7236-a7cd-1d2092d50a42)",
     "cause": "seed 163: a corrupt end empties the keyring store that held the root the space's run signed, so the outbox replays the space's insert with no root, the deployment files it unrooted, and the invite waits on a log no act can root (docs/spec/sync/keys.yaml, Borne; the fix is Rode round 4, rift/rode-model-4, lean/Embedded/Rode.lean, Kept.later_unrooted)"
   },
@@ -6731,7 +6742,9 @@
       }
     ],
     "entropy": 163,
-    "seeds": [163],
+    "seeds": [
+      163
+    ],
     "owner": "kept-roots (T-01a29381-9a89-7236-a7cd-1d2092d50a42)",
     "cause": "seed 163 with a sealed space: a corrupt end empties the keyring store that held the root, first Key and sender record the space's run signed, so the replay files the space unrooted and the invite never settles (docs/spec/sync/keys.yaml, Borne; the fix is Rode round 4, rift/rode-model-4, lean/Embedded/Rode.lean, Kept.later_unrooted)"
   },
@@ -6763,7 +6776,9 @@
       }
     ],
     "entropy": 226,
-    "seeds": [226],
+    "seeds": [
+      226
+    ],
     "owner": "sealing (T-01a29208-8234-7692-980d-dcae0bac257d)",
     "cause": "an unslot leaves device 1's borne keyless root unsent, its append in flight when the reset ends the session; the emptying reopen keeps no proposal of it, so no later driver sends the root and the page it roots never shows (docs/spec/sync/keys.yaml, Borne; docs/spec/storage/outbox.md, Kept)"
   },
@@ -9088,7 +9103,9 @@
       }
     ],
     "entropy": 2,
-    "seeds": [2],
+    "seeds": [
+      2
+    ],
     "owner": "durable (T-01a29381-9a89-7236-a7cd-1d2092d50a42), sealing (T-01a29208-8234-7692-980d-dcae0bac257d): format 26",
     "cause": "the private space's keyring root is a borne append (_embedded/keyrings:append carried by spaces:create) its device's held keys sent and the reset's session end answered unanswered; retype and visit keep spaces:create unsent behind them, and after the emptying reopen the outbox replays it with empty seals, since production writes Seals::default() (crates/kernel/src/handlers/state.rs, pushed; crates/kernel/src/hosted.rs) and no driver reads them, so no driver is handed the root again and the space's keyring is never filed (docs/spec/storage/outbox.md, Seals; docs/spec/sync/keys.yaml, Borne)"
   },
@@ -9870,5 +9887,68 @@
     "gate": "a ledger row plain Convex stores, naming 1,000 distinct ledger rows beside a pad of 1,000,000, inserted offline lands on the deployment and stays on its device",
     "owner": "ids (T-01a2a24a-0a56-7061-8f46-a79699173016)",
     "cause": "the device shows the write saved: its insert returns an id offline and vaults:ledgerHeld reads the pad of 1,000,000 before the device goes online; it then drops it from its reads: the deployment refuses the push as too large, as the socket showed it refuse vaults:ledger's rows EMBEDDED_INADMISSIBLE \"Value is too large (1.00 MiB > maximum size 1 MiB)\", because capture.ts's oversized check counts the row's embedded refs, one path-to-lineage entry for each of the 1,000 distinct ids, so the deployment and, after it settles, the device answer null; the write is not lost, the device keeping it as a rejected revision (the third gate, green). Plain-Convex control (local backend, .amp/in/orb-backup/sizes/run-refs.ts): the same row naming 1,000 distinct ids stores up to a pad of 1,014,447, as with one id, and is refused at 1,014,448, so a pad of 1,000,000 inserts"
+  },
+  {
+    "side": "scale",
+    "harness": "index order",
+    "gate": "bodies a plan read of stored rows behind five staged rows naming five of its ten tables fetches, by its stored rows",
+    "owner": "homes (T-01a29998-b77a-7530-a9e1-783a41e62e75)",
+    "cause": "105 bodies for 100 stored rows: each staged row naming a table whose hosted length the scan has not resolved stops the scan at the stored row it sorts before, after that row's body is fetched, and once the table is resolved the scan starts again before the same stored row and fetches its body again, once a staged table (crates/storage/src/store/plan.rs, plan_row's staged_before; Principle 7)"
+  },
+  {
+    "side": "scale",
+    "harness": "index order",
+    "gate": "bodies a plan read takes of a stored row of 10 KB behind 10 staged rows naming 10 tables, fetched or kept",
+    "owner": "homes (T-01a29998-b77a-7530-a9e1-783a41e62e75)",
+    "cause": "11 bodies where one fetch and one kept copy serve: each staged row naming a table whose hosted length the scan has not resolved stops the scan at the stored row it sorts before, and the scan starts again before that row, taking its body again once a staged table, so the bytes a read takes grow as the staged tables times the row's size (crates/storage/src/store/plan.rs, plan_row's staged_before; Principle 7)"
+  },
+  {
+    "side": "scale",
+    "harness": "index order",
+    "gate": "bodies a plan read takes of a stored row of 100 KB behind 100 staged rows naming 100 tables, fetched or kept",
+    "owner": "homes (T-01a29998-b77a-7530-a9e1-783a41e62e75)",
+    "cause": "101 bodies where one fetch and one kept copy serve: each staged row naming a table whose hosted length the scan has not resolved stops the scan at the stored row it sorts before, and the scan starts again before that row, taking its body again once a staged table, so the bytes a read takes grow as the staged tables times the row's size (crates/storage/src/store/plan.rs, plan_row's staged_before; Principle 7)"
+  },
+  {
+    "side": "scale",
+    "harness": "index order",
+    "gate": "order keys a plan read encodes of a stored row behind 10 staged rows naming 10 tables",
+    "owner": "homes (T-01a29998-b77a-7530-a9e1-783a41e62e75)",
+    "cause": "11 keys where one serves: each staged stop resumes the stored row and encodes its index key again (crates/storage/src/store/plan.rs, plan_stored's write_keys; Principle 7)"
+  },
+  {
+    "side": "scale",
+    "harness": "index order",
+    "gate": "order keys a plan read encodes of a stored row behind 100 staged rows naming 100 tables",
+    "owner": "homes (T-01a29998-b77a-7530-a9e1-783a41e62e75)",
+    "cause": "101 keys where one serves: each staged stop resumes the stored row and encodes its index key again (crates/storage/src/store/plan.rs, plan_stored's write_keys; Principle 7)"
+  },
+  {
+    "side": "scale",
+    "harness": "core search pages",
+    "gate": "a search page pinned to an end 1,024 better matches pushed past Convex's candidates refuses as a search scanning too many documents",
+    "owner": "homes (T-01a29998-b77a-7530-a9e1-783a41e62e75)",
+    "cause": "the page pinned from null to B answers the 1,024 better matches and steps to B without reaching it: page_search counts an end alone as a resumed start (crates/kernel/src/handlers/query.rs, page_search's resumed), which exempts it from the scan-too-many refusal a read from the start past the 1,024th candidate takes (docs/spec/search/rank.yaml, Candidates)"
+  },
+  {
+    "side": "scale",
+    "harness": "index order",
+    "gate": "bodies a plan read of rows whose references meet ten tables fetches, by its rows",
+    "owner": "homes (T-01a29998-b77a-7530-a9e1-783a41e62e75)",
+    "cause": "a plan scan that meets a reference to a table whose hosted length it has not resolved stops before the row's cursor advances and, once it resolves the table outside the document lock, scans again from the previous row, fetching that row's body a second time, once a table a scan meets (crates/storage/src/store/plan.rs, plan and plan_row; Principle 7)"
+  },
+  {
+    "side": "scale",
+    "harness": "index order",
+    "gate": "rows a page cut at half its rows' bytes, each charged at its hosted id, hands",
+    "owner": "homes (T-01a29998-b77a-7530-a9e1-783a41e62e75)",
+    "cause": "a page's byte cut charges each row's own id at its stored 43-character lineage (crates/storage/src/store/plan.rs, visit: scanned adds id.len()) where the deployment's page charges the 31-character hosted id, so the device's page cuts rows earlier than the deployment's (docs/spec/runtime/limits/documents.yaml, Measured; docs/spec/queries/pagination.yaml, Grown)"
+  },
+  {
+    "side": "scale",
+    "harness": "core search pages",
+    "gate": "a search page read again from its start with a later page's end pinned hands every row to that end",
+    "owner": "homes (T-01a29998-b77a-7530-a9e1-783a41e62e75)",
+    "cause": "a search page pinned to an end cursor reads from its start capped at its page size and hands the end cursor back unread (crates/kernel/src/handlers/query.rs, page_search), so of rows A, B and C a page of one pinned to B's end hands A alone and the next page starts past B (docs/spec/search/rank.yaml, Cursor; docs/spec/queries/pagination.yaml, Pass)"
   }
 ]

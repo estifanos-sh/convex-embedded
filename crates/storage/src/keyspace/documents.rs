@@ -126,6 +126,8 @@ impl Found {
     }
 
     pub(crate) fn write_keys(&self, hit: &Hit, out: &mut Vec<Vec<u8>>) -> Result<(), StorageError> {
+        #[cfg(feature = "counters")]
+        crate::KEYED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         out.resize_with(self.columns.len(), Vec::new);
         let mut fields = Fields::new(self.key(hit), 0);
         for (column, key) in self.columns.iter().zip(out.iter_mut()) {

@@ -10,7 +10,8 @@
 //!   that wrote them is open and after it commits, against the values sorted by the reference;
 //! - `paged`: the stored rows read seven a page, each page resuming past the last one's key;
 //! - `bounds`: an equality and each range (`gt`, `gte`, `lt`, `lte`) at drawn pivots, the rows
-//!   each admits against the reference's count, staged and stored.
+//!   each admits against the reference's count, staged and stored;
+//! - `measured`: rows naming other tables by minted references, read whole and cut by bytes.
 
 #![expect(
     clippy::use_debug,
@@ -22,9 +23,9 @@ use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
 
 use storage::{
-    Bound, Budget, ColValue, ColumnDef, EmbeddedStore, IndexDef, Order, Plan, PlanAnswer,
-    RunEffects, RunFinish, RunRoom, RunStart, RunWrite, StorageError, StoreSchema, TableDef,
-    TablePlacement, Value,
+    Bound, Budget, ColValue, ColumnDef, EmbeddedStore, IndexDef, Order, PageLimits, Plan,
+    PlanAnswer, RunEffects, RunFinish, RunRoom, RunStart, RunWrite, StorageError, StoreSchema,
+    TableDef, TablePlacement, Value,
 };
 use value::Object;
 
@@ -103,6 +104,7 @@ pub fn run(dir: &Path) -> Result<bool, StorageError> {
     pass &= read.whole("stored")?;
     pass &= read.paged()?;
     pass &= read.bounds(&pivots, "stored")?;
+    pass &= measured(dir)?;
     pass &= bench_trace::flat(
         "order",
         "a page read of one row a wide key orders, by page size",
@@ -166,6 +168,303 @@ fn widened(dir: &Path, page: u64) -> Result<u64, StorageError> {
         crate::HEAP.measure(|| store.step(&mut |_| store.doc().page().read(&spec).map(drop)));
     read?;
     Ok(usage.peak)
+}
+
+/// Rows of [`MEASURED`], each naming one of [`TABLES`] tables by a minted reference.
+const MEASURED_ROWS: usize = 100;
+const TABLES: usize = 10;
+const MEASURED: &str = "measured";
+/// Rows [`mixed`] stages, each naming its own one of the first of [`TABLES`] tables.
+const STAGED: usize = TABLES / 2;
+
+/// A scan's bodies and a page's cut over rows whose references the store measures at their hosted
+/// length (docs/spec/runtime/limits/documents.yaml, Measured): one plan read of [`MEASURED_ROWS`]
+/// rows whose references meet [`TABLES`] tables fetches each row's body once (Principle 7), and a
+/// page cut at the bytes of half the rows, each charged with its hosted id, hands half the rows,
+/// as the deployment's page of the same rows does (docs/spec/queries/pagination.yaml, Grown).
+fn measured(dir: &Path) -> Result<bool, StorageError> {
+    let path = fresh(dir, "scale-order-measured");
+    let inputs = crate::fixture::inputs::Inputs::open(&path)?;
+    let store = EmbeddedStore::open(
+        &path,
+        "selector",
+        "identity",
+        inputs.entropy,
+        crate::KEY,
+        inputs.now,
+    )?;
+    store.migration().prepare(&measured_schema(TABLES))?;
+    store.run().start(RunStart {
+        device: true,
+        args: None,
+        call: None,
+        push: None,
+    })?;
+    for at in 0..MEASURED_ROWS {
+        let mut row = Object::new();
+        row.insert(
+            format!("to{}", at % TABLES),
+            Value::String(crate::fixture::minted(&format!("t{}", at % TABLES), at)),
+        );
+        let write = RunWrite::Insert {
+            table: MEASURED.to_owned(),
+            id: crate::fixture::minted(MEASURED, at),
+            root: true,
+        };
+        store
+            .run()
+            .write(&write, ROOM, &Value::Object(row).encode())?;
+    }
+    store.run().finish(RunFinish::Returned {
+        result: None,
+        commit_ts: false,
+        effects: RunEffects::default(),
+        changes: false,
+    })?;
+    let read = |page: Option<PageLimits>| {
+        store.doc().plan().read(&Plan {
+            table: MEASURED.to_owned(),
+            index: None,
+            bounds: None,
+            order: Order::Asc,
+            after: None,
+            filters: Vec::new(),
+            declared: Vec::new(),
+            run: None,
+            take: MEASURED_ROWS + 1,
+            page,
+            end: None,
+            budget: Budget::default(),
+            hosted: value::Limits::SHORTEST_ID,
+        })
+    };
+    let fetched = storage::FETCHED.load(std::sync::atomic::Ordering::Relaxed);
+    let whole = read(None)?;
+    let fetched = storage::FETCHED.load(std::sync::atomic::Ordering::Relaxed) - fetched;
+    let half = whole.bytes / 2;
+    let paged = read(Some(PageLimits {
+        rows: None,
+        bytes: Some(half),
+        pinned: false,
+    }))?;
+    println!(
+        "order measured: {} rows read, {fetched} bodies fetched; a page cut at {half} of {} bytes handed {} rows",
+        whole.rows.len(),
+        whole.bytes,
+        paged.rows.len()
+    );
+    let mixed = mixed(&store)? & pended(dir)?;
+    Ok(mixed
+        & bench_trace::exact(
+            "",
+            "bodies a plan read of rows whose references meet ten tables fetches, by its rows",
+            "bodies",
+            fetched,
+            MEASURED_ROWS as u64,
+        )
+        & bench_trace::exact(
+            "",
+            "rows a page cut at half its rows' bytes, each charged at its hosted id, hands",
+            "rows",
+            paged.rows.len() as u64,
+            (MEASURED_ROWS / 2) as u64,
+        ))
+}
+
+/// One descending plan read inside a run that staged [`STAGED`] rows, each naming its own table, which
+/// sort before every stored row, whose references meet the other tables after them: it fetches each
+/// stored row's body once, its scan resuming on the body it holds while it resolves each staged
+/// row's table and then its own (docs/spec/runtime/limits/documents.yaml, Measured; Principle 7).
+fn mixed(store: &EmbeddedStore) -> Result<bool, StorageError> {
+    let (rows, fetched, ..) = behind(store, STAGED, MEASURED_ROWS)?;
+    println!("order measured mixed: {rows} rows read, {fetched} stored bodies fetched");
+    Ok(bench_trace::exact(
+        "",
+        "rows a plan read of stored rows behind five staged rows naming five of its ten tables hands",
+        "rows",
+        rows as u64,
+        (MEASURED_ROWS + STAGED) as u64,
+    ) & bench_trace::exact(
+        "",
+        "bodies a plan read of stored rows behind five staged rows naming five of its ten tables fetches, by its stored rows",
+        "bodies",
+        fetched,
+        MEASURED_ROWS as u64,
+    ))
+}
+
+/// The rows, stored bodies fetched, pending body bytes kept and keys encoded of one descending plan read of
+/// `stored` stored rows inside a run that stages `staged` rows after them, the row at `at` naming
+/// table `t{at}`.
+fn behind(
+    store: &EmbeddedStore,
+    staged: usize,
+    stored: usize,
+) -> Result<(usize, u64, u64, u64), StorageError> {
+    store.run().start(RunStart {
+        device: true,
+        args: None,
+        call: None,
+        push: None,
+    })?;
+    for at in 0..staged {
+        let mut row = Object::new();
+        row.insert(
+            format!("to{at}"),
+            Value::String(crate::fixture::minted(&format!("t{at}"), stored + at)),
+        );
+        let write = RunWrite::Insert {
+            table: MEASURED.to_owned(),
+            id: crate::fixture::minted(MEASURED, stored + at),
+            root: true,
+        };
+        store
+            .run()
+            .write(&write, ROOM, &Value::Object(row).encode())?;
+    }
+    let counted = || {
+        (
+            storage::FETCHED.load(std::sync::atomic::Ordering::Relaxed),
+            storage::PENDED.load(std::sync::atomic::Ordering::Relaxed),
+            storage::KEYED.load(std::sync::atomic::Ordering::Relaxed),
+        )
+    };
+    let before = counted();
+    let answer = store.doc().plan().read(&Plan {
+        table: MEASURED.to_owned(),
+        index: None,
+        bounds: None,
+        order: Order::Desc,
+        after: None,
+        filters: Vec::new(),
+        declared: Vec::new(),
+        run: Some(vec!["_creationTime".to_owned(), "_id".to_owned()]),
+        take: stored + staged + 1,
+        page: None,
+        end: None,
+        budget: Budget::default(),
+        hosted: value::Limits::SHORTEST_ID,
+    })?;
+    let after = counted();
+    store.run().finish(RunFinish::Returned {
+        result: None,
+        commit_ts: false,
+        effects: RunEffects::default(),
+        changes: false,
+    })?;
+    Ok((
+        answer.rows.len(),
+        after.0 - before.0,
+        after.1 - before.1,
+        after.2 - before.2,
+    ))
+}
+
+/// Bytes of a pad a stored row of [`pended`] holds for each table its read resolves.
+const PAD: usize = 1_000;
+
+/// The bodies a plan read takes of one stored row, a pad of `n` times [`PAD`] bytes, behind `n`
+/// staged rows each naming its own of `n` tables, at ten and a hundred, fetched or kept: two, the
+/// one it fetches and the one copy it keeps while it resolves each staged row's table (docs/spec/runtime/limits/documents.yaml,
+/// Measured; Principle 7).
+fn pended(dir: &Path) -> Result<bool, StorageError> {
+    let mut pass = true;
+    for n in [10, 100] {
+        let path = fresh(dir, &format!("scale-order-pended-{n}"));
+        let inputs = crate::fixture::inputs::Inputs::open(&path)?;
+        let store = EmbeddedStore::open(
+            &path,
+            "selector",
+            "identity",
+            inputs.entropy,
+            crate::KEY,
+            inputs.now,
+        )?;
+        store.migration().prepare(&measured_schema(n))?;
+        store.run().start(RunStart {
+            device: true,
+            args: None,
+            call: None,
+            push: None,
+        })?;
+        let mut row = Object::new();
+        row.insert("pad", Value::String("p".repeat(n * PAD)));
+        let write = RunWrite::Insert {
+            table: MEASURED.to_owned(),
+            id: crate::fixture::minted(MEASURED, 0),
+            root: true,
+        };
+        store
+            .run()
+            .write(&write, ROOM, &Value::Object(row).encode())?;
+        store.run().finish(RunFinish::Returned {
+            result: None,
+            commit_ts: false,
+            effects: RunEffects::default(),
+            changes: false,
+        })?;
+        let (rows, fetched, pended, keyed) = behind(&store, n, 1)?;
+        let taken = fetched + pended / (n * PAD) as u64;
+        println!(
+            "order measured pended {n}: {rows} rows read, {fetched} stored bodies fetched, {pended} body bytes kept, {keyed} keys encoded"
+        );
+        pass &= bench_trace::exact(
+            "",
+            &format!(
+                "order keys a plan read encodes of a stored row behind {n} staged rows naming {n} tables"
+            ),
+            "keys",
+            keyed,
+            1,
+        );
+        pass &= bench_trace::exact(
+            "",
+            &format!(
+                "bodies a plan read takes of a stored row of {n} KB behind {n} staged rows naming {n} tables, fetched or kept"
+            ),
+            "bodies",
+            taken,
+            2,
+        );
+    }
+    Ok(pass)
+}
+
+fn measured_schema(tables: usize) -> StoreSchema {
+    let fields = (0..tables)
+        .map(|at| {
+            format!(
+                r#""to{at}":{{"fieldType":{{"type":"id","tableName":"t{at}"}},"optional":true}}"#
+            )
+        })
+        .chain(std::iter::once(
+            r#""pad":{"fieldType":{"type":"string"},"optional":true}"#.to_owned(),
+        ))
+        .collect::<Vec<_>>()
+        .join(",");
+    let table = |name: String, document: Option<String>| {
+        std::sync::Arc::new(TableDef {
+            name,
+            placement: TablePlacement::Device,
+            columns: Vec::new(),
+            merge_fields: Vec::new(),
+            document,
+            indexes: Vec::new(),
+            search_indexes: Vec::new(),
+            vector_indexes: Vec::new(),
+            staged_vectors: Vec::new(),
+            scope: None,
+        })
+    };
+    StoreSchema {
+        hash: "0".repeat(64),
+        tables: std::iter::once(table(
+            MEASURED.to_owned(),
+            Some(format!(r#"{{"type":"object","value":{{{fields}}}}}"#)),
+        ))
+        .chain((0..tables).map(|at| table(format!("t{at}"), None)))
+        .collect(),
+    }
 }
 
 /// The written rows and what the reference holds of them.

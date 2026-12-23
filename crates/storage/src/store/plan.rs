@@ -414,6 +414,8 @@ impl Txn<'_> {
             scan.after.clone_from(&walk.after);
             let (found, done) = self.plan_chunk(&reading, &mut walk, &scan, chunk, kept.len())?;
             let bodies = found.read;
+            #[cfg(feature = "counters")]
+            crate::FETCHED.fetch_add(bodies as u64, std::sync::atomic::Ordering::Relaxed);
             let more = found.hits.len() > bodies;
             if let Some(at) = walk.after_at.take() {
                 walk.after = Some(found.columns(&found.hits[at])?);
