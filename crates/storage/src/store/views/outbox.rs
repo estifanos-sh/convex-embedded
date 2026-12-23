@@ -957,10 +957,7 @@ impl Txn<'_> {
             && origin == "rejected"
             && let Some(value::Value::String(rev_id)) = fields.get("revId")
             && let Some(value::Value::Float64(created)) = fields.get("createdAt")
-            && let Some(value::Value::String(place)) = fields
-                .get("scope")
-                .or_else(|| fields.get("rowId"))
-                .or_else(|| fields.get("path"))
+            && let Some(value::Value::String(place)) = fields.get("place")
         {
             rows.refusals
                 .push((place.clone(), rev_id.clone(), *created));

@@ -119,7 +119,8 @@ export class Revisions<Ctx extends QueryCtx = QueryCtx> {
   async dismiss(this: Revisions<MutationCtx>, revId: string): Promise<null> {
     const refusal = await this.#refusal(revId);
     if (refusal === null) return null;
-    const place = refusal.subject === "row" ? (refusal.scope ?? refusal.rowId) : refusal.path;
+    const { place } = refusal;
+    if (place === undefined) return null;
     const notice = await this.ctx.db
       .query("revisions")
       .withIndex("by_revid", (q) => q.eq("revId", `notice:${place}`))
@@ -242,29 +243,26 @@ export class Revisions<Ctx extends QueryCtx = QueryCtx> {
 
   /** {@link Refused} */
   async #unnoticed(this: Revisions<MutationCtx>, removed: RowRevision): Promise<void> {
-    const { rowId, scope, createdAt } = removed;
-    const place = scope ?? rowId;
+    const { place, createdAt } = removed;
+    if (place === undefined) return;
     const notice = await this.ctx.db
       .query("revisions")
       .withIndex("by_revid", (q) => q.eq("revId", `notice:${place}`))
       .first();
     if (notice?.subject !== "notice" || notice.refused !== removed.revId) return;
-    const older = this.ctx.db
+    const next = await this.ctx.db
       .query("revisions")
-      .withIndex("by_origin_and_createdat_and_revid", (q) =>
-        q.eq("origin", "rejected").lte("createdAt", createdAt),
+      .withIndex("by_origin_and_place_and_createdat_and_revid", (q) =>
+        q.eq("origin", "rejected").eq("place", place).lte("createdAt", createdAt),
       )
-      .order("desc");
-    for await (const row of older) {
-      if (row.subject !== "row" || row.origin !== "rejected" || (row.scope ?? row.rowId) !== place)
-        continue;
+      .order("desc")
+      .first();
+    if (next === null) await this.ctx.db.delete("revisions", notice._id);
+    else
       await this.ctx.db.patch("revisions", notice._id, {
-        refused: row.revId,
-        createdAt: row.createdAt,
+        refused: next.revId,
+        createdAt: next.createdAt,
       });
-      return;
-    }
-    await this.ctx.db.delete("revisions", notice._id);
   }
 
   async #refusal(revId: string): Promise<Refusal | null> {

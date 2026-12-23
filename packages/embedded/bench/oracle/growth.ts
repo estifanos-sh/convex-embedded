@@ -1575,6 +1575,7 @@ export class Growth {
             table: "blocks",
             rowId: `b${at % 10}`,
             scope: "p1",
+            place: "p1",
             deleted: false,
             code: "EMBEDDED_REJECTED",
           });
@@ -1616,6 +1617,41 @@ export class Growth {
       };
       const stale = await dismiss("rejected1");
       const dismissed = await dismiss(newest);
+      // A page's lone refusal, newer than every one at p1, removed: its notice goes after one read
+      // of its place (docs/spec/mutations/revisions.yaml, Refused).
+      await store.write(async (ctx) => {
+        await ctx.db.insert("revisions", {
+          ...kept("lone", 101 + refusals),
+          origin: "rejected",
+          subject: "row",
+          table: "pages",
+          rowId: "p2",
+          place: "p2",
+          deleted: false,
+          code: "EMBEDDED_REJECTED",
+        });
+        await ctx.db.insert("revisions", {
+          revId: "notice:p2",
+          origin: "unseen",
+          subject: "notice",
+          place: "p2",
+          refused: "lone",
+          createdAt: 101 + refusals,
+        });
+      });
+      const lone = await counts();
+      store.unlimited = false;
+      const [unread, unranged] = [store.counted.read, store.counted.ranges];
+      await store.write(async (ctx) => {
+        const revisions: Revisions<MutationCtx> = Reflect.construct(Revisions, [ctx]);
+        await revisions.remove("lone", { subject: "row", table: "pages", rowId: "p2" });
+      });
+      const removal = {
+        read: store.counted.read - unread,
+        ranges: store.counted.ranges - unranged,
+      };
+      store.unlimited = true;
+      const unnoticed = lone.notices - (await counts()).notices;
       return {
         ...cost,
         shown,
@@ -1623,6 +1659,8 @@ export class Growth {
         stale: before.notices - stale.notices,
         removed: before.notices - dismissed.notices,
         kept: dismissed.refusals === refusals,
+        removal,
+        unnoticed,
       };
     };
     const one = await measured(1);
@@ -1636,9 +1674,13 @@ export class Growth {
       one.removed !== 1 ||
       many.removed !== 1 ||
       !one.kept ||
-      !many.kept;
+      !many.kept ||
+      many.removal.read !== one.removal.read ||
+      many.removal.ranges !== one.removal.ranges ||
+      one.unnoticed !== 1 ||
+      many.unnoticed !== 1;
     print(
-      `growth: ${red ? "RED deployment" : "deployment"} Home's card for 1 -> 10,000 refusals on one page: documents read ${one.read} -> ${many.read} in ${one.ranges} -> ${many.ranges} ranges, shown ${one.shown} | ${many.shown}; dismiss removes ${one.removed} -> ${many.removed} notice, an older refusal's ${many.stale}, every refusal kept ${one.kept && many.kept}`,
+      `growth: ${red ? "RED deployment" : "deployment"} Home's card for 1 -> 10,000 refusals on one page: documents read ${one.read} -> ${many.read} in ${one.ranges} -> ${many.ranges} ranges, shown ${one.shown} | ${many.shown}; dismiss removes ${one.removed} -> ${many.removed} notice, an older refusal's ${many.stale}, every refusal kept ${one.kept && many.kept}; removing another page's lone refusal reads ${one.removal.read} -> ${many.removal.read} documents in ${one.removal.ranges} -> ${many.removal.ranges} ranges and removes ${one.unnoticed} -> ${many.unnoticed} notice`,
     );
     return { failed: red ? 1 : 0 };
   }

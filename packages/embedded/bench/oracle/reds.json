@@ -11217,5 +11217,69 @@
     "entropy": 0,
     "owner": "oracle (T-01a29263-1ba9)",
     "cause": "the same, its card dismissed first: removing the refusal the cleared notice named brings no card back (docs/spec/mutations/revisions.yaml, Refused)"
+  },
+  {
+    "side": "planted",
+    "class": "called | device # keeps refusals at a place it never dismissed, and its Not saved list shows no card there",
+    "steps": [
+      {
+        "op": "network",
+        "at": 1,
+        "online": false
+      },
+      {
+        "op": "role",
+        "at": 0,
+        "viewer": true
+      },
+      {
+        "op": "serve",
+        "at": 0
+      },
+      {
+        "op": "title",
+        "at": 1,
+        "page": 0
+      },
+      {
+        "op": "title",
+        "at": 1,
+        "page": 0
+      },
+      {
+        "op": "quiet"
+      },
+      {
+        "op": "role",
+        "at": 0
+      },
+      {
+        "op": "quiet"
+      },
+      {
+        "op": "network",
+        "at": 1,
+        "online": false
+      },
+      {
+        "op": "unrefuse",
+        "at": 1
+      },
+      {
+        "op": "role",
+        "at": 0,
+        "viewer": true
+      },
+      {
+        "op": "serve",
+        "at": 0
+      },
+      {
+        "op": "quiet"
+      }
+    ],
+    "entropy": 0,
+    "owner": "oracle (T-01a29263-1ba9)",
+    "cause": "device 1 removes the newer refusal offline and is demoted again before it lands, so the deployment refuses rev:remove FORBIDDEN: the run's whole delta is undone, the refusal it removed is back and the moved notice is not kept, so Home's card names the newest refusal again (docs/spec/mutations/revisions.yaml, Refused; principles.NoLoss)"
   }
 ]

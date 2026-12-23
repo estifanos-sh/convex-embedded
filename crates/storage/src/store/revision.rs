@@ -338,12 +338,13 @@ impl Txn<'_> {
         let data = archive.refused.and_then(Refused::data);
         for revision in retained {
             let rev_id = revision.archived_rev_id.as_str();
-            let row = self.rev_listing(archive, images, revision, rev_id, "rejected")?;
+            let mut row = self.rev_listing(archive, images, revision, rev_id, "rejected")?;
             // docs/spec/mutations/revisions.yaml, Refused
             let place = match row.get("scope") {
                 Some(value::Value::String(scope)) => scope.clone(),
                 _ => revision.local_document_id.clone(),
             };
+            row.insert("place".to_owned(), value::Value::String(place.clone()));
             places.push((place, rev_id.to_owned(), archive.time));
             let id = self.rev_local_id(rev_id)?;
             doc_writes.push(DocWrite::encoded(
@@ -390,6 +391,8 @@ impl Txn<'_> {
         row.insert("mutationId".to_owned(), text(mutation_id));
         row.insert("subject".to_owned(), text("call"));
         row.insert("path".to_owned(), text(path));
+        // docs/spec/mutations/revisions.yaml, Refused
+        row.insert("place".to_owned(), text(path));
         row.insert("origin".to_owned(), text("rejected"));
         row.insert("status".to_owned(), text("retained"));
         row.insert("createdAt".to_owned(), value::Value::Float64(created));
@@ -639,8 +642,13 @@ impl Txn<'_> {
         let def = self.store().def(REVISIONS)?;
         for row in &rows {
             // docs/spec/mutations/revisions.yaml, Refused
+            let applied = matches!(
+                outcome,
+                crate::types::RemoteSettlementOutcome::Applied { .. }
+            );
             if let Some(mut notice) = self
                 .doc_before(REVISIONS, &row.document_id)?
+                .filter(|_| applied)
                 .filter(|fields| {
                     matches!(fields.get("origin"), Some(value::Value::String(origin)) if origin == "unseen")
                 })

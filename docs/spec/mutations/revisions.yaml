@@ -372,7 +372,7 @@ Refused:
   rule: >-
     A device keeps, beside its `rejected` revisions, one notice for each place where its maker has
     refusals they have not dismissed: a refused row's place is its scope (Scope), else its row, and
-    a refused call's is its function path. A notice is a row of the revisions table, its subject
+    a refused call's is its function path, written on the refusal as its `place`. A notice is a row of the revisions table, its subject
     `notice`, its origin `unseen` and its `revId` `notice:` then its place, naming the newest
     refusal there by its `revId` and `createdAt`. The transaction that writes a
     `rejected` revision looks its place's notice up once and writes it once, made or moved to the
@@ -383,9 +383,8 @@ Refused:
     has no scope, so its place is its row. A notice is kept on its device alone and never in the
     outbox: an emptying writes each place's notice again from the `rejected` revisions it replays
     (Kept), so a card dismissed before an emptying comes back once. Removing a refusal its place's
-    notice names moves the notice in that transaction to the newest refusal left there, read down
-    the device's refusals from the removed one, never its applied history, or deletes it when none
-    is left; the deployment holds no notice, so settling the run that moved it keeps the run's
+    notice names moves the notice in that transaction to the newest refusal left there, one read of
+    the index led by origin and place, or deletes it when none is left; the deployment holds no notice, so settling the run that moved it keeps the run's
     notice as its device's own.
     `revisions.refused.list(ctx, paginationOpts)` pages the notices newest first by the index led
     by origin, each with its place and its newest refusal, so a page costs the notices it returns,
