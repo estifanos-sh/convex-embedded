@@ -45,6 +45,16 @@ pub(super) fn rows() -> bool {
             "status reaching a field whose started answer of n members waits",
             members,
         ),
+        grows(
+            "pending drained",
+            "status of the own writer folding one more of its tracked records, landed beside the answer",
+            drained,
+        ),
+        grows(
+            "pending folded",
+            "status of the own writer folding one more of its tracked records, in one transition",
+            folded,
+        ),
     ]
     .into_iter()
     .all(|held| held)
@@ -266,13 +276,75 @@ fn members(n: u64) -> Out<u64> {
     waiting(n, n)
 }
 
+/// Visits as one transition lands the field's started answer beside `n` statuses of its own
+/// writer, each folding one more of its `n` tracked records: the landing folds each writer once,
+/// through its highest cutoff (docs/spec/sync/peers.yaml, Released; docs/spec/sync/link.yaml,
+/// Folded).
+fn drained(n: u64) -> Out<u64> {
+    rising(n, true)
+}
+
+/// As [`drained`], the `n` statuses landing in one transition with no answer beside them: the
+/// transition folds each writer once, through its highest cutoff (docs/spec/sync/link.yaml,
+/// Folded).
+fn folded(n: u64) -> Out<u64> {
+    rising(n, false)
+}
+
+fn rising(n: u64, answered: bool) -> Out<u64> {
+    let (mut driver, mut fields, current) = tracking(n)?;
+    let status = fields
+        .get(NAME)
+        .ok_or_else(|| "no field".to_owned())?
+        .recorded()
+        .map(|record| {
+            let cutoff = Status {
+                counter: record.counter.saturating_add(1),
+                through: None,
+            };
+            (current, NAME.to_owned(), Some(cutoff), NAMELESS)
+        })
+        .collect();
+    let before = visits();
+    driver
+        .land(
+            &mut fields,
+            Transition {
+                ts: 1000,
+                chunks: if answered {
+                    vec![(
+                        NAME.to_owned(),
+                        chunks(Writer::replica("twin pending other"), None, None),
+                    )]
+                } else {
+                    Vec::new()
+                },
+                status,
+                ..Transition::default()
+            },
+        )
+        .map_err(|error| format!("the answer: {error}"))?;
+    let read = visits() - before;
+    if answered && driver.lags(NAME) {
+        return Err("the statuses left a tracked record unfolded".to_owned());
+    }
+    Ok(read)
+}
+
+/// Visits from the first queued status through the release that drains the queue.
 fn waiting(n: u64, named: u64) -> Out<u64> {
     let shared = Writer::replica("twin pending shared");
     let current = Writer::replica("twin pending current");
     let other = Writer::replica("twin pending other");
     let mut driver = Held::new(current);
     let mut fields = Fields::new();
-    fields.insert(NAME.to_owned(), pushed(&[(shared, 1), (current, 1)])?);
+    let field = pushed(&[(shared, 1), (current, 1)])?;
+    let retired: Vec<i64> = field
+        .recorded()
+        .filter(|record| field.owners().of(record.counter).is_some())
+        .map(|record| record.counter)
+        .collect();
+    fields.insert(NAME.to_owned(), field);
     driver.hold(NAME);
     let mut answer = chunks(other, None, None);
     if let Chunks::Started { members, .. } = &mut answer {
@@ -293,21 +365,25 @@ fn waiting(n: u64, named: u64) -> Out<u64> {
         return Err("the started answer does not wait".to_owned());
     }
     let before = visits();
-    for at in 0..n {
+    for ts in (0..n).map(|at| at + 3) {
         driver
             .land(
                 &mut fields,
                 Transition {
-                    ts: 3 + at,
+                    ts,
                     status: vec![(other, NAME.to_owned(), NONE, NAMELESS)],
                     ..Transition::default()
                 },
             )
             .map_err(|error| format!("the status: {error}"))?;
     }
-    let read = visits() - before;
     if driver.deferring().len() != 1 {
         return Err("the started answer stopped waiting".to_owned());
+    }
+    answer_each(&mut driver, &mut fields, &retired)?;
+    let read = visits() - before;
+    if !driver.deferring().is_empty() {
+        return Err("the started answer still waits with its record answered".to_owned());
     }
     Ok(read)
 }

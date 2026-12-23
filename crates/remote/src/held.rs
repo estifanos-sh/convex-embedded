@@ -622,13 +622,7 @@ impl Awaited {
     }
 
     /// docs/spec/sync/link.yaml, Folded
-    fn foldable(&self, writer: Writer, status: Option<&Status>, ts: u64) -> Vec<Dot> {
-        let cutoff = status.map_or(i64::MAX, |status| {
-            status
-                .counter
-                .saturating_sub(1)
-                .max(status.through.unwrap_or(i64::MIN))
-        });
+    fn foldable(&self, writer: Writer, cutoff: i64, ts: u64) -> Vec<Dot> {
         let mut out = Vec::new();
         for (index, hidden) in self.sources() {
             let mut from = Bound::Included((writer, LOWEST));
@@ -2580,20 +2574,16 @@ impl Held {
         }
     }
 
-    fn edit(
+    /// docs/spec/sync/peers.yaml, Released; docs/spec/sync/link.yaml, Folded
+    fn statuses(
         &mut self,
         fields: &mut Fields,
-        transition: Transition,
-        rows: &Rows,
+        transition: &Transition,
         source: &Self,
-        left: &mut Vec<(String, Dot)>,
-    ) -> Out<Vec<Settled>> {
-        self.seen += 1;
-        let at = self.seen;
-        let ts = transition.ts;
-        let touched = Self::touched(&transition);
-        let mut settled = self.marked(fields, &transition.markers, ts, &source.retired)?;
+        (at, ts): (u64, u64),
+    ) -> Out<()> {
         let chunked: BTreeSet<_> = transition.chunks.iter().map(|(name, _)| name).collect();
+        let mut placing: BTreeMap<&String, BTreeMap<Writer, i64>> = BTreeMap::new();
         for (writer, name, status, admission) in &transition.status {
             mark(&mut self.dirty, name);
             self.admit(fields, (name, *writer, *admission), Some(source));
@@ -2620,13 +2610,34 @@ impl Held {
                 holding.statused.push((*writer, *status, *admission));
                 continue;
             }
-            placed_status(
-                holding,
+            admit_status(
                 field(fields, name)?,
                 (*writer, status.as_ref(), *admission),
-                (at, ts),
+                placing.entry(name).or_default(),
             )?;
         }
+        for (name, cutoffs) in placing {
+            if let Some(holding) = self.fields.get_mut(name) {
+                fold_through(holding, cutoffs, (at, ts));
+            }
+        }
+        Ok(())
+    }
+
+    fn edit(
+        &mut self,
+        fields: &mut Fields,
+        transition: Transition,
+        rows: &Rows,
+        source: &Self,
+        left: &mut Vec<(String, Dot)>,
+    ) -> Out<Vec<Settled>> {
+        self.seen += 1;
+        let at = self.seen;
+        let ts = transition.ts;
+        let touched = Self::touched(&transition);
+        let mut settled = self.marked(fields, &transition.markers, ts, &source.retired)?;
+        self.statuses(fields, &transition, source, (at, ts))?;
         for (name, page) in &transition.pages {
             mark(&mut self.dirty, name);
             let Some(holding) = self.fields.get_mut(name) else {
@@ -3185,19 +3196,20 @@ fn landing(
         Chunks::Unstarted { .. } => None,
     };
     if let Chunks::Started { members, .. } = &chunks {
+        let mut cutoffs = BTreeMap::new();
         for named in members {
             let Some(writer) = Hex::array(&named.writer).map(Writer) else {
                 continue;
             };
             if holding.pending.holds(writer) {
-                placed_status(
-                    holding,
+                admit_status(
                     field,
                     (writer, named.status.as_ref(), named.admission),
-                    (at, ts),
+                    &mut cutoffs,
                 )?;
             }
         }
+        fold_through(holding, cutoffs, (at, ts));
     }
     let fed: Vec<(Writer, i64)> = match &chunks {
         Chunks::Started { members, .. } => members
@@ -3216,9 +3228,11 @@ fn landing(
     holding.fresh = holding.fresh.max(ts);
     if let Some((writer, status)) = read {
         holding.landed = Some((writer, ts, status));
-        for dot in holding.pending.foldable(writer, status.as_ref(), ts) {
-            holding.pending.fold(dot, at);
-        }
+        fold_through(
+            holding,
+            BTreeMap::from([(writer, cutoff(status.as_ref()))]),
+            (at, ts),
+        );
     }
     Ok(unkeyed)
 }
@@ -3232,27 +3246,22 @@ fn statused(
 ) -> Out<()> {
     crate::visit(prior.len() + holding.statused.len());
     let staged = std::mem::take(&mut holding.statused);
+    let mut cutoffs = BTreeMap::new();
     for (writer, status, admission) in prior.iter().copied().chain(staged) {
-        placed_status(
-            holding,
-            held,
-            (writer, status.as_ref(), admission),
-            (at, ts),
-        )?;
+        admit_status(held, (writer, status.as_ref(), admission), &mut cutoffs)?;
     }
+    fold_through(holding, cutoffs, (at, ts));
     Ok(())
 }
 
 /// docs/spec/sync/reclaim.yaml, Owners
-fn placed_status(
-    holding: &mut Hold,
+fn admit_status(
     held: &mut Field,
     (writer, status, admission): (Writer, Option<&Status>, Admission),
-    (at, ts): (u64, u64),
+    cutoffs: &mut BTreeMap<Writer, i64>,
 ) -> Out<()> {
     if let Some(next) = admission.next {
-        placed_status(
-            holding,
+        admit_status(
             held,
             (
                 next.writer,
@@ -3264,7 +3273,7 @@ fn placed_status(
                     sealed: false,
                 },
             ),
-            (at, ts),
+            cutoffs,
         )?;
     }
     if let Some(index) = admission.index
@@ -3272,10 +3281,31 @@ fn placed_status(
     {
         held.named_as(writer, index)?;
     }
-    for dot in holding.pending.foldable(writer, status, ts) {
-        holding.pending.fold(dot, at);
-    }
+    let through = cutoff(status);
+    cutoffs
+        .entry(writer)
+        .and_modify(|cutoff| *cutoff = (*cutoff).max(through))
+        .or_insert(through);
     Ok(())
+}
+
+/// docs/spec/sync/link.yaml, Folded
+fn fold_through(holding: &mut Hold, cutoffs: BTreeMap<Writer, i64>, (at, ts): (u64, u64)) {
+    for (writer, through) in cutoffs {
+        for dot in holding.pending.foldable(writer, through, ts) {
+            holding.pending.fold(dot, at);
+        }
+    }
+}
+
+/// docs/spec/sync/link.yaml, Folded
+fn cutoff(status: Option<&Status>) -> i64 {
+    status.map_or(i64::MAX, |status| {
+        status
+            .counter
+            .saturating_sub(1)
+            .max(status.through.unwrap_or(i64::MIN))
+    })
 }
 
 /// docs/spec/sync/link.yaml, Folded
