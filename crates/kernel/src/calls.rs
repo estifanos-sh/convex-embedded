@@ -1,6 +1,7 @@
 //! docs/spec/runtime/kernel.yaml, Gated
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::sync::Arc;
 
 use binding::{CallKind, CallRequest, CoreAnswer, CoreInput, Stand};
 use storage::EmbeddedStore;
@@ -34,7 +35,7 @@ enum Wait {
 }
 
 /// docs/spec/fields/sealed.yaml, Looked
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 enum Look {
     /// docs/spec/fields/sealed.yaml, Looked
     Unasked(u64),
@@ -42,7 +43,7 @@ enum Look {
     Mapped,
     Refused,
     /// docs/spec/fields/sealed.yaml, Looked
-    Exceeded,
+    Exceeded(Arc<BTreeSet<(String, String)>>),
 }
 
 /// docs/spec/runtime/kernel.yaml, Loaded; docs/spec/fields/sealed.yaml, Looked
@@ -776,7 +777,10 @@ impl Calls {
             Unready::Unmapped(rows) => rows,
         };
         let looks = rows.iter().filter_map(|row| self.looked.get(row));
-        if looks.clone().any(|look| *look == Look::Exceeded) {
+        if looks
+            .clone()
+            .any(|look| matches!(look, Look::Exceeded(asked) if asked.is_subset(rows)))
+        {
             return Parks::Exceeded;
         }
         if looks
@@ -807,7 +811,7 @@ impl Calls {
         self.asks += 1;
         for row in rows {
             let looking = self.looked.entry(row).or_insert(Look::Unasked(ask));
-            if again {
+            if again || matches!(looking, Look::Exceeded(_)) {
                 *looking = Look::Unasked(ask);
             }
         }
@@ -824,8 +828,9 @@ impl Calls {
 
     /// docs/spec/fields/sealed.yaml, Looked
     pub(crate) fn exceeded(&mut self, rows: Vec<(String, String)>) {
+        let asked = Arc::new(rows.iter().cloned().collect::<BTreeSet<_>>());
         for row in rows {
-            self.looked.insert(row, Look::Exceeded);
+            self.looked.insert(row, Look::Exceeded(Arc::clone(&asked)));
         }
         self.landed |= !self.loading.is_empty();
     }

@@ -445,9 +445,12 @@ Looked:
     nothing, a run's call then decided as any run that refusal ends (mutations/online.yaml,
     Unheld), and the calls behind it run on; one row's answer refuses only the calls naming it.
     No count of ids refuses a call before its lookup is sent: a lookup Convex fails on a read
-    limit refuses every call naming its rows `EMBEDDED_INADMISSIBLE` `limitExceeded`, committing
-    nothing; one the deployment refuses otherwise refuses its rows `EMBEDDED_UNHELD`; and one a
-    socket's close left unanswered is asked again in the next session.
+    limit refuses `EMBEDDED_INADMISSIBLE` `limitExceeded`, committing nothing, a call that names
+    every row it asked, since that call's own lookup reads them all, and asks again by a lookup of
+    its own the rows of a call that names some of them; one the deployment refuses otherwise
+    refuses its rows `EMBEDDED_UNHELD`; one a socket's close left unanswered is asked again in the
+    next session; and no answer of a lookup holds the connection in error (sync/link.yaml,
+    Ticked).
   from:
     [
       Unkeyed,
@@ -458,6 +461,7 @@ Looked:
       errors/codes.Unheld,
       errors/codes.Inadmissible,
       runtime/limits/transactions.Declared,
+      sync/link.Ticked,
       principles.Authorization,
       principles.Cost,
       principles.Events,

@@ -2254,7 +2254,7 @@ impl RemoteDriver {
                 return Err(error);
             }
             let failure = session::function_result_error(storage::WIRE_ENDPOINT_PULL, result);
-            tick.diagnostic(failure.cause());
+            tick.notice(failure.cause());
             self.answer(call, Err(failure));
             return Ok(());
         };
