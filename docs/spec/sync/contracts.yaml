@@ -90,9 +90,12 @@ Wire:
     `WIRE_DECLARATION` is the one declaration of the wire surface the hosted endpoints serve and
     the bounds the server owns. `tools/generate.ts` evaluates it, folds each value into its contract ID, and
     generates both languages' constants from it. The endpoints' validators are not declared here:
-    `tools/generate.ts` digests what they export into the generated `WIRE_SURFACE`, so a transport
-    change rotates the wire contract by itself.
-  from: [principles.OnePath]
+    `tools/generate.ts` digests each endpoint's arguments as it exports them and each answer's
+    validator into the generated `WIRE_SURFACE`, so a transport change rotates the wire contract by
+    itself. The push's answer validator is digested and never run on a call, which pays for it
+    (principles.Cost): the device decodes the answer exactly, refusing a field it does not know and
+    one it needs that is missing.
+  from: [principles.OnePath, principles.Cost]
 
 Linked:
   rule: >-

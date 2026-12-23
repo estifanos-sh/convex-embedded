@@ -45,6 +45,7 @@ import type { Begin } from "../../../../docs/spec/sync/reset.md";
 import type { Forward } from "../../../../docs/spec/sync/push.yaml";
 import type { Carried as CarriedLaw } from "../../../../docs/spec/mutations/admission.yaml";
 import type { Members } from "../../../../docs/spec/sync/peers.yaml";
+import type { Wire } from "../../../../docs/spec/sync/contracts.yaml";
 import type { PartitionedLane } from "../../../../docs/spec/sync/auth/switch.yaml";
 import type {
   Reserve,
@@ -134,6 +135,16 @@ const uploadAnswerValidator = () =>
   );
 type UploadAnswer = Infer<ReturnType<typeof uploadAnswerValidator>>;
 
+/** {@link Wire} */
+export const pushReturnsValidator = () =>
+  v.union(
+    pushAnswerValidator(),
+    uploadAnswerValidator(),
+    forwardedValidator(),
+    openAnswerValidator(),
+    v.null(),
+  );
+
 type Request = Infer<ReturnType<typeof pushRequestValidator>>;
 
 type Ctx = GenericMutationCtx<GenericDataModel>;
@@ -149,15 +160,6 @@ export class Push {
     this.mutation = mutationGeneric({
       get args() {
         return { request: pushRequestValidator() };
-      },
-      get returns() {
-        return v.union(
-          pushAnswerValidator(),
-          uploadAnswerValidator(),
-          forwardedValidator(),
-          openAnswerValidator(),
-          v.null(),
-        );
       },
       handler: async (ctx, { request }) => {
         switch (request.kind) {

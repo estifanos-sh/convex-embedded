@@ -1,10 +1,14 @@
-// Prints the argument and return validators each hosted endpoint exports, as Convex serializes
-// them, by `<endpoint>Args` and `<endpoint>Returns`, and the request and answer every query's read
+// Prints each hosted endpoint's argument validator as it exports it, by `<endpoint>Args`, and its
+// answer's validator, by `<endpoint>Returns`, as Convex serializes either (docs/spec/sync/contracts.yaml,
+// Wire: the push's answer validator is digested, never run), and the request and answer every query's read
 // adds to its own, by `readArgs` and `readReturns`. The endpoints are defined from the package's
 // source, so the validators are what the next build serves, never a stale `dist`.
 import { resolve } from "node:path";
 
 import { runnerImport } from "vite-plus";
+
+import type * as Pull from "../../packages/embedded/src/server/pull.ts";
+import type * as Push from "../../packages/embedded/src/server/push.ts";
 
 const [root, endpointsJson] = process.argv.slice(2);
 const packageRoot = resolve(root);
@@ -40,24 +44,32 @@ const { defineEmbedded } = await load<Server>("src/server.ts");
 const { defineEmbeddedSchema } = await load<Schema>("src/schema.ts");
 const { readRequestValidator, readAnsweredValidator } = await load<Read>("src/server/page.ts");
 const { chunkValidator } = await load<Chunks>("src/server/chunks.ts");
+const { pullReturnsValidator } = await load<typeof Pull>("src/server/pull.ts");
+const { pushReturnsValidator } = await load<typeof Push>("src/server/push.ts");
+const answers: Record<string, () => object> = {
+  pull: pullReturnsValidator,
+  push: pushReturnsValidator,
+};
 
 // The endpoints' validators do not depend on the component or the application's tables.
 const embedded = defineEmbedded({ component: {}, modules: {}, schema: defineEmbeddedSchema({}) });
 
-const exported = (endpoint: string, part: "exportArgs" | "exportReturns"): string => {
+const exported = (endpoint: string): string => {
   const registered: unknown = Reflect.get(embedded, endpoint);
   const method: unknown =
-    typeof registered === "function" ? Reflect.get(registered, part) : undefined;
-  if (typeof method !== "function") throw new Error(`${endpoint} exports no ${part}`);
+    typeof registered === "function" ? Reflect.get(registered, "exportArgs") : undefined;
+  if (typeof method !== "function") throw new Error(`${endpoint} exports no exportArgs`);
   const text: unknown = Reflect.apply(method, registered, []);
-  if (typeof text !== "string") throw new Error(`${endpoint}.${part} is not JSON text`);
+  if (typeof text !== "string") throw new Error(`${endpoint}.exportArgs is not JSON text`);
   return text;
 };
 
 const validators: Record<string, string> = {};
 for (const endpoint of endpoints) {
-  validators[`${endpoint}Args`] = exported(endpoint, "exportArgs");
-  validators[`${endpoint}Returns`] = exported(endpoint, "exportReturns");
+  validators[`${endpoint}Args`] = exported(endpoint);
+  const answer = answers[endpoint];
+  if (answer === undefined) throw new Error(`${endpoint} declares no answer validator`);
+  validators[`${endpoint}Returns`] = JSON.stringify(Reflect.get(answer(), "json"));
 }
 // docs/spec/sync/pages.yaml, Transport: every query's read takes and answers these beside its own
 // arguments, so the wire digests them as an endpoint's.

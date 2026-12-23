@@ -42,7 +42,7 @@ import { Roots } from "./roots";
 import type { Installation } from "./installation";
 import { Principal } from "./principal";
 import { Relays } from "./relays";
-import type { Said } from "../../../../docs/spec/sync/contracts.yaml";
+import type { Said, Wire } from "../../../../docs/spec/sync/contracts.yaml";
 import type { Envelope, Serves } from "../../../../docs/spec/sync/upgrade.yaml";
 import type { Diverged } from "../../../../docs/spec/sync/drift.yaml";
 import type { Homes, Members } from "../../../../docs/spec/sync/peers.yaml";
@@ -152,8 +152,8 @@ const pullRequestValidator = () =>
     v.object({ kind: v.literal("homes"), root: v.string(), keys: v.array(v.string()) }),
   );
 
-/** {@link ResetIdentity}, {@link Epoch}, {@link Denied}, {@link PrincipalRule} */
-const pullReturnsValidator = () =>
+/** {@link ResetIdentity}, {@link Epoch}, {@link Denied}, {@link PrincipalRule}, {@link Wire} */
+export const pullReturnsValidator = () =>
   v.union(
     v.object({
       identity: v.any(),
