@@ -534,10 +534,12 @@ leaves the device (`kept_secretless`), and a settled write's item is gone (`kept
 
 Each write's needs are its own here. Two facts the model takes from the spec rules it cites. First,
 an entry two queued writes need, such as a rekey's `Key` that several writes are sealed under,
-rides the item of each, and the deployment takes an entry its log already holds as held, never
-appending it again (`docs/spec/sync/keys.yaml, Ordered`). Second, a write that needs a row a
-refused write inserted is refused too, since its replay names a row the deployment does not hold
-(Borne). Neither appears as a step.
+rides the item of each, and the deployment skips an entry its log already holds, never appending
+it again (`docs/spec/sync/keys.yaml, Ordered`); a sender seals under a rekeyed generation only once
+its `Key` is ordered (Sender), so that `Key` is always filed already. Second, a write sealed to a row
+a refused write inserted is refused too, since a sealed write lands only on a row that stands with
+its root (`docs/spec/fields/sealed.yaml, Rooted`); a plain write that only reads that row runs as
+Convex runs it. Neither appears as a step.
 -/
 
 namespace Kept
