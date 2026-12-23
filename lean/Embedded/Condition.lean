@@ -34,6 +34,29 @@ against are opaque to the machine and are not modelled.
 * **Not active, nothing taken** (`taken_inactive`, `stopped_answered`,
   `audience_split_answered`): a stopped keyring's answer leaves its log and its stop as they
   were, and an audience's split stands past any answer, its log no longer.
+* **Pages held ahead** (`ahead_moves_nothing`, `below_dropped`, `tip_serial`,
+  `inactive_holds_none`, `split_healed`): a log's later pages are asked at once, page k from
+  k·(PAGE−1), so each holds the tip of the page below it (`docs/spec/sync/sealer.yaml, Asked`).
+  An active keyring holds them in order of their starts, one a start, and walks them after each
+  arrival: a page starting past the kept tip is held and moves neither the log nor the
+  condition, so it holds no signer at fault; one starting below it is dropped, a hold the log has
+  passed included; one starting at it is taken exactly as the serial answer from the kept tip
+  is. The transition that leaves the keyring split or stopped drops every hold, and a keyring
+  not active holds none; it takes only a page from its kept tip, as its standing read's answer,
+  so an answer that agrees ends an account's split as it does without holds (`Added`).
+* **Order free** (`arrive_drain`, `arrive_comm`): an arrival after a walk is the walk of the holds
+  with that page put among them, so two pages of different starts, neither held, leave one ring
+  and one set of holds in either order, whatever the ring held.
+* **No wait on a hold** (`tail_alone`): the holds dropped, the same pages answered afresh in order
+  of their starts reach the same ring and holds, so a hold only saves turns and nothing waits on
+  it.
+* **Recipients cut at one version** (`prefix_stands`, `honest_filed`): a `Key`'s recipient pages
+  are cut from the members the log adds after the `Key` before it, a prefix no answer rewrites
+  (`taken_extends`). They are filed as the sorted union of the pages only once the cuts start at
+  the empty cursor and increase, the top page answered done and every lower page, itself or by
+  its continuations from its last row, reaches the next cut; two different rows for one member
+  are apart. Honest pages so covered file exactly the `Key`'s rows, whatever the cuts, the
+  continuations and the order the pages came in: never a false split.
 -/
 
 namespace Embedded
@@ -417,6 +440,675 @@ theorem audience_split_answered (kept : List Nat) (answer : List Entry) :
     rcases judged_cases false kept (dedup (sorted answer)) with h | h | h <;> rw [h] <;> rfl
   rw [h]
   exact taken_inactive _ _ _ (by simp)
+
+/-! ## Pages held ahead -/
+
+/-- A page answered from a place: that start and its entries. -/
+abbrev Held := Nat × List Entry
+
+/-- Whether holds are in order of their starts, one a start. -/
+def Keyed (held : List Held) : Prop := held.Pairwise fun a b => a.1 < b.1
+
+/-- A hold put in order of its start; a page answered again from a held start replaces it. -/
+def put (h : Held) : List Held → List Held
+  | [] => [h]
+  | x :: xs =>
+    if h.1 < x.1 then h :: x :: xs
+    else if h.1 = x.1 then h :: xs
+    else x :: put h xs
+
+/-- A ring and the pages it holds ahead of its kept tip, in order of their starts. -/
+structure Ahead where
+  ring : Ring
+  held : List Held
+deriving DecidableEq, Repr
+
+/-- The holds walked from `r` in order of their starts: one starting below the kept tip is
+dropped, one at it is taken as the serial answer from the kept tip is, and the first past it ends
+the walk, held with every later one. A keyring left split or stopped holds none. -/
+def drain (account : Bool) (r : Ring) : List Held → Ahead
+  | [] => ⟨r, []⟩
+  | (start, page) :: rest =>
+    if r.cond ≠ .Active then ⟨r, []⟩
+    else if start + 1 < r.stored.length then drain account r rest
+    else if start + 1 = r.stored.length then
+      drain account (looped account r.stored r.cond page) rest
+    else ⟨r, (start, page) :: rest⟩
+
+/-- A page answered from `start`. An active keyring puts it among its holds and walks them. One
+split or stopped holds none and takes only a page from its kept tip, as the standing read's
+answer is taken, which ends an account's split when it agrees (`Added`). -/
+def arrive (account : Bool) (p : Ahead) (start : Nat) (page : List Entry) : Ahead :=
+  if p.ring.cond = .Active then drain account p.ring (put (start, page) p.held)
+  else if start + 1 = p.ring.stored.length then
+    ⟨looped account p.ring.stored p.ring.cond page, []⟩
+  else ⟨p.ring, []⟩
+
+/-- Pages answered one after another. -/
+def arrives (account : Bool) (p : Ahead) (pages : List Held) : Ahead :=
+  pages.foldl (fun q h => arrive account q h.1 h.2) p
+
+theorem mem_put {h y : Held} {held : List Held} (hy : y ∈ put h held) : y = h ∨ y ∈ held := by
+  induction held with
+  | nil => simpa [put] using hy
+  | cons x xs ih =>
+    simp only [put] at hy
+    split at hy
+    · simpa using hy
+    · split at hy
+      · simp only [List.mem_cons] at hy
+        rcases hy with hy | hy
+        · exact .inl hy
+        · exact .inr (List.mem_cons_of_mem _ hy)
+      · simp only [List.mem_cons] at hy
+        rcases hy with hy | hy
+        · exact .inr (hy ▸ List.mem_cons_self)
+        · rcases ih hy with hy | hy
+          · exact .inl hy
+          · exact .inr (List.mem_cons_of_mem _ hy)
+
+theorem put_keyed (h : Held) {held : List Held} (hk : Keyed held) : Keyed (put h held) := by
+  induction held with
+  | nil => simp [put, Keyed]
+  | cons x xs ih =>
+    unfold Keyed at hk
+    rw [List.pairwise_cons] at hk
+    simp only [put]
+    split
+    · rename_i hl
+      unfold Keyed
+      rw [List.pairwise_cons, List.pairwise_cons]
+      refine ⟨?_, hk⟩
+      intro y hy
+      rcases List.mem_cons.mp hy with hy | hy
+      · rw [hy]; exact hl
+      · exact Nat.lt_trans hl (hk.1 y hy)
+    · split
+      · rename_i _ he
+        unfold Keyed
+        rw [List.pairwise_cons]
+        exact ⟨fun y hy => he ▸ hk.1 y hy, hk.2⟩
+      · rename_i hl he
+        unfold Keyed
+        rw [List.pairwise_cons]
+        refine ⟨?_, ih hk.2⟩
+        intro y hy
+        rcases mem_put hy with hy | hy
+        · rw [hy]; omega
+        · exact hk.1 y hy
+
+/-- Two holds of different starts put in either order make one list. -/
+theorem put_comm {a b : Held} (hab : a.1 ≠ b.1) (held : List Held) :
+    put a (put b held) = put b (put a held) := by
+  induction held with
+  | nil =>
+    rcases Nat.lt_or_gt_of_ne hab with h | h
+    · simp [put, h, Nat.not_lt.mpr (Nat.le_of_lt h)] <;> omega
+    · simp [put, h, Nat.not_lt.mpr (Nat.le_of_lt h)] <;> omega
+  | cons x xs ih =>
+    rcases Nat.lt_trichotomy a.1 x.1 with ha | ha | ha <;>
+    rcases Nat.lt_trichotomy b.1 x.1 with hb | hb | hb
+    all_goals first
+      | omega
+      | (rcases Nat.lt_or_gt_of_ne hab with h | h <;>
+          simp [put, ha, hb, h, Nat.ne_of_gt, Nat.not_lt.mpr, Nat.le_of_lt, ih] <;> omega)
+
+theorem put_head {h : Held} {held : List Held} (hl : ∀ y ∈ held, h.1 < y.1) :
+    put h held = h :: held := by
+  cases held with
+  | nil => rfl
+  | cons x xs => simp [put, hl x List.mem_cons_self]
+
+theorem put_last {h : Held} {held : List Held} (hl : ∀ y ∈ held, y.1 < h.1) :
+    put h held = held ++ [h] := by
+  induction held with
+  | nil => rfl
+  | cons x xs ih =>
+    have hx := hl x List.mem_cons_self
+    simp only [put, Nat.not_lt.mpr (Nat.le_of_lt hx), Nat.ne_of_gt hx, ite_false,
+      List.cons_append, List.cons.injEq, true_and]
+    exact ih fun y hy => hl y (List.mem_cons_of_mem _ hy)
+
+/-- Holds put in order of their starts rebuild themselves. -/
+theorem put_all (acc held : List Held) (hk : Keyed (acc ++ held)) :
+    held.foldl (fun l h => put h l) acc = acc ++ held := by
+  induction held generalizing acc with
+  | nil => simp
+  | cons x xs ih =>
+    have hx : ∀ y ∈ acc, y.1 < x.1 := fun y hy =>
+      (List.pairwise_append.mp hk).2.2 y hy x List.mem_cons_self
+    simp only [List.foldl_cons, put_last hx]
+    rw [ih (acc ++ [x]) (by simpa using hk)]
+    simp
+
+theorem drain_inactive_eq (account : Bool) (r : Ring) (held : List Held)
+    (h : r.cond ≠ .Active) : drain account r held = ⟨r, []⟩ := by
+  cases held with
+  | nil => rfl
+  | cons x xs => obtain ⟨start, page⟩ := x; simp [drain, h]
+
+theorem drain_ahead (account : Bool) (r : Ring) (held : List Held) (ha : r.cond = .Active)
+    (hl : ∀ y ∈ held, r.stored.length < y.1 + 1) : drain account r held = ⟨r, held⟩ := by
+  cases held with
+  | nil => rfl
+  | cons x xs =>
+    obtain ⟨start, page⟩ := x
+    have h := hl (start, page) List.mem_cons_self
+    have h₁ : ¬start + 1 < r.stored.length := by simp only at h; omega
+    have h₂ : ¬start + 1 = r.stored.length := by simp only at h; omega
+    simp [drain, ha, h₁, h₂]
+
+theorem looped_extends (account : Bool) (kept : List Nat) (s : State) (page : List Entry) :
+    ∃ more, (looped account kept s page).stored = kept ++ more :=
+  taken_extends account _ _
+
+/-- An answer that splits an active keyring takes none of its entries. -/
+theorem looped_split_kept (account : Bool) (kept : List Nat) (page : List Entry)
+    (h : (looped account kept .Active page).cond = .Split) :
+    (looped account kept .Active page).stored = kept := by
+  unfold looped at h ⊢
+  rcases judged_cases account kept (dedup (sorted page)) with hj | hj | hj <;> rw [hj] at h ⊢
+  · rcases taken_cond account (dedup (sorted page))
+        { stored := kept, cond := after account .Active (some .Agreed) } with hc | ⟨_, _, hc⟩
+    · rw [hc] at h; simp [after, step] at h
+    · rw [hc] at h; cases h
+  · rw [taken_inactive _ _ _ (by simp [after, step])]
+  · rcases taken_cond account (dedup (sorted page))
+        { stored := kept, cond := after account .Active none } with hc | ⟨_, _, hc⟩
+    · rw [hc] at h; simp [after] at h
+    · rw [hc] at h; cases h
+
+/-- A page arriving after a walk is walked with the holds it found: the walk and the arrival
+commute, whatever the holds and the ring, so long as a split ring's kept tip is not its start. -/
+theorem arrive_drain (account : Bool) (b : Nat) (pg : List Entry) :
+    ∀ (held : List Held) (r : Ring), Keyed held → b ∉ held.map (·.1) →
+      (r.cond = .Split → b + 1 ≠ r.stored.length) →
+      arrive account (drain account r held) b pg = drain account r (put (b, pg) held) := by
+  intro held
+  induction held with
+  | nil =>
+    intro r _ _ hs
+    by_cases ha : r.cond = .Active
+    · simp [drain, arrive, ha]
+    · rw [drain_inactive_eq _ _ _ ha, drain_inactive_eq _ _ _ ha]
+      simp only [arrive, ha, ↓reduceIte]
+      by_cases ht : b + 1 = r.stored.length
+      · simp only [ht, ite_true, Ahead.mk.injEq, and_true]
+        obtain ⟨stored, cond⟩ := r
+        cases cond with
+        | Active => exact absurd rfl ha
+        | Split => exact absurd ht (hs rfl)
+        | Unsuited suite => exact stopped_answered _ _ _ _
+      · simp [ht]
+  | cons x rest ih =>
+    intro r hk hb hs
+    obtain ⟨s, px⟩ := x
+    unfold Keyed at hk
+    rw [List.pairwise_cons] at hk
+    have hbs : b ≠ s := fun h => hb (by simp [h])
+    have hbr : b ∉ rest.map (·.1) := fun h => hb (List.mem_cons_of_mem _ h)
+    have hput : put (b, pg) ((s, px) :: rest) =
+        if b < s then (b, pg) :: (s, px) :: rest else (s, px) :: put (b, pg) rest := by
+      by_cases hl : b < s
+      · simp [put, hl]
+      · simp [put, hl, hbs]
+    have hsmall : b < s → put (b, pg) rest = (b, pg) :: rest := fun hl =>
+      put_head fun y hy => Nat.lt_trans hl (hk.1 y hy)
+    by_cases ha : r.cond = .Active
+    · by_cases h₁ : s + 1 < r.stored.length
+      · have hd : drain account r ((s, px) :: rest) = drain account r rest := by
+          simp [drain, ha, h₁]
+        rw [hd, ih r hk.2 hbr hs, hput]
+        by_cases hl : b < s
+        · simp only [hl, ↓reduceIte, hsmall hl]
+          simp [drain, ha, h₁, show b + 1 < r.stored.length by omega]
+        · simp [hl, drain, ha, h₁]
+      · by_cases h₂ : s + 1 = r.stored.length
+        · have hd : drain account r ((s, px) :: rest) =
+              drain account (looped account r.stored r.cond px) rest := by
+            simp [drain, ha, h₂]
+          obtain ⟨more, hm⟩ := looped_extends account r.stored r.cond px
+          have hs' : (looped account r.stored r.cond px).cond = .Split →
+              b + 1 ≠ (looped account r.stored r.cond px).stored.length := by
+            intro hsp
+            rw [ha] at hsp ⊢
+            rw [looped_split_kept _ _ _ hsp]
+            omega
+          rw [hd, ih _ hk.2 hbr hs', hput]
+          by_cases hl : b < s
+          · simp only [hl, ↓reduceIte, hsmall hl]
+            have hlen : b + 1 < (looped account r.stored r.cond px).stored.length := by
+              rw [hm, List.length_append]; omega
+            have hdrop : drain account r ((b, pg) :: (s, px) :: rest) =
+                drain account (looped account r.stored r.cond px) rest := by
+              simp [drain, ha, show b + 1 < r.stored.length by omega, h₂]
+            rw [hdrop]
+            by_cases ha' : (looped account r.stored r.cond px).cond = .Active
+            · simp [drain, ha', hlen]
+            · rw [drain_inactive_eq _ _ _ ha', drain_inactive_eq _ _ _ ha']
+          · simp only [hl, ↓reduceIte]
+            simp [drain, ha, h₂]
+        · have hd : drain account r ((s, px) :: rest) = ⟨r, (s, px) :: rest⟩ := by
+            simp [drain, ha, h₁, h₂]
+          rw [hd]
+          simp [arrive, ha]
+    · rw [drain_inactive_eq _ _ _ ha]
+      have hne : put (b, pg) ((s, px) :: rest) ≠ [] := by
+        rw [hput]; split <;> simp
+      obtain ⟨y, ys, hy⟩ := List.exists_cons_of_ne_nil hne
+      rw [hy, drain_inactive_eq _ _ _ ha]
+      simp only [arrive, ha, ite_false]
+      by_cases ht : b + 1 = r.stored.length
+      · simp only [ht, ite_true, Ahead.mk.injEq, and_true]
+        obtain ⟨stored, cond⟩ := r
+        cases cond with
+        | Active => exact absurd rfl ha
+        | Split => exact absurd ht (hs rfl)
+        | Unsuited suite => exact stopped_answered _ _ _ _
+      · simp [ht]
+
+/-- A page held ahead moves neither the log nor the condition. -/
+theorem ahead_moves_nothing (account : Bool) (p : Ahead) (start : Nat) (page : List Entry)
+    (ha : p.ring.cond = .Active) (hl : ∀ y ∈ p.held, p.ring.stored.length < y.1 + 1)
+    (h : p.ring.stored.length < start + 1) :
+    (arrive account p start page).ring = p.ring := by
+  simp only [arrive, ha, ite_true]
+  rw [drain_ahead _ _ _ ha]
+  intro y hy
+  rcases mem_put hy with hy | hy
+  · rw [hy]; exact h
+  · exact hl y hy
+
+/-- A page starting below the kept tip is dropped. -/
+theorem below_dropped (account : Bool) (p : Ahead) (start : Nat) (page : List Entry)
+    (ha : p.ring.cond = .Active) (hl : ∀ y ∈ p.held, p.ring.stored.length < y.1 + 1)
+    (h : start + 1 < p.ring.stored.length) :
+    arrive account p start page = p := by
+  have hp : put (start, page) p.held = (start, page) :: p.held :=
+    put_head fun y hy => by have := hl y hy; simp only at this ⊢; omega
+  simp only [arrive, ha, ite_true, hp]
+  simp only [drain, ha, ne_eq, not_true_eq_false, ite_false, h, ite_true]
+  rw [drain_ahead _ _ _ ha hl]
+
+/-- A page starting at the kept tip, nothing held, is taken as the serial answer is. -/
+theorem tip_serial (account : Bool) (r : Ring) (page : List Entry) (ha : r.cond = .Active)
+    (h : 0 < r.stored.length) :
+    arrive account { ring := r, held := [] } (r.stored.length - 1) page =
+      { ring := looped account r.stored r.cond page, held := [] } := by
+  have h₂ : r.stored.length - 1 + 1 = r.stored.length := by omega
+  simp [arrive, ha, put, drain, h₂]
+
+/-- A keyring left split or stopped holds no page. -/
+theorem drain_inactive (account : Bool) (held : List Held) : ∀ r : Ring,
+    (drain account r held).ring.cond ≠ .Active → (drain account r held).held = [] := by
+  induction held with
+  | nil => intro r _; rfl
+  | cons x rest ih =>
+    intro r h
+    obtain ⟨s, page⟩ := x
+    by_cases ha : r.cond = .Active
+    · by_cases h₁ : s + 1 < r.stored.length
+      · have hd : drain account r ((s, page) :: rest) = drain account r rest := by
+          simp [drain, ha, h₁]
+        rw [hd] at h ⊢
+        exact ih r h
+      · by_cases h₂ : s + 1 = r.stored.length
+        · have hd : drain account r ((s, page) :: rest) =
+              drain account (looped account r.stored r.cond page) rest := by
+            simp [drain, ha, h₂]
+          rw [hd] at h ⊢
+          exact ih _ h
+        · simp [drain, ha, h₁, h₂] at h
+    · simp [drain, ha]
+
+theorem inactive_holds_none (account : Bool) (p : Ahead) (start : Nat) (page : List Entry)
+    (h : (arrive account p start page).ring.cond ≠ .Active) :
+    (arrive account p start page).held = [] := by
+  unfold arrive at h ⊢
+  split
+  · rename_i ha; simp only [ha, ↓reduceIte] at h; exact drain_inactive _ _ _ h
+  · split <;> rfl
+
+/-- A split account log is taken, at its kept tip, by an answer that agrees exactly as an active
+one is: its split ends (`Added`), the page from the tip its standing read. -/
+theorem split_healed (p : Ahead) (start : Nat) (page : List Entry) (hs : p.ring.cond = .Split)
+    (ht : start + 1 = p.ring.stored.length)
+    (hj : judged true p.ring.stored (dedup (sorted page)) = some .Agreed) :
+    arrive true p start page =
+      { ring := looped true p.ring.stored .Active page, held := [] } := by
+  simp only [arrive, hs, ht, ite_true, reduceCtorEq, ite_false, Ahead.mk.injEq, and_true]
+  unfold looped
+  rw [hj]
+  rfl
+
+/-- Two pages of different starts, neither held, leave one ring and one set of holds in either
+order of arrival, whatever the ring holds. -/
+theorem arrive_comm (account : Bool) (p : Ahead) (ha : p.ring.cond = .Active)
+    (hk : Keyed p.held) (s t : Nat) (P Q : List Entry) (hst : s ≠ t)
+    (hs : s ∉ p.held.map (·.1)) (ht : t ∉ p.held.map (·.1)) :
+    arrive account (arrive account p s P) t Q = arrive account (arrive account p t Q) s P := by
+  have hn : ∀ (u v : Nat) (U : List Entry), u ≠ v → u ∉ p.held.map (·.1) →
+      u ∉ (put (v, U) p.held).map (·.1) := by
+    intro u v U huv hu hm
+    obtain ⟨y, hy, hyu⟩ := List.mem_map.mp hm
+    rcases mem_put hy with hy | hy
+    · rw [hy] at hyu; exact huv hyu.symm
+    · exact hu (List.mem_map.mpr ⟨y, hy, hyu⟩)
+  have hsp : p.ring.cond = .Split → False := fun h => by rw [ha] at h; cases h
+  have hp : ∀ (u : Nat) (U : List Entry),
+      arrive account p u U = drain account p.ring (put (u, U) p.held) := fun u U => by
+    simp [arrive, ha]
+  rw [hp s P, hp t Q,
+    arrive_drain _ _ _ _ _ (put_keyed _ hk) (hn t s P (Ne.symm hst) ht) (fun h => (hsp h).elim),
+    arrive_drain _ _ _ _ _ (put_keyed _ hk) (hn s t Q hst hs) (fun h => (hsp h).elim),
+    put_comm (by exact Ne.symm hst)]
+
+/-- The holds dropped, the pages answered afresh in order of their starts reach the same ring
+and the same holds: a hold only saves turns, and nothing waits on it. -/
+theorem tail_alone (account : Bool) (p : Ahead) (ha : p.ring.cond = .Active)
+    (hk : Keyed p.held) (t : Nat) (page : List Entry) :
+    arrives account { ring := p.ring, held := [] } (put (t, page) p.held) =
+      arrive account p t page := by
+  have walk : ∀ (pages acc : List Held), Keyed (acc ++ pages) →
+      arrives account (drain account p.ring acc) pages =
+        drain account p.ring (pages.foldl (fun l h => put h l) acc) := by
+    intro pages
+    induction pages with
+    | nil => intro acc _; rfl
+    | cons h rest ih =>
+      intro acc hk'
+      have hacc : Keyed acc := (List.pairwise_append.mp hk').1
+      have hh : h.1 ∉ acc.map (·.1) := by
+        intro hm
+        obtain ⟨y, hy, hyh⟩ := List.mem_map.mp hm
+        have := (List.pairwise_append.mp hk').2.2 y hy h List.mem_cons_self
+        omega
+      have hl : ∀ y ∈ acc, y.1 < h.1 := fun y hy =>
+        (List.pairwise_append.mp hk').2.2 y hy h List.mem_cons_self
+      simp only [arrives, List.foldl_cons] at ih ⊢
+      rw [arrive_drain _ _ _ _ _ hacc hh (fun hs => by rw [ha] at hs; cases hs)]
+      rw [put_last hl]
+      exact ih (acc ++ [h]) (by simpa using hk')
+  have hk' : Keyed ([] ++ put (t, page) p.held) := by simpa using put_keyed (t, page) hk
+  rw [show ({ ring := p.ring, held := [] } : Ahead) = drain account p.ring [] from rfl,
+    walk _ [] hk', put_all [] _ hk']
+  simp [arrive, ha]
+
+-- A kept log of two entries and its next pages, cut from the kept tip, in each order: one ring
+-- and no hold the log has passed.
+#guard
+  let kept : Ahead := { ring := { stored := [0, 3], cond := .Active }, held := [] }
+  let a : List Entry := [⟨1, 3⟩, ⟨2, 6⟩, ⟨3, 9⟩, ⟨4, 12⟩]
+  let b : List Entry := [⟨2, 6⟩, ⟨3, 9⟩]
+  [true, false].all fun account =>
+    arrive account (arrive account kept 2 b) 1 a == arrive account (arrive account kept 1 a) 2 b &&
+    arrive account (arrive account kept 1 a) 2 b ==
+      { ring := { stored := [0, 3, 6, 9, 12], cond := .Active }, held := [] }
+-- The page below a held one skips a place: the keyring splits and drops the held page.
+#guard
+  let kept : Ahead := { ring := { stored := [0, 3], cond := .Active }, held := [] }
+  [true, false].all fun account =>
+    arrive account (arrive account kept 3 [⟨3, 9⟩, ⟨4, 12⟩]) 1 [⟨1, 3⟩, ⟨3, 9⟩] ==
+      { ring := { stored := [0, 3], cond := .Split }, held := [] }
+-- A split account log's standing read answers in agreement: active, the entry taken.
+#guard arrive true { ring := { stored := [0, 3], cond := .Split }, held := [] } 1
+    [⟨1, 3⟩, ⟨2, 6⟩] = { ring := { stored := [0, 3, 6], cond := .Active }, held := [] }
+
+/-! ## Recipients cut at one version -/
+
+/-- The members a `Key` at place `k` is wrapped to are read from the log before it; no answer
+rewrites that prefix, so the recipient pages cut from it stay cut. -/
+theorem prefix_stands (account : Bool) (r : Ring) (l : List Entry) (k : Nat)
+    (hk : k ≤ r.stored.length) : (taken account r l).stored.take k = r.stored.take k := by
+  obtain ⟨more, h⟩ := taken_extends account l r
+  rw [h, List.take_append_of_le_length hk]
+
+/-- A recipient row: its member, and everything else it carries (its kind and recipient) as one
+value, so two rows are compared whole. Member 0 stands for the empty cursor, below every
+member. -/
+abbrev Row := Nat × Nat
+
+/-- The order rows are filed in: by member, then by the rest of the row. -/
+def rowLe (a b : Row) : Bool := decide (a.1 < b.1) || (a.1 == b.1 && decide (a.2 ≤ b.2))
+
+/-- One of each row a list in order holds twice. -/
+def dedupRows : List Row → List Row
+  | a :: b :: rest => if a = b then dedupRows (b :: rest) else a :: dedupRows (b :: rest)
+  | l => l
+
+/-- The rows of every page, in order whatever order the pages came in, one of each row. -/
+def union (pages : List (List Row)) : List Row := dedupRows (pages.flatten.mergeSort rowLe)
+
+/-- Two different rows for one member. -/
+def conflict : List Row → Bool
+  | a :: b :: rest => a.1 == b.1 || conflict (b :: rest)
+  | _ => false
+
+/-- A page answered from a cursor: its rows and whether it reached the last filed member. -/
+structure Page where
+  after : Nat
+  rows : List Row
+  done : Bool
+deriving DecidableEq, Repr
+
+/-- Whether the page from `c`, or the continuations from its last row, are done or reach `d`. -/
+def reaches (pages : List Page) : Nat → Nat → Option Nat → Bool
+  | 0, _, _ => false
+  | n + 1, c, d =>
+    pages.any fun p => p.after == c &&
+      (p.done || match p.rows.getLast?, d with
+        | some (m, _), some d => d ≤ m || (c < m && reaches pages n m (some d))
+        | some (m, _), none => c < m && reaches pages n m none
+        | none, _ => false)
+
+/-- Whether the pages from `c` and from each later cut, every cut past the one before it, reach
+the next cut, the last one done. -/
+def spans (pages : List Page) (n : Nat) : Nat → List Nat → Bool
+  | c, [] => reaches pages n c none
+  | c, d :: ds => decide (c < d) && reaches pages n c (some d) && spans pages n d ds
+
+/-- Whether the pages cover every filed row: cut from the empty cursor, each cut past the one
+before it, each page or its continuations reaching the next cut and the top page done. -/
+def covered (cuts : List Nat) (pages : List Page) : Bool :=
+  match cuts with
+  | 0 :: ds => spans pages (pages.length + 1) 0 ds
+  | _ => false
+
+/-- The rows filed for the `Key`: the union once covered and free of conflict; a conflict is
+apart. -/
+def filed (cuts : List Nat) (pages : List Page) : Option (Option (List Row)) :=
+  let rows := union (pages.map (·.rows))
+  if conflict rows then some none
+  else if covered cuts pages then some (some rows) else none
+
+/-- What an honest deployment answers a page from `after`, two rows a page. -/
+def answered (rows : List Row) (after : Nat) : Page :=
+  let rest := rows.filter (after < ·.1)
+  { after, rows := rest.take 2, done := rest.length ≤ 2 }
+
+theorem rowLe_trans (a b c : Row) (h₁ : rowLe a b = true) (h₂ : rowLe b c = true) :
+    rowLe a c = true := by
+  simp only [rowLe, Bool.or_eq_true, Bool.and_eq_true, decide_eq_true_eq, beq_iff_eq] at *
+  omega
+
+theorem rowLe_total (a b : Row) : (rowLe a b || rowLe b a) = true := by
+  simp only [rowLe, Bool.or_eq_true, Bool.and_eq_true, decide_eq_true_eq, beq_iff_eq]
+  omega
+
+theorem rowLe_antisymm {a b : Row} (h₁ : rowLe a b = true) (h₂ : rowLe b a = true) : a = b := by
+  obtain ⟨a₁, a₂⟩ := a
+  obtain ⟨b₁, b₂⟩ := b
+  simp only [rowLe, Bool.or_eq_true, Bool.and_eq_true, decide_eq_true_eq, beq_iff_eq,
+    Prod.mk.injEq] at *
+  omega
+
+theorem mem_dedupRows : ∀ (l : List Row) (x : Row), x ∈ dedupRows l ↔ x ∈ l
+  | [], _ => by simp [dedupRows]
+  | [_], _ => by simp [dedupRows]
+  | a :: b :: rest, x => by
+    have ih := mem_dedupRows (b :: rest) x
+    by_cases h : a = b
+    · subst h; simp only [dedupRows, ite_true, ih]; simp
+    · simp only [dedupRows, h, ite_false, List.mem_cons, ih]
+
+/-- Rows in order, one of each row twice held, are strictly in order. -/
+theorem dedupRows_strict : ∀ l : List Row, l.Pairwise (fun a b => rowLe a b = true) →
+    (dedupRows l).Pairwise (fun a b => rowLe a b = true ∧ a ≠ b)
+  | [], _ => by simp [dedupRows]
+  | [_], _ => by simp [dedupRows]
+  | a :: b :: rest, hp => by
+    have ih := dedupRows_strict (b :: rest) (List.pairwise_cons.mp hp).2
+    by_cases h : a = b
+    · simp only [dedupRows, h, ite_true]; exact h ▸ ih
+    · simp only [dedupRows, h, ite_false]
+      rw [List.pairwise_cons]
+      refine ⟨?_, ih⟩
+      intro y hy
+      have hy := (mem_dedupRows _ y).mp hy
+      have hay := (List.pairwise_cons.mp hp).1 y hy
+      refine ⟨hay, fun hay' => h ?_⟩
+      subst hay'
+      rcases List.mem_cons.mp hy with hb | hb
+      · exact hb ▸ rfl
+      · have hab := (List.pairwise_cons.mp hp).1 b List.mem_cons_self
+        have hby := (List.pairwise_cons.mp (List.pairwise_cons.mp hp).2).1 a hb
+        exact rowLe_antisymm hab hby
+
+/-- Two lists strictly in order holding the same rows are one list. -/
+theorem strict_eq {l₁ l₂ : List Row} (h₁ : l₁.Pairwise (fun a b => rowLe a b = true ∧ a ≠ b))
+    (h₂ : l₂.Pairwise (fun a b => rowLe a b = true ∧ a ≠ b)) (hm : ∀ x, x ∈ l₁ ↔ x ∈ l₂) :
+    l₁ = l₂ :=
+  List.Perm.eq_of_pairwise
+    (fun _ _ _ _ hab hba => absurd (rowLe_antisymm hab.1 hba.1) hab.2) h₁ h₂
+    ((List.perm_ext_iff_of_nodup (h₁.imp fun h => h.2) (h₂.imp fun h => h.2)).mpr hm)
+
+theorem conflict_free : ∀ rows : List Row, rows.Pairwise (fun a b => a.1 < b.1) →
+    conflict rows = false
+  | [], _ => rfl
+  | [_], _ => rfl
+  | a :: b :: rest, hp => by
+    have hab := (List.pairwise_cons.mp hp).1 b List.mem_cons_self
+    simp only [conflict, Bool.or_eq_false_iff, beq_eq_false_iff_ne, ne_eq]
+    exact ⟨by omega, conflict_free (b :: rest) (List.pairwise_cons.mp hp).2⟩
+
+/-- A row no further in order than the last a prefix holds is in that prefix. -/
+theorem in_take {l : List Row} (hp : l.Pairwise (fun a b => a.1 < b.1)) {r y : Row} (k : Nat)
+    (hr : r ∈ l) (hy : (l.take k).getLast? = some y) (hry : r.1 ≤ y.1) : r ∈ l.take k := by
+  have hsplit : (l.take k ++ l.drop k).Pairwise (fun a b => a.1 < b.1) := by
+    rw [List.take_append_drop]; exact hp
+  rw [← List.take_append_drop k l] at hr
+  rcases List.mem_append.mp hr with hr | hr
+  · exact hr
+  · have := (List.pairwise_append.mp hsplit).2.2 y (List.mem_of_getLast? hy) r hr
+    omega
+
+/-- Honest pages that reach a cut, themselves or by their continuations, hold every row between
+the cursor and the cut. -/
+theorem reaches_cover (rows : List Row) (hs : rows.Pairwise (fun a b => a.1 < b.1))
+    (pages : List Page) (hh : ∀ p ∈ pages, ∃ c, p = answered rows c) :
+    ∀ n c d, reaches pages n c d = true → ∀ r ∈ rows, c < r.1 →
+      (∀ e, d = some e → r.1 ≤ e) → ∃ p ∈ pages, r ∈ p.rows := by
+  intro n
+  induction n with
+  | zero => intro c d h; simp [reaches] at h
+  | succ n ih =>
+    intro c d h r hr hc hd
+    simp only [reaches, List.any_eq_true, Bool.and_eq_true, beq_iff_eq] at h
+    obtain ⟨p, hp, hpc, hcase⟩ := h
+    obtain ⟨c', rfl⟩ := hh p hp
+    simp only [answered] at hpc hcase
+    subst hpc
+    have hrest : r ∈ rows.filter (c' < ·.1) := List.mem_filter.mpr ⟨hr, by simpa using hc⟩
+    have hps : (rows.filter (c' < ·.1)).Pairwise (fun a b => a.1 < b.1) := hs.filter _
+    have mine : r ∈ (answered rows c').rows → ∃ p ∈ pages, r ∈ p.rows := fun h => ⟨_, hp, h⟩
+    simp only [answered] at mine
+    simp only [Bool.or_eq_true, decide_eq_true_eq] at hcase
+    rcases hcase with hdone | hcase
+    · exact mine (by rwa [List.take_of_length_le hdone])
+    · revert hcase
+      cases hl : ((rows.filter (c' < ·.1)).take 2).getLast? with
+      | none => cases d <;> simp
+      | some y =>
+        obtain ⟨m, v⟩ := y
+        by_cases hrm : r.1 ≤ m
+        · intro _; exact mine (in_take hps 2 hrest hl hrm)
+        · cases d with
+          | some e =>
+            simp only [Bool.or_eq_true, decide_eq_true_eq, Bool.and_eq_true]
+            intro hcase
+            rcases hcase with hem | ⟨_, hn⟩
+            · exact absurd (Nat.le_trans (hd e rfl) hem) hrm
+            · exact ih m (some e) hn r hr (by omega) hd
+          | none =>
+            simp only [Bool.and_eq_true, decide_eq_true_eq]
+            intro ⟨_, hn⟩
+            exact ih m none hn r hr (by omega) hd
+
+theorem spans_cover (rows : List Row) (hs : rows.Pairwise (fun a b => a.1 < b.1))
+    (pages : List Page) (hh : ∀ p ∈ pages, ∃ c, p = answered rows c) (n : Nat) :
+    ∀ ds c, spans pages n c ds = true → ∀ r ∈ rows, c < r.1 → ∃ p ∈ pages, r ∈ p.rows := by
+  intro ds
+  induction ds with
+  | nil => intro c h r hr hc; exact reaches_cover rows hs pages hh n c none h r hr hc (by simp)
+  | cons d ds ih =>
+    intro c h r hr hc
+    simp only [spans, Bool.and_eq_true, decide_eq_true_eq] at h
+    obtain ⟨⟨_, hreach⟩, hrest⟩ := h
+    by_cases hrd : r.1 ≤ d
+    · exact reaches_cover rows hs pages hh n c (some d) hreach r hr hc (by simp [hrd])
+    · exact ih d hrest r hr (by omega)
+
+/-- Never a false split: honest pages, cut from the empty cursor at any increasing cuts and
+continued from any short page, in any order and any number, once covered file exactly the
+`Key`'s rows. -/
+theorem honest_filed (rows : List Row) (hs : rows.Pairwise (fun a b => a.1 < b.1))
+    (hpos : ∀ r ∈ rows, 0 < r.1) (cuts : List Nat) (pages : List Page)
+    (hh : ∀ p ∈ pages, ∃ c, p = answered rows c) (hc : covered cuts pages = true) :
+    filed cuts pages = some (some rows) := by
+  have hspan : ∃ ds, spans pages (pages.length + 1) 0 ds = true := by
+    unfold covered at hc
+    split at hc
+    · exact ⟨_, hc⟩
+    · cases hc
+  obtain ⟨ds, hspan⟩ := hspan
+  have hunion : union (pages.map (·.rows)) = rows := by
+    apply strict_eq
+    · exact dedupRows_strict _ (List.pairwise_mergeSort rowLe_trans rowLe_total _)
+    · exact hs.imp fun h => ⟨by simp [rowLe, h], fun he => by rw [he] at h; omega⟩
+    · intro x
+      simp only [union, mem_dedupRows, List.mem_mergeSort, List.mem_flatten, List.mem_map]
+      constructor
+      · rintro ⟨_, ⟨p, hp, rfl⟩, hx⟩
+        obtain ⟨c, rfl⟩ := hh p hp
+        exact (List.mem_filter.mp (List.mem_of_mem_take hx)).1
+      · intro hx
+        obtain ⟨p, hp, hxp⟩ :=
+          spans_cover rows hs pages hh _ ds 0 hspan x hx (hpos x hx)
+        exact ⟨_, ⟨p, hp, rfl⟩, hxp⟩
+  simp only [filed, hunion, conflict_free rows hs, hc]
+  rfl
+
+def filedRows : List Row := [(1, 10), (2, 20), (3, 30), (4, 40), (5, 50)]
+
+-- Cut at the boundaries or at others, in either order, overlapping or not, the honest pages file
+-- the same rows; a page short of the next cut files nothing yet, nor do cuts that miss the empty
+-- cursor.
+#guard filed [0, 2, 4] ([0, 2, 4].map (answered filedRows)) = some (some filedRows)
+#guard filed [0, 2, 4] ([4, 0, 2].map (answered filedRows)) = some (some filedRows)
+#guard filed [0, 1, 3] ([0, 1, 3].map (answered filedRows)) = some (some filedRows)
+#guard filed [0, 1, 4] ([0, 1, 4].map (answered filedRows)) = none
+#guard filed [2, 4] ([2, 4].map (answered filedRows)) = none
+-- A cut past the end of the page below leaves that page short: nothing is filed until its
+-- continuation from its last row answers.
+#guard filed [0, 3] ([0, 3].map (answered filedRows)) = none
+#guard filed [0, 3] ([0, 3, 2].map (answered filedRows)) = some (some filedRows)
+-- A page serving another row for a filed member is apart, whichever page came first.
+#guard
+  let forged : Page := { after := 2, rows := [(3, 31), (4, 40)], done := false }
+  filed [0, 2, 4] [answered filedRows 0, forged, answered filedRows 2,
+      answered filedRows 4] = some none &&
+    filed [0, 2, 4] [answered filedRows 4, answered filedRows 2, forged,
+      answered filedRows 0] = some none
 
 /-! ## Past the tip
 

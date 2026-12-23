@@ -496,6 +496,41 @@ def distinctPage (m : Nat) : List Space :=
 #guard pageDocs .page (sharedPage 1000) = 165920
 #guard pageDocs .page ((distinctPage 1000).take 8) = 52219
 
+/-! ## Turns
+
+A turn is one round of the reads the device asks and the answers they take. Each later entries
+page is cut from the kept tip as a serial read is (`logReads`), so asking the pages at once reads
+the same documents and moves only when they are asked. -/
+
+/-- How a log past the ring's page and its `Key`'s recipient pages are asked: each page once the
+one before it answered, or every page once the ring answered the log's length and the entries named
+every member. -/
+inductive Asked where
+  | serial | paged
+deriving DecidableEq, Repr
+
+/-- The turns a cold open of one space takes: the ring; the log's later pages, each its own turn
+or all in one; the account logs the last page named with the recipient pages, each its own turn or
+all in one; and the sealer's record once the log verifies. A log within the ring's page holds its
+recipients' first page, so its account logs take one turn. The paged count is the design's
+four turns, a constant this model states and does not derive: the `TURNS` gate counts them. -/
+def turns (a : Asked) (s : Space) : Nat :=
+  if continued s then
+    match a with
+    | .serial => logReads (logLength s) + cdiv s.members PAGE + 1
+    | .paged => 1 + 1 + 1 + 1
+  else 1 + 1 + 1
+
+-- The gate's turns (`core sealer`, keyring turns at 10 and 1,000 members): today's, and the
+-- `TURNS` the paged asking is held to.
+#guard turns .serial (gated 10) = 3
+#guard turns .serial (gated 1000) = 9
+#guard turns .paged (gated 10) = 3
+#guard turns .paged (gated 1000) = 4
+-- Paged turns stay four however many members, serial ones grow with them.
+#guard turns .paged (gated 100000) = 4
+#guard turns .serial (gated 100000) = 785
+
 -- documents a space, today's page and by handle
 #eval [10, 1000].map fun m =>
   (m, pageDocs .page [gated m], pageDocs .handle [gated m],
