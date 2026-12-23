@@ -23,13 +23,18 @@ Journal:
     Chunked) and its reconnect, as Convex's client resubscribes with it. A page's copy keeps the
     journal of the answer it landed, written as an answer lands and never before, so an end pins
     online only at landing (runtime/dispatch.yaml, Pinned), and subscribes the watch of a reopened
-    store. The device never sends an end of its own: so the deployment reruns the span the journal
-    it sent pins, never a new first page while that journal names one, and answers it whole
-    (sync/pages.yaml, Watch), while the store writes only the rows that changed (sync/pages.yaml,
-    Unchanged). A page with no copy, or a copy with no journal, opens as Convex's reloaded client
-    does, unpinned, its first answer's journal pinning it (Pin). An `endCursor` the application's
-    `paginationOpts` name wins over the journal, as Convex reads the journal's end only where the
-    call names none (convex-backend `async_syscall.rs` `query_page`). A later page is the open of
+    store. It outlives the session that landed it while the page stays watched, as Convex's client
+    holds a query's journal until its last subscriber leaves: so a page subscribed again over a store
+    reopened or emptied under it (sync/reset.md, Epoch; storage/end.md, Reopen), or once replication
+    starts again, ends where the page after it starts, and a refusal that is no answer
+    (sync/reset.md, Unanswered) replaces none of it. The device never sends an end of its own: so
+    the deployment reruns the span the journal it sent pins, never a new first page while that
+    journal names one, and answers it whole (sync/pages.yaml, Watch), while the store writes only
+    the rows that changed (sync/pages.yaml, Unchanged). A page with no such journal, as one opened again
+    once a session has met it closed, opens as Convex's reloaded client does, unpinned, its first
+    answer's journal pinning it (Pin). An `endCursor` the application's `paginationOpts` name wins
+    over the journal, as Convex reads the journal's end only where the call names none
+    (convex-backend `async_syscall.rs` `query_page`). A later page is the open of
     the cursor its page ended at, pinned alike.
   from: [sync/pages.Stateless, principles.Convex, principles.Deterministic, principles.Explicit]
 

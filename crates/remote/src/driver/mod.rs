@@ -64,7 +64,7 @@ pub use scope::Key;
 #[cfg(feature = "counters")]
 pub use scope::Unpinned;
 pub use session::AcceptedIdentity;
-use session::{Received, Session};
+use session::{Received, Session, Stands};
 use subscription::{PullLane, Written};
 use unlogged::Unlogged;
 use uploads::Uploads;
@@ -2064,12 +2064,12 @@ impl RemoteDriver {
         pushes: &mut PushLane,
         result: Option<&FunctionResult>,
         tick: &mut RemoteTick,
-    ) -> RemoteResult<()> {
-        if session.epoch_moved(result)? {
+    ) -> RemoteResult<Stands> {
+        let stands = session.epoch_stands(result)?;
+        if !matches!(stands, Stands::Held) {
             pushes.denied(session, result, tick)?;
-            return Err(RemoteError::Epoch);
         }
-        Ok(())
+        Ok(stands)
     }
 
     /// docs/spec/sync/remote.yaml, Tabled
@@ -2140,12 +2140,15 @@ impl RemoteDriver {
             return Err(mismatch);
         }
         if identity {
-            Self::moved(
-                &self.session,
-                &mut self.pushes,
-                results.get(&subscriber),
-                tick,
-            )?;
+            let result = results.get(&subscriber);
+            match Self::moved(&self.session, &mut self.pushes, result, tick)? {
+                Stands::Held => {}
+                Stands::Moved => return Err(RemoteError::Epoch),
+                Stands::Foreign => {
+                    self.session.ops.journals.clear();
+                    return Err(RemoteError::Epoch);
+                }
+            }
         }
         // docs/spec/sync/reset.md, Identity, Adopted
         let kept = identity && !self.session.ops.watching();

@@ -370,6 +370,14 @@ pub(crate) enum Received {
     Refused,
 }
 
+/// docs/spec/sync/reset.md, Epoch
+pub(crate) enum Stands {
+    Held,
+    Moved,
+    /// docs/spec/sync/reset.md, Foreign
+    Foreign,
+}
+
 /// docs/spec/sync/remote.yaml, Linked
 pub(crate) struct Session {
     pub base: SyncClient,
@@ -1127,8 +1135,9 @@ impl Session {
         waiter: Waiter,
         path: UdfPath,
         args: SerializedArgs,
+        journal: Option<String>,
     ) -> RemoteResult<SubscriberId> {
-        let subscriber = self.base.read_serialized(path, args, None);
+        let subscriber = self.base.read_serialized(path, args, journal);
         self.ops.query(subscriber, waiter);
         self.need()?;
         Ok(subscriber)
@@ -1516,17 +1525,25 @@ impl Session {
     }
 
     /// docs/spec/sync/reset.md, Epoch
-    pub(crate) fn epoch_moved(&self, result: Option<&FunctionResult>) -> RemoteResult<bool> {
+    pub(crate) fn epoch_stands(&self, result: Option<&FunctionResult>) -> RemoteResult<Stands> {
         let Some(FunctionResult::Value(value)) = result else {
-            return Ok(false);
+            return Ok(Stands::Held);
         };
         let value = &value.value()?;
         if value.get("contractId").and_then(Value::as_str) != Some(CURRENT_WIRE_CONTRACT_ID) {
-            return Ok(false);
+            return Ok(Stands::Held);
+        }
+        let name = parse_deployment(value)?.get("name").cloned();
+        // docs/spec/sync/reset.md, Foreign
+        if self.store.step(Partition, move |store| {
+            let held = store.deployment().read()?;
+            Ok(held.is_some_and(|held| held.get("name") != name.as_ref()))
+        })? {
+            return Ok(Stands::Foreign);
         }
         // docs/spec/sync/drift.yaml, Diverged
         if value.get("diverged") == Some(&Value::Boolean(true)) {
-            return Ok(true);
+            return Ok(Stands::Moved);
         }
         let (named, first) = match value.get("epoch") {
             Some(Value::Null) => (Epoch::Before, false),
@@ -1538,25 +1555,17 @@ impl Session {
             },
             _ => return Err(epoch_unread()),
         };
-        let name = parse_deployment(value)?.get("name").cloned();
         self.store.step(Partition, move |store| {
             let deployment = store.deployment();
-            // docs/spec/sync/reset.md, Foreign
-            if deployment
-                .read()?
-                .is_some_and(|held| held.get("name") != name.as_ref())
-            {
-                return Ok(true);
-            }
             match deployment.epoch()? {
-                Some(held) if held == named => return Ok(false),
-                Some(Epoch::Named(_)) => return Ok(true),
+                Some(held) if held == named => return Ok(Stands::Held),
+                Some(Epoch::Named(_)) => return Ok(Stands::Moved),
                 // docs/spec/sync/reset.md, Adopted
-                Some(Epoch::Before) if !first => return Ok(true),
+                Some(Epoch::Before) if !first => return Ok(Stands::Moved),
                 Some(Epoch::Before) | None => {}
             }
             deployment.epoch_write(&named)?;
-            Ok(false)
+            Ok(Stands::Held)
         })
     }
 

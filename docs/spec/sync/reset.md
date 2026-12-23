@@ -327,7 +327,9 @@ meets another (a reset ran while it stood open, closed or offline, or the store 
 another deployment) as a release's store meets a rotated contract: the core keeps in its outbox what
 only the store holds (storage/outbox.md, Kept), ends the instance, empties it, and opens it afresh,
 its outbox carrying every write it had not sent and everything it kept (storage/outbox.md, Kept,
-Restored), so no record, page, pin, capability or field seq of the earlier epoch reaches the new one;
+Restored), so no record, page, capability or field seq of the earlier epoch reaches the new one,
+save, on the same deployment (Foreign), the journal each page still watched is subscribed again with
+(queries/pagination.yaml, Journal);
 the pairs of ids it kept come back, since each row's `_id` stands (Ids; storage/ids.md, Reset).
 A keep that fails empties nothing: replication ends with its failure (sync/replication.yaml,
 Terminal).
@@ -339,8 +341,8 @@ A deployment is its name (`ctx.meta.getDeploymentMetadata()`), which the store k
 identity answer it accepts. An identity answer naming another deployment than the store's is
 another epoch (Epoch) whatever epochs the two name, since an epoch tells states apart only once one
 is named: two deployments before their first stamp both name none, and a store that read none
-holds nothing telling which deployment's state it replicated. So no capability, record, page or
-counter of one deployment reaches another, whose feeds would refuse each capability foreign and
+holds nothing telling which deployment's state it replicated. So no capability, record, page,
+journal or counter of one deployment reaches another, whose feeds would refuse each capability foreign and
 whose pushes would meet counters it never admitted; the outbox carries every unsent write to it.
 
 ## Forgotten

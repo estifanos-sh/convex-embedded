@@ -6,6 +6,7 @@ use std::sync::Arc;
 use storage::UploadClaims;
 
 use super::clock::{Close, Reconnect};
+use super::scope::Key;
 use super::uploads::Posted;
 use crate::sync::{
     QueryId, QueryResults, SerializedArgs, SessionRequestSeqNumber, SubscriberId, UdfPath,
@@ -153,6 +154,8 @@ pub struct Operations {
     pub(crate) stale: usize,
     /// docs/spec/sync/remote.yaml, Retried
     pub(crate) reconnect: Reconnect,
+    /// docs/spec/queries/pagination.yaml, Journal
+    pub(crate) journals: BTreeMap<Key, Box<str>>,
 }
 
 impl Operations {

@@ -1827,7 +1827,13 @@ impl RowsLane {
         pulls: &mut PullLane,
     ) -> RemoteResult<()> {
         let scope = &mut pulls.scope;
-        self.scoped = true;
+        // docs/spec/queries/pagination.yaml, Journal
+        if !std::mem::replace(&mut self.scoped, true) {
+            session
+                .ops
+                .journals
+                .retain(|key, _| scope.get(key).is_some());
+        }
         self.unread.append(&mut scope.unread());
         for key in left {
             let standing = self.standings.remove(key);
@@ -1839,6 +1845,7 @@ impl RowsLane {
             self.orphans.remove(key);
             self.unreread(key);
             self.repinning.remove(key);
+            session.ops.journals.remove(key);
             self.stirred_behind.insert(key.clone());
         }
         for key in left {
@@ -2843,7 +2850,7 @@ impl RowsLane {
                     }
                     self.restore(session, names, pulls)?;
                     self.owed = false;
-                    self.repin(names, pulls);
+                    self.repin(session, names, pulls);
                     self.supersede(pulls);
                     self.reopening = false;
                     self.pass = Pass::Reconcile(Stage::Begin);
@@ -3314,7 +3321,8 @@ impl RowsLane {
         let path = path.into_udf_path();
         let args = SyncClient::serialize(args);
         let subscriber = if let Then::Open { open, .. } = &then {
-            let subscriber = session.read_args(waiter, path, args)?;
+            let journal = session.ops.journals.get(&open.scope).cloned();
+            let subscriber = session.read_args(waiter, path, args, journal.map(String::from))?;
             self.opened.insert(
                 subscriber.query(),
                 (open.function().to_owned(), open.result_key().to_owned()),
@@ -3426,6 +3434,7 @@ impl RowsLane {
             let (Some(stamp), Some(page)) = (stamp, self.pages.get(&page_id)) else {
                 continue;
             };
+            Self::journaled(session, page, Some(subscriber));
             let Some(Slotted { slot, sent }) = page.slot else {
                 continue;
             };
@@ -3522,6 +3531,10 @@ impl RowsLane {
                 );
             }
             Then::Open { open, .. } => {
+                // docs/spec/sync/reset.md, Unanswered
+                if code.as_deref() != Some("EMBEDDED_PROTOCOL_MISMATCH") {
+                    session.ops.journals.remove(&open.scope);
+                }
                 let why = Refused::answered(&refused, (code, refusal, data), session.results_ts);
                 self.withhold(open.scope.clone(), why.clone());
                 self.said.insert(open.scope.clone(), why);
@@ -3822,7 +3835,7 @@ impl RowsLane {
     }
 
     /// docs/spec/sync/remote.yaml, Opened
-    fn repin(&mut self, names: &mut dyn Namer, pulls: &PullLane) {
+    fn repin(&mut self, session: &mut Session, names: &mut dyn Namer, pulls: &PullLane) {
         let mut opening = Vec::new();
         for key in std::mem::take(&mut self.repinning) {
             let Some(subscription) = pulls.scope.get(&key) else {
@@ -3853,6 +3866,7 @@ impl RowsLane {
                 continue;
             }
             self.unreread(&key);
+            session.ops.journals.remove(&key);
             for page_id in pages {
                 if let Some(page) = self.forget(&page_id) {
                     page.release(names);
@@ -3965,7 +3979,16 @@ impl RowsLane {
         }
     }
 
-    fn taken(&mut self, page: &pull::PullPage) {
+    fn taken(
+        &mut self,
+        session: &mut Session,
+        held: &HeldPage,
+        page_id: &str,
+        page: &pull::PullPage,
+    ) {
+        if let Some(watch) = self.watches.get(page_id) {
+            Self::journaled(session, held, Some(watch.subscriber_id));
+        }
         self.roomed.extend(page.changes.iter().filter_map(|change| {
             let units = change.units.clone()?;
             Some((
@@ -4420,6 +4443,10 @@ impl RowsLane {
             slot,
         };
         let (path, args) = open.read()?;
+        let landed = page
+            .primary()
+            .then(|| session.ops.journals.get(&page.scope));
+        let journal = journal.or_else(|| landed.flatten().cloned().map(String::from));
         let subscriber_id = session.page_read(path, args, journal)?;
         let Some(page) = self.pages.get_mut(&page_id) else {
             return Ok(());
@@ -5226,7 +5253,7 @@ impl RowsLane {
                         (&held, part.as_ref()),
                         &mut page,
                     )?;
-                    self.taken(&page);
+                    self.taken(session, &held, &page_id, &page);
                     Some((page_id, page, false, part, members))
                 }
                 PageAnswer::Refused {
@@ -5252,6 +5279,7 @@ impl RowsLane {
                         (code, refusal, data),
                         session.results_ts,
                     );
+                    Self::journaled(session, &held, None);
                     // docs/spec/sync/remote.yaml, Watched; docs/spec/sync/pages.yaml, Release
                     let nothing = Self::nothing();
                     std::mem::take(&mut held.prints).release(names);
@@ -5459,6 +5487,22 @@ impl RowsLane {
             part: held.part.as_deref().map(str::to_owned),
             owed: held.owed,
             seam: held.seam.clone(),
+        }
+    }
+
+    /// docs/spec/queries/pagination.yaml, Journal
+    fn journaled(session: &mut Session, page: &HeldPage, subscriber: Option<SubscriberId>) {
+        if !page.primary() {
+            return;
+        }
+        match subscriber.and_then(|subscriber| session.base.journal(subscriber.query())) {
+            Some(journal) => {
+                let journal = Box::from(journal);
+                session.ops.journals.insert(page.scope.clone(), journal);
+            }
+            None => {
+                session.ops.journals.remove(&page.scope);
+            }
         }
     }
 
