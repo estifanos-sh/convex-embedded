@@ -1046,8 +1046,6 @@ pub(crate) struct RowsLane {
     owed: bool,
     /// docs/spec/queries/watches.yaml, `StoreRefused`
     refusing: BTreeMap<Arc<str>, (Vec<u8>, Option<String>)>,
-    /// docs/spec/queries/watches.yaml, `StoreRefused`
-    desynced: Vec<(Arc<str>, RemoteError)>,
     /// docs/spec/sync/peers.yaml, Released
     landing: BTreeSet<Arc<str>>,
     /// docs/spec/sync/remote.yaml, Watched
@@ -3031,10 +3029,6 @@ impl RowsLane {
             self.took(results);
         }
         self.land_held(session, names, tick)?;
-        for (page_id, error) in std::mem::take(&mut self.desynced) {
-            tick.diagnostic(error.cause());
-            self.refuse(session, names, pulls, (&[&page_id], 0, 0), &error)?;
-        }
         if let Some(fault) = fault {
             return Err(fault);
         }
@@ -4366,25 +4360,11 @@ impl RowsLane {
         let Some(fetched) = self.fetched(session, page_id, subscriber_id)? else {
             return Ok(());
         };
-        let mut desync = None;
-        let mut answer = None;
-        let event = match fetched {
-            Ok(rows @ PageAnswer::Rows { .. }) => {
-                let event = self.rows_named(names, page_id, &rows);
-                answer = Some(Box::new(rows));
-                event
-            }
-            Ok(refused) => {
-                let event = self.refusal_named(page_id, &refused);
-                answer = Some(Box::new(refused));
-                event
-            }
-            Err(error @ RemoteError::Storage(storage::StorageError::Desync { .. })) => {
-                desync = Some(error);
-                Event::Desync
-            }
-            Err(error) => return Err(error),
+        let event = match &fetched {
+            PageAnswer::Rows { .. } => self.rows_named(names, page_id, &fetched),
+            refused => self.refusal_named(page_id, refused),
         };
+        let mut answer = Some(Box::new(fetched));
         let (_, effects) = pages::State::Fetched.step(event);
         for effect in effects.iter() {
             match effect {
@@ -4396,11 +4376,6 @@ impl RowsLane {
                 Effect::Rerun => {
                     self.behind_page(page_id);
                     self.backlog.push_back(Arc::clone(page_id));
-                }
-                Effect::Desync => {
-                    self.behind_page(page_id);
-                    self.desynced
-                        .extend(desync.take().map(|error| (Arc::clone(page_id), error)));
                 }
                 Effect::Held => {
                     self.clear_behind_page(page_id);
@@ -4558,21 +4533,21 @@ impl RowsLane {
         session: &mut Session,
         page_id: &str,
         subscriber_id: SubscriberId,
-    ) -> RemoteResult<Option<RemoteResult<PageAnswer>>> {
+    ) -> RemoteResult<Option<PageAnswer>> {
         #[cfg(feature = "counters")]
         let _fetched = storage::Phase::enter("rows: fetched");
         match session.base.latest_results().get(&subscriber_id) {
             Some(FunctionResult::Value(_)) => {}
             Some(result) => {
                 let (refused, code, refusal, data) = read_failure(result)?;
-                return Ok(Some(Ok(PageAnswer::Refused {
+                return Ok(Some(PageAnswer::Refused {
                     page_id: page_id.to_owned(),
                     refused,
                     code,
                     refusal,
                     data,
                     seam: None,
-                })));
+                }));
             }
             None => return Ok(None),
         }
@@ -4582,8 +4557,8 @@ impl RowsLane {
         let Some(held) = self.pages.get(page_id) else {
             return Ok(None);
         };
-        let answer = PageAnswer::decode(value.shared(), page_id.to_owned(), held.opened());
-        Ok(Some(answer.map(|answer| match answer {
+        let answer = PageAnswer::decode(value.shared(), page_id.to_owned(), held.opened())?;
+        Ok(Some(match answer {
             PageAnswer::Withheld {
                 refused,
                 code,
@@ -4597,7 +4572,7 @@ impl RowsLane {
                 seam: None,
             },
             answer => answer,
-        })))
+        }))
     }
 
     /// docs/spec/sync/peers.yaml, Released

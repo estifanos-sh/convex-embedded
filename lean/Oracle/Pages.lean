@@ -14,7 +14,7 @@ prints one line per event: the page, the state it steps to and the effects of th
 
 The trace: `domain`, `seed`, `n` and `ops`, each `["read", p]`, `["see", p, seen]` (`off`,
 `taken`, `fenced`, `names`), `["take", p, answer, names]` (`answer` one of `refused`, `rows`;
-`names` one of `refused`, `refusal`, `held`, `other`), `["desync", p]`, `["reach", p]`,
+`names` one of `refused`, `refusal`, `held`, `other`), `["reach", p]`,
 `["watch", p]`, `["ran", p]`, `["land", p]`, `["untake", p]`, `["discard", p]` or
 `["refuse", p]`.
 -/
@@ -67,7 +67,6 @@ def stateJson : State → Json
   | .fenced => "fenced"
   | .rewatch => "rewatch"
   | .rerun => "rerun"
-  | .desynced => "desynced"
   | .staged => "staged"
 
 def effectJson : Effect → Json
@@ -77,7 +76,6 @@ def effectJson : Effect → Json
   | .took => "took"
   | .lapse => "lapse"
   | .rerun => "rerun"
-  | .desync => "desync"
   | .held => "held"
   | .stands => "stands"
   | .report => "report"
@@ -94,7 +92,6 @@ def opJson (p : Nat) : Event → Json
   | .read => Json.arr #["read", toJson p]
   | .see s => Json.arr #["see", toJson p, Json.str (seenName s)]
   | .take a n => Json.arr #["take", toJson p, Json.str (answerName a), Json.str (namesName n)]
-  | .desync => Json.arr #["desync", toJson p]
   | .reach => Json.arr #["reach", toJson p]
   | .watch => Json.arr #["watch", toJson p]
   | .ran => Json.arr #["ran", toJson p]
@@ -115,7 +112,6 @@ def opOf (j : Json) : Except String (Nat × Event) := do
       let x ← answerOf (← (at_ 2).getStr?)
       let n ← namesOf (← (at_ 3).getStr?)
       pure (Event.take x n)
-    | "desync" => pure Event.desync
     | "reach" => pure Event.reach
     | "watch" => pure Event.watch
     | "ran" => pure Event.ran
@@ -162,7 +158,7 @@ def namings : Array Names := #[.refused, .refusal, .held, .held, .other, .other,
 
 /-- Any event, for a state that may not take it. -/
 def Gen.any (g : Gen) : Gen × Event :=
-  let (g, k) := g.below 11
+  let (g, k) := g.below 10
   match k with
   | 0 => (g, .read)
   | 1 => let (g, s) := g.pick sights .names; (g, .see s)
@@ -170,13 +166,12 @@ def Gen.any (g : Gen) : Gen × Event :=
     let (g, a) := g.pick answers .rows
     let (g, n) := g.pick namings .other
     (g, .take a n)
-  | 3 => (g, .desync)
-  | 4 => (g, .reach)
-  | 5 => (g, .watch)
-  | 6 => (g, .ran)
-  | 7 => (g, .land)
-  | 8 => (g, .untake)
-  | 9 => (g, .discard)
+  | 3 => (g, .reach)
+  | 4 => (g, .watch)
+  | 5 => (g, .ran)
+  | 6 => (g, .land)
+  | 7 => (g, .untake)
+  | 8 => (g, .discard)
   | _ => (g, .refuse)
 
 /-- An event drawn for `p`, now and then one it does not take. -/
@@ -187,14 +182,12 @@ def Gen.event (g : Gen) (p : Page) : Gen × Event :=
   | .watched => (g, .read)
   | .answered => let (g, s) := g.pick sights .names; (g, .see s)
   | .fetched =>
-    if r < 10 then (g, .desync) else
     let (g, a) := g.pick answers .rows
     let (g, n) := g.pick namings .other
     (g, .take a n)
   | .fenced => (g, .reach)
   | .rewatch => (g, .watch)
   | .rerun => (g, .ran)
-  | .desynced => if r < 50 then (g, .discard) else (g, .refuse)
   | .staged =>
     if r < 70 then (g, .land) else if r < 82 then (g, .untake)
     else if r < 91 then (g, .discard) else (g, .refuse)

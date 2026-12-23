@@ -59,8 +59,6 @@ inductive Event where
   | see (s : Seen)
   /-- The device fetched the answer `a`, naming `n` against the page. -/
   | take (a : Answer) (n : Names)
-  /-- The fetched answer names rows its page's fingerprints cannot read. -/
-  | desync
   /-- The session's results reach the push the page waits on. -/
   | reach
   /-- The page's watch is subscribed again naming what the page holds. -/
@@ -90,8 +88,6 @@ inductive State where
   | rewatch
   /-- It is to be read again. -/
   | rerun
-  /-- Its fetched answer could not be read: the store refuses its page. -/
-  | desynced
   /-- An answer taken up: its write is queued (Untaken). -/
   | staged
 deriving DecidableEq, Repr
@@ -107,7 +103,6 @@ inductive Effect where
   /-- Its part is no longer live (queries/pagination.yaml, Complete). -/
   | lapse
   | rerun
-  | desync
   /-- The watch answered what the page holds. -/
   | held
   /-- The watch answered what the store holds of its refused page. -/
@@ -150,14 +145,13 @@ def step : State → Event → State × List Effect
   | .watched, .read => (.answered, [])
   | .answered, .see s => seen s
   | .fetched, .take a n => taken a n
-  | .fetched, .desync => (.desynced, [.took, .lapse, .desync])
   | .fenced, .reach => (.answered, [])
   | .rewatch, .watch => (.watched, [.watch])
   | .rerun, .ran => (.staged, [.stage])
   | .staged, .land => (.watched, [.stood])
   | .staged, .untake => (.rerun, [.rehold, .lapse, .rerun])
-  | .staged, .discard | .desynced, .discard => (.rerun, [.discard])
-  | .staged, .refuse | .desynced, .refuse => (.watched, [.refusal])
+  | .staged, .discard => (.rerun, [.discard])
+  | .staged, .refuse => (.watched, [.refusal])
   | s, _ => (s, [])
 
 /-! ## Laws -/

@@ -40,8 +40,6 @@ pub enum Event {
     See(Seen),
     Take(Answer, Names),
     /// docs/spec/sync/remote.yaml, Stepped
-    Desync,
-    /// docs/spec/sync/remote.yaml, Stepped
     Reach,
     /// docs/spec/sync/remote.yaml, Stepped
     Watch,
@@ -63,7 +61,6 @@ pub enum State {
     Fenced,
     Rewatch,
     Rerun,
-    Desynced,
     /// docs/spec/sync/pages.yaml, Untaken
     Staged,
 }
@@ -79,7 +76,6 @@ pub enum Effect {
     /// docs/spec/queries/pagination.yaml, Complete
     Lapse,
     Rerun,
-    Desync,
     /// docs/spec/sync/remote.yaml, Stepped
     Held,
     /// docs/spec/sync/remote.yaml, Stepped
@@ -132,10 +128,6 @@ impl State {
             }
             (Self::Answered, Event::See(seen)) => seen_as(seen),
             (Self::Fetched, Event::Take(answer, names)) => taken(answer, names),
-            (Self::Fetched, Event::Desync) => (
-                Self::Desynced,
-                Effects::of([Effect::Took, Effect::Lapse, Effect::Desync]),
-            ),
             (Self::Rewatch, Event::Watch) => (Self::Watched, Effects::of([Effect::Watch])),
             (Self::Rerun, Event::Ran) => (Self::Staged, Effects::of([Effect::Stage])),
             (Self::Staged, Event::Land) => (Self::Watched, Effects::of([Effect::Stood])),
@@ -143,12 +135,8 @@ impl State {
                 Self::Rerun,
                 Effects::of([Effect::Rehold, Effect::Lapse, Effect::Rerun]),
             ),
-            (Self::Staged | Self::Desynced, Event::Discard) => {
-                (Self::Rerun, Effects::of([Effect::Discard]))
-            }
-            (Self::Staged | Self::Desynced, Event::Refuse) => {
-                (Self::Watched, Effects::of([Effect::Refusal]))
-            }
+            (Self::Staged, Event::Discard) => (Self::Rerun, Effects::of([Effect::Discard])),
+            (Self::Staged, Event::Refuse) => (Self::Watched, Effects::of([Effect::Refusal])),
             (
                 Self::Watched
                 | Self::Answered
@@ -156,12 +144,10 @@ impl State {
                 | Self::Fenced
                 | Self::Rewatch
                 | Self::Rerun
-                | Self::Desynced
                 | Self::Staged,
                 Event::Read
                 | Event::See(_)
                 | Event::Take(..)
-                | Event::Desync
                 | Event::Reach
                 | Event::Watch
                 | Event::Ran
