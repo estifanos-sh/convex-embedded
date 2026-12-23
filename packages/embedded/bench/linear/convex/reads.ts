@@ -188,6 +188,69 @@ export const exists = replicated.query({
       .first()) !== null,
 });
 
+/**
+ * `"off"` until row 0 of `run` holds `on`, then how many of `run`'s rows from `n` 5 stand, none
+ * returned: a write of row 0 turns the run to a range a run before it never read.
+ */
+export const flagged = replicated.query({
+  args: { run: v.string() },
+  handler: async (ctx, { run }) => {
+    const flag = await ctx.db
+      .query("reads")
+      .withIndex("by_run", (q) => q.eq("run", run).eq("n", 0))
+      .unique();
+    if (flag?.body !== "on") return "off";
+    return (
+      await ctx.db
+        .query("reads")
+        .withIndex("by_run", (q) => q.eq("run", run).gte("n", 5))
+        .take(16)
+    ).length;
+  },
+});
+
+/**
+ * Row 0 of `run` whole, and how many of `run`'s rows from `n` 5 stand once it holds `on`, 0 before:
+ * a write of row 0 turns the run to a range a run before it never read.
+ */
+export const counted = replicated.query({
+  args: { run: v.string() },
+  handler: async (ctx, { run }) => {
+    const flag = await ctx.db
+      .query("reads")
+      .withIndex("by_run", (q) => q.eq("run", run).eq("n", 0))
+      .unique();
+    if (flag?.body !== "on") return { flag, count: 0 };
+    const count = (
+      await ctx.db
+        .query("reads")
+        .withIndex("by_run", (q) => q.eq("run", run).gte("n", 5))
+        .take(16)
+    ).length;
+    return { flag, count };
+  },
+});
+
+/** As `counted`, refused once row 0 holds `on` and no row from `n` 5 stands. */
+export const counting = replicated.query({
+  args: { run: v.string() },
+  handler: async (ctx, { run }) => {
+    const flag = await ctx.db
+      .query("reads")
+      .withIndex("by_run", (q) => q.eq("run", run).eq("n", 0))
+      .unique();
+    if (flag?.body !== "on") return { flag, count: 0 };
+    const count = (
+      await ctx.db
+        .query("reads")
+        .withIndex("by_run", (q) => q.eq("run", run).gte("n", 5))
+        .take(16)
+    ).length;
+    if (count === 0) throw new ConvexError("uncounted");
+    return { flag, count };
+  },
+});
+
 /** The newest row of `run` by `n`, read and then refused, so each insert reruns it over another
  * row. */
 export const thrown = replicated.query({

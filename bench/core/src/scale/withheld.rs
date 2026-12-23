@@ -34,6 +34,13 @@
 //! run, the answer still `true`, hands the device no query update, and the rows removed, the
 //! answer `false`, hand it one, the control that the subscription runs again.
 //!
+//! `reads:flagged`, `reads:counted` and `reads:counting` read row 0 of a run, which the device holds
+//! whole, and once it holds `on` count the run's rows from 5, which another client wrote and the
+//! device lacks: answering `"off"` and withholding row 0, returning row 0 beside a count of 0, and
+//! refusing an empty count. The device's own offline write of `on` turns each to a range the
+//! deployment's run never read, so each watch keeps the deployment's last answer until the next
+//! lands, and online answers a count of 1 (docs/spec/queries/watches.yaml, Unreturned, Holds).
+//!
 //! One more row counts the edit holds a watch keeps (docs/spec/queries/watches.yaml, Unreturned)
 //! once `reads:thrown`, which reads the newest row of a run and throws, has rerun offline over `n`
 //! and `10n` inserts, each a newer row: a pass's holds go when the next pass ends, so the watch
@@ -55,6 +62,7 @@ const BODY: &str = "withheld-body";
 const REWRITTEN: &str = "withheld-rewritten";
 const ANY: &str = "withheld-any";
 const THROWN: &str = "withheld-thrown";
+const FLAGGED: &str = "withheld-flagged";
 /// The inserts the smaller size of the thrown row reruns `reads:thrown` over.
 const RERUNS: u32 = 100;
 
@@ -161,6 +169,103 @@ fn projected(driven: &mut Driven, socket: &mut Socket) -> Result<bool, String> {
     driven.drive(vec![CoreInput::Network { online: true }])?;
     socket.answer(driven)?;
     Ok(whole && shown)
+}
+
+/// What the core last published for `watch`: the value it returned, or the failure it threw.
+fn published(driven: &Driven, watch: u32) -> Option<Result<Value, String>> {
+    match driven
+        .published
+        .iter()
+        .flatten()
+        .rev()
+        .find(|publication| publication.watch == watch)?
+        .answer
+        .as_ref()?
+    {
+        CoreAnswer::Returned { value } => Value::decode(value).ok().map(Ok),
+        other => Some(Err(format!("{other:?}"))),
+    }
+}
+
+/// docs/spec/queries/watches.yaml, Unreturned, Holds: the device holds row 0 of a run whole and
+/// another client's row 5 not at all, and watches `query`, which reads row 0 and, once it holds
+/// `on`, the rows from 5. Offline, the device writes row 0 `on`, which turns the handler to a range
+/// the deployment's run never read, where the device lacks the row the deployment holds. What the
+/// watch showed online before the write, offline after it, and once online again.
+fn uncovered(
+    pack: &str,
+    program: &str,
+    dir: &Path,
+    query: &str,
+) -> Result<[Option<Result<Value, String>>; 3], String> {
+    let mut driven = Driven::opened(pack, dir, true, &|_| Ok(()))?;
+    let mut socket = Socket::open(program)?;
+    socket.answer(&mut driven)?;
+    let flag = socket.write(
+        "reads:insert",
+        &serde_json::json!({ "run": FLAGGED, "n": 0, "body": "off" }),
+    )?;
+    let flag = flag
+        .as_str()
+        .ok_or_else(|| format!("reads:insert answered {flag}"))?
+        .to_owned();
+    socket.write(
+        "reads:insert",
+        &serde_json::json!({ "run": FLAGGED, "n": 5, "body": BODY }),
+    )?;
+    driven.published = Some(Vec::new());
+    driven.drive(vec![CoreInput::Watch {
+        watch: 1,
+        provider: 0,
+        request: request(
+            CallKind::Query,
+            "reads:row",
+            &object(&[("id", Value::String(flag))]),
+        ),
+        hosted: true,
+    }])?;
+    socket.answer(&mut driven)?;
+    let watch = 2;
+    driven.drive(vec![CoreInput::Watch {
+        watch,
+        provider: 0,
+        request: request(
+            CallKind::Query,
+            query,
+            &object(&[("run", Value::String(FLAGGED.to_owned()))]),
+        ),
+        hosted: true,
+    }])?;
+    socket.answer(&mut driven)?;
+    let before = published(&driven, watch);
+    driven.drive(vec![CoreInput::Network { online: false }])?;
+    socket.answer(&mut driven)?;
+    driven.call(
+        CallKind::Mutation,
+        "reads:bump",
+        &object(&[
+            ("run", Value::String(FLAGGED.to_owned())),
+            ("n", Value::Float64(0.0)),
+            ("body", Value::String("on".to_owned())),
+        ]),
+    )?;
+    let offline = published(&driven, watch);
+    driven.drive(vec![CoreInput::Network { online: true }])?;
+    socket.answer(&mut driven)?;
+    let online = published(&driven, watch);
+    socket.close();
+    Ok([before, offline, online])
+}
+
+/// Whether `shown` is the counted answer: row 0 holding `body` beside `count`.
+fn counted(shown: Option<&Result<Value, String>>, body: &str, count: f64) -> bool {
+    shown.is_some_and(|shown| {
+        shown.as_ref().is_ok_and(|value| {
+            value.get("flag").and_then(|flag| flag.get("body"))
+                == Some(&Value::String(body.to_owned()))
+                && value.get("count") == Some(&Value::Float64(count))
+        })
+    })
 }
 
 /// docs/spec/sync/pages.yaml, Unreturned: a collaborative value the result replaced returns no row.
@@ -589,6 +694,15 @@ pub(super) fn run(args: &[String]) -> ExitCode {
         PathBuf::from,
     );
     let measured = measured(pack, program, &dir);
+    let uncovered: Result<Vec<_>, String> = ["reads:flagged", "reads:counted", "reads:counting"]
+        .iter()
+        .map(|query| {
+            Ok((
+                *query,
+                uncovered(pack, program, &dir.join(query.replace(':', "-")), query)?,
+            ))
+        })
+        .collect();
     let held = thrown(pack, program, &dir, RERUNS)
         .and_then(|small| Ok((small, thrown(pack, program, &dir, 10 * RERUNS)?)));
     std::fs::remove_dir_all(&dir).ok();
@@ -634,7 +748,34 @@ pub(super) fn run(args: &[String]) -> ExitCode {
             "facts": { "named": withheld.named, "shown": withheld.shown, "redacted": withheld.redacted, "moved": withheld.moved.iter().copied().collect::<std::collections::BTreeMap<_, _>>(), "boxed": withheld.boxed.iter().copied().collect::<std::collections::BTreeMap<_, _>>(), "once": withheld.once.iter().copied().collect::<std::collections::BTreeMap<_, _>>(), "hidden": withheld.hidden },
         })
     );
-    if pass && kept {
+    let uncovered = match uncovered {
+        Ok(shown) => shown,
+        Err(error) => {
+            eprintln!("withheld uncovered: {error}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let mut covered = true;
+    for (query, [before, offline, online]) in &uncovered {
+        let held = if *query == "reads:flagged" {
+            let off = Some(Ok(Value::String("off".to_owned())));
+            *before == off && *offline == off && *online == Some(Ok(Value::Float64(1.0)))
+        } else {
+            counted(before.as_ref(), "off", 0.0)
+                && counted(offline.as_ref(), "off", 0.0)
+                && counted(online.as_ref(), "on", 1.0)
+        };
+        covered &= held;
+        println!(
+            "gate {}",
+            serde_json::json!({
+                "gate": format!("{query}: a device's own offline write that turns a query to an index range the deployment's run never read, where the deployment holds a row the device lacks, keeps the deployment's last answer until the next lands, never a run over the rows the device holds (docs/spec/queries/watches.yaml, Unreturned, Holds; principles.Deterministic)"),
+                "pass": held,
+                "facts": { "before": format!("{before:?}"), "offline": format!("{offline:?}"), "online": format!("{online:?}") },
+            })
+        );
+    }
+    if pass && kept && covered {
         ExitCode::SUCCESS
     } else {
         ExitCode::FAILURE

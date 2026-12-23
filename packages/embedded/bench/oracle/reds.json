@@ -6635,5 +6635,26 @@
     "gate": "runtime:returnsLongDeep",
     "owner": "long-return (T-01a29e68-36cd-76c3-a7b0-162f833e14dc)",
     "cause": "the value encoder (crates/runtime/src/walk.rs, object) refuses a value nested past Convex's 64 levels as it writes it, before the core names the function, so the refusal reads `a value nested deeper than Convex admits`, where Convex's reads `Function ... return value invalid: Value is too nested`"
+  },
+  {
+    "side": "scale",
+    "harness": "core withheld rows",
+    "gate": "reads:flagged: a device's own offline write that turns a query to an index range the deployment's run never read, where the deployment holds a row the device lacks, keeps the deployment's last answer until the next lands, never a run over the rows the device holds (docs/spec/queries/watches.yaml, Unreturned, Holds; principles.Deterministic)",
+    "owner": "homes (T-01a29998-b77a-7530-a9e1-783a41e62e75)",
+    "cause": "the device runs a query over its own write where the range the write turns it to was never read by the deployment's run: it compares only the hidden rows it can see with the asked digest (crates/kernel/src/watches/hosted/serve.rs, landed, unreturned), both name row 0, so reads:flagged shows the device's count of 0 offline where the deployment answers 1, never keeping its \"off\""
+  },
+  {
+    "side": "scale",
+    "harness": "core withheld rows",
+    "gate": "reads:counted: a device's own offline write that turns a query to an index range the deployment's run never read, where the deployment holds a row the device lacks, keeps the deployment's last answer until the next lands, never a run over the rows the device holds (docs/spec/queries/watches.yaml, Unreturned, Holds; principles.Deterministic)",
+    "owner": "homes (T-01a29998-b77a-7530-a9e1-783a41e62e75)",
+    "cause": "a query returning its rows whole runs over the device's own write with nothing checking that the store covers the range the write turns it to (crates/kernel/src/watches/hosted/form.rs, values pass through hosted and only failures through landed; tracker.rs; retained.rs; serve.rs): reads:counted shows {flag: on, count: 0} offline where the deployment answers count 1"
+  },
+  {
+    "side": "scale",
+    "harness": "core withheld rows",
+    "gate": "reads:counting: a device's own offline write that turns a query to an index range the deployment's run never read, where the deployment holds a row the device lacks, keeps the deployment's last answer until the next lands, never a run over the rows the device holds (docs/spec/queries/watches.yaml, Unreturned, Holds; principles.Deterministic)",
+    "owner": "homes (T-01a29998-b77a-7530-a9e1-783a41e62e75)",
+    "cause": "as reads:counted, and the run's refusal over the uncovered range reaches serve.rs, landed, which keeps no copy for it: reads:counting throws `uncounted` offline where the deployment answers {flag: on, count: 1}"
   }
 ]
