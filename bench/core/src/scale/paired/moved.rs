@@ -1154,6 +1154,133 @@ fn arrived((pack, program, dir): (&str, &str, &Path)) -> Result<(usize, usize), 
     ))
 }
 
+/// The codes device `at` keeps `memo`'s refused writes under (docs/spec/mutations/revisions.yaml,
+/// Archive).
+fn refusals(world: &mut World, at: usize, memo: &str) -> Result<Vec<String>, String> {
+    let args = object(&[("memo", Value::String(memo.to_owned()))]);
+    let kept = world.loaded(at, CallKind::Query, "vaults:memoRevisions", &args)?;
+    let Some(Value::Array(kept)) = kept else {
+        return Err(format!("vaults:memoRevisions answered {kept:?}"));
+    };
+    Ok(kept
+        .iter()
+        .filter_map(|each| each.as_str()?.strip_prefix("rejected:"))
+        .map(str::to_owned)
+        .collect())
+}
+
+/// What Alice does about a memo's sealed text before she moves the memo.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Texts {
+    /// Nothing: she hears Bob's.
+    Theirs,
+    /// She wrote her own, and hears Bob's over it.
+    Own,
+    /// And labels the memo once she heard his.
+    Labelled,
+    /// And opens her app again.
+    Reopened,
+    /// And moves the memo on from B, to a vault of hers alone.
+    Onward,
+}
+
+/// Bob rewrites a memo's sealed text in A out of the deployment's reach, over Alice's own waiting
+/// text if she wrote one, and she hears his by their link alone. She moves the memo to B, where Bob
+/// is no member, and returns before him: whether the deployment lacks her move; the writes neither
+/// taken nor kept with their code, hers and, once he returns, his; and the times the memo opens
+/// where she left it, on her device or Carol's, to his text, or once taken to another than the one
+/// Alice wrote or the deployment held.
+fn resealed(
+    (pack, program, dir): (&str, &str, &Path),
+    texts: Texts,
+) -> Result<(usize, usize, usize), String> {
+    let name = match texts {
+        Texts::Theirs => "resealed theirs",
+        Texts::Own => "resealed own",
+        Texts::Labelled => "resealed labelled",
+        Texts::Reopened => "resealed reopened",
+        Texts::Onward => "resealed onward",
+    };
+    let (mut world, [a, b], [memo, _]) = apart((pack, program), &dir.join(name.replace(' ', "-")))?;
+    let onward = if texts == Texts::Onward {
+        let pay = object(&[
+            ("owner", Value::String("alice".to_owned())),
+            ("salary", Value::Float64(1.0)),
+        ]);
+        vaults(&mut world, &pay, (1, 1), "beyond")?.pop()
+    } else {
+        None
+    };
+    if listed(&mut world, 0, (&a, &memo))? != Some(true) {
+        return Err("alice does not hold the memo".to_owned());
+    }
+    world.refuse(0, true)?;
+    world.refuse(BOB, true)?;
+    let writes = [(0, "alices-text"), (BOB, "bobs-text")];
+    for (at, text) in &writes[usize::from(texts == Texts::Theirs)..] {
+        let args = object(&[
+            ("memo", Value::String(memo.clone())),
+            ("vault", Value::String(a.clone())),
+            ("text", Value::String((*text).to_owned())),
+            ("run", Value::String("moved-resealed".to_owned())),
+        ]);
+        world.call(*at, CallKind::Mutation, "vaults:rewriteFlagged", &args)?;
+        world.settle()?;
+    }
+    if texts == Texts::Labelled {
+        relabel(&mut world, 0, &memo, "alices-label")?;
+        world.settle()?;
+    }
+    if texts == Texts::Reopened {
+        world.restart_between(0, true, &|_| Ok(()))?;
+    }
+    let heard = read(&mut world, 0, "vaults:opened", (&a, &memo))?;
+    if heard != "bobs-text" {
+        return Err(format!("alice reads {heard}, not the text bob wrote last"));
+    }
+    for vault in std::iter::once(&b).chain(&onward) {
+        world.call(
+            0,
+            CallKind::Mutation,
+            "vaults:moveEach",
+            &each(&[(&memo, vault)]),
+        )?;
+        world.settle()?;
+    }
+    let into = onward.as_ref().unwrap_or(&b);
+    let text = if texts == Texts::Theirs {
+        "memo"
+    } else {
+        "alices-text"
+    };
+    let readers: &[usize] = if onward.is_some() { &[0] } else { &[0, CAROL] };
+    let (mut taken, mut lost, mut wrong) = (false, 0, 0);
+    for when in ["both away", "bob away", "bob returned"] {
+        match when {
+            "bob away" => world.refuse(0, false)?,
+            "bob returned" => world.refuse(BOB, false)?,
+            _ => {}
+        }
+        world.settle()?;
+        if when == "bob away" {
+            taken = (world.socket.rows("memos")?.iter())
+                .any(|row| row["n"] == 0.0 && row["vault"] == into.as_str());
+            let kept = refusals(&mut world, 0, &memo)?.join(",");
+            println!("moved {name}: taken {taken}, alice keeps {kept}");
+            lost += usize::from(!taken && kept.is_empty());
+        }
+        for at in readers {
+            let shown = read(&mut world, *at, "vaults:opened", (into, &memo))?;
+            println!("moved {name}, {when}: {at} opens {shown}, wanted {text}");
+            wrong += usize::from(shown == "bobs-text" || taken && shown != text);
+        }
+    }
+    let kept = refusals(&mut world, BOB, &memo)?.join(",");
+    println!("moved {name}: bob keeps {kept}");
+    lost += usize::from(taken && kept.is_empty());
+    Ok((usize::from(!taken), lost, wrong))
+}
+
 /// Alice, out of the deployment's reach, writes a memo in A, moves it and the one the deployment
 /// holds to B, and labels the second. The writes told Carol of either, and those told Bob past what
 /// he may hear, the unanswered memo's insert and that each left; the reads of the unanswered memo on
@@ -1593,6 +1720,41 @@ fn undecided(at: (&str, &str, &Path)) -> Result<Vec<Measured>, String> {
     ])
 }
 
+/// The gates over moves of a memo whose sealed text a co-member rewrote and the deployment lacks.
+fn sealed_again(at: (&str, &str, &Path)) -> Result<Vec<Measured>, String> {
+    let mut resealed = (0, 0, 0);
+    for texts in [
+        Texts::Theirs,
+        Texts::Own,
+        Texts::Labelled,
+        Texts::Reopened,
+        Texts::Onward,
+    ] {
+        let (untaken, lost, wrong) = self::resealed(at, texts)?;
+        resealed = (resealed.0 + untaken, resealed.1 + lost, resealed.2 + wrong);
+    }
+    Ok(vec![
+        (
+            "P1",
+            "a member's move of a memo lands though a co-member's rewrite of its sealed text, heard over their link, still waits for the deployment",
+            "moves the deployment did not take",
+            count(resealed.0),
+        ),
+        (
+            "P5",
+            "and that move and that rewrite are each taken or kept on their writer's device as a rejected revision with its code",
+            "writes neither taken nor kept",
+            count(resealed.1),
+        ),
+        (
+            "P6",
+            "and in its new vault the memo opens to the text the deployment held or its mover wrote, never to the co-member's, before they return and after",
+            "wrong texts",
+            count(resealed.2),
+        ),
+    ])
+}
+
 pub(in crate::scale) fn run(args: &[String]) -> ExitCode {
     let (Some(pack), Some(program)) = (args.first(), args.get(1)) else {
         eprintln!("usage: bench-core scale moved <pack> <socket.mjs> [dir]");
@@ -1605,6 +1767,7 @@ pub(in crate::scale) fn run(args: &[String]) -> ExitCode {
     let at = (pack.as_str(), program.as_str(), dir.as_path());
     let ran = decided(at).and_then(|mut gates| {
         gates.extend(undecided(at)?);
+        gates.extend(sealed_again(at)?);
         Ok(gates)
     });
     std::fs::remove_dir_all(&dir).ok();

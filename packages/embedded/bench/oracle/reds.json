@@ -9758,6 +9758,20 @@
   },
   {
     "side": "scale",
+    "harness": "core moved rows",
+    "gate": "P1 a member's move of a memo lands though a co-member's rewrite of its sealed text, heard over their link, still waits for the deployment",
+    "owner": "moved-rows (T-01a2a249-f6f1-77e2-97cf-e1a0c3486c48)",
+    "cause": "a person moves a memo to another vault and, once back online, finds it where it was, because another member who is still offline had rewritten its sealed text. 5 moves not taken: with no text of the mover's own waiting, with one beneath the member's, with a label after it, with the app reopened, and with a second move after the first. Each refused move is kept on the mover's device as a rejected revision. The move seals again the text the mover's screen shows, which the deployment does not hold, so it refuses the move as moved (crates/kernel/src/sealer.rs, reseal; docs/spec/fields/sealed.yaml, Audience)"
+  },
+  {
+    "side": "scale",
+    "harness": "core moved rows",
+    "gate": "P6 and in its new vault the memo opens to the text the deployment held or its mover wrote, never to the co-member's, before they return and after",
+    "owner": "moved-rows (T-01a2a249-f6f1-77e2-97cf-e1a0c3486c48)",
+    "cause": "until the deployment answers, the memo a person moved opens in its new vault, on the mover's own device, to the text a member of the old vault wrote and the deployment has not taken: 5 wrong texts, one a case of the gate above and by the same cause. No other member of the new vault opens it"
+  },
+  {
+    "side": "scale",
     "harness": "core audience rows",
     "gate": "a mutation reading past Convex's read limit catches Convex's own words, its limit named, and its insert after the catch lands, as plain Convex's handler does",
     "owner": "read limit (T-01a2a392-de73-7196-bd0e-c997387fb416)",
