@@ -395,24 +395,25 @@ struct Refused {
     senders: usize,
 }
 
-/// The calls `calls` on Alice's device driven in one turn, then the world settled: each call's id.
+/// The calls `calls` on Alice's device driven a turn each, her host syncing in it, so each one's
+/// frames stand on the wire behind the last's, unanswered (docs/spec/storage/durability.md, Sent),
+/// then the world settled: each call's id.
 fn together(world: &mut World, calls: &[(&str, Value)]) -> Result<Vec<u32>, String> {
     let peer = world.peers.first_mut().ok_or("no device")?;
     let provider = peer.provider;
     let mut ids = Vec::new();
-    let mut inputs = Vec::new();
+    peer.driven.inline();
     for (name, args) in calls {
         let call = peer.driven.next_call();
         ids.push(call);
-        inputs.push(CoreInput::Call {
+        peer.driven.drive(vec![CoreInput::Call {
             call,
             request: CallRequest {
                 stand: Stand::Provider { provider },
                 ..request(CallKind::Mutation, name, args)
             },
-        });
+        }])?;
     }
-    peer.driven.drive(inputs)?;
     world.settle()?;
     Ok(ids)
 }
