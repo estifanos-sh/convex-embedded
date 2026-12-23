@@ -1592,13 +1592,6 @@
     "cause": "two writers' concurrent pushes of `write`, whose handler takes the held field as an undeclared argument, each log a record on a snapshot without the other's, and the settle folds both records' ops into text neither wrote (k5w0 and k5w1 as k55w) where the later write should stand whole (docs/spec/fields/merge.yaml, Turn); the oracle's replay row ended rewritten merged drives it"
   },
   {
-    "side": "scale",
-    "harness": "enterprise scale",
-    "gate": "web grow: the held list's pulls beside plain Convex's list",
-    "owner": "held-reads (T-01a29bd5-e7d9-759a-905c-4bb10e3855cd)",
-    "cause": "at --web 10000 --bulk the hook's split of the held pages:list lags the fill because the device worker is saturated (busy 18 s of 24 s, landing tasks of 2-2.7 s), so a held half reruns on each fill over rows it should already have split off: 214 pulls over 128,052 documents, the most one pull read 6,879, 6 pulls past the 1 s limit and redacted, 10 of 40 fills reading a held page past twice plain's, where plain Convex's list ran 359 times over 66,639 documents, at most 681 a run; the worker's time goes to the kernel rerunning held queries (8.3 s), the driver landing page answers (5.4 s) and rooms landing them (2.8 s) (docs/spec/queries/pagination.yaml, Halves)"
-  },
-  {
     "side": "planted",
     "class": "flushed | device #'s flush at its background edge was not answered done",
     "steps": [
@@ -6574,11 +6567,7 @@
       }
     ],
     "entropy": 8,
-    "seeds": [
-      8,
-      39,
-      283
-    ],
+    "seeds": [8, 39, 283],
     "owner": "oracle (T-01a29208-74ac)",
     "cause": "traced on main 8fbc8134 (tapes of seeds 8 and 12, kernel probes): a sealed pages:create carried across the reset runs after the reset's emptying reopen and before the space's members row lands again, so its `member` check (demos/notes/convex/lib/access.ts) reads members.by_space_and_user empty, where the same read before the reset found the row and the deployment still holds it; the run's NOT_FOUND carries no unready mark, since the store has no evidence the read is uncovered, and a sealed call is never handed to the deployment (crates/kernel/src/dispatch.rs, decides; docs/spec/fields/sealed.yaml, Unkeyed), so the application's throw is taken as final and kept rejected (docs/spec/sync/reset.md; tested with the blocks:insert row for one cause)"
   },
@@ -6600,12 +6589,7 @@
       }
     ],
     "entropy": 12,
-    "seeds": [
-      12,
-      51,
-      195,
-      222
-    ],
+    "seeds": [12, 51, 195, 222],
     "owner": "oracle (T-01a29208-74ac)",
     "cause": "traced on main 8fbc8134 (tapes of seeds 8 and 12, kernel probes): a sealed blocks:insert carried across the reset runs after the reset's emptying reopen and before the space's members row lands again, so its `member` check (demos/notes/convex/lib/access.ts) reads members.by_space_and_user empty, where the same read before the reset found the row and the deployment still holds it; the run's NOT_FOUND carries no unready mark, since the store has no evidence the read is uncovered, and a sealed call is never handed to the deployment (crates/kernel/src/dispatch.rs, decides; docs/spec/fields/sealed.yaml, Unkeyed), so the application's throw is taken as final and kept rejected (docs/spec/sync/reset.md; tested with the pages:create row for one cause)"
   },
@@ -6632,9 +6616,7 @@
       }
     ],
     "entropy": 163,
-    "seeds": [
-      163
-    ],
+    "seeds": [163],
     "owner": "kept-roots (T-01a29381-9a89-7236-a7cd-1d2092d50a42)",
     "cause": "seed 163: a corrupt end empties the keyring store that held the root the space's run signed, so the outbox replays the space's insert with no root, the deployment files it unrooted, and the invite waits on a log no act can root (docs/spec/sync/keys.yaml, Borne; the fix is Rode round 4, rift/rode-model-4, lean/Embedded/Rode.lean, Kept.later_unrooted)"
   },
@@ -6709,9 +6691,7 @@
       }
     ],
     "entropy": 163,
-    "seeds": [
-      163
-    ],
+    "seeds": [163],
     "owner": "kept-roots (T-01a29381-9a89-7236-a7cd-1d2092d50a42)",
     "cause": "seed 163 with a sealed space: a corrupt end empties the keyring store that held the root, first Key and sender record the space's run signed, so the replay files the space unrooted and the invite never settles (docs/spec/sync/keys.yaml, Borne; the fix is Rode round 4, rift/rode-model-4, lean/Embedded/Rode.lean, Kept.later_unrooted)"
   },
@@ -6736,9 +6716,7 @@
       }
     ],
     "entropy": 226,
-    "seeds": [
-      226
-    ],
+    "seeds": [226],
     "owner": "sealing (T-01a29208-8234-7692-980d-dcae0bac257d)",
     "cause": "an unslot leaves device 1's borne keyless root unsent, its append in flight when the reset ends the session; the emptying reopen keeps no proposal of it, so no later driver sends the root and the page it roots never shows (docs/spec/sync/keys.yaml, Borne; docs/spec/storage/outbox.md, Kept)"
   },
@@ -9063,9 +9041,7 @@
       }
     ],
     "entropy": 2,
-    "seeds": [
-      2
-    ],
+    "seeds": [2],
     "owner": "durable (T-01a29381-9a89-7236-a7cd-1d2092d50a42), sealing (T-01a29208-8234-7692-980d-dcae0bac257d): format 26",
     "cause": "the private space's keyring root is a borne append (_embedded/keyrings:append carried by spaces:create) its device's held keys sent and the reset's session end answered unanswered; retype and visit keep spaces:create unsent behind them, and after the emptying reopen the outbox replays it with empty seals, since production writes Seals::default() (crates/kernel/src/handlers/state.rs, pushed; crates/kernel/src/hosted.rs) and no driver reads them, so no driver is handed the root again and the space's keyring is never filed (docs/spec/storage/outbox.md, Seals; docs/spec/sync/keys.yaml, Borne)"
   },
@@ -9963,9 +9939,7 @@
       }
     ],
     "entropy": 70,
-    "seeds": [
-      70
-    ],
+    "seeds": [70],
     "owner": "borne-sender (T-01a29249-b36a-7135-a6a6-e7f3ce2e8bc8)",
     "cause": "a refused honest write: at an unslotted launch the kernel's unsent sender records (crates/kernel/src/sealer/unsent.rs, Unsent::appends) send a kept sender record whose root's carrier is still queued as a call riding that carrier, so the private space's spaces:create carries the root's call and a sender call (`g`); the deployment's Carrier refuses any carried call but a root's own (docs/spec/sync/keys.yaml, Borne) as DENIED, twice, the device sends the record as a stub (docs/spec/sync/push.yaml, Untyped) and it is filed EMBEDDED_REJECTED, so the space never exists on the deployment and the device keeps it as a rejected revision; the page and retype queued behind it land after the next launch"
   },
@@ -10003,9 +9977,7 @@
       }
     ],
     "entropy": 70,
-    "seeds": [
-      70
-    ],
+    "seeds": [70],
     "owner": "borne-sender (T-01a29249-b36a-7135-a6a6-e7f3ce2e8bc8)",
     "cause": "seed 70: the refused space of the row above; the retype queued behind its spaces:create is held until the next launch, so device 0 shows its block other than the deployment holds it at the first quiet"
   },
@@ -10037,5 +10009,26 @@
     ],
     "owner": "bound-swap (T-01a291c9-fad6-7731-b26b-fd0bb6953449)",
     "cause": "plant: a retired tab's call, laid in its account's partition, waits for a provider naming that account, and the signout of the device's provider, its token's re-read still unanswered, ends it signedOut while the store stands signed out; forward_refused files its rejected revision in the partition the call was laid in, so the signed-out partition never lists it and its account's does (docs/spec/mutations/revisions.yaml, Called; docs/spec/runtime/kernel.yaml, Gated). The oracle credits that end though the re-read is unanswered, since the provider still names the account its last token named, and fails a signed-out partition that keeps such a call"
+  },
+  {
+    "side": "scale",
+    "harness": "enterprise scale",
+    "gate": "web grow: the held list's pulls beside plain Convex's list",
+    "owner": "held-reads (T-01a29bd5-e7d9-759a-905c-4bb10e3855cd)",
+    "cause": "at --web 10000 --bulk the hook's split of the held pages:list lags the fill because the device worker is saturated (busy 18 s of 24 s, landing tasks of 2-2.7 s), so a held half reruns on each fill over rows it should already have split off: 214 pulls over 128,052 documents, the most one pull read 6,879, 6 pulls past the 1 s limit and redacted, 10 of 40 fills reading a held page past twice plain's, where plain Convex's list ran 359 times over 66,639 documents, at most 681 a run; the worker's time goes to the kernel rerunning held queries (8.3 s), the driver landing page answers (5.4 s) and rooms landing them (2.8 s) (docs/spec/queries/pagination.yaml, Split)"
+  },
+  {
+    "side": "scale",
+    "harness": "enterprise scale",
+    "gate": "web grow: the held list's split halves answer, no pull redacting an error",
+    "owner": "page boundary (T-01a2a0bd-8e42-7582-bbac-fd9ca0b8656e)",
+    "cause": "at --web 10000 --bulk 3 of 178 held-list pulls answered a typed EMBEDDED_INADMISSIBLE limitExceeded refusal past 4,096 reads (pages:edits reading 4,379, 4,067 and 5,661 documents), which the deployment redacts and logs at ERROR as every deployment does, its code and refusal kept in its data (docs/spec/errors/redaction.yaml, Always, Data); 3 more failed untyped past Convex's 1 s query limit reading 4,411 to 5,568 documents; all six are held pages grown past their split, the most one pull read 5,662 where plain Convex's list read at most 671 (docs/spec/queries/pagination.yaml, Split; main bc868e82)"
+  },
+  {
+    "side": "scale",
+    "harness": "enterprise scale",
+    "gate": "web New page pressed until its page shows docsWrittenPerOp",
+    "owner": "held-reads (T-01a29bd5-e7d9-759a-905c-4bb10e3855cd)",
+    "cause": "293 of the window's 296 writes are the device's own embedded:push, 173 past six a create: 18 of the 20 creates' pushes write 6 or 7 documents as at 1,000 pages, but the first writes 92 (50 KB) and the second 91 (4 KB, after reading 179), consistent with the first carrying an Unreturned ask a held pages:edits page, about 86 over the 10,000-row list that no push had paid since its fill, and the second releasing 85 of those slots, whose subscriptions ended about 2 s after their asks were written (docs/spec/sync/pages.yaml, Unreturned); at 1,000 pages pushes outside the timed window wrote 8 documents past six, consistent with the list's 8 asks, and every push while creating wrote six, consistent with none released; all of this is inferred from the write counts and bytes the function logs carry, which name no slot and no watch, so which slots changed and which watches end, and when, is not yet traced (main bc868e82)"
   }
 ]
