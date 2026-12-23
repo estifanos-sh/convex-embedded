@@ -7172,38 +7172,6 @@
     "cause": "each call laid while its sign-in was read keeps its entry by durable id, so all three bind at the read after the reopen in place (docs/spec/runtime/kernel.yaml, Gated; docs/spec/storage/end.md, Reopen)"
   },
   {
-    "side": "oracle",
-    "class": "act | the store instance ended after a durable sync failed or a store job panicked; reopen it",
-    "steps": [
-      {
-        "op": "attach",
-        "at": 1,
-        "page": 0
-      },
-      {
-        "op": "hold",
-        "at": 1,
-        "held": true
-      },
-      {
-        "op": "unmark",
-        "at": 1
-      },
-      {
-        "op": "split",
-        "at": 1,
-        "block": 1
-      },
-      {
-        "op": "quiet"
-      }
-    ],
-    "entropy": 202,
-    "seeds": [202],
-    "owner": "durable (T-01a29381-9a89-7236-a7cd-1d2092d50a42)",
-    "cause": "an attach, hold, unmark and split on one device end its store instance (a durable sync failed or a store job panicked); no reset in the shrunk tape, not yet traced"
-  },
-  {
     "side": "scale",
     "harness": "core forwarded writer",
     "gate": "a member whose device never held a text field types their own mark into their own paragraph of the text they were shown, after another member's mark landed there: the deployment runs the forwarded call from the base its caller was shown and keeps both marks (fields/hosted.yaml, Write; sync/push.yaml, Forward; principles.yaml, Lost)",
