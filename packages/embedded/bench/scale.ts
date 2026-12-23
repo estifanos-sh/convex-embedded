@@ -3800,8 +3800,10 @@ const shapesAxis = async (size: number): Promise<void> => {
     }
   const written = shapes.filter(({ write }) => write !== undefined);
   // The time until the device's own watch of the row shows its write, apart from the counted
-  // windows, since that watch's reruns are no shape's calls.
-  for (const shape of written) {
+  // windows, since that watch's reruns are no shape's calls. A shape of several writers has no such
+  // event: their rewrites of the one field merge (docs/spec/fields/merge.yaml, Both), so the watch
+  // shows neither writer's text whole.
+  for (const shape of written.filter(({ write }) => (write?.writers ?? 1) === 1)) {
     const { shown } = await measure(
       shape,
       "device",
