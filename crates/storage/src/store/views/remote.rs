@@ -301,6 +301,11 @@ impl Envelope<'_> {
         self.store.read(|txn| txn.queued_push_sent(mutation_id))
     }
 
+    /// docs/spec/storage/outbox.md, Seals
+    pub fn seals(&self, mutation_id: &str) -> Result<crate::outbox::Seals, StorageError> {
+        self.store.read(|txn| txn.queued_seals(mutation_id))
+    }
+
     pub fn follows(&self, previous: i64) -> Result<bool, StorageError> {
         self.store
             .read(|txn| Ok(txn.push_after(Bound::Excluded(previous))?.is_some()))

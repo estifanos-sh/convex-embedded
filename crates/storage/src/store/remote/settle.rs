@@ -656,6 +656,7 @@ impl Txn<'_> {
         self.origin_delete_held(OriginKind::PushWritten, op_id.as_bytes())?;
         self.origin_delete_held(OriginKind::PushSealed, op_id.as_bytes())?;
         self.origin_delete_held(OriginKind::PushAllocated, op_id.as_bytes())?;
+        self.origin_delete_held(OriginKind::PushSeals, op_id.as_bytes())?;
         self.queued_drain()
     }
 

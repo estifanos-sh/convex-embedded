@@ -124,6 +124,8 @@ pub struct CommitPush {
     pub(crate) written: Writes,
     /// docs/spec/fields/sealed.yaml, Image
     pub(crate) sealed: Vec<SealedImage>,
+    /// docs/spec/storage/outbox.md, Seals
+    pub(crate) seals: crate::outbox::Seals,
     /// docs/spec/storage/outbox.md, Parked
     pub(crate) parked: bool,
     /// docs/spec/storage/outbox.md, Claim, Reconcile

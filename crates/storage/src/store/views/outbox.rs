@@ -253,7 +253,7 @@ impl Outbox<'_> {
                             &push,
                             (&CommitMutation::None, None),
                             false,
-                            &txn.queued_sealed(id)?,
+                            (&txn.queued_sealed(id)?, &txn.queued_seals(id)?),
                         )?)?;
                     }
                 }
@@ -437,6 +437,7 @@ impl Outbox<'_> {
                         reads: Vec::new(),
                         written,
                         sealed,
+                        seals: call.seals,
                         parked: false,
                         under,
                         replica: None,

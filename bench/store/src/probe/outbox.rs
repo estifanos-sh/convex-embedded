@@ -920,6 +920,7 @@ fn row_patched(id: &str, set: &[(&str, f64)]) -> Frame {
         })],
         &[],
         &storage::outbox::Allocated::default(),
+        &storage::Seals::default(),
         &storage::Outcome::Run(crate::probe::CLAIM),
     )
 }
@@ -1214,6 +1215,7 @@ pub fn typed(
             })],
             &[],
             &storage::outbox::Allocated::default(),
+            &storage::Seals::default(),
             &storage::Outcome::Run(crate::probe::CLAIM),
         )
     };

@@ -1272,3 +1272,84 @@ pub fn retimed(dir: &Path, n: usize, rotated: bool) -> Result<(u64, u64), Storag
     store.close()?;
     Ok((wrong, below))
 }
+
+/// docs/spec/storage/outbox.md, Seals: `n` calls, each keeping the keyring entries its run signed
+/// and, every other one, its generation's secret. The process ends right after their commits,
+/// with no step between, then the store is emptied as a corrupt end empties it and its calls
+/// replayed, then each is settled, applied or refused, and the store emptied again. Counts every
+/// call whose queued push holds other than what its commit kept after the process end or the
+/// replay, and every settled call whose item a later emptying brings back.
+pub fn sealed(dir: &Path, n: usize) -> Result<u64, StorageError> {
+    let byte = |at: usize| u8::try_from(at % 251).unwrap_or_default();
+    let kept = |at: usize| storage::Seals {
+        entries: vec![([byte(at); 32], format!("entry {at}").into_bytes())],
+        secret: (at % 2 == 0).then(|| storage::Secret {
+            root: [byte(at); 32],
+            key: [byte(at); 16],
+            bytes: [byte(at).wrapping_add(1); 32],
+        }),
+    };
+    let id = |at: usize| format!("sealed{at}");
+    let (path, store, _) = unanswered(dir, &format!("scale-sealed-{n}"), 0)?;
+    for at in 0..n {
+        let pushed = storage::RunPushed {
+            seals: kept(at),
+            ..storage::RunPushed::default()
+        };
+        let effects = RunEffects {
+            pushed: Some(Box::new(pushed)),
+            ..RunEffects::default()
+        };
+        put_effects(&store, &id(at), at, (effects, "0"))?;
+    }
+    drop(store);
+    let mut wrong = 0;
+    let store = reopen(&path, false)?;
+    for at in 0..n {
+        wrong += u64::from(store.remote().envelope().seals(&id(at))? != kept(at));
+    }
+    store.close()?;
+    drop(store);
+    let store = reopen(&path, true)?;
+    store.migration().prepare(&notes())?;
+    carrying(&store)?;
+    for at in 0..n {
+        wrong += u64::from(store.remote().envelope().seals(&id(at))? != kept(at));
+        let Some(push) = store.remote().envelope().push(&id(at))? else {
+            wrong += 1;
+            continue;
+        };
+        let outcome = if at % 3 == 0 {
+            RemoteSettlementOutcome::Rejected {
+                rejection: Rejection::Rejected,
+                schedules: Vec::new(),
+                targets: Vec::new(),
+                projections: Vec::new(),
+            }
+        } else {
+            RemoteSettlementOutcome::Applied {
+                ids: vec![RemoteIdMap {
+                    table: NOTES.to_owned(),
+                    server_document_id: super::convex_id(at),
+                    local_document_id: note(at),
+                }],
+                dropped: Vec::new(),
+                schedules: Vec::new(),
+                projections: Vec::new(),
+                revisions: std::sync::Arc::from(Vec::new()),
+                committed_at: Some(1),
+            }
+        };
+        settle(&store, &id(at), push.commit_seq, outcome)?;
+    }
+    store.close()?;
+    drop(store);
+    let store = reopen(&path, true)?;
+    store.migration().prepare(&notes())?;
+    carrying(&store)?;
+    for at in 0..n {
+        wrong += u64::from(!store.remote().envelope().seals(&id(at))?.is_empty());
+    }
+    store.close()?;
+    Ok(wrong)
+}

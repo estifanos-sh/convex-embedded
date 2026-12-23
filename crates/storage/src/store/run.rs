@@ -663,6 +663,7 @@ impl Run {
             checkpoints: revision_checkpoints,
             files,
             sealed,
+            seals,
             args: sealed_args,
         } = effects
             .pushed
@@ -711,6 +712,7 @@ impl Run {
             reads: Vec::new(),
             written: crate::types::Writes::default(),
             sealed,
+            seals,
             parked: push.parked,
             under: crate::types::Under::Current,
         })

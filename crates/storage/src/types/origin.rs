@@ -133,6 +133,8 @@ pub(crate) enum Origin {
     PushForwarded(super::Forwarded),
     /// docs/spec/mutations/scheduler.yaml, Allocated
     PushAllocated(Vec<super::ScheduledJob>),
+    /// docs/spec/storage/outbox.md, Seals
+    PushSeals(crate::outbox::Seals),
 }
 
 impl Origin {
@@ -152,6 +154,7 @@ impl Origin {
             Self::PushSealed(_) => OriginKind::PushSealed,
             Self::PushForwarded(_) => OriginKind::PushForwarded,
             Self::PushAllocated(_) => OriginKind::PushAllocated,
+            Self::PushSeals(_) => OriginKind::PushSeals,
         }
     }
 
@@ -186,6 +189,11 @@ impl Origin {
             Self::PushAuthor(worker) => record.text(worker),
             Self::PushForwarded(forwarded) => record.int(forwarded.barrier),
             Self::PushWritten(written) => record.bytes(&written.encode()),
+            Self::PushSeals(seals) => {
+                let mut out = value::Writer::new();
+                seals.write(&mut out);
+                record.bytes(&out.finish())
+            }
             Self::PushAllocated(jobs) => {
                 jobs.iter().fold(record.count(jobs.len()), |record, job| {
                     record.text(&job.job_id).value(&job.kept())
@@ -367,6 +375,12 @@ impl Origin {
             }
             OriginKind::PushSealed => Self::PushSealed(sealed_images(&mut values)?),
             OriginKind::PushAllocated => Self::PushAllocated(allocated_jobs(&mut values)?),
+            OriginKind::PushSeals => {
+                let mut input = value::Reader::new(values.bytes()?);
+                let seals = crate::outbox::Seals::read(&mut input).map_err(|_| unframed())?;
+                input.finish().map_err(|_| unframed())?;
+                Self::PushSeals(seals)
+            }
             OriginKind::PushForwarded => {
                 let barrier = values.int()?;
                 Self::PushForwarded(super::Forwarded { barrier })

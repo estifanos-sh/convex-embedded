@@ -113,6 +113,8 @@ pub struct RunPushed {
     pub files: Vec<crate::push::File>,
     /// docs/spec/fields/sealed.yaml, Image
     pub sealed: Vec<super::SealedImage>,
+    /// docs/spec/storage/outbox.md, Seals
+    pub seals: crate::outbox::Seals,
     /// docs/spec/fields/sealed.yaml, Call
     pub args: Option<value::Value>,
 }

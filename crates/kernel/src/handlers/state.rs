@@ -540,6 +540,7 @@ impl State {
             checkpoints: replay.checkpoints,
             files,
             sealed: Vec::new(),
+            seals: storage::Seals::default(),
             args: None,
         };
         (Some(replay.mutation_id), Some(Box::new(pushed)))

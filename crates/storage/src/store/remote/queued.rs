@@ -50,6 +50,7 @@ impl Txn<'_> {
             reads,
             written,
             sealed,
+            seals,
             parked,
             replica,
             ..
@@ -101,7 +102,7 @@ impl Txn<'_> {
                 &record,
                 (mutation, replica),
                 true,
-                &sealed,
+                (&sealed, &seals),
             )?)?;
         }
         #[cfg(feature = "counters")]
@@ -114,29 +115,16 @@ impl Txn<'_> {
             mutation_id,
             (now_ms, counter),
         )?;
-        if let Some(author) = author {
-            self.origin_record_put(
-                mutation_id.as_bytes(),
-                &crate::types::Origin::PushAuthor(author),
-            )?;
-        }
-        if !reads.is_empty() {
-            self.origin_record_put(
-                mutation_id.as_bytes(),
-                &crate::types::Origin::PushReads(reads),
-            )?;
-        }
-        if !written.images.is_empty() {
-            self.origin_record_put(
-                mutation_id.as_bytes(),
-                &crate::types::Origin::PushWritten(written),
-            )?;
-        }
-        if !sealed.is_empty() {
-            self.origin_record_put(
-                mutation_id.as_bytes(),
-                &crate::types::Origin::PushSealed(sealed),
-            )?;
+        let origins = [
+            author.map(crate::types::Origin::PushAuthor),
+            (!reads.is_empty()).then_some(crate::types::Origin::PushReads(reads)),
+            (!written.images.is_empty()).then_some(crate::types::Origin::PushWritten(written)),
+            (!sealed.is_empty()).then_some(crate::types::Origin::PushSealed(sealed)),
+            // docs/spec/storage/outbox.md, Seals
+            (!seals.is_empty()).then_some(crate::types::Origin::PushSeals(seals)),
+        ];
+        for origin in origins.into_iter().flatten() {
+            self.origin_record_put(mutation_id.as_bytes(), &origin)?;
         }
         self.origin_put(
             crate::types::OriginKind::PushEnvelope,
@@ -182,6 +170,7 @@ impl Txn<'_> {
             &[],
             &call.sealed,
             &call.allocated,
+            &call.seals,
             &outcome,
         ))
     }
@@ -195,7 +184,7 @@ impl Txn<'_> {
             Option<crate::keyspace::replicas::ReplicaRecord>,
         ),
         based: bool,
-        sealed: &[crate::types::SealedImage],
+        (sealed, seals): (&[crate::types::SealedImage], &crate::outbox::Seals),
     ) -> Result<crate::outbox::Frame, StorageError> {
         let args = self.hosted_value(&push.args)?;
         let replica = self.replica_held(replica)?;
@@ -294,6 +283,7 @@ impl Txn<'_> {
             &patches,
             &sealed,
             &self.allocated(push)?,
+            seals,
             &outcome,
         ))
     }
@@ -366,6 +356,7 @@ impl Txn<'_> {
             &[],
             &[],
             &crate::outbox::Allocated::default(),
+            &crate::outbox::Seals::default(),
             outcome,
         ))
     }
@@ -641,6 +632,17 @@ impl Txn<'_> {
         match self.queued_origin(OriginKind::PushSealed, mutation_id.as_bytes())? {
             Some(crate::types::Origin::PushSealed(sealed)) => Ok(sealed),
             _ => Ok(Vec::new()),
+        }
+    }
+
+    /// docs/spec/storage/outbox.md, Seals
+    pub(crate) fn queued_seals(
+        &self,
+        mutation_id: &str,
+    ) -> Result<crate::outbox::Seals, StorageError> {
+        match self.queued_origin(OriginKind::PushSeals, mutation_id.as_bytes())? {
+            Some(crate::types::Origin::PushSeals(seals)) => Ok(seals),
+            _ => Ok(crate::outbox::Seals::default()),
         }
     }
 

@@ -352,6 +352,7 @@ impl Kept {
                 images: Vec::new(),
                 sealed: Vec::new(),
                 allocated: storage::outbox::Allocated::default(),
+                seals: storage::Seals::default(),
                 outcome: storage::Outcome::Forwarded(forward.clone()),
             };
             (carried, forward.clone(), storage::Forwarded { barrier: 0 })

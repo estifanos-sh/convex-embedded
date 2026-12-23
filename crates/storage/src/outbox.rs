@@ -30,7 +30,7 @@ use crate::push::Image;
 use crate::types::SealedImage;
 
 /// docs/spec/storage/outbox.md, Version
-const VERSION: u8 = 24;
+const VERSION: u8 = 25;
 /// docs/spec/storage/outbox.md, Records
 const SETTLED: u8 = 3;
 const SETTLED_TEXT: usize = "{\"settled\":[]}".len();
@@ -405,6 +405,7 @@ impl Frame {
             &[],
             &[],
             &Allocated::default(),
+            &Seals::default(),
             &outcome,
         )
     }
@@ -424,6 +425,7 @@ impl Frame {
         patches: &[Option<Patch>],
         sealed: &[Sealed],
         allocated: &Allocated,
+        seals: &Seals,
         outcome: &Outcome,
     ) -> Self {
         let body = coded(
@@ -433,7 +435,7 @@ impl Frame {
             args,
             inserts,
             (images, patches, sealed),
-            (allocated, outcome),
+            (allocated, seals, outcome),
         );
         Self::Call { id, identity, body }
     }
@@ -588,7 +590,7 @@ fn coded(
     args: &Value,
     inserts: &[(&str, &str)],
     (images, patches, sealed): (&[Cow<'_, Image>], &[Option<Patch>], &[Sealed]),
-    (allocated, outcome): (&Allocated, &Outcome),
+    (allocated, seals, outcome): (&Allocated, &Seals, &Outcome),
 ) -> Vec<u8> {
     let write = |out: &mut value::Writer| {
         id_write(out, id);
@@ -652,6 +654,7 @@ fn coded(
         }
         sealed_write(out, sealed);
         allocated.write(out);
+        seals.write(out);
         outcome.write(out);
     };
     let mut measured = value::Writer::measure();
@@ -821,6 +824,67 @@ impl<'a> Item<'a> {
     }
 }
 
+/// docs/spec/storage/outbox.md, Seals
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Seals {
+    /// docs/spec/sync/keys.yaml, Borne, Sender
+    pub entries: Vec<([u8; 32], Vec<u8>)>,
+    pub secret: Option<Secret>,
+}
+
+/// docs/spec/storage/outbox.md, Seals
+#[derive(Clone, PartialEq, Eq)]
+pub struct Secret {
+    pub root: [u8; 32],
+    pub key: [u8; 16],
+    pub bytes: [u8; 32],
+}
+
+impl std::fmt::Debug for Secret {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Secret")
+            .field("root", &self.root)
+            .field("key", &self.key)
+            .finish_non_exhaustive()
+    }
+}
+
+impl Seals {
+    #[must_use]
+    pub const fn is_empty(&self) -> bool {
+        self.entries.is_empty() && self.secret.is_none()
+    }
+
+    pub(crate) fn write(&self, out: &mut value::Writer) {
+        out.count(self.entries.len());
+        for (root, bytes) in &self.entries {
+            out.raw(root);
+            out.bytes(bytes);
+        }
+        out.option(self.secret.as_ref(), &mut |out, secret| {
+            out.raw(&secret.root);
+            out.raw(&secret.key);
+            out.raw(&secret.bytes);
+        });
+    }
+
+    pub(crate) fn read(input: &mut value::Reader<'_>) -> Result<Self, value::Refusal> {
+        let count = input.count()?;
+        let mut entries = Vec::with_capacity(count.min(input.rest().len()));
+        for _ in 0..count {
+            entries.push((input.array()?, input.bytes()?));
+        }
+        let secret = input.option(&mut |input| {
+            Ok(Secret {
+                root: input.array()?,
+                key: input.array()?,
+                bytes: input.array()?,
+            })
+        })?;
+        Ok(Self { entries, secret })
+    }
+}
+
 /// docs/spec/storage/outbox.md, Coded
 struct Called {
     id: String,
@@ -834,6 +898,8 @@ struct Called {
     sealed: Vec<Sealed>,
     /// docs/spec/storage/outbox.md, Coded; docs/spec/mutations/scheduler.yaml, Allocated
     allocated: Allocated,
+    /// docs/spec/storage/outbox.md, Seals
+    seals: Seals,
     outcome: Outcome,
 }
 
@@ -909,6 +975,7 @@ impl Called {
         }
         let sealed = sealed_read(input)?;
         let allocated = Allocated::read(input)?;
+        let seals = Seals::read(input)?;
         let outcome = match input.tag(8)? {
             0 => Outcome::Run(Claim::read(input)?),
             1 => {
@@ -955,6 +1022,7 @@ impl Called {
             patches,
             sealed,
             allocated,
+            seals,
             outcome,
         })
     }
@@ -973,7 +1041,7 @@ impl Called {
             &self.args,
             &inserts,
             (&images, &self.patches, &self.sealed),
-            (&self.allocated, &self.outcome),
+            (&self.allocated, &self.seals, &self.outcome),
         )
     }
 
@@ -6404,6 +6472,7 @@ impl Outbox {
             images: called.images,
             sealed: called.sealed,
             allocated: called.allocated,
+            seals: called.seals,
             outcome: called.outcome,
         }))
     }
@@ -6442,6 +6511,8 @@ pub struct Carried {
     pub sealed: Vec<Sealed>,
     /// docs/spec/storage/outbox.md, Coded; docs/spec/mutations/scheduler.yaml, Allocated
     pub allocated: Allocated,
+    /// docs/spec/storage/outbox.md, Seals
+    pub seals: Seals,
     /// docs/spec/storage/outbox.md, Coded
     pub outcome: Outcome,
 }
@@ -6683,6 +6754,8 @@ impl Anatomy {
         took(parts, "sealed", &input);
         Allocated::read(&mut input)?;
         took(parts, "allocated", &input);
+        Seals::read(&mut input)?;
+        took(parts, "seals", &input);
         if input.tag(8)? <= 1 {
             took(parts, "outcome", &input);
             input.array::<16>()?;

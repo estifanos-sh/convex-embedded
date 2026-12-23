@@ -97,6 +97,9 @@
 //!   rotation, then emptied; and a parked call, then `n` and `10n` calls, then its run, then
 //!   emptied: no queued call replayed behind the waiting or parked one; and a waiting call laid
 //!   again still waiting: it keeps its place (`Named`, `Parked`). Alone as `placed`.
+//! - F76: `n` and `10n` calls keeping the keyring entries and secret their runs signed, the
+//!   process ended right after their commits, then emptied, replayed and settled: each queued
+//!   push holds what its commit kept, and no settled call's item comes back (`Seals`). In `placed`.
 //! - F74: `n` and `10n` calls made with the clock ahead, kept or rotated to a fresh writer, then
 //!   emptied and replayed with the clock back: each replay at the time its commit's run read
 //!   (`Claim`). In `placed`.
@@ -120,9 +123,9 @@ use super::store::{
     relocated as probe_relocated, replicas as probe_replicas, retimed as probe_retimed,
     retyping as probe_retyping, revived as probe_revived, rotated as probe_rotated,
     rotted as probe_rotted, runtimes as probe_runtimes, scheduled as probe_scheduled,
-    stranded as probe_stranded, uncarried as probe_uncarried, unheaded as probe_unheaded,
-    unkept as probe_unkept, unpaid as probe_unpaid, unwritten as probe_unwritten,
-    wiped as probe_wiped,
+    sealed as probe_sealed, stranded as probe_stranded, uncarried as probe_uncarried,
+    unheaded as probe_unheaded, unkept as probe_unkept, unpaid as probe_unpaid,
+    unwritten as probe_unwritten, wiped as probe_wiped,
 };
 
 /// docs/spec/sync/pages.yaml, Rejected
@@ -1825,6 +1828,13 @@ fn placed(n: usize) -> Result<bool, String> {
         n as u64,
         probe_replicas(&dir, n).map_err(fail)?,
         probe_replicas(&dir, 10 * n).map_err(fail)?,
+    ) & super::none(
+        "F76",
+        "outbox calls keeping what their runs signed, the process ended after their commits, then emptied and settled: items other than their commits kept, or a settled call's item back",
+        "calls",
+        n as u64,
+        probe_sealed(&dir, n).map_err(fail)?,
+        probe_sealed(&dir, 10 * n).map_err(fail)?,
     ) & retimed(n)?)
 }
 
