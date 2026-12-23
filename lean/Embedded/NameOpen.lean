@@ -34,10 +34,9 @@ the same `admitted`, so the handle read refuses everything today's read refuses,
 device of another account generation included (`staleHandleSample`), and opens the value of a
 writer past today's first page (`pastPageSample`).
 
-The counts are documents read per space and hashes per space, at 1, 10 and 1,000 members, for a
-page of 64 spaces in two shapes: one user owning every space (the enterprise bench) and a distinct
-owner with distinct members per space. Bytes use per-row sizes stated as parameters; they are
-estimates until the enterprise run's split replaces them.
+The counts are the documents a cold open reads, part by part, as the `core sealer` gate's
+deployment model answers its reads: `#guard` pins them to the gate's 76 and 7,819 at 10 and 1,000
+members and to a page of 64 spaces, one owner and its members shared or each space its own.
 
 ## Rejected: checking fewer recipients
 
@@ -55,8 +54,8 @@ Three designs that would read fewer rows a `Key` were weighed against this one a
   dishonest member's device bring a removed account back for every reader until a sealer refused
   it. Today every reader refuses that, and it is not traded for speed.
 * Readers no longer checking a `Key`'s recipients against their account logs (`wraps` at read),
-  only the sealer (`exact` in `sealable`) checking them: about 8 documents a member at a cold open
-  (E1, 2026-12-23). `signs` judges every later entry's signer by the last `Key`'s row for its
+  only the sealer (`exact` in `sealable`) checking them: each member's account log, about 4
+  documents a member at a cold open (E1, 2026-12-23). `signs` judges every later entry's signer by the last `Key`'s row for its
   account, so a `Key` addressing only its signer's account would leave every later entry signable
   by its devices alone: the audience captured for good, every reader agreeing the log is valid,
   where today the same entry refuses the log. Dropping `wraps` at read needs `signs` to stop
@@ -389,76 +388,108 @@ structure Space where
   removals : Nat
   /-- Sender records filed under the newest `Key`. -/
   senders : Nat
-  /-- The member accounts, the reader's among them. -/
+  /-- The audience's owner, whose user the reader finds once to read its sealer's record. -/
+  owner : Account
+  /-- The member accounts other than the reader's, each with an account log it reads. -/
   accounts : List Account
 deriving Repr
 
-/-- The entries of an account log: its root and its device. -/
-def accountLog : Nat := 2
+/-- The entries of an account log in the gate's fixture: its root, its `Key` and its device's. -/
+def accountLog : Nat := 3
 
-/-- The audience's log: its root, one `Add` a member, its `Key`s and removals. -/
-def logLength (s : Space) : Nat := 1 + s.members + s.keys + s.removals
+/-- The audience's log: its root, which adds its owner, one `Add` each other member, its `Key`s and
+removals. -/
+def logLength (s : Space) : Nat := s.members + s.keys + s.removals
+
+def cdiv (a b : Nat) : Nat := (a + b - 1) / b
+
+/-- A log read from its kept tip, which each read answers again (`docs/spec/sync/keys.yaml,
+Split`): the first read takes `PAGE` entries, each later one `PAGE - 1` past the tip. -/
+def logReads (n : Nat) : Nat := if n ≤ PAGE then 1 else 1 + cdiv (n - PAGE) (PAGE - 1)
+
+/-- The entries those reads answer, the tip once more a later read. -/
+def logEntries (n : Nat) : Nat := n + logReads n - 1
 
 /-- How the sealer's record is fetched: today's first page of every sender, or by its handle. -/
 inductive Fetch where
   | page | handle
 deriving DecidableEq, Repr
 
-/-- The documents finding the audience's keyring by its row reads (`keyring.ts`, `#found`), as the
-enterprise run measured the step. -/
-def findDocs : Nat := 4
-
 def senderDocs (f : Fetch) (s : Space) : Nat :=
   match f with | .page => min s.senders PAGE | .handle => 1
 
-/-- The keyring found, its entries, this account's wrap, the `Key`'s entry, its recipient rows, the
-sender records read, then every member's account log not yet held (its keyring row and entries). -/
+/-- One ring answer besides its entries (`keyring.ts`, `ring`): the keyring row, this account's
+wrap, the newest `Key`'s entry and first page of recipients read one row past it
+(`#recipientsOf`), and the sender records. Every page of the log is a ring answer today. -/
+def ringAnswer (f : Fetch) (s : Space) : Nat :=
+  1 + 1 + (1 + min s.members (PAGE + 1)) + senderDocs f s
+
+def ring (f : Fetch) (s : Space) : Nat :=
+  logReads (logLength s) * ringAnswer f s + logEntries (logLength s)
+
+/-- The `Key`'s recipient rows past the ring's page, a page a read: the `Key`'s entry, then a page
+and one row past it, the last page what is left. -/
+def recipientPages (s : Space) : Nat :=
+  if s.members ≤ PAGE then 0 else
+    let rest := s.members - PAGE
+    let pages := cdiv rest PAGE
+    pages + rest + (pages - 1)
+
+/-- One space's documents beside what the page reads once: its ring answers, the recipient pages
+after them, each account log not yet held (read from its root, then again from its tip once it
+advanced, `Split`), the audience's log read again from its tip, the sealer's record read by its
+handle (the ring's records arrive before the log verifies, so a cold open drops them), and the
+owner's user where its log is not held. -/
 def docs (f : Fetch) (s : Space) (held : List Account) : Nat :=
   let logs := (s.accounts.eraseDups.filter (fun a => !held.contains a)).length
-  findDocs + logLength s + 1 + 1 + s.members + senderDocs f s + logs * (1 + accountLog)
+  ring f s + recipientPages s + logs * (accountLog + 1) + 1 + 1 +
+    (if held.contains s.owner then 0 else 1)
 
 /-- One signature check an entry, then the commitment over every recipient. -/
 def hashes (s : Space) : Nat := logLength s + s.members
-
-/-- Estimated bytes a row: an entry, a wrap, a recipient row, a sender record. -/
-def entryBytes : Nat := 200
-def wrapBytes : Nat := 120
-def recipientBytes : Nat := 80
-def senderBytes : Nat := 200
-
-def bytes (f : Fetch) (s : Space) (held : List Account) : Nat :=
-  let logs := (s.accounts.eraseDups.filter (fun a => !held.contains a)).length
-  (1 + logLength s + 1) * entryBytes + wrapBytes + s.members * recipientBytes +
-    senderDocs f s * senderBytes + logs * (1 + accountLog) * entryBytes
 
 /-- A page of spaces, the account logs one space read held for the next. -/
 def pageCost (cost : Space → List Account → Nat) : List Space → List Account → Nat
   | [], _ => 0
   | s :: rest, held => cost s held + pageCost cost rest (held ++ s.accounts)
 
+/-- What a page reads once: `find`, and the reader's own log from its tip, twice. -/
+def pageOnce : Nat := 3
+
+def pageDocs (f : Fetch) (spaces : List Space) : Nat := pageOnce + pageCost (docs f) spaces []
+
 def pageSize : Nat := 64
 
-/-- The reader, account 0, owns every space alone or with members it shares across the page. -/
-def ownedPage (m : Nat) : List Space :=
-  (List.range pageSize).map fun _ =>
-    { members := m, keys := 1, removals := 0, senders := m, accounts := List.range m }
+/-- The gate's audience (`bench/core/src/scale/sealer/opened.rs`): an owner, account 1, and its
+`m - 1` other members, the reader among them, every member a sender. -/
+def gated (m : Nat) : Space :=
+  { members := m, keys := 1, removals := 0, senders := m, owner := 1,
+    accounts := (List.range m).map (· + 1) |>.filter (· != 2) }
 
-/-- Each space has its own owner and its own other members, the reader among them; at least two. -/
+/-- One owner, account 1, and the same members in every space of the page; the reader, account 0,
+is no sender. -/
+def sharedPage (m : Nat) : List Space :=
+  (List.range pageSize).map fun _ =>
+    { members := m, keys := 1, removals := 0, senders := m - 1, owner := 1,
+      accounts := (List.range (m - 1)).map (· + 1) }
+
+/-- Each space has its own owner and its own other members, the reader among them. -/
 def distinctPage (m : Nat) : List Space :=
   (List.range pageSize).map fun i =>
-    { members := m, keys := 1, removals := 0, senders := m,
-      accounts := 0 :: (List.range (m - 1)).map (fun j => 1 + i * m + j) }
+    { members := m, keys := 1, removals := 0, senders := m - 1, owner := 1 + i * m,
+      accounts := (List.range (m - 1)).map (fun j => 1 + i * m + j) }
 
-def perSpace (total : Nat) : Nat := total / pageSize
+-- The counts the gate measures (`core sealer`, a cold open of one sealed name at 10 and 1,000
+-- members), and a page of 64 measured on the same deployment model.
+#guard pageDocs .page [gated 10] = 76
+#guard pageDocs .page [gated 1000] = 7819
+#guard pageDocs .page (sharedPage 10) = 2280
+#guard pageDocs .page (sharedPage 1000) = 248416
+#guard pageDocs .page ((distinctPage 1000).take 8) = 62531
 
-def row (page : Nat → List Space) (f : Fetch) (m : Nat) : Nat × Nat × Nat :=
-  (perSpace (pageCost (docs f) (page m) []),
-    perSpace (pageCost (bytes f) (page m) []),
-    perSpace (pageCost (fun s _ => hashes s) (page m) []))
-
--- documents, bytes, hashes a space (today's page, by handle); one owner, members shared
-#eval [1, 10, 1000].map fun m => (m, row ownedPage .page m, row ownedPage .handle m)
--- documents, bytes, hashes a space (today's page, by handle); a distinct owner and members a space
-#eval [2, 10, 1000].map fun m => (m, row distinctPage .page m, row distinctPage .handle m)
+-- documents a space, today's page and by handle
+#eval [10, 1000].map fun m =>
+  (m, pageDocs .page [gated m], pageDocs .handle [gated m],
+    pageDocs .page (sharedPage m) / pageSize, pageDocs .page (distinctPage m) / pageSize)
 
 end Embedded.NameOpen
