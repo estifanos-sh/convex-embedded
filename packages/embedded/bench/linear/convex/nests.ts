@@ -616,3 +616,44 @@ export const second = replicated.mutation({
     return null;
   },
 });
+
+const ticked = makeFunctionReference<"mutation", { id: GenericId<"nests"> }>("nests:tick");
+
+/** One row's text `third` written: the nested call of `nears`. */
+export const tick = replicated.internalMutation({
+  args: { id: v.id("nests") },
+  handler: async (ctx, { id }) => {
+    await ctx.db.patch(id, { third: "ticked" });
+  },
+});
+
+/** `count` rows of the run from `from` on, each `bytes` long in its plain column. */
+export const pads = replicated.mutation({
+  args: { run: v.string(), from: v.number(), count: v.number(), bytes: v.number() },
+  handler: async (ctx, { run, from, count, bytes }) => {
+    for (let n = from; n < from + count; n++)
+      await ctx.db.insert("nests", { run, n, body: "b", spent: "x".repeat(bytes) });
+    return null;
+  },
+});
+
+/**
+ * `reads` rows of the run `pad` read, then row `n` of the run `target` written by a nested call,
+ * and a row that says so, whose id it returns.
+ */
+export const nears = replicated.mutation({
+  args: { n: v.number(), reads: v.number() },
+  handler: async (ctx, { n, reads }) => {
+    await ctx.db
+      .query("nests")
+      .withIndex("by_run", (q) => q.eq("run", "pad"))
+      .take(reads);
+    const target = await ctx.db
+      .query("nests")
+      .withIndex("by_run", (q) => q.eq("run", "target").eq("n", n))
+      .unique();
+    if (target === null) throw new Error(`no target ${n}`);
+    await ctx.runMutation(ticked, { id: target._id });
+    return await ctx.db.insert("parents", { run: "neared", n, status: "ran" });
+  },
+});

@@ -237,8 +237,10 @@ const entries = {
     list: { kind: "query", placement: "replicated", visibility: "public" },
     metadata: { kind: "mutation", placement: "replicated", visibility: "public" },
     named: { kind: "mutation", placement: "replicated", visibility: "internal" },
+    nears: { kind: "mutation", placement: "replicated", visibility: "public" },
     overflow: { kind: "mutation", placement: "replicated", visibility: "public" },
     overlapped: { kind: "mutation", placement: "replicated", visibility: "public" },
+    pads: { kind: "mutation", placement: "replicated", visibility: "public" },
     peek: { kind: "mutation", placement: "replicated", visibility: "public" },
     pending: { kind: "mutation", placement: "replicated", visibility: "public" },
     poisoned: { kind: "mutation", placement: "replicated", visibility: "public" },
@@ -257,6 +259,7 @@ const entries = {
     stamp: { kind: "mutation", placement: "replicated", visibility: "internal" },
     text: { kind: "mutation", placement: "replicated", visibility: "public" },
     thrown: { kind: "mutation", placement: "replicated", visibility: "internal" },
+    tick: { kind: "mutation", placement: "replicated", visibility: "internal" },
     together: { kind: "mutation", placement: "replicated", visibility: "public" },
     touch: { kind: "mutation", placement: "replicated", visibility: "public" },
     wide: { kind: "mutation", placement: "replicated", visibility: "public" },
@@ -683,7 +686,7 @@ const entries = {
 
 export const embeddedManifest = /* @__PURE__ */ stampManifest(entries, analysis, contexts);
 
-export const moduleGraphHash = "af4011ed9a1bbd31d0592aab92ad0bd02ffcd90e5ae37b5519ed378fb88b7f69";
+export const moduleGraphHash = "35d6df8e5f03d63d19a43838f2457b86a715ca302bce705f1c290c244b1d6d8a";
 
 export const schemaHash = "3b2a4f2126acbc3a041f786ba1af4f5362c1cf0a4e9989a391e0f60b50b5d02a";
 
