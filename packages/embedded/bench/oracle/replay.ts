@@ -119,8 +119,6 @@ const ASKED_ROOM = "ended asked no room";
 /** {@link Replay.rewritten}'s row in `reds.json`: two undeclared whole writes of one held text
  * merged where the later stands alone. */
 const REWRITTEN = "ended rewritten merged";
-/** docs/spec/sync/peers.yaml, Ranked: the listed red of a room row a nested call alone wrote. */
-const LODGED = "nested lodged unplaced";
 /** Arguments a query declaring none never named. */
 const ECHOED = { extra: "x", n: 1 };
 /** The writer the replica's held rows go under. */
@@ -3707,12 +3705,26 @@ export class Replay {
    * runs no later call and answers nothing, no pass over the row it deleted started, whichever
    * write the limit falls on; one that answers keeps them all. */
   /** docs/spec/sync/peers.yaml, Ranked: a pushed record's insert of a room row and its patch of
-   * one, each made by its own run and by a nested call alone, leave the row its plain unit alike. */
+   * one, written by its own run, by nested calls alone, by both in either order, the last join
+   * after an own write, and by a nested call it caught, leave the row one plain unit naming every cell a committed write wrote, and a
+   * caught call's writes none. */
   async lodged(): Promise<Failure[]> {
     return await this.#judged(async () => {
       const unplaced: string[] = [];
+      const cases: readonly (readonly ("own" | "nested" | "caught")[])[] = [
+        ["own"],
+        ["nested"],
+        ["own", "nested"],
+        ["nested", "own"],
+        ["nested", "nested"],
+        ["nested", "own", "nested"],
+        ["caught"],
+        ["caught", "own"],
+        ["own", "caught"],
+      ];
       for (const write of ["insert", "patch"] as const)
-        for (const nested of [false, true]) {
+        for (const steps of cases) {
+          if (write === "insert" && steps[0] === "caught" && steps.length > 1) continue;
           const room = await this.#store.write(async (ctx) => {
             const named = await ctx.app.insert(App.ROOMS, { kind: "shared" });
             await ctx.db.insert("keyrings", {
@@ -3739,12 +3751,15 @@ export class Replay {
               : undefined;
           this.#counter += 1;
           const key = this.#key();
+          const committed = steps.some((step) => step !== "caught");
           const local =
-            write === "insert" ? Replay.#minted(App.TALLIES, REPLICA, this.#counter) : undefined;
+            write === "insert" && committed
+              ? Replay.#minted(App.TALLIES, REPLICA, this.#counter)
+              : undefined;
           await this.#push([
             this.#sent(
               "lodge",
-              { room, n: 1, nested, ...(id === undefined ? {} : { id }) },
+              { room, n: 1, steps: [...steps], ...(id === undefined ? {} : { id }) },
               this.#counter,
               key,
               false,
@@ -3753,25 +3768,29 @@ export class Replay {
               () => {},
             ),
           ]);
-          const units = await this.#store.read(this.#store.now, async (ctx) => {
+          const left = await this.#store.read(this.#store.now, async (ctx) => {
             const row = (await ctx.app.query(App.TALLIES).collect()).find(
               (each) => each["room"] === room,
             );
-            return row === undefined ? -1 : Embedded.decode(row).units.length;
+            return row === undefined ? undefined : Embedded.decode(row).units;
           });
-          if (units !== 1)
-            unplaced.push(`${nested ? "a nested call's" : "its run's"} ${write}: ${units} unit(s)`);
+          const want = write === "insert" ? ["n", "room"] : ["n"];
+          const plain = left?.find(({ unit }) => unit === "");
+          const named = new Set(plain?.cells.map(({ cell }) => cell));
+          const placed = committed
+            ? left?.length === 1 &&
+              named.size === want.length &&
+              want.every((cell) => named.has(cell))
+            : write === "insert"
+              ? left === undefined
+              : left?.length === 0;
+          if (placed !== true)
+            unplaced.push(
+              `${write} by ${steps.join(", ")}: ${left === undefined ? "no row" : `${left.length} unit(s) naming ${[...named].join(",")}`}`,
+            );
         }
-      const listed = Replay.#listed(LODGED) !== undefined;
-      const nestedOnly =
-        unplaced.length > 0 && unplaced.every((each) => each.startsWith("a nested call's"));
-      if (unplaced.length > 0 && !(listed && nestedOnly))
+      if (unplaced.length > 0)
         this.#red("invariant", `a pushed room row's plain unit: ${unplaced.join("; ")}`);
-      if (listed && unplaced.length === 0)
-        this.#red(
-          "invariant",
-          `a room row a nested call alone wrote is placed: delete its row ${LODGED} in bench/oracle/reds.json`,
-        );
     });
   }
 

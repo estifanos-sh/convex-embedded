@@ -797,7 +797,45 @@ export class Growth {
     print(
       `growth: ${crowded ? "RED deployment" : "deployment"} a push's placements of rows in each of its audience frames and its account frame, frames read a placement 100 -> 1000: ${few.toFixed(1)} -> ${many.toFixed(1)}`,
     );
-    return { failed: (red ? 1 : 0) + (crowded ? 1 : 0) };
+    const lodges = async (n: number): Promise<number> => {
+      const store = new Versions(undefined, new Map([["t0", 10_001]]));
+      // oxlint-disable-next-line typescript/unbound-method -- applied to its own set, then restored
+      const add = Set.prototype.add;
+      let added = 0;
+      let named = 0;
+      await store.write(async (ctx) => {
+        const run: Run = Reflect.construct(Run, [ctx, installed, undefined]);
+        Set.prototype.add = function <T>(this: Set<T>, value: T): Set<T> {
+          added += 1;
+          return Reflect.apply(add, this, [value]);
+        };
+        try {
+          for (let at = 0; at < n; at += 1)
+            run.capture.lodge([{ table: "t0", rowId: "row", unit: "", cells: [`c${at}`] }]);
+          named = new Set(run.capture.lodging([]).flatMap(({ cells }) => cells)).size;
+        } finally {
+          Set.prototype.add = add;
+        }
+      });
+      if (named !== n) throw new TypeError(`lodged ${named} of ${n} cells`);
+      return added / n;
+    };
+    const installed = new Installation({
+      component,
+      schema: new Computed(
+        defineEmbeddedSchema({
+          rooms: replicatedTable({ name: v.string() }),
+          seats: replicatedTable({ room: v.id("rooms"), user: e.readers("room") }),
+          t0: replicatedTable({ room: e.audience(v.id("rooms")), n: v.number() }),
+        }),
+      ),
+    });
+    const [joins, more] = [await lodges(100), await lodges(1000)];
+    const copied = more > 2 * Math.max(joins, 1);
+    print(
+      `growth: ${copied ? "RED deployment" : "deployment"} a run's one-cell nested joins of one row, set entries added a join 100 -> 1000: ${joins.toFixed(1)} -> ${more.toFixed(1)}`,
+    );
+    return { failed: (red ? 1 : 0) + (crowded ? 1 : 0) + (copied ? 1 : 0) };
   }
 
   /** docs/spec/mutations/replay.yaml, Deployment: a table no schema names, which its first insert

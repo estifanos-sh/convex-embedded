@@ -13,7 +13,7 @@ import { TableNumber } from "../lib/table";
 import { fieldValue } from "../schema/field";
 import { EMBEDDED, Embedded, type Placement } from "../schema/embedded";
 import type { UnitPlacement } from "../component/placing";
-import type { Owed as Unplaced } from "./batch";
+import type { RoomUnit } from "../component/room";
 import { pointerPart } from "../schema/id";
 import { root } from "../schema/disclosure";
 import { record } from "../lib/record";
@@ -58,6 +58,14 @@ const UNCHANGED: ReadonlyMap<string, ConvexValue | undefined> = new Map();
 type Address<V> =
   | [id: GenericId<string>, value: V]
   | [table: string, id: GenericId<string>, value: V];
+
+/** {@link Ranked} */
+interface Lodged {
+  readonly cells: Set<string>;
+  readonly placed:
+    | { readonly kind: "joined"; readonly unit: RoomUnit }
+    | { readonly kind: "rewritten" };
+}
 
 export interface Owed {
   readonly table: string;
@@ -105,6 +113,7 @@ export class Recorder extends Capture implements HostedWriter {
     private readonly writes: HostedWriter,
     views?: Views,
     private readonly placing?: UnitPlacement,
+    readonly accounted: boolean = placing?.accounted === true,
   ) {
     super(ctx, installation, source, false, undefined, views);
   }
@@ -207,18 +216,58 @@ export class Recorder extends Capture implements HostedWriter {
     return placing.born(typeof room === "string" ? room : undefined, cells);
   }
 
-  /** {@link Ranked}, {@link Inserted} */
-  get unplaced(): Unplaced[] {
-    return [...this.cells.entries()].flatMap(([table, id, { cells }]) => {
-      const left = this.left(table, id);
-      if (!this.ledger.inserted(id) || left === undefined) return [];
-      const placed = this.#born(table, this.installation.room(table, id, left), [...cells]);
-      if (placed === undefined) return [];
-      const value = decodeValue(Embedded.decode(left).placing([placed]).value);
-      return value === undefined || equalValues(value, left[EMBEDDED] ?? null)
-        ? []
-        : [{ table, id, set: { [EMBEDDED]: value }, unset: [] }];
-    });
+  /** {@link Ranked} */
+  readonly #lodged = new Rows<Lodged>();
+
+  /** {@link Ranked} */
+  lodge(units: readonly RoomUnit[]): void {
+    for (const unit of units) {
+      const cells = this.#lodged.get(unit.table, unit.rowId)?.cells ?? new Set<string>();
+      for (const cell of unit.cells) cells.add(cell);
+      this.#lodged.set(unit.table, unit.rowId, { cells, placed: { kind: "joined", unit } });
+    }
+  }
+
+  /** {@link Ranked} */
+  #rewrote(table: string, id: string): void {
+    const prior = this.#lodged.get(table, id);
+    if (prior?.placed.kind === "joined")
+      this.#lodged.set(table, id, { cells: prior.cells, placed: { kind: "rewritten" } });
+  }
+
+  /** {@link Ranked} */
+  lodging(also: readonly { table: string; rowId: string }[]): RoomUnit[] {
+    const written = new Rows<Set<string>>();
+    const add = (table: string, rowId: string, cells: Iterable<string>) => {
+      const held = written.get(table, rowId) ?? new Set<string>();
+      for (const cell of cells) held.add(cell);
+      written.set(table, rowId, held);
+    };
+    for (const [table, rowId, { cells }] of this.cells.entries()) add(table, rowId, cells);
+    for (const [table, rowId, { cells }] of this.#lodged.entries()) add(table, rowId, cells);
+    for (const { table, rowId } of also) add(table, rowId, []);
+    const out: RoomUnit[] = [];
+    for (const [table, rowId, cells] of written.entries()) {
+      if (!this.installation.roomed(table) && !this.accounted) continue;
+      const latest = this.#lodged.get(table, rowId)?.placed;
+      if (latest?.kind === "joined") {
+        out.push({ ...latest.unit, cells: [...cells] });
+        continue;
+      }
+      const left = this.left(table, rowId);
+      const room = this.installation.room(table, rowId, left);
+      const { units: held, room: placed } = Embedded.decode(left);
+      out.push({
+        table,
+        rowId,
+        unit: "",
+        ...(typeof room === "string" ? { room } : {}),
+        cells: [...cells],
+        ...(held.length === 0 ? {} : { units: [...held] }),
+        ...(placed === undefined ? {} : { placed }),
+      });
+    }
+    return out;
   }
 
   /** {@link Audience}, {@link Stated} */
@@ -315,6 +364,7 @@ export class Recorder extends Capture implements HostedWriter {
     const plain = this.plainValue(table, value);
     const stored = Embedded.decode(current);
     this.cell(table, id, Object.keys(plain), stored);
+    this.#rewrote(table, id);
     this.#keep(
       plain,
       current,
@@ -462,6 +512,7 @@ export class Recorder extends Capture implements HostedWriter {
     const current = await this.row(table, id);
     const stored = Embedded.decode(current);
     this.cell(table, id, Object.keys(next), stored);
+    this.#rewrote(table, id);
     const presence = this.#presence(table, value, true, current);
     this.unkeyed(table, id, current, presence);
     this.#keep(

@@ -48,6 +48,8 @@ import {
 import { Ancestry, type Move } from "./sequenced/ancestry";
 import { type Bond, Replicas } from "./sequenced/replicas";
 import { UnitPlacement } from "./placing";
+import { UnitRow } from "./unitrow";
+import { Hex } from "../lib/digest";
 import { Taken } from "./sequenced/taken";
 import { Room as Rooms } from "./room";
 import { Stamp } from "./stamp";
@@ -224,8 +226,19 @@ const roomed = async (room: Rooms, record: Pushed, { placing, rooms }: Framed): 
     for (const { table, id, cell } of pushed.read) read.add(table, id, cell);
     await room.claim({ writer, counter }, pushed.claims ?? [], wrote, read);
   }
+  const placed = new Rows<ReadonlySet<string>>();
+  for (const { table, rowId, room: named, units: held, placed: stood } of pushed.units ?? []) {
+    const plain = held?.find((each) => each.unit === "");
+    const at = named === undefined ? "" : Hex.encode(new Uint8Array(UnitRow.room(named)));
+    const was = stood === undefined ? "" : Hex.encode(new Uint8Array(stood));
+    if (inserted.has(rowId) && plain !== undefined && at === was)
+      placed.set(table, rowId, new Set(plain.cells.map(({ cell }) => cell)));
+  }
   for (const unit of units)
-    if (unit.unit !== "" || !inserted.has(unit.rowId))
+    if (
+      unit.unit !== "" ||
+      !unit.cells.every((cell) => placed.get(unit.table, unit.rowId)?.has(cell) === true)
+    )
       await room.render(
         unit,
         [placing.rendered(unit.table, unit.rowId, rooms.get(unit.table, unit.rowId))],

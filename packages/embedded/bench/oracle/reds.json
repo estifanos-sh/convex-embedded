@@ -6623,11 +6623,7 @@
       }
     ],
     "entropy": 8,
-    "seeds": [
-      8,
-      39,
-      283
-    ],
+    "seeds": [8, 39, 283],
     "owner": "oracle (T-01a29208-74ac)",
     "cause": "a page created after a reset in a space made before it is refused NOT_FOUND for that space (docs/spec/sync/reset.md); drawn by the reset tail, not yet traced, and tested with the blocks:insert row for one cause"
   },
@@ -6649,12 +6645,7 @@
       }
     ],
     "entropy": 12,
-    "seeds": [
-      12,
-      51,
-      195,
-      222
-    ],
+    "seeds": [12, 51, 195, 222],
     "owner": "oracle (T-01a29208-74ac)",
     "cause": "a block inserted after a reset in a space made before it is refused NOT_FOUND for that space (docs/spec/sync/reset.md); drawn by the reset tail, not yet traced, and tested with the pages:create row for one cause"
   },
@@ -6681,9 +6672,7 @@
       }
     ],
     "entropy": 163,
-    "seeds": [
-      163
-    ],
+    "seeds": [163],
     "owner": "kept-roots (T-01a29381-9a89-7236-a7cd-1d2092d50a42)",
     "cause": "seed 163: a corrupt end empties the keyring store that held the root the space's run signed, so the outbox replays the space's insert with no root, the deployment files it unrooted, and the invite waits on a log no act can root (docs/spec/sync/keys.yaml, Borne; the fix is Rode round 4, rift/rode-model-4, lean/Embedded/Rode.lean, Kept.later_unrooted)"
   },
@@ -6758,9 +6747,7 @@
       }
     ],
     "entropy": 163,
-    "seeds": [
-      163
-    ],
+    "seeds": [163],
     "owner": "kept-roots (T-01a29381-9a89-7236-a7cd-1d2092d50a42)",
     "cause": "seed 163 with a sealed space: a corrupt end empties the keyring store that held the root, first Key and sender record the space's run signed, so the replay files the space unrooted and the invite never settles (docs/spec/sync/keys.yaml, Borne; the fix is Rode round 4, rift/rode-model-4, lean/Embedded/Rode.lean, Kept.later_unrooted)"
   },
@@ -6799,9 +6786,7 @@
       }
     ],
     "entropy": 226,
-    "seeds": [
-      226
-    ],
+    "seeds": [226],
     "owner": "sealing (T-01a29208-8234-7692-980d-dcae0bac257d)",
     "cause": "an unslot leaves device 1's borne keyless root unsent, its append in flight when the reset ends the session; the emptying reopen keeps no proposal of it, so no later driver sends the root and the page it roots never shows (docs/spec/sync/keys.yaml, Borne; docs/spec/storage/outbox.md, Kept)"
   },
@@ -9126,9 +9111,7 @@
       }
     ],
     "entropy": 2,
-    "seeds": [
-      2
-    ],
+    "seeds": [2],
     "owner": "durable (T-01a29381-9a89-7236-a7cd-1d2092d50a42), sealing (T-01a29208-8234-7692-980d-dcae0bac257d): format 26",
     "cause": "the private space's keyring root is a borne append (_embedded/keyrings:append carried by spaces:create) its device's held keys sent and the reset's session end answered unanswered; retype and visit keep spaces:create unsent behind them, and after the emptying reopen the outbox replays it with empty seals, since production writes Seals::default() (crates/kernel/src/handlers/state.rs, pushed; crates/kernel/src/hosted.rs) and no driver reads them, so no driver is handed the root again and the space's keyring is never filed (docs/spec/storage/outbox.md, Seals; docs/spec/sync/keys.yaml, Borne)"
   },
@@ -9466,11 +9449,5 @@
     "gate": "inserts into a table declaring a v.record keyed by v.id that the deployment refuses",
     "owner": "server-ids (T-01a2a24a-0a56-7061-8f46-a79699173016)",
     "cause": "plain Convex answers the insert. The deployment refuses every write to the table EMBEDDED_DEFINITION, the field left out or not, since compiling the table's ids refuses a record's v.id key as untranslatable (packages/embedded/src/schema/id.ts, Walk), and the device, which accepted the write, takes it back. The refusal goes once a landing translates record keys"
-  },
-  {
-    "side": "replay",
-    "check": "nested lodged unplaced",
-    "owner": "protocol (T-01a291cd-debc-75cf-8d45-9fa9e3ef3f85)",
-    "cause": "plant: a room row a pushed record's nested call alone inserts or patches gets no plain unit: the parent's run absorbs the nested ledger's rows without the cells they wrote (server/run.ts, join), so its room push names no unit for the row and its crossing renders none (docs/spec/sync/peers.yaml, Ranked). The row still reaches every member, through their pages, which disclose by the handler's return and never by the unit; what a member loses is its placement: the deployment's answer brings the row's cells with no source and no mark of the writer's turn, and no room digest, until a later write by a run's own handler renders the unit"
   }
 ]

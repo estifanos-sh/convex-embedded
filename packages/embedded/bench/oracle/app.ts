@@ -71,7 +71,7 @@ import {
   paginationOptsValidator,
   queryGeneric,
 } from "convex/server";
-import { ConvexError, type Value, v } from "convex/values";
+import { ConvexError, type GenericId, type Value, v } from "convex/values";
 
 import { encodeAnalysis } from "../../src/schema/analysis";
 import { stampManifest } from "../../src/schema/stamp";
@@ -245,6 +245,8 @@ const schema = defineEmbeddedSchema({
     n: v.number(),
     // oxlint-disable-next-line unicorn/no-thenable -- docs/spec/sync/peers.yaml, Superseded: a field named `then` reads as any other
     then: v.optional(v.number()),
+    /** docs/spec/sync/peers.yaml, Ranked: written by a caught call alone. */
+    caught: v.optional(v.number()),
   }),
 });
 
@@ -399,6 +401,7 @@ const NAMES = [
   "tallied",
   "tally",
   "lodged",
+  "unlodged",
   "lodge",
   "memoed",
   "planted",
@@ -520,8 +523,9 @@ const unroomed = async (ctx: { db: object }, tally: string): Promise<void> => {
 };
 const refailed = makeFunctionReference<"mutation", { tally: string }, null>("notes:refailed");
 /** docs/spec/sync/peers.yaml, Ranked: a tally inserted in `room`, or `id`'s count set to `n`. */
-type Lodging = { room: string; id?: string; n: number };
-const lodged = makeFunctionReference<"mutation", Lodging, null>("notes:lodged");
+type Lodged = { room: string; id?: string; n: number };
+const lodged = makeFunctionReference<"mutation", Lodged, GenericId<"tallies">>("notes:lodged");
+const unlodged = makeFunctionReference<"mutation", Lodged, null>("notes:unlodged");
 const lodging = {
   room: v.id("rooms"),
   id: v.optional(v.id("tallies")),
@@ -3318,24 +3322,41 @@ const notes = {
       return handedCount(lazy, () => tally?.n ?? 0);
     },
   }),
-  /** docs/spec/sync/peers.yaml, Ranked: `lodged`'s write. */
+  /** docs/spec/sync/peers.yaml, Ranked: `lodged`'s write, answering the tally's id. */
   lodged: replicated.mutation({
     args: lodging,
     handler: async (ctx, { room, id, n }) => {
-      if (id === undefined) await ctx.db.insert("tallies", { room, n });
-      else await ctx.db.patch("tallies", id, { n });
-      return null;
+      if (id === undefined) return await ctx.db.insert("tallies", { room, n });
+      await ctx.db.patch("tallies", id, { n });
+      return id;
     },
   }),
-  /** docs/spec/sync/peers.yaml, Ranked: `lodged`'s write made by this run, or by a nested
-   * call of it alone where `nested`. */
+  /** docs/spec/sync/peers.yaml, Ranked: a write of `caught`, then thrown, so it commits nothing. */
+  unlodged: replicated.mutation({
+    args: lodging,
+    handler: async (ctx, { room, id, n }) => {
+      if (id === undefined) await ctx.db.insert("tallies", { room, n, caught: n });
+      else await ctx.db.patch("tallies", id, { caught: n });
+      throw new ConvexError("unlodged");
+    },
+  }),
+  /** docs/spec/sync/peers.yaml, Ranked: `lodged`'s write in each of `steps`, by this run, a nested
+   * call, or a nested call it catches, the first inserting where `id` is absent. */
   lodge: replicated.mutation({
-    args: { ...lodging, nested: v.boolean() },
-    handler: async (ctx, { nested, ...write }) => {
-      if (nested) await ctx.runMutation(lodged, write);
-      else if (write.id === undefined)
-        await ctx.db.insert("tallies", { room: write.room, n: write.n });
-      else await ctx.db.patch("tallies", write.id, { n: write.n });
+    args: {
+      ...lodging,
+      steps: v.array(v.union(v.literal("own"), v.literal("nested"), v.literal("caught"))),
+    },
+    handler: async (ctx, { room, id, n, steps }) => {
+      let target = id;
+      for (const [at, step] of steps.entries()) {
+        const write = { room, n: n + at, ...(target === undefined ? {} : { id: target }) };
+        if (step === "nested") target = await ctx.runMutation(lodged, write);
+        else if (step === "caught") await ctx.runMutation(unlodged, write).catch(() => null);
+        else if (target === undefined)
+          target = await ctx.db.insert("tallies", { room, n: write.n });
+        else await ctx.db.patch("tallies", target, { n: write.n });
+      }
       return null;
     },
   }),

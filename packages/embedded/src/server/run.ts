@@ -122,12 +122,7 @@ export class Run {
     this.#before = joining?.unmetered ?? Meter.UNREAD;
     const replay = replayed?.replay;
     this.source = replayed?.source(() => this.capture);
-    this.capture = new Recorder(
-      ctx,
-      installation,
-      this.source,
-      ctx.db,
-      replayed === undefined && joining === undefined ? new Views(installation) : undefined,
+    const placing =
       replay === undefined
         ? undefined
         : new UnitPlacement(
@@ -139,7 +134,15 @@ export class Run {
                 ? []
                 : [{ room, bytes: read.bytes, arrivals: arrivals ?? [] }];
             }),
-          ),
+          );
+    this.capture = new Recorder(
+      ctx,
+      installation,
+      this.source,
+      ctx.db,
+      replayed === undefined && joining === undefined ? new Views(installation) : undefined,
+      placing,
+      placing?.accounted === true || joining?.accounted === true,
     );
     if (this.source !== undefined)
       this.capture.lineages.expect(
@@ -574,6 +577,7 @@ export class Run {
           token,
           ...(handed === undefined ? {} : { budget: handed }),
           ...(this.capture.watching ? { watched: true as const } : {}),
+          ...(this.capture.accounted ? { accounted: true as const } : {}),
           counters: { ...this.counters, contexts: this.opened.count + 1 },
           ...(replay === undefined ? {} : { replay }),
           ...(entropy === undefined ? {} : { entropy }),
@@ -620,11 +624,13 @@ export class Run {
       refused,
       unmetered,
       read,
+      units,
     } = joined;
     this.capture.admit(admitted ?? []);
     this.capture.defers(roots ?? [], cancelled ?? []);
     await loaded?.learned(learned);
     this.capture.watched(read ?? []);
+    this.capture.lodge(units ?? []);
     this.capture.lineages.hand(named, []);
     for (const { table, rowId, deleted } of rows)
       if (deleted === true) this.capture.lineages.deleted(table, rowId);

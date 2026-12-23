@@ -27,11 +27,10 @@ import { DocumentSize } from "../lib/size";
 import { hashValue } from "../lib/hash";
 import { worded, validateJson } from "../client/validate";
 import { Returned } from "../lib/returned";
-import { EMBEDDED, Embedded } from "../schema/embedded";
+import { EMBEDDED } from "../schema/embedded";
 import { Roots } from "./roots";
 import { fieldValue } from "../schema/field";
 import { ReplicaName } from "../component/replicaname";
-import { decodeNamed } from "../sequence/room/scope";
 import { equalValues } from "../sequence/values";
 import {
   Envelopes,
@@ -323,8 +322,10 @@ export class Replays {
     const refused = this.mutation.refusal(value, run.capture);
     const answered = await run.answer();
     const read = Watched.listed(run.capture.fields);
+    const units = run.capture.lodging([]);
     const joined = {
       ...answered,
+      ...(units.length === 0 ? {} : { units }),
       value,
       unmetered: run.unmetered,
       ...(read.length === 0 ? {} : { read }),
@@ -754,16 +755,12 @@ export class Replays {
       );
       return own.length === 0 ? [] : [{ each, own }];
     });
-    const owed = [
-      ...owing.map(({ each: { table, id }, own }) => ({
-        table,
-        id,
-        set: Object.fromEntries(own.filter(([, value]) => value !== undefined)),
-        unset: own.flatMap(([name, value]) => (value === undefined ? [name] : [])),
-      })),
-      // docs/spec/sync/peers.yaml, Ranked
-      ...capture.unplaced,
-    ];
+    const owed = owing.map(({ each: { table, id }, own }) => ({
+      table,
+      id,
+      set: Object.fromEntries(own.filter(([, value]) => value !== undefined)),
+      unset: own.flatMap(([name, value]) => (value === undefined ? [name] : [])),
+    }));
     await run.owe(
       owing.map(({ each }) => each),
       rendering
@@ -887,28 +884,11 @@ export class Replays {
     { plain }: { plain: boolean },
   ): { room?: RoomPush } {
     const { frames, claims } = pushed;
-    const accounted = (frames ?? []).some(({ room }) => decodeNamed(room).kind === "account");
-    const written = new Rows<ReadonlySet<string>>();
-    for (const [table, rowId, { cells }] of capture.cells.entries())
-      written.set(table, rowId, cells);
-    for (const { table, rowId } of verdicts)
-      if (!written.has(table, rowId)) written.set(table, rowId, new Set());
-    const units = [];
+    const units = capture.lodging(verdicts);
     const sealed = [];
-    for (const [table, rowId, cells] of written.entries()) {
-      if (!installation.roomed(table) && !accounted) continue;
+    for (const [table, rowId, { cells }] of capture.cells.entries()) {
+      if (!installation.roomed(table) && !capture.accounted) continue;
       const left = capture.left(table, rowId);
-      const room = installation.room(table, rowId, left);
-      const { units: held, room: placed } = Embedded.decode(left);
-      units.push({
-        table,
-        rowId,
-        unit: "",
-        ...(typeof room === "string" ? { room } : {}),
-        cells: [...cells],
-        ...(held.length === 0 ? {} : { units: [...held] }),
-        ...(placed === undefined ? {} : { placed }),
-      });
       for (const declared of installation.sealed.get(table) ?? []) {
         const value = left?.[declared.field];
         const row = left?.[declared.audience];

@@ -32,7 +32,7 @@ import { carriedValidator } from "../component/carried";
 import { appendValidator, appendedValidator } from "../component/keyring";
 import { stoodValidator } from "../component/carrier";
 import { droppedValidator } from "../component/sequenced/collect";
-import { roomClaimValidator, roomFrameValidator } from "../component/room";
+import { roomClaimValidator, roomFrameValidator, roomUnitValidator } from "../component/room";
 import { pairValidator, versionValidator } from "../component/chunked/version";
 import { writtenValidator } from "../schema/embedded";
 import { enteredValidator, heldLeftValidator, placeValidator } from "../component/chunked/heads";
@@ -955,6 +955,8 @@ export const joinValidator = () =>
     carried: v.optional(v.literal(true)),
     /** docs/spec/sync/peers.yaml, Superseded */
     watched: v.optional(v.literal(true)),
+    /** docs/spec/sync/peers.yaml, Ranked */
+    accounted: v.optional(v.literal(true)),
     /** docs/spec/runtime/meta.yaml, Nested */
     budget: v.optional(budgetValidator()),
     /** docs/spec/fields/lineage.yaml, Inline */
@@ -1054,6 +1056,8 @@ export const joinedValidator = () =>
     refiled: v.optional(refiledValidator()),
     value: v.any(),
     refused: v.optional(v.string()),
+    /** docs/spec/sync/peers.yaml, Ranked */
+    units: v.optional(v.array(roomUnitValidator())),
   });
 export type Joined = Infer<ReturnType<typeof joinedValidator>>;
 export const joinedCrossing = new Crossed(joinedValidator);
