@@ -48,6 +48,7 @@ import type { Receipt } from "../../src/component/sequenced/answers";
 import { Retirement } from "../../src/component/retirement";
 import { write as asksWrite } from "../../src/component/asks";
 import { Room } from "../../src/component/room";
+import type { Signer } from "../../src/component/sequenced/admissions";
 import { Header } from "../../src/sequence/room/header";
 import { Writer as Owner } from "../../src/sequence/writer";
 import { Cells } from "../../src/lib/cells";
@@ -1249,7 +1250,11 @@ export class Growth {
   /** docs/spec/sync/peers.yaml, Ranked: a record's room frame, sent twice in its push, is held
    * once, and admitting it reads no room record of the deployment's, for no earlier call admitted
    * that record's counter. */
-  static async framed(this: void, print: (line: string) => void): Promise<{ failed: number }> {
+  static async #frame(this: void): Promise<{
+    frame: { room: string; header: ArrayBuffer; signature: ArrayBuffer };
+    writer: string;
+    signer: Signer;
+  }> {
     const pair = await crypto.subtle.generateKey("Ed25519", true, ["sign", "verify"]);
     if (!("privateKey" in pair)) throw new TypeError("Ed25519 made no pair");
     const key = new Uint8Array(await crypto.subtle.exportKey("raw", pair.publicKey));
@@ -1278,22 +1283,20 @@ export class Growth {
     const digest = Room.digest(room, header);
     const signature = await crypto.subtle.sign("Ed25519", pair.privateKey, digest.slice());
     const frame = { room, header: header.slice().buffer, signature };
+    return {
+      frame,
+      writer: Hex.encode(writer),
+      signer: { room, anchor: 0, log: Hex.encode(log), ...author, key: key.slice().buffer, era },
+    };
+  }
+
+  static async framed(this: void, print: (line: string) => void): Promise<{ failed: number }> {
+    const { frame, writer, signer } = await Growth.#frame();
     const store = new Versions();
     const ranges = store.tabled.ranged.roomRecords ?? 0;
     const admitted = await store.write(async (ctx) => {
       const rooms: Room = Reflect.construct(Room, [ctx]);
-      const verified = await rooms.admit(
-        { writer: Hex.encode(writer), counter: 1 },
-        [frame, frame],
-        {
-          room,
-          anchor: 0,
-          log: Hex.encode(log),
-          ...author,
-          key: key.slice().buffer,
-          era,
-        },
-      );
+      const verified = await rooms.admit({ writer, counter: 1 }, [frame, frame], signer);
       return verified.length;
     });
     const ranged = (store.tabled.ranged.roomRecords ?? 0) - ranges;
@@ -1303,6 +1306,60 @@ export class Growth {
     const red = admitted !== 2 || held !== 1 || ranged > 0;
     print(
       `growth: ${red ? "RED deployment" : "deployment"} a record's room frame sent twice in its push: frames admitted ${admitted} of 2, room records held ${held} of 1, room record ranges read ${ranged}`,
+    );
+    return { failed: red ? 1 : 0 };
+  }
+
+  /** docs/spec/sync/peers.yaml, Superseded: a room record's admission ends the claims on it, its
+   * superseded and passed cells alike, and the release of the record claimed ends them, each by one
+   * range of claims, never one a kind. */
+  static async claimed(this: void, print: (line: string) => void): Promise<{ failed: number }> {
+    const { frame, writer, signer } = await Growth.#frame();
+    const claimer = "d4".repeat(17);
+    const store = new Versions();
+    const tables = ["superseded", "passed"];
+    const ranged = (): number =>
+      tables.reduce((sum, table) => sum + (store.tabled.ranged[table] ?? 0), 0);
+    const left = (): Promise<number> =>
+      store.write(async (ctx) => {
+        let rows = 0;
+        for (const table of tables) rows += (await ctx.db.query(table).collect()).length;
+        return rows;
+      });
+    const claim = (): Promise<void> =>
+      store.write(async (ctx) => {
+        const rooms: Room = Reflect.construct(Room, [ctx]);
+        await rooms.admit({ writer: claimer, counter: 1 }, [], signer);
+        const wrote = new Cells();
+        wrote.add("notes", "r", "title");
+        const cells = ["title", "body"].map((cell) => ({ table: "notes", rowId: "r", cell }));
+        await rooms.claim(
+          { writer: claimer, counter: 1 },
+          [{ writer, counter: 1, frame, cells }],
+          wrote,
+          new Cells(),
+          new Set(),
+        );
+      });
+    await claim();
+    const filed = await left();
+    await store.write(async (ctx) => {
+      const rooms: Room = Reflect.construct(Room, [ctx]);
+      const verified = await rooms.admit({ writer, counter: 1 }, [frame], signer);
+      await rooms.supersede(verified, [], false);
+    });
+    const superseding = ranged();
+    const superseded = await left();
+    await claim();
+    await store.write(async (ctx) => {
+      const rooms: Room = Reflect.construct(Room, [ctx]);
+      await rooms.release(writer, 1);
+    });
+    const releasing = ranged();
+    const gone = await left();
+    const red = filed !== 2 || superseded !== 0 || gone !== 0 || superseding > 1 || releasing > 1;
+    print(
+      `growth: ${red ? "RED deployment" : "deployment"} a claim's superseded and passed cells of one room record: filed ${filed} of 2, left once it is admitted ${superseded} and once its claims are released ${gone}, claim ranges admitting it read ${superseding} and releasing ${releasing}, one each`,
     );
     return { failed: red ? 1 : 0 };
   }
