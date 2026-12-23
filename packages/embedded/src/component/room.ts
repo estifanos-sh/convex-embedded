@@ -178,6 +178,7 @@ export class Room {
     this.#signer = { known: signer };
     const out: Verified[] = [];
     const known = new Map<string, Framed>();
+    const filed = new Set<string>();
     for (const frame of frames) {
       const verified = await this.#verify(frame);
       if (
@@ -193,11 +194,7 @@ export class Room {
           "EMBEDDED_INVALID_ARGUMENT",
           "A room frame's header names another record, or its author's device key did not sign it.",
         );
-      const held = await this.ctx.db
-        .query("roomRecords")
-        .withIndex("by_record", (q) => q.eq("writer", writer).eq("counter", counter))
-        .collect();
-      if (!held.some(({ digest }) => digest === verified.digest))
+      if (!filed.has(verified.digest))
         await this.ctx.db.insert("roomRecords", {
           writer,
           counter,
@@ -205,11 +202,8 @@ export class Room {
           digest: verified.digest,
           reference: verified.bytes,
         });
-      for (const { room, reference } of [
-        ...held,
-        { room: verified.room, reference: verified.bytes },
-      ])
-        known.set(room, Frames.decode(reference));
+      filed.add(verified.digest);
+      known.set(verified.room, Frames.decode(verified.bytes));
       out.push(verified);
     }
     if (frames.length > 0) this.#frames.know(writer, counter, known);

@@ -1571,7 +1571,14 @@ Ranked:
     (`lean/Embedded/RoomSwitch.lean`, `same_snapshot_once`, where two snapshots hide one,
     `thru_ahead_hides`, or count it twice, `thru_behind_doubles`), and two ends that landed one
     snapshot hold one decided set whatever each read before (`lean/Embedded/RoomOrder.lean`,
-    `p4_history_free`, `p4_per_cell`). The component keeps each room record's reference beside its run, 60 B,
+    `p4_history_free`, `p4_per_cell`). The component files a record's room records once, in the
+    call that admits its counter: no stale, held or again judgment files a frame, and a refusal
+    admits its counter filing none (sync/push.yaml, Refused). No later call admits that counter again: a
+    resend of it is answered from its receipt (mutations/admission.yaml, Resend), a store reset
+    replaying it under its claim meets that receipt too, for the deployment's reset keeps every
+    admission and its counters (sync/reset.md, Kept), and a retirement ends the admission row in
+    place (mutations/admission.yaml, Retired). So admitting a frame reads no room record, and a
+    frame sent twice in one push is filed once. The component keeps each room record's reference beside its run, 60 B,
     read from the header the push carries, never from the pusher's word: it admits a frame only
     where the header names the pushing record, its writer and counter the record's, and the key
     the room's logs give the header's author signed it, the account the audience log's entry at
