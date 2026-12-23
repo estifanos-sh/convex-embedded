@@ -834,10 +834,12 @@ Inserted:
 
 Removed:
   rule: >-
-    A patch naming an optional collaborative field `undefined`, or a replace omitting one, removes
-    it as Convex does: the row holds no key for it, so a read sees none and an index files it as
-    absent. It authors what a write of the kind's empty value authors and, unless the field already
-    stands removed, a `Clear` of the field's presence, a register beside its containers under the
+    An insert or replace must supply every required collaborative field as an own value, and a patch
+    may not remove one, refused `EMBEDDED_INVALID_ARGUMENT` as Convex's validator refuses it. A
+    replace omitting an optional one, or a patch naming it `undefined`, removes it as Convex does:
+    the row holds no key for it, so a read sees none and an index files it as absent. It authors
+    what a write of the kind's empty value authors and, unless the field already stands removed, a
+    `Clear` of the field's presence, a register beside its containers under the
     key `$presence`, which no Convex field name can be. While that register's latest write known to
     a view, by stamp, writer, counter and op index, is a `Clear` and the field's value there is the
     kind's empty value, the field renders absent: the fold's value is `null`, which a field never
@@ -870,8 +872,8 @@ Removed:
     of the two the device's run and the deployment's did; where the record wrote another value, the
     handler's removal wrote the kind's empty value, judged by `render(S + ops)` as any write is. A
     removal and a write of the empty value end as the later
-    to commit wrote, as plain Convex's last writer decides, for each render writes the row's key in its own transaction. A required field is refused `EMBEDDED_INVALID_ARGUMENT`, as
-    Convex's validator refuses it, and a collaborative field is never written `null`.
+    to commit wrote, as plain Convex's last writer decides, for each render writes the row's key in
+    its own transaction. A collaborative field is never written `null`.
   from:
     [
       Once,
@@ -880,6 +882,7 @@ Removed:
       fields/base.Device,
       principles.Convex,
       principles.NoLoss,
+      principles.Typed,
     ]
 
 Hosted:

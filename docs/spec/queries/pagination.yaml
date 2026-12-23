@@ -218,10 +218,11 @@ Split:
     Convex's client keeps a page's server answer under an optimistic update, save that a run of it
     the device's read limits cut is `SplitRequired`; and
     Convex's own `usePaginatedQuery` (convex-js `use_paginated_query.ts`) decides what follows, unchanged: it
-    splits a page that names a `splitCursor` and is marked `SplitRecommended` or `SplitRequired`,
-    or that holds more than twice `initialNumItems`, into two pages at `{ numItems, cursor,
-    endCursor }`, keeping it until both halves answer; it shows the rows before a `SplitRequired`
-    page and loads past it; and it resets the list on `InvalidCursor`. A half's subscription
+    splits a page that names a `splitCursor` and either is marked `SplitRecommended` or
+    `SplitRequired` or holds more than twice `initialNumItems`, into two pages at `{ numItems,
+    cursor, endCursor }`, keeping it until both halves answer; it shows the rows before a
+    `SplitRequired` page and loads past it; and it resets the list on `InvalidCursor`. A half's
+    subscription
     carries its `endCursor` as the pinned end, so the deployment's copy runs to it as the device's
     run does, and a half answers as any page does, once its own copy lands (queries/watches.yaml,
     Online).

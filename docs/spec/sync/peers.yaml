@@ -1540,8 +1540,8 @@ Ranked:
     placed room it left, and its caller takes them in the order its calls joined: a later write's
     room, units and placed room stand over an earlier one's, its caller's own among them, and
     its cells add to theirs, so a row a nested call alone wrote is placed as one its caller wrote;
-    a call its caller caught committed nothing and names nothing, and one that wrote no room row
-    names none, so it costs its caller nothing.
+    a call rolled back before joining (mutations/nested.yaml, Rollback) committed nothing and names
+    nothing, and one that wrote no room row names none, so it costs its caller nothing.
     The row's plain unit keeps beside its marks the row's epoch at the deployment: the reference
     of the arrival record whose push last moved the row into its room, written by that push's
     render, none for a row no arrival moved there, so the answer states where the row stands in

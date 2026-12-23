@@ -149,10 +149,3 @@ Declared:
     declaring one argument that also writes another field of the row a value it made names no
     argument for that field.
   from: [Device]
-
-Replace:
-  rule: >-
-    A `replace` must name every required collaborative field, refused `EMBEDDED_INVALID_ARGUMENT`
-    otherwise, as Convex's validator refuses it; one omitting an optional field removes it, the log
-    other writers merge into standing (fields/log.yaml, Removed).
-  from: [principles.Convex, principles.NoLoss, principles.Typed]

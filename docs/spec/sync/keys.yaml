@@ -1571,10 +1571,11 @@ Held:
 
 Retained:
   rule: >-
-    The deployment holds wraps of a keyring's newest generation only, and of the generations staged
-    past it (Staged): a `Key` supersedes the generation before it and reaps every other staging, a
-    `Remove` taints a staging it reaches, and a reap pass, a scheduled internal mutation each step
-    of which fits every transaction limit and resumes at the first unprocessed item, deletes a superseded
+    The deployment holds unfiled wraps of a keyring's newest generation only, and of the generations
+    staged past it (Staged): a `Key` supersedes the generation before it and reaps every other
+    staging, a `Remove` taints a staging it reaches, and a reap pass, a scheduled internal mutation
+    each step of which fits every transaction limit and resumes at the first unprocessed item,
+    deletes a superseded
     generation's wraps but those whose recipient its `Key` filed, a reaped or tainted staging's
     wraps, the staged `Remove`s of every run of a staging its `Key` did not take and of a live one's earlier
     runs, and every row of a

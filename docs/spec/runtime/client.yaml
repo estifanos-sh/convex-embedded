@@ -364,7 +364,8 @@ Validated:
   rule: >-
     A value is refused unless it matches its declared validator, as convex-backend validates it and
     in its words, built only for a refusal: a `v.id` holds an id minted for its table, or a hosted
-    id the store says names one of its rows; a function handle parses as convex-backend parses one
+    id of its table's number as runtime/schema.yaml, Checked judges one, whether or not the row
+    exists; a function handle parses as convex-backend parses one
     (errors/codes.yaml, Handle); a pending commit timestamp is checked as the `Int64(i64::MAX)` it
     orders as (`check_pending_args`, `to_document_with_max_commit_ts`). Object keys are read without
     allocating a key array, which Hermes would make for every object a write checks.
@@ -372,8 +373,8 @@ Validated:
 
 Scanned:
   rule: >-
-    A page counts the rows it reads as Convex's `queryPage` does, on the device and the deployment
-    alike (convex-backend `crates/database/src/query/index_range.rs` `start_next`,
+    A non-search index page counts the rows it reads as Convex's `queryPage` does, on the device and
+    the deployment alike (convex-backend `crates/database/src/query/index_range.rs` `start_next`,
     `split_cursor_position`, `crates/isolate/src/environment/udf/async_syscall.rs`
     `read_page_from_query`; `pageStatus` from convex-js `src/server/pagination.ts`):
     `maximumRowsRead` counts the rows the index yields before any filter and `maximumBytesRead` their

@@ -1178,7 +1178,7 @@ impl Txn<'_> {
         Ok(answer)
     }
 
-    /// docs/spec/fields/base.yaml, Replace
+    /// docs/spec/fields/log.yaml, Removed
     #[inline(never)]
     fn run_replace(
         &self,
