@@ -113,7 +113,7 @@ struct Session {
     idled: u64,
     /// The field reads a held turn made again in the drain (docs/spec/sync/remote.yaml, Transited).
     replaced: u64,
-    /// The row ids a push's dispatch resolved again after it had resolved them
+    /// The row ids a push's dispatch or a held turn resolved again after it had resolved them
     /// (docs/spec/storage/ids.md, Behind).
     repeated: u64,
     /// The drain's dispatches entered and run to the queue, the runs a keys wait made again with no
@@ -603,7 +603,7 @@ fn paired(kind: &str, small: &Session, large: &Session, red: &mut Vec<String>) {
             small.replaced == 0 && large.replaced == 0,
         ),
         (
-            "row ids a push's dispatch resolves again",
+            "row ids a push's dispatch or a held turn resolves again",
             [small.repeated, large.repeated],
             "= 0",
             small.repeated == 0 && large.repeated == 0,

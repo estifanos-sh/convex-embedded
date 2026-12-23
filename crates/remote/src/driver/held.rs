@@ -701,6 +701,8 @@ impl Watch {
         if let Some(taken) = self.take(session, held, paged, ts)? {
             super::dispatch::told(tick, taken);
         }
+        #[cfg(feature = "counters")]
+        let _resolutions = crate::Resolutions::open();
         let mut placements = self.hold(session, held, paged)?;
         self.tell(session, tick, &mut placements)
     }
