@@ -21,6 +21,7 @@ import { Named } from "../../src/component/named";
 import type { Work } from "../../src/component/pass";
 import { Reaper } from "../../src/component/reaper";
 import { Staged } from "../../src/component/staged";
+import { Standings } from "../../src/component/standings";
 import { type Ctx, Versions } from "./store";
 import type { Gone, Retained } from "../../../../docs/spec/sync/keys.yaml";
 
@@ -91,6 +92,18 @@ class Keyring {
       tip: "head",
     });
     return key;
+  }
+
+  /** `member` named by the root at `at`: its entry and its standing (docs/spec/sync/keys.yaml, Paged). */
+  static async member(
+    this: void,
+    ctx: Ctx,
+    keyring: string,
+    at: number,
+    member: string,
+  ): Promise<void> {
+    await Keyring.entry(ctx, keyring, at, { member });
+    await ctx.db.insert("standings", { keyring, member, appended: { at, seat: "member" } });
   }
 
   static async entry(
@@ -185,8 +198,9 @@ class Keyring {
   }
 
   static async staged(this: void, ctx: Ctx, keyring: string): Promise<Staged> {
-    const named: Named = Reflect.construct(Named, [ctx, keyring, false]);
-    return Reflect.construct(Staged, [ctx, await ctx.db.get(keyring), named]);
+    const head = await ctx.db.get(keyring);
+    const named: Named = Reflect.construct(Named, [ctx, head, false]);
+    return Reflect.construct(Staged, [ctx, head, named, Reflect.construct(Standings, [ctx])]);
   }
 
   /** How many stagings stand in each state. */
@@ -334,7 +348,7 @@ const beside = async (count: number): Promise<Ran> => {
   const members = Array.from({ length: count }, (_, at) => hex(at));
   const keyring = await held.seed(async (ctx) => {
     const id = await Keyring.root(ctx, "row");
-    for (const [at, member] of members.entries()) await Keyring.entry(ctx, id, at, { member });
+    for (const [at, member] of members.entries()) await Keyring.member(ctx, id, at, member);
     await Keyring.staging(ctx, id, count, "live", 0);
     return id;
   });
@@ -364,7 +378,7 @@ const refiled = async (count: number): Promise<Ran> => {
   const device = hex(2);
   const keyring = await held.seed(async (ctx) => {
     const id = await Keyring.root(ctx, "row");
-    await Keyring.entry(ctx, id, 0, { member });
+    await Keyring.member(ctx, id, 0, member);
     return id;
   });
   for (let at = 0; at <= count; at++)
