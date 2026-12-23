@@ -187,7 +187,7 @@ fn removed(world: &mut World, spaces: &[Value]) -> Result<Removed, String> {
         return Err("Alice's store holds no finished job to expire offline".to_owned());
     }
     let mut due = deadlines.clone();
-    let bound = super::ROUNDS;
+    let bound = deadlines.len() + 1;
     let mut removed = Removed::default();
     for (space, page) in spaces.iter().zip(pages) {
         let edit = object(&[("id", page), ("icon", Value::String("y".to_owned()))]);
