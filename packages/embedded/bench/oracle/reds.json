@@ -8490,13 +8490,6 @@
   },
   {
     "side": "scale",
-    "harness": "core bounded",
-    "gate": "bounded regions mapped and malloc in use, 10 watches, by stored rows",
-    "owner": "storage (T-01a2923c-e384-7670-a695-abbf93a42ab4)",
-    "cause": "8,976,048 bytes at 1,000 stored rows and 41,415,232 at 100,000, 4.6x where the bound is 1.6x: the memory 10 watches hold grows with the rows the store holds, not with what the watches return"
-  },
-  {
-    "side": "scale",
     "harness": "core known prints",
     "gate": "P7 known: a reopened page's rerun hands each row it holds as its member alone",
     "owner": "watch-state (T-01a29e86-07e3-7309-86c0-7bb238ef65b7)",
