@@ -428,15 +428,18 @@ Relaid:
 Looked:
   rule: >-
     A call whose sealed argument names hosted ids the store maps to no row waits on one
-    `embedded:pull` `lookup` of the rows that call parks, asked while a session runs, which
-    reads each row by one point read and answers each in the order asked: the row's lineage
+    `embedded:pull` `lookup` of the rows that call parks, as does, online, a call whose run names
+    by such an id the audience row of an envelope it opens (Opened), of a value it seals (Call) or
+    of a value it moves (Audience). It is asked while a session runs, each row once however many
+    envelopes, writes or calls name it, and reads each row by one point read and answers each in the order asked: the row's lineage
     where the row exists and a keyring rooting it seats the caller's account, which the device
     files as the row's mapping before it runs the call again; `null` for every other row, one
     that does not exist, one whose keyring does not seat the caller and one whose keyring read
     failed alike, so no caller learns whether a row it may not read exists; or a refusal of that
     row alone where its point read failed. A `null`, a refusal, or a lineage whose mapping still
     leaves an id the call names unmapped, refuses the call `EMBEDDED_UNHELD`, committing
-    nothing, and the calls behind it run on; one row's answer refuses only the calls naming it.
+    nothing, a run's call then decided as any run that refusal ends (mutations/online.yaml,
+    Unheld), and the calls behind it run on; one row's answer refuses only the calls naming it.
     No count of ids refuses a call before its lookup is sent: a lookup Convex fails on a read
     limit refuses every call naming its rows `EMBEDDED_INADMISSIBLE` `limitExceeded`, committing
     nothing; one the deployment refuses otherwise refuses its rows `EMBEDDED_UNHELD`; and one a
@@ -444,6 +447,10 @@ Looked:
   from:
     [
       Unkeyed,
+      Opened,
+      Call,
+      Audience,
+      mutations/online.Unheld,
       errors/codes.Unheld,
       errors/codes.Inadmissible,
       runtime/limits/transactions.Declared,
