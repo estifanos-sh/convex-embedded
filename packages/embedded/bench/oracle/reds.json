@@ -9898,7 +9898,7 @@
     "cause": "each first device signs its own account root once find answers none (crates/kernel/src/sealer/keys/answers.rs, advance; roots.rs, root_account) and the deployment's keyrings:append admits an account root whatever roots its user already has, so the user holds two account keyrings, each device a member of its own alone: each reads the other's private space name only as its sealed envelope"
   },
   {
-    "side": "oracle",
+    "side": "planted",
     "class": "called | device # lists page call # made under a token the core never read in an account's Not saved list",
     "steps": [
       {

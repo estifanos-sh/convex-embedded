@@ -1818,12 +1818,27 @@ enum Left {
     SignedOut,
     /// Ended `signedOut` before a token named anyone, its revision refused `EMBEDDED_REJECTED`:
     /// laid naming no account, it runs as no account (docs/spec/runtime/kernel.yaml, Gated), with
-    /// the durable id it was laid under.
-    Unread(Option<String>),
+    /// the durable id it was laid under. While its source stands, the provider it waits on and
+    /// whether that is its tab's: a token that provider's host delivers binds it, and it left as
+    /// any call whose app went.
+    Unread(Option<(u32, bool)>, Option<String>),
+}
+
+impl Left {
+    /// How a call bound `bind`, of its tab's source where `tabbed`, laid under `mutation`, left.
+    fn of(bind: Bind, tabbed: bool, mutation: Option<&String>) -> Self {
+        match bind {
+            Bind::Unread(provider) => Self::Unread(Some((provider, tabbed)), mutation.cloned()),
+            _ => Self::Went,
+        }
+    }
 }
 
 /// The calls that left before they settled, by device, path and how, with how many.
 type Lefts = BTreeMap<(usize, String, Left), usize>;
+
+/// Which left calls a revision may take, and whether its code allows it.
+type Takes<'a> = (&'a dyn Fn(&Left) -> bool, bool);
 
 /// Whether a call revision of device `at` that no forward names, laid under `mutation` and refusing
 /// `(path, code)`, is a call of `left`, counting it: first an unread call laid under that id, then
@@ -1837,20 +1852,24 @@ fn left(
 ) -> Option<Left> {
     let path = path.as_ref()?;
     let rejected = code.as_deref() == Some("EMBEDDED_REJECTED");
-    [
-        (Left::Unread(Some(mutation.to_owned())), rejected),
-        (Left::SignedOut, rejected),
-        (Left::Went, true),
-        (Left::Unread(None), rejected),
-    ]
-    .into_iter()
-    .find_map(|(how, allowed)| {
-        let count = left
-            .get_mut(&(at, path.clone(), how.clone()))
-            .filter(|_| allowed)?;
-        *count = count.checked_sub(1)?;
-        Some(how)
-    })
+    let laid = |how: &Left| matches!(how, Left::Unread(_, Some(id)) if id == mutation);
+    let unknown = |how: &Left| matches!(how, Left::Unread(_, None));
+    let credits: [Takes<'_>; 4] = [
+        (&laid, rejected),
+        (&|how| *how == Left::SignedOut, rejected),
+        (&|how| *how == Left::Went, true),
+        (&unknown, rejected),
+    ];
+    credits
+        .into_iter()
+        .filter(|(_, allowed)| *allowed)
+        .find_map(|(takes, _)| {
+            let ((_, _, how), count) = left.iter_mut().find(|((of, called, how), count)| {
+                *of == at && called == path && takes(how) && **count > 0
+            })?;
+            *count -= 1;
+            Some(how.clone())
+        })
 }
 
 const UNHELD: &[Refused] = &[Refused::Code("EMBEDDED_UNHELD")];
@@ -2191,8 +2210,9 @@ pub(super) struct Rooms {
     /// (docs/spec/storage/outbox.md, Twice), or, made in another account's partition or one its
     /// device has left since, waits laid for that partition's keys or next session
     /// (docs/spec/runtime/kernel.yaml, Loaded; docs/spec/sync/auth/partitions.yaml, Unpushed).
-    /// Last, whether its call was laid naming no account, its token unread.
-    orphaned: Vec<(usize, bool, Option<String>, bool)>,
+    /// Last, how it left: laid naming no account, its token unread, until a token its host
+    /// delivers names someone.
+    orphaned: Vec<(usize, bool, Option<String>, Left)>,
     /// Where each device's sync thread turned slow ([`Act::Slow`]): the pages made until then.
     slowed: [Option<usize>; DEVICES],
     /// The pages made while a disk that then lost frames held them unsynced: each lost with them
@@ -2887,6 +2907,7 @@ impl Rooms {
             excuse,
             then,
             bind,
+            tabbed,
             unsynced,
             mutation,
             ..
@@ -2958,14 +2979,10 @@ impl Rooms {
             && laid
             && unsynced
         {
-            let how = match bind {
-                Bind::Unread(_) => Left::Unread(mutation.clone()),
-                _ => Left::Went,
-            };
-            *self.left.entry((at, name.into(), how)).or_default() += 1;
+            let how = Left::of(bind, tabbed, mutation.as_ref());
+            *self.left.entry((at, name.into(), how.clone())).or_default() += 1;
             if *space == self.space {
-                self.orphaned
-                    .push((at, true, mutation, matches!(bind, Bind::Unread(_))));
+                self.orphaned.push((at, true, mutation, how));
             }
         } else if let Then::Reacted { comment: ref id } = then
             && let Some((_, made)) = self.reacted.get_mut(id)
@@ -3189,9 +3206,15 @@ impl Rooms {
     /// cleared or gone: the tokens its host delivered before bind their calls, and each call
     /// still unread on it can no longer be bound (docs/spec/runtime/kernel.yaml, Gated). The
     /// calls it unbinds.
-    fn resourced(&mut self, at: usize, sources: (bool, bool)) -> BTreeSet<u32> {
+    fn resourced(&mut self, at: usize, (tab, own): (bool, bool)) -> BTreeSet<u32> {
         self.delivered();
-        let unbound = self.unbindable(at, sources);
+        let unbound = self.unbindable(at, (tab, own));
+        self.relabel(at, |how| match how {
+            Left::Unread(Some((_, tabbed)), id) if if *tabbed { tab } else { own } => {
+                Some(Left::Unread(None, id.clone()))
+            }
+            _ => None,
+        });
         for pending in self
             .pending
             .iter_mut()
@@ -3220,7 +3243,7 @@ impl Rooms {
                 .entry((
                     at,
                     pending.name.clone(),
-                    Left::Unread(pending.mutation.clone()),
+                    Left::Unread(None, pending.mutation.clone()),
                 ))
                 .or_default() += 1;
             if let Then::Visited { page } = &pending.then
@@ -3232,8 +3255,8 @@ impl Rooms {
         ended
     }
 
-    /// Binds each call a device made unread to the account a token its host delivered for that
-    /// call's provider named, as the deployment's admission of that token does; a token naming no
+    /// Binds each call a device made unread, pending or orphaned, to the account a token its host
+    /// delivered for that call's provider named, as the deployment's admission of that token does; a token naming no
     /// one leaves them waiting (docs/spec/runtime/kernel.yaml, Gated; **identity**).
     fn delivered(&mut self) {
         for at in 0..self.world.peers.len() {
@@ -3264,6 +3287,29 @@ impl Rooms {
                         .entry(Some(format!("session-{named}")))
                         .or_default() += 1;
                 }
+                self.relabel(at, |how| match how {
+                    Left::Unread(Some((of, _)), _) if *of == provider => Some(Left::Went),
+                    _ => None,
+                });
+            }
+        }
+    }
+
+    /// Moves each of device `at`'s left calls and orphans `to` relabels to the label it answers.
+    fn relabel(&mut self, at: usize, to: impl Fn(&Left) -> Option<Left>) {
+        let moved: Vec<_> = self
+            .left
+            .keys()
+            .filter_map(|key| Some((key.clone(), to(&key.2).filter(|_| key.0 == at)?)))
+            .collect();
+        for (key, how) in moved {
+            if let Some(count) = self.left.remove(&key) {
+                *self.left.entry((key.0, key.1, how)).or_default() += count;
+            }
+        }
+        for (_, _, _, how) in self.orphaned.iter_mut().filter(|(of, ..)| *of == at) {
+            if let Some(relabeled) = to(how) {
+                *how = relabeled;
             }
         }
     }
@@ -6497,6 +6543,7 @@ impl Rooms {
                     then,
                     mutation,
                     bind,
+                    tabbed,
                     ..
                 } in &self.pending
                 {
@@ -6511,7 +6558,7 @@ impl Rooms {
                             at,
                             own,
                             mutation.clone(),
-                            matches!(bind, Bind::Unread(_)),
+                            Left::of(*bind, *tabbed, mutation.as_ref()),
                         ));
                     }
                     let (Then::Trash { page } | Then::Restore { page } | Then::Purge { page }) =
@@ -6598,14 +6645,12 @@ impl Rooms {
                 for Unsettled {
                     name,
                     bind,
+                    tabbed,
                     mutation,
                     ..
                 } in self.pending.iter().filter(|pending| pending.at == at)
                 {
-                    let how = match bind {
-                        Bind::Unread(_) => Left::Unread(mutation.clone()),
-                        _ => Left::Went,
-                    };
+                    let how = Left::of(*bind, *tabbed, mutation.as_ref());
                     *self.left.entry((at, name.clone(), how)).or_default() += 1;
                 }
                 self.pending.retain(|pending| pending.at != at);
@@ -7203,10 +7248,10 @@ impl Rooms {
                 let args = revision.get("data").and_then(|data| data.get("args"));
                 let path = &held.0;
                 let unread = match credit {
-                    Some(Left::Unread(_)) if !signed_out => Some(format!(
+                    Some(Left::Unread(..)) if !signed_out => Some(format!(
                         "device {at} lists in an account's Not saved list call {mutation} ({path:?}) made under a token the core never read"
                     )),
-                    Some(Left::Unread(_)) if args != Some(&Value::Null) => Some(format!(
+                    Some(Left::Unread(..)) if args != Some(&Value::Null) => Some(format!(
                         "device {at} lists call {mutation} ({path:?}) made under a token the core never read with its arguments"
                     )),
                     _ => None,
@@ -8424,7 +8469,7 @@ impl Rooms {
                 .orphaned
                 .iter()
                 .filter(|(of, own, ..)| *of == at && *own && self.own(at))
-                .map(|(_, _, mutation, unread)| (mutation.as_deref(), *unread))
+                .map(|(_, _, mutation, how)| (mutation.as_deref(), matches!(how, Left::Unread(..))))
                 .collect();
             if orphans.is_empty() {
                 continue;
