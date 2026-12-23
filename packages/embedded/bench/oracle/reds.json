@@ -6385,6 +6385,12 @@
   },
   {
     "side": "replay",
+    "check": "nested bearer",
+    "owner": "call binding (T-01a29993-0724-72f2-a033-e5a854aa645a)",
+    "cause": "Stage.bearer (packages/embedded/src/browser/stage.ts) decodes a token's claims with atob, which reads their UTF-8 bytes as Latin-1, so a staged call's stamp tells é apart from its JSON escape and reads it as Ã©, another subject (docs/spec/storage/stage.yaml, Stamped). Decoding them as Claims.decode does ends both, and lands with the stage's next format, since a stamp the old decoder saved would name another subject to the new one"
+  },
+  {
+    "side": "replay",
     "check": "ended rewritten merged",
     "owner": "protocol redesign (T-01a2a0bd-8e42-7582-bbac-fd9ca0b8656e)",
     "cause": "two pushes beside each other on one snapshot each log a record whose handler takes the held text as an undeclared argument, and the settle folds both records' ops into text neither wrote where the later commit should stand alone as its handler's whole write (docs/spec/fields/merge.yaml, Turn)"

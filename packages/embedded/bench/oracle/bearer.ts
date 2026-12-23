@@ -9,8 +9,9 @@ import { Stage } from "../../src/browser/stage";
 const token = (json: string): string => `h.${Buffer.from(json).toString("base64url")}.s`;
 
 export class Bearer {
-  /** Each pair of subjects a stamp tells apart otherwise than Convex does. */
-  run(): string[] {
+  /** Each pair of subjects a stamp tells apart otherwise than Convex does, both `listed` in
+   * `reds.json` or neither. */
+  run(listed: boolean): string[] {
     const literal = Stage.bearer(token('{"iss":"i","sub":"é"}'));
     const escaped = Stage.bearer(token('{"iss":"i","sub":"\\u00e9"}'));
     const other = Stage.bearer(token('{"iss":"i","sub":"\\u00c3\\u00a9"}'));
@@ -21,6 +22,8 @@ export class Bearer {
       failures.push("a stamp tells é apart from its JSON escape \\u00e9, one subject");
     if (Stage.same(literal, other))
       failures.push("a stamp reads é as Ã©, another subject, and names both one account");
-    return failures;
+    if (!listed) return failures;
+    if (failures.length === 2) return [];
+    return [...failures, "a listed pair reads as Convex reads it: delete its row in reds.json"];
   }
 }

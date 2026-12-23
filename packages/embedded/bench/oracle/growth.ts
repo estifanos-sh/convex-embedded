@@ -150,6 +150,8 @@ const SHORT = 10;
 /** The settled pure records of a row's held texts {@link Growth.jotted} grows tenfold from. */
 const JOTTED = 100;
 /** The transports the records of {@link Growth.answered} run through. */
+/** {@link Bearer}'s row in `reds.json`: a stamp reading its token's claims as Latin-1. */
+const BEARER = "nested bearer";
 const ANSWER = ["_embedded/transport/notes:split", `_embedded/transport/notes:${Transport.RUN}`];
 /** A text's `s` on the items axis, in characters. */
 const CHARACTERS = 5000;
@@ -3943,7 +3945,9 @@ export class Growth {
       ...(await new Passed().run()).map((message) => ({ check: "passed", message })),
       ...(await new Named().run()).map((message) => ({ check: "named", message })),
       ...(await new Waited().run()).map((message) => ({ check: "waited", message })),
-      ...new Bearer().run().map((message) => ({ check: "bearer", message })),
+      ...new Bearer()
+        .run(Replay.listed(BEARER) !== undefined)
+        .map((message) => ({ check: "bearer", message })),
     ];
     for (const reads of [0, 1, 2])
       for (const refused of [undefined, 0, 1, 2])

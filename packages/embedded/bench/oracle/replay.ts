@@ -3387,7 +3387,7 @@ export class Replay {
       await this.#registry.mutation(App.PUSH, {
         request: { kind: "reset", contract: CURRENT_WIRE_CONTRACT_ID },
       });
-      const listed: unknown = Reflect.get(Object(Replay.#listed(SPENT_LOST)), "keys");
+      const listed: unknown = Reflect.get(Object(Replay.listed(SPENT_LOST)), "keys");
       const keys = new Set(
         (Array.isArray(listed) ? listed : []).flatMap((key: unknown) =>
           typeof key === "string" ? [key] : [],
@@ -3558,7 +3558,7 @@ export class Replay {
         if (record !== undefined) await this.#push([record], replica, began);
       }
       const merged = `YX${viewed.slice(1)}`;
-      const listed = Replay.#listed(REWRITTEN) !== undefined;
+      const listed = Replay.listed(REWRITTEN) !== undefined;
       try {
         await this.#settle();
       } catch (error) {
@@ -3664,7 +3664,7 @@ export class Replay {
             "lost",
             `the push of ${key} answered ${String(written)} of ${backlog} asks paid`,
           );
-        const listed = Replay.#listed(ASKED_ROOM) !== undefined;
+        const listed = Replay.listed(ASKED_ROOM) !== undefined;
         if (room === 0 && written !== 0 && !listed)
           this.#red("lost", `the push of ${key} paid ${String(written)} asks at no room`);
         if (room === 0 && written === 0 && listed)
@@ -4870,7 +4870,7 @@ export class Replay {
         const data = record(error instanceof ConvexError ? error.data : undefined);
         thrown =
           room !== undefined &&
-          Replay.#listed(CROSSED) !== undefined &&
+          Replay.listed(CROSSED) !== undefined &&
           data?.code === "EMBEDDED_INADMISSIBLE" &&
           data.refusal === "limitExceeded" &&
           data.message === Limit.text("bytesRead");
@@ -4919,7 +4919,7 @@ export class Replay {
           check: "refused",
           message: `no push of deferring's rooms was ${each}`,
         });
-    if (Replay.#listed(CROSSED) !== undefined && !ended.has("thrown"))
+    if (Replay.listed(CROSSED) !== undefined && !ended.has("thrown"))
       failures.push({
         step: 0,
         check: "refused",
@@ -5297,7 +5297,7 @@ export class Replay {
   /** docs/spec/sync/pages.yaml, Nested: `check`'s call answered as plain Convex's does, or refused
    * typed at a bound `reds.json` lists for it (side `replay`). */
   #bounded(check: string, answered: unknown, said: string): void {
-    const listed = Replay.#listed(check) !== undefined;
+    const listed = Replay.listed(check) !== undefined;
     if (answered === "answered") {
       if (listed)
         this.#red(
@@ -5314,7 +5314,7 @@ export class Replay {
   }
 
   /** The row `reds.json` lists for `check` (side `replay`). */
-  static #listed(this: void, check: string): object | undefined {
+  static listed(this: void, check: string): object | undefined {
     const rows: readonly object[] = reds;
     return rows.find(
       (row) => Reflect.get(row, "side") === "replay" && Reflect.get(row, "check") === check,
@@ -7975,7 +7975,7 @@ export class Replay {
       wrong.push(
         `a forward of an older spelling ${older} of ${canonical} answered ${JSON.stringify(respelled, int64s).slice(0, 160)}`,
       );
-    const listed = Replay.#listed(ARGUED) !== undefined;
+    const listed = Replay.listed(ARGUED) !== undefined;
     if (wrong.length > 0 && !listed) this.#fail("refused", wrong.join("; "));
     if (wrong.length === 0 && listed)
       this.#red(
