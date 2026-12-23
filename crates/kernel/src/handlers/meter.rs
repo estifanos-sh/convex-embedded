@@ -300,10 +300,19 @@ pub(crate) struct End {
 }
 
 /// docs/spec/runtime/dispatch.yaml, Ends
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Interval {
-    pub(crate) lower: Option<End>,
-    pub(crate) upper: Option<End>,
+    pub(crate) lower: End,
+    pub(crate) upper: End,
+}
+
+impl Default for Interval {
+    fn default() -> Self {
+        Self {
+            lower: End::FIRST,
+            upper: End::LAST,
+        }
+    }
 }
 
 impl PartialEq for End {
@@ -327,11 +336,11 @@ impl Ord for End {
 }
 
 impl End {
-    const FIRST: Self = Self {
+    pub(crate) const FIRST: Self = Self {
         key: Vec::new(),
         side: -1,
     };
-    const LAST: Self = Self {
+    pub(crate) const LAST: Self = Self {
         key: Vec::new(),
         side: 1,
     };
@@ -348,6 +357,18 @@ impl End {
             Ordering::Greater => 0.cmp(&other.side),
             Ordering::Equal => self.side.cmp(&other.side),
         }
+    }
+
+    /// docs/spec/runtime/dispatch.yaml, Ends
+    pub(crate) fn follows(&self, key: &[ColValue]) -> bool {
+        for (at, part) in self.key.iter().enumerate() {
+            let held = key.get(at).unwrap_or(&ColValue::Undefined);
+            match part.compare(held) {
+                Ordering::Equal => {}
+                compared => return compared == Ordering::Greater,
+            }
+        }
+        self.side > 0
     }
 }
 
@@ -1784,8 +1805,8 @@ impl Meter {
         interval: &Interval,
     ) -> Result<(), StorageError> {
         let spans = slot(slot(&mut self.spans, table)?, index)?;
-        let mut lower = interval.lower.clone().unwrap_or(End::FIRST);
-        let mut upper = interval.upper.clone().unwrap_or(End::LAST);
+        let mut lower = interval.lower.clone();
+        let mut upper = interval.upper.clone();
         let start = match spans.range(..=&lower).next_back() {
             Some((at, ends)) if ends.order(&lower) != Ordering::Less => at.clone(),
             _ => lower.clone(),

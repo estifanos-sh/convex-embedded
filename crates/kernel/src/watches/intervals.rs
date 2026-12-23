@@ -1,150 +1,90 @@
 //! docs/spec/runtime/dispatch.yaml, Readers
 
 use std::cmp::Ordering;
+use std::sync::Arc;
 
 use storage::ColValue;
 
-/// docs/spec/runtime/dispatch.yaml, Ends
-#[derive(Clone, Debug)]
-pub(crate) struct End {
-    pub(crate) key: Vec<ColValue>,
-    pub(crate) after: bool,
+use crate::handlers::meter::End;
+use crate::handlers::tracker::ReadWindow;
+
+use super::readers::Reader;
+
+/// docs/spec/runtime/dispatch.yaml, Readers
+pub(super) struct Filed {
+    pub(super) reader: Reader,
+    pub(super) at: usize,
+    pub(super) window: Arc<ReadWindow>,
 }
 
-impl End {
-    pub(crate) const fn first() -> Self {
-        Self {
-            key: Vec::new(),
-            after: false,
-        }
+/// docs/spec/runtime/dispatch.yaml, Readers
+type Seat<'a> = (&'a End, Reader, usize);
+
+impl Filed {
+    fn seat(&self) -> Seat<'_> {
+        (&self.window.range.lower, self.reader, self.at)
     }
 
-    pub(crate) const fn last() -> Self {
-        Self {
-            key: Vec::new(),
-            after: true,
-        }
-    }
-
-    /// docs/spec/runtime/dispatch.yaml, Ends
-    pub(crate) fn follows(&self, key: &[ColValue]) -> bool {
-        for (at, part) in self.key.iter().enumerate() {
-            let held = key.get(at).unwrap_or(&ColValue::Undefined);
-            match part.compare(held) {
-                Ordering::Equal => {}
-                compared => return compared == Ordering::Greater,
-            }
-        }
-        self.after
-    }
-
-    /// docs/spec/runtime/dispatch.yaml, Ends
-    fn compare(&self, other: &Self) -> Ordering {
-        for (left, right) in self.key.iter().zip(&other.key) {
-            match left.compare(right) {
-                Ordering::Equal => {}
-                compared => return compared,
-            }
-        }
-        match self.key.len().cmp(&other.key.len()) {
-            Ordering::Less => side(self.after),
-            Ordering::Greater => side(other.after).reverse(),
-            Ordering::Equal => self.after.cmp(&other.after),
-        }
+    fn priority(&self) -> u32 {
+        let at = u32::try_from(self.at).unwrap_or(u32::MAX);
+        mix(self.reader.wrapping_mul(0x9e37_79b9).wrapping_add(at))
     }
 }
 
-fn side(after: bool) -> Ordering {
-    if after {
-        Ordering::Greater
-    } else {
-        Ordering::Less
-    }
-}
-
-struct Node<T> {
-    lower: End,
-    upper: End,
-    reader: T,
-    id: u64,
-    priority: u32,
-    left: Option<Box<Node<T>>>,
-    right: Option<Box<Node<T>>>,
+struct Node {
+    filed: Filed,
+    left: Option<Box<Node>>,
+    right: Option<Box<Node>>,
     /// docs/spec/runtime/dispatch.yaml, Readers
-    reach: End,
+    reach: Arc<ReadWindow>,
 }
 
-pub(crate) struct Intervals<T> {
-    root: Option<Box<Node<T>>>,
-    next: u64,
-    len: usize,
+#[derive(Default)]
+pub(super) struct Intervals {
+    root: Option<Box<Node>>,
 }
 
-impl<T> Default for Intervals<T> {
-    fn default() -> Self {
-        Self {
-            root: None,
-            next: 0,
-            len: 0,
-        }
-    }
-}
-
-impl<T> Intervals<T> {
-    pub(crate) const fn len(&self) -> usize {
-        self.len
+impl Intervals {
+    pub(super) const fn is_empty(&self) -> bool {
+        self.root.is_none()
     }
 
     /// docs/spec/runtime/dispatch.yaml, Readers
-    pub(crate) fn add(&mut self, reader: T, lower: Option<End>, upper: Option<End>) -> u64 {
-        self.next += 1;
-        let upper = upper.unwrap_or_else(End::last);
+    pub(super) fn add(&mut self, filed: Filed) {
         let node = Box::new(Node {
-            lower: lower.unwrap_or_else(End::first),
-            reach: upper.clone(),
-            upper,
-            reader,
-            id: self.next,
-            priority: mix(self.next),
+            reach: Arc::clone(&filed.window),
+            filed,
             left: None,
             right: None,
         });
-        let id = node.id;
         self.root = Some(insert(self.root.take(), node));
-        self.len += 1;
-        id
     }
 
-    pub(crate) fn delete(&mut self, id: u64, lower: Option<&End>) {
-        let first = End::first();
-        let lower = lower.unwrap_or(&first);
-        let (root, removed) = remove(self.root.take(), id, lower);
-        self.root = root;
-        if removed {
-            self.len -= 1;
-        }
+    pub(super) fn delete(&mut self, seat: Seat<'_>) {
+        self.root = remove(self.root.take(), seat);
     }
 
     /// docs/spec/runtime/dispatch.yaml, Readers
-    pub(crate) fn stab<'a>(&'a self, key: &[ColValue], found: &mut dyn FnMut(&'a T)) {
+    pub(super) fn stab<'a>(&'a self, key: &[ColValue], found: &mut dyn FnMut(&'a Filed)) {
         if let Some(root) = self.root.as_deref() {
             visit(root, key, found);
         }
     }
 }
 
-fn visit<'a, T>(node: &'a Node<T>, key: &[ColValue], found: &mut dyn FnMut(&'a T)) {
-    if !node.reach.follows(key) {
+fn visit<'a>(node: &'a Node, key: &[ColValue], found: &mut dyn FnMut(&'a Filed)) {
+    if !node.reach.range.upper.follows(key) {
         return;
     }
     if let Some(left) = node.left.as_deref() {
         visit(left, key, found);
     }
-    if node.lower.follows(key) {
+    let range = &node.filed.window.range;
+    if range.lower.follows(key) {
         return;
     }
-    if node.upper.follows(key) {
-        found(&node.reader);
+    if range.upper.follows(key) {
+        found(&node.filed);
     }
     if let Some(right) = node.right.as_deref() {
         visit(right, key, found);
@@ -152,47 +92,41 @@ fn visit<'a, T>(node: &'a Node<T>, key: &[ColValue], found: &mut dyn FnMut(&'a T
 }
 
 /// docs/spec/runtime/dispatch.yaml, Readers
-fn mix(id: u64) -> u32 {
-    let id = u32::try_from(id & u64::from(u32::MAX)).unwrap_or(u32::MAX);
-    let mixed = (id ^ (id >> 16)).wrapping_mul(0x045d_9f3b);
+const fn mix(seat: u32) -> u32 {
+    let mixed = (seat ^ (seat >> 16)).wrapping_mul(0x045d_9f3b);
     mixed.wrapping_mul(0x045d_9f3b) ^ (mixed >> 16)
 }
 
-fn before<T>(lower: &End, id: u64, node: &Node<T>) -> bool {
-    match lower.compare(&node.lower) {
-        Ordering::Equal => id < node.id,
-        compared => compared == Ordering::Less,
-    }
-}
-
-fn update<T>(mut node: Box<Node<T>>) -> Box<Node<T>> {
-    let mut reach = node.upper.clone();
-    for child in [node.left.as_deref(), node.right.as_deref()]
+fn update(mut node: Box<Node>) -> Box<Node> {
+    let reach = [node.left.as_deref(), node.right.as_deref()]
         .into_iter()
         .flatten()
-    {
-        if child.reach.compare(&reach) == Ordering::Greater {
-            reach = child.reach.clone();
-        }
-    }
-    node.reach = reach;
+        .map(|child| &child.reach)
+        .fold(&node.filed.window, |reach, child| {
+            if child.range.upper > reach.range.upper {
+                child
+            } else {
+                reach
+            }
+        });
+    node.reach = Arc::clone(reach);
     node
 }
 
-fn insert<T>(root: Option<Box<Node<T>>>, node: Box<Node<T>>) -> Box<Node<T>> {
+fn insert(root: Option<Box<Node>>, node: Box<Node>) -> Box<Node> {
     let Some(mut root) = root else {
         return node;
     };
-    if before(&node.lower, node.id, &root) {
+    if node.filed.seat() < root.filed.seat() {
         let left = insert(root.left.take(), node);
-        let lifted = left.priority > root.priority;
+        let lifted = left.filed.priority() > root.filed.priority();
         root.left = Some(left);
         if lifted {
             return rotate_right(root);
         }
     } else {
         let right = insert(root.right.take(), node);
-        let lifted = right.priority > root.priority;
+        let lifted = right.filed.priority() > root.filed.priority();
         root.right = Some(right);
         if lifted {
             return rotate_left(root);
@@ -201,30 +135,21 @@ fn insert<T>(root: Option<Box<Node<T>>>, node: Box<Node<T>>) -> Box<Node<T>> {
     update(root)
 }
 
-fn remove<T>(root: Option<Box<Node<T>>>, id: u64, lower: &End) -> (Option<Box<Node<T>>>, bool) {
-    let Some(mut root) = root else {
-        return (None, false);
-    };
-    if root.id == id {
-        return (join(root.left.take(), root.right.take()), true);
+fn remove(root: Option<Box<Node>>, seat: Seat<'_>) -> Option<Box<Node>> {
+    let mut root = root?;
+    match seat.cmp(&root.filed.seat()) {
+        Ordering::Equal => return join(root.left.take(), root.right.take()),
+        Ordering::Less => root.left = remove(root.left.take(), seat),
+        Ordering::Greater => root.right = remove(root.right.take(), seat),
     }
-    let removed = if before(lower, id, &root) {
-        let (left, removed) = remove(root.left.take(), id, lower);
-        root.left = left;
-        removed
-    } else {
-        let (right, removed) = remove(root.right.take(), id, lower);
-        root.right = right;
-        removed
-    };
-    (Some(update(root)), removed)
+    Some(update(root))
 }
 
-fn join<T>(left: Option<Box<Node<T>>>, right: Option<Box<Node<T>>>) -> Option<Box<Node<T>>> {
+fn join(left: Option<Box<Node>>, right: Option<Box<Node>>) -> Option<Box<Node>> {
     match (left, right) {
         (None, other) | (other, None) => other,
         (Some(mut left), Some(mut right)) => {
-            if left.priority > right.priority {
+            if left.filed.priority() > right.filed.priority() {
                 left.right = join(left.right.take(), Some(right));
                 Some(update(left))
             } else {
@@ -235,7 +160,7 @@ fn join<T>(left: Option<Box<Node<T>>>, right: Option<Box<Node<T>>>) -> Option<Bo
     }
 }
 
-fn rotate_right<T>(mut node: Box<Node<T>>) -> Box<Node<T>> {
+fn rotate_right(mut node: Box<Node>) -> Box<Node> {
     let Some(mut left) = node.left.take() else {
         return node;
     };
@@ -244,7 +169,7 @@ fn rotate_right<T>(mut node: Box<Node<T>>) -> Box<Node<T>> {
     update(left)
 }
 
-fn rotate_left<T>(mut node: Box<Node<T>>) -> Box<Node<T>> {
+fn rotate_left(mut node: Box<Node>) -> Box<Node> {
     let Some(mut right) = node.right.take() else {
         return node;
     };

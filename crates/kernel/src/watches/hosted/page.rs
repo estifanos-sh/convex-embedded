@@ -6,10 +6,10 @@ use crate::client::Client;
 #[cfg(feature = "counters")]
 use crate::handlers::Pins;
 use crate::handlers::cursor::{self, Cursor};
-use crate::handlers::tracker::{Paged, ReadEnd};
+use crate::handlers::meter::End as RangeEnd;
+use crate::handlers::tracker::Paged;
 use crate::handlers::{Done, Ends, ReadSet, stood, stored_key};
 use crate::outbox::Outbox;
-use binding::Scalar;
 use std::sync::Arc;
 use storage::StorageError;
 use value::Value;
@@ -106,14 +106,11 @@ impl Watches {
             let Some(window) = set.windows.get_mut(at) else {
                 continue;
             };
-            let end = Some(ReadEnd {
-                key: key.into_iter().map(Scalar::from).collect(),
-                after: !descending,
-            });
+            let range = &mut Arc::make_mut(window).range;
             if descending {
-                window.lower = end;
+                range.lower = RangeEnd { key, side: -1 };
             } else {
-                window.upper = end;
+                range.upper = RangeEnd { key, side: 1 };
             }
         }
         unread.sort_unstable();

@@ -454,8 +454,7 @@ impl Watches {
         if entry.reads != reads {
             #[cfg(feature = "counters")]
             let _refile = storage::Phase::enter("watch refile");
-            self.readers.refile(watch, &entry.reads, &reads, copy);
-            self.readers.records.share(&mut reads);
+            self.readers.rerun(watch, &entry.reads, &mut reads, copy);
             if !copy {
                 reads.shown = std::mem::take(&mut entry.reads.shown);
             }

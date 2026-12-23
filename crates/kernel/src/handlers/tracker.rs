@@ -4,13 +4,12 @@ use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-use binding::Scalar;
 use storage::{Bound, ColValue};
 use value::Value;
 
 use super::cursor::{Cursor, Place, Position};
 
-use super::meter::{End, Interval};
+use super::meter::Interval;
 
 /// docs/spec/storage/ids.md, Unnamed, Unlanded
 #[derive(Clone, PartialEq)]
@@ -19,7 +18,7 @@ pub(crate) struct ReadSet {
     pub(crate) docs: Ids,
     pub(crate) disclosed: Vec<ReadFields>,
     pub(crate) points: Vec<ReadPoints>,
-    pub(crate) windows: Vec<ReadWindow>,
+    pub(crate) windows: Vec<Arc<ReadWindow>>,
     pub(crate) unnamed: Vec<Arc<str>>,
     /// docs/spec/runtime/dispatch.yaml, Localized
     pub(crate) paired: Vec<Arc<str>>,
@@ -53,6 +52,22 @@ impl ReadSet {
             || self.docs.keys().any(|table| tables.contains(table))
             || self.points.iter().any(|read| tables.contains(&*read.table))
             || self.windows.iter().any(|read| tables.contains(&read.table))
+    }
+
+    /// docs/spec/runtime/dispatch.yaml, Readers
+    pub(crate) fn keep(&mut self, last: &Self) {
+        for (window, was) in self.windows.iter_mut().zip(&last.windows) {
+            if window == was {
+                *window = Arc::clone(was);
+            }
+        }
+        for point in &mut self.points {
+            if let Ok(at) = last.points.binary_search_by(|was| was.order(point))
+                && let Some(was) = last.points.get(at)
+            {
+                point.r#match = Arc::clone(&was.r#match);
+            }
+        }
     }
 
     pub(crate) fn join(&mut self, copied: Copied) {
@@ -132,20 +147,6 @@ impl ReadShown {
     }
 }
 
-/// docs/spec/runtime/dispatch.yaml, Ends
-#[derive(Clone, PartialEq)]
-pub(crate) struct ReadEnd {
-    pub(crate) key: Vec<Scalar>,
-    pub(crate) after: bool,
-}
-
-/// docs/spec/runtime/dispatch.yaml, Tracked
-#[derive(Clone, PartialEq)]
-pub(crate) struct ReadMatch {
-    pub(crate) fields: Vec<String>,
-    pub(crate) bounds: Vec<binding::Bound>,
-}
-
 /// docs/spec/runtime/dispatch.yaml, Tracked
 pub(crate) type Docs = BTreeMap<String, BTreeSet<Arc<str>>>;
 /// docs/spec/runtime/dispatch.yaml, Tracked
@@ -211,7 +212,7 @@ pub(crate) struct ReadPoints {
     pub(crate) table: Arc<str>,
     pub(crate) field: Arc<str>,
     /// docs/spec/runtime/dispatch.yaml, Readers
-    pub(crate) r#match: Arc<ReadMatch>,
+    pub(crate) r#match: Arc<Match>,
     /// docs/spec/runtime/dispatch.yaml, Tracked, Readers
     pub(crate) values: Box<[Key]>,
 }
@@ -225,7 +226,7 @@ impl ReadPoints {
     }
 }
 
-pub(crate) fn match_order(left: &ReadMatch, right: &ReadMatch) -> Ordering {
+pub(crate) fn match_order(left: &Match, right: &Match) -> Ordering {
     #[cfg(feature = "counters")]
     crate::SHAPED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     left.fields.cmp(&right.fields).then_with(|| {
@@ -238,42 +239,17 @@ pub(crate) fn match_order(left: &ReadMatch, right: &ReadMatch) -> Ordering {
     })
 }
 
-fn scalar_order(left: &Scalar, right: &Scalar) -> Ordering {
-    const fn rank(scalar: &Scalar) -> u8 {
-        match scalar {
-            Scalar::Null => 0,
-            Scalar::Undefined => 1,
-            Scalar::Text { .. } => 2,
-            Scalar::Real { .. } => 3,
-            Scalar::Int { .. } => 4,
-            Scalar::Bool { .. } => 5,
-            Scalar::CommitTs => 6,
-            Scalar::Compound { .. } => 7,
-        }
-    }
+fn limit_order(left: Option<&ColValue>, right: Option<&ColValue>) -> Ordering {
     match (left, right) {
-        (Scalar::Text { value: left }, Scalar::Text { value: right }) => left.cmp(right),
-        (Scalar::Real { value: left }, Scalar::Real { value: right }) => left.total_cmp(right),
-        (Scalar::Int { value: left }, Scalar::Int { value: right }) => left.cmp(right),
-        (Scalar::Bool { value: left }, Scalar::Bool { value: right }) => left.cmp(right),
-        (Scalar::Compound { value: left }, Scalar::Compound { value: right }) => {
-            storage::query::compare(Some(left), Some(right))
-        }
-        _ => rank(left).cmp(&rank(right)),
-    }
-}
-
-fn limit_order(left: Option<&Scalar>, right: Option<&Scalar>) -> Ordering {
-    match (left, right) {
-        (Some(left), Some(right)) => scalar_order(left, right),
+        (Some(left), Some(right)) => left.compare(right),
         _ => left.is_some().cmp(&right.is_some()),
     }
 }
 
-fn bound_order(left: &binding::Bound, right: &binding::Bound) -> Ordering {
-    use binding::Bound::{Eq, Range};
+fn bound_order(left: &Bound, right: &Bound) -> Ordering {
+    use Bound::{Eq, Range};
     match (left, right) {
-        (Eq { value: left }, Eq { value: right }) => scalar_order(left, right),
+        (Eq { value: left }, Eq { value: right }) => left.compare(right),
         (
             Range {
                 lower,
@@ -301,9 +277,8 @@ pub(crate) struct ReadWindow {
     pub(crate) table: String,
     pub(crate) index: String,
     pub(crate) fields: Vec<String>,
-    pub(crate) lower: Option<ReadEnd>,
-    pub(crate) upper: Option<ReadEnd>,
-    pub(crate) r#match: ReadMatch,
+    pub(crate) range: Interval,
+    pub(crate) r#match: Match,
 }
 
 /// docs/spec/runtime/dispatch.yaml, Tracked, Pinned
@@ -381,6 +356,12 @@ fn opened(ended: &str) -> Option<(String, Option<&storage::json::Raw>)> {
 pub(crate) struct Match {
     pub(crate) fields: Vec<String>,
     pub(crate) bounds: Vec<Bound>,
+}
+
+impl PartialEq for Match {
+    fn eq(&self, other: &Self) -> bool {
+        match_order(self, other).is_eq()
+    }
 }
 
 #[derive(Default)]
@@ -510,12 +491,7 @@ impl Tracker {
             // docs/spec/runtime/dispatch.yaml, Readers
             matching.fields.drain(..matching.fields.len().min(1));
             matching.bounds.drain(..matching.bounds.len().min(1));
-            wired.push((
-                table,
-                field,
-                Valued::of(&value).probe().key(),
-                wire_match(matching),
-            ));
+            wired.push((table, field, Valued::of(&value).probe().key(), matching));
         }
         wired.sort_by(|left, right| {
             left.0
@@ -523,7 +499,7 @@ impl Tracker {
                 .then_with(|| left.1.cmp(&right.1))
                 .then_with(|| match_order(&left.3, &right.3))
         });
-        let mut shapes: Vec<(String, String, ReadMatch, Vec<Key>)> = Vec::new();
+        let mut shapes: Vec<(String, String, Match, Vec<Key>)> = Vec::new();
         for (table, field, value, matching) in wired {
             match shapes.last_mut() {
                 Some((held, of, residual, values))
@@ -549,15 +525,14 @@ impl Tracker {
                 }
             })
             .collect();
-        for (table, index, fields, interval, matching) in self.windows {
-            windows.push(ReadWindow {
+        for (table, index, fields, range, matching) in self.windows {
+            windows.push(Arc::new(ReadWindow {
                 table,
                 index,
                 fields,
-                lower: interval.lower.map(wire_end),
-                upper: interval.upper.map(wire_end),
-                r#match: wire_match(matching),
-            });
+                range,
+                r#match: matching,
+            }));
         }
         let set = ReadSet {
             whole: whole.into_iter().collect(),
@@ -581,38 +556,5 @@ impl Tracker {
             shown: Vec::new(),
         };
         (set, self.pages, self.misses.into_iter().collect())
-    }
-}
-
-fn wire_end(end: End) -> ReadEnd {
-    ReadEnd {
-        key: end.key.into_iter().map(Scalar::from).collect(),
-        after: end.side == 1,
-    }
-}
-
-fn wire_match(matching: Match) -> ReadMatch {
-    ReadMatch {
-        fields: matching.fields,
-        bounds: matching
-            .bounds
-            .into_iter()
-            .map(|bound| match bound {
-                Bound::Eq { value } => binding::Bound::Eq {
-                    value: Scalar::from(value),
-                },
-                Bound::Range {
-                    lower,
-                    lower_inclusive,
-                    upper,
-                    upper_inclusive,
-                } => binding::Bound::Range {
-                    lower: lower.map(Scalar::from),
-                    lower_inclusive,
-                    upper: upper.map(Scalar::from),
-                    upper_inclusive,
-                },
-            })
-            .collect(),
     }
 }

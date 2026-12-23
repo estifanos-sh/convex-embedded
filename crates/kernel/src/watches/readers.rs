@@ -10,55 +10,28 @@ use storage::ColValue;
 use value::Value;
 
 use crate::handlers::tracker::{
-    Key, ReadEnd, ReadMatch, ReadPoints, ReadSet, ReadShown, Valued, match_order,
+    Key, Match, ReadPoints, ReadSet, ReadShown, ReadWindow, Valued, match_order,
 };
 
-use super::intervals::{End, Intervals};
+use super::intervals::{Filed, Intervals};
 use super::order;
 use super::records::{Filers, Records, Role, Slot};
 
 pub(crate) type Reader = u32;
 
-struct Filed {
-    reader: Reader,
-    matcher: Matcher,
-}
-
-/// docs/spec/runtime/dispatch.yaml, Readers
-struct Matcher {
-    fields: Vec<String>,
-    bounds: Vec<storage::Bound>,
-}
-
-impl Matcher {
-    fn new(matcher: &ReadMatch) -> Self {
-        Self {
-            fields: matcher.fields.clone(),
-            bounds: matcher
-                .bounds
-                .iter()
-                .cloned()
-                .map(storage::Bound::from)
-                .collect(),
-        }
-    }
-}
-
 struct Index {
     fields: Vec<String>,
-    readers: Intervals<Filed>,
+    readers: Intervals,
 }
 
 type ByTable<T> = BTreeMap<String, T>;
 type Set = BTreeSet<Reader>;
-/// docs/spec/runtime/dispatch.yaml, Readers
-type Shapes = BTreeMap<usize, Arc<Matcher>>;
 
 /// docs/spec/runtime/dispatch.yaml, Readers
 #[derive(Clone, Copy)]
 pub(super) enum Within<'a> {
     First,
-    At(Reader, &'a ReadMatch),
+    At(Reader, &'a Match),
     Last,
 }
 
@@ -114,8 +87,7 @@ impl Eq for dyn Placed + '_ {}
 pub(super) struct Scan {
     slot: Slot,
     reader: Reader,
-    residual: Arc<ReadMatch>,
-    matcher: Arc<Matcher>,
+    residual: Arc<Match>,
 }
 
 impl Placed for Scan {
@@ -182,8 +154,6 @@ pub(crate) struct Readers {
     /// docs/spec/runtime/dispatch.yaml, Readers
     scanned: ByTable<Scanned>,
     windows: ByTable<ByTable<Index>>,
-    /// docs/spec/runtime/dispatch.yaml, Readers
-    filed: BTreeMap<(Reader, usize), (u64, Option<End>)>,
     #[cfg(feature = "counters")]
     shown_refiled: u64,
 }
@@ -204,7 +174,9 @@ impl Readers {
             self.delete_rows(reader, ids.iter(), &named);
         }
         self.delete_points(reader, reads);
-        self.delete_windows(reader, reads);
+        for (at, window) in reads.windows.iter().enumerate() {
+            self.delete_window(reader, at, window);
+        }
         self.delete_unnamed(reader, &reads.unnamed);
         for id in &reads.paired {
             self.records.held(id, |row| {
@@ -214,7 +186,14 @@ impl Readers {
     }
 
     /// docs/spec/runtime/dispatch.yaml, Readers
-    pub(crate) fn refile(&mut self, reader: Reader, old: &ReadSet, new: &ReadSet, copy: bool) {
+    pub(crate) fn rerun(&mut self, reader: Reader, old: &ReadSet, new: &mut ReadSet, copy: bool) {
+        new.keep(old);
+        self.refile(reader, old, new, copy);
+        self.records.share(new);
+    }
+
+    /// docs/spec/runtime/dispatch.yaml, Readers
+    fn refile(&mut self, reader: Reader, old: &ReadSet, new: &ReadSet, copy: bool) {
         self.refile_tables(reader, old, new);
         if old.whole != new.whole || old.disclosed != new.disclosed {
             self.delete_whole(reader, old);
@@ -247,10 +226,7 @@ impl Readers {
             }
         }
         self.refile_points(reader, old, new);
-        if old.windows != new.windows {
-            self.delete_windows(reader, old);
-            self.add_windows(reader, new);
-        }
+        self.refile_windows(reader, old, new);
         refiled(
             &mut self.records,
             reader,
@@ -280,7 +256,6 @@ impl Readers {
 
     /// docs/spec/runtime/dispatch.yaml, Readers
     fn refile_points(&mut self, reader: Reader, old: &ReadSet, new: &ReadSet) {
-        let mut shapes = Shapes::new();
         for side in sides(&old.points, &new.points, |left, right| left.order(right)) {
             match side {
                 Side::Gone(point) => {
@@ -290,7 +265,7 @@ impl Readers {
                 }
                 Side::Came(point) => {
                     for value in &point.values {
-                        self.add_point(reader, point, value, &mut shapes);
+                        self.add_point(reader, point, value);
                     }
                 }
                 Side::Both(was, now) => {
@@ -299,7 +274,7 @@ impl Readers {
                         self.delete_point(reader, was, value);
                     }
                     for value in &came {
-                        self.add_point(reader, now, value, &mut shapes);
+                        self.add_point(reader, now, value);
                     }
                 }
             }
@@ -524,12 +499,7 @@ impl Readers {
         }
     }
 
-    fn add_point(&mut self, reader: Reader, point: &ReadPoints, value: &Key, shapes: &mut Shapes) {
-        let matcher = Arc::clone(
-            shapes
-                .entry(Arc::as_ptr(&point.r#match).addr())
-                .or_insert_with(|| Arc::new(Matcher::new(&point.r#match))),
-        );
+    fn add_point(&mut self, reader: Reader, point: &ReadPoints, value: &Key) {
         let table = u32::try_from(self.number(&point.table)).unwrap_or(u32::MAX);
         let field = self.field(&point.field);
         let mut filed = false;
@@ -538,7 +508,6 @@ impl Readers {
                 slot: Slot { table, field },
                 reader,
                 residual: Arc::clone(&point.r#match),
-                matcher,
             });
         });
         if filed {
@@ -592,49 +561,54 @@ impl Readers {
         }
     }
 
-    fn add_windows(&mut self, reader: Reader, reads: &ReadSet) {
-        for (at, window) in reads.windows.iter().enumerate() {
-            let lower = window.lower.as_ref().map(end);
-            let index = self
-                .windows
-                .entry(window.table.clone())
-                .or_default()
-                .entry(window.index.clone())
-                .or_insert_with(|| Index {
-                    fields: window.fields.clone(),
-                    readers: Intervals::default(),
-                });
-            let id = index.readers.add(
-                Filed {
-                    reader,
-                    matcher: Matcher::new(&window.r#match),
-                },
-                lower.clone(),
-                window.upper.as_ref().map(end),
-            );
-            self.filed.insert((reader, at), (id, lower));
+    fn add_window(&mut self, reader: Reader, at: usize, window: &Arc<ReadWindow>) {
+        self.windows
+            .entry(window.table.clone())
+            .or_default()
+            .entry(window.index.clone())
+            .or_insert_with(|| Index {
+                fields: window.fields.clone(),
+                readers: Intervals::default(),
+            })
+            .readers
+            .add(Filed {
+                reader,
+                at,
+                window: Arc::clone(window),
+            });
+    }
+
+    fn delete_window(&mut self, reader: Reader, at: usize, window: &ReadWindow) {
+        let Some(indexes) = self.windows.get_mut(&window.table) else {
+            return;
+        };
+        if let Some(index) = indexes.get_mut(&window.index) {
+            index.readers.delete((&window.range.lower, reader, at));
+            if index.readers.is_empty() {
+                indexes.remove(&window.index);
+            }
+        }
+        if indexes.is_empty() {
+            self.windows.remove(&window.table);
         }
     }
 
-    fn delete_windows(&mut self, reader: Reader, reads: &ReadSet) {
-        for (at, window) in reads.windows.iter().enumerate() {
-            let Some((id, lower)) = self.filed.remove(&(reader, at)) else {
+    /// docs/spec/runtime/dispatch.yaml, Readers
+    fn refile_windows(&mut self, reader: Reader, old: &ReadSet, new: &ReadSet) {
+        for at in 0..old.windows.len().max(new.windows.len()) {
+            let (was, now) = (old.windows.get(at), new.windows.get(at));
+            if was == now {
                 continue;
-            };
-            let Some(indexes) = self.windows.get_mut(&window.table) else {
-                continue;
-            };
-            if let Some(index) = indexes.get_mut(&window.index) {
-                index.readers.delete(id, lower.as_ref());
-                if index.readers.len() == 0 {
-                    indexes.remove(&window.index);
-                }
             }
-            if indexes.is_empty() {
-                self.windows.remove(&window.table);
+            if let Some(was) = was {
+                self.delete_window(reader, at, was);
+            }
+            if let Some(now) = now {
+                self.add_window(reader, at, now);
             }
         }
     }
+
     pub(crate) fn stabs(&self, table: &str) -> bool {
         self.windows.contains_key(table) || self.scanned.contains_key(table)
     }
@@ -685,7 +659,7 @@ impl Readers {
                 .map(|field| ColValue::of(order::field(document, field)))
                 .collect();
             index.readers.stab(&keys, &mut |filed| {
-                if !into.contains(&filed.reader) && held.meets(&filed.matcher) {
+                if !into.contains(&filed.reader) && held.meets(&filed.window.r#match) {
                     into.insert(filed.reader);
                 }
             });
@@ -702,7 +676,7 @@ impl Readers {
             let row = self.records.find(Valued::of(&value).probe());
             for scan in row.into_iter().flat_map(|row| row.scans(slot)) {
                 let reader = scan.reader;
-                if !into.contains(&reader) && held.meets(&scan.matcher) {
+                if !into.contains(&reader) && held.meets(&scan.residual) {
                     into.insert(reader);
                 }
             }
@@ -725,7 +699,7 @@ impl<'d, 'm> Held<'d, 'm> {
     }
 
     /// docs/spec/runtime/dispatch.yaml, Readers
-    fn meets(&mut self, matcher: &'m Matcher) -> bool {
+    fn meets(&mut self, matcher: &'m Match) -> bool {
         matcher.bounds.iter().enumerate().all(|(at, bound)| {
             let path = matcher.fields.get(at).map_or_default(String::as_str);
             self.column(path).is_none_or(|held| bound.holds(held))
@@ -743,13 +717,6 @@ impl<'d, 'm> Held<'d, 'm> {
                 self.columns.len() - 1
             });
         self.columns.get(at).map(|(_, column)| column)
-    }
-}
-
-fn end(end: &ReadEnd) -> End {
-    End {
-        key: end.key.iter().cloned().map(ColValue::from).collect(),
-        after: end.after,
     }
 }
 
@@ -1118,11 +1085,9 @@ pub struct Windowed {
 impl Windowed {
     fn read(width: usize, row: &str, ranks: &[f64]) -> ReadSet {
         let text = || ColValue::Text("w".repeat(width));
-        let end = |side: i8| {
-            Some(crate::handlers::meter::End {
-                key: vec![text()],
-                side,
-            })
+        let end = |side: i8| crate::handlers::meter::End {
+            key: vec![text()],
+            side,
         };
         let mut tracker = crate::handlers::tracker::Tracker::default();
         tracker.doc("notes", row);
@@ -1189,8 +1154,7 @@ impl Windowed {
             _readers: mut readers,
         } = Self::filed(width);
         let mut reads = Self::read(width, "second", &[1.0, 2.0]);
-        readers.refile(1, &last, &reads, false);
-        readers.records.share(&mut reads);
+        readers.rerun(1, &last, &mut reads, false);
         Self {
             _reads: reads,
             _readers: readers,

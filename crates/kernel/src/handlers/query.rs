@@ -1922,11 +1922,11 @@ fn bound_interval(bounds: &[Bound]) -> Interval {
             upper,
             upper_inclusive,
         }) => Interval {
-            lower: lower.as_ref().map(|key| End {
+            lower: lower.as_ref().map_or(End::FIRST, |key| End {
                 key: vec![key.clone()],
                 side: if *lower_inclusive { -1 } else { 1 },
             }),
-            upper: upper.as_ref().map(|key| End {
+            upper: upper.as_ref().map_or(End::LAST, |key| End {
                 key: vec![key.clone()],
                 side: if *upper_inclusive { 1 } else { -1 },
             }),
@@ -2018,13 +2018,13 @@ fn between(
     let stop = stop.map(|key| End { key, side });
     if descending {
         Interval {
-            lower: Some(stop.unwrap_or(lower)),
-            upper: Some(start.unwrap_or(upper)),
+            lower: stop.unwrap_or(lower),
+            upper: start.unwrap_or(upper),
         }
     } else {
         Interval {
-            lower: Some(start.unwrap_or(lower)),
-            upper: Some(stop.unwrap_or(upper)),
+            lower: start.unwrap_or(lower),
+            upper: stop.unwrap_or(upper),
         }
     }
 }
