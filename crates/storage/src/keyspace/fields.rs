@@ -982,14 +982,15 @@ impl Keys<'_> {
 
     pub(crate) fn field_replica_read(&self, identity: &str) -> Result<Replica, StorageError> {
         let key = self.scoped(Table::FieldReplica, identity)?;
-        #[cfg(feature = "counters")]
-        crate::REPLICA.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        Ok(self
-            .decoded(key, |bytes| {
+        let mut replica = None;
+        self.recorded(super::recorded::Slot::Replica, key, &mut |bytes| {
+            replica = Some(
                 Replica::decode(bytes)
-                    .map_err(|refusal| StorageError::unread("a field replica", &refusal))
-            })?
-            .unwrap_or_default())
+                    .map_err(|refusal| StorageError::unread("a field replica", &refusal))?,
+            );
+            Ok(())
+        })?;
+        Ok(replica.unwrap_or_default())
     }
 
     pub(crate) fn field_replica_write(

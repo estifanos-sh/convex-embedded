@@ -21,6 +21,7 @@ pub(crate) mod memberships;
 pub(crate) mod names;
 pub(crate) mod origin;
 pub(crate) mod record;
+pub(crate) mod recorded;
 pub(crate) mod refs;
 pub(crate) mod remote;
 pub(crate) mod replicas;

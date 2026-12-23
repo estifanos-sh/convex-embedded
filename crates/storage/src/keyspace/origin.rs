@@ -35,67 +35,6 @@ pub(crate) type Kinds<'v> = dyn FnMut(i64, &[u8]) -> Result<(), StorageError> + 
 /// docs/spec/storage/layout.md, `OriginLog`
 pub(crate) type Frames<'v> = dyn FnMut(Vec<u8>, &[u8]) -> Result<(), StorageError> + 'v;
 
-/// docs/spec/storage/outbox.md, Base
-#[derive(Debug)]
-pub(crate) struct Stood {
-    key: Vec<u8>,
-    bytes: Option<Vec<u8>>,
-}
-
-/// docs/spec/storage/outbox.md, Base; docs/spec/storage/lsm.yaml, Versioned
-#[derive(Debug, Default)]
-pub(crate) struct Recorded {
-    committed: Option<(u64, Stood)>,
-    base: Option<Stood>,
-}
-
-impl Recorded {
-    fn held(&self, version: u64, key: &[u8]) -> Option<lsm::Staged<'_>> {
-        let committed = self
-            .committed
-            .as_ref()
-            .filter(|(at, _)| *at == version)
-            .map(|(_, record)| record);
-        self.base
-            .as_ref()
-            .or(committed)
-            .filter(|record| record.key == key)
-            .map(|record| match &record.bytes {
-                Some(bytes) => lsm::Staged::Value(bytes),
-                None => lsm::Staged::Deleted,
-            })
-    }
-
-    /// docs/spec/storage/lsm.yaml, Transacted
-    pub(crate) fn staged(&mut self, txn: &lsm::Transaction, version: Option<u64>) -> Option<Stood> {
-        let committed = self
-            .committed
-            .take()
-            .filter(|(at, _)| Some(*at) == version)
-            .map(|(_, record)| record);
-        let record = self.base.take().or(committed)?;
-        Some(match txn.overlaid(&record.key) {
-            Some(lsm::Staged::Value(bytes)) => Stood {
-                key: record.key,
-                bytes: Some(bytes.to_vec()),
-            },
-            Some(lsm::Staged::Deleted) => Stood {
-                key: record.key,
-                bytes: None,
-            },
-            None => record,
-        })
-    }
-
-    pub(crate) fn commit(&mut self, version: Option<u64>, record: Option<Stood>) {
-        self.committed = version.zip(record);
-    }
-
-    pub(crate) fn rollback(&mut self) {
-        self.base = None;
-    }
-}
-
 fn record_key(fields: &mut Fields<'_>) -> Result<Vec<u8>, StorageError> {
     if fields.rest().first() == Some(&RECORD_BYTES) {
         fields.tag()?;
@@ -376,33 +315,14 @@ impl Keys<'_> {
         #[cfg(feature = "counters")]
         crate::Walked::read();
         let key = self.origin_key(generation, identity, kind, record_key)?;
-        let payload = |bytes: &[u8], decode: &mut dyn FnMut(&[u8]) -> Result<T, StorageError>| {
+        let mut decoded = None;
+        self.recorded(super::recorded::Slot::Origin, key, &mut |bytes| {
             let mut values = Values::new(bytes);
             values.int()?;
-            decode(values.bytes()?)
-        };
-        if self.txn.overlaid(key.as_bytes()).is_some() {
-            return self.decoded(key, |bytes| payload(bytes, decode));
-        }
-        let version = self.driver.commits()?;
-        let recorded = self.driver.recorded();
-        match recorded.lock().held(version, key.as_bytes()) {
-            Some(lsm::Staged::Value(bytes)) => return payload(bytes, decode).map(Some),
-            Some(lsm::Staged::Deleted) => return Ok(None),
-            None => {}
-        }
-        let mut read = None;
-        let spelled = key.as_bytes().to_vec();
-        self.read_with(key, &mut |bytes| read = Some(bytes.to_vec()))?;
-        let decoded = read
-            .as_deref()
-            .map(|bytes| payload(bytes, decode))
-            .transpose();
-        recorded.lock().base = Some(Stood {
-            key: spelled,
-            bytes: read,
-        });
-        decoded
+            decoded = Some(decode(values.bytes()?)?);
+            Ok(())
+        })?;
+        Ok(decoded)
     }
 
     pub(crate) fn origin_bytes_read(

@@ -199,7 +199,7 @@ pub struct Driver {
     names: Guarded<Names>,
     kept: Guarded<crate::keyspace::kept::Kept>,
     /// docs/spec/storage/outbox.md, Base
-    recorded: Guarded<crate::keyspace::origin::Recorded>,
+    recorded: Guarded<crate::keyspace::recorded::Recorded>,
     /// docs/spec/search/vector.yaml, Resident
     vectors: Guarded<crate::keyspace::vector::Residents>,
     spare: Guarded<Spare>,
@@ -1542,6 +1542,10 @@ impl Driver {
         let mut vectors = self.vectors.lock();
         #[cfg(feature = "counters")]
         crate::STAGED.fetch_add(alone.staged_bytes() as u64, Ordering::Relaxed);
+        let recorded = self
+            .recorded
+            .lock()
+            .staged(&alone, self.engine.version().ok());
         let committed = done.and_then(|()| {
             vectors.committing(&alone);
             alone
@@ -1550,6 +1554,9 @@ impl Driver {
         });
         if committed.is_ok() {
             self.committed();
+            self.recorded
+                .lock()
+                .commit(self.engine.version().ok(), recorded);
             drop(vectors);
             if wrote {
                 self.owe();
@@ -1563,7 +1570,7 @@ impl Driver {
     }
 
     /// docs/spec/storage/outbox.md, Base
-    pub(crate) const fn recorded(&self) -> &Guarded<crate::keyspace::origin::Recorded> {
+    pub(crate) const fn recorded(&self) -> &Guarded<crate::keyspace::recorded::Recorded> {
         &self.recorded
     }
 
