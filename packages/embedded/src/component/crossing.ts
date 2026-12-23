@@ -4,6 +4,7 @@ import { decodeValue } from "../runtime/context/values";
 import { Domain } from "../lib/domain";
 import { hostedError } from "../lib/error";
 import { hashValue } from "../lib/hash";
+import { record as recordOf } from "../lib/record";
 import { EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY } from "../contract/wire";
 import { Writer } from "../sequence/writer";
 import { ReplicaName } from "./replicaname";
@@ -16,6 +17,7 @@ import { Secret } from "./sequenced/secret";
 import { Carrier, type Decision } from "./carrier";
 import { Pass } from "./pass";
 import { Heads } from "./chunked/heads";
+import { Folder } from "./chunked/fold";
 import type { Prepared } from "./chunked/push";
 import { Unpushed } from "./chunked/unpushed";
 import { Controls } from "./sequenced/controls";
@@ -932,12 +934,14 @@ export class Cross {
     const folded =
       this.#heads === undefined
         ? undefined
-        : await this.#heads.log(
-            admissions,
-            pending === undefined || pending.ran.push.rendering
-              ? undefined
-              : (pending.ran.push.woken ?? []),
-          );
+        : await this.#heads
+            .log(
+              admissions,
+              pending === undefined || pending.ran.push.rendering
+                ? undefined
+                : (pending.ran.push.woken ?? []),
+            )
+            .catch(Cross.#limited);
     await admissions.file();
     await admissions.close();
     this.#spent.add("log", logging);
@@ -945,6 +949,22 @@ export class Cross {
     if (folded !== undefined)
       for (const landed of Paged.decode(folded.landed)) this.#landed.push(landed);
     return folded;
+  }
+
+  /** {@link Hold} */
+  static #limited(this: void, error: unknown): never {
+    const data = error instanceof ConvexError ? recordOf(error.data) : undefined;
+    if (
+      data?.code !== "EMBEDDED_INADMISSIBLE" ||
+      (data.refusal !== undefined && data.refusal !== "limitExceeded") ||
+      Folder.flipped(error) !== undefined
+    )
+      throw error;
+    const reason = typeof data.message === "string" ? data.message : "its fold refused it";
+    throw Unfiled.encode({
+      kind: "judged",
+      judgment: { kind: "refused", error: Runs.limited(reason) },
+    });
   }
 
   async #settled(
