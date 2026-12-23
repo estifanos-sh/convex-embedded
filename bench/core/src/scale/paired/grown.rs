@@ -2340,27 +2340,128 @@ fn paired(pages: &[serde_json::Value], before: &BTreeSet<String>) -> Result<u64,
     Ok(named.len() as u64)
 }
 
-/// The transactions that read a new row's id as its answer lands: the driver's held write and its
-/// read naming the row's fields, the room's read of where the row stands, its read of the row's
-/// filed id and its landing, and the list's read of the device's own writes over it.
-const LOOKED: u64 = 6;
-
 /// The parents [`looked`]'s third case files its fills under.
 const PARENTS: usize = 10;
 
 /// [`looked`] at one fill and ten top-level, and one fill under [`PARENTS`] pages: held when the
-/// device resolves each new row's hosted id once in each of the [`LOOKED`] transactions that read
-/// it, each row the list's answer names, its pages and the space it read, once in that answer,
-/// and each distinct row the landed rows' pairs name once in their landing, the lookup that keeps a
-/// filed row's lineage (docs/spec/fields/lineage.yaml, Inline).
+/// device resolves each row the list's answer names once, a landed row in its landing, whose
+/// result every later read of that landing takes its id from, and each distinct row the landed
+/// rows' pairs name once in their landing, the lookup that keeps a filed row's lineage
+/// (docs/spec/fields/lineage.yaml, Inline; docs/spec/storage/ids.md, Cost).
+/// A landing of two pages the deployment stored, the first whose pairs file its space under a
+/// lineage of `spaces`, the second whose `parent` names that space's hosted id, its pairs filing it
+/// under `pages`: offline, the second's `parent` reads as the lineage its pairs give and never as
+/// the space, since a pair naming one table resolves as that table's filing alone
+/// (docs/spec/fields/lineage.yaml, Inline).
+fn crossed(pack: &str, program: &str, dir: &Path) -> bool {
+    let outcome = (|| -> Result<Option<String>, String> {
+        let mut world = alone(pack, program, "notes", &dir.join("crossed"))?;
+        let (space, pages) = seeded(&mut world, 10)?;
+        let Value::String(hosted) = &space else {
+            return Err("the space is no id".to_owned());
+        };
+        let listed = Listed::Pages {
+            space: space.clone(),
+        };
+        let first = [
+            ("numItems", Value::Float64(f64::from(PAGE))),
+            ("cursor", Value::Null),
+        ];
+        opened(&mut world, 9000, &listed, &first)?;
+        let last = pages
+            .iter()
+            .filter_map(|page| page["order"].as_str())
+            .max()
+            .ok_or("the seeded pages hold no order")?
+            .to_owned();
+        let kept = pages.first().ok_or("no page was seeded")?;
+        let copy = |order: &str, table: &str, bits: u8, parent: bool| {
+            let mut copy = kept.clone();
+            let doc = copy.as_object_mut().ok_or("a page row is no object")?;
+            doc.remove("_id");
+            doc.remove("_creationTime");
+            doc.insert("order".to_owned(), serde_json::json!(order));
+            if parent {
+                doc.insert("parent".to_owned(), serde_json::json!(hosted));
+            }
+            let pairs = super::forged::packed(table, hosted, [bits; 16])
+                .ok_or("the space's id spells no bytes")?;
+            let embedded = doc
+                .get_mut("embedded")
+                .and_then(serde_json::Value::as_object_mut)
+                .ok_or("a page row holds no embedded column")?;
+            embedded.remove("lineage");
+            embedded.insert(
+                "pairs".to_owned(),
+                serde_json::json!({ "$bytes": super::base64(&pairs) }),
+            );
+            Ok::<_, String>(copy)
+        };
+        // One crossing page either side of the honest one, whichever order the landing takes.
+        let rows = [
+            copy(&format!("{last}U"), "pages", 0xa5, true)?,
+            copy(&format!("{last}V"), "spaces", 0x5a, false)?,
+            copy(&format!("{last}W"), "pages", 0xa6, true)?,
+        ];
+        world.socket.insert("pages", &rows)?;
+        world.settle()?;
+        let crossing: Vec<String> = world
+            .socket
+            .rows("pages")?
+            .into_iter()
+            .filter(|row| row["parent"].as_str() == Some(hosted))
+            .filter_map(|row| row["_id"].as_str().map(str::to_owned))
+            .collect();
+        if crossing.len() != 2 {
+            return Err(format!("{} crossing pages are stored", crossing.len()));
+        }
+        world.network(0, false)?;
+        let mut wrong = Vec::new();
+        for id in crossing {
+            let got = world
+                .loaded(
+                    0,
+                    CallKind::Query,
+                    "pages:get",
+                    &object(&[("id", Value::String(id.clone()))]),
+                )?
+                .ok_or("offline, a crossing page never loaded")?;
+            let page = got
+                .get("page")
+                .ok_or("offline, a crossing page reads as none")?;
+            match (page.get("parent"), page.get("space")) {
+                (Some(Value::String(parent)), Some(Value::String(space))) if parent != space => {}
+                (parent, space) => wrong.push(format!("{id}: parent {parent:?}, space {space:?}")),
+            }
+        }
+        world.socket.close();
+        Ok((!wrong.is_empty()).then(|| wrong.join("; ")))
+    })();
+    let line = "grown crossed: a page whose pairs file the space's hosted id under pages reads its parent as that lineage, never as the space another page's pairs filed";
+    match outcome {
+        Ok(None) => {
+            println!("{line}");
+            true
+        }
+        Ok(Some(wrong)) => {
+            eprintln!("RED {line}: {wrong}");
+            false
+        }
+        Err(error) => {
+            eprintln!("RED {line}: {error}");
+            false
+        }
+    }
+}
+
 fn mapped(pack: &str, program: &str, dir: &Path) -> bool {
     let mut pass = true;
     for (fills, parents) in [(1, 0), (10, 0), (1, PARENTS)] {
         match looked(pack, program, dir, (fills, parents)) {
             Ok((rows, lookups, named)) => {
-                let bound = LOOKED * (fills * FILL) as u64 + rows as u64 + 1 + named;
+                let bound = rows as u64 + named;
                 let line = format!(
-                    "grown mapped: {lookups} hosted-id lookups landing {} rows under {parents} parents into a page listing {rows}, their pairs naming {named} rows, where {LOOKED} a new row, one a row the answer names and one a row the pairs name are {bound}",
+                    "grown mapped: {lookups} hosted-id lookups landing {} rows under {parents} parents into a page listing {rows}, their pairs naming {named} rows, where one a row the answer names and one a row the pairs name are {bound}",
                     fills * FILL
                 );
                 if lookups <= bound {
@@ -2441,6 +2542,7 @@ pub(in crate::scale) fn run(args: &[String]) -> ExitCode {
     );
     let late = reported(notes, program, &dir);
     let looked = mapped(notes, program, &dir);
+    let crossing = crossed(notes, program, &dir);
     let paged = report(
         "grown paged",
         bench,
@@ -2491,12 +2593,13 @@ pub(in crate::scale) fn run(args: &[String]) -> ExitCode {
         ("grown continuous", continuous),
         ("grown late", late),
         ("grown mapped", looked),
+        ("grown crossed", crossing),
         ("grown paged", paged),
         ("grown filtered", shown),
     ] {
         println!("gate {}", serde_json::json!({ "gate": gate, "pass": pass }));
     }
-    if settled && continuous && late && looked && paged && shown && placing {
+    if settled && continuous && late && looked && crossing && paged && shown && placing {
         ExitCode::SUCCESS
     } else {
         ExitCode::FAILURE

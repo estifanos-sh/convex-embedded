@@ -46,7 +46,7 @@ fn spelled(hosted: &str) -> Option<[u8; 16]> {
 
 /// The packed pairs naming `hosted`, of `table`, by the minted lineage of `bits`
 /// (docs/spec/fields/lineage.yaml, Packed).
-fn packed(table: &str, hosted: &str, bits: [u8; 16]) -> Option<Vec<u8>> {
+pub(super) fn packed(table: &str, hosted: &str, bits: [u8; 16]) -> Option<Vec<u8>> {
     let mut pairs = value::Writer::new();
     pairs.count(1);
     pairs.str(table);
