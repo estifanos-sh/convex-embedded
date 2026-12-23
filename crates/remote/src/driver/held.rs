@@ -233,12 +233,22 @@ impl Statuses {
             }
             wants.status.insert(Writer(writer), Some(1));
         }
+        let watch = Watch::default();
         let asks = Watch::reads(name, &wants, asker);
         let before = crate::ASKS_COMPARED.load(std::sync::atomic::Ordering::Relaxed);
-        let unasked = Watch::default().unasked(name, &wants, asker, &asks);
+        let unasked = watch.unasked(name, &wants, asker, &wants, &asks);
         let compared = crate::ASKS_COMPARED.load(std::sync::atomic::Ordering::Relaxed) - before;
-        unasked
-            .is_empty()
+        let first = *wants.status.keys().next()?;
+        let mut next = wants.clone();
+        next.status.insert(first, Some(2));
+        let moved = watch.unasked(
+            name,
+            &wants,
+            asker,
+            &next,
+            &Watch::reads(name, &next, asker),
+        );
+        (unasked.is_empty() && moved == [Want::Status(first.0, name, Some(1))])
             .then(|| compared / u64::from(self.0.max(1)))
     }
 }
@@ -1399,7 +1409,7 @@ impl Watch {
                 .asked
                 .remove(&name)
                 .unwrap_or_else(|| (held.writer, Wants::default()));
-            for want in self.unasked(name, &last, asker, &asks) {
+            for want in self.unasked(name, &last, asker, &next, &asks) {
                 self.close(session, &want);
                 if let (Want::Chunks(..), Some(row)) = (&want, self.rows.get(&name)) {
                     self.reasked.insert(std::sync::Arc::clone(row));
@@ -1579,19 +1589,30 @@ impl Watch {
     }
 
     /// docs/spec/sync/remote.yaml, Transited
-    fn unasked(&self, name: Name, last: &Wants, asker: Writer, asks: &[Want]) -> Vec<Want> {
+    fn unasked(
+        &self,
+        name: Name,
+        last: &Wants,
+        asker: Writer,
+        next: &Wants,
+        asks: &[Want],
+    ) -> Vec<Want> {
+        let chunks = asks.iter().find(|ask| matches!(ask, Want::Chunks(..)));
         Self::reads(name, last, asker)
             .into_iter()
-            .map(|want| match want {
-                Want::Chunks(_, _, writer) => self.opened(name, writer).unwrap_or(want),
-                Want::Status(..) | Want::Markers(..) => want,
-            })
-            .filter(|want| {
-                !asks.iter().any(|ask| {
-                    #[cfg(feature = "counters")]
-                    crate::ASKS_COMPARED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                    ask == want
-                })
+            .filter_map(|want| {
+                #[cfg(feature = "counters")]
+                crate::ASKS_COMPARED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                match want {
+                    Want::Chunks(_, _, writer) => {
+                        let want = self.opened(name, writer).unwrap_or(want);
+                        (chunks != Some(&want)).then_some(want)
+                    }
+                    Want::Status(writer, _, record) => {
+                        (next.status.get(&Writer(writer)) != Some(&record)).then_some(want)
+                    }
+                    Want::Markers(..) => Some(want),
+                }
             })
             .collect()
     }
