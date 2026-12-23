@@ -349,7 +349,7 @@ export interface PeersRoom {
   deepest?: PeersDevice;
   convicted: PeersDevice[];
 }
-export interface PeersReport {
+export interface PeersHead {
   endpoint: boolean;
   key?: Uint8Array;
   relay?: string;
@@ -359,10 +359,20 @@ export interface PeersReport {
   refused?: string;
   members: PeersMember[];
   strangers: PeersLink[];
+}
+export interface PeersScope {
+  table?: string;
+  row: string;
+}
+export interface PeersPart {
+  scope: PeersScope;
   routes: PeersRoute[];
   removals: PeersRemoval[];
-  rooms: PeersRoom[];
+  room?: PeersRoom;
 }
+export type PeersReport =
+  | { kind: "whole"; head: PeersHead; parts: PeersPart[] }
+  | { kind: "moved"; head?: PeersHead; parts: PeersPart[]; left: PeersScope[] };
 export type KeysState =
   | { kind: "keyless" }
   | { kind: "loading" }
@@ -1632,7 +1642,7 @@ function readPeersRoom(input: Reader): PeersRoom {
   if ($deepest !== undefined) result.deepest = $deepest;
   return result;
 }
-function readPeersReport(input: Reader): PeersReport {
+function readPeersHead(input: Reader): PeersHead {
   const $endpoint = input.bool();
   const $key = input.bool() ? input.bytes() : undefined;
   const $relay = input.bool() ? input.str() : undefined;
@@ -1642,24 +1652,60 @@ function readPeersReport(input: Reader): PeersReport {
   const $refused = input.bool() ? input.str() : undefined;
   const $members = input.list(() => readPeersMember(input));
   const $strangers = input.list(() => readPeersLink(input));
-  const $routes = input.list(() => readPeersRoute(input));
-  const $removals = input.list(() => readPeersRemoval(input));
-  const $rooms = input.list(() => readPeersRoom(input));
-  const result: PeersReport = {
+  const result: PeersHead = {
     endpoint: $endpoint,
     relayed: $relayed,
     links: $links,
     members: $members,
     strangers: $strangers,
-    routes: $routes,
-    removals: $removals,
-    rooms: $rooms,
   };
   if ($key !== undefined) result.key = $key;
   if ($relay !== undefined) result.relay = $relay;
   if ($down !== undefined) result.down = $down;
   if ($refused !== undefined) result.refused = $refused;
   return result;
+}
+function readPeersScope(input: Reader): PeersScope {
+  const $table = input.bool() ? input.str() : undefined;
+  const $row = input.str();
+  const result: PeersScope = { row: $row };
+  if ($table !== undefined) result.table = $table;
+  return result;
+}
+function readPeersPart(input: Reader): PeersPart {
+  const $scope = readPeersScope(input);
+  const $routes = input.list(() => readPeersRoute(input));
+  const $removals = input.list(() => readPeersRemoval(input));
+  const $room = input.bool() ? readPeersRoom(input) : undefined;
+  const result: PeersPart = { scope: $scope, routes: $routes, removals: $removals };
+  if ($room !== undefined) result.room = $room;
+  return result;
+}
+function readPeersReport(input: Reader): PeersReport {
+  switch (input.tag(2)) {
+    case 0: {
+      const $head = readPeersHead(input);
+      const $parts = input.list(() => readPeersPart(input));
+      const result: Extract<PeersReport, { kind: "whole" }> = {
+        kind: "whole",
+        head: $head,
+        parts: $parts,
+      };
+      return result;
+    }
+    default: {
+      const $head = input.bool() ? readPeersHead(input) : undefined;
+      const $parts = input.list(() => readPeersPart(input));
+      const $left = input.list(() => readPeersScope(input));
+      const result: Extract<PeersReport, { kind: "moved" }> = {
+        kind: "moved",
+        parts: $parts,
+        left: $left,
+      };
+      if ($head !== undefined) result.head = $head;
+      return result;
+    }
+  }
 }
 function readKeysState(input: Reader): KeysState {
   switch (input.tag(6)) {

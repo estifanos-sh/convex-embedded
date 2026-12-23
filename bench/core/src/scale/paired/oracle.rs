@@ -8851,8 +8851,7 @@ impl Rooms {
             for (at, peer) in self.world.peers.iter().enumerate() {
                 if at != *forger
                     && peer
-                        .seats
-                        .iter()
+                        .seats()
                         .any(|room| !room.members.is_empty() && room.convicted.is_empty())
                 {
                     let lie = if *held {

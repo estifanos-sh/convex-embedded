@@ -5,7 +5,8 @@ use std::sync::Arc;
 
 use crate::broken::{Broken, Took};
 use binding::{
-    CoreEffect, PeersDevice, PeersLink, PeersPlace, PeersRemoval, PeersRoom, PeersRoute, PeersUser,
+    CoreEffect, PeersDevice, PeersLink, PeersPart, PeersPlace, PeersRemoval, PeersRoom, PeersRoute,
+    PeersScope, PeersUser,
 };
 use remote::Home;
 use remote::link::fingers::Route;

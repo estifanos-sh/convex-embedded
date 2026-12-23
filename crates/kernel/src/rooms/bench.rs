@@ -2,7 +2,7 @@
 
 use super::{
     Approval, Author, BTreeMap, BTreeSet, CoreEffect, Digest, EmbeddedStore, Era, Home, Member,
-    Moved, Outbox, PeersRoom, Place, Reach, Reader, Rooms, Scope, Seated, Seats, StorageError,
+    Moved, Outbox, Place, Reach, Reader, Rooms, Scope, Seated, Seats, StorageError,
 };
 use crate::sealer::Sealer;
 use std::sync::Arc;
@@ -513,13 +513,6 @@ impl Bench {
         for room in self.rooms.held.lend_all().map(|(_, room)| room) {
             room.users.insert(root, user.to_owned());
         }
-    }
-
-    /// docs/spec/sync/peers.yaml, Observed
-    #[must_use]
-    pub fn rooms(&mut self) -> Vec<PeersRoom> {
-        let (_, parts) = self.rooms.reported();
-        parts.filter_map(|part| part.room.clone()).collect()
     }
 
     /// docs/spec/sync/keys.yaml, Leave

@@ -347,7 +347,7 @@ export const BINDING_DECLARATION = {
       },
     },
     // docs/spec/runtime/calls.yaml, Peers
-    PeersReport: {
+    PeersHead: {
       fields: {
         endpoint: "bool",
         key: "bytes?",
@@ -358,9 +358,23 @@ export const BINDING_DECLARATION = {
         refused: "str?",
         members: "PeersMember[]",
         strangers: "PeersLink[]",
+      },
+    },
+    PeersScope: { fields: { table: "str?", row: "str" } },
+    PeersPart: {
+      fields: {
+        scope: "PeersScope",
         routes: "PeersRoute[]",
         removals: "PeersRemoval[]",
-        rooms: "PeersRoom[]",
+        room: "PeersRoom?",
+      },
+    },
+    // docs/spec/runtime/calls.yaml, Peers
+    PeersReport: {
+      tag: "kind",
+      variants: {
+        whole: { head: "PeersHead", parts: "PeersPart[]" },
+        moved: { head: "PeersHead?", parts: "PeersPart[]", left: "PeersScope[]" },
       },
     },
     // docs/spec/runtime/calls.yaml, Keys

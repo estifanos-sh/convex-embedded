@@ -2193,9 +2193,16 @@ Observed:
     `deepest` and `convicted`, each device named by the user its account log roots and its key,
     as `keys.devices()` lists it, a device the logs no longer seat named by neither; an
     application reads `links`, `refused` and `rooms` as `client.peers()`, observing it while
-    subscribed) is read from the structures that hold each part, sent whole when it moved at the
-    end of a turn, and neither read nor sent while no reader observes it, so a host with no
-    reader pays no walk and no byte; a room's `deepest` is one lookup of the unheld references
+    subscribed) is read from the structures that hold each part, and neither read nor sent while no
+    reader observes it, so a host with no reader pays no walk and no byte. Its rooms are parts, each
+    a scope's routes, removals and room: the first report since the host began to observe is whole,
+    and each after it, at the end of a turn that moved it, carries the head only where the head
+    moved, the parts that moved and the scopes left, so a turn sends what it moved whatever the
+    rooms held. A reader folds each onto the one before, its rooms in their scopes' order. One that
+    begins to observe while others do ends the observation and begins it again, so a whole report
+    follows, and is handed none of the rooms that moved before a whole one since it began, so it
+    never shows the rooms of two reports as one (`lean/Embedded/Observed.lean`, `genuine`,
+    `converged`, `mixes`); a room's `deepest` is one lookup of the unheld references
     its held frames carry, an index kept as frames are held and let go, so a turn's report costs
     its members and convictions, never the frames the room holds.
   from:

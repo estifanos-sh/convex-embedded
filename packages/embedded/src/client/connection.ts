@@ -8,7 +8,8 @@ import {
 } from "../lib/error";
 import type { KeysReport, Logged, Status, Upgrade } from "../storage/call";
 import type { Behind, Tabs } from "../../../../docs/spec/sync/upgrade.yaml";
-import type { Peers } from "../storage/peer";
+import type { PeersHead, PeersRoom } from "../storage/call";
+import type { PeersFrame } from "../storage/peer";
 import type { Checked, Forked, Gated, Observed } from "../../../../docs/spec/sync/peers.yaml";
 import type { Invited } from "../../../../docs/spec/sync/keys.yaml";
 import type {
@@ -103,24 +104,25 @@ function decodePeerRefusal(reason: string | undefined): PeerRefusal | null {
 }
 
 /** {@link Reports} */
-export function peersState(report: Peers): PeersState {
+export function peersState(head: PeersHead, rooms: readonly PeerRoom[]): PeersState {
   return Object.freeze({
-    links: report.links,
-    refused: decodePeerRefusal(report.refused),
-    rooms: Object.freeze(
-      report.rooms.map(({ audience, members, deepest, convicted }) =>
-        Object.freeze({
-          audience,
-          members: Object.freeze(
-            members.map(({ user, held, heard, via }) =>
-              Object.freeze({ user, held, heard, via: via ?? null }),
-            ),
-          ),
-          deepest: deepest === undefined ? null : Object.freeze({ ...deepest }),
-          convicted: Object.freeze(convicted.map((device) => Object.freeze({ ...device }))),
-        }),
+    links: head.links,
+    refused: decodePeerRefusal(head.refused),
+    rooms: Object.freeze(rooms),
+  });
+}
+
+/** {@link Reports} */
+export function peerRoom({ audience, members, deepest, convicted }: PeersRoom): PeerRoom {
+  return Object.freeze({
+    audience,
+    members: Object.freeze(
+      members.map(({ user, held, heard, via }) =>
+        Object.freeze({ user, held, heard, via: via ?? null }),
       ),
     ),
+    deepest: deepest === undefined ? null : Object.freeze({ ...deepest }),
+    convicted: Object.freeze(convicted.map((device) => Object.freeze({ ...device }))),
   });
 }
 
@@ -184,7 +186,7 @@ export interface ConnectionFrame {
   readonly refused?: readonly Refused[];
   readonly logs?: readonly Heard[];
   /** {@link Reports} */
-  readonly peers?: Peers;
+  readonly peers?: PeersFrame;
   readonly keys?: KeysReport;
   /** {@link Presented} {@link Invited} */
   readonly invite?: Invite;

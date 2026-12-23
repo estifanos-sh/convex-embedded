@@ -11331,12 +11331,5 @@
     "entropy": 283,
     "owner": "oracle-reds (T-01a29b7a-90d2-732d-85bf-da1729d0e26a)",
     "cause": "seed 283: a deployment mutation waiting at its barrier behind the device's earlier push, its fence asked on the store a contract rotation empties: the ending instance anchors its barriers, so the call is placing, not deferred, when the reopen carries it, and the carry clears the fence only of deferred calls, so the reopened store's fences, counted from none, never reach the number the call holds and it is never sent (docs/spec/storage/durability.md, Sent)"
-  },
-  {
-    "side": "scale",
-    "harness": "core rooms down",
-    "gate": "P7 rooms: a room is created at a cost its device's other rooms do not grow",
-    "owner": "room creation (T-01a29e4b-81e4-7007-81d6-8280ae976691)",
-    "cause": "the peers report goes to the host whole whenever one room moved (crates/kernel/src/peers.rs, report; docs/spec/sync/peers.yaml, Observed); at 300 and 3,000 rooms a creation sends 12,669 and 139,569 bytes of it"
   }
 ]

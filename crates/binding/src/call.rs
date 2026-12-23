@@ -2406,7 +2406,7 @@ impl PeersRoom {
 }
 
 #[derive(Clone, Debug, PartialEq)]
-pub struct PeersReport {
+pub struct PeersHead {
     pub endpoint: bool,
     pub key: Option<Vec<u8>>,
     pub relay: Option<String>,
@@ -2416,12 +2416,9 @@ pub struct PeersReport {
     pub refused: Option<String>,
     pub members: Vec<PeersMember>,
     pub strangers: Vec<PeersLink>,
-    pub routes: Vec<PeersRoute>,
-    pub removals: Vec<PeersRemoval>,
-    pub rooms: Vec<PeersRoom>,
 }
 
-impl PeersReport {
+impl PeersHead {
     pub fn encode(&self, out: &mut Writer) {
         out.bool(self.endpoint);
         out.option(self.key.as_ref(), &mut |out, v0| {
@@ -2444,15 +2441,6 @@ impl PeersReport {
         out.list(&self.strangers, &mut |out, v0| {
             v0.encode(out);
         });
-        out.list(&self.routes, &mut |out, v0| {
-            v0.encode(out);
-        });
-        out.list(&self.removals, &mut |out, v0| {
-            v0.encode(out);
-        });
-        out.list(&self.rooms, &mut |out, v0| {
-            v0.encode(out);
-        });
     }
 
     pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
@@ -2466,9 +2454,135 @@ impl PeersReport {
             refused: input.option(&mut |input| input.str())?,
             members: input.list(&mut |input| PeersMember::decode(input))?,
             strangers: input.list(&mut |input| PeersLink::decode(input))?,
+        })
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct PeersScope {
+    pub table: Option<String>,
+    pub row: String,
+}
+
+impl PeersScope {
+    pub fn encode(&self, out: &mut Writer) {
+        out.option(self.table.as_ref(), &mut |out, v0| {
+            out.str(v0);
+        });
+        out.str(&self.row);
+    }
+
+    pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
+        Ok(Self {
+            table: input.option(&mut |input| input.str())?,
+            row: input.str()?,
+        })
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct PeersPart {
+    pub scope: PeersScope,
+    pub routes: Vec<PeersRoute>,
+    pub removals: Vec<PeersRemoval>,
+    pub room: Option<PeersRoom>,
+}
+
+impl PeersPart {
+    pub fn encode(&self, out: &mut Writer) {
+        self.scope.encode(out);
+        out.list(&self.routes, &mut |out, v0| {
+            v0.encode(out);
+        });
+        out.list(&self.removals, &mut |out, v0| {
+            v0.encode(out);
+        });
+        out.option(self.room.as_ref(), &mut |out, v0| {
+            v0.encode(out);
+        });
+    }
+
+    pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
+        Ok(Self {
+            scope: PeersScope::decode(input)?,
             routes: input.list(&mut |input| PeersRoute::decode(input))?,
             removals: input.list(&mut |input| PeersRemoval::decode(input))?,
-            rooms: input.list(&mut |input| PeersRoom::decode(input))?,
+            room: input.option(&mut |input| PeersRoom::decode(input))?,
+        })
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum PeersReport {
+    Whole {
+        head: PeersHead,
+        parts: Vec<PeersPart>,
+    },
+    Moved {
+        head: Option<PeersHead>,
+        parts: Vec<PeersPart>,
+        left: Vec<PeersScope>,
+    },
+}
+
+impl PeersReport {
+    pub fn encode(&self, out: &mut Writer) {
+        match self {
+            Self::Whole { .. } => self.encode_whole(out),
+            Self::Moved { .. } => self.encode_moved(out),
+        }
+    }
+
+    #[inline(never)]
+    fn encode_whole(&self, out: &mut Writer) {
+        let Self::Whole { head, parts } = self else {
+            return;
+        };
+        out.u64(0);
+        head.encode(out);
+        out.list(parts, &mut |out, v0| {
+            v0.encode(out);
+        });
+    }
+
+    #[inline(never)]
+    fn encode_moved(&self, out: &mut Writer) {
+        let Self::Moved { head, parts, left } = self else {
+            return;
+        };
+        out.u64(1);
+        out.option(head.as_ref(), &mut |out, v0| {
+            v0.encode(out);
+        });
+        out.list(parts, &mut |out, v0| {
+            v0.encode(out);
+        });
+        out.list(left, &mut |out, v0| {
+            v0.encode(out);
+        });
+    }
+
+    pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
+        Ok(match input.tag(2)? {
+            0 => Self::decode_whole(input)?,
+            _ => Self::decode_moved(input)?,
+        })
+    }
+
+    #[inline(never)]
+    fn decode_whole(input: &mut Reader<'_>) -> Result<Self, Refusal> {
+        Ok(Self::Whole {
+            head: PeersHead::decode(input)?,
+            parts: input.list(&mut |input| PeersPart::decode(input))?,
+        })
+    }
+
+    #[inline(never)]
+    fn decode_moved(input: &mut Reader<'_>) -> Result<Self, Refusal> {
+        Ok(Self::Moved {
+            head: input.option(&mut |input| PeersHead::decode(input))?,
+            parts: input.list(&mut |input| PeersPart::decode(input))?,
+            left: input.list(&mut |input| PeersScope::decode(input))?,
         })
     }
 }
@@ -6963,7 +7077,7 @@ impl PeersRoom {
     }
 }
 
-impl PeersReport {
+impl PeersHead {
     pub fn skip(input: &mut Reader<'_>) -> Result<(), Refusal> {
         input.bool()?;
         if input.bool()? {
@@ -6986,14 +7100,53 @@ impl PeersReport {
         for _ in 0..input.count()? {
             PeersLink::skip(input)?;
         }
+        Ok(())
+    }
+}
+
+impl PeersScope {
+    pub fn skip(input: &mut Reader<'_>) -> Result<(), Refusal> {
+        if input.bool()? {
+            input.slice()?;
+        }
+        input.slice()?;
+        Ok(())
+    }
+}
+
+impl PeersPart {
+    pub fn skip(input: &mut Reader<'_>) -> Result<(), Refusal> {
+        PeersScope::skip(input)?;
         for _ in 0..input.count()? {
             PeersRoute::skip(input)?;
         }
         for _ in 0..input.count()? {
             PeersRemoval::skip(input)?;
         }
-        for _ in 0..input.count()? {
+        if input.bool()? {
             PeersRoom::skip(input)?;
+        }
+        Ok(())
+    }
+}
+
+impl PeersReport {
+    pub fn skip(input: &mut Reader<'_>) -> Result<(), Refusal> {
+        if input.tag(2)? == 0 {
+            PeersHead::skip(input)?;
+            for _ in 0..input.count()? {
+                PeersPart::skip(input)?;
+            }
+        } else {
+            if input.bool()? {
+                PeersHead::skip(input)?;
+            }
+            for _ in 0..input.count()? {
+                PeersPart::skip(input)?;
+            }
+            for _ in 0..input.count()? {
+                PeersScope::skip(input)?;
+            }
         }
         Ok(())
     }

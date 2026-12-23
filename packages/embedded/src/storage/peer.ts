@@ -1,9 +1,10 @@
 import { EmbeddedInvariantError, storageError } from "../lib/error";
 import { record } from "../lib/record";
-import type { CoreInput, PeersReport } from "./call";
+import type { CoreInput, PeersHead, PeersPart, PeersReport } from "./call";
 import type { Admitted, Members, Observed } from "../../../../docs/spec/sync/peers.yaml";
 import type { Linked } from "../../../../docs/spec/runtime/port.yaml";
 import type { Unwind } from "../../../../docs/spec/storage/end.md";
+import type { Signal as Observable } from "../../../../docs/engineering/shape.yaml";
 
 /** {@link Linked} */
 export interface NativeEndpoint {
@@ -35,8 +36,17 @@ export interface EndpointCounts {
 }
 
 /** {@link Linked} {@link Observed} */
-export interface Peers extends PeersReport {
+export interface PeersFrame {
+  /** {@link Observable} */
+  readonly number: number;
+  readonly report: PeersReport;
   readonly counts?: EndpointCounts;
+}
+
+/** {@link Linked} {@link Observed} */
+export interface Peers extends PeersHead {
+  readonly counts?: EndpointCounts;
+  readonly parts: readonly PeersPart[];
 }
 
 /** {@link Linked} */

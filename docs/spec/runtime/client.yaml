@@ -255,10 +255,11 @@ Reports:
   rule: >-
     The `peers` and `keys` reports reach a reader only while it observes them (sync/peers.yaml,
     Observed): the client tells its runner when a report gains its first listener and loses its last,
-    a runner counts its readers and tells the core only at those edges, a page tells each link it opens
-    the reports it observes, as it tells it its trace (Traced), since the leader a new link reaches
-    holds none of its readers, a leader ends the readers of a page that is gone, and each is framed
-    alone and read `undefined` until the core first reports it.
+    a runner counts its readers and tells the core only at those edges and as another reader of
+    `peers` begins, a page tells each link it opens the reports it observes, as it tells it its trace
+    (Traced), since the leader a new link reaches holds none of its readers, a leader ends the
+    readers of a page that is gone, and each is framed alone and read `undefined` until the core
+    first reports it.
     The public `peers()` answer is the account scope's completed member links, the reason the
     latest link was refused for until a link opens (sync/peers.yaml, Gated), and the rooms of the
     report: each room's audience row, its members by

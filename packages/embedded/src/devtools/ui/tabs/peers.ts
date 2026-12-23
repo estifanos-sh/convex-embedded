@@ -9,6 +9,7 @@ import type { Panel, Reports } from "../../../../../../docs/spec/runtime/client.
 
 /** {@link Reports} {@link Observed} */
 export function peers(peers: Peers): HTMLElement {
+  const routes = peers.parts.flatMap((part) => part.routes);
   return el(
     "div",
     {},
@@ -45,11 +46,11 @@ export function peers(peers: Peers): HTMLElement {
         ),
     section(
       "Routes",
-      peers.routes.length === 0
+      routes.length === 0
         ? empty("No author's frames are routed yet.")
         : table(
             ["Scope", "Author", "Upstream link", "Held through"],
-            peers.routes.map((route) => [
+            routes.map((route) => [
               route.room,
               `${route.member.account}.${route.member.device}`,
               route.link === undefined ? "" : String(route.link),

@@ -74,8 +74,11 @@ export interface RunnerState {
   /** {@link Relayed} {@link TransitionLaw} */
   framing: Map<Transition, WorkerResponse[]>;
   /** {@link Reports} */
-  observers: Record<Report, number>;
+  observers: Record<Report, Observer>;
 }
+
+/** {@link Reports} {@link Observed} */
+export type Observer = "off" | "begun" | "told";
 
 /** {@link Relayed} */
 export interface RunnerWatch {
@@ -231,7 +234,7 @@ export class Leader {
       landing: new Map(),
       framing: new Map(),
       watches: new Map(),
-      observers: { peers: 0, keys: 0 },
+      observers: { peers: "off", keys: "off" },
     };
   }
 
@@ -381,10 +384,7 @@ export class Leader {
     const { path } = request;
     let args = request.args;
     if (path === "report" && (args[0] === "peers" || args[0] === "keys"))
-      runner.observers[args[0]] = Math.max(
-        0,
-        runner.observers[args[0]] + (args[1] === true ? 1 : -1),
-      );
+      runner.observers[args[0]] = args[1] === true ? "begun" : "off";
     if (MADE_AS.has(path)) {
       const options: Record<string, unknown> = {
         ...record(args.at(-1)),
@@ -441,8 +441,10 @@ export class Leader {
     this.runtime.store.scope.gone(runner.id, provider);
     for (const watchId of Array.from(runner.watches.keys())) this.stopRunnerWatch(runner, watchId);
     for (const report of ["peers", "keys"] as const)
-      for (; runner.observers[report] > 0; runner.observers[report] -= 1)
+      if (runner.observers[report] !== "off") {
+        runner.observers[report] = "off";
         void this.runtime.runner.report(report, false).catch(() => undefined);
+      }
     if (provider !== undefined) this.providers.delete(provider);
     for (const [id, pending] of this.tokens) {
       if (pending.runner !== runner) continue;
@@ -606,10 +608,18 @@ export class Leader {
       runner?.post({ frame: { ...frame, logs: [{ logged }] }, op: "connection" });
     }
     if (logs !== undefined) return;
-    if (frame.peers !== undefined || frame.keys !== undefined) {
-      for (const runner of this.runners.values())
-        if (runner.observers.peers + runner.observers.keys > 0)
-          runner.post({ frame, op: "connection" });
+    if (frame.peers !== undefined) {
+      const whole = frame.peers.report.kind === "whole";
+      for (const { observers, post } of this.runners.values()) {
+        // docs/spec/sync/peers.yaml, Observed
+        if (whole && observers.peers === "begun") observers.peers = "told";
+        if (observers.peers === "told") post({ frame, op: "connection" });
+      }
+      return;
+    }
+    if (frame.keys !== undefined) {
+      for (const { observers, post } of this.runners.values())
+        if (observers.keys !== "off") post({ frame, op: "connection" });
       return;
     }
     for (const runner of this.runners.values()) {

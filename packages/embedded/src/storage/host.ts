@@ -43,7 +43,7 @@ import type {
   Trace,
   Watch,
 } from "../../../../docs/spec/runtime/calls.yaml";
-import type { NativeEndpoints, Peers } from "./peer";
+import type { NativeEndpoints, PeersFrame } from "./peer";
 
 /** {@link Sourced} */
 export class Host {
@@ -72,7 +72,7 @@ export class Host {
   /** {@link Slotted} {@link Keys} */
   readonly device = new Signal<Uint8Array | undefined>(undefined);
   /** {@link Observed} */
-  readonly peers = new Signal<Peers | undefined>(undefined);
+  readonly peers = new Signal<PeersFrame | undefined>(undefined);
   readonly keys = new Signal<KeysReport | undefined>(undefined);
   /** {@link Invited} */
   readonly invites = new Signal<Invite | undefined>(undefined);

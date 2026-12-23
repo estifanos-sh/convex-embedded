@@ -222,7 +222,7 @@ export class Coordinator {
       landing: new Map(),
       framing: new Map(),
       watches: new Map(),
-      observers: { peers: 0, keys: 0 },
+      observers: { peers: "off", keys: "off" },
     };
     if (this.reply.kind === "owed") this.reply.settled.promise.catch(() => undefined);
     for (const held of init.carried ?? []) {

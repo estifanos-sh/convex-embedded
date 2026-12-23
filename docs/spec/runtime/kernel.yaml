@@ -718,8 +718,8 @@ Listened:
 Reported:
   rule: >-
     Each report a host may observe (sync/peers.yaml, Observed; sync/keys.yaml, Observed) is walked
-    and sent only while its host observes it, at the end of an open turn and whole when it moved
-    from what was last sent, so a host that observes neither costs the core nothing.
+    and sent only while its host observes it, at the end of an open turn that moved it from what was
+    last sent, the `keys` report whole, so a host that observes neither costs the core nothing.
   from: [sync/peers.Observed, sync/keys.Observed, principles.Cost]
 
 Leased:

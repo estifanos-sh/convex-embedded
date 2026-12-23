@@ -1050,10 +1050,14 @@ export class Rust {
       );
       const carrying = skips.flatMap((each, at) => (each === "" ? [] : [at]));
       const [only] = carrying;
+      const branch = (at: number) =>
+        (skips[at] ?? "").replaceAll("                ", "            ");
       if (carrying.length === 1 && only !== undefined)
-        body = `        if input.tag(${shape.variants.length})? == ${only} {\n${(skips[only] ?? "").replaceAll("                ", "            ")}        }\n`;
+        body = `        if input.tag(${shape.variants.length})? == ${only} {\n${branch(only)}        }\n`;
       else if (carrying.length === skips.length && new Set(skips).size === 1)
         body = `        input.tag(${shape.variants.length})?;\n${(skips[0] ?? "").replaceAll("                ", "        ")}`;
+      else if (shape.variants.length === 2 && carrying.length === 2)
+        body = `        if input.tag(2)? == 0 {\n${branch(0)}        } else {\n${branch(1)}        }\n`;
       else {
         const arms = Rust.grouped(
           skips.map((each) => (each === "" ? "{}" : `{\n${each}            }`)),

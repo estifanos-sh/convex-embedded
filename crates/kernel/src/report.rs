@@ -1,6 +1,6 @@
 //! docs/spec/runtime/kernel.yaml, Reported; docs/spec/sync/peers.yaml, Observed; docs/spec/sync/keys.yaml, Observed
 
-use binding::{CoreEffect, KeysReport, PeersReport};
+use binding::{CoreEffect, KeysReport, PeersHead, PeersReport};
 use storage::StorageError;
 
 use crate::outbox::Outbox;
@@ -41,7 +41,7 @@ impl<T: PartialEq> Observed<T> {
 
 #[derive(Default)]
 pub(crate) struct Reports {
-    peers: Observed<PeersReport>,
+    peers: Observed<PeersHead>,
     keys: Observed<KeysReport>,
 }
 
@@ -61,9 +61,15 @@ impl Reports {
         outbox: &mut Outbox,
     ) -> Result<(), StorageError> {
         if self.peers.on()
-            && let Some((head, report)) = peers.report(store, self.peers.sent())?
+            && let Some(report) = peers.report(store, self.peers.sent())?
         {
-            self.peers.send(head);
+            if let PeersReport::Whole { head, .. }
+            | PeersReport::Moved {
+                head: Some(head), ..
+            } = &report
+            {
+                self.peers.send(head.clone());
+            }
             outbox.effect(&CoreEffect::Peers { report });
         }
         if self.keys.on() {

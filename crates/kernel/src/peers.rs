@@ -5,7 +5,7 @@ use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
 
 use crate::broken::{Broken, Took};
-use binding::{CoreEffect, CoreInput, HostFailure, PeersMember, PeersReport};
+use binding::{CoreEffect, CoreInput, HostFailure, PeersHead, PeersMember, PeersReport};
 use remote::Card;
 use remote::link::room::Moved;
 use storage::{EmbeddedStore, Owed, StorageError};
@@ -613,8 +613,8 @@ impl Peers {
     pub(crate) fn report(
         &mut self,
         store: &storage::Step<'_>,
-        sent: Option<&PeersReport>,
-    ) -> Result<Option<(PeersReport, PeersReport)>, StorageError> {
+        sent: Option<&PeersHead>,
+    ) -> Result<Option<PeersReport>, StorageError> {
         let key = self.listing.as_ref().map(|listing| listing.key);
         let mut members = Vec::new();
         for (peer, relay, link) in self.rooms.devices() {
@@ -634,7 +634,7 @@ impl Peers {
             });
         }
         let reach = self.endpoint.reach();
-        let mut report = PeersReport {
+        let head = PeersHead {
             endpoint: matches!(reach, Reach::Open(_)),
             key: key.map(|key| key.to_vec()),
             relay: match reach {
@@ -650,21 +650,16 @@ impl Peers {
             refused: self.rooms.refusal.map(str::to_owned),
             members,
             strangers: self.rooms.strangers(),
-            routes: Vec::new(),
-            removals: Vec::new(),
-            rooms: Vec::new(),
         };
-        let (moved, parts) = self.rooms.reported();
-        if !moved && sent == Some(&report) {
+        let (parts, left) = self.rooms.reported();
+        let Some(sent) = sent else {
+            return Ok(Some(PeersReport::Whole { head, parts }));
+        };
+        let head = (*sent != head).then_some(head);
+        if head.is_none() && parts.is_empty() && left.is_empty() {
             return Ok(None);
         }
-        let head = report.clone();
-        for part in parts {
-            report.routes.extend_from_slice(&part.routes);
-            report.removals.extend_from_slice(&part.removals);
-            report.rooms.extend(part.room.clone());
-        }
-        Ok(Some((head, report)))
+        Ok(Some(PeersReport::Moved { head, parts, left }))
     }
 
     /// docs/spec/sync/peers.yaml, Admitted

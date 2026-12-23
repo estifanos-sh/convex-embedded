@@ -173,7 +173,7 @@ export class Thread {
       landing: new Map(),
       framing: new Map(),
       watches: new Map(),
-      observers: { peers: 0, keys: 0 },
+      observers: { peers: "off", keys: "off" },
     };
     // docs/spec/runtime/node.yaml, Deferred
     const opened = this.promote(init, runner).then(

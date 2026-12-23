@@ -337,7 +337,10 @@ export class Performer {
         return;
       case "peers": {
         const counts = this.peer.counts();
-        this.host.peers.write(counts === undefined ? effect.report : { ...effect.report, counts });
+        const { peers } = this.host;
+        const number = (peers.get()?.number ?? 0) + 1;
+        const { report } = effect;
+        peers.write(counts === undefined ? { number, report } : { number, report, counts });
         return;
       }
       case "keys":

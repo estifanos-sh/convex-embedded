@@ -178,11 +178,13 @@ Peers:
     user its verified log roots: the turns this end holds and has heard of its other devices,
     summed, and the user whose device it takes them from, none while no link carries them.
     `PeersDevice`: A device a room's `peers` report names: the user its verified account log roots
-    and its key. `PeersReport`: Where the session and the endpoint stand: `open` while a handle is,
+    and its key. `PeersHead`: Where the session and the endpoint stand: `open` while a handle is,
     the endpoint's state and this device's key and home relay, the relay's state (`relayed` once its
-    handshake completed, `down` the reason it last went down, none since), the members wanted, the
-    links to no member, the routes, the removals pending in the device's rooms, and its rooms'
-    members.
+    handshake completed, `down` the reason it last went down, none since), the members wanted and
+    the links to no member. `PeersPart`: What one scope, an audience's row or, with no table, the
+    account's root, adds: its routes, its pending removals and an audience's room. `PeersReport`:
+    `whole`, the head and every part, or `moved`, the head where it moved, the parts that moved and
+    the scopes left since the report before.
   from: [sync/peers.Observed, sync/peers.Room]
 
 Keys:

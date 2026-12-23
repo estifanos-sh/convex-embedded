@@ -209,9 +209,9 @@ export class CoreRunner implements Runner {
   }
 
   /** {@link Reports} {@link Traced} {@link Observed} */
-  private tell(): void {
+  private tell(peers = this.observers.peers > 0): void {
     const { observers, store, core } = this;
-    store.session.observe(observers.peers > 0, observers.keys > 0, core.trace.heard.get());
+    store.session.observe(peers, observers.keys > 0, core.trace.heard.get());
   }
 
   /** {@link Reports} */
@@ -223,8 +223,9 @@ export class CoreRunner implements Runner {
     if (was !== observers[report] > 0 || before !== (observers.peers > 0 || observers.keys > 0))
       this.tell();
     else if (on && report === "peers") {
-      const peers = store.session.peers.get();
-      if (peers !== undefined) this.frame({ peers });
+      // docs/spec/sync/peers.yaml, Observed
+      this.tell(false);
+      this.tell();
     } else if (on) {
       const keys = store.session.keys.get();
       if (keys !== undefined) this.frame({ keys });

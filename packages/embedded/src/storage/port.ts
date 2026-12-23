@@ -22,8 +22,8 @@ import type { Members, Observed } from "../../../../docs/spec/sync/peers.yaml";
 import type { Invited } from "../../../../docs/spec/sync/keys.yaml";
 import type { Providers } from "../../../../docs/spec/runtime/calls.yaml";
 import type { Crossed, Receivers } from "../../../../docs/spec/runtime/port.yaml";
-import type { Signal } from "../lib/signal";
-import type { Peers } from "./peer";
+import type { Signal, Source } from "../lib/signal";
+import type { PeersFrame } from "./peer";
 import type { Decoder } from "./decoder";
 
 /** {@link Receivers} */
@@ -55,7 +55,7 @@ export interface StorePort {
 export interface SessionSurface {
   /** {@link Observed} */
   observe(peers: boolean, keys: boolean, spans: boolean): void;
-  readonly peers: Pick<Signal<Peers | undefined>, "get" | "subscribe">;
+  readonly peers: Source<PeersFrame | undefined>;
   readonly keys: Pick<Signal<KeysReport | undefined>, "get" | "subscribe">;
   /** {@link Invited} */
   readonly invites: Pick<Signal<Invite | undefined>, "get" | "subscribe">;

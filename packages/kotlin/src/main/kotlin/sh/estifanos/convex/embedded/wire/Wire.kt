@@ -248,7 +248,16 @@ data class PeersDevice(val user: String, val device: String)
 
 data class PeersRoom(val audience: String, val members: List<sh.estifanos.convex.embedded.wire.PeersUser>, val convicted: List<sh.estifanos.convex.embedded.wire.PeersDevice>, val deepest: sh.estifanos.convex.embedded.wire.PeersDevice? = null)
 
-data class PeersReport(val endpoint: Boolean, val relayed: Boolean, val links: Long, val members: List<sh.estifanos.convex.embedded.wire.PeersMember>, val strangers: List<sh.estifanos.convex.embedded.wire.PeersLink>, val routes: List<sh.estifanos.convex.embedded.wire.PeersRoute>, val removals: List<sh.estifanos.convex.embedded.wire.PeersRemoval>, val rooms: List<sh.estifanos.convex.embedded.wire.PeersRoom>, val key: ByteArray? = null, val relay: String? = null, val down: String? = null, val refused: String? = null)
+data class PeersHead(val endpoint: Boolean, val relayed: Boolean, val links: Long, val members: List<sh.estifanos.convex.embedded.wire.PeersMember>, val strangers: List<sh.estifanos.convex.embedded.wire.PeersLink>, val key: ByteArray? = null, val relay: String? = null, val down: String? = null, val refused: String? = null)
+
+data class PeersScope(val row: String, val table: String? = null)
+
+data class PeersPart(val scope: sh.estifanos.convex.embedded.wire.PeersScope, val routes: List<sh.estifanos.convex.embedded.wire.PeersRoute>, val removals: List<sh.estifanos.convex.embedded.wire.PeersRemoval>, val room: sh.estifanos.convex.embedded.wire.PeersRoom? = null)
+
+sealed interface PeersReport {
+  data class Whole(val head: sh.estifanos.convex.embedded.wire.PeersHead, val parts: List<sh.estifanos.convex.embedded.wire.PeersPart>) : PeersReport
+  data class Moved(val parts: List<sh.estifanos.convex.embedded.wire.PeersPart>, val left: List<sh.estifanos.convex.embedded.wire.PeersScope>, val head: sh.estifanos.convex.embedded.wire.PeersHead? = null) : PeersReport
+}
 
 sealed interface KeysState {
   data object Keyless : KeysState
@@ -1725,7 +1734,7 @@ internal fun readPeersRoom(input: Reader): PeersRoom {
   return PeersRoom(audience = f_audience, members = f_members, deepest = f_deepest, convicted = f_convicted)
 }
 
-internal fun writePeersReport(out: Writer, value: PeersReport) {
+internal fun writePeersHead(out: Writer, value: PeersHead) {
   out.bool(value.endpoint)
   out.option(value.key) { o0 -> out.bytes(o0) }
   out.option(value.relay) { o0 -> out.str(o0) }
@@ -1735,12 +1744,9 @@ internal fun writePeersReport(out: Writer, value: PeersReport) {
   out.option(value.refused) { o0 -> out.str(o0) }
   out.list(value.members) { v0 -> writePeersMember(out, v0) }
   out.list(value.strangers) { v0 -> writePeersLink(out, v0) }
-  out.list(value.routes) { v0 -> writePeersRoute(out, v0) }
-  out.list(value.removals) { v0 -> writePeersRemoval(out, v0) }
-  out.list(value.rooms) { v0 -> writePeersRoom(out, v0) }
 }
 
-internal fun readPeersReport(input: Reader): PeersReport {
+internal fun readPeersHead(input: Reader): PeersHead {
   val f_endpoint = input.bool()
   val f_key = input.option { input.bytes() }
   val f_relay = input.option { input.str() }
@@ -1750,10 +1756,65 @@ internal fun readPeersReport(input: Reader): PeersReport {
   val f_refused = input.option { input.str() }
   val f_members = input.list { readPeersMember(input) }
   val f_strangers = input.list { readPeersLink(input) }
+  return PeersHead(endpoint = f_endpoint, key = f_key, relay = f_relay, relayed = f_relayed, down = f_down, links = f_links, refused = f_refused, members = f_members, strangers = f_strangers)
+}
+
+internal fun writePeersScope(out: Writer, value: PeersScope) {
+  out.option(value.table) { o0 -> out.str(o0) }
+  out.str(value.row)
+}
+
+internal fun readPeersScope(input: Reader): PeersScope {
+  val f_table = input.option { input.str() }
+  val f_row = input.str()
+  return PeersScope(table = f_table, row = f_row)
+}
+
+internal fun writePeersPart(out: Writer, value: PeersPart) {
+  writePeersScope(out, value.scope)
+  out.list(value.routes) { v0 -> writePeersRoute(out, v0) }
+  out.list(value.removals) { v0 -> writePeersRemoval(out, v0) }
+  out.option(value.room) { o0 -> writePeersRoom(out, o0) }
+}
+
+internal fun readPeersPart(input: Reader): PeersPart {
+  val f_scope = readPeersScope(input)
   val f_routes = input.list { readPeersRoute(input) }
   val f_removals = input.list { readPeersRemoval(input) }
-  val f_rooms = input.list { readPeersRoom(input) }
-  return PeersReport(endpoint = f_endpoint, key = f_key, relay = f_relay, relayed = f_relayed, down = f_down, links = f_links, refused = f_refused, members = f_members, strangers = f_strangers, routes = f_routes, removals = f_removals, rooms = f_rooms)
+  val f_room = input.option { readPeersRoom(input) }
+  return PeersPart(scope = f_scope, routes = f_routes, removals = f_removals, room = f_room)
+}
+
+internal fun writePeersReport(out: Writer, value: PeersReport) {
+  when (value) {
+    is PeersReport.Whole -> {
+      out.u32(0L)
+      writePeersHead(out, value.head)
+      out.list(value.parts) { v0 -> writePeersPart(out, v0) }
+    }
+    is PeersReport.Moved -> {
+      out.u32(1L)
+      out.option(value.head) { o0 -> writePeersHead(out, o0) }
+      out.list(value.parts) { v0 -> writePeersPart(out, v0) }
+      out.list(value.left) { v0 -> writePeersScope(out, v0) }
+    }
+  }
+}
+
+internal fun readPeersReport(input: Reader): PeersReport {
+  return when (input.tag(2)) {
+    0 -> {
+      val f_head = readPeersHead(input)
+      val f_parts = input.list { readPeersPart(input) }
+      PeersReport.Whole(head = f_head, parts = f_parts)
+    }
+    else -> {
+      val f_head = input.option { readPeersHead(input) }
+      val f_parts = input.list { readPeersPart(input) }
+      val f_left = input.list { readPeersScope(input) }
+      PeersReport.Moved(head = f_head, parts = f_parts, left = f_left)
+    }
+  }
 }
 
 internal fun writeKeysState(out: Writer, value: KeysState) {

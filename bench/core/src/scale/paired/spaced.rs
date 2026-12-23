@@ -5581,7 +5581,10 @@ fn cut(pack: &str, program: &str, dir: &Path) -> Result<(bool, bool, bool), Stri
             .collect())
     };
     let before = titles(&world);
-    let seated = world.peers.get(1).map_or(0, |second| second.seats.len());
+    let seated = world
+        .peers
+        .get(1)
+        .map_or(0, |second| second.seats().count());
     world.refuse(1, true)?;
     let sent = world.sent.get(&(0, 1)).copied().unwrap_or(0);
     let wrote = page(&mut world, "Next");
@@ -5603,7 +5606,7 @@ fn cut(pack: &str, program: &str, dir: &Path) -> Result<(bool, bool, bool), Stri
             "created": wrote.as_ref().map_or_else(Clone::clone, |_| "written".to_owned()),
             "bytes crossed": crossed,
             "second shows": after,
-            "its reach": world.peers.get(1).map_or("", |second| second.reach.as_str()),
+            "its reach": world.peers.get(1).map_or_default(Peer::reach),
         })
     );
     let shows_first = before

@@ -93,6 +93,7 @@ final class Host: CorePerformer, Owner, @unchecked Sendable {
   }
   /// docs/spec/sync/peers.yaml, Observed; docs/spec/runtime/swift.yaml, Rooms
   let peers = CurrentValueSubject<PeersState?, Never>(nil)
+  private var reported = Reported()
   /// docs/spec/runtime/swift.yaml, Rooms
   private var observers = 0
 
@@ -684,8 +685,7 @@ final class Host: CorePerformer, Owner, @unchecked Sendable {
     case .share(let link, _):
       Self.share(link)
     case .peers(let report):
-      let next = PeersState(report)
-      if peers.value != next { peers.send(next) }
+      if let next = reported.take(report), peers.value != next { peers.send(next) }
     case .identity(_, let reported):
       switch reported {
       case .signed, .account(waits: false): return

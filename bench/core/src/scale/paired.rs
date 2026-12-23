@@ -11,7 +11,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
-use binding::{CallKind, CallRequest, CoreAnswer, CoreEffect, CoreInput, Stand};
+use binding::{
+    CallKind, CallRequest, CoreAnswer, CoreEffect, CoreInput, PeersPart, PeersReport, Stand,
+};
 use value::{Object, Value};
 
 use super::device::{Driven, request};
@@ -257,7 +259,6 @@ struct Peer {
     shares: Vec<String>,
     state: String,
     rings: Vec<String>,
-    reach: String,
     /// Every failure the core traced to its host.
     traces: Vec<String>,
     /// The words of each push failure a tick, which the client logs, or its span told its host.
@@ -277,16 +278,15 @@ struct Peer {
     /// The token reads the host answered since the oracle last took them, each by its provider
     /// and the token it delivered (docs/spec/runtime/kernel.yaml, Gated).
     answered: Vec<(u32, String)>,
-    /// The routes the device's rooms report: none once no room seats it.
-    rooms: usize,
     /// The slot reads the host holds unanswered, each `(op, name, count)`, while it holds any: a
     /// host whose keystore answers late, as Android's does.
     unanswered: Option<Vec<(u32, String, Option<u32>)>>,
     /// The token provider whose sign-in the host never answers (docs/spec/runtime/kernel.yaml,
     /// Gated).
     unsigned: Option<u32>,
-    /// The rooms' members the `peers` report last named (docs/spec/sync/peers.yaml, Observed).
-    seats: Vec<binding::PeersRoom>,
+    /// What the `peers` reports fold to since the device's core opened: their head and each room's
+    /// part by its scope (docs/spec/sync/peers.yaml, Observed).
+    reported: Option<Reported>,
     /// The bytes of the `peers` reports its cores sent.
     carried: u64,
     /// The vault's newest log as the device verified it: its length and member accounts.
@@ -300,7 +300,70 @@ struct Peer {
     inbox: Vec<CoreInput<'static>>,
 }
 
+/// A `peers` report: its head, and each room's part by its scope's table and row.
+struct Reported {
+    head: binding::PeersHead,
+    parts: BTreeMap<(Option<String>, String), PeersPart>,
+}
+
 impl Peer {
+    /// Folds a `peers` report as a client does: a whole one replaces what stood, and one of the
+    /// rooms that moved changes them alone, which a core sends only after a whole one
+    /// (docs/spec/sync/peers.yaml, Observed).
+    fn report(&mut self, report: PeersReport) -> Result<(), String> {
+        let mut out = value::Writer::new();
+        report.encode(&mut out);
+        self.carried += out.finish().len() as u64;
+        let keyed = |part: PeersPart| ((part.scope.table.clone(), part.scope.row.clone()), part);
+        match report {
+            PeersReport::Whole { head, parts } => {
+                let parts = parts.into_iter().map(keyed).collect();
+                self.reported = Some(Reported { head, parts });
+            }
+            PeersReport::Moved { head, parts, left } => {
+                let Some(reported) = &mut self.reported else {
+                    return Err(
+                        "a report of the rooms that moved came before a whole one".to_owned()
+                    );
+                };
+                if let Some(head) = head {
+                    reported.head = head;
+                }
+                for scope in left {
+                    if reported.parts.remove(&(scope.table, scope.row)).is_none() {
+                        return Err("a report left a room no report held".to_owned());
+                    }
+                }
+                reported.parts.extend(parts.into_iter().map(keyed));
+            }
+        }
+        Ok(())
+    }
+
+    /// The rooms the device's reports last named.
+    fn seats(&self) -> impl Iterator<Item = &binding::PeersRoom> {
+        let parts = self.reported.iter().flat_map(|held| held.parts.values());
+        parts.filter_map(|part| part.room.as_ref())
+    }
+
+    /// Where the device's endpoint stands as its reports last named it.
+    fn reach(&self) -> String {
+        let Some(Reported { head, parts }) = &self.reported else {
+            return "unreported".to_owned();
+        };
+        format!(
+            "endpoint {} relay {:?} relayed {} links {} members {} routes {} down {:?} refused {:?}",
+            head.endpoint,
+            head.relay,
+            head.relayed,
+            head.links,
+            head.members.len(),
+            parts.values().map(|part| part.routes.len()).sum::<usize>(),
+            head.down,
+            head.refused
+        )
+    }
+
     /// The app's edge to `visible` as its host tells it, for its own provider and its tab's
     /// (docs/spec/runtime/calls.yaml, Visible).
     fn shown(&self, visible: bool) -> Vec<CoreInput<'static>> {
@@ -369,7 +432,6 @@ impl Peer {
             state: String::new(),
             tab: None,
             rings: Vec::new(),
-            reach: String::new(),
             traces: Vec::new(),
             unpushed: Vec::new(),
             rejections: Vec::new(),
@@ -377,10 +439,9 @@ impl Peer {
             token: token(user),
             lapse: Lapse::Valid,
             answered: Vec::new(),
-            rooms: 0,
             unanswered: None,
             unsigned: None,
-            seats: Vec::new(),
+            reported: None,
             carried: 0,
             vault: None,
             posting: None,
@@ -1287,24 +1348,7 @@ impl World {
                     inputs.push(CoreInput::Unlinked { link, ended });
                 }
                 CoreEffect::Share { link, .. } => peer.shares.push(link),
-                CoreEffect::Peers { report } => {
-                    let mut out = value::Writer::new();
-                    report.encode(&mut out);
-                    peer.carried += out.finish().len() as u64;
-                    peer.reach = format!(
-                        "endpoint {} relay {:?} relayed {} links {} members {} routes {} down {:?} refused {:?}",
-                        report.endpoint,
-                        report.relay,
-                        report.relayed,
-                        report.links,
-                        report.members.len(),
-                        report.routes.len(),
-                        report.down,
-                        report.refused
-                    );
-                    peer.rooms = report.routes.len();
-                    peer.seats = report.rooms;
-                }
+                CoreEffect::Peers { report } => peer.report(report)?,
                 _ => {}
             }
         }

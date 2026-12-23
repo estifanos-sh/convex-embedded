@@ -52,13 +52,13 @@ import {
   type ConnectionFrame,
   type EmbeddedConnectionError,
   type EmbeddedConnectionState,
-  peersState,
   type PausedState,
   type PeersState,
   type ProtocolState,
   type SessionState,
 } from "./connection";
 import type { Peers } from "../storage/peer";
+import { Reported } from "./reported";
 import type { Refetch } from "../../../../docs/spec/sync/auth/switch.yaml";
 import type { Admitted } from "../../../../docs/spec/runtime/kernel.yaml";
 import type { Observed } from "../../../../docs/spec/sync/peers.yaml";
@@ -219,8 +219,7 @@ export class EmbeddedClient implements QuerySource {
   /** {@link Sides} {@link Convex} */
   private readonly convex = new Signal<ConnectionState>(convexState(IDLE_SESSION), true);
   /** {@link Reports} {@link Observed} */
-  private readonly reported = new Signal<Peers | undefined>(undefined);
-  private readonly rooms = new Signal<PeersState | undefined>(undefined);
+  private readonly reported = new Reported();
   private readonly keys = new Signal<KeysReport | undefined>(undefined);
   /** {@link Presented} */
   private readonly invites = new Invites();
@@ -310,12 +309,12 @@ export class EmbeddedClient implements QuerySource {
 
   /** {@link Reports} {@link Observed} */
   peers(): PeersState | undefined {
-    return this.rooms.get();
+    return this.reported.rooms.get();
   }
 
   /** {@link Reports} */
   subscribeToPeers(cb: (peers: PeersState | undefined) => void): () => void {
-    return this.ended ? () => undefined : this.observe("peers", this.rooms.subscribe(cb));
+    return this.ended ? () => undefined : this.observe("peers", this.reported.rooms.subscribe(cb));
   }
 
   /** {@link Surface} */
@@ -351,9 +350,9 @@ export class EmbeddedClient implements QuerySource {
     },
     // docs/spec/runtime/client.yaml, Reports
     peers: {
-      get: (): Peers | undefined => this.reported.get(),
+      get: (): Peers | undefined => this.reported.peers.get(),
       subscribe: (listener: (peers: Peers | undefined) => void): (() => void) =>
-        this.observe("peers", this.reported.subscribe(listener)),
+        this.observe("peers", this.reported.peers.subscribe(listener)),
     },
     keys: {
       get: (): KeysReport | undefined => this.keys.get(),
@@ -906,10 +905,7 @@ export class EmbeddedClient implements QuerySource {
     for (const { functionName, code, message, mutationId } of frame.refused ?? [])
       this.log.error(`[CONVEX M(${functionName})] ${code}: ${message} (mutation ${mutationId})`);
     for (const { logged } of frame.logs ?? []) this.lines.print(logged);
-    if (frame.peers !== undefined) {
-      this.reported.write(frame.peers);
-      this.rooms.write(peersState(frame.peers));
-    }
+    if (frame.peers !== undefined) this.reported.take(frame.peers);
     if (frame.keys !== undefined) this.keys.write(frame.keys);
     if (frame.invite !== undefined) this.invites.frame(frame.invite);
     const current = this.state.get();

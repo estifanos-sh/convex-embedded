@@ -163,6 +163,7 @@ internal class Device private constructor(
   private var status: Status? = null
   /// docs/spec/sync/peers.yaml, Observed
   val peers = MutableStateFlow<PeersState?>(null)
+  private val reported = Reported()
   /** docs/spec/sync/peers.yaml, Observed */
   val keys = MutableStateFlow<KeysReport?>(null)
   private val observers = IntArray(Report.entries.size)
@@ -413,7 +414,7 @@ internal class Device private constructor(
       is CoreEffect.Transmit -> Unit
       is CoreEffect.Channel -> Unit
       is CoreEffect.Unlink -> Unit
-      is CoreEffect.Peers -> peers.value = PeersState(effect.report)
+      is CoreEffect.Peers -> reported.take(effect.report)?.let { peers.value = it }
       is CoreEffect.Keys -> keys.value = effect.report
     }
   }

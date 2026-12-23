@@ -1,23 +1,15 @@
 //! docs/spec/runtime/dispatch.yaml, Reported
 
 use super::{
-    Author, BTreeMap, BTreeSet, PeersPlace, PeersRemoval, PeersRoom, PeersRoute, PeersUser, Room,
-    Rooms, Route, Scope,
+    Author, BTreeMap, BTreeSet, Hex, PeersPart, PeersPlace, PeersRemoval, PeersRoom, PeersRoute,
+    PeersScope, PeersUser, Room, Rooms, Route, Scope,
 };
-
-/// docs/spec/runtime/dispatch.yaml, Reported; docs/spec/sync/peers.yaml, Observed
-#[derive(PartialEq)]
-pub(crate) struct Part {
-    pub(crate) routes: Vec<PeersRoute>,
-    pub(crate) room: Option<PeersRoom>,
-    pub(crate) removals: Vec<PeersRemoval>,
-}
 
 /// docs/spec/runtime/dispatch.yaml, Reported; docs/spec/principles.yaml, Cost
 #[derive(Default)]
 pub(super) struct Reported {
     seen: u64,
-    parts: BTreeMap<Scope, Part>,
+    parts: BTreeMap<Scope, PeersPart>,
     /// docs/spec/sync/peers.yaml, Observed
     left: BTreeSet<Scope>,
 }
@@ -35,22 +27,27 @@ pub static REPORTS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64:
 
 impl Rooms {
     /// docs/spec/runtime/dispatch.yaml, Reported
-    pub(crate) fn reported(&mut self) -> (bool, impl Iterator<Item = &Part>) {
+    pub(crate) fn reported(&mut self) -> (Vec<PeersPart>, Vec<PeersScope>) {
         let mut reported = std::mem::take(&mut self.reported);
-        let mut moved = !std::mem::take(&mut reported.left).is_empty();
+        let mut moved = Vec::new();
         let (seen, rooms) = self.held.moved(reported.seen);
         for (scope, room) in rooms {
             #[cfg(feature = "counters")]
             REPORTS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             let part = self.part(scope, room);
             if reported.parts.get(scope) != Some(&part) {
+                moved.push(part.clone());
                 reported.parts.insert(scope.clone(), part);
-                moved = true;
             }
         }
         reported.seen = seen;
+        let left = std::mem::take(&mut reported.left);
+        let left = left
+            .iter()
+            .filter(|scope| !reported.parts.contains_key(scope));
+        let left = left.map(named).collect();
         self.reported = reported;
-        (moved, self.reported.parts.values())
+        (moved, left)
     }
 
     /// docs/spec/runtime/kernel.yaml, Reported
@@ -82,7 +79,7 @@ impl Rooms {
     }
 
     /// docs/spec/sync/peers.yaml, Observed
-    fn part(&self, scope: &Scope, room: &Room) -> Part {
+    fn part(&self, scope: &Scope, room: &Room) -> PeersPart {
         let name = room.stream.name();
         let routes = room.stream.routes();
         let (reported, removals) = match scope {
@@ -101,7 +98,8 @@ impl Rooms {
             ),
             Scope::Account { .. } => (None, Vec::new()),
         };
-        Part {
+        PeersPart {
+            scope: named(scope),
             routes: routes
                 .into_iter()
                 .map(|(author, route)| PeersRoute {
@@ -181,6 +179,20 @@ impl Rooms {
                 .filter_map(|author| room.device(author))
                 .collect(),
         }
+    }
+}
+
+/// docs/spec/sync/peers.yaml, Observed
+fn named(scope: &Scope) -> PeersScope {
+    match scope {
+        Scope::Account { root } => PeersScope {
+            table: None,
+            row: Hex::encode(root),
+        },
+        Scope::Audience { audience } => PeersScope {
+            table: Some(audience.0.clone()),
+            row: audience.1.clone(),
+        },
     }
 }
 

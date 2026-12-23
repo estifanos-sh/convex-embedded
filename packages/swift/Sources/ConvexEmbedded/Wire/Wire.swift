@@ -719,7 +719,7 @@ extension Wire {
     }
   }
 
-  struct PeersReport {
+  struct PeersHead {
     var endpoint: Bool
     var key: [UInt8]?
     var relay: String?
@@ -729,11 +729,8 @@ extension Wire {
     var refused: String?
     var members: [PeersMember]
     var strangers: [PeersLink]
-    var routes: [PeersRoute]
-    var removals: [PeersRemoval]
-    var rooms: [PeersRoom]
 
-    init(endpoint: Bool, key: [UInt8]? = nil, relay: String? = nil, relayed: Bool, down: String? = nil, links: UInt32, refused: String? = nil, members: [PeersMember], strangers: [PeersLink], routes: [PeersRoute], removals: [PeersRemoval], rooms: [PeersRoom]) {
+    init(endpoint: Bool, key: [UInt8]? = nil, relay: String? = nil, relayed: Bool, down: String? = nil, links: UInt32, refused: String? = nil, members: [PeersMember], strangers: [PeersLink]) {
       self.endpoint = endpoint
       self.key = key
       self.relay = relay
@@ -743,10 +740,36 @@ extension Wire {
       self.refused = refused
       self.members = members
       self.strangers = strangers
+    }
+  }
+
+  struct PeersScope {
+    var table: String?
+    var row: String
+
+    init(table: String? = nil, row: String) {
+      self.table = table
+      self.row = row
+    }
+  }
+
+  struct PeersPart {
+    var scope: PeersScope
+    var routes: [PeersRoute]
+    var removals: [PeersRemoval]
+    var room: PeersRoom?
+
+    init(scope: PeersScope, routes: [PeersRoute], removals: [PeersRemoval], room: PeersRoom? = nil) {
+      self.scope = scope
       self.routes = routes
       self.removals = removals
-      self.rooms = rooms
+      self.room = room
     }
+  }
+
+  enum PeersReport {
+    case whole(head: PeersHead, parts: [PeersPart])
+    case moved(head: PeersHead? = nil, parts: [PeersPart], left: [PeersScope])
   }
 
   enum KeysState {
@@ -2407,7 +2430,7 @@ extension Wire {
     return PeersRoom(audience: f_audience, members: f_members, deepest: f_deepest, convicted: f_convicted)
   }
 
-  static func writePeersReport(_ out: Writer, _ value: PeersReport) throws {
+  static func writePeersHead(_ out: Writer, _ value: PeersHead) throws {
     out.bool(value.endpoint)
     try out.option(value.key) { o0 in out.bytes(o0) }
     try out.option(value.relay) { o0 in out.str(o0) }
@@ -2417,12 +2440,9 @@ extension Wire {
     try out.option(value.refused) { o0 in out.str(o0) }
     try out.list(value.members) { v0 in try Wire.writePeersMember(out, v0) }
     try out.list(value.strangers) { v0 in try Wire.writePeersLink(out, v0) }
-    try out.list(value.routes) { v0 in try Wire.writePeersRoute(out, v0) }
-    try out.list(value.removals) { v0 in try Wire.writePeersRemoval(out, v0) }
-    try out.list(value.rooms) { v0 in try Wire.writePeersRoom(out, v0) }
   }
 
-  static func readPeersReport(_ input: Reader) throws -> PeersReport {
+  static func readPeersHead(_ input: Reader) throws -> PeersHead {
     let f_endpoint = try input.bool()
     let f_key = try input.option { try input.bytes() }
     let f_relay = try input.option { try input.str() }
@@ -2432,10 +2452,61 @@ extension Wire {
     let f_refused = try input.option { try input.str() }
     let f_members = try input.list { try Wire.readPeersMember(input) }
     let f_strangers = try input.list { try Wire.readPeersLink(input) }
+    return PeersHead(endpoint: f_endpoint, key: f_key, relay: f_relay, relayed: f_relayed, down: f_down, links: f_links, refused: f_refused, members: f_members, strangers: f_strangers)
+  }
+
+  static func writePeersScope(_ out: Writer, _ value: PeersScope) throws {
+    try out.option(value.table) { o0 in out.str(o0) }
+    out.str(value.row)
+  }
+
+  static func readPeersScope(_ input: Reader) throws -> PeersScope {
+    let f_table = try input.option { try input.str() }
+    let f_row = try input.str()
+    return PeersScope(table: f_table, row: f_row)
+  }
+
+  static func writePeersPart(_ out: Writer, _ value: PeersPart) throws {
+    try Wire.writePeersScope(out, value.scope)
+    try out.list(value.routes) { v0 in try Wire.writePeersRoute(out, v0) }
+    try out.list(value.removals) { v0 in try Wire.writePeersRemoval(out, v0) }
+    try out.option(value.room) { o0 in try Wire.writePeersRoom(out, o0) }
+  }
+
+  static func readPeersPart(_ input: Reader) throws -> PeersPart {
+    let f_scope = try Wire.readPeersScope(input)
     let f_routes = try input.list { try Wire.readPeersRoute(input) }
     let f_removals = try input.list { try Wire.readPeersRemoval(input) }
-    let f_rooms = try input.list { try Wire.readPeersRoom(input) }
-    return PeersReport(endpoint: f_endpoint, key: f_key, relay: f_relay, relayed: f_relayed, down: f_down, links: f_links, refused: f_refused, members: f_members, strangers: f_strangers, routes: f_routes, removals: f_removals, rooms: f_rooms)
+    let f_room = try input.option { try Wire.readPeersRoom(input) }
+    return PeersPart(scope: f_scope, routes: f_routes, removals: f_removals, room: f_room)
+  }
+
+  static func writePeersReport(_ out: Writer, _ value: PeersReport) throws {
+    switch value {
+      case .whole(let f_head, let f_parts):
+      out.u32(0)
+      try Wire.writePeersHead(out, f_head)
+      try out.list(f_parts) { v0 in try Wire.writePeersPart(out, v0) }
+      case .moved(let f_head, let f_parts, let f_left):
+      out.u32(1)
+      try out.option(f_head) { o0 in try Wire.writePeersHead(out, o0) }
+      try out.list(f_parts) { v0 in try Wire.writePeersPart(out, v0) }
+      try out.list(f_left) { v0 in try Wire.writePeersScope(out, v0) }
+    }
+  }
+
+  static func readPeersReport(_ input: Reader) throws -> PeersReport {
+    switch try input.tag(2) {
+      case 0:
+      let f_head = try Wire.readPeersHead(input)
+      let f_parts = try input.list { try Wire.readPeersPart(input) }
+      return .whole(head: f_head, parts: f_parts)
+      default:
+      let f_head = try input.option { try Wire.readPeersHead(input) }
+      let f_parts = try input.list { try Wire.readPeersPart(input) }
+      let f_left = try input.list { try Wire.readPeersScope(input) }
+      return .moved(head: f_head, parts: f_parts, left: f_left)
+    }
   }
 
   static func writeKeysState(_ out: Writer, _ value: KeysState) throws {
