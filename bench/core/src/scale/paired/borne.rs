@@ -8,14 +8,18 @@
 //! once a vault however many of its memberships the run inserts, and online as offline; a seat a
 //! nested call made that threw, caught, holds back nothing. Her first seal in a vault the
 //! deployment inserted, by moving her memo there, waits for her sender record, and the write after
-//! it settles (docs/spec/sync/keys.yaml, Ordered).
+//! it settles (docs/spec/sync/keys.yaml, Ordered). A push the deployment fails untyped while her
+//! first seal's sender record is on its way leaves the session with that append unanswered; the
+//! session's replay sends it again on rejoin, it is answered as held, and a sealed or an ordinary
+//! write after it settles (docs/spec/sync/push.yaml, Resent). Only a sealed push sent ahead of its own
+//! record, as a move once was, ever waited alone on that append.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::process::ExitCode;
 
 use bench_trace::gate;
-use binding::{CallKind, CoreInput};
+use binding::{CallKind, CallRequest, CoreAnswer, CoreInput, Stand};
 use value::{Limits, Value};
 
 use super::{Driven, Peer, Socket, World, object, request};
@@ -377,6 +381,182 @@ fn moved_gates(moved: &Moved) -> bool {
     pass
 }
 
+/// What [`refused`] came to for one kind of row: the records of the failed function the deployment
+/// filed refused, whether the write after them settled answered, and how many sender records of
+/// hers the deployment holds for the vault.
+struct Refused {
+    failed: usize,
+    next: Result<Option<Value>, String>,
+    senders: usize,
+}
+
+/// The calls `calls` on Alice's device driven in one turn, then the world settled: what each
+/// answered, none while it never settled.
+fn together(
+    world: &mut World,
+    calls: &[(&str, Value)],
+) -> Result<Vec<Option<Result<Value, String>>>, String> {
+    let peer = world.peers.first_mut().ok_or("no device")?;
+    let provider = peer.provider;
+    let mut ids = Vec::new();
+    let mut inputs = Vec::new();
+    for (name, args) in calls {
+        let call = peer.driven.next_call();
+        ids.push(call);
+        inputs.push(CoreInput::Call {
+            call,
+            request: CallRequest {
+                stand: Stand::Provider { provider },
+                ..request(CallKind::Mutation, name, args)
+            },
+        });
+    }
+    peer.driven.drive(inputs)?;
+    world.settle()?;
+    let peer = world.peers.first_mut().ok_or("no device")?;
+    Ok(ids
+        .into_iter()
+        .map(|call| {
+            peer.driven.settled(call).map(|answer| match answer {
+                CoreAnswer::Returned { value } => {
+                    Value::decode(&value).map_err(|_| "bytes that are not a value".to_owned())
+                }
+                CoreAnswer::Threw { failure } | CoreAnswer::Failed { failure } => Err(format!(
+                    "{} {}",
+                    failure.code.unwrap_or_default(),
+                    failure.message
+                )),
+                other => Err(format!("{other:?}")),
+            })
+        })
+        .collect())
+}
+
+/// Online, a push the deployment fails untyped while her first seal's sender record is on its way
+/// in a vault the deployment inserted, once her first seat landed, then a write of `sealed` or an
+/// ordinary row (docs/spec/sync/push.yaml, Resent; docs/spec/sync/remote.yaml, Ended).
+fn refused(pack: &str, program: &str, dir: &Path, sealed: bool) -> Result<Refused, String> {
+    let mut world = opened(pack, program, &dir.join(format!("refused-{sealed}")))?;
+    let vault = vaults(&mut world, "borne-refused", (1, 1))?
+        .pop()
+        .ok_or("no vault")?;
+    if !accepted(&mut world, Probe::Seat(1.0).call(&vault, 0))? {
+        return Err("the device refused her first seat".to_owned());
+    }
+    let memo = |n: f64| {
+        object(&[
+            ("vault", Value::String(vault.clone())),
+            ("n", Value::Float64(n)),
+            ("text", Value::String("sealed".to_owned())),
+        ])
+    };
+    let failed = object(&[("run", Value::String("borne-failed".to_owned()))]);
+    world.socket.fail(Some("vaults:open"))?;
+    together(
+        &mut world,
+        &[("vaults:open", failed), ("vaults:memo", memo(0.0))],
+    )?;
+    world.socket.fail(None)?;
+    world.settle()?;
+    let next = if sealed {
+        world.loaded(0, CallKind::Mutation, "vaults:memo", &memo(1.0))
+    } else {
+        world.loaded(
+            0,
+            CallKind::Mutation,
+            "vaults:open",
+            &object(&[("run", Value::String("borne-after".to_owned()))]),
+        )
+    };
+    world.settle()?;
+    let rings: Vec<String> = world
+        .socket
+        .rows("keyrings")?
+        .iter()
+        .filter(|ring| ring["table"] == "vaults" && ring["row"].as_str() == Some(vault.as_str()))
+        .filter_map(|ring| ring["_id"].as_str().map(str::to_owned))
+        .collect();
+    let senders = world
+        .socket
+        .rows("senders")?
+        .iter()
+        .filter(|row| {
+            row["keyring"]
+                .as_str()
+                .is_some_and(|ring| rings.iter().any(|held| held == ring))
+        })
+        .count();
+    let failed = world
+        .socket
+        .rejected()?
+        .iter()
+        .filter(|refused| refused["path"] == "vaults:open")
+        .count();
+    world.socket.close();
+    Ok(Refused {
+        failed,
+        next,
+        senders,
+    })
+}
+
+/// [`moved`], then [`refused`] for a sealed and an ordinary row.
+fn written(pack: &str, program: &str, dir: &Path) -> Result<(Moved, [Refused; 2]), String> {
+    Ok((
+        moved(pack, program, dir)?,
+        [
+            refused(pack, program, dir, true)?,
+            refused(pack, program, dir, false)?,
+        ],
+    ))
+}
+
+/// The gates of [`refused`]'s runs, a sealed then an ordinary row: whether every one passed. The
+/// first is the control that the planted failure happened.
+fn refused_gates(runs: &[Refused; 2]) -> bool {
+    let checks = runs.iter().zip(["a sealed", "an ordinary"]).flat_map(|(run, how)| {
+        [
+            (
+                format!("the deployment files the failed push's record refused, before {how} row"),
+                run.failed == 1,
+                format!("{} filed", run.failed),
+            ),
+            (
+                format!("{how} row written after a push the deployment failed settles answered"),
+                matches!(&run.next, Ok(Some(_))),
+                format!("{:?}", run.next),
+            ),
+            (
+                format!(
+                    "the deployment holds her sender record once, its append sent again, before {how} row"
+                ),
+                run.senders == 1,
+                format!("{} held", run.senders),
+            ),
+        ]
+    });
+    let mut pass = true;
+    for (name, ok, found) in checks {
+        pass &= ok;
+        println!(
+            "{}",
+            gate(
+                "",
+                &name,
+                "",
+                (1, 1),
+                (u64::from(ok), u64::from(ok)),
+                "= 1",
+                ok,
+            )
+        );
+        if !ok {
+            println!("  {found}");
+        }
+    }
+    pass
+}
+
 /// [`sealable`] online, then offline.
 fn sealed(pack: &str, program: &str, dir: &Path) -> Result<[Sealed; 2], String> {
     Ok([
@@ -438,7 +618,9 @@ pub(in super::super) fn run(args: &[String]) -> ExitCode {
             let measured = offline(pack, program, &dir)
                 .and_then(|mosts| online(pack, program, &dir).map(|landed| (mosts, landed)))
                 .and_then(|measured| sealed(pack, program, &dir).map(|sealed| (measured, sealed)))
-                .and_then(|measured| moved(pack, program, &dir).map(|moved| (measured, moved)));
+                .and_then(|measured| {
+                    written(pack, program, &dir).map(|written| (measured, written))
+                });
             std::fs::remove_dir_all(&dir).ok();
             measured
         });
@@ -457,7 +639,7 @@ pub(in super::super) fn run(args: &[String]) -> ExitCode {
             ),
             sealed,
         ),
-        moved,
+        (moved, after),
     ) = match measured {
         Ok(measured) => measured,
         Err(error) => {
@@ -518,7 +700,7 @@ pub(in super::super) fn run(args: &[String]) -> ExitCode {
         );
     }
     pass &= sealed_gates(&sealed);
-    pass &= moved_gates(&moved);
+    pass &= moved_gates(&moved) & refused_gates(&after);
     if pass {
         ExitCode::SUCCESS
     } else {
