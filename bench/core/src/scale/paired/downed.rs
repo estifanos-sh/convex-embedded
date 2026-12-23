@@ -158,6 +158,8 @@ struct Downed {
     /// The store's work for one of the last creations.
     stored: u64,
     documents: u64,
+    /// The bytes of the `peers` reports the creations sent.
+    reported: u64,
 }
 
 /// The lookups and scans Alice's store was asked so far, and the entries its scans stepped onto.
@@ -239,12 +241,14 @@ fn downed(pack: &str, program: &str, dir: &Path, rooms: u64) -> Result<Downed, S
     let began = Instant::now();
     let mut created = Work::default();
     let asked = stored(&world)?;
+    let carried = world.peer(0)?.carried;
     for at in rooms - LAST..rooms {
         created = created.plus(worked(|| create(&mut world, at))?.0);
     }
     let stored = (stored(&world)? - asked) / LAST;
     let last = began.elapsed();
     let documents = documents(&mut world)? - read;
+    let reported = world.peer(0)?.carried - carried;
     let shown: usize = answers(&world, pages)
         .into_values()
         .filter_map(page_rows)
@@ -290,6 +294,7 @@ fn downed(pack: &str, program: &str, dir: &Path, rooms: u64) -> Result<Downed, S
         created,
         stored,
         documents,
+        reported,
     })
 }
 
@@ -700,6 +705,11 @@ pub(in crate::scale) fn run(args: &[String]) -> ExitCode {
         0,
         large.stored.saturating_sub(small.stored) / (9 * ROOMS),
     );
+    pass &= held("bytes of peers report a room", |size| size.reported);
+    if small.reported == 0 {
+        eprintln!("RED downed: no creation sent a peers report, so its bytes are unmeasured");
+        pass = false;
+    }
     if small.held == 0 || large.held == 0 {
         eprintln!("RED downed: a link-down held no block, so what it fetches again is unmeasured");
         pass = false;

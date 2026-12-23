@@ -287,6 +287,8 @@ struct Peer {
     unsigned: Option<u32>,
     /// The rooms' members the `peers` report last named (docs/spec/sync/peers.yaml, Observed).
     seats: Vec<binding::PeersRoom>,
+    /// The bytes of the `peers` reports its cores sent.
+    carried: u64,
     /// The vault's newest log as the device verified it: its length and member accounts.
     vault: Option<(u32, u32)>,
     /// The uploads the host holds in flight, each `(op, upload)`, while it holds any: a POST a
@@ -379,6 +381,7 @@ impl Peer {
             unanswered: None,
             unsigned: None,
             seats: Vec::new(),
+            carried: 0,
             vault: None,
             posting: None,
             withheld: Vec::new(),
@@ -1285,6 +1288,9 @@ impl World {
                 }
                 CoreEffect::Share { link, .. } => peer.shares.push(link),
                 CoreEffect::Peers { report } => {
+                    let mut out = value::Writer::new();
+                    report.encode(&mut out);
+                    peer.carried += out.finish().len() as u64;
                     peer.reach = format!(
                         "endpoint {} relay {:?} relayed {} links {} members {} routes {} down {:?} refused {:?}",
                         report.endpoint,
