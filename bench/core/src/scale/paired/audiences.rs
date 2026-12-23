@@ -757,6 +757,7 @@ pub(in super::super) fn run(args: &[String]) -> ExitCode {
     let moved = moves(at);
     let limited = limits(at, &PADS, "limited", LIMITED);
     let unioned = limits(at, &UNIONS, "unioned", UNIONED);
+    let read = read_limits(at);
     std::fs::remove_dir_all(&dir).ok();
     let ((n, answered, ended), small, large, both) = match (padded, small, large, both) {
         (Ok(padded), Ok(small), Ok(large), Ok(both)) => (padded, small, large, both),
@@ -811,6 +812,7 @@ pub(in super::super) fn run(args: &[String]) -> ExitCode {
     passes.push(moved);
     passes.push(limited);
     passes.push(unioned);
+    passes.push(read);
     passes.push(one(
         "",
         "reads of each vault the nine-vault call writes, by the bytes its push reads over theirs",
@@ -1207,6 +1209,108 @@ fn limited((pack, program, dir): (&str, &str, &Path), pads: &[Pad]) -> Result<Ve
     }
     Ok(wrong)
 }
+
+/// Ledger rows one query reads, each naming vault B [`NAMED`] times beside a pad. Plain Convex on a
+/// local backend reads them beside a pad of 952,738 and refuses 952,739, so it charges a row its pad
+/// and 34,157 bytes; the device's query is held to Convex's read limit less the 809 bytes its page's
+/// run reads past its handler (docs/spec/runtime/limits/transactions.yaml, Query), so it reads them
+/// beside 952,690 and refuses 952,691.
+const ROWS: u32 = 17;
+
+const NAMED: usize = 1_000;
+
+const READS: [(u32, bool); 2] = [(952_690, true), (952_691, false)];
+
+/// Each of [`READS`] Alice's device decides other than plain Convex does, named: [`ROWS`] ledger
+/// rows she inserts offline into a vault of their own, then reads in one query, once a ledger row
+/// she wrote and read online taught her device the table's id length
+/// (docs/spec/runtime/limits/documents.yaml, Learned).
+fn read_limited((pack, program, dir): (&str, &str, &Path)) -> Result<Vec<String>, String> {
+    let (mut world, pay) = opened(pack, program, dir)?;
+    let vaults = vaults(&mut world, &pay, (3, 1), "read")?;
+    let [b, rounds @ ..] = vaults.as_slice() else {
+        return Err("no vaults".to_owned());
+    };
+    let vault = || Value::String(b.clone());
+    world.loaded(
+        0,
+        CallKind::Mutation,
+        "vaults:ledger",
+        &object(&[
+            ("vault", vault()),
+            ("n", Value::Float64(0.0)),
+            ("length", Value::Float64(0.0)),
+            ("also", Value::Array(Vec::new())),
+        ]),
+    )?;
+    world.settle()?;
+    world.loaded(
+        0,
+        CallKind::Query,
+        "vaults:ledgersRead",
+        &object(&[("vault", vault())]),
+    )?;
+    world.network(0, false)?;
+    let also = Value::Array(vec![vault(); NAMED]);
+    let mut wrong = Vec::new();
+    for ((length, read), vault) in READS.into_iter().zip(rounds) {
+        for n in 0..ROWS {
+            world.loaded(
+                0,
+                CallKind::Mutation,
+                "vaults:ledger",
+                &object(&[
+                    ("vault", Value::String(vault.clone())),
+                    ("n", Value::Float64(f64::from(n))),
+                    ("length", Value::Float64(f64::from(length))),
+                    ("also", also.clone()),
+                ]),
+            )?;
+        }
+        let answered = world.loaded(
+            0,
+            CallKind::Query,
+            "vaults:ledgersRead",
+            &object(&[("vault", Value::String(vault.clone()))]),
+        );
+        let counted =
+            matches!(&answered, Ok(Some(Value::String(text))) if *text == ROWS.to_string());
+        let refused = match &answered {
+            Ok(Some(Value::String(text))) => text.contains("Too many bytes read"),
+            Err(error) => error.contains("Too many bytes read"),
+            Ok(_) => false,
+        };
+        if (read && !counted) || (!read && !refused) {
+            wrong.push(format!(
+                "{ROWS} ledger rows naming {NAMED} vaults beside a pad of {length}, which the device {} as plain Convex does: {answered:?}",
+                if read { "should read" } else { "should refuse" }
+            ));
+        }
+    }
+    world.network(0, true)?;
+    world.settle()?;
+    Ok(wrong)
+}
+
+/// [`read_limited`], gated.
+fn read_limits(at: (&str, &str, &Path)) -> bool {
+    let wrong = read_limited((at.0, at.1, &at.2.join("read")));
+    let count = match &wrong {
+        Ok(wrong) => {
+            for wrong in wrong {
+                eprintln!("read: {wrong}");
+            }
+            u64::try_from(wrong.len()).unwrap_or(u64::MAX)
+        }
+        Err(error) => {
+            eprintln!("read: {error}");
+            u64::MAX
+        }
+    };
+    bench_trace::exact("", READ, "checks", count, 0)
+}
+
+const READ: &str = "ledger rows naming a vault a thousand times each, read offline by one query at Convex's read limit less its page's reads, are read on the device exactly where plain Convex's charge reads them";
 
 const LIMITED: &str = "a memo row at Convex's document limit, with one reference and with five, is written on the device exactly where plain Convex writes it";
 

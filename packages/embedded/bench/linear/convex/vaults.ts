@@ -113,6 +113,37 @@ export const moveEach = replicated.mutation({
   },
 });
 
+/** Inserts row `n` of `vault`'s ledger, naming vault `also` beside a `pad` of `length`. */
+export const ledger = replicated.mutation({
+  args: { vault: v.id("vaults"), n: v.number(), length: v.number(), also: v.array(v.id("vaults")) },
+  handler: async (ctx, { vault, n, length, also }) => {
+    await ctx.db.insert("ledgers", {
+      vault,
+      n,
+      pay: { owner: "", salary: 0 },
+      pad: "p".repeat(length),
+      also,
+    });
+    return null;
+  },
+});
+
+/** How many of `vault`'s ledger rows one read returns, or the error that refused it, caught. */
+export const ledgersRead = replicated.query({
+  args: { vault: v.id("vaults") },
+  handler: async (ctx, { vault }) => {
+    try {
+      const rows = await ctx.db
+        .query("ledgers")
+        .withIndex("by_vault", (q) => q.eq("vault", vault))
+        .collect();
+      return String(rows.length);
+    } catch (error) {
+      return String(error);
+    }
+  },
+});
+
 /** `vault`'s memos, which only its member may list. */
 export const memos = replicated.query({
   args: { vault: v.id("vaults") },

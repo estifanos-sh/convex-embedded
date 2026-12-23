@@ -430,6 +430,8 @@ export default defineEmbeddedSchema({
     vault: v.id("vaults"),
     n: v.number(),
     pay: v.object({ owner: v.string(), salary: v.number() }),
+    pad: v.optional(v.string()),
+    also: v.optional(v.array(v.id("vaults"))),
   }).index("by_vault", ["vault", "n"]),
   /** The `built` check's pair of rows, each in a field of its own. */
   pairs: replicatedTable({ one: v.id("nests"), two: v.id("nests") }).index("by_pair", [
