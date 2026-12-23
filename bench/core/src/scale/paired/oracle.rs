@@ -1800,7 +1800,8 @@ fn signin(
 /// that no refusal of the deployment's names (docs/spec/mutations/revisions.yaml, Called).
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum Left {
-    /// Its app went: the revision keeps whatever code its device refused it with.
+    /// Its app went, or its caller heard it indeterminate as its store ended: the revision keeps
+    /// whatever code its device refused it with.
     Went,
     /// Ended `signedOut` before a token named anyone: laid naming no account, it runs as no
     /// account (docs/spec/runtime/kernel.yaml, Gated).
@@ -2830,6 +2831,10 @@ impl Rooms {
         }
     }
 
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one arm per answer a call's device hears"
+    )]
     fn answered(
         &mut self,
         Unsettled {
@@ -2910,6 +2915,7 @@ impl Rooms {
             && *space == self.space
         {
             self.orphaned.push((at, true));
+            *self.left.entry((at, name.into(), Left::Went)).or_default() += 1;
         } else if let Then::Reacted { comment: ref id } = then
             && let Some((_, made)) = self.reacted.get_mut(id)
         {
@@ -8210,11 +8216,38 @@ impl Rooms {
             .filter(|made| made.alone.is_none() && made.bin == Bin::Out)
             .count()
             - kept;
-        let landing = self
-            .orphaned
-            .iter()
-            .filter(|(at, own)| *own && self.own(*at))
-            .count();
+        // An orphaned page its device refused is kept as a `rejected` revision of its call in its
+        // maker's partition, which `rev:unsaved` lists once that account stands again
+        // (docs/spec/mutations/revisions.yaml, Called; docs/spec/runtime/kernel.yaml, Gated).
+        let mut landing = 0;
+        for at in 0..DEVICES {
+            let orphans = self
+                .orphaned
+                .iter()
+                .filter(|(of, own)| *of == at && *own && self.own(at))
+                .count();
+            if orphans == 0 {
+                continue;
+            }
+            let opts = object(&[("numItems", Value::Float64(256.0)), ("cursor", Value::Null)]);
+            let listed = self.world.loaded(
+                at,
+                CallKind::Query,
+                "rev:unsaved",
+                &object(&[("paginationOpts", opts)]),
+            )?;
+            let refused = match listed.as_ref().and_then(|listed| listed.get("page")) {
+                Some(Value::Array(revisions)) => revisions
+                    .iter()
+                    .filter(|revision| {
+                        rejected(revision).is_some()
+                            && revision.get("path").and_then(Value::as_str) == Some("pages:create")
+                    })
+                    .count(),
+                _ => 0,
+            };
+            landing += orphans.saturating_sub(refused);
+        }
         if held + parted.len() < made {
             self.failed.push((
                 "lost",

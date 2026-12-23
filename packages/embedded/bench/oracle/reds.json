@@ -7113,6 +7113,91 @@
     "cause": "a signout after the reopen in place files the page's refusal where its maker never sees it, so the page is neither landed nor shown refused (docs/spec/storage/end.md, Reopen)"
   },
   {
+    "side": "oracle",
+    "class": "lost | the deployment holds # untrashed pages of the # made and # whose app went before they settled",
+    "owner": "refusal-partition (T-01a291c9-fad6-7731-b26b-fd0bb6953449)",
+    "cause": "a page its maker made signed in, heard indeterminate as its store ended and refused after she signed out, files its rejected revision in the signed-out partition, so once she signs back in rev:unsaved lists no refusal and the page is neither landed nor shown refused (docs/spec/mutations/revisions.yaml, Called)",
+    "steps": [
+      {
+        "op": "reauth",
+        "at": 1
+      },
+      {
+        "op": "page",
+        "at": 1
+      },
+      {
+        "op": "unsync",
+        "at": 1
+      },
+      {
+        "op": "signout",
+        "at": 1
+      },
+      {
+        "op": "reauth",
+        "at": 1
+      },
+      {
+        "op": "quiet"
+      }
+    ]
+  },
+  {
+    "side": "oracle",
+    "class": "lost | the deployment holds # untrashed pages of the # made and # whose app went before they settled",
+    "owner": "oracle (T-01a291c9-fad6-7731-b26b-fd0bb6953449)",
+    "cause": "a page laid while its device stood signed out, its token naming no one, ends signedOut and keeps its rejected revision in the signed-out partition, where it was made (docs/spec/mutations/revisions.yaml, Called; docs/spec/runtime/kernel.yaml, Gated); the lost check counts it among the pages that may land and reads rev:unsaved only in the account quiet signs the device back in to, which never lists it",
+    "steps": [
+      {
+        "op": "signout",
+        "at": 1
+      },
+      {
+        "op": "page",
+        "at": 1
+      },
+      {
+        "op": "unsync",
+        "at": 1
+      },
+      {
+        "op": "reauth",
+        "at": 1
+      },
+      {
+        "op": "quiet"
+      }
+    ]
+  },
+  {
+    "side": "oracle",
+    "class": "lost | the deployment holds # untrashed pages of the # made and # whose app went before they settled",
+    "owner": "oracle (T-01a291c9-fad6-7731-b26b-fd0bb6953449)",
+    "cause": "a page laid after an emptying while its token was unread, which the signout ends signedOut before any read named anyone, keeps its rejected revision in the signed-out partition (docs/spec/mutations/revisions.yaml, Called; docs/spec/runtime/kernel.yaml, Gated); the lost check counts it among the pages that may land and reads rev:unsaved only in the account quiet signs the device back in to, which never lists it",
+    "steps": [
+      {
+        "op": "empty",
+        "at": 1
+      },
+      {
+        "op": "page",
+        "at": 1
+      },
+      {
+        "op": "unsync",
+        "at": 1
+      },
+      {
+        "op": "signout",
+        "at": 1
+      },
+      {
+        "op": "quiet"
+      }
+    ]
+  },
+  {
     "side": "planted",
     "class": "lost | the deployment holds # untrashed pages of the # made and # whose app went before they settled",
     "steps": [
