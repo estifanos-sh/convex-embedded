@@ -1362,8 +1362,8 @@ export class Growth {
             undefined,
             [ctx.db, writer],
           );
-          const retired = await receipts.retire(-1, acked, undefined, row.retiredAmends);
-          await ctx.db.patch("admissions", row._id, { acked, retiredAmends: retired.amends });
+          const { bounds } = await receipts.retire(-1, acked, row);
+          await ctx.db.patch("admissions", row._id, { acked, ...bounds });
         });
         most = Math.max(most, store.counted.dead - before);
       }
@@ -1424,8 +1424,8 @@ export class Growth {
           undefined,
           [ctx.db, writer],
         );
-        const retired = await receipts.retire(-1, acked, undefined, row.retiredAmends);
-        await ctx.db.patch("admissions", row._id, { acked, retiredAmends: retired.amends });
+        const { bounds } = await receipts.retire(-1, acked, row);
+        await ctx.db.patch("admissions", row._id, { acked, ...bounds });
       });
     let dead = 0;
     const survivors = await store.write(async (ctx) => {
@@ -1459,7 +1459,7 @@ export class Growth {
   /** docs/spec/mutations/admission.yaml, Retired, Amended: a settle whose `acked` passes none of
    * its writer's forwards and receipt pages walks no range of them, nor of its amends while `acked`
    * stands; one whose `acked` moves walks the amends it newly covers and no more; and once `acked`
-   * passes each, it goes. */
+   * passes each, it goes, a page or forward filed after the writer held none too. */
   static async idled(this: void, print: (line: string) => void): Promise<{ failed: number }> {
     const writer = ReplicaName.held("c4".repeat(16)).writer.hex;
     const store = new Versions();
@@ -1501,19 +1501,9 @@ export class Growth {
           [ctx.db, writer],
         );
         const before = store.counted.ranges;
-        const { through, forwards, amends } = await receipts.retire(
-          row.retiredThrough ?? -1,
-          acked,
-          row.retiredForwards,
-          row.retiredAmends,
-        );
+        const { through, bounds } = await receipts.retire(row.retiredThrough ?? -1, acked, row);
         const ranges = store.counted.ranges - before;
-        await ctx.db.patch("admissions", row._id, {
-          acked,
-          retiredThrough: through,
-          retiredForwards: forwards,
-          retiredAmends: amends,
-        });
+        await ctx.db.patch("admissions", row._id, { acked, retiredThrough: through, ...bounds });
         return ranges;
       });
     await settle(0);
@@ -1522,11 +1512,45 @@ export class Growth {
     let moved = 0;
     for (let acked = 1; acked < 5; acked += 1) moved = Math.max(moved, await settle(acked));
     for (let at = 0; at < 3; at += 1) await settle(5);
-    const left = await store.write(
-      async (ctx) =>
-        (await ctx.db.query("receipts").collect()).length +
-        (await ctx.db.query("amends").collect()).length,
-    );
+    for (let at = 0; at < 2; at += 1) await settle(6);
+    const late = async (
+      ready: number,
+      filing: (ctx: Ctx, row: Doc<"admissions">) => Promise<void>,
+    ) => {
+      await store.write(async (ctx) => {
+        const row: Doc<"admissions"> | null = await Reflect.apply(Replicas.row, undefined, [
+          ctx.db,
+          writer,
+        ]);
+        if (row === null) throw new TypeError("the writer's admission row is gone");
+        await ctx.db.patch("admissions", row._id, { readyThrough: ready });
+        await filing(ctx, { ...row, readyThrough: ready });
+      });
+      for (let at = 0; at < 2; at += 1) await settle(ready);
+      return await store.write(
+        async (ctx) =>
+          (await ctx.db.query("receipts").collect()).length +
+          (await ctx.db.query("amends").collect()).length,
+      );
+    };
+    const paged = await late(9, async (ctx) => {
+      const { receipts, row }: Awaited<ReturnType<typeof Receipts.open>> = await Reflect.apply(
+        Receipts.open,
+        undefined,
+        [ctx.db, writer],
+      );
+      for (const counter of [7, 8, 9]) receipts.file({ ...receipt, counter });
+      await receipts.kept(row);
+    });
+    const forwarded = await late(10, async (ctx, row) => {
+      await Reflect.apply(Receipts.forwarded, undefined, [
+        ctx.db,
+        row,
+        { writer, forwarded: "late" },
+        { value: 1 },
+      ]);
+    });
+    const left = paged + forwarded;
     const red = stood > 0 || moved > 1 || left > 0;
     print(
       `growth: ${red ? "RED deployment" : "deployment"} settles whose acked passes none of a writer's forward, amend and receipt page: the most ranges one retire walked ${stood} as acked stood, ${moved} as it moved, rows left once acked passes them ${left}`,
@@ -2123,15 +2147,9 @@ export class Growth {
               undefined,
               [ctx.db, writer],
             );
-            const { through, forwards, amends } = await receipts.retire(
-              row.retiredThrough ?? -1,
-              0,
-              row.retiredForwards,
-              row.retiredAmends,
-            );
+            const { through, bounds } = await receipts.retire(row.retiredThrough ?? -1, 0, row);
             await ctx.db.patch("admissions", row._id, {
-              retiredForwards: forwards,
-              retiredAmends: amends,
+              ...bounds,
               retiredThrough: through,
               readyThrough: (row.readyThrough ?? -1) + 1,
             });

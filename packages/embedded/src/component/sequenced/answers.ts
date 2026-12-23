@@ -191,6 +191,8 @@ export const admittedValidator = () =>
     ended: v.optional(v.union(v.literal("sealed"), v.literal("retired"))),
     /** docs/spec/mutations/admission.yaml, Amended */
     retiredAmends: v.optional(retiredAmendsValidator()),
+    /** docs/spec/mutations/admission.yaml, Retired */
+    retireAt: v.optional(retireAtValidator()),
   });
 
 /** docs/spec/storage/outbox.md, Twice */
@@ -212,6 +214,14 @@ export const retiredAmendsValidator = () =>
     v.object({ kind: v.literal("above"), counter: v.number() }),
   );
 export type RetiredAmends = Infer<ReturnType<typeof retiredAmendsValidator>>;
+
+/** docs/spec/mutations/admission.yaml, Retired */
+export const retireAtValidator = () =>
+  v.union(
+    v.object({ kind: v.literal("none") }),
+    v.object({ kind: v.literal("at"), counter: v.number() }),
+  );
+export type RetireAt = Infer<ReturnType<typeof retireAtValidator>>;
 
 /** {@link Held} */
 export const admissionRowValidator = () => admittedValidator().extend({ _id: v.id("admissions") });

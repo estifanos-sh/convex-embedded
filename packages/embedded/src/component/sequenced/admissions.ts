@@ -122,15 +122,13 @@ export class Admissions implements Admitted<Logged> {
 
   /** {@link Retired} {@link Convex} */
   async retire(writer: string, retired: number, acked: number): Promise<number> {
-    const row = await this.#merged(writer);
     const receipts = await this.receipts(writer);
-    const { through, owed, forwards, amends } = await receipts.retire(
+    const { through, owed, bounds } = await receipts.retire(
       retired,
       acked,
-      row?.retiredForwards,
-      row?.retiredAmends,
+      (await this.#merged(writer)) ?? {},
     );
-    this.settle({ retiredForwards: forwards, retiredAmends: amends });
+    this.settle(bounds);
     if (owed && (await this.#merged(writer))?.collection === "idle") {
       this.settle({ collection: "started" });
       await this.ctx.scheduler.runAfter(0, internal.steps.retire, {
@@ -230,8 +228,12 @@ export class Admissions implements Admitted<Logged> {
   async file(): Promise<void> {
     for (const [writer, receipts] of this.#receipts) {
       const row = await this.#merged(writer);
-      const slot = await receipts.close(row, row?.acked ?? -1);
-      if (slot !== undefined) this.settle({ slot: slot.slot });
+      const closed = await receipts.close(row, row?.acked ?? -1);
+      if (closed !== undefined)
+        this.settle({
+          slot: closed.slot,
+          ...(closed.retireAt === undefined ? {} : { retireAt: closed.retireAt }),
+        });
     }
   }
 

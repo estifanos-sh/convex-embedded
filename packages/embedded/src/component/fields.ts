@@ -1042,10 +1042,10 @@ export const push = mutation({
     // docs/spec/storage/outbox.md, Twice
     const { replicaId, mutationId, answered } = request.forwarded;
     const { hex: writer } = ReplicaName.held(replicaId).writer;
-    const ready = (await Replicas.row(ctx.db, writer))?.readyThrough ?? -1;
     const kept = await Receipts.forwarded(
       ctx.db,
-      { writer, ready, forwarded: mutationId },
+      await Replicas.row(ctx.db, writer),
+      { writer, forwarded: mutationId },
       answered,
     );
     return { kept };
