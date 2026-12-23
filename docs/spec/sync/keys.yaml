@@ -113,7 +113,13 @@ Trusted:
     or via, from an `Add{member, via}` signed by a device of a root it pins, in an audience it
     trusts or a log that audience's successor succeeded, so a via pin carries over to the
     successor, its basis that `via` with the signer's account added and its own taken away, or from an
-    `Invited`, its basis the inviter's account. A direct pin fits every audience, and a via pin one
+    `Invited`, its basis the inviter's account. An audience gives a via pin
+    only while its current log names this device's account and the pinned one members. A log it
+    succeeded vouches for an account only until a log after it takes that account out, by a
+    `Remove` or by leaving it out at its rooting though it was a member at the length its
+    `Succeeds` states, so a later `Add` counts by the log that holds it alone and an audience
+    rooted again vouches as one never rooted again (`lean/Embedded/Shared.lean`, `removal_ends`,
+    `readded_rerooted`, `left_out`). A direct pin fits every audience, and a via pin one
     whose log names every account of its basis a current member. It trusts an audience once its
     verified log holds an entry other than an `Invited` signed by a device of a root it pins under a
     pin that fits it or a link pin of it, the log being a hash chain whose one honest entry covers
