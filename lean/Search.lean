@@ -20,6 +20,7 @@ def Metric.name (m : Metric) : String := ((reprStr m).splitOn ".").getLast!
 
 def showOp : Op → String
   | .spend all => "spend" ++ reprStr (all.map fun a => Metric.all.map a)
+  | .scan x => s!"scan {x.index} {x.low}-{x.high}"
   | .get row => s!"get {row}"
   | .insert row pre filed => s!"insert {row} {pre} {filed}"
   | .sit m => s!"sit {m}"
@@ -36,7 +37,7 @@ def showTree : Tree → String
   | .op o caught rest => (if caught then "?" else "") ++ showOp o ++ "; " ++ showTree rest
   | .call c body rest =>
     let handed := Metric.all.filterMap fun m => (c.handed m).map fun n => s!"{Metric.name m}<={n} "
-    let handed := if c.loads = 0 then handed else s!"loads {c.loads} " :: handed
+    let handed := if c.module = 0 then handed else s!"module {c.module} " :: handed
     let costs := reprStr ([c.load, c.context, c.crossing].map fun a => Metric.all.map a)
     (if c.caught then "?" else "") ++ s!"({String.join handed}{reprStr c.fate} {costs}: " ++
       showTree body ++ ") " ++ showTree rest
@@ -79,14 +80,16 @@ partial def each (ends : List Tree) (ops : List Op) (calls : List Call) (n : Nat
 /-- The most an act or a call may spend and leave to the push, of any run it is in. -/
 def Embedded.Framed.Op.most : Op → Amount
   | .spend all => all.foldl (init := nothing) fun sum a =>
-      sum.and (a.and (push 0 (a .filesWritten) (2 * a .filesWritten) 0))
-  | .get row => oneRead row
+      sum.and ((a.and (ranges (a .functionsScheduled))).and
+        (push 0 (a .filesWritten) (2 * a .filesWritten) 0))
+  | .scan _ => ranges 1
+  | .get row => (oneRead row).and (ranges 1)
   | .insert row _ _ => oneWrite.and ((push 3 1 1 0).and (oneRead row))
   | .sit _ => push 0 10 160 0
   | .fence _ => push 2 0 0 1
-  | .place row _ _ => push 5 10 (17 + 4 * row) 1
-  | .hold row _ _ => push 8 8 (17 + 6 * row) 1
-  | .patch row => push 1 3 (3 * row) 0
+  | .place row _ _ => (push 5 10 (17 + 4 * row) 1).and (ranges 1)
+  | .hold row _ _ => (push 8 8 (17 + 6 * row) 1).and (ranges 1)
+  | .patch row => (push 1 3 (3 * row) 0).and (ranges 1)
 
 def Embedded.Framed.Tree.most : Tree → Amount
   | .done | .throw | .lost => nothing
@@ -112,6 +115,7 @@ def judge (limits : Nat → IO (List Nat)) (tally : IO.Ref Tally) (t : Tree) : I
     if design ≠ reference then
       if (← tally.get).apart < 12 then
         IO.println s!"APART {limit} {showTree t} design {repr design} reference {repr reference}"
+        (← IO.getStdout).flush
       tally.modify fun y => { y with apart := y.apart + 1 }
     pure reference
   tally.modify fun y => { y with trees := y.trees + 1 }
@@ -139,14 +143,15 @@ def allOps : List Op := [
   .get 1, .get 9, .patch 1, .patch 9, .hold 1 1 1, .hold 1 1 0, .hold 9 2 1, .hold 9 2 0,
   .hold 2 1 1, .place 1 3 1, .place 1 4 1, .insert 0 1 false, .insert 0 1 true, .insert 0 2 false, .sit 1, .fence 1, .fence 9,
   .spend [oneRead 1, oneRead 2], .spend [oneRead 3, oneWrite, oneJob], .spend [oneJob],
-  .spend [file, oneJob], .spend [firstJob], .spend [ranges 1]]
+  .spend [file, oneJob], low, high, over]
 
 def allCalls : List Call :=
   [({} : Call), { caught := false }, { fate := .value }, { fate := .invalid },
     { fate := .carried }, { fate := .start },
-    { load := oneRead 5, context := oneRead 6, crossing := (oneRead 7).and oneWrite },
-    { handed := upto .documentsRead 0, context := oneRead 6 }, { loads := 1 },
-    { loads := 1, handed := upto .databaseQueries 0 }] ++
+    { load := (oneRead 5).and (ranges 1), context := (oneRead 6).and (ranges 1)
+      crossing := (oneRead 7).and oneWrite },
+    { handed := upto .documentsRead 0, context := oneRead 6 }, { module := 1 },
+    { module := 1, handed := upto .databaseQueries 0 }] ++
   [Metric.documentsRead, .documentsWritten, .databaseQueries].flatMap (fun m =>
     [0, 1, 2].map fun n => { handed := upto m n }) ++
   [{ handed := upto .functionsScheduled 0 }, { handed := upto .bytesRead 2 },
@@ -154,13 +159,14 @@ def allCalls : List Call :=
       crossing := oneRead 7 }]
 
 def someOps : List Op := [
+  low, high, over,
   .get 1, .patch 1, .hold 1 1 1, .hold 2 1 1, .place 1 3 1, .insert 0 1 true, .hold 9 1 1,
   .hold 9 1 0, .sit 1,
   .spend [oneRead 1, oneRead 2], .spend [oneJob]]
 
 def someCalls : List Call := [
   {}, { caught := false }, { handed := upto .documentsRead 1 },
-  { handed := upto .documentsWritten 1 }, { loads := 1, handed := upto .databaseQueries 1 }]
+  { handed := upto .documentsWritten 1 }, { handed := upto .databaseQueries 0 }]
 
 def fewOps : List Op := [.get 1, .patch 1, .hold 1 1 1, .hold 9 1 1, .hold 9 1 0, .insert 0 1 true]
 
@@ -193,7 +199,7 @@ partial def random (seed : IO.Ref UInt64) (depth size : Nat) : IO Tree := do
     let c := { c with caught := (← draw seed 4) != 0 }
     let metric ← pick seed .documentsRead [.documentsWritten, .bytesRead,
       .functionsScheduled, .databaseQueries]
-    let c := { c with loads := (← draw seed 2) }
+    let c := { c with module := (← draw seed 3) }
     let most ← draw seed 9
     let c := if (← draw seed 2) = 0 then c else { c with handed := upto metric most }
     let inside ← draw seed size
@@ -202,10 +208,12 @@ partial def random (seed : IO.Ref UInt64) (depth size : Nat) : IO Tree := do
   let field := (← draw seed 2) + 1
   let value ← draw seed 3
   let filed := (← draw seed 2) = 0
+  let lower ← draw seed 8
   let o ← pick seed (.get row) [
     .patch row, .hold row field value, .hold row field value, .place row (field + 2) value,
     .insert 0 field filed, .sit field, .fence row, .spend [oneRead 1, oneRead 2, oneWrite],
-    .spend [oneJob, oneRead 1], .spend [file, oneJob], .spend [firstJob, ranges 1]]
+    .spend [oneJob, oneRead 1], .spend [file, oneJob],
+    .scan ⟨3, lower, lower + (← draw seed 4)⟩]
   return .op o ((← draw seed 3) = 0) (← random seed depth (size - 1))
 
 def main : List String → IO Unit
@@ -221,7 +229,7 @@ def main : List String → IO Unit
     report "every tree of 4 past an insert, 6 acts and 1 call, 4 limits of each metric"
       (limits := some state 4) fun visit =>
         each [.done] lastOps [{}] 4 fun t => visit (.op (.insert 0 1 false) false t)
-    report "every tree of 3, 11 acts and 5 calls" (each [.done, .throw] someOps someCalls 3)
+    report "every tree of 3, 14 acts and 5 calls" (each [.done, .throw] someOps someCalls 3)
     if args = ["all"] then
       report "every tree of 3, whole alphabet, 3 limits of each metric" (limits := some state 3)
         (each ends allOps allCalls 3)

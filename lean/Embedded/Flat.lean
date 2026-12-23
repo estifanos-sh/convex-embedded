@@ -16,8 +16,8 @@ It is quadratic, and is only ever run on small trees.
 
 namespace Embedded.Flat
 
-/-- Documents and bytes read, documents written, files stored, functions scheduled, and the index
-ranges the application asked for. -/
+/-- Documents and bytes read, documents written, files stored, functions scheduled, and index ranges
+read. -/
 inductive Kind where
   | read | bytes | write | file | job | range
 deriving DecidableEq, Repr
@@ -34,11 +34,20 @@ def Kind.undone : Kind → Bool
   | .write | .file => true
   | _ => false
 
+/-- The keys of an index from `low` to `high`, both read. -/
+structure Stretch where
+  index : Nat
+  low : Nat
+  high : Nat
+deriving DecidableEq, Repr
+
 inductive Line where
   | spent (k : Kind) (n : Nat)
-  /-- What plain Convex counts of the application's act, and a row whose index range it read. -/
+  /-- A stretch of an index the transaction read. -/
+  | walked (x : Stretch)
+  /-- What plain Convex counts of the application's act, and a stretch it would have read. -/
   | wants (k : Kind) (n : Nat)
-  | ranged (row : Nat)
+  | wanted (x : Stretch)
   /-- A row inserted under a writer's prefix, `filed` where a collaborative field may name it. -/
   | insert (row pre : Nat) (filed : Bool)
   | sit (member : Nat)
@@ -61,15 +70,27 @@ deriving DecidableEq, Repr
 /-- Newest first. -/
 abbrev Log := List Line
 
-def Log.spent (log : Log) (k : Kind) : Nat :=
-  (log.map fun | .spent j n => if j = k then n else 0 | _ => 0).sum
-
-def Log.wants (log : Log) (k : Kind) : Nat :=
-  (log.map fun | .wants j n => if j = k then n else 0 | _ => 0).sum
-
-def distinct : List Nat → List Nat
+def distinct {α : Type} [BEq α] : List α → List α
   | [] => []
   | a :: rest => if rest.contains a then distinct rest else a :: distinct rest
+
+/-- How many unbroken pieces of index the stretches cover between them: the keys where one starts
+that no other runs into. -/
+def pieces (xs : List Stretch) : Nat :=
+  (distinct ((xs.filter fun x => !xs.any fun y =>
+    y.index == x.index && y.low < x.low && x.low ≤ y.high).map fun x => (x.index, x.low))).length
+
+def Log.walks (log : Log) : List Stretch := log.filterMap fun | .walked x => some x | _ => none
+
+def Log.stretches (log : Log) : List Stretch := log.filterMap fun | .wanted x => some x | _ => none
+
+def Log.spent (log : Log) (k : Kind) : Nat :=
+  (log.map fun | .spent j n => if j = k then n else 0 | _ => 0).sum +
+    if k = .range then pieces log.walks else 0
+
+def Log.wants (log : Log) (k : Kind) : Nat :=
+  (log.map fun | .wants j n => if j = k then n else 0 | _ => 0).sum +
+    if k = .range then pieces log.stretches else 0
 
 /-- The fields written, each as it was first written. -/
 def Log.fields (log : Log) : List (Nat × Nat × Bool) :=
@@ -147,25 +168,34 @@ structure Handed where
   amount : Nat
   from_ : Nat
 
-/-- Whether the log going from `a` to `b` is past Convex's limit, of the sums it grew. -/
+/-- Whether the log going from `a` to `b` is past Convex's limit, of the sums it grew, and of index
+ranges wherever it read one, though it may have joined others into it. -/
 def past (convex : Kind → Option Nat) (a b : Log) : Bool :=
-  kinds.any fun k => (b.spent k > a.spent k || b.owed k > a.owed k) &&
+  kinds.any fun k => (b.spent k > a.spent k || b.owed k > a.owed k ||
+      (k == .range && b.walks.length > a.walks.length)) &&
     match convex k with
     | some most => decide (b.spent k + b.owed k > most)
     | none => false
 
-/-- Whether an act that asks `asks` is past what a call was handed, of the kinds it asks: a kind it
-asks none more of, as a range read before, is looked at all the same. -/
-def denied (handed : List Handed) (log : Log) (asks : List (Kind × Nat)) : Bool :=
-  asks.any fun (k, n) => handed.any fun h => h.kind == k && log.wants k + n > h.from_ + h.amount
+/-- Whether an act that asks `asks` and reads the stretches `over` is past what a call was handed, of
+the kinds it asks. Stretches count as they lie once the act read its own. -/
+def denied (handed : List Handed) (log : Log) (asks : List (Kind × Nat)) (over : List Stretch) :
+    Bool :=
+  handed.any fun h =>
+    if h.kind == .range then
+      !over.isEmpty && Log.wants (over.map Line.wanted ++ log) .range > h.from_ + h.amount
+    else asks.any fun (k, n) => h.kind == k && log.wants k + n > h.from_ + h.amount
 
-/-- A row read by its id, as plain Convex counts it. -/
-def rowWants (log : Log) (row : Nat) : List (Kind × Nat) :=
-  [(.read, 1), (.bytes, row), (.range, if log.contains (.ranged row) then 0 else 1)]
+/-- Where a row stands in its table's index by id, a module in Convex's, and the first schedule. -/
+def rowAt (row : Nat) : Stretch := ⟨0, row, row⟩
+def moduleAt (module : Nat) : Stretch := ⟨1, module, module⟩
+def jobAt : Stretch := ⟨2, 0, 0⟩
 
 inductive Step where
   /-- Amounts spent one after another, each of several kinds at once. -/
   | spend (all : List (List (Kind × Nat)))
+  /-- A stretch of an index read that holds no row. -/
+  | scan (x : Stretch)
   | get (row : Nat)
   | insert (row pre : Nat) (filed : Bool)
   | sit (member : Nat)
@@ -188,8 +218,8 @@ deriving DecidableEq, Repr
 
 structure Called where
   handed : List (Kind × Nat) := []
-  /-- The index ranges plain Convex reads to start it. -/
-  loads : Nat := 0
+  /-- Its module, 0 the record's own. -/
+  module : Nat := 0
   /-- What Embedded spends for it: loading its module, its context, its answer. -/
   load : List (Kind × Nat) := []
   context : List (Kind × Nat) := []
@@ -223,42 +253,43 @@ variable (convex : Kind → Option Nat) (handed : List Handed) (fn : Nat)
 /-- One spend, of several kinds at once: all counted, then checked, but for the kinds Convex checks
 first. With it, on the way through, goes what it would leave; without it where it is refused. What it
 asks of what a call was handed is counted so too, and looked at before a write is made and after a
-read was. -/
+read was. The stretches it reads stay read, refused or not: `over` as plain Convex would have, and
+`walks` as the transaction does. -/
 def spend (log : Log) (ks : List (Kind × Nat)) (leaves : List Line := [])
-    (asks : List (Kind × Nat) := []) : Log × Bool :=
+    (asks : List (Kind × Nat) := []) (over walks : List Stretch := []) : Log × Bool :=
   let lines (l : List (Kind × Nat)) := l.map fun (k, n) => Line.spent k n
   let asked (l : List (Kind × Nat)) := l.map fun (k, n) => Line.wants k n
-  let counted := asked (asks.filter fun (k, _) => !k.checked)
-  let after := leaves ++ lines ks ++ log
-  if denied handed log asks then
+  let read := over.map .wanted ++ walks.map .walked
+  let counted := read ++ asked (asks.filter fun (k, _) => !k.checked)
+  let after := leaves ++ lines ks ++ read ++ log
+  if denied handed log asks over then
     (lines (ks.filter fun (k, _) => !k.checked && k != .write) ++ counted ++ log, false)
   else if past convex log after then
     (lines (ks.filter fun (k, _) => !k.checked) ++ counted ++ log, false)
-  else (leaves ++ lines ks ++ asked asks ++ log, true)
+  else (leaves ++ lines ks ++ read ++ asked asks ++ log, true)
 
 /-- A row read, its bytes its own: here its name, so that no two rows weigh alike. -/
 def one (row : Nat) : List (Kind × Nat) := [(.read, 1), (.bytes, row)]
 
 /-- A row brought into the function's memory. The record's own function reads a row nobody wrote
 since from its snapshot, which costs nothing. The application asks for it all the same. -/
-def fetch (log : Log) (row : Nat) (asks : List (Kind × Nat) := []) : Log × Bool :=
+def fetch (log : Log) (row : Nat) (asks : List (Kind × Nat) := []) (over : List Stretch := []) :
+    Log × Bool :=
+  let reads := spend convex handed log (one row) [.has fn row true] asks over [rowAt row]
   match log.memory fn row with
-  | some (some _) => spend convex handed log [] [] asks
-  | some none => spend convex handed log (one row) [.has fn row true] asks
-  | none =>
-    if fn == 0 then spend convex handed log [] [.has fn row false] asks
-    else spend convex handed log (one row) [.has fn row true] asks
+  | some (some _) => spend convex handed log [] [] asks over
+  | some none => reads
+  | none => if fn == 0 then spend convex handed log [] [.has fn row false] asks over else reads
 
-/-- As the application asks for it: Convex then knows the index range, whatever came of the read. -/
+/-- As the application asks for it, which plain Convex reads by its id. -/
 def ask (log : Log) (row : Nat) : Log × Bool :=
-  let (log, ok) := fetch convex handed fn log row (rowWants log row)
-  (.ranged row :: log, ok)
+  fetch convex handed fn log row (one row) [rowAt row]
 
 /-- A row patched: Convex reads it, then writes it, and what the write leaves is what `lands`. The
 read alone may stand for one of the push's, which `reading` says, and for none if the write does not
 land. -/
 def patch (log : Log) (row : Nat) (reading lands : List Line) : Log × Bool :=
-  let read := .spent .read 1 :: .spent .bytes row :: log
+  let read := .spent .read 1 :: .spent .bytes row :: .walked (rowAt row) :: log
   if past convex log (reading ++ read) then (read, false)
   else
     let wrote := .spent .write 1 :: read
@@ -287,15 +318,16 @@ def Run.with (r : Run) (out : Log × Bool) : Run × Bool := ({ r with log := out
 def Run.step (r : Run) : Step → Run × Bool
   | .spend all => r.with (all.foldl (init := (r.log, true)) fun (log, ok) ks =>
       let plain := ks.any fun (k, _) => k == .job || k == .file
-      let own := ks.filter fun (k, _) => k != .range
       /- A schedule reads its table's index, whether or not it was read before. -/
-      let ks := if ks.any (·.1 == .job) then ks ++ [(.range, 0)] else ks
-      if ok then spend convex handed log own (if plain then [.plain] else []) ks else (log, false))
+      let reads := if ks.any (·.1 == .job) then [jobAt] else []
+      if ok then spend convex handed log ks (if plain then [.plain] else []) ks reads reads
+      else (log, false))
+  | .scan x => r.with (spend convex handed r.log [] [] [] [x] [x])
   | .get row =>
     let known := r.log.memory fn row == some (some true)
-    let (log, ok) := spend convex handed r.log (if known then [] else one row)
-      (if known then [] else [.has fn row true]) (rowWants r.log row)
-    r.with (.ranged row :: log, ok)
+    r.with (spend convex handed r.log (if known then [] else one row)
+      (if known then [] else [.has fn row true]) (one row) [rowAt row]
+      (if known then [] else [rowAt row]))
   | .insert row pre filed =>
     r.with (spend convex handed r.log [(.write, 1)]
       [.has fn row false, .wrote fn row, .insert row pre filed] [(.write, 1)])
@@ -346,7 +378,8 @@ end
 /-- What a throw leaves of the lines a call added. -/
 def struck (before after : Log) : Log :=
   (after.take (after.length - before.length)).filter
-    (fun | .spent k _ | .wants k _ => !k.undone | .ranged _ => true | _ => false) ++ before
+    (fun | .spent k _ | .wants k _ => !k.undone | .walked _ | .wanted _ => true | _ => false) ++
+      before
 
 /-- Whether a record is past Convex's limit as it returns. -/
 def over (convex : Kind → Option Nat) (log : Log) : Bool :=
@@ -372,7 +405,7 @@ def go (convex : Kind → Option Nat) (handed : List Handed) (fn : Nat) (r : Run
       else
         let lines (l : List (Kind × Nat)) : Log := l.map fun (k, n) => Line.spent k n
         /- The application asks for it, which a caller past its ranges may not. -/
-        let (log, ok) := spend convex handed r.log [] [.called] [(.range, c.loads)]
+        let (log, ok) := spend convex handed r.log [] [.called] [] [moduleAt c.module]
         let r : Run := { r with log }
         /- Room for its load and its context together. -/
         if !ok || past convex log (lines (c.context ++ c.load) ++ log) then threw r
@@ -403,7 +436,7 @@ def go (convex : Kind → Option Nat) (handed : List Handed) (fn : Nat) (r : Run
 /-- A record's run: what it spent, what its push then owes, what the application asked, and how it
 ends, held to all it spent as its handler returns. -/
 def run (convex : Kind → Option Nat) (t : Tree) : List Nat × List Nat × List Nat × End :=
-  let (r, ended) := go convex [] 0 {} t
+  let (r, ended) := go convex [] 0 { log := [.wanted (moduleAt 0)] } t
   (kinds.map r.log.spent, kinds.map r.log.owed, kinds.map r.log.wants,
     if ended = .answered && over convex r.log then .threw else ended)
 

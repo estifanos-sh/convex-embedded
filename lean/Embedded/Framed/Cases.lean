@@ -33,6 +33,7 @@ def Amount.flat (a : Amount) : List (Flat.Kind × Nat) :=
 
 def Op.flat : Op → Flat.Step
   | .spend all => .spend (all.map Amount.flat)
+  | .scan x => .scan ⟨x.index, x.low, x.high⟩
   | .get row => .get row
   | .insert row pre filed => .insert row pre filed
   | .sit m => .sit m
@@ -55,7 +56,7 @@ def Tree.flat : Tree → Flat.Tree
   | .op o caught rest => .step o.flat caught rest.flat
   | .call c body rest => .call {
       handed := Metric.all.filterMap fun m => (c.handed m).map (m.kind, ·)
-      loads := c.loads
+      module := c.module
       load := c.load.flat
       context := c.context.flat
       answer := c.crossing.flat
@@ -71,7 +72,8 @@ abbrev Verdict := List Nat × List Nat × List Nat × Flat.End
 def Tree.design (convex : Metric → Option Nat) (t : Tree) : Verdict :=
   let e := run convex t
   let owed := Metric.all.map fun m => e.state.reserved m - e.state.released m
-  let ended (e' : Flat.End) := (Metric.all.map e.state.spent, owed, Metric.all.map e.state.asked, e')
+  let ended (e' : Flat.End) := (Metric.all.map (e.state.spent.with e.state.read), owed,
+    Metric.all.map (e.state.asked.with e.state.scanned), e')
   match e.outcome with
   | .lost => ([], [], [], .lost)
   | .answered => ended .answered
@@ -97,11 +99,6 @@ def oneJob : Amount
   | .functionsScheduled => 1
   | _ => 0
 
-/-- A schedule, the transaction's first, which reads its index range. -/
-def firstJob : Amount
-  | .functionsScheduled | .databaseQueries => 1
-  | _ => 0
-
 def oneFile : Amount
   | .filesWritten => 1
   | _ => 0
@@ -109,6 +106,12 @@ def oneFile : Amount
 /-- A caught call handed one read. -/
 def oneOnly (body : Tree) : Tree :=
   .call { handed := upto .documentsRead 1 } body .done
+
+/-- Ranges of one index: two keys apart, one past both, and one over the first two. -/
+def low : Op := .scan ⟨3, 1, 1⟩
+def high : Op := .scan ⟨3, 3, 3⟩
+def far : Op := .scan ⟨3, 7, 7⟩
+def over : Op := .scan ⟨3, 0, 5⟩
 
 structure Case where
   tree : Tree
@@ -231,7 +234,21 @@ def metrics : List Case := [
     owed := [2, 11, 2, 0, 0] },
   { tree := oneOnly (.op (.spend [oneRead 1, oneRead 2]) true
       (acts [.insert 10 1 false, .hold 10 1 1] .done))
-    spent := [2, 3, 0, 0, 0] }]
+    spent := [2, 3, 0, 0, 0] },
+  /- An index read for no row, past Convex's own ranges: refused, though it spends nothing else. -/
+  { tree := acts [low] .done, convex := upto .databaseQueries 0, spent := [0, 0, 0, 0, 0]
+    ending := .threw },
+  /- The same, read again past what a call was handed, its first refusal caught. -/
+  { tree := .call { handed := upto .databaseQueries 0 } (.op low true (acts [low, .insert 1 1 false]
+      .done)) .done
+    spent := [0, 0, 0, 0, 0] },
+  /- A row the record has on its snapshot is no range the transaction read; one a nested call reads
+  is. -/
+  { tree := acts [.hold 1 1 1] .done, convex := upto .databaseQueries 0, spent := [0, 0, 0, 0, 0]
+    owed := [2, 17, 6, 0, 1] },
+  { tree := caught (acts [.hold 1 1 1] .done) .done, convex := upto .databaseQueries 0
+    spent := [1, 1, 0, 0, 0]
+    ending := .threw }]
 
 /-- What a call takes to start: a load and a context of one read each, neither the application's. -/
 def loads (handed : Metric → Option Nat) : Tree :=
@@ -362,26 +379,32 @@ def Plain.body (bare : Nat) : Nat → List (Op ⊕ Call × List Op) → Tree
 what it counted, caught; and answer. What Embedded spends to start each call
 and answer it is not seen. -/
 def Plain.right (p : Plain) : Bool :=
+  let start : State := { State.first with own := { nested := true } }
+  let from_ := start.asked.with start.scanned
+  let limits := Limits.within ⟨fun _ => none, fun _ => none⟩ { handed := upto p.metric p.amount } from_
   let within (bare : Nat) : End :=
-    framed { handed := upto p.metric p.amount, convex := fun _ => none } [] { own := { nested := true } }
-      (Plain.body bare 0 (p.acts.map fun
+    framed limits [] start (Plain.body bare 0 (p.acts.map fun
         | .inl o => .inl o
         | .inr (c, inside) => .inr ({ c with load := oneRead 8, context := (oneRead 9).and oneWrite
                                              crossing := (oneRead 7).and oneWrite }, inside)))
   let caught := within p.acts.length
-  caught.outcome == .answered && caught.state.asked p.metric == p.used &&
+  caught.outcome == .answered && caught.state.asked.with caught.state.scanned p.metric == from_ p.metric + p.used &&
     (List.range p.acts.length).all fun n =>
       ((within n).outcome != .answered) == p.refused.contains n
 
 /-- A call of the same module, of another the transaction had not loaded, and what each does. -/
 def own (os : List Op) : Op ⊕ Call × List Op := .inr ({}, os)
-def other (os : List Op) : Op ⊕ Call × List Op := .inr ({ loads := 1 }, os)
+def other (os : List Op) : Op ⊕ Call × List Op := .inr ({ module := 1 }, os)
 def scheduled : Op ⊕ Call × List Op := .inl (.spend [oneJob])
-def firstScheduled : Op ⊕ Call × List Op := .inl (.spend [firstJob])
+
 def wrote : Op ⊕ Call × List Op := .inl (.insert 10 1 false)
 /-- A call handed one index range, which reads one and patches a row. -/
 def oneRange : Op ⊕ Call × List Op :=
-  .inr ({ handed := upto .databaseQueries 1 }, [.spend [ranges 1], .patch 1])
+  .inr ({ handed := upto .databaseQueries 1 }, [low, .patch 1])
+
+def spanned : List (Op ⊕ Call × List Op) := [low, high, far, over, far, low].map .inl
+def mingled : List (Op ⊕ Call × List Op) :=
+  [low, high, .get 1, .spend [oneJob], .get 1, over].map .inl
 
 def plain : List Plain := [
   /- A row read twice: two documents and one index range, each counted where it is refused. -/
@@ -405,13 +428,13 @@ def plain : List Plain := [
   /- Rows inserted. -/
   ⟨[wrote, .inl (.insert 11 1 false)], .documentsWritten, 2, 2, []⟩,
   ⟨[wrote, .inl (.insert 11 1 false)], .documentsWritten, 1, 2, [1]⟩,
-  /- A schedule is checked before it is counted, and looks at the index ranges every time. -/
-  ⟨[firstScheduled], .functionsScheduled, 1, 1, []⟩,
-  ⟨[firstScheduled], .functionsScheduled, 0, 0, [0]⟩,
-  ⟨[firstScheduled, scheduled, own [], wrote], .functionsScheduled, 1, 1, [1]⟩,
-  ⟨[firstScheduled, scheduled, own [], wrote], .databaseQueries, 1, 1, []⟩,
-  ⟨[firstScheduled, scheduled, own [], wrote], .databaseQueries, 0, 1, [0, 1, 2]⟩,
-  ⟨[firstScheduled, scheduled, own [], wrote], .documentsWritten, 0, 1, [3]⟩,
+  /- A schedule is checked before it is counted, and reads its index every time, refused or not. -/
+  ⟨[scheduled], .functionsScheduled, 1, 1, []⟩,
+  ⟨[scheduled], .functionsScheduled, 0, 0, [0]⟩,
+  ⟨[scheduled, scheduled, own [], wrote], .functionsScheduled, 1, 1, [1]⟩,
+  ⟨[scheduled, scheduled, own [], wrote], .databaseQueries, 1, 1, []⟩,
+  ⟨[scheduled, scheduled, own [], wrote], .databaseQueries, 0, 1, [0, 1, 2]⟩,
+  ⟨[scheduled, scheduled, own [], wrote], .documentsWritten, 0, 1, [3]⟩,
   /- A nested call: its module's first load is one index range, and what it does counts for both. -/
   ⟨[own [], own []], .databaseQueries, 0, 0, []⟩,
   ⟨[other [], own []], .databaseQueries, 1, 1, []⟩,
@@ -425,20 +448,42 @@ def plain : List Plain := [
   ⟨[own [.insert 10 1 false]], .documentsWritten, 1, 1, []⟩,
   ⟨[own [.insert 10 1 false]], .documentsWritten, 0, 0, [0]⟩,
   /- Past the documents read, a call starts, an insert lands and an index is read for no row. -/
-  ⟨[.inl (.get 1), .inl (.get 1), own [], .inl (.spend [ranges 1])], .documentsRead, 1, 2, [1]⟩,
-  ⟨[.inl (.get 1), .inl (.get 1), own [], .inl (.spend [ranges 1])], .databaseQueries, 1, 2, [3]⟩,
+  ⟨[.inl (.get 1), .inl (.get 1), own [], .inl (low)], .documentsRead, 1, 2, [1]⟩,
+  ⟨[.inl (.get 1), .inl (.get 1), own [], .inl (low)], .databaseQueries, 1, 2, [3]⟩,
   ⟨[wrote, own [], .inl (.insert 11 1 false), own []], .documentsWritten, 1, 2, [2]⟩,
   /- A call handed more than its caller has left is held to that. -/
-  ⟨[.inl (.get 1), .inr ({ handed := upto .databaseQueries 9 }, [.spend [ranges 1], .get 2]),
+  ⟨[.inl (.get 1), .inr ({ handed := upto .databaseQueries 9 }, [low, .get 2]),
       own [], wrote], .databaseQueries, 3, 3, []⟩,
-  ⟨[.inl (.get 1), .inr ({ handed := upto .databaseQueries 9 }, [.spend [ranges 1], .get 2]),
+  ⟨[.inl (.get 1), .inr ({ handed := upto .databaseQueries 9 }, [low, .get 2]),
       own [], wrote], .databaseQueries, 2, 3, [1, 2]⟩,
   /- A row its caller read is no new index range to a call that patches it. -/
   ⟨[.inl (.get 1), oneRange], .databaseQueries, 2, 2, []⟩,
   ⟨[.inl (.get 1), oneRange], .databaseQueries, 1, 2, [1]⟩,
-  ⟨[oneRange], .databaseQueries, 2, 2, [0]⟩]
+  ⟨[oneRange], .databaseQueries, 2, 2, [0]⟩,
+  /- An index read for no row, and again: it adds none, and is refused again. -/
+  ⟨[.inl low, .inl low], .databaseQueries, 1, 1, []⟩,
+  ⟨[.inl low, .inl low], .databaseQueries, 0, 1, [0, 1]⟩,
+  /- A range over two others leaves one, and room for another. -/
+  ⟨[.inl low, .inl high, .inl over, .inl far], .databaseQueries, 2, 2, []⟩,
+  ⟨[.inl low, .inl high, .inl over, .inl far], .databaseQueries, 1, 2, [1, 3]⟩,
+  ⟨spanned, .databaseQueries, 3, 2, []⟩,
+  ⟨spanned, .databaseQueries, 2, 2, [2]⟩,
+  ⟨spanned, .databaseQueries, 1, 2, [1, 2, 3, 4, 5]⟩,
+  ⟨mingled, .databaseQueries, 4, 3, []⟩,
+  ⟨mingled, .databaseQueries, 3, 3, [3, 4]⟩,
+  ⟨mingled, .databaseQueries, 2, 3, [2, 3, 4, 5]⟩,
+  ⟨mingled, .functionsScheduled, 0, 0, [3]⟩]
 
 theorem plainly : plain.all Plain.right = true := by decide
+
+/-- A caught call that reads two ranges and throws keeps both: measured of the same backend, its
+caller, handed 3 ranges, reads one more and, handed 2, does not; and one over the two leaves room. -/
+theorem kept :
+    let caller (amount : Nat) (after : List Op) := ((run fun _ => none)
+      (.call { handed := upto .databaseQueries amount, caught := false }
+        (caught (acts [low, high] .throw) (acts after .done)) .done)).outcome
+    caller 3 [far] = .answered ∧ caller 2 [far] = .threw .body ∧
+      caller 2 [over, far] = .answered := by decide
 
 /-- A whole push on the bench deployment (`core brimmed answer`, `nests`): the documents it read and
 wrote past what the push of an empty record does. -/

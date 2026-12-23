@@ -14,6 +14,10 @@ asked, as plain Convex would count it, is held to the limits calls were handed: 
 contexts, seats and answers ask nothing (`granted`), so no such limit refuses them (`close_ours`).
 All that was spent, with what the push still owes, is held to Convex's.
 
+Index ranges alone are not added up. A range read joins those it meets (`merge`), as Convex keeps
+them, so a wider read may leave fewer, and one read again adds none and is held to the limit all the
+same. They are kept twice: those plain Convex would have read, and those the transaction did.
+
 A call has a frame of its own. It starts on its caller's numbers and no facts, asks its callers'
 facts and writes its own alone. It joins its caller where it answered, or where its value's
 validator alone refused it; it is dropped where it threw, at whichever `Boundary`; and it ends the
@@ -37,9 +41,9 @@ back to what the row holds cancels. And a row, field, prefix or member is the fi
 namespace Embedded.Framed
 
 /-- One of each kind Convex tells apart. Bytes written are counted as documents written are, a
-schedule's bytes and a file's as the schedule and the file. Index ranges are told apart only where
-the application asks for them (`Charge.asks`), for one read twice counts once; of what is spent they
-are counted as documents read are. A file read is left out: it is checked as one written is, is
+schedule's bytes and a file's as the schedule and the file. Index ranges are not added up but
+merged (`Span`), so an `Amount` holds only those Embedded reads of its own tables; how many the push
+reads after the handler is not modelled, so Convex's limit holds those of the run alone. A file read is left out: it is checked as one written is, is
 remembered as an index range is, once a file and past a throw, and asks all it spends. -/
 inductive Metric where
   | documentsRead | bytesRead | documentsWritten | filesWritten | functionsScheduled
@@ -81,21 +85,33 @@ def oneWrite : Amount
   | .documentsWritten => 1
   | _ => 0
 
-/-- What plain Convex counts of a read of a row by its id, its index range where the transaction had
-not read it. -/
-def plainRead (row : Nat) (ranged : Bool) : Amount
-  | .databaseQueries => once (!ranged)
-  | m => oneRead row m
-
-/-- `n` index ranges. -/
+/-- `n` index ranges of Embedded's own tables. -/
 def ranges (n : Nat) : Amount
   | .databaseQueries => n
   | _ => 0
 
-/-- An amount as it is spent, with no index range told apart. -/
-def Amount.spent (a : Amount) : Amount
-  | .databaseQueries => 0
-  | m => a m
+/-- A range of an index, both ends in it. -/
+structure Span where
+  index : Nat
+  low : Nat
+  high : Nat
+deriving DecidableEq, Repr
+
+/-- A row's place in its table's index by id, and a function's module and the first schedule in
+Convex's own; any index past those is the application's. -/
+def Span.row (row : Nat) : Span := ⟨0, row, row⟩
+def Span.module (module : Nat) : Span := ⟨1, module, module⟩
+def Span.jobs : Span := ⟨2, 0, 0⟩
+
+def Span.meets (a b : Span) : Bool := a.index == b.index && a.low ≤ b.high && b.low ≤ a.high
+
+/-- Ranges, no two of which meet, with one more: it and those it meets become one, so there may then
+be fewer. Each it meets is found beside it and is gone after, so what this costs a run is a lookup a
+range read. -/
+def merge (spans : List Span) (x : Span) : List Span :=
+  let met := spans.filter x.meets
+  ⟨x.index, met.foldl (min · ·.low) x.low, met.foldl (max · ·.high) x.high⟩ ::
+    spans.filter (!x.meets ·)
 
 /-- What the push does after the handler: documents written and read, bytes read and functions
 scheduled. Its bytes are in the 256 a component's row is declared at, and a row weighs its name. -/
@@ -153,12 +169,13 @@ deriving DecidableEq, Repr
 /-- The only primitive. -/
 structure Charge where
   /-- What plain Convex counts of the application's own act, which alone is held to what a call was
-  handed; and whether the act reads an index, which checks its ranges though it adds none. -/
+  handed, and the index ranges it reads. One it already read adds none and is held all the same. -/
   asks : Amount := nothing
-  touches : Bool := false
-  /-- The rows whose index range the act read. -/
-  ranged : List Nat := []
+  scans : List Span := []
+  /-- What the transaction counts of it, and the index ranges it reads there: none for a row the
+  function holds, or has on its snapshot. -/
   spends : Amount := nothing
+  reads : List Span := []
   reserves : Amount := nothing
   releases : Amount := nothing
   /-- What the push owes again where this is refused: a row's read, given back to a write that then
@@ -195,11 +212,13 @@ structure Facts where
   stored : List ((Nat × Nat) × Nat) := []
 
 structure State where
-  /-- What plain Convex would have counted of the application so far, and the rows whose index range
-  the transaction read, which a throw forgets no more than Convex does. -/
+  /-- What plain Convex would have counted of the application so far, and the index ranges it would
+  have read, which a throw forgets no more than Convex does. -/
   asked : Amount := nothing
-  ranged : List Nat := []
+  scanned : List Span := []
+  /-- What the transaction counted, and the index ranges it read. -/
   spent : Amount := nothing
+  read : List Span := []
   reserved : Amount := nothing
   released : Amount := nothing
   fenced : Nat := 0
@@ -210,6 +229,11 @@ structure State where
 
 /-- With what the push is yet to do. -/
 def State.total (s : State) : Amount := fun m => s.spent m + s.reserved m - s.released m
+
+/-- An amount with the index ranges beside it. -/
+def Amount.with (a : Amount) (spans : List Span) : Amount
+  | .databaseQueries => a .databaseQueries + spans.length
+  | m => a m
 
 /-- The most of each metric: what was handed to the calls in force, of what the application asked;
 Convex's own, of all that is spent with what the push owes. -/
@@ -224,7 +248,7 @@ def under (limit : Option Nat) (n : Nat) : Bool :=
 
 /-- Whether every metric is within Convex's limits. -/
 def Limits.hold (limits : Limits) (s : State) : Bool :=
-  Metric.all.all fun m => under (limits.convex m) (s.total m)
+  Metric.all.all fun m => under (limits.convex m) (s.total.with s.read m)
 
 /-- A field's new value put with its row's. -/
 def queue (w : Wait) :
@@ -250,8 +274,9 @@ def Seats.holds (seats : Seats) (row : Nat) : Bool :=
 /-- A charge that passed. -/
 def State.pass (s : State) (c : Charge) : State where
   asked := s.asked.and c.asks
-  ranged := c.ranged ++ s.ranged
+  scanned := c.scans.foldl merge s.scanned
   spent := s.spent.and c.spends
+  read := c.reads.foldl merge s.read
   reserved := s.reserved.and c.reserves
   released := s.released.and c.releases
   fenced := s.fenced + c.fences
@@ -266,21 +291,24 @@ only its rows say what it asks. -/
 def State.refuse (s : State) (c : Charge) (granted : Bool) : State :=
   { s with
     asked := s.asked.and fun m => if m.counted then c.asks m else 0
-    ranged := c.ranged ++ s.ranged
+    scanned := c.scans.foldl merge s.scanned
     spent := s.spent.and fun m => if m.counted && (granted || !m.restored) then c.spends m else 0
+    read := c.reads.foldl merge s.read
     reserved := s.reserved.and c.owes }
 
 /-- Whether what the calls in force were handed grants what the application asks, each metric of what
-the act adds to it: one already past refuses no act that asks none of it. -/
+the act adds to it: one already past refuses no act that asks none of it. Of index ranges it is how
+many are left once those the act reads merged. -/
 def Limits.grants (limits : Limits) (s : State) (c : Charge) : Bool :=
   Metric.all.all fun m =>
-    (c.asks m == 0 && !(c.touches && m == .databaseQueries)) ||
-      under (limits.handed m) (s.asked m + c.asks m)
+    c.asks.with c.scans m == 0 ||
+      under (limits.handed m) ((s.pass c).asked.with (s.pass c).scanned m)
 
 /-- Whether the state a charge reaches is within Convex's limits, each of what the charge adds. -/
 def Limits.admit (limits : Limits) (s : State) (c : Charge) : Bool :=
   Metric.all.all fun m =>
-    (c.spends m == 0 && c.reserves m == 0) || under (limits.convex m) ((s.pass c).total m)
+    (c.spends.with c.reads m == 0 && c.reserves m == 0) ||
+      under (limits.convex m) ((s.pass c).total.with (s.pass c).read m)
 
 def charge (limits : Limits) (s : State) (c : Charge) : State × Bool :=
   if limits.grants s c && limits.admit s c then (s.pass c, true)
@@ -305,6 +333,8 @@ def together (limits : Limits) (s : State) : List Charge → State × Bool
 inductive Op where
   /-- Reads, writes, schedules and files that leave no fact here, one after another. -/
   | spend (all : List Amount)
+  /-- Reads a range of one of the application's indexes, and no row of it. -/
+  | scan (span : Span)
   | get (row : Nat)
   /-- Of a row whose id the writer's prefix `pre` minted, `filed` where a collaborative field may name
   its table: one writer's prefix mints for tables of both kinds. -/
@@ -343,6 +373,7 @@ one its push would make. -/
 def rowRead (row : Nat) : Charge :=
   let pays := !s.own.nested && owes callers s (.again row)
   { spends := oneRead row
+    reads := [.row row]
     releases := when pays (oneRead row)
     facts := if pays then [.again row false] else []
     knows := [(row, .read)] }
@@ -357,9 +388,7 @@ def fetch (row : Nat) : List Charge :=
 /-- A row the application reads, on the first of the charges that have the function hold it, if any:
 plain Convex counts it whether the function held it or not. -/
 def rowAsked (row : Nat) (cs : List Charge) : List Charge :=
-  let c := cs.headD {}
-  { c with asks := plainRead row (s.ranged.contains row), touches := true, ranged := [row] } ::
-    cs.tail
+  { cs.headD {} with asks := oneRead row, scans := [.row row] } :: cs.tail
 
 /-- What the push is found to read as the record turns mixed: the row it held while pure. -/
 def turned : Amount :=
@@ -373,7 +402,7 @@ def unseen (row : Nat) : Bool := s.own.nested && !owes callers s (.again row)
 /-- A row patched: Convex reads it, then writes it. -/
 def rowPatch (row : Nat) : List Charge :=
   let again := unseen callers s row
-  [{ spends := oneRead row },
+  [{ spends := oneRead row, reads := [.row row] },
     { spends := oneWrite
       reserves := (turned callers s).and (when again (oneRead row))
       record := some .mixed
@@ -384,7 +413,7 @@ def rowPatch (row : Nat) : List Charge :=
 /-- A row its collaborative values are patched into, which stands for the push's own flush of them. -/
 def rowSeat (row : Nat) (left : List (Nat × Nat × Bool)) : List Charge :=
   let flush := !s.own.nested && owes callers s (.flush row)
-  [{ spends := oneRead row, releases := when flush (oneRead row) },
+  [{ spends := oneRead row, reads := [.row row], releases := when flush (oneRead row) },
     { spends := oneWrite
       releases := when flush oneWrite
       owes := when flush (oneRead row)
@@ -393,24 +422,26 @@ def rowSeat (row : Nat) (left : List (Nat × Nat × Bool)) : List Charge :=
       knows := [(row, if s.own.knows.lookup row = some .inserted then .inserted else .read)]
       wrote := [row] }]
 
-/-- Amounts spent in order, a schedule looking at its index each time, the first to schedule or store
+/-- Amounts spent in order, a schedule reading its index each time, the first to schedule or store
 turning the record mixed, and each file's upload row read by the push. -/
 def spends (turn : Amount) : List Amount → List Charge
   | [] => []
   | a :: rest =>
     if a .functionsScheduled == 0 && a .filesWritten == 0 then
-      { asks := a, spends := a.spent } :: spends turn rest
+      { asks := a, spends := a } :: spends turn rest
     else { asks := a
-           touches := a .functionsScheduled != 0
-           spends := a.spent
+           scans := if a .functionsScheduled = 0 then [] else [.jobs]
+           spends := a
+           reads := if a .functionsScheduled = 0 then [] else [.jobs]
            reserves := (push 0 (a .filesWritten) (2 * a .filesWritten) 0).and turn
            record := some .mixed } :: spends nothing rest
 
 /-- An act's charges. -/
 def Op.charges : Op → List Charge
   | .spend all => spends (turned callers s) all
+  | .scan span => [{ scans := [span], reads := [span] }]
   | .get row =>
-    rowAsked s row (if s.own.knows.lookup row = some .read then [] else [rowRead callers s row])
+    rowAsked row (if s.own.knows.lookup row = some .read then [] else [rowRead callers s row])
   | .insert row pre filed =>
     let first := !seen callers s (.prefix pre)
     let again := unseen callers s row
@@ -440,7 +471,7 @@ def Op.charges : Op → List Charge
     let first := !seen callers s (.field row field)
     let one := first && !seen callers s .placed
     let again := unseen callers s row
-    rowAsked s row (fetch callers s row) ++ [{
+    rowAsked row (fetch callers s row) ++ [{
       asks := oneWrite
       reserves := ((push (4 * once first) (5 * once first + once one) (16 * once first + once one)
         (once one)).and (when again (oneRead row))).and
@@ -464,7 +495,7 @@ def Op.charges : Op → List Charge
     let flush := born && !s.own.nested && waits && !owed
     let cancels := !s.own.nested && owed && s.seats != .refused && !waits
     let again := unseen callers s row
-    rowAsked s row (fetch callers s row) ++ [{
+    rowAsked row (fetch callers s row) ++ [{
       asks := oneWrite
       reserves := ((((push (4 * once logs + 2 * once one) (once logs + once one)
         (16 * once logs + once one) (once one)).and
@@ -481,12 +512,12 @@ def Op.charges : Op → List Charge
       wrote := [row]
       waits := [wait] }]
   | .patch row =>
-    rowAsked s row (fetch callers s row) ++ { asks := oneWrite } :: rowPatch callers s row
+    rowAsked row (fetch callers s row) ++ { asks := oneWrite } :: rowPatch callers s row
 
-/-- A nested call asked for, whose module's first load reads `loads` index ranges in plain Convex;
-one past its ranges starts no call. A record that calls is mixed. -/
-def turn (loads : Nat) : Charge :=
-  { asks := ranges loads, touches := true, reserves := turned callers s, record := some .mixed }
+/-- A nested call asked for, whose module plain Convex reads by its index range; one past its ranges
+starts no call. What Embedded reads to load it is the call's own. A record that calls is mixed. -/
+def turn (module : Nat) : Charge :=
+  { scans := [.module module], reserves := turned callers s, record := some .mixed }
 
 end
 
@@ -544,9 +575,8 @@ deriving DecidableEq, Repr
 structure Call where
   /-- What it is handed of each metric, over what the application asked as it starts. -/
   handed : Metric → Option Nat := fun _ => none
-  /-- The index ranges plain Convex reads to start it: one where the transaction had not loaded its
-  module. -/
-  loads : Nat := 0
+  /-- Its module, the record's own function's by default. -/
+  module : Nat := 0
   /-- What Embedded spends for it: loading its module, its context, and its answer past its seats. -/
   load : Amount := nothing
   context : Amount := nothing
@@ -603,13 +633,13 @@ def Call.starts (c : Call) (limits : Limits) (settled : State × Bool) :
   else if !limits.admit s { spends := c.load.and c.context } then (s, .error .room)
   else
     let s := s.pass { spends := c.load }
-    (s.pass { spends := c.context }, .ok (limits.within c s.asked))
+    (s.pass { spends := c.context }, .ok (limits.within c (s.asked.with s.scanned)))
 
 def Call.settles (c : Call) (limits : Limits) (callers : List Facts) (s : State) : State × Bool :=
   if c.fate = .start then (s, true)
   else
     let (s, seated) := settle limits callers s
-    if seated then charge limits s (turn callers s c.loads) else (s, false)
+    if seated then charge limits s (turn callers s c.module) else (s, false)
 
 /-- What an answered call wrote, its caller reads again and wrote too: one entry a row the call
 wrote, nothing of the caller's walked. -/
@@ -629,8 +659,9 @@ def State.join (s e : State) : State :=
 def State.back (s e : State) : State :=
   { s with
     asked := fun m => if m.restored then s.asked m else e.asked m
-    ranged := e.ranged
-    spent := fun m => if m.restored then s.spent m else e.spent m }
+    scanned := e.scanned
+    spent := fun m => if m.restored then s.spent m else e.spent m
+    read := e.read }
 
 /-- The meter: `callers` are the frames under the call's, innermost first, which it only asks. -/
 def framed (limits : Limits) (callers : List Facts) (s : State) : Tree → End
@@ -657,8 +688,8 @@ def framed (limits : Limits) (callers : List Facts) (s : State) : Tree → End
       else ⟨.threw .body, s.back e.state⟩
     | .lost => ⟨.lost, s.back e.state⟩
 
-/-- A record's run before it spent anything. -/
-def State.first : State := { own := { nested := false } }
+/-- A record's run before it spent anything, its module read. -/
+def State.first : State := { scanned := [.module 0], own := { nested := false } }
 
 /-- A record's run, held to all it spent once its handler returned, before its push goes on. -/
 def run (convex : Metric → Option Nat) (t : Tree) : End :=
@@ -791,19 +822,20 @@ theorem completes (convex : Metric → Option Nat) (t : Tree)
 /-! ## What a call is handed is the application's -/
 
 /-- What asks nothing of plain Convex is refused by no limit a call was handed. -/
-theorem granted (c : Charge) (asks : c.asks = nothing) (touches : c.touches = false) :
+theorem granted (c : Charge) (asks : c.asks = nothing) (scans : c.scans = []) :
     limits.grants s c = true := by
-  simp [Limits.grants, asks, touches, nothing]
+  simp only [Limits.grants, asks, scans, List.all_eq_true]
+  intro m _; cases m <;> rfl
 
 /-- The same limits, whatever calls were handed. -/
 def Limits.freed (limits : Limits) (handed : Metric → Option Nat) : Limits := { limits with handed }
 
 theorem charge_ours (handed : Metric → Option Nat) (c : Charge) (asks : c.asks = nothing)
-    (touches : c.touches = false) : charge (limits.freed handed) s c = charge limits s c := by
-  simp only [charge, granted _ _ c asks touches]; rfl
+    (scans : c.scans = []) : charge (limits.freed handed) s c = charge limits s c := by
+  simp only [charge, granted _ _ c asks scans]; rfl
 
 theorem charges_ours (handed : Metric → Option Nat) (cs : List Charge)
-    (ours : ∀ c ∈ cs, c.asks = nothing ∧ c.touches = false) :
+    (ours : ∀ c ∈ cs, c.asks = nothing ∧ c.scans = []) :
     ∀ s, charges (limits.freed handed) s cs = charges limits s cs := by
   induction cs with
   | nil => intro; rfl
@@ -814,7 +846,7 @@ theorem charges_ours (handed : Metric → Option Nat) (cs : List Charge)
       ih fun c mem => ours c (List.mem_cons_of_mem _ mem)]
 
 theorem together_ours (handed : Metric → Option Nat) (cs : List Charge)
-    (ours : ∀ c ∈ cs, c.asks = nothing ∧ c.touches = false) :
+    (ours : ∀ c ∈ cs, c.asks = nothing ∧ c.scans = []) :
     ∀ s, together (limits.freed handed) s cs = together limits s cs := by
   induction cs with
   | nil => intro; rfl
@@ -825,7 +857,7 @@ theorem together_ours (handed : Metric → Option Nat) (cs : List Charge)
       ih fun c mem => ours c (List.mem_cons_of_mem _ mem)]
 
 theorem fetch_ours (row : Nat) :
-    ∀ c ∈ fetch callers s row, c.asks = nothing ∧ c.touches = false := by
+    ∀ c ∈ fetch callers s row, c.asks = nothing ∧ c.scans = [] := by
   intro c mem
   simp only [fetch, rowRead] at mem
   (repeat' split at mem) <;> simp only [List.mem_singleton, List.not_mem_nil] at mem <;>
@@ -841,7 +873,7 @@ theorem settle_ours (handed : Metric → Option Nat) :
   · next rows _ =>
     have seats (t : State) : ∀ c ∈ rows.flatMap (fun w =>
         if w.2.isEmpty then [] else rowSeat callers t w.1 w.2),
-        c.asks = nothing ∧ c.touches = false := by
+        c.asks = nothing ∧ c.scans = [] := by
       intro c mem
       obtain ⟨w, _, mem⟩ := List.mem_flatMap.1 mem
       split at mem
@@ -849,7 +881,7 @@ theorem settle_ours (handed : Metric → Option Nat) :
       · simp only [rowSeat, List.mem_cons, List.not_mem_nil, or_false] at mem
         rcases mem with rfl | rfl <;> exact ⟨rfl, rfl⟩
     have fetched : ∀ c ∈ rows.flatMap (fun w => fetch callers s w.1),
-        c.asks = nothing ∧ c.touches = false := by
+        c.asks = nothing ∧ c.scans = [] := by
       intro c mem
       obtain ⟨w, _, mem⟩ := List.mem_flatMap.1 mem
       exact fetch_ours _ _ _ _ mem
@@ -967,7 +999,7 @@ theorem spends_fair (all : List Amount) : ∀ turn, ∀ c ∈ spends turn all, c
     · exact ih _ c mem
 
 theorem asking_fair (row : Nat) (cs : List Charge) (fair : ∀ c ∈ cs, c.fair) :
-    ∀ c ∈ rowAsked s row cs, c.fair := by
+    ∀ c ∈ rowAsked row cs, c.fair := by
   intro c mem
   cases cs with
   | nil => simp only [rowAsked, List.headD, List.tail, List.mem_singleton] at mem
@@ -985,18 +1017,18 @@ theorem op_fair (o : Op) (other : ∀ row field value, o ≠ .hold row field val
   cases o <;> simp only [Op.charges, List.mem_append] at mem
   case patch =>
     rcases mem with mem | mem
-    · exact asking_fair _ _ _ (fetch_fair _ _ _) _ mem
+    · exact asking_fair _ _ (fetch_fair _ _ _) _ mem
     · rcases List.mem_cons.1 mem with rfl | mem
       · intro; exact Nat.zero_le _
       · exact rowPatch_fair _ _ _ _ mem
   case hold => exact absurd rfl (other _ _ _)
   case place =>
     rcases mem with mem | mem
-    · exact asking_fair _ _ _ (fetch_fair _ _ _) _ mem
+    · exact asking_fair _ _ (fetch_fair _ _ _) _ mem
     · simp only [List.mem_singleton] at mem; subst mem; intro; exact Nat.zero_le _
   case spend => exact spends_fair _ _ c mem
   case get =>
-    refine asking_fair _ _ _ (fun c mem => ?_) c mem
+    refine asking_fair _ _ (fun c mem => ?_) c mem
     split at mem
     · simp only [List.not_mem_nil] at mem
     · simp only [List.mem_singleton] at mem; subst mem; intro; exact when_le _ _ _
@@ -1026,7 +1058,7 @@ theorem settle_rises : Rises s (settle limits callers s).1 := by
 
 theorem settles_rises : Rises s (c.settles limits callers s).1 := by
   have settled := settle_rises limits callers s
-  have turned := settled.trans (charge_rises limits _ (turn callers (settle limits callers s).1 c.loads)
+  have turned := settled.trans (charge_rises limits _ (turn callers (settle limits callers s).1 c.module)
     fun _ => Nat.zero_le _)
   simp only [Call.settles]
   (repeat' split) <;> first | exact .refl _ | exact turned | exact settled
@@ -1114,7 +1146,7 @@ theorem op_falls (o : Op) :
     Falls (o.cancels s.own.nested) s (charges limits s (o.charges callers s)).1 := by
   by_cases held : ∃ row field value, o = .hold row field value
   · obtain ⟨row, field, value, rfl⟩ := held
-    refine last_falls limits _ _ ?_ _ (asking_fair s row _ (fetch_fair callers s row)) s
+    refine last_falls limits _ _ ?_ _ (asking_fair row _ (fetch_fair callers s row)) s
     intro m
     simp only [Op.cancels, when]
     cases s.own.nested <;> simp <;> split <;> simp [nothing]
@@ -1150,8 +1182,9 @@ theorem settles_own : (c.settles limits callers s).1.own.nested = s.own.nested :
   simp only [Call.settles]
   (repeat' split) <;> first | rfl | exact (charge_own ..).trans settled | exact settled
 
-/-- What a call spent never falls, whatever it and its own calls do, refuse, throw or catch, and
-that with what the push still owes falls by no more than the flushes its own holds may cancel. -/
+/-- What a call spent never falls, whatever it and its own calls do, refuse, throw or catch, but for
+the index ranges a wider one merges, which are kept beside it. That with what the push still owes
+falls by no more than the flushes its own holds may cancel. -/
 theorem falls (t : Tree) : ∀ limits callers s,
     Falls (t.cancels s.own.nested) s (framed limits callers s t).state := by
   induction t with
@@ -1200,7 +1233,8 @@ theorem falls (t : Tree) : ∀ limits callers s,
         | exact after _ joined own
         | exact after _ back own
 
-/-- So nothing falls in a nested call, and Convex's limit, once past in it, stays past. -/
+/-- So nothing falls in a nested call but index ranges, and any other limit of Convex's, once past in
+it, stays past. -/
 theorem rises (t : Tree) (nested : s.own.nested = true) :
     Rises s (framed limits callers s t).state := by
   intro m
@@ -1225,7 +1259,7 @@ def tried (limits : Limits) (s : State) : List Charge → Nat
 
 /-- The entries, index ranges and facts an act looks up, a fact once a frame. -/
 def Op.asks : Op → Nat
-  | .spend _ => 1
+  | .spend _ | .scan _ => 1
   | .sit _ => 2
   | .get _ | .insert _ _ _ | .fence _ => 3
   | .patch _ => 7
@@ -1370,9 +1404,9 @@ theorem fetch_adds (row : Nat) : (fetch callers s row).length ≤ 1 ∧
   (repeat' split) <;> simp [Charge.queued, Charge.adds]
 
 theorem asking_adds (row : Nat) (cs : List Charge) (few : cs.length ≤ 1) :
-    (rowAsked s row cs).length = 1 ∧
-      ((rowAsked s row cs).map Charge.queued).sum = (cs.map Charge.queued).sum ∧
-      ((rowAsked s row cs).map Charge.adds).sum = (cs.map Charge.adds).sum := by
+    (rowAsked row cs).length = 1 ∧
+      ((rowAsked row cs).map Charge.queued).sum = (cs.map Charge.queued).sum ∧
+      ((rowAsked row cs).map Charge.adds).sum = (cs.map Charge.adds).sum := by
   match cs, few with
   | [], _ => exact ⟨rfl, rfl, rfl⟩
   | [_], _ => exact ⟨rfl, rfl, rfl⟩
@@ -1420,7 +1454,7 @@ theorem op_adds (o : Op) :
       omega
     case place row field value =>
       have := fetch_adds callers s row
-      have := asking_adds s row _ (fetch_adds callers s row).1
+      have := asking_adds row _ (fetch_adds callers s row).1
       simp only [Op.charges, List.map_append, List.sum_append, List.length_append, Op.size,
         List.map_cons, List.map_nil, List.sum_cons, List.sum_nil, Charge.adds, Charge.queued,
         List.length_cons, List.length_nil] at *
@@ -1430,7 +1464,7 @@ theorem op_adds (o : Op) :
       omega
     case hold row field value =>
       have := fetch_adds callers s row
-      have := asking_adds s row _ (fetch_adds callers s row).1
+      have := asking_adds row _ (fetch_adds callers s row).1
       simp only [Op.charges, List.map_append, List.sum_append, List.length_append, Op.size,
         List.map_cons, List.map_nil, List.sum_cons, List.sum_nil, Charge.adds, Charge.queued,
         List.length_cons, List.length_nil] at *
@@ -1438,7 +1472,7 @@ theorem op_adds (o : Op) :
       (repeat' split) <;> simp only [List.length_cons, List.length_nil] <;> omega
     case patch row =>
       have := fetch_adds callers s row
-      have := asking_adds s row _ (fetch_adds callers s row).1
+      have := asking_adds row _ (fetch_adds callers s row).1
       have := rowPatch_adds callers s row
       have two : (rowPatch callers s row).length = 2 := rfl
       have none : Charge.queued { asks := oneWrite } = 0 ∧ Charge.adds { asks := oneWrite } = 0 :=
@@ -1463,11 +1497,11 @@ theorem op_adds (o : Op) :
       have := (spends_adds all (turned callers s)).1
       simp only [Op.charges, Op.asks, Op.size]; omega
     case place row field value | hold row field value =>
-      have := (asking_adds s row _ (fetch_adds callers s row).1).1
+      have := (asking_adds row _ (fetch_adds callers s row).1).1
       simp only [Op.charges, Op.asks, Op.size, List.length_append, List.length_cons,
         List.length_nil]; omega
     case patch row =>
-      have := (asking_adds s row _ (fetch_adds callers s row).1).1
+      have := (asking_adds row _ (fetch_adds callers s row).1).1
       have two : (rowPatch callers s row).length = 2 := rfl
       simp only [Op.charges, Op.asks, Op.size, List.length_append, List.length_cons]; omega
     all_goals simp only [Op.asks, Op.size] at *; omega
@@ -1531,9 +1565,9 @@ theorem settles_adds :
   · dsimp only; omega
   · have := settle_adds limits callers s
     have turned := charge_adds limits (settle limits callers s).1
-      (turn callers (settle limits callers s).1 c.loads)
-    have none : Charge.queued (turn callers (settle limits callers s).1 c.loads) = 0 ∧
-      Charge.adds (turn callers (settle limits callers s).1 c.loads) = 0 := ⟨rfl, rfl⟩
+      (turn callers (settle limits callers s).1 c.module)
+    have none : Charge.queued (turn callers (settle limits callers s).1 c.module) = 0 ∧
+      Charge.adds (turn callers (settle limits callers s).1 c.module) = 0 := ⟨rfl, rfl⟩
     split <;> (try dsimp only) <;> omega
 
 theorem close_adds (e : End) :
