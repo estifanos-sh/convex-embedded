@@ -1019,14 +1019,16 @@ impl Txn<'_> {
         let written = write();
         self.enter(super::txn::Scope::Outside);
         let failed = match written {
-            Ok(value) if lands(&value) => match self.transaction_commit() {
-                Ok(()) => {
-                    #[cfg(feature = "counters")]
-                    crate::COMMITS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                    return Ok(value);
+            Ok(value) if lands(&value) => {
+                match self.refs_drained().and_then(|()| self.transaction_commit()) {
+                    Ok(()) => {
+                        #[cfg(feature = "counters")]
+                        crate::COMMITS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                        return Ok(value);
+                    }
+                    Err(error) => Err(error),
                 }
-                Err(error) => Err(error),
-            },
+            }
             written => written,
         };
         let rolled = self.rollback();
@@ -1049,6 +1051,7 @@ impl Txn<'_> {
     /// docs/spec/storage/durability.md, Cached
     pub(super) fn rolled_back(&self) {
         self.fields_forget();
+        self.filed.take();
         self.store().rowed.write(None);
         self.store().held.lock().undo(None);
         self.store().rooms.lock().undo(0);

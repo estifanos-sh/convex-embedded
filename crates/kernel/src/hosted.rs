@@ -917,7 +917,13 @@ impl Core {
                     remote::Named::Unnamed | remote::Named::Refused(_) => None,
                 })
                 .collect();
-            let filed = self.stored(&mut |step| step.id().name(&maps).map(drop));
+            let filed = self
+                .stored(&mut |step| step.id().name(&maps))
+                .map(|mut pairs| {
+                    let renamed: Vec<_> = pairs.moved().collect();
+                    self.watches
+                        .placed(&renamed, &mut self.outbox, &mut self.broken);
+                });
             let mapped = rows
                 .into_iter()
                 .zip(&named)

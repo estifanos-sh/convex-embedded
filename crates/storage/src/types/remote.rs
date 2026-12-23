@@ -868,6 +868,17 @@ pub struct RemotePageWriteResult {
 pub struct Pairs {
     pub filed: Vec<String>,
     pub hosted: Vec<String>,
+    /// docs/spec/storage/ids.md, Unnamed
+    pub renamed: Option<super::mutation::CommitResult>,
+}
+
+impl Pairs {
+    /// docs/spec/storage/ids.md, Unnamed
+    pub fn moved(&mut self) -> impl Iterator<Item = (String, String)> + use<> {
+        (self.renamed.take().into_iter())
+            .flat_map(|commit| commit.rows)
+            .map(|row| (row.table, row.document_id))
+    }
 }
 
 /// docs/spec/storage/ids.md, Unnamed; docs/spec/runtime/dispatch.yaml, Localized

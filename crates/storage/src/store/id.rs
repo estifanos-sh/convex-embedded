@@ -25,6 +25,12 @@ impl EmbeddedStore {
 
 impl Txn<'_> {
     pub(super) fn id_write(&self, mapping: &IdMap) -> Result<(), StorageError> {
+        self.refs_file(mapping)?;
+        self.id_rewrite(mapping)
+    }
+
+    /// docs/spec/storage/ids.md, Unnamed
+    pub(super) fn id_rewrite(&self, mapping: &IdMap) -> Result<(), StorageError> {
         let identity = self.identity_key.read();
         self.driver
             .keys(&mut |keys| keys.id_mapping_write(&identity, mapping))
@@ -36,6 +42,7 @@ impl Txn<'_> {
         mapping: &IdMap,
         head: &crate::types::RowHead,
     ) -> Result<(), StorageError> {
+        self.refs_file(mapping)?;
         let identity = self.identity_key.read();
         self.driver
             .keys(&mut |keys| keys.id_mapping_fresh(&identity, mapping, Some(head)))
@@ -203,6 +210,7 @@ impl Txn<'_> {
         Ok(crate::types::Pairs {
             filed,
             hosted: hosted_ids,
+            renamed: self.refs_filed()?,
         })
     }
 

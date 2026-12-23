@@ -11,23 +11,51 @@ use super::{
     CommitOptions, CommitResult, CommitSource, FxHashMap, FxHashSet, StorageError, Txn, WriteBatch,
 };
 use crate::keyspace::documents::Doc;
-use crate::types::{BoundIds, DocWrite, FileMetadata, RowHead, RowKey};
+use crate::types::{BoundIds, DocWrite, FileMetadata, IdMap, RemoteIdMap, RowKey};
 
 const STORAGE: &str = "_storage";
 
-#[derive(Clone, Copy)]
 pub(super) struct Settled<'a> {
     pub(super) table: &'a str,
     pub(super) minted: &'a str,
     pub(super) hosted: &'a str,
 }
 
-impl<'a> Settled<'a> {
-    pub(super) fn landed(head: &'a RowHead) -> Self {
-        Self {
-            table: &head.table,
-            minted: &head.local_document_id,
-            hosted: &head.server_document_id,
+/// docs/spec/storage/ids.md, Unnamed
+#[derive(Default)]
+pub(super) struct Filed {
+    noted: FxHashMap<String, bool>,
+    rows: Vec<RemoteIdMap>,
+    unit: usize,
+}
+
+impl Filed {
+    /// docs/spec/storage/durability.md, Savepoint
+    pub(super) const fn open(&mut self) -> usize {
+        std::mem::replace(&mut self.unit, self.rows.len())
+    }
+
+    pub(super) const fn keep(&mut self, outer: usize) {
+        self.unit = outer;
+    }
+
+    pub(super) fn undo(&mut self, outer: usize) {
+        self.rows.truncate(self.unit);
+        self.noted.clear();
+        self.unit = outer;
+    }
+
+    fn drain(&mut self) -> Vec<RemoteIdMap> {
+        self.rows.split_off(self.unit)
+    }
+
+    pub(super) const fn drained(&self) -> bool {
+        self.rows.is_empty()
+    }
+
+    fn note(&mut self, table: &str) {
+        if let Some(noted) = self.noted.get_mut(table) {
+            *noted = true;
         }
     }
 }
@@ -35,6 +63,15 @@ impl<'a> Settled<'a> {
 pub(crate) type Moved = Option<CommitResult>;
 
 type Rename<'a> = dyn Fn(&TableRuntime, &mut Value) -> Result<bool, StorageError> + 'a;
+
+#[cold]
+#[optimize(size)]
+#[inline(never)]
+fn undrained() -> StorageError {
+    StorageError::Invariant(
+        "a transaction filed a hosted id and renamed no row naming it".to_owned(),
+    )
+}
 
 impl Txn<'_> {
     /// docs/spec/storage/ids.md, Files
@@ -148,6 +185,11 @@ impl Txn<'_> {
         if unnamed.is_empty() {
             return Ok(());
         }
+        let mut filed = self.filed.borrow_mut();
+        for (table, _) in unnamed {
+            filed.note(table);
+        }
+        drop(filed);
         let identity = self.identity_key.read();
         self.driver.keys(&mut |keys| {
             unnamed
@@ -157,33 +199,47 @@ impl Txn<'_> {
     }
 
     /// docs/spec/storage/ids.md, Unnamed
-    pub(super) fn refs_landed(
-        &self,
-        landed: &mut dyn Iterator<Item = Settled<'_>>,
-    ) -> Result<Moved, StorageError> {
-        let identity = self.identity_key.read();
-        let mut noted: FxHashMap<&str, bool> = FxHashMap::default();
+    pub(super) fn refs_file(&self, mapping: &IdMap) -> Result<(), StorageError> {
+        let Some(hosted) = mapping.mapping.hosted() else {
+            return Ok(());
+        };
+        let table = mapping.table.as_str();
+        if super::EmbeddedStore::system(table) {
+            return Ok(());
+        }
+        let held = self.filed.borrow().noted.get(table).copied();
+        let noted = if let Some(noted) = held {
+            noted
+        } else {
+            let identity = self.identity_key.read();
+            let noted = self
+                .driver
+                .keys(&mut |keys| keys.refs_any(&identity, table))?;
+            (self.filed.borrow_mut().noted).insert(table.to_owned(), noted);
+            noted
+        };
+        if noted {
+            self.filed.borrow_mut().rows.push(RemoteIdMap {
+                table: table.to_owned(),
+                server_document_id: hosted.to_owned(),
+                local_document_id: mapping.local_id.clone(),
+            });
+        }
+        Ok(())
+    }
+
+    /// docs/spec/storage/ids.md, Unnamed
+    pub(super) fn refs_filed(&self) -> Result<Moved, StorageError> {
         let mut rows = Vec::new();
-        for Settled {
+        let filed = self.filed.borrow_mut().drain();
+        for RemoteIdMap {
             table,
-            minted: filed,
-            hosted,
-        } in landed
+            server_document_id: hosted,
+            local_document_id: minted,
+        } in filed
         {
-            let any = if let Some(any) = noted.get(table) {
-                *any
-            } else {
-                let any = self
-                    .driver
-                    .keys(&mut |keys| keys.refs_any(&identity, table))?;
-                noted.insert(table, any);
-                any
-            };
-            if !any {
-                continue;
-            }
-            let named = self.refs_take(table, hosted)?;
-            if filed == hosted {
+            let named = self.refs_take(&table, &hosted)?;
+            if minted == hosted {
                 continue;
             }
             self.refs_renamed(
@@ -191,19 +247,26 @@ impl Txn<'_> {
                 &|runtime, fields| {
                     runtime.walk.as_ref().map_or(Ok(false), |walk| {
                         walk.rewrite(fields, &mut |tables, id| {
-                            Ok((id == hosted && tables.iter().any(|named| named == table))
-                                .then(|| filed.to_owned()))
+                            Ok((id == hosted && tables.contains(&table)).then(|| minted.clone()))
                         })
                     })
                 },
                 &mut rows,
             )?;
         }
-        drop(identity);
         if rows.is_empty() {
             return Ok(None);
         }
         self.refs_commit(rows).map(Some)
+    }
+
+    /// docs/spec/storage/ids.md, Unnamed
+    pub(super) fn refs_drained(&self) -> Result<(), StorageError> {
+        if self.filed.borrow().drained() {
+            Ok(())
+        } else {
+            Err(undrained())
+        }
     }
 
     /// docs/spec/storage/ids.md, Unnamed

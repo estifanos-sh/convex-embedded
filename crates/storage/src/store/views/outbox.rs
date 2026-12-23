@@ -1020,7 +1020,7 @@ impl Txn<'_> {
                     )?;
                 }
             }
-            Ok(())
+            self.refs_filed().map(drop)
         })?;
         Ok(restored)
     }

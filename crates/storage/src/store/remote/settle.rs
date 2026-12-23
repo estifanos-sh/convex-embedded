@@ -75,9 +75,7 @@ impl Txn<'_> {
         }
         projection.committed.extend(self.rekey(&settled)?);
         // docs/spec/storage/ids.md, Unnamed
-        projection
-            .committed
-            .extend(self.refs_landed(&mut settled.iter().copied())?);
+        projection.committed.extend(self.refs_filed()?);
         let (respelled, refused, unkeyed) = self.held_respelled(&settled)?;
         projection.committed.extend(respelled.committed);
         let mut flipped = respelled.kept;

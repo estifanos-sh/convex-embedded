@@ -260,7 +260,6 @@ impl Txn<'_> {
         let mut reroots = Vec::new();
         let mut disclosed = FxHashSet::default();
         let mut delivered = FxHashSet::default();
-        let mut gone = Vec::new();
         for fresh in records {
             let (mut record, found) = fresh?;
             if record.table == super::super::revision::REVISIONS {
@@ -290,7 +289,6 @@ impl Txn<'_> {
             );
             let stale_document_ids = mapping.stale_document_ids;
             let kept = self.localize(&mut record, unfiled.as_ref(), ids)?;
-            let first = existing.is_none();
             for stale_id in &stale_document_ids {
                 self.detach_stale_projection_document(&record, stale_id, &mut reroots)?;
             }
@@ -313,7 +311,7 @@ impl Txn<'_> {
                         ids,
                     )?;
                     if let Some(member) = lands {
-                        located.insert(member, Stood::Edited { head, first });
+                        located.insert(member, Stood::Edited(head));
                     }
                 }
                 if let Some(commit) =
@@ -403,9 +401,7 @@ impl Txn<'_> {
                         self.origin_base_forget(&record.table, &local_id)?;
                     }
                     if let Some(member) = lands {
-                        located.insert(member, Stood::Landed { head, first });
-                    } else if first && mapping.hosted {
-                        gone.push(head);
+                        located.insert(member, Stood::Landed(head));
                     }
                     continue;
                 }
@@ -416,15 +412,7 @@ impl Txn<'_> {
                 committed.push(commit);
             }
         }
-        committed.extend(
-            self.refs_landed(
-                &mut located
-                    .values()
-                    .filter_map(Stood::first)
-                    .chain(&gone)
-                    .map(super::super::refs::Settled::landed),
-            )?,
-        );
+        committed.extend(self.refs_filed()?);
         Ok(AuthoritativeApplyResult {
             committed,
             reroots,

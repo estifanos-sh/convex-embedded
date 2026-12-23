@@ -144,12 +144,13 @@ impl Facts<'_, '_> {
         if pairs.is_empty() {
             return crate::types::Paired::default();
         }
-        let Some(filed) = self.held(self.txn.id_name(pairs)) else {
+        let Some(mut filed) = self.held(self.txn.id_name(pairs)) else {
             return crate::types::Paired::default();
         };
         let rows: Vec<(String, String)> = pairs
             .iter()
             .map(|pair| (pair.table.clone(), pair.local_document_id.clone()))
+            .chain(filed.moved())
             .collect();
         crate::types::Paired {
             rows,

@@ -16,6 +16,8 @@ pub(crate) struct Txn<'a> {
     pub(super) identity_key: &'a Guarded<std::sync::Arc<str>>,
     /// docs/spec/storage/ids.md, Unnamed
     unnamed: RefCell<Vec<String>>,
+    /// docs/spec/storage/ids.md, Unnamed
+    pub(super) filed: RefCell<super::refs::Filed>,
     /// docs/spec/storage/layout.md, `OriginLog`
     spelled: Cell<Vec<u8>>,
 }
@@ -85,6 +87,20 @@ impl Deref for Source<'_> {
 }
 
 impl<'a> Txn<'a> {
+    fn new(store: &'a EmbeddedStore, mode: Mode<'a>) -> Self {
+        Self {
+            store,
+            driver: Source {
+                driver: &store.driver,
+                mode,
+            },
+            identity_key: &store.identity_key,
+            unnamed: RefCell::default(),
+            filed: RefCell::default(),
+            spelled: Cell::default(),
+        }
+    }
+
     pub(super) const fn store(&self) -> &'a EmbeddedStore {
         self.store
     }
@@ -145,6 +161,7 @@ impl<'a> Txn<'a> {
         Ok((
             self.driver.savepoint()?,
             self.unnamed.borrow().len(),
+            self.filed.borrow_mut().open(),
             self.store().held.lock().mark(),
             self.store().rooms.lock().mark(),
             self.store().fields.lock().roomed.mark(),
@@ -154,14 +171,16 @@ impl<'a> Txn<'a> {
 
     fn unit_end(
         &self,
-        (savepoint, unnamed, held, rooms, waiting, replica_id): &Unit,
+        (savepoint, unnamed, filed, held, rooms, waiting, replica_id): &Unit,
         kept: bool,
     ) -> Result<(), StorageError> {
         if kept {
+            self.filed.borrow_mut().keep(*filed);
             return self.driver.release(savepoint);
         }
         self.driver.rollback_to(savepoint)?;
         self.unnamed.borrow_mut().truncate(*unnamed);
+        self.filed.borrow_mut().undo(*filed);
         self.fields_forget();
         self.store().rowed.write(None);
         self.store().replica_id.write(*replica_id);
@@ -178,6 +197,7 @@ impl<'a> Txn<'a> {
 type Unit = (
     Savepoint,
     usize,
+    usize,
     Option<super::held::Mark>,
     usize,
     usize,
@@ -193,19 +213,13 @@ fn outside() -> StorageError {
 
 impl EmbeddedStore {
     pub(super) fn lock(&self) -> Txn<'_> {
-        Txn {
-            store: self,
-            driver: Source {
-                driver: &self.driver,
-                mode: Mode::Locked {
-                    _guard: self.operation_lock.lock(),
-                    scope: Cell::new(Scope::Outside),
-                },
+        Txn::new(
+            self,
+            Mode::Locked {
+                _guard: self.operation_lock.lock(),
+                scope: Cell::new(Scope::Outside),
             },
-            identity_key: &self.identity_key,
-            unnamed: RefCell::new(Vec::new()),
-            spelled: Cell::new(Vec::new()),
-        }
+        )
     }
 
     pub(crate) fn read<T>(&self, read: impl FnOnce(&Txn<'_>) -> T) -> T {
@@ -217,15 +231,6 @@ impl EmbeddedStore {
         read: impl FnOnce(&Txn<'_>) -> Result<T, StorageError>,
     ) -> Result<T, StorageError> {
         let snapshot = RefCell::new(self.driver.pinned()?);
-        read(&Txn {
-            store: self,
-            driver: Source {
-                driver: &self.driver,
-                mode: Mode::Pinned(&snapshot),
-            },
-            identity_key: &self.identity_key,
-            unnamed: RefCell::new(Vec::new()),
-            spelled: Cell::new(Vec::new()),
-        })
+        read(&Txn::new(self, Mode::Pinned(&snapshot)))
     }
 }

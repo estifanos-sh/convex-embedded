@@ -862,7 +862,7 @@ impl Txn<'_> {
                 continue;
             }
             let mapping = self.id_mapping_kept(mapping)?;
-            self.id_write(&mapping)?;
+            self.id_rewrite(&mapping)?;
         }
         for job in &written.schedules {
             self.schedule_write(job)?;
