@@ -103,12 +103,12 @@ export class Queried {
     let answered: Answered | undefined;
     if (ran.kind === "returned" && transport.ask !== undefined) {
       try {
-        const rows = ran.capture.read(ran.value);
-        const returned = ran.capture.returned(ran.value, rows);
+        const held = ran.capture.read(ran.value);
+        const returned = ran.capture.returned(ran.value, held);
         answered = await new Answer(ctx, installation).read(
           ran.value,
-          rows,
-          returned,
+          ran.capture.derived(held.filter((row) => returned.has(row))),
+          held.flatMap((row) => (returned.has(row) ? [] : [row.kind === "read" ? row : row.row])),
           ran.capture.minted,
           { ...transport.ask, withheld: await bounds.withheld(ctx, transport.ask.withheld) },
         );

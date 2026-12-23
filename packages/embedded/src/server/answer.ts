@@ -167,8 +167,8 @@ export class Answer {
   /** {@link Unreturned} */
   async read(
     value: unknown,
-    ran: readonly QueryRow[],
-    returned: ReadonlySet<QueryRow>,
+    rows: readonly QueryRow[],
+    withheld: readonly { readonly table: string; readonly rowId: string }[],
     minted: readonly Minted[],
     ask: Ask,
   ): Promise<Answered> {
@@ -180,12 +180,11 @@ export class Answer {
       const { name } = await this.ctx.meta.getFunctionMetadata();
       throw inadmissible("limitExceeded", Limit.returned(name, crossed));
     }
-    const rows = ran.filter((row) => returned.has(row));
     const stored = new Map<string, StoredFile | null>();
     const sent: Sent[] = [];
     const scoped = new Keyed<true>();
     for (const { table, rowId } of ask.scoped ?? []) scoped.set(table, rowId, true);
-    const part = resultPart(value, rows, unreturned(ran, returned, ask.withheld), minted);
+    const part = resultPart(value, rows, unreturned(withheld, ask.withheld), minted);
     for (const row of rows)
       sent.push({ row, files: await this.#stored(row, stored), units: this.#units(row, scoped) });
     const known = Answer.#known(ask.known);
@@ -367,13 +366,10 @@ type Sent = { row: QueryRow; files: string[]; units?: ArrayBuffer };
 
 /** {@link Unreturned} */
 function unreturned(
-  ran: readonly QueryRow[],
-  returned: ReadonlySet<QueryRow>,
+  withheld: readonly { readonly table: string; readonly rowId: string }[],
   asked: string | undefined,
 ): { withheld: true } | { asked: string } | undefined {
-  const texts = [
-    ...new Set(ran.filter((row) => !returned.has(row)).map((row) => `${row.table}|${row.rowId}`)),
-  ].sort();
+  const texts = [...new Set(withheld.map((row) => `${row.table}|${row.rowId}`))].sort();
   if (texts.length === 0) return undefined;
   const hasher = new Hasher(Domain.UNRETURNED);
   for (const text of texts) hasher.text(text);

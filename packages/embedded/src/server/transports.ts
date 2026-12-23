@@ -260,7 +260,7 @@ export class Transports<App extends Readonly<Record<string, unknown>>> {
           const json = Value.json(value);
           const { returns } = run.declared;
           if (returns !== undefined) validateJson(value, returns, worded.returned, ran.capture);
-          const rows = transport === undefined ? [] : ran.capture.read(value);
+          const rows = transport === undefined ? [] : ran.capture.derived(ran.capture.read(value));
           const read = Watched.listed(ran.capture.fields);
           const minted = transport === undefined ? [] : ran.capture.minted;
           const answer = nestedAnswerCrossing.encode({
