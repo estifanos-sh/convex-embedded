@@ -127,7 +127,8 @@ Counted:
     plus the three ranges initialization reads (`_udf_config`, the scope's environment variables,
     `_canonical_urls`). They are keyed by the module a device names a call by: an application
     module by its transport's, a component module by its path under the component, the push
-    endpoint by its name, and written as a literal into `_embedded/schema.ts`, which imports
+    endpoint by its name, and an application's own module, which a schedule reads
+    (runtime/meta.yaml, Nested), apart from its transport's, and written as a literal into `_embedded/schema.ts`, which imports
     nothing, carrying the counts it held until counted again so the bundle counted is the one
     written. The esbuild runs in the directory it counts, so the process's working directory, which
     Bun's `process.chdir` moves apart from its children's, never keys a count.

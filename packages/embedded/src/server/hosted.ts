@@ -149,7 +149,7 @@ export class ProjectedQuery implements HostedQuery {
   async paginate(asked: PaginationOptions): Promise<PaginationResult<GenericDocument>> {
     const options = paged(asked);
     const { index, range } = this.source;
-    const page = await this.capture.turn.after(
+    const page = await this.capture.turn.act(
       async () => await this.capture.paginated(() => this.target.inner.paginate(options)),
     );
     const fields = this.capture.reads?.fields(this.table, index, range);
@@ -173,7 +173,7 @@ export class ProjectedQuery implements HostedQuery {
   async collect(): Promise<GenericDocument[]> {
     return await this.capture.projectRows(
       this.table,
-      await this.capture.turn.after(() => this.target.inner.collect()),
+      await this.capture.turn.act(() => this.target.inner.collect()),
       this.#met,
     );
   }
@@ -181,13 +181,13 @@ export class ProjectedQuery implements HostedQuery {
   async take(n: number): Promise<GenericDocument[]> {
     return this.capture.projectRows(
       this.table,
-      await this.capture.turn.after(() => this.target.inner.take(n)),
+      await this.capture.turn.act(() => this.target.inner.take(n)),
       this.#met,
     );
   }
 
   async first(): Promise<GenericDocument | null> {
-    const first = await this.capture.turn.after(() => this.target.inner.first());
+    const first = await this.capture.turn.act(() => this.target.inner.first());
     const [row = null] = await this.capture.projectRows(
       this.table,
       first === null ? [] : [first],
@@ -197,7 +197,7 @@ export class ProjectedQuery implements HostedQuery {
   }
 
   async unique(): Promise<GenericDocument | null> {
-    const rows = await this.capture.turn.after(() => this.target.inner.take(2));
+    const rows = await this.capture.turn.act(() => this.target.inner.take(2));
     const [first, second] = rows;
     if (first !== undefined && second !== undefined) {
       const ids = [first._id, second._id].map((id) => (typeof id === "string" ? id : ""));
@@ -222,7 +222,7 @@ export class ProjectedQuery implements HostedQuery {
     try {
       for (;;) {
         open = false;
-        const step = await this.capture.turn.after(() => rows.next());
+        const step = await this.capture.turn.act(() => rows.next());
         if (step.done === true) return;
         open = true;
         const [projected] = await this.capture.projectRows(this.table, [step.value], met);

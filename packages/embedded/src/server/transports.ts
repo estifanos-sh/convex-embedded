@@ -223,6 +223,7 @@ export class Transports<App extends Readonly<Record<string, unknown>>> {
             visibility,
           ),
           budget,
+          ctx,
         );
         const { name } = await guarded.meta.getFunctionMetadata();
         if (
@@ -272,7 +273,7 @@ export class Transports<App extends Readonly<Record<string, unknown>>> {
             loaded: modules,
           });
           const reserve =
-            DocumentSize.value({ tape: tapeCrossing.encode(readings.tape), past: 0 }) -
+            DocumentSize.value({ tape: tapeCrossing.encode(readings.tape), past: 0, asked: 0 }) -
             DocumentSize.value({});
           part = Chunks.encode(answer, chunk, reserve);
           const crossing =
@@ -297,11 +298,13 @@ export class Transports<App extends Readonly<Record<string, unknown>>> {
           throw Nest.thrown(error, token, ran.capture, modules);
         }
         const { recorded, past } = readings;
+        const asked = ran.capture.tally?.asked;
         if (chunk === 0)
           return {
             ...part,
             ...(recorded === undefined ? {} : { tape: tapeCrossing.encode(recorded) }),
             ...(past === undefined ? {} : { past }),
+            ...(asked === undefined ? {} : { asked }),
           };
         throw Nest.part(token, part);
       },

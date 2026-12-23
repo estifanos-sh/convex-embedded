@@ -21,6 +21,9 @@ const INITIALIZED = 3;
 const COMPONENT = "_component/embedded";
 
 /** {@link Counted} */
+const APPLICATION = "_application";
+
+/** {@link Counted} */
 const PUSH = WIRE_SURFACE.endpoints.push;
 
 /** {@link Counted} */
@@ -48,7 +51,9 @@ export class Contexts {
           ? module
           : module.startsWith(`${COMPONENT}/`)
             ? `_reference/childComponent/${mount}/${module.slice(COMPONENT.length + 1)}`
-            : `${transports}/${module}`
+            : module.startsWith(`${APPLICATION}/`)
+              ? module.slice(APPLICATION.length + 1)
+              : `${transports}/${module}`
       ] = count;
     return named;
   }
@@ -65,10 +70,13 @@ export class Contexts {
     const build = await Contexts.#esbuild(require);
     const reads: Record<string, number> = {};
     const prefix = `${path.relative(convexDir, transports).split(path.sep).join("/")}/`;
+    const generated = prefix.slice(0, prefix.indexOf("/") + 1);
     const pushed = PUSH.slice(0, PUSH.indexOf(":"));
     for (const [module, count] of await Contexts.#bundled(build, convexDir, node))
       if (module.startsWith(prefix)) reads[module.slice(prefix.length)] = count;
       else if (module === pushed) reads[PUSH] = count;
+      else if (!module.startsWith(generated)) reads[`${APPLICATION}/${module}`] = count;
+    for (const module of node) reads[`${APPLICATION}/${module}`] = 0;
     for (const [module, count] of await Contexts.#bundled(build, component, new Set()))
       reads[`${COMPONENT}/${module}`] = count;
     return new Contexts(reads);

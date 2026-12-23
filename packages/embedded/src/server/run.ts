@@ -39,7 +39,7 @@ import { Rows as Keyed } from "../lib/rows";
 import { type Owed, Recorder } from "./recorder";
 import { Inserts } from "./inserts";
 import { Views } from "./views";
-import { applicationName, componentPath, installedPath } from "./hosted";
+import { applicationName, componentPath, installedPath, referencePath } from "./hosted";
 import type { Named } from "../component/sequenced/lineage";
 import { Rows } from "../component/sequenced/dropped";
 import type { Installation } from "./installation";
@@ -52,6 +52,8 @@ import { Stored } from "./stored";
 import { Opens } from "./opens";
 import { Transport } from "./transport";
 import { Nest } from "./nest";
+import { Tally } from "./tally";
+import { GET_SESSION } from "./session";
 import type { Collected, Hold, Snapshot } from "../../../../docs/spec/fields/log.yaml";
 import type { Elsewhere, Provenance } from "../../../../docs/spec/files/upload.yaml";
 import type { Deployment, Owned, Run as RunLaw } from "../../../../docs/spec/mutations/replay.yaml";
@@ -381,6 +383,7 @@ export class Run {
         [];
       await this.capture.seat(views);
       await this.capture.flush();
+      await this.capture.join();
     } catch (error) {
       throw this.#fail(error);
     }
@@ -422,16 +425,43 @@ export class Run {
     });
   }
 
+  /** {@link Deployment}, {@link Nested} */
+  #installed<T>(
+    reference: unknown,
+    limits: TransactionLimits | undefined,
+    call: (limits: TransactionLimits | undefined) => Promise<T>,
+    stale = false,
+  ): Promise<T> {
+    const { tally } = this.capture;
+    const counted = tally !== undefined && referencePath(reference) !== referencePath(GET_SESSION);
+    const held = () => call(Tally.within(tally, limits, stale));
+    return this.#embedded(reference, counted ? () => tally.act(held) : () => call(limits), stale);
+  }
+
+  /** {@link Nested} */
+  #scheduled<T>(reference: unknown, schedule: () => Promise<T>): Promise<T> {
+    const { turn, tally } = this.capture;
+    const name = applicationName(reference);
+    if (name === undefined) return turn.act(schedule);
+    return turn.after(async () => {
+      const loaded = Loaded.decode(this.ctx);
+      if (tally === undefined)
+        return (await Promise.all([schedule(), Tally.loads(loaded, name)]))[0];
+      await tally.load(loaded, name);
+      return await schedule();
+    });
+  }
+
   /** {@link Provenance}, {@link Elsewhere}, {@link Deployment} */
   #context(): MutationCtx {
     const { ctx, installation } = this;
-    const { turn } = this.capture;
+    const { turn, tally } = this.capture;
     const queries = replicatedRunQuery(
       installation,
       this.capture.lineages,
       (reference, args, options) => ctx.runQuery(reference, args, options),
       (reference, args, options, drawn) =>
-        new Nest(ctx, installation.loads, this.capture).query(reference, args, options, drawn),
+        new Nest(ctx, this.capture).query(reference, args, options, drawn),
     );
     return {
       ...ctx,
@@ -443,17 +473,23 @@ export class Run {
           return this.#carried ? { ...held, authToken: null, ip: null, userAgent: null } : held;
         },
         getTransactionMetrics: () =>
-          turn.after(async () =>
-            Meter.less(
+          turn.after(async () => {
+            const metrics = Meter.less(
               Meter.spent(await ctx.meta.getTransactionMetrics(), this.#standing),
               this.#owing(),
-            ),
-          ),
+            );
+            return tally?.shown(metrics) ?? metrics;
+          }),
       },
       runQuery: queryCall("mutation", this.#evaluation, (reference, args, options, drawn) => {
         const stale = options?.useStaleSnapshot === true;
         if (installedPath(reference) !== undefined)
-          return this.#embedded(reference, () => ctx.runQuery(reference, args, options), stale);
+          return this.#installed(
+            reference,
+            options?.transactionLimits,
+            (transactionLimits) => ctx.runQuery(reference, args, { ...options, transactionLimits }),
+            stale,
+          );
         const application = applicationName(reference) !== undefined;
         const reads = application && !stale;
         return this.capture.turn.queue(async () => {
@@ -474,7 +510,9 @@ export class Run {
         if (path !== undefined)
           return this.#embedded(reference, () => this.revisions.call(path, reference, args));
         if (installedPath(reference) !== undefined)
-          return this.#embedded(reference, () => ctx.runMutation(reference, args, options));
+          return this.#installed(reference, options?.transactionLimits, (transactionLimits) =>
+            ctx.runMutation(reference, args, { ...options, transactionLimits }),
+          );
         return this.#nested(reference, args, limited(options?.transactionLimits).transactionLimits);
       }),
       /** {@link Serial} */
@@ -483,16 +521,20 @@ export class Run {
           const wait = delayed(delay);
           argsOf(args[0]);
           const job = handed(reference, args);
-          return await this.schedules.noted(turn.after(() => ctx.scheduler.runAfter(wait, ...job)));
+          return await this.schedules.noted(
+            this.#scheduled(reference, () => ctx.scheduler.runAfter(wait, ...job)),
+          );
         },
         runAt: async (at, reference, ...args) => {
           const when = due(at);
           const job = handed(reference, args);
-          return await this.schedules.noted(turn.after(() => ctx.scheduler.runAt(when, ...job)));
+          return await this.schedules.noted(
+            this.#scheduled(reference, () => ctx.scheduler.runAt(when, ...job)),
+          );
         },
         cancel: (id) => {
           this.#removed += 1;
-          return turn.after(() => ctx.scheduler.cancel(id));
+          return turn.act(() => ctx.scheduler.cancel(id));
         },
       },
       open: async (inputs: unknown, compute?: unknown) => {
@@ -502,9 +544,9 @@ export class Run {
       storage: {
         generateUploadUrl: () =>
           this.uploads.noted(turn.after(() => ctx.storage.generateUploadUrl())),
-        getUrl: (id: GenericId<"_storage">) => turn.after(() => ctx.storage.getUrl(id)),
-        getMetadata: (id: GenericId<"_storage">) => turn.after(() => ctx.storage.getMetadata(id)),
-        get: (id: GenericId<"_storage">) => turn.after(() => ctx.storage.get(id)),
+        getUrl: (id: GenericId<"_storage">) => turn.act(() => ctx.storage.getUrl(id)),
+        getMetadata: (id: GenericId<"_storage">) => turn.act(() => ctx.storage.getMetadata(id)),
+        get: (id: GenericId<"_storage">) => turn.act(() => ctx.storage.get(id)),
         store: async (blob: Blob, options?: { sha256?: string }) => {
           const sha256 = options?.sha256;
           return await turn.after(() =>
@@ -513,9 +555,11 @@ export class Run {
         },
         delete: (id: GenericId<"_storage">) => {
           this.#removed += 1;
-          return turn.after(async () => {
+          return turn.act(async () => {
             await ctx.storage.delete(id);
-            await ctx.runMutation(installation.component.protocol.forget, { storageId: id });
+            const forget = () =>
+              ctx.runMutation(installation.component.protocol.forget, { storageId: id });
+            await (tally?.apart(forget) ?? forget());
           });
         },
       },
@@ -568,12 +612,16 @@ export class Run {
   async #call(
     reference: MutationRef,
     args: Record<string, unknown>,
-    handed: TransactionLimits | undefined,
+    given: TransactionLimits | undefined,
     entropy: number | undefined,
     key: string | undefined,
   ): Promise<unknown> {
     const name = getFunctionName(reference);
+    const { tally } = this.capture;
     await this.#seat();
+    await tally?.load(Loaded.decode(this.ctx), name);
+    const handed = Tally.within(tally, given, false);
+    const limits = Tally.convex(handed);
     const transport = new Transport(name).reference<"mutation">();
     const metrics = await this.#guard(transport);
     const standing = Meter.more(this.#standing, Run.#read(this.#owing()));
@@ -592,7 +640,7 @@ export class Run {
           counters: { ...this.counters, contexts: this.opened.count + 1 },
           ...(replay === undefined ? {} : { replay }),
           ...(entropy === undefined ? {} : { entropy }),
-          unmetered: handed === undefined ? standing : Meter.budgeted(standing, metrics, handed),
+          unmetered: handed === undefined ? standing : Meter.budgeted(standing, metrics, limits),
           ...this.capture.lineages.given(args),
           numbers: this.capture.lineages.numbers,
           ...(this.#carried ? { carried: true as const } : {}),
@@ -609,11 +657,12 @@ export class Run {
         handed === undefined
           ? await this.ctx.runMutation(transport, carried)
           : await this.ctx.runMutation(transport, carried, {
-              transactionLimits: Nest.widened(handed, this.installation.loads.of(transport)),
+              transactionLimits: limits,
             }),
       );
     } catch (error) {
       await loaded?.learned(Nest.loads(error, token));
+      tally?.add(Nest.asked(error, token));
       throw Nest.answered(error, token, this.capture);
     }
     const {
@@ -636,7 +685,9 @@ export class Run {
       unmetered,
       read,
       units,
+      asked,
     } = joined;
+    tally?.add(asked);
     this.capture.admit(admitted ?? []);
     this.capture.defers(roots ?? [], cancelled ?? []);
     await loaded?.learned(learned);

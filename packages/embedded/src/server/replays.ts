@@ -323,8 +323,10 @@ export class Replays {
     const answered = await run.answer();
     const read = Watched.listed(run.capture.fields);
     const units = run.capture.lodging([]);
+    const asked = run.capture.tally?.asked;
     const joined = {
       ...answered,
+      ...(asked === undefined ? {} : { asked }),
       ...(units.length === 0 ? {} : { units }),
       value,
       unmetered: run.unmetered,

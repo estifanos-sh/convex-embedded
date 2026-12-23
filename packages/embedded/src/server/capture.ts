@@ -39,6 +39,7 @@ import { Value } from "../client/value";
 import { type Kind } from "../sequence/schema";
 import { Veiled } from "./veiled";
 import { Turn } from "./turn";
+import { Tally } from "./tally";
 import { Cached } from "./cached";
 import { Views } from "./views";
 import { Lent } from "./lent";
@@ -56,6 +57,7 @@ import type {
   Snapshot,
 } from "../../../../docs/spec/fields/log.yaml";
 import type { Absent, Accessors, Capability } from "../../../../docs/spec/fields/disclosure.yaml";
+import type { Nested as NestedLimits } from "../../../../docs/spec/runtime/meta.yaml";
 import type { Caller, Nested, Unreturned } from "../../../../docs/spec/sync/pages.yaml";
 import type { Readings } from "./readings";
 import type { Ranked, Superseded as SupersededLaw } from "../../../../docs/spec/sync/peers.yaml";
@@ -165,7 +167,11 @@ export class Capture implements HostedReader {
   /** {@link Single}, {@link Page}, {@link Grown} */
   paging: Paginated | undefined;
   readonly meter: Meter;
-  readonly turn = new Turn(this);
+  /** {@link NestedLimits} */
+  readonly tally: Tally | undefined;
+  readonly turn: Turn;
+  /** {@link NestedLimits} */
+  readonly #points = new Rows<true>();
   constructor(
     ctx: Pick<GenericQueryCtx<GenericDataModel>, "db" | "runQuery" | "meta">,
     protected readonly installation: Installation,
@@ -177,13 +183,32 @@ export class Capture implements HostedReader {
     readonly readings?: Readings,
   ) {
     this.real = ctx.db;
-    this.ask = ctx;
+    this.tally = Tally.decode(ctx);
+    this.turn = new Turn(this, this.tally);
+    const beside = this.tally?.beside(ctx) ?? ctx;
+    this.ask = beside;
     this.meter = new Meter(ctx);
     this.bounds = bounds ?? new Bounds(ctx, installation.component.rows.span);
-    this.lineages = new Lineages(ctx, installation, {
-      get: async (table, id) => await this.row(table, id),
+    this.lineages = new Lineages(beside, installation, {
+      get: async (table, id) => await this.#own(table, id, () => this.row(table, id)),
     });
     this.reads = paging ? new Reads(installation.indexes) : undefined;
+  }
+
+  /** {@link NestedLimits} */
+  #own<T>(table: string, id: string, read: () => Promise<T>): Promise<T> {
+    return this.tally?.name(table, id, read) ?? read();
+  }
+
+  /** {@link NestedLimits} */
+  protected pointed(table: string, id: string): boolean {
+    return this.#points.has(table, id);
+  }
+
+  /** {@link NestedLimits} */
+  protected async point(table: string, id: GenericId<string>): Promise<GenericDocument | null> {
+    this.#points.set(table, id, true);
+    return await this.real.get(table, id);
   }
 
   /** {@link Seated} */
@@ -235,15 +260,16 @@ export class Capture implements HostedReader {
     if (address.length === 1) {
       const [given] = address;
       // docs/spec/runtime/dispatch.yaml, Located
-      if (!Capture.spelled(given)) return await this.turn.after(() => this.real.get(given));
+      if (!Capture.spelled(given)) return await this.turn.act(() => this.real.get(given));
       const [table, id] = this.lineages.address(given, this.installation.addressed);
       return table === undefined || id === undefined
         ? await this.unnamed(given)
         : await this.get(table, id);
     }
     const [table, id] = address;
-    if (this.hosts(table)) return await this.turn.after(() => this.real.get(table, id));
-    const [held = null] = await this.turn.after(async () => {
+    if (this.hosts(table)) return await this.turn.act(() => this.real.get(table, id));
+    const [held = null] = await this.turn.act(async () => {
+      this.tally?.asks(table, id);
       const joined = await this.#joined(table, id);
       // docs/spec/runtime/dispatch.yaml, Located
       return joined === null &&
@@ -421,7 +447,9 @@ export class Capture implements HostedReader {
   async stated(table: string, id: GenericId<string>, inserted?: GenericDocument): Promise<boolean> {
     const keyed = this.installation.placements.keyed[table];
     if (keyed === undefined) return false;
-    const stated = (inserted ?? (await this.row(table, id)))?.[keyed.field];
+    const stated = (inserted ?? (await this.#own(table, id, () => this.row(table, id))))?.[
+      keyed.field
+    ];
     return stated !== undefined && stated !== keyed.keyed;
   }
 
@@ -468,6 +496,7 @@ export class Capture implements HostedReader {
     if (row === null) this.lineages.deleted(table, id);
     if (row === undefined) this.source?.forget([{ table, rowId: id }]);
     this.#rows.wrote(table, id, row);
+    this.#points.set(table, id, true);
   }
 
   /** {@link Seated} */
@@ -710,7 +739,7 @@ export class Capture implements HostedReader {
   }
 
   async visible(table: string, id: string): Promise<GenericDocument | null> {
-    await this.known(table, id);
+    await this.#own(table, id, () => this.known(table, id));
     await this.#stamp(table, id);
     const [held = null] = await this.#held(table, this.#rows.value(table, id) ?? null);
     return held;
@@ -730,7 +759,7 @@ export class Capture implements HostedReader {
       return current;
     }
     const snapped = this.ledger.inserted(id) ? undefined : await this.source?.read(table, id);
-    const current = snapped === undefined ? await this.real.get(table, id) : snapped;
+    const current = snapped === undefined ? await this.point(table, id) : snapped;
     if (snapped === undefined) {
       this.#hold(table, id).transacted = true;
       this.#rows.read(table, id, current);
@@ -743,7 +772,7 @@ export class Capture implements HostedReader {
   async #stamp(table: string, id: string): Promise<void> {
     const read = this.#rows.ask(table, id, async () => {
       const found = this.real.normalizeId(table, id);
-      return found === null ? null : await this.real.get(table, found);
+      return found === null ? null : await this.point(table, found);
     });
     if (read === undefined) return;
     let stored: GenericDocument | null;
@@ -761,8 +790,9 @@ export class Capture implements HostedReader {
     if (!this.#rows.has(table, id) && this.ledger.inserted(id)) await this.row(table, id);
     await this.#stamp(table, id);
     const entry = this.#rows.get(table, id);
-    if (entry !== undefined && entry.kind !== "stood") return this.#rows.value(table, id) ?? null;
-    const current = await this.real.get(table, id);
+    if (entry !== undefined && entry.kind !== "stood" && this.#points.has(table, id))
+      return this.#rows.value(table, id) ?? null;
+    const current = await this.point(table, id);
     this.#hold(table, id).transacted = true;
     this.#rows.read(table, id, current);
     if (current !== null) this.lineages.learn(table, id);

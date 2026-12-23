@@ -39,7 +39,7 @@ import { LIMITS } from "../lib/limits";
 import { DocumentSize } from "../lib/size";
 import { Transport } from "./transport";
 import { Meter } from "../component/meter";
-import type { Loads } from "../component/loads";
+import { Tally } from "./tally";
 import { Limit, type Usage } from "../lib/limit";
 import { drawValidator, type Draw } from "./evaluation";
 import { transportValidator, type QueryTransport } from "./queried";
@@ -81,6 +81,8 @@ export const openedValidator = () =>
     ...chunkValidator().fields,
     tape: v.optional(tapeValidator()),
     past: v.optional(v.number()),
+    /** {@link NestedLimits} */
+    asked: v.optional(v.number()),
   });
 const openedCrossing = new Crossed(openedValidator);
 const chunkCrossing = new Crossed(chunkValidator);
@@ -132,7 +134,6 @@ interface Spelled {
 export class Nest {
   constructor(
     private readonly ctx: Asked,
-    private readonly loads: Loads,
     private readonly capture: Capture,
   ) {}
 
@@ -162,12 +163,11 @@ export class Nest {
     const token = Nest.token();
     const name = getFunctionName(reference);
     const target = new Transport(name).reference<"query">();
-    const handed = options.transactionLimits;
-    const limits = {
-      ...options,
-      transactionLimits: handed === undefined ? {} : Nest.widened(handed, this.loads.of(target)),
-    };
     const stale = options.useStaleSnapshot === true;
+    const { tally } = this.capture;
+    await tally?.load(Loaded.decode(this.ctx), name);
+    const handed = Tally.within(tally, options.transactionLimits, stale);
+    const limits = { ...options, transactionLimits: Tally.convex(handed) };
     const standing = await this.ctx.meta.getTransactionMetrics();
     const metrics = stale ? Meter.uncharged(standing) : standing;
     const seen = {
@@ -225,6 +225,7 @@ export class Nest {
             own ? tapeCrossing.decode(data.tape ?? []) : [],
             own && typeof data.past === "number" ? data.past : undefined,
           );
+          if (!stale) tally?.add(Nest.asked(error, token));
         }
         await loaded?.learned(Nest.loads(error, token));
         throw Nest.answered(error, token, this.capture);
@@ -233,6 +234,7 @@ export class Nest {
     const first = openedCrossing.decode(await asked(0));
     taken ??= first.tape ?? [];
     take(first.tape ?? [], first.past);
+    if (!stale) tally?.add(first.asked);
     let text = first.text;
     for (let at = 1; at < first.chunks; at += 1) {
       const next = chunkCrossing.decode(await asked(at));
@@ -312,25 +314,22 @@ export class Nest {
   }
 
   /** {@link NestedLimits} */
-  static widened(this: void, handed: TransactionLimits, load: Partial<Usage>): TransactionLimits {
-    const out: TransactionLimits = { ...handed };
-    for (const metric of Limit.METRICS) {
-      const amount = handed[metric];
-      if (amount !== undefined) out[metric] = amount + (load[metric] ?? 0);
-    }
-    return out;
-  }
-
-  /** {@link NestedLimits} */
   static async metered<
     Ctx extends { meta: { getTransactionMetrics(): Promise<TransactionMetrics> } },
-  >(this: void, ctx: Ctx, budget: TransactionLimits | undefined): Promise<Ctx> {
+  >(
+    this: void,
+    ctx: Ctx,
+    budget: TransactionLimits | undefined,
+    counted: Pick<Ctx, "meta"> = ctx,
+  ): Promise<Ctx> {
     if (budget === undefined) return ctx;
     const { meta } = ctx;
     const from = Meter.usage(await meta.getTransactionMetrics());
+    const held = Tally.convex(budget);
     const getTransactionMetrics = async () =>
-      Meter.handed(await meta.getTransactionMetrics(), budget, from);
-    return { ...ctx, meta: { ...meta, getTransactionMetrics } };
+      Meter.handed(await meta.getTransactionMetrics(), held, from);
+    const metered = { ...ctx, meta: { ...meta, getTransactionMetrics } };
+    return (await Tally.open(counted, budget))?.on(metered) ?? metered;
   }
 
   /** {@link Nested} */
@@ -349,11 +348,13 @@ export class Nest {
     const spelled = Nest.#spelled(error);
     const tape = capture?.readings?.recorded;
     const past = capture?.readings?.past;
+    const asked = capture?.tally?.asked;
     const carried = {
       [Nest.TOKEN]: token,
       read: cellsCrossing.encode(Watched.listed(capture?.fields ?? new Cells())),
       ...(tape === undefined || tape.length === 0 ? {} : { tape: tapeCrossing.encode(tape) }),
       ...(past === undefined ? {} : { past }),
+      ...(asked === undefined ? {} : { asked }),
       ...(capture?.bounds.observed === true ? { caller: true } : {}),
       ...(loaded === "" ? {} : { loaded }),
     };
@@ -382,6 +383,13 @@ export class Nest {
       Reflect.set(thrown, Nest.#FRAMES, frames);
     }
     return thrown;
+  }
+
+  /** {@link NestedLimits} */
+  static asked(this: void, error: unknown, token: string): number | undefined {
+    const data = error instanceof ConvexError ? record(error.data) : undefined;
+    const asked = data?.[Nest.TOKEN] === token ? data.asked : undefined;
+    return typeof asked === "number" ? asked : undefined;
   }
 
   /** {@link Forged}, {@link SupersededLaw} */

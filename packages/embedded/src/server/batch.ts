@@ -1057,6 +1057,8 @@ export const joinedValidator = () =>
     /** docs/spec/fields/sealed.yaml, Rooted */
     cancelled: v.optional(v.array(cancelValidator())),
     /** docs/spec/runtime/limits/transactions.yaml, Guarded */
+    /** docs/spec/runtime/meta.yaml, Nested */
+    asked: v.optional(v.number()),
     loaded: loadedValidator(),
     /** docs/spec/files/storage.yaml, Replayed */
     files: v.optional(v.array(claimValidator())),

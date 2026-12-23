@@ -20,10 +20,15 @@ Nested:
     and a schedule of it read alike unless the transaction loaded the module, the caller's own
     loaded; a call's counts for its caller, before the call's limits hold, and a stale call's in its
     own meter besides. Embedded's own reads are no application's and count none: the device counts
-    the two apart and holds their sum to Convex's own limit alone, and the deployment, where
-    Convex keeps one count, widens the limit by the start of the call
-    (runtime/limits/transactions.yaml, Guarded). The deployment runs a function in its transport's
-    module and reads the function's own for a schedule alone, a range the device predicts. What
+    the two apart and holds their sum to Convex's own limit alone. On the deployment, where Convex
+    keeps one count, a function handed a limit of index ranges, or called by one that was, takes its
+    acts one at a time, adds what each moved Convex's count by less what Embedded read within it,
+    holds that to the limit before it writes, and answers or throws it to its caller; a row it read
+    only for its lineage counts when the application first asks for it. A row another function read
+    so counts none: one range a row for the whole transaction, however many calls ask for it. The
+    deployment runs a function in its transport's module and reads the function's own for a schedule
+    alone, a range the device predicts, so the modules the transaction loaded are those either
+    reached. What
     crosses a handed limit is refused `EMBEDDED_INADMISSIBLE` `limitExceeded`, typed and catchable,
     and a call that catches the refusal goes on and answers, on the device and the deployment alike.
   from: [principles.Convex, principles.Typed]

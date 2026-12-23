@@ -18,6 +18,7 @@ import type {
   GenericDataModel,
   GenericMutationCtx,
   GenericQueryCtx,
+  TransactionMetrics,
   QueryBuilder,
   RegisteredQuery,
   TransactionLimits as Limits,
@@ -273,64 +274,59 @@ export class QueryRun {
       readings,
     );
     if (watched) capture.watch();
-    const { turn } = capture;
+    const { turn, tally } = capture;
+    const metrics = async (): Promise<TransactionMetrics> => {
+      const held = await ctx.meta.getTransactionMetrics();
+      if (tally === undefined) return held;
+      return (await readings?.read(async () => tally.shown(held))) ?? tally.shown(held);
+    };
+    const queries = replicatedRunQuery(
+      installation,
+      capture.lineages,
+      transport === undefined
+        ? (reference, args, options) => ctx.runQuery(reference, args, options)
+        : (reference, args, options) =>
+            disclosedRevisions(
+              (held, heldArgs, heldOptions) => ctx.runQuery(held, heldArgs, heldOptions),
+              capture,
+              reference,
+              args,
+              options,
+            ),
+      (reference, args, options, drawn) =>
+        new Nest(ctx, capture).query(
+          reference,
+          args,
+          options,
+          drawn,
+          carried === undefined
+            ? undefined
+            : {
+                installation: carried.transport.installation,
+                stack: carried.stack,
+                ...(carried.transport.page === undefined ? {} : { page: carried.transport.page }),
+                ...(carried.transport.keys === undefined ? {} : { keys: carried.transport.keys }),
+              },
+        ),
+    );
     /** {@link Serial} */
     const appCtx = {
       ...ctx,
       db: capture,
       meta: {
         ...(evaluation?.pin(ctx.meta) ?? ctx.meta),
-        getTransactionMetrics: () => turn.after(() => ctx.meta.getTransactionMetrics()),
+        getTransactionMetrics: () => turn.after(metrics),
       },
       storage: {
         ...ctx.storage,
-        getUrl: (id: GenericId<"_storage">) => turn.after(() => ctx.storage.getUrl(id)),
-        getMetadata: (id: GenericId<"_storage">) => turn.after(() => ctx.storage.getMetadata(id)),
+        getUrl: (id: GenericId<"_storage">) => turn.act(() => ctx.storage.getUrl(id)),
+        getMetadata: (id: GenericId<"_storage">) => turn.act(() => ctx.storage.getMetadata(id)),
       },
-      runQuery: queryCall(
-        "query",
-        evaluation,
-        replicatedRunQuery(
-          installation,
-          capture.lineages,
-          transport === undefined
-            ? (reference, args, options) => turn.after(() => ctx.runQuery(reference, args, options))
-            : (reference, args, options) =>
-                turn.after(() =>
-                  disclosedRevisions(
-                    (held, heldArgs, heldOptions) => ctx.runQuery(held, heldArgs, heldOptions),
-                    capture,
-                    reference,
-                    args,
-                    options,
-                  ),
-                ),
-          carried === undefined
-            ? (reference, args, options, drawn) =>
-                turn.after(() =>
-                  new Nest(ctx, installation.loads, capture).query(reference, args, options, drawn),
-                )
-            : (reference, args, options, drawn) =>
-                turn.queue(() =>
-                  new Nest(ctx, installation.loads, capture).query(
-                    reference,
-                    args,
-                    options,
-                    drawn,
-                    {
-                      installation: carried.transport.installation,
-                      stack: carried.stack,
-                      ...(carried.transport.page === undefined
-                        ? {}
-                        : { page: carried.transport.page }),
-                      ...(carried.transport.keys === undefined
-                        ? {}
-                        : { keys: carried.transport.keys }),
-                    },
-                  ),
-                ),
-        ),
-      ),
+      runQuery: queryCall("query", evaluation, async (reference, args, options, drawn) => {
+        const call = () => queries(reference, args, options, drawn);
+        const queued = carried !== undefined && applicationName(reference) !== undefined;
+        return await (queued ? turn.queue(call) : turn.after(call));
+      }),
     };
     const clones = new Clones();
     const syscalls = new Syscalls();

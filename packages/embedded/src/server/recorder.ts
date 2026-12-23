@@ -32,6 +32,7 @@ import type { Usage } from "../lib/limit";
 import type { Views } from "./views";
 import type { Bases } from "./bases";
 import type { Installation } from "./installation";
+import type { Pointed } from "./tally";
 import type { Refiled } from "./batch";
 import {
   Capture,
@@ -52,6 +53,7 @@ import type { Located } from "../../../../docs/spec/runtime/dispatch.yaml";
 import type { Assigned } from "../../../../docs/spec/fields/merge.yaml";
 import type { Inline } from "../../../../docs/spec/fields/lineage.yaml";
 import type { Single } from "../../../../docs/spec/queries/pagination.yaml";
+import type { Nested } from "../../../../docs/spec/runtime/meta.yaml";
 import type { Seated, Serial } from "../../../../docs/spec/mutations/nested.yaml";
 import type { Deployment, Owned } from "../../../../docs/spec/mutations/replay.yaml";
 
@@ -118,6 +120,8 @@ function fieldsOf(rows: Written, table: string, id: string): Map<string, unknown
 export class Recorder extends Capture implements HostedWriter {
   /** {@link Seated} */
   #owed: Rows<Owed> | undefined;
+  /** {@link Nested} */
+  readonly #unread = new Rows<GenericId<string>>();
   /** {@link Inline} */
   readonly #refiled = new Rows<Record<string, string>>();
 
@@ -145,7 +149,7 @@ export class Recorder extends Capture implements HostedWriter {
   protected override async unnamed(id: GenericId<string>): Promise<GenericDocument | null> {
     return TableNumber.decode(id) === undefined
       ? null
-      : await this.turn.after(() => this.real.get(id));
+      : await this.turn.act(() => this.real.get(id));
   }
 
   /** {@link Single} */
@@ -378,6 +382,22 @@ export class Recorder extends Capture implements HostedWriter {
     await this.#addressed("patch", address, (table, id, value) => this.#patch(table, id, value));
   }
 
+  /** {@link Nested} */
+  #row(table: string | undefined, id: GenericId<string>): Pointed {
+    return {
+      table,
+      id,
+      read: () => (table === undefined ? this.real.get(id) : this.real.get(table, id)),
+    };
+  }
+
+  /** {@link Nested} */
+  async join(): Promise<void> {
+    for (const [table, , id] of this.#unread.entries())
+      if (!this.pointed(table, id)) await this.point(table, id);
+    this.#unread.clear();
+  }
+
   async #patch(
     table: string,
     id: GenericId<string>,
@@ -402,6 +422,7 @@ export class Recorder extends Capture implements HostedWriter {
       this.check(table, id, checks);
       this.merge(table, id, merged);
       this.ledger.track(table, id, false);
+      if (!this.ledger.inserted(id)) this.#unread.set(table, id, id);
       return;
     }
     const plain = this.plainValue(table, value);
@@ -584,7 +605,7 @@ export class Recorder extends Capture implements HostedWriter {
     ...address: [id: GenericId<string>] | [table: string, id: GenericId<string>]
   ): Promise<void> {
     const [table, id] = address.length === 2 ? address : this.located(address[0]);
-    await this.turn.write(() => this.#delete(table, id));
+    await this.turn.write(() => this.#delete(table, id), true, this.#row(table, id));
   }
 
   async #delete(table: string | undefined, id: GenericId<string>): Promise<void> {
@@ -840,11 +861,15 @@ export class Recorder extends Capture implements HostedWriter {
     if (reserved !== undefined) return await reserved;
     if (method === "patch" && table !== undefined && this.installation.replicated.has(table))
       delete value[EMBEDDED];
-    await this.turn.write(async () => {
-      if (table !== undefined && !this.hosts(table)) return await write(table, id, value);
-      const hosted = table === undefined ? [id, value] : [table, id, value];
-      await Reflect.apply(this.writes[method], this.writes, hosted);
-    }, method === "replace");
+    await this.turn.write(
+      async () => {
+        if (table !== undefined && !this.hosts(table)) return await write(table, id, value);
+        const hosted = table === undefined ? [id, value] : [table, id, value];
+        await Reflect.apply(this.writes[method], this.writes, hosted);
+      },
+      method === "replace",
+      this.#row(table, id),
+    );
   }
 
   /** {@link Located} */

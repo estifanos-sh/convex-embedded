@@ -59,6 +59,19 @@ export class Loaded {
     return { databaseQueries: context + (first ? Loads.SHARED : 0) + (loaded ? 0 : 1) };
   }
 
+  /** {@link Nested} */
+  async reads(module: string, transport: unknown): Promise<boolean | undefined> {
+    const { bits, learned } = await this.#masks();
+    const own = this.loads.at(module);
+    if (own === undefined) return undefined;
+    const carried = this.loads.at(Meter.module(transport));
+    if (Loaded.#has(bits, own) || (carried !== undefined && Loaded.#has(bits, carried)))
+      return false;
+    Loaded.#set(bits, own);
+    Loaded.#set(learned, own);
+    return true;
+  }
+
   /** {@link Guarded} */
   async learned(mask: string): Promise<void> {
     const named = Hex.decode(mask) ?? new Uint8Array();
