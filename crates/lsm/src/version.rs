@@ -277,9 +277,28 @@ impl Mem {
         let Some(sorted) = advanced? else {
             return Ok(false);
         };
+        #[cfg(feature = "counters")]
+        crate::counted::REPLACING.store(
+            self.memtables().map(Memtable::reserved).sum::<u64>()
+                + self.sorted.as_deref().map_or_default(Sorted::reserved)
+                + sorted.reserved(),
+            std::sync::atomic::Ordering::Relaxed,
+        );
         self.sorted = Some(Arc::new(sorted));
         self.sealed = None;
         Ok(true)
+    }
+
+    /// docs/spec/storage/lsm.yaml, Counted, Backlog
+    #[cfg(feature = "counters")]
+    pub(crate) fn reserved(&self) -> u64 {
+        let draft = match &self.sealed {
+            Some(Sealed::Drafted(_, _, draft)) => draft.reserved(),
+            Some(Sealed::Held(..)) | None => 0,
+        };
+        self.memtables().map(Memtable::reserved).sum::<u64>()
+            + self.sorted.as_deref().map_or_default(Sorted::reserved)
+            + draft
     }
 
     /// docs/spec/storage/maintenance.md, Owed

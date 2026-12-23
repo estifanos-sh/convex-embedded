@@ -32,6 +32,8 @@ impl Engine {
         state: &mut State,
         segments: Vec<u64>,
     ) -> Result<Option<Frozen>, Error> {
+        #[cfg(feature = "counters")]
+        state.logged();
         let mem = state.live.clone();
         state.log.order()?;
         let frozen = state

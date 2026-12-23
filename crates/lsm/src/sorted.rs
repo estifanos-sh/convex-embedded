@@ -231,6 +231,19 @@ impl Draft {
         }
     }
 
+    /// docs/spec/storage/lsm.yaml, Counted, Backlog
+    #[cfg(feature = "counters")]
+    pub(crate) fn reserved(&self) -> u64 {
+        let writer = &self.writer;
+        (writer
+            .slabs
+            .iter()
+            .map(|slab| value::region::reserved(slab.capacity()))
+            .sum::<usize>()
+            + writer.blocks.len() * size_of::<(u32, u32)>()
+            + writer.index.len() * size_of::<Restart>()) as u64
+    }
+
     /// docs/spec/storage/maintenance.md, Debt
     pub(crate) const fn left(&self) -> u64 {
         self.left
@@ -473,6 +486,18 @@ impl Sorted {
         self.slabs.iter().map(Vec::capacity).sum::<usize>()
             + self.blocks.len() * size_of::<(u32, u32)>()
             + self.restarts.len() * size_of::<Restart>()
+    }
+
+    /// docs/spec/storage/lsm.yaml, Counted, Backlog
+    #[cfg(feature = "counters")]
+    pub(crate) fn reserved(&self) -> u64 {
+        (self
+            .slabs
+            .iter()
+            .map(|slab| value::region::reserved(slab.capacity()))
+            .sum::<usize>()
+            + self.blocks.len() * size_of::<(u32, u32)>()
+            + self.restarts.len() * size_of::<Restart>()) as u64
     }
 
     /// docs/spec/storage/lsm.yaml, Counted

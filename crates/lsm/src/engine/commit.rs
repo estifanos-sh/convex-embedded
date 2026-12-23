@@ -125,6 +125,8 @@ impl Engine {
             self.publish(&mut state);
             return Err(error.sorted());
         }
+        #[cfg(feature = "counters")]
+        state.logged();
         let appended = state.log.size().saturating_sub(before);
         let owed = Self::owed(&state);
         let accrued = state.debt.min(owed);

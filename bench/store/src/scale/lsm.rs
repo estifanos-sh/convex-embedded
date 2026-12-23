@@ -264,6 +264,72 @@ fn resurfaced() -> Result<bool, Error> {
     Ok(pass)
 }
 
+/// Commits `values` incompressible values of `size` bytes, one a commit under fresh keys, with
+/// the default 4 MiB backlog, and answers the most the live and frozen logs reserved, sampled
+/// after each commit and step, before each payment and freeze, and as a sort installs its new run
+/// beside the sealed memtable and the run it replaces (docs/spec/storage/lsm.yaml, Slabs, Backlog),
+/// the logs it froze and the bytes its segments wrote.
+fn backlogged(size: usize, values: u32) -> Result<(u64, u64, u64), Error> {
+    let counts: &'static Counts = Box::leak(Box::default());
+    let shared: Arc<dyn Io> = Arc::new(Counted::new(Arc::new(MemoryIo::new()), counts));
+    let engine = Arc::new(Engine::spooled(shared, "backlogged", Options::default())?);
+    let first = engine.generation()?;
+    let mut state = 0x9e37_79b9_7f4a_7c15_u64;
+    lsm::counted::REPLACED.store(0, Ordering::Relaxed);
+    for at in 0..values {
+        let value = (0..size)
+            .map(|_| {
+                state ^= state << 13;
+                state ^= state >> 7;
+                state ^= state << 17;
+                state.to_le_bytes()[0]
+            })
+            .collect::<Vec<u8>>();
+        let mut txn = engine.transaction();
+        txn.write(key(at), value);
+        txn.commit(false)?;
+        engine.logged()?;
+        host(&engine, Wake::Commit)?;
+        engine.logged()?;
+    }
+    let peak = lsm::counted::REPLACED.load(Ordering::Relaxed);
+    let segments = counts.read()[lsm::counted::Class::Segment as usize].bytes;
+    Ok((peak, engine.generation()? - first, segments))
+}
+
+/// docs/spec/storage/lsm.yaml, Backlog: the logs of a store of small values, of values just over a
+/// span (a shallow store and one whose folds lag) and of values just over half a slab reserve at
+/// most the backlogs the rule states, each a value a commit.
+fn backlogs() -> Result<bool, Error> {
+    let backlog = Options::default().backlog;
+    let mut pass = true;
+    for (size, values, most) in [
+        (100, 100_000, 220),
+        (65_600, 400, 220),
+        (65_600, 4_000, 380),
+        (131_072, 200, 300),
+    ] {
+        let (peak, frozen, written) = backlogged(size, values)?;
+        let held = peak * 100 <= backlog * most;
+        println!(
+            "{}",
+            super::gate(
+                "backlog",
+                &format!(
+                    "the most the logs reserve, {size} B values ({frozen} logs frozen, {written} B of segments written)"
+                ),
+                "bytes",
+                (u64::from(values), u64::from(values)),
+                (peak, peak),
+                &format!("<= {}.{:02} backlogs", most / 100, most % 100),
+                held,
+            )
+        );
+        pass &= held;
+    }
+    Ok(pass)
+}
+
 /// Folds one incompressible value larger than the builder's write alone and answers the times
 /// its write buffer grew past what a hold reserved.
 fn lone() -> Result<u64, Error> {
@@ -2179,6 +2245,7 @@ pub fn run() -> ExitCode {
     flat &= closing(40).unwrap_or_else(|error| (eprintln!("scale: {error}"), false).1);
     flat &= reheld(2_000).unwrap_or_else(|error| (eprintln!("scale: {error}"), false).1);
     flat &= resurfaced().unwrap_or_else(|error| (eprintln!("scale: {error}"), false).1);
+    flat &= backlogs().unwrap_or_else(|error| (eprintln!("scale: {error}"), false).1);
     match (walked(20_000), walked(200_000)) {
         (Ok(small), Ok(large)) => {
             let most = 64 + (lsm::STEP / VALUE) as u64;

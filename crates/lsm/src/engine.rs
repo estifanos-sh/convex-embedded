@@ -343,14 +343,49 @@ impl State {
     fn settle(&mut self, before: usize, filtered: fn(&[u8]) -> bool) -> Result<(), Error> {
         let frozen = self.frozen.as_ref().map(|frozen| &frozen.mem);
         let mut below = Below::new(frozen, &self.segments, filtered);
-        self.live.settle(before, self.stamp, &mut below)
+        let settled = self.live.settle(before, self.stamp, &mut below);
+        #[cfg(feature = "counters")]
+        self.replaced();
+        settled
     }
 
     /// docs/spec/storage/segments.md, Sorted
     fn sort(&mut self, budget: u64, filtered: fn(&[u8]) -> bool) -> Result<bool, Error> {
         let frozen = self.frozen.as_ref().map(|frozen| &frozen.mem);
         let mut below = Below::new(frozen, &self.segments, filtered);
-        self.live.sort(budget, &mut below)
+        let sorted = self.live.sort(budget, &mut below);
+        #[cfg(feature = "counters")]
+        self.replaced();
+        sorted
+    }
+
+    /// docs/spec/storage/lsm.yaml, Counted, Backlog
+    #[cfg(feature = "counters")]
+    fn reserved(&self) -> [u64; 2] {
+        let frozen = self
+            .frozen
+            .as_ref()
+            .map_or_default(|frozen| frozen.mem.reserved());
+        [self.live.reserved() + frozen, frozen]
+    }
+
+    /// docs/spec/storage/lsm.yaml, Counted, Backlog
+    #[cfg(feature = "counters")]
+    pub(crate) fn logged(&self) {
+        crate::counted::REPLACED
+            .fetch_max(self.reserved()[0], std::sync::atomic::Ordering::Relaxed);
+    }
+
+    /// docs/spec/storage/lsm.yaml, Counted, Slabs, Backlog
+    #[cfg(feature = "counters")]
+    fn replaced(&self) {
+        let live = crate::counted::REPLACING.swap(0, std::sync::atomic::Ordering::Relaxed);
+        if live > 0 {
+            crate::counted::REPLACED.fetch_max(
+                live + self.reserved()[1],
+                std::sync::atomic::Ordering::Relaxed,
+            );
+        }
     }
 }
 
@@ -817,6 +852,19 @@ impl Engine {
             sorted_held,
             made,
         ])
+    }
+
+    /// docs/spec/storage/lsm.yaml, Counted, Backlog
+    #[cfg(feature = "counters")]
+    pub fn logged(&self) -> Result<(), Error> {
+        self.state()?.logged();
+        Ok(())
+    }
+
+    /// docs/spec/storage/lsm.yaml, Counted
+    #[cfg(feature = "counters")]
+    pub fn generation(&self) -> Result<u64, Error> {
+        Ok(self.state()?.manifest.generation)
     }
 
     #[cfg(feature = "counters")]

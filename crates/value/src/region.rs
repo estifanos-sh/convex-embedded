@@ -87,6 +87,19 @@ fn fit(size: usize, align: usize) -> Option<Fit> {
     Some(Fit::Large { length, offset })
 }
 
+/// docs/spec/storage/arenas.md, Regions; docs/spec/storage/lsm.yaml, Backlog
+#[must_use]
+pub fn reserved(size: usize) -> usize {
+    if size == 0 {
+        return 0;
+    }
+    match fit(size, 1) {
+        Some(Fit::Class(class)) => CLASSES[class] as usize,
+        Some(Fit::Large { length, .. }) => length,
+        None => size,
+    }
+}
+
 fn span_of(block: *const u8) -> *mut Span {
     block
         .map_addr(|address| address & !(SPAN - 1))

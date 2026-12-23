@@ -407,6 +407,12 @@ pub static CACHE: AtomicU64 = AtomicU64::new(0);
 /// docs/spec/storage/lsm.yaml, Counted
 pub static HELD: AtomicU64 = AtomicU64::new(0);
 
+/// docs/spec/storage/lsm.yaml, Counted, Backlog
+pub static REPLACED: AtomicU64 = AtomicU64::new(0);
+
+/// docs/spec/storage/lsm.yaml, Counted, Slabs
+pub(crate) static REPLACING: AtomicU64 = AtomicU64::new(0);
+
 /// docs/spec/storage/lsm.yaml, Built
 pub static RESERVED: AtomicU64 = AtomicU64::new(0);
 

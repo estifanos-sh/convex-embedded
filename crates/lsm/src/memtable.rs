@@ -140,6 +140,8 @@ struct Cursor {
     slots: usize,
     /// docs/spec/storage/lsm.yaml, Listed
     shelved: usize,
+    /// docs/spec/storage/lsm.yaml, Backlog
+    slack: usize,
     seed: u64,
     finger: [u32; LEVELS],
 }
@@ -188,6 +190,7 @@ impl Default for Memtable {
                 words: 0,
                 slots: 0,
                 shelved: 0,
+                slack: 0,
                 seed: 0,
                 finger: [HEAD; LEVELS],
             }),
@@ -249,6 +252,7 @@ impl Memtable {
     fn shelved(&self, cursor: &mut Cursor, value: Box<[u8]>) -> u32 {
         let taken = cursor.slots;
         cursor.shelved += value.len();
+        cursor.slack += value::region::reserved(value.len()) - value.len();
         if let Some(slot) = self.values.take(taken) {
             drop(slot.set(value));
         }
@@ -791,6 +795,16 @@ impl Memtable {
         [(cursor.words, shelves), (filled, cursor.slots)].map(|(words, slots)| {
             (words * size_of::<AtomicU32>() + slots * size_of::<Slot>()) as u64 + values
         })
+    }
+
+    /// docs/spec/storage/lsm.yaml, Counted, Backlog
+    #[cfg(feature = "counters")]
+    pub(crate) fn reserved(&self) -> u64 {
+        let cursor = self.writer();
+        (cursor.words * size_of::<AtomicU32>()
+            + made(cursor.slots) * size_of::<Slot>()
+            + cursor.shelved
+            + cursor.slack) as u64
     }
 
     /// docs/spec/storage/lsm.yaml, Counted
