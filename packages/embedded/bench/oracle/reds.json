@@ -9144,6 +9144,74 @@
   },
   {
     "side": "oracle",
+    "class": "lost | the deployment counts # reactions to a comment of the # made",
+    "steps": [
+      {
+        "op": "reauth",
+        "at": 0,
+        "other": true
+      },
+      {
+        "op": "serve",
+        "at": 0
+      },
+      {
+        "op": "react",
+        "at": 0,
+        "room": false
+      },
+      {
+        "op": "reauth",
+        "at": 0
+      },
+      {
+        "op": "crash",
+        "at": 0
+      },
+      {
+        "op": "quiet"
+      }
+    ],
+    "entropy": 0,
+    "owner": "durable-calls (T-01a29381-9a89-7236-a7cd-1d2092d50a42)",
+    "cause": "e1ea4bb2ec (a replicated mutation is bound to its subject once, by its admission) replaced aa8914eb29's rule that a sign-in replacing a source lays the calls waiting on it again naming none: a reaction made while the device's sign-in to the other account was pending, the device then signing back in to its own and crashing, neither reaches the deployment nor ends refused, where it held on 091c00558c, the oracle's model of the new binding (docs/spec/runtime/kernel.yaml, Gated)"
+  },
+  {
+    "side": "oracle",
+    "class": "lost | the deployment counts # visits to a page of the # made",
+    "steps": [
+      {
+        "op": "reauth",
+        "at": 0,
+        "other": true
+      },
+      {
+        "op": "serve",
+        "at": 0
+      },
+      {
+        "op": "visit",
+        "at": 0,
+        "page": 0
+      },
+      {
+        "op": "reauth",
+        "at": 0
+      },
+      {
+        "op": "relaunch",
+        "at": 0
+      },
+      {
+        "op": "quiet"
+      }
+    ],
+    "entropy": 0,
+    "owner": "durable-calls (T-01a29381-9a89-7236-a7cd-1d2092d50a42)",
+    "cause": "e1ea4bb2ec (a replicated mutation is bound to its subject once, by its admission) replaced aa8914eb29's rule that a sign-in replacing a source lays the calls waiting on it again naming none: a visit made while the device's sign-in to the other account was pending, the device then signing back in to its own and relaunching, neither reaches the deployment nor ends refused, where it held on 091c00558c, the oracle's model of the new binding (docs/spec/runtime/kernel.yaml, Gated)"
+  },
+  {
+    "side": "oracle",
     "class": "written | device # blocks:split:  {\"code\":\"MOVED\",\"id\":\"#\"}",
     "steps": [
       {
