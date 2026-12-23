@@ -564,7 +564,9 @@ theorem generations : (bools.all fun online => records.all (named online)) = tru
   decide +kernel
 
 /-- The read that lacks the generation raced by the log that holds it, in every order with the value,
-its record and its signer's log: a device that read before the `Key` ends as one that read after. A record that does not decode opens nothing in any order. -/
+its record and its signer's log: a device that read before the `Key` ends as one that read after. Records that do not decode are
+left to `orders` and `generations`, which cover them: `log false` moves only what is known of the
+generation. -/
 def raced (online : Bool) (r : Rec) : Bool :=
   let last := outcome (run start [.meet online, .answer [r], .land]) online
   (perms [Event.meet online, .answer [r], .land, .ask, .log false, .heard true]).all fun es =>
