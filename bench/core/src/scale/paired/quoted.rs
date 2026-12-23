@@ -237,23 +237,125 @@ fn measured(
     ran
 }
 
-/// The traces Bob's device leaves of two calls settled past the cases above: one with no sealed
-/// argument, a device action whose nested mutation opens the pay a row holds and throws an error
-/// quoting it, and one with a sealed argument his device commits and the deployment then refuses.
+/// A call settled past the cases above.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Later {
+    /// No sealed argument: a device action whose nested mutation opens the pay a row holds and
+    /// throws an error quoting it.
+    Opened,
+    /// No sealed argument: a device action whose nested query answers it the row, its pay opened,
+    /// and which throws an error quoting it.
+    Answered,
+    /// [`Later::Opened`]'s action as a scheduled run, whose outcome is its job's.
+    Scheduled,
+    /// A sealed argument, committed on the device and then refused by the deployment.
+    Refused,
+    /// A sealed argument, its run past Convex's limit of index ranges.
+    Limited,
+}
+
+impl Later {
+    const ALL: [Self; 5] = [
+        Self::Opened,
+        Self::Answered,
+        Self::Scheduled,
+        Self::Refused,
+        Self::Limited,
+    ];
+
+    const fn name(self) -> &'static str {
+        match self {
+            Self::Opened => "sealed row opened",
+            Self::Answered => "sealed row answered to an action",
+            Self::Scheduled => "sealed row opened by a scheduled run",
+            Self::Refused => "refused by the deployment",
+            Self::Limited => "refused past a limit",
+        }
+    }
+
+    /// The words of the failure's own message.
+    const fn words(self) -> &'static str {
+        match self {
+            Self::Opened | Self::Answered | Self::Scheduled => SAID,
+            Self::Refused => "Server Error",
+            Self::Limited => "Too many reads",
+        }
+    }
+
+    /// The failure as the call's one record of it holds it.
+    const fn bare(self) -> &'static str {
+        match self {
+            Self::Opened | Self::Answered | Self::Refused => {
+                r#"Failure { code: Some("EMBEDDED_REJECTED"), refusal: None, message: "EMBEDDED_REJECTED", name: None, data: None, path: None }"#
+            }
+            Self::Scheduled => "Uncaught Error: EMBEDDED_REJECTED",
+            Self::Limited => {
+                r#"Failure { code: Some("EMBEDDED_INADMISSIBLE"), refusal: Some("limitExceeded"), message: "EMBEDDED_INADMISSIBLE", name: None, data: None, path: None }"#
+            }
+        }
+    }
+
+    fn call(self, vault: Value, secret: Value) -> (CallKind, &'static str, Value) {
+        match self {
+            Self::Opened => (
+                CallKind::Action,
+                "local/spreads:divulge",
+                object(&[("secret", secret)]),
+            ),
+            Self::Answered => (
+                CallKind::Action,
+                "local/spreads:recite",
+                object(&[("secret", secret)]),
+            ),
+            Self::Scheduled => (
+                CallKind::Mutation,
+                "local/spreads:divulgeLater",
+                object(&[("secret", secret)]),
+            ),
+            Self::Refused => (
+                CallKind::Mutation,
+                "vaults:repay",
+                object(&[
+                    ("secret", secret),
+                    ("vault", vault),
+                    ("run", text(FLAGGED)),
+                    ("pay", paid()),
+                ]),
+            ),
+            Self::Limited => (
+                CallKind::Mutation,
+                "vaults:seat",
+                object(&[
+                    ("vault", vault),
+                    ("seats", Value::Float64(0.0)),
+                    ("count", Value::Float64(5_000.0)),
+                    ("pay", paid()),
+                ]),
+            ),
+        }
+    }
+}
+
+/// The sealed pay every case's error could quote.
+fn paid() -> Value {
+    object(&[("owner", text(SAID)), ("salary", Value::Float64(1.0))])
+}
+
+/// The records Bob's device leaves of `case`'s call, its traces and its scheduled runs' outcomes,
+/// and how the call was answered.
 fn later(
     pack: &str,
     program: &str,
     dir: &Path,
-    flagged: bool,
+    case: Later,
 ) -> Result<(Vec<String>, Option<CoreAnswer>), String> {
     let mut world = booted(pack, program, dir)?;
     let ran = (|| {
-        let paid = |owner: &str| object(&[("owner", text(owner)), ("salary", Value::Float64(1.0))]);
         let created = world.call(
             1,
             CallKind::Mutation,
             "vaults:create",
-            &object(&[("run", text("quoted")), ("pay", paid(SAID))]),
+            &object(&[("run", text("quoted")), ("pay", paid())]),
         )?;
         let field = |name: &str| {
             created
@@ -261,35 +363,16 @@ fn later(
                 .cloned()
                 .ok_or("vaults:create answered less")
         };
-        let (vault, secret) = (field("vault")?, field("secret")?);
+        let (kind, name, args) = case.call(field("vault")?, field("secret")?);
+        world
+            .socket
+            .write("notes:flag", &serde_json::json!({ "run": FLAGGED }))?;
         world.settle()?;
         world.peer_mut(1)?.driven.drive(vec![CoreInput::Observe {
             peers: false,
             keys: true,
             spans: true,
         }])?;
-        let (kind, name, args) = if flagged {
-            world
-                .socket
-                .write("notes:flag", &serde_json::json!({ "run": FLAGGED }))?;
-            world.settle()?;
-            (
-                CallKind::Mutation,
-                "vaults:repay",
-                object(&[
-                    ("secret", secret),
-                    ("vault", vault),
-                    ("run", text(FLAGGED)),
-                    ("pay", paid(SAID)),
-                ]),
-            )
-        } else {
-            (
-                CallKind::Action,
-                "local/spreads:divulge",
-                object(&[("secret", secret)]),
-            )
-        };
         let peer = world.peer_mut(1)?;
         let stand = Stand::Provider {
             provider: peer.provider,
@@ -303,24 +386,30 @@ fn later(
             },
         }])?;
         world.settle()?;
-        let peer = world.peer_mut(1)?;
-        Ok((std::mem::take(&mut peer.traces), peer.driven.settled(call)))
+        let answer = world.peer_mut(1)?.driven.settled(call);
+        let outcomes = world.call(1, CallKind::Query, "local/spreads:outcomes", &object(&[]))?;
+        let mut records = std::mem::take(&mut world.peer_mut(1)?.traces);
+        for outcome in outcomes.as_array().into_iter().flatten() {
+            let Value::String(outcome) = outcome else {
+                return Err("an outcome is no text".to_owned());
+            };
+            records.push(outcome.clone());
+        }
+        Ok((records, answer))
     })();
     world.socket.close();
     ran
 }
 
-/// The gates of [`later`]'s two calls.
+/// The gates of each [`Later`] call.
 fn settled_later(pack: &str, program: &str, dir: &Path) -> bool {
     let mut passed = true;
-    for (name, flagged, words) in [
-        ("sealed row opened", false, SAID),
-        ("refused by the deployment", true, "Server Error"),
-    ] {
+    for case in Later::ALL {
+        let name = case.name();
         let at = dir.join(name.replace(' ', "-"));
-        let ran = later(pack, program, &at, flagged);
+        let ran = later(pack, program, &at, case);
         std::fs::remove_dir_all(&at).ok();
-        let (traces, answer) = match ran {
+        let (records, answer) = match ran {
             Ok(ran) => ran,
             Err(error) => {
                 eprintln!("quoted {name}: {error}");
@@ -330,25 +419,31 @@ fn settled_later(pack: &str, program: &str, dir: &Path) -> bool {
         };
         println!(
             "quoted {}",
-            serde_json::json!({ "run": name, "traces": traces, "answer": format!("{answer:?}") })
+            serde_json::json!({ "run": name, "records": records, "answer": format!("{answer:?}") })
         );
-        let heard = match answer {
-            Some(CoreAnswer::Threw { failure } | CoreAnswer::Failed { failure }) => {
-                failure.message.contains(words)
-            }
-            Some(_) => flagged,
-            None => false,
+        let heard = match (case, answer) {
+            (
+                Later::Opened | Later::Answered | Later::Limited,
+                Some(CoreAnswer::Threw { failure } | CoreAnswer::Failed { failure }),
+            ) => failure.message.contains(case.words()),
+            (Later::Scheduled | Later::Refused, Some(CoreAnswer::Returned { .. })) => true,
+            _ => false,
         };
-        let count = |text: &str| traces.iter().filter(|trace| trace.contains(text)).count() as u64;
+        let count = |text: &str| {
+            records
+                .iter()
+                .filter(|record| record.contains(text))
+                .count() as u64
+        };
         for (gate, count, bound) in [
             (
-                "traces and spans quoting the call's failure",
-                count(words),
+                "records quoting the failure's message",
+                count(case.words()),
                 0,
             ),
             (
-                "traces and spans carrying the failure's code",
-                count(CODE),
+                "records holding the failure's code and typed reason alone",
+                count(case.bare()),
                 1,
             ),
             (

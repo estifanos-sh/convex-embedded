@@ -1075,25 +1075,25 @@ impl Sealer {
         }
     }
 
-    /// docs/spec/fields/sealed.yaml, Delivered; docs/spec/sync/sealer.yaml, Walked
+    /// docs/spec/fields/sealed.yaml, Delivered, Quoted; docs/spec/sync/sealer.yaml, Walked
     pub(crate) fn open(
         &mut self,
         store: &storage::Step<'_>,
         value: &mut Value,
-    ) -> Result<(), Failure> {
+    ) -> Result<bool, Failure> {
         if !self.sealing() || self.stood.is_none() {
-            return Ok(());
+            return Ok(false);
         }
         let mut walked = Walked::default();
         self.numbers = None;
-        self.walk(store, value, 0, &mut walked)?;
+        let opened = self.walk(store, value, 0, &mut walked)?;
         if walked.loading {
             return Err(unheld(
                 "a sealed value this action read waits on a key the deployment has not answered",
             ));
         }
         self.unopened = self.unopened.saturating_add(walked.unopened);
-        Ok(())
+        Ok(opened)
     }
 
     /// docs/spec/sync/sealer.yaml, Withheld

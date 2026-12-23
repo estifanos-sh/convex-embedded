@@ -2653,13 +2653,25 @@ impl Handlers {
             Done::Refused(reason) => Err(authored(reason.error()).into()),
             Done::Unsettled(..) => Err(authored(crate::indeterminate()).into()),
         };
-        Nested::Answered(value.and_then(|mut value| {
-            if cx.sealer.sealing() {
-                cx.step(|cx| Ok(cx.sealer.open(cx.store, &mut value)))?
-                    .map_err(|failure| Rejected::from(Box::new(failure)))?;
+        Nested::Answered(value.and_then(|value| self.delivered(cx, run, value)))
+    }
+
+    /// docs/spec/fields/sealed.yaml, Delivered, Quoted
+    fn delivered(
+        &mut self,
+        cx: &mut Context<'_, EmbeddedStore>,
+        run: u64,
+        mut value: Value,
+    ) -> Result<Value, Rejected> {
+        if cx.sealer.sealing() {
+            let opened = cx
+                .step(|cx| Ok(cx.sealer.open(cx.store, &mut value)))?
+                .map_err(|failure| Rejected::from(Box::new(failure)))?;
+            if let Some(active) = self.runs.get_mut(&run) {
+                active.state.kept.exposed |= opened;
             }
-            Ok(value)
-        }))
+        }
+        Ok(value)
     }
 
     /// docs/spec/runtime/kernel.yaml, Awaited; docs/spec/storage/outbox.md, Parked

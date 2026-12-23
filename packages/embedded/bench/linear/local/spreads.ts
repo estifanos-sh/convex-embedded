@@ -35,3 +35,35 @@ export const divulge = local.action({
     return null;
   },
 });
+
+const read = makeFunctionReference<"query">("vaults:secret");
+
+/** Reads `secret`'s row by a nested query, its pay opened for the action, and throws an error
+ * quoting that pay. */
+export const recite = local.action({
+  args: { secret: v.string() },
+  handler: async (ctx, { secret }): Promise<null> => {
+    const row = await ctx.runQuery(read, { secret });
+    throw new Error(`quoted ${JSON.stringify(row)}`);
+  },
+});
+
+const divulging = makeFunctionReference<"action">("local/spreads:divulge");
+
+/** Schedules {@link divulge} of `secret` at once. */
+export const divulgeLater = local.mutation({
+  args: { secret: v.string() },
+  handler: async (ctx, { secret }) => {
+    await ctx.scheduler.runAfter(0, divulging, { secret });
+    return null;
+  },
+});
+
+/** How each scheduled run stands, as JSON. */
+export const outcomes = local.query({
+  args: {},
+  handler: async (ctx) =>
+    (await ctx.db.system.query("_scheduled_functions").take(8)).map(({ state }) =>
+      JSON.stringify(state),
+    ),
+});
