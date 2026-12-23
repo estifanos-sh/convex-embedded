@@ -3283,6 +3283,7 @@ export class Growth {
     this: void,
     found: (red: Red) => void,
     print: (line: string) => void,
+    failures: Set<string> = new Set(),
   ): Promise<{ pairs: number; failed: number }> {
     const [, s] = AXES.find(([axis]) => axis === "items") ?? ["items", 400];
     let pairs = 0;
@@ -3294,6 +3295,7 @@ export class Growth {
       ];
       if (typeof small === "string" || typeof big === "string") {
         failed += 1;
+        failures.add(`${name} items`);
         const failure =
           typeof small === "string"
             ? `at ${s}: ${small}`
@@ -3400,7 +3402,7 @@ export class Growth {
       );
     }
     if (kinds.length === KINDS.length && axes.includes("items")) {
-      const fielded = await Growth.fielded(report, print);
+      const fielded = await Growth.fielded(report, print, failures);
       reds += fielded.failed;
       print(
         `growth: deployment items, a list and a tree whose items declare a cell: ${fielded.pairs} pairs judged`,
@@ -3471,7 +3473,11 @@ export class Growth {
         `growth: deployment rows and fields ${CARRIED} -> ${10 * CARRIED} (carry wide): ${carried.pairs} pairs judged; largest ${carried.worst === undefined ? "none" : `${carried.worst.axis} ${carried.worst.op} ${carried.worst.counter} ${carried.worst.growth.toFixed(2)}x a unit`}`,
       );
     }
-    for (const row of baseline.stale(kinds, axes, failures)) {
+    const judged =
+      kinds.length === KINDS.length && axes.includes("items")
+        ? [...kinds, ...FIELDED.map(([name]) => name)]
+        : kinds;
+    for (const row of baseline.stale(judged, axes, failures)) {
       reds += 1;
       print(
         `growth: RED ${Baseline.line(row)} is no longer red: delete its row in bench/oracle/reds.json`,

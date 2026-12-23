@@ -2904,24 +2904,6 @@
     "cause": "device 2, approved and offline, attaches a file: its upload URL stores it and its blocks:image record names the stored file, which custody handed its account's member, so the member pushed it before the upload bound and the deployment filed the handler's failure as its receipt; device 2's own push after the upload then answered reclaimed, and the file reached nothing (docs/spec/files/upload.yaml, Order; docs/spec/sync/peers.yaml, Return)"
   },
   {
-    "side": "deployment",
-    "kind": "tree:fields",
-    "axis": "items",
-    "op": "hosted:far",
-    "counter": "ranges",
-    "growth": 2.1,
-    "owner": "intervals (T-01a291c9-fad6-7731-b26b-fd0bb6953449)"
-  },
-  {
-    "side": "deployment",
-    "kind": "tree:fields",
-    "axis": "items",
-    "op": "hosted:far",
-    "counter": "read",
-    "growth": 2.4,
-    "owner": "intervals (T-01a291c9-fad6-7731-b26b-fd0bb6953449)"
-  },
-  {
     "side": "planted",
     "class": "lost | the deployment counts # visits to a page of the # made",
     "steps": [
