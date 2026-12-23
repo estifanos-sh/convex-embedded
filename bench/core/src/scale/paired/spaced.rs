@@ -73,6 +73,8 @@ const SEEDED_RED: &str = "a member reads a text, goes offline, and types their o
 const OUTSIDE_RED: &str = "a member reads a text, goes offline, and types their own mark into the text they were shown while a plain write outside any device puts another mark into it: once back, the deployment and the member's device keep both marks (fields/log.yaml, Unlanded; principles.yaml, Lost)";
 /// The unnamed part's verdict text.
 const UNNAMED_RED: &str = "a device whose notes, each disclosed by its own watch, were retitled and settled so none wants a name, keeps no follow of any once every watch is dropped, at 10, 100 and 1,000 notes, and the seeks that find whether a row keeps an active discloser grow at most twofold a note (sync/driver.yaml, Follow; principles.yaml, Cost)";
+/// The undeleted part's verdict text.
+const UNDELETED_RED: &str = "a member types into their own block offline, a co-member offline beside them removes it, and the deployment refuses the removal once the co-member returns: the member's device, still offline, shows the block again with the text they typed (sync/peers.yaml, Released; principles.yaml, Lost)";
 /// The unnamed part's first watch, one a note.
 const UNNAMED: u32 = 1_000;
 /// The two part's watch of the block row.
@@ -2396,6 +2398,113 @@ fn reacted(pack: &str, program: &str, dir: &Path, made: &[f64]) -> Result<(bool,
     ran
 }
 
+/// The text device `at`'s page view last showed of the block keyed `key`, `None` when it lists no
+/// such block.
+fn listed(world: &World, at: usize, key: &Value) -> Result<Option<String>, String> {
+    let published = world
+        .peers
+        .get(at)
+        .and_then(|peer| peer.driven.published.as_ref())
+        .ok_or("the device keeps no publications")?;
+    let own = published
+        .iter()
+        .find(|publication| publication.subscribers.contains(&BLOCKS))
+        .ok_or("the page view published nothing")?
+        .watch;
+    let rows = shown(world, at, own).ok_or("the page view shows no list")?;
+    let Some(row) = rows.iter().find(|row| row.get("key") == Some(key)) else {
+        return Ok(None);
+    };
+    match row.get("content") {
+        Some(Value::String(text)) => Ok(Some(text.clone())),
+        Some(Value::Object(content)) => match content.get("text") {
+            Some(Value::String(text)) => Ok(Some(text.clone())),
+            _ => Err(format!("the block's content holds no text: {content:?}")),
+        },
+        other => Err(format!("the listed block holds no content: {other:?}")),
+    }
+}
+
+/// In a fresh world both members lose the deployment while their link stays up: Alice types into
+/// her block, Bob removes it, which hides it on her device by his frame, and the deployment locks
+/// the page, so his removal is refused once he returns alone and his device takes its record back.
+/// The faults, none when Alice, still away, then sees her block with what she typed.
+fn undeleted(pack: &str, program: &str, dir: &Path) -> Result<Vec<String>, String> {
+    let dir = dir.join("undeleted");
+    let (mut world, space, [hers, _]) = space(pack, program, &dir, 0)?;
+    let ran = (|| -> Result<Vec<String>, String> {
+        let page = within(&mut world.socket, "pages", "space", &space)?;
+        for at in 0..2 {
+            let peer = world.peers.get_mut(at).ok_or("no such device")?;
+            peer.driven.published = Some(Vec::new());
+            peer.driven
+                .drive(vec![CoreInput::Unwatch { watch: BLOCKS }])?;
+            watch(&mut world, at, &space, &page)?;
+        }
+        for at in 0..2 {
+            world.network(at, false)?;
+        }
+        world.loaded(
+            0,
+            CallKind::Mutation,
+            "blocks:type",
+            &object(&[
+                ("space", space.clone()),
+                ("block", hers.clone()),
+                ("text", Value::String("typed away".to_owned())),
+                ("base", Value::String(String::new())),
+            ]),
+        )?;
+        world.settle()?;
+        let typed = [listed(&world, 0, &hers)?, listed(&world, 1, &hers)?];
+        world.loaded(
+            1,
+            CallKind::Mutation,
+            "blocks:remove",
+            &object(&[("blocks", Value::Array(vec![hers.clone()]))]),
+        )?;
+        world.settle()?;
+        let hidden = listed(&world, 0, &hers)?;
+        let alice = world.renewed(&world.peers.first().ok_or("no alice")?.token);
+        let locked = serde_json::json!({
+            "type": "Mutation",
+            "requestId": 0,
+            "udfPath": "pages:lock",
+            "args": [{ "id": json(&page).ok_or("no page id")?, "locked": true }],
+        });
+        world.socket.read_as(Some(&alice), &locked.to_string())?;
+        world.network(1, true)?;
+        let kept = world
+            .socket
+            .rows("blocks")?
+            .iter()
+            .any(|row| row["key"].as_str() == hers.as_str());
+        let again = listed(&world, 0, &hers)?;
+        println!(
+            "undeleted {}",
+            serde_json::json!({ "alice, bob, typed": typed, "alice, removed": hidden, "deployment kept it": kept, "alice, refused": again })
+        );
+        let wanted = Some("typed away");
+        if typed.iter().any(|text| text.as_deref() != wanted) || hidden.is_some() || !kept {
+            return Err(
+                "the removal never hid what both devices showed typed, or the deployment ran it"
+                    .to_owned(),
+            );
+        }
+        Ok((again.as_deref() != wanted)
+            .then(|| {
+                format!(
+                    "alice's device shows {again:?} of the block bob's refused removal gave back"
+                )
+            })
+            .into_iter()
+            .collect())
+    })();
+    world.socket.close();
+    std::fs::remove_dir_all(&dir).ok();
+    ran
+}
+
 /// R1, in a fresh world: Bob goes offline and Alice moves her block under his on the deployment.
 /// Bob removes his block, which on his device drops it alone, and types into hers twice; once he
 /// returns, the deployment's run of his removal drops her block with his, so both keystrokes are
@@ -3147,12 +3256,13 @@ pub(in crate::scale) fn run(args: &[String]) -> ExitCode {
         Some("seeded") => Some((seeded as Part, SEEDED_RED)),
         Some("outside") => Some((outside as Part, OUTSIDE_RED)),
         Some("unnamed") => Some((unnamed as Part, UNNAMED_RED)),
+        Some("undeleted") => Some((undeleted as Part, UNDELETED_RED)),
         _ => None,
     };
     if let Some((part, gate)) = part {
         let (Some(pack), Some(program)) = (args.get(1), args.get(2)) else {
             eprintln!(
-                "usage: bench-core scale spaced two|holder|projection|reopened|reoffline|alone|own|mixed|parked|newer|stayed|seeded|outside|unnamed <pack> <socket.mjs> [dir]"
+                "usage: bench-core scale spaced two|holder|projection|reopened|reoffline|alone|own|mixed|parked|newer|stayed|seeded|outside|unnamed|undeleted <pack> <socket.mjs> [dir]"
             );
             return ExitCode::FAILURE;
         };
