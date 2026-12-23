@@ -8,7 +8,6 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { named } from "./commands";
 import { navigator, failures } from "./client";
-import type { Attempt } from "../../lib/failure";
 import { keptTitle, strip, unexplained, why, type Revision } from "../../lib/refused";
 import { what } from "./refusal";
 import { Sheet } from "./screens";
@@ -20,6 +19,8 @@ import { ago, dayOf } from "../../lib/when";
 
 import { numbers } from "../../lib/kinds";
 import { body, PAGE } from "../../lib/workspace";
+import { Submission } from "../../lib/submission";
+import { useSignal } from "../../lib/hooks";
 
 /** How many revisions a page of the history reads. */
 
@@ -45,19 +46,13 @@ export function HistorySheet({
   const save = useMutation(api.rev.create);
   const restore = useMutation(api.rev.restore);
   const [chosen, setChosen] = useState<string | null>(null);
-  const [step, setStep] = useState<Attempt>({ kind: "idle" });
+  const [submission] = useState(() => new Submission((error) => failures.decode(error)));
+  const step = useSignal(submission.state);
   const editor = held !== undefined && held.member.role !== "viewer";
   const oldest = strip(revisions.results);
   const shown = oldest.find((revision) => revision.revId === chosen) ?? oldest.at(-1);
-  const run = (work: Promise<unknown>, after?: () => void) => {
-    setStep({ kind: "asked" });
-    work.then(
-      () => {
-        setStep({ kind: "idle" });
-        after?.();
-      },
-      (error: unknown) => setStep({ kind: "failed", failure: failures.decode(error) }),
-    );
+  const run = async (work: Promise<unknown>, after?: () => void) => {
+    if (await submission.run(work)) after?.();
   };
   const current = read === undefined || read === null ? "" : named(read.page);
   const now = useNow();
@@ -72,7 +67,7 @@ export function HistorySheet({
         more={revisions.status}
         onEarlier={() => revisions.loadMore(PAGE)}
         onRestore={() =>
-          run(restore({ id: page, revId: shown.revId }), () => navigator.dismissed(screen))
+          void run(restore({ id: page, revId: shown.revId }), () => navigator.dismissed(screen))
         }
         revisions={oldest}
       />
@@ -101,7 +96,7 @@ export function HistorySheet({
             <Button
               busy={step.kind === "asked"}
               label="Save a version"
-              onPress={() => run(save({ id: page }))}
+              onPress={() => void run(save({ id: page }))}
             />
           ) : null}
         </Empty>
@@ -119,7 +114,7 @@ export function HistorySheet({
                 busy={step.kind === "asked"}
                 kind={ios ? "secondary" : "tonal"}
                 label="Save a version now"
-                onPress={() => run(save({ id: page }))}
+                onPress={() => void run(save({ id: page }))}
               />
             </View>
           ) : null}

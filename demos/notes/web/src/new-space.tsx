@@ -37,9 +37,9 @@ import { Spinner } from "@/components/ui/spinner";
 
 import { AddNotice } from "./keys";
 import { client, router, failures } from "./lib/client";
-import { type Attempt } from "../../lib/failure";
 import { Banner, Loading } from "./ui";
-import { useLock } from "../../lib/hooks";
+import { useLock, useSignal } from "../../lib/hooks";
+import { Submission } from "../../lib/submission";
 
 type Kind = "shared" | "private";
 
@@ -82,22 +82,17 @@ export function NewSpace(props: {
 }): ReactElement {
   const [kind, setKind] = useState<Kind>("shared");
   const [name, setName] = useState("");
-  const [attempt, setAttempt] = useState<Attempt>({ kind: "idle" });
+  const [submission] = useState(() => new Submission((error) => failures.decode(error)));
+  const attempt = useSignal(submission.state);
   const lock = useLock();
   const submit = async (event: FormEvent): Promise<void> => {
     event.preventDefault();
-    setAttempt({ kind: "asked" });
-    try {
-      await create(kind, name);
-      setName("");
-      setAttempt({ kind: "idle" });
-      props.onOpenChange(false);
-    } catch (error) {
-      setAttempt({ kind: "failed", failure: failures.decode(error) });
-    }
+    if (!(await submission.run(create(kind, name)))) return;
+    setName("");
+    props.onOpenChange(false);
   };
   const change = (open: boolean): void => {
-    if (!open && attempt.kind === "failed") setAttempt({ kind: "idle" });
+    if (!open) submission.clear();
     props.onOpenChange(open);
   };
   return (
@@ -174,16 +169,12 @@ export function NewSpace(props: {
  */
 export function FirstSpace(props: { onMore: () => void }): ReactElement {
   const [name, setName] = useState("");
-  const [attempt, setAttempt] = useState<Attempt>({ kind: "idle" });
+  const [submission] = useState(() => new Submission((error) => failures.decode(error)));
+  const attempt = useSignal(submission.state);
   const lock = useLock();
   const submit = async (event: FormEvent): Promise<void> => {
     event.preventDefault();
-    setAttempt({ kind: "asked" });
-    try {
-      await create("shared", name);
-    } catch (error) {
-      setAttempt({ kind: "failed", failure: failures.decode(error) });
-    }
+    if (await submission.run(create("shared", name))) setName("");
   };
   return (
     <Empty className="duration-300 animate-in fade-in-0 slide-in-from-bottom-2 motion-reduce:animate-none">

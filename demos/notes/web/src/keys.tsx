@@ -35,9 +35,11 @@ import { Scanner } from "./lib/scanner";
 import { DeviceMark } from "./mark";
 import { QrCode } from "./qr-code";
 import { useShell } from "./shell";
-import { type Attempt, type Failure } from "../../lib/failure";
+import { type Failure } from "../../lib/failure";
 import { Banner, Loading } from "./ui";
 import { failures } from "./lib/client";
+import { Submission } from "../../lib/submission";
+import { useSignal } from "../../lib/hooks";
 
 /** `text` cut into groups of `size`, as a code is read aloud. */
 function grouped(text: string, size: number, separator: string): string {
@@ -63,22 +65,17 @@ export function CodeEntry(props: {
   const run = useMutation(unlock);
   const [mode, setMode] = useState<"scan" | "type">(props.start ?? "scan");
   const [draft, setDraft] = useState("");
-  const [attempt, setAttempt] = useState<Attempt>({ kind: "idle" });
+  const [submission] = useState(() => new Submission((error) => failures.unlocking(error)));
+  const attempt = useSignal(submission.state);
   const submit = async (value: string): Promise<void> => {
     const text = value.trim();
     if (props.onRequest !== undefined && Mark.decode(text) !== undefined) {
       props.onRequest(text);
       return;
     }
-    setAttempt({ kind: "asked" });
-    try {
-      await run({ value: text });
-      setDraft("");
-      setAttempt({ kind: "idle" });
-      props.onDone?.();
-    } catch (error) {
-      setAttempt({ kind: "failed", failure: failures.unlocking(error) });
-    }
+    if (!(await submission.run(run({ value: text })))) return;
+    setDraft("");
+    props.onDone?.();
   };
   const scanned = decodeScanned(draft);
   return (
@@ -258,14 +255,9 @@ function AddBrowser(props: { size: number }): ReactElement {
  */
 function SavedRecovery(props: { code: string }): ReactElement {
   const run = useMutation(unlock);
-  const [attempt, setAttempt] = useState<Attempt>({ kind: "idle" });
-  const use = (): void => {
-    setAttempt({ kind: "asked" });
-    run({ value: props.code }).then(
-      () => setAttempt({ kind: "idle" }),
-      (error: unknown) => setAttempt({ kind: "failed", failure: failures.unlocking(error) }),
-    );
-  };
+  const [submission] = useState(() => new Submission((error) => failures.unlocking(error)));
+  const attempt = useSignal(submission.state);
+  const use = (): void => void submission.run(run({ value: props.code }));
   return (
     <>
       <Button variant="outline" disabled={attempt.kind === "asked"} onClick={use}>
@@ -500,16 +492,12 @@ function Approve(props: {
   const shell = useShell();
   const run = useMutation(unlock);
   const spaces = usePaginatedQuery(api.spaces.list, {}, { initialNumItems: PAGE });
-  const [attempt, setAttempt] = useState<Attempt>({ kind: "idle" });
+  const [submission] = useState(() => new Submission((error) => failures.decode(error)));
+  const attempt = useSignal(submission.state);
   const add = async (): Promise<void> => {
-    setAttempt({ kind: "asked" });
-    try {
-      await run({ value: props.request });
-      shell.toast({ text: "Added the new device", tone: "plain" });
-      props.onDone();
-    } catch (error) {
-      setAttempt({ kind: "failed", failure: failures.decode(error) });
-    }
+    if (!(await submission.run(run({ value: props.request })))) return;
+    shell.toast({ text: "Added the new device", tone: "plain" });
+    props.onDone();
   };
   const count = spaces.status === "LoadingFirstPage" ? null : spaces.results.length;
   const more = spaces.status !== "Exhausted";

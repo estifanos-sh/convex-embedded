@@ -7,13 +7,14 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { ScreenStackItem } from "react-native-screens";
 
 import { joins, navigator, failures } from "./client";
-import { said, type Attempt } from "../../lib/failure";
+import { said } from "../../lib/failure";
 import { decodeInvite, GONE, invitation, invitedTo, type Invite } from "../../lib/invite";
 import { Scanner } from "./scanner";
 import { Person } from "./mark";
 import { palettes, space, text, useScheme, ios, type Palette } from "./theme";
 import { Banner, Button, Empty, Loading } from "./ui";
 import { useSignal } from "../../lib/hooks";
+import { Submission } from "../../lib/submission";
 
 /**
  * An invite link opened (docs/spec/sync/keys.yaml, Invited), over everything: the link's arrival
@@ -116,13 +117,12 @@ function Invitation(props: {
     { initialNumItems: 8 },
   );
   const join = useMutation(api.spaces.join);
-  const [joining, setJoining] = useState<Attempt>({ kind: "idle" });
+  const [submission] = useState(() => new Submission((error) => failures.joining(error)));
+  const joining = useSignal(submission.state);
   const enter = (space: Id<"spaces">) => navigator.reset([{ kind: "space", space }]);
-  const run = () => {
-    setJoining({ kind: "asked" });
-    join({ token: props.token }).then(enter, (error: unknown) =>
-      setJoining({ kind: "failed", failure: failures.joining(error) }),
-    );
+  const run = async () => {
+    const joined = join({ token: props.token });
+    if (await submission.run(joined)) enter(await joined);
   };
   return (
     <>
@@ -157,7 +157,7 @@ function Invitation(props: {
           <Button label="Open" onPress={() => enter(props.space)} />
         ) : (
           <>
-            <Button busy={joining.kind === "asked"} label="Join" onPress={run} />
+            <Button busy={joining.kind === "asked"} label="Join" onPress={() => void run()} />
             <Button kind={ios ? "plain" : "secondary"} label="Not now" onPress={props.onClose} />
           </>
         )}

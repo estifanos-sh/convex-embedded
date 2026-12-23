@@ -29,8 +29,9 @@ import { router, failures, joins } from "./lib/client";
 import { useSignal } from "../../lib/hooks";
 import { decodeInvite, GONE, invitation, invitedTo, type Invite } from "../../lib/invite";
 import { Person } from "./mark";
-import type { Attempt, Failure } from "../../lib/failure";
+import type { Failure } from "../../lib/failure";
 import { Banner, Empty, Loading } from "./ui";
+import { Submission } from "../../lib/submission";
 
 /**
  * An invite link opened (docs/spec/sync/keys.yaml, Invited). Opening it files the join with the
@@ -144,13 +145,11 @@ function Invitation(props: {
     { initialNumItems: 8 },
   );
   const join = useMutation(api.spaces.join);
-  const [joining, setJoining] = useState<Attempt>({ kind: "idle" });
+  const [submission] = useState(() => new Submission((error) => failures.joining(error)));
+  const joining = useSignal(submission.state);
   const open = (): void => router.go({ kind: "space", id: props.space });
-  const run = (): void => {
-    setJoining({ kind: "asked" });
-    join({ token: props.token }).then(open, (error: unknown) =>
-      setJoining({ kind: "failed", failure: failures.joining(error) }),
-    );
+  const run = async (): Promise<void> => {
+    if (await submission.run(join({ token: props.token }))) open();
   };
   return (
     <Invite
@@ -183,7 +182,7 @@ function Invitation(props: {
         </Button>
       ) : (
         <>
-          <Button className="w-full" disabled={joining.kind === "asked"} onClick={run}>
+          <Button className="w-full" disabled={joining.kind === "asked"} onClick={() => void run()}>
             {joining.kind === "asked" ? <Spinner /> : null}
             Join
           </Button>

@@ -12,10 +12,11 @@ import { numbers } from "../../lib/kinds";
 import { body, PAGE } from "../../lib/workspace";
 import { dayOf } from "../../lib/when";
 
-import { type Attempt } from "../../lib/failure";
 import { keptTitle, strip, unexplained, why } from "../../lib/refused";
 import { Banner, Details, Loading, when } from "./ui";
 import { failures } from "./lib/client";
+import { Submission } from "../../lib/submission";
+import { useSignal } from "../../lib/hooks";
 
 /**
  * What a savepoint kept of the page's body, to read before restoring it. A sealed page's kept
@@ -94,16 +95,8 @@ export function History(props: {
   const [chosen, setChosen] = useState<string | null>(null);
   const save = useMutation(api.rev.create);
   const restore = useMutation(api.rev.restore);
-  const [attempt, setAttempt] = useState<Attempt>({ kind: "idle" });
-  const run = async (write: () => Promise<unknown>): Promise<void> => {
-    setAttempt({ kind: "asked" });
-    try {
-      await write();
-      setAttempt({ kind: "idle" });
-    } catch (error) {
-      setAttempt({ kind: "failed", failure: failures.decode(error) });
-    }
-  };
+  const [submission] = useState(() => new Submission((error) => failures.decode(error)));
+  const attempt = useSignal(submission.state);
   const revisions = strip(listed.results);
   // Only an exhausted list is the whole history: a first page holding only the active revision
   // may still have earlier ones behind it.
@@ -194,7 +187,9 @@ export function History(props: {
           <Button
             variant="secondary"
             disabled={attempt.kind === "asked"}
-            onClick={() => void run(async () => setChosen((await save({ id: props.page })).revId))}
+            onClick={() =>
+              void submission.run(save({ id: props.page }).then(({ revId }) => setChosen(revId)))
+            }
           >
             Save a version
           </Button>
@@ -202,10 +197,9 @@ export function History(props: {
             <Button
               disabled={attempt.kind === "asked"}
               onClick={() =>
-                void run(async () => {
-                  await restore({ id: props.page, revId: selected.revId });
-                  setChosen(null);
-                })
+                void submission.run(
+                  restore({ id: props.page, revId: selected.revId }).then(() => setChosen(null)),
+                )
               }
             >
               {shown.verb}
