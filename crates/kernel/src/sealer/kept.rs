@@ -72,6 +72,8 @@ pub(crate) struct Kept {
     argued: FxHashSet<Digest>,
     places: FxHashMap<Digest, Place>,
     phase: Phase,
+    /// docs/spec/fields/sealed.yaml, Quoted
+    pub(crate) exposed: bool,
     /// docs/spec/fields/sealed.yaml, Image
     pub(crate) written: Vec<(String, String, String)>,
 }
@@ -153,6 +155,7 @@ impl Kept {
     /// docs/spec/fields/sealed.yaml, Opened
     pub(crate) fn read(&mut self, inputs: Inputs) {
         self.phase = Phase::Open(inputs);
+        self.exposed = true;
     }
 
     /// docs/spec/fields/sealed.yaml, Opened

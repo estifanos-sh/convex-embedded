@@ -885,6 +885,20 @@ export const quoted = replicated.mutation({
   },
 });
 
+/** Throws, inside `ctx.open`, an error quoting the sealed pay `secret` holds: a call with no sealed
+ * argument whose run opens a sealed value. */
+export const divulged = replicated.mutation({
+  args: { secret: v.id("secrets") },
+  handler: async (ctx, { secret }) => {
+    const row = await ctx.db.get(secret);
+    if (row === null) throw new ConvexError({ code: "NOT_FOUND", id: secret });
+    await ctx.open([row.pay], ([{ owner }]) => {
+      throw new Error(`quoted ${owner}`);
+    });
+    return null;
+  },
+});
+
 /** `count` secrets of `vault`, each paid the one sealed `pay`: the `moved` row's cost run, whose
  * sealed values all name one sender (docs/spec/sync/keys.yaml, Ordered). */
 export const stock = replicated.mutation({

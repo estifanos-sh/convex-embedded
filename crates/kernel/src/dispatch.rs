@@ -894,9 +894,8 @@ impl Core {
         let Some((call, answer)) = settles else {
             return;
         };
-        if let (Some(mut trace), Some(mutation)) = (self.outbox.traced(), commit.pushed.as_deref())
-        {
-            trace.applied(call, mutation);
+        if let Some(mutation) = commit.pushed.as_deref() {
+            self.outbox.applied(call, mutation);
         }
         self.outbox.settle_at(
             (&self.store, &mut self.broken),
@@ -931,6 +930,9 @@ impl Core {
             // docs/spec/runtime/kernel.yaml, Watched
             Runner::Watch => return,
         };
+        if ran.opened {
+            self.outbox.seal(call);
+        }
         let Ran { done, commit, .. } = ran;
         // docs/spec/storage/end.md, Sync
         if let Done::Unsettled(value, pushed) = done {
@@ -1110,6 +1112,11 @@ impl Core {
                 return self.schedule.unread(error, &mut self.broken);
             }
             (Done::Refused(_), _) => return self.schedule.refused(),
+            // docs/spec/fields/sealed.yaml, Quoted
+            (Done::Threw(failure) | Done::Failed(failure), _) if ran.opened => {
+                let bare = crate::outbox::bare(&failure);
+                Outcome::Failed(uncaught(&Done::Threw(Box::new(bare))))
+            }
             (done, _) => Outcome::Failed(uncaught(&done)),
         };
         self.schedule

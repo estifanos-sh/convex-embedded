@@ -24,3 +24,14 @@ export const repay = local.action({
     return null;
   },
 });
+
+const divulged = makeFunctionReference<"mutation">("vaults:divulged");
+
+/** Runs a mutation from a device action that opens `secret`'s pay and throws an error quoting it. */
+export const divulge = local.action({
+  args: { secret: v.string() },
+  handler: async (ctx, { secret }): Promise<null> => {
+    await ctx.runMutation(divulged, { secret });
+    return null;
+  },
+});

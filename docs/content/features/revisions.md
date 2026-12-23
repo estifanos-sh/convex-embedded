@@ -74,8 +74,8 @@ it, with origin `rejected` and the write's `mutationId`.
 - A call the deployment decides, refused after its app relaunched with no caller left to hear it,
   wrote no row, so it is kept as a revision of the call itself (`subject: "call"`): its function
   `path`, its `mutationId`, its typed `code`, and `data` holding its `args` and `failure`.
-  A call with a sealed argument keeps its failure's code alone, since the error may quote the
-  argument.
+  A call that has a sealed argument or opened a sealed value keeps its failure's code alone, since
+  the error may quote the value.
   `revisions.calls.list(ctx, paginationOpts)` pages them newest first, and
   `revisions.calls.remove(ctx, revId)` deletes one. A row's revision carries `subject: "row"`.
 

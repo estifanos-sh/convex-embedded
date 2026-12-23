@@ -164,6 +164,15 @@ pub(crate) const fn failure(answer: &CoreAnswer) -> Option<&Failure> {
     }
 }
 
+/// docs/spec/fields/sealed.yaml, Quoted
+pub(crate) fn bare(failure: &Failure) -> Failure {
+    let code = failure.code.as_deref().unwrap_or("EMBEDDED_REJECTED");
+    Failure {
+        refusal: failure.refusal.clone(),
+        ..Failure::coded(code, code)
+    }
+}
+
 impl Default for Hold {
     fn default() -> Self {
         Self::Free(Box::default())
@@ -938,11 +947,18 @@ impl Outbox {
     pub(crate) fn recorded(&self, call: CallId, answer: &CoreAnswer) -> Option<Failure> {
         let failure = failure(answer)?;
         Some(if self.sealed.contains(&call) {
-            let code = failure.code.as_deref().unwrap_or("EMBEDDED_REJECTED");
-            Failure::coded(code, code)
+            bare(failure)
         } else {
             failure.clone()
         })
+    }
+
+    /// docs/spec/fields/sealed.yaml, Quoted
+    pub(crate) fn applied(&mut self, call: CallId, mutation: &str) {
+        let sealed = self.sealed.contains(&call);
+        if let Some(mut trace) = self.traced() {
+            trace.applied(call, mutation, sealed);
+        }
     }
 
     /// docs/spec/mutations/revisions.yaml, Called

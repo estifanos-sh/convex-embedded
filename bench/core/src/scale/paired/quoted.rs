@@ -16,6 +16,8 @@ use value::Value;
 use super::parked::{Tab, booted, gated, pay, pushes, text};
 use super::{World, base64, object, request};
 
+/// The run the deployment flagged, which its refusal of a `vaults:repay` names.
+const FLAGGED: &str = "quoted-flagged";
 const ANY: &str = "vaults:quoted";
 /// The code of the handler's own error.
 const CODE: &str = "EMBEDDED_REJECTED";
@@ -235,6 +237,132 @@ fn measured(
     ran
 }
 
+/// The traces Bob's device leaves of two calls settled past the cases above: one with no sealed
+/// argument, a device action whose nested mutation opens the pay a row holds and throws an error
+/// quoting it, and one with a sealed argument his device commits and the deployment then refuses.
+fn later(
+    pack: &str,
+    program: &str,
+    dir: &Path,
+    flagged: bool,
+) -> Result<(Vec<String>, Option<CoreAnswer>), String> {
+    let mut world = booted(pack, program, dir)?;
+    let ran = (|| {
+        let paid = |owner: &str| object(&[("owner", text(owner)), ("salary", Value::Float64(1.0))]);
+        let created = world.call(
+            1,
+            CallKind::Mutation,
+            "vaults:create",
+            &object(&[("run", text("quoted")), ("pay", paid(SAID))]),
+        )?;
+        let field = |name: &str| {
+            created
+                .get(name)
+                .cloned()
+                .ok_or("vaults:create answered less")
+        };
+        let (vault, secret) = (field("vault")?, field("secret")?);
+        world.settle()?;
+        world.peer_mut(1)?.driven.drive(vec![CoreInput::Observe {
+            peers: false,
+            keys: true,
+            spans: true,
+        }])?;
+        let (kind, name, args) = if flagged {
+            world
+                .socket
+                .write("notes:flag", &serde_json::json!({ "run": FLAGGED }))?;
+            world.settle()?;
+            (
+                CallKind::Mutation,
+                "vaults:repay",
+                object(&[
+                    ("secret", secret),
+                    ("vault", vault),
+                    ("run", text(FLAGGED)),
+                    ("pay", paid(SAID)),
+                ]),
+            )
+        } else {
+            (
+                CallKind::Action,
+                "local/spreads:divulge",
+                object(&[("secret", secret)]),
+            )
+        };
+        let peer = world.peer_mut(1)?;
+        let stand = Stand::Provider {
+            provider: peer.provider,
+        };
+        let call = peer.driven.next_call();
+        peer.driven.drive(vec![CoreInput::Call {
+            call,
+            request: CallRequest {
+                stand,
+                ..request(kind, name, &args)
+            },
+        }])?;
+        world.settle()?;
+        let peer = world.peer_mut(1)?;
+        Ok((std::mem::take(&mut peer.traces), peer.driven.settled(call)))
+    })();
+    world.socket.close();
+    ran
+}
+
+/// The gates of [`later`]'s two calls.
+fn settled_later(pack: &str, program: &str, dir: &Path) -> bool {
+    let mut passed = true;
+    for (name, flagged, words) in [
+        ("sealed row opened", false, SAID),
+        ("refused by the deployment", true, "Server Error"),
+    ] {
+        let at = dir.join(name.replace(' ', "-"));
+        let ran = later(pack, program, &at, flagged);
+        std::fs::remove_dir_all(&at).ok();
+        let (traces, answer) = match ran {
+            Ok(ran) => ran,
+            Err(error) => {
+                eprintln!("quoted {name}: {error}");
+                passed = false;
+                continue;
+            }
+        };
+        println!(
+            "quoted {}",
+            serde_json::json!({ "run": name, "traces": traces, "answer": format!("{answer:?}") })
+        );
+        let heard = match answer {
+            Some(CoreAnswer::Threw { failure } | CoreAnswer::Failed { failure }) => {
+                failure.message.contains(words)
+            }
+            Some(_) => flagged,
+            None => false,
+        };
+        let count = |text: &str| traces.iter().filter(|trace| trace.contains(text)).count() as u64;
+        for (gate, count, bound) in [
+            (
+                "traces and spans quoting the call's failure",
+                count(words),
+                0,
+            ),
+            (
+                "traces and spans carrying the failure's code",
+                count(CODE),
+                1,
+            ),
+            (
+                "callers answered as the device's run ended",
+                u64::from(heard),
+                1,
+            ),
+        ] {
+            passed &= bench_trace::exact(name, gate, "count", count, bound);
+        }
+    }
+    passed
+}
+
 pub(in super::super) fn run(args: &[String]) -> ExitCode {
     let (Some(pack), Some(program)) = (args.first(), args.get(1)) else {
         eprintln!("usage: bench-core scale quoted <pack> <socket> [dir]");
@@ -244,7 +372,7 @@ pub(in super::super) fn run(args: &[String]) -> ExitCode {
         || std::env::temp_dir().join("device-harness").join("quoted"),
         PathBuf::from,
     );
-    let mut passed = true;
+    let mut passed = settled_later(pack, program, &dir);
     for (name, coded, left, caught) in [
         ("ConvexError heard", true, false, false),
         ("Error heard", false, false, false),

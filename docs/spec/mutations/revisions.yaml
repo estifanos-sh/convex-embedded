@@ -343,8 +343,8 @@ Called:
     forwarded call refused once no caller is left (mutations/online.yaml, Offline) wrote no row and
     names none, so it keeps a `rejected` revision of the call, keyed by its path and the mutation id
     it was laid under, its `revId` a hash of the two: `code` the refusal's typed code, the handler's
-    own refusal `EMBEDDED_REJECTED`, and `data` the call's arguments and its failure, whose
-    message is that code where an argument is sealed (fields/sealed.yaml, Quoted), each sealed
+    own refusal `EMBEDDED_REJECTED`, and `data` the call's arguments and its failure, that
+    code alone where it may quote a sealed value (fields/sealed.yaml, Quoted), each sealed
     argument laid as a mark (fields/sealed.yaml, Laid) held as what it holds: its envelope's bytes,
     as an answer carries a sealed value apart from its document (fields/sealed.yaml, Delivered), a
     keyless audience's plaintext, or null for a stand-in, so no mark reaches the application. The transaction

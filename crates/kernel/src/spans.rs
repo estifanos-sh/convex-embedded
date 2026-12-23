@@ -40,7 +40,7 @@ pub(crate) struct Traced {
     now: f64,
     next: u32,
     calls: BTreeMap<CallId, Called>,
-    mutations: BTreeMap<String, Open>,
+    mutations: BTreeMap<String, Applied>,
     watches: BTreeMap<u32, Open>,
     links: BTreeMap<u32, Link>,
     connect: Connect,
@@ -68,6 +68,12 @@ impl Traced {
 enum Called {
     Open(Open),
     Applied(String),
+}
+
+/// docs/spec/sync/status.yaml, Emitted; docs/spec/fields/sealed.yaml, Quoted
+struct Applied {
+    open: Open,
+    sealed: bool,
 }
 
 struct Open {
@@ -255,14 +261,16 @@ impl Trace<'_> {
     }
 
     /// docs/spec/runtime/kernel.yaml, Traced
-    pub(crate) fn applied(&mut self, call: CallId, mutation: &str) {
+    pub(crate) fn applied(&mut self, call: CallId, mutation: &str, sealed: bool) {
         let Some(Called::Open(mut open)) = self.traced.calls.remove(&call) else {
             return;
         };
         let applied = self.event("applied", Vec::new());
         open.events.push(applied);
         open.attributes.push(text("mutation", mutation));
-        self.traced.mutations.insert(mutation.to_owned(), open);
+        self.traced
+            .mutations
+            .insert(mutation.to_owned(), Applied { open, sealed });
         self.traced
             .calls
             .insert(call, Called::Applied(mutation.to_owned()));
@@ -282,7 +290,7 @@ impl Trace<'_> {
             Some(Called::Open(open)) => self.close(open, Vec::new(), failure),
             Some(Called::Applied(mutation)) => {
                 let settled = self.event("settled", Vec::new());
-                if let Some(open) = self.traced.mutations.get_mut(&mutation) {
+                if let Some(Applied { open, .. }) = self.traced.mutations.get_mut(&mutation) {
                     open.events.push(settled);
                 }
             }
@@ -329,7 +337,8 @@ impl Trace<'_> {
 
     /// docs/spec/runtime/kernel.yaml, Traced
     fn deployed(&mut self, settlement: &Settlement) {
-        let Some(open) = self.traced.mutations.remove(&settlement.mutation_id) else {
+        let Some(Applied { open, sealed }) = self.traced.mutations.remove(&settlement.mutation_id)
+        else {
             return;
         };
         let applied = matches!(settlement.outcome, binding::Outcome::Applied);
@@ -343,6 +352,13 @@ impl Trace<'_> {
             name: None,
             data: None,
             path: None,
+        });
+        let failure = failure.map(|failure| {
+            if sealed {
+                super::outbox::bare(&failure)
+            } else {
+                failure
+            }
         });
         self.close(
             open,

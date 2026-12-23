@@ -301,6 +301,8 @@ pub(crate) struct Ran {
     pub(crate) members: bool,
     /// docs/spec/mutations/online.yaml, Crossed
     pub(crate) unvouched: bool,
+    /// docs/spec/fields/sealed.yaml, Quoted
+    pub(crate) opened: bool,
 }
 
 /// docs/spec/runtime/kernel.yaml, Recorded; docs/spec/fields/disclosure.yaml, Unlanded; docs/spec/fields/sealed.yaml, Unkeyed
@@ -401,6 +403,7 @@ impl Ran {
             unready: None,
             members: false,
             unvouched: false,
+            opened: false,
         }
     }
 
@@ -1394,17 +1397,22 @@ impl Handlers {
         let loads = cx.store.fields().loads();
         let met = cx.store.fields().met();
         let executed = self.execute(cx, &mut state, &name, call.kind, &bytes, (seed, time));
+        let opened = state.kept.exposed;
         if let Err(message) = executed {
             if call.kind == Kind::Mutation {
                 cx.store.run().finish(RunFinish::Threw).ok();
             }
             return Ran {
                 unready: loading(cx.store, loads, &message).then_some(Unready::Unlanded),
+                opened,
                 ..Ran::failed(message)
             };
         }
         if call.kind == Kind::Mutation {
-            self.finish_mutation(cx, state, &name, call, loads)
+            Ran {
+                opened,
+                ..self.finish_mutation(cx, state, &name, call, loads)
+            }
         } else {
             self.finish_query(cx.store, state, &name, met)
         }
@@ -1572,6 +1580,7 @@ impl Handlers {
             unready: None,
             members: false,
             unvouched: false,
+            opened: false,
         }
     }
 
@@ -2069,6 +2078,7 @@ impl Handlers {
             unready: None,
             members: false,
             unvouched: false,
+            opened: false,
         }
     }
 }
@@ -2348,7 +2358,10 @@ impl Handlers {
         if let Some(active) = self.runs.remove(&run) {
             out.settled.push(Settled {
                 runner: active.runner,
-                ran: Ran::failed(failure),
+                ran: Ran {
+                    opened: active.state.kept.exposed,
+                    ..Ran::failed(failure)
+                },
             });
         }
     }
@@ -2378,7 +2391,10 @@ impl Handlers {
         };
         out.settled.push(Settled {
             runner: active.runner,
-            ran: Ran::done(done),
+            ran: Ran {
+                opened: active.state.kept.exposed,
+                ..Ran::done(done)
+            },
         });
     }
 
@@ -2604,6 +2620,9 @@ impl Handlers {
             .as_ref()
             .map(|(pushed, _)| pushed.id().to_owned());
         let mut ran = self.sync(cx, &call, None);
+        if let Some(active) = self.runs.get_mut(&run) {
+            active.state.kept.exposed |= ran.opened;
+        }
         if let Some(commit) = ran.commit.take() {
             out.commits.push(commit);
         }
