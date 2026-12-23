@@ -418,6 +418,17 @@ export const named = replicated.query({
   handler: async (ctx, { vault }) => await ctx.db.get("vaults", vault),
 });
 
+/** `vault`'s memberships: the `moved` row's member sheet, held by the member who removes another,
+ * so its own run deletes the row it reads (docs/spec/sync/keys.yaml, Added). */
+export const members = replicated.query({
+  args: { vault: v.id("vaults") },
+  handler: async (ctx, { vault }) =>
+    await ctx.db
+      .query("vaultMembers")
+      .withIndex("by_vault_and_user", (q) => q.eq("vault", vault))
+      .collect(),
+});
+
 export const holds = replicated.query({
   args: { vault: v.id("vaults"), n: v.number(), run: v.optional(v.string()) },
   handler: async (ctx, { vault, n, run }) => {
@@ -606,11 +617,27 @@ export const repay = replicated.mutation({
   },
 });
 
+/** `count` secrets of `vault`, each paid the one sealed `pay`: the `moved` row's cost run, whose
+ * sealed values all name one sender (docs/spec/sync/keys.yaml, Ordered). */
+export const stock = replicated.mutation({
+  args: { vault: v.id("vaults"), count: v.number(), pay: sealedPay },
+  handler: async (ctx, { vault, count, pay }) => {
+    for (let at = 0; at < count; at += 1) await ctx.db.insert("secrets", { vault, n: at, pay });
+    return null;
+  },
+});
+
 /** `secret`'s revisions, newest first. */
 export const history = replicated.query({
   args: { secret: v.id("secrets") },
   handler: async (ctx, { secret }) =>
     await revisions("secrets").list(ctx, secret, { numItems: 10, cursor: null }),
+});
+
+/** `secret`'s row: the `moved` row's read, which discloses the row a member then writes. */
+export const secret = replicated.query({
+  args: { secret: v.id("secrets") },
+  handler: async (ctx, { secret }) => await ctx.db.get("secrets", secret),
 });
 
 /** `secret`'s pay. */

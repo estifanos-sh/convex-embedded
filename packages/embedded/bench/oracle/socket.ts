@@ -1125,7 +1125,8 @@ class Socket {
       const data: unknown = Reflect.get(Object(error), "data");
       const code: unknown = Reflect.get(Object(data), "code") ?? Reflect.get(Object(error), "code");
       const missing: unknown = code === "NOT_FOUND" ? Reflect.get(Object(data), "id") : undefined;
-      const reason: unknown = Reflect.get(Object(error), "reason");
+      const reason: unknown =
+        Reflect.get(Object(data), "reason") ?? Reflect.get(Object(error), "reason");
       this.rejected.push({
         seat: this.#seat,
         ...pushed,

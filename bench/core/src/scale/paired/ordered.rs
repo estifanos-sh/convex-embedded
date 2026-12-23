@@ -1,0 +1,549 @@
+//! `ordered <bench pack> <socket> [dir]`: a device's sender record is ordered before any push
+//! sealing under it (docs/spec/sync/keys.yaml, Ordered), over the bench application's deployment in
+//! process as `paired.rs` plays it. Alice creates a sealed vault; Bob unlocks it by her link and
+//! seats himself. Bob's first sealed write draws his record online; Alice's first write after she
+//! removes Carol draws hers under the new generation; and Bob's first write in a fresh vault,
+//! drawn offline, is followed by a relaunch before he reconnects. Each push leaves its device only
+//! once the deployment answered the append carrying its record. So does Bob's write naming a sealed
+//! file, whose sender handle only the file's own bytes carry, drawn offline and still unanswered
+//! once Alice removed him, while a file named after his record was answered goes out with no append
+//! ahead of it. A push sealing nothing reads no sender record to decide its order.
+
+use std::path::{Path, PathBuf};
+use std::process::ExitCode;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use bench_trace::gate;
+use binding::{CallKind, CoreInput};
+use value::Value;
+
+use super::{Driven, Peer, URL, World, object, request};
+
+const ITEM: &str = "core ordered record";
+/// Alice's watch of the vault's memberships.
+const MEMBERS: u32 = 9_101;
+/// A member's watch of the secret, which discloses the row his write patches.
+const PAID: u32 = 9_102;
+/// A member's watch of the vault, which discloses the audience his write's sealed argument names.
+const VAULT: u32 = 9_103;
+/// The driver's reads of the sender records a push's handles leave unsent.
+static ORDERING: AtomicU64 = AtomicU64::new(0);
+
+fn entered(label: &'static str) {
+    if label == "dispatch: ordered read" {
+        ORDERING.fetch_add(1, Ordering::Relaxed);
+    }
+}
+
+const fn left() {}
+
+/// The order reads the driver takes while `act` plays.
+fn reads(
+    world: &mut World,
+    act: impl FnOnce(&mut World) -> Result<(), String>,
+) -> Result<u64, String> {
+    let began = ORDERING.load(Ordering::Relaxed);
+    act(world)?;
+    Ok(ORDERING.load(Ordering::Relaxed) - began)
+}
+
+pub(super) fn pay(owner: &str, salary: f64) -> Value {
+    object(&[
+        ("owner", Value::String(owner.to_owned())),
+        ("salary", Value::Float64(salary)),
+    ])
+}
+
+pub(super) fn text(value: &Value, key: &str) -> Result<String, String> {
+    value
+        .get(key)
+        .and_then(Value::as_str)
+        .map(str::to_owned)
+        .ok_or_else(|| format!("no {key} in {value:?}"))
+}
+
+pub(super) fn watch(
+    world: &mut World,
+    at: usize,
+    watch: u32,
+    name: &str,
+    args: &Value,
+) -> Result<(), String> {
+    let peer = world.peers.get_mut(at).ok_or("no such device")?;
+    let provider = peer.provider;
+    peer.driven.drive(vec![CoreInput::Watch {
+        watch,
+        provider,
+        request: request(CallKind::Query, name, args),
+        hosted: true,
+    }])?;
+    world.settle()
+}
+
+/// A sealed vault Alice creates, each of the others unlocking it by her link and seating himself.
+pub(super) struct Vault {
+    /// The vault as Alice's device names it.
+    pub(super) local: Value,
+    /// The vault as the deployment names it, which the others' devices hold.
+    pub(super) hosted: Value,
+    /// The vault's secret as the deployment names it.
+    pub(super) secret: Value,
+}
+
+/// The devices of Alice and of `invited`, booted on `world`.
+pub(super) fn booted(
+    pack: &str,
+    program: &str,
+    dir: &Path,
+    invited: &[&'static str],
+) -> Result<World, String> {
+    let mut world = World::open(program)?;
+    for (session, user) in std::iter::once(&"alice").chain(invited).enumerate() {
+        let session = u32::try_from(session + 1).map_err(|error| error.to_string())?;
+        let mut peer = Peer::new(user, session, Driven::apart(pack, &dir.join(user))?);
+        peer.boot()?;
+        world.peers.push(peer);
+    }
+    world.settle()?;
+    Ok(world)
+}
+
+/// Alice creates a vault, and devices `1..=invited` unlock it and seat themselves.
+pub(super) fn opened(world: &mut World, invited: usize, run: &str) -> Result<Vault, String> {
+    let created = world.call(
+        0,
+        CallKind::Mutation,
+        "vaults:create",
+        &object(&[
+            ("run", Value::String(run.to_owned())),
+            ("pay", pay("alice", 1.0)),
+        ]),
+    )?;
+    world.settle()?;
+    let vault = Value::String(text(&created, "vault")?);
+    let secret = Value::String(text(&created, "secret")?);
+    for at in 1..=invited {
+        world.call(
+            0,
+            CallKind::Mutation,
+            "_embedded/keys:invite",
+            &object(&[
+                ("audience", vault.clone()),
+                ("url", Value::String(URL.to_owned())),
+            ]),
+        )?;
+        let link = world
+            .peers
+            .first()
+            .and_then(|alice| alice.shares.last())
+            .and_then(|link| link.split_once('#'))
+            .map(|(_, link)| link.to_owned())
+            .ok_or("no invite link")?;
+        world.call(
+            at,
+            CallKind::Mutation,
+            "_embedded/keys:unlock",
+            &object(&[("value", Value::String(link))]),
+        )?;
+        world.settle()?;
+        world.call(
+            at,
+            CallKind::Mutation,
+            "vaults:seat",
+            &object(&[
+                ("vault", vault.clone()),
+                ("seats", Value::Float64(1.0)),
+                ("count", Value::Float64(0.0)),
+            ]),
+        )?;
+        world.settle()?;
+    }
+    let lineage = |rows: Vec<serde_json::Value>, of: &Value, what: &str| {
+        rows.into_iter()
+            .find(|row| row["embedded"]["lineage"].as_str() == of.as_str())
+            .and_then(|row| row["_id"].as_str().map(|id| Value::String(id.to_owned())))
+            .ok_or_else(|| format!("the deployment holds no {what}"))
+    };
+    let hosted = lineage(world.socket.rows("vaults")?, &vault, "vault")?;
+    let secret = lineage(world.socket.rows("secrets")?, &secret, "secret")?;
+    watch(
+        world,
+        0,
+        MEMBERS,
+        "vaults:members",
+        &object(&[("vault", vault.clone())]),
+    )?;
+    for at in 1..=invited {
+        watch(
+            world,
+            at,
+            PAID,
+            "vaults:secret",
+            &object(&[("secret", secret.clone())]),
+        )?;
+        watch(
+            world,
+            at,
+            VAULT,
+            "vaults:named",
+            &object(&[("vault", hosted.clone())]),
+        )?;
+    }
+    Ok(Vault {
+        local: vault,
+        hosted,
+        secret,
+    })
+}
+
+pub(super) fn member(world: &mut World, vault: &Value, name: &str) -> Result<String, String> {
+    world
+        .socket
+        .rows("vaultMembers")?
+        .into_iter()
+        .filter(|row| row["embedded"]["refs"]["/vault"].as_str() == vault.as_str())
+        .filter_map(|row| row["user"].as_str().map(str::to_owned))
+        .find(|user| user.contains(name))
+        .ok_or_else(|| format!("the deployment seats no {name} in the vault"))
+}
+
+/// Device `at` sets the secret's pay, a sealed argument it writes.
+pub(super) fn repay(
+    world: &mut World,
+    at: usize,
+    vault: &Vault,
+    run: &str,
+    salary: f64,
+) -> Result<(), String> {
+    world.call(
+        at,
+        CallKind::Mutation,
+        "vaults:repay",
+        &object(&[
+            ("secret", vault.secret.clone()),
+            ("vault", vault.hosted.clone()),
+            ("run", Value::String(run.to_owned())),
+            ("pay", pay("bob", salary)),
+        ]),
+    )?;
+    Ok(())
+}
+
+/// Alice adds `count` secrets to her vault, each paid one sealed value.
+pub(super) fn stock(
+    world: &mut World,
+    vault: &Value,
+    count: f64,
+    salary: f64,
+) -> Result<(), String> {
+    world.call(
+        0,
+        CallKind::Mutation,
+        "vaults:stock",
+        &object(&[
+            ("vault", vault.clone()),
+            ("count", Value::Float64(count)),
+            ("pay", pay("alice", salary)),
+        ]),
+    )?;
+    Ok(())
+}
+
+/// Whether, among the frames `session`'s socket carried, the first push of `function` went out
+/// after the successful answer to the first append carrying a sender record, or `None` where either
+/// is missing.
+fn ordered(frames: &[String], function: &str) -> Option<bool> {
+    let parsed: Vec<serde_json::Value> = frames
+        .iter()
+        .filter_map(|frame| serde_json::from_str(frame).ok())
+        .collect();
+    let appended = parsed.iter().find(|frame| {
+        frame["udfPath"] == "_embedded/keyrings:append"
+            && frame["args"][0]["senders"]
+                .as_array()
+                .is_some_and(|senders| !senders.is_empty())
+    })?;
+    let request = appended["requestId"].clone();
+    let answered = parsed.iter().position(|frame| {
+        frame["type"] == "MutationResponse"
+            && frame["requestId"] == request
+            && frame["success"] == true
+    })?;
+    let pushed = parsed.iter().position(|frame| {
+        frame["udfPath"] == "embedded:push"
+            && frame["args"][0]["request"]["record"]["n"].as_str() == Some(function)
+    })?;
+    Some(pushed > answered)
+}
+
+/// The frames device `at`'s socket carries while `act` plays.
+fn heard(
+    world: &mut World,
+    at: usize,
+    act: impl FnOnce(&mut World) -> Result<(), String>,
+) -> Result<Vec<String>, String> {
+    let session = world.peers.get(at).ok_or("no such device")?.session;
+    world.socket.hearing = Some(session);
+    world.socket.heard = Some(Vec::new());
+    let acted = act(world);
+    let frames = world.socket.heard.take().unwrap_or_default();
+    world.socket.hearing = None;
+    acted.map(|()| frames)
+}
+
+/// Bob's first sealed write, online.
+fn first(pack: &str, program: &str, dir: &Path) -> Result<Option<bool>, String> {
+    let mut world = booted(pack, program, dir, &["bob"])?;
+    let vault = opened(&mut world, 1, "ordered")?;
+    let frames = heard(&mut world, 1, |world| {
+        repay(world, 1, &vault, "ordered", 2.0)?;
+        world.settle()
+    })?;
+    Ok(ordered(&frames, "vaults:repay"))
+}
+
+/// Alice's first write after she removes Carol, under the generation the removal re-keys to
+/// (docs/spec/sync/keys.yaml, Generation).
+fn rekeyed(pack: &str, program: &str, dir: &Path) -> Result<Option<bool>, String> {
+    let mut world = booted(pack, program, dir, &["carol"])?;
+    let vault = opened(&mut world, 1, "ordered")?;
+    let carol = member(&mut world, &vault.local, "carol")?;
+    world.call(
+        0,
+        CallKind::Mutation,
+        "vaults:remove",
+        &object(&[
+            ("vault", vault.local.clone()),
+            ("user", Value::String(carol)),
+        ]),
+    )?;
+    world.settle()?;
+    let frames = heard(&mut world, 0, |world| {
+        stock(world, &vault.local, 1.0, 5.0)?;
+        world.settle()
+    })?;
+    Ok(ordered(&frames, "vaults:stock"))
+}
+
+/// Bob's first sealed write, offline, then a relaunch before he reconnects.
+fn relaunched(pack: &str, program: &str, dir: &Path) -> Result<Option<bool>, String> {
+    let mut world = booted(pack, program, dir, &["bob"])?;
+    let vault = opened(&mut world, 1, "ordered")?;
+    world.network(1, false)?;
+    repay(&mut world, 1, &vault, "ordered", 2.0)?;
+    world.restart_between(1, false, &|_| Ok(()))?;
+    let frames = heard(&mut world, 1, |world| {
+        world.network(1, true)?;
+        world.settle()
+    })?;
+    Ok(ordered(&frames, "vaults:repay"))
+}
+
+/// The order reads Alice's plain push takes, and Bob's first sealed write's, which shows the count
+/// is taken at all.
+fn plain(pack: &str, program: &str, dir: &Path) -> Result<(u64, u64), String> {
+    let mut world = booted(pack, program, dir, &["bob"])?;
+    let vault = opened(&mut world, 1, "ordered")?;
+    let mut frames = Vec::new();
+    let plain = reads(&mut world, |world| {
+        frames = heard(world, 0, |world| {
+            world.call(
+                0,
+                CallKind::Mutation,
+                "vaults:open",
+                &object(&[("run", Value::String("ordered".to_owned()))]),
+            )?;
+            world.settle()
+        })?;
+        Ok(())
+    })?;
+    if !frames.iter().any(|frame| {
+        serde_json::from_str::<serde_json::Value>(frame).is_ok_and(|frame| {
+            frame["udfPath"] == "embedded:push"
+                && frame["args"][0]["request"]["record"]["n"].as_str() == Some("vaults:open")
+        })
+    }) {
+        return Err("Alice's plain push was never heard".to_owned());
+    }
+    let sealed = reads(&mut world, |world| {
+        repay(world, 1, &vault, "ordered", 2.0)?;
+        world.settle()
+    })?;
+    Ok((plain, sealed))
+}
+
+/// Device `at` stores a file and names it in row `n` of the vault's sealed files.
+fn filed(world: &mut World, at: usize, vault: &Vault, n: f64) -> Result<(), String> {
+    let upload = world.call(
+        at,
+        CallKind::Mutation,
+        "vaults:generateUploadUrl",
+        &object(&[]),
+    )?;
+    let upload = upload.as_str().ok_or("no upload URL")?.to_owned();
+    let peer = world.peers.get_mut(at).ok_or("no such device")?;
+    let file = Value::String(peer.driven.uploaded(&upload, b"a file", "text/plain")?);
+    world.call(
+        at,
+        CallKind::Mutation,
+        "vaults:file",
+        &object(&[
+            ("vault", vault.hosted.clone()),
+            ("n", Value::Float64(n)),
+            ("file", file),
+        ]),
+    )?;
+    Ok(())
+}
+
+/// Bob, offline, names a sealed file, drawing his record, and Alice removes him before he
+/// reconnects: his record's append is refused, so the push naming the file never goes out ahead of
+/// an answer that files it (docs/spec/fields/sealed.yaml, File).
+fn file(pack: &str, program: &str, dir: &Path) -> Result<Option<bool>, String> {
+    let mut world = booted(pack, program, dir, &["bob"])?;
+    let vault = opened(&mut world, 1, "ordered")?;
+    let bob = member(&mut world, &vault.local, "bob")?;
+    world.network(1, false)?;
+    filed(&mut world, 1, &vault, 0.0)?;
+    world.call(
+        0,
+        CallKind::Mutation,
+        "vaults:remove",
+        &object(&[("vault", vault.local.clone()), ("user", Value::String(bob))]),
+    )?;
+    world.settle()?;
+    let frames = heard(&mut world, 1, |world| {
+        world.network(1, true)?;
+        world.settle()
+    })?;
+    Ok(Some(
+        !pushed(&frames, "vaults:file") || ordered(&frames, "vaults:file") == Some(true),
+    ))
+}
+
+/// Whether the first push of `function` among `frames` went out.
+fn pushed(frames: &[String], function: &str) -> bool {
+    frames.iter().any(|frame| {
+        serde_json::from_str::<serde_json::Value>(frame).is_ok_and(|frame| {
+            frame["udfPath"] == "embedded:push"
+                && frame["args"][0]["request"]["record"]["n"].as_str() == Some(function)
+        })
+    })
+}
+
+/// Bob names a sealed file once the append carrying his record was answered: the push goes out
+/// with no append ahead of it.
+fn answered(pack: &str, program: &str, dir: &Path) -> Result<Option<bool>, String> {
+    let mut world = booted(pack, program, dir, &["bob"])?;
+    let vault = opened(&mut world, 1, "ordered")?;
+    repay(&mut world, 1, &vault, "ordered", 2.0)?;
+    world.settle()?;
+    let frames = heard(&mut world, 1, |world| {
+        filed(world, 1, &vault, 0.0)?;
+        world.settle()
+    })?;
+    Ok(Some(
+        pushed(&frames, "vaults:file") && ordered(&frames, "vaults:file").is_none(),
+    ))
+}
+
+/// Plays `scenario` in a directory of its own under `dir`, removed after.
+pub(super) fn apart<T>(
+    dir: &Path,
+    name: &str,
+    scenario: impl FnOnce(&Path) -> Result<T, String>,
+) -> Result<T, String> {
+    let dir = dir.join(name);
+    std::fs::create_dir_all(&dir).map_err(|error| format!("{}: {error}", dir.display()))?;
+    let played = scenario(&dir);
+    std::fs::remove_dir_all(&dir).ok();
+    played.map_err(|error| format!("{name}: {error}"))
+}
+
+/// One play of the row: whether its push went out after its record's append was answered.
+type Scenario = fn(&str, &str, &Path) -> Result<Option<bool>, String>;
+
+pub(in super::super) fn run(args: &[String]) -> ExitCode {
+    let (Some(pack), Some(program)) = (args.first(), args.get(1)) else {
+        eprintln!("usage: bench-core scale ordered <bench pack> <socket> [dir]");
+        return ExitCode::FAILURE;
+    };
+    storage::PHASES.get_or_init(|| (entered, left));
+    let dir = args
+        .get(2)
+        .map_or_else(
+            || std::env::temp_dir().join("device-harness"),
+            PathBuf::from,
+        )
+        .join(format!("ordered-{}", std::process::id()));
+    let scenarios: [(&str, &str, Scenario); 5] = [
+        (
+            "first",
+            "a member's first sealed write is pushed only once its record's append is answered",
+            first,
+        ),
+        (
+            "rekeyed",
+            "a write right after a re-key is pushed only once its new record's append is answered",
+            rekeyed,
+        ),
+        (
+            "relaunched",
+            "a write drawn offline and relaunched is pushed only once its record's append is answered",
+            relaunched,
+        ),
+        (
+            "file",
+            "a write naming a sealed file is never pushed ahead of the answer filing its record",
+            file,
+        ),
+        (
+            "answered",
+            "a write naming a sealed file after its record's append was answered is pushed with no append ahead",
+            answered,
+        ),
+    ];
+    let mut pass = true;
+    for (name, row, scenario) in scenarios {
+        let played = apart(&dir, name, |dir| scenario(pack, program, dir));
+        let (held, bound) = match played {
+            Ok(Some(after)) => (after, format!("held: {after}")),
+            Ok(None) => (false, "no push or no record append heard".to_owned()),
+            Err(error) => (false, error),
+        };
+        pass &= held;
+        let at = u64::from(!held);
+        println!(
+            "{}",
+            gate(ITEM, row, "pushes ahead", (1, 1), (at, at), &bound, held)
+        );
+    }
+    let row = "a push sealing nothing reads no sender record to decide its order";
+    let (at, bound, held) = match apart(&dir, "plain", |dir| plain(pack, program, dir)) {
+        Ok((plain, sealed)) => (
+            plain,
+            format!("= 0, beside {sealed} for Bob's first sealed write"),
+            plain == 0 && sealed > 0,
+        ),
+        Err(error) => (u64::MAX, error, false),
+    };
+    pass &= held;
+    println!(
+        "{}",
+        gate(
+            ITEM,
+            row,
+            "order reads a plain push",
+            (1, 1),
+            (at, at),
+            &bound,
+            held
+        )
+    );
+    std::fs::remove_dir_all(&dir).ok();
+    if pass {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::FAILURE
+    }
+}
