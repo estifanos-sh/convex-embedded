@@ -133,11 +133,10 @@ Counted:
 
 Given:
   rule: >-
-    Only a replicated write gives a pair its lineage (Inline, runtime/schema.yaml Reserved), and a
-    call a device sends names each lineage that device files by its hosted id at its one argument
-    binding (storage/ids.md, Behind), so such a call's plain mutation stores a hosted id, which
-    answers no ref.
-  from: [Inline, runtime/schema.Reserved, principles.OnePath]
+    Only a replicated write gives a pair its lineage (Inline, runtime/schema.yaml Reserved): a plain
+    mutation handing `ctx.db` a client's object as `pairs` is refused by the field's byte string
+    (Packed), writing nothing.
+  from: [Inline, Packed, runtime/schema.Reserved, principles.OnePath]
 
 Planted:
   rule: >-

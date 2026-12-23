@@ -19,6 +19,15 @@ const PLANTED: &str = "planted";
 /// The minted id of `table` spelled with the 16 bytes of `hosted`, the id the deployment once
 /// mapped to `hosted` itself, and the pairs that name `hosted` by it.
 fn forged(table: &str, hosted: &str) -> Option<(String, Vec<u8>)> {
+    let bits = spelled(hosted)?;
+    Some((
+        value::Minted { table, bits }.text(),
+        packed(table, hosted, bits)?,
+    ))
+}
+
+/// The 16 bytes `hosted`, a hosted id, spells after its table number.
+fn spelled(hosted: &str) -> Option<[u8; 16]> {
     const BASE32: &[u8; 32] = b"0123456789abcdefghjkmnpqrstvwxyz";
     let mut bytes = Vec::new();
     let (mut held, mut bits) = (0_u32, 0_u32);
@@ -32,15 +41,29 @@ fn forged(table: &str, hosted: &str) -> Option<(String, Vec<u8>)> {
         }
     }
     let table_bytes = bytes.iter().position(|byte| byte & 0x80 == 0)? + 1;
-    let bits: [u8; 16] = bytes.get(table_bytes..table_bytes + 16)?.try_into().ok()?;
+    bytes.get(table_bytes..table_bytes + 16)?.try_into().ok()
+}
+
+/// The packed pairs naming `hosted`, of `table`, by the minted lineage of `bits`
+/// (docs/spec/fields/lineage.yaml, Packed).
+fn packed(table: &str, hosted: &str, bits: [u8; 16]) -> Option<Vec<u8>> {
     let mut pairs = value::Writer::new();
     pairs.count(1);
     pairs.str(table);
     pairs.u32(value::Hosted::decode(hosted)?.table);
     pairs.count(1);
+    pairs.raw(&spelled(hosted)?);
     pairs.raw(&bits);
-    pairs.raw(&bits);
-    Some((value::Minted { table, bits }.text(), pairs.finish()))
+    Some(pairs.finish())
+}
+
+/// The minted lineage a stored row's packed pairs give `id`, of `table`.
+fn paired(row: &serde_json::Value, table: &str, id: &str) -> Option<String> {
+    let bytes = row["embedded"]["pairs"]["$bytes"].as_str()?;
+    storage::Packed::decode(&bench_driver::scale::driver::unbase64(bytes))
+        .ok()?
+        .lineage(&[table.to_owned()], id)
+        .map(|(_, lineage)| lineage)
 }
 
 /// The memos device `at` lists in `vault`, none while the list loads.
@@ -479,6 +502,9 @@ fn crossed(
         .and_then(|row| row["_id"].as_str().map(str::to_owned))
         .ok_or("memo 0 is not stored")?;
     let forged = lineage_of(&mut world, "vaults", eight)?;
+    let pairs = value::Minted::decode(&forged)
+        .and_then(|minted| packed("vaults", seven, minted.bits))
+        .ok_or("vault 8's lineage is no minted id")?;
     let embedded = object(&[(
         "embedded",
         object(&[
@@ -502,7 +528,7 @@ fn crossed(
                 "raw:spread",
                 &serde_json::json!({
                     "memo": hosted,
-                    "row": { "embedded": { "lineage": memo, "pairs": { seven.as_str(): forged } } },
+                    "row": { "embedded": { "lineage": memo, "pairs": { "$bytes": super::base64(&pairs) } } },
                 }),
             )
             .map(|_| Value::Null),
@@ -531,22 +557,14 @@ fn crossed(
         return Ok((Vec::new(), reach, unended));
     }
     match (how, &answered) {
-        ("plain", Ok(_)) => {}
+        ("plain", Err(error)) if error.contains(UNPACKED) => {}
         (_, Err(error)) if how != "plain" && error.contains(REFUSED) => {}
         (_, Err(error)) => wrong.push(format!("{how}: failed otherwise: {error}")),
         (_, Ok(_)) => wrong.push(format!("{how}: was not refused")),
     }
     let stored = world.socket.rows("memos")?;
-    let paired = |row: &serde_json::Value| row["embedded"]["pairs"][seven.as_str()].clone();
-    let zero = stored.iter().find(|row| row["n"] == 0.0).map(paired);
-    if how == "plain" && zero.as_ref().and_then(serde_json::Value::as_str) != Some(eight) {
-        wrong.push(format!(
-            "plain: memo 0 pairs vault 7 with {zero:?}, not vault 8's hosted id"
-        ));
-    }
     for row in &stored {
-        let named = &row["embedded"]["pairs"][seven.as_str()];
-        if *named == forged.as_str() {
+        if paired(row, "vaults", seven).as_deref() == Some(forged.as_str()) {
             wrong.push(format!(
                 "{how}: memo {} stored vault 8's lineage for vault 7",
                 row["n"]
@@ -666,10 +684,10 @@ fn memo_text(world: &mut World) -> Result<String, String> {
 /// What Bob's third device got wrong of his edit of memo 0 `id`, `answered`, its audience argument
 /// naming the pair's lineage, which the device files no row by: answered otherwise than
 /// [`UNAUDIENCED`], or sent; and of his rewrite of it by a `ctx.open` over memo 0's envelope:
-/// `unended` set while it still loads once the world settles, and wrong unless it is refused
-/// [`UNHELD`] then, forwarded before then and its caller told the deployment's
-/// [`FORWARD_REFUSED`], or, once his read of vault 8's row reruns it, forwarded, refused
-/// [`FORWARD_REFUSED`] by the deployment and its caller told [`UNHELD`].
+/// `unended` set whenever it still loads once the world settles, whatever follows, and wrong unless
+/// it is refused [`UNHELD`] then, forwarded before then and its caller told the deployment's
+/// [`FORWARD_REFUSED`], or, still loading, its rerun by his read of vault 8's row is forwarded,
+/// refused [`FORWARD_REFUSED`] by the deployment and its caller told [`UNHELD`].
 fn unaudienced(
     world: &mut World,
     (id, edit, eight): (&Value, &Value, &str),
@@ -720,13 +738,16 @@ fn unaudienced(
                 || failure.data.as_ref().and_then(|data| data.get("code"))
                     == Some(&Value::String(UNHELD.to_owned()))
     );
-    match &waiting {
-        Ok(None) if refused && heard_unheld => *unended = true,
-        Err(error) if error.contains(UNHELD) => {}
-        Err(error) if refused && error.contains(FORWARD_REFUSED) => {}
-        _ => wrong.push(format!(
+    *unended = matches!(waiting, Ok(None));
+    let ended = match &waiting {
+        Ok(None) => refused && heard_unheld,
+        Err(error) => error.contains(UNHELD) || refused && error.contains(FORWARD_REFUSED),
+        Ok(Some(_)) => false,
+    };
+    if !ended {
+        wrong.push(format!(
             "bob's rewrite of memo 0 by ctx.open answered {waiting:?} once the world settled and, after his read of vault 8's row, {rewritten:?}, its forward refused {FORWARD_REFUSED} {refused}"
-        )),
+        ));
     }
     Ok(wrong)
 }
@@ -914,7 +935,11 @@ const NOT_MEMBER: &str = "NOT_A_MEMBER";
 /// revision of the row the edit wrote (docs/spec/mutations/revisions.yaml, Origin).
 const KEPT: &str = "rejected:EMBEDDED_REJECTED";
 
-pub(super) const CROSSED: &str = "a client's object naming `embedded`, its pairs naming vault 7 by vault 8's lineage, reaching memo 0 through Embedded by a plain Convex mutation's patch or a replicated mutation's patch, replace or insert, stores no minted lineage in any pair, the argument binding having named each lineage by its hosted id, and leaves Bob's second device naming vault 7 as itself, his memo for vault 7 in vault 7, and Dave, of vault 8 alone, unable to open it";
+/// Convex's refusal of a document whose `embedded.pairs` is no byte string
+/// (docs/spec/fields/lineage.yaml, Packed).
+const UNPACKED: &str = "Path: .embedded.pairs";
+
+pub(super) const CROSSED: &str = "a client's object naming `embedded`, its pairs naming vault 7 by vault 8's lineage, reaching memo 0 through Embedded is refused, by the schema's packed pairs for a plain Convex mutation's patch and as a reserved field for a replicated mutation's patch, replace or insert, stores no minted lineage in any pair, and leaves Bob's second device naming vault 7 as itself, his memo for vault 7 in vault 7, and Dave, of vault 8 alone, unable to open it";
 
 /// [`crossed`] by each way through Embedded, gated as [`CROSSED`], and the direct write, gated as
 /// [`REACHED`]: each of what went wrong one red.
