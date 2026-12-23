@@ -79,9 +79,7 @@ Offline:
     kept one (runtime/tabs.yaml, Receipt), and a refusal is traced with its typed code and kept as
     mutations/revisions.yaml, Called says. One
     sent before a close that took its answer runs once: the deployment answers its resend from its
-    receipt (storage/outbox.md, Twice). Reach decides one thing only, when a
-    mutation waiting on an unreached field (runtime/kernel.yaml, Loaded) stops waiting for the
-    field and waits for the deployment (sync/driver.yaml, Reach says when it is out of reach).
+    receipt (storage/outbox.md, Twice).
   from:
     [
       Deployment,

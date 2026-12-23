@@ -3,7 +3,7 @@
 
 Typed:
   rule: >-
-    Every Embedded failure reaches an application in one shape, Convex's, whether the device raised
+    Every Embedded failure reaches a caller in one shape, Convex's, whether the device raised
     it or the deployment did: a `ConvexError` whose `data` carries its `code`, and where one code
     has several causes a `refusal` that names why it was answered. A device's error is an
     `EmbeddedError`, a `ConvexError` whose `data` is its code, its refusal and, for a rejected

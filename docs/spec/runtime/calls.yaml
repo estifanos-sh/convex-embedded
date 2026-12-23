@@ -499,10 +499,9 @@ Took:
     `took`: The turn took `writes` mutation calls the host gave, told after its answers by the
     native host loop, whose application lands a turn's answers on a thread of its own
     (queries/watches.yaml, Taken). The core takes a mutation in the turn whose reply carries its
-    settle, with every answer of its write, or in which it waits on its provider, behind an
-    unreached field or an unanswered slot, or for the deployment (runtime/kernel.yaml, Gated,
-    Loaded, Decided); a run still on the device, or a commit that has not landed, leaves it
-    untaken.
+    settle, with every answer of its write, or in which it waits on its provider, on what Loaded
+    names, or for the deployment (runtime/kernel.yaml, Gated, Loaded, Decided); a run still on the
+    device, or a commit that has not landed, leaves it untaken.
   from: [queries/watches.Taken, runtime/kernel.Gated, runtime/kernel.Loaded, runtime/kernel.Decided]
 
 Share:

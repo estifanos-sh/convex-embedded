@@ -32,10 +32,10 @@ OnePath:
     application call and is split into bounded steps. A document has one name in a device's storage,
     its lineage, under which it and its application index entries are filed; the deployment and the
     wire name it by its hosted id, translated at the one boundary that receives it. Storage keys a
-    document by a hosted id other than its lineage only in the id mapping, the lineage pair and the
-    indexes of protocol state that storage/layout.md spells with one, none of them a second name for
-    it; frozen sealed data (NoCompat) is read at that boundary. Code no product path reaches is
-    deleted.
+    document by a hosted id other than its lineage only in the id mapping, the lineage pair, the
+    indexes of protocol state that storage/layout.md spells with one and a reference to a row no
+    mapping names yet, none of them a second name for it; frozen sealed data (NoCompat) is read at
+    that boundary. Code no product path reaches is deleted.
   from: []
 
 Events:
@@ -118,7 +118,8 @@ Authorization:
     pending writes holding by their own rules (sync/pages.yaml, Release); inside one, membership
     bounds disclosure: a table naming it discloses to its verified members what membership
     admits, whatever its queries return (fields/sealed.yaml, Audience), and confidentiality fails
-    closed: an audience without a verified keyless root is keyed.
+    closed: an audience without a verified keyless root is keyed. An id reveals nothing about its
+    row, and none can be derived from another.
   from: []
 
 Cost:

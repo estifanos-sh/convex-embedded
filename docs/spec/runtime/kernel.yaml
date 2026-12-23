@@ -217,10 +217,11 @@ Gated:
 
 Loaded:
   rule: >-
-    A mutation refused on a field a held page disclosed that the device has not reached, and every
-    mutation after it, waits in arrival order and is judged again once a field may have landed or
-    the deployment's reachability moved (fields/disclosure.yaml, Behind), in reach the deployment's
-    answer decides it (Decided), and when out of reach it is the deployment's to answer (Decided); a replicated mutation the deployment answers waits unsent
+    A mutation refused while the keys' state loads (sync/keys.yaml, Added), a row it names is
+    looked up (fields/sealed.yaml, Looked) or a sealed file's bytes are still to land
+    (fields/sealed.yaml, Unkeyed), and every mutation after it, waits in arrival order and is
+    judged again once what it waits on or the deployment's reachability may have moved
+    (fields/disclosure.yaml, Behind); a replicated mutation the deployment answers waits unsent
     apart from them, nothing behind it, and runs on the device again only once no deployment can
     answer it (mutations/online.yaml, Offline). A mutation
     of a store started against a deployment, and every mutation after it, waits the same way until
@@ -231,8 +232,8 @@ Loaded:
     back to wait as it waited, ahead of the calls made since, as the store's own call: numbered
     apart from the host's calls and never twice, so a host hears its answer only through a call of
     its own that joins it (runtime/tabs.yaml, Superseded). Once laid it waits on every refusal
-    `EMBEDDED_UNHELD` until it runs, not only on an unreached field, while replication has not
-    ended (sync/replication.yaml, Terminal), for its call was made where the deployment could answer and neither a relaunch
+    `EMBEDDED_UNHELD` until it runs, while replication has not ended (sync/replication.yaml,
+    Terminal), for its call was made where the deployment could answer and neither a relaunch
     nor a host's stop moves a fact it waits on: with no deployment configured it waits for the host
     to configure one, as a forwarded call does (mutations/online.yaml, Offline). An end judges it
     again, and its refusal then settles it. Its run, throw or
@@ -261,9 +262,9 @@ Decided:
     (fields/base.yaml, Trailed), or named a hosted row the store does not hold
     (mutations/online.yaml, Unheld); any other code is the device's own refusal, and a call with a
     sealed argument or one a membership write decides never goes (fields/sealed.yaml, Unkeyed). A
-    refused mutation waits instead while it met an unreached field and the deployment is reachable,
-    or while the keys' state loads (sync/keys.yaml, Added). A forwarded call is a barrier in the push
-    queue (Barred), and the mutations called after it run on the device as ever.
+    refused mutation waits instead while the keys' state loads (sync/keys.yaml, Added). A forwarded
+    call is a barrier in the push queue (Barred), and the mutations called after it run on the
+    device as ever.
   from:
     [
       mutations/online.Deployment,
@@ -391,11 +392,11 @@ Awaited:
     An action runs until it settles or awaits an effect: the core performs what it can itself, an
     action's `setTimeout` sleeps until its wall time wakes it, and a `fetch` waits for the host's
     answer by the id it named. Its `runQuery` and `runMutation` are calls of its own as
-    the identity and in the partition it began in: a replicated `runMutation` refused on what the
-    device has not reached waits in its place among the device's mutations and runs again under the
-    mutation id its first run minted, as a mutation that waits so does (Loaded), and the action
-    waits on its answer; `ctx.storage.store` stages and publishes its bytes
-    as one file, and `ctx.storage.get` answers a file's bytes and type or `null`. No call's answer
+    the identity and in the partition it began in: a replicated `runMutation` refused on what a
+    mutation waits for (Loaded) waits in its place among the device's mutations and runs again under
+    the mutation id its first run minted, and the action waits on its answer;
+    `ctx.storage.store` stages and publishes its bytes as one file, and `ctx.storage.get` answers a
+    file's bytes and type or `null`. No call's answer
     waits for the commits of the mutations it ran, and an action the engine cannot carry on ends
     with that failure (runtime/handlers.yaml, Action).
   from: [runtime/handlers.Action, Loaded, principles.Events]

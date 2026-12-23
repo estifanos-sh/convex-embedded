@@ -778,7 +778,6 @@ impl HeldPage {
         }
     }
 
-    /// docs/spec/sync/remote.yaml, Positioned
     /// docs/spec/sync/pages.yaml, Lent
     fn splits(&self) -> impl Iterator<Item = Endpoint> + use<'_> {
         self.bounds.iter().flat_map(|split| {
@@ -792,6 +791,7 @@ impl HeldPage {
         })
     }
 
+    /// docs/spec/sync/remote.yaml, Positioned
     fn end(&self) -> Option<(&str, Option<&str>)> {
         self.end
             .as_ref()
