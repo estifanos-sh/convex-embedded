@@ -135,6 +135,8 @@ export const CONVEX: Readonly<Record<string, Mistake>> = {
   "nested call lacking an argument": (ctx) => call(ctx, "runMutation", ref("mistakes:taken"), {}),
   "nested call of an argument's type": (ctx) =>
     call(ctx, "runMutation", ref("mistakes:taken"), { n: "x" }),
+  "nested call of 0 for a literal -0 beside NaN and Infinity": (ctx) =>
+    call(ctx, "runMutation", ref("mistakes:literal"), { infinity: Infinity, nan: NaN, zero: 0 }),
   "nested call with a Set": (ctx) =>
     call(ctx, "runMutation", ref("mistakes:taken"), { n: new Set() }),
   "nested call past 16 MiB": (ctx) =>

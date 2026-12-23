@@ -9,6 +9,13 @@ export const taken = replicated.mutation({
   handler: async () => null,
 });
 
+/** docs/spec/runtime/schema.yaml, Checked: literals JSON has no number for, which Convex exports
+ * tagged. */
+export const literal = replicated.mutation({
+  args: { infinity: v.literal(Infinity), nan: v.literal(NaN), zero: v.literal(-0) },
+  handler: async () => null,
+});
+
 export const made = replicated.mutation({
   args: { at: v.number(), ...given },
   handler: async (ctx, { at, ...given }) => await make(ctx, at, given),
