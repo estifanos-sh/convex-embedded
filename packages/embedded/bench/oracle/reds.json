@@ -2449,46 +2449,6 @@
   },
   {
     "side": "planted",
-    "class": "lost | the deployment holds # untrashed pages of the # made",
-    "steps": [
-      {
-        "op": "invite",
-        "at": 0,
-        "sealed": true
-      },
-      {
-        "op": "quiet"
-      },
-      {
-        "op": "join",
-        "at": 1
-      },
-      {
-        "op": "quiet"
-      },
-      {
-        "op": "network",
-        "at": 1,
-        "online": false
-      },
-      {
-        "op": "page",
-        "at": 1,
-        "into": "joined"
-      },
-      {
-        "op": "expel",
-        "at": 0
-      },
-      {
-        "op": "quiet"
-      }
-    ],
-    "owner": "oracle (T-01a29263-1ba9-7060-acde-0fc6fe676af3)",
-    "cause": "a page device 1 made offline in the space it joined, pushed after its co-member expelled it, is refused by the app's own pages:create (ConvexError NOT_FOUND, Principle 6) and kept as a rejected revision (Principle 5); lost counted a kept refusal only when its code began EMBEDDED_, and read it back through the app's rev:newest, which the same access check now refuses, so it counted the page lost. A kept refusal now counts whatever its code, and a page in a space its device was expelled from counts as kept, its view excused from online. The excuse stands: the create ran on the device and wrote its row, so its refusal is a revision of that row, which rev:unsaved's call revisions do not list (docs/spec/mutations/revisions.yaml, Called)"
-  },
-  {
-    "side": "planted",
     "class": "written | device # local/pins:toggle: EMBEDDED_COMMIT_INDETERMINATE commit outcome is indeterminate; reopen before resolving its outcome: the store instance ended",
     "steps": [
       {
@@ -7074,5 +7034,131 @@
     "entropy": 226,
     "owner": "oracle (T-01a29208-74ac)",
     "cause": "a host stop ends the session while an unslot's borne append is in flight; the ended client answered each keyring ask it was handed unanswered and the sealer asked it again, so the client owed an answer every turn and never retired; an ended client is handed no ask, and the next driver sends the append, which the quiet check's page shows (docs/spec/sync/remote.yaml, Ended)"
+  },
+  {
+    "side": "oracle",
+    "class": "excluded | device #'s account, removed from private space \"#\", holds a wrap of its newest generation",
+    "steps": [
+      {
+        "op": "invite",
+        "at": 0,
+        "sealed": true
+      },
+      {
+        "op": "quiet"
+      },
+      {
+        "op": "join",
+        "at": 1
+      },
+      {
+        "op": "quiet"
+      },
+      {
+        "op": "expel",
+        "at": 0
+      },
+      {
+        "op": "quiet"
+      }
+    ],
+    "owner": "sealing (T-01a29208-8234-7692-980d-dcae0bac257d)",
+    "cause": "an expel by a device that never held the removed member's membership row owes no Remove: members:remove reads the removed user's `readers` row by index, the owner's device holds only its own (spaces:get reads the caller's alone), so its run deletes `members` alone and its sealer is told of no removal; the deployment's replay of that record then deletes the `readers` row itself, which only a forwarded call is refused (server/replays.ts), so the deployment decided a membership (docs/spec/sync/keys.yaml, Added). The log keeps the removed account and its wrap of the newest generation, and the owner's room keeps crossing it"
+  },
+  {
+    "side": "oracle",
+    "class": "excluded | device #, removed from private space #, opens block # device # made there after its removal",
+    "steps": [
+      {
+        "op": "invite",
+        "at": 0,
+        "sealed": true
+      },
+      {
+        "op": "quiet"
+      },
+      {
+        "op": "join",
+        "at": 1
+      },
+      {
+        "op": "quiet"
+      },
+      {
+        "op": "page",
+        "at": 1,
+        "into": "joined"
+      },
+      {
+        "op": "quiet"
+      },
+      {
+        "op": "open",
+        "at": 0,
+        "page": 1
+      },
+      {
+        "op": "quiet"
+      },
+      {
+        "op": "expel",
+        "at": 0
+      },
+      {
+        "op": "block",
+        "at": 0,
+        "page": 1
+      },
+      {
+        "op": "type",
+        "at": 0,
+        "block": 2
+      },
+      {
+        "op": "gather"
+      }
+    ],
+    "owner": "sealing (T-01a29208-8234-7692-980d-dcae0bac257d)",
+    "cause": "an expel by a device that never held the removed member's membership row owes no Remove: members:remove reads the removed user's `readers` row by index, the owner's device holds only its own (spaces:get reads the caller's alone), so its run deletes `members` alone and its sealer is told of no removal; the deployment's replay of that record then deletes the `readers` row itself, which only a forwarded call is refused (server/replays.ts), so the deployment decided a membership (docs/spec/sync/keys.yaml, Added). The log keeps the removed account and its wrap of the newest generation, and the owner's room keeps crossing it: Bob's own core opens the keystroke Alice sealed after the expel, sent him over the room"
+  },
+  {
+    "side": "oracle",
+    "class": "excluded | device #'s account, removed from private space \"#\", holds a wrap of its newest generation",
+    "steps": [
+      {
+        "op": "invite",
+        "at": 0,
+        "sealed": true
+      },
+      {
+        "op": "quiet"
+      },
+      {
+        "op": "join",
+        "at": 1
+      },
+      {
+        "op": "quiet"
+      },
+      {
+        "op": "network",
+        "at": 1,
+        "online": false
+      },
+      {
+        "op": "page",
+        "at": 1,
+        "into": "joined"
+      },
+      {
+        "op": "expel",
+        "at": 0
+      },
+      {
+        "op": "quiet"
+      }
+    ],
+    "owner": "sealing (T-01a29208-8234-7692-980d-dcae0bac257d)",
+    "cause": "an expel by a device that never held the removed member's membership row owes no Remove: members:remove reads the removed user's `readers` row by index, the owner's device holds only its own (spaces:get reads the caller's alone), so its run deletes `members` alone and its sealer is told of no removal; the deployment's replay of that record then deletes the `readers` row itself, which only a forwarded call is refused (server/replays.ts), so the deployment decided a membership (docs/spec/sync/keys.yaml, Added). The log keeps the removed account and its wrap of the newest generation, and the owner's room keeps crossing it; planted before as: a page device 1 made offline in the space it joined, pushed after its co-member expelled it, is refused by the app's own pages:create (ConvexError NOT_FOUND, Principle 6) and kept as a rejected revision (Principle 5); lost counted a kept refusal only when its code began EMBEDDED_, and read it back through the app's rev:newest, which the same access check now refuses, so it counted the page lost. A kept refusal now counts whatever its code, and a page in a space its device was expelled from counts as kept, its view excused from online. The excuse stands: the create ran on the device and wrote its row, so its refusal is a revision of that row, which rev:unsaved's call revisions do not list (docs/spec/mutations/revisions.yaml, Called)"
   }
 ]

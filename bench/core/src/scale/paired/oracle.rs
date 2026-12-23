@@ -46,7 +46,9 @@
 //! **twice**, no reaction, visit or room page more than was called (docs/spec/storage/outbox.md,
 //! Twice);
 //! **keyed**, the deployment holds a keyring of every private space (docs/spec/sync/keys.yaml,
-//! Borne); **retired**, no forwarded
+//! Borne); **excluded**, a device removed from a private space holds no wrap of its newest
+//! generation, and its core opens no block a co-member made there after the removal, at `quiet`
+//! and at `gather` (docs/spec/sync/keys.yaml, Added); **retired**, no forwarded
 //! call's receipt its writer acknowledged, and no writer's receipts collected by two passes at
 //! once (docs/spec/mutations/admission.yaml, Retired); **online**, each device's open view shows
 //! its page, and its blocks as the deployment holds them, every level of its body in order; **answered**, each view of a room page
@@ -1675,6 +1677,14 @@ enum Since {
     Quieted,
 }
 
+/// A device's removal from a space by its co-member (**excluded**).
+struct Expelled {
+    /// The space, by its id as the removed device names it.
+    space: Value,
+    /// How many blocks the history held as the removal settled: every later one is sealed past it.
+    blocks: usize,
+}
+
 /// One history's world.
 pub(super) struct Rooms {
     world: World,
@@ -1841,7 +1851,7 @@ pub(super) struct Rooms {
     /// The files the devices attached (**filed**).
     attached: Vec<Attached>,
     /// The space each device was removed from, until it joins one again.
-    removed: [Option<Value>; DEVICES],
+    removed: [Option<Expelled>; DEVICES],
     /// The demo's pack and the directory of the devices' stores, where a launched device opens.
     pack: String,
     dir: PathBuf,
@@ -2114,6 +2124,83 @@ impl Rooms {
                 made.since = Since::Sent;
             }
         }
+    }
+
+    /// Whether a device removed from a private space opens a block a co-member made in it after
+    /// the removal, from its own core's store (**excluded**, docs/spec/sync/keys.yaml, Added;
+    /// docs/spec/sync/peers.yaml, Room).
+    fn opened(&mut self) -> Result<(), String> {
+        let private: Vec<serde_json::Value> = self
+            .world
+            .socket
+            .rows("spaces")?
+            .into_iter()
+            .filter(|space| space["kind"] == "private")
+            .collect();
+        for at in 0..DEVICES {
+            let Some((space, blocks)) = self
+                .removed
+                .get(at)
+                .and_then(Option::as_ref)
+                .map(|expelled| (expelled.space.clone(), expelled.blocks))
+            else {
+                continue;
+            };
+            let named = space.as_str().unwrap_or_default();
+            if !private
+                .iter()
+                .any(|row| row["_id"] == named || row["embedded"]["lineage"] == named)
+            {
+                continue;
+            }
+            let after: Vec<(usize, usize, Value)> = self
+                .blocks
+                .iter()
+                .enumerate()
+                .skip(blocks)
+                .filter(|(_, block)| {
+                    self.pages
+                        .get(block.page)
+                        .is_some_and(|page| page.space == space)
+                })
+                .filter_map(|(index, block)| {
+                    let by = block.made.as_ref()?.by;
+                    (by != at).then_some((index, by, block.row.clone()?))
+                })
+                .collect();
+            for (index, by, row) in after {
+                let watch = self.watches;
+                self.watches += 1;
+                let peer = self.world.peer_mut(at)?;
+                let provider = peer.provider;
+                peer.driven.drive(vec![CoreInput::Watch {
+                    watch,
+                    provider,
+                    request: stood(
+                        provider,
+                        request(CallKind::Query, "blocks:get", &object(&[("id", row)])),
+                    ),
+                    hosted: true,
+                }])?;
+                self.settle()?;
+                let answer = self.answer(at, watch).cloned();
+                self.world
+                    .peer_mut(at)?
+                    .driven
+                    .drive(vec![CoreInput::Unwatch { watch }])?;
+                if let Some(CoreAnswer::Returned { value }) = answer
+                    && Value::decode(&value).is_ok_and(|value| value != Value::Null)
+                {
+                    self.failed.push((
+                        "excluded",
+                        format!(
+                            "device {at}, removed from private space {named}, opens block {index} device {by} made there after its removal"
+                        ),
+                    ));
+                }
+            }
+        }
+        Ok(())
     }
 
     /// What the devices, quiet between themselves with the deployment out of reach, must show:
@@ -3382,8 +3469,9 @@ impl Rooms {
                 if let Some(inside) = self.inside.get_mut(removed) {
                     *inside = None;
                 }
+                let blocks = self.blocks.len();
                 if let Some(expelled) = self.removed.get_mut(removed) {
-                    *expelled = Some(space);
+                    *expelled = Some(Expelled { space, blocks });
                 }
             }
             Then::Remarked {
@@ -4589,7 +4677,12 @@ impl Rooms {
                 )?;
             }
             Act::Intrude { at } => {
-                let Some(space) = self.removed.get(at).cloned().flatten() else {
+                let Some(space) = self
+                    .removed
+                    .get(at)
+                    .and_then(Option::as_ref)
+                    .map(|expelled| expelled.space.clone())
+                else {
                     self.untaken(act, "its device was removed from no space");
                     return Ok(());
                 };
@@ -5807,6 +5900,7 @@ impl Rooms {
                 self.settle()?;
                 self.collect()?;
                 self.local();
+                self.opened()?;
             }
             Act::Lapse { at } => {
                 self.world.peer_mut(at)?.lapse = super::Lapse::Due;
@@ -7560,7 +7654,11 @@ impl Rooms {
                     format!("device {at} joined a space by link and the deployment holds no membership of it"),
                 ));
             }
-            if let Some(space) = self.removed.get(at).cloned().flatten()
+            if let Some(space) = self
+                .removed
+                .get(at)
+                .and_then(Option::as_ref)
+                .map(|expelled| expelled.space.clone())
                 && self.membership(at, &space)?.is_some()
             {
                 self.failed.push((
@@ -7631,7 +7729,11 @@ impl Rooms {
             // page's create ran on the device and wrote its row, so its refusal is a revision of
             // that row, never of the call, and `rev:unsaved` does not list it
             // (docs/spec/mutations/revisions.yaml, Called): no read the app leaves ungated shows it.
-            let expelled = self.removed.get(by).cloned().flatten() == Some(space);
+            let expelled = self
+                .removed
+                .get(by)
+                .and_then(Option::as_ref)
+                .is_some_and(|expelled| expelled.space == space);
             if newest.map_or(expelled, |newest| rejected(&newest).is_some()) {
                 kept += 1;
             }
@@ -7782,6 +7884,55 @@ impl Rooms {
                 }
             }
         }
+        // docs/spec/sync/keys.yaml, Added, Generation
+        let (accounts, wraps) = (
+            self.world.socket.rows("accounts")?,
+            self.world.socket.rows("wraps")?,
+        );
+        let spaces = self.world.socket.rows("spaces")?;
+        for (at, removed) in self.removed.iter().enumerate() {
+            let Some(removed) = removed
+                .as_ref()
+                .and_then(|expelled| expelled.space.as_str())
+            else {
+                continue;
+            };
+            let user = self.world.peer(at)?.user;
+            let Some(space) = spaces.iter().find(|space| {
+                space["kind"] == "private"
+                    && (space["_id"] == removed || space["embedded"]["lineage"] == removed)
+            }) else {
+                continue;
+            };
+            let roots: BTreeSet<&str> = accounts
+                .iter()
+                .filter(|account| account["user"] == user)
+                .filter_map(|account| account["root"].as_str())
+                .collect();
+            for ring in keyrings.iter().filter(|ring| {
+                ring["table"] == "spaces"
+                    && (ring["row"] == space["_id"] || ring["row"] == space["embedded"]["lineage"])
+            }) {
+                let newest = &ring["status"]["key"];
+                let wrapped = wraps.iter().any(|wrap| {
+                    wrap["keyring"] == ring["_id"]
+                        && wrap["key"] == *newest
+                        && wrap["member"]
+                            .as_str()
+                            .is_some_and(|member| roots.contains(member))
+                });
+                if newest.is_string() && wrapped {
+                    self.failed.push((
+                        "excluded",
+                        format!(
+                            "device {at}'s account, removed from private space {}, holds a wrap of its newest generation",
+                            space["_id"]
+                        ),
+                    ));
+                }
+            }
+        }
+        self.opened()?;
         let blocks = self.world.socket.rows("blocks")?;
         // docs/spec/mutations/online.yaml, Offline; docs/spec/storage/outbox.md, Twice
         for row in self.world.socket.rows("comments")? {
@@ -8043,7 +8194,9 @@ impl Rooms {
                     || made.bin != Bin::Out
                     || parted.contains(&page)
                     || foreign
-                    || self.removed[at].as_ref() == Some(&made.space)
+                    || self.removed[at]
+                        .as_ref()
+                        .is_some_and(|expelled| expelled.space == made.space)
                     || self.ousted(at)
                 {
                     continue;
