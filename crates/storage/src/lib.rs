@@ -63,6 +63,10 @@ pub use owed::Owed;
 /// docs/spec/storage/outbox.md, Restored
 #[cfg(feature = "counters")]
 pub static AHEAD: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// docs/spec/runtime/dispatch.yaml, Harness; docs/spec/sync/peers.yaml, Released
+#[cfg(feature = "counters")]
+pub static PAGES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 /// docs/spec/mutations/revisions.yaml, Shown
 #[cfg(feature = "counters")]
 pub static WAS_KEPT: [std::sync::atomic::AtomicU64; 2] = [

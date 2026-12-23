@@ -92,6 +92,8 @@ const MEMBERS: u32 = 15;
 const LISTED: u32 = 16;
 const SPACES: u32 = 18;
 const COMMENTS: u32 = 19;
+/// The lists of one comment T1 holds while their answers are awaited.
+const LISTS: u32 = 8;
 const PINNED: u32 = 20;
 /// The drafts C1 keeps of one comment before relaunching, one a keystroke.
 const DRAFTS: usize = 19;
@@ -225,6 +227,14 @@ const REACTED: &str = "T1: a comment list whose first answer after this end's re
 
 /// What T1 holds of a row nothing stood on when its answer landed.
 const UNSTOOD: &str = "T1: a comment no co-member's write stood on when this end's answer landed shows the deployment's count, a reaction the co-member then makes away unshown until it lands (sync/peers.yaml, Released)";
+
+/// What T1 holds in each order a frame, an answer, a lost page and a lost connection come in.
+const ORDERED: &str = "T1: a comment shows a co-member's undecided reaction while this end is offline and the deployment's count while a page of this connection answers it, through each reconnect and a page let go and opened again, and leaves the list its answer returns without it (sync/peers.yaml, Released)";
+
+/// What placing a frame reads to decide its row's switch.
+const PAGED: &str = "T1: the first reaction placed on a comment reads the pages holding it alone, and the next reads none, whether those pages have answered on this connection or have yet to (sync/peers.yaml, Released; principles.Cost)";
+/// The gate of T1 where an app opens again on a comment's reaction it kept.
+const REOPENED: &str = "T1: an app opened again online, a co-member's reaction kept, shows the deployment's count once its list answers (sync/peers.yaml, Released)";
 
 /// What T1 holds of a switch that changes no value.
 const CANCELLED: &str = "T1: that reconnect runs no watch more where two reactions the co-member made offline, one up and one down, stand on the comment than where none does (sync/peers.yaml, Released; principles.Cost)";
@@ -2787,6 +2797,194 @@ fn undeleted(pack: &str, program: &str, dir: &Path) -> Result<Vec<String>, Strin
     ran
 }
 
+/// The reactions device `at`'s comment list shows, one a comment.
+fn reactions(world: &World, at: usize) -> Option<Vec<f64>> {
+    page_rows(viewed(world, at, COMMENTS)?)?
+        .iter()
+        .map(|row| match row.get("reactions") {
+            Some(Value::Float64(reactions)) => Some(*reactions),
+            _ => None,
+        })
+        .collect()
+}
+
+/// T1's orders, in a fresh world: Bob stays offline and reacts to a comment Alice's list answered.
+/// She loses the deployment and returns, lets her list go and opens it again, and returns once more
+/// after the deployment removed the comment. Whether each showed what it should, and whether the
+/// first reaction read the pages holding the comment and the second none.
+fn ordered(pack: &str, program: &str, dir: &Path) -> Result<(bool, bool), String> {
+    let (mut world, space, _) = space(pack, program, dir, 0)?;
+    let ran = (|| -> Result<(bool, bool), String> {
+        let page = within(&mut world.socket, "pages", "space", &space)?;
+        world.socket.write(
+            "comments:create",
+            &serde_json::json!({ "space": json(&space), "page": json(&page), "body": "c" }),
+        )?;
+        world.settle()?;
+        let comment = discussed(&mut world, &space)?;
+        let reaction = object(&[("id", comment.clone()), ("delta", Value::Float64(1.0))]);
+        world.network(1, false)?;
+        let mut read = Vec::new();
+        for _ in 0..2 {
+            let before = storage::PAGES.load(std::sync::atomic::Ordering::Relaxed);
+            world.loaded(1, CallKind::Mutation, "comments:react", &reaction)?;
+            world.settle()?;
+            read.push(storage::PAGES.load(std::sync::atomic::Ordering::Relaxed) - before);
+        }
+        let mut shown = vec![reactions(&world, 0)];
+        world.network(0, false)?;
+        shown.push(reactions(&world, 0));
+        world.network(0, true)?;
+        shown.push(reactions(&world, 0));
+        let peer = world.peers.first_mut().ok_or("no alice")?;
+        peer.driven
+            .drive(vec![CoreInput::Unwatch { watch: COMMENTS }])?;
+        world.settle()?;
+        world.loaded(1, CallKind::Mutation, "comments:react", &reaction)?;
+        world.settle()?;
+        discussed(&mut world, &space)?;
+        shown.push(reactions(&world, 0));
+        world.network(0, false)?;
+        shown.push(reactions(&world, 0));
+        world.socket.write(
+            "comments:remove",
+            &serde_json::json!({ "id": json(&comment) }),
+        )?;
+        world.network(0, true)?;
+        shown.push(reactions(&world, 0));
+        println!(
+            "ordered {}",
+            serde_json::json!({ "bob reacts twice; alice offline; back; list reopened; offline; back, the comment removed": shown, "pages read a reaction": read })
+        );
+        let held = shown
+            == [
+                Some(vec![0.0]),
+                Some(vec![2.0]),
+                Some(vec![0.0]),
+                Some(vec![0.0]),
+                Some(vec![3.0]),
+                Some(Vec::new()),
+            ];
+        Ok((held, matches!(read.as_slice(), [1, 0])))
+    })();
+    world.socket.close();
+    ran
+}
+
+/// The cells every room of this process has placed.
+fn cells_placed() -> u64 {
+    storage::room::WORK.get(2).map_or(0, |placed| {
+        placed.load(std::sync::atomic::Ordering::Relaxed)
+    })
+}
+
+/// T1's reads and reopen, in a fresh world: Alice holds a comment in [`LISTS`] lists and returns
+/// from a lost connection whose answers the deployment is slow to send, Bob, still offline, reacting
+/// twice meanwhile. The answers then come, and her app opens again. Whether her device placed one
+/// cell a reaction before they came, the first reading each list and the second none, and whether
+/// her list showed the deployment's count after each.
+fn awaited(pack: &str, program: &str, dir: &Path) -> Result<(bool, bool), String> {
+    let (mut world, space, _) = space(pack, program, dir, 0)?;
+    let ran = (|| -> Result<(bool, bool), String> {
+        let page = within(&mut world.socket, "pages", "space", &space)?;
+        world.socket.write(
+            "comments:create",
+            &serde_json::json!({ "space": json(&space), "page": json(&page), "body": "c" }),
+        )?;
+        world.settle()?;
+        let comment = discussed(&mut world, &space)?;
+        let alice = world.peers.first_mut().ok_or("no alice")?;
+        let provider = alice.provider;
+        let lists = (1..LISTS)
+            .map(|at| CoreInput::Watch {
+                watch: COMMENTS + 1000 + at,
+                provider,
+                request: request(
+                    CallKind::Query,
+                    "comments:list",
+                    &object(&[
+                        ("page", page.clone()),
+                        (
+                            "paginationOpts",
+                            object(&[
+                                ("numItems", Value::Float64(f64::from(at))),
+                                ("cursor", Value::Null),
+                            ]),
+                        ),
+                    ]),
+                ),
+                hosted: true,
+            })
+            .collect();
+        alice.driven.drive(lists)?;
+        world.settle()?;
+        world.network(1, false)?;
+        world.network(0, false)?;
+        world.late = Some((0, "query", Vec::new()));
+        let alice = world.peers.first_mut().ok_or("no alice")?;
+        alice.online = true;
+        alice
+            .driven
+            .drive(vec![CoreInput::Network { online: true }])?;
+        while world.serve(0)? | world.serve(1)? {}
+        let reaction = object(&[("id", comment), ("delta", Value::Float64(1.0))]);
+        let mut read = Vec::new();
+        let mut placed = Vec::new();
+        for _ in 0..2 {
+            let before = storage::PAGES.load(std::sync::atomic::Ordering::Relaxed);
+            let bob = world.peers.get_mut(1).ok_or("no bob")?;
+            let call = bob.driven.next_call();
+            bob.driven.drive(vec![CoreInput::Call {
+                call,
+                request: request(CallKind::Mutation, "comments:react", &reaction),
+            }])?;
+            let mut cells = 0;
+            loop {
+                let before = cells_placed();
+                let alice = world.serve(0)?;
+                cells += cells_placed() - before;
+                if !(world.serve(1)? | alice) {
+                    break;
+                }
+            }
+            let bob = world.peers.get_mut(1).ok_or("no bob")?;
+            if !matches!(bob.driven.settled(call), Some(CoreAnswer::Returned { .. })) {
+                return Err("bob's reaction did not return".to_owned());
+            }
+            read.push(storage::PAGES.load(std::sync::atomic::Ordering::Relaxed) - before);
+            placed.push(cells);
+        }
+        let mut shown = vec![reactions(&world, 0)];
+        let (_, _, late) = world.late.take().ok_or("nothing was late")?;
+        world
+            .peers
+            .first_mut()
+            .ok_or("no alice")?
+            .withheld
+            .extend(late);
+        world.settle()?;
+        shown.push(reactions(&world, 0));
+        world.relaunched(0, true, &mut |mut driven| {
+            driven.relaunch_between(true, &|_| Ok(()))?;
+            Ok(driven)
+        })?;
+        discussed(&mut world, &space)?;
+        shown.push(reactions(&world, 0));
+        println!(
+            "awaited {}",
+            serde_json::json!({ "bob reacts twice; the answers come; the app opens again": shown, "cells alice placed a reaction": placed, "pages read a reaction": read })
+        );
+        Ok((
+            placed == [1, 1]
+                && read == [u64::from(LISTS), 0]
+                && matches!(shown.as_slice(), [_, Some(back), _] if *back == [0.0]),
+            matches!(shown.last(), Some(Some(reopened)) if *reopened == [0.0]),
+        ))
+    })();
+    world.socket.close();
+    ran
+}
+
 /// R1, in a fresh world: Bob goes offline and Alice moves her block under his on the deployment.
 /// Bob removes his block, which on his device drops it alone, and types into hers twice; once he
 /// returns, the deployment's run of his removal drops her block with his, so both keystrokes are
@@ -3588,9 +3786,29 @@ pub(in crate::scale) fn run(args: &[String]) -> ExitCode {
         let (summed, again) = apart(&dir, "reacted", |dir| {
             reacted(pack, program, dir, &[1.0, -1.0])
         })?;
-        Ok((after, before, stood && summed, unstood, again == runs))
+        let (ordered, paged) = apart(&dir, "ordered", |dir| ordered(pack, program, dir))?;
+        let (awaited, reopened) = apart(&dir, "awaited", |dir| awaited(pack, program, dir))?;
+        Ok([
+            after,
+            before,
+            stood && summed,
+            unstood,
+            again == runs,
+            ordered,
+            paged && awaited,
+            reopened,
+        ])
     });
-    let (switched, returned, reacted, unstood, cancelled) = match ran {
+    let [
+        switched,
+        returned,
+        reacted,
+        unstood,
+        cancelled,
+        ordered,
+        paged,
+        reopened,
+    ] = match ran {
         Ok(ran) => ran,
         Err(error) => {
             return stopped("switched", &error);
@@ -3603,10 +3821,21 @@ pub(in crate::scale) fn run(args: &[String]) -> ExitCode {
             (REACTED, reacted),
             (UNSTOOD, unstood),
             (CANCELLED, cancelled),
+            (ORDERED, ordered),
+            (PAGED, paged),
+            (REOPENED, reopened),
         ] {
             println!("gate {}", serde_json::json!({ "gate": gate, "pass": pass }));
         }
-        return if switched && returned && reacted && unstood && cancelled {
+        return if switched
+            && returned
+            && reacted
+            && unstood
+            && cancelled
+            && ordered
+            && paged
+            && reopened
+        {
             ExitCode::SUCCESS
         } else {
             ExitCode::FAILURE
@@ -3729,6 +3958,9 @@ pub(in crate::scale) fn run(args: &[String]) -> ExitCode {
         (REACTED, reacted),
         (UNSTOOD, unstood),
         (CANCELLED, cancelled),
+        (ORDERED, ordered),
+        (PAGED, paged),
+        (REOPENED, reopened),
         (NESTED, nested),
         (COMMENTED, commented),
         (ARGUED, argued),
@@ -3748,6 +3980,9 @@ pub(in crate::scale) fn run(args: &[String]) -> ExitCode {
         && reacted
         && unstood
         && cancelled
+        && ordered
+        && paged
+        && reopened
         && nested
         && archived
         && commented
