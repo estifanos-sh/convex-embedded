@@ -416,13 +416,14 @@ class Device {
    * and to report nothing in flight: the push carrying them answered, timed from the first call.
    * `beside`: the calls run beside others of this client, so they answer once it resolved them:
    * the client goes quiet only once every call around them is answered, which is no one call's
-   * time.
+   * time. Such a call that fails answers its error as `refused`, its caller counting it.
+   * `at`: this process's wall time at the calls, the clock its recorded answers are stamped on.
    */
   async burst(
     name: string,
     list: readonly Args[],
     beside = false,
-  ): Promise<{ ms: number; local: number }> {
+  ): Promise<{ ms: number; local: number; at: number; refused?: string }> {
     const client = this.open;
     let flown = false;
     let called = false;
@@ -433,25 +434,33 @@ class Device {
     };
     const stop = client.subscribeToConnectionState(seen);
     const began = now();
+    const at = performance.timeOrigin + began;
     this.written = name;
-    await this.unstuck(
+    const calls = this.unstuck(
       `the ${list.length} ${name} calls`,
       Promise.all(
         list.map((args) => client.mutation(makeFunctionReference<"mutation">(name), args)),
       ),
-    ).catch((error: unknown) => {
+    );
+    if (beside) {
+      const refused = await calls
+        .then(
+          () => undefined,
+          (error: unknown) => (error instanceof Error ? error.message : String(error)),
+        )
+        .finally(stop);
+      const local = now() - began;
+      return { ms: local, local, at, ...(refused === undefined ? {} : { refused }) };
+    }
+    await calls.catch((error: unknown) => {
       stop();
       throw error;
     });
     const local = now() - began;
-    if (beside) {
-      stop();
-      return { ms: local, local };
-    }
     called = true;
     seen(client.connectionState());
     await this.unstuck(`the push of ${list.length} ${name} calls`, quiet.promise).finally(stop);
-    return { ms: now() - began, local };
+    return { ms: now() - began, local, at };
   }
 
   memory(): Record<string, number> {

@@ -3750,7 +3750,11 @@ const shapes =
     ? SHAPES
     : SHAPES.filter(({ key }) => values.shapes?.split(",").includes(key));
 const SHAPED_PAGE = 100;
-/** The ms within which a writer's own watch shows a keystroke that waited on no network. */
+/**
+ * The ms within which a writer's own watch shows a keystroke that waited on no network. The
+ * bench's bound, no number of the specification: an own write reads back at once
+ * (docs/spec/queries/watches.yaml, OwnWrites), a few ms here, and the rest is a loaded machine's.
+ */
 const OWN_MS = 20;
 /** Calls of each write shape measured under the call stamps a size. */
 const SHAPES_STAMPED = 5;
@@ -4312,17 +4316,15 @@ const shapesAxis = async (size: number): Promise<void> => {
       await each.hold("typed", "shapes:get", { id });
       await each.until("typed", `"f0":${JSON.stringify(seed)}`);
       await each.ask("record", { tag: "typed" });
-      /** Each keystroke's wall time. */
-      const made: number[] = [];
-      const calls: Promise<unknown>[] = [];
+      /** Each keystroke's call: the device's own wall time at it, and its error where it failed. */
+      const calls: Promise<{ at: number; refused?: string }>[] = [];
       const began = performance.now();
       for (let at = 0; at < SAMPLES; at++) {
         const wait = began + at * every - performance.now();
         if (wait > 0) await new Promise((resolve) => setTimeout(resolve, wait));
         const shown = text(record(await each.ask("read", { tag: "typed" }))?.f0) ?? "";
-        made.push(performance.timeOrigin + performance.now());
         calls.push(
-          each.ask("burst", {
+          each.ask<{ at: number; refused?: string }>("burst", {
             name: "shapes:type",
             list: [{ id, f0: marked(shown, 0, at) }],
             parallel: true,
@@ -4330,7 +4332,7 @@ const shapesAxis = async (size: number): Promise<void> => {
           }),
         );
       }
-      await Promise.all(calls);
+      const made = await Promise.all(calls);
       await each.ask("idle");
       await settled();
       const held = text(await hosted.query("ranges:typed", { table: "shaped", group })) ?? "";
@@ -4341,19 +4343,26 @@ const shapesAxis = async (size: number): Promise<void> => {
       /** Each keystroke's ms until the writer's own watch showed its mark, of those it showed. */
       const own = marks.flatMap((mark, at) => {
         const first = seen.find(({ text: answer }) => answer.includes(mark))?.at;
-        return first === undefined ? [] : [first - (made[at] ?? first)];
+        return first === undefined ? [] : [first - (made[at]?.at ?? first)];
       });
       const prompt = own.filter((ms) => ms <= OWN_MS).length;
+      const refused = made.flatMap((call) => (call.refused === undefined ? [] : [call.refused]));
       report({
         axis: "shapes",
         size,
         operation: `device: ${shape.name}`,
         ms: spread(own),
-        counted: { keystrokes: SAMPLES, kept, shown: own.length, shownWithinOwnMs: prompt },
+        counted: {
+          keystrokes: SAMPLES,
+          kept,
+          shown: own.length,
+          shownWithinOwnMs: prompt,
+          refused: refused.length,
+        },
         ...(kept === SAMPLES && prompt === SAMPLES
           ? {}
           : {
-              red: `of ${SAMPLES} keystrokes the deployment's text keeps ${kept}, and the writer's own watch showed ${own.length}, ${prompt} of them within ${OWN_MS} ms of the call`,
+              red: `of ${SAMPLES} keystrokes the deployment's text keeps ${kept}, and the writer's own watch showed ${own.length}, ${prompt} of them within ${OWN_MS} ms of the call${refused[0] === undefined ? "" : `; ${refused.length} calls failed, the first: ${refused[0]}`}`,
             }),
       });
     };
