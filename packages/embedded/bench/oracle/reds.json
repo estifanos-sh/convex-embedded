@@ -9890,98 +9890,6 @@
     "cause": "a page call made unread left with its store's failed sync, and the relaunch read its token, which bound the call still laid to that account, so its UNHELD refusal is filed there (docs/spec/runtime/kernel.yaml, Gated); the oracle bound only pending calls on a delivered token and kept the left call's orphan and credit unread"
   },
   {
-    "side": "oracle",
-    "class": "lost | the deployment holds no space device # made by spaces:create",
-    "steps": [
-      {
-        "op": "invite",
-        "at": 1,
-        "sealed": true
-      },
-      {
-        "op": "unslot",
-        "at": 1
-      },
-      {
-        "op": "quiet"
-      }
-    ],
-    "entropy": 47,
-    "owner": "borne-sender (T-01a29249-b36a-7135-a6a6-e7f3ce2e8bc8)",
-    "cause": "the refused honest write of seed 70 from an invite's private space: the sender record riding the space's carrier is refused DENIED and the space is filed EMBEDDED_REJECTED; planted before as: a device whose keys are not loaded sent a sender record its append's error answered again at its next turn, so each refusal re-armed the next send (crates/kernel/src/sealer/unsent.rs, answered)"
-  },
-  {
-    "side": "oracle",
-    "class": "lost | the deployment holds no space device # made by spaces:create",
-    "steps": [
-      {
-        "op": "space",
-        "at": 0
-      },
-      {
-        "op": "unslot",
-        "at": 0
-      },
-      {
-        "op": "close",
-        "at": 0,
-        "page": 1
-      },
-      {
-        "op": "quiet"
-      },
-      {
-        "op": "relaunch",
-        "at": 0
-      },
-      {
-        "op": "quiet"
-      }
-    ],
-    "entropy": 70,
-    "seeds": [70],
-    "owner": "borne-sender (T-01a29249-b36a-7135-a6a6-e7f3ce2e8bc8)",
-    "cause": "a refused honest write: at an unslotted launch the kernel's unsent sender records (crates/kernel/src/sealer/unsent.rs, Unsent::appends) send a kept sender record whose root's carrier is still queued as a call riding that carrier, so the private space's spaces:create carries the root's call and a sender call (`g`); the deployment's Carrier refuses any carried call but a root's own (docs/spec/sync/keys.yaml, Borne) as DENIED, twice, the device sends the record as a stub (docs/spec/sync/push.yaml, Untyped) and it is filed EMBEDDED_REJECTED, so the space never exists on the deployment and the device keeps it as a rejected revision; the page and retype queued behind it land after the next launch"
-  },
-  {
-    "side": "oracle",
-    "class": "online | device # shows block # other than the deployment holds it",
-    "steps": [
-      {
-        "op": "space",
-        "at": 0
-      },
-      {
-        "op": "retype",
-        "at": 0,
-        "block": 1
-      },
-      {
-        "op": "unslot",
-        "at": 0
-      },
-      {
-        "op": "close",
-        "at": 0,
-        "page": 1
-      },
-      {
-        "op": "quiet"
-      },
-      {
-        "op": "relaunch",
-        "at": 0
-      },
-      {
-        "op": "quiet"
-      }
-    ],
-    "entropy": 70,
-    "seeds": [70],
-    "owner": "borne-sender (T-01a29249-b36a-7135-a6a6-e7f3ce2e8bc8)",
-    "cause": "seed 70: the refused space of the row above; the retype queued behind its spaces:create is held until the next launch, so device 0 shows its block other than the deployment holds it at the first quiet"
-  },
-  {
     "side": "planted",
     "class": "called | device # keeps call # (blocks:insert), which its account's signout ended, in the signed-out partition",
     "steps": [
@@ -10030,5 +9938,96 @@
     "gate": "web New page pressed until its page shows docsWrittenPerOp",
     "owner": "held-reads (T-01a29bd5-e7d9-759a-905c-4bb10e3855cd)",
     "cause": "293 of the window's 296 writes are the device's own embedded:push, 173 past six a create: 18 of the 20 creates' pushes write 6 or 7 documents as at 1,000 pages, but the first writes 92 (50 KB) and the second 91 (4 KB, after reading 179), consistent with the first carrying an Unreturned ask a held pages:edits page, about 86 over the 10,000-row list that no push had paid since its fill, and the second releasing 85 of those slots, whose subscriptions ended about 2 s after their asks were written (docs/spec/sync/pages.yaml, Unreturned); at 1,000 pages pushes outside the timed window wrote 8 documents past six, consistent with the list's 8 asks, and every push while creating wrote six, consistent with none released; all of this is inferred from the write counts and bytes the function logs carry, which name no slot and no watch, so which slots changed and which watches end, and when, is not yet traced (main bc868e82)"
+  },
+  {
+    "side": "planted",
+    "class": "act | the world never quieted in # rounds",
+    "steps": [
+      {
+        "op": "invite",
+        "at": 1,
+        "sealed": true
+      },
+      {
+        "op": "unslot",
+        "at": 1
+      },
+      {
+        "op": "quiet"
+      }
+    ],
+    "entropy": 47,
+    "owner": "audit (T-01a29208-74ac-72f1-adfb-35f6109292d6)",
+    "cause": "a device whose keys are not loaded sent a sender record its append's error answered again at its next turn, so each refusal re-armed the next send (crates/kernel/src/sealer/unsent.rs, answered); and rift/borne-sender (crates/kernel/src/sealer/unsent.rs, appends): a kept sender record whose root's carrier is unfiled waits for the carrier's record and is sent alone once the root is filed, where it rode the invite space's carrier and the space was filed EMBEDDED_REJECTED"
+  },
+  {
+    "side": "planted",
+    "class": "lost | the deployment holds no space device # made by spaces:create",
+    "steps": [
+      {
+        "op": "space",
+        "at": 0
+      },
+      {
+        "op": "unslot",
+        "at": 0
+      },
+      {
+        "op": "close",
+        "at": 0,
+        "page": 1
+      },
+      {
+        "op": "quiet"
+      },
+      {
+        "op": "relaunch",
+        "at": 0
+      },
+      {
+        "op": "quiet"
+      }
+    ],
+    "entropy": 70,
+    "owner": "borne-sender (T-01a29249-b36a-7135-a6a6-e7f3ce2e8bc8)",
+    "cause": "rift/borne-sender (crates/kernel/src/sealer/unsent.rs, appends): a kept sender record whose root's carrier is unfiled waits for the carrier's record and is sent alone once the root is filed; red before it: the unslotted launch sent the sender record riding the space's carrier, the deployment refused the carried call DENIED and filed spaces:create EMBEDDED_REJECTED, so the space and its page vanished from device 0 with nothing in its Not saved list"
+  },
+  {
+    "side": "oracle",
+    "class": "online | device # shows block # other than the deployment holds it",
+    "steps": [
+      {
+        "op": "space",
+        "at": 0
+      },
+      {
+        "op": "retype",
+        "at": 0,
+        "block": 1
+      },
+      {
+        "op": "unslot",
+        "at": 0
+      },
+      {
+        "op": "close",
+        "at": 0,
+        "page": 1
+      },
+      {
+        "op": "quiet"
+      },
+      {
+        "op": "relaunch",
+        "at": 0
+      },
+      {
+        "op": "quiet"
+      }
+    ],
+    "entropy": 70,
+    "seeds": [70],
+    "owner": "borne-sender (T-01a29249-b36a-7135-a6a6-e7f3ce2e8bc8)",
+    "cause": "seed 70: device 0, unslotted after making a private space, holds its queue until its keys load: the space's first Key trails until they do, and the device's sender record under that generation trails the Key (docs/spec/sync/keys.yaml, Borne), so the page made in the space, which seals under that record, and the retype queued behind it wait (docs/spec/sync/keys.yaml, Ordered) and land after the relaunch; to end: an unslotted device sends its root's trailing calls from the bytes it signed and kept (coordinator, 2026-12-23, once E1 agrees)"
   }
 ]

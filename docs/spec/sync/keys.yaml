@@ -1268,9 +1268,10 @@ Borne:
     appends no root, and the audience stands refused (Hosted). The root's own call, the entries it signed
     and its generation's secret ride the carrier's call in the outbox (storage/outbox.md, Seals);
     its trailing calls stay in the keyring store as Ordered keeps a root's, and a reopen that finds
-    their carrier still unfiled binds them to it again. An audience row no filed root names
+    their carrier still unfiled holds them until the carrier's record lands and the root's first
+    `Key` is filed, never riding it. An audience row no filed root names
     is owed one, whoever inserted it: a queued insert of it sends the root its store holds, from
-    the kept bytes, whether or not keys are loaded, with the sender records signed under it; with
+    the kept bytes, whether or not keys are loaded, the sender records signed under it trailing; with
     no root held, the device signs one once its keys load, carried by that insert; and the push
     waits meanwhile, read from the queued insert's image while a replay writes no row
     (storage/outbox.md, Hidden). A replay keeps the id the audience row was inserted under
@@ -1531,12 +1532,12 @@ Ordered:
     (principles.Events); the component files a sender record sent again with
     the bytes it holds as the one it holds. A device's sender record is ordered before any push
     that seals under it: from the device's drawing of one until the deployment answers its append,
-    no push sealing under it is pushed, unless every record still unanswered is one the push
-    holding its root's carrier carries (Borne), so the hold never withholds the push its own answer
-    waits on. The driver decides the hold at each push from its store, whether or not the keys are
-    loaded: the sender handle of each sealed value the push carries, and of each sealed file it
-    names, read from the file's own header since the push carries only its id (fields/sealed.yaml,
-    File), names the unanswered records it seals under, keyed by that handle first, and a record is
+    no push sealing under it is pushed, unless every record still unanswered is under a root that
+    push carries (Borne), so the hold never withholds the push its own answer waits on. The driver
+    decides the hold at each push from its store, whether or not the keys are loaded: the sender
+    handle of each sealed value the push carries, and of each sealed file it names, read from the
+    file's own header since the push carries only its id (fields/sealed.yaml, File), names the
+    unanswered records it seals under, keyed by that handle first, and a record is
     kept as it is drawn, ahead of the commit sealing under it, so no turn finds that push without
     the record it waits on; a push sealing nothing and naming no file reads no record. A process
     that ends between the record's commit and the run's leaves the record kept and no push sealing

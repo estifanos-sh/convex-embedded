@@ -19,7 +19,7 @@ type Carrier = (String, String);
 
 /// docs/spec/sync/keys.yaml, Borne
 struct Root {
-    carrier: Carrier,
+    carrier: Option<Carrier>,
     calls: Vec<Object>,
 }
 
@@ -27,7 +27,7 @@ struct Root {
 enum Carried {
     Rides(Carrier),
     Alone,
-    Waits,
+    Waits(Carrier),
     Refused,
 }
 
@@ -48,8 +48,12 @@ enum Sent {
 /// docs/spec/sync/keys.yaml, Ordered
 pub(crate) struct Unsent {
     partition: String,
-    sending: BTreeMap<u64, (KeyringUnsent, Vec<u8>, Option<Carrier>)>,
+    sending: BTreeMap<u64, (KeyringUnsent, Vec<u8>)>,
     again: VecDeque<(KeyringUnsent, Vec<u8>)>,
+    /// docs/spec/sync/keys.yaml, Borne
+    parked: BTreeMap<Carrier, Vec<(KeyringUnsent, Vec<u8>)>>,
+    /// docs/spec/sync/keys.yaml, Borne
+    trailing: Vec<KeyringUnsent>,
     /// docs/spec/sync/keys.yaml, Ordered
     refused: Vec<(KeyringUnsent, Vec<u8>)>,
     appends: Vec<KeyringAppend>,
@@ -86,10 +90,16 @@ impl Unsent {
             partition: partition.to_owned(),
             sending: BTreeMap::new(),
             again: VecDeque::new(),
+            parked: BTreeMap::new(),
+            trailing: Vec::new(),
             refused: Vec::new(),
             appends: Vec::new(),
             next: 0,
-            owed: roots.keys().copied().collect(),
+            owed: roots
+                .iter()
+                .filter(|(_, held)| held.carrier.is_some())
+                .map(|(root, _)| *root)
+                .collect(),
             roots,
             flying: BTreeMap::new(),
             unkept: Vec::new(),
@@ -156,7 +166,7 @@ impl Unsent {
             }
             found
         };
-        Ok(carrier.map(|carrier| (root, Root { carrier, calls })))
+        Ok(Some((root, Root { carrier, calls })))
     }
 
     /// docs/spec/sync/keys.yaml, Borne, Ordered
@@ -166,7 +176,11 @@ impl Unsent {
         (queue, held): (&Queue, &mut Held),
         root: &Digest,
     ) -> Result<Carried, StorageError> {
-        let Some(Root { carrier, .. }) = self.roots.get(root) else {
+        let Some(Root {
+            carrier: Some(carrier),
+            ..
+        }) = self.roots.get(root)
+        else {
             return Ok(Carried::Alone);
         };
         if !unfiled_row(store, &carrier.0, &carrier.1)? {
@@ -180,10 +194,17 @@ impl Unsent {
             None => held.outboxed.insert(store.outbox().inserted()?),
         };
         Ok(if outboxed.contains(carrier) {
-            Carried::Waits
+            Carried::Waits(carrier.clone())
         } else {
             Carried::Refused
         })
+    }
+
+    /// docs/spec/sync/keys.yaml, Borne
+    fn trails(&self, root: &Digest) -> bool {
+        self.roots
+            .get(root)
+            .is_some_and(|root| root.calls.len() > 1)
     }
 
     fn call(&mut self, args: Object, carried: Option<(Carrier, Digest)>) -> u64 {
@@ -198,7 +219,7 @@ impl Unsent {
         id
     }
 
-    fn send(&mut self, record: KeyringUnsent, bytes: Vec<u8>, carried: Option<Carrier>) {
+    fn send(&mut self, record: KeyringUnsent, bytes: Vec<u8>) {
         let mut entry = Object::with_capacity(3);
         entry.insert("key", Value::String(Hex::encode(&record.key)));
         entry.insert("sender", Value::String(record.sender.clone()));
@@ -208,8 +229,8 @@ impl Unsent {
         call.insert("entries", Value::Array(Vec::new()));
         call.insert("wraps", Value::Array(Vec::new()));
         call.insert("senders", Value::Array(vec![Value::Object(entry)]));
-        let id = self.call(call, carried.clone().map(|carrier| (carrier, record.root)));
-        self.sending.insert(id, (record, bytes, carried));
+        let id = self.call(call, None);
+        self.sending.insert(id, (record, bytes));
     }
 
     /// docs/spec/sync/keys.yaml, Borne
@@ -217,7 +238,8 @@ impl Unsent {
     pub(crate) fn carriers(&self) -> BTreeSet<(&str, &str)> {
         self.roots
             .values()
-            .map(|root| (root.carrier.0.as_str(), root.carrier.1.as_str()))
+            .filter_map(|root| root.carrier.as_ref())
+            .map(|(table, row)| (table.as_str(), row.as_str()))
             .collect()
     }
 
@@ -229,7 +251,11 @@ impl Unsent {
     /// docs/spec/sync/keys.yaml, Ordered
     #[must_use]
     pub(crate) fn holds(&self) -> bool {
-        !self.sending.is_empty() || !self.again.is_empty() || !self.refused.is_empty()
+        !self.sending.is_empty()
+            || !self.again.is_empty()
+            || !self.parked.is_empty()
+            || !self.trailing.is_empty()
+            || !self.refused.is_empty()
     }
 
     /// docs/spec/sync/keys.yaml, Ordered, Borne
@@ -241,7 +267,7 @@ impl Unsent {
         let mut held = Held::default();
         for root in self.owed.clone() {
             let ridden = self.carried(store, (queue, &mut held), &root)?;
-            if matches!(ridden, Carried::Waits) {
+            if matches!(ridden, Carried::Waits(_)) {
                 continue;
             }
             self.owed.remove(&root);
@@ -257,23 +283,34 @@ impl Unsent {
                 self.flying.insert(id, root);
             }
         }
-        for _ in 0..self.again.len() {
-            let Some((record, _)) = self.again.front() else {
-                break;
-            };
+        while let Some((record, _)) = self.again.front() {
             let ridden = self.carried(store, (queue, &mut held), &record.root)?;
             let Some((record, bytes)) = self.again.pop_front() else {
                 break;
             };
             match ridden {
-                Carried::Rides(carrier) => self.send(record, bytes, Some(carrier)),
-                Carried::Alone => self.send(record, bytes, None),
-                Carried::Waits => self.again.push_back((record, bytes)),
+                Carried::Alone if self.trails(&record.root) => self.trailing.push(record),
+                Carried::Alone => self.send(record, bytes),
+                Carried::Rides(carrier) | Carried::Waits(carrier) => {
+                    self.parked
+                        .entry(carrier)
+                        .or_default()
+                        .push((record, bytes));
+                }
                 Carried::Refused => self.unkept.push(record),
             }
         }
         self.keep(store)?;
         Ok(std::mem::take(&mut self.appends))
+    }
+
+    /// docs/spec/sync/keys.yaml, Borne
+    pub(crate) fn settled(&mut self, rows: &[Carrier]) {
+        for row in rows {
+            if let Some(woken) = self.parked.remove(row) {
+                self.again.extend(woken);
+            }
+        }
     }
 
     /// docs/spec/sync/keys.yaml, Ordered
@@ -301,14 +338,11 @@ impl Unsent {
                 }
                 continue;
             }
-            if let Some((record, bytes, carried)) = self.sending.remove(id) {
-                match (sent, carried) {
-                    (Sent::Taken, _) => self.unkept.push(record),
-                    // docs/spec/sync/keys.yaml, Borne
-                    (Sent::Refused, Some(_)) | (Sent::Unanswered, _) => {
-                        self.again.push_back((record, bytes));
-                    }
-                    (Sent::Refused, None) => self.refused.push((record, bytes)),
+            if let Some((record, bytes)) = self.sending.remove(id) {
+                match sent {
+                    Sent::Taken => self.unkept.push(record),
+                    Sent::Unanswered => self.again.push_back((record, bytes)),
+                    Sent::Refused => self.refused.push((record, bytes)),
                 }
             }
         }

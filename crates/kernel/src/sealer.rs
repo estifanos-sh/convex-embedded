@@ -768,7 +768,10 @@ impl Sealer {
 
     /// docs/spec/sync/keys.yaml, Borne; docs/spec/sync/push.yaml, Settles
     pub(crate) fn settled(&mut self, seq: i64) {
-        self.queue.settled(seq, self.held.keys_mut());
+        let rows = self.queue.settled(seq, self.held.keys_mut());
+        if let Some(unsent) = self.unsent.as_mut() {
+            unsent.settled(&rows);
+        }
     }
 
     /// docs/spec/sync/keys.yaml, Borne

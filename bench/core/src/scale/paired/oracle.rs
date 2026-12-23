@@ -8784,7 +8784,20 @@ impl Rooms {
                 .copied()
                 .filter(|ring| ring["status"]["kind"] == "keyed")
                 .collect();
-            if let Some(held) = unkeyed(&found) {
+            // docs/spec/sync/keys.yaml, Borne: a root's first Key trails until its author's keys
+            // load, so its root ring, never a successor, stands staged while they cannot.
+            let staged: Vec<&serde_json::Value> = found
+                .iter()
+                .copied()
+                .filter(|ring| ring["status"]["kind"] == "staged")
+                .collect();
+            let unloaded = !staged.is_empty()
+                && staged.iter().all(|ring| ring["succeeds"].is_null())
+                && [text(&space["_id"]), text(&space["embedded"]["lineage"])]
+                    .iter()
+                    .find_map(|id| self.spaces.get(id))
+                    .is_some_and(|at| self.unslotted(*at));
+            if let Some(held) = unkeyed(&found).filter(|_| !unloaded) {
                 self.failed.push((
                     "keyed",
                     format!(

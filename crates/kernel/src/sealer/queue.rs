@@ -85,7 +85,7 @@ impl Queue {
     }
 
     /// docs/spec/sync/keys.yaml, Borne; docs/spec/sync/push.yaml, Settles
-    pub(crate) fn settled(&mut self, seq: i64, keys: Option<&mut Keys>) {
+    pub(crate) fn settled(&mut self, seq: i64, keys: Option<&mut Keys>) -> Vec<Carrier> {
         let rows = self.pushes.remove(&seq).unwrap_or_default();
         for row in &rows {
             self.rows.remove(row);
@@ -98,6 +98,7 @@ impl Queue {
                 keys.wake_row(table, row);
             }
         }
+        rows
     }
 
     /// docs/spec/sync/keys.yaml, Borne
