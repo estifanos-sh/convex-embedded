@@ -358,8 +358,8 @@ type Counted = {
   components: Record<string, number>;
   /** The application's calls of the component among {@link components}, by name. */
   crossed: Record<string, number>;
-  /** The component's calls of the application, a record's step each: their count, bytes and
-   * documents read and written (docs/spec/fields/log.yaml, Hold). */
+  /** The application's runs of a record through its transport, a record's step each: their count,
+   * bytes and documents read and written (docs/spec/fields/log.yaml, Hold). */
   stepped: { calls: number; bytes: number; read: number; written: number };
   /** The documents each function called read, those it called included, by name. */
   reads: Record<string, number>;

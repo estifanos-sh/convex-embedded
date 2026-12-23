@@ -172,7 +172,7 @@ fn summed(by: &serde_json::Value) -> u64 {
 }
 
 /// The nested calls a push's own code made: every call, less those a component function made of
-/// its own and its records' steps, the component's calls of the application.
+/// its own and its records' steps, the application's runs of each record through its transport.
 fn own(push: &serde_json::Value) -> u64 {
     let inner = summed(&push["components"]).saturating_sub(summed(&push["crossed"]));
     count(push, "calls")

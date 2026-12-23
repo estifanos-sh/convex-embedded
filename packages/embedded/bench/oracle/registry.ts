@@ -193,9 +193,9 @@ export class Registry {
   /** The application's calls of the component, by the function called: the crossings the owner's
    * one call an operation counts (11-09), never a component function's own nested calls. */
   readonly entered = new Map<string, number>();
-  /** The component's calls of the application, each a record's step of its push
-   * (docs/spec/fields/log.yaml, Hold): their count, the bytes of their arguments and answers as
-   * Convex's JSON carries them, and the documents they read and wrote. */
+  /** The application's runs of a record through its transport that returned, each a record's step
+   * of its push (docs/spec/fields/log.yaml, Hold): their count, the bytes of their arguments and
+   * answers as Convex's JSON carries them, and the documents they read and wrote. */
   readonly stepped = { calls: 0, bytes: 0, read: 0, written: 0 };
   /** The application mutations a caller's request ran through their transport, each the function
    * a record's step names or a forward calls and the subject of the identity it ran as, `null`
@@ -568,7 +568,7 @@ export class Registry {
               subject: this.identity?.subject ?? null,
             });
           }
-          if (this.component(name) && !this.component(called)) {
+          if (called.startsWith(`${Transport.MODULE}/`) && called.endsWith(`:${Transport.RUN}`)) {
             this.stepped.calls += 1;
             this.stepped.bytes += bytes + JSON.stringify(answer).length;
             this.stepped.read += ctx.used.documentsRead - reading;
