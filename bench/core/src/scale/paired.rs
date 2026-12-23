@@ -61,6 +61,7 @@ pub(super) mod sessioned;
 pub(super) mod spaced;
 pub(super) mod stale;
 pub(super) mod stored;
+pub(super) mod tampered;
 pub(super) mod twice;
 
 /// The lineage the deployment's `row` pairs `hosted`, an id of `table`, with

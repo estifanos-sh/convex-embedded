@@ -10125,5 +10125,19 @@
     "gate": "admitted waiting writes pushed once their account signed in again",
     "owner": "trust (T-01a29993-0724-72f2-a033-e5a854aa645a)",
     "cause": "a gated call is bound to its token's issuer and subject (crates/kernel/src/identity/token.rs, Subject), and Convex Auth's subject is the session, so the same user's later sign-in names another subject and never frees it, though the store's partition is keyed by the user (docs/spec/sync/auth/partitions.yaml, Principal); a fix keeps the verified owner apart from the partition a call sits in, which carry.rs moves (Call binding design)"
+  },
+  {
+    "side": "scale",
+    "harness": "core tampered file",
+    "gate": "core tampered file a watched list whose handler catches a file's refusal answers what the handler returned, one open before the file came and one opened after",
+    "owner": "sealed files (T-01a2a2f1-ae4a-7012-b8b9-b43f640e819a)",
+    "cause": "a refused opening marks the run Opened::Refused though its handler catches it (crates/kernel/src/handlers/session.rs, file_url), and a run so marked that returns a value has no copy of the deployment's answer to show (crates/kernel/src/watches/hosted/pin.rs, copy), so the watch loads for good, one already open included, where the same call made once answers what its handler returned, the other files, as Convex answers a caught error (docs/spec/principles.yaml, Deterministic)"
+  },
+  {
+    "side": "scale",
+    "harness": "core tampered file",
+    "gate": "core tampered file a file stated sealed whose stored bytes are no envelope is refused forged, never served as it is stored",
+    "owner": "sealed files (T-01a2a2f1-ae4a-7012-b8b9-b43f640e819a)",
+    "cause": "a file whose header does not decode reads as no envelope and opens as a plain file (crates/kernel/src/sealer/files.rs, header and opening), so whoever writes the deployment's storage, holding no key, shows a member's device bytes no member sealed as the vault's file (docs/spec/fields/sealed.yaml, Stated, Served; docs/spec/sync/keys.yaml, Sender)"
   }
 ]

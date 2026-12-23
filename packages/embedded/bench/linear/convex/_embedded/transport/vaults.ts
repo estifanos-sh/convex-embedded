@@ -10,6 +10,7 @@ export const experimental_reuseContext = true;
 const $transports = new Transports($app, "vaults").register([
   "addLine",
   "attach",
+  "attached",
   "born",
   "both",
   "called",
@@ -35,6 +36,7 @@ const $transports = new Transports($app, "vaults").register([
   "ledgersRead",
   "lines",
   "link",
+  "linked",
   "members",
   "memo",
   "memoAt",
@@ -81,6 +83,7 @@ const $transports = new Transports($app, "vaults").register([
 export const {
   addLine,
   attach,
+  attached,
   born,
   both,
   called,
@@ -106,6 +109,7 @@ export const {
   ledgersRead,
   lines,
   link,
+  linked,
   members,
   memo,
   memoAt,

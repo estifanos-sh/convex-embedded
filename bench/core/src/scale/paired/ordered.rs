@@ -377,7 +377,7 @@ fn plain(pack: &str, program: &str, dir: &Path) -> Result<(u64, u64), String> {
 }
 
 /// Device `at` stores a file and names it in row `n` of the vault's sealed files.
-fn filed(world: &mut World, at: usize, vault: &Vault, n: f64) -> Result<(), String> {
+pub(super) fn filed(world: &mut World, at: usize, vault: &Vault, n: f64) -> Result<(), String> {
     let upload = world.call(
         at,
         CallKind::Mutation,

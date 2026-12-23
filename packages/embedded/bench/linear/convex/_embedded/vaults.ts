@@ -544,6 +544,7 @@ export const { replicated, revisions } = new Module<typeof schema>({
     vaults: {
       addLine: "mutation",
       attach: "mutation",
+      attached: "query",
       born: "mutation",
       both: "mutation",
       called: "query",
@@ -569,6 +570,7 @@ export const { replicated, revisions } = new Module<typeof schema>({
       ledgersRead: "query",
       lines: "query",
       link: "query",
+      linked: "query",
       members: "query",
       memo: "mutation",
       memoAt: "query",

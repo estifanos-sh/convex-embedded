@@ -1075,3 +1075,36 @@ export const spread = replicated.mutation({
     return memo;
   },
 });
+
+/** `vault`'s first sealed files, their rows returned, so a member's device downloads each
+ * (docs/spec/files/hosted.yaml, Rows). */
+export const attached = replicated.query({
+  args: { vault: v.id("vaults") },
+  handler: async (ctx, { vault }) =>
+    await ctx.db
+      .query("sealedFiles")
+      .withIndex("by_vault", (q) => q.eq("vault", vault))
+      .take(10),
+});
+
+/** The URL of each of `vault`'s first sealed files, every one read by this one run as a list of
+ * attachments reads them; `caught`, a refused one is caught and answered `null`
+ * (docs/spec/fields/sealed.yaml, Served). */
+export const linked = replicated.query({
+  args: { vault: v.id("vaults"), caught: v.boolean() },
+  handler: async (ctx, { vault, caught }) => {
+    const rows = await ctx.db
+      .query("sealedFiles")
+      .withIndex("by_vault", (q) => q.eq("vault", vault))
+      .take(10);
+    const urls: Array<string | null> = [];
+    for (const { file } of rows)
+      try {
+        urls.push(await ctx.storage.getUrl(file));
+      } catch (error) {
+        if (!caught) throw error;
+        urls.push(null);
+      }
+    return urls;
+  },
+});
