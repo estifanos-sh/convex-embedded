@@ -318,6 +318,18 @@ export const entered = query({
   },
 });
 
+// The shapes axis's typed row of \`group\` in \`table\`, as the deployment holds it: its \`f0\`.
+export const typed = query({
+  args: { table: v.union(v.literal("shaped"), v.literal("plainShaped")), group: v.string() },
+  handler: async (ctx, { table, group }) => {
+    const row =
+      table === "shaped"
+        ? await ctx.db.query("shaped").withIndex("by_group", (q) => q.eq("group", group)).first()
+        : await ctx.db.query("plainShaped").withIndex("by_group", (q) => q.eq("group", group)).first();
+    return row?.f0 ?? null;
+  },
+});
+
 // Whether any of the deployment's scheduled jobs is still to run: a settle a push scheduled runs
 // before this answers 0.
 export const pending = query({
@@ -439,12 +451,14 @@ writeFileSync(
   plainShaped: defineTable({ ${shapedFields("v.string()")} }).index("by_group", ["group"]),`,
   ),
 );
-for (const [module, table, imported, [mutation, query]] of [
+for (const [module, table, imported, [mutation, query], typed] of [
   [
     "shapes",
     "shaped",
-    `import { replicated } from "./_embedded/shapes";`,
+    `import { e } from "@estifanos-sh/convex-embedded/values";
+import { replicated } from "./_embedded/shapes";`,
     ["replicated.mutation", "replicated.query"],
+    "e.text()",
   ],
   [
     "twins",
@@ -453,12 +467,14 @@ for (const [module, table, imported, [mutation, query]] of [
 
 export const experimental_reuseContext = true;`,
     ["mutation", "query"],
+    "v.string()",
   ],
   [
     "colds",
     "plainShaped",
     `import { mutation, query } from "./_generated/server";`,
     ["mutation", "query"],
+    "v.string()",
   ],
 ] as const)
   writeFileSync(
@@ -492,6 +508,17 @@ export const write = ${mutation}({
       ids.push(await ctx.db.insert("${table}", row));
     }
     return ids;
+  },
+});
+
+// An editor's write of \`f0\` as it shows it after a keystroke: a held field's declared argument, which
+// the deployment applies as the device's edits at the head (docs/spec/fields/merge.yaml, Both), or a
+// plain column's whole value.
+export const type = ${mutation}({
+  args: { id: v.id("${table}"), f0: ${typed} },
+  handler: async (ctx, { id, f0 }) => {
+    if ((await ctx.db.get(id)) === null) throw new Error("NOT_FOUND");
+    await ctx.db.patch(id, { f0 });
   },
 });
 
@@ -3458,6 +3485,8 @@ interface Shape {
     idle?: boolean;
   };
   read?: "page" | "rerun" | "get";
+  /** `writers` writers each typing its own mark into its own paragraph of one text at once. */
+  typed?: { writers: number };
 }
 const SHAPES: readonly Shape[] = [
   { key: "insert", name: "one insert", write: { inserts: 1 } },
@@ -3482,6 +3511,11 @@ const SHAPES: readonly Shape[] = [
     key: "editTwo",
     name: "two writers editing one collaborative field at once",
     write: { edit: "f0", writers: 2 },
+  },
+  {
+    key: "typeTwo",
+    name: "two writers typing into different paragraphs of one text at once",
+    typed: { writers: 2 },
   },
   { key: "pageOpen", name: "100-row page opened", read: "page" },
   { key: "pageRerun", name: "100-row page rerun after a one-row change", read: "rerun" },
@@ -3524,8 +3558,8 @@ const shapesAxis = async (size: number): Promise<void> => {
     let other: Device | undefined;
     const twin = { device: "shapes", plain: "twins", unreused: "colds" } as const;
     type Arm = keyof typeof twin;
-    const writers = async (arm: Arm, count: number): Promise<ShapeWriter[]> => {
-      const name = `${twin[arm]}:write`;
+    const writers = async (arm: Arm, count: number, called = "write"): Promise<ShapeWriter[]> => {
+      const name = `${twin[arm]}:${called}`;
       if (arm !== "device")
         return [plain, plainOther].slice(0, count).map((client) => ({
           call: async (list) => {
@@ -3612,6 +3646,111 @@ const shapesAxis = async (size: number): Promise<void> => {
       // The shape before it, and the device's own start, leave nothing running into this window.
       await owner.ask("idle");
       await settled();
+      if (shape.typed !== undefined) {
+        // Each writer types its mark into its own paragraph of the text its client shows, through
+        // `type`, as an editor writes after a keystroke; a round keeps the deployment's text where
+        // it is the round's text with every mark in its paragraph and nothing else changed.
+        const count = shape.typed.writers;
+        const seed = Array.from({ length: 2 * count }, (_, k) =>
+          shapedBody(`p${k}`, 200).trimEnd(),
+        ).join("\n\n");
+        const marked = (value: string, by: number, at: number): string =>
+          value
+            .split("\n\n")
+            .map((paragraph, k) => {
+              if (k !== 2 * by + 1) return paragraph;
+              const cut = paragraph.indexOf(" ", 40) + 1;
+              return `${paragraph.slice(0, cut)}[w${by}r${at + 1}] ${paragraph.slice(cut)}`;
+            })
+            .join("\n\n");
+        const calling = await writers(arm, count, "type");
+        const seeded = { ...write, group, inserts: 1, fields: 1, body: seed };
+        const first =
+          arm === "device"
+            ? ids((await owner.mutate(`${twin[arm]}:write`, seeded)).value)[0]
+            : ids(
+                await plain.mutation(
+                  makeFunctionReference<"mutation">(`${twin[arm]}:write`),
+                  seeded,
+                ),
+              )[0];
+        if (arm === "device") await owner.ask("idle");
+        /** A writer's client: the row's id as it names it, and the text it shows once it is `base`. */
+        const views = await Promise.all(
+          Array.from({ length: count }, async (_, by) => {
+            const each = by === 0 ? owner : other;
+            if (arm === "device" && each !== undefined) {
+              let id = first ?? "";
+              if (by > 0) {
+                await each.hold("typedPage", `${twin[arm]}:page`, page(group));
+                id = pageIds(await each.ask("read", { tag: "typedPage" }))[0] ?? "";
+              }
+              await each.hold("typed", `${twin[arm]}:get`, { id });
+              return {
+                id,
+                shown: async (base: string): Promise<string> => {
+                  await each.until("typed", JSON.stringify(base).slice(1, -1));
+                  return text(record(await each.ask("read", { tag: "typed" }))?.f0) ?? "";
+                },
+                stop: async () => {
+                  await each.ask("drop", { tag: "typed" });
+                  if (by > 0) await each.ask("drop", { tag: "typedPage" });
+                },
+              };
+            }
+            let last = "";
+            const waiting: (() => void)[] = [];
+            const id = first ?? "";
+            const unwatch = (by === 0 ? plain : plainOther).onUpdate(
+              makeFunctionReference<"query">(`${twin[arm]}:get`),
+              { id },
+              (answer: unknown) => {
+                last = text(record(answer)?.f0) ?? "";
+                for (const wake of waiting.splice(0)) wake();
+              },
+            );
+            return {
+              id,
+              shown: async (base: string): Promise<string> => {
+                while (last !== base) await new Promise<void>((wake) => waiting.push(wake));
+                return last;
+              },
+              stop: async () => unwatch(),
+            };
+          }),
+        );
+        const table = arm === "device" ? "shaped" : "plainShaped";
+        const kept: string[] = [];
+        await timed(window, async () => {
+          let base = seed;
+          for (let at = 0; at < samples; at++) {
+            const shown = await Promise.all(views.map((view) => view.shown(base)));
+            const began = performance.now();
+            const answered = await Promise.all(
+              calling.map((writer, by) =>
+                writer.call([{ id: views[by]?.id ?? "", f0: marked(shown[by] ?? "", by, at) }]),
+              ),
+            );
+            ms.push(performance.now() - began);
+            const called = answered[0]?.local;
+            if (called !== undefined) local.push(called);
+            await settled();
+            const expected = views.reduce((value, _, by) => marked(value, by, at), base);
+            const held = text(await hosted.query("ranges:typed", { table, group })) ?? "";
+            kept.push(held === expected ? "" : held);
+            base = held;
+          }
+        });
+        for (const view of views) await view.stop();
+        report({
+          axis: "shapes",
+          size,
+          operation: `${arm}: ${shape.name}, rounds keeping every mark whole and the rest unchanged`,
+          counted: { rounds: kept.length, kept: kept.filter((value) => value === "").length },
+        });
+        const missed = kept.find((value) => value !== "");
+        if (missed !== undefined) console.log(`typed ${arm} first miss: ${JSON.stringify(missed)}`);
+      }
       if (shape.write !== undefined) {
         const { reads = 0, inserts = 0, fields = 0, bytes = 100, edit, records = 1 } = shape.write;
         const calling = await writers(arm, shape.write.writers ?? 1);
@@ -3871,7 +4010,9 @@ const shapesAxis = async (size: number): Promise<void> => {
               : { counted: { localP50Ms: committed.p50, localP99Ms: committed.p99 } }),
           },
           window,
-          SAMPLES * (shape.write?.records ?? 1) * (shape.write?.writers ?? 1),
+          SAMPLES *
+            (shape.write?.records ?? 1) *
+            (shape.write?.writers ?? shape.typed?.writers ?? 1),
         );
         if (offline.length > 0)
           report({
