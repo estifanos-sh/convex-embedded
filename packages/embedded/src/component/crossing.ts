@@ -77,6 +77,7 @@ import {
 import { Inserts } from "../server/inserts";
 import { Cells } from "../lib/cells";
 import { Rows } from "../lib/rows";
+import type { Rootedness } from "./roots";
 import { Runs } from "../server/runs";
 import { Transport } from "../server/transport";
 import type {
@@ -834,13 +835,17 @@ export class Cross {
   /** {@link Rooted} */
   async #audited(audiences: readonly Deferral["root"][]): Promise<Refused | undefined> {
     const keyrings = new Keyrings(this.ctx);
-    for (const { table, row, refuse, message } of audiences)
-      if (refuse.includes(await keyrings.rooted(table, row)))
+    const read = new Rows<Rootedness>();
+    for (const { table, row, refuse, message } of audiences) {
+      const rooted = read.get(table, row) ?? (await keyrings.rooted(table, row));
+      read.set(table, row, rooted);
+      if (refuse.includes(rooted))
         return await Runs.refusal(
           this.ctx,
           hostedError("EMBEDDED_INVALID_ARGUMENT", message),
           undefined,
         );
+    }
     return undefined;
   }
 

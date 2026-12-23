@@ -10395,12 +10395,5 @@
     "entropy": 12,
     "owner": "oracle (T-01a29208-74ac-72f1-adfb-35f6109292d6)",
     "cause": "a sealed blocks:insert carried across a reset ran before the space's members row landed again, so its own member check threw NOT_FOUND and the write was kept rejected as the application's refusal; its throw after a read the emptied store holds no evidence for is EMBEDDED_UNHELD (docs/spec/storage/outbox.md, Crossed; docs/spec/mutations/online.yaml, Crossed); red before that rule at seeds 12, 51, 195, 222"
-  },
-  {
-    "side": "scale",
-    "harness": "core created page",
-    "gate": "pushed: a press's push reads its space's keyring once at most, and no entry or mints row, in its transaction",
-    "owner": "push cost (T-01a291cd-debc-75cf-8d45-9fa9e3ef3f85)",
-    "cause": "each push of a press on a shared page reads its space's keyring twice in its transaction (0 entries, 0 mints; a private page's reads none): the crossing's audit of the plain sealed arguments it deferred (packages/embedded/src/component/crossing.ts, #audited) reads the roots of their audience once an argument, and both of the press's name the one space (docs/spec/fields/sealed.yaml, Rooted)"
   }
 ]

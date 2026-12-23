@@ -323,8 +323,8 @@ Rooted:
     insert, a patch, a replace or a move alike, checks the field's value as the write leaves it
     against the audience the write leaves the row in, the value being the one this transaction last
     wrote to the field, a collaborative field's before its write is logged; a run, hosted or a
-    record's (fields/log.yaml, Hold), reads a stored row's roots, named by its lineage, for those
-    checks in its one component call as it ends, before that call writes, and is refused whole
+    record's (fields/log.yaml, Hold), reads a stored row's roots, named by its lineage, once for all
+    of its checks in its one component call as it ends, before that call writes, and is refused whole
     there, or in that same call before its own error when it throws first, the roots standing still
     through it since a run roots nothing before that call, so no handler is handed a root or reads
     one. A nested call reads no root: it hands its checks to the run it joined, as it hands its

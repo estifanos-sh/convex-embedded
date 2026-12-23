@@ -9,7 +9,7 @@ type Head = Doc<"keyrings">;
 /** {@link Rooted} */
 export const rootedValidator = () =>
   v.union(v.literal("keyed"), v.literal("keyless"), v.literal("unrooted"));
-type Rootedness = Infer<ReturnType<typeof rootedValidator>>;
+export type Rootedness = Infer<ReturnType<typeof rootedValidator>>;
 
 /** {@link Rooted}, {@link Priced} */
 export class Roots {
