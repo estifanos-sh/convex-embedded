@@ -29,7 +29,7 @@ import { client, menus, navigator, failures } from "./client";
 import { named } from "./commands";
 import { ICONS, spaceTitle, unsealed, type Space } from "../../lib/workspace";
 import { detail, saying, type Failure } from "../../lib/failure";
-import { refusal, refusedLine, unexplained } from "../../lib/refused";
+import { called, inHistory, keptText, noticeLine, unexplained } from "../../lib/refused";
 import { Icon } from "./icon";
 import { Sheet } from "./screens";
 import { TRASHED } from "./space";
@@ -463,23 +463,36 @@ function Head({ body, space }: { body: Body; space: Held["space"] }) {
 }
 
 /**
- * The page's write the deployment refused, while it needs you ({@link refusal}), with History one
- * tap away, where the device keeps it as a `rejected` revision: as the web, Swift and Android
- * pages show it.
+ * The page's card of Home's "Not saved" (`rev:notice`), while it shows, as the web, Swift and
+ * Android pages show it: a refused title or setting opens History, where it is kept; a refused
+ * block edit shows the text it kept, selectable to copy. Dismiss clears this banner and Home's card
+ * alike.
  */
 function Refusal({ page, space }: { page: Id<"pages">; space: Id<"spaces"> }) {
   const styles = sheets[useScheme()];
-  const refused = refusal(useQuery(api.rev.newest, { id: page }));
-  if (refused === undefined) return null;
-  const code = unexplained(refused);
+  const dismiss = useMutation(api.rev.dismiss);
+  const notice = useQuery(api.rev.notice, { place: page });
+  if (notice === undefined || notice === null) return null;
+  const kept = keptText(notice);
+  const code = unexplained(called(notice));
   return (
     <View style={styles.failure}>
       <Banner
-        action="Review"
-        failure={saying(`Your edit wasn’t saved. ${refusedLine(refused)}`)}
+        action={inHistory(notice) ? "Review" : undefined}
+        failure={saying(`Your edit wasn’t saved. ${noticeLine(notice)}`)}
         onPress={() => navigator.push({ kind: "history", space, page })}
       />
+      {kept === undefined ? null : (
+        <Text selectable style={text.body}>
+          {kept}
+        </Text>
+      )}
       {code === undefined ? null : <Details code={code} />}
+      <Button
+        kind="plain"
+        label="Dismiss"
+        onPress={() => void dismiss({ revId: notice.revId }).catch(fail)}
+      />
     </View>
   );
 }

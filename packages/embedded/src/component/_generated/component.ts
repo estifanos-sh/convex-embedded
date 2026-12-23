@@ -2453,6 +2453,88 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         } | null>,
         Name
       >;
+      notice: FunctionReference<
+        "query",
+        "internal",
+        { place: string },
+        {
+          place: string;
+          refusal:
+            | {
+                code?:
+                  | "EMBEDDED_CLOSED"
+                  | "EMBEDDED_OFFLINE"
+                  | "EMBEDDED_DEPENDENCY_FAILED"
+                  | "EMBEDDED_PROTOCOL_MISMATCH"
+                  | "EMBEDDED_STORAGE"
+                  | "EMBEDDED_COMMIT_INDETERMINATE"
+                  | "EMBEDDED_STORE_ENDED"
+                  | "EMBEDDED_STORE_INCOMPATIBLE"
+                  | "EMBEDDED_RUNTIME"
+                  | "EMBEDDED_REPLICATION"
+                  | "EMBEDDED_DESYNC"
+                  | "EMBEDDED_UNSUPPORTED"
+                  | "EMBEDDED_UNHELD"
+                  | "EMBEDDED_INVALID_ARGUMENT"
+                  | "EMBEDDED_INVARIANT"
+                  | "EMBEDDED_DEFINITION"
+                  | "EMBEDDED_REJECTED"
+                  | "EMBEDDED_INADMISSIBLE"
+                  | "EMBEDDED_REPLAY_RECLAIMED"
+                  | "EMBEDDED_PEER_REFUSED"
+                  | "EMBEDDED_SEALED"
+                  | "EMBEDDED_HOSTED_INDETERMINATE";
+                createdAt: number;
+                data?: any;
+                deleted: boolean;
+                mutationId: string;
+                origin: "savepoint" | "rejected" | "displaced" | "delete";
+                parentRevId?: string;
+                revId: string;
+                rowId: string;
+                scope?: string;
+                status: "active" | "retained";
+                subject: "row";
+                table: string;
+                value?: any;
+              }
+            | {
+                code?:
+                  | "EMBEDDED_CLOSED"
+                  | "EMBEDDED_OFFLINE"
+                  | "EMBEDDED_DEPENDENCY_FAILED"
+                  | "EMBEDDED_PROTOCOL_MISMATCH"
+                  | "EMBEDDED_STORAGE"
+                  | "EMBEDDED_COMMIT_INDETERMINATE"
+                  | "EMBEDDED_STORE_ENDED"
+                  | "EMBEDDED_STORE_INCOMPATIBLE"
+                  | "EMBEDDED_RUNTIME"
+                  | "EMBEDDED_REPLICATION"
+                  | "EMBEDDED_DESYNC"
+                  | "EMBEDDED_UNSUPPORTED"
+                  | "EMBEDDED_UNHELD"
+                  | "EMBEDDED_INVALID_ARGUMENT"
+                  | "EMBEDDED_INVARIANT"
+                  | "EMBEDDED_DEFINITION"
+                  | "EMBEDDED_REJECTED"
+                  | "EMBEDDED_INADMISSIBLE"
+                  | "EMBEDDED_REPLAY_RECLAIMED"
+                  | "EMBEDDED_PEER_REFUSED"
+                  | "EMBEDDED_SEALED"
+                  | "EMBEDDED_HOSTED_INDETERMINATE";
+                createdAt: number;
+                data?: any;
+                mutationId: string;
+                origin: "savepoint" | "rejected" | "displaced" | "delete";
+                parentRevId?: string;
+                path: string;
+                revId: string;
+                status: "active" | "retained";
+                subject: "call";
+              };
+        } | null,
+        Name
+      >;
       refused: FunctionReference<
         "query",
         "internal",

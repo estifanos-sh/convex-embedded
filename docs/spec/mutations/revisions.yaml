@@ -389,7 +389,8 @@ Refused:
     `revisions.refused.list(ctx, paginationOpts)` pages the notices newest first by the index led
     by origin, each with its place and its newest refusal, so a page costs the notices it returns,
     never the refusals behind them, and a notice whose refusal the application removed lists
-    nothing. `revisions.refused.remove(ctx, revId)` names the refusal its
+    nothing. `revisions.refused.get(ctx, place)` answers one place's entry of that list, or null,
+    by one lookup of its notice. `revisions.refused.remove(ctx, revId)` names the refusal its
     reader was shown and deletes that place's notice while it still names it, one write; a refusal
     that arrived since keeps the notice, and no revision is removed (Kept), so every refusal stays
     in its row's history. A place is the application's to name: the list returns places, and the

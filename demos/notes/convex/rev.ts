@@ -199,6 +199,19 @@ export const unsaved = replicated.query({
 });
 
 /**
+ * A page's own card of {@link unsaved}, or null once nothing there is left to show: the page's
+ * banner reads the same notice Home's card does, so Dismiss clears both
+ * (docs/spec/mutations/revisions.yaml, Refused).
+ */
+export const notice = replicated.query({
+  args: { place: v.string() },
+  handler: async (ctx, { place }) => {
+    const noticed = await revisions.refused.get(ctx, place);
+    return noticed === null ? null : { ...noticed.refusal, place: noticed.place };
+  },
+});
+
+/**
  * The page a card of {@link unsaved} names and opens: null where it is gone or its caller is no
  * longer a member of its space, so a card never names a page its reader lost.
  */

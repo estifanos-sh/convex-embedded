@@ -644,6 +644,8 @@ private fun PageHeader(
 ) {
     val focusTarget by page.body.focusTarget.collectAsStateWithLifecycle()
     val requester = remember { FocusRequester() }
+    val scope = rememberCoroutineScope()
+    val clipboard = LocalClipboard.current
 
     LaunchedEffect(focusTarget) {
         val target = focusTarget
@@ -661,11 +663,18 @@ private fun PageHeader(
         writeFailure?.let { ErrorText(it, Modifier.padding(bottom = 8.dp)) }
         val refusal by page.refusal.collectAsStateWithLifecycle()
         refusal?.let { refused ->
+            val kept = refused.kept()
+            val dismiss = "Dismiss" to { scope.launch { workspace.dismiss(refused) }; Unit }
             NoticeCard(
                 title = "Your edit wasn’t saved",
-                line = if (refused.table == "pages") "${refused.reason()} It’s kept in the page’s history." else refused.reason(),
+                line = kept?.let { "${refused.line()}\n\n$it" } ?: refused.line(),
                 code = refused.unexplained(),
-                action = "Review" to { page.review(refused) },
+                action = when {
+                    refused.inHistory() -> "Review" to { page.review(refused) }
+                    kept != null -> "Copy" to { scope.launch { clipboard.setClipEntry(plainClip(kept)) }; Unit }
+                    else -> dismiss
+                },
+                other = dismiss.takeIf { refused.inHistory() || kept != null },
             )
         }
 

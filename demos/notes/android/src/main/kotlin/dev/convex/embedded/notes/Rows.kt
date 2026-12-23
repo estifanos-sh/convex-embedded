@@ -307,7 +307,6 @@ data class RefusedMember(val member: MemberId, val revision: Revision)
 @Serializable
 data class Revision(
     val revId: RevisionId,
-    val table: String,
     val origin: String,
     val status: String,
     val createdAt: Float64,
@@ -355,6 +354,8 @@ sealed interface Unsaved {
         val scope: String? = null,
         override val code: String? = null,
         override val data: JsonElement? = null,
+        /** The row's after-image as its device showed it. */
+        val value: JsonElement? = null,
         override val place: String,
     ) : Unsaved
 
@@ -384,6 +385,22 @@ sealed interface Unsaved {
 
     /** Why the deployment refused it, in one plain sentence. */
     fun reason(): String = named()?.let(Sentences.refused::get) ?: Sentences.REFUSED_OTHER
+
+    /** Whether History holds it: a write of the page row itself (demos/notes/lib/refused.ts, inHistory). */
+    fun inHistory(): Boolean = this is Row && table == "pages"
+
+    /** Its page banner's line (demos/notes/lib/refused.ts, noticeLine). */
+    fun line(): String = if (inHistory()) "${reason()} It’s kept in the page’s history." else reason()
+
+    /**
+     * The text a refused block edit kept, to show and copy; a sealed block's reads [LOCKED]
+     * (demos/notes/lib/refused.ts, keptText).
+     */
+    fun kept(): String? {
+        if (this !is Row || table != "blocks") return null
+        val content = (value as? JsonObject)?.get("content") ?: return null
+        return content.stringField("text") ?: LOCKED
+    }
 
     /** The code it shows under Details, where `Sentences.refused` has no sentence for it. */
     fun unexplained(): String? = named().let { if (it?.let(Sentences.refused::get) == null) it ?: "No code" else null }

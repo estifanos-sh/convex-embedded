@@ -1,6 +1,7 @@
 import { type ObjectType, v } from "convex/values";
 
 import {
+  revisionNoticeValidator,
   revisionOriginValidator,
   revisionPageValidator,
   revisionRefusedPageValidator,
@@ -44,6 +45,7 @@ const newest = { table: v.string(), rowIds: v.array(v.string()) };
 const scoped = { table: v.string(), scope: v.string() };
 // docs/spec/mutations/revisions.yaml, Refused
 const refused = { paginationOpts: paginationOptsValidator() };
+const noticed = { place: v.string() };
 /** docs/spec/mutations/revisions.yaml, Replicas */
 const disclose = { disclose: v.optional(v.boolean()) };
 const disclosed = v.object({
@@ -112,6 +114,14 @@ export const revisionFunctions = {
     returns: revisionRefusedPageValidator,
     handler: (ctx: QueryCtx, args: ObjectType<typeof refused>) =>
       new Revisions(ctx).refused(args.paginationOpts),
+  },
+
+  /** docs/spec/mutations/revisions.yaml, Refused */
+  notice: {
+    args: noticed,
+    returns: v.union(revisionNoticeValidator, v.null()),
+    handler: (ctx: QueryCtx, args: ObjectType<typeof noticed>) =>
+      new Revisions(ctx).notice(args.place),
   },
 
   /** docs/spec/mutations/revisions.yaml, Kept */

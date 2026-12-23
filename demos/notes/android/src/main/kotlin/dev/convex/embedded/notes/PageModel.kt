@@ -149,18 +149,17 @@ class PageModel(
         mapOf("id" to id.raw, "paginationOpts" to mapOf("numItems" to Lists.PAGE, "cursor" to null)),
     )
 
-    /** The page's newest revision across its row and its blocks' rows (`rev:newest`). */
-    private val newest = client.live<Revision?>(scope, "rev:newest", mapOf("id" to id.raw))
+    /** The page's card of Home's "Not saved" (`rev:notice`), held while the page is. */
+    private val notice = client.live<Unsaved?>(scope, "rev:notice", mapOf("place" to id.raw))
 
     /**
-     * The page's write the deployment refused, while it needs you: its newest revision, while that
-     * is a `rejected` one (demos/notes/lib/refused.ts). A write the device ran is refused only as a
-     * revision of the row it wrote, never through its call (docs/spec/runtime/client.yaml); a
-     * locked page's block edit is refused on the block's row. A restore or a save of the page lands
-     * a newer revision and so clears it.
+     * The page's newest refusal its person has not dismissed. A write the device ran is refused
+     * only as a revision of the row it wrote, never through its call
+     * (docs/spec/runtime/client.yaml); a locked page's block edit is refused on the block's row.
+     * Dismiss clears this and Home's card alike.
      */
-    val refusal: StateFlow<Revision?> = newest.state
-        .map { state -> state.valueOrNull?.takeIf { it.origin == "rejected" } }
+    val refusal: StateFlow<Unsaved?> = notice.state
+        .map { state -> state.valueOrNull }
         .stateIn(scope, SharingStarted.Eagerly, null)
 
     val phase: StateFlow<PagePhase> =
@@ -252,8 +251,8 @@ class PageModel(
         }
     }
 
-    fun review(revision: Revision) {
-        workspace.go(Route.History(id, space, revision.revId))
+    fun review(refusal: Unsaved) {
+        workspace.go(Route.History(id, space, refusal.revId))
     }
 
     fun openComments() {
@@ -344,7 +343,7 @@ class PageModel(
         entry.reopen()
         body.reopen()
         revisions.reopen()
-        newest.reopen()
+        notice.reopen()
         val current = _overlay.value
         if (current is PageOverlay.Comments) current.reopen()
         title.retry()
@@ -356,7 +355,7 @@ class PageModel(
         entry.close()
         body.close()
         revisions.close()
-        newest.close()
+        notice.close()
         show(PageOverlay.None)
     }
 }

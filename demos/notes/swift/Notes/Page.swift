@@ -135,11 +135,20 @@ private struct PageNotice: View {
   var body: some View {
     if let refusal = page.refusal {
       box {
-        Notice(
-          title: "Your edit wasn't saved", detail: refusal.table == "pages" ? "\(refusal.why) It's kept in this page's history." : refusal.why, unread: true,
-          code: refusal.unexplained
-        ) {
-          page.history = true
+        VStack(alignment: .leading, spacing: Theme.spaceSm) {
+          Notice(
+            title: "Your edit wasn't saved", detail: refusal.line, unread: true, code: refusal.unexplained,
+            open: refusal.inHistory ? { page.history = true } : nil)
+          if let kept = refusal.kept {
+            Text(kept).font(.body).foregroundStyle(Theme.contentPrimary).textSelection(.enabled)
+          }
+          HStack(spacing: Theme.spaceMd) {
+            if let kept = refusal.kept {
+              Button("Copy") { UIPasteboard.general.string = kept }
+            }
+            Button("Dismiss") { Task { await workspace.dismiss(refusal) } }
+          }
+          .font(.subheadline)
         }
       }
     } else if let failure = page.saveFailure ?? page.failure {

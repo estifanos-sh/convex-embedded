@@ -16,18 +16,6 @@ export type Revision = FunctionReturnType<typeof api.rev.list>["page"][number];
  */
 export type Unsaved = FunctionReturnType<typeof api.rev.unsaved>["page"][number];
 
-/**
- * The write of a page the deployment refused that needs you: the page's newest revision across its
- * row and its blocks' rows (`rev:newest`), while that is a `rejected` one. A restore or a save of
- * the page lands a newer revision and so clears it; a write the device ran is refused only as that
- * revision, never by its call (docs/spec/runtime/client.yaml).
- */
-export function refusal<R extends Pick<Revision, "origin">>(
-  newest: R | null | undefined,
-): R | undefined {
-  return newest?.origin === "rejected" ? newest : undefined;
-}
-
 /** The handler's own code where it threw one, else the refusal's. */
 function codeOf(revision: Pick<Revision, "code" | "data">): string | undefined {
   const code = field(revision.data, "code");
@@ -70,13 +58,30 @@ export function keptTitle(revision: Pick<Revision, "value">): string | undefined
 }
 
 /**
- * Why a write was refused, in the sentences a banner says, and that History keeps it where it does:
- * History lists the page row's revisions (`rev:list`), never its blocks'.
+ * Why a page's write was refused, in the sentences its banner says, and that History keeps it where
+ * it does: History lists the page row's revisions (`rev:list`), never its blocks'.
  */
-export function refusedLine(revision: Pick<Revision, "code" | "data" | "table">): string {
-  return revision.table === "pages"
-    ? `${why(revision)} It’s kept in the page’s history.`
-    : why(revision);
+export function noticeLine(unsaved: Unsaved): string {
+  return inHistory(unsaved)
+    ? `${why(called(unsaved))} It’s kept in the page’s history.`
+    : why(called(unsaved));
+}
+
+/** Whether History holds the refusal: a write of the page row itself, its title or settings. */
+export function inHistory(unsaved: Unsaved): boolean {
+  return unsaved.subject === "row" && unsaved.table === "pages";
+}
+
+/**
+ * The text a refused block edit kept, for its banner to show and copy: a sealed block's reads
+ * locked; `undefined` for any other refusal.
+ */
+export function keptText(unsaved: Unsaved): string | undefined {
+  if (unsaved.subject !== "row" || unsaved.table !== "blocks") return undefined;
+  const content = field(unsaved.value, "content");
+  if (content instanceof ArrayBuffer) return LOCKED;
+  const text = field(content, "text");
+  return typeof text === "string" ? text : undefined;
 }
 
 /** A field of `value` when it is an object holding one, else `undefined`. */

@@ -17,15 +17,13 @@ final class PageModel {
   /// The blocks the editor has selected, for the bottom toolbar.
   let selection = Selection()
   var failure: Failure?
-  /// The page's newest revision across its row and its blocks' rows (`rev:newest`), held while the
-  /// page is: a write whose device run returned resolves on the device, so the deployment's later
-  /// refusal of it is kept as a `rejected` revision of the row it wrote, never thrown through its
-  /// call (docs/spec/mutations/settlement.yaml, Local).
-  let newest: Live<Revision?>
-  /// The page's write the deployment refused, while it needs you: its newest revision, while that
-  /// is a `rejected` one (demos/notes/lib/refused.ts). A restore or a save of the page lands a
-  /// newer one and so clears it.
-  var refusal: Revision? { newest.value.flatMap { $0 }.flatMap { $0.refused ? $0 : nil } }
+  /// The page's card of Home's "Not saved" (`rev:notice`), held while the page is: a write whose
+  /// device run returned resolves on the device, so the deployment's later refusal of it is kept
+  /// as a `rejected` revision, never thrown through its call
+  /// (docs/spec/mutations/settlement.yaml, Local), and Dismiss clears this and Home's card alike.
+  let notice: Live<Unsaved?>
+  /// The page's newest refusal its person has not dismissed.
+  var refusal: Unsaved? { notice.value.flatMap { $0 } }
   /// What the page's views show of its row and meta. A title keystroke answers `pages:get` anew
   /// with a new title and `updatedAt`, which the title field alone shows, so the views read this,
   /// assigned only when it differs, never the row.
@@ -121,7 +119,7 @@ final class PageModel {
     self.client = client
     read = Live(client, "pages:get", ["id": id])
     edited = Live(client, "pages:edited", ["id": id])
-    newest = Live(client, "rev:newest", ["id": id])
+    notice = Live(client, "rev:notice", ["place": id])
     let spaceId = space.id
     let perf = workspace.app?.perf
     title = Title(perf: perf) { base, next in
@@ -236,7 +234,7 @@ final class PageModel {
   func reopen() {
     read.reopen()
     body.reopen()
-    newest.reopen()
+    notice.reopen()
     revisions?.reopen()
     comments?.reopen()
   }
@@ -246,7 +244,7 @@ final class PageModel {
     hide()
     watch?.cancel()
     read.close()
-    newest.close()
+    notice.close()
     body.close()
     show(.none)
   }

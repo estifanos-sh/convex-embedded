@@ -36,6 +36,7 @@ type Revision = Doc<"revisions">;
 type Listed = NamedTableInfo<DataModel, "revisions">;
 type RowRevision = Extract<Revision, { subject: "row" }>;
 type CallRevision = Extract<Revision, { subject: "call" }>;
+type Notice = Extract<Revision, { subject: "notice" }>;
 type Refusal = RowRevision | CallRevision;
 type Origin = Refusal["origin"];
 type Where = { table: string; rowId: string; lineage?: string };
@@ -116,16 +117,25 @@ export class Revisions<Ctx extends QueryCtx = QueryCtx> {
   }
 
   /** {@link Refused} */
+  async notice(place: string) {
+    const notice = await this.#notice(place);
+    if (notice === null) return null;
+    const refusal = await this.#refusal(notice.refused);
+    if (refusal === null) return null;
+    return {
+      place: notice.place,
+      refusal: refusal.subject === "row" ? Revisions.#value(refusal) : Revisions.#called(refusal),
+    };
+  }
+
+  /** {@link Refused} */
   async dismiss(this: Revisions<MutationCtx>, revId: string): Promise<null> {
     const refusal = await this.#refusal(revId);
     if (refusal === null) return null;
     const { place } = refusal;
     if (place === undefined) return null;
-    const notice = await this.ctx.db
-      .query("revisions")
-      .withIndex("by_revid", (q) => q.eq("revId", `notice:${place}`))
-      .first();
-    if (notice?.subject !== "notice" || notice.refused !== revId) return null;
+    const notice = await this.#notice(place);
+    if (notice?.refused !== revId) return null;
     await this.ctx.db.delete("revisions", notice._id);
     return null;
   }
@@ -245,11 +255,8 @@ export class Revisions<Ctx extends QueryCtx = QueryCtx> {
   async #unnoticed(this: Revisions<MutationCtx>, removed: RowRevision): Promise<void> {
     const { place, createdAt } = removed;
     if (place === undefined) return;
-    const notice = await this.ctx.db
-      .query("revisions")
-      .withIndex("by_revid", (q) => q.eq("revId", `notice:${place}`))
-      .first();
-    if (notice?.subject !== "notice" || notice.refused !== removed.revId) return;
+    const notice = await this.#notice(place);
+    if (notice?.refused !== removed.revId) return;
     const next = await this.ctx.db
       .query("revisions")
       .withIndex("by_origin_and_place_and_createdat_and_revid", (q) =>
@@ -263,6 +270,14 @@ export class Revisions<Ctx extends QueryCtx = QueryCtx> {
         refused: next.revId,
         createdAt: next.createdAt,
       });
+  }
+
+  async #notice(place: string): Promise<Notice | null> {
+    const row = await this.ctx.db
+      .query("revisions")
+      .withIndex("by_revid", (q) => q.eq("revId", `notice:${place}`))
+      .first();
+    return row?.subject === "notice" ? row : null;
   }
 
   async #refusal(revId: string): Promise<Refusal | null> {

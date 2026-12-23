@@ -81,7 +81,9 @@ it, with origin `rejected` and the write's `mutationId`.
 `revisions.refused.list(ctx, paginationOpts)` pages the places where this device's signed-in user
 has refusals they have not dismissed, newest first: one item per page (a row's `e.scope`, else the
 row) or per function path, each `{ place, refusal }` with the newest refusal there. Ten thousand
-refused keystrokes on one page are one item, read as one. `revisions.refused.remove(ctx, revId)`
+refused keystrokes on one page are one item, read as one. `revisions.refused.get(ctx, place)`
+returns that item for one place, or `null` once its place has nothing left to show, one lookup, so a
+page's own banner and Home's card read the same fact. `revisions.refused.remove(ctx, revId)`
 takes the `revId` of the refusal you showed and clears its place, unless a newer refusal arrived
 there since; the refusals themselves stay in the row's history.
 

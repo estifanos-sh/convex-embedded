@@ -11,16 +11,7 @@ import { Icon } from "./icon";
 import { state as keysState } from "./keys";
 import { Person } from "./mark";
 import { detail } from "../../lib/failure";
-import {
-  RECENT,
-  called,
-  unexplained,
-  unsavedContext,
-  unsavedPage,
-  unsavedTitle,
-  why,
-  type Unsaved,
-} from "../../lib/refused";
+import { RECENT, type Unsaved } from "../../lib/refused";
 import { createSpace, named, openMenu, spaceLabel } from "./commands";
 import { PAGE, spaceTitle } from "../../lib/workspace";
 import { badge, sentence, spoken, useStanding, explain, type Stance } from "./stance";
@@ -42,7 +33,7 @@ import { useNow } from "./when";
 import { ago } from "../../lib/when";
 
 import { spaceDetail, spaceLocked, type Page, type Space } from "../../lib/workspace";
-import { useLock } from "../../lib/hooks";
+import { useLock, useUnsaved } from "../../lib/hooks";
 
 /** Spaces a page of the list asks for; the deployment serves 64. */
 
@@ -248,21 +239,18 @@ function UnsavedRow(props: {
 }) {
   const styles = sheets[useScheme()];
   const { call } = props;
-  const place = unsavedPage(call);
-  const page = useQuery(api.rev.page, place === undefined ? "skip" : { place });
-  const refused = called(call);
-  const code = unexplained(refused);
+  const { page, title, context, why, code } = useUnsaved(call);
   return (
     <View>
       <Row
-        {...(page === undefined || page === null
+        {...(page === undefined
           ? {}
           : { onPress: () => navigator.open(page.space, page._id, props.wide) })}
-        detail={why(refused)}
+        detail={why}
         leading={<View style={styles.dot} />}
         strong
-        title={unsavedTitle(call)}
-        context={unsavedContext(call, page)}
+        title={title}
+        context={context}
         trailing={
           <Button
             kind="plain"

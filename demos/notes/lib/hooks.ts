@@ -7,6 +7,15 @@ import type { Id } from "../convex/_generated/dataModel.ts";
 import { decodeLock, type Lock } from "./devices.ts";
 import type { Editor, Shown } from "./editor.ts";
 import type { Failure } from "./failure.ts";
+import {
+  called,
+  unexplained,
+  unsavedContext,
+  unsavedPage,
+  unsavedTitle,
+  why,
+  type Unsaved,
+} from "./refused.ts";
 import type { Signal } from "./signal.ts";
 import type { Status } from "./stance.ts";
 import { gathered, type Named, type Together } from "./together.ts";
@@ -31,6 +40,20 @@ export function useRefusal<B extends Shown>(body: Editor<B>): Failure | null {
 /** This device's lock, as the screens that offer a sealed space read it. */
 export function useLock(): Lock {
   return decodeLock(useQuery(state, {}));
+}
+
+/** What a "Not saved" row says, and its page once `rev:page` answers it readable. */
+export function useUnsaved(unsaved: Unsaved) {
+  const place = unsavedPage(unsaved);
+  const page = useQuery(api.rev.page, place === undefined ? "skip" : { place });
+  const refused = called(unsaved);
+  return {
+    page: page ?? undefined,
+    title: unsavedTitle(unsaved),
+    context: unsavedContext(unsaved, page),
+    why: why(refused),
+    code: unexplained(refused),
+  };
 }
 
 /** Seats the caller in a space `spaces:get` answers them unseated in, as it opens (`spaces.ts`, `seat`). */

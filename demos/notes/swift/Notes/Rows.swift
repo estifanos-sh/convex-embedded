@@ -210,7 +210,6 @@ struct RefusedMember: Decodable, Equatable {
 /// A page's revision as `rev:list` answers it: a savepoint, or a write the deployment refused.
 struct Revision: Decodable, Equatable, Identifiable, Hashable {
   let revId: String
-  let table: String
   let origin: String
   let status: String
   @ConvexFloat var createdAt: Double
@@ -240,11 +239,13 @@ struct Unsaved: Decodable, Equatable, Identifiable {
   @ConvexFloat var createdAt: Double
   let code: String?
   let data: JSON?
+  /// A row's after-image as its device showed it, absent for a call.
+  let value: JSON?
   /// The page it stands for, or the call's path (docs/spec/mutations/revisions.yaml, Refused).
   let place: String
 
   private enum CodingKeys: String, CodingKey {
-    case revId, subject, table, scope, path, createdAt, code, data, place
+    case revId, subject, table, scope, path, createdAt, code, data, value, place
   }
 
   init(from decoder: Decoder) throws {
@@ -259,6 +260,7 @@ struct Unsaved: Decodable, Equatable, Identifiable {
     _createdAt = try held.decode(ConvexFloat<Double>.self, forKey: .createdAt)
     code = try held.decodeIfPresent(String.self, forKey: .code)
     data = try held.decodeIfPresent(JSON.self, forKey: .data)
+    value = try held.decodeIfPresent(JSON.self, forKey: .value)
     place = try held.decode(String.self, forKey: .place)
   }
 
@@ -292,6 +294,21 @@ struct Unsaved: Decodable, Equatable, Identifiable {
 
   /// Why the deployment refused it, in one plain sentence.
   var why: String { Revision.explain(named) }
+
+  /// Whether History holds it: a write of the page row itself (demos/notes/lib/refused.ts, inHistory).
+  var inHistory: Bool {
+    if case .row("pages", _) = subject { true } else { false }
+  }
+
+  /// Its page banner's line (demos/notes/lib/refused.ts, noticeLine).
+  var line: String { inHistory ? "\(why) It's kept in this page's history." : why }
+
+  /// The text a refused block edit kept, to show and copy; a sealed block's reads locked
+  /// (demos/notes/lib/refused.ts, keptText).
+  var kept: String? {
+    guard case .row("blocks", _) = subject, let content = value?["content"] else { return nil }
+    return content["text"]?.string ?? lockedText
+  }
 
   /// The code it shows under Details, where `Sentences.refused` has no sentence for it.
   var unexplained: String? {

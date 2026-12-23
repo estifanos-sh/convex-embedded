@@ -82,18 +82,15 @@ import { History as HistoryPanel } from "./history";
 import {
   RECENT,
   called,
-  refusal,
-  refusedLine,
+  inHistory,
+  keptText,
+  noticeLine,
   unexplained,
-  unsavedContext,
-  unsavedPage,
-  unsavedTitle,
-  why,
   type Unsaved as UnsavedCall,
 } from "../../lib/refused";
 import { AddNotice, AddSheet } from "./keys";
 import { client, clock, router } from "./lib/client";
-import { useLock, useSeat, useSignal } from "../../lib/hooks";
+import { useLock, useSeat, useSignal, useUnsaved } from "../../lib/hooks";
 import { Line } from "./line";
 import { Rows } from "./rows";
 import { FirstSpace } from "./new-space";
@@ -415,23 +412,48 @@ const Opened = memo(function Opened(props: {
 });
 
 /**
- * The page's write the deployment refused, while it needs you ({@link refusal}), with History one
- * tap away: the device keeps it there as a `rejected` revision.
+ * The page's card of Home's "Not saved" (`rev:notice`), while it shows: a refused title or setting
+ * opens History, where it is kept; a refused block edit shows the text it kept, to copy. Dismiss
+ * clears this banner and Home's card alike.
  */
 function Refusal(props: { page: Id<"pages"> }): ReactElement | null {
   const shell = useShell();
-  const refused = refusal(useQuery(api.rev.newest, { id: props.page }));
-  if (refused === undefined) return null;
+  const dismiss = useMutation(api.rev.dismiss);
+  const notice = useQuery(api.rev.notice, { place: props.page });
+  if (notice === undefined || notice === null) return null;
+  const kept = keptText(notice);
+  const code = unexplained(called(notice));
   return (
-    <Alert className="mb-4" variant="destructive">
+    <Alert className="mb-4 has-data-[slot=alert-action]:pr-40" variant="destructive">
       <TriangleAlert />
       <AlertDescription>
-        Your edit wasn’t saved. {refusedLine(refused)}
-        {unexplained(refused) === undefined ? null : <Details code={unexplained(refused)} />}
+        Your edit wasn’t saved. {noticeLine(notice)}
+        {kept === undefined ? null : (
+          <span className="mt-2 block whitespace-pre-wrap text-foreground">{kept}</span>
+        )}
+        {code === undefined ? null : <Details code={code} />}
       </AlertDescription>
       <AlertAction>
-        <Button variant="outline" size="sm" onClick={() => shell.inspect("history")}>
-          Review
+        {inHistory(notice) ? (
+          <Button variant="outline" size="sm" onClick={() => shell.inspect("history")}>
+            Review
+          </Button>
+        ) : null}
+        {kept === undefined ? null : (
+          <Button
+            variant="outline"
+            size="sm"
+            onClick={() => navigator.clipboard.writeText(kept).catch(shell.report)}
+          >
+            Copy
+          </Button>
+        )}
+        <Button
+          variant="ghost"
+          size="sm"
+          onClick={() => dismiss({ revId: notice.revId }).catch(shell.report)}
+        >
+          Dismiss
         </Button>
       </AlertAction>
     </Alert>
@@ -949,10 +971,7 @@ function NotSaved(): ReactElement | null {
  */
 function Unsaved(props: { call: UnsavedCall; now: number; onDismiss: () => void }): ReactElement {
   const { call } = props;
-  const place = unsavedPage(call);
-  const page = useQuery(api.rev.page, place === undefined ? "skip" : { place });
-  const refused = called(call);
-  const code = unexplained(refused);
+  const { page, title, context, why, code } = useUnsaved(call);
   return (
     <div>
       <div className="flex items-center gap-1">
@@ -960,14 +979,12 @@ function Unsaved(props: { call: UnsavedCall; now: number; onDismiss: () => void 
           <Line
             glyph={TriangleAlert}
             tone="refused"
-            title={unsavedTitle(call)}
-            context={unsavedContext(call, page)}
-            sub={why(refused)}
+            title={title}
+            context={context}
+            sub={why}
             at={{ at: call.createdAt, now: props.now }}
             onOpen={
-              page === undefined || page === null
-                ? undefined
-                : () => router.go({ kind: "page", id: page._id })
+              page === undefined ? undefined : () => router.go({ kind: "page", id: page._id })
             }
           />
         </div>

@@ -18,6 +18,11 @@ export class Refused<DataModel extends GenericDataModel> {
   }
 
   /** {@link Listed} */
+  async get(ctx: EmbeddedQueryCtx<DataModel>, place: string): Promise<EmbeddedNotice | null> {
+    return await ctx.runQuery(this.installation.component.rev.notice, { place });
+  }
+
+  /** {@link Listed} */
   async remove(ctx: EmbeddedMutationCtx<DataModel>, revId: string): Promise<null> {
     return await ctx.runMutation(this.installation.component.rev.dismiss, { revId });
   }
