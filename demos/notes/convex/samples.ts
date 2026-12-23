@@ -426,14 +426,20 @@ async function written(ctx: MutationCtx & Opener, id: BlockId, content: Rich): P
 }
 
 /**
- * `count` top-level pages after the last of `space`, titled `Note <n>` from `from`, each with the
- * rows `pages.create` writes beside it: the scale harness's bulk seed, `count` sized by its caller
- * to stay inside Convex's per-transaction write limits.
+ * `count` pages after the last top-level page of `space`, titled `Note <n>` from `from`, each with
+ * the rows `pages.create` writes beside it, top-level or, given `parents`, under them in turn: the
+ * scale harness's bulk seed, `count` sized by its caller to stay inside Convex's per-transaction
+ * write limits.
  */
 export const filled = replicated.internalMutation({
-  args: { space: v.id("spaces"), from: v.number(), count: v.number() },
+  args: {
+    space: v.id("spaces"),
+    from: v.number(),
+    count: v.number(),
+    parents: v.optional(v.array(v.id("pages"))),
+  },
   returns: v.null(),
-  handler: async (ctx, { space, from, count }) => {
+  handler: async (ctx, { space, from, count, parents = [] }) => {
     const last = await ctx.db
       .query("pages")
       .withIndex("by_space_and_parent_and_trashedAt_and_order", (q) =>
@@ -445,8 +451,10 @@ export const filled = replicated.internalMutation({
     for (let at = from; at < from + count; at++) {
       order = between(order, null);
       const title = await ctx.open([`Note ${at} ${"lorem ipsum ".repeat(3)}`], ([typed]) => typed);
+      const parent = parents.length === 0 ? undefined : parents[at % parents.length];
       const page = await ctx.db.insert("pages", {
         space,
+        ...(parent === undefined ? {} : { parent }),
         order,
         title,
         text: plainText(title) ?? "",

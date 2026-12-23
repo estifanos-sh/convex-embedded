@@ -1963,11 +1963,49 @@ fn reported(pack: &str, program: &str, dir: &Path) -> bool {
 }
 
 /// The notes list pinned at its first page's end, then `fills` fills written before the device
-/// turns again, landing as one answer: the rows the pinned page lists after, and the hosted-id
-/// lookups the device made landing them (docs/spec/principles.yaml, Cost).
-fn looked(pack: &str, program: &str, dir: &Path, fills: usize) -> Result<(usize, u64), String> {
-    let mut world = alone(pack, program, "notes", &dir.join(format!("looked-{fills}")))?;
+/// turns again, landing as one answer, each filled page under one of `parents` pages the device
+/// created, in turn, or top-level where there are none: the rows the pinned page lists after, the
+/// hosted-id lookups the device made landing them, and the distinct rows the filled pages' pairs
+/// name as the deployment stores them (docs/spec/principles.yaml, Cost).
+fn looked(
+    pack: &str,
+    program: &str,
+    dir: &Path,
+    (fills, parents): (usize, usize),
+) -> Result<(usize, u64, u64), String> {
+    let mut world = alone(
+        pack,
+        program,
+        "notes",
+        &dir.join(format!("looked-{fills}-{parents}")),
+    )?;
     let (space, _) = seeded(&mut world, SEEDED)?;
+    let mut made = Vec::new();
+    for _ in 0..parents {
+        made.push(world.call(
+            0,
+            CallKind::Mutation,
+            "pages:create",
+            &object(&[
+                ("space", space.clone()),
+                ("parent", Value::Null),
+                ("after", Value::Null),
+                ("title", Value::String("parent".to_owned())),
+            ]),
+        )?);
+    }
+    world.settle()?;
+    let stored = world.socket.rows("pages")?;
+    let hosted: Vec<&serde_json::Value> = made
+        .iter()
+        .map(|lineage| {
+            stored
+                .iter()
+                .find(|row| row["embedded"]["lineage"].as_str() == lineage.as_str())
+                .map(|row| &row["_id"])
+                .ok_or("a parent the device created is not stored")
+        })
+        .collect::<Result<_, _>>()?;
     let listed = Listed::Pages {
         space: space.clone(),
     };
@@ -1992,12 +2030,19 @@ fn looked(pack: &str, program: &str, dir: &Path, fills: usize) -> Result<(usize,
     let Value::String(id) = &space else {
         return Err("the space is no id".to_owned());
     };
+    let before: BTreeSet<String> = world
+        .socket
+        .rows("pages")?
+        .iter()
+        .filter_map(|row| row["_id"].as_str().map(str::to_owned))
+        .collect();
     for fill in 0..fills {
         world.socket.write(
             "samples:filled",
-            &serde_json::json!({ "space": id, "from": SEEDED + fill * FILL, "count": FILL }),
+            &serde_json::json!({ "space": id, "from": SEEDED + fill * FILL, "count": FILL, "parents": hosted }),
         )?;
     }
+    let named = paired(&world.socket.rows("pages")?, &before)?;
     let before = storage::HOSTED.load(std::sync::atomic::Ordering::Relaxed);
     world.settle()?;
     let lookups = storage::HOSTED.load(std::sync::atomic::Ordering::Relaxed) - before;
@@ -2011,7 +2056,31 @@ fn looked(pack: &str, program: &str, dir: &Path, fills: usize) -> Result<(usize,
         ));
     }
     world.socket.close();
-    Ok((rows, lookups))
+    Ok((rows, lookups, named))
+}
+
+/// The distinct rows the pairs of `pages` not among `before` name, as the deployment stores them:
+/// each page's space and parent its packed pairs give a lineage.
+fn paired(pages: &[serde_json::Value], before: &BTreeSet<String>) -> Result<u64, String> {
+    let mut named = BTreeSet::new();
+    for row in pages {
+        if row["_id"].as_str().is_none_or(|id| before.contains(id)) {
+            continue;
+        }
+        let bytes = row["embedded"]["pairs"]["$bytes"]
+            .as_str()
+            .unwrap_or_default();
+        let pairs = storage::Packed::decode(&bench_driver::scale::driver::unbase64(bytes))
+            .map_err(|_| "a filled page's pairs are not packed")?;
+        for (table, field) in [("spaces", "space"), ("pages", "parent")] {
+            if let Some(id) = row[field].as_str()
+                && pairs.lineage(&[table.to_owned()], id).is_some()
+            {
+                named.insert(id.to_owned());
+            }
+        }
+    }
+    Ok(named.len() as u64)
 }
 
 /// The transactions that read a new row's id as its answer lands: the driver's held write and its
@@ -2019,34 +2088,38 @@ fn looked(pack: &str, program: &str, dir: &Path, fills: usize) -> Result<(usize,
 /// filed id and its landing, and the list's read of the device's own writes over it.
 const LOOKED: u64 = 6;
 
-/// [`looked`] at one fill and ten: held when the device resolves each new row's hosted id once in
-/// each of the [`LOOKED`] transactions that read it, and each row the list's answer names, its
-/// pages and the space it read, once in that answer.
+/// The parents [`looked`]'s third case files its fills under.
+const PARENTS: usize = 10;
+
+/// [`looked`] at one fill and ten top-level, and one fill under [`PARENTS`] pages: held when the
+/// device resolves each new row's hosted id once in each of the [`LOOKED`] transactions that read
+/// it, each row the list's answer names, its pages and the space it read, once in that answer,
+/// and each distinct row the landed rows' pairs name once in their landing, the lookup that keeps a
+/// filed row's lineage (docs/spec/fields/lineage.yaml, Inline).
 fn mapped(pack: &str, program: &str, dir: &Path) -> bool {
-    let landed = |fills| -> Result<(u64, u64, u64), String> {
-        let (rows, lookups) = looked(pack, program, dir, fills)?;
-        let rows = rows as u64;
-        Ok((lookups, LOOKED * (fills * FILL) as u64 + rows + 1, rows))
-    };
-    match (landed(1), landed(10)) {
-        (Ok((small, small_bound, small_rows)), Ok((large, large_bound, large_rows))) => {
-            let pass = small <= small_bound && large <= large_bound;
-            let line = format!(
-                "grown mapped: {small} hosted-id lookups landing {FILL} rows into a page listing {small_rows}, {large} landing {} into {large_rows}, where {LOOKED} a new row and one a row the answer names are {small_bound} and {large_bound}",
-                10 * FILL
-            );
-            if pass {
-                println!("{line}");
-            } else {
-                eprintln!("RED {line}");
+    let mut pass = true;
+    for (fills, parents) in [(1, 0), (10, 0), (1, PARENTS)] {
+        match looked(pack, program, dir, (fills, parents)) {
+            Ok((rows, lookups, named)) => {
+                let bound = LOOKED * (fills * FILL) as u64 + rows as u64 + 1 + named;
+                let line = format!(
+                    "grown mapped: {lookups} hosted-id lookups landing {} rows under {parents} parents into a page listing {rows}, their pairs naming {named} rows, where {LOOKED} a new row, one a row the answer names and one a row the pairs name are {bound}",
+                    fills * FILL
+                );
+                if lookups <= bound {
+                    println!("{line}");
+                } else {
+                    eprintln!("RED {line}");
+                    pass = false;
+                }
             }
-            pass
-        }
-        (Err(error), _) | (_, Err(error)) => {
-            eprintln!("RED grown mapped: {error}");
-            false
+            Err(error) => {
+                eprintln!("RED grown mapped: {error}");
+                pass = false;
+            }
         }
     }
+    pass
 }
 
 /// Holds one list, as [`grown`] names it, and reports it: whether it held.
