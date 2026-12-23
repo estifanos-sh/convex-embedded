@@ -21,7 +21,7 @@ import type { Prepared } from "./chunked/push";
 import { Unpushed } from "./chunked/unpushed";
 import { Controls } from "./sequenced/controls";
 import { ensureKind } from "./chunked/kind";
-import { ROWS } from "./chunked/fold";
+import { api } from "./_generated/api";
 import { Paged, pagedValidator } from "../server/paged";
 import {
   admissionValidator,
@@ -37,7 +37,7 @@ import { Insertions } from "./sequenced/insertions";
 import { Judged } from "./sequenced/judged";
 import { Handed } from "./sequenced/handed";
 import { Lineage } from "./sequenced/lineage";
-import { closedRow, logBorn, logPast, logPrior, ORIGIN as ROOT, pastOrder } from "./sequenced/log";
+import { closedRow, logBorn, logPrior } from "./sequenced/log";
 import { Outcome } from "./outcome";
 import { Spent } from "./spent";
 import {
@@ -83,6 +83,7 @@ import type {
   Settled as SettledLaw,
   Snapshot,
 } from "../../../../docs/spec/fields/log.yaml";
+import type { Stale } from "../../../../docs/spec/runtime/meta.yaml";
 import type { Admitted, Held, Runs as RunsLaw } from "../../../../docs/spec/mutations/replay.yaml";
 import type {
   Bound,
@@ -1139,7 +1140,7 @@ export class Cross {
     this.#answer({ ...settled, rows: [] });
   }
 
-  /** {@link Hold} */
+  /** {@link Hold}, {@link Stale} */
   async #wait(pushed: Sent): Promise<void> {
     const rows = Rows.distinct(
       (pushed.held ?? []).flatMap(({ table, rowId }) =>
@@ -1148,24 +1149,16 @@ export class Cross {
     );
     let wait: NonNullable<Answer["wait"]> | undefined;
     let backlog = 0;
-    const controls = new Controls(this.ctx.db);
     for (const { table, rowId } of rows) {
-      const control = await controls.row(table, rowId);
-      const through = control === null ? ROOT : Controls.through(control);
-      const newest = await this.ctx.db
-        .query("chunkRows")
-        .withIndex("by_row", (q) => q.eq("rowId", rowId))
-        .order("desc")
-        .first();
-      const past = await this.ctx.db
-        .query("chunkRows")
-        .withIndex("by_row", (q) => q.eq("rowId", rowId).gte("ts", through.ts))
-        .take(ROWS + 1);
-      const behind = past.filter((row) => pastOrder(logPast(row), through) > 0).length;
-      const at = newest === null ? through : logPast(newest);
-      backlog += behind;
-      if (wait === undefined || behind > wait.backlog)
-        wait = { table, rowId, ts: at.ts, seq: at.seq, backlog: behind };
+      const behind = await this.ctx.runQuery(
+        api.chunks.backlog,
+        { table, rowId },
+        { useStaleSnapshot: true },
+      );
+      if (behind.at !== this.ctx.meta.getSnapshotTs()) return;
+      backlog += behind.rows;
+      if (wait === undefined || behind.rows > wait.backlog)
+        wait = { table, rowId, ts: behind.ts, seq: behind.seq, backlog: behind.rows };
     }
     if (wait === undefined)
       throw hostedError("EMBEDDED_INVARIANT", "a held record named no row of its own");

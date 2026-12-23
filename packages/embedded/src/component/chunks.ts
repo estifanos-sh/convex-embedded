@@ -61,7 +61,7 @@ import type { Patch } from "../../../../docs/spec/mutations/revisions.yaml";
 import type { Indexed, Moved, Released } from "../../../../docs/spec/sync/peers.yaml";
 import type { Folded, Hosted as HostedReset } from "../../../../docs/spec/sync/reset.md";
 import type { Ahead, Wait } from "../../../../docs/spec/sync/reclaim.yaml";
-import type { Uncharged } from "../../../../docs/spec/runtime/meta.yaml";
+import type { Stale, Uncharged } from "../../../../docs/spec/runtime/meta.yaml";
 import type { Verdicts } from "../../../../docs/spec/fields/merge.yaml";
 import type { Renewed } from "../../../../docs/spec/fields/feeds.yaml";
 
@@ -429,13 +429,13 @@ export const drafted = internalQuery({
   },
 });
 
-/** {@link Hold}, {@link Slice} */
+/** {@link Hold}, {@link Slice}, {@link Stale} */
 export const backlog = query({
   get args() {
     return { table: v.string(), rowId: v.string() };
   },
   get returns() {
-    return v.object({ ts: v.int64(), seq: v.number(), rows: v.number() });
+    return v.object({ ts: v.int64(), seq: v.number(), rows: v.number(), at: v.int64() });
   },
   handler: async (ctx, { table, rowId }) => {
     const control = await new Controls(ctx.db).row(table, rowId);
@@ -450,7 +450,7 @@ export const backlog = query({
       .withIndex("by_row", (q) => q.eq("rowId", rowId).gte("ts", through.ts))
       .take(ROWS + 1);
     const rows = past.filter((row) => pastOrder(logPast(row), through) > 0).length;
-    return { ...(last === null ? through : logPast(last)), rows };
+    return { ...(last === null ? through : logPast(last)), rows, at: ctx.meta.getSnapshotTs() };
   },
 });
 
