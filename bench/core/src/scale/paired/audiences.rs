@@ -758,6 +758,7 @@ pub(in super::super) fn run(args: &[String]) -> ExitCode {
     let limited = limits(at, &PADS, "limited", LIMITED);
     let unioned = limits(at, &UNIONS, "unioned", UNIONED);
     let read = read_limits(at);
+    let forged = super::forged::forgeries(at);
     std::fs::remove_dir_all(&dir).ok();
     let ((n, answered, ended), small, large, both) = match (padded, small, large, both) {
         (Ok(padded), Ok(small), Ok(large), Ok(both)) => (padded, small, large, both),
@@ -807,12 +808,7 @@ pub(in super::super) fn run(args: &[String]) -> ExitCode {
     })
     .to_vec();
     passes.extend(edged);
-    passes.push(stamped);
-    passes.push(serial);
-    passes.push(moved);
-    passes.push(limited);
-    passes.push(unioned);
-    passes.push(read);
+    passes.extend([stamped, serial, moved, limited, unioned, read, forged]);
     passes.push(one(
         "",
         "reads of each vault the nine-vault call writes, by the bytes its push reads over theirs",

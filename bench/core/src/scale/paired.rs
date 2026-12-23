@@ -29,6 +29,7 @@ pub(super) mod devices;
 pub(super) mod dormant;
 pub(super) mod downed;
 pub(super) mod followed;
+pub(super) mod forged;
 pub(super) mod grown;
 pub(super) mod keyed;
 pub(super) mod known;
