@@ -149,11 +149,13 @@ impl Core {
                         _ => None,
                     };
                     let open = self.phase == Phase::Open;
+                    let signed_out = self.identity.signed_out().to_owned();
                     let kept = if open {
                         self.stored(&mut |step| {
                             step.outbox().forwarded(
                                 &durable,
                                 refused.as_ref().map(|(code, failure)| (*code, failure)),
+                                &signed_out,
                             )
                         })
                     } else {

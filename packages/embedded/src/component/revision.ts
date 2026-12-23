@@ -256,10 +256,17 @@ export class Revisions<Ctx extends QueryCtx = QueryCtx> {
             parentRevId: row.parentRevId,
             createdAt: row.createdAt,
             code: row.code,
-            data: row.data,
+            data: Revisions.#shown(row.data),
           } satisfies Omit<CallRevision, "_id" | "_creationTime">,
         ]
       : [];
+  }
+
+  /** {@link Called} */
+  static #shown(data: unknown) {
+    return typeof data === "object" && data !== null && Reflect.get(data, "unread") === true
+      ? { args: null, failure: Reflect.get(data, "failure") }
+      : data;
   }
 
   static #value(row: RowRevision, disclose = false) {

@@ -1091,7 +1091,7 @@
     "cause": "a page created while the room's keys load after a reconnect lands once its app relaunched (docs/spec/storage/outbox.md, Parked): a creation whose app went before it settled lands once or its device keeps it as a rejected revision with its code (Principle 5), never counted lost and excused"
   },
   {
-    "side": "oracle",
+    "side": "planted",
     "class": "called | device # lists in an account's Not saved list call # (Some(\"pages:create\")) made under a token the core never read",
     "steps": [
       {
@@ -1111,7 +1111,7 @@
       }
     ],
     "owner": "trust (T-01a29993-0724-72f2-a033-e5a854aa645a)",
-    "cause": "a call made under a provider whose token the core never read is laid in the partition the store stands in and re-laid in each it enters (crates/kernel/src/carry.rs, regate), and its signedOut end files its rejected revision there (crates/storage/src/store/remote/queued.rs, forward_refused), so an account's Not saved list shows it, arguments whole, where Called files a call no read named in the signed-out partition (docs/spec/mutations/revisions.yaml, Called; Principle 6); planted before as \"lost | the deployment holds # untrashed pages of the # made and # whose app went before they settled\" (lost-rejected (T-01a29381-9a89-7236-a7cd-1d2092d50a42))"
+    "cause": "plant: forward_refused files the revision of a call still gated naming no account in the signed-out partition, its arguments kept and its list showing data.args null (docs/spec/mutations/revisions.yaml, Called); before, a call made under a provider whose token the core never read is laid in the partition the store stands in and re-laid in each it enters (crates/kernel/src/carry.rs, regate), and its signedOut end files its rejected revision there (crates/storage/src/store/remote/queued.rs, forward_refused), so an account's Not saved list shows it, arguments whole, where Called files a call no read named in the signed-out partition (docs/spec/mutations/revisions.yaml, Called; Principle 6); planted before as \"lost | the deployment holds # untrashed pages of the # made and # whose app went before they settled\" (lost-rejected (T-01a29381-9a89-7236-a7cd-1d2092d50a42))"
   },
   {
     "side": "planted",
@@ -2532,7 +2532,7 @@
     "cause": "a host's stop pauses the deployment it configured (docs/spec/mutations/online.yaml, Offline): a visit made meanwhile to a page the device does not hold is laid as an offline call is and goes at the next start, never answered by the device's own run as if no deployment were configured"
   },
   {
-    "side": "oracle",
+    "side": "planted",
     "class": "called | device # lists in an account's Not saved list call # (Some(\"pages:visit\")) made under a token the core never read",
     "steps": [
       {
@@ -2588,7 +2588,7 @@
       }
     ],
     "owner": "trust (T-01a29993-0724-72f2-a033-e5a854aa645a)",
-    "cause": "a call made under a provider whose token the core never read is laid in the partition the store stands in and re-laid in each it enters (crates/kernel/src/carry.rs, regate), and its signedOut end files its rejected revision there (crates/storage/src/store/remote/queued.rs, forward_refused), so an account's Not saved list shows it, arguments whole, where Called files a call no read named in the signed-out partition (docs/spec/mutations/revisions.yaml, Called; Principle 6); planted before as \"called | device #'s visit to page # the deployment refused NOT_FOUND with no caller left is kept as no revision: # of the calls [\"#\"] kept, # heard\" (durable-calls (T-01a29381-9a89-7236-a7cd-1d2092d50a42))"
+    "cause": "plant: forward_refused files the revision of a call still gated naming no account in the signed-out partition, its arguments kept and its list showing data.args null (docs/spec/mutations/revisions.yaml, Called); before, a call made under a provider whose token the core never read is laid in the partition the store stands in and re-laid in each it enters (crates/kernel/src/carry.rs, regate), and its signedOut end files its rejected revision there (crates/storage/src/store/remote/queued.rs, forward_refused), so an account's Not saved list shows it, arguments whole, where Called files a call no read named in the signed-out partition (docs/spec/mutations/revisions.yaml, Called; Principle 6); planted before as \"called | device #'s visit to page # the deployment refused NOT_FOUND with no caller left is kept as no revision: # of the calls [\"#\"] kept, # heard\" (durable-calls (T-01a29381-9a89-7236-a7cd-1d2092d50a42))"
   },
   {
     "side": "planted",
@@ -5792,7 +5792,7 @@
     "cause": "a save served as bob's admitted provider named no account; a tab's admission moved the store to alice with the save moved to its provider's gate by a load wake, and the sign-in replacing bob's source named it from the store, alice, or passed it by, so it ran as alice (docs/spec/runtime/kernel.yaml, Gated)"
   },
   {
-    "side": "oracle",
+    "side": "planted",
     "class": "called | device # lists in an account's Not saved list call # (Some(\"blocks:insert\")) made under a token the core never read",
     "steps": [
       {
@@ -5816,10 +5816,10 @@
     ],
     "entropy": 56,
     "owner": "trust (T-01a29993-0724-72f2-a033-e5a854aa645a)",
-    "cause": "a call made under a provider whose token the core never read is laid in the partition the store stands in and re-laid in each it enters (crates/kernel/src/carry.rs, regate), and its signedOut end files its rejected revision there (crates/storage/src/store/remote/queued.rs, forward_refused), so an account's Not saved list shows it, arguments whole, where Called files a call no read named in the signed-out partition (docs/spec/mutations/revisions.yaml, Called; Principle 6); planted before as \"written | device # blocks:insert: EMBEDDED_REJECTED The account this call was made as signed out on this device before the call ran.\" (livelock (T-01a29249-b36a-7135-a6a6-e7f3ce2e8bc8))"
+    "cause": "plant: forward_refused files the revision of a call still gated naming no account in the signed-out partition, its arguments kept and its list showing data.args null (docs/spec/mutations/revisions.yaml, Called); before, a call made under a provider whose token the core never read is laid in the partition the store stands in and re-laid in each it enters (crates/kernel/src/carry.rs, regate), and its signedOut end files its rejected revision there (crates/storage/src/store/remote/queued.rs, forward_refused), so an account's Not saved list shows it, arguments whole, where Called files a call no read named in the signed-out partition (docs/spec/mutations/revisions.yaml, Called; Principle 6); planted before as \"written | device # blocks:insert: EMBEDDED_REJECTED The account this call was made as signed out on this device before the call ran.\" (livelock (T-01a29249-b36a-7135-a6a6-e7f3ce2e8bc8))"
   },
   {
-    "side": "oracle",
+    "side": "planted",
     "class": "called | device # lists in an account's Not saved list call # (Some(\"blocks:insert\")) made under a token the core never read",
     "steps": [
       {
@@ -5843,7 +5843,7 @@
     ],
     "entropy": 56,
     "owner": "trust (T-01a29993-0724-72f2-a033-e5a854aa645a)",
-    "cause": "a call made under a provider whose token the core never read is laid in the partition the store stands in and re-laid in each it enters (crates/kernel/src/carry.rs, regate), and its signedOut end files its rejected revision there (crates/storage/src/store/remote/queued.rs, forward_refused), so an account's Not saved list shows it, arguments whole, where Called files a call no read named in the signed-out partition (docs/spec/mutations/revisions.yaml, Called; Principle 6); planted before as \"called | device # keeps a revision of call # (Some(\"blocks:insert\") Some(\"EMBEDDED_REJECTED\")) the deployment refused as None, or keeps it twice\" (livelock (T-01a29249-b36a-7135-a6a6-e7f3ce2e8bc8))"
+    "cause": "plant: forward_refused files the revision of a call still gated naming no account in the signed-out partition, its arguments kept and its list showing data.args null (docs/spec/mutations/revisions.yaml, Called); before, a call made under a provider whose token the core never read is laid in the partition the store stands in and re-laid in each it enters (crates/kernel/src/carry.rs, regate), and its signedOut end files its rejected revision there (crates/storage/src/store/remote/queued.rs, forward_refused), so an account's Not saved list shows it, arguments whole, where Called files a call no read named in the signed-out partition (docs/spec/mutations/revisions.yaml, Called; Principle 6); planted before as \"called | device # keeps a revision of call # (Some(\"blocks:insert\") Some(\"EMBEDDED_REJECTED\")) the deployment refused as None, or keeps it twice\" (livelock (T-01a29249-b36a-7135-a6a6-e7f3ce2e8bc8))"
   },
   {
     "side": "planted",
@@ -6017,7 +6017,7 @@
     "cause": "the oracle kept an unread call's credit after the source installed again over it ended it signedOut, and its sign-in transfer crossed devices and moved ended or bound calls, so a run of that path as any account passed identity; an ended call keeps no credit and a transfer moves only this device's calls its wait made that still wait unbound (docs/spec/runtime/kernel.yaml, Gated)"
   },
   {
-    "side": "oracle",
+    "side": "planted",
     "class": "called | device # lists in an account's Not saved list call # (Some(\"blocks:insert\")) made under a token the core never read",
     "steps": [
       {
@@ -6041,7 +6041,7 @@
     ],
     "entropy": 56,
     "owner": "trust (T-01a29993-0724-72f2-a033-e5a854aa645a)",
-    "cause": "a call made under a provider whose token the core never read is laid in the partition the store stands in and re-laid in each it enters (crates/kernel/src/carry.rs, regate), and its signedOut end files its rejected revision there (crates/storage/src/store/remote/queued.rs, forward_refused), so an account's Not saved list shows it, arguments whole, where Called files a call no read named in the signed-out partition (docs/spec/mutations/revisions.yaml, Called; Principle 6); planted before as \"identity | device #'s blocks:insert ran as session-bob, an account none of its calls was bound to\" (livelock (T-01a29249-b36a-7135-a6a6-e7f3ce2e8bc8))"
+    "cause": "plant: forward_refused files the revision of a call still gated naming no account in the signed-out partition, its arguments kept and its list showing data.args null (docs/spec/mutations/revisions.yaml, Called); before, a call made under a provider whose token the core never read is laid in the partition the store stands in and re-laid in each it enters (crates/kernel/src/carry.rs, regate), and its signedOut end files its rejected revision there (crates/storage/src/store/remote/queued.rs, forward_refused), so an account's Not saved list shows it, arguments whole, where Called files a call no read named in the signed-out partition (docs/spec/mutations/revisions.yaml, Called; Principle 6); planted before as \"identity | device #'s blocks:insert ran as session-bob, an account none of its calls was bound to\" (livelock (T-01a29249-b36a-7135-a6a6-e7f3ce2e8bc8))"
   },
   {
     "side": "planted",
@@ -7046,8 +7046,8 @@
     "cause": "a page laid naming no account ends signedOut at a relaunch, its source's read lost with the process; only a reopen in place keeps the source (docs/spec/runtime/kernel.yaml, Gated)"
   },
   {
-    "side": "oracle",
-    "class": "called | device # lists page call # made under a token the core never read in an account's Not saved list",
+    "side": "planted",
+    "class": "lost | the deployment holds # untrashed pages of the # made and # whose app went before they settled",
     "steps": [
       {
         "op": "reauth",
@@ -7069,14 +7069,14 @@
         "op": "quiet"
       }
     ],
-    "owner": "trust (T-01a29993-0724-72f2-a033-e5a854aa645a)",
-    "cause": "main files the revision of a page laid while its in-place sign-in's token was unread in the partition the store stood in when it was laid, so her account's Not saved list shows it with its arguments, where Called files a call no read named in the signed-out partition (crates/storage/src/store/remote/queued.rs, forward_refused; docs/spec/mutations/revisions.yaml, Called); planted before as \"lost | the deployment holds # untrashed pages of the # made and # whose app went before they settled\" (refusal-partition (T-01a291c9-fad6-7731-b26b-fd0bb6953449)). Was: a refusal heard after its maker signed out files its rejected revision in the partition its outbox call was laid in, hers, so rev:unsaved lists it once she stands again (docs/spec/mutations/revisions.yaml, Called; docs/spec/storage/outbox.md, Parked)"
+    "owner": "refusal-partition (T-01a291c9-fad6-7731-b26b-fd0bb6953449)",
+    "cause": "a page laid while its in-place sign-in's token was unread and refused after its maker signed out is kept in the signed-out partition, its arguments held and listed null, since no read named its account, and the lost check credits it there by its durable id (docs/spec/mutations/revisions.yaml, Called); the store-owned calls design is what brings a user's own unread refusal back into her account's list. Was: a refusal heard after its maker signed out files its rejected revision in the partition its outbox call was laid in, hers, so rev:unsaved lists it once she stands again (docs/spec/mutations/revisions.yaml, Called; docs/spec/storage/outbox.md, Parked)"
   },
   {
-    "side": "oracle",
-    "class": "called | device # lists page call # made under a token the core never read in an account's Not saved list",
-    "owner": "trust (T-01a29993-0724-72f2-a033-e5a854aa645a)",
-    "cause": "main files the revision of a page laid while its in-place sign-in's token was unread in the partition the store stood in when it was laid, so her account's Not saved list shows it with its arguments, where Called files a call no read named in the signed-out partition (crates/storage/src/store/remote/queued.rs, forward_refused; docs/spec/mutations/revisions.yaml, Called); planted before as \"lost | the deployment holds # untrashed pages of the # made and # whose app went before they settled\" (refusal-partition (T-01a291c9-fad6-7731-b26b-fd0bb6953449)). Was: a refusal heard after its maker signed out files its rejected revision in the partition its outbox call was laid in, hers, so rev:unsaved lists it once she stands again (docs/spec/mutations/revisions.yaml, Called; docs/spec/storage/outbox.md, Parked)",
+    "side": "planted",
+    "class": "lost | the deployment holds # untrashed pages of the # made and # whose app went before they settled",
+    "owner": "refusal-partition (T-01a291c9-fad6-7731-b26b-fd0bb6953449)",
+    "cause": "a page laid while its in-place sign-in's token was unread and refused after its maker signed out is kept in the signed-out partition, its arguments held and listed null, since no read named its account, and the lost check credits it there by its durable id (docs/spec/mutations/revisions.yaml, Called); the store-owned calls design is what brings a user's own unread refusal back into her account's list. Was: a refusal heard after its maker signed out files its rejected revision in the partition its outbox call was laid in, hers, so rev:unsaved lists it once she stands again (docs/spec/mutations/revisions.yaml, Called; docs/spec/storage/outbox.md, Parked)",
     "steps": [
       {
         "op": "reauth",
@@ -7158,10 +7158,10 @@
     ]
   },
   {
-    "side": "oracle",
-    "class": "called | device # lists in an account's Not saved list call # (Some(\"pages:create\")) made under a token the core never read",
-    "owner": "trust (T-01a29993-0724-72f2-a033-e5a854aa645a)",
-    "cause": "main files the revision of a page laid while its in-place sign-in's token was unread in the partition the store stood in when it was laid, so her account's Not saved list shows it with its arguments, where Called files a call no read named in the signed-out partition (crates/storage/src/store/remote/queued.rs, forward_refused; docs/spec/mutations/revisions.yaml, Called); planted before as \"lost | the deployment holds # untrashed pages of the # made and # whose app went before they settled\" (refusal-partition (T-01a291c9-fad6-7731-b26b-fd0bb6953449)). Was: a refusal heard after its maker signed out files its rejected revision in the partition its outbox call was laid in, hers, so rev:unsaved lists it once she stands again (docs/spec/mutations/revisions.yaml, Called; docs/spec/storage/outbox.md, Parked)",
+    "side": "planted",
+    "class": "lost | the deployment holds # untrashed pages of the # made and # whose app went before they settled",
+    "owner": "oracle (T-01a291c9-fad6-7731-b26b-fd0bb6953449)",
+    "cause": "plant: the lost check reads the signed-out partition through the counters probe called_signed_out, crediting a page call laid naming no account by its durable id only where that partition keeps its revision with its arguments; before, control: a refusal of a page made in a joined space never covers a lost room page. The room page laid signed out keeps its rejected revision in the signed-out partition, which the oracle cannot see, and the joined page's refusal is the one rejected pages:create rev:unsaved lists, so the lost check must report the room page; a credit by count rather than by device and mutation shows every check held. It waits, with the signed-out rows, on the one-store-per-account decision (docs/spec/mutations/revisions.yaml, Called)",
     "steps": [
       {
         "op": "invite",
@@ -7220,10 +7220,10 @@
     ]
   },
   {
-    "side": "oracle",
-    "class": "called | device # lists page call # made under a token the core never read in an account's Not saved list",
-    "owner": "trust (T-01a29993-0724-72f2-a033-e5a854aa645a)",
-    "cause": "main files the revision of a page laid while its in-place sign-in's token was unread in the partition the store stood in when it was laid, so her account's Not saved list shows it with its arguments, where Called files a call no read named in the signed-out partition (crates/storage/src/store/remote/queued.rs, forward_refused; docs/spec/mutations/revisions.yaml, Called); planted before as \"lost | the deployment holds # untrashed pages of the # made and # whose app went before they settled\" (refusal-partition (T-01a291c9-fad6-7731-b26b-fd0bb6953449)). Was: control: a refusal the app dismissed before quiet still accounts for its orphaned page: the lost check credits a revision its device dismissed by its mutation, where a credit of only what rev:unsaved lists reports the page lost (docs/spec/mutations/revisions.yaml, Called)",
+    "side": "planted",
+    "class": "lost | the deployment holds # untrashed pages of the # made and # whose app went before they settled",
+    "owner": "refusal-partition (T-01a291c9-fad6-7731-b26b-fd0bb6953449)",
+    "cause": "a page laid while its in-place sign-in's token was unread and refused after its maker signed out is kept in the signed-out partition, its arguments held and listed null, since no read named its account, and the lost check credits it there by its durable id (docs/spec/mutations/revisions.yaml, Called); the store-owned calls design is what brings a user's own unread refusal back into her account's list. Was: control: a refusal the app dismissed before quiet still accounts for its orphaned page: the lost check credits a revision its device dismissed by its mutation, where a credit of only what rev:unsaved lists reports the page lost (docs/spec/mutations/revisions.yaml, Called)",
     "steps": [
       {
         "op": "reauth",
@@ -7254,10 +7254,10 @@
     ]
   },
   {
-    "side": "oracle",
-    "class": "called | device # lists page call # made under a token the core never read in an account's Not saved list",
-    "owner": "trust (T-01a29993-0724-72f2-a033-e5a854aa645a)",
-    "cause": "main files the revision of a page laid while its in-place sign-in's token was unread in the partition the store stood in when it was laid, so her account's Not saved list shows it with its arguments, where Called files a call no read named in the signed-out partition (crates/storage/src/store/remote/queued.rs, forward_refused; docs/spec/mutations/revisions.yaml, Called); planted before as \"lost | the deployment holds # untrashed pages of the # made and # whose app went before they settled\" (refusal-partition (T-01a291c9-fad6-7731-b26b-fd0bb6953449)). Was: control: 257 orphaned pages refused after their maker signed out each keep their revision, and the lost check pages through the whole of rev:unsaved, where one 256-revision page left one reported lost (docs/spec/mutations/revisions.yaml, Called)",
+    "side": "planted",
+    "class": "lost | the deployment holds # untrashed pages of the # made and # whose app went before they settled",
+    "owner": "refusal-partition (T-01a291c9-fad6-7731-b26b-fd0bb6953449)",
+    "cause": "a page laid while its in-place sign-in's token was unread and refused after its maker signed out is kept in the signed-out partition, its arguments held and listed null, since no read named its account, and the lost check credits it there by its durable id (docs/spec/mutations/revisions.yaml, Called); the store-owned calls design is what brings a user's own unread refusal back into her account's list. Was: control: 257 orphaned pages refused after their maker signed out each keep their revision, and the lost check pages through the whole of rev:unsaved, where one 256-revision page left one reported lost (docs/spec/mutations/revisions.yaml, Called)",
     "steps": [
       {
         "op": "reauth",
@@ -8418,7 +8418,7 @@
     "cause": "a call made after a reauth to another account binds to the subject that account's provider named (docs/spec/runtime/kernel.yaml, Gated); its signout refuses the call EMBEDDED_REJECTED signedOut, kept as a rejected revision, never UNHELD"
   },
   {
-    "side": "oracle",
+    "side": "planted",
     "class": "called | device # lists in an account's Not saved list call # (Some(\"blocks:insert\")) made under a token the core never read",
     "steps": [
       {
@@ -8437,7 +8437,7 @@
     ],
     "entropy": 0,
     "owner": "trust (T-01a29993-0724-72f2-a033-e5a854aa645a)",
-    "cause": "a call made under a provider whose token the core never read is laid in the partition the store stands in and re-laid in each it enters (crates/kernel/src/carry.rs, regate), and its signedOut end files its rejected revision there (crates/storage/src/store/remote/queued.rs, forward_refused), so an account's Not saved list shows it, arguments whole, where Called files a call no read named in the signed-out partition (docs/spec/mutations/revisions.yaml, Called; Principle 6); planted before as \"refused | device # blocks:insert returned where docs/spec/runtime/kernel.yaml, Gated refuses it\" (durable-calls (T-01a29381-9a89-7236-a7cd-1d2092d50a42))"
+    "cause": "plant: forward_refused files the revision of a call still gated naming no account in the signed-out partition, its arguments kept and its list showing data.args null (docs/spec/mutations/revisions.yaml, Called); before, a call made under a provider whose token the core never read is laid in the partition the store stands in and re-laid in each it enters (crates/kernel/src/carry.rs, regate), and its signedOut end files its rejected revision there (crates/storage/src/store/remote/queued.rs, forward_refused), so an account's Not saved list shows it, arguments whole, where Called files a call no read named in the signed-out partition (docs/spec/mutations/revisions.yaml, Called; Principle 6); planted before as \"refused | device # blocks:insert returned where docs/spec/runtime/kernel.yaml, Gated refuses it\" (durable-calls (T-01a29381-9a89-7236-a7cd-1d2092d50a42))"
   },
   {
     "side": "planted",

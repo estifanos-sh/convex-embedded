@@ -348,9 +348,14 @@ Called:
     as an answer carries a sealed value apart from its document (fields/sealed.yaml, Delivered), a
     keyless audience's plaintext, or null for a stand-in, so no mark reaches the application. The transaction
     that settles the call writes it, and no row state beside it, since no row is restored from it,
-    in the partition its outbox call was laid in (storage/outbox.md, Parked), whichever the store
-    stands in then: the bound account's once a read named it, else the signed-out partition, so
-    whoever made the call sees its refusal (sync/auth/partitions.yaml, Partition).
+    in its maker's partition, whichever the store stands in then or stood in when the call was laid
+    (storage/outbox.md, Parked): the bound account's once a read named it, so whoever made the call
+    sees its refusal and no other account does (sync/auth/partitions.yaml, Partition). A call no
+    read named, made under a token the core never read, was made as no account: its revision is
+    filed in the signed-out partition and keeps its arguments, which no read returns, so the
+    signed-out list shows its function path, code and failure with `data.args` null. Its maker
+    cannot list those arguments either, a known limit until a refusal is kept under the sign-in it
+    was made with.
     `revisions.calls.list(ctx, paginationOpts)` pages the device's call revisions newest first, and
     `revisions.calls.remove(ctx, revId)` removes one through the one `remove`, which names any
     revision by its `revId` and the subject it must have.

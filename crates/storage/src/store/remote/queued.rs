@@ -385,6 +385,7 @@ impl Txn<'_> {
         &self,
         mutation_id: &str,
         refused: (&str, &value::Value),
+        signed_out: &str,
     ) -> Result<Vec<crate::types::RowKey>, StorageError> {
         let Some(call) = self
             .driver
@@ -392,16 +393,25 @@ impl Txn<'_> {
         else {
             return Ok(Vec::new());
         };
-        let Some(identity) = self
-            .driver
-            .outbox_read(&mut |outbox| outbox.identity(mutation_id))?
-        else {
-            return Ok(Vec::new());
-        };
         // docs/spec/mutations/revisions.yaml, Called
+        let unread = matches!(
+            call.outcome,
+            crate::outbox::Outcome::Gated { account: None, .. }
+        );
+        let identity = if unread {
+            signed_out.to_owned()
+        } else {
+            let Some(identity) = self
+                .driver
+                .outbox_read(&mut |outbox| outbox.identity(mutation_id))?
+            else {
+                return Ok(Vec::new());
+            };
+            identity
+        };
         let standing = self.identity_key.read();
         self.identity_key.write(identity.as_str().into());
-        let called = self.rev_called(mutation_id, (&call.path, call.args), refused);
+        let called = self.rev_called(mutation_id, (&call.path, call.args), refused, unread);
         self.identity_key.write(standing);
         called
     }

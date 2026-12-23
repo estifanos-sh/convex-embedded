@@ -332,6 +332,7 @@ impl Txn<'_> {
         mutation_id: &str,
         (path, args): (&str, value::Value),
         (code, failure): (&str, &value::Value),
+        unread: bool,
     ) -> Result<Vec<RowKey>, StorageError> {
         let def = self.store().def(REVISIONS)?;
         let (now_ms, created) = {
@@ -349,13 +350,13 @@ impl Txn<'_> {
         row.insert("status".to_owned(), text("retained"));
         row.insert("createdAt".to_owned(), value::Value::Float64(created));
         row.insert("code".to_owned(), text(code));
-        row.insert(
-            "data".to_owned(),
-            value::Value::Object(value::Object::from([
-                ("args", delivered(args)),
-                ("failure", failure.clone()),
-            ])),
-        );
+        let mut data =
+            value::Object::from([("args", delivered(args)), ("failure", failure.clone())]);
+        // docs/spec/mutations/revisions.yaml, Called
+        if unread {
+            data.insert("unread", value::Value::Boolean(true));
+        }
+        row.insert("data".to_owned(), value::Value::Object(data));
         let id = self.rev_local_id(&rev_id)?;
         // docs/spec/errors/codes.yaml, Settled
         Ok(self
