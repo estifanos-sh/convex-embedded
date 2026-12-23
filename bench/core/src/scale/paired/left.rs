@@ -10,7 +10,9 @@
 //! `PartitionedLane`; docs/spec/sync/auth/partitions.yaml, Unpushed). Retired: a query made on her
 //! admitted provider and that provider's retire, in one batch with no other provider, answers
 //! `left`, never waiting for a provider that can no longer come (docs/spec/runtime/kernel.yaml,
-//! Gated).
+//! Gated). Withdrawn: a read its caller abandoned before it ran, ready, behind a provider's token or
+//! waiting for the deployment's first answer, leaves the core no record of it, and a mutation
+//! abandoned behind that token keeps its own (docs/spec/runtime/calls.yaml, Call).
 
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -168,6 +170,99 @@ fn batched(
     Ok(answered)
 }
 
+/// The records the core keeps of reads withdrawn ready, gated and waiting for their first answer,
+/// and of a gated mutation withdrawn too.
+struct Withdrawn {
+    ready: usize,
+    gated: usize,
+    first: usize,
+    mutation: usize,
+}
+
+fn withdrawn(
+    pack: &str,
+    program: &str,
+    dir: &Path,
+    read: &Value,
+    mutation: &Value,
+) -> Result<Withdrawn, String> {
+    let mut world = World::open(program)?;
+    world.alice(pack, &dir.join("withdrawn"))?;
+    let peer = world.peers.first_mut().ok_or("no device")?;
+    let standing = peer.provider;
+    let made = |driven: &mut Driven, provider, kind, name, args: &Value| {
+        let call = driven.next_call();
+        let request = CallRequest {
+            stand: Stand::Provider { provider },
+            ..request(kind, name, args)
+        };
+        (call, CoreInput::Call { call, request })
+    };
+    let kept = peer.driven.core.recorded_calls();
+    let since = |driven: &Driven| driven.core.recorded_calls().saturating_sub(kept);
+
+    let (call, asked) = made(
+        &mut peer.driven,
+        standing,
+        CallKind::Query,
+        "reads:all",
+        read,
+    );
+    peer.driven
+        .drive(vec![asked, CoreInput::Abandon { call }])?;
+    let ready = since(&peer.driven);
+
+    let (call, asked) = made(
+        &mut peer.driven,
+        standing,
+        CallKind::Query,
+        "reads:all",
+        read,
+    );
+    peer.driven.drive(vec![asked])?;
+    if peer.driven.settled(call).is_some() || since(&peer.driven) == ready {
+        return Err("the read did not wait for the deployment's answer".to_owned());
+    }
+    peer.driven.drive(vec![CoreInput::Abandon { call }])?;
+    let first = since(&peer.driven) - ready;
+
+    let arrive = peer.driven.next_call();
+    peer.driven.drive(vec![CoreInput::Arrive {
+        call: arrive,
+        hosted: true,
+    }])?;
+    let Some(CoreAnswer::Provider { provider }) = peer.driven.settled(arrive) else {
+        return Err("arrive numbered no provider".to_owned());
+    };
+    // Its token stays unread: the harness answers none.
+    let auth = CoreInput::Auth {
+        call: peer.driven.next_call(),
+        provider,
+        source: true,
+        fresh: true,
+    };
+    peer.driven.drive(vec![auth])?;
+    let mut gated = |kind, name, args: &Value| -> Result<usize, String> {
+        let before = since(&peer.driven);
+        let (call, asked) = made(&mut peer.driven, provider, kind, name, args);
+        peer.driven.drive(vec![asked])?;
+        if peer.driven.settled(call).is_some() || since(&peer.driven) == before {
+            return Err(format!("{name} did not wait for its provider's token"));
+        }
+        peer.driven.drive(vec![CoreInput::Abandon { call }])?;
+        Ok(since(&peer.driven) - before)
+    };
+    let read = gated(CallKind::Query, "reads:all", read)?;
+    let mutation = gated(CallKind::Mutation, "reads:claim", mutation)?;
+    world.socket.close();
+    Ok(Withdrawn {
+        ready,
+        gated: read,
+        first,
+        mutation,
+    })
+}
+
 fn kind(answer: &CoreAnswer) -> String {
     match answer {
         CoreAnswer::Threw { failure } | CoreAnswer::Failed { failure } => format!(
@@ -197,10 +292,11 @@ pub(in super::super) fn run(args: &[String]) -> ExitCode {
             left,
             batched(pack, program, &dir, ("reads:all", &read), false)?,
             batched(pack, program, &dir, ("reads:claim", &mutation), true)?,
+            withdrawn(pack, program, &dir, &read, &mutation)?,
         ))
     });
     std::fs::remove_dir_all(&dir).ok();
-    let (left, retired, wrong) = match measured {
+    let (left, retired, wrong, withdrawn) = match measured {
         Ok(measured) => measured,
         Err(error) => {
             eprintln!("left: {error}");
@@ -246,6 +342,30 @@ pub(in super::super) fn run(args: &[String]) -> ExitCode {
             "forwarded calls the deployment runs once their partition signs in again and the upload lands",
             "calls",
             left.landed as u64,
+            1,
+        ),
+        (
+            "records kept of a read withdrawn before it was served",
+            "calls",
+            withdrawn.ready as u64,
+            0,
+        ),
+        (
+            "records kept of a read withdrawn behind its provider's token",
+            "calls",
+            withdrawn.gated as u64,
+            0,
+        ),
+        (
+            "records kept of a read withdrawn before the deployment's first answer",
+            "calls",
+            withdrawn.first as u64,
+            0,
+        ),
+        (
+            "records kept of a mutation withdrawn behind its provider's token",
+            "calls",
+            withdrawn.mutation as u64,
             1,
         ),
     ]

@@ -278,6 +278,13 @@ impl Core {
         self.outbox.durable_of(crate::calls::CallId::Made(call))
     }
 
+    /// docs/spec/runtime/kernel.yaml, Gauged, Released
+    #[cfg(feature = "counters")]
+    #[must_use]
+    pub fn recorded_calls(&self) -> usize {
+        self.outbox.recorded_calls()
+    }
+
     /// docs/spec/runtime/kernel.yaml, Released, Gated
     #[cfg(feature = "counters")]
     #[must_use]

@@ -430,6 +430,12 @@ impl Outbox {
         }
     }
 
+    /// docs/spec/runtime/kernel.yaml, Gauged, Released
+    #[cfg(feature = "counters")]
+    pub(crate) fn recorded_calls(&self) -> usize {
+        self.calls.len()
+    }
+
     /// docs/spec/runtime/kernel.yaml, Released
     #[cfg(feature = "counters")]
     pub(crate) fn held_calls(&self) -> impl Iterator<Item = CallId> {
