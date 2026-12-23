@@ -328,11 +328,13 @@ const entries = {
     flipped: { kind: "query", placement: "replicated", visibility: "public" },
     getter: { kind: "query", placement: "replicated", visibility: "public" },
     ids: { kind: "query", placement: "replicated", visibility: "public" },
+    included: { kind: "query", placement: "replicated", visibility: "public" },
     installed: { kind: "query", placement: "replicated", visibility: "public" },
     keyed: { kind: "mutation", placement: "replicated", visibility: "public" },
     list: { kind: "query", placement: "replicated", visibility: "public" },
     literal: { kind: "query", placement: "replicated", visibility: "public" },
     move: { kind: "mutation", placement: "replicated", visibility: "public" },
+    nested: { kind: "query", placement: "replicated", visibility: "public" },
     owned: { kind: "query", placement: "replicated", visibility: "public" },
     pad: { kind: "mutation", placement: "replicated", visibility: "public" },
     pair: { kind: "query", placement: "replicated", visibility: "public" },
@@ -843,7 +845,7 @@ const entries = {
 
 export const embeddedManifest = /* @__PURE__ */ stampManifest(entries, analysis, contexts);
 
-export const moduleGraphHash = "813c32b2fd034afe84de872f185411d8b9a1739f21ff3186eca831182ddbca17";
+export const moduleGraphHash = "40095816cc7e9d92a647fab10785e21a045a5393df7df20c6b50b5aee648ef9b";
 
 export const schemaHash = "1b3f1a1f97e38e669adf12f49d501c311557f5f6e4de0be01d42f74a6e031048";
 

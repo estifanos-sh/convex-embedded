@@ -508,6 +508,28 @@ export const disowned = replicated.query({
   },
 });
 
+/**
+ * Note `id` at another `_creationTime`, read while `Array.prototype.includes` answers `true` for `_creationTime`:
+ * the note's `_creationTime` is still compared, so the note is not returned
+ * (docs/spec/runtime/shim.yaml, Installed).
+ */
+export const included = replicated.query({
+  args: { id: v.id("notes") },
+  handler: async (ctx, { id }) => {
+    const includes = Array.prototype.includes;
+    Array.prototype.includes = function (this: unknown[], item: unknown, from?: number) {
+      return item === "_creationTime" || includes.call(this, item, from);
+    };
+    let note;
+    try {
+      note = await ctx.db.get(id);
+    } finally {
+      Array.prototype.includes = includes;
+    }
+    return note === null ? null : { ...note, _creationTime: 0 };
+  },
+});
+
 /** Note `id` itself, its plain text's own accessor made non-enumerable: Convex omits the field. */
 export const unlisted = replicated.query({
   args: { id: v.id("notes") },
@@ -665,6 +687,13 @@ export const subclassed = replicated.query({
 export const boxed = replicated.query({
   args: { id: v.id("notes") },
   handler: async (ctx, { id }) => ({ note: await ctx.db.get(id) }),
+});
+
+/** `boxed`'s value, returned by a nested call. */
+export const nested = replicated.query({
+  args: { id: v.id("notes") },
+  handler: async (ctx, { id }): Promise<unknown> =>
+    await ctx.runQuery(makeFunctionReference<"query">("notes:boxed"), { id }),
 });
 
 /** Note `id` whole under `note`, beside an undefined `extra` that Convex omits. */

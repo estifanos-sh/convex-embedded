@@ -55,16 +55,16 @@ export class Handouts {
       if (fields === undefined || typeof fields._id !== "string") continue;
       const merged = this.shim.roots(fields) ?? [];
       const accessors: Record<string, unknown> = CREATE(null);
-      if (depth > 0)
-        for (let root = 0; root < merged.length; root += 1) {
-          const name = merged[root];
-          if (name !== undefined) accessors[name] = DESCRIBED(fields, name)?.get;
-        }
+      for (let root = 0; root < merged.length; root += 1) {
+        const name = merged[root];
+        if (name !== undefined)
+          accessors[name] = depth > 0 ? DESCRIBED(fields, name)?.get : undefined;
+      }
       const copied: Record<string, unknown> = {};
       const names = KEYS(fields);
       for (let named = 0; named < names.length; named += 1) {
         const name = names[named];
-        if (name === undefined || merged.includes(name)) continue;
+        if (name === undefined || name in accessors) continue;
         const value = fields[name];
         if (value !== undefined) copied[name] = captured(value);
       }

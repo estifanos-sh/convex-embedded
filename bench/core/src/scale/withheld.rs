@@ -19,7 +19,9 @@
 //! answers nothing for a row, which the device's returned check never calls (docs/spec/runtime/shim.yaml,
 //! Installed), and `notes:disowned`, the note beside a `doc` it never read while the application's
 //! `Object.hasOwn` answers `false` for a value holding `items`, which the returned check's
-//! comparison never calls: the device's own write of the note's run shows too. `notes:boxed`,
+//! comparison never calls, and `notes:included`, the note at another `_creationTime`, read while
+//! the application's `Array.prototype.includes` answers `true` for that name: the device's own write of the
+//! note's run shows too. `notes:boxed`,
 //! `notes:wrapped`, `notes:twice` and `notes:owned` return the note whole under `note`, the second
 //! beside an undefined key Convex omits, the third beside a second copy of it whose getter throws,
 //! the fourth while the application's `Object.hasOwn` answers `false` for a row: each answers `{note}`, as
@@ -936,12 +938,13 @@ fn measured(pack: &str, program: &str, dir: &Path) -> Result<Withheld, String> {
         "unlisted",
         "installed",
         "disowned",
+        "included",
     ] {
         let held = moved(pack, program, &dir.join(query), &format!("notes:{query}"))?;
         moved_by.push((query, held));
     }
     let mut boxed_by = Boxed::new();
-    for query in ["boxed", "wrapped", "twice", "owned"] {
+    for query in ["boxed", "wrapped", "twice", "owned", "nested"] {
         let held = boxed(pack, program, &dir.join(query), &format!("notes:{query}"))?;
         boxed_by.push((query, held));
     }
