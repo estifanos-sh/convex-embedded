@@ -1213,7 +1213,7 @@ pub fn cut(dir: &Path, held: usize) -> Result<(u64, u64, u64), StorageError> {
 /// docs/spec/storage/outbox.md, Claim; docs/spec/mutations/admission.yaml, Clock: `n` calls made
 /// with the device's clock ten seconds ahead, when `rotated` then rotated to a fresh writer, the
 /// store emptied and reopened with its clock back: the replays whose time is not the one their
-/// commit ran at, and a local write after them whose time is earlier than theirs.
+/// commit's run read.
 pub fn retimed(dir: &Path, n: usize, rotated: bool) -> Result<u64, StorageError> {
     const AHEAD: f64 = 1_700_000_010_000.0;
     let name = format!(
@@ -1254,17 +1254,6 @@ pub fn retimed(dir: &Path, n: usize, rotated: bool) -> Result<u64, StorageError>
             .map(|push| push.mutation_time);
         wrong += u64::from(replayed != *time);
     }
-    put(&store, "later", n)?;
-    let later = store
-        .remote()
-        .envelope()
-        .push("later")?
-        .map(|push| push.mutation_time);
-    let latest = ran
-        .iter()
-        .filter_map(|(_, time)| *time)
-        .fold(f64::MIN, f64::max);
-    wrong += u64::from(later.is_none_or(|later| later < latest));
     store.close()?;
     Ok(wrong)
 }

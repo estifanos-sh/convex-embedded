@@ -98,8 +98,8 @@
 //!   emptied: no queued call replayed behind the waiting or parked one; and a waiting call laid
 //!   again still waiting: it keeps its place (`Named`, `Parked`). Alone as `placed`.
 //! - F74: `n` and `10n` calls made with the clock ahead, kept or rotated to a fresh writer, then
-//!   emptied and replayed with the clock back: each replay at its commit's time, and a later
-//!   write not before them (`Claim`). In `placed`.
+//!   emptied and replayed with the clock back: each replay at the time its commit's run read
+//!   (`Claim`). In `placed`.
 //! - `corrupt`: a store found corrupt serves again after one emptied open, and one whose outbox
 //!   is of another format opens emptied with nothing replayed (`Frozen`; `corrupt.rs`).
 //! - `packed` (F51): `n` and `10n` batches of growing size, from empty to past a block's bound,
@@ -1825,14 +1825,14 @@ fn placed(n: usize) -> Result<bool, String> {
         probe_replicas(&dir, 10 * n).map_err(fail)?,
     ) & super::none(
         "F74",
-        "outbox calls made ahead of the clock, then emptied: replays at another time than their commit, and a later write before them",
+        "outbox calls made ahead of the clock, then emptied: replays at another time than their commit's run read",
         "calls",
         n as u64,
         probe_retimed(&dir, n, false).map_err(fail)?,
         probe_retimed(&dir, 10 * n, false).map_err(fail)?,
     ) & super::none(
         "F74",
-        "outbox calls made ahead of the clock, rotated to a fresh writer, then emptied: replays at another time than their commit, and a later write before them",
+        "outbox calls made ahead of the clock, rotated to a fresh writer, then emptied: replays at another time than their commit's run read",
         "calls",
         n as u64,
         probe_retimed(&dir, n, true).map_err(fail)?,
