@@ -195,11 +195,22 @@ impl Keys {
         self.unrow(table, row, user, member);
         self.wake_row(table, row);
         self.pruning.insert((table.to_owned(), row.to_owned()));
+        // docs/spec/sync/keys.yaml, Added
         let at = self
-            .audiences
-            .get(&(table.to_owned(), row.to_owned()))
-            .and_then(|held| held.ring.log.as_ref())
-            .map(Log::length);
+            .settled
+            .range(
+                (true, member.to_owned(), user.to_owned(), 0)
+                    ..=(true, member.to_owned(), user.to_owned(), u64::MAX),
+            )
+            .rev()
+            .find(|(_, owed)| owed.table == table && owed.row == row)
+            .map(|(_, owed)| owed.at)
+            .or_else(|| {
+                self.audiences
+                    .get(&(table.to_owned(), row.to_owned()))
+                    .and_then(|held| held.ring.log.as_ref())
+                    .map(Log::length)
+            });
         self.pend(
             (table.to_owned(), row.to_owned(), user.to_owned()),
             member,

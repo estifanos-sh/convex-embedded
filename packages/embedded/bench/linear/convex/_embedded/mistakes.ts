@@ -574,6 +574,7 @@ export const { replicated, revisions } = new Module<typeof schema>({
       place: "internal mutation",
       placed: "query",
       referenced: "mutation",
+      rehome: "mutation",
       relabel: "mutation",
       remove: "mutation",
       repad: "mutation",

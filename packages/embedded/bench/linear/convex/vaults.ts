@@ -21,6 +21,20 @@ export const remove = replicated.mutation({
   },
 });
 
+/** `user`'s membership row of `from` moved to `to`, which only a member of `from` may. */
+export const rehome = replicated.mutation({
+  args: { from: v.id("vaults"), to: v.id("vaults"), user: v.string() },
+  handler: async (ctx, { from, to, user }) => {
+    await member(ctx, from);
+    const row = await ctx.db
+      .query("vaultMembers")
+      .withIndex("by_vault_and_user", (q) => q.eq("vault", from).eq("user", user))
+      .first();
+    if (row === null) throw new ConvexError({ code: "NOT_A_MEMBER" });
+    await ctx.db.patch(row._id, { vault: to });
+  },
+});
+
 /** Throws unless the caller is a member of `vault`. */
 async function member(ctx: QueryCtx, vault: GenericId<"vaults">): Promise<void> {
   const caller = await getAuthUserId(ctx);

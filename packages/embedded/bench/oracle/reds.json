@@ -6570,9 +6570,7 @@
       }
     ],
     "entropy": 163,
-    "seeds": [
-      163
-    ],
+    "seeds": [163],
     "owner": "kept-roots (T-01a29381-9a89-7236-a7cd-1d2092d50a42)",
     "cause": "seed 163: a corrupt end empties the keyring store that held the root the space's run signed, so the outbox replays the space's insert with no root, the deployment files it unrooted, and the invite waits on a log no act can root (docs/spec/sync/keys.yaml, Borne; the fix is Rode round 4, rift/rode-model-4, lean/Embedded/Rode.lean, Kept.later_unrooted)"
   },
@@ -6647,9 +6645,7 @@
       }
     ],
     "entropy": 163,
-    "seeds": [
-      163
-    ],
+    "seeds": [163],
     "owner": "kept-roots (T-01a29381-9a89-7236-a7cd-1d2092d50a42)",
     "cause": "seed 163 with a sealed space: a corrupt end empties the keyring store that held the root, first Key and sender record the space's run signed, so the replay files the space unrooted and the invite never settles (docs/spec/sync/keys.yaml, Borne; the fix is Rode round 4, rift/rode-model-4, lean/Embedded/Rode.lean, Kept.later_unrooted)"
   },
@@ -6674,9 +6670,7 @@
       }
     ],
     "entropy": 226,
-    "seeds": [
-      226
-    ],
+    "seeds": [226],
     "owner": "sealing (T-01a29208-8234-7692-980d-dcae0bac257d)",
     "cause": "an unslot leaves device 1's borne keyless root unsent, its append in flight when the reset ends the session; the emptying reopen keeps no proposal of it, so no later driver sends the root and the page it roots never shows (docs/spec/sync/keys.yaml, Borne; docs/spec/storage/outbox.md, Kept)"
   },
@@ -9001,9 +8995,7 @@
       }
     ],
     "entropy": 2,
-    "seeds": [
-      2
-    ],
+    "seeds": [2],
     "owner": "durable (T-01a29381-9a89-7236-a7cd-1d2092d50a42), sealing (T-01a29208-8234-7692-980d-dcae0bac257d): format 26",
     "cause": "the private space's keyring root is a borne append (_embedded/keyrings:append carried by spaces:create) its device's held keys sent and the reset's session end answered unanswered; retype and visit keep spaces:create unsent behind them, and after the emptying reopen the outbox replays it with empty seals, since production writes Seals::default() (crates/kernel/src/handlers/state.rs, pushed; crates/kernel/src/hosted.rs) and no driver reads them, so no driver is handed the root again and the space's keyring is never filed (docs/spec/storage/outbox.md, Seals; docs/spec/sync/keys.yaml, Borne)"
   },
@@ -9781,13 +9773,6 @@
   },
   {
     "side": "scale",
-    "harness": "core reseated removal",
-    "gate": "a member removed and seated again is removed once and stays seated",
-    "owner": "sealing (T-01a29208-8234-7692-980d-dcae0bac257d)",
-    "cause": "the deletion of a removed member's row is noted after the Remove its own push owed has landed, at a log length past that Remove, so `resolve` (crates/kernel/src/sealer/keys/senders.rs) finds no removal since and keeps it pending; once his `Invited` seats him again it owes a second Remove, signed by the remover, of the seat it never named: the keyring counts 2 removals and seats Alice alone"
-  },
-  {
-    "side": "scale",
     "harness": "core unshown writer",
     "gate": "a member reads a text, goes offline and types their own mark into it while another member's mark lands, and once back no open query returns the row: a page they closed merges both marks, a row that left the query is refused and kept as one rejected revision over the other's text, and a note they make next lands, their core reopened meanwhile or not (fields/log.yaml, Unlanded; principles.yaml, NoLoss)",
     "owner": "read cost (T-01a2a0a8-b627-72af-85cf-d0ecd6ca2ec4)",
@@ -9988,9 +9973,7 @@
       }
     ],
     "entropy": 70,
-    "seeds": [
-      70
-    ],
+    "seeds": [70],
     "owner": "borne-sender (T-01a29249-b36a-7135-a6a6-e7f3ce2e8bc8)",
     "cause": "seed 70: device 0, unslotted after making a private space, holds its queue until its keys load: the space's first Key trails until they do, and the device's sender record under that generation trails the Key (docs/spec/sync/keys.yaml, Borne), so the page made in the space, which seals under that record, and the retype queued behind it wait (docs/spec/sync/keys.yaml, Ordered) and land after the relaunch; to end: an unslotted device sends its root's trailing calls from the bytes it signed and kept (coordinator, 2026-12-23, once E1 agrees)"
   },
