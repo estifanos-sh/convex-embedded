@@ -136,10 +136,7 @@ final class EditorController: UIViewController, UICollectionViewDataSource, UICo
     }
     let media = UICollectionView.CellRegistration<MediaCell, String> { [unowned self] cell, path, _ in
       guard let line = line(at: path), let row = row(line.id) else { return }
-      cell.fill(
-        row, line, file: content.file,
-        edit: { [weak self] key, column, text in self?.cell(line.id, line: key, column: column, text: text) }
-      ) { [weak self] in self?.collection.collectionViewLayout.invalidateLayout() }
+      fill(cell, row, line)
     }
     cell = { [unowned self] path in
       let id = lines[path.item].id
@@ -323,8 +320,15 @@ final class EditorController: UIViewController, UICollectionViewDataSource, UICo
     } else if let cell = cell as? RuleCell {
       cell.fill(lines[index])
     } else if let cell = cell as? MediaCell {
-      cell.fill(row, lines[index], file: content.file) { [weak self] in self?.collection.collectionViewLayout.invalidateLayout() }
+      fill(cell, row, lines[index])
     }
+  }
+
+  private func fill(_ cell: MediaCell, _ row: BlockRow, _ line: Line) {
+    cell.fill(
+      row, line, file: content.file,
+      edit: { [weak self] key, column, text in self?.cell(line.id, line: key, column: column, text: text) }
+    ) { [weak self] in self?.collection.collectionViewLayout.invalidateLayout() }
   }
 
   // MARK: Caret
