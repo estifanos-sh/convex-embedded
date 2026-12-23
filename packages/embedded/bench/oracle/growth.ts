@@ -1317,7 +1317,7 @@ export class Growth {
     const { frame, writer, signer } = await Growth.#frame();
     const claimer = "d4".repeat(17);
     const store = new Versions();
-    const tables = ["superseded", "passed"];
+    const tables = ["claims"];
     const ranged = (): number =>
       tables.reduce((sum, table) => sum + (store.tabled.ranged[table] ?? 0), 0);
     const left = (): Promise<number> =>
@@ -1367,6 +1367,7 @@ export class Growth {
   static async taken(this: void, print: (line: string) => void): Promise<{ failed: number }> {
     const [writer, other] = ["a1".repeat(16), "b2".repeat(16)];
     const passed = (owner: string, rowId: string) => ({
+      state: "passed" as const,
       digest: `${owner}${rowId}`.padEnd(64, "0"),
       table: "notes",
       rowId,
@@ -1382,17 +1383,17 @@ export class Growth {
       store.unlimited = true;
       await store.write(async (ctx) => {
         for (let at = 0; at < rows; at += 1) {
-          await ctx.db.insert("passed", passed(writer, `gone${at}`));
-          await ctx.db.insert("passed", passed(other, `kept${at}`));
+          await ctx.db.insert("claims", passed(writer, `gone${at}`));
+          await ctx.db.insert("claims", passed(other, `kept${at}`));
         }
-        await ctx.db.insert("passed", passed(writer, "touched"));
+        await ctx.db.insert("claims", passed(writer, "touched"));
       });
       store.unlimited = false;
       store.tombs = new Map();
       await store.write(async (ctx) => {
-        for (const { _id, rowId } of await ctx.db.query("passed").collect())
+        for (const { _id, rowId } of await ctx.db.query("claims").collect())
           if (typeof rowId === "string" && rowId.startsWith("gone"))
-            await ctx.db.delete("passed", _id);
+            await ctx.db.delete("claims", _id);
       });
       const before = store.counted;
       const [read, dead] = [before.read, before.dead];
@@ -1405,7 +1406,7 @@ export class Growth {
       const walked = store.counted.read - read + store.counted.dead - dead;
       const others = await store.write(
         async (ctx) =>
-          (await ctx.db.query("passed").collect()).filter((row) => row.writer === other).length,
+          (await ctx.db.query("claims").collect()).filter((row) => row.writer === other).length,
       );
       return { walked, standing, others: others - rows };
     };
@@ -1966,7 +1967,7 @@ export class Growth {
         else {
           await ctx.db.insert("retired", { writer });
           await Reflect.apply(Replicas.retire, undefined, [ctx.db, writer]);
-          await Reflect.construct(Retirement, [ctx]).step(writer, replica, { kind: "superseded" });
+          await Reflect.construct(Retirement, [ctx]).step(writer, replica, { kind: "claimed" });
         }
         return { ...(await opened(ctx.db)), amends: await amends(ctx) };
       });
@@ -2310,7 +2311,7 @@ export class Growth {
           await Reflect.construct(Retirement, [ctx]).step(
             writer,
             "replica",
-            at ?? { kind: "superseded" },
+            at ?? { kind: "claimed" },
           ),
       ],
     ] as const) {

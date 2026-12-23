@@ -8,10 +8,6 @@ import type { Retired } from "../../../../docs/spec/sync/retention.yaml";
 /** {@link Retired} */
 export const releaseValidator = v.union(
   v.object({
-    kind: v.literal("superseded"),
-    past: v.optional(v.object({ at: v.number(), created: v.number() })),
-  }),
-  v.object({
     kind: v.literal("claimed"),
     past: v.optional(v.object({ at: v.number(), created: v.number() })),
   }),
@@ -54,36 +50,32 @@ export class Retirement {
     const { db } = this.ctx;
     const walk = this.#walk;
     const ranges: readonly [Release["kind"], () => Promise<Release | undefined>][] = [
-      ...(
-        [
-          ["superseded", "superseded"],
-          ["claimed", "passed"],
-        ] as const
-      ).map(([kind, table]): [Release["kind"], () => Promise<Release | undefined>] => [
-        kind,
+      [
+        "claimed",
         async () => {
-          const past = at.kind === kind ? at.past : undefined;
+          const past = at.kind === "claimed" ? at.past : undefined;
           return await walk.delete(
-            table,
+            "claims",
             walk.ranges(
-              table,
+              "claims",
               "by_claimed",
               Walk.past(["claimed", writer], "at", past && [past.at, past.created]),
             ),
-            (row) => ({ kind, past: { at: row.at, created: row._creationTime } }),
+            (row) => ({ kind: "claimed", past: { at: row.at, created: row._creationTime } }),
           );
         },
-      ]),
+      ],
       [
         "passed",
         async () => {
           const past = at.kind === "passed" ? at.past : undefined;
           return await walk.delete(
-            "passed",
-            walk.ranges("passed", "by_writer", [
+            "claims",
+            walk.ranges("claims", "by_state_and_writer", [
               past &&
                 ((q) =>
                   q
+                    .eq("state", "passed")
                     .eq("writer", writer)
                     .eq("table", past.table)
                     .eq("rowId", past.rowId)
@@ -92,14 +84,22 @@ export class Retirement {
               past &&
                 ((q) =>
                   q
+                    .eq("state", "passed")
                     .eq("writer", writer)
                     .eq("table", past.table)
                     .eq("rowId", past.rowId)
                     .gt("cell", past.cell)),
               past &&
-                ((q) => q.eq("writer", writer).eq("table", past.table).gt("rowId", past.rowId)),
+                ((q) =>
+                  q
+                    .eq("state", "passed")
+                    .eq("writer", writer)
+                    .eq("table", past.table)
+                    .gt("rowId", past.rowId)),
               (q) =>
-                past ? q.eq("writer", writer).gt("table", past.table) : q.eq("writer", writer),
+                past
+                  ? q.eq("state", "passed").eq("writer", writer).gt("table", past.table)
+                  : q.eq("state", "passed").eq("writer", writer),
             ]),
             ({ table, rowId, cell, _creationTime: created }) => ({
               kind: "passed",

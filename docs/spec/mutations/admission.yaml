@@ -15,8 +15,8 @@ Verdict:
 Superseded:
   rule: >-
     A room record is admitted as any record: its run on the deployment decides it, and the fold is
-    unchanged. Admission adds one check, by one indexed read of the component's `superseded` rows
-    for the record's digest: where a later record of another principal, already admitted, claimed
+    unchanged. Admission adds one check, by one indexed read of the component's claims for the
+    record's digest, which it ends whether they stand or passed on: where a later record of another principal, already admitted, claimed
     cells of this one it overwrote blindly (sync/peers.yaml, Superseded) and those claims stand, and
     every write this record's run makes is a claimed cell of an existing row, with no insert,
     delete, schedule, file or order-free op, and its digest is the one its claim's signed header

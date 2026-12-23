@@ -229,7 +229,7 @@ export class Room {
         const row = { digest, ...cell, claimed: claim.writer, at: claim.counter };
         if (stands && wrote.has(cell.table, cell.rowId, cell.cell))
           standing += await this.#stand(row, by);
-        else await this.ctx.db.insert("passed", { ...row, writer: by.writer });
+        else await this.ctx.db.insert("claims", { state: "passed", ...row, writer: by.writer });
       }
     }
     return standing;
@@ -241,7 +241,8 @@ export class Room {
       const digest = await this.#claimed(claim);
       if (digest === undefined) continue;
       for (const cell of claim.cells)
-        await this.ctx.db.insert("passed", {
+        await this.ctx.db.insert("claims", {
+          state: "passed",
           digest,
           ...cell,
           writer,
@@ -276,14 +277,19 @@ export class Room {
     for (const [table, rowId, cell] of wrote.entries()) {
       if (inserted.has(rowId) || !blind({ table, rowId, cell })) continue;
       const rows = await this.ctx.db
-        .query("passed")
-        .withIndex("by_writer", (q) =>
-          q.eq("writer", by.writer).eq("table", table).eq("rowId", rowId).eq("cell", cell),
+        .query("claims")
+        .withIndex("by_state_and_writer", (q) =>
+          q
+            .eq("state", "passed")
+            .eq("writer", by.writer)
+            .eq("table", table)
+            .eq("rowId", rowId)
+            .eq("cell", cell),
         )
         .collect();
       for (const { _id, digest, claimed, at } of rows) {
+        await this.ctx.db.delete("claims", _id);
         standing += await this.#stand({ digest, table, rowId, cell, claimed, at }, by);
-        await this.ctx.db.delete("passed", _id);
       }
     }
     return standing;
@@ -295,16 +301,17 @@ export class Room {
     by: { writer: string; counter: number },
   ): Promise<number> {
     const held = await this.ctx.db
-      .query("superseded")
-      .withIndex("by_digest", (q) => q.eq("digest", row.digest))
-      .collect();
-    if (
-      held.some(
-        (each) => each.table === row.table && each.rowId === row.rowId && each.cell === row.cell,
+      .query("claims")
+      .withIndex("by_digest_and_cell", (q) =>
+        q
+          .eq("digest", row.digest)
+          .eq("table", row.table)
+          .eq("rowId", row.rowId)
+          .eq("cell", row.cell),
       )
-    )
-      return 0;
-    await this.ctx.db.insert("superseded", { ...row, ...by });
+      .collect();
+    if (held.some(({ state }) => state === "superseded")) return 0;
+    await this.ctx.db.insert("claims", { state: "superseded", ...row, ...by });
     return 1;
   }
 
@@ -318,10 +325,10 @@ export class Room {
     const rows = [];
     for (const { digest } of frames)
       for (const row of await this.ctx.db
-        .query("superseded")
-        .withIndex("by_digest", (q) => q.eq("digest", digest))
+        .query("claims")
+        .withIndex("by_digest_and_cell", (q) => q.eq("digest", digest))
         .collect()) {
-        claimed.add(row.table, row.rowId, row.cell);
+        if (row.state === "superseded") claimed.add(row.table, row.rowId, row.cell);
         rows.push(row._id);
       }
     if (
@@ -336,28 +343,17 @@ export class Room {
         reason: "superseded",
         message: "A later record of another member overwrote every cell this room record writes.",
       });
-    for (const id of rows) await this.ctx.db.delete("superseded", id);
-    for (const { digest } of frames)
-      for (const { _id } of await this.ctx.db
-        .query("passed")
-        .withIndex("by_digest", (q) => q.eq("digest", digest))
-        .collect())
-        await this.ctx.db.delete("passed", _id);
+    for (const id of rows) await this.ctx.db.delete("claims", id);
   }
 
   /** {@link SupersededLaw} */
   async release(writer: string, counter: number): Promise<number> {
     const rows = await this.ctx.db
-      .query("superseded")
+      .query("claims")
       .withIndex("by_claimed", (q) => q.eq("claimed", writer).eq("at", counter))
       .collect();
-    for (const { _id } of rows) await this.ctx.db.delete("superseded", _id);
-    for (const { _id } of await this.ctx.db
-      .query("passed")
-      .withIndex("by_claimed", (q) => q.eq("claimed", writer).eq("at", counter))
-      .collect())
-      await this.ctx.db.delete("passed", _id);
-    return rows.length;
+    for (const { _id } of rows) await this.ctx.db.delete("claims", _id);
+    return rows.filter(({ state }) => state === "superseded").length;
   }
 
   /** {@link Audience}; docs/spec/sync/keys.yaml, Ordered */

@@ -40,7 +40,7 @@ export const retire = step({
     )
       await ctx.db.insert("retired", { writer });
     await Replicas.retire(ctx.db, writer);
-    const next = await new Retirement(ctx).step(writer, replica, { kind: "superseded" });
+    const next = await new Retirement(ctx).step(writer, replica, { kind: "claimed" });
     if (next !== undefined) await ctx.scheduler.runAfter(0, RELEASE, { writer, replica, at: next });
   },
 });

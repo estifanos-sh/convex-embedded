@@ -557,30 +557,33 @@ export default defineSchema({
     .index("by_record", ["writer", "counter"])
     .index("by_digest", ["digest"]),
   /** {@link SupersededLaw} */
-  superseded: defineTable({
-    digest: v.string(),
-    table: v.string(),
-    rowId: v.string(),
-    cell: v.string(),
-    writer: v.string(),
-    counter: v.number(),
-    claimed: v.string(),
-    at: v.number(),
-  })
-    .index("by_digest", ["digest"])
-    .index("by_claimed", ["claimed", "at"]),
-  /** {@link SupersededLaw} */
-  passed: defineTable({
-    digest: v.string(),
-    table: v.string(),
-    rowId: v.string(),
-    cell: v.string(),
-    writer: v.string(),
-    claimed: v.string(),
-    at: v.number(),
-  })
-    .index("by_digest", ["digest"])
-    .index("by_writer", ["writer", "table", "rowId", "cell"])
+  claims: defineTable(
+    v.union(
+      v.object({
+        state: v.literal("superseded"),
+        digest: v.string(),
+        table: v.string(),
+        rowId: v.string(),
+        cell: v.string(),
+        writer: v.string(),
+        counter: v.number(),
+        claimed: v.string(),
+        at: v.number(),
+      }),
+      v.object({
+        state: v.literal("passed"),
+        digest: v.string(),
+        table: v.string(),
+        rowId: v.string(),
+        cell: v.string(),
+        writer: v.string(),
+        claimed: v.string(),
+        at: v.number(),
+      }),
+    ),
+  )
+    .index("by_digest_and_cell", ["digest", "table", "rowId", "cell"])
+    .index("by_state_and_writer", ["state", "writer", "table", "rowId", "cell"])
     .index("by_claimed", ["claimed", "at"]),
   /** docs/spec/sync/pages.yaml, Unreturned */
   asks: defineTable({

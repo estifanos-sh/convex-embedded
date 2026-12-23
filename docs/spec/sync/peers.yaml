@@ -2133,18 +2133,20 @@ Superseded:
     symbol key's or an `ArrayBuffer`'s own `slice`, counts nothing, and a field named `then`
     as any other, the one probe of `then` the promise handing R a document makes being the promise's
     and no read of R's, and a claimed cell
-    stands, in a
-    `superseded` row of the component, only where A's header verifies under the key the room's
+    stands, as a
+    superseded claim of the component, only where A's header verifies under the key the room's
     logs give its author (Ranked) and states the claimed
     writer and counter, A is above `readyThrough`, R
     applied and wrote that cell, and R read none of the claimed cells, each checked against R's run
     at R's admission, one row a cell however many records claim it. A claim R carries that does not
     stand at a cell, R having read a claimed cell or written none to that one, or R refused, by its
-    run's throw or its admission, passes on: kept in a `passed` row of the component by R's writer
+    run's throw or its admission, passes on: kept as a passed claim of the component by R's writer
     and the cell, it stands for the next record of that writer the deployment applies that wrote the
     cell and read neither it nor its row's keys, never one inserting the row, which no earlier record
-    could have written, and goes as a `superseded` row does, and at the
-    retirement of R's replica. So a claim is made only at a cell its record overwrote blind and
+    could have written, and goes as a superseded claim does, and at the
+    retirement of R's replica. Both are one state of a claim, kept in one table by A's digest and
+    the cell, so A's admission and A's release each end A's claims, superseded and passed alike,
+    by one range. So a claim is made only at a cell its record overwrote blind and
     holds through the first such record of its writer, whichever own record carried it, the
     deployment deciding which from its own runs; A's own writes are checked against the standing claims at A's admission, so no
     check reads A's tags. A runs at its admission as any record, and is refused only where every
