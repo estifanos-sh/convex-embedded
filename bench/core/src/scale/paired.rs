@@ -56,6 +56,7 @@ pub(super) mod restored;
 pub(super) mod scrolled;
 pub(super) mod sessioned;
 pub(super) mod spaced;
+pub(super) mod stale;
 pub(super) mod stored;
 pub(super) mod twice;
 
@@ -496,6 +497,10 @@ struct World {
     transmitted: u64,
     /// The bytes each device's streams carried to each other device.
     sent: BTreeMap<(usize, usize), u64>,
+    /// The room frames each device's streams carried to each other device.
+    frames: BTreeMap<(usize, usize), u64>,
+    /// The links each device dialed to each other device that opened.
+    opened: BTreeMap<(usize, usize), u64>,
     /// The messages streams carried to a device that hold each text a row looks for.
     texts: BTreeMap<&'static str, u64>,
     /// The device whose pushes of a kind (`batch`, `forward`) the deployment runs but answers
@@ -539,6 +544,8 @@ impl World {
             transmitted: 0,
             keyed: (0, 0),
             sent: BTreeMap::new(),
+            frames: BTreeMap::new(),
+            opened: BTreeMap::new(),
             texts: BTreeMap::new(),
             late: None,
         }
@@ -1019,6 +1026,7 @@ impl World {
                             self.next += 2;
                             self.links.insert((at, near), (other, theirs));
                             self.links.insert((other, theirs), (at, near));
+                            *self.opened.entry((at, other)).or_default() += 1;
                             self.dialers.insert((at, near));
                             inputs.push(CoreInput::Dialed {
                                 key: key.clone(),
@@ -1081,6 +1089,9 @@ impl World {
                     inputs.push(CoreInput::Writable { link, channel });
                     if let Some((other, theirs)) = self.links.get(&(at, link)).copied() {
                         *self.sent.entry((at, other)).or_default() += bytes.len() as u64;
+                        if framed.is_some() {
+                            *self.frames.entry((at, other)).or_default() += 1;
+                        }
                         for (text, carried) in &mut self.texts {
                             let held = bytes.windows(text.len());
                             *carried += u64::from(held.into_iter().any(|at| at == text.as_bytes()));

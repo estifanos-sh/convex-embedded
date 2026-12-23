@@ -225,6 +225,7 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
         Some("borne") => paired::borne::run(&args[1..]),
         Some("ordered") => paired::ordered::run(&args[1..]),
         Some("reseated") => paired::reseated::run(&args[1..]),
+        Some("stale") => paired::stale::run(&args[1..]),
         Some("rewound") => rewound::run(),
         Some("looked") => paired::looked::run(&args[1..]),
         Some("built") => paired::built::run(&args[1..]),

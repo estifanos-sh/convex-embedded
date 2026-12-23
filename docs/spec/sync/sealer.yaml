@@ -167,7 +167,10 @@ Needed:
     ends (fields/sealed.yaml, Unkeyed); a succession that seats the audience's next root is read
     afresh too (sync/keys.yaml, Succeeded), unless this device signed its root and holds the
     whole log (sync/keys.yaml, Hosted), so no device seals to a member a log it stopped reading has
-    since removed; out of reach it seals against the kept log. Online is the deployment in reach as
+    since removed. Out of reach (sync/driver.yaml, Reach), a socket that misses its answers and
+    dials again included, it seals against the kept log, so it still seals to a removed member and
+    frames to them over a direct link until it learns of the removal from the deployment or from a
+    member's keyring entries over a link (sync/peers.yaml, Keyrings). Online is the deployment in reach as
     the core last learnt it (sync/driver.yaml, Reach; Stood), never that a client runs: a core
     opened offline, after a relaunch or a power cut, whose session has read nothing, seals against
     the kept log too, as does one whose deployment went out of reach before it answered, for no
