@@ -197,6 +197,7 @@ export class Stale implements Source {
       const store = new ConvexStore(
         this.ctx,
         new Map(live.map(({ each }) => [each.place.field, each.place.rowId])),
+        Meter.plus(reserve, { bytesWritten: kept.bytes, documentsWritten: kept.documents }),
       );
       const folded = await new Holder(store, new Frames(this.ctx.db)).run(
         Paged.encode(live.map(({ each, row }) => Stale.#asked(each, row))),

@@ -500,14 +500,15 @@ Worded:
 
 Ranged:
   rule: >-
-    A component's range read takes only as many documents as fit what the transaction has left
-    past the step's reserve (Line) were each as large as a document may be, read and then written,
-    and costs one index range, for a component cannot bound a read by bytes: `paginate`, the one
-    read that takes `maximumBytesRead`, is refused outside the app as
+    A component's range read takes only as many documents as fit what the transaction has left past
+    the step's reserve (Line) and the work its commit is known to add, documents and bytes each
+    counted as they will be written, were each document not read yet as large as one may be, read
+    and then written, and costs one index range, for a component cannot bound a read by bytes:
+    `paginate`, the one read that takes `maximumBytesRead`, is refused outside the app as
     `PaginationUnsupportedInComponents` by every released backend through
-    `precompiled-2026-10-10-72ce13c`, and convex-backend lifts that, and a mutation's
-    one-`paginate` rule, in `d7402d6a5` and `8449d41da`; a range takes none once a step that reads
-    and writes a whole document may no longer start.
+    `precompiled-2026-10-10-72ce13c`, and convex-backend lifts that, and a mutation's one-`paginate`
+    rule, in `d7402d6a5` and `8449d41da`; a range takes none once a step that reads and writes a
+    whole document may no longer start.
   from: [Convex, Line, principles.Cost]
 
 Reserved:

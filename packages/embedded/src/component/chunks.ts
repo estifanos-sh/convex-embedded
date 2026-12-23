@@ -381,8 +381,10 @@ export const drafted = internalQuery({
   },
   handler: async (ctx, { fields: pages, room }) => {
     const fields = Paged.decode(pages);
-    const db = new Reserved(ctx.db, new Meter(ctx));
+    const meter = new Meter(ctx);
+    const db = new Reserved(ctx.db, meter);
     const frames = new Frames(db);
+    const own = await meter.residual();
     const answers: HeldFolds["answers"][number][] = [];
     const taken: HeldFolds["taken"][number][] = [];
     const writes: Draft["writes"] = [];
@@ -397,16 +399,17 @@ export const drafted = internalQuery({
       const draft = new Draft(
         { ...ctx, db },
         new Map(fields.slice(at, end).map(({ field, rowId }) => [field, rowId])),
+        // docs/spec/runtime/limits/transactions.yaml, Ranged
+        Meter.plus(reserve, {
+          bytesWritten: own.bytesWritten - room.bytesWritten + written.bytes,
+          documentsWritten: own.documentsWritten - room.documentsWritten + written.documents,
+        }),
       );
       const row = await new Holder(draft, frames)
         .run(Paged.encode(fields.slice(at, end)))
         .catch(Reserved.spent);
       if (row === undefined) break;
-      if (
-        written.documents + draft.written.documents + row.reserve.documentsWritten >
-          room.documentsWritten ||
-        written.bytes + draft.written.bytes + row.reserve.bytesWritten > room.bytesWritten
-      ) {
+      if ((await meter.shortfall(Meter.plus(draft.held, row.reserve))) !== undefined) {
         full = true;
         break;
       }

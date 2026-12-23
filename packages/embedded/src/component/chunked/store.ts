@@ -8,6 +8,7 @@ import { Receipts } from "../sequenced/receipts";
 import type { Admitted } from "./log";
 import { ConvexReads } from "./reads";
 import type { Address } from "../../sequence/chunk/fold";
+import type { Usage } from "../../lib/limit";
 import type { Cursor } from "./version";
 import type {
   Flipped,
@@ -93,8 +94,9 @@ export class ConvexStore extends ConvexReads implements Store, Admitted<Doc<"adm
   constructor(
     private readonly writer: MutationCtx,
     rowIds?: ReadonlyMap<string, string>,
+    spent?: Partial<Usage>,
   ) {
-    super(writer, rowIds);
+    super(writer, rowIds, spent);
     this.#amends = new Amends(writer.db);
   }
 

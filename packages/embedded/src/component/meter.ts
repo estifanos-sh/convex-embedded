@@ -450,24 +450,6 @@ export class Meter {
     });
   }
 
-  /** {@link Hold} */
-  static drafted(
-    this: void,
-    room: Usage,
-    spent: TransactionMetrics,
-    written: { readonly documents: number; readonly bytes: number },
-  ): TransactionMetrics {
-    const metrics = { ...spent };
-    for (const metric of Limit.METRICS) {
-      const used =
-        spent[metric].used +
-        (metric === "documentsWritten" ? written.documents : 0) +
-        (metric === "bytesWritten" ? written.bytes : 0);
-      metrics[metric] = { used, remaining: room[metric] - used };
-    }
-    return metrics;
-  }
-
   static plus(this: void, a: Partial<Usage>, b: Partial<Usage>): Partial<Usage> {
     const sum = { ...a };
     for (const metric of Limit.METRICS) sum[metric] = (a[metric] ?? 0) + (b[metric] ?? 0);

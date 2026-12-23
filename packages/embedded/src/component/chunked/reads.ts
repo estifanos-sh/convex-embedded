@@ -1,6 +1,7 @@
 /** docs/spec/fields/log.yaml, Hold */
 import type { Doc, Id, QueryCtx } from "../server";
 import { Cells } from "../../lib/cells";
+import type { Usage } from "../../lib/limit";
 import { Rows } from "../../lib/rows";
 import { Controls } from "../sequenced/controls";
 import { Meter } from "../meter";
@@ -34,6 +35,7 @@ export class ConvexReads implements Reads {
   constructor(
     protected readonly ctx: QueryCtx,
     private readonly rowIds: ReadonlyMap<string, string> = new Map(),
+    private readonly spent: Partial<Usage> = {},
   ) {
     this.snapshot = ctx.meta.getSnapshotTs();
     for (const [field, rowId] of rowIds) {
@@ -133,8 +135,13 @@ export class ConvexReads implements Reads {
   }
 
   /** {@link Ranged} */
+  get held(): Partial<Usage> {
+    return this.spent;
+  }
+
+  /** {@link Ranged} */
   async room(): Promise<number> {
-    return await new Meter(this.ctx).room(Number.MAX_SAFE_INTEGER);
+    return await new Meter(this.ctx, this.held).room(Number.MAX_SAFE_INTEGER);
   }
 
   parts(

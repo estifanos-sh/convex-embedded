@@ -4,8 +4,10 @@ import { IndexKey } from "../../server/key";
 import { commitTsPlaceholder } from "../../lib/commit";
 import { DocumentSize } from "../../lib/size";
 import { LIMITS } from "../../lib/limits";
+import type { Usage } from "../../lib/limit";
 import { EmbeddedInvariantError } from "../../lib/error";
 import type { Doc, Id, QueryCtx } from "../server";
+import { Meter } from "../meter";
 import { ConvexReads } from "./reads";
 import {
   type Chunked,
@@ -56,8 +58,8 @@ export class Draft extends ConvexReads implements Store {
   #documents = 0;
   #bytes = 0;
 
-  constructor(ctx: QueryCtx, rowIds?: ReadonlyMap<string, string>) {
-    super(ctx, rowIds);
+  constructor(ctx: QueryCtx, rowIds?: ReadonlyMap<string, string>, spent?: Partial<Usage>) {
+    super(ctx, rowIds, spent);
   }
 
   get written(): { documents: number; bytes: number } {
@@ -453,8 +455,11 @@ export class Draft extends ConvexReads implements Store {
   }
 
   /** docs/spec/runtime/limits/transactions.yaml, Ranged */
-  override async room(): Promise<number> {
-    return Math.max(0, (await super.room()) - this.#documents);
+  override get held(): Partial<Usage> {
+    return Meter.plus(super.held, {
+      documentsWritten: this.#documents,
+      bytesWritten: this.#bytes,
+    });
   }
 
   async *#merged<T extends Chunked>(
