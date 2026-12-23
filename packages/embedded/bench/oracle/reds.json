@@ -10533,35 +10533,35 @@
     "harness": "core removed fields",
     "gate": "removed fields absent from the device's read once synced, removed online",
     "owner": "coverage (T-01a29381-9a89-7236-a7cd-1d2092d50a42)",
-    "cause": "online, the first patch removing a held field (borns:unset of text) leaves the device waiting: every later read and call of any borns row loads and never answers, a plain field's write wedging nothing; offline every read answers until the device is back, and then every read loads; the kernel reports no failure, trace or ending, so the wait is untraced (docs/spec/fields/log.yaml, Removed; docs/spec/queries/watches.yaml, Holds)"
+    "cause": "a held field's removal lands and the deployment answers its follow `renew`; no page hands a new capability for a field the row no longer holds (docs/spec/fields/disclosure.yaml, Absent), so the follow stays Renewed for good, the driver counts it asked and the row Behind, its watch stalls into `late` (docs/spec/queries/watches.yaml, Late) and that watch's unpaid answer holds every later answer on the client (docs/spec/runtime/kernel.yaml, Released): every later read and call loads (docs/spec/fields/feeds.yaml, Renewed; docs/spec/sync/driver.yaml, Follow)"
   },
   {
     "side": "scale",
     "harness": "core removed fields",
     "gate": "other fields a patch left on the device's row, removed online",
     "owner": "coverage (T-01a29381-9a89-7236-a7cd-1d2092d50a42)",
-    "cause": "online, the first patch removing a held field (borns:unset of text) leaves the device waiting: every later read and call of any borns row loads and never answers, a plain field's write wedging nothing; offline every read answers until the device is back, and then every read loads; the kernel reports no failure, trace or ending, so the wait is untraced (docs/spec/fields/log.yaml, Removed; docs/spec/queries/watches.yaml, Holds)"
+    "cause": "a held field's removal lands and the deployment answers its follow `renew`; no page hands a new capability for a field the row no longer holds (docs/spec/fields/disclosure.yaml, Absent), so the follow stays Renewed for good, the driver counts it asked and the row Behind, its watch stalls into `late` (docs/spec/queries/watches.yaml, Late) and that watch's unpaid answer holds every later answer on the client (docs/spec/runtime/kernel.yaml, Released): every later read and call loads (docs/spec/fields/feeds.yaml, Renewed; docs/spec/sync/driver.yaml, Follow)"
   },
   {
     "side": "scale",
     "harness": "core removed fields",
     "gate": "removed fields absent from the device's read once synced, removed offline",
     "owner": "coverage (T-01a29381-9a89-7236-a7cd-1d2092d50a42)",
-    "cause": "online, the first patch removing a held field (borns:unset of text) leaves the device waiting: every later read and call of any borns row loads and never answers, a plain field's write wedging nothing; offline every read answers until the device is back, and then every read loads; the kernel reports no failure, trace or ending, so the wait is untraced (docs/spec/fields/log.yaml, Removed; docs/spec/queries/watches.yaml, Holds)"
+    "cause": "a held field's removal lands and the deployment answers its follow `renew`; no page hands a new capability for a field the row no longer holds (docs/spec/fields/disclosure.yaml, Absent), so the follow stays Renewed for good, the driver counts it asked and the row Behind, its watch stalls into `late` (docs/spec/queries/watches.yaml, Late) and that watch's unpaid answer holds every later answer on the client (docs/spec/runtime/kernel.yaml, Released): every later read and call loads (docs/spec/fields/feeds.yaml, Renewed; docs/spec/sync/driver.yaml, Follow)"
   },
   {
     "side": "scale",
     "harness": "core removed fields",
     "gate": "other fields a patch left on the device's row, removed offline",
     "owner": "coverage (T-01a29381-9a89-7236-a7cd-1d2092d50a42)",
-    "cause": "online, the first patch removing a held field (borns:unset of text) leaves the device waiting: every later read and call of any borns row loads and never answers, a plain field's write wedging nothing; offline every read answers until the device is back, and then every read loads; the kernel reports no failure, trace or ending, so the wait is untraced (docs/spec/fields/log.yaml, Removed; docs/spec/queries/watches.yaml, Holds)"
+    "cause": "a held field's removal lands and the deployment answers its follow `renew`; no page hands a new capability for a field the row no longer holds (docs/spec/fields/disclosure.yaml, Absent), so the follow stays Renewed for good, the driver counts it asked and the row Behind, its watch stalls into `late` (docs/spec/queries/watches.yaml, Late) and that watch's unpaid answer holds every later answer on the client (docs/spec/runtime/kernel.yaml, Released): every later read and call loads (docs/spec/fields/feeds.yaml, Renewed; docs/spec/sync/driver.yaml, Follow)"
   },
   {
     "side": "scale",
     "harness": "core removed fields",
     "gate": "removed fields absent from the device's read at once, removed online",
     "owner": "coverage (T-01a29381-9a89-7236-a7cd-1d2092d50a42)",
-    "cause": "online, the device's read right after a patch removing the text still shows the text, and every later read loads behind it (docs/spec/fields/log.yaml, Removed: an unsent removal reads absent at once)"
+    "cause": "a held field's removal lands and the deployment answers its follow `renew`; no page hands a new capability for a field the row no longer holds (docs/spec/fields/disclosure.yaml, Absent), so the follow stays Renewed for good, the driver counts it asked and the row Behind, its watch stalls into `late` (docs/spec/queries/watches.yaml, Late) and that watch's unpaid answer holds every later answer on the client (docs/spec/runtime/kernel.yaml, Released): every later read and call loads (docs/spec/fields/feeds.yaml, Renewed; docs/spec/sync/driver.yaml, Follow)"
   },
   {
     "side": "scale",
@@ -10569,6 +10569,83 @@
     "gate": "removed fields absent from the device's read at once, removed offline",
     "owner": "coverage (T-01a29381-9a89-7236-a7cd-1d2092d50a42)",
     "cause": "offline, a replace leaving count out (borns:unset replace writes only run) still reads count 1 on the device: run_replace (crates/storage/src/store/run.rs) lists the omitted held fields as cleared and reports presence false, while run_patch decides presence by presence(), so the count's removal authors nothing its view folds (docs/spec/fields/log.yaml, Removed)"
+  },
+  {
+    "side": "scale",
+    "harness": "core removed follows",
+    "gate": "her read ending as the case says, removed and set again by another device",
+    "owner": "coverage (T-01a29381-9a89-7236-a7cd-1d2092d50a42)",
+    "cause": "the write to a text another device removed is refused EMBEDDED_REJECTED unsent and kept as a rejected revision (docs/spec/fields/log.yaml, Unshown: a relaunch reads the revision), where plain Convex runs a patch after a removal and applies it (docs/spec/principles.yaml, Convex), and its device never hears it: the field's follow, answered renew once the row lost its key, stays Renewed for good, as no page hands a capability for a field the row no longer holds, so the row's watch stalls into `late` and its unpaid answer holds every later answer and settlement on the client, its reads and its revisions read loading until a relaunch (docs/spec/queries/watches.yaml, Late; docs/spec/runtime/kernel.yaml, Released; docs/spec/sync/driver.yaml, Follow)"
+  },
+  {
+    "side": "scale",
+    "harness": "core removed follows",
+    "gate": "deployment rows ending as the case says, removed and set again by another device",
+    "owner": "coverage (T-01a29381-9a89-7236-a7cd-1d2092d50a42)",
+    "cause": "the write to a text another device removed is refused EMBEDDED_REJECTED unsent and kept as a rejected revision (docs/spec/fields/log.yaml, Unshown: a relaunch reads the revision), where plain Convex runs a patch after a removal and applies it (docs/spec/principles.yaml, Convex), and its device never hears it: the field's follow, answered renew once the row lost its key, stays Renewed for good, as no page hands a capability for a field the row no longer holds, so the row's watch stalls into `late` and its unpaid answer holds every later answer and settlement on the client, its reads and its revisions read loading until a relaunch (docs/spec/queries/watches.yaml, Late; docs/spec/runtime/kernel.yaml, Released; docs/spec/sync/driver.yaml, Follow)"
+  },
+  {
+    "side": "scale",
+    "harness": "core removed follows",
+    "gate": "revision reads of both devices that settled, removed and set again by another device",
+    "owner": "coverage (T-01a29381-9a89-7236-a7cd-1d2092d50a42)",
+    "cause": "the write to a text another device removed is refused EMBEDDED_REJECTED unsent and kept as a rejected revision (docs/spec/fields/log.yaml, Unshown: a relaunch reads the revision), where plain Convex runs a patch after a removal and applies it (docs/spec/principles.yaml, Convex), and its device never hears it: the field's follow, answered renew once the row lost its key, stays Renewed for good, as no page hands a capability for a field the row no longer holds, so the row's watch stalls into `late` and its unpaid answer holds every later answer and settlement on the client, its reads and its revisions read loading until a relaunch (docs/spec/queries/watches.yaml, Late; docs/spec/runtime/kernel.yaml, Released; docs/spec/sync/driver.yaml, Follow)"
+  },
+  {
+    "side": "scale",
+    "harness": "core removed follows",
+    "gate": "her last read that settled, removed by another device while its own write is pending",
+    "owner": "coverage (T-01a29381-9a89-7236-a7cd-1d2092d50a42)",
+    "cause": "the write to a text another device removed is refused EMBEDDED_REJECTED unsent and kept as a rejected revision (docs/spec/fields/log.yaml, Unshown: a relaunch reads the revision), where plain Convex runs a patch after a removal and applies it (docs/spec/principles.yaml, Convex), and its device never hears it: the field's follow, answered renew once the row lost its key, stays Renewed for good, as no page hands a capability for a field the row no longer holds, so the row's watch stalls into `late` and its unpaid answer holds every later answer and settlement on the client, its reads and its revisions read loading until a relaunch (docs/spec/queries/watches.yaml, Late; docs/spec/runtime/kernel.yaml, Released; docs/spec/sync/driver.yaml, Follow)"
+  },
+  {
+    "side": "scale",
+    "harness": "core removed follows",
+    "gate": "her read ending as the case says, removed by another device while its own write is pending",
+    "owner": "coverage (T-01a29381-9a89-7236-a7cd-1d2092d50a42)",
+    "cause": "the write to a text another device removed is refused EMBEDDED_REJECTED unsent and kept as a rejected revision (docs/spec/fields/log.yaml, Unshown: a relaunch reads the revision), where plain Convex runs a patch after a removal and applies it (docs/spec/principles.yaml, Convex), and its device never hears it: the field's follow, answered renew once the row lost its key, stays Renewed for good, as no page hands a capability for a field the row no longer holds, so the row's watch stalls into `late` and its unpaid answer holds every later answer and settlement on the client, its reads and its revisions read loading until a relaunch (docs/spec/queries/watches.yaml, Late; docs/spec/runtime/kernel.yaml, Released; docs/spec/sync/driver.yaml, Follow)"
+  },
+  {
+    "side": "scale",
+    "harness": "core removed follows",
+    "gate": "deployment rows ending as the case says, removed by another device while its own write is pending",
+    "owner": "coverage (T-01a29381-9a89-7236-a7cd-1d2092d50a42)",
+    "cause": "the write to a text another device removed is refused EMBEDDED_REJECTED unsent and kept as a rejected revision (docs/spec/fields/log.yaml, Unshown: a relaunch reads the revision), where plain Convex runs a patch after a removal and applies it (docs/spec/principles.yaml, Convex), and its device never hears it: the field's follow, answered renew once the row lost its key, stays Renewed for good, as no page hands a capability for a field the row no longer holds, so the row's watch stalls into `late` and its unpaid answer holds every later answer and settlement on the client, its reads and its revisions read loading until a relaunch (docs/spec/queries/watches.yaml, Late; docs/spec/runtime/kernel.yaml, Released; docs/spec/sync/driver.yaml, Follow)"
+  },
+  {
+    "side": "scale",
+    "harness": "core removed follows",
+    "gate": "revision reads of both devices that settled, removed by another device while its own write is pending",
+    "owner": "coverage (T-01a29381-9a89-7236-a7cd-1d2092d50a42)",
+    "cause": "the write to a text another device removed is refused EMBEDDED_REJECTED unsent and kept as a rejected revision (docs/spec/fields/log.yaml, Unshown: a relaunch reads the revision), where plain Convex runs a patch after a removal and applies it (docs/spec/principles.yaml, Convex), and its device never hears it: the field's follow, answered renew once the row lost its key, stays Renewed for good, as no page hands a capability for a field the row no longer holds, so the row's watch stalls into `late` and its unpaid answer holds every later answer and settlement on the client, its reads and its revisions read loading until a relaunch (docs/spec/queries/watches.yaml, Late; docs/spec/runtime/kernel.yaml, Released; docs/spec/sync/driver.yaml, Follow)"
+  },
+  {
+    "side": "scale",
+    "harness": "core removed follows",
+    "gate": "her last read that settled, removed by another device while its own refused write is pending",
+    "owner": "coverage (T-01a29381-9a89-7236-a7cd-1d2092d50a42)",
+    "cause": "the write whose run would throw REMOVED is refused EMBEDDED_REJECTED unsent by the device (docs/spec/fields/log.yaml, Unshown) and never runs, so the revision holds no application code where plain Convex's run refuses it with its own, and its device never hears it: the field's follow, answered renew once the row lost its key, stays Renewed for good, as no page hands a capability for a field the row no longer holds, so the row's watch stalls into `late` and its unpaid answer holds every later answer and settlement on the client, its reads and its revisions read loading until a relaunch (docs/spec/queries/watches.yaml, Late; docs/spec/runtime/kernel.yaml, Released; docs/spec/sync/driver.yaml, Follow)"
+  },
+  {
+    "side": "scale",
+    "harness": "core removed follows",
+    "gate": "her read ending as the case says, removed by another device while its own refused write is pending",
+    "owner": "coverage (T-01a29381-9a89-7236-a7cd-1d2092d50a42)",
+    "cause": "the write whose run would throw REMOVED is refused EMBEDDED_REJECTED unsent by the device (docs/spec/fields/log.yaml, Unshown) and never runs, so the revision holds no application code where plain Convex's run refuses it with its own, and its device never hears it: the field's follow, answered renew once the row lost its key, stays Renewed for good, as no page hands a capability for a field the row no longer holds, so the row's watch stalls into `late` and its unpaid answer holds every later answer and settlement on the client, its reads and its revisions read loading until a relaunch (docs/spec/queries/watches.yaml, Late; docs/spec/runtime/kernel.yaml, Released; docs/spec/sync/driver.yaml, Follow)"
+  },
+  {
+    "side": "scale",
+    "harness": "core removed follows",
+    "gate": "rejected revisions the application's run decided, removed by another device while its own refused write is pending",
+    "owner": "coverage (T-01a29381-9a89-7236-a7cd-1d2092d50a42)",
+    "cause": "the write whose run would throw REMOVED is refused EMBEDDED_REJECTED unsent by the device (docs/spec/fields/log.yaml, Unshown) and never runs, so the revision holds no application code where plain Convex's run refuses it with its own, and its device never hears it: the field's follow, answered renew once the row lost its key, stays Renewed for good, as no page hands a capability for a field the row no longer holds, so the row's watch stalls into `late` and its unpaid answer holds every later answer and settlement on the client, its reads and its revisions read loading until a relaunch (docs/spec/queries/watches.yaml, Late; docs/spec/runtime/kernel.yaml, Released; docs/spec/sync/driver.yaml, Follow)"
+  },
+  {
+    "side": "scale",
+    "harness": "core removed follows",
+    "gate": "revision reads of both devices that settled, removed by another device while its own refused write is pending",
+    "owner": "coverage (T-01a29381-9a89-7236-a7cd-1d2092d50a42)",
+    "cause": "the write whose run would throw REMOVED is refused EMBEDDED_REJECTED unsent by the device (docs/spec/fields/log.yaml, Unshown) and never runs, so the revision holds no application code where plain Convex's run refuses it with its own, and its device never hears it: the field's follow, answered renew once the row lost its key, stays Renewed for good, as no page hands a capability for a field the row no longer holds, so the row's watch stalls into `late` and its unpaid answer holds every later answer and settlement on the client, its reads and its revisions read loading until a relaunch (docs/spec/queries/watches.yaml, Late; docs/spec/runtime/kernel.yaml, Released; docs/spec/sync/driver.yaml, Follow)"
   },
   {
     "side": "scale",

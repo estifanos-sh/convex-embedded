@@ -1,7 +1,7 @@
 import { makeFunctionReference } from "convex/server";
 import { ConvexError, type GenericId, v } from "convex/values";
 
-import { replicated } from "./_embedded/borns";
+import { replicated, revisions } from "./_embedded/borns";
 
 const VALUES = { text: "seed", doc: { items: [{ n: 0 }] }, count: 1 };
 
@@ -140,6 +140,35 @@ export const insertUnset = replicated.mutation({
 export const row = replicated.query({
   args: { id: v.id("borns") },
   handler: (ctx, { id }) => ctx.db.get(id),
+});
+
+/** Types `value` into `id`'s text, refused where its run finds the text removed: a run may decide apart from its device's. */
+export const typed = replicated.mutation({
+  args: { id: v.id("borns"), value: v.string() },
+  handler: async (ctx, { id, value }) => {
+    const held = await ctx.db.get(id);
+    if (held?.text === undefined) throw new ConvexError({ code: "REMOVED" });
+    await ctx.db.patch(id, { text: value });
+    return null;
+  },
+});
+
+/** `id`'s revisions. */
+export const history = replicated.query({
+  args: { id: v.id("borns") },
+  handler: async (ctx, { id }) =>
+    await revisions("borns").list(ctx, id, { numItems: 10, cursor: null }),
+});
+
+/** Row `id` as a reader who may not see its text while its tag says `hidden` reads it. */
+export const shown = replicated.query({
+  args: { id: v.id("borns") },
+  handler: async (ctx, { id }) => {
+    const held = await ctx.db.get(id);
+    if (held?.tag !== "hidden") return held;
+    const { text: _text, ...seen } = held;
+    return seen;
+  },
 });
 
 export const rows = replicated.query({

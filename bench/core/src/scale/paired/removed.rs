@@ -6,7 +6,10 @@
 //! leaves it out (`borns:unset`), as Convex removes a field either way (docs/spec/fields/log.yaml,
 //! Removed): it is absent from her store's read at once, from the deployment's row once she is
 //! online and synced, and from her store's read then, while a patch leaves the row's other fields
-//! standing.
+//! standing. Then, in a world of her device and Bob's per case, the text's follow outlives every
+//! way a page comes to carry the row without it, removed by either device, hidden from its reader
+//! or with a write of hers pending: each write reaches the deployment once or is kept `rejected`,
+//! and her reads go on answering (docs/spec/sync/driver.yaml, Follow).
 
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -184,6 +187,276 @@ fn measured(pack: &str, program: &str, dir: &Path, offline: bool) -> Result<Coun
     ])
 }
 
+/// The way a page comes to carry a row without its text (docs/spec/fields/log.yaml, Removed).
+#[derive(Clone, Copy)]
+enum Case {
+    /// Alice removes it, then sets it again.
+    Again,
+    /// Alice removes it, then sets it again offline.
+    Offline,
+    /// Alice removes it, then Bob sets it again.
+    Theirs,
+    /// Alice watches only `borns:shown`, which hides it once the tag says so, then Bob writes it.
+    Hidden,
+    /// Alice watches `borns:row` and `borns:shown`; the second hides it, then Bob writes it.
+    Paged,
+    /// Bob removes it while Alice's own write of it is pending offline.
+    Queued,
+    /// The same, Alice's write one whose run refuses a removed text.
+    Refused,
+}
+
+impl Case {
+    const ALL: [Self; 7] = [
+        Self::Again,
+        Self::Offline,
+        Self::Theirs,
+        Self::Hidden,
+        Self::Paged,
+        Self::Queued,
+        Self::Refused,
+    ];
+
+    const fn name(self) -> &'static str {
+        match self {
+            Self::Again => "removed and set again by its device",
+            Self::Theirs => "removed and set again by another device",
+            Self::Hidden => "a page its reader may not see the text on",
+            Self::Paged => "one page hiding the text while another returns it",
+            Self::Offline => "removed and set again offline by its device",
+            Self::Queued => "removed by another device while its own write is pending",
+            Self::Refused => "removed by another device while its own refused write is pending",
+        }
+    }
+
+    /// The queries Alice watches the row through.
+    const fn watched(self) -> &'static [&'static str] {
+        match self {
+            Self::Hidden => &["borns:shown"],
+            Self::Paged => &["borns:row", "borns:shown"],
+            Self::Again | Self::Offline | Self::Theirs | Self::Queued | Self::Refused => {
+                &["borns:row"]
+            }
+        }
+    }
+
+    /// The text the deployment's row ends with, none where it ends removed.
+    const fn ends(self) -> Option<&'static str> {
+        match self {
+            Self::Again | Self::Offline => Some("again"),
+            Self::Theirs | Self::Hidden | Self::Paged => Some("his"),
+            Self::Queued => Some("mine"),
+            Self::Refused => None,
+        }
+    }
+
+    /// The text Alice's read ends with, none where her reader may not see it.
+    const fn shown(self) -> Option<&'static str> {
+        match self {
+            Self::Hidden => None,
+            _ => self.ends(),
+        }
+    }
+
+    /// The `rejected` revisions the devices end holding that the application's run decided, its
+    /// `REMOVED` (docs/spec/mutations/revisions.yaml, Called).
+    const fn rejected(self) -> u64 {
+        match self {
+            Self::Refused => 1,
+            _ => 0,
+        }
+    }
+}
+
+/// Device `at`'s read of row `id` through `query`, none while it loads.
+fn read_at(world: &mut World, at: usize, query: &str, id: &Value) -> Result<Option<Value>, String> {
+    world.loaded(at, CallKind::Query, query, &object(&[("id", id.clone())]))
+}
+
+/// Device `at` patches row `id`'s `field` to `value`: whether the write settled.
+fn put(world: &mut World, at: usize, id: &Value, field: &str, value: &str) -> Result<bool, String> {
+    Ok(world
+        .loaded(
+            at,
+            CallKind::Mutation,
+            "borns:put",
+            &object(&[
+                ("id", id.clone()),
+                ("field", Value::String(field.to_owned())),
+                ("value", Value::String(value.to_owned())),
+            ]),
+        )?
+        .is_some())
+}
+
+/// Device `at` removes row `id`'s text by a patch: whether the write settled.
+fn unset(world: &mut World, at: usize, id: &Value) -> Result<bool, String> {
+    Ok(world
+        .loaded(
+            at,
+            CallKind::Mutation,
+            "borns:unset",
+            &object(&[
+                ("id", id.clone()),
+                ("field", Value::String("text".to_owned())),
+                ("how", Value::String("patch".to_owned())),
+            ]),
+        )?
+        .is_some())
+}
+
+/// The case's writes over row `id` after it landed and was watched: those that settled.
+fn acted(world: &mut World, id: &Value, case: Case) -> Result<u64, String> {
+    let mut settled = 0;
+    match case {
+        Case::Again => {
+            settled += u64::from(unset(world, 0, id)?);
+            settled += u64::from(put(world, 0, id, "text", "again")?);
+        }
+        Case::Offline => {
+            settled += u64::from(unset(world, 0, id)?);
+            world.network(0, false)?;
+            settled += u64::from(put(world, 0, id, "text", "again")?);
+            world.network(0, true)?;
+        }
+        Case::Theirs => {
+            settled += u64::from(unset(world, 0, id)?);
+            settled += u64::from(put(world, 1, id, "text", "his")?);
+        }
+        Case::Hidden | Case::Paged => {
+            settled += u64::from(put(world, 0, id, "tag", "hidden")?);
+            settled += u64::from(put(world, 1, id, "text", "his")?);
+        }
+        Case::Queued => {
+            world.network(0, false)?;
+            settled += u64::from(put(world, 0, id, "text", "mine")?);
+            settled += u64::from(unset(world, 1, id)?);
+            world.network(0, true)?;
+        }
+        Case::Refused => {
+            world.network(0, false)?;
+            settled += u64::from(
+                world
+                    .loaded(
+                        0,
+                        CallKind::Mutation,
+                        "borns:typed",
+                        &object(&[
+                            ("id", id.clone()),
+                            ("value", Value::String("mine".to_owned())),
+                        ]),
+                    )?
+                    .is_some(),
+            );
+            settled += u64::from(unset(world, 1, id)?);
+            world.network(0, true)?;
+        }
+    }
+    Ok(settled)
+}
+
+/// One case over Alice's and Bob's devices: the writes that settled of its three, whether her last
+/// read settled, whether her read and the deployment's row, as a device opened after it all reads
+/// it, end with the case's text, both devices' revision reads that settled, and the `rejected`
+/// revisions they hold that the application's run decided and that none did.
+fn followed(pack: &str, program: &str, dir: &Path, case: Case) -> Result<[u64; 7], String> {
+    let mut world = World::open(program)?;
+    world.alice(pack, dir)?;
+    let mut bob = super::Peer::new("bob", 2, super::Driven::apart(pack, &dir.join("bob"))?);
+    bob.boot()?;
+    world.peers.push(bob);
+    world.settle()?;
+    let id = world.call(
+        0,
+        CallKind::Mutation,
+        "borns:insert",
+        &object(&[
+            ("run", Value::String("followed".to_owned())),
+            ("how", Value::String("replace".to_owned())),
+            ("field", Value::String("text".to_owned())),
+            ("last", Value::String("seed".to_owned())),
+        ]),
+    )?;
+    let mut settled = u64::from(put(&mut world, 0, &id, "tag", "tagged")?);
+    let alice = world.peers.first_mut().ok_or("no device")?;
+    let provider = alice.provider;
+    let watches = (100..)
+        .zip(case.watched())
+        .map(|(watch, query)| CoreInput::Watch {
+            watch,
+            provider,
+            request: request(CallKind::Query, query, &object(&[("id", id.clone())])),
+            hosted: true,
+        });
+    alice.driven.drive(watches.collect())?;
+    let bob = world.peers.get_mut(1).ok_or("no second device")?;
+    let provider = bob.provider;
+    bob.driven.drive(vec![CoreInput::Watch {
+        watch: 100,
+        provider,
+        request: request(CallKind::Query, "borns:row", &object(&[("id", id.clone())])),
+        hosted: true,
+    }])?;
+    world.settle()?;
+    settled += acted(&mut world, &id, case)?;
+    world.settle()?;
+    let query = case.watched().first().copied().unwrap_or("borns:row");
+    let row = read_at(&mut world, 0, query, &id)?;
+    let read = row.is_some();
+    let shown = row
+        .as_ref()
+        .and_then(|row| row.get("text"))
+        .and_then(|text| match text {
+            Value::String(text) => Some(text.as_str()),
+            _ => None,
+        });
+    let device = read && shown == case.shown();
+    let mut histories = 0;
+    let mut codes = Vec::new();
+    for at in 0..2 {
+        let history = world.loaded(
+            at,
+            CallKind::Query,
+            "borns:history",
+            &object(&[("id", id.clone())]),
+        )?;
+        histories += u64::from(history.is_some());
+        let page = history
+            .as_ref()
+            .and_then(|history| history.get("page"))
+            .and_then(Value::as_array);
+        codes.extend(
+            page.into_iter()
+                .flatten()
+                .filter_map(super::oracle::rejected),
+        );
+    }
+    let decided = codes.iter().filter(|code| *code == "REMOVED").count() as u64;
+    let undecided = codes.len() as u64 - decided;
+    let mut carol = super::Peer::new("carol", 3, super::Driven::apart(pack, &dir.join("carol"))?);
+    carol.boot()?;
+    world.peers.push(carol);
+    world.settle()?;
+    let fresh = read_at(&mut world, 2, "borns:row", &id)?;
+    let hosted = fresh.as_ref().is_some_and(|row| {
+        row.get("text")
+            == case
+                .ends()
+                .map(|text| Value::String(text.to_owned()))
+                .as_ref()
+    });
+    world.socket.close();
+    Ok([
+        settled,
+        u64::from(read),
+        u64::from(device),
+        u64::from(hosted),
+        histories,
+        decided,
+        undecided,
+    ])
+}
+
 pub(in super::super) fn run(args: &[String]) -> ExitCode {
     let (Some(pack), Some(program)) = (args.first(), args.get(1)) else {
         eprintln!("usage: bench-core scale removed <pack> <socket> [dir]");
@@ -207,6 +480,41 @@ pub(in super::super) fn run(args: &[String]) -> ExitCode {
         };
         for (name, unit, count, bound) in counted {
             pass &= bench_trace::exact("core removed fields", &name, unit, count, bound);
+        }
+    }
+    for case in Case::ALL {
+        let at = dir.join("followed");
+        std::fs::remove_dir_all(&at).ok();
+        let counted = followed(pack, program, &at, case);
+        std::fs::remove_dir_all(&at).ok();
+        let [settled, read, device, hosted, histories, decided, undecided] = match counted {
+            Ok(counted) => counted,
+            Err(error) => {
+                eprintln!("removed: {}: {error}", case.name());
+                return ExitCode::FAILURE;
+            }
+        };
+        let name = case.name();
+        for (what, count, bound) in [
+            ("writes that settled", settled, 3),
+            ("her last read that settled", read, 1),
+            ("her read ending as the case says", device, 1),
+            ("deployment rows ending as the case says", hosted, 1),
+            (
+                "rejected revisions the application's run decided",
+                decided,
+                case.rejected(),
+            ),
+            ("revision reads of both devices that settled", histories, 2),
+            ("rejected revisions no run decided", undecided, 0),
+        ] {
+            pass &= bench_trace::exact(
+                "core removed follows",
+                &format!("{what}, {name}"),
+                "calls",
+                count,
+                bound,
+            );
         }
     }
     if pass {
