@@ -3,7 +3,9 @@
 //! hosted id, as the deployment's own code writes them. A queued call deletes the third and is
 //! refused, which writes it back; the first two are then edited, and the vault lands while both
 //! edits are pending. One edit is refused, which writes its memo's kept copy back; the other stays
-//! pending. An index asked by the vault's `_id` finds every one, as Convex answers it. A page of memos
+//! pending. An index asked by the vault's `_id` finds every one, as Convex answers it, and so it does
+//! where the vault is this device's own insert, edited again, and its answer says the deployment has
+//! deleted it since. A page of memos
 //! decodes each one's vault once, to name it by the id the store files it under and to note the vault
 //! that has not landed (docs/spec/principles.yaml, Cost).
 
@@ -14,8 +16,9 @@ use std::sync::atomic::Ordering;
 use bench_trace::fixture::numbered_id;
 use storage::{
     AuthoritativeRow, Bound, ColValue, ColumnDef, EmbeddedStore, IndexDef, Membership, Plan,
-    Rejection, RemotePageWrite, RemoteRowTarget, RemoteSettlementOutcome, RunEffects, RunFinish,
-    RunPush, RunRoom, RunStart, RunWrite, StorageError, StoreSchema, TableDef, TablePlacement,
+    Rejection, RemoteIdMap, RemotePageWrite, RemoteRowTarget, RemoteSettlementOutcome, RunEffects,
+    RunFinish, RunPush, RunRoom, RunStart, RunWrite, StorageError, StoreSchema, TableDef,
+    TablePlacement,
 };
 use value::{Object, Value};
 
@@ -179,16 +182,32 @@ fn refused(store: &EmbeddedStore, call: &str, commit: i64, at: usize) -> Result<
     settle(store, call, commit, outcome)
 }
 
-/// The memos an index asked by the vault's `_id` does not find, before the refusal and after it.
+/// The memo `at` as it lands, naming the vault by its hosted id.
+fn memo(at: usize) -> AuthoritativeRow {
+    let fields = [
+        ("text", "landed".to_owned()),
+        ("vault", hosted(VAULTS, VAULT)),
+    ];
+    authored(MEMOS, at, &fields)
+}
+
+/// The memos an index asked by the vault's `_id` does not find.
+fn unfound(store: &EmbeddedStore) -> Result<usize, StorageError> {
+    let plan = Plan {
+        table: MEMOS.to_owned(),
+        index: Some("by_vault".to_owned()),
+        bounds: Some(vec![Bound::Eq {
+            value: ColValue::Text(minted(VAULTS, VAULT)),
+        }]),
+        take: usize::MAX,
+        ..Plan::default()
+    };
+    (store.doc().plan().read(&plan)).map(|answer| HOLDERS.saturating_sub(answer.read))
+}
+
+/// The memos missed before the refusal and after it.
 fn missed(dir: &Path) -> Result<[usize; 2], StorageError> {
     let store = open_with(dir, "scale-late", &schema())?;
-    let memo = |at| {
-        let fields = [
-            ("text", "landed".to_owned()),
-            ("vault", hosted(VAULTS, VAULT)),
-        ];
-        authored(MEMOS, at, &fields)
-    };
     page(&store, (0..HOLDERS).map(memo).collect())?;
     let delete = RunWrite::Delete {
         table: MEMOS.to_owned(),
@@ -200,23 +219,76 @@ fn missed(dir: &Path) -> Result<[usize; 2], StorageError> {
     let first = edited(&store, 0)?;
     edited(&store, 1)?;
     page(&store, vec![authored(VAULTS, VAULT, &[])])?;
-    let found = || {
-        let plan = Plan {
-            table: MEMOS.to_owned(),
-            index: Some("by_vault".to_owned()),
-            bounds: Some(vec![Bound::Eq {
-                value: ColValue::Text(minted(VAULTS, VAULT)),
-            }]),
-            take: usize::MAX,
-            ..Plan::default()
-        };
-        (store.doc().plan().read(&plan)).map(|answer| HOLDERS.saturating_sub(answer.read))
-    };
-    let pending = found()?;
+    let pending = unfound(&store)?;
     refused(&store, "edit0", first, 0)?;
-    let after = found()?;
+    let after = unfound(&store)?;
     store.close()?;
     Ok([pending, after])
+}
+
+/// What the answer to the vault's own insert carries of it.
+#[derive(Clone, Copy)]
+enum Answered {
+    Nothing,
+    Row,
+    Deleted,
+}
+
+/// The memos missed once the vault's own insert settles as `answered`, an edit of the vault `edited`
+/// after it still pending, and once a page then lands the vault.
+fn settled(dir: &Path, edited: bool, answered: Answered) -> Result<[usize; 2], StorageError> {
+    let name = format!("scale-late-settled-{edited}-{}", answered as u8);
+    let store = open_with(dir, &name, &schema())?;
+    let (table, id) = (VAULTS.to_owned(), minted(VAULTS, VAULT));
+    let insert = RunWrite::Insert {
+        table: table.clone(),
+        id: id.clone(),
+        root: true,
+    };
+    let inserted = called(&store, "insert", &insert)?;
+    if edited {
+        let patch = RunWrite::Patch {
+            table: table.clone(),
+            id: id.clone(),
+            unset: Vec::new(),
+            root: true,
+        };
+        called(&store, "edit", &patch)?;
+    }
+    page(&store, (0..HOLDERS).map(memo).collect())?;
+    let row = AuthoritativeRow {
+        logical_clock: Some(2),
+        ..authored(VAULTS, VAULT, &[("text", "edited".to_owned())])
+    };
+    let projections = match answered {
+        Answered::Nothing => Vec::new(),
+        Answered::Row => vec![row],
+        Answered::Deleted => vec![AuthoritativeRow { row: None, ..row }],
+    };
+    let outcome = RemoteSettlementOutcome::Applied {
+        ids: vec![RemoteIdMap {
+            table,
+            server_document_id: hosted(VAULTS, VAULT),
+            local_document_id: id,
+        }],
+        dropped: Vec::new(),
+        schedules: Vec::new(),
+        projections,
+        revisions: std::sync::Arc::from(Vec::new()),
+        committed_at: Some(2),
+    };
+    settle(&store, "insert", inserted, outcome)?;
+    let settled = unfound(&store)?;
+    if !matches!(answered, Answered::Deleted) {
+        let row = AuthoritativeRow {
+            logical_clock: Some(3),
+            ..authored(VAULTS, VAULT, &[("text", "edited".to_owned())])
+        };
+        page(&store, vec![row])?;
+    }
+    let landed = unfound(&store)?;
+    store.close()?;
+    Ok([settled, landed])
 }
 
 /// The `v.id` fields a landing page of `rows` memos decodes, each naming a vault that `landed` before.
@@ -225,13 +297,6 @@ fn decoded(dir: &Path, rows: usize, landed: bool) -> Result<u64, StorageError> {
     if landed {
         page(&store, vec![authored(VAULTS, VAULT, &[])])?;
     }
-    let memo = |at| {
-        let fields = [
-            ("text", "landed".to_owned()),
-            ("vault", hosted(VAULTS, VAULT)),
-        ];
-        authored(MEMOS, at, &fields)
-    };
     let memos = (0..rows).map(memo).collect();
     let before = storage::REBOUND.load(Ordering::Relaxed);
     page(&store, memos)?;
@@ -267,8 +332,51 @@ fn walked(dir: &Path) -> Result<bool, StorageError> {
     Ok(pass)
 }
 
+/// The memos missed at each point the row they name is filed by.
+fn misses(dir: &Path) -> Result<Vec<(&'static str, usize)>, StorageError> {
+    let [pending, after] = missed(dir)?;
+    let mut missed = vec![
+        (
+            "once it lands, one of them deleted by a refused call and two edited and pending",
+            pending,
+        ),
+        ("once one of those edits is refused", after),
+    ];
+    for (when, edited, answered) in [
+        (
+            "once its own insert settles, the answer carrying nothing of it, or once a page then lands it",
+            false,
+            Answered::Nothing,
+        ),
+        (
+            "once its own insert settles, the answer carrying it, or once a page then lands it",
+            false,
+            Answered::Row,
+        ),
+        (
+            "once its own insert settles, the answer carrying nothing of it and an edit pending, or once a page then lands it",
+            true,
+            Answered::Nothing,
+        ),
+        (
+            "once its own insert settles, the answer carrying it and an edit pending, or once a page then lands it",
+            true,
+            Answered::Row,
+        ),
+        (
+            "once its own insert settles, the answer saying it is deleted and an edit pending",
+            true,
+            Answered::Deleted,
+        ),
+    ] {
+        let [settled, landed] = settled(dir, edited, answered)?;
+        missed.push((when, settled.max(landed)));
+    }
+    Ok(missed)
+}
+
 pub fn run(dir: &Path) -> ExitCode {
-    let missed = match missed(dir) {
+    let missed = match misses(dir) {
         Ok(missed) => missed,
         Err(error) => {
             eprintln!("late: {error}");
@@ -276,13 +384,7 @@ pub fn run(dir: &Path) -> ExitCode {
         }
     };
     let mut pass = true;
-    for (when, missed) in [
-        "once it lands, one of them deleted by a refused call and two edited and pending",
-        "once one of those edits is refused",
-    ]
-    .into_iter()
-    .zip(missed)
-    {
+    for (when, missed) in missed {
         pass &= missed == 0;
         println!(
             "{}",

@@ -34,16 +34,17 @@ table is not empty and holds no `|`, and the check is summed over the UTF-8 `Tex
 ## Settled
 
 The settlement answering the hosted id files the pair, the row's id mapping from its minted id to
-its hosted one, and writes nothing else for the id (First): the row keeps its document, index,
-order and search entries, head, pending change, revisions, fields and accepted base under its
-minted id, and no row naming it changes. It still adopts the deployment's row, its
-`_creationTime` with it (docs/spec/mutations/commit/timestamps.yaml, Creation). The row's held
-fields keep their names, and the driver names them on the wire by the hosted id the row maps to
-(docs/spec/fields/lineage.yaml, FieldRef), as it names any row a page landed under its lineage
-(First). A pair filed for another replica's minted id, its row placed here by a room frame
-before its hosted row landed (docs/spec/sync/peers.yaml, Placed), is placed, never this store's
-own, and stays so as the row lands, so only an own insert's pair names a row this store inserted
-(docs/spec/fields/log.yaml, Unlanded).
+its hosted one, and writes nothing else of the row's for the id (First): the row keeps its document,
+index, order and search entries, head, pending change, revisions, fields and accepted base under its
+minted id. No row naming it by its minted id changes; one naming it by its hosted id is rewritten to
+the minted one (Unnamed). It still adopts the deployment's row, its `_creationTime` with it
+(docs/spec/mutations/commit/timestamps.yaml, Creation). The row's held fields keep their names, and
+the driver names them on the wire by the hosted id the row maps to (docs/spec/fields/lineage.yaml,
+FieldRef), as it names any row a page landed under its lineage (First). A pair filed for another
+replica's minted id, its row placed here by a room frame before its hosted row landed
+(docs/spec/sync/peers.yaml, Placed), is placed, never this store's own, and stays so as the row
+lands, so only an own insert's pair names a row this store inserted (docs/spec/fields/log.yaml,
+Unlanded).
 
 ## Files
 
@@ -184,20 +185,23 @@ A run's render, and the deployment's copy a watch reads back over the store, nam
 store files its row: a hosted id by the lineage its row's mapping names. A hosted id left as it is,
 no mapping naming it yet, is recorded among what the query read, as a `get` that misses it is, and
 filing its mapping, from a landing, a feed answer, a snapshot or a settlement, runs again exactly
-the queries that recorded it, whether they answered or are kept: a read records one key per such
-id, and a mapping raises one change, no scan. A stored row's `v.id` field may hold such a hosted id
-too, where a row the deployment's own code wrote, which carries no pairs, lands before the row it
-names: the landing of that row rewrites each field naming it, and the index entry on it, to the id
-it is filed under, in its own commit, so an index asked by its `_id` finds every row naming it,
-whichever landed first (`lean/Embedded/Late.lean`, `named_filed`, `found`). `[Refs]` records what a
-stored row names that a later write renames, the minted file ids (Files) and the hosted ids no
-mapping names, one entry per id as `[Refs]` and as
-`[RefsByHolder][identity][holder table][holder id][table][id]`, written by every write of a row
-whoever made it (a landing, a run, a room's render, a refused write put back), so a page reads
-one entry a table it lands rows of, and where one stands the range of each row it lands first, and
-rewrites the rows listed, scanning no table (`noted`); an entry is reclaimed as its id is renamed
-or its row deleted, by one seek of the row's `[RefsByHolder]` prefix. A minted row id is never
-recorded: every store files its row under it (First), so no mapping renames it.
+the queries that recorded it, whether they answered or are kept: a read records one key per such id,
+and a mapping raises one change, no scan. A stored row's `v.id` field may hold such a hosted id too,
+where a row the deployment's own code wrote, which carries no pairs, lands before the row it names
+has its hosted id filed: the landing that files it, or the settlement of the insert that made the
+row, whatever its answer carries and whatever edit of the row is pending, rewrites each field naming
+it, and the index entry on it, to the id it is filed under, in its own commit, so an index asked by
+its `_id` finds every row naming it, whichever landed first (`lean/Embedded/Late.lean`,
+`named_filed`, `found`). A pair (fields/lineage.yaml, Pair) that files the mapping before either
+rewrites none, and the notes stand until one of them does. `[Refs]` records what a stored row names
+that a later write renames, the minted file ids (Files) and the hosted ids no mapping names, one
+entry per id as `[Refs]` and as `[RefsByHolder][identity][holder table][holder id][table][id]`,
+written by every write of a row whoever made it (a landing, a run, a room's render, a refused write
+put back), so a page or a settlement reads one entry a table it files rows of, and where one stands
+the range of each row it files first, and rewrites the rows listed, scanning no table (`noted`); an
+entry is reclaimed as its id is renamed or its row deleted, by one seek of the row's
+`[RefsByHolder]` prefix. A minted row id is never recorded: every store files its row under it
+(First), so no mapping renames it.
 
 ## Cost
 

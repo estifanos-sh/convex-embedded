@@ -409,8 +409,15 @@ impl Txn<'_> {
                 committed.push(commit);
             }
         }
-        committed
-            .extend(self.refs_landed(&mut located.values().filter_map(Stood::first).chain(&gone))?);
+        committed.extend(
+            self.refs_landed(
+                &mut located
+                    .values()
+                    .filter_map(Stood::first)
+                    .chain(&gone)
+                    .map(super::super::refs::Settled::landed),
+            )?,
+        );
         Ok(AuthoritativeApplyResult {
             committed,
             reroots,

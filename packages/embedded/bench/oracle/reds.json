@@ -6693,7 +6693,9 @@
       }
     ],
     "entropy": 163,
-    "seeds": [163],
+    "seeds": [
+      163
+    ],
     "owner": "kept-roots (T-01a29381-9a89-7236-a7cd-1d2092d50a42)",
     "cause": "seed 163: a corrupt end empties the keyring store that held the root the space's run signed, so the outbox replays the space's insert with no root, the deployment files it unrooted, and the invite waits on a log no act can root (docs/spec/sync/keys.yaml, Borne; the fix is Rode round 4, rift/rode-model-4, lean/Embedded/Rode.lean, Kept.later_unrooted)"
   },
@@ -6768,7 +6770,9 @@
       }
     ],
     "entropy": 163,
-    "seeds": [163],
+    "seeds": [
+      163
+    ],
     "owner": "kept-roots (T-01a29381-9a89-7236-a7cd-1d2092d50a42)",
     "cause": "seed 163 with a sealed space: a corrupt end empties the keyring store that held the root, first Key and sender record the space's run signed, so the replay files the space unrooted and the invite never settles (docs/spec/sync/keys.yaml, Borne; the fix is Rode round 4, rift/rode-model-4, lean/Embedded/Rode.lean, Kept.later_unrooted)"
   },
@@ -6793,7 +6797,9 @@
       }
     ],
     "entropy": 226,
-    "seeds": [226],
+    "seeds": [
+      226
+    ],
     "owner": "lost spaces (T-01a29208-74ac-72f1-adfb-35f6109292d6)",
     "cause": "an unslot leaves device 1's borne keyless root unsent, its append in flight when the reset ends the session; the emptying reopen keeps no proposal of it, so no later driver sends the root and the page it roots never shows (docs/spec/sync/keys.yaml, Borne; docs/spec/storage/outbox.md, Kept). Read at quiet (audit, T-01a29208-74ac): device 1 stands in its own partition and its outbox there still holds the invite space's spaces:create unanswered, so no call waits on another account's session; not the partitioned wait of entropy 96 and 178"
   },
@@ -9118,7 +9124,9 @@
       }
     ],
     "entropy": 2,
-    "seeds": [2],
+    "seeds": [
+      2
+    ],
     "owner": "durable (T-01a29381-9a89-7236-a7cd-1d2092d50a42), sealing (T-01a29208-8234-7692-980d-dcae0bac257d): format 26",
     "cause": "the private space's keyring root is a borne append (_embedded/keyrings:append carried by spaces:create) its device's held keys sent and the reset's session end answered unanswered; retype and visit keep spaces:create unsent behind them, and after the emptying reopen the outbox replays it with empty seals, since production writes Seals::default() (crates/kernel/src/handlers/state.rs, pushed; crates/kernel/src/hosted.rs) and no driver reads them, so no driver is handed the root again and the space's keyring is never filed (docs/spec/storage/outbox.md, Seals; docs/spec/sync/keys.yaml, Borne)"
   },
@@ -10153,7 +10161,9 @@
       }
     ],
     "entropy": 70,
-    "seeds": [70],
+    "seeds": [
+      70
+    ],
     "owner": "borne-sender (T-01a29249-b36a-7135-a6a6-e7f3ce2e8bc8)",
     "cause": "seed 70: device 0, unslotted after making a private space, holds its queue until its keys load: the space's first Key trails until they do, and the device's sender record under that generation trails the Key (docs/spec/sync/keys.yaml, Borne), so the page made in the space, which seals under that record, and the retype queued behind it wait (docs/spec/sync/keys.yaml, Ordered) and land after the relaunch; to end: an unslotted device sends its root's trailing calls from the bytes it signed and kept (coordinator, 2026-12-23, once E1 agrees)"
   },
@@ -10406,7 +10416,9 @@
       }
     ],
     "entropy": 128,
-    "seeds": [128],
+    "seeds": [
+      128
+    ],
     "owner": "display redesign (T-01a2a0bd-8e42-7582-bbac-fd9ca0b8656e)",
     "cause": "seed 128: a refused keystroke on a page with an earlier savepoint is kept, but online the page never says it was refused. rev:newest reads the savepoint and the newer refusal and returns the refusal, so the savepoint joins the rows the device's run read and did not return, though this page's own answer returned it whole; the digest of that set then never matches the deployment's, whose run returns the savepoint, and its copy answers instead (docs/spec/queries/watches.yaml, Unreturned; docs/spec/mutations/revisions.yaml, Listed, Own; crates/kernel/src/watches/hosted/serve.rs, digest). With revision rows left out of the digest the tape holds; without the savepoint it holds too"
   },

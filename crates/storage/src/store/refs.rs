@@ -15,10 +15,21 @@ use crate::types::{BoundIds, DocWrite, FileMetadata, RowHead, RowKey};
 
 const STORAGE: &str = "_storage";
 
+#[derive(Clone, Copy)]
 pub(super) struct Settled<'a> {
     pub(super) table: &'a str,
     pub(super) minted: &'a str,
     pub(super) hosted: &'a str,
+}
+
+impl<'a> Settled<'a> {
+    pub(super) fn landed(head: &'a RowHead) -> Self {
+        Self {
+            table: &head.table,
+            minted: &head.local_document_id,
+            hosted: &head.server_document_id,
+        }
+    }
 }
 
 pub(crate) type Moved = Option<CommitResult>;
@@ -148,19 +159,18 @@ impl Txn<'_> {
     /// docs/spec/storage/ids.md, Unnamed
     pub(super) fn refs_landed(
         &self,
-        landed: &mut dyn Iterator<Item = &RowHead>,
+        landed: &mut dyn Iterator<Item = Settled<'_>>,
     ) -> Result<Moved, StorageError> {
         let identity = self.identity_key.read();
         let mut noted: FxHashMap<&str, bool> = FxHashMap::default();
         let mut rows = Vec::new();
-        for RowHead {
+        for Settled {
             table,
-            server_document_id: hosted,
-            local_document_id: filed,
-            ..
+            minted: filed,
+            hosted,
         } in landed
         {
-            let any = if let Some(any) = noted.get(table.as_str()) {
+            let any = if let Some(any) = noted.get(table) {
                 *any
             } else {
                 let any = self
@@ -181,7 +191,8 @@ impl Txn<'_> {
                 &|runtime, fields| {
                     runtime.walk.as_ref().map_or(Ok(false), |walk| {
                         walk.rewrite(fields, &mut |tables, id| {
-                            Ok((id == hosted && tables.contains(table)).then(|| filed.clone()))
+                            Ok((id == hosted && tables.iter().any(|named| named == table))
+                                .then(|| filed.to_owned()))
                         })
                     })
                 },
