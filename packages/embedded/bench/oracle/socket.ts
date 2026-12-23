@@ -748,21 +748,23 @@ class Socket {
     kinds.set(kind, (kinds.get(kind) ?? 0) + (query.value?.length ?? 0));
     const asked: unknown = Reflect.get(Object(query.args), "reads");
     const answers: unknown = ran.value;
-    if (Array.isArray(asked) && Array.isArray(answers)) {
+    if (kind === "_embedded/keyrings:reads" && Array.isArray(asked) && Array.isArray(answers)) {
+      const escrows = new Map<unknown, string>();
+      for (const each of asked) {
+        const read: unknown = Reflect.get(Object(each), "read");
+        if (Reflect.get(Object(read), "kind") !== "escrow") continue;
+        const token: unknown = Reflect.get(Object(Reflect.get(Object(read), "args")), "token");
+        if (typeof token === "string") escrows.set(Reflect.get(Object(each), "key"), token);
+      }
       const tokens = this.escrowed.get(this.#seat) ?? new Map<string, number>();
       this.escrowed.set(this.#seat, tokens);
       for (const answer of answers) {
+        const token = escrows.get(Reflect.get(Object(answer), "key"));
         const value: unknown = Reflect.get(Object(answer), "value");
+        if (token === undefined) continue;
         if (typeof Reflect.get(Object(value), "root") !== "string") continue;
         if (typeof Reflect.get(Object(value), "invite") !== "string") continue;
-        const read: unknown = asked.find(
-          (each: unknown) =>
-            Reflect.get(Object(each), "key") === Reflect.get(Object(answer), "key"),
-        );
-        const named: unknown = Reflect.get(Object(read), "read");
-        if (Reflect.get(Object(named), "kind") !== "escrow") continue;
-        const token: unknown = Reflect.get(Object(Reflect.get(Object(named), "args")), "token");
-        if (typeof token === "string") tokens.set(token, (tokens.get(token) ?? 0) + 1);
+        tokens.set(token, (tokens.get(token) ?? 0) + 1);
       }
     }
     return ran;
