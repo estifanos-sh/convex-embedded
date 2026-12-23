@@ -134,7 +134,7 @@ impl RemoteVerdicts for Applied {
     }
 }
 
-/// Each of the `n` born rows' held list granted and held, as a held page's answer leaves it.
+/// Each of the `n` born rows' held list granted, as a held page's answer grants it, then prepared.
 fn granted(store: &EmbeddedStore, n: usize) -> Result<Vec<String>, StorageError> {
     let grants: Vec<_> = (0..n)
         .map(|at| {
