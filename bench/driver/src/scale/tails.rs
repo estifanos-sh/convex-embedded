@@ -26,7 +26,8 @@
 //!   `B`, every field refused under `A` in one answer. Gated: one page read for both, each field
 //!   holding `B`, and the pages listing the row read once each to choose it.
 //! - `left`: one transition answers a page, one row changed and its sibling equal, and refuses the
-//!   sibling's tail; the page then answers without the sibling. Gated: the page holds it no more.
+//!   sibling's tail, or ends its walk while a write of the sibling waits on it; the page then
+//!   answers without the sibling. Gated: the page holds it no more.
 //! - `swapped`: a query swapped for another listing the same rows, back and again. Gated: the store
 //!   holds both rows' fields as read after each swap, as the standing tail read names them.
 //! - `undeleted`: a member's delete of a row the device wrote a field of, taken back. Gated: the
@@ -608,13 +609,47 @@ fn crowded(dir: &Path, n: usize) -> Result<[u64; 3], String> {
     ])
 }
 
-/// A page's answer changing its first row, its second equal, and the refusal of the second's tail
-/// come in one transition, so the refusal drops a print the answer waiting to land still names
-/// (docs/spec/sync/pages.yaml, Rewritten); the page then answers its first row alone. The rows the
-/// page's membership holds after each.
-fn left(dir: &Path) -> Result<[usize; 2], String> {
-    let store = settled(dir, "left", 2)?;
-    let mut deployment = held(Arc::clone(&store), 1, "A")?;
+/// A page whose second row's field a write of the device waits on, its log not landed.
+fn waiting(dir: &Path, name: &str) -> Result<(Arc<EmbeddedStore>, Deployment), String> {
+    let (store, entropy) = store(dir, name)?;
+    prepare(&store, &super::counter::schema()).map_err(failed)?;
+    let mut deployment = carrying(Arc::clone(&store), entropy, 1, Operations::default())?;
+    deployment.hold_page(0, &page(0, "A", "h"));
+    deployment.drain()?;
+    let row = deployment
+        .rows
+        .get(1)
+        .cloned()
+        .ok_or("the page changed no second row")?;
+    patched(&store, &row, &relisted()).map_err(failed)?;
+    woken(&mut deployment, 9)?;
+    Ok((store, deployment))
+}
+
+/// What drops the print of `left`'s second row, and whether its page then lists the row.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Left {
+    /// Its tail refused; the page lists it no more.
+    Refused,
+    /// Its tail's walk ended under a write waiting on it; the page lists it no more.
+    Walked,
+    /// As `Walked`, the page listing it still.
+    Relisted,
+}
+
+/// A page's answer changing its first row, its second equal, and an answer of the second's tail
+/// come in one transition: the tail's refusal, or the end of its walk under a write waiting on it,
+/// whose landing spends the capability and drops the print the page's answer queued behind it
+/// still names (docs/spec/sync/pages.yaml, Rewritten; docs/spec/fields/log.yaml, Unlanded). The
+/// page then answers again. The rows the page's membership holds after each answer, and whether it
+/// holds the second row's print.
+fn left(dir: &Path, how: Left) -> Result<([usize; 2], [bool; 2]), String> {
+    let (store, mut deployment) = if how == Left::Refused {
+        let store = settled(dir, "left", 2)?;
+        (Arc::clone(&store), held(store, 1, "A")?)
+    } else {
+        waiting(dir, &format!("left-{how:?}"))?
+    };
     let subscription = store
         .remote()
         .held()
@@ -630,23 +665,33 @@ fn left(dir: &Path) -> Result<[usize; 2], String> {
             let tails: Vec<serde_json::Value> = follows
                 .iter()
                 .map(|follow| {
-                    if follow["rowId"] == row.as_str() {
+                    if follow["rowId"] != row.as_str() {
+                        unread(follow)
+                    } else if how == Left::Refused {
                         serde_json::json!({ "field": follow["field"], "refusal": "capabilityForeign" })
                     } else {
-                        unread(follow)
+                        let mut ended = unread(follow);
+                        ended["more"] = true.into();
+                        ended
                     }
                 })
                 .collect();
             (query, serde_json::json!({ "tails": tails }).to_string())
         })
         .collect();
+    if updates.is_empty() {
+        return Err("no tail of the second row was asked".to_owned());
+    }
+    let rows = if how == Left::Relisted { 0..2 } else { 0..1 };
     let mut held = [0; 2];
-    for (page, held) in [
+    let mut printed = [false; 2];
+    for ((page, held), printed) in [
         page_titled(0, ("A", 1), "g", "z"),
-        page_of(0..1, 0, ("A", 1), "k", "z"),
+        page_of(rows, 0, ("A", 1), "k", "z"),
     ]
     .into_iter()
     .zip(&mut held)
+    .zip(&mut printed)
     {
         deployment.hold_page(0, &page);
         updates.push((watched(&deployment, 0)?, page));
@@ -659,8 +704,14 @@ fn left(dir: &Path) -> Result<[usize; 2], String> {
             .members(&subscription)
             .map_err(failed)?
             .len();
+        let prints = store
+            .remote()
+            .held()
+            .prints(&subscription)
+            .map_err(failed)?;
+        *printed = prints.iter().any(|print| *print.id == *row);
     }
-    Ok(held)
+    Ok((held, printed))
 }
 
 /// A page's row nothing follows is handed `A`, then `B` equal; a write of the device follows its
@@ -1332,7 +1383,8 @@ fn refusals(dir: &Path) -> Result<Vec<Verdict>, String> {
     let before = restarted(dir, RefusalAt::Before)?;
     let after = restarted(dir, RefusalAt::After)?;
     let (bare, followed) = unfollowed(dir)?;
-    let members = left(dir)?;
+    let (members, _) = left(dir, Left::Refused)?;
+    let (spent, relisted) = (left(dir, Left::Walked)?, left(dir, Left::Relisted)?);
     let reports = failing(dir)?;
     let reads = swapped(dir, 3)?;
     let mut back = Vec::new();
@@ -1386,6 +1438,16 @@ fn refusals(dir: &Path) -> Result<Vec<Verdict>, String> {
             "a row refused in the transition that answers its page, then left out of the page's next answer: rows the page holds after each",
             format!("{members:?}"),
             members == [2, 1],
+        ),
+        (
+            "a row whose tail ends its walk under a waiting write, landed ahead of its page's queued answer naming it equal, then left out of the page's next answer: rows the page holds after each, whether it holds the row's print",
+            format!("{spent:?}"),
+            spent == ([2, 1], [false, false]),
+        ),
+        (
+            "the same row, listed still by the page's next answer: rows the page holds after each, whether it holds the row's print",
+            format!("{relisted:?}"),
+            relisted == ([2, 2], [false, true]),
         ),
         (
             "a query swapped for another listing the same rows, back and again: fields the store holds as read after each",

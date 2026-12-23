@@ -718,7 +718,7 @@ The remote replication state, per identity:
 - held unprinted: `[RemoteHeldUnprinted][identity][subscription][table][hosted id]` → nothing:
   a row a page's membership holds whose print a rewrite dropped or a kept write
   (docs/spec/queries/watches.yaml, `StoreRefused`) let go, written as the print drops and
-  deleted when the page's next answer lists it or lets it go, so the page's membership is its
+  deleted by the landing that prints the row again or lets it go, so the page's membership is its
   prints and these rows (docs/spec/sync/pages.yaml, Unchanged);
 - settled rows: `[RemoteSettled][identity][at][table][hosted id]` → nothing: a row an applied
   settlement wrote at the deployment's `at` (microseconds), until a held query lists it or

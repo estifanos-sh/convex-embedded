@@ -131,7 +131,7 @@ impl Txn<'_> {
                 return Ok(());
             }
             let unprinted = keys.held_unprinted(identity, subscription)?;
-            keys.held_unprinted_drop(identity, subscription)?;
+            keys.held_unprinted_settle(identity, subscription, &unprinted, (over, members))?;
             let mut held = over
                 .iter()
                 .map(|print| (&*print.table, &*print.id))

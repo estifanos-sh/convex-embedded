@@ -2,6 +2,8 @@
 
 use std::ops::Bound;
 
+use rustc_hash::FxHashSet;
+
 use super::Keys;
 use super::counts::Count;
 use super::fronts::Queue;
@@ -63,6 +65,13 @@ fn invalid_attempt() -> StorageError {
         "a held page record",
         "invalid remote page attempt".to_owned(),
     )
+}
+
+/// docs/spec/sync/pages.yaml, Fingerprint
+fn printed(prints: &[RemotePrint], print: &RemotePrint) -> bool {
+    prints
+        .binary_search_by(|held| held.print.cmp(&print.print))
+        .is_ok()
 }
 
 const PAGE_ID: usize = 32;
@@ -582,6 +591,32 @@ impl Keys<'_> {
         Ok(rows)
     }
 
+    /// docs/spec/sync/pages.yaml, Rewritten, Unchanged; docs/spec/storage/layout.md, Pages
+    pub(crate) fn held_unprinted_settle(
+        &mut self,
+        identity: &str,
+        subscription: &str,
+        unprinted: &[RemoteMember],
+        (over, members): (&[RemotePrint], &[RemotePrint]),
+    ) -> Result<(), StorageError> {
+        if unprinted.is_empty() {
+            return Ok(());
+        }
+        let skipped = members
+            .iter()
+            .filter(|print| printed(over, print))
+            .map(|print| (&*print.table, &*print.id))
+            .collect::<FxHashSet<_>>();
+        for row in unprinted {
+            let row = (row.table.as_str(), row.server_document_id.as_str());
+            if !skipped.contains(&row) {
+                let key = self.unprinted_key(identity, subscription, row)?;
+                self.delete(key.into_bytes());
+            }
+        }
+        Ok(())
+    }
+
     /// docs/spec/sync/pages.yaml, Rewritten
     pub(crate) fn held_unprinted_drop(
         &mut self,
@@ -857,12 +892,7 @@ impl Keys<'_> {
             key.extend_from_slice(print);
             key
         };
-        let held = |prints: &[RemotePrint], print: &RemotePrint| {
-            prints
-                .binary_search_by(|held| held.print.cmp(&print.print))
-                .is_ok()
-        };
-        for print in before.iter().filter(|print| !held(after, print)) {
+        for print in before.iter().filter(|print| !printed(after, print)) {
             self.delete(key(&print.print));
             let row = self.print_row_key(identity, &print.table, &print.id)?;
             self.delete(row.packed(subscription).into_bytes());
@@ -872,7 +902,7 @@ impl Keys<'_> {
                 self.write(unprinted.into_bytes(), Vec::new());
             }
         }
-        for print in after.iter().filter(|print| !held(before, print)) {
+        for print in after.iter().filter(|print| !printed(before, print)) {
             self.write(key(&print.print), Self::held_print(&print.table, &print.id));
             let row = self.print_row_key(identity, &print.table, &print.id)?;
             self.write(row.packed(subscription).into_bytes(), print.print.to_vec());
