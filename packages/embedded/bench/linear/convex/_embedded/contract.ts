@@ -676,6 +676,7 @@ const entries = {
     memoAt: { kind: "query", placement: "replicated", visibility: "public" },
     memoGet: { kind: "query", placement: "replicated", visibility: "public" },
     memoLined: { kind: "mutation", placement: "replicated", visibility: "public" },
+    memoMoved: { kind: "mutation", placement: "replicated", visibility: "public" },
     memoPadded: { kind: "mutation", placement: "replicated", visibility: "public" },
     memoRevisions: { kind: "query", placement: "replicated", visibility: "public" },
     memos: { kind: "query", placement: "replicated", visibility: "public" },
@@ -808,7 +809,7 @@ const entries = {
 
 export const embeddedManifest = /* @__PURE__ */ stampManifest(entries, analysis, contexts);
 
-export const moduleGraphHash = "100c0385d282538ffeefca01b01cff35af50d0f0806780faa37e0e23b8cb4737";
+export const moduleGraphHash = "c2da6f3b5c614025123fba1b2111d57a0cb959559a3f638744c10cb44d92cdd0";
 
 export const schemaHash = "41de72343d2afd6700da9cccdf2637c445c410d50d7f9a94bbdfc026c7850d04";
 
