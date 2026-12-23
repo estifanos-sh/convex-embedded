@@ -1580,6 +1580,13 @@
   {
     "side": "scale",
     "harness": "enterprise scale",
+    "gate": "shapes device: two writers editing one collaborative field at once, rounds whose text is one writer's whole",
+    "owner": "protocol redesign (T-01a2a0bd-8e42-7582-bbac-fd9ca0b8656e)",
+    "cause": "two writers' concurrent pushes of `write`, whose handler takes the held field as an undeclared argument, each log a record on a snapshot without the other's, and the settle folds both records' ops into text neither wrote (k5w0 and k5w1 as k55w) where the later write should stand whole (docs/spec/fields/merge.yaml, Turn); the oracle's replay row ended rewritten merged drives it"
+  },
+  {
+    "side": "scale",
+    "harness": "enterprise scale",
     "gate": "web grow: the held list's pulls beside plain Convex's list",
     "owner": "held-reads (T-01a29bd5-e7d9-759a-905c-4bb10e3855cd)",
     "cause": "at --web 10000 --bulk the hook's split of the held pages:list lags the fill because the device worker is saturated (busy 18 s of 24 s, landing tasks of 2-2.7 s), so a held half reruns on each fill over rows it should already have split off: 214 pulls over 128,052 documents, the most one pull read 6,879, 6 pulls past the 1 s limit and redacted, 10 of 40 fills reading a held page past twice plain's, where plain Convex's list ran 359 times over 66,639 documents, at most 681 a run; the worker's time goes to the kernel rerunning held queries (8.3 s), the driver landing page answers (5.4 s) and rooms landing them (2.8 s) (docs/spec/queries/pagination.yaml, Halves)"
@@ -6403,6 +6410,12 @@
     "check": "ended asked no room",
     "owner": "protocol redesign (T-01a2a0bd-8e42-7582-bbac-fd9ca0b8656e)",
     "cause": "a push's asks are paid from the room its call has left, and at no room the push of asked-0 still paid 8 of its 32 asks: the ask cost the protocol redesign removes, as one lean component crossing per write carries no ask backlog (docs/spec/mutations/admission.yaml, Asked)"
+  },
+  {
+    "side": "replay",
+    "check": "ended rewritten merged",
+    "owner": "protocol redesign (T-01a2a0bd-8e42-7582-bbac-fd9ca0b8656e)",
+    "cause": "two pushes beside each other on one snapshot each log a record whose handler takes the held text as an undeclared argument, and the settle folds both records' ops into text neither wrote where the later commit should stand alone as its handler's whole write (docs/spec/fields/merge.yaml, Turn)"
   },
   {
     "side": "planted",

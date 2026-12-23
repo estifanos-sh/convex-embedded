@@ -110,6 +110,9 @@ const REPLICA = "d1".repeat(16);
 const SPENT_LOST = "ended spend lost";
 /** {@link Replay.asked}'s row in `reds.json`: a push at no room that still pays asks. */
 const ASKED_ROOM = "ended asked no room";
+/** {@link Replay.rewritten}'s row in `reds.json`: two undeclared whole writes of one held text
+ * merged where the later stands alone. */
+const REWRITTEN = "ended rewritten merged";
 /** Arguments a query declaring none never named. */
 const ECHOED = { extra: "x", n: 1 };
 /** The writer the replica's held rows go under. */
@@ -2432,6 +2435,67 @@ export class Replay {
         this.#red(
           "refused",
           `spend lost no transaction at any room: delete its row ${SPENT_LOST} in bench/oracle/reds.json`,
+        );
+    });
+  }
+
+  /** docs/spec/fields/merge.yaml, Turn: two writers rewrite the same stretch of one held text from
+   * the same view through `put`, whose handler takes the value as an undeclared argument
+   * (`v.any()`), and push beside each other on one snapshot before a settle; the later commit lands
+   * after the earlier's logged write, so it is replaced by its handler's whole write and the row
+   * holds its value alone, as a plain column's last committed write stands. */
+  async rewritten(): Promise<Failure[]> {
+    return await this.#judged(async () => {
+      await this.#registry.mutation(App.PUSH, {
+        request: { kind: "reset", contract: CURRENT_WIRE_CONTRACT_ID },
+      });
+      const { key, viewed } = await this.#grown();
+      const replicas = [REPLICA, "d2".repeat(16)] as const;
+      const records: Sent[] = [];
+      for (const [at, replica] of replicas.entries()) {
+        const value = `${at === 0 ? "X" : "Y"}${viewed.slice(1)}`;
+        const view = await this.#view(key, "body", new Map(), new Map(), replica);
+        if (replica === REPLICA) this.#counter += 1;
+        const counter = replica === REPLICA ? this.#counter : 0;
+        records.push(
+          this.#sent(
+            "put",
+            { id: view.rowId, field: "body", value },
+            counter,
+            key,
+            false,
+            [await this.#held(view, "body", value, counter, true)],
+            undefined,
+            (rows) => {
+              const row = rows.get(key);
+              if (row !== undefined) rows.set(key, { ...row, body: value });
+            },
+          ),
+        );
+      }
+      const began = this.#store.now;
+      for (const [at, replica] of replicas.entries()) {
+        const record = records[at];
+        if (record !== undefined) await this.#push([record], replica, began);
+      }
+      const merged = `YX${viewed.slice(1)}`;
+      const listed = Replay.#listed(REWRITTEN) !== undefined;
+      try {
+        await this.#settle();
+      } catch (error) {
+        if (!(error instanceof Stop && listed && error.failure.check === "lost")) throw error;
+        if (!equalValues(this.#rowValue(key, "body"), merged)) throw error;
+        // The listed red alone: the target's body as the settle merged it, every other comparison
+        // still held.
+        const row = this.#model.get(key);
+        if (row !== undefined) this.#model.set(key, { ...row, body: merged });
+        this.#hold();
+        return;
+      }
+      if (listed)
+        this.#red(
+          "lost",
+          `two undeclared writes of one held text left the later alone: delete its row ${REWRITTEN} in bench/oracle/reds.json`,
         );
     });
   }

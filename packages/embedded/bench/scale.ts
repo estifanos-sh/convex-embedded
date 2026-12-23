@@ -3879,9 +3879,10 @@ const shapesAxis = async (size: number): Promise<void> => {
           }
         });
         // Where several writers rewrite one field, each round's text as the deployment keeps it,
-        // apart from the counted window: one writer's rewrite whole (a plain column's last
-        // committed write) or any other text (a held field's merge, docs/spec/fields/merge.yaml,
-        // Both).
+        // apart from the counted window. `write` takes the field as an undeclared argument
+        // (`body: v.string()`), so the later write stands whole, a held field's as a plain
+        // column's last committed write (docs/spec/fields/merge.yaml, Turn): any other text is
+        // one no writer wrote.
         if (calling.length > 1 && edit !== undefined && pass === "counted") {
           const kept = await timed(`${window} kept`, async () => {
             const texts: string[] = [];
@@ -3914,17 +3915,23 @@ const shapesAxis = async (size: number): Promise<void> => {
             }
             return texts;
           });
-          // A round is whole where the field holds one writer's rewrite exactly, as a plain column
-          // keeps its last committed write; any other text is reported as other, not read as a
-          // merge.
-          const whole = kept.filter((value, at) =>
-            calling.some((_, by) => value === shapedBody(`k${at + 1}w${by}`, bytes)),
-          ).length;
+          // A round is whole where the field holds one writer's rewrite exactly; a round holding
+          // text no writer wrote is red.
+          const unwritten = kept.flatMap((value, at) =>
+            calling.some((_, by) => value === shapedBody(`k${at + 1}w${by}`, bytes))
+              ? []
+              : [`round ${at + 1} holds ${value.split(" ")[0]}`],
+          );
           report({
             axis: "shapes",
             size,
             operation: `${arm}: ${shape.name}, rounds whose text is one writer's whole`,
-            counted: { rounds: kept.length, whole, other: kept.length - whole },
+            counted: {
+              rounds: kept.length,
+              whole: kept.length - unwritten.length,
+              unwritten: unwritten.length,
+            },
+            ...(unwritten.length === 0 ? {} : { red: unwritten.join("; ") }),
           });
           console.log(`kept ${arm}: ${JSON.stringify(kept.map((value) => value.split(" ")[0]))}`);
         }
@@ -4095,8 +4102,8 @@ const shapesAxis = async (size: number): Promise<void> => {
     const written = shapes.filter(({ write }) => write !== undefined);
     // The time until the device's own watch of the row shows its write, apart from the counted
     // windows, since that watch's reruns are no shape's calls. A shape of several writers has no
-    // such event: their rewrites of the one field merge (docs/spec/fields/merge.yaml, Both), so the
-    // watch shows neither writer's text whole.
+    // such event: the later rewrite of the one field stands (docs/spec/fields/merge.yaml, Turn), so
+    // the earlier writer's watch never shows its own text.
     for (const shape of written.filter(({ write }) => (write?.writers ?? 1) === 1)) {
       const { shown } = await measured(
         shape,

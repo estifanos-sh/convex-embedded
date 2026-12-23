@@ -2689,6 +2689,7 @@ export class Growth {
     const failures = [
       ...(await new Replay(SEED).spent()),
       ...(await new Replay(SEED).asked()),
+      ...(await new Replay(SEED).rewritten()),
       ...(await new Replay(SEED).ended()),
       ...(await new Replay(SEED).skimmed()),
       ...(await new Replay(SEED).journaled()),
