@@ -1021,13 +1021,12 @@ export class Replays {
     joined: boolean,
     beyond: Beyond | undefined,
   ): boolean {
-    if (joined || run.revisions.named().length > 0) return true;
+    if (joined || heads.length > 0 || run.revisions.named().length > 0) return true;
     const rows = new Rows<true>();
     for (const { verdict, table, rowId } of verdicts) {
       if (verdict === "head" || capture.transacted(table, rowId)) return true;
       rows.set(table, rowId, true);
     }
-    for (const { table, rowId } of heads) rows.set(table, rowId, true);
     if (rows.size === 0) return false;
     if (rows.size > 1 || beyond !== undefined || run.schedules.count > 0 || run.uploads.count > 0)
       return true;
