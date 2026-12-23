@@ -88,7 +88,7 @@ Keyed:
   rule: >-
     The device's key arriving, or another replacing it, takes a fresh writer under that key in the
     transaction that takes it, as an open takes one (Fresh): the replica names the writer it retires
-    with the commit sequence of its last queued record, so every commit after the key is the fresh
+    with the store's last commit sequence, so every commit after the key is the fresh
     writer's, its ids minted under the fresh writer's prefix (fields/ids.yaml, Prefix), and a commit
     is pushed under the writer the replica names for it (Owners). The retired writer's records go
     first, as they stand, and none moves: a key never rotates, so no push states a move from a
@@ -224,7 +224,8 @@ Fresh:
     sent, and writes every record from then on under it, counted from 0, its frames under the
     store's next draw (sync/peers.Stamp). The records it holds
     queued keep the writer, counter, seed, frame and bytes they were minted with, the replica naming
-    each retired writer with the commit sequence of its last queued record and the draw its frames
+    each retired writer with the store's last commit sequence, at or past every record of it and
+    every barrier a call made under it waits at, and the draw its frames
     went under (sync/peers.Stamp), and go first, as they
     stand: the queue is each retired writer's records, then the current one's, and a call carries
     one writer's, the queue's first (Owners), a retired writer's marked `replayed`. The deployment answers each from its receipt or runs

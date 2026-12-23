@@ -78,8 +78,8 @@ impl Txn<'_> {
     ) -> Result<ReplicaRecord, StorageError> {
         let id = self.store().entropy.lock().uuid();
         let fresh = Replica { id, key }.writer();
+        let through = self.commit_high(identity)?;
         self.driver.keys(&mut |keys| {
-            let through = keys.remote_seq_high(identity)?;
             let mut fields = keys.field_replica_read(identity)?;
             // docs/spec/sync/reclaim.yaml, Keyed, Sealed
             let sealed = keyed && {

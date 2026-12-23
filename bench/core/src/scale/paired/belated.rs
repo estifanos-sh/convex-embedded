@@ -96,6 +96,17 @@ fn forwards(world: &mut World, name: &str) -> Vec<(String, String)> {
         .collect()
 }
 
+/// The request of each frame heard since the last call, null where it carries none.
+fn requests(world: &mut World) -> Vec<serde_json::Value> {
+    let heard = world.socket.heard.replace(Vec::new());
+    heard
+        .iter()
+        .flatten()
+        .filter_map(|frame| serde_json::from_str::<serde_json::Value>(frame).ok())
+        .map(|frame| frame["args"][0]["request"].clone())
+        .collect()
+}
+
 /// The rows the call stands as once its frame arrives late.
 fn measured(pack: &str, program: &str, dir: &Path, case: &Case) -> Result<u64, String> {
     let mut world = booted(pack, program, dir)?;
@@ -210,41 +221,39 @@ fn sealed(pack: &str, program: &str, dir: &Path) -> Result<(Vec<&'static str>, u
         drive(&mut world, CallKind::Mutation, "reads:insert", &later)?;
         drive(&mut world, CallKind::Mutation, CLAIM, &claim(file, true))?;
         world.settle()?;
-        if !forwards(&mut world, CLAIM).is_empty() {
+        let written = requests(&mut world);
+        let forward = |request: &&serde_json::Value| request["functionName"] == CLAIM;
+        if written.iter().any(|request| forward(&request)) {
             return Err("the forward left before its file's upload landed".to_owned());
         }
         if holding(&mut world, "reads", "run", LATER)? != 1 {
             return Err("the write before the forward never landed".to_owned());
         }
-        world.socket.heard = Some(Vec::new());
+        let writer = written
+            .iter()
+            .find(|request| request["record"]["a"]["run"] == LATER)
+            .map(|request| request["replicaId"].clone())
+            .ok_or("no frame carried the write before the forward")?;
         world.peer_mut(1)?.posting = Some(Vec::new());
         world.restart(1, true, &mut |driven| driven.relaunch_crashed(true))?;
         world.hold_uploads(1, false)?;
-        let sent: Vec<serde_json::Value> = world
-            .socket
-            .heard
-            .take()
-            .unwrap_or_default()
+        let sent = requests(&mut world);
+        let named = sent
             .iter()
-            .filter_map(|frame| serde_json::from_str::<serde_json::Value>(frame).ok())
-            .map(|frame| frame["args"][0]["request"].clone())
-            .collect();
-        let writer = sent
-            .iter()
-            .find(|request| request["functionName"] == CLAIM)
+            .find(forward)
             .map(|request| request["replicaId"].clone())
             .ok_or("the forward never went")?;
+        if named != writer {
+            return Err(format!("the forward names {named}, its write {writer}"));
+        }
         let order = sent
             .iter()
-            .filter_map(|request| {
+            .flat_map(|request| {
                 let retired = request["retired"].as_array();
-                if request["functionName"] == CLAIM {
-                    Some("forward")
-                } else if retired.is_some_and(|retired| retired.contains(&writer)) {
-                    Some("seal")
-                } else {
-                    None
-                }
+                let seals = retired.is_some_and(|retired| retired.contains(&writer));
+                let seal = seals.then_some("seal");
+                seal.into_iter()
+                    .chain(forward(&request).then_some("forward"))
             })
             .collect();
         Ok((order, holding(&mut world, "reads", "run", RUN)?))
