@@ -124,6 +124,12 @@ declare const Worker:
   | undefined
   | (new (url: URL, options: { name?: string; type: "module" }) => EmbeddedWorker);
 
+/** {@link Stamped} */
+interface Run {
+  readonly source: AuthSource | undefined;
+  readonly stamp: Stamp;
+}
+
 /** {@link Generations} {@link Again} {@link Shown} {@link Edges} */
 export class WorkerRunner extends PortRunner<Link> {
   readonly woken = new Signal<number>(0);
@@ -166,7 +172,7 @@ export class WorkerRunner extends PortRunner<Link> {
   /** {@link Stamped} */
   private known: Promise<void> = Promise.resolve();
   /** {@link Carried} */
-  private readonly carrying = new Set<string>();
+  private readonly queued = new Set<string>();
 
   constructor(private readonly init: WorkerRunnerInit) {
     super();
@@ -277,6 +283,7 @@ export class WorkerRunner extends PortRunner<Link> {
     if (stance.kind !== "unstamped" && !Stage.same(stance.stamp, stamp))
       this.stance = { kind: "unstamped", epoch: stance.epoch + 1 };
     this.stamp(stamp);
+    this.seek();
   }
 
   private stamp(stamp: Stamp): void {
@@ -313,11 +320,16 @@ export class WorkerRunner extends PortRunner<Link> {
           this.stamp({ store: read.identityKey });
       })
       .catch(() => undefined);
+    this.seek();
+  }
+
+  /** {@link Carried} */
+  private seek(): void {
     for (const client of this.scan().keys()) if (client !== this.client) this.take(client);
   }
 
   protected override attend(client: string): void {
-    this.take(client, true);
+    this.take(client);
   }
 
   /** {@link Staged} */
@@ -339,21 +351,20 @@ export class WorkerRunner extends PortRunner<Link> {
   /** {@link Carried} */
   private take(
     client: string,
-    told = false,
     orphans = new Map<string, { resolve(value: unknown): void; reject(error: unknown): void }>(),
   ): void {
     const { runtime } = this;
     const locks = this.global.navigator?.locks;
     if (runtime === undefined || locks === undefined) return;
-    if (this.carrying.has(client) && !told && orphans.size === 0) return;
-    this.carrying.add(client);
+    if (this.queued.has(client) && orphans.size === 0) return;
+    this.queued.add(client);
     void locks
-      .request(clientName(runtimeScope(runtime), client), { signal: this.leaving.signal }, () =>
-        this.carried(client, runtime, orphans),
-      )
+      .request(clientName(runtimeScope(runtime), client), { signal: this.leaving.signal }, () => {
+        this.queued.delete(client);
+        return this.carried(client, runtime, orphans);
+      })
       .catch(() => undefined)
       .finally(() => {
-        this.carrying.delete(client);
         for (const orphan of orphans.values()) orphan.reject(new IndeterminateMutationError());
       });
   }
@@ -376,7 +387,9 @@ export class WorkerRunner extends PortRunner<Link> {
     const found = left;
     await this.known;
     const staged = found.frames.map(({ mutationId }) => mutationId);
-    for (const [epoch, install] of this.runnable(found)) {
+    for (const [epoch, run] of this.runnable(found)) {
+      const install = run?.source === undefined ? run : await this.vouched(run.source, run.stamp);
+      if (install === "renamed") continue;
       const frames = found.frames.filter((frame) => frame.epoch === epoch);
       const carrier = new Carrier({
         client,
@@ -409,19 +422,41 @@ export class WorkerRunner extends PortRunner<Link> {
   }
 
   /** {@link Stamped} */
-  private runnable(left: Left): Map<number, { source: AuthSource | undefined } | undefined> {
-    const runnable = new Map<number, { source: AuthSource | undefined } | undefined>();
+  private runnable(left: Left): Map<number, Run | undefined> {
+    const runnable = new Map<number, Run | undefined>();
     const epochs = [...new Set(left.frames.map(({ epoch }) => epoch))].sort((a, b) => a - b);
     for (const epoch of epochs) {
       const stamp = left.stamps.get(epoch);
       if (stamp === undefined) continue;
-      if ("out" in stamp) runnable.set(epoch, { source: undefined });
+      if ("out" in stamp) runnable.set(epoch, { source: undefined, stamp });
       else if ("store" in stamp) {
         if (stamp.store === this.store) runnable.set(epoch, undefined);
       } else if (this.stance.kind !== "unstamped" && Stage.same(stamp, this.stance.stamp))
-        runnable.set(epoch, { source: this.source });
+        runnable.set(epoch, { source: this.source, stamp });
     }
     return runnable;
+  }
+
+  /** {@link Stamped} {@link Carried} */
+  private async vouched(
+    source: AuthSource,
+    stamp: Stamp,
+  ): Promise<{ source: AuthSource } | "renamed"> {
+    let first = await source.token(false);
+    if (source === this.source) this.tokened(first);
+    const named = first === null ? undefined : Stage.bearer(first);
+    if (named === undefined || !Stage.same(named, stamp)) return "renamed";
+    return {
+      source: {
+        token: (forceRefreshToken) => {
+          if (first === null || forceRefreshToken) return source.token(forceRefreshToken);
+          const token = first;
+          first = null;
+          return Promise.resolve(token);
+        },
+        change: () => undefined,
+      },
+    };
   }
 
   private remote(identity: RuntimeIdentity): RemoteInit | undefined {
@@ -446,7 +481,7 @@ export class WorkerRunner extends PortRunner<Link> {
     const old = this.client;
     const orphans = this.rotate();
     if (this.stance.kind !== "unstamped") this.stamp(this.stance.stamp);
-    this.take(old, true, orphans);
+    this.take(old, orphans);
   }
 
   /** {@link Generations} */
