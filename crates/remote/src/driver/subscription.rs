@@ -330,26 +330,9 @@ impl PullLane {
                 _ => None,
             })
             .collect();
-        let carried: Vec<&storage::RemoteMember> = keys
-            .iter()
-            .filter_map(|key| match &self.writes.pending.get(key)?.1.write {
-                RemoteWrite::Held { pages, .. } => Some(pages),
-                _ => None,
-            })
-            .flatten()
-            .flat_map(|page| &page.carried)
-            .collect();
-        let (outcomes, named) = session.store.step(Partition, |store| {
-            let outcomes = store.remote().held().write(&batch);
-            // docs/spec/sync/driver.yaml, Follow
-            let named = if outcomes.is_ok() {
-                store.fields().named(&carried)?
-            } else {
-                Vec::new()
-            };
-            Ok((outcomes, named))
-        })?;
-        self.paged.moved.extend(named);
+        let outcomes = session
+            .store
+            .step(Partition, |store| Ok(store.remote().held().write(&batch)))?;
         let outcomes = match outcomes {
             Err(error)
                 if !error.refuses()
@@ -365,13 +348,17 @@ impl PullLane {
             let Some((
                 generation,
                 PendingRemoteWrite {
-                    write: RemoteWrite::Held { pages, .. },
+                    write: RemoteWrite::Held { mut pages, .. },
                     ..
                 },
             )) = self.writes.next()
             else {
                 return Err(RemoteError::protocol("held write lost its queue entry"));
             };
+            // docs/spec/sync/driver.yaml, Follow
+            for page in &mut pages {
+                self.paged.carried.append(&mut page.carried);
+            }
             units.push(Unit {
                 generation,
                 pages,
@@ -382,21 +369,20 @@ impl PullLane {
     }
 
     /// docs/spec/sync/remote.yaml, Staged
-    pub(crate) fn refused(error: storage::StorageError) -> RemoteResult<RemoteTick> {
+    pub(crate) fn refused(error: storage::StorageError, tick: &mut RemoteTick) -> RemoteResult<()> {
         if !error.refuses() {
             return Err(error.into());
         }
-        let mut tick = RemoteTick::default();
         tick.diagnostic(RemoteError::from(error).cause());
-        Ok(tick)
+        Ok(())
     }
 
     pub(crate) fn written(
         mut apply: storage::RemotePageWriteResult,
         pull_changes: usize,
         emit_result: bool,
-    ) -> RemoteTick {
-        let mut tick = RemoteTick::default();
+        tick: &mut RemoteTick,
+    ) {
         tick.pull_snapshots += 1;
         tick.pull_changes_applied += pull_changes;
         tick.projected(&mut apply.projection, apply.result_changed.is_some());
@@ -430,6 +416,5 @@ impl PullLane {
         for commit in &apply.tailed {
             tick.committed(commit);
         }
-        tick
     }
 }

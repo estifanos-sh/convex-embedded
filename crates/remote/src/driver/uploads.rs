@@ -188,21 +188,23 @@ impl Uploads {
     }
 
     /// docs/spec/sync/remote.yaml, Uploaded, Owed
-    pub(super) fn drain(&mut self, session: &mut Session) -> RemoteResult<RemoteTick> {
-        let mut tick = RemoteTick::default();
+    pub(super) fn drain(
+        &mut self,
+        session: &mut Session,
+        tick: &mut RemoteTick,
+    ) -> RemoteResult<()> {
         // docs/spec/sync/reset.md, Pushed
         if !self.owed() || self.retry.waiting() || session.epoch()?.is_none() {
-            return Ok(tick);
+            return Ok(());
         }
         if session
             .store
             .step(Partition, |store| Ok(store.upload().has_pending()?))?
         {
-            self.walk_on(session, &mut tick, Pass::Clear)?;
+            self.walk_on(session, tick, Pass::Clear)
         } else {
-            self.end(session, Pass::Clear)?;
+            self.end(session, Pass::Clear)
         }
-        Ok(tick)
     }
 
     /// docs/spec/sync/remote.yaml, Uploaded
@@ -211,8 +213,8 @@ impl Uploads {
         session: &mut Session,
         result: FunctionResult,
         next: bool,
-    ) -> RemoteResult<RemoteTick> {
-        let mut tick = RemoteTick::default();
+        tick: &mut RemoteTick,
+    ) -> RemoteResult<()> {
         match &self.step {
             Step::Reserved {
                 upload,
@@ -231,44 +233,47 @@ impl Uploads {
                 };
                 match reserved {
                     Ok(Some(Reservation::Bound { storage_id, url })) => {
-                        self.complete(session, &mut tick, &upload, (storage_id, url), "reserved")?;
+                        self.complete(session, tick, &upload, (storage_id, url), "reserved")?;
                     }
                     Ok(Some(Reservation::Unbound)) => {
                         self.unbind(session, &upload, pass)?;
-                        return Ok(tick);
+                        return Ok(());
                     }
                     Ok(Some(Reservation::Url(upload_url))) => {
                         if let Some(claim) = Self::claimed(session, &upload)? {
                             self.post(session, upload, content, upload_url, claim, pass)?;
-                            return Ok(tick);
+                            return Ok(());
                         }
                         let error = lost(&upload.local_storage_id);
-                        self.failed(&mut tick, upload, error)?;
+                        self.failed(tick, upload, error)?;
                     }
                     Ok(None) => self.delete(session, &upload)?,
                     Err(error @ RemoteError::Protocol(_)) => {
-                        self.strike(session, &mut tick, upload, &error)?;
+                        self.strike(session, tick, upload, &error)?;
                     }
-                    Err(error) => self.failed(&mut tick, upload, error)?,
+                    Err(error) => self.failed(tick, upload, error)?,
                 }
                 self.step = Step::Owed;
-                self.walk_on(session, &mut tick, pass)?;
+                self.walk_on(session, tick, pass)?;
             }
             Step::Bound { upload, pass } => {
                 let (upload, pass) = (upload.clone(), *pass);
-                match self.bound(session, &mut tick, &upload, result) {
+                match self.bound(session, tick, &upload, result) {
                     Ok(Bind::Unbound) => self.unbind(session, &upload, pass)?,
                     // docs/spec/sync/remote.yaml, Owed
-                    Ok(Bind::Ended) if !next => self.end(session, Pass::Owed)?,
                     Ok(Bind::Ended) => {
                         self.step = Step::Owed;
-                        self.walk_on(session, &mut tick, pass)?;
+                        if next {
+                            self.walk_on(session, tick, pass)?;
+                        } else {
+                            self.end(session, Pass::Owed)?;
+                        }
                     }
                     Ok(Bind::Refused(error)) | Err(error @ RemoteError::Protocol(_)) => {
-                        let struck = self.strike(session, &mut tick, upload, &error)?;
+                        let struck = self.strike(session, tick, upload, &error)?;
                         self.step = Step::Owed;
                         if struck && next {
-                            self.walk_on(session, &mut tick, pass)?;
+                            self.walk_on(session, tick, pass)?;
                         } else {
                             self.end(session, pass)?;
                         }
@@ -278,7 +283,7 @@ impl Uploads {
                         self.step = Step::Owed;
                         self.walk.failed.push(upload.local_storage_id);
                         self.end(session, pass)?;
-                        Self::survive(&mut tick, error)?;
+                        Self::survive(tick, error)?;
                     }
                 }
             }
@@ -286,7 +291,7 @@ impl Uploads {
                 session.ops.stale = session.ops.stale.saturating_add(1);
             }
         }
-        Ok(tick)
+        Ok(())
     }
 
     /// docs/spec/sync/remote.yaml, Uploaded

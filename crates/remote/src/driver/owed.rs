@@ -7,7 +7,7 @@ use value::Limits;
 use crate::push::Wait;
 use crate::sync::{FunctionResult, SubscriberId, Value};
 use crate::tick::Wedged;
-use crate::{RemoteResult, fields::Spans};
+use crate::{ConvexArgs, RemoteResult, fields::Spans};
 
 use super::session::{Session, failure_parts};
 
@@ -16,18 +16,46 @@ const NAMED: usize = (Limits::INDEX_RANGES - 1) / 4;
 
 #[derive(Default)]
 pub(crate) struct Owed {
-    watch: Option<Watch>,
+    watch: Option<Watch<Unshown>>,
     /// docs/spec/sync/remote.yaml, Metered
     read: Option<(u64, Vec<Unshown>)>,
     /// docs/spec/fields/log.yaml, Hold
     row: Option<(SubscriberId, Wait)>,
 }
 
-struct Watch {
-    id: SubscriberId,
-    rows: Vec<Unshown>,
+/// docs/spec/sync/remote.yaml, Metered
+pub(super) struct Watch<Row> {
+    pub(super) id: SubscriberId,
+    pub(super) rows: Vec<Row>,
     /// docs/spec/sync/remote.yaml, Metered
-    taken: Option<u64>,
+    pub(super) taken: Option<u64>,
+}
+
+impl<Row: Clone + PartialEq> Watch<Row> {
+    /// docs/spec/sync/remote.yaml, Metered
+    pub(super) fn over(
+        held: &mut Option<Self>,
+        session: &mut Session,
+        rows: &[Row],
+        args: fn(&[Row]) -> RemoteResult<ConvexArgs>,
+    ) -> RemoteResult<()> {
+        if held.as_ref().map_or(&[][..], |watch| &watch.rows[..]) == rows {
+            return Ok(());
+        }
+        if let Some(watch) = held.take() {
+            session.base.unsubscribe(watch.id);
+        }
+        if rows.is_empty() {
+            return Ok(());
+        }
+        let id = session.pull(args(rows)?)?;
+        *held = Some(Self {
+            id,
+            rows: rows.to_vec(),
+            taken: None,
+        });
+        session.need()
+    }
 }
 
 impl Owed {
@@ -58,24 +86,7 @@ impl Owed {
         }
         self.refresh(session)?;
         let rows = self.read.as_ref().map_or(&[][..], |(_, rows)| &rows[..]);
-        let held = self.watch.as_ref().map_or(&[][..], |watch| &watch.rows[..]);
-        if held == rows {
-            return Ok(());
-        }
-        let rows = rows.to_vec();
-        if let Some(watch) = self.watch.take() {
-            session.base.unsubscribe(watch.id);
-        }
-        if rows.is_empty() {
-            return Ok(());
-        }
-        let id = session.pull(crate::protocol::owed_args(&rows)?)?;
-        self.watch = Some(Watch {
-            id,
-            rows,
-            taken: None,
-        });
-        session.need()
+        Watch::over(&mut self.watch, session, rows, crate::protocol::owed_args)
     }
 
     fn refresh(&mut self, session: &Session) -> RemoteResult<()> {

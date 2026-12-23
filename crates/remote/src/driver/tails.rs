@@ -1,14 +1,14 @@
 //! docs/spec/fields/feeds.yaml, Tail
 
 use crate::store::Access::Partition;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::Arc;
 
 use storage::PageTail;
 
 use super::session::{Session, read_failure};
 use crate::{
-    RemoteMutationCause, RemoteResult,
+    RemoteMutationCause, RemoteResult, RemoteTick,
     codec::Object,
     pull::PullTail,
     sync::{FunctionResult, QueryId, SubscriberId, Value},
@@ -89,19 +89,15 @@ pub(crate) struct Refused {
     pub(crate) refusal: &'static str,
 }
 
-/// docs/spec/fields/feeds.yaml, Tail
-#[derive(Default)]
-pub(crate) struct Answers {
-    pub(crate) tails: Vec<(Arc<str>, Vec<PullTail>)>,
-    pub(crate) refused: Vec<Refused>,
-    pub(crate) failed: Vec<RemoteMutationCause>,
-}
-
 #[derive(Default)]
 pub(crate) struct Tails {
     reads: BTreeMap<Arc<str>, Read>,
     reading: BTreeSet<(QueryId, Arc<str>)>,
     answered: BTreeSet<Arc<str>>,
+    /// docs/spec/fields/feeds.yaml, Tail
+    pub(crate) landed: VecDeque<(Arc<str>, Vec<PullTail>)>,
+    /// docs/spec/fields/feeds.yaml, `CapabilityRefused`
+    pub(crate) refused: VecDeque<Refused>,
     places: BTreeMap<String, Place>,
     references: BTreeMap<Place, String>,
     pages: BTreeMap<String, BTreeSet<Arc<str>>>,
@@ -187,6 +183,8 @@ impl Tails {
         }
         self.reading.clear();
         self.answered.clear();
+        self.landed.clear();
+        self.refused.clear();
     }
 
     /// docs/spec/fields/feeds.yaml, Tail
@@ -200,8 +198,11 @@ impl Tails {
     }
 
     /// docs/spec/fields/feeds.yaml, Tail, `CapabilityRefused`
-    pub(crate) fn answers(&mut self, session: &mut Session) -> RemoteResult<Answers> {
-        let mut answers = Answers::default();
+    pub(crate) fn answer(
+        &mut self,
+        session: &mut Session,
+        tick: &mut RemoteTick,
+    ) -> RemoteResult<()> {
         let mut asked = BTreeSet::new();
         for page_id in std::mem::take(&mut self.answered) {
             let Some(read) = self.reads.get(&page_id) else {
@@ -215,9 +216,7 @@ impl Tails {
                 Some(failed) => {
                     let (message, code, ..) = read_failure(failed)?;
                     let code = code.as_deref().unwrap_or("EMBEDDED_REPLICATION");
-                    answers
-                        .failed
-                        .push(RemoteMutationCause::new(Some(code), &message));
+                    tick.diagnostic(RemoteMutationCause::new(Some(code), &message));
                     continue;
                 }
                 None => continue,
@@ -235,15 +234,15 @@ impl Tails {
                 ) else {
                     continue;
                 };
-                answers.refused.push(Refused {
+                self.refused.push_back(Refused {
                     place: place.clone(),
                     grant,
                     refusal,
                 });
             }
-            answers.tails.push((page_id, tails));
+            self.landed.push_back((page_id, tails));
         }
-        Ok(answers)
+        Ok(())
     }
 
     fn follows(

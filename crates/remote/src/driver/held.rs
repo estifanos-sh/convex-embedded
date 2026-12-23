@@ -126,6 +126,8 @@ pub(crate) struct Paged {
     pub(crate) taken: u64,
     /// docs/spec/sync/driver.yaml, Follow
     pub(crate) moved: BTreeSet<String>,
+    /// docs/spec/sync/driver.yaml, Follow
+    pub(crate) carried: Vec<storage::RemoteMember>,
     /// docs/spec/fields/feeds.yaml, Unrevoked
     pub(crate) ungranted: super::tails::Ungranted,
 }
@@ -488,6 +490,8 @@ pub(crate) struct Watch {
     waiting: BTreeSet<Row>,
     /// docs/spec/fields/feeds.yaml, Reasked
     reasked: BTreeSet<Row>,
+    /// docs/spec/fields/feeds.yaml, Reasked
+    pub(crate) granted: Vec<(String, String)>,
     /// docs/spec/sync/driver.yaml, Follow
     unreached: BTreeSet<Row>,
     /// docs/spec/sync/peers.yaml, Ranked
@@ -1239,8 +1243,9 @@ impl Watch {
     }
 
     /// docs/spec/fields/feeds.yaml, Reasked
-    pub(crate) fn handed(&mut self, granted: Vec<(String, String, String)>) {
-        for (table, local, hosted) in granted {
+    pub(crate) fn handed(&mut self, hosted: Vec<Option<String>>) {
+        for ((table, local), hosted) in std::mem::take(&mut self.granted).into_iter().zip(hosted) {
+            let hosted = hosted.unwrap_or_else(|| local.clone());
             for row in [(table.clone(), local), (table, hosted)] {
                 let Some(followed) = self.follows.get_mut(&row) else {
                     continue;
@@ -1349,6 +1354,14 @@ impl Watch {
             }
         }
         self.drained(session, &names)?;
+        if !paged.carried.is_empty() {
+            let listed = session.store.step(Partition, |store| {
+                let carried = paged.carried.iter().collect::<Vec<_>>();
+                Ok(store.fields().named(&carried)?)
+            })?;
+            paged.moved.extend(listed);
+            paged.carried.clear();
+        }
         for name in &paged.moved {
             let name = Name::decode(name)?;
             // docs/spec/fields/feeds.yaml, Renewed

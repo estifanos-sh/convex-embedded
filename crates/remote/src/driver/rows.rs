@@ -2488,9 +2488,10 @@ impl RowsLane {
         names: &mut dyn Namer,
         pulls: &mut PullLane,
         paused: bool,
-    ) -> RemoteResult<RemoteTick> {
+        tick: &mut RemoteTick,
+    ) -> RemoteResult<()> {
         self.owed = true;
-        self.drive(session, names, pulls, paused)
+        self.drive(session, names, pulls, paused, tick)
     }
 
     /// docs/spec/sync/remote.yaml, Watched
@@ -2500,11 +2501,12 @@ impl RowsLane {
         names: &mut dyn Namer,
         pulls: &mut PullLane,
         paused: bool,
-    ) -> RemoteResult<RemoteTick> {
+        tick: &mut RemoteTick,
+    ) -> RemoteResult<()> {
         if self.idle() && !self.owed {
             self.pass = Pass::Advance(None);
         }
-        self.drive(session, names, pulls, paused)
+        self.drive(session, names, pulls, paused, tick)
     }
 
     /// docs/spec/sync/auth/switch.yaml, Paused
@@ -2514,10 +2516,10 @@ impl RowsLane {
         names: &mut dyn Namer,
         pulls: &mut PullLane,
         paused: bool,
-    ) -> RemoteResult<RemoteTick> {
-        let mut tick = RemoteTick::default();
+        tick: &mut RemoteTick,
+    ) -> RemoteResult<()> {
         if !paused {
-            self.recover(session, names, pulls, &mut tick)?;
+            self.recover(session, names, pulls, tick)?;
         }
         loop {
             // docs/spec/sync/remote.yaml, Opened
@@ -2540,7 +2542,7 @@ impl RowsLane {
                     self.pass = Pass::Reconcile(Stage::Begin);
                 }
                 Pass::Reconcile(stage) => {
-                    if !self.reconcile(session, names, pulls, &mut tick, stage, paused)? {
+                    if !self.reconcile(session, names, pulls, tick, stage, paused)? {
                         break;
                     }
                 }
@@ -2550,7 +2552,7 @@ impl RowsLane {
                     } else if paused {
                         self.advanced(session, names)?;
                         continue;
-                    } else if let Some(work) = self.take(session, names, pulls, &mut tick)? {
+                    } else if let Some(work) = self.take(session, names, pulls, tick)? {
                         work
                     } else {
                         self.advanced(session, names)?;
@@ -2565,7 +2567,7 @@ impl RowsLane {
             }
         }
         tick.refusals(self.reported(pulls));
-        Ok(tick)
+        Ok(())
     }
 
     /// docs/spec/sync/pages.yaml, Watch
@@ -2835,14 +2837,10 @@ impl RowsLane {
             self.refuse(session, names, pulls, (&[&page_id], 0, 0), &error)?;
         }
         if !watched.is_empty() {
-            let applied = self.apply(session, names, pulls, watched, None);
-            match applied {
-                Ok(applied) => tick.merge(applied),
-                Err(error) => {
-                    self.untaken
-                        .extend(results.into_iter().map(|(page_id, ..)| page_id));
-                    return Err(error);
-                }
+            if let Err(error) = self.apply(session, names, pulls, watched, None, tick) {
+                self.untaken
+                    .extend(results.into_iter().map(|(page_id, ..)| page_id));
+                return Err(error);
             }
             self.took(results);
             return fault.map_or(Ok(None), Err);
@@ -2971,10 +2969,11 @@ impl RowsLane {
         pulls: &mut PullLane,
         result: &FunctionResult,
         front: Option<u64>,
-    ) -> RemoteResult<RemoteTick> {
+        tick: &mut RemoteTick,
+    ) -> RemoteResult<()> {
         let Some(ask) = self.unslot(front) else {
             session.ops.stale = session.ops.stale.saturating_add(1);
-            return Ok(RemoteTick::default());
+            return Ok(());
         };
         let read = match result {
             FunctionResult::Value(value) => {
@@ -2996,13 +2995,13 @@ impl RowsLane {
                 let stamp = session.base.latest_results().stamp(&subscriber);
                 (subscriber, stamp.unwrap_or_default())
             });
-            return self.read_refused(session, names, pulls, result, then, standing);
+            return self.read_refused(session, names, pulls, result, (then, standing), tick);
         };
-        let tick = self.read(session, names, pulls, then, read);
+        let taken = self.read(session, names, pulls, (then, read), tick);
         if let Some(subscriber) = subscriber {
             self.stand(session, subscriber);
         }
-        tick
+        taken
     }
 
     /// docs/spec/sync/remote.yaml, Watched
@@ -3075,16 +3074,16 @@ impl RowsLane {
         names: &mut dyn Namer,
         pulls: &mut PullLane,
         result: &FunctionResult,
-        front: Option<u64>,
-        standing: (SubscriberId, u64),
-    ) -> RemoteResult<RemoteTick> {
+        (front, standing): (Option<u64>, (SubscriberId, u64)),
+        tick: &mut RemoteTick,
+    ) -> RemoteResult<()> {
         let Some(Ask { then, .. }) = self.unslot(front) else {
             session.ops.stale = session.ops.stale.saturating_add(1);
             self.unstand(session, Some(standing));
-            return Ok(RemoteTick::default());
+            return Ok(());
         };
         self.unask(&then);
-        self.read_refused(session, names, pulls, result, then, Some(standing))
+        self.read_refused(session, names, pulls, result, (then, Some(standing)), tick)
     }
 
     fn read_refused(
@@ -3093,11 +3092,10 @@ impl RowsLane {
         names: &mut dyn Namer,
         pulls: &mut PullLane,
         result: &FunctionResult,
-        then: Then,
-        standing: Option<(SubscriberId, u64)>,
-    ) -> RemoteResult<RemoteTick> {
+        (then, standing): (Then, Option<(SubscriberId, u64)>),
+        tick: &mut RemoteTick,
+    ) -> RemoteResult<()> {
         let (refused, code, refusal, data) = read_failure(result)?;
-        let tick = RemoteTick::default();
         match then {
             Then::Rerun { page_id } => {
                 self.unstand(session, standing);
@@ -3113,10 +3111,13 @@ impl RowsLane {
                     session,
                     names,
                     pulls,
-                    &page_id,
-                    Read {
-                        answers: vec![answer],
-                    },
+                    (
+                        &page_id,
+                        Read {
+                            answers: vec![answer],
+                        },
+                    ),
+                    tick,
                 );
             }
             Then::Open { open, .. } => {
@@ -3135,7 +3136,7 @@ impl RowsLane {
                 }
             }
         }
-        Ok(tick)
+        Ok(())
     }
 
     fn unstand(&mut self, session: &mut Session, standing: Option<(SubscriberId, u64)>) {
@@ -3192,7 +3193,7 @@ impl RowsLane {
                             own: false,
                         };
                         let read = self.prepare(session, &then, value.shared())?;
-                        tick.merge(self.read(session, names, pulls, then, read)?);
+                        self.read(session, names, pulls, (then, read), tick)?;
                     }
                     self.stand(session, subscriber);
                 }
@@ -3240,9 +3241,9 @@ impl RowsLane {
         session: &mut Session,
         names: &mut dyn Namer,
         pulls: &mut PullLane,
-        then: Then,
-        read: Read,
-    ) -> RemoteResult<RemoteTick> {
+        (then, read): (Then, Read),
+        tick: &mut RemoteTick,
+    ) -> RemoteResult<()> {
         match then {
             Then::Open { open, .. } => {
                 let owned = self.opened(*open, read.answers, session.results_ts);
@@ -3250,7 +3251,7 @@ impl RowsLane {
                     .iter()
                     .map(|(answer, _)| Arc::from(answer.page_id()))
                     .collect();
-                self.apply(session, names, pulls, owned, None)
+                self.apply(session, names, pulls, owned, None, tick)
             }
             // docs/spec/queries/watches.yaml, Behind
             Then::Rerun { page_id } if !self.reaches(session) => {
@@ -3264,9 +3265,9 @@ impl RowsLane {
                 } else {
                     self.backlog.push_back(page_id);
                 }
-                Ok(RemoteTick::default())
+                Ok(())
             }
-            Then::Rerun { page_id } => self.rerun(session, names, pulls, &page_id, read),
+            Then::Rerun { page_id } => self.rerun(session, names, pulls, (&page_id, read), tick),
         }
     }
 
@@ -3313,10 +3314,9 @@ impl RowsLane {
         session: &mut Session,
         names: &mut dyn Namer,
         pulls: &mut PullLane,
-        page_id: &str,
-        read: Read,
-    ) -> RemoteResult<RemoteTick> {
-        let Read { answers } = read;
+        (page_id, Read { answers }): (&str, Read),
+        tick: &mut RemoteTick,
+    ) -> RemoteResult<()> {
         let mut held = self.pages.get(page_id).map(|page| page.asked());
         if let Some(page) = &mut held
             && let Some(entry) = pulls.scope.get(&page.scope)
@@ -3342,7 +3342,7 @@ impl RowsLane {
             } else {
                 held.take()
             }) else {
-                return Ok(RemoteTick::default());
+                return Ok(());
             };
             // docs/spec/sync/pages.yaml, Held
             if answer.page_id() != page_id && !self.standings.contains_key(&page.scope) {
@@ -3353,7 +3353,7 @@ impl RowsLane {
             }
             owned.push((answer, page));
         }
-        self.apply(session, names, pulls, owned, Some(BTreeMap::new()))
+        self.apply(session, names, pulls, owned, Some(BTreeMap::new()), tick)
     }
 
     /// docs/spec/sync/remote.yaml, Refusals
@@ -3545,7 +3545,7 @@ impl RowsLane {
 
     /// docs/spec/fields/feeds.yaml, Tail
     fn retailed(&mut self, session: &mut Session, names: &dyn Namer) -> RemoteResult<()> {
-        for page_id in std::mem::take(&mut self.retails) {
+        while let Some(page_id) = self.retails.first().cloned() {
             match self.pages.get(&page_id) {
                 Some(page) if !self.dormant.contains(&page_id) => {
                     self.tails
@@ -3553,6 +3553,7 @@ impl RowsLane {
                 }
                 _ => self.tails.close(session, &page_id),
             }
+            self.retails.remove(&page_id);
         }
         Ok(())
     }
@@ -3565,24 +3566,26 @@ impl RowsLane {
         pulls: &mut PullLane,
         tick: &mut RemoteTick,
     ) -> RemoteResult<()> {
-        let answers = self.tails.answers(session)?;
-        for cause in answers.failed {
-            tick.diagnostic(cause);
-        }
-        for refused in answers.refused {
+        self.tails.answer(session, tick)?;
+        while let Some(refused) = self.tails.refused.front() {
+            let (cap, up_to) = &refused.grant;
+            let unprinted = session.store.step(Partition, |store| {
+                Ok(store
+                    .fields()
+                    .ungrant(&refused.place, Some((cap, *up_to)))?)
+            })?;
+            let Some(refused) = self.tails.refused.pop_front() else {
+                break;
+            };
             tick.notice(RemoteMutationCause::new(
                 Some("EMBEDDED_INVALID_ARGUMENT"),
                 refused.refusal,
             ));
-            let (place, (cap, up_to)) = (refused.place, refused.grant);
-            let unprinted = session.store.step(Partition, |store| {
-                Ok(store.fields().ungrant(&place, Some((&cap, up_to)))?)
-            })?;
             self.unprint(names, &unprinted);
-            self.retails.extend(self.tails.naming(&place));
-            self.ungranted.insert(place, (cap, up_to));
+            self.retails.extend(self.tails.naming(&refused.place));
+            self.ungranted.insert(refused.place, refused.grant);
         }
-        for (page_id, tails) in answers.tails {
+        while let Some((page_id, tails)) = self.tails.landed.pop_front() {
             let (tails, again) = self.tails.taken(&page_id, tails);
             if tails.is_empty() {
                 continue;
@@ -4728,10 +4731,10 @@ impl RowsLane {
         pulls: &mut PullLane,
         answers: Vec<(PageAnswer, HeldPage)>,
         mut split: Option<BTreeMap<String, Vec<storage::PageRow>>>,
-    ) -> RemoteResult<RemoteTick> {
+        tick: &mut RemoteTick,
+    ) -> RemoteResult<()> {
         #[cfg(feature = "counters")]
         let _apply = storage::Phase::enter("rows: apply");
-        let mut tick = RemoteTick::default();
         let mut pages = Vec::with_capacity(answers.len());
         for (answer, held) in answers {
             let printed = split.is_none();
@@ -4829,7 +4832,7 @@ impl RowsLane {
                 split.as_mut(),
             )?;
         }
-        Ok(tick)
+        Ok(())
     }
 
     /// docs/spec/sync/remote.yaml, Refusals

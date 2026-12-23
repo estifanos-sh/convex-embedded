@@ -579,12 +579,10 @@ pub(crate) struct PushLane {
     smuggled: Vec<storage::Replica>,
     /// docs/spec/sync/push.yaml, Resent
     resent: Resent,
-    /// docs/spec/sync/remote.yaml, Settled
-    carried: RemoteTick,
     /// docs/spec/fields/log.yaml, Hold
     committed_at: Option<Timestamp>,
     /// docs/spec/sync/remote.yaml, Batched
-    replica: Option<ReplicaId>,
+    bound: Bound,
     /// docs/spec/sync/remote.yaml, Batched
     batch: Option<ReplicaId>,
     /// docs/spec/mutations/admission.yaml, Unbound
@@ -615,6 +613,15 @@ pub(crate) struct PushLane {
     gone: BTreeSet<String>,
     /// docs/spec/fields/log.yaml, Hold
     waited: Option<(u64, u64)>,
+}
+
+/// docs/spec/sync/remote.yaml, Batched; docs/spec/sync/reclaim.yaml, Rotate
+#[derive(Default)]
+enum Bound {
+    #[default]
+    Unloaded,
+    Rotated,
+    Loaded(ReplicaId),
 }
 
 impl PushLane {
@@ -685,6 +692,18 @@ impl PushLane {
 
     /// docs/spec/fields/sequencer.yaml, Lag; docs/spec/sync/status.yaml, Idle
     pub(crate) fn lagging(&mut self, session: &Session) -> RemoteResult<usize> {
+        let lagging = self.lags(session);
+        // docs/spec/storage/end.md, Failed
+        if lagging.is_err()
+            && let Some(held) = self.held.as_mut()
+        {
+            held.unlag();
+        }
+        lagging
+    }
+
+    /// docs/spec/fields/sequencer.yaml, Lag
+    fn lags(&mut self, session: &Session) -> RemoteResult<usize> {
         let Some(held) = self.held.as_mut() else {
             return Ok(0);
         };
@@ -803,11 +822,6 @@ impl PushLane {
         }
     }
 
-    /// docs/spec/sync/remote.yaml, Settled
-    pub(crate) fn carried(&mut self) -> RemoteTick {
-        std::mem::take(&mut self.carried)
-    }
-
     /// docs/spec/sync/push.yaml, Lost
     pub(crate) fn reopened(&mut self, session: &mut Session) {
         for request in self.dropped.drain(..) {
@@ -838,9 +852,17 @@ impl PushLane {
     }
 
     /// docs/spec/sync/replication.yaml, Unaccepted
-    pub(crate) fn forget(&mut self, session: &mut Session) {
+    pub(crate) fn forget(
+        &mut self,
+        session: &mut Session,
+        tick: &mut RemoteTick,
+    ) -> RemoteResult<()> {
+        let Some(held) = self.call.as_ref().map(|call| call.held) else {
+            return Ok(());
+        };
+        told(tick, self.held_answer(session, held, Answer::Kept)?);
         let Some(call) = self.call.take() else {
-            return;
+            return Ok(());
         };
         session.ops.answered(call.request);
         if session.base.handed(call.request) {
@@ -848,27 +870,24 @@ impl PushLane {
         } else {
             session.base.forget(call.request);
         }
-        match self.held_answer(session, call.held, Answer::Kept) {
-            Ok(taken) => told(&mut self.carried, taken),
-            Err(error) => self.carried.push_error(error.to_string()),
-        }
+        Ok(())
     }
 
     /// docs/spec/sync/reclaim.yaml, Rotate
     fn held_of<'h>(
-        (slot, gone, watch, carried): (
+        (slot, gone, watch): (
             &'h mut Option<Held>,
             &mut BTreeSet<String>,
             &mut super::held::Watch,
-            &mut RemoteTick,
         ),
         session: &Session,
         writer: Writer,
+        tick: &mut RemoteTick,
     ) -> RemoteResult<(&'h mut Held, HeldCall)> {
         if slot.is_some() {
             Self::took(watch, session)?;
         }
-        let held = Self::resumed((slot, gone, carried), session, writer)?;
+        let held = Self::resumed((slot, gone), session, writer, tick)?;
         let bound = HeldCall::new(
             value::Hex::encode(&writer.0),
             watch.marked(&held.revised()),
@@ -880,33 +899,31 @@ impl PushLane {
 
     /// docs/spec/fields/feeds.yaml, Reasked
     fn took(watch: &mut super::held::Watch, session: &Session) -> RemoteResult<()> {
-        let granted = session.store.step(Partition, |store| {
-            store
-                .fields()
-                .granted()?
-                .into_iter()
-                .map(|(table, row)| {
-                    let hosted = hosted_id_of(store, &table, &row)?.unwrap_or_else(|| row.clone());
-                    Ok((table, row, hosted))
-                })
+        let hosted = session.store.step(Partition, |store| {
+            watch.granted.extend(store.fields().granted()?);
+            watch
+                .granted
+                .iter()
+                .map(|(table, row)| hosted_id_of(store, table, row))
                 .collect::<RemoteResult<Vec<_>>>()
         })?;
-        watch.handed(granted);
+        watch.handed(hosted);
         Ok(())
     }
 
     /// docs/spec/fields/log.yaml, Unlanded; docs/spec/sync/push.yaml, Lost
     // docs/spec/sync/peers.yaml, Placed, Ranked; docs/spec/sync/reclaim.yaml, Rotate
     fn resumed<'h>(
-        (slot, gone, carried): (&'h mut Option<Held>, &mut BTreeSet<String>, &mut RemoteTick),
+        (slot, gone): (&'h mut Option<Held>, &mut BTreeSet<String>),
         session: &Session,
         writer: Writer,
+        tick: &mut RemoteTick,
     ) -> RemoteResult<&'h mut Held> {
         if slot.as_ref().is_none_or(|held| held.writer != writer) {
             let retaken = session
                 .store
                 .step(Partition, |store| Ok(store.replica().retake()?))?;
-            told(carried, (Vec::new(), retaken.written));
+            told(tick, (Vec::new(), retaken.written));
             *slot = None;
             gone.clear();
         }
@@ -994,7 +1011,7 @@ impl PushLane {
             return Ok(());
         };
         let writer = replica.writer();
-        let held = Self::resumed((&mut self.held, &mut self.gone, tick), session, writer)?;
+        let held = Self::resumed((&mut self.held, &mut self.gone), session, writer, tick)?;
         for name in self.followed.drain(..) {
             held.hold(&name);
         }
@@ -1135,6 +1152,7 @@ impl PushLane {
         &mut self,
         session: &Session,
         result: Option<&FunctionResult>,
+        tick: &mut RemoteTick,
     ) -> RemoteResult<()> {
         let denied = Session::denied(result)?;
         if denied.is_empty() {
@@ -1144,16 +1162,12 @@ impl PushLane {
             return Ok(());
         };
         let (held, _) = Self::held_of(
-            (
-                &mut self.held,
-                &mut self.gone,
-                &mut self.watch,
-                &mut self.carried,
-            ),
+            (&mut self.held, &mut self.gone, &mut self.watch),
             session,
             replica.writer(),
+            tick,
         )?;
-        session.store.step(Partition, |store| {
+        let named = session.store.step(Partition, |store| {
             let (places, _) = store.fields().held(&[], |holds| {
                 Ok(holds
                     .places
@@ -1167,59 +1181,66 @@ impl PushLane {
                     .unwrap_or_else(|| place.row.clone());
                 named.insert(storage::reference(&place.table, &row, &place.name), name);
             }
-            let (records, logged): (Vec<_>, Vec<_>) = denied
-                .into_iter()
-                .partition(|(field, ..)| named.contains_key(field));
-            let records: Vec<(String, i64, Code, Writer)> = records
-                .into_iter()
-                .filter_map(|(field, counter, code, writer)| {
-                    Some((named.get(&field)?.clone(), counter, code, writer))
-                })
-                .collect();
-            if !records.is_empty() {
-                let mut fields: Vec<String> =
-                    records.iter().map(|(name, ..)| name.clone()).collect();
-                fields.sort_unstable();
-                fields.dedup();
-                store.fields().settled(&fields, |holds| {
+            Ok(named)
+        })?;
+        let (records, logged): (Vec<_>, Vec<_>) = denied
+            .into_iter()
+            .partition(|(field, ..)| named.contains_key(field));
+        let records: Vec<(String, i64, Code, Writer)> = records
+            .into_iter()
+            .filter_map(|(field, counter, code, writer)| {
+                Some((named.get(&field)?.clone(), counter, code, writer))
+            })
+            .collect();
+        if !records.is_empty() {
+            let mut fields: Vec<String> = records.iter().map(|(name, ..)| name.clone()).collect();
+            fields.sort_unstable();
+            fields.dedup();
+            let taken = session.store.step(Partition, |store| {
+                Ok(store.fields().settled(&fields, |holds| {
                     let settled = held
                         .denied(&mut holds.fields, &records)
                         .map_err(storage::StorageError::from)?;
-                    Ok(((), super::held::rejected(&settled, None)))
-                })?;
+                    let rejected = super::held::rejected(&settled, None);
+                    Ok((settled, rejected))
+                })?)
+            })?;
+            told(tick, taken);
+        }
+        let logged: Vec<(Writer, String, u64, storage::Rejection)> = logged
+            .into_iter()
+            .filter_map(|(field, counter, code, writer)| {
+                Some((
+                    writer,
+                    field,
+                    u64::try_from(counter).ok()?,
+                    code.rejection(),
+                ))
+            })
+            .collect();
+        if !logged.is_empty() {
+            let (committed, kept) = session
+                .store
+                .step(Partition, |store| Ok(store.fields().denied(&logged)?))?;
+            for commit in &committed {
+                tick.committed(commit);
             }
-            let logged: Vec<(Writer, String, u64, storage::Rejection)> = logged
-                .into_iter()
-                .filter_map(|(field, counter, code, writer)| {
-                    Some((
-                        writer,
-                        field,
-                        u64::try_from(counter).ok()?,
-                        code.rejection(),
-                    ))
-                })
-                .collect();
-            if !logged.is_empty() {
-                store.fields().denied(&logged)?;
-            }
-            Ok(())
-        })
+            tick.revisions(kept, crate::Retained::Archive);
+        }
+        Ok(())
     }
 
     /// docs/spec/sync/reclaim.yaml, Taken
-    fn rotated(&mut self, session: &Session) -> RemoteResult<Taken> {
+    fn rotated(&mut self, session: &Session, tick: &mut RemoteTick) -> RemoteResult<()> {
         let writer = session.replica()?.writer();
         Self::held_of(
-            (
-                &mut self.held,
-                &mut self.gone,
-                &mut self.watch,
-                &mut self.carried,
-            ),
+            (&mut self.held, &mut self.gone, &mut self.watch),
             session,
             writer,
+            tick,
         )?;
-        self.held_heard(session)
+        told(tick, self.held_heard(session)?);
+        Ok(())
     }
 
     /// docs/spec/sync/remote.yaml, Batched
@@ -1356,9 +1377,10 @@ impl PushLane {
                     verdicts
                         .as_mut()
                         .map(|verdicts| verdicts as &mut dyn storage::RemoteVerdicts),
+                    tick,
                 );
                 let settled = verdicts.map_or_default(|verdicts| verdicts.settled);
-                let (written, answered, unkeyed) = written?;
+                let (answered, unkeyed) = written?;
                 self.answered = self.answered.wrapping_add(1);
                 self.keys.keyable();
                 #[cfg(feature = "counters")]
@@ -1366,7 +1388,6 @@ impl PushLane {
                 if let Some(held) = self.held.as_mut() {
                     held.respelled(unkeyed);
                 }
-                tick.merge(written);
                 told(tick, (settled, answered));
             }
             first = false;
@@ -1559,15 +1580,15 @@ impl PushLane {
     }
 
     /// docs/spec/sync/reclaim.yaml, Rotate, Taken
-    fn reclaim(&mut self, session: &Session, tick: &mut RemoteTick) -> RemoteResult<bool> {
+    fn reclaim(&mut self, session: &Session, tick: &mut RemoteTick) -> RemoteResult<()> {
         self.reclaimed = session
             .store
             .step(Partition, |store| Ok(store.fields().reclaim()?))?;
         let key = session.replica()?.replica().key;
-        let through = match (self.reclaimed, self.taken.take()) {
+        let through = match (self.reclaimed, self.taken) {
             (_, Some(_)) => None,
             (Some(through), None) => Some(through),
-            (None, None) => return Ok(false),
+            (None, None) => return Ok(()),
         };
         let rotated = session.store.step(Partition, move |store| {
             let front = store.remote().envelope().after(None)?;
@@ -1586,12 +1607,10 @@ impl PushLane {
             written,
         }) = rotated
         else {
-            return Ok(false);
+            return Ok(());
         };
         told(tick, (Vec::new(), written));
-        session
-            .store
-            .step(Partition, |store| Ok(store.wal().fence_write()?))?;
+        self.taken = None;
         if let Some(held) = self.held.as_mut() {
             held.rotate(fresh.writer(), released);
             held.respelled(unkeyed);
@@ -1600,15 +1619,15 @@ impl PushLane {
         self.reclaimed = None;
         self.acked = None;
         self.answers = Answers::default();
-        self.replica = None;
+        self.bound = Bound::Rotated;
         self.unasked = None;
-        Ok(true)
+        Ok(())
     }
 
     /// docs/spec/sync/remote.yaml, Batched
     fn load(&mut self, session: &Session) -> RemoteResult<()> {
         let replica = session.replica()?;
-        if self.replica.as_ref() == Some(&replica) {
+        if matches!(&self.bound, Bound::Loaded(loaded) if *loaded == replica) {
             return Ok(());
         }
         self.resent.moved(Event::Replay);
@@ -1625,7 +1644,7 @@ impl PushLane {
             fenced: None,
             unfenced: answered.map(|wire| (begun, wire)).into_iter().collect(),
         };
-        self.replica = Some(replica);
+        self.bound = Bound::Loaded(replica);
         Ok(())
     }
 
@@ -1668,11 +1687,17 @@ impl PushLane {
         if matches!(self.keys, Keys::Keyless { .. }) {
             crate::KEYLESS.with_borrow_mut(|keyless| keyless.read += 1);
         }
-        self.load(session)?;
-        if self.reclaim(session, tick)? {
-            told(tick, self.rotated(session)?);
+        if !matches!(self.bound, Bound::Rotated) {
             self.load(session)?;
+            self.reclaim(session, tick)?;
+        }
+        if let Bound::Rotated = self.bound {
+            session
+                .store
+                .step(Partition, |store| Ok(store.wal().fence_write()?))?;
+            self.rotated(session, tick)?;
             session.follow(false)?;
+            self.load(session)?;
         }
         let queued = session
             .store
@@ -1748,14 +1773,10 @@ impl PushLane {
             .step(Partition, |store| Ok(store.fields().succeeded()?))?
             .filter(|moved| moved.writer == batch);
         let (held, bound) = Self::held_of(
-            (
-                &mut self.held,
-                &mut self.gone,
-                &mut self.watch,
-                &mut self.carried,
-            ),
+            (&mut self.held, &mut self.gone, &mut self.watch),
             session,
             writer,
+            tick,
         )?;
         let frame = PushCall {
             carried: false,

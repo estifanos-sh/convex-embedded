@@ -128,7 +128,7 @@ fn inserted(store: &EmbeddedStore, rows: usize, fields: usize) -> Result<(), Sto
 }
 
 /// A store whose `rows` inserts landed under hosted ids.
-fn settled(dir: &Path, name: &str, rows: usize) -> Result<Arc<EmbeddedStore>, String> {
+pub(super) fn settled(dir: &Path, name: &str, rows: usize) -> Result<Arc<EmbeddedStore>, String> {
     wide(dir, name, rows, 1)
 }
 
@@ -167,7 +167,7 @@ fn wide(dir: &Path, name: &str, rows: usize, fields: usize) -> Result<Arc<Embedd
 }
 
 /// The page `at` reads: rows `2at` and `2at + 1`, each disclosing `items` under `cap`.
-fn page(at: usize, cap: &str, hash: &str) -> String {
+pub(super) fn page(at: usize, cap: &str, hash: &str) -> String {
     page_to(at, (cap, 1), hash)
 }
 
@@ -230,7 +230,11 @@ fn page_of(
 }
 
 /// A driver over `store` holding `pages` pages under `cap`, their tail reads asked.
-fn held(store: Arc<EmbeddedStore>, pages: usize, cap: &str) -> Result<Deployment, String> {
+pub(super) fn held(
+    store: Arc<EmbeddedStore>,
+    pages: usize,
+    cap: &str,
+) -> Result<Deployment, String> {
     let mut deployment = carrying(
         store,
         value::Entropy::new([3; 32]),
@@ -269,18 +273,26 @@ fn watched(deployment: &Deployment, at: usize) -> Result<u64, String> {
         .ok_or_else(|| format!("no read watches {id}"))
 }
 
-/// Answers each tail read standing by `answer` of its fields, in one transition.
-fn answer(
-    deployment: &mut Deployment,
+/// Each tail read standing answered by `answer` of its fields.
+pub(super) fn answers(
+    deployment: &Deployment,
     answer: &dyn Fn(&serde_json::Value) -> serde_json::Value,
-) -> Result<(), String> {
-    let updates: Vec<(u64, String)> = tails(deployment)
+) -> Vec<(u64, String)> {
+    tails(deployment)
         .into_iter()
         .map(|(query, follows)| {
             let tails: Vec<serde_json::Value> = follows.iter().map(answer).collect();
             (query, serde_json::json!({ "tails": tails }).to_string())
         })
-        .collect();
+        .collect()
+}
+
+/// Answers each tail read standing by `answer` of its fields, in one transition.
+fn answer(
+    deployment: &mut Deployment,
+    answer: &dyn Fn(&serde_json::Value) -> serde_json::Value,
+) -> Result<(), String> {
+    let updates = answers(deployment, answer);
     let set = deployment.version.0;
     deployment.transition(set, &updates);
     deployment.drain()
@@ -718,7 +730,7 @@ fn sent(deployment: &Deployment, kind: &str, carry: &str) -> usize {
 }
 
 /// A tail of `follow` that reads nothing and ends at the `upTo` it named.
-fn unread(follow: &serde_json::Value) -> serde_json::Value {
+pub(super) fn unread(follow: &serde_json::Value) -> serde_json::Value {
     serde_json::json!({
         "field": follow["field"],
         "rows": [],
@@ -731,7 +743,7 @@ fn unread(follow: &serde_json::Value) -> serde_json::Value {
 }
 
 /// The driver woken for a commit its store made beside it.
-fn woken(deployment: &mut Deployment, call: u64) -> Result<(), String> {
+pub(super) fn woken(deployment: &mut Deployment, call: u64) -> Result<(), String> {
     deployment.input(remote::Input::Call {
         call,
         command: remote::Command::Pull {
@@ -802,7 +814,7 @@ fn handed(deployment: &mut Deployment, at: usize, cap: (&str, i64)) -> Result<()
 }
 
 /// The opens the driver sent under `cap`.
-fn opens(deployment: &Deployment, cap: &str) -> usize {
+pub(super) fn opens(deployment: &Deployment, cap: &str) -> usize {
     deployment
         .requests
         .iter()
@@ -813,8 +825,9 @@ fn opens(deployment: &Deployment, cap: &str) -> usize {
 /// A co-member's frame placing one row of its own into `row`'s `items`
 /// (docs/spec/sync/peers.yaml, Placed): the field followed from the placement, with no write of
 /// the device's own (docs/spec/fields/log.yaml, Followed), and the prints the render dropped
-/// handed to the driver, as the kernel hands them (docs/spec/sync/pages.yaml, Rewritten).
-fn placed(deployment: &mut Deployment, row: &str) -> Result<(), String> {
+/// handed to the driver, as the kernel hands them (docs/spec/sync/pages.yaml, Rewritten); or that
+/// frame `taken` back, a verdict naming its record rejected (docs/spec/fields/log.yaml, Spent).
+pub(super) fn placed(deployment: &mut Deployment, row: &str, taken: bool) -> Result<(), String> {
     let store = Arc::clone(&deployment.store);
     let kind = sequence::Kind::List(Box::new(sequence::Kind::Map(vec![(
         "title".to_owned(),
@@ -841,16 +854,18 @@ fn placed(deployment: &mut Deployment, row: &str) -> Result<(), String> {
         ops,
     }
     .encode();
+    let (rows, taken) = if taken {
+        (Vec::new(), vec![logged])
+    } else {
+        (vec![logged], Vec::new())
+    };
     let render = storage::room::Render {
         table: TABLE.to_owned(),
         row: row.to_owned(),
         id: row.to_owned(),
         cells: vec![(
             FIELD.to_owned(),
-            storage::room::Shown::Logged {
-                rows: vec![logged],
-                taken: Vec::new(),
-            },
+            storage::room::Shown::Logged { rows, taken },
         )],
     };
     let me = sequence::room::Author {
@@ -917,7 +932,7 @@ fn reversed(dir: &Path, late: Late, by: By) -> Result<(usize, usize, bool), Stri
         .first()
         .cloned()
         .ok_or("the page changed no row")?;
-    placed(&mut deployment, &row)?;
+    placed(&mut deployment, &row, false)?;
     woken(&mut deployment, 9)?;
     handed(&mut deployment, 0, ("A", 1))?;
     let field = tails(&deployment)
@@ -961,7 +976,7 @@ fn reversed(dir: &Path, late: Late, by: By) -> Result<(usize, usize, bool), Stri
 }
 
 /// `items` patched to one other item.
-fn relisted() -> Value {
+pub(super) fn relisted() -> Value {
     let mut item = Object::new();
     item.insert("title", Value::Array(vec![Value::String("y".to_owned())]));
     let mut written = Object::new();

@@ -8,7 +8,7 @@ use crate::sync::{FunctionResult, SubscriberId, Value};
 use crate::tick::RemoteTick;
 use crate::{RemoteResult, fields::Spans};
 
-use super::session::Session;
+use super::{owed::Watch, session::Session};
 
 /// docs/spec/sync/remote.yaml, Metered
 const NAMED: usize = (Limits::INDEX_RANGES - 1) / 2;
@@ -16,23 +16,19 @@ const NAMED: usize = (Limits::INDEX_RANGES - 1) / 2;
 /// docs/spec/sync/remote.yaml, Metered
 #[derive(Default)]
 pub(crate) struct Unlogged {
-    watch: Option<Watch>,
-}
-
-struct Watch {
-    id: SubscriberId,
-    rows: Vec<Asked>,
-    taken: Option<u64>,
+    watch: Option<Watch<Asked>>,
 }
 
 impl Unlogged {
     /// docs/spec/sync/remote.yaml, Metered
-    pub(crate) fn turn(&mut self, session: &mut Session) -> RemoteResult<RemoteTick> {
-        let mut tick = RemoteTick::default();
+    pub(crate) fn turn(
+        &mut self,
+        session: &mut Session,
+        tick: &mut RemoteTick,
+    ) -> RemoteResult<()> {
         if let Some(watch) = &mut self.watch {
             let stamp = session.base.latest_results().stamp(&watch.id);
             if stamp.is_some() && stamp != watch.taken {
-                watch.taken = stamp;
                 let mut answer = Self::answer(session, watch.id).unwrap_or_default();
                 answer.sort_by(f64::total_cmp);
                 let mut answer = answer.into_iter().peekable();
@@ -59,28 +55,18 @@ impl Unlogged {
                     }
                     tick.revisions(kept, crate::Retained::Flip);
                 }
+                watch.taken = stamp;
             }
         }
         let rows = session
             .store
             .step(Partition, |store| Ok(store.fields().asking(NAMED)?))?;
-        if self.watch.as_ref().is_some_and(|watch| watch.rows == rows) {
-            return Ok(tick);
-        }
-        if let Some(watch) = self.watch.take() {
-            session.base.unsubscribe(watch.id);
-        }
-        if rows.is_empty() {
-            return Ok(tick);
-        }
-        let id = session.pull(crate::protocol::unlogged_args(&rows)?)?;
-        self.watch = Some(Watch {
-            id,
-            rows,
-            taken: None,
-        });
-        session.need()?;
-        Ok(tick)
+        Watch::over(
+            &mut self.watch,
+            session,
+            &rows,
+            crate::protocol::unlogged_args,
+        )
     }
 
     /// docs/spec/sync/remote.yaml, Metered

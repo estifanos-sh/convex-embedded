@@ -3,7 +3,7 @@
 use crate::store::Access::Partition;
 use std::collections::{BTreeMap, BTreeSet};
 
-use storage::{Fed, Follow, WIRE_ENDPOINT_PUSH};
+use storage::{Follow, WIRE_ENDPOINT_PUSH};
 
 use super::{
     ops::Waiter,
@@ -85,6 +85,8 @@ pub(crate) struct Feeds {
     restored: bool,
     /// docs/spec/sync/driver.yaml, Seed
     opens: BTreeMap<u32, Open>,
+    /// docs/spec/fields/log.yaml, Seeded
+    owed: BTreeSet<String>,
     next: u32,
     /// docs/spec/fields/sequencer.yaml, Lag
     landing: BTreeSet<String>,
@@ -414,10 +416,7 @@ impl Feeds {
     }
 
     /// docs/spec/fields/log.yaml, Seeded
-    pub(crate) fn fed(&mut self, session: &mut Session, at: &Place, fed: &Fed) -> RemoteResult<()> {
-        if !matches!(fed, Fed::Unseeded) {
-            return Ok(());
-        }
+    pub(crate) fn unseeded(&mut self, at: &Place) {
         let name = storage::reference(&at.0, &at.1, &at.2);
         let owed = self
             .held
@@ -435,7 +434,15 @@ impl Feeds {
                 }
             });
         if owed {
+            self.owed.insert(name);
+        }
+    }
+
+    /// docs/spec/fields/log.yaml, Seeded
+    pub(crate) fn open_owed(&mut self, session: &mut Session) -> RemoteResult<()> {
+        while let Some(name) = self.owed.first().cloned() {
             self.open(session, &name)?;
+            self.owed.remove(&name);
         }
         Ok(())
     }

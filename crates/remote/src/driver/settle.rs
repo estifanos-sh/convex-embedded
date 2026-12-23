@@ -20,7 +20,7 @@ use crate::{
 };
 
 /// docs/spec/fields/merge.yaml, Assigned
-type Wrote = (RemoteTick, storage::Written, Vec<(String, i64)>);
+type Wrote = (storage::Written, Vec<(String, i64)>);
 
 /// docs/spec/sync/remote.yaml, Settled
 pub(super) struct Settlement<'a> {
@@ -32,19 +32,36 @@ pub(super) struct Settlement<'a> {
 }
 
 impl Settlement<'_> {
+    /// docs/spec/sync/remote.yaml, Settled
+    fn cause(&self) -> Option<RemoteMutationCause> {
+        let answered = self.answer.reason.as_deref().map(|reason| {
+            match self.answer.data.as_deref().and_then(described) {
+                Some((inner, message)) => RemoteMutationCause::new(Some(inner), message),
+                None => {
+                    RemoteMutationCause::new(self.settled.err().map(RejectionCode::as_str), reason)
+                }
+            }
+        });
+        answered.or_else(|| {
+            self.settled
+                .err()
+                .map(|code| RemoteMutationCause::new(Some(code.as_str()), code.text()))
+        })
+    }
+
     /// docs/spec/fields/log.yaml, Prepared
     pub(super) fn write(
         &self,
         session: &Session,
         verdicts: Option<&mut dyn storage::RemoteVerdicts>,
+        tick: &mut RemoteTick,
     ) -> RemoteResult<Wrote> {
         #[cfg(feature = "counters")]
         let _settle = storage::Phase::enter("settle");
         let now = session.clock.now_ms();
         let answer = self.answer;
         let observed = session.observed();
-        let mut tick = RemoteTick::default();
-        let (settled, answered) = session.store.step(Partition, |store| {
+        let (mut settled, answered) = session.store.step(Partition, |store| {
             let queued = self.envelope;
             let projections =
                 authoritative_projections(store, queued, answer, now, self.committed_at)?;
@@ -86,26 +103,21 @@ impl Settlement<'_> {
             };
             #[cfg(feature = "counters")]
             let _store = storage::Phase::enter("store settle");
-            let (mut settled, answered) =
-                settle(store, queued, (now, observed), (outcome, rows), verdicts)?;
-            tick.projected(&mut settled.projection, false);
-            respelled(&mut tick, &settled.refused);
-            ended(store, queued, &mut tick)?;
-            Ok((settled, answered))
+            Ok(settle(
+                store,
+                queued,
+                (now, observed),
+                (outcome, rows),
+                verdicts,
+            )?)
         })?;
-        let cause = self.answer.reason.as_deref().map(|reason| {
-            match self.answer.data.as_deref().and_then(described) {
-                Some((inner, message)) => RemoteMutationCause::new(Some(inner), message),
-                None => {
-                    RemoteMutationCause::new(self.settled.err().map(RejectionCode::as_str), reason)
-                }
-            }
-        });
-        let cause = cause.or_else(|| {
-            self.settled
-                .err()
-                .map(|code| RemoteMutationCause::new(Some(code.as_str()), code.text()))
-        });
+        tick.projected(&mut settled.projection, false);
+        respelled(tick, &settled.refused);
+        // docs/spec/storage/ids.md, First
+        for (table, row_id) in &self.envelope.local_images {
+            tick.ended(table, row_id.clone());
+        }
+        let cause = self.cause();
         if let Some(cause) = &cause {
             tick.push_error(cause.describe());
         }
@@ -137,7 +149,7 @@ impl Settlement<'_> {
             framed: framed(self.envelope),
             rooms: rooms(self.envelope),
         });
-        Ok((tick, answered, settled.unkeyed))
+        Ok((answered, settled.unkeyed))
     }
 
     /// docs/spec/sync/remote.yaml, Settled
@@ -182,18 +194,6 @@ fn respelled(tick: &mut RemoteTick, refused: &[storage::Rejection]) {
         tick.push_failed += 1;
         tick.push_error(Code::rejecting(*rejection).stated().to_owned());
     }
-}
-
-/// docs/spec/storage/ids.md, Behind
-fn ended(
-    store: &storage::Step<'_>,
-    queued: &PushEnvelope,
-    tick: &mut RemoteTick,
-) -> RemoteResult<()> {
-    for (table, row_id) in &queued.local_images {
-        tick.ended(table, filed(store, table, row_id)?);
-    }
-    Ok(())
 }
 
 /// docs/spec/storage/ids.md, Behind; docs/spec/sync/pages.yaml, Rejected

@@ -2928,6 +2928,11 @@ impl Held {
     }
 
     /// docs/spec/fields/sequencer.yaml, Lag
+    pub fn unlag(&mut self) {
+        self.moved = None;
+    }
+
+    /// docs/spec/fields/sequencer.yaml, Lag
     pub fn fell(&mut self, names: Vec<String>) {
         let Some(moved) = self.moved.as_mut() else {
             return;
