@@ -1,0 +1,219 @@
+import Embedded.Flat
+import Embedded.Framed
+
+/-!
+# The frames against the log, on the trees that broke earlier models
+
+`Embedded.Framed` and `Embedded.Flat` import nothing of each other; this file puts one tree to both.
+Each case is a tree a model of these frames once got wrong, with what it should come to written out.
+`lake exe search` puts every small tree to both the same way.
+-/
+
+namespace Embedded.Framed
+
+def Metric.kind : Metric → Flat.Kind
+  | .documentsRead => .read
+  | .bytesRead => .bytes
+  | .documentsWritten => .write
+  | .filesWritten => .file
+  | .functionsScheduled => .job
+
+def Metric.of : Flat.Kind → Metric
+  | .read => .documentsRead
+  | .bytes => .bytesRead
+  | .write => .documentsWritten
+  | .file => .filesWritten
+  | .job => .functionsScheduled
+
+def Amount.flat (a : Amount) : List (Flat.Kind × Nat) :=
+  (Metric.all.map fun m => (m.kind, a m)).filter (·.2 != 0)
+
+def Op.flat : Op → Flat.Step
+  | .spend all => .spend (all.map Amount.flat)
+  | .get row => .get row
+  | .insert row pre => .insert row pre
+  | .sit m => .sit m
+  | .fence row => .fence row
+  | .place row field value => .field row field value false
+  | .hold row field value => .field row field value true
+  | .patch row => .patch row
+
+def Fate.flat : Fate → Flat.Fate
+  | .start => .barred
+  | .sound => .sound
+  | .value => .big
+  | .carried => .heavy
+  | .invalid => .invalid
+
+def Tree.flat : Tree → Flat.Tree
+  | .done => .done
+  | .throw => .throw
+  | .lost => .lost
+  | .op o caught rest => .step o.flat caught rest.flat
+  | .call c body rest => .call {
+      handed := Metric.all.filterMap fun m => (c.handed m).map (m.kind, ·)
+      load := c.load.flat
+      context := c.context.flat
+      answer := c.crossing.flat
+      fate := c.fate.flat
+      caught := c.caught } body.flat rest.flat
+
+/-- What a record came to: what it spent of each metric, what its push then owes of each, and how it
+ended. A run that is lost is the deployment's whole, and spends nothing here. -/
+abbrev Verdict := List Nat × List Nat × Flat.End
+
+/-- The verdict of the frames. -/
+def Tree.design (convex : Metric → Option Nat) (t : Tree) : Verdict :=
+  let e := run convex t
+  let owed := Metric.all.map fun m => e.state.reserved m - e.state.released m
+  match e.outcome with
+  | .lost => ([], [], .lost)
+  | .answered => (Metric.all.map e.state.spent, owed, .answered)
+  | _ => (Metric.all.map e.state.spent, owed, .threw)
+
+/-- The verdict of the log. -/
+def Tree.reference (convex : Metric → Option Nat) (t : Tree) : Verdict :=
+  match Flat.run (fun k => convex (.of k)) t.flat with
+  | (_, _, .lost) => ([], [], .lost)
+  | verdict => verdict
+
+/-- Acts none of whose refusals the handler catches. -/
+def acts (os : List Op) (rest : Tree) : Tree := os.foldr (.op · false) rest
+
+/-- A call its caller catches. -/
+def caught (body rest : Tree) (fate : Fate := .sound) (crossing : Amount := nothing) : Tree :=
+  .call { fate, crossing } body rest
+
+/-- Calls one after another that each hold a row, patch it and throw. -/
+def thrown (n : Nat) : Tree := many n {} (acts [.hold 1 1 1, .patch 1] .throw) .done
+
+def oneJob : Amount
+  | .functionsScheduled => 1
+  | _ => 0
+
+/-- A caught call handed one read. -/
+def oneOnly (body : Tree) : Tree :=
+  .call { handed := upto .documentsRead 1 } body .done
+
+structure Case where
+  tree : Tree
+  convex : Metric → Option Nat := fun _ => none
+  /-- Documents read, bytes read, documents written, files written, functions scheduled. -/
+  spent : List Nat
+  owed : List Nat := [0, 0, 0, 0, 0]
+  ending : Flat.End := .answered
+
+def Case.right (c : Case) : Bool :=
+  let verdict := (c.spent, c.owed, c.ending)
+  c.tree.design c.convex == verdict && c.tree.reference c.convex == verdict
+
+/-- How a call ends, and what that keeps. -/
+def endings : List Case := [
+  /- A row inserted, then a value past Convex's bound: nothing was seated, and nothing stays. -/
+  { tree := caught (acts [.insert 1 1] .done) .done (fate := .value), spent := [0, 0, 0, 0, 0] },
+  /- The same, its answer refused past a limit: nothing stays but the read that was refused. -/
+  { tree := caught (acts [.insert 1 1] .done) .done (crossing := oneRead 5)
+    convex := upto .documentsRead 2
+    spent := [1, 5, 0, 0, 0] },
+  /- A row held, then a value past Convex's bound: read for its hold and never seated. -/
+  { tree := caught (acts [.hold 1 1 1] .done) .done (fate := .value), spent := [1, 1, 0, 0, 0] },
+  /- A row held, then its answer refused past a limit: seated, and the refused read counts. -/
+  { tree := caught (acts [.hold 1 1 1] .done) .done (crossing := oneRead 5)
+    convex := upto .documentsRead 4
+    spent := [3, 7, 0, 0, 0] },
+  /- It carried more than a call may: the run is lost, whatever its caller catches. -/
+  { tree := caught .done .done (fate := .carried), spent := [], owed := [], ending := .lost },
+  /- Its validator refused what it answered: its write stays, and what its push owes. -/
+  { tree := caught (acts [.insert 1 1] .done) .done (fate := .invalid)
+    spent := [0, 0, 1, 0, 0]
+    owed := [2, 0, 2, 0, 0] },
+  /- Two reads caught under a limit of one: the record does not answer. -/
+  { tree := caught (acts [.spend [oneRead 1, oneRead 2]] .done) .done
+    convex := upto .documentsRead 1
+    spent := [2, 3, 0, 0, 0]
+    ending := .threw }]
+
+/-- What a throw drops of what was reserved. -/
+def reservations : List Case := [
+  /- One held row, and calls that hold it, patch it and throw: two reads each, and no more owed for
+  nine than for one. -/
+  { tree := acts [.hold 1 1 1] (thrown 1), spent := [3, 3, 1, 0, 0], owed := [2, 0, 5, 0, 1] },
+  { tree := acts [.hold 1 1 1] (thrown 9), spent := [19, 19, 1, 0, 0], owed := [2, 0, 5, 0, 1] },
+  /- A held row's patch refused as it writes: the push owes the row's read as before. -/
+  { tree := acts [.hold 1 1 1] (.op (.patch 1) true .done)
+    convex := upto .documentsWritten 5
+    spent := [1, 1, 1, 0, 0]
+    owed := [3, 1, 5, 0, 1]
+    ending := .threw }]
+
+/-- What a function has in memory, and what it then reads again. -/
+def memories : List Case := [
+  { tree := caught (acts [.get 1, .get 1] .throw) .done, spent := [1, 1, 0, 0, 0] },
+  { tree := caught (acts [.patch 1, .get 1] .done) .done, spent := [2, 2, 1, 0, 0] },
+  /- A row read, a call that patches it, and the row again: read again where the call answered, and
+  not where it threw. -/
+  { tree := caught (acts [.get 1] (caught (acts [.patch 1] .done) (acts [.get 1] .done))) .done
+    spent := [4, 4, 1, 0, 0] },
+  { tree := caught (acts [.get 1] (caught (acts [.patch 1] .throw) (acts [.get 1] .done))) .done
+    spent := [3, 3, 0, 0, 0] },
+  /- A write of the component's own tables between two reads of a row. -/
+  { tree := caught (acts [.get 1, .spend [oneRead 9, oneWrite], .get 1] .done) .done
+    spent := [2, 10, 1, 0, 0] }]
+
+/-- Which rows are seated, and how often. -/
+def seats : List Case := [
+  /- A field held at another value and then at its own. -/
+  { tree := caught (acts [.hold 1 1 1, .hold 1 1 0] .done) .done
+    spent := [1, 1, 0, 0, 0]
+    owed := [3, 1, 5, 0, 1] },
+  /- Two rows held with room for one patch: the second is tried, counts and is refused. -/
+  { tree := acts [.hold 1 1 1, .hold 2 1 1] (caught .done .done)
+    convex := upto .documentsWritten 10
+    spent := [2, 3, 2, 0, 0]
+    owed := [4, 2, 9, 0, 1]
+    ending := .threw },
+  /- And with room for neither: the second is not tried. -/
+  { tree := acts [.hold 1 1 1, .hold 2 1 1] (caught .done .done)
+    convex := upto .documentsWritten 9
+    spent := [1, 1, 1, 0, 0]
+    owed := [5, 3, 9, 0, 1]
+    ending := .threw },
+  /- A seat refused is tried once, for one call after it as for nine. -/
+  { tree := oneOnly (acts [.hold 1 1 1] (many 1 {} .done .done)), spent := [2, 2, 0, 0, 0] },
+  { tree := oneOnly (acts [.hold 1 1 1] (many 9 {} .done .done)), spent := [2, 2, 0, 0, 0] }]
+
+/-- Each metric held to its own limit, one charge at a time. -/
+def metrics : List Case := [
+  { tree := acts [.spend [oneRead 1]] .done
+    convex := upto .functionsScheduled 0
+    spent := [1, 1, 0, 0, 0] },
+  { tree := acts [.spend [oneJob]] .done
+    convex := upto .functionsScheduled 0
+    spent := [0, 0, 0, 0, 0]
+    ending := .threw },
+  /- One read reserved, one that fits and one that does not, under a limit of two. The second is
+  spent, so once the call threw its caller has no read left. -/
+  { tree := caught (acts [.sit 1, .spend [oneRead 1, oneRead 2]] .done) (acts [.get 7] .done)
+    convex := upto .documentsRead 2
+    spent := [3, 10, 0, 0, 0]
+    ending := .threw },
+  /- A call past the one read it was handed, which it caught, inserts a row and holds it: both only
+  reserve reads, so neither is refused, and its seat then spends one more. -/
+  { tree := oneOnly (.op (.spend [oneRead 1, oneRead 2]) true
+      (acts [.insert 10 1, .hold 10 1 1] .done))
+    spent := [3, 13, 0, 0, 0] }]
+
+theorem right :
+    (endings ++ reservations ++ memories ++ seats ++ metrics).all Case.right = true := by decide
+
+/-- What runs cost that earlier counts missed: an act of N charges, N rows touched before N empty
+calls, and N such calls past a refused seat. Each grows as N does. -/
+theorem counted :
+    let cost (t : Tree) := cost { handed := fun _ => none, convex := fun _ => none } [] .first t
+    let held (n : Nat) := oneOnly (acts [.hold 1 1 1] (many n {} .done .done))
+    let touched (n : Nat) := acts ((List.range n).map .get) (many n {} .done .done)
+    [1, 10, 20].map (fun n => cost (acts [.spend (.replicate n (oneRead 1))] .done)) = [1, 10, 20] ∧
+      [1, 10, 20].map (fun n => cost (touched n)) = [9, 90, 180] ∧
+      [1, 10, 20].map (fun n => cost (held n)) = [45, 99, 159] := by decide
+
+end Embedded.Framed

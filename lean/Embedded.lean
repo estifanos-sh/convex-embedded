@@ -61,3 +61,4 @@ import Embedded.Law
 import Embedded.Chunks
 import Embedded.Crossed
 import Embedded.Granted
+import Embedded.Framed.Cases
