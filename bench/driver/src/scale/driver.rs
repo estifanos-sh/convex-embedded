@@ -36,7 +36,8 @@
 //!   arguments name nothing of its rows, and its answer carries every row whole, as a Convex
 //!   query's result does (docs/spec/sync/pages.yaml, Watch); the turns that take the answer up
 //!   decode the page whole, growing with it, never faster, and land its one changed row, which
-//!   with the rest of the turn allocates within 1.2x as often as it did at `n`; their bytes
+//!   with the rest of the turn allocates within 1.2x as often as it did at `n`, and what the
+//!   answer moved of the page's membership is named in bytes within 1.2x; their bytes
 //!   allocated, and the decoding of the answer within them, grow with the page; the bytes the
 //!   store writes for them stay within 2x, the changed row's alone (docs/spec/sync/pages.yaml,
 //!   Unchanged).
@@ -1536,6 +1537,9 @@ struct Changed {
     /// Of the turn's allocations, the rows lane's decoding of the page (`rows: fetched`) and its
     /// landing of the changed rows (`rows: apply`).
     phased: (u64, u64),
+    /// The bytes allocated to name what the answer moved of the page's membership
+    /// (`rows: unchanged`).
+    membership: u64,
     /// The bytes the store's files grew by over those turns.
     written: u64,
 }
@@ -1685,11 +1689,12 @@ fn changed(dir: &Path, n: usize) -> Result<Changed, String> {
     bench_trace::phases::clear();
     deployment.transition(query_set, &[(query, template)]);
     deployment.drain()?;
-    let mut phased = (0, 0);
+    let (mut phased, mut membership) = ((0, 0), 0);
     for (phase, [entries, blocks, bytes]) in bench_trace::phases::take() {
         match phase {
             "rows: fetched" => phased.0 += blocks,
             "rows: apply" => phased.1 += blocks,
+            "rows: unchanged" => membership += bytes,
             _ => {}
         }
         println!(
@@ -1709,6 +1714,7 @@ fn changed(dir: &Path, n: usize) -> Result<Changed, String> {
         turn: (deployment.blocks, deployment.allocated),
         decode: (decoded.blocks, decoded.allocated),
         phased,
+        membership,
         written,
     })
 }
@@ -3845,7 +3851,8 @@ fn answer(n: usize) -> Result<(u64, u64), String> {
 
 /// The gates of the turn that takes up one changed row's answer at `n` and `10n` rows: the page
 /// decoded whole grows with it (docs/spec/sync/pages.yaml, Watch); the changed row landed and the
-/// rest of the turn stay within 1.2x (docs/spec/sync/pages.yaml, Unchanged).
+/// rest of the turn stay within 1.2x, and so do the bytes naming what the answer moved of the
+/// page's membership (docs/spec/sync/pages.yaml, Unchanged).
 fn turned(small: &Changed, large: &Changed) -> bool {
     let mut held = true;
     held &= super::linear(
@@ -3884,6 +3891,15 @@ fn turned(small: &Changed, large: &Changed) -> bool {
             5 * at_m <= 6 * at,
         );
     }
+    held &= report(
+        "answer: the turn: the page's membership moved (rows: unchanged)",
+        "bytes allocated",
+        100,
+        i64::try_from(small.membership).unwrap_or(i64::MAX),
+        i64::try_from(large.membership).unwrap_or(i64::MAX),
+        "<= 1.2x",
+        5 * large.membership <= 6 * small.membership,
+    );
     held
 }
 

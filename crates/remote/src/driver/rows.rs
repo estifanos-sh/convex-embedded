@@ -3801,6 +3801,22 @@ impl RowsLane {
         Ok(true)
     }
 
+    /// docs/spec/sync/pages.yaml, Unchanged
+    fn membership(
+        &self,
+        names: &dyn Namer,
+        (page_id, printed): (&str, bool),
+        held: &HeldPage,
+        page: &mut pull::PullPage,
+    ) -> RemoteResult<storage::Membership> {
+        #[cfg(feature = "counters")]
+        let _unchanged = storage::Phase::enter("rows: unchanged");
+        match self.pages.get(page_id).filter(|_| printed) {
+            Some(before) => before.unchanged(names, &held.prints, page),
+            None => Ok(storage::Membership::Whole(held.prints.spell(names)?)),
+        }
+    }
+
     fn taken(&mut self, page: &pull::PullPage) {
         self.roomed.extend(page.changes.iter().filter_map(|change| {
             let units = change.units.clone()?;
@@ -5054,11 +5070,7 @@ impl RowsLane {
                     self.reload(session, names, &page_id)?;
                     self.alone(names, &page_id, &page)?;
                     let part = held.take(names, &mut page);
-                    // docs/spec/sync/pages.yaml, Unchanged
-                    let members = match self.pages.get(&*page_id).filter(|_| printed) {
-                        Some(before) => before.unchanged(names, &held.prints, &mut page)?,
-                        None => storage::Membership::Whole(held.prints.spell(names)?),
-                    };
+                    let members = self.membership(names, (&page_id, printed), &held, &mut page)?;
                     self.taken(&page);
                     Some((page_id, page, false, part, members))
                 }
