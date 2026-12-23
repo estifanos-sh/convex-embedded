@@ -415,8 +415,8 @@ the moved epoch again, is the event that keeps and empties it.
 Each push that writes (a record's call, an upload's reservation or binding, a snapshot's open or
 close) names the epoch its store replicated, and the deployment refuses one naming another
 `EMBEDDED_PROTOCOL_MISMATCH` expecting this contract, writing nothing: the push reads the epoch with
-the state's stamp on its stale snapshot, before its handler, and an epoch that moved past that
-snapshot rolls the call back whole (fields/log.yaml, Snapshot), so a push that writes nothing reads
+the state's stamp before its handler, where fields/log.yaml Snapshot places that read, and an epoch
+that moved past it rolls the call back whole (fields/log.yaml, Snapshot), so a push that writes nothing reads
 none. A push the session sends
 again on a new connection after a reset, as Convex resends every unanswered mutation, is held
 (Held), and its record replays from the reopened store's outbox. A store that has read no epoch

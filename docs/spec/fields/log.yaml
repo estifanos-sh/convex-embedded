@@ -139,7 +139,9 @@ Snapshot:
     and reads everything else of the component on its stale
     snapshot, a query outside its read set (mutations/commit/timestamps.yaml, Snapshot): the
     state's stamp and epoch, the writer's dictionary entry, an id's lineage, the field's control and seed, and the settled state and own
-    unfolded rows a read renders (Reads); a mixed record's push reads in its transaction what
+    unfolded rows a read renders (Reads); a record that holds no field reads its writer's admission and
+    the contracts document, the state's stamp, epoch and secret, in its transaction instead of on
+    that snapshot, so its push conflicts too with a write of the contracts document; a mixed record's push reads in its transaction what
     Hold names besides. Each row the record names (its fields', its held fields' and the audiences
     its call names, fields/sealed.yaml, Rooted) the push reads once on that snapshot, uncharged
     (runtime/meta.yaml, Stale), where the snapshot is its transaction's own, and keeps it through

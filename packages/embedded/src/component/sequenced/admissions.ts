@@ -1,9 +1,7 @@
 import type { Doc, Id, MutationCtx } from "../server";
 import { internal } from "../_generated/api";
 import { hostedError } from "../../lib/error";
-import { Paged } from "../../server/paged";
-import { Snapshot } from "../chunked/snapshot";
-import { Unpushed } from "../chunked/unpushed";
+import { Contract } from "../contract";
 import type { Admitted, Logged } from "../chunked/log";
 import type { Fields, Patch } from "../chunked/store";
 import type { Admission } from "./answers";
@@ -83,17 +81,10 @@ export class Admissions implements Admitted<Logged> {
 
   /** {@link SnapshotLaw}, {@link Hold} */
   static async view(this: void, ctx: MutationCtx, writer: string): Promise<Viewed> {
-    const {
-      writer: snap,
-      at,
-      stood,
-    } = await ctx.runQuery(
-      internal.chunks.view,
-      { writer, whole: false, fields: Paged.encode([]) },
-      { useStaleSnapshot: true },
-    );
-    if (at !== ctx.meta.getSnapshotTs()) throw Unpushed.encode({ kind: "unsnapshot" });
-    return { admission: await new Snapshot(snap).admission(writer), stood };
+    return {
+      admission: await Replicas.row(ctx.db, writer),
+      stood: (await Contract.open(ctx.db)).row,
+    };
   }
 
   get from(): number {
