@@ -205,8 +205,9 @@ entry is reclaimed as its id is renamed or its row deleted, by one seek of the r
 
 ## Cost
 
-Localizing a row costs the references it holds, never a table's size: a write that names its row's
-ids looks each hosted id up once, and notes the ones no mapping names (Unnamed) from that answer.
+Localizing costs the references a write holds, never a table's size: a write, or a landing over all
+its rows and their pairs, looks each hosted id up once, a miss included, and notes the ones no
+mapping names (Unnamed) from that answer.
 
 ## Kept
 

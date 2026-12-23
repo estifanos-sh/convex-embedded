@@ -2243,13 +2243,14 @@ impl Txn<'_> {
         let members = self
             .driver
             .keys(&mut |keys| keys.memberships(&identity, subscription))?;
-        self.fields_named(&members)
+        self.fields_named(&members, &super::remote::Ids::default())
     }
 
-    /// docs/spec/sync/driver.yaml, Follow
-    pub(crate) fn fields_named<'m>(
+    /// docs/spec/sync/driver.yaml, Follow; docs/spec/storage/ids.md, Cost
+    pub(super) fn fields_named(
         &self,
-        members: impl IntoIterator<Item = &'m RemoteMember>,
+        members: &[RemoteMember],
+        ids: &super::remote::Ids,
     ) -> Result<Vec<String>, StorageError> {
         let mut names = Vec::new();
         for member in members {
@@ -2261,10 +2262,15 @@ impl Txn<'_> {
             if runtime.def.merge_fields.is_empty() {
                 continue;
             }
-            let Some(mapping) = self.id_hosted(&member.table, &member.server_document_id)? else {
+            let row = match ids.get(&member.table, &member.server_document_id) {
+                Some(filing) => filing.local().map(str::to_owned),
+                None => self
+                    .id_hosted(&member.table, &member.server_document_id)?
+                    .map(|mapping| mapping.local_id),
+            };
+            let Some(row) = row else {
                 continue;
             };
-            let row = mapping.local_id;
             for def in &runtime.def.merge_fields {
                 names.push(super::reference(&member.table, &row, &def.field));
             }

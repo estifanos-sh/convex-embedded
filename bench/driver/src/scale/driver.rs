@@ -2086,6 +2086,7 @@ fn held_record(
         read_at: None,
         tails: Vec::new(),
         landed: Vec::new(),
+        carried: Vec::new(),
     };
     let write = storage::RemoteHeldWrite {
         lent: None,
@@ -3404,6 +3405,7 @@ pub fn granted(store: &EmbeddedStore, n: usize) -> Result<(), storage::StorageEr
         read_at: None,
         tails: Vec::new(),
         landed: Vec::new(),
+        carried: Vec::new(),
     })?;
     let grants: Vec<_> = ids
         .iter()
@@ -5133,6 +5135,7 @@ fn paired(dir: &Path) -> Result<bool, String> {
             read_at: None,
             tails: Vec::new(),
             landed: Vec::new(),
+            carried: Vec::new(),
         })
         .map_err(|error| error.to_string())?;
     let count = (0..n)

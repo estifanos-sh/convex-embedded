@@ -126,8 +126,6 @@ pub(crate) struct Paged {
     pub(crate) taken: u64,
     /// docs/spec/sync/driver.yaml, Follow
     pub(crate) moved: BTreeSet<String>,
-    /// docs/spec/sync/driver.yaml, Follow
-    pub(crate) carried: Vec<storage::RemoteMember>,
     /// docs/spec/fields/feeds.yaml, Unrevoked
     pub(crate) ungranted: super::tails::Ungranted,
 }
@@ -1358,14 +1356,6 @@ impl Watch {
             }
         }
         self.drained(session, &names)?;
-        if !paged.carried.is_empty() {
-            let listed = session.store.step(Partition, |store| {
-                let carried = paged.carried.iter().collect::<Vec<_>>();
-                Ok(store.fields().named(&carried)?)
-            })?;
-            paged.moved.extend(listed);
-            paged.carried.clear();
-        }
         for name in &paged.moved {
             let name = Name::decode(name)?;
             // docs/spec/fields/feeds.yaml, Renewed

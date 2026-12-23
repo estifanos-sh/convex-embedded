@@ -325,6 +325,7 @@ fn listing(before: Before, n: usize, clock: i64) -> storage::RemotePageWrite {
         read_at: None,
         tails: Vec::new(),
         landed: Vec::new(),
+        carried: Vec::new(),
     }
 }
 

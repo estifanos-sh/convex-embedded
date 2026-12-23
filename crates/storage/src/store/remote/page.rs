@@ -1,13 +1,13 @@
 use super::super::{
-    AuthoritativeApplyResult, AuthoritativeRow, FxHashMap, FxHashSet, Ident, RemoteMember,
-    RemotePageWrite, RemotePageWriteResult, ResultEntry, StorageError, Txn,
+    AuthoritativeApplyResult, AuthoritativeRow, FxHashSet, Ident, RemoteMember, RemotePageWrite,
+    RemotePageWriteResult, ResultEntry, StorageError, Txn,
 };
 use crate::keyspace::memberships::PageNames;
 use crate::types::{HeldRow, Membership, RecordOrder, RowKey};
 use std::borrow::Cow;
 
 use super::adopt::{Delivered, Fresh};
-use super::{Deletion, Located, Membered, PartsDisclosure, ResultDisclosure, Stood};
+use super::{Deletion, Filing, Ids, Located, Membered, PartsDisclosure, ResultDisclosure, Stood};
 
 /// docs/spec/sync/pages.yaml, Unchanged
 #[derive(Default)]
@@ -152,6 +152,7 @@ impl Txn<'_> {
     fn remote_page_rows<'a>(
         &self,
         projections: &'a [AuthoritativeRow],
+        ids: &mut Ids,
     ) -> Result<Option<PageRows<'a>>, StorageError> {
         let mut rows = PageRows::default();
         for record in projections {
@@ -165,6 +166,10 @@ impl Txn<'_> {
             // docs/spec/storage/ids.md, First
             let found = self.id_hosted_headed(&record.table, &record.server_document_id)?;
             if self.remote_head_held(&held, &found)? {
+                let filing = found.mapping.as_ref().map_or(Filing::Unmapped, |mapping| {
+                    Filing::Local(mapping.local_id.clone())
+                });
+                ids.file(held.table, held.server_document_id, filing);
                 if let Some(head) = found.head.filter(|_| held.live) {
                     rows.landed.push(RowKey {
                         table: record.table.clone(),
@@ -205,12 +210,13 @@ impl Txn<'_> {
             .iter()
             .map(|record| (record.table.clone(), record.server_document_id.clone()))
             .collect::<Vec<_>>();
+        let mut ids = Ids::default();
         let Some(PageRows {
             fresh,
             kept,
             landed,
             mut located,
-        }) = self.remote_page_rows(projections)?
+        }) = self.remote_page_rows(projections, &mut ids)?
         else {
             return Ok(RemotePageWriteResult {
                 stale: true,
@@ -227,6 +233,7 @@ impl Txn<'_> {
             &mut fresh.into_iter().map(Ok),
             Delivered::Page,
             &mut located,
+            &mut ids,
         )?;
         projection.unprinted = unprinted;
         self.origin_units_land(&pull.landed)?;
@@ -255,7 +262,7 @@ impl Txn<'_> {
         )?;
         let unmapped = self.remote_page_disclosure_verify(&carried, &entered, &located)?;
         if !unmapped.is_empty() {
-            self.remote_page_adopt(&carried, kept, &unmapped, &mut projection)?;
+            self.remote_page_adopt(&carried, kept, &unmapped, (&mut projection, &mut ids))?;
         }
         let (files, downloads) = if pull.kept {
             (Vec::new(), false)
@@ -285,6 +292,7 @@ impl Txn<'_> {
             paired,
             unlisted,
             landed,
+            named: self.fields_named(&pull.carried, &ids)?,
         };
         self.fields_page_tails(&pull.tails, &mut written)?;
         Ok(written)
@@ -450,7 +458,7 @@ impl Txn<'_> {
         carried: &[(String, String)],
         kept: Vec<&AuthoritativeRow>,
         unmapped: &[RemoteMember],
-        projection: &mut AuthoritativeApplyResult,
+        (projection, ids): (&mut AuthoritativeApplyResult, &mut Ids),
     ) -> Result<(), StorageError> {
         let adopting = kept
             .into_iter()
@@ -462,7 +470,7 @@ impl Txn<'_> {
             })
             .map(Cow::Borrowed)
             .collect::<Vec<_>>();
-        let adopted = self.remote_doc_page_write(adopting, Delivered::Adopted)?;
+        let adopted = self.remote_doc_page_write(adopting, Delivered::Adopted, ids)?;
         projection.committed.extend(adopted.committed);
         projection.reroots.extend(adopted.reroots);
         match self
@@ -535,6 +543,7 @@ impl Txn<'_> {
         expected_commit_seq: i64,
     ) -> Result<AuthoritativeApplyResult, StorageError> {
         let mut applicable = Vec::with_capacity(projections.len());
+        let mut ids = Ids::default();
         // docs/spec/sync/push.yaml, Answered
         let mut settled = Vec::new();
         let mut cleared = Vec::new();
@@ -557,7 +566,7 @@ impl Txn<'_> {
                     &local_id,
                     mapping.head.as_ref(),
                     Delivered::Settled(born),
-                    &mut FxHashMap::default(),
+                    &mut ids,
                 )?;
                 continue;
             }
@@ -582,6 +591,7 @@ impl Txn<'_> {
         let mut result = self.remote_doc_page_write(
             applicable.into_iter().map(Cow::Borrowed).collect(),
             Delivered::Settled(born),
+            &mut ids,
         )?;
         for (table, local_id, now_ms, accepted) in settled {
             let accepted = if self.remote_doc_read(&table, &local_id)?.is_some() {

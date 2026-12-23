@@ -1,7 +1,7 @@
 use super::{
-    AuthoritativeRow, DeleteIn, DocWrite, EmbeddedStore, FxHashSet, IdMap, IdMappingContent,
-    RemoteMember, RemoteSettlementOutcome, RemoteSettlementWrite, RowHead, StorageError, TableDef,
-    Txn, WriteBatch,
+    AuthoritativeRow, DeleteIn, DocWrite, EmbeddedStore, FxHashMap, FxHashSet, IdMap,
+    IdMappingContent, RemoteMember, RemoteSettlementOutcome, RemoteSettlementWrite, RowHead,
+    StorageError, TableDef, Txn, WriteBatch,
 };
 
 use value::Value;
@@ -256,6 +256,40 @@ impl Stood {
 
 /// docs/spec/storage/ids.md, First
 pub(super) type Located = rustc_hash::FxHashMap<RemoteMember, Stood>;
+
+/// docs/spec/storage/ids.md, Cost: the rows one landing resolved, by table and hosted id; a row
+/// it names nowhere is one it never resolved.
+#[derive(Default)]
+pub(super) struct Ids(FxHashMap<String, FxHashMap<String, Filing>>);
+
+/// docs/spec/storage/ids.md, Cost
+pub(super) enum Filing {
+    Local(String),
+    Unmapped,
+}
+
+impl Ids {
+    pub(super) fn get(&self, table: &str, hosted: &str) -> Option<&Filing> {
+        self.0.get(table)?.get(hosted)
+    }
+
+    pub(super) fn file(&mut self, table: &str, hosted: &str, filing: Filing) {
+        let filed = match self.0.get_mut(table) {
+            Some(filed) => filed,
+            None => self.0.entry(table.to_owned()).or_default(),
+        };
+        filed.insert(hosted.to_owned(), filing);
+    }
+}
+
+impl Filing {
+    pub(super) fn local(&self) -> Option<&str> {
+        match self {
+            Self::Local(local) => Some(local),
+            Self::Unmapped => None,
+        }
+    }
+}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Deletion {

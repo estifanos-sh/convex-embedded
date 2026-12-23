@@ -120,15 +120,6 @@ impl Fields<'_> {
         self.store.read(|txn| txn.fields_disclosed(subscription))
     }
 
-    /// docs/spec/sync/driver.yaml, Follow
-    pub fn named(
-        &self,
-        members: &[&crate::types::RemoteMember],
-    ) -> Result<Vec<String>, StorageError> {
-        self.store
-            .read(|txn| txn.fields_named(members.iter().copied()))
-    }
-
     pub fn disclosers(&self, table: &str, row: &str) -> Result<Vec<String>, StorageError> {
         self.store.read(|txn| txn.fields_disclosers(table, row))
     }

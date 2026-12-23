@@ -116,6 +116,7 @@ fn page(store: &EmbeddedStore, rows: Vec<AuthoritativeRow>) -> Result<(), Storag
         read_at: None,
         tails: Vec::new(),
         landed: Vec::new(),
+        carried: Vec::new(),
     })?;
     Ok(())
 }

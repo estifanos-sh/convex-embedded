@@ -29,6 +29,7 @@ fn unwritten() -> RemotePageWriteResult {
         paired: Vec::new(),
         unlisted: Vec::new(),
         landed: Vec::new(),
+        named: Vec::new(),
     }
 }
 

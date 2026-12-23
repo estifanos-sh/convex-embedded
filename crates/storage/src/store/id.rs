@@ -3,6 +3,8 @@ use crate::types::{KeptIds, LocalDocumentId, Locus};
 
 use std::collections::hash_map::Entry;
 
+use super::remote::{Filing, Ids};
+
 use super::{
     AuthoritativeRow, EmbeddedStore, FxHashMap, IdMap, IdMappingContent, Ident, StorageError, Txn,
 };
@@ -425,7 +427,7 @@ impl Txn<'_> {
         &self,
         record: &mut std::borrow::Cow<'_, AuthoritativeRow>,
         unfiled: Option<&IdMap>,
-        resolved: &mut FxHashMap<String, FxHashMap<String, String>>,
+        ids: &mut Ids,
     ) -> Result<KeptIds, StorageError> {
         let mut kept = KeptIds::default();
         let Some(row) = record.row.as_ref() else {
@@ -444,16 +446,13 @@ impl Txn<'_> {
             _ => match record.pairs.lineage(tables, id) {
                 None => self.local_kept(tables, id, Alias::Record(now), &mut kept),
                 Some((table, lineage)) => {
-                    let held = resolved.get(table).and_then(|filed| filed.get(id));
-                    let local_id = match held {
-                        Some(local_id) => Some(local_id.clone()),
-                        None => self.id_hosted(table, id)?.map(|held| {
-                            resolved
-                                .entry(table.to_owned())
-                                .or_default()
-                                .insert(id.to_owned(), held.local_id.clone());
-                            held.local_id
-                        }),
+                    let local_id = if let Some(filing) = ids.get(table, id) {
+                        filing.local().map(str::to_owned)
+                    } else {
+                        let local_id = self.id_hosted(table, id)?.map(|held| held.local_id);
+                        let filing = local_id.clone().map_or(Filing::Unmapped, Filing::Local);
+                        ids.file(table, id, filing);
+                        local_id
                     };
                     Ok(match local_id {
                         None => Some(lineage),

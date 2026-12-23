@@ -1,14 +1,14 @@
 use super::super::{
     AuthoritativeApplyResult, AuthoritativeRow, CommitOptions, CommitResult, CommitSource,
-    DeleteIn, DocWrite, FxHashMap, FxHashSet, IdMap, IdMappingContent, MapEntry, RemoteMember,
-    StorageError, Txn, WriteBatch,
+    DeleteIn, DocWrite, FxHashSet, IdMap, IdMappingContent, MapEntry, RemoteMember, StorageError,
+    Txn, WriteBatch,
 };
 use crate::push::Image;
 use crate::types::{BoundIds, KeptIds, RecordOrder, RowKey};
 use std::borrow::Cow;
 use value::Value;
 
-use super::{Found, Located, Stood, adopt_batch};
+use super::{Filing, Found, Ids, Located, Stood, adopt_batch};
 
 /// docs/spec/storage/ids.md, First
 pub(super) type Fresh<'a> = (Cow<'a, AuthoritativeRow>, Found);
@@ -226,6 +226,7 @@ impl Txn<'_> {
         &self,
         records: Vec<Cow<'_, AuthoritativeRow>>,
         from: Delivered<'_>,
+        ids: &mut Ids,
     ) -> Result<AuthoritativeApplyResult, StorageError> {
         self.hosted_numbers_note(records.iter().map(|record| &**record))?;
         self.remote_doc_located(
@@ -235,6 +236,7 @@ impl Txn<'_> {
             }),
             from,
             &mut Located::default(),
+            ids,
         )
     }
 
@@ -252,12 +254,12 @@ impl Txn<'_> {
         records: &mut dyn Iterator<Item = Result<Fresh<'_>, StorageError>>,
         from: Delivered<'_>,
         located: &mut Located,
+        ids: &mut Ids,
     ) -> Result<AuthoritativeApplyResult, StorageError> {
         let mut committed = Vec::new();
         let mut reroots = Vec::new();
         let mut disclosed = FxHashSet::default();
         let mut delivered = FxHashSet::default();
-        let mut resolved = FxHashMap::default();
         let mut gone = Vec::new();
         for fresh in records {
             let (mut record, found) = fresh?;
@@ -281,8 +283,13 @@ impl Txn<'_> {
                 MapEntry::Unfiled(mapping) => (true, Some(mapping)),
             };
             let local_id = mapping.local_id;
+            ids.file(
+                &record.table,
+                &record.server_document_id,
+                Filing::Local(local_id.clone()),
+            );
             let stale_document_ids = mapping.stale_document_ids;
-            let kept = self.localize(&mut record, unfiled.as_ref(), &mut resolved)?;
+            let kept = self.localize(&mut record, unfiled.as_ref(), ids)?;
             let first = existing.is_none();
             for stale_id in &stale_document_ids {
                 self.detach_stale_projection_document(&record, stale_id, &mut reroots)?;
@@ -303,7 +310,7 @@ impl Txn<'_> {
                         &local_id,
                         existing.as_ref(),
                         from,
-                        &mut resolved,
+                        ids,
                     )?;
                     if let Some(member) = lands {
                         located.insert(member, Stood::Edited { head, first });

@@ -42,8 +42,6 @@ pub(crate) struct Settle {
     pub read_at: Option<Timestamp>,
     /// docs/spec/sync/remote.yaml, Staged
     pub kept: bool,
-    /// docs/spec/sync/driver.yaml, Follow
-    pub carried: Vec<storage::RemoteMember>,
 }
 
 /// docs/spec/sync/remote.yaml, Staged
@@ -208,6 +206,7 @@ impl PullLane {
             read_at: authoritative_at.map(i64::from),
             tails: Vec::new(),
             landed,
+            carried: Vec::new(),
         };
         Ok((write, pull_changes))
     }
@@ -327,11 +326,11 @@ impl PullLane {
             Ok(outcomes) => outcomes,
         };
         let mut units = Vec::with_capacity(outcomes.len());
-        for written in outcomes {
+        for mut written in outcomes {
             let Some((
                 generation,
                 PendingRemoteWrite {
-                    write: RemoteWrite::Held { mut pages, .. },
+                    write: RemoteWrite::Held { pages, .. },
                     ..
                 },
             )) = self.writes.next()
@@ -339,8 +338,10 @@ impl PullLane {
                 return Err(RemoteError::protocol("held write lost its queue entry"));
             };
             // docs/spec/sync/driver.yaml, Follow
-            for page in &mut pages {
-                self.paged.carried.append(&mut page.carried);
+            if let storage::HeldWritten::Landed(results) = &mut written {
+                for result in results {
+                    self.paged.moved.extend(std::mem::take(&mut result.named));
+                }
             }
             units.push(Unit {
                 generation,

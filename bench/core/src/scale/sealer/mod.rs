@@ -1228,6 +1228,7 @@ fn delivered_store(
         read_at: None,
         tails: Vec::new(),
         landed: Vec::new(),
+        carried: Vec::new(),
     })?;
     Ok(store)
 }

@@ -64,6 +64,7 @@ pub fn removed(dir: &Path) -> Result<Removed, StorageError> {
             read_at: None,
             tails: Vec::new(),
             landed: Vec::new(),
+            carried: Vec::new(),
         })
     };
     let kept = |text: &str, kind: Option<&str>| -> Result<bool, StorageError> {
