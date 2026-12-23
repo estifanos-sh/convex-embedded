@@ -19,6 +19,10 @@ use super::{World, base64, object, request};
 /// The run the deployment flagged, which its refusal of a `vaults:repay` names.
 const FLAGGED: &str = "quoted-flagged";
 const ANY: &str = "vaults:quoted";
+/// Bob's watch of the vault he joins.
+const ROOM: u32 = 1;
+/// The code in the data of the deployment's refusal of a flagged `vaults:repay`.
+const REFUSED: &str = "REFUSED";
 /// The code of the handler's own error.
 const CODE: &str = "EMBEDDED_REJECTED";
 /// The sealed pay's owner, which the handler's error quotes.
@@ -86,6 +90,31 @@ fn files(dir: &Path) -> Result<usize, String> {
         };
     }
     Ok(found)
+}
+
+/// Alice's vault and its secret, whose pay is `pay`, by their deployment ids, once Bob is a member
+/// of the vault and holds the secret, so their devices share its room.
+fn shared(world: &mut World, pay: &Value) -> Result<(Value, Value), String> {
+    let vaults = super::audiences::vaults(world, pay, (1, 0), "quoted")?;
+    let vault = vaults.first().ok_or("the deployment holds no vault")?;
+    super::audiences::joined(world, 1, (vault, ROOM))?;
+    let secrets = world.socket.rows("secrets")?;
+    let secret = secrets
+        .first()
+        .and_then(|row| row["_id"].as_str())
+        .map(text)
+        .ok_or("the deployment holds no secret")?;
+    world.call(
+        1,
+        CallKind::Query,
+        "vaults:secret",
+        &object(&[("secret", secret.clone())]),
+    )?;
+    world.settle()?;
+    if world.links.is_empty() {
+        return Err("the two devices hold no link".to_owned());
+    }
+    Ok((text(vault), secret))
 }
 
 /// Bob's call of [`ANY`] waiting behind his `vaults:repay` with `ahead`, which waits on his keys:
@@ -179,8 +208,7 @@ fn measured(
 ) -> Result<Quoted, String> {
     let mut world = booted(pack, program, dir)?;
     let ran = (|| -> Result<Quoted, String> {
-        let (vault, secret) = super::laid::vault(&mut world)?;
-        world.settle()?;
+        let (vault, secret) = shared(&mut world, &pay())?;
         world.socket.heard = Some(Vec::new());
         world.texts.insert(SAID, 0);
         world
@@ -352,33 +380,28 @@ fn paid() -> Value {
     object(&[("owner", text(SAID)), ("salary", Value::Float64(1.0))])
 }
 
-/// The records Bob's device leaves of `case`'s call, its traces and its scheduled runs' outcomes,
-/// and how the call was answered.
-fn later(
-    pack: &str,
-    program: &str,
-    dir: &Path,
-    case: Later,
-) -> Result<(Vec<String>, Option<CoreAnswer>), String> {
+/// What Bob's device leaves of a [`Later`] call.
+struct Left {
+    /// Its traces and its scheduled runs' outcomes.
+    records: Vec<String>,
+    answer: Option<CoreAnswer>,
+    /// The row's `rejected` revisions whose data is the deployment's own.
+    told: u64,
+    /// The frames to Alice's device quoting that data.
+    peers: u64,
+}
+
+fn later(pack: &str, program: &str, dir: &Path, case: Later) -> Result<Left, String> {
     let mut world = booted(pack, program, dir)?;
     let ran = (|| {
-        let created = world.call(
-            1,
-            CallKind::Mutation,
-            "vaults:create",
-            &object(&[("run", text("quoted")), ("pay", paid())]),
-        )?;
-        let field = |name: &str| {
-            created
-                .get(name)
-                .cloned()
-                .ok_or("vaults:create answered less")
-        };
-        let (kind, name, args) = case.call(field("vault")?, field("secret")?);
+        let (vault, secret) = shared(&mut world, &paid())?;
+        let (kind, name, args) = case.call(vault, secret.clone());
         world
             .socket
             .write("notes:flag", &serde_json::json!({ "run": FLAGGED }))?;
         world.settle()?;
+        world.texts.insert(REFUSED, 0);
+        let before = world.transmitted;
         world.peer_mut(1)?.driven.drive(vec![CoreInput::Observe {
             peers: false,
             keys: true,
@@ -407,7 +430,30 @@ fn later(
             };
             records.push(outcome.clone());
         }
-        Ok((records, answer))
+        let peers = world.texts.get(REFUSED).copied().unwrap_or_default();
+        if case == Later::Refused && world.transmitted == before {
+            return Err("the refused write reached no peer".to_owned());
+        }
+        let secret = object(&[("secret", secret)]);
+        let history = world.call(1, CallKind::Query, "vaults:history", &secret)?;
+        let data = object(&[("code", text(REFUSED)), ("run", text(FLAGGED))]);
+        let told = history
+            .get("page")
+            .and_then(Value::as_array)
+            .ok_or("vaults:history answered no page")?
+            .iter()
+            .filter(|revision| {
+                revision.get("origin") == Some(&text("rejected"))
+                    && revision.get("code") == Some(&text(CODE))
+                    && revision.get("data") == Some(&data)
+            })
+            .count() as u64;
+        Ok(Left {
+            records,
+            answer,
+            told,
+            peers,
+        })
     })();
     world.socket.close();
     ran
@@ -421,7 +467,12 @@ fn settled_later(pack: &str, program: &str, dir: &Path) -> bool {
         let at = dir.join(name.replace(' ', "-"));
         let ran = later(pack, program, &at, case);
         std::fs::remove_dir_all(&at).ok();
-        let (records, answer) = match ran {
+        let Left {
+            records,
+            answer,
+            told,
+            peers,
+        } = match ran {
             Ok(ran) => ran,
             Err(error) => {
                 eprintln!("quoted {name}: {error}");
@@ -465,6 +516,21 @@ fn settled_later(pack: &str, program: &str, dir: &Path) -> bool {
                 "callers answered as the device's run ended",
                 u64::from(heard),
                 1,
+            ),
+            (
+                "records quoting the deployment's refusal",
+                count(REFUSED),
+                0,
+            ),
+            (
+                "frames to a peer quoting the deployment's refusal",
+                peers,
+                0,
+            ),
+            (
+                "rejected revisions of the row keeping the deployment's refusal",
+                told,
+                u64::from(case == Later::Refused),
             ),
         ] {
             passed &= bench_trace::exact(name, gate, "count", count, bound);

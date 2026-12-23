@@ -46,6 +46,8 @@ const entries = {
     row: { kind: "query", placement: "replicated", visibility: "public" },
     rows: { kind: "query", placement: "replicated", visibility: "public" },
     spend: { kind: "mutation", placement: "replicated", visibility: "public" },
+    spread: { kind: "mutation", placement: "replicated", visibility: "public" },
+    spreadIn: { kind: "mutation", placement: "replicated", visibility: "internal" },
     unset: { kind: "mutation", placement: "replicated", visibility: "public" },
     unsetRequired: { kind: "mutation", placement: "replicated", visibility: "public" },
     write: { kind: "mutation", placement: "replicated", visibility: "internal" },
@@ -405,6 +407,7 @@ const entries = {
     remove: { kind: "mutation", placement: "remote", visibility: "internal" },
     reparent: { kind: "mutation", placement: "remote", visibility: "internal" },
     row: { kind: "query", placement: "remote", visibility: "internal" },
+    spread: { kind: "mutation", placement: "remote", visibility: "public" },
     twice: { kind: "mutation", placement: "remote", visibility: "internal" },
     vault: { kind: "mutation", placement: "remote", visibility: "internal" },
   },
@@ -619,6 +622,13 @@ const entries = {
     called: { kind: "query", placement: "replicated", visibility: "public" },
     caught: { kind: "mutation", placement: "replicated", visibility: "public" },
     create: { kind: "mutation", placement: "replicated", visibility: "public" },
+    divulged: { kind: "mutation", placement: "replicated", visibility: "public" },
+    edit: {
+      kind: "mutation",
+      placement: "replicated",
+      visibility: "public",
+      audiences: { vault: "vaults" },
+    },
     file: { kind: "mutation", placement: "replicated", visibility: "public" },
     files: { kind: "query", placement: "replicated", visibility: "public" },
     generateUploadUrl: { kind: "mutation", placement: "replicated", visibility: "public" },
@@ -642,6 +652,8 @@ const entries = {
       visibility: "public",
       audiences: { vault: "vaults" },
     },
+    memoAt: { kind: "query", placement: "replicated", visibility: "public" },
+    memoGet: { kind: "query", placement: "replicated", visibility: "public" },
     memoPadded: { kind: "mutation", placement: "replicated", visibility: "public" },
     memos: { kind: "query", placement: "replicated", visibility: "public" },
     move: { kind: "mutation", placement: "replicated", visibility: "public" },
@@ -675,6 +687,12 @@ const entries = {
     paid: { kind: "query", placement: "replicated", visibility: "public" },
     place: { kind: "mutation", placement: "replicated", visibility: "internal" },
     placed: { kind: "query", placement: "replicated", visibility: "public" },
+    quoted: {
+      kind: "mutation",
+      placement: "replicated",
+      visibility: "public",
+      audiences: { vault: "vaults" },
+    },
     referenced: { kind: "mutation", placement: "replicated", visibility: "public" },
     rehome: { kind: "mutation", placement: "replicated", visibility: "public" },
     relabel: { kind: "mutation", placement: "replicated", visibility: "public" },
@@ -699,6 +717,12 @@ const entries = {
     serial: { kind: "mutation", placement: "replicated", visibility: "public" },
     spoilPages: { kind: "mutation", placement: "replicated", visibility: "internal" },
     spoilRun: { kind: "mutation", placement: "replicated", visibility: "internal" },
+    spread: {
+      kind: "mutation",
+      placement: "replicated",
+      visibility: "public",
+      audiences: { vault: "vaults" },
+    },
     stamps: { kind: "mutation", placement: "replicated", visibility: "public" },
     stat: { kind: "mutation", placement: "replicated", visibility: "public" },
     stock: {
@@ -748,7 +772,7 @@ const entries = {
 
 export const embeddedManifest = /* @__PURE__ */ stampManifest(entries, analysis, contexts);
 
-export const moduleGraphHash = "a60d30b8cce31f056e38b5e3de00b2202029888fa29107426940d4c7f1d3809b";
+export const moduleGraphHash = "96796363bc5f04fbcd899457d0ece9b957d9ad2255d3dbe4469c848da135d811";
 
 export const schemaHash = "8977cf5bd6efb7d5260c4fe8ac0c07ca6a3a0f2fcda98f214306c8a85bfe859b";
 
