@@ -1799,15 +1799,11 @@ fn signin(
     driven.drive(inputs)
 }
 
-/// A reaction or visit pending as its device's process went ([`Rooms::stood`]): its device, the
-/// id it was laid under, the id it counts, and the mutation id of the forward its core laid it
-/// again as, once one did, minted by the core and so no other call's (docs/spec/storage/outbox.md,
-/// Parked).
+/// A reaction or visit pending as its device's process went ([`Rooms::stood`]): its device and
+/// the id it counts.
 struct Stood {
     at: usize,
-    laid: String,
     of: String,
-    forward: Option<String>,
 }
 
 /// How a call left before it settled, so that its device keeps a `rejected` revision of its own
@@ -2134,13 +2130,17 @@ pub(super) struct Rooms {
     /// reaction or visit the deployment decides waits apart with nothing behind it
     /// (docs/spec/runtime/kernel.yaml, Loaded, Admitted).
     unrun: std::collections::BTreeMap<String, u32>,
-    /// Each reaction and visit pending as its device's process went, kept across later
-    /// relaunches: one still laid at the end as a gated call bound to an account no live provider
+    /// Each reaction and visit pending as its device's process went, by the id it was laid under,
+    /// kept across later relaunches: one still laid at the end as a gated call bound to an account no live provider
     /// of its device names stands, waiting for that account (docs/spec/runtime/kernel.yaml,
     /// Gated), where one the outbox no longer holds, or holds bound to an account signed in, is
     /// lost unless the deployment refused its forward, laid again under an id of its own
     /// (docs/spec/storage/outbox.md, Parked).
-    stood: Vec<Stood>,
+    stood: BTreeMap<String, Stood>,
+    /// Each forward a device's core sent, by the id its call was laid under, written as the core
+    /// hands it off: a parked call's own id, or a forward's when the call went out directly
+    /// (docs/spec/storage/outbox.md, Parked, Forwarded).
+    forwards: BTreeMap<String, String>,
     /// Each device's Members sheet: its `members:refused` watch, `members:list` the id after it.
     sheets: [u32; DEVICES],
     /// The role each device's newest change since the last quiet asked for its co-member, who
@@ -2333,7 +2333,8 @@ impl Rooms {
             handler: Handler::Sound,
             heard: std::collections::BTreeMap::new(),
             unrun: std::collections::BTreeMap::new(),
-            stood: Vec::new(),
+            stood: BTreeMap::new(),
+            forwards: BTreeMap::new(),
             pending: Vec::new(),
             signing: [None; DEVICES],
             tabs: [None; DEVICES],
@@ -4750,17 +4751,11 @@ impl Rooms {
         u32::try_from(waits.count()).unwrap_or(u32::MAX)
     }
 
-    /// Records, for each call of device `at` in [`Self::stood`], the forward its core laid it again
-    /// as, before that core goes (docs/spec/storage/outbox.md, Parked).
+    /// Takes the forwards device `at`'s core handed off since it was last asked into
+    /// [`Self::forwards`], before that core goes (docs/spec/storage/outbox.md, Parked).
     fn hand(&mut self, at: usize) -> Result<(), String> {
-        let core = &self.world.peer(at)?.driven.core;
-        for stood in self
-            .stood
-            .iter_mut()
-            .filter(|stood| stood.at == at && stood.forward.is_none())
-        {
-            stood.forward = core.handed(&stood.laid);
-        }
+        let handed = self.world.peer_mut(at)?.driven.core.handed();
+        self.forwards.extend(handed);
         Ok(())
     }
 
@@ -4780,14 +4775,12 @@ impl Rooms {
             .filter_map(|forward| forward["mutation"].as_str().map(str::to_owned))
             .collect();
         let mut standing = BTreeMap::new();
-        for stood in &self.stood {
-            let held = if let Some(forward) = &stood.forward {
+        for (laid, stood) in &self.stood {
+            let held = if let Some(forward) = self.forwards.get(laid) {
                 refused.contains(forward)
             } else {
                 let core = &self.world.peer(stood.at)?.driven.core;
-                let laid = core
-                    .outbox_call(&stood.laid)
-                    .map_err(|error| error.to_string())?;
+                let laid = core.outbox_call(laid).map_err(|error| error.to_string())?;
                 matches!(laid, Some(storage::outbox::Queued { gated: Some(Some(account)), .. })
                     if !core.named_accounts().contains(&account))
             };
@@ -6549,12 +6542,8 @@ impl Rooms {
                             if behind {
                                 *self.unrun.entry(id.clone()).or_default() += 1;
                             } else if let Some(laid) = mutation {
-                                self.stood.push(Stood {
-                                    at,
-                                    laid: laid.clone(),
-                                    of: id.clone(),
-                                    forward: None,
-                                });
+                                self.stood
+                                    .insert(laid.clone(), Stood { at, of: id.clone() });
                             }
                         }
                         _ => behind = true,

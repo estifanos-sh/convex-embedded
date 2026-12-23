@@ -226,9 +226,8 @@ impl Core {
 
     /// docs/spec/storage/outbox.md, Parked
     #[cfg(feature = "counters")]
-    #[must_use]
-    pub fn handed(&self, laid: &str) -> Option<String> {
-        self.handed.get(laid).cloned()
+    pub fn handed(&mut self) -> Vec<(String, String)> {
+        std::mem::take(&mut self.handed)
     }
 
     /// docs/spec/storage/outbox.md, Live, Renames

@@ -436,9 +436,8 @@ impl Core {
             Err(error) => return self.unstored(call, error),
         };
         #[cfg(feature = "counters")]
-        if let Some(waited) = waited {
-            self.handed.insert(waited, durable.clone());
-        }
+        self.handed
+            .push((waited.unwrap_or_else(|| durable.clone()), durable.clone()));
         let provider = crate::provider_of(&request.stand);
         let asked = crate::hosted::Asked::new(call, request.name.clone(), args, provider);
         self.hosted.mutate(
