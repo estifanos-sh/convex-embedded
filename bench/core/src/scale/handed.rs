@@ -22,15 +22,23 @@ use crate::scale::scratch;
 /// `precompiled-2026-12-21`) let it make and answer, or -1 where it was refused.
 type Case = (bool, u32, bool, u32, Option<&'static str>, i32);
 /// A call given a row besides: how it came by it, whether it is a query, the ranges it asks for,
-/// what it then does, and how many ranges plain Convex let it make and answer.
-type Kept = (&'static str, bool, u32, Option<&'static str>, u32);
-const KEPT: [Kept; 6] = [
+/// what it then does, and how many ranges plain Convex let it make and answer, or -1 where it was
+/// refused.
+type Kept = (&'static str, bool, u32, Option<&'static str>, i32);
+const KEPT: [Kept; 13] = [
     ("read", false, 20, Some("patch"), 20),
     ("patched", false, 20, None, 20),
     ("patched", false, 21, None, 20),
     ("patched", true, 20, None, 20),
     ("patched", false, 20, Some("patch"), 20),
     ("named", false, 20, Some("insert"), 20),
+    ("ranged", false, 20, None, 19),
+    ("ranged", false, 18, Some("pair"), 18),
+    ("ranged", false, 19, Some("pair"), -1),
+    ("ranged", false, 19, Some("twice"), 19),
+    ("ranged", false, 20, Some("twice"), -1),
+    ("mentioned", false, 19, Some("named"), 19),
+    ("mentioned", false, 20, Some("named"), -1),
 ];
 const CASES: [Case; 21] = [
     (false, 0, false, 20, None, 20),
@@ -182,7 +190,7 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    let mut apart = [[0_u64; 2]; 5];
+    let mut apart = [[0_u64; 2]; 7];
     let mut unloaded = [0_u64; 2];
     for ((query, before, again, count, next, plain), (device, deployment)) in
         CASES.into_iter().zip(&made)
@@ -211,7 +219,12 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
             if query { "query" } else { "mutation" },
             next.map_or_else(String::new, |next| format!(", then an act: {next}")),
         );
-        for (apart, made) in apart[3].iter_mut().zip([device, deployment]) {
+        let group = match next {
+            Some("pair" | "twice") => 5,
+            Some("named") => 6,
+            _ => 3,
+        };
+        for (apart, made) in apart[group].iter_mut().zip([device, deployment]) {
             *apart += u64::from(*made != plain.to_string());
         }
     }
@@ -232,13 +245,15 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
 }
 
 /// The gates' verdicts printed, and whether every one holds.
-fn gated(apart: [[u64; 2]; 5], unloaded: [u64; 2]) -> bool {
+fn gated(apart: [[u64; 2]; 7], unloaded: [u64; 2]) -> bool {
     for (calls, apart) in [
         "handed: nested calls handed 20 index ranges",
         "handed: nested calls handed 20 index ranges, which then insert a text,",
         "handed: nested calls handed 20 index ranges, which then make a nested call,",
         "handed: nested calls handed 20 index ranges and a row,",
         "handed: nested calls handed 20 index ranges, which then schedule a function,",
+        "handed: nested calls handed 20 index ranges, which then get rows together,",
+        "handed: nested calls handed 20 index ranges, which then get a row another only named,",
     ]
     .into_iter()
     .zip(apart)

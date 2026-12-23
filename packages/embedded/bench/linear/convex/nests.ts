@@ -679,7 +679,10 @@ type Next =
   | "scheduleOther"
   | "other"
   | "stale"
-  | "staleNone";
+  | "staleNone"
+  | "pair"
+  | "twice"
+  | "named";
 const next = v.optional(
   v.union(
     v.literal("insert"),
@@ -690,6 +693,9 @@ const next = v.optional(
     v.literal("other"),
     v.literal("stale"),
     v.literal("staleNone"),
+    v.literal("pair"),
+    v.literal("twice"),
+    v.literal("named"),
   ),
 );
 const rangesMutation = makeFunctionReference<
@@ -707,7 +713,8 @@ const rangesQuery = makeFunctionReference<"query", Ranges, number>("nests:ranged
  * names `owner`, schedules a function of this module, or makes a nested call that reads nothing, on
  * a stale snapshot or not, and plain Convex counts no range for any of them; or schedules a
  * function of another module, one range, or calls a query of one that makes one range, two; or hands a
- * stale call no range, whose refusal it catches ({@link Load}).
+ * stale call no range, whose refusal it catches ({@link Load}); or gets `row` and `owner` together,
+ * two ranges, `row` twice together, one, or `owner` alone, one.
  */
 export const ranged = replicated.internalMutation({
   args: {
@@ -716,7 +723,8 @@ export const ranged = replicated.internalMutation({
     owner: v.optional(v.id("parents")),
   },
   handler: async (ctx, { key, count, row, next, owner }): Promise<number> => {
-    if (row !== undefined && next !== "patch") await ctx.db.get(row);
+    const asked = next === "patch" || next === "pair" || next === "twice";
+    if (row !== undefined && !asked) await ctx.db.get(row);
     const answered = await made(count, (n) =>
       ctx.db
         .query("nests")
@@ -749,6 +757,13 @@ export const ranged = replicated.internalMutation({
     if (next === "schedule") await ctx.scheduler.runAfter(3_600_000, drawing, {});
     if (next === "scheduleOther") await ctx.scheduler.runAfter(3_600_000, kindMutation, {});
     if (next === "other") await ctx.runQuery(kindQuery, { run: "handed" });
+    if (next === "pair" || next === "twice" || next === "named") {
+      if (owner === undefined || (row === undefined && next !== "named"))
+        throw new Error("handed no row to get");
+      if (next === "named") await ctx.db.get(owner);
+      else if (row !== undefined)
+        await Promise.all([ctx.db.get(row), next === "pair" ? ctx.db.get(owner) : ctx.db.get(row)]);
+    }
     return answered;
   },
 });
@@ -769,7 +784,8 @@ export const rangedQuery = replicated.query({
  * `before` index ranges read, then a nested call handed 20 that asks for `count`, the first
  * `before` of them those its caller read where `again`; a row says how many it made, or -1 where it
  * was refused. `kept` first gives the call the row its caller read by its id or patched to the text
- * it holds, or one a nested call before it inserted a row naming, and throws where there is none.
+ * it holds, one it inserts a row naming, one a nested call before it inserted a row naming, or two
+ * its caller found by an index alone, and throws where there is none.
  */
 export const handed = replicated.mutation({
   args: {
@@ -779,7 +795,15 @@ export const handed = replicated.mutation({
     again: v.boolean(),
     count: v.number(),
     next,
-    kept: v.optional(v.union(v.literal("read"), v.literal("patched"), v.literal("named"))),
+    kept: v.optional(
+      v.union(
+        v.literal("read"),
+        v.literal("patched"),
+        v.literal("named"),
+        v.literal("mentioned"),
+        v.literal("ranged"),
+      ),
+    ),
   },
   handler: async (ctx, { n, query, before, again, count, next, kept }) => {
     for (let at = 0; at < before; at++)
@@ -794,21 +818,28 @@ export const handed = replicated.mutation({
             .query("nests")
             .withIndex("by_run", (q) => q.eq("run", "kept"))
             .first();
-    const owner =
-      kept === "named"
-        ? await ctx.db
-            .query("parents")
-            .withIndex("by_run", (q) => q.eq("run", "handed"))
-            .first()
-        : null;
-    if (kept !== undefined && (kept === "named" ? owner : held) === null)
+    const owned = kept === "named" || kept === "mentioned" || kept === "ranged";
+    const owner = owned
+      ? await ctx.db
+          .query("parents")
+          .withIndex("by_run", (q) => q.eq("run", "handed"))
+          .first()
+      : null;
+    if (kept !== undefined && (held === null || (owned && owner === null)))
       throw new Error(`handed no row ${kept}`);
     if (held !== null && kept === "read") await ctx.db.get(held._id);
     if (held !== null && kept === "patched") await ctx.db.patch(held._id, { body: held.body });
+    if (owner !== null && kept === "mentioned")
+      await ctx.runMutation(rangesMutation, {
+        key: "called",
+        count: 0,
+        next: "insert",
+        owner: owner._id,
+      });
     const args = {
       key: again ? "caller" : "called",
       count,
-      ...(held === null || kept === "named" ? {} : { row: held._id }),
+      ...(held === null || kept === "named" || kept === "mentioned" ? {} : { row: held._id }),
     };
     const options = { transactionLimits: { databaseQueries: 20 } };
     const call = query
