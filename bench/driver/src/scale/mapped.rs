@@ -69,8 +69,9 @@ fn paged(dir: &Path, name: &str, n: usize) -> Result<(Deployment, Vec<String>, [
     let ids: Vec<String> = (1..=n).map(convex_id).collect();
     let query_set = deployment.version.0;
     let counts = || [hosted(), filed(), storage::COMMITS.load(Ordering::Relaxed)];
+    let answer = roomed_answer(&id, &ids, n, "g")?;
     let before = counts();
-    deployment.transition(query_set, &[(query, roomed_answer(&id, &ids, n, "g"))]);
+    deployment.transition(query_set, &[(query, answer)]);
     deployment.drain()?;
     let after = counts();
     let made = std::array::from_fn(|at| after[at] - before[at]);
@@ -202,9 +203,10 @@ fn members(dir: &Path, n: usize) -> Result<[[[u64; 3]; 2]; 3], String> {
         .ok_or("no page is watched")?;
     let ids: Vec<String> = (1..=n).map(convex_id).collect();
     let query_set = deployment.version.0;
+    let answer = [(query, roomed_answer(&id, &ids, n, "g")?)];
     let mut drained = Ok(());
     let landed = moved(&mut || {
-        deployment.transition(query_set, &[(query, roomed_answer(&id, &ids, n, "g"))]);
+        deployment.transition(query_set, &answer);
         drained = deployment.drain();
         Ok(())
     })?;
