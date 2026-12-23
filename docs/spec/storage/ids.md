@@ -164,7 +164,8 @@ answer before it (docs/spec/sync/push.yaml, Chained); before the function's argu
 validator runs, the deployment maps each minted id the arguments of a record, a forwarded call
 (docs/spec/sync/push.yaml, Forward) or a page's read (docs/spec/sync/pages.yaml, Transport) name to
 the row a replay inserted for it and each
-other one to an id of its table naming no row, so a write built on a refused insert reads it
+other one to an id of its table naming no row, spelled by a digest of the minted one, so none
+spelled with a row's own bytes reaches that row, and a write built on a refused insert reads it
 missing. Dispatching a record resolves each id it names once, however many of its writes, reads,
 images, checkpoints and held entries name it and whichever of its binding, keys check or mints
 asks, and a held turn resolves each row its placements name once, however many of the row's

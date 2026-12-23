@@ -6,6 +6,9 @@ import type {
 } from "convex/server";
 import type { GenericId } from "convex/values";
 
+import { Hex } from "../lib/digest";
+import { Domain } from "../lib/domain";
+import { hashValue } from "../lib/hash";
 import { Pointer } from "../lib/pointer";
 import { LIMITS } from "../lib/limits";
 import { Minted } from "../lib/minted";
@@ -729,8 +732,8 @@ export class Lineages {
   #missing(table: string, id: string): string | undefined {
     const number = this.number(table);
     if (number === undefined) return undefined;
-    const internal = new Uint8Array(16);
-    Minted.decode(id)?.pack(internal, 0);
+    const internal = Hex.decode(hashValue(Domain.VALUE, id).slice(0, 32));
+    if (internal === undefined) return undefined;
     const hosted = TableNumber.encode(number, internal);
     this.#hold(table, id, { id: hosted, kind: "behind" });
     return hosted;

@@ -32,6 +32,7 @@ import { Limit } from "../../src/lib/limit";
 import { LIMITS } from "../../src/lib/limits";
 import { OWN, ROWS } from "./appending";
 import { Minted } from "../../src/lib/minted";
+import { TableNumber } from "../../src/lib/table";
 import { Partition } from "../../src/lib/partition";
 import { Prints } from "../../src/lib/prints";
 import { record } from "../../src/lib/record";
@@ -1757,6 +1758,35 @@ export class Replay {
               "refused",
               `a record seating its caller in keyed ${kept} did not root it: ${keptSeat}`,
             );
+          // docs/spec/storage/ids.md, Behind: a minted id no replay inserted names no row, one
+          // spelled with the very bytes of a row's hosted id too, so no write takes it for that
+          // row's lineage and no root names the row by it.
+          const number = TableNumber.decode(kept);
+          const bytes = Array.from({ length: 4096 }, (_, low) => {
+            const bits = new Uint8Array(16);
+            new DataView(bits.buffer).setUint32(12, low);
+            return bits;
+          }).find((bits) => number !== undefined && TableNumber.encode(number, bits) === kept);
+          if (bytes === undefined) return this.#fail("threw", `no bytes spell ${kept}`);
+          const copied = Minted.text(App.ROOMS, bytes);
+          const copying = (c: number, low: number) => ({
+            c,
+            n: "seat",
+            a: { room: copied, user: principal },
+            i: parented(low, App.SEATS),
+            inserts: [{ room: copied, user: principal }],
+          });
+          const copyAnswer = await send(copying(7, 5));
+          const copy = this.#store
+            .docs(this.#store.rooted(App.SEATS))
+            .find((doc) => record(doc.embedded)?.lineage === parented(5, App.SEATS));
+          const rootAnswer = await send(copying(8, 6), [row(copied, App.ROOMS)]);
+          const second = keyrooted(App.ROOMS, copied);
+          if (copy === undefined || copy.room === kept || second)
+            this.#fail(
+              "refused",
+              `minted ${copied}, which no replay inserted, seated its caller as ${JSON.stringify(copy ?? null)} (${copyAnswer}) and ${second ? "rooted" : "did not root"} a second keyring, room ${kept} being another row: ${rootAnswer}`,
+            );
           // docs/spec/fields/sealed.yaml, Rooted
           const memos = await this.#store.write(async (ctx) => {
             const ids: string[] = [];
@@ -1787,8 +1817,8 @@ export class Replay {
               contracts: ops.reduce((sum, op) => sum + (op.tabled.read["contracts"] ?? 0), 0),
             };
           };
-          const bare = await pushed(7, []);
-          const memoed = await pushed(8, memos);
+          const bare = await pushed(8, []);
+          const memoed = await pushed(9, memos);
           if (memoed.rooted > 1 || memoed.contracts > bare.contracts)
             this.#fail(
               "crossed",
@@ -1838,8 +1868,8 @@ export class Replay {
             );
             const answered = await send(
               {
-                c: 9 + widest - room,
-                k: 9 + roots * (widest - room),
+                c: 10 + widest - room,
+                k: 10 + roots * (widest - room),
                 n: "parent",
                 a: { key: `held-${room}`, room, count: roots },
                 i: spent.join(","),

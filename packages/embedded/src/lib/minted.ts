@@ -18,11 +18,6 @@ export class Minted {
   }
 
   /** {@link Mint} */
-  pack(out: Uint8Array, at: number): void {
-    Minted.pack(this.id, this.splitAt, out, at);
-  }
-
-  /** {@link Mint} */
   static decode(this: void, text: string): Minted | undefined {
     const split = Minted.split(text);
     return split < 0 ? undefined : new Minted(text, split);
