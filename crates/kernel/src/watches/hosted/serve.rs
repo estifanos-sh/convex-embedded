@@ -440,7 +440,9 @@ impl Watches {
             .watched
             .get(&watch)
             .is_some_and(|entry| matches!(entry.view.last, Last::Value { .. }));
-        let copy = if held {
+        // docs/spec/queries/watches.yaml, Unreturned
+        let reopened = withheld && !answered && !self.online();
+        let copy = if held && !reopened {
             None
         } else {
             self.copy(step, watch, reads, kept, Some(returned.value()?), lens)?

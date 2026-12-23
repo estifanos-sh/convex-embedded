@@ -46,6 +46,12 @@
 //! deployment's run never read, so each watch keeps the deployment's last answer until the next
 //! lands, and online answers a count of 1 (docs/spec/queries/watches.yaml, Unreturned, Holds).
 //!
+//! `reads:headed` lists the first two rows and withholds another client's row 5, which the device
+//! lacks. The device rewrites the first offline and inserts one before it, so its own run no longer
+//! lists the second. Restarted offline over each write, the reopened watch answers the copy the
+//! store holds, as the deployment sent it, and the writes once online
+//! (docs/spec/queries/watches.yaml, Unreturned).
+//!
 //! A client that paid no ask opens `reads:exists`'s page read with no digest, with the digest of
 //! the row its run withholds and with another: it gets one answer for both digests, and the open
 //! naming none is answered (docs/spec/sync/pages.yaml, Unreturned; principles.Authorization).
@@ -72,6 +78,7 @@ const REWRITTEN: &str = "withheld-rewritten";
 const ANY: &str = "withheld-any";
 const THROWN: &str = "withheld-thrown";
 const FLAGGED: &str = "withheld-flagged";
+const REOPENED: &str = "withheld-reopened";
 /// The inserts the smaller size of the thrown row reruns `reads:thrown` over.
 const RERUNS: u32 = 100;
 
@@ -266,6 +273,128 @@ fn uncovered(
     let online = published(&driven, watch);
     socket.close();
     Ok([before, offline, online])
+}
+
+/// The body of each row `reads:headed` shows and whether it says more stand, or its failure.
+fn headed(driven: &Driven) -> String {
+    match published(driven, 1) {
+        Some(Ok(value)) => {
+            let bodies: Vec<_> = match value.get("rows") {
+                Some(Value::Array(rows)) => rows
+                    .iter()
+                    .map(|row| row.get("body").and_then(Value::as_str).unwrap_or("?"))
+                    .collect(),
+                _ => Vec::new(),
+            };
+            let more = value.get("more") == Some(&Value::Boolean(true));
+            format!("{} more={more}", bodies.join(","))
+        }
+        Some(Err(failure)) => failure,
+        None => "nothing".to_owned(),
+    }
+}
+
+/// docs/spec/queries/watches.yaml, Unreturned: what a device shows of `reads:headed`, which lists
+/// two rows and withholds another client's row 5 the device lacks: online, reopened offline after a
+/// restart, once the device rewrites the first row offline, reopened over that write, once it
+/// inserts a row before both, reopened over both writes, and online.
+fn reopened(pack: &str, program: &str, dir: &Path) -> Result<[String; 7], String> {
+    let mut driven = Driven::opened(pack, dir, true, &|_| Ok(()))?;
+    let mut socket = Socket::open(program)?;
+    socket.answer(&mut driven)?;
+    for (n, body) in [(1, "first"), (2, "second"), (5, BODY)] {
+        socket.write(
+            "reads:insert",
+            &serde_json::json!({ "run": REOPENED, "n": n, "body": body }),
+        )?;
+    }
+    let watch = |driven: &mut Driven| {
+        driven.published = Some(Vec::new());
+        driven.drive(vec![CoreInput::Watch {
+            watch: 1,
+            provider: 0,
+            request: request(
+                CallKind::Query,
+                "reads:headed",
+                &object(&[("run", Value::String(REOPENED.to_owned()))]),
+            ),
+            hosted: true,
+        }])
+    };
+    let restart = |driven: &mut Driven| {
+        driven.relaunch_between(true, &|_| Ok(()))?;
+        driven.drive(vec![CoreInput::Network { online: false }])?;
+        watch(driven)
+    };
+    watch(&mut driven)?;
+    socket.answer(&mut driven)?;
+    let online = headed(&driven);
+    restart(&mut driven)?;
+    let unwritten = headed(&driven);
+    let write = |driven: &mut Driven, name: &str, n: f64| {
+        driven.call(
+            CallKind::Mutation,
+            name,
+            &object(&[
+                ("run", Value::String(REOPENED.to_owned())),
+                ("n", Value::Float64(n)),
+                ("body", Value::String("mine".to_owned())),
+            ]),
+        )
+    };
+    write(&mut driven, "reads:bump", 1.0)?;
+    let rewritten = headed(&driven);
+    restart(&mut driven)?;
+    let over_rewrite = headed(&driven);
+    write(&mut driven, "reads:insert", 0.0)?;
+    let inserted = headed(&driven);
+    restart(&mut driven)?;
+    let over_insert = headed(&driven);
+    driven.drive(vec![CoreInput::Network { online: true }])?;
+    socket.answer(&mut driven)?;
+    let again = headed(&driven);
+    socket.close();
+    Ok([
+        online,
+        unwritten,
+        rewritten,
+        over_rewrite,
+        inserted,
+        over_insert,
+        again,
+    ])
+}
+
+/// Prints whether a list the device may not run is read back as sent when it reopens offline over
+/// the device's own writes.
+fn read_back(pack: &str, program: &str, dir: &Path) -> bool {
+    let shown = match reopened(pack, program, dir) {
+        Ok(shown) => shown,
+        Err(error) => {
+            eprintln!("withheld reopened: {error}");
+            return false;
+        }
+    };
+    let sent = "first,second more=true";
+    let pass = shown == [sent, sent, sent, sent, sent, sent, "mine,mine more=true"];
+    let [
+        online,
+        unwritten,
+        rewritten,
+        over_rewrite,
+        inserted,
+        over_insert,
+        again,
+    ] = shown;
+    println!(
+        "gate {}",
+        serde_json::json!({
+            "gate": "a list that withholds a row, reopened offline after a restart over the device's own writes, one of which moves a row it returns off its own run, answers the copy the store holds as the deployment sent it, and the writes once online (docs/spec/queries/watches.yaml, Unreturned)",
+            "pass": pass,
+            "facts": { "online": online, "restarted": unwritten, "rewritten": rewritten, "restarted over the rewrite": over_rewrite, "inserted": inserted, "restarted over the insert": over_insert, "online again": again },
+        })
+    );
+    pass
 }
 
 /// Whether `shown` is the counted answer: row 0 holding `body` beside `count`.
@@ -851,6 +980,7 @@ pub(super) fn run(args: &[String]) -> ExitCode {
             ))
         })
         .collect();
+    let read_back = read_back(pack, program, &dir.join("reopened"));
     let held = thrown(pack, program, &dir, RERUNS)
         .and_then(|small| Ok((small, thrown(pack, program, &dir, 10 * RERUNS)?)));
     std::fs::remove_dir_all(&dir).ok();
@@ -924,7 +1054,7 @@ pub(super) fn run(args: &[String]) -> ExitCode {
             })
         );
     }
-    if pass && kept && covered && blind && returned {
+    if pass && kept && covered && blind && returned && read_back {
         ExitCode::SUCCESS
     } else {
         ExitCode::FAILURE

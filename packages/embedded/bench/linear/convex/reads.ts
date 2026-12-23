@@ -379,6 +379,22 @@ export const counting = replicated.query({
   },
 });
 
+/** The first two rows of `run` below `n` 5 whole, and whether one stands from 5, which none returns. */
+export const headed = replicated.query({
+  args: { run: v.string() },
+  handler: async (ctx, { run }) => {
+    const rows = await ctx.db
+      .query("reads")
+      .withIndex("by_run", (q) => q.eq("run", run).lt("n", 5))
+      .take(2);
+    const next = await ctx.db
+      .query("reads")
+      .withIndex("by_run", (q) => q.eq("run", run).gte("n", 5))
+      .first();
+    return { rows, more: next !== null };
+  },
+});
+
 /** The newest row of `run` by `n`, read and then refused, so each insert reruns it over another
  * row. */
 export const thrown = replicated.query({
