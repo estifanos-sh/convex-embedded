@@ -542,7 +542,7 @@
      hp->js_func_size += js_func_size;
      hp->js_func_count += 1;
      hp->memory_used_count += memory_used_count;
-@@ -18942,7 +19136,118 @@
+@@ -18942,7 +19136,121 @@
      *pval = (val >> 1) ^ -(val & 1);
      return ret;
  }
@@ -614,10 +614,10 @@
 +    return 0;
 +}
 +
-+/* the call sites of `b`, unpacked into an array the caller frees, or NULL: out of memory, a
-+   malformed body, or a count that the bytes cannot hold (a site takes four bytes at least) or
-+   whose array would not fit the address space */
-+static JSCallSite *js_call_sites_get(JSRuntime *rt, JSFunctionBytecode *b)
++/* the call sites of `b`, unpacked into an array the caller frees, or NULL with its failure thrown:
++   out of memory, or a malformed body, a count that the bytes cannot hold (a site takes four bytes
++   at least) or whose array would not fit the address space among them */
++static JSCallSite *js_call_sites_get(JSContext *ctx, JSFunctionBytecode *b)
 +{
 +    const uint8_t *p, *end;
 +    JSCallSite *sites;
@@ -626,19 +626,22 @@
 +    if (b->call_site_count < 0 || b->call_site_len < 0 ||
 +        (size_t)b->call_site_count > (size_t)b->call_site_len / 4 ||
 +        (size_t)b->call_site_count > SIZE_MAX / sizeof(*sites))
-+        return NULL;
-+    sites = js_malloc_rt(rt, b->call_site_count * sizeof(*sites));
++        goto fail;
++    sites = js_malloc(ctx, b->call_site_count * sizeof(*sites));
 +    if (!sites)
 +        return NULL;
 +    p = b->call_site_buf;
 +    end = p + b->call_site_len;
 +    for (i = 0; i < b->call_site_count; i++) {
 +        if (js_call_site_get(&p, end, i ? &sites[i - 1] : NULL, &sites[i], i)) {
-+            js_free_rt(rt, sites);
-+            return NULL;
++            js_free(ctx, sites);
++            goto fail;
 +        }
 +    }
 +    return sites;
++ fail:
++    JS_ThrowSyntaxError(ctx, "invalid call site");
++    return NULL;
 +}
 +
 +static void js_call_sites_free(JSRuntime *rt, uint8_t *buf, int len, int count)
@@ -1605,7 +1608,7 @@
      return false;
  }
  
-@@ -23647,40 +24095,712 @@
+@@ -23647,40 +24095,714 @@
          return false;
  }
  
@@ -1913,9 +1916,11 @@
 +        if (pc > op_pc)
 +            return -1;
 +    }
-+    sites = js_call_sites_get(ctx->rt, b);
-+    if (!sites)
++    sites = js_call_sites_get(ctx, b);
++    if (!sites) {
++        JS_FreeValue(ctx, JS_GetException(ctx));
 +        return -1;
++    }
 +    for (i = 0; i < b->call_site_count; i++) {
 +        kind = sites[i].kind;
 +        if (sites[i].line_num == line_num && sites[i].col_num == col_num &&
@@ -5703,7 +5708,7 @@
          atom = JS_DupAtom(s->ctx, idx);
      } else {
          idx -= s->first_atom;
-@@ -52083,49 +54720,359 @@
+@@ -52083,49 +54720,357 @@
          if (bc_get_u32(s, &v))
              goto fail;
          p->tab[i] = v;
@@ -5903,11 +5908,9 @@
 +
 +    if (b->call_site_count == 0)
 +        return 0;
-+    sites = js_call_sites_get(ctx->rt, b);
-+    if (!sites) {
-+        JS_ThrowSyntaxError(ctx, "invalid call site");
++    sites = js_call_sites_get(ctx, b);
++    if (!sites)
 +        return -1;
-+    }
 +    ok = 1;
 +    for(i = 0; ok && i < b->call_site_count; i++) {
 +        if (sites[i].prefix >= b->call_site_count ||
@@ -6112,7 +6115,7 @@
      memset(&bc, 0, sizeof(bc));
      //bc.gc_header.mark = 0;
  
-@@ -52337,7 +55286,56 @@
+@@ -52337,7 +55286,54 @@
          if (!b->pc2line_buf)
              goto fail;
          if (bc_get_buf(s, b->pc2line_buf, b->pc2line_len))
@@ -6149,11 +6152,9 @@
 +            prev = cs;
 +        }
 +        /* a destructuring's prefix is a name without one, so no chain of sites loops */
-+        sites = js_call_sites_get(ctx->rt, b);
-+        if (!sites) {
-+            JS_ThrowOutOfMemory(ctx);
++        sites = js_call_sites_get(ctx, b);
++        if (!sites)
              goto fail;
-+        }
 +        for(i = 0; i < call_site_count; i++) {
 +            if (sites[i].kind != JS_SITE_CALL && sites[i].kind < JS_SITE_CALL_ITER &&
 +                sites[i].prefix >= 0 &&
