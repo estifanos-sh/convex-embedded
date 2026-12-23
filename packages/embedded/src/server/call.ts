@@ -454,13 +454,14 @@ export class Call {
   }
 
   /** {@link Snapshot}, {@link Stale} */
-  async #read(rows: readonly { table: string; rowId: string }[]): Promise<void> {
+  async #read(rows: readonly { table: string; rowId: string }[], written = false): Promise<void> {
     const { db, meta } = this.ctx;
     const named: { table: string; rowId: string; id: GenericId<string> }[] = [];
     for (const { table, rowId } of Rows.distinct(rows)) {
       if (this.#rows.has(table, rowId) || this.#inserted.has(table, rowId)) continue;
       const id = db.normalizeId(table, rowId);
       if (id === null) this.#rows.set(table, rowId, null);
+      else if (written) this.#rows.set(table, rowId, await db.get(table, id));
       else named.push({ table, rowId, id });
     }
     if (named.length === 0) return;
@@ -610,9 +611,16 @@ export class Call {
       units.group(table, rowId, placed);
     }
     const patched = [...patches.entries()].filter(([table, rowId]) => !gone.has(table, rowId));
-    // docs/spec/fields/log.yaml, Inserted
+    const owed = new Rows<true>();
+    for (const { table, id } of stepped?.owed ?? []) owed.set(table, id, true);
+    const read = patched.flatMap(([table, rowId]) =>
+      born.has(table, rowId) ? [] : [{ table, rowId }],
+    );
+    // docs/spec/fields/log.yaml, Inserted; docs/spec/mutations/nested.yaml, Seated
+    await this.#read(read.filter(({ table, rowId }) => owed.has(table, rowId)));
     await this.#read(
-      patched.flatMap(([table, rowId]) => (born.has(table, rowId) ? [] : [{ table, rowId }])),
+      read.filter(({ table, rowId }) => !owed.has(table, rowId)),
+      true,
     );
     for (const [table, rowId, { patch, versions }] of patched) {
       const id = db.normalizeId(table, rowId);
