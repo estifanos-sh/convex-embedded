@@ -8,17 +8,18 @@ revision 7 states them.
 
 * **The switch** (`reconnect_holds`, `switch_lands`, `switch_once`): reaching the deployment or a
   stale answer moves no row; the row's fresh answer moves it once, to the answer under own writes.
-* **Where it is decided** (`answered_hides`, `place_answered`, `place_work_else`): a landing marks
-  the rows a foreign cell is already on, and the first foreign cell on a row marks it where a page
-  holding the row has answered on this connection, so in every order of frames, answers, dropped
-  pages and reconnects a row of an answered page shows no foreign cell, and a placement looks only
-  at the pages holding its row.
+* **Where it is decided** (`answered_hides`, `place_answered`, `place_work_else`): an answer is
+  taken, committed and landed. Its commit makes its page answered and owes a landing to the rows it
+  returned and those it withdrew; the landing marks those a foreign cell is on; and the first
+  foreign cell on a row marks it where an answered page holds it. So whatever comes between, a
+  covered row shows no foreign cell once no landing is owed.
 * **Going offline** (`offline_replaces`, `offline_history_free`, `decided_stays_gone`): every held
   foreign record the answer has not decided places again, so two ends holding one answer and one
   set of records render alike whatever their online histories (causal's `switch_splits`, repair's
   `dropped_splits`); a record the answer decided, committed or refused, never returns.
-* **The by-id read** (`reconnect_ends_waits`): at reconnect an end reads by id every row holding a
-  foreign cell, so every row switches and every wait ends: revision 3's `hrows` is discharged.
+* **The reconnect's answers** (`reconnect_owes`, `owing_commit`, `reconnect_ends_waits`): once every
+  page has answered since the reconnect, each returning the row or not, no row a page held then
+  shows a foreign cell and no wait on one is left.
 * **One snapshot** (`same_snapshot_once`, `thru_ahead_hides`, `thru_behind_doubles`): a cell's
   content and its unit's fold mark land from one snapshot, or a sum is hidden or counted twice;
   `RoomOrder.counter_exact` is the mark that does.
@@ -61,13 +62,21 @@ def insF (c : FCell) : List FCell → List FCell
 
 def SortedF (l : List FCell) : Prop := l.Pairwise (fun a b => a.k < b.k)
 
-/-- A page this end holds: its rows, and whether it has answered on this connection. The driver
-owns both; the store keeps neither. -/
+/-- An answer read at one snapshot: the rows it returns, their content and floors, and the records
+it decides. -/
+structure Answer where
+  rows : List Nat
+  ans : Nat → Nat
+  floor : Nat → Option RoomOrder.Key
+  dec : Nat → Bool
+
+/-- A page this end holds, as the driver alone keeps it: its rows, whether an answer of this
+connection has committed, and the answer taken and not yet committed. -/
 structure Page where
   id : Nat
   rows : List Nat
   answered : Bool
-deriving DecidableEq, Repr
+  staged : Option Answer
 
 structure End where
   /-- The deployment's last answer for each row. -/
@@ -81,8 +90,7 @@ structure End where
   own : List (Nat × Nat)
   /-- Foreign records an own record waits on (peers.yaml, Waited). -/
   waits : List Nat
-  /-- Rows marked switched: those a foreign cell is on whose answer read at or past this end's last
-  reconnect has landed. -/
+  /-- Rows marked switched. -/
   settled : List Nat
   /-- Each row's floor, the rank of the source its last landed answer carries (review 6, N2). -/
   floor : Nat → Option RoomOrder.Key
@@ -90,6 +98,9 @@ structure End where
   cut, whichever branch arrived first (review 6, N2). -/
   cuts : List (Nat × Nat)
   pages : List Page
+  /-- Rows a committed answer returned or withdrew whose landing has not run: nothing is published
+  while one is owed. -/
+  due : List Nat
 
 inductive Ev where
   | place (c : FCell)
@@ -97,15 +108,19 @@ inductive Ev where
   | write (row v : Nat)
   | down
   | reconnect
-  /-- Page `p`'s answer of `rows`, `fresh` when read at or past this end's reconnect, their floors
-  `fl`, deciding `d`. -/
-  | land (p : Nat) (fresh : Bool) (rows : List Nat) (ans : Nat → Nat) (fl : Nat → Option RoomOrder.Key)
-      (d : Nat → Bool)
+  /-- Page `p` is opened, holding no row. -/
+  | watch (p : Nat)
+  /-- Page `p` is let go, its taken answer with it. -/
+  | drop (p : Nat)
+  /-- The driver takes page `p`'s answer, read at or past this end's reconnect. -/
+  | take (p : Nat) (a : Answer)
+  /-- The store commits the answer page `p` took; one a lost connection staged is no answer. -/
+  | commit (p : Nat)
+  /-- The landing of every row owed one. -/
+  | mark
   /-- A proof against author `a` at turn `t` (peers.yaml, Checked, Forked), a fork's second branch
   arriving among them. -/
   | proof (a t : Nat)
-  /-- Page `p` is let go. -/
-  | drop (p : Nat)
 
 /-- The floor admits a write ranked above it. -/
 def aboveF (o : Option RoomOrder.Key) (k : RoomOrder.Key) : Bool :=
@@ -126,38 +141,60 @@ def End.shown (e : End) : List FCell := e.held.filter (vis e.dec e.settled e.liv
 /-- A foreign cell is on the row. -/
 def End.stood (e : End) (row : Nat) : Bool := e.held.any (·.row == row)
 
+def holding (ps : List Page) (row : Nat) : Bool := ps.any (·.rows.contains row)
+
 /-- A page holding the row has answered on this connection. -/
 def End.answers (e : End) (row : Nat) : Bool :=
   e.pages.any fun p => p.answered && p.rows.contains row
 
-def unanswered (ps : List Page) : List Page := ps.map fun p => { p with answered := false }
+/-- A connection lost or begun: no page has answered on it, and no taken answer is its. -/
+def unanswered (ps : List Page) : List Page :=
+  ps.map fun p => { p with answered := false, staged := none }
 
-/-- A cell placed: the first on its row decides the row's switch by the pages holding it. -/
+def End.others (e : End) (p : Nat) : List Page := e.pages.filter (·.id != p)
+
+def End.stagedOf (e : End) (p : Nat) : Option Answer :=
+  (e.pages.filter (·.id == p)).findSome? (·.staged)
+
+/-- The rows page `p` held that its answer does not return and no other page holds. -/
+def End.left (e : End) (p : Nat) (a : Answer) : List Nat :=
+  ((e.pages.filter (·.id == p)).flatMap (·.rows)).filter fun row =>
+    !a.rows.contains row && !holding (e.others p) row
+
+/-- A cell placed: the first on its row decides the row's switch by the pages holding it, read in
+the same step. -/
 def End.placed (e : End) (c : FCell) : End :=
   { e with held := insF c e.held,
            settled := if !e.stood c.row && e.answers c.row then c.row :: e.settled else e.settled }
 
-/-- A fresh answer lands: the rows' content and floors, the decided set, the rows switched. -/
-def End.landed (e : End) (rows : List Nat) (ans : Nat → Nat) (fl : Nat → Option RoomOrder.Key)
-    (d : Nat → Bool) : End :=
-  { e with base := fun r => if r ∈ rows then ans r else e.base r,
-           floor := fun r => if r ∈ rows then fl r else e.floor r,
-           dec := fun r => e.dec r || d r, settled := e.settled ++ rows.filter e.stood }
+/-- An answer commits: its rows' content and floors, the decided set, the page answered, and the
+landing of the rows it returned and withdrew owed. -/
+def End.committed (e : End) (p : Nat) (a : Answer) : End :=
+  { e with base := fun r => if r ∈ a.rows then a.ans r else e.base r,
+           floor := fun r => if r ∈ a.rows then a.floor r else e.floor r,
+           dec := fun r => e.dec r || a.dec r,
+           pages := ⟨p, a.rows, true, none⟩ :: e.others p,
+           due := e.due ++ a.rows ++ e.left p a }
+
+/-- The owed landings run: each such row a foreign cell is on is marked. -/
+def End.swept (e : End) : End :=
+  { e with settled := e.settled ++ e.due.filter e.stood, due := [] }
 
 def End.step (e : End) : Ev → End
   | .place c => e.placed c
   | .read r => if e.shown.any (·.record == r) then { e with waits := e.waits ++ [r] } else e
   | .write row v => { e with own := e.own ++ [(row, v)] }
-  | .down => { e with settled := [], pages := unanswered e.pages }
+  | .down => { e with settled := [], pages := unanswered e.pages, due := [] }
   | .reconnect => { e with pages := unanswered e.pages }
-  | .land p fresh rows ans fl d =>
-    if fresh then
-      { e.landed rows ans fl d with
-        waits := e.waits.filter fun r => (e.landed rows ans fl d).shown.any (·.record == r),
-        pages := ⟨p, rows, true⟩ :: e.pages.filter (·.id != p) }
-    else e
   | .proof a t => { e with cuts := e.cuts ++ [(a, t)] }
-  | .drop p => { e with pages := e.pages.filter (·.id != p) }
+  | .watch p => { e with pages := ⟨p, [], false, none⟩ :: e.others p }
+  | .drop p => { e with pages := e.others p }
+  | .take p a =>
+    { e with pages := e.pages.map fun x => if x.id == p then { x with staged := some a } else x }
+  | .commit p => match e.stagedOf p with
+    | some a => e.committed p a
+    | none => e
+  | .mark => { e.swept with waits := e.waits.filter fun r => e.swept.shown.any (·.record == r) }
 
 def End.run (e : End) (es : List Ev) : End := es.foldl End.step e
 
@@ -171,15 +208,17 @@ def End.render (e : End) (row : Nat) : Nat :=
     | none => e.base row
 
 /-- An event that leaves a row's shown cells and own writes as they are. -/
-def Quiet (row : Nat) : Ev → Prop
+def Quiet (row : Nat) (e : End) : Ev → Prop
   | .place c => c.row ≠ row
-  | .read _ => True
   | .write r _ => r ≠ row
-  | .down => False
-  | .reconnect => True
-  | .land _ fresh rows _ _ d => fresh = false ∨ (row ∉ rows ∧ ∀ r, d r = false)
-  | .proof _ _ => False
-  | .drop _ => True
+  | .down | .proof _ _ => False
+  | .commit p => ∀ a, e.stagedOf p = some a → row ∉ a.rows ∧ ∀ r, a.dec r = false
+  | .mark => row ∉ e.due
+  | .read _ | .reconnect | .watch _ | .drop _ | .take _ _ => True
+
+def QuietRun (row : Nat) : End → List Ev → Prop
+  | _, [] => True
+  | e, ev :: es => Quiet row e ev ∧ QuietRun row (e.step ev) es
 
 theorem filter_insF (c : FCell) (p : FCell → Bool) (hp : p c = false) :
     ∀ l : List FCell, (insF c l).filter p = l.filter p
@@ -246,14 +285,17 @@ theorem run_sorted : ∀ (es : List Ev) (e : End), SortedF e.held → SortedF (e
     | write _ _ => exact h
     | down => exact h
     | reconnect => exact h
-    | land _ fresh rows ans fl d => cases fresh <;> exact h
+    | commit p => simp only [End.step]; split <;> exact h
     | proof _ _ => exact h
+    | watch _ => exact h
     | drop _ => exact h
+    | take _ _ => exact h
+    | mark => exact h
 
 theorem stood_of {e : End} {c : FCell} (h : c ∈ e.held) : e.stood c.row = true :=
   List.any_eq_true.2 ⟨c, h, by simp⟩
 
-theorem shown_row_step (row : Nat) (e : End) (ev : Ev) (hq : Quiet row ev) :
+theorem shown_row_step (row : Nat) (e : End) (ev : Ev) (hq : Quiet row e ev) :
     (e.step ev).own.filter (·.1 == row) = e.own.filter (·.1 == row) ∧
     (e.step ev).shown.filter (·.row == row) = e.shown.filter (·.row == row) := by
   cases ev with
@@ -281,25 +323,38 @@ theorem shown_row_step (row : Nat) (e : End) (ev : Ev) (hq : Quiet row ev) :
     refine ⟨?_, rfl⟩
     simp [End.step, List.filter_append, hq]
   | down => simp [Quiet] at hq
+  | proof _ _ => simp [Quiet] at hq
   | reconnect => exact ⟨rfl, rfl⟩
-  | land _ fresh rows ans fl d =>
+  | watch _ => exact ⟨rfl, rfl⟩
+  | drop _ => exact ⟨rfl, rfl⟩
+  | take _ _ => exact ⟨rfl, rfl⟩
+  | commit p =>
     simp only [Quiet] at hq
-    cases fresh with
-    | false => exact ⟨rfl, rfl⟩
-    | true =>
-      rcases hq with hq | ⟨hr, hd⟩
-      · cases hq
+    cases h : e.stagedOf p with
+    | none => simp [End.step, h]
+    | some a =>
+      obtain ⟨hr, hd⟩ := hq a h
+      simp only [End.step, h]
       refine ⟨rfl, ?_⟩
-      simp only [End.step, ite_true, End.shown, End.landed, End.live, vis, List.filter_filter, hd,
-        Bool.or_false]
+      simp only [End.shown, End.committed, End.live, vis, List.filter_filter, hd, Bool.or_false]
       congr 1
       funext c
       by_cases hc : c.row = row
       · simp [hc, hr]
       · have : (c.row == row) = false := by simpa using hc
         simp [this]
-  | proof _ _ => simp [Quiet] at hq
-  | drop _ => exact ⟨rfl, rfl⟩
+  | mark =>
+    simp only [Quiet] at hq
+    refine ⟨rfl, ?_⟩
+    show (e.held.filter (vis e.dec (e.settled ++ e.due.filter e.stood) e.live)).filter _ =
+      (e.held.filter (vis e.dec e.settled e.live)).filter _
+    rw [List.filter_filter, List.filter_filter]
+    congr 1
+    funext c
+    by_cases hc : c.row = row
+    · simp [vis, hc, hq]
+    · have : (c.row == row) = false := by simpa using hc
+      simp [this]
 
 theorem render_of (row : Nat) (e e' : End)
     (ho : e'.own.filter (·.1 == row) = e.own.filter (·.1 == row))
@@ -317,75 +372,91 @@ theorem render_of (row : Nat) (e e' : End)
 /-- **Reconnect holds.** A row showing a foreign cell keeps what it shows through reaching the
 deployment, a stale answer, and every event on other rows: no row renders an answer older than
 what it showed. -/
-theorem reconnect_holds (row : Nat) : ∀ (es : List Ev) (e : End), (∀ ev ∈ es, Quiet row ev) →
+theorem reconnect_holds (row : Nat) : ∀ (es : List Ev) (e : End), QuietRun row e es →
     e.shown.filter (·.row == row) ≠ [] → (e.run es).render row = e.render row
   | [], _, _, _ => rfl
-  | ev :: es, e, hq, hf => by
-    have ⟨ho, hc⟩ := shown_row_step row e ev (hq ev (by simp))
+  | ev :: es, e, ⟨hq, hqs⟩, hf => by
+    have ⟨ho, hc⟩ := shown_row_step row e ev hq
     have hf' : (e.step ev).shown.filter (·.row == row) ≠ [] := by rw [hc]; exact hf
-    have ih := reconnect_holds row es (e.step ev) (fun x hx => hq x (by simp [hx])) hf'
+    have ih := reconnect_holds row es (e.step ev) hqs hf'
     simp only [End.run, List.foldl_cons] at ih ⊢
     rw [ih]
     exact render_of row e _ ho hc hf
 
-/-- **Switch lands.** The fresh answer for a row leaves no foreign cell shown on it, and the row
-renders the answer under the end's own pending writes. -/
-theorem switch_lands (row : Nat) (e : End) (rows : List Nat) (ans : Nat → Nat)
-    (fl : Nat → Option RoomOrder.Key) (d : Nat → Bool)
-    (hr : row ∈ rows) (ho : e.own.filter (·.1 == row) = []) :
-    (e.step (.land q true rows ans fl d)).shown.filter (·.row == row) = [] ∧
-      (e.step (.land q true rows ans fl d)).render row = ans row := by
-  have hc : (e.step (.land q true rows ans fl d)).shown.filter (·.row == row) = [] := by
-    simp only [End.step, ite_true, End.shown, End.landed, vis, List.filter_filter]
-    rw [List.filter_eq_nil_iff]
-    intro c hm
-    by_cases h : c.row = row
-    · have hs := stood_of hm
-      rw [h] at hs
-      simp [h, hr, hs]
-    · have : (c.row == row) = false := by simpa using h
-      simp [this]
+/-- **Mark hides.** The landing of a row owed one leaves no foreign cell shown on it. -/
+theorem mark_hides (e : End) (row : Nat) (h : row ∈ e.due) :
+    (e.step .mark).shown.filter (·.row == row) = [] := by
+  rw [List.filter_eq_nil_iff]
+  intro c hc hr
+  have hr : c.row = row := by simpa using hr
+  obtain ⟨hh, hv⟩ := List.mem_filter.1 hc
+  have hh : c ∈ e.held := hh
+  have hs := stood_of hh
+  rw [hr] at hs
+  have hm : row ∈ (e.step .mark).settled :=
+    List.mem_append_right _ (List.mem_filter.2 ⟨h, hs⟩)
+  simp [vis, hr, hm] at hv
+
+/-- **Switch lands.** The answer that returns a row, committed and landed, leaves no foreign cell
+shown on it, and the row renders the answer under the end's own pending writes. -/
+theorem switch_lands (row : Nat) (e : End) (p : Nat) (a : Answer) (h : e.stagedOf p = some a)
+    (hr : row ∈ a.rows) (ho : e.own.filter (·.1 == row) = []) :
+    (e.run [.commit p, .mark]).shown.filter (·.row == row) = [] ∧
+      (e.run [.commit p, .mark]).render row = a.ans row := by
+  have hrun : e.run [.commit p, .mark] = (e.committed p a).step .mark := by
+    simp only [End.run, List.foldl_cons, List.foldl_nil]
+    simp only [End.step, h]
+  rw [hrun]
+  have hc := mark_hides (e.committed p a) row
+    (List.mem_append_left _ (List.mem_append_right _ hr))
   refine ⟨hc, ?_⟩
   unfold End.render
   rw [hc]
-  simp only [End.step, ite_true, End.landed] at ho ⊢
+  show (match (e.own.filter (·.1 == row)).getLast? with
+    | some w => w.2
+    | none => if row ∈ a.rows then a.ans row else e.base row) = _
   rw [ho]
   simp [hr]
 
-/-- **Switch once.** Online, a row showing the room's value keeps it through quiet events, then
-shows the fresh answer: one move, never a stale answer between. -/
-theorem switch_once (row : Nat) (e : End) (es : List Ev) (hq : ∀ ev ∈ es, Quiet row ev)
+/-- **Withdrawn hides.** A row the answer of the last page holding it does not return shows no
+foreign cell once that answer lands, though the answer decides no record. -/
+theorem withdrawn_hides (row : Nat) (e : End) (p : Nat) (a : Answer) (h : e.stagedOf p = some a)
+    (hr : row ∈ e.left p a) : (e.run [.commit p, .mark]).shown.filter (·.row == row) = [] := by
+  have hrun : e.run [.commit p, .mark] = (e.committed p a).step .mark := by
+    simp only [End.run, List.foldl_cons, List.foldl_nil]
+    simp only [End.step, h]
+  rw [hrun]
+  exact mark_hides (e.committed p a) row (List.mem_append_right _ hr)
+
+theorem own_run (row : Nat) : ∀ (es : List Ev) (e : End), QuietRun row e es →
+    (e.run es).own.filter (·.1 == row) = e.own.filter (·.1 == row)
+  | [], _, _ => rfl
+  | ev :: es, e, ⟨hq, hqs⟩ =>
+    (own_run row es (e.step ev) hqs).trans (shown_row_step row e ev hq).1
+
+/-- **Switch once.** Online, a row showing the room's value keeps it through quiet events, an
+answer taken and not committed among them, then shows the answer: one move, never a stale answer
+between. -/
+theorem switch_once (row : Nat) (e : End) (es : List Ev) (hq : QuietRun row e es)
     (hf : e.shown.filter (·.row == row) ≠ []) (ho : e.own.filter (·.1 == row) = [])
-    (rows : List Nat) (ans : Nat → Nat) (fl : Nat → Option RoomOrder.Key) (d : Nat → Bool)
-    (hr : row ∈ rows) :
+    (p : Nat) (a : Answer) (h : (e.run es).stagedOf p = some a) (hr : row ∈ a.rows) :
     (e.run es).render row = e.render row ∧
-      ((e.run es).step (.land q true rows ans fl d)).render row = ans row := by
-  refine ⟨reconnect_holds row es e hq hf, ?_⟩
-  have ho' : (e.run es).own.filter (·.1 == row) = [] := by
-    have : ∀ (es : List Ev) (e : End), (∀ ev ∈ es, Quiet row ev) →
-        (e.run es).own.filter (·.1 == row) = e.own.filter (·.1 == row) := by
-      intro es
-      induction es with
-      | nil => intro e _; rfl
-      | cons ev es ih =>
-        intro e hq
-        simp only [End.run, List.foldl_cons] at ih ⊢
-        rw [ih (e.step ev) (fun x hx => hq x (by simp [hx]))]
-        exact (shown_row_step row e ev (hq ev (by simp))).1
-    rw [this es e hq, ho]
-  exact (switch_lands row (e.run es) rows ans fl d hr ho').2
+      ((e.run es).run [.commit p, .mark]).render row = a.ans row :=
+  ⟨reconnect_holds row es e hq hf,
+    (switch_lands row (e.run es) p a h hr ((own_run row es e hq).trans ho)).2⟩
 
 /-! ## Where the switch is decided
 
 A landing visits only the rows a foreign cell is on, so a row none was on carries no mark, and the
-first cell placed there reads the pages holding it. -/
+first cell placed there reads the pages holding it, in the step that places it. -/
 
-/-- Every row a foreign cell is on that a page answered on this connection holds is marked. -/
-def End.Marked (e : End) : Prop := ∀ row, e.stood row = true → e.answers row = true → row ∈ e.settled
+/-- Every row a foreign cell is on that an answered page holds is marked or owed its landing. -/
+def End.Marked (e : End) : Prop :=
+  ∀ row, e.stood row = true → e.answers row = true → row ∈ e.settled ∨ row ∈ e.due
 
-theorem answers_drop {ps : List Page} {q row : Nat}
-    (h : (ps.filter (·.id != q)).any (fun p => p.answered && p.rows.contains row) = true) :
-    ps.any (fun p => p.answered && p.rows.contains row) = true := by
+theorem answers_others {e : End} {q row : Nat}
+    (h : (e.others q).any (fun p => p.answered && p.rows.contains row) = true) :
+    e.answers row = true := by
   obtain ⟨p, hp, ha⟩ := List.any_eq_true.1 h
   exact List.any_eq_true.2 ⟨p, (List.mem_filter.1 hp).1, ha⟩
 
@@ -396,13 +467,15 @@ theorem unanswered_none (ps : List Page) (row : Nat) :
 theorem marked_step (e : End) (h : e.Marked) : ∀ ev, (e.step ev).Marked
   | .place c => fun row hs ha => by
     change e.answers row = true at ha
-    show row ∈ (e.placed c).settled
+    show row ∈ (e.placed c).settled ∨ row ∈ e.due
     simp only [End.placed]
     by_cases hst : e.stood row = true
-    · have := h row hst ha
-      split
-      · exact List.mem_cons_of_mem _ this
-      · exact this
+    · rcases h row hst ha with hm | hm
+      · left
+        split
+        · exact List.mem_cons_of_mem _ hm
+        · exact hm
+      · exact Or.inr hm
     · have hrow : c.row = row := by
         obtain ⟨x, hx, hr⟩ := List.any_eq_true.1 hs
         rcases mem_insF hx with rfl | hx
@@ -414,37 +487,53 @@ theorem marked_step (e : End) (h : e.Marked) : ∀ ev, (e.step ev).Marked
   | .write _ _ => h
   | .proof _ _ => h
   | .down => fun row _ ha => by
-    have := unanswered_none e.pages row
-    simp only [End.answers, End.step] at ha
-    rw [this] at ha
+    have hn : (e.step .down).answers row = false := unanswered_none e.pages row
+    rw [hn] at ha
     cases ha
   | .reconnect => fun row _ ha => by
-    have := unanswered_none e.pages row
-    simp only [End.answers, End.step] at ha
-    rw [this] at ha
+    have hn : (e.step .reconnect).answers row = false := unanswered_none e.pages row
+    rw [hn] at ha
     cases ha
-  | .drop q => fun row hs ha => h row hs (answers_drop ha)
-  | .land q fresh rows ans fl d => by
-    cases fresh with
-    | false => exact h
-    | true =>
+  | .watch q => fun row hs ha => h row hs (answers_others (q := q) (by
+      simpa [End.answers, End.step] using ha))
+  | .drop q => fun row hs ha => h row hs (answers_others (q := q) ha)
+  | .take q a => fun row hs ha => h row hs (by
+      obtain ⟨x, hx, hr⟩ := List.any_eq_true.1 ha
+      obtain ⟨y, hy, rfl⟩ := List.mem_map.1 hx
+      refine List.any_eq_true.2 ⟨y, hy, ?_⟩
+      split at hr <;> exact hr)
+  | .commit q => by
+    cases hstg : e.stagedOf q with
+    | none => simp only [End.step, hstg]; exact h
+    | some a =>
+      simp only [End.step, hstg]
       intro row hs ha
       change e.stood row = true at hs
-      show row ∈ e.settled ++ rows.filter e.stood
-      simp only [End.answers, End.step, ite_true, List.any_cons, Bool.or_eq_true] at ha
+      show row ∈ e.settled ∨ row ∈ e.due ++ a.rows ++ e.left q a
+      simp only [End.answers, End.committed, List.any_cons, Bool.or_eq_true] at ha
       rcases ha with ha | ha
-      · refine List.mem_append_right _ (List.mem_filter.2 ⟨?_, hs⟩)
-        simpa using ha
-      · exact List.mem_append_left _ (h row hs (answers_drop ha))
+      · right
+        have : row ∈ a.rows := by simpa using ha
+        simp [this]
+      · rcases h row hs (answers_others ha) with hm | hm
+        · exact Or.inl hm
+        · right; simp [hm]
+  | .mark => fun row hs ha => by
+    change e.stood row = true at hs
+    left
+    show row ∈ e.settled ++ e.due.filter e.stood
+    rcases h row hs ha with hm | hm
+    · exact List.mem_append_left _ hm
+    · exact List.mem_append_right _ (List.mem_filter.2 ⟨hm, hs⟩)
 
 theorem marked_run : ∀ (es : List Ev) (e : End), e.Marked → (e.run es).Marked
   | [], _, h => h
   | ev :: es, e, h => marked_run es (e.step ev) (marked_step e h ev)
 
-/-- **Answered hides.** Whatever order frames, answers, dropped pages and reconnects came in, a row
-held by a page that has answered on this connection shows no foreign cell. -/
+/-- **Answered hides.** Whatever order frames, takes, commits, landings, dropped pages and reconnects
+came in, once no landing is owed a row an answered page holds shows no foreign cell. -/
 theorem answered_hides (e : End) (hm : e.Marked) (es : List Ev) (row : Nat)
-    (ha : (e.run es).answers row = true) :
+    (ha : (e.run es).answers row = true) (hd : (e.run es).due = []) :
     (e.run es).shown.filter (·.row == row) = [] := by
   rw [List.filter_eq_nil_iff]
   intro c hc hr
@@ -453,17 +542,22 @@ theorem answered_hides (e : End) (hm : e.Marked) (es : List Ev) (row : Nat)
   have hs := stood_of hh
   rw [hr] at hs
   have := marked_run es e hm row hs ha
+  rw [hd] at this
+  simp at this
   simp [vis, hr, this] at hv
 
 /-- **Place answered.** A frame placed after its row's answer leaves the row at that answer, under
 the end's own writes, though no foreign cell was on the row when the answer landed. -/
 theorem place_answered (e : End) (hm : e.Marked) (c : FCell) (ha : e.answers c.row = true)
-    (ho : e.own.filter (·.1 == c.row) = []) : (e.step (.place c)).render c.row = e.base c.row := by
-  have hs := answered_hides e hm [.place c] c.row ha
-  have hs : (e.step (.place c)).shown.filter (·.row == c.row) = [] := hs
+    (hd : e.due = []) (ho : e.own.filter (·.1 == c.row) = []) :
+    (e.step (.place c)).render c.row = e.base c.row := by
+  have hs : (e.step (.place c)).shown.filter (·.row == c.row) = [] :=
+    answered_hides e hm [.place c] c.row ha hd
   unfold End.render
   rw [hs]
-  show (match (e.own.filter (·.1 == c.row)).getLast? with | some w => w.2 | none => e.base c.row) = _
+  show (match (e.own.filter (·.1 == c.row)).getLast? with
+    | some w => w.2
+    | none => e.base c.row) = _
   rw [ho]
   rfl
 
@@ -482,33 +576,61 @@ theorem place_work_else (e : End) (c : FCell) (p : Page) (h : p.rows.contains c.
   rfl
 
 /-- One row, held by page 1 at 0; the deployment answers 0 and a co-member's cell sets 7. -/
-def eP : End := ⟨fun _ => 0, fun _ => false, [], [], [], [], fun _ => none, [], [⟨1, [0], false⟩]⟩
+def eP : End :=
+  ⟨fun _ => 0, fun _ => false, [], [], [], [], fun _ => none, [], [⟨1, [0], false, none⟩], []⟩
 def fP : FCell := ⟨50, 0, 7, ⟨1, 0, 1, 5, 0, 0⟩⟩
-def aP : Ev := .land 1 true [0] (fun _ => 0) (fun _ => none) (fun _ => false)
+def aP (rows : List Nat) : Answer := ⟨rows, fun _ => 0, fun _ => none, fun _ => false⟩
+def lP (p : Nat) (rows : List Nat) : List Ev := [.take p (aP rows), .commit p, .mark]
 
-/-- **Orders.** The frame before the answer shows until it, after it never; a second page's drop
-changes nothing while the first holds the row; with no page left the row is no answer's and shows
-the frame, until a page answers it again; and a reconnect between shows it until the next answer. -/
+/-- **Orders.** The frame before the answer shows until it lands; after the answer it never does,
+the page dropped later or not. Where the last page holding the row was dropped before the first
+frame, no answer covers the row and the frame shows until one does. A reconnect uncovers it until
+the next answer. -/
 theorem orders :
     (eP.run [.place fP]).render 0 = 7 ∧
-    (eP.run [.place fP, aP]).render 0 = 0 ∧
-    (eP.run [aP, .place fP]).render 0 = 0 ∧
-    (eP.run [aP, .land 2 true [0] (fun _ => 0) (fun _ => none) (fun _ => false), .drop 2,
-      .place fP]).render 0 = 0 ∧
-    (eP.run [aP, .drop 1, .place fP]).render 0 = 7 ∧
-    (eP.run [aP, .drop 1, .place fP, aP]).render 0 = 0 ∧
-    (eP.run [.place fP, .drop 1, aP]).render 0 = 0 ∧
-    (eP.run [aP, .down, .reconnect, .place fP]).render 0 = 7 ∧
-    (eP.run [aP, .down, .reconnect, .place fP, aP]).render 0 = 0 ∧
-    (eP.run [.place fP, .down, .reconnect, aP]).render 0 = 0 := by
+    (eP.run (.place fP :: lP 1 [0])).render 0 = 0 ∧
+    (eP.run (lP 1 [0] ++ [.place fP])).render 0 = 0 ∧
+    (eP.run (lP 1 [0] ++ [.place fP, .drop 1])).render 0 = 0 ∧
+    (eP.run (lP 1 [0] ++ [.drop 1, .place fP])).render 0 = 7 ∧
+    (eP.run (lP 1 [0] ++ [.drop 1, .place fP, .watch 1] ++ lP 1 [0])).render 0 = 0 ∧
+    (eP.run (lP 1 [0] ++ [.watch 2] ++ lP 2 [0] ++ [.drop 2, .place fP])).render 0 = 0 ∧
+    (eP.run (lP 1 [0] ++ [.down, .reconnect, .place fP])).render 0 = 7 ∧
+    (eP.run (lP 1 [0] ++ [.down, .reconnect, .place fP] ++ lP 1 [0])).render 0 = 0 ∧
+    (eP.run ([.place fP, .down, .reconnect] ++ lP 1 [0])).render 0 = 0 := by
   decide
 
-/-- A placement that reads no page, as a landing alone marking the rows a cell is on leaves it. -/
+/-- **Steps.** A frame between an answer's steps: before the commit the row still shows it, and the
+landing hides it; after the commit the placement itself does. An answer taken on a lost connection
+or for a dropped page answers nothing. -/
+theorem steps :
+    (eP.run [.take 1 (aP [0]), .place fP]).render 0 = 7 ∧
+    (eP.run [.take 1 (aP [0]), .place fP, .commit 1, .mark]).render 0 = 0 ∧
+    (eP.run [.take 1 (aP [0]), .commit 1, .place fP]).render 0 = 0 ∧
+    (eP.run [.take 1 (aP [0]), .commit 1, .place fP, .mark]).render 0 = 0 ∧
+    (eP.run [.take 1 (aP [0]), .down, .reconnect, .commit 1, .mark, .place fP]).render 0 = 7 ∧
+    (eP.run [.take 1 (aP [0]), .drop 1, .commit 1, .mark, .place fP]).render 0 = 7 := by
+  decide
+
+/-- **Empty answer.** The one page holding the row answers without it, deciding nothing: its foreign
+cell and the wait on it go. Held by a second page too, the row keeps the cell until that one answers
+without it. -/
+theorem empty_answer :
+    (eP.run ([.place fP, .read 50] ++ lP 1 [])).shown = [] ∧
+    (eP.run ([.place fP, .read 50] ++ lP 1 [])).waits = [] ∧
+    (({ eP with pages := ⟨2, [0], false, none⟩ :: eP.pages } : End).run
+      (.place fP :: lP 1 [])).render 0 = 7 ∧
+    (({ eP with pages := ⟨2, [0], false, none⟩ :: eP.pages } : End).run
+      (.place fP :: lP 1 [] ++ lP 2 [])).shown = [] := by
+  decide
+
+/-- A placement that read its row's pages in an earlier step, before the answer committed. -/
 def End.unread (e : End) (c : FCell) : End := { e with held := insF c e.held }
 
-/-- **Unread splits.** It shows a co-member's write over the answer its page holds. -/
-theorem unread_splits : ((eP.run [aP]).unread fP).render 0 = 7 ∧
-    ((eP.run [aP]).unread fP).answers 0 = true := by
+/-- **Unread splits.** It shows a co-member's write over the answer its page holds, with no landing
+owed. -/
+theorem unread_splits : ((eP.run (lP 1 [0])).unread fP).render 0 = 7 ∧
+    ((eP.run (lP 1 [0])).unread fP).answers 0 = true ∧
+    ((eP.run (lP 1 [0])).unread fP).due = [] := by
   decide
 
 /-- **Offline replaces.** Going offline, every held foreign cell the answers have not decided shows
@@ -540,8 +662,8 @@ theorem offline_history_free (e f : End) (es fs : List Ev) (row : Nat)
 
 /-- The one in `RoomOrder`'s probe for `switch_splits`: A read the row online and switched off the
 undecided `fx`; B never did. Offline both show it. -/
-def eA : End := ⟨fun _ => 1, fun _ => false, [⟨50, 0, 7, ⟨1, 0, 1, 5, 0, 0⟩⟩], [], [], [0], fun _ => none, [], []⟩
-def eB : End := ⟨fun _ => 1, fun _ => false, [⟨50, 0, 7, ⟨1, 0, 1, 5, 0, 0⟩⟩], [], [], [], fun _ => none, [], []⟩
+def eA : End := ⟨fun _ => 1, fun _ => false, [⟨50, 0, 7, ⟨1, 0, 1, 5, 0, 0⟩⟩], [], [], [0], fun _ => none, [], [], []⟩
+def eB : End := ⟨fun _ => 1, fun _ => false, [⟨50, 0, 7, ⟨1, 0, 1, 5, 0, 0⟩⟩], [], [], [], fun _ => none, [], [], []⟩
 
 theorem switch_heals : eA.render 0 = 1 ∧ eB.render 0 = 7 ∧
     (eA.step .down).render 0 = 7 ∧ (eB.step .down).render 0 = 7 := by
@@ -560,64 +682,110 @@ theorem decided_stays_gone (r : Nat) : ∀ (es : List Ev) (e : End), e.dec r = t
     have h' : (e.step ev).dec r = true := by
       cases ev with
       | read _ => simp only [End.step]; split <;> exact h
-      | land _ fresh _ _ _ _ =>
-        cases fresh
+      | commit _ =>
+        simp only [End.step]
+        split
+        · simp [End.committed, h]
         · exact h
-        · simp [End.step, End.landed, h]
       | _ => exact h
     exact decided_stays_gone r es (e.step ev) h'
 
-/-! ## The by-id read at reconnect -/
+/-! ## The reconnect's answers -/
 
-/-- What an end reads by id at reconnect: every row a shown foreign cell is on. -/
-def End.reads (e : End) : List Nat := e.shown.map (·.row)
+/-- Each shown foreign cell's row is held by a page still to answer or owed its landing. -/
+def End.Owing (e : End) : Prop := ∀ c ∈ e.shown,
+  (∃ p ∈ e.pages, p.answered = false ∧ c.row ∈ p.rows) ∨ c.row ∈ e.due
 
-theorem read_lands_all (e : End) (ans : Nat → Nat) (fl : Nat → Option RoomOrder.Key)
-    (d : Nat → Bool) : (e.landed e.reads ans fl d).shown = [] := by
-  unfold End.shown
-  rw [List.filter_eq_nil_iff]
-  intro c hc hv
-  by_cases hm : c.row ∈ e.reads
-  · simp [vis, End.landed] at hv
-    rcases hv.1.2.2 with h | h
-    · exact h hm
-    · have hs : e.stood c.row = true := stood_of hc
-      rw [hs] at h
-      cases h
-  · have hb : vis e.dec e.settled e.live c = false := by
-      cases h : vis e.dec e.settled e.live c
-      · rfl
-      · exact absurd (List.mem_map.2 ⟨c, List.mem_filter.2 ⟨hc, h⟩, rfl⟩) hm
-    have hlive : (e.landed e.reads ans fl d).live c = e.live c := by
-      simp [End.live, End.landed, hm]
-    have h1 : e.dec c.record = false := by
-      cases h : e.dec c.record
-      · rfl
-      · simp [vis, End.landed, h] at hv
-    have h2 : e.settled.contains c.row = false := by
-      cases h : e.settled.contains c.row
-      · rfl
-      · simp [vis, End.landed] at hv h
-        exact absurd h hv.1.2.1
-    have h3 : e.live c = true := by
-      cases h : e.live c
-      · simp [vis, hlive, h] at hv
-      · rfl
-    simp [vis, h1, h3] at hb
-    simp at h2
-    exact h2 hb
+/-- **Reconnect owes.** Every page answers again after a reconnect, so where a page holds each row a
+foreign cell shows on, each is owed. -/
+theorem reconnect_owes (e : End) (h : ∀ c ∈ e.shown, holding e.pages c.row = true) :
+    (e.step .reconnect).Owing := by
+  intro c hc
+  obtain ⟨p, hp, hr⟩ := List.any_eq_true.1 (h c hc)
+  exact Or.inl ⟨{ p with answered := false, staged := none }, List.mem_map.2 ⟨p, hp, rfl⟩, rfl,
+    by simpa using hr⟩
 
-/-- **Reconnect ends waits.** The landing of the reconnect's by-id read switches every row a shown
-foreign cell is on, so no own record waits on any foreign record after it, whatever the
-co-members do: the wait no event ended (review 3, R5) is gone, and revision 3's `waits_end`
-needed no hypothesis on which rows land. -/
-theorem reconnect_ends_waits (e : End) (ans : Nat → Nat) (fl : Nat → Option RoomOrder.Key)
-    (d : Nat → Bool) :
-    ((e.step .reconnect).step (.land q true (e.step .reconnect).reads ans fl d)).waits = [] := by
-  show (e.step (.land q true e.reads ans fl d)).waits = []
-  simp only [End.step, ite_true]
-  rw [read_lands_all]
-  simp
+/-- **Owing take.** Taking an answer moves nothing. -/
+theorem owing_take (e : End) (h : e.Owing) (p : Nat) (a : Answer) : (e.step (.take p a)).Owing := by
+  intro c hc
+  rcases h c hc with ⟨x, hx, hu, hr⟩ | hd
+  · refine Or.inl ⟨if x.id == p then { x with staged := some a } else x,
+      List.mem_map.2 ⟨x, hx, rfl⟩, ?_, ?_⟩ <;> split <;> assumption
+  · exact Or.inr hd
+
+/-- **Owing commit.** An answer, whatever it returns, leaves each row still shown a foreign cell held
+by a page to answer or owed its landing: a row it returned or withdrew is owed. -/
+theorem owing_commit (e : End) (hm : e.Marked) (h : e.Owing) (p : Nat) :
+    (e.step (.commit p)).Owing := by
+  cases hstg : e.stagedOf p with
+  | none => simp only [End.step, hstg]; exact h
+  | some a =>
+    simp only [End.step, hstg]
+    intro c hc
+    obtain ⟨hh, hv⟩ := List.mem_filter.1 hc
+    have hh : c ∈ e.held := hh
+    show (∃ x ∈ (⟨p, a.rows, true, none⟩ :: e.others p : List Page), _) ∨
+      c.row ∈ e.due ++ a.rows ++ e.left p a
+    by_cases hr : c.row ∈ a.rows
+    · right; simp [hr]
+    have hs : c ∈ e.shown := by
+      refine List.mem_filter.2 ⟨hh, ?_⟩
+      simp only [vis, End.live, End.committed, hr, ite_false, Bool.not_or, Bool.and_eq_true] at hv ⊢
+      exact ⟨⟨hv.1.1.1, hv.1.2⟩, hv.2⟩
+    rcases h c hs with ⟨x, hx, hu, hxr⟩ | hd
+    · by_cases hid : x.id = p
+      · by_cases ho : holding (e.others p) c.row = true
+        · obtain ⟨y, hy, hyr⟩ := List.any_eq_true.1 ho
+          cases hya : y.answered with
+          | false => exact Or.inl ⟨y, List.mem_cons_of_mem _ hy, hya, by simpa using hyr⟩
+          | true =>
+            have ha : e.answers c.row = true :=
+              List.any_eq_true.2 ⟨y, (List.mem_filter.1 hy).1, by simpa [hya] using hyr⟩
+            rcases hm c.row (stood_of hh) ha with hm | hm
+            · have := (List.mem_filter.1 hs).2
+              simp [vis, hm] at this
+            · right; simp [hm]
+        · right
+          refine List.mem_append_right _ (List.mem_filter.2 ⟨?_, by simp [hr, ho]⟩)
+          exact List.mem_flatMap.2 ⟨x, List.mem_filter.2 ⟨hx, by simp [hid]⟩, hxr⟩
+      · exact Or.inl ⟨x, List.mem_cons_of_mem _ (List.mem_filter.2 ⟨hx, by simp [hid]⟩), hu, hxr⟩
+    · right; simp [hd]
+
+/-- **Owing mark.** The landing leaves only rows a page has still to answer. -/
+theorem owing_mark (e : End) (h : e.Owing) : (e.step .mark).Owing := by
+  intro c hc
+  obtain ⟨hh, hv⟩ := List.mem_filter.1 hc
+  have hh : c ∈ e.held := hh
+  have hn : c.row ∉ e.due := fun hd => by
+    have := mark_hides e c.row hd
+    rw [List.filter_eq_nil_iff] at this
+    exact this c hc (by simp)
+  have hs : c ∈ e.shown := by
+    refine List.mem_filter.2 ⟨hh, ?_⟩
+    have hv : vis e.dec (e.settled ++ e.due.filter e.stood) e.live c = true := hv
+    simp only [vis, Bool.and_eq_true] at hv ⊢
+    refine ⟨⟨hv.1.1, ?_⟩, hv.2⟩
+    have := hv.1.2
+    simp at this
+    simpa using this.1
+  rcases h c hs with hp | hd
+  · exact Or.inl hp
+  · exact absurd hd hn
+
+/-- **Reconnect ends waits.** Once every page has answered and the landings ran, no foreign cell
+shows and no own record waits on one, whatever the answers returned. -/
+theorem reconnect_ends_waits (e : End) (h : e.Owing) (ha : ∀ p ∈ e.pages, p.answered = true) :
+    (e.step .mark).shown = [] ∧ (e.step .mark).waits = [] := by
+  have hs : (e.step .mark).shown = [] := by
+    rw [List.eq_nil_iff_forall_not_mem]
+    intro c hc
+    rcases owing_mark e h c hc with ⟨p, hp, hu, _⟩ | hd
+    · rw [ha p hp] at hu
+      cases hu
+    · exact absurd hd (by simp [End.step, End.swept])
+  refine ⟨hs, ?_⟩
+  have hs : e.swept.shown = [] := hs
+  simp [End.step, hs]
 
 /-! ## One snapshot
 
@@ -1004,7 +1172,7 @@ theorem shown_live (e : End) (c : FCell) (h : c ∈ e.shown) :
   simp at this
   omega
 
-def e0 : End := ⟨fun _ => 0, fun _ => false, [], [], [], [], fun _ => none, [], []⟩
+def e0 : End := ⟨fun _ => 0, fun _ => false, [], [], [], [], fun _ => none, [], [], []⟩
 def fa : FCell := ⟨1, 0, 5, ⟨1, 0, 1, 3, 4, 0⟩⟩
 def fb : FCell := ⟨2, 0, 7, ⟨1, 0, 1, 3, 4, 0⟩⟩
 
@@ -1016,7 +1184,7 @@ theorem fork_by_rank :
   decide
 
 def low : FCell := ⟨3, 0, 4, ⟨1, 0, 1, 2, 0, 0⟩⟩
-def eAns : End := ⟨fun _ => 20, fun _ => false, [], [], [], [], fun _ => some ⟨1, 0, 9, 1, 0, 0⟩, [], []⟩
+def eAns : End := ⟨fun _ => 20, fun _ => false, [], [], [], [], fun _ => some ⟨1, 0, 9, 1, 0, 0⟩, [], [], []⟩
 
 /-- **Floor absorbs** (review 6, S5). A placed reset ranked below the answer's source is absorbed
 in `End`, as in `RoomOrder.view`. -/
