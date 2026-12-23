@@ -62,6 +62,15 @@ impl Set {
         }
     }
 
+    /// docs/spec/sync/peers.yaml, Departed
+    fn sets(&self, field: &dyn Fn(&str) -> bool) -> bool {
+        match self {
+            Self::Untracked => false,
+            Self::Whole(_) => true,
+            Self::Fields(names) => names.iter().any(|name| field(name)),
+        }
+    }
+
     fn image(&self, data: &Object, merged: &[Arc<str>]) -> Option<(Object, Vec<String>)> {
         let kept = |name: &str| {
             merged
@@ -1487,11 +1496,9 @@ impl Txn<'_> {
                 && pushed
                 && !row.fresh
                 && let Some(audience) = audience
-                && write
-                    .written
-                    .iter()
-                    .chain(&write.cleared)
-                    .any(|field| audience(&row.table, field))
+                && masks
+                    .get(index)
+                    .is_some_and(|set| set.sets(&|field| audience(&row.table, field)))
             {
                 built.stood.keep(self, false, (&row.table, &row.id))?;
             }

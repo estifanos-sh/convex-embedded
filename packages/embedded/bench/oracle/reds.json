@@ -7290,13 +7290,6 @@
   },
   {
     "side": "scale",
-    "harness": "core audience rows",
-    "gate": "a second memo moved offline between the same vaults leaves the list of the vault it left on that vault's member's device",
-    "owner": "homes (T-01a29998-b77a-7530-a9e1-783a41e62e75)",
-    "cause": "of two memos Alice moves from vault A to vault B in one offline session, Carol (A's member) lists the second still in A, whichever of the direct or nested move comes second, though the deployment holds both rows alike in B, refs and sealed memo included; Alice's device frames neither move into A (traffic.rs frames concerns only B), so what tells Carol's device the first left is unknown (docs/spec/sync/peers.yaml, Departed)"
-  },
-  {
-    "side": "scale",
     "harness": "core bounded",
     "gate": "bounded regions mapped and malloc in use, 10 watches, by stored rows",
     "owner": "storage (T-01a2923c-e384-7670-a695-abbf93a42ab4)",
