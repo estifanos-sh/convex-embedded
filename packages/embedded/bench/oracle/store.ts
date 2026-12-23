@@ -364,6 +364,7 @@ class Scan implements AsyncIterable<Doc> {
   async *#read(scanned?: Scanned<Doc>): AsyncGenerator<Doc> {
     this.txn.versions.counted.ranges += 1;
     this.txn.versions.meter("ranges", 1);
+    this.txn.charge("ranged", this.table);
     this.txn.interval(
       `${this.table}\0${this.#index}\0${JSON.stringify(this.#bounds, Scan.keyed)}\0${String(this.#desc)}\0${JSON.stringify(this.#after ?? null, Scan.keyed)}\0${JSON.stringify(this.#search ?? null)}`,
     );
@@ -673,6 +674,8 @@ export type Used = Record<
 export type Tabled = {
   read: Record<string, number>;
   written: Record<string, number>;
+  /** Index ranges begun, by table. */
+  ranged: Record<string, number>;
   /** The distinct documents a committed write wrote, by table. */
   rows?: Record<string, number>;
 };
@@ -698,7 +701,7 @@ class Txn {
   readonly reads: Read[] = [];
   readonly writes: Write[] = [];
   /** The documents the transaction read and wrote, by table, as {@link used} counts them. */
-  readonly tabled: Tabled = { read: {}, written: {} };
+  readonly tabled: Tabled = { read: {}, written: {}, ranged: {} };
   /** docs/spec/queries/pagination.yaml, Single */
   paginated = false;
   /** A query's journals, as Convex's (docs/spec/queries/pagination.yaml, Journal): the one its
@@ -896,7 +899,7 @@ class Txn {
     };
   }
 
-  charge(kind: "read" | "written", table: string): void {
+  charge(kind: "read" | "written" | "ranged", table: string): void {
     const name = Versions.named(table);
     this.tabled[kind][name] = (this.tabled[kind][name] ?? 0) + 1;
   }
@@ -1164,7 +1167,7 @@ export class Versions implements HostedIds {
   /** What the last committed write spent. */
   spent: Readonly<Used> | undefined;
   /** What the last committed write read and wrote, by table. */
-  tabled: Tabled = { read: {}, written: {} };
+  tabled: Tabled = { read: {}, written: {}, ranged: {} };
   footprint: { readonly reads: readonly Read[]; readonly writes: readonly Write[] } = {
     reads: [],
     writes: [],

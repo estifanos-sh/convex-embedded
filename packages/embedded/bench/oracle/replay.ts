@@ -127,6 +127,8 @@ const ENDED = 6;
 const JOBS = 400;
 /** {@link Replay.hosted}'s keystrokes. */
 const HOSTED = 4;
+/** The inserts of each record {@link Replay.minting} pushes. */
+const MINTING = 20;
 /** The rows one `fill` call of {@link Replay.absorbed} inserts. */
 const ABSORBED = 500;
 
@@ -196,6 +198,7 @@ interface Sent {
     | "restore"
     | "keep"
     | "heavy"
+    | "fill"
     | "tally"
     | "thenned"
     | "told"
@@ -2017,6 +2020,88 @@ export class Replay {
             this.#fail(
               "refused",
               `heavy ${key} wrote ${pushed.length} rows of ${bytes(pushed)} bytes, plain Convex's run ${control.length} of ${bytes(control)}`,
+            );
+        });
+        return undefined;
+      } catch (error) {
+        if (error instanceof Stop) return error.failure;
+        throw error;
+      }
+    });
+  }
+
+  /** docs/spec/fields/lineage.yaml, Filed: a record's claimed inserts read one `mints` range a
+   * run of consecutive counters under one table and prefix (`lean/Embedded/Mints.lean`,
+   * `runs_exact`, `runs_read_total`), so a record of 20 inserts at consecutive counters reads
+   * one, one of 20 a counter apart reads 20, and one claiming a filed id at the end of its run is
+   * refused. */
+  async minting(): Promise<Failure | undefined> {
+    return await this.#quiet(async () => {
+      try {
+        await this.#guard(async () => {
+          for (const [apart, expected] of [
+            [1, 1],
+            [2, MINTING],
+          ] as const) {
+            const key = this.#key();
+            this.#counter += 1;
+            const clock = apart * MINTING * MINTING;
+            const ids = Array.from({ length: MINTING }, (_, at) =>
+              Replay.#minted(App.TABLE, REPLICA, clock + at * apart),
+            );
+            await this.#push([
+              {
+                ...this.#sent(
+                  "fill",
+                  { key, count: MINTING },
+                  this.#counter,
+                  key,
+                  false,
+                  [],
+                  ids.join(","),
+                  () => {},
+                ),
+                clock,
+                minted: (MINTING - 1) * apart + 1,
+              },
+            ]);
+            const ranges = this.#store.tabled.ranged["mints"] ?? 0;
+            if (ranges !== expected)
+              this.#fail(
+                "touched",
+                `a record of ${MINTING} inserts ${apart} counter(s) apart read ${ranges} mints ranges, not ${expected}`,
+              );
+          }
+          this.#counter += 1;
+          const key = this.#key();
+          const clock = 3 * MINTING * MINTING;
+          const ids = [MINTING * MINTING - 1, MINTING * MINTING].map((low) =>
+            Replay.#minted(App.TABLE, REPLICA, low),
+          );
+          const refused = await this.#push([
+            {
+              ...this.#sent(
+                "fill",
+                { key, count: ids.length },
+                this.#counter,
+                key,
+                false,
+                [],
+                ids.join(","),
+                () => {},
+              ),
+              clock,
+              minted: ids.length,
+            },
+          ]).then(
+            () => undefined,
+            (error: unknown) =>
+              error instanceof ConvexError ? record(error.data)?.code : String(error),
+          );
+          if (refused !== "EMBEDDED_INVALID_ARGUMENT")
+            this.#fail(
+              "refused",
+              `a record claiming a filed id at the end of its run answered ${String(refused)}, not EMBEDDED_INVALID_ARGUMENT`,
             );
         });
         return undefined;
