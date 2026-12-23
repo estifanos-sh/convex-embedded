@@ -702,7 +702,7 @@ pub struct Deployment {
     pub version: (u32, u64),
     /// Each page read (an open, a watch or a re-run, all `kind: "open"`) and the page it reads.
     pub watching: Vec<(u64, String)>,
-    reads: BTreeMap<u64, serde_json::Value>,
+    pub(super) reads: BTreeMap<u64, serde_json::Value>,
     pages: Pages,
     /// The session's `embedded:pull identity` read, once it asks.
     pub identity: Option<u64>,
@@ -2801,6 +2801,24 @@ pub fn carrying(
     Ok(Deployment::new(driver, reader, socket))
 }
 
+/// A driver over a fresh store named `name` whose scope holds `hold`, nothing answered yet.
+pub(super) fn holding_scope(
+    dir: &Path,
+    name: &str,
+    hold: Vec<Arc<RemoteSubscription>>,
+) -> Result<Deployment, String> {
+    let (store, mut entropy) = store(dir, name)?;
+    prepare(&store, &schema()).map_err(|error| error.to_string())?;
+    let reader = Arc::clone(&store);
+    let mut driver = open(
+        store,
+        value::Entropy::new(entropy.read()),
+        Operations::default(),
+    )?;
+    let socket = scoping(&mut driver, hold)?;
+    Ok(Deployment::new(driver, reader, socket))
+}
+
 /// `n` list queries scoped and pulled on `driver`, and the socket it asked for connected.
 fn joined(driver: &mut Driven, n: usize) -> Result<u32, String> {
     let hold = (0..n)
@@ -2819,6 +2837,14 @@ fn joined(driver: &mut Driven, n: usize) -> Result<u32, String> {
         })
         .map(Arc::new)
         .collect();
+    scoping(driver, hold)
+}
+
+/// `hold` scoped and pulled on `driver`, and the socket it asked for connected.
+pub(super) fn scoping(
+    driver: &mut Driven,
+    hold: Vec<Arc<RemoteSubscription>>,
+) -> Result<u32, String> {
     driver.input(
         value::Time::ZERO,
         Input::Call {
@@ -5405,7 +5431,7 @@ type Group = (&'static str, fn(&Path) -> Result<bool, String>);
 
 /// Every group runs whatever an earlier one answered, so no group's rows go missing behind
 /// another's red or early stop.
-const GROUPS: [Group; 12] = [
+const GROUPS: [Group; 13] = [
     ("named", named),
     ("placed", placed),
     ("paired", paired),
@@ -5418,6 +5444,7 @@ const GROUPS: [Group; 12] = [
     ("directory", super::directory::directory),
     ("told", super::told::told),
     ("mapped", super::mapped::mapped),
+    ("halves", super::halves::halves),
 ];
 
 /// A group that stopped before its last row prints a red gate line naming it and why, so an early
