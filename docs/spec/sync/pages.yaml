@@ -416,20 +416,22 @@ Attempt:
 
 Stateless:
   rule: >-
-    The deployment keeps no page of any replica: an open and its rerun are each a query, answering
-    what its run returns under the caller and writing nothing, and reading no component state but
-    the fields it renders and the keys its capabilities are sealed under (Sealed), so a page is
-    the device's alone; every open makes the one component call that reads its keys and refuses a
-    state of another contract (Sealed), an answer sending a collaborative field seals its
+    No page result is stored; slot metadata is collected (Unreturned). An open and its rerun are
+    each a query, answering what its run returns under the caller and writing nothing, and reading
+    no component state but the fields it renders, its slot's ask (Unreturned) and the keys its
+    capabilities are sealed under (Sealed), so a page is the device's alone; every open makes the
+    one component call that reads its keys and refuses a state of another contract (Sealed), an
+    answer sending a collaborative field seals its
     capabilities with those keys over the row's hosted id (fields/lineage.yaml, FieldRef), reading
     nothing per row, and its index ranges beside that call are Convex's own run of its query's.
     What pins a page's span is Convex's journal, which the device holds (queries/pagination.yaml,
-    Journal); the device names its pages and subscribes each again with its journal; a drop, a crash or a cleared store leaves nothing on the deployment
-    to close or collect, and a deployment restored from a backup is caught up by every watch its
-    restore runs again, as a reopened store is (CatchUp). So a page discloses exactly what its run returns to the caller who ran it,
-    an answer held while the caller's identity changes is dropped (sync/auth/switch.yaml, Ends), and a
-    read reads no identity of its own. An open and a re-run name no replica, so the same open or
-    re-run from devices Convex answers alike (Caller) is one cached run, as the same query of Convex's clients is.
+    Journal); the device names its pages and subscribes each again with its journal, and a
+    deployment restored from a backup is caught up by every watch its restore runs again, as a
+    reopened store is (CatchUp). So a page discloses exactly what its run returns to the caller who
+    ran it, an answer held while the caller's identity changes is dropped (sync/auth/switch.yaml,
+    Ends), and a read reads no identity of its own. An open and a re-run name no replica, so the
+    same open or re-run from devices Convex answers alike (Caller) is one cached run, as the same
+    query of Convex's clients is.
   from: [principles.Authorization, principles.Cost, principles.Convex]
 
 Withheld:

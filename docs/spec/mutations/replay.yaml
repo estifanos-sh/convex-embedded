@@ -38,14 +38,12 @@ Stale:
 
 Admitted:
   rule: >-
-    A record's admission is decided in its push's one crossing, inside its handler's nested call
-    after the handler (fields/log.yaml, Hold), by reading its replica's admission row: a counter
-    that row does not file as the next (a receipt, an acknowledged, reclaimed, out-of-order or
-    clock-refused counter, an unbound root) commits nothing, the crossing throwing that row's
-    answer and rolling the nested call back with all the handler wrote and scheduled, and is
-    answered from that row (sync/push.yaml, Behind); one whose handler throws commits none of the
-    handler's writes, and its crossing reads the row first and files it refused only where it is
-    the next (sync/push.yaml, Refused). A rollback restores no budget the run spent, so the nested
+    A record's admission is decided by its replica's admission row, which its push's crossings
+    read (fields/log.yaml, Hold): a counter that row does not file as the next (a receipt, an
+    acknowledged, reclaimed, out-of-order or clock-refused counter, an unbound root) commits
+    nothing and is answered from that row (sync/push.yaml, Behind), and one whose handler threw is
+    filed refused only where it is the next (sync/push.yaml, Refused).
+    A rollback restores no budget the run spent, so the nested
     call's limits keep back the crossing's reads and answers (runtime/limits/transactions.yaml,
     Replay). A call
     reads ahead only what its record names: the `B` of the collaborative fields it reads or writes,
@@ -54,7 +52,7 @@ Admitted:
 
 Held:
   rule: >-
-    A push call holds its replica's admission row from its one crossing: that crossing's settle, a
+    A push call holds its replica's admission row from its first crossing: that crossing's settle, a
     replay's or a refusal's, reads the row and answers it as it leaves it, and a record whose
     counter the row's cursor passed is answered from its receipt with nothing its handler did
     committed; the refusal crossing, after the crossing that refused it threw, reads the row again in the same transaction. Only the call's own settles
