@@ -178,7 +178,7 @@
     "packages/embedded/src/sequence/starts.ts:61-65|packages/embedded/src/sequence/starts.ts:77-81",
     "packages/embedded/src/node/host.ts:44-52|packages/embedded/src/schema/analysis.ts:72-80",
     "packages/embedded/src/sequence/chunk/writers.ts:7-14|packages/embedded/src/sequence/fold/rows.ts:173-180",
-    "packages/embedded/src/component/chunked/log.ts:119-123|packages/embedded/src/server/replays.ts:1100-1104",
+    "packages/embedded/src/component/chunked/log.ts:119-123|packages/embedded/src/server/replays.ts:1102-1106",
     "packages/embedded/src/runtime/globals/crypto/curve.ts:12-23|packages/embedded/src/runtime/globals/crypto/rsa.ts:35-46",
     "packages/embedded/src/schema/analysis.ts:351-358|packages/embedded/src/schema/shape.ts:44-52",
     "crates/runtime/gate/convex/intl_list.ts:71-76|crates/runtime/gate/convex/intl_names.ts:149-152",

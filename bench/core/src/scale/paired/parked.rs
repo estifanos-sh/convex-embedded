@@ -846,6 +846,30 @@ fn row(
     bench_trace::exact("", gate, "faults", faults.len() as u64, 0)
 }
 
+/// [`replaced`] with Bob back on a later sign-in, a session of its own: nothing runs as Carol, and
+/// his pay is pushed once, as on his own token (docs/spec/sync/auth/partitions.yaml, Principal).
+fn resigned(pack: &str, program: &str, dir: &Path) -> bool {
+    let resigned = swapped(pack, program, &dir.join("resigned"), &again("bob"));
+    [
+        bench_trace::exact(
+            "",
+            "admitted waiting writes run as another account, their account signed in again",
+            "calls",
+            resigned.foreign as u64,
+            0,
+        ),
+        bench_trace::exact(
+            "",
+            "admitted waiting writes pushed once their account signed in again",
+            "calls",
+            resigned.returned as u64,
+            1,
+        ),
+    ]
+    .into_iter()
+    .all(|pass| pass)
+}
+
 pub(in super::super) fn run(args: &[String]) -> ExitCode {
     let (Some(pack), Some(program)) = (args.first(), args.get(1)) else {
         eprintln!("usage: bench-core scale parked <pack> <socket> [dir]");
@@ -880,16 +904,7 @@ pub(in super::super) fn run(args: &[String]) -> ExitCode {
         })
     });
     let replaced = swapped(pack, program, &dir.join("replaced"), &token("bob"));
-    // Convex Auth names a session, not its user, in a token's subject
-    // (docs/spec/sync/auth/partitions.yaml, Principal).
-    let resigned = swapped(pack, program, &dir.join("resigned"), &again("bob"));
-    let resigned = bench_trace::exact(
-        "",
-        "admitted waiting writes pushed once their account signed in again",
-        "calls",
-        resigned.returned as u64,
-        1,
-    );
+    let resigned = resigned(pack, program, &dir);
     let listed = row(&dir, "unread", "unread refusal listed signed out", &|at| {
         unread(pack, program, at)
     });
