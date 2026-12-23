@@ -91,6 +91,8 @@ pub(crate) struct Feeds {
     /// docs/spec/fields/sequencer.yaml, Lag
     landing: BTreeSet<String>,
     passed: BTreeSet<String>,
+    /// docs/spec/storage/end.md, Failed
+    pub(crate) followed: Followed,
 }
 
 impl Feeds {
@@ -131,35 +133,32 @@ impl Feeds {
         Ok(())
     }
 
-    /// docs/spec/fields/feeds.yaml, Tail; docs/spec/fields/log.yaml, Reread, Seeded, Unlisted
+    /// docs/spec/fields/feeds.yaml, Tail, Walked; docs/spec/fields/log.yaml, Reread, Seeded,
+    /// Unlisted; docs/spec/storage/end.md, Failed
     pub(crate) fn follow(
         &mut self,
         session: &mut Session,
         through: Option<i64>,
         awake: &dyn Fn(&str) -> bool,
-    ) -> RemoteResult<Followed> {
-        let changed = session.store.step(Partition, |store| {
+        named: &dyn Fn(&Place) -> bool,
+    ) -> RemoteResult<()> {
+        let (changed, ended, owed, pages) = session.store.step(Partition, |store| {
             let fields = store.fields();
             if let Some(through) = through {
                 fields.unlisted(through)?;
             }
-            Ok(fields.changed()?)
-        })?;
-        let (mut pages, mut moved) = self.left(session)?;
-        if changed.is_empty() {
-            return Ok(Followed {
-                pages,
-                moved,
-                ..Followed::default()
-            });
-        }
-        let (owed, disclosing) = session.store.step(Partition, |store| {
-            let fields = store.fields();
+            let changed = fields.changed()?;
+            let ended = fields.ended()?;
             let mut pages = Vec::new();
+            for held in ended.iter().filter_map(|name| self.held.get(name)) {
+                pages.extend(fields.disclosers(&held.follow.table, &held.follow.row)?);
+            }
             let mut owed = Vec::with_capacity(changed.len());
             for follow in &changed {
-                let moving = self.moves(follow);
-                let owing = fields.owed(&place(follow))?.is_some();
+                let at = place(follow);
+                // docs/spec/sync/pages.yaml, Closed
+                let moving = self.moves(follow) || !named(&at);
+                let owing = fields.owed(&at)?.is_some();
                 let disclosers = if moving || owing {
                     fields.disclosers(&follow.table, &follow.row)?
                 } else {
@@ -170,66 +169,43 @@ impl Feeds {
                     pages.extend(disclosers);
                 }
             }
-            Ok((owed, pages))
+            fields.told();
+            Ok((changed, ended, owed, pages))
         })?;
-        let mut capless = Vec::new();
-        let mut owing = Vec::new();
-        let mut reopened = Vec::new();
+        self.followed.pages.extend(pages);
+        for name in ended {
+            if let Some(follow) = self.gone(&name) {
+                self.followed.moved.push(place(&follow));
+            }
+        }
         for (follow, owed) in changed.into_iter().zip(owed) {
-            let name = follow.name.clone();
+            let (name, at) = (follow.name.clone(), place(&follow));
             if owed {
                 if self.landing.insert(name.clone()) {
-                    owing.push(place(&follow));
+                    self.followed.owing.push(at.clone());
                 }
             } else {
                 self.landing.remove(&name);
             }
             let bare = follow.cap.is_none();
-            let at = place(&follow);
             if self.track(follow) {
-                reopened.push(at.clone());
+                self.followed.reopened.push(at.clone());
             }
-            moved.push(at);
             if let Some(held) = self.held.get_mut(&name)
                 && bare
                 && !held.seed.opened()
             {
                 held.seed.settle();
-                capless.push(name);
+                self.followed.capless.push(name);
             }
+            self.followed.moved.push(at);
         }
-        let unprinted = self.unreached(session, capless.iter())?;
-        pages.extend(disclosing);
-        Ok(Followed {
-            pages,
-            owing,
-            reopened,
-            moved,
-            unprinted,
-        })
-    }
-
-    /// docs/spec/fields/feeds.yaml, Walked
-    fn left(&mut self, session: &Session) -> RemoteResult<(Vec<String>, Vec<Place>)> {
-        let gone = session
-            .store
-            .step(Partition, |store| Ok(store.fields().ended()?))?;
-        let left = gone
-            .iter()
-            .filter_map(|name| self.gone(name))
-            .collect::<Vec<_>>();
-        if left.is_empty() {
-            return Ok((Vec::new(), Vec::new()));
+        while let Some(name) = self.followed.capless.last().cloned() {
+            let unprinted = self.unreached(session, &name)?;
+            self.followed.unprinted.extend(unprinted);
+            self.followed.capless.pop();
         }
-        let pages = session.store.step(Partition, |store| {
-            let fields = store.fields();
-            let mut pages = Vec::new();
-            for follow in &left {
-                pages.extend(fields.disclosers(&follow.table, &follow.row)?);
-            }
-            Ok(pages)
-        })?;
-        Ok((pages, left.iter().map(place).collect()))
+        Ok(())
     }
 
     /// docs/spec/sync/pages.yaml, Closed
@@ -584,7 +560,7 @@ impl Feeds {
             return Ok(Vec::new());
         }
         self.spent(&name, grant.as_ref(), ungranted);
-        self.unreached(session, [&name])
+        self.unreached(session, &name)
     }
 
     /// docs/spec/fields/feeds.yaml, Unrevoked, Durable
@@ -614,23 +590,14 @@ impl Feeds {
         })
     }
 
-    fn unreached<'a>(
-        &mut self,
-        session: &mut Session,
-        names: impl IntoIterator<Item = &'a String>,
-    ) -> RemoteResult<Vec<(String, [u8; 8])>> {
-        let mut unprinted = Vec::new();
-        for name in names {
-            if let Some(held) = self.held.get(name) {
-                let at = place(&held.follow);
-                unprinted.extend(
-                    session
-                        .store
-                        .step(Partition, move |store| Ok(store.fields().unreached(&at)?))?,
-                );
-            }
-        }
-        Ok(unprinted)
+    fn unreached(&self, session: &Session, name: &str) -> RemoteResult<Vec<(String, [u8; 8])>> {
+        let Some(held) = self.held.get(name) else {
+            return Ok(Vec::new());
+        };
+        let at = place(&held.follow);
+        session
+            .store
+            .step(Partition, |store| Ok(store.fields().unreached(&at)?))
     }
 }
 
@@ -640,6 +607,8 @@ pub(crate) struct Followed {
     pub owing: Vec<Place>,
     pub reopened: Vec<Place>,
     pub moved: Vec<Place>,
+    /// docs/spec/sync/reset.md, Unreached
+    capless: Vec<String>,
     /// docs/spec/sync/pages.yaml, Rewritten
     pub unprinted: Vec<(String, [u8; 8])>,
 }

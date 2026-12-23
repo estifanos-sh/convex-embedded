@@ -68,6 +68,12 @@ impl Residents {
         self.reading.len()
     }
 
+    /// docs/spec/storage/end.md, Failed
+    pub(crate) fn told(&mut self) {
+        self.changed.clear();
+        self.left.clear();
+    }
+
     pub(super) fn forget(&mut self) {
         self.clear();
         self.unlisted.clear();
@@ -779,7 +785,8 @@ impl Txn<'_> {
                 keys.field_own_write(at, &writer, dot, ordinal)?;
                 keys.field_meta_write(at, &meta)
             })?;
-            self.fields_flipped(&place)?;
+            // docs/spec/sync/pages.yaml, Closed
+            self.store().fields.lock().changed.insert(place.clone());
             let written = shown.map(|mut written| {
                 written.raise(writer, dot);
                 written
@@ -1881,21 +1888,25 @@ impl Txn<'_> {
     }
 
     pub(crate) fn fields_follow_wanted(&self) -> Result<(), StorageError> {
-        let wanted: Vec<FieldPlace> = {
-            let mut residents = self.store().fields.lock();
-            residents.wanted.drain().collect()
-        };
+        let wanted = self.store().fields.lock().wanted.clone();
+        if wanted.is_empty() {
+            return Ok(());
+        }
         let identity = self.fields_identity();
-        for place in wanted {
+        self.atomic(|| {
             self.driver.keys(&mut |keys| {
-                let at = at_place(&identity, &place);
-                if keys.field_meta_read(at)?.is_none() {
-                    keys.field_meta_write(at, &Meta::default())?;
+                for place in &wanted {
+                    let at = at_place(&identity, place);
+                    if keys.field_meta_read(at)?.is_none() {
+                        keys.field_meta_write(at, &Meta::default())?;
+                    }
                 }
                 Ok(())
-            })?;
-            self.store().fields.lock().changed.insert(place);
-        }
+            })
+        })?;
+        let mut residents = self.store().fields.lock();
+        residents.wanted.clear();
+        residents.changed.extend(wanted);
         Ok(())
     }
 
@@ -2164,10 +2175,7 @@ impl Txn<'_> {
     }
 
     pub(crate) fn fields_changed(&self) -> Result<Vec<Follow>, StorageError> {
-        let changed: Vec<FieldPlace> = {
-            let mut residents = self.store().fields.lock();
-            residents.changed.drain().collect()
-        };
+        let changed: Vec<FieldPlace> = self.store().fields.lock().changed.iter().cloned().collect();
         let identity = self.fields_identity();
         self.driver.keys(&mut |keys| {
             let mut out = Vec::with_capacity(changed.len());
@@ -2506,7 +2514,7 @@ impl Txn<'_> {
     }
 
     pub(crate) fn fields_ended(&self) -> Result<Vec<String>, StorageError> {
-        let left: Vec<FieldPlace> = self.store().fields.lock().left.drain().collect();
+        let left: Vec<FieldPlace> = self.store().fields.lock().left.iter().cloned().collect();
         let identity = self.fields_identity();
         let mut gone = Vec::with_capacity(left.len());
         for place in left {

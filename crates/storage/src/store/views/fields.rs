@@ -91,9 +91,14 @@ impl Fields<'_> {
 
     pub fn changed(&self) -> Result<Vec<Follow>, StorageError> {
         self.store.read(|txn| {
-            txn.atomic(|| txn.fields_follow_wanted())?;
+            txn.fields_follow_wanted()?;
             txn.fields_changed()
         })
+    }
+
+    /// docs/spec/storage/end.md, Failed
+    pub fn told(&self) {
+        self.store.fields.lock().told();
     }
 
     /// docs/spec/fields/log.yaml, Unlisted

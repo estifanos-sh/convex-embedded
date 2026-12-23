@@ -104,7 +104,6 @@ pub(crate) struct Tails {
     named: BTreeMap<Arc<str>, Named>,
     renamed: BTreeSet<Arc<str>>,
     parked: BTreeSet<String>,
-    dropped: Vec<Place>,
     relisted: Vec<Place>,
     read: BTreeMap<String, Option<(String, i64)>>,
     behind: BTreeSet<String>,
@@ -455,7 +454,7 @@ impl Tails {
         self.parked.remove(reference);
         if let Some(place) = self.places.remove(reference) {
             self.references.remove(&place);
-            self.dropped.push(place);
+            self.relisted.push(place);
         }
     }
 
@@ -482,12 +481,16 @@ impl Tails {
         }
     }
 
-    pub(crate) fn relisted(&mut self) -> Vec<Place> {
-        std::mem::take(&mut self.relisted)
+    /// docs/spec/sync/pages.yaml, Closed
+    pub(crate) fn relisted(&self) -> impl Iterator<Item = (&Place, bool)> {
+        self.relisted
+            .iter()
+            .map(|place| (place, self.references.contains_key(place)))
     }
 
-    pub(crate) fn dropped(&mut self) -> Vec<Place> {
-        std::mem::take(&mut self.dropped)
+    /// docs/spec/storage/durability.md, Cached
+    pub(crate) fn checked(&mut self) {
+        self.relisted.clear();
     }
 
     /// docs/spec/fields/log.yaml, Reread

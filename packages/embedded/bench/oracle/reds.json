@@ -9331,5 +9331,32 @@
     "gate": "nested calls mistakes their caller catches as plain Convex's does, or alike where only Embedded refuses",
     "owner": "watch-state (T-01a29e86-07e3-7309-86c0-7bb238ef65b7)",
     "cause": "75 of 141 differ: item 3, 62, the device's caller of a nested call that threw catches the original error (the message without \"Uncaught Error: \", a TypeError or ConvexError as it was thrown) where convex-backend formats an uncaught throw (crates/isolate/src/helpers.rs, format_uncaught_error); item 1, 6 the deployment's caller catches as a coded ConvexError; item 5, the nested call past 16 MiB, which fails the deployment's whole call; and 6 only Embedded refuses, 2 of each item"
+  },
+  {
+    "side": "planted",
+    "class": "written | device # blocks:type: EMBEDDED_UNHELD blocks.content of # is not held on this device; its state has not been loaded",
+    "steps": [
+      {
+        "op": "type",
+        "at": 1,
+        "block": 0
+      },
+      {
+        "op": "retype",
+        "at": 0,
+        "block": 0
+      },
+      {
+        "op": "quiet"
+      },
+      {
+        "op": "retype",
+        "at": 0,
+        "block": 0
+      }
+    ],
+    "entropy": 256,
+    "owner": "one-resume (T-01a2a072-e83a-7381-a4bb-24e29e709768)",
+    "cause": "a row whose own edit settled kept its page placement only while the driver had names for its fields (87b7994c, reverted), so a held page's row was unfollowed and the next edit of it refused; a row a held page lists keeps it (docs/spec/sync/driver.yaml, Follow)"
   }
 ]

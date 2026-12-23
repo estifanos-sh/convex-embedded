@@ -35,28 +35,37 @@ impl Unread {
     }
 
     /// `turn` run with this read failing, each step the driver owes run again after `again`:
-    /// whether the turn reached the read.
+    /// what came of the read.
     fn over(
         self,
         deployment: &mut Deployment,
         again: &dyn Fn(),
         turn: impl FnOnce(&mut Deployment),
-    ) -> bool {
+    ) -> Ran {
         Self::arm(Some(self));
         turn(deployment);
         while deployment.driver.unread().is_some() {
             again();
             deployment.driver.resume(value::Time::ZERO);
         }
-        Self::arm(None).is_none()
+        Ran {
+            reached: Self::arm(None).is_none(),
+            ended: deployment.driver.ended(),
+        }
     }
 }
 
-/// What a turn's host heard of what its store kept, and whether it reached the failed read.
+/// Whether a turn reached the failed read, and whether the driver ended in it.
+struct Ran {
+    reached: bool,
+    ended: bool,
+}
+
+/// What a turn's host heard of what its store kept.
 struct Told {
     heard: usize,
     kept: usize,
-    reached: bool,
+    ran: Ran,
 }
 
 /// The events of every tick the driver observed since its effects were last taken.
@@ -151,7 +160,7 @@ fn refused(dir: &Path, unread: Unread, resumes: Resumes) -> Result<Told, String>
     // A take-over the failed read rolled back is refused again.
     let refuse = || storage::REFUSE.store(true, relaxed);
     refuse();
-    let reached = unread.over(&mut deployment, &refuse, |deployment| match resumes {
+    let ran = unread.over(&mut deployment, &refuse, |deployment| match resumes {
         Resumes::Turn => deployment.input(Input::Call {
             call: 3,
             command: PULL,
@@ -165,7 +174,7 @@ fn refused(dir: &Path, unread: Unread, resumes: Resumes) -> Result<Told, String>
     Ok(Told {
         heard: revisions(&events(&mut deployment)),
         kept: counted(&store, REVISIONS)?,
-        reached,
+        ran,
     })
 }
 
@@ -215,7 +224,7 @@ fn granted(dir: &Path, unread: Unread) -> Result<Told, String> {
         return Err("the field was asked with no capability".to_owned());
     }
     regranted(&store)?;
-    let reached = unread.over(&mut deployment, &|| (), |deployment| {
+    let ran = unread.over(&mut deployment, &|| (), |deployment| {
         deployment.input(Input::Call {
             call: 3,
             command: PULL,
@@ -225,7 +234,7 @@ fn granted(dir: &Path, unread: Unread) -> Result<Told, String> {
     Ok(Told {
         heard: follows(&deployment),
         kept: 1,
-        reached,
+        ran,
     })
 }
 
@@ -237,7 +246,7 @@ fn settled(dir: &Path, unread: Unread) -> Result<Told, String> {
     let mut deployment = carrying(Arc::clone(&store), entropy, 0, Operations::default())?;
     deployment.drain()?;
     let request = *deployment.pushes.first().ok_or("the driver sent no push")?;
-    let reached = unread.over(&mut deployment, &|| (), |deployment| {
+    let ran = unread.over(&mut deployment, &|| (), |deployment| {
         deployment.feed(&response(
             request,
             r#"{"outcome":"none","readyThrough":0,"effects":{"inserts":[["r0"]]}}"#,
@@ -257,7 +266,7 @@ fn settled(dir: &Path, unread: Unread) -> Result<Told, String> {
     Ok(Told {
         heard: settlements.min(rows(&events, "notes")),
         kept: 1 - queued,
-        reached,
+        ran,
     })
 }
 
@@ -299,7 +308,7 @@ fn uploaded(dir: &Path, unread: Unread) -> Result<Told, String> {
         .pushes
         .first()
         .ok_or("the driver reserved no upload")?;
-    let reached = unread.over(&mut deployment, &|| (), |deployment| {
+    let ran = unread.over(&mut deployment, &|| (), |deployment| {
         deployment.feed(&format!(
             r#"{{"type":"MutationResponse","requestId":{request},"success":true,"result":{{"storageId":"s1","url":"u"}}}}"#
         ));
@@ -314,7 +323,7 @@ fn uploaded(dir: &Path, unread: Unread) -> Result<Told, String> {
     Ok(Told {
         heard,
         kept: 2 - pending,
-        reached,
+        ran,
     })
 }
 
@@ -341,13 +350,13 @@ fn paged(dir: &Path, unread: Unread) -> Result<Told, String> {
         return Err(format!("{} pages are open", updates.len()));
     }
     let set = deployment.version.0;
-    let reached = unread.over(&mut deployment, &|| (), |deployment| {
+    let ran = unread.over(&mut deployment, &|| (), |deployment| {
         deployment.transition(set, &updates);
     });
     Ok(Told {
         heard: rows(&events(&mut deployment), "notes"),
         kept: counted(&deployment.store, "notes")?,
-        reached,
+        ran,
     })
 }
 
@@ -368,14 +377,252 @@ fn seeded(dir: &Path, unread: Unread) -> Result<Told, String> {
     tails::woken(&mut deployment, 9)?;
     let updates = tails::answers(&deployment, &tails::unread);
     let set = deployment.version.0;
-    let reached = unread.over(&mut deployment, &|| (), |deployment| {
+    let ran = unread.over(&mut deployment, &|| (), |deployment| {
         deployment.transition(set, &updates);
     });
     deployment.drain()?;
     Ok(Told {
         heard: tails::opens(&deployment, "A"),
         kept: 1,
-        reached,
+        ran,
+    })
+}
+
+/// A field nothing followed, written by the device: the tail reads its page then asks naming it
+/// (docs/spec/fields/log.yaml, Followed).
+fn written(dir: &Path, unread: Unread) -> Result<Told, String> {
+    let (store, entropy) = store(dir, "written")?;
+    prepare(&store, &super::counter::schema()).map_err(|error| error.to_string())?;
+    let mut deployment = carrying(Arc::clone(&store), entropy, 1, Operations::default())?;
+    deployment.hold_page(0, &tails::page(0, "A", "h"));
+    deployment.drain()?;
+    let row = deployment
+        .rows
+        .first()
+        .cloned()
+        .ok_or("the page changed no row")?;
+    tails::patched(&store, &row, &tails::relisted()).map_err(|error| error.to_string())?;
+    let ran = unread.over(&mut deployment, &|| (), |deployment| {
+        deployment.input(Input::Call {
+            call: 3,
+            command: Command::Pull {
+                local_progress: true,
+            },
+        });
+    });
+    deployment.drain()?;
+    let heard = deployment
+        .held
+        .values()
+        .filter(|request| request["kind"] == "tail")
+        .map(|request| request["follows"].as_array().map_or_default(Vec::len))
+        .sum();
+    Ok(Told {
+        heard,
+        kept: 1,
+        ran,
+    })
+}
+
+/// A query left with nothing waiting on its page: the page's watch let go of
+/// (docs/spec/sync/pages.yaml, Closed).
+fn left(dir: &Path, unread: Unread) -> Result<Told, String> {
+    let (store, entropy) = store(dir, "left")?;
+    prepare(&store, &super::counter::schema()).map_err(|error| error.to_string())?;
+    let mut deployment = carrying(Arc::clone(&store), entropy, 1, Operations::default())?;
+    deployment.hold_page(0, &tails::page(0, "A", "h"));
+    deployment.drain()?;
+    if deployment.watching.is_empty() {
+        return Err("the page is not watched".to_owned());
+    }
+    let ran = unread.over(&mut deployment, &|| (), |deployment| {
+        deployment.input(Input::Call {
+            call: 31,
+            command: Command::Scope(remote::RemoteScope {
+                hold: Vec::new(),
+                leave: vec![tails::entry(0)],
+            }),
+        });
+    });
+    deployment.drain()?;
+    tails::woken(&mut deployment, 32)?;
+    Ok(Told {
+        heard: usize::from(deployment.watching.is_empty()),
+        kept: 1,
+        ran,
+    })
+}
+
+/// A query left, then subscribed again: its page watched again
+/// (docs/spec/sync/pages.yaml, `CatchUp`).
+fn returned(dir: &Path, unread: Unread) -> Result<Told, String> {
+    let (store, entropy) = store(dir, "returned")?;
+    prepare(&store, &super::counter::schema()).map_err(|error| error.to_string())?;
+    let mut deployment = carrying(Arc::clone(&store), entropy, 1, Operations::default())?;
+    deployment.hold_page(0, &tails::page(0, "A", "h"));
+    deployment.drain()?;
+    let scope = |hold, leave| Command::Scope(remote::RemoteScope { hold, leave });
+    deployment.input(Input::Call {
+        call: 31,
+        command: scope(Vec::new(), vec![tails::entry(0)]),
+    });
+    tails::woken(&mut deployment, 32)?;
+    if !deployment.watching.is_empty() {
+        return Err("the page left is still watched".to_owned());
+    }
+    let ran = unread.over(&mut deployment, &|| (), |deployment| {
+        deployment.input(Input::Call {
+            call: 33,
+            command: scope(vec![tails::entry(0)], Vec::new()),
+        });
+    });
+    deployment.drain()?;
+    tails::woken(&mut deployment, 34)?;
+    Ok(Told {
+        heard: deployment.watching.len(),
+        kept: 1,
+        ran,
+    })
+}
+
+/// A query left while a write of a row it lists waits on its field's log, and that log then
+/// refused: the page's watch let go of (docs/spec/sync/pages.yaml, Closed).
+fn lingered(dir: &Path, unread: Unread) -> Result<Told, String> {
+    let (store, entropy) = store(dir, "lingered")?;
+    prepare(&store, &super::counter::schema()).map_err(|error| error.to_string())?;
+    let mut deployment = carrying(Arc::clone(&store), entropy, 1, Operations::default())?;
+    deployment.hold_page(0, &tails::page(0, "A", "h"));
+    deployment.drain()?;
+    let row = deployment
+        .rows
+        .first()
+        .cloned()
+        .ok_or("the page changed no row")?;
+    tails::patched(&store, &row, &tails::relisted()).map_err(|error| error.to_string())?;
+    tails::woken(&mut deployment, 30)?;
+    deployment.input(Input::Call {
+        call: 31,
+        command: Command::Scope(remote::RemoteScope {
+            hold: Vec::new(),
+            leave: vec![tails::entry(0)],
+        }),
+    });
+    tails::woken(&mut deployment, 32)?;
+    let updates = tails::answers(
+        &deployment,
+        &|follow| serde_json::json!({ "field": follow["field"], "refusal": "capabilityForeign" }),
+    );
+    if updates.is_empty() || deployment.watching.is_empty() {
+        return Err("the page left did not wait for the write".to_owned());
+    }
+    let set = deployment.version.0;
+    let ran = unread.over(&mut deployment, &|| (), |deployment| {
+        deployment.transition(set, &updates);
+    });
+    deployment.drain()?;
+    tails::woken(&mut deployment, 33)?;
+    Ok(Told {
+        heard: usize::from(deployment.watching.is_empty()),
+        kept: 1,
+        ran,
+    })
+}
+
+/// A query left while a write of its first row waits, that write then refused, and its second row
+/// written before the turn's failed step runs again: the page's watch kept for the second
+/// (docs/spec/sync/pages.yaml, Closed).
+fn overtaken(dir: &Path, unread: Unread) -> Result<Told, String> {
+    let store = tails::settled(dir, "overtaken", 2)?;
+    let mut schema = super::counter::schema();
+    schema
+        .tables
+        .push(bench_trace::fixture::device::revisions());
+    prepare(&store, &schema).map_err(|error| error.to_string())?;
+    let mut deployment = tails::held(Arc::clone(&store), 1, "A")?;
+    let write = |row| {
+        tails::patched_as(
+            &store,
+            &format!("m{row}"),
+            &crate::fixture::minted("notes", row),
+            &tails::relisted(),
+        )
+        .map_err(|error| error.to_string())
+    };
+    write(0)?;
+    tails::woken(&mut deployment, 30)?;
+    deployment.input(Input::Call {
+        call: 31,
+        command: Command::Scope(remote::RemoteScope {
+            hold: Vec::new(),
+            leave: vec![tails::entry(0)],
+        }),
+    });
+    tails::woken(&mut deployment, 32)?;
+    let updates = tails::answers(&deployment, &tails::unread);
+    let set = deployment.version.0;
+    deployment.transition(set, &updates);
+    deployment.drain()?;
+    if deployment.watching.is_empty() {
+        return Err("the page left did not wait for the write".to_owned());
+    }
+    let request = *deployment.pushes.last().ok_or("the driver sent no push")?;
+    let between = std::cell::OnceCell::new();
+    let ran = unread.over(
+        &mut deployment,
+        &|| {
+            between.get_or_init(|| write(1));
+        },
+        |deployment| {
+            deployment.feed(&response(
+                request,
+                r#"{"outcome":"rejected","readyThrough":0,"rows":[],"error":{"code":"EMBEDDED_REJECTED","reason":"no","data":"{}"}}"#,
+            ));
+        },
+    );
+    between.get_or_init(|| write(1)).clone()?;
+    deployment.drain()?;
+    tails::woken(&mut deployment, 33)?;
+    Ok(Told {
+        heard: deployment.watching.len(),
+        kept: 1,
+        ran,
+    })
+}
+
+/// A query left with nothing waiting, its row then written: the page watched again until the write
+/// settles (docs/spec/sync/pages.yaml, Closed).
+fn rewritten(dir: &Path, unread: Unread) -> Result<Told, String> {
+    let store = tails::settled(dir, "rewritten", 2)?;
+    let mut deployment = tails::held(Arc::clone(&store), 1, "A")?;
+    deployment.input(Input::Call {
+        call: 31,
+        command: Command::Scope(remote::RemoteScope {
+            hold: Vec::new(),
+            leave: vec![tails::entry(0)],
+        }),
+    });
+    tails::woken(&mut deployment, 32)?;
+    if !deployment.watching.is_empty() {
+        return Err("the page left is still watched".to_owned());
+    }
+    tails::patched(
+        &store,
+        &crate::fixture::minted("notes", 1),
+        &tails::relisted(),
+    )
+    .map_err(|error| error.to_string())?;
+    let ran = unread.over(&mut deployment, &|| (), |deployment| {
+        deployment.input(Input::Call {
+            call: 33,
+            command: PULL,
+        });
+    });
+    deployment.drain()?;
+    tails::woken(&mut deployment, 34)?;
+    Ok(Told {
+        heard: deployment.watching.len(),
+        kept: 1,
+        ran,
     })
 }
 
@@ -389,7 +636,7 @@ fn foreign(dir: &Path, unread: Unread) -> Result<Told, String> {
         &|follow| serde_json::json!({ "field": follow["field"], "refusal": "capabilityForeign" }),
     );
     let set = deployment.version.0;
-    let reached = unread.over(&mut deployment, &|| (), |deployment| {
+    let ran = unread.over(&mut deployment, &|| (), |deployment| {
         deployment.transition(set, &updates);
     });
     let heard = events(&mut deployment)
@@ -413,7 +660,7 @@ fn foreign(dir: &Path, unread: Unread) -> Result<Told, String> {
     Ok(Told {
         heard,
         kept: 2 - held,
-        reached,
+        ran,
     })
 }
 
@@ -432,7 +679,7 @@ fn joined(dir: &Path, unread: Unread) -> Result<Told, String> {
     updates.push((tails::watched(&deployment, 0)?, page));
     drop(events(&mut deployment));
     let set = deployment.version.0;
-    let reached = unread.over(&mut deployment, &|| (), |deployment| {
+    let ran = unread.over(&mut deployment, &|| (), |deployment| {
         deployment.transition(set, &updates);
     });
     let joined = tails::hosted(2);
@@ -441,7 +688,7 @@ fn joined(dir: &Path, unread: Unread) -> Result<Told, String> {
     Ok(Told {
         heard: rows(&heard, "notes"),
         kept: counted(&store, "notes")? - before,
-        reached,
+        ran,
     })
 }
 
@@ -467,7 +714,7 @@ fn unlogged(dir: &Path, unread: Unread) -> Result<Told, String> {
         .ok_or_else(|| format!("nothing asked the log, {asked} asks kept"))?;
     drop(events(&mut deployment));
     let set = deployment.version.0;
-    let reached = unread.over(&mut deployment, &|| (), |deployment| {
+    let ran = unread.over(&mut deployment, &|| (), |deployment| {
         deployment.transition(set, &[(query, r#"{"unlogged":[0]}"#.to_owned())]);
     });
     let heard = rows(&events(&mut deployment), "notes");
@@ -479,7 +726,7 @@ fn unlogged(dir: &Path, unread: Unread) -> Result<Told, String> {
                 .asking(2)
                 .map_err(|error| error.to_string())?
                 .len(),
-        reached,
+        ran,
     })
 }
 
@@ -519,13 +766,13 @@ fn denied(dir: &Path, unread: Unread) -> Result<Told, String> {
     })
     .to_string();
     let set = deployment.version.0;
-    let reached = unread.over(&mut deployment, &|| (), |deployment| {
+    let ran = unread.over(&mut deployment, &|| (), |deployment| {
         deployment.transition(set, &[(identity, answer)]);
     });
     Ok(Told {
         heard: revisions(&events(&mut deployment)),
         kept: counted(&store, REVISIONS)?,
-        reached,
+        ran,
     })
 }
 
@@ -538,7 +785,7 @@ type Case = (
     fn(&Path, Unread) -> Result<Told, String>,
 );
 
-const CASES: [Case; 11] = [
+const CASES: [Case; 17] = [
     (
         "a held record refused as its writer resumes in the held turn",
         (1, "refusals"),
@@ -565,6 +812,37 @@ const CASES: [Case; 11] = [
         (1, "opens"),
         &[1],
         seeded,
+    ),
+    (
+        "a field nothing followed, written",
+        (1, "tail reads"),
+        &[1],
+        written,
+    ),
+    ("a page left", (1, "watches let go"), &[1], left),
+    (
+        "a page left, then subscribed again",
+        (1, "watches opened"),
+        &[1],
+        returned,
+    ),
+    (
+        "a page left waiting on a write, its log refused",
+        (1, "watches let go"),
+        &[1],
+        lingered,
+    ),
+    (
+        "a page left waiting on a write, refused, another written before the step again",
+        (1, "watches kept"),
+        &[1],
+        overtaken,
+    ),
+    (
+        "a page left, its row then written",
+        (1, "watches opened"),
+        &[1],
+        rewritten,
     ),
     ("two tails refused", (2, "refusals"), &[1, 2], foreign),
     (
@@ -600,14 +878,21 @@ fn swept(dir: &Path, (turn, (keeps, what), failures, case): Case) -> Result<bool
     let mut reads = 0;
     for &failures in failures {
         for skip in 0.. {
-            let ran = case(dir, Unread { skip, failures })?;
-            if !ran.reached {
+            let told = case(dir, Unread { skip, failures })?;
+            if !told.ran.reached {
                 break;
             }
             reads += 1;
-            // Its step run again, the turn keeps all it keeps with no failed read.
-            if ran.heard != ran.kept || (failures == 1 && ran.kept != keeps) {
-                untold.push(format!("{skip}x{failures}: {} of {}", ran.heard, ran.kept));
+            // Its step run again, the turn keeps all it keeps with no failed read, and ends only
+            // where that turn does (docs/spec/storage/end.md, Failed).
+            let once = failures == 1;
+            if told.heard != told.kept
+                || (once && (told.kept != keeps || told.ran.ended != clean.ran.ended))
+            {
+                untold.push(format!(
+                    "{skip}x{failures}: {} of {}",
+                    told.heard, told.kept
+                ));
             }
         }
     }

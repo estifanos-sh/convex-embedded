@@ -2444,10 +2444,13 @@ impl RemoteDriver {
     fn fields_turn(&mut self, names: &mut dyn Namer) -> RemoteResult<bool> {
         let through = self.through().map(i64::from);
         let rows = &self.rows;
-        let followed = self
-            .pulls
-            .feeds
-            .follow(&mut self.session, through, &|page| rows.awake(page))?;
+        self.pulls.feeds.follow(
+            &mut self.session,
+            through,
+            &|page| rows.awake(page),
+            &|at| rows.tails.naming_place(at).is_some(),
+        )?;
+        let followed = &self.pulls.feeds.followed;
         let moved = !followed.moved.is_empty();
         self.rows.unprint(names, &followed.unprinted);
         for at in &followed.reopened {
@@ -2461,20 +2464,24 @@ impl RemoteDriver {
             &mut self.pulls.paged,
             &followed.moved,
         )?;
-        for at in followed.owing {
-            self.rows.owed_field(&mut self.session, names, &at)?;
+        for at in &followed.owing {
+            self.rows.owed_field(&mut self.session, names, at)?;
         }
-        let mut relisted = self.rows.tails.relisted();
-        for place in self.rows.tails.dropped() {
-            self.session
-                .store
-                .step(Partition, |store| Ok(store.fields().unfollowed(&place)?))?;
-            relisted.push(place);
-        }
+        self.pulls.feeds.followed = feeds::Followed::default();
         let rows = &self.rows;
+        let mut relisted = Vec::new();
+        for (place, named) in rows.tails.relisted() {
+            if !named {
+                self.session
+                    .store
+                    .step(Partition, |store| Ok(store.fields().unfollowed(place)?))?;
+            }
+            relisted.push(place.clone());
+        }
         self.pulls
             .feeds
             .relist(&self.session, &relisted, &|page| rows.awake(page))?;
+        self.rows.tails.checked();
         for (at, shown, more) in self.rows.tails.shown() {
             self.pulls.feeds.shown(&at, shown, more);
         }

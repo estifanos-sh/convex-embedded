@@ -20,11 +20,15 @@
 //! - `burst`: `n` and `10n` equal rows handed `B`, every tail under `A` refused in one answer.
 //!   Gated: the same page reads for both, each row holding `B`; refused under what the page last
 //!   handed, none.
+//! - `unwritten`: `n` and `10n` fields nothing followed, written by one record the store refuses
+//!   whole. Gated: the second turn after it does the same store work for both.
 //! - `crowded`: `n` and `10n` pages listing one row of as many fields, each page having handed
 //!   `B`, every field refused under `A` in one answer. Gated: one page read for both, each field
 //!   holding `B`, and the pages listing the row read once each to choose it.
 //! - `left`: one transition answers a page, one row changed and its sibling equal, and refuses the
 //!   sibling's tail; the page then answers without the sibling. Gated: the page holds it no more.
+//! - `swapped`: a query swapped for another listing the same rows, back and again. Gated: the store
+//!   holds both rows' fields as read after each swap, as the standing tail read names them.
 //! - `failed`: a tail read the deployment fails whole. Gated: the driver reports it.
 //! - `rotated`: two pages of two fields each; each round answers every tail `more` with its cursor
 //!   moved, then both pages again in one transition. Gated: each tail read a page sends over the
@@ -494,6 +498,42 @@ fn burst(dir: &Path, n: usize, newer: bool) -> Result<[u64; 3], String> {
     ])
 }
 
+/// A page's `n` rows, their `items` followed by nothing, each written by one record the store then
+/// refuses whole: the store work of the driver's second turn after it, which has nothing to do.
+fn unwritten(dir: &Path, n: usize) -> Result<u64, String> {
+    let (store, entropy) = store(dir, &format!("unwritten-{n}"))?;
+    prepare(&store, &super::counter::schema()).map_err(failed)?;
+    let mut deployment = carrying(Arc::clone(&store), entropy, 1, Operations::default())?;
+    deployment.hold_page(0, &page_of(0..n + 1, 0, ("A", 1), "h", "x"));
+    deployment.drain()?;
+    let ids: Vec<String> = std::mem::take(&mut deployment.rows);
+    let small = relisted();
+    let mut item = Object::new();
+    item.insert("title", Value::Array(vec![Value::String("y".to_owned())]));
+    let mut crowded = Object::new();
+    let items = vec![Value::Object(item); value::Limits::RECORD_COMMANDS + 1];
+    crowded.insert(FIELD, Value::Array(items));
+    let crowded = Value::Object(crowded);
+    let (last, rows) = ids.split_last().ok_or("the page changed no row")?;
+    let mut written: Vec<(&str, &Value)> = rows.iter().map(|row| (row.as_str(), &small)).collect();
+    written.push((last, &crowded));
+    if rows.len() != n || edited(&store, "m1", &written).is_ok() {
+        return Err(format!(
+            "a record writing {} rows was not refused",
+            rows.len()
+        ));
+    }
+    woken(&mut deployment, 9)?;
+    let mut turned = Ok(());
+    let work = storage::operated(&mut || {
+        turned = woken(&mut deployment, 10);
+        Ok(())
+    })
+    .map_err(failed)?;
+    turned?;
+    Ok(work.values().flatten().sum())
+}
+
 /// The page `at` listing row `0` alone, each of its `fields` fields disclosed under `cap`.
 fn page_crowded(at: usize, fields: usize, (cap, up_to): (&str, i64)) -> String {
     let row = hosted(0);
@@ -641,6 +681,45 @@ fn unfollowed(dir: &Path) -> Result<(usize, bool), String> {
     let refused = foreign(&mut deployment)?;
     let held = store.fields().grant(TABLE, &row, FIELD).map_err(failed)?;
     Ok((refused, held == Some((capped("B"), 2))))
+}
+
+/// The query [`held`] holds as its page `at`.
+pub(super) fn entry(at: usize) -> Arc<remote::RemoteSubscription> {
+    let n = Value::Float64(if at == 0 { 0.0 } else { 1.0 });
+    Arc::new(remote::RemoteSubscription {
+        pull_fn: "notes:list".into(),
+        pull_args: Value::Object(std::iter::once(("n".to_owned(), n)).collect()),
+        result_cache_key: format!("notes:list:{at}").into(),
+        cursor: None,
+        end: None,
+    })
+}
+
+/// A query listing two rows swapped for another listing the same rows and back, `swaps` times: the
+/// fields the store holds as read after each, a tail read naming both fields throughout
+/// (docs/spec/sync/pages.yaml, Closed).
+fn swapped(dir: &Path, swaps: usize) -> Result<Vec<usize>, String> {
+    let store = settled(dir, &format!("swapped-{swaps}"), 2)?;
+    let mut deployment = held(Arc::clone(&store), 1, "A")?;
+    deployment.hold_page(1, &page_of(0..2, 1, ("A", 1), "h", "x"));
+    let mut reads = vec![store.fields().reads()];
+    let mut call = 20;
+    for swap in 0..swaps {
+        deployment.input(remote::Input::Call {
+            call,
+            command: remote::Command::Scope(remote::RemoteScope {
+                hold: vec![entry((swap + 1) % 2)],
+                leave: vec![entry(swap % 2)],
+            }),
+        });
+        woken(&mut deployment, call + 1)?;
+        call += 2;
+        let set = deployment.version.0;
+        deployment.transition(set, &[]);
+        deployment.drain()?;
+        reads.push(store.fields().reads());
+    }
+    Ok(reads)
 }
 
 /// The diagnostics the driver reported once the deployment failed its tail read whole.
@@ -990,12 +1069,27 @@ pub(super) fn patched(
     row: &str,
     written: &Value,
 ) -> Result<(), StorageError> {
+    patched_as(store, "m1", row, written)
+}
+
+/// As [`patched`], by the mutation `id`, which no other write queued beside it names.
+pub(super) fn patched_as(
+    store: &EmbeddedStore,
+    id: &str,
+    row: &str,
+    written: &Value,
+) -> Result<(), StorageError> {
+    edited(store, id, &[(row, written)])
+}
+
+/// One record the device runs as the mutation `id`, each row patched with what it is paired with.
+fn edited(store: &EmbeddedStore, id: &str, rows: &[(&str, &Value)]) -> Result<(), StorageError> {
     store.run().start(RunStart {
         device: false,
         args: Some(Value::Object(Object::new())),
         call: None,
         push: Some(RunPush {
-            mutation_id: "m1".to_owned(),
+            mutation_id: id.to_owned(),
             function: "notes:edit".to_owned(),
             id_paths: Vec::new(),
             schema_hash: "0".repeat(64),
@@ -1005,19 +1099,21 @@ pub(super) fn patched(
             parked: false,
         }),
     })?;
-    store.run().write(
-        &RunWrite::Patch {
-            table: TABLE.to_owned(),
-            id: row.to_owned(),
-            unset: Vec::new(),
-            root: true,
-        },
-        RunRoom {
-            read: usize::MAX,
-            written: usize::MAX,
-        },
-        &written.encode(),
-    )?;
+    for (row, written) in rows {
+        store.run().write(
+            &RunWrite::Patch {
+                table: TABLE.to_owned(),
+                id: (*row).to_owned(),
+                unset: Vec::new(),
+                root: true,
+            },
+            RunRoom {
+                read: usize::MAX,
+                written: usize::MAX,
+            },
+            &written.encode(),
+        )?;
+    }
     store.run().finish(RunFinish::Returned {
         result: None,
         commit_ts: false,
@@ -1037,6 +1133,7 @@ fn refusals(dir: &Path) -> Result<Vec<Verdict>, String> {
     let (bare, followed) = unfollowed(dir)?;
     let members = left(dir)?;
     let reports = failing(dir)?;
+    let reads = swapped(dir, 3)?;
     Ok(vec![
         (
             "a tail read's refused entries: refusals reported, capabilities kept, reads standing on them, reads under the capability handed next",
@@ -1069,6 +1166,11 @@ fn refusals(dir: &Path) -> Result<Vec<Verdict>, String> {
             "a row refused in the transition that answers its page, then left out of the page's next answer: rows the page holds after each",
             format!("{members:?}"),
             members == [2, 1],
+        ),
+        (
+            "a query swapped for another listing the same rows, back and again: fields the store holds as read after each",
+            format!("{reads:?}"),
+            reads == [2; 4],
         ),
         (
             "a tail read the deployment failed: diagnostics reported",
@@ -1121,6 +1223,7 @@ fn batches(dir: &Path) -> Result<Vec<Verdict>, String> {
     let near = crowded(dir, CROWD)?;
     let far = crowded(dir, 10 * CROWD)?;
     let [judged, starts] = rotated(dir)?;
+    let idle = [unwritten(dir, BURST)?, unwritten(dir, 10 * BURST)?];
     Ok(vec![
         (
             "n and 10n tails refused in one answer under older capabilities than their page handed: page reads, store operations, rows holding the newer",
@@ -1141,6 +1244,11 @@ fn batches(dir: &Path) -> Result<Vec<Verdict>, String> {
             "tails refused under the capabilities their page last handed: page reads, store operations, rows holding another",
             format!("{spent:?}"),
             spent[0] == 0 && spent[2] == 0,
+        ),
+        (
+            "n and 10n fields nothing followed, written by one record the store refused whole: store operations of the second turn after it",
+            format!("{idle:?}"),
+            idle[0] == idle[1],
         ),
         (
             "successive tail reads of a page over the same fields alike: pairs starting at the same field",

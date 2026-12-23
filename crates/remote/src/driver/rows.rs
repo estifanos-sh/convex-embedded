@@ -139,10 +139,6 @@ const PAGINATION: &str = "paginationOpts";
 /// docs/spec/sync/remote.yaml, Restored
 #[derive(Debug)]
 #[must_use]
-#[expect(
-    clippy::struct_excessive_bools,
-    reason = "independent facts of one page: owed, its tail read rows, its part live"
-)]
 pub(crate) struct HeldPage {
     /// docs/spec/sync/remote.yaml, Restored
     query: Arc<RemoteSubscription>,
@@ -164,8 +160,6 @@ pub(crate) struct HeldPage {
     stage: Staged,
     /// docs/spec/queries/pagination.yaml, Complete
     lived: bool,
-    /// docs/spec/fields/feeds.yaml, Tail
-    followed: bool,
     /// docs/spec/sync/remote.yaml, Restored
     landed: bool,
     /// docs/spec/queries/watches.yaml, Late
@@ -502,7 +496,6 @@ impl HeldPage {
                 Staged::Asked
             },
             lived: false,
-            followed: false,
             landed: false,
             pace: Pace::Current,
             switch: Switch::Landed,
@@ -578,7 +571,6 @@ impl HeldPage {
             handed: None,
             stage: Staged::Asked,
             lived: false,
-            followed: false,
             landed: false,
             pace: Pace::Current,
             switch: self.switch,
@@ -656,7 +648,6 @@ impl HeldPage {
             handed: self.handed,
             stage: self.stage.fork(names),
             lived: self.lived,
-            followed: self.followed,
             landed: self.landed,
             pace: self.pace,
             currency: self.currency,
@@ -1111,7 +1102,6 @@ impl RowsLane {
             }
         }
         let before = self.pages.remove(&page_id);
-        page.followed = before.as_ref().is_some_and(|held| held.followed);
         if let Some(held) = &before {
             page.landed = held.landed;
             page.currency = held.currency;
@@ -1410,21 +1400,27 @@ impl RowsLane {
         behind: &mut super::held::Paged,
         key: &Key,
     ) -> RemoteResult<()> {
-        if !self.subscribed.remove(key) {
+        if !self.subscribed.contains(key) {
             return Ok(());
         }
-        let pages = self
-            .entry_pages(key)
-            .map(|(_, page_id)| Arc::clone(page_id))
-            .collect::<Vec<_>>();
-        for page_id in pages {
+        // docs/spec/storage/durability.md, Cached
+        let mut pages = Vec::new();
+        for (_, page_id) in self.entry_pages(key) {
+            let disclosed = if self.answering(session, names, page_id)? {
+                None
+            } else {
+                Some(Self::disclosed(session, page_id)?)
+            };
+            pages.push((Arc::clone(page_id), disclosed));
+        }
+        self.subscribed.remove(key);
+        for (page_id, disclosed) in pages {
             if let Some(page) = self.pages.get_mut(&page_id) {
                 page.pace = Pace::Current;
             }
-            if self.answering(session, names, &page_id)? {
-                self.linger(&page_id);
-            } else {
-                self.sleep(session, names, behind, &page_id)?;
+            match disclosed {
+                None => self.linger(&page_id),
+                Some(disclosed) => self.sleep(names, behind, &page_id, disclosed),
             }
         }
         self.stirred_behind.insert(key.clone());
@@ -1451,24 +1447,28 @@ impl RowsLane {
     /// docs/spec/sync/pages.yaml, Closed; docs/spec/sync/driver.yaml, Follow
     fn sleep(
         &mut self,
-        session: &Session,
         names: &mut dyn Namer,
         behind: &mut super::held::Paged,
         page_id: &Arc<str>,
-    ) -> RemoteResult<()> {
+        disclosed: Vec<String>,
+    ) {
         if let Some(mut page) = self.forget(page_id) {
             let orphans = std::mem::take(&mut self.orphans);
             page.landed = true;
             self.hold(names, Arc::clone(page_id), page);
             self.orphans = orphans;
             self.tails.relist(page_id);
-            let subscription = Self::key(page_id);
-            behind.moved.extend(session.store.step(Partition, |store| {
-                Ok(store.fields().disclosed(&subscription)?)
-            })?);
+            behind.moved.extend(disclosed);
             self.retails.insert(Arc::clone(page_id));
         }
-        Ok(())
+    }
+
+    /// docs/spec/sync/driver.yaml, Follow
+    fn disclosed(session: &Session, page_id: &str) -> RemoteResult<Vec<String>> {
+        let subscription = Self::key(page_id);
+        session.store.step(Partition, |store| {
+            Ok(store.fields().disclosed(&subscription)?)
+        })
     }
 
     fn linger(&mut self, page_id: &Arc<str>) {
@@ -1616,9 +1616,7 @@ impl RowsLane {
             if !self.standings.contains_key(key) {
                 self.rehold(key);
             }
-            if self.subscribed.insert(key.clone()) {
-                self.rouse(session, names, key)?;
-            }
+            self.rouse(session, names, key)?;
             if self.pins.get(key) != Some(&Self::pin(subscription)) {
                 self.repinning.insert(key.clone());
             }
@@ -1696,12 +1694,23 @@ impl RowsLane {
 
     /// docs/spec/sync/pages.yaml, `CatchUp`
     fn rouse(&mut self, session: &Session, names: &mut dyn Namer, key: &Key) -> RemoteResult<()> {
-        let dormant = self
-            .entry_pages(key)
-            .filter(|(_, page_id)| self.dormant.contains(*page_id))
-            .map(|(_, page_id)| Arc::clone(page_id))
-            .collect::<Vec<_>>();
-        for page_id in dormant {
+        if self.subscribed.contains(key) {
+            return Ok(());
+        }
+        // docs/spec/storage/durability.md, Cached
+        let mut dormant = Vec::new();
+        for (_, page_id) in self.entry_pages(key) {
+            if self.dormant.contains(page_id) {
+                let prints = if self.unprinted.contains(page_id) {
+                    Some(Self::stored_prints(session, page_id)?)
+                } else {
+                    None
+                };
+                dormant.push((Arc::clone(page_id), prints));
+            }
+        }
+        self.subscribed.insert(key.clone());
+        for (page_id, prints) in dormant {
             let stage = self.pages.get_mut(&page_id).map(|page| {
                 let settled = Staged::settled(page.stage.answer());
                 std::mem::replace(&mut page.stage, settled)
@@ -1710,8 +1719,8 @@ impl RowsLane {
                 if let Some(stage) = stage {
                     page.stage = stage;
                 }
-                if self.unprinted.contains(&page_id) {
-                    let stored = Prints::stored(names, &Self::stored_prints(session, &page_id)?);
+                if let Some(prints) = prints {
+                    let stored = Prints::stored(names, &prints);
                     std::mem::replace(&mut page.prints, stored).release(names);
                     self.unprinted.remove(&page_id);
                 }
@@ -1730,6 +1739,19 @@ impl RowsLane {
         session
             .store
             .step(Partition, |store| Ok(store.remote().held().prints(&key)?))
+    }
+
+    /// docs/spec/sync/peers.yaml, Scope; docs/spec/storage/durability.md, Cached
+    fn projecting(
+        &self,
+        session: &Session,
+        names: &dyn Namer,
+        page_id: &str,
+    ) -> RemoteResult<Vec<storage::RemotePrint>> {
+        self.pages.get(page_id).map_or_else(
+            || Ok(Vec::new()),
+            |page| Self::projected(session, &page.prints.spell(names)?),
+        )
     }
 
     /// docs/spec/sync/peers.yaml, Scope
@@ -2799,7 +2821,6 @@ impl RowsLane {
             handed: None,
             stage: Staged::Asked,
             lived: false,
-            followed: false,
             landed: false,
             pace: Pace::Current,
             switch: Switch::Landed,
@@ -3507,17 +3528,13 @@ impl RowsLane {
     fn watched(&mut self, session: &mut Session, names: &mut dyn Namer) -> RemoteResult<bool> {
         let mut changed = !self.retails.is_empty();
         self.retailed(session, names)?;
-        let mut replaced = BTreeMap::new();
-        for page_id in std::mem::take(&mut self.unheld) {
-            if let Some(watch) = self.unwatch(session, &page_id) {
-                if self.unwatched.contains(&page_id) {
-                    replaced.insert(Arc::clone(&page_id), watch.printed);
-                }
-                changed = true;
-            }
-            if !replaced.contains_key(&page_id) {
-                self.reprinted.remove(&page_id);
-            }
+        let (renewed, ended) = std::mem::take(&mut self.unheld)
+            .into_iter()
+            .partition(|page_id| self.unwatched.contains(page_id));
+        self.unheld = renewed;
+        for page_id in ended {
+            changed |= self.unwatch(session, &page_id).is_some();
+            self.reprinted.remove(&page_id);
         }
         if self.unwatched.is_empty() {
             if changed {
@@ -3525,14 +3542,22 @@ impl RowsLane {
             }
             return Ok(changed);
         }
-        while let Some(page_id) = self.unwatched.pop_first() {
-            let printed = replaced.remove(&page_id);
+        while let Some(page_id) = self.unwatched.first().cloned() {
+            let scoped = self.projecting(session, names, &page_id)?;
+            let mut replaced = None;
+            if self.unheld.remove(&page_id) {
+                replaced = self.unwatch(session, &page_id);
+                if replaced.is_none() {
+                    self.reprinted.remove(&page_id);
+                }
+            }
+            self.unwatched.remove(&page_id);
             self.watch(
                 session,
                 names,
-                page_id,
-                (printed.is_some(), None),
-                printed.flatten(),
+                (page_id, scoped),
+                (replaced.is_some(), None),
+                replaced.and_then(|watch| watch.printed),
             )?;
         }
         session.need()?;
@@ -3713,15 +3738,18 @@ impl RowsLane {
                 continue;
             }
             if self.dormant.contains(&page_id) {
-                if !self.answering(session, names, &page_id)? {
-                    continue;
-                }
-                if self.unprinted.remove(&page_id) {
+                if self.unprinted.contains(&page_id) {
                     let prints = Self::stored_prints(session, &page_id)?;
+                    if Self::pending_fields(session, &prints)?.is_empty() {
+                        continue;
+                    }
                     if let Some(page) = self.pages.get_mut(&page_id) {
                         let stored = Prints::stored(names, &prints);
                         std::mem::replace(&mut page.prints, stored).release(names);
                     }
+                    self.unprinted.remove(&page_id);
+                } else if !self.answering(session, names, &page_id)? {
+                    continue;
                 }
                 self.dormant.remove(&page_id);
                 self.linger(&page_id);
@@ -3744,21 +3772,22 @@ impl RowsLane {
         names: &dyn Namer,
         ready: &mut BTreeSet<Arc<str>>,
     ) -> RemoteResult<()> {
-        for page_id in std::mem::take(&mut self.unsettled) {
+        for page_id in self.unsettled.clone() {
             let Some(page) = self.pages.get(&page_id) else {
+                self.unsettled.remove(&page_id);
                 self.lingering.remove(&page_id);
                 continue;
             };
-            if matches!(page.seam, Some(Value::Object(_))) && !page.followed {
-                self.unsettled.insert(page_id);
+            if matches!(page.seam, Some(Value::Object(_))) && self.unwatched.contains(&page_id) {
                 continue;
             }
             let pending = Self::pending_fields(session, &page.prints.spell(names)?)?;
             if pending.is_empty() {
-                ready.insert(page_id);
+                ready.insert(Arc::clone(&page_id));
             } else {
-                self.lingering.insert(page_id, pending);
+                self.unsettled.remove(&page_id);
             }
+            self.lingering.insert(page_id, pending);
         }
         Ok(())
     }
@@ -3803,8 +3832,11 @@ impl RowsLane {
                     };
                     if owes {
                         pending.insert(reference.to_owned());
-                    } else if pending.remove(reference) && pending.is_empty() {
-                        ready.insert(Arc::clone(page));
+                    } else {
+                        pending.remove(reference);
+                        if pending.is_empty() {
+                            ready.insert(Arc::clone(page));
+                        }
                     }
                 }
             }
@@ -3812,10 +3844,15 @@ impl RowsLane {
         self.unkept(session, names, &mut ready)?;
         let mut slept = false;
         for page_id in ready {
-            if self.lingering.remove(&page_id).is_none() {
+            if self
+                .lingering
+                .get(&page_id)
+                .is_none_or(|pending| !pending.is_empty())
+            {
                 continue;
             }
-            self.sleep(session, names, behind, &page_id)?;
+            let disclosed = Self::disclosed(session, &page_id)?;
+            self.sleep(names, behind, &page_id, disclosed);
             slept = true;
         }
         if slept {
@@ -3952,7 +3989,7 @@ impl RowsLane {
         &mut self,
         session: &mut Session,
         names: &mut dyn Namer,
-        page_id: Arc<str>,
+        (page_id, scoped): (Arc<str>, Vec<storage::RemotePrint>),
         (replaced, journal): (bool, Option<String>),
         printed: Option<Box<[String]>>,
     ) -> RemoteResult<()> {
@@ -3963,7 +4000,7 @@ impl RowsLane {
         let open = Open {
             function: page.function().to_owned(),
             args: page.args().clone(),
-            scoped: Self::projected(session, &page.prints.spell(names)?)?,
+            scoped,
             withheld: self.unreturned.get(&page.scope).copied(),
             known: page.printed(names),
             slot,
@@ -3973,7 +4010,6 @@ impl RowsLane {
         let Some(page) = self.pages.get_mut(&page_id) else {
             return Ok(());
         };
-        page.followed = true;
         let watch = Box::new(PageWatch {
             subscriber_id,
             span: PageWatch::span(page),
@@ -4309,11 +4345,12 @@ impl RowsLane {
             .get(page_id)
             .and_then(|watch| session.base.journal(watch.subscriber_id.query()))
             .map(str::to_owned);
+        let scoped = self.projecting(session, names, page_id)?;
         let printed = self.unwatch(session, page_id).map(|watch| watch.printed);
         self.watch(
             session,
             names,
-            Arc::clone(page_id),
+            (Arc::clone(page_id), scoped),
             (printed.is_some(), journal),
             printed.flatten(),
         )?;
