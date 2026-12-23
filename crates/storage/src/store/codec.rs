@@ -94,8 +94,14 @@ pub(super) fn origin_record_check(record: &OriginRecord) -> Result<(), StorageEr
 }
 
 pub(super) fn origin_key(parts: &[&[u8]]) -> Vec<u8> {
-    let capacity = parts.iter().map(|part| 2 + part.len()).sum();
-    let mut key = value::Writer::with_capacity(capacity);
+    origin_spelled(Vec::new(), parts)
+}
+
+/// docs/spec/storage/layout.md, `OriginLog`
+pub(super) fn origin_spelled(mut bytes: Vec<u8>, parts: &[&[u8]]) -> Vec<u8> {
+    bytes.clear();
+    bytes.reserve_exact(parts.iter().map(|part| 2 + part.len()).sum());
+    let mut key = value::Writer::extending(bytes);
     for part in parts {
         key.bytes(part);
     }

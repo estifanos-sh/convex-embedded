@@ -387,8 +387,10 @@ Listed:
     most; a write searches from the finger its last write left, so a sorted commit's next key costs
     the distance from the last, and links a new node at each level after that level's last key
     below its own, never after a finger's that trails it, so every level stays in key order;
-    keys compare eight bytes at a time. A chunk holds at least the words the memtable already holds,
-    up to 7 KiB, so a memtable allocates in proportion to what it holds. Each node links back to its
+    keys compare eight bytes at a time. A commit first holds room for each of its keys' records at
+    the tallest a node grows, and a chunk holds at least the words the memtable already holds, each
+    up to 7 KiB, so a memtable allocates in proportion to what it holds and a commit that fits a
+    chunk takes one. Each node links back to its
     predecessor at the bottom level, set before it is linked in and its successor's after, so a
     descending walk reaches every node an ascending one does.
   from: [storage/segments.Memtable, storage/segments.Lengths, principles.Cost]

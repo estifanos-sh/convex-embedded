@@ -532,8 +532,9 @@ impl Engine {
             };
             let before = into.memtable.held();
             let mut along = into.shelve(ops.iter().filter_map(|op| match op {
-                Framed::Write(_, value) => Some(*value),
-                Framed::Delete(_) | Framed::Range(..) => None,
+                Framed::Write(key, value) => Some((*key, Some(*value))),
+                Framed::Delete(key) => Some((*key, None)),
+                Framed::Range(..) => None,
             }));
             for op in ops {
                 Self::replay(into, op, &mut along, stamp);
@@ -1234,7 +1235,7 @@ fn sorts(batches: &[Batch], instructions: &dyn Fn() -> u64) -> Result<Sorts, Err
     let mut out = Sorts::default();
     for batch in batches {
         let fresh = mem.memtable.held();
-        let mut along = mem.shelve(batch.ops.points().filter_map(|(_, value)| value));
+        let mut along = mem.shelve(batch.ops.points());
         for (key, value) in batch.ops.points() {
             stamp += 1;
             let placed = value.map(|value| along.place(value.len()));
@@ -1272,7 +1273,7 @@ pub fn probe(
     let mut logged = 0u64;
     for batch in batches {
         logged += crate::frame::size(batch.ops.ops())? as u64;
-        let mut along = mem.shelve(batch.ops.points().filter_map(|(_, value)| value));
+        let mut along = mem.shelve(batch.ops.points());
         for (key, value) in batch.ops.points() {
             stamp += 1;
             let placed = value.map(|value| along.place(value.len()));

@@ -16,6 +16,28 @@ pub(crate) struct Txn<'a> {
     pub(super) identity_key: &'a Guarded<std::sync::Arc<str>>,
     /// docs/spec/storage/ids.md, Unnamed
     unnamed: RefCell<Vec<String>>,
+    /// docs/spec/storage/layout.md, `OriginLog`
+    spelled: Cell<Vec<u8>>,
+}
+
+/// docs/spec/storage/layout.md, `OriginLog`
+pub(super) struct RowKey<'t> {
+    lent: &'t Cell<Vec<u8>>,
+    bytes: Vec<u8>,
+}
+
+impl Deref for RowKey<'_> {
+    type Target = [u8];
+
+    fn deref(&self) -> &[u8] {
+        &self.bytes
+    }
+}
+
+impl Drop for RowKey<'_> {
+    fn drop(&mut self) {
+        self.lent.set(std::mem::take(&mut self.bytes));
+    }
 }
 
 pub(crate) struct Source<'a> {
@@ -65,6 +87,17 @@ impl Deref for Source<'_> {
 impl<'a> Txn<'a> {
     pub(super) const fn store(&self) -> &'a EmbeddedStore {
         self.store
+    }
+
+    /// docs/spec/storage/layout.md, `OriginLog`
+    pub(super) fn row_key(&self, table: &str, local_id: &str) -> RowKey<'_> {
+        RowKey {
+            bytes: super::codec::origin_spelled(
+                self.spelled.take(),
+                &[table.as_bytes(), local_id.as_bytes()],
+            ),
+            lent: &self.spelled,
+        }
     }
 
     /// docs/spec/storage/durability.md, Savepoint
@@ -168,6 +201,7 @@ impl EmbeddedStore {
             },
             identity_key: &self.identity_key,
             unnamed: RefCell::new(Vec::new()),
+            spelled: Cell::new(Vec::new()),
         }
     }
 
@@ -188,6 +222,7 @@ impl EmbeddedStore {
             },
             identity_key: &self.identity_key,
             unnamed: RefCell::new(Vec::new()),
+            spelled: Cell::new(Vec::new()),
         })
     }
 }

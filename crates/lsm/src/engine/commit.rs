@@ -108,9 +108,7 @@ impl Engine {
             let stamp = state.stamp;
             state.live.delete_range(lower, upper, stamp);
         }
-        let mut along = state
-            .live
-            .shelve(batch.ops.points().filter_map(|(_, value)| value));
+        let mut along = state.live.shelve(batch.ops.points());
         for (key, value) in batch.ops.points() {
             state.stamp += 1;
             let stamp = state.stamp;

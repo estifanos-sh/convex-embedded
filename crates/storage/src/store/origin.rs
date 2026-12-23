@@ -194,10 +194,7 @@ impl Txn<'_> {
     ) -> Result<(), StorageError> {
         for (table, local_id) in written {
             if !self.row_has_pending_edit(table, local_id)? {
-                self.origin_delete(
-                    OriginKind::RemovedBase,
-                    &origin_key(&[table.as_bytes(), local_id.as_bytes()]),
-                )?;
+                self.origin_delete(OriginKind::RemovedBase, &self.row_key(table, local_id))?;
             }
         }
         Ok(())
@@ -690,7 +687,7 @@ impl Txn<'_> {
         table: &str,
         local_id: &str,
     ) -> Result<(), StorageError> {
-        let key = origin_key(&[table.as_bytes(), local_id.as_bytes()]);
+        let key = self.row_key(table, local_id);
         let Some(projection) = self.origin_projection_at(&key)? else {
             return Ok(());
         };

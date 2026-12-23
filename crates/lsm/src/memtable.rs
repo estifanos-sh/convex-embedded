@@ -264,6 +264,23 @@ impl Memtable {
             return u32::try_from(address).unwrap_or(NIL);
         }
         let room = words.max(least.min(cursor.words));
+        u32::try_from(self.grow(cursor, room, words) << OFFSET).unwrap_or(NIL)
+    }
+
+    /// docs/spec/storage/lsm.yaml, Listed
+    pub(crate) fn hold(&self, keys: impl Iterator<Item = usize>) {
+        let words = keys
+            .map(|key| VERSION_WORDS + NODE_LINKS + LEVELS + key.div_ceil(4))
+            .sum::<usize>();
+        let mut cursor = self.writer();
+        if cursor.room - cursor.used < words {
+            let room = words.min(CHUNK).max(CHUNK.min(cursor.words));
+            self.grow(&mut cursor, room, 0);
+        }
+    }
+
+    /// docs/spec/storage/lsm.yaml, Listed
+    fn grow(&self, cursor: &mut Cursor, room: usize, used: usize) -> usize {
         let made = cursor.chunks;
         if let Some(slot) = self.chunks.take(made) {
             slot.get_or_init(|| (0..room).map(|_| AtomicU32::new(0)).collect());
@@ -271,12 +288,12 @@ impl Memtable {
         cursor.chunks += 1;
         cursor.words += room;
         // docs/spec/storage/lsm.yaml, Listed
-        if room - words >= cursor.room - cursor.used {
+        if room - used >= cursor.room - cursor.used {
             cursor.chunk = made;
-            cursor.used = words;
+            cursor.used = used;
             cursor.room = room;
         }
-        u32::try_from(made << OFFSET).unwrap_or(NIL)
+        made
     }
 
     /// docs/spec/storage/lsm.yaml, Listed

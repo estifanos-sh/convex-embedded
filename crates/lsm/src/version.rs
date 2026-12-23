@@ -211,9 +211,12 @@ impl Mem {
     /// docs/spec/storage/segments.md, Memtable
     pub(crate) fn shelve<'a>(
         &self,
-        values: impl Iterator<Item = &'a [u8]> + Clone,
+        points: impl Iterator<Item = (&'a [u8], Option<&'a [u8]>)> + Clone,
     ) -> crate::memtable::Along {
-        crate::memtable::Along::new(self.memtable.shelve(crate::memtable::packed(values)))
+        self.memtable.hold(points.clone().map(|(key, _)| key.len()));
+        crate::memtable::Along::new(self.memtable.shelve(crate::memtable::packed(
+            points.filter_map(|(_, value)| value),
+        )))
     }
 
     /// docs/spec/storage/lsm.yaml, Fragments
