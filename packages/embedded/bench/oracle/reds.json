@@ -9800,6 +9800,13 @@
   },
   {
     "side": "scale",
+    "harness": "core continued page",
+    "gate": "a member opens a list's second page offline from the end their first page shows, that page landed before they went and ending on rows its answer withholds, or opened offline itself and landed since at the row its end names, or landed under that row as its asked end, or landed so and answered again since, their core open throughout or relaunched: once back the second page shows its rows and the next write to one, never refused, save where the first page's answer carried no whole row and its end is still the device's own: there the second page is refused InvalidCursor, and the list started again from its first page shows both, nothing refused again (sync/remote.yaml, Opened; sync/pages.yaml, Stand; queries/pagination.yaml, Cursors)",
+    "owner": "read cost (T-01a2a0a8-b627-72af-85cf-d0ecd6ca2ec4)",
+    "cause": "a page whose answer carries no whole row has no stand, so the device cursor of the page after it matches no held page: it is parked for an answer no event brings (crates/remote/src/driver/rows.rs, open_step), and its reader keeps the offline answer for good, never refused"
+  },
+  {
+    "side": "scale",
     "harness": "core unanchored writer",
     "gate": "a member pages a list offline past its first page, whose first page is then closed, left with one row, or answers no row whole, and types into a text no open query returns once they are back: the write is merged or refused as it is beside no list, a note they make next lands, and where the first page was closed the second is refused (sync/remote.yaml, Opened; fields/log.yaml, Unshown; principles.yaml, NoLoss, Events)",
     "owner": "read cost (T-01a2a0a8-b627-72af-85cf-d0ecd6ca2ec4)",

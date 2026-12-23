@@ -81,6 +81,8 @@ const OUTSIDE_RED: &str = "a member reads a text, goes offline, and types their 
 const UNSHOWN_RED: &str = "a member reads a text, goes offline and types their own mark into it while another member's mark lands, and once back no open query returns the row with its text: a page they closed merges both marks, though one still open returns the row without it, a row that left the query, or whose query now throws, is refused and kept as one rejected revision over the other's text, and a note they make next lands, their core open throughout or ended and opened again after any frame of their return, as a device an earlier version left waiting is, or their app opening another query before the last is answered, or closing one and opening it again while it waits, or having paged another list while away whose first page stands or is refused, or beside a page whose last answer was read again; where the capability they held was dropped, or the deployment refuses it, the same holds, the other's text never replaced; and where a query that returns the row opens beside the wait, the write merges if that query opened before the wait began, or is answered while the wait is owed another answer or in one transition with the last, and is otherwise refused before that query answers, whichever way the capability was lost (fields/log.yaml, Unshown; principles.yaml, NoLoss, Events)";
 /// The unanchored part's verdict text.
 const UNANCHORED_RED: &str = "a member pages a list offline past its first page, whose first page is then closed, left with one row, or answers no row whole, and types into a text no open query returns once they are back: the write is merged or refused as it is beside no list, a note they make next lands, and where the first page was closed the second is refused (sync/remote.yaml, Opened; fields/log.yaml, Unshown; principles.yaml, NoLoss, Events)";
+/// The continued part's verdict text.
+const CONTINUED_RED: &str = "a member opens a list's second page offline from the end their first page shows, that page landed before they went and ending on rows its answer withholds, or opened offline itself and landed since at the row its end names, or landed under that row as its asked end, or landed so and answered again since, their core open throughout or relaunched: once back the second page shows its rows and the next write to one, never refused, save where the first page's answer carried no whole row and its end is still the device's own: there the second page is refused InvalidCursor, and the list started again from its first page shows both, nothing refused again (sync/remote.yaml, Opened; sync/pages.yaml, Stand; queries/pagination.yaml, Cursors)";
 /// The relaunched part's verdict text.
 const RELAUNCHED_RED: &str = "a member makes a note offline and types into it, relaunches online without opening it, types into it again offline and relaunches online the same way, no other member writing it: the deployment holds both marks and their device keeps no rejected revision (fields/log.yaml, Unshown; principles.yaml, NoLoss)";
 /// The obliged part's verdict text.
@@ -1804,6 +1806,9 @@ const WHOLE: u32 = TYPED + 200;
 /// The watches of [`SCROLLED`]: its first page and its second.
 const PAGES: [u32; 2] = [TYPED + 100, TYPED + 101];
 
+/// The watches of [`SCROLLED`] once its reader starts it again.
+const AGAIN: [u32; 2] = [TYPED + 104, TYPED + 105];
+
 /// The watch and the run of the page [`Back::Reread`] reads again.
 const REREAD: (u32, &str) = (TYPED + 103, "reread");
 
@@ -1858,6 +1863,154 @@ fn unshown(pack: &str, program: &str, dir: &Path) -> Result<Vec<String>, String>
         }
     }
     Ok(faults)
+}
+
+/// What the first page of [`CONTINUED_RED`] was opened as, landed before Bob goes offline.
+#[derive(Clone, Copy, Debug)]
+enum Continued {
+    /// Online, its answer withholding every row, so its end names a row the page does not hold.
+    Withheld,
+    /// Offline, landing at the row its offline run ended at.
+    Offline,
+    /// Asked to end at the row an offline run of the page before it ended at.
+    Asked,
+    /// As [`Self::Offline`], a row of it written while he was away, so it answers again as he comes
+    /// back a second time.
+    Again,
+}
+
+/// The faults of [`CONTINUED_RED`].
+fn continued(pack: &str, program: &str, dir: &Path) -> Result<Vec<String>, String> {
+    let mut faults = Vec::new();
+    for by in [
+        Continued::Withheld,
+        Continued::Offline,
+        Continued::Asked,
+        Continued::Again,
+    ] {
+        for relaunches in [false, true] {
+            for name in ["notes:rows", "notes:titled"] {
+                let found = apart(dir, "continued", |dir| {
+                    continued_by(pack, program, dir, (by, name), relaunches)
+                })?;
+                faults.extend(
+                    found
+                        .into_iter()
+                        .map(|fault| format!("{by:?} {name}, relaunched {relaunches}: {fault}")),
+                );
+            }
+        }
+    }
+    Ok(faults)
+}
+
+fn continued_by(
+    pack: &str,
+    program: &str,
+    dir: &Path,
+    (by, name): (Continued, &str),
+    relaunches: bool,
+) -> Result<Vec<String>, String> {
+    // A relaunch reads the first page with no pin, so its end is the deployment's own cursor.
+    let restarts = name == "notes:titled"
+        && match by {
+            Continued::Withheld => false,
+            Continued::Offline | Continued::Again => !relaunches,
+            Continued::Asked => true,
+        };
+    let (mut world, _) = noted(program, pack, dir, ("shown", false))?;
+    let ids = listed_run(&mut world)?;
+    let half = SCROLLED.1 / 2;
+    let first = paging(half, Value::Null);
+    if !matches!(by, Continued::Withheld) {
+        world.network(1, false)?;
+    }
+    watched(&mut world, PAGES[0], name, &first)?;
+    world.settle_within(ROUNDS)?;
+    let mut shown = PAGES[0];
+    let mut read = first;
+    if matches!(by, Continued::Asked) {
+        let (_, end) = page_of(&world, shown).ok_or("bob's first page answered nothing")?;
+        read = asking(half, Value::Null, Some(end));
+        shown = PAGES[0] + 2;
+        watched(&mut world, shown, name, &read)?;
+        let bob = world.peers.get_mut(1).ok_or("no bob")?;
+        bob.driven
+            .drive(vec![CoreInput::Unwatch { watch: PAGES[0] }])?;
+    }
+    world.network(1, true)?;
+    world.settle_within(ROUNDS)?;
+    world.network(1, false)?;
+    if relaunches {
+        world.restart_between(1, false, &|_| Ok(()))?;
+        watched(&mut world, shown, name, &read)?;
+        world.settle_within(ROUNDS)?;
+    }
+    if matches!(by, Continued::Again) {
+        world.socket.write(
+            "notes:set",
+            &serde_json::json!({ "id": ids.first(), "plain": "written away" }),
+        )?;
+        world.network(1, true)?;
+        world.settle_within(ROUNDS)?;
+        world.network(1, false)?;
+    }
+    let (_, end) = page_of(&world, shown).ok_or("bob's first page answered nothing")?;
+    watched(&mut world, PAGES[1], name, &paging(half, end))?;
+    world.settle_within(ROUNDS)?;
+    if page_of(&world, PAGES[1]).map(|(rows, _)| rows) != Some(half) {
+        return Err("bob's second page did not answer offline".to_owned());
+    }
+    world.network(1, true)?;
+    world.settle_within(ROUNDS)?;
+    let last = ids.last().ok_or("the run holds no rows")?;
+    world.socket.write(
+        "notes:set",
+        &serde_json::json!({ "id": last, "plain": "written since" }),
+    )?;
+    world.settle_within(ROUNDS)?;
+    let mut faults = Vec::new();
+    let mut text = last_text(&world, PAGES[1])?;
+    let refused = text
+        .as_deref()
+        .is_some_and(|text| text.contains("InvalidCursor"));
+    if refused != restarts {
+        faults.push(format!("the second page was refused {refused}"));
+    }
+    if refused {
+        // The reader's list starts again, as Convex's hook starts one again on this text.
+        let bob = world.peers.get_mut(1).ok_or("no bob")?;
+        bob.driven.drive(vec![
+            CoreInput::Unwatch { watch: shown },
+            CoreInput::Unwatch { watch: PAGES[1] },
+        ])?;
+        watched(&mut world, AGAIN[0], name, &paging(half, Value::Null))?;
+        world.settle_within(ROUNDS)?;
+        let (_, end) = page_of(&world, AGAIN[0]).ok_or("the list started again shows nothing")?;
+        watched(&mut world, AGAIN[1], name, &paging(half, end))?;
+        world.settle_within(ROUNDS)?;
+        text = last_text(&world, AGAIN[1])?;
+    }
+    if text.as_deref() != Some("written since") {
+        faults.push(format!("the second page shows {text:?}"));
+    }
+    world.socket.close();
+    Ok(faults)
+}
+
+/// The plain text of the last row Bob's page shows, or what refused it.
+fn last_text(world: &World, watch: u32) -> Result<Option<String>, String> {
+    Ok(match answer(world, watch) {
+        Some(CoreAnswer::Returned { value }) => Value::decode(value)
+            .map_err(|error| error.to_string())?
+            .get("page")
+            .and_then(Value::as_array)
+            .and_then(|page| page.last()?.get("plain")?.as_str().map(str::to_owned)),
+        Some(CoreAnswer::Threw { failure } | CoreAnswer::Failed { failure }) => {
+            Some(format!("refused: {}", failure.message))
+        }
+        _ => None,
+    })
 }
 
 /// The faults of [`RELAUNCHED_RED`]: Bob's note, which no page of his ever returns, typed into
@@ -2072,14 +2225,20 @@ fn page_of(world: &World, watch: u32) -> Option<(usize, Value)> {
 
 /// The arguments of a page of `items` rows of [`SCROLLED`] from `cursor`.
 fn paging(items: usize, cursor: Value) -> Value {
+    asking(items, cursor, None)
+}
+
+/// [`paging`], ending at `end` where one is given.
+fn asking(items: usize, cursor: Value, end: Option<Value>) -> Value {
     let items = u32::try_from(items).unwrap_or(u32::MAX);
-    let opts = object(&[
+    let mut opts = vec![
         ("numItems", Value::Float64(f64::from(items))),
         ("cursor", cursor),
-    ]);
+    ];
+    opts.extend(end.map(|end| ("endCursor", end)));
     object(&[
         ("run", Value::String(SCROLLED.0.to_owned())),
-        ("paginationOpts", opts),
+        ("paginationOpts", object(&opts)),
     ])
 }
 
@@ -5669,6 +5828,7 @@ pub(in crate::scale) fn run(args: &[String]) -> ExitCode {
         Some("outside") => Some((outside as Part, OUTSIDE_RED)),
         Some("unshown") => Some((unshown as Part, UNSHOWN_RED)),
         Some("unanchored") => Some((unanchored as Part, UNANCHORED_RED)),
+        Some("continued") => Some((continued as Part, CONTINUED_RED)),
         Some("relaunched") => Some((relaunched as Part, RELAUNCHED_RED)),
         Some("unnamed") => Some((unnamed as Part, UNNAMED_RED)),
         Some("obliged") => Some((obliged as Part, OBLIGED_RED)),
@@ -5681,7 +5841,7 @@ pub(in crate::scale) fn run(args: &[String]) -> ExitCode {
     if let Some((part, gate)) = part {
         let (Some(pack), Some(program)) = (args.get(1), args.get(2)) else {
             eprintln!(
-                "usage: bench-core scale spaced two|holder|projection|reopened|reoffline|alone|own|mixed|parked|behind|emptied|newer|older|stayed|seeded|outside|unshown|relaunched|unanchored|unnamed|obliged|backlog|undeleted|waited|unseen <pack> <socket.mjs> [dir]"
+                "usage: bench-core scale spaced two|holder|projection|reopened|reoffline|alone|own|mixed|parked|behind|emptied|newer|older|stayed|seeded|outside|unshown|relaunched|unanchored|continued|unnamed|obliged|backlog|undeleted|waited|unseen <pack> <socket.mjs> [dir]"
             );
             return ExitCode::FAILURE;
         };
