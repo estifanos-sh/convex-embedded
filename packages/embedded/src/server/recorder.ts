@@ -37,6 +37,7 @@ import {
   bounded,
   type HostedWriter,
   type PatchValue,
+  type Taken,
 } from "./capture";
 import type { Gone } from "../../../../docs/spec/sync/keys.yaml";
 import type { Explicit } from "../../../../docs/spec/principles.yaml";
@@ -189,10 +190,11 @@ export class Recorder extends Capture implements HostedWriter {
       known === undefined ? undefined : this.#born(table, known.room, Object.keys(value));
     const filed = decodeValue((placed === undefined ? embedded : embedded.placing([placed])).value);
     const written = filed === undefined ? value : { ...value, [EMBEDDED]: filed };
+    const checks = await this.#plain(table, value, null);
     const id = await this.writes.insert(table, written).catch((error: unknown) => {
       throw limited(error);
     });
-    await this.#plain(table, value, null, id);
+    this.check(table, id, checks);
     if (lineage !== undefined) this.lineages.inserted(table, id, lineage);
     this.inserted.set(id, written);
     this.cell(table, id, Object.keys(value), Embedded.decode(null));
@@ -273,17 +275,20 @@ export class Recorder extends Capture implements HostedWriter {
     table: string,
     value: Record<string, unknown>,
     current: GenericDocument | null,
-    rowId: string,
-  ): Promise<void> {
+  ): Promise<Map<string, Taken | undefined>> {
+    const checks = new Map<string, Taken | undefined>();
     for (const sealed of this.installation.sealed.get(table) ?? []) {
       const named = Object.hasOwn(value, sealed.field);
       const moved = Object.hasOwn(value, sealed.audience);
       if (!named && !moved) continue;
 
-      const staged = current === null ? undefined : this.ledger.staged(table, rowId, sealed.field);
+      const staged =
+        typeof current?._id === "string"
+          ? this.ledger.staged(table, current._id, sealed.field)
+          : undefined;
       const held = named ? value[sealed.field] : (staged ?? current?.[sealed.field]);
       if (held === undefined || held === null || held instanceof ArrayBuffer) {
-        this.undefer(table, rowId, sealed.field);
+        checks.set(sealed.field, undefined);
         continue;
       }
       const row = moved ? value[sealed.audience] : current?.[sealed.audience];
@@ -296,16 +301,19 @@ export class Recorder extends Capture implements HostedWriter {
               })
             ).length > 0
           : false;
-      await this.audience(
-        { table, rowId, field: sealed.field },
-        sealed.table,
-        id,
-        !enveloped,
-        enveloped
-          ? `${table}.${sealed.field} names a sealed file in a keyless audience: only a plain file is named there.`
-          : `${table}.${sealed.field} holds a plain value in a keyed audience: only a keyless audience's sealed field is plain.`,
+      checks.set(
+        sealed.field,
+        await this.audience(
+          sealed.table,
+          id,
+          !enveloped,
+          enveloped
+            ? `${table}.${sealed.field} names a sealed file in a keyless audience: only a plain file is named there.`
+            : `${table}.${sealed.field} holds a plain value in a keyed audience: only a keyless audience's sealed field is plain.`,
+        ),
       );
     }
+    return checks;
   }
 
   /** {@link Stated} */
@@ -326,24 +334,16 @@ export class Recorder extends Capture implements HostedWriter {
   }
 
   async patch(...address: Address<PatchValue<GenericDocument>>): Promise<void> {
-    const written = this.write(address, "kept");
-    if (written === undefined) return await this.#refused("patch", address);
-    const [table, id, value] = written;
-    await this.turn.write(
-      () => this.committing(table, id, () => this.#patch(table, id, value)),
-      false,
-    );
+    await this.#addressed("patch", address, (table, id, value) => this.#patch(table, id, value));
   }
 
   async #patch(
-    table: string | undefined,
+    table: string,
     id: GenericId<string>,
     value: PatchValue<GenericDocument>,
   ): Promise<void> {
-    if (table === undefined) return await this.writes.patch(id, value);
-    if (this.hosts(table)) return await this.writes.patch(table, id, value);
     const current = await this.row(table, id);
-    await this.#plain(table, value, current, id);
+    const checks = await this.#plain(table, value, current);
     this.collaborative(table, id, value, false);
     const merged = this.installation.mergeFields.get(table);
     const presence = this.#presence(table, value, false, current);
@@ -359,6 +359,7 @@ export class Recorder extends Capture implements HostedWriter {
     ) {
       if (current === null)
         throw hostedError("EMBEDDED_INVALID_ARGUMENT", `Update on nonexistent document ID ${id}`);
+      this.check(table, id, checks);
       this.ledger.track(table, id, false);
       return;
     }
@@ -414,6 +415,7 @@ export class Recorder extends Capture implements HostedWriter {
     }
     this.move(table, id, current, patched);
     await this.#write(table, id, plain, { current, patched });
+    this.check(table, id, checks);
     if (filed !== undefined) this.#refile(table, id, refiled);
     this.wrote(table, id, current === null ? undefined : patched);
   }
@@ -473,25 +475,17 @@ export class Recorder extends Capture implements HostedWriter {
   }
 
   async replace(...address: Address<GenericDocument>): Promise<void> {
-    const written = this.write(address, "dropped");
-    if (written === undefined) return await this.#refused("replace", address);
-    const [table, id, value] = written;
-    await this.turn.write(() => this.committing(table, id, () => this.#replace(table, id, value)));
+    await this.#addressed("replace", address, (table, id, value) =>
+      this.#replace(table, id, value),
+    );
   }
 
-  async #replace(
-    table: string | undefined,
-    id: GenericId<string>,
-    value: GenericDocument,
-  ): Promise<void> {
-    if (table === undefined) return await this.writes.replace(id, value);
-    if (this.hosts(table)) return await this.writes.replace(table, id, value);
-    this.undefer(table, id);
-    await this.#plain(table, value, null, id);
+  async #replace(table: string, id: GenericId<string>, value: GenericDocument): Promise<void> {
+    const next: GenericDocument = this.plainValue(table, value);
+    const checks = await this.#plain(table, value, null);
     this.collaborative(table, id, value, true);
     this.ledger.track(table, id, true, false);
     this.replaced.set(table, id, true);
-    const next: GenericDocument = this.plainValue(table, value);
     const current = await this.row(table, id);
     const stored = Embedded.decode(current);
     this.cell(table, id, Object.keys(next), stored);
@@ -528,6 +522,8 @@ export class Recorder extends Capture implements HostedWriter {
     await this.writes.replace(table, id, next).catch((error: unknown) => {
       throw limited(error);
     });
+    this.undefer(table, id);
+    this.check(table, id, checks);
     if (filed !== undefined) this.#refile(table, id, refiled);
     this.wrote(
       table,
@@ -542,7 +538,7 @@ export class Recorder extends Capture implements HostedWriter {
     ...address: [id: GenericId<string>] | [table: string, id: GenericId<string>]
   ): Promise<void> {
     const [table, id] = address.length === 2 ? address : this.located(address[0]);
-    await this.turn.write(() => this.committing(table, id, () => this.#delete(table, id)));
+    await this.turn.write(() => this.#delete(table, id));
   }
 
   async #delete(table: string | undefined, id: GenericId<string>): Promise<void> {
@@ -550,12 +546,12 @@ export class Recorder extends Capture implements HostedWriter {
     if (this.hosts(table)) return await this.writes.delete(table, id);
     this.ledger.track(table, id, true);
     this.ledger.drop(table, id);
-    this.undefer(table, id);
     /** {@link Gone} */
     const audience = this.installation.audienced.has(table)
       ? await this.lineages.lineage(table, id)
       : undefined;
     await this.writes.delete(table, id);
+    this.undefer(table, id);
     this.wrote(table, id, null);
     const fields = this.installation.kinds.get(table);
     if (fields !== undefined || audience === id)
@@ -783,6 +779,22 @@ export class Recorder extends Capture implements HostedWriter {
     const value = copied(given, absent, "hosted");
     if (record(value) === undefined) return undefined;
     return table === undefined ? [...this.located(id), value] : [table, id, value];
+  }
+
+  /** {@link Deployment}, {@link Located} */
+  async #addressed<V extends PatchValue<GenericDocument>>(
+    method: "patch" | "replace",
+    address: Address<V>,
+    write: (table: string, id: GenericId<string>, value: V) => Promise<void>,
+  ): Promise<void> {
+    const written = this.write(address, method === "patch" ? "kept" : "dropped");
+    if (written === undefined) return await this.#refused(method, address);
+    const [table, id, value] = written;
+    await this.turn.write(async () => {
+      if (table !== undefined && !this.hosts(table)) return await write(table, id, value);
+      const hosted = table === undefined ? [id, value] : [table, id, value];
+      await Reflect.apply(this.writes[method], this.writes, hosted);
+    }, method === "replace");
   }
 
   /** {@link Located} */

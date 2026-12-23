@@ -416,6 +416,8 @@ const NAMES = [
   "unmemoed",
   "replanted",
   "recaught",
+  "implanted",
+  "rehoused",
   "phantom",
   "misnamed",
   "misgot",
@@ -3378,6 +3380,32 @@ const notes = {
       await ctx.db.patch("tallies", tally, { memo: await ctx.open([], () => "plain") });
       if (nested) await ctx.runMutation(refailed, { tally });
       else await unroomed(ctx, tally);
+      return null;
+    },
+  }),
+  /** docs/spec/fields/sealed.yaml, Rooted; docs/spec/principles.yaml, NoLoss: a tally counting `n`
+   * with a plain memo, into a room of `kind` this run inserts, its refusal caught: the code it was
+   * refused with, else `taken`. */
+  implanted: replicated.mutation({
+    args: { kind: v.union(v.literal("shared"), v.literal("private")), n: v.number() },
+    handler: async (ctx, { kind, n }): Promise<string> => {
+      const room = await ctx.db.insert("rooms", { kind });
+      const memo = await ctx.open([], () => "plain");
+      return await ctx.db.insert("tallies", { room, memo, n }).then(
+        () => "taken",
+        (error: unknown) =>
+          error instanceof ConvexError ? String(record(error.data)?.["code"]) : String(error),
+      );
+    },
+  }),
+  /** docs/spec/fields/sealed.yaml, Rooted: a plain memo on `tally`, whose room no root names, then
+   * a move of it to a keyless room this run inserts. */
+  rehoused: replicated.mutation({
+    args: { tally: v.id("tallies") },
+    handler: async (ctx, { tally }) => {
+      await ctx.db.patch("tallies", tally, { memo: await ctx.open([], () => "plain") });
+      const room = await ctx.db.insert("rooms", { kind: "shared" });
+      await ctx.db.patch("tallies", tally, { room });
       return null;
     },
   }),

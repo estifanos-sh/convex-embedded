@@ -77,6 +77,10 @@ export type PatchValue<T> = { [P in keyof T]?: undefined extends T[P] ? T[P] | u
 
 /** {@link Rendered} */
 type Deferred = Deferral["root"];
+/** {@link Rooted} */
+export type Taken =
+  | { readonly kind: "deferred"; readonly root: Deferred }
+  | { readonly kind: "admitted"; readonly table: string; readonly id: GenericId<string> };
 /** docs/spec/fields/sealed.yaml, Rooted */
 type Cancelled =
   | { readonly kind: "row" }
@@ -139,8 +143,6 @@ export class Capture implements HostedReader {
   protected readonly inserted = new Map<string, GenericDocument>();
   /** {@link Rooted} */
   readonly #admitted = new Map<GenericId<string>, string>();
-  /** {@link Rooted} */
-  #admitting: GenericId<string>[] | undefined;
   /** {@link Rooted} */
   protected readonly deferred = {
     fields: new Rows<Map<string, Deferred>>(),
@@ -260,36 +262,46 @@ export class Capture implements HostedReader {
 
   /** {@link Rooted} */
   protected async audience(
-    at: { readonly table: string; readonly rowId: string; readonly field: string },
     table: string,
     id: GenericId<string> | null,
     keyless: boolean,
     message: string,
-  ): Promise<void> {
+  ): Promise<Taken | undefined> {
     const refuse: Root["rooted"][] = keyless ? ["keyed", "unrooted"] : ["keyless"];
     if (
       id !== null &&
       this.installation.placements.keyed[table] !== undefined &&
       !this.ledger.inserted(id)
     ) {
-      const deferred = {
-        table,
-        row: await this.lineages.lineage(table, id),
-        refuse,
-        message,
-      };
-      Capture.#defer(this.deferred, at.table, at.rowId, at.field, deferred);
-      return;
+      const row = await this.lineages.lineage(table, id);
+      return { kind: "deferred", root: { table, row, refuse, message } };
     }
     if ((id !== null && (await this.keyless(table, id))) !== keyless)
       throw hostedError("EMBEDDED_INVALID_ARGUMENT", message);
+    return id !== null && keyless ? { kind: "admitted", table, id } : undefined;
+  }
+
+  /** {@link Rooted} */
+  protected check(
+    table: string,
+    rowId: string,
+    checks: ReadonlyMap<string, Taken | undefined>,
+  ): void {
+    for (const [field, taken] of checks) {
+      if (taken?.kind === "deferred") {
+        Capture.#defer(this.deferred, table, rowId, field, taken.root);
+        continue;
+      }
+      this.undefer(table, rowId, field);
+      if (taken !== undefined) this.#admitted.set(taken.id, taken.table);
+    }
   }
 
   /** {@link Rooted} */
   async argued(table: string, id: GenericId<string> | null, message: string): Promise<void> {
     if (id === null || !(await this.stated(table, id)))
       throw hostedError("EMBEDDED_INVALID_ARGUMENT", message);
-    await this.audience({ table, rowId: id, field: "" }, table, id, true, message);
+    this.check(table, id, new Map([["", await this.audience(table, id, true, message)]]));
   }
 
   /** {@link Rooted} */
@@ -344,41 +356,6 @@ export class Capture implements HostedReader {
   }
 
   /** {@link Rooted} */
-  protected async committing<T>(
-    table: string | undefined,
-    rowId: string,
-    write: () => Promise<T>,
-  ): Promise<T> {
-    if (table === undefined) return await write();
-    const { fields, rows, cancelled } = this.deferred;
-    const fielded = fields.get(table, rowId);
-    const held = fielded === undefined ? undefined : new Map(fielded);
-    const row = rows.get(table, rowId);
-    const cancel = cancelled.get(table, rowId);
-    const was: Cancelled | undefined =
-      cancel?.kind === "fields" ? { kind: "fields", fields: new Set(cancel.fields) } : cancel;
-    const outer = this.#admitting;
-    const admitting: GenericId<string>[] = [];
-    this.#admitting = admitting;
-    try {
-      const written = await write();
-      outer?.push(...admitting);
-      return written;
-    } catch (error) {
-      for (const id of admitting) this.#admitted.delete(id);
-      if (held === undefined) fields.delete(table, rowId);
-      else fields.set(table, rowId, held);
-      if (row === undefined) rows.delete(table, rowId);
-      else rows.set(table, rowId, row);
-      if (was === undefined) cancelled.delete(table, rowId);
-      else cancelled.set(table, rowId, was);
-      throw error;
-    } finally {
-      this.#admitting = outer;
-    }
-  }
-
-  /** {@link Rooted} */
   protected undefer(table: string, rowId: string, field?: string): void {
     const { fields, cancelled } = this.deferred;
     if (field === undefined) {
@@ -401,12 +378,7 @@ export class Capture implements HostedReader {
       await this.#rooted([{ table, row }]);
       return this.#root(table, row) === "keyless";
     }
-    const admitted = await this.stated(table, id, this.inserted.get(id));
-    if (admitted && !this.#admitted.has(id)) {
-      this.#admitted.set(id, table);
-      this.#admitting?.push(id);
-    }
-    return admitted;
+    return await this.stated(table, id, this.inserted.get(id));
   }
 
   /** {@link Rooted} */

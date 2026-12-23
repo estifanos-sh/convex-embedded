@@ -1015,6 +1015,34 @@ export class Replay {
                 `a run that wrote plain in an unrooted room, then caught a failed replace of it${nested ? " in a nested call" : ""}, answered ${String(recaught)}, not EMBEDDED_INVALID_ARGUMENT`,
               );
           }
+          const awaited = await this.#store.write(async (ctx) => {
+            const room = await ctx.app.insert(App.ROOMS, { kind: "shared" });
+            return await ctx.app.insert(App.TALLIES, { room, n: 0 });
+          });
+          const rehoused = await this.#registry.mutation("notes:rehoused", { tally: awaited }).then(
+            () => undefined,
+            (error: unknown) =>
+              error instanceof ConvexError ? JSON.stringify(error.data) : String(error),
+          );
+          if (rehoused !== undefined)
+            this.#fail(
+              "refused",
+              `a run that wrote plain in an unrooted room, then moved the row to a keyless room it inserted, was refused: ${rehoused}`,
+            );
+          for (const [kind, n, expected] of [
+            ["private", -41, "EMBEDDED_INVALID_ARGUMENT"],
+            ["shared", -42, "taken"],
+          ] as const) {
+            const implanted = await this.#registry.mutation("notes:implanted", { kind, n });
+            const left = this.#store
+              .docs(this.#store.scoped(App.TALLIES))
+              .filter((doc) => doc.n === n).length;
+            if (implanted !== expected || left !== (expected === "taken" ? 1 : 0))
+              this.#fail(
+                "refused",
+                `an insert of a plain memo in a ${kind} room its run inserted, its refusal caught, answered ${String(implanted)} and left ${left} rows, not ${expected}`,
+              );
+          }
         });
         return { counted };
       } catch (error) {
