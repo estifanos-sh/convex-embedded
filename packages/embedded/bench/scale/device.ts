@@ -30,6 +30,15 @@ interface Held {
 
 const now = (): number => performance.now();
 
+/**
+ * The forced token fetches a wait may see with its answer still missing before it is a stuck
+ * writer: the client forces one at each connect and at each refetch before its token expires, which
+ * re-authenticates the open socket without a reconnect, so a writer whose push never lands fails by
+ * name rather than hanging the run. An unplugged device fetches no token, so its waits have no such
+ * round.
+ */
+const STUCK = 3;
+
 /** The JSON size of an answer, which stands for what a screen is handed. */
 const size = (answer: unknown): number => JSON.stringify(answer ?? null).length;
 
@@ -42,6 +51,14 @@ class Device {
   private stalled = false;
   /** The session it signed in to, its refresh token rotated as the client refreshes it. */
   private tokens: Tokens | undefined;
+  /** The store this device opened, which names it in a stuck writer's error. */
+  private path = "";
+  /** The write it called last, which names what a stuck wait was waiting behind. */
+  private written = "none";
+  /** The forced token fetches the client asked for, each a round a stuck wait counts. */
+  private fetched = 0;
+  /** The stuck waits to tell of each token fetch. */
+  private readonly fetching = new Set<() => void>();
 
   private readonly application: string;
   private readonly url: string;
@@ -55,12 +72,36 @@ class Device {
     this.name = name;
   }
 
+  /**
+   * `wait`, failed by name once the client has forced a token fetch {@link STUCK} times while it is
+   * still unanswered: the device, what it waited for, the last write called and what is still in
+   * flight.
+   */
+  private unstuck<T>(what: string, wait: Promise<T>): Promise<T> {
+    const client = this.open;
+    const from = this.fetched;
+    const stuck = Promise.withResolvers<never>();
+    const seen = (): void => {
+      const rounds = this.fetched - from;
+      if (rounds < STUCK) return;
+      const { connectionCount, inflightMutations, inflightActions } = client.connectionState();
+      stuck.reject(
+        new Error(
+          `STUCK writer: device ${this.path} still waiting on ${what} after ${rounds} forced token fetches with no answer (connection ${connectionCount}); last write called ${this.written}, ${inflightMutations} mutations and ${inflightActions} actions in flight`,
+        ),
+      );
+    };
+    this.fetching.add(seen);
+    return Promise.race([wait, stuck.promise]).finally(() => this.fetching.delete(seen));
+  }
+
   private get open(): ConvexEmbeddedClient {
     if (this.client === undefined) throw new Error("the store is closed");
     return this.client;
   }
 
   async start(path: string, online: boolean): Promise<Record<string, number>> {
+    this.path = path;
     this.tokens = online ? await this.passkey.signIn(this.url, this.name) : undefined;
     const began = now();
     const client = new ConvexEmbeddedClient(online ? plug.url : undefined, {
@@ -83,6 +124,10 @@ class Device {
     if (this.tokens !== undefined) {
       const url = this.url;
       client.setAuth(async ({ forceRefreshToken }) => {
+        if (forceRefreshToken) {
+          this.fetched += 1;
+          for (const seen of this.fetching) seen();
+        }
         const tokens = this.tokens;
         if (tokens === undefined) return null;
         if (!forceRefreshToken || this.stalled) return tokens.access;
@@ -99,32 +144,35 @@ class Device {
   /** Holds `name(args)` under `tag` and answers once its first answer `ready` accepts arrives. */
   hold(tag: string, name: string, args: Args, ready: (answer: unknown) => boolean = () => true) {
     const began = now();
-    return new Promise<Record<string, number>>((resolve, reject) => {
-      let done = false;
-      const entry: Held = {
-        at: 0,
-        answers: 0,
-        last: undefined,
-        stop: this.open.onUpdate(
-          makeFunctionReference<"query">(name),
-          args,
-          (answer: unknown) => {
-            entry.answers += 1;
-            entry.last = answer;
-            entry.at = now();
-            const waiting = this.waiting.get(tag);
-            this.waiting.delete(tag);
-            waiting?.();
-            if (done || answer === undefined || !ready(answer)) return;
-            done = true;
-            resolve({ ms: now() - began, bytes: size(answer), rows: rows(answer) });
-          },
-          (error: Error) => reject(error),
-        ),
-      };
-      this.held.get(tag)?.stop();
-      this.held.set(tag, entry);
-    });
+    return this.unstuck(
+      `the first answer of ${name} held as ${tag}`,
+      new Promise<Record<string, number>>((resolve, reject) => {
+        let done = false;
+        const entry: Held = {
+          at: 0,
+          answers: 0,
+          last: undefined,
+          stop: this.open.onUpdate(
+            makeFunctionReference<"query">(name),
+            args,
+            (answer: unknown) => {
+              entry.answers += 1;
+              entry.last = answer;
+              entry.at = now();
+              const waiting = this.waiting.get(tag);
+              this.waiting.delete(tag);
+              waiting?.();
+              if (done || answer === undefined || !ready(answer)) return;
+              done = true;
+              resolve({ ms: now() - began, bytes: size(answer), rows: rows(answer) });
+            },
+            (error: Error) => reject(error),
+          ),
+        };
+        this.held.get(tag)?.stop();
+        this.held.set(tag, entry);
+      }),
+    );
   }
 
   /**
@@ -169,14 +217,17 @@ class Device {
     const entry = this.held.get(tag);
     if (entry === undefined) throw new Error(`nothing held as ${tag}`);
     const from = entry.answers;
-    return new Promise((resolve) => {
-      const check = (): void => {
-        if (JSON.stringify(entry.last ?? null).includes(needle))
-          resolve({ ms: now() - began, answers: entry.answers - from });
-        else this.waiting.set(tag, check);
-      };
-      check();
-    });
+    return this.unstuck(
+      `${tag} to show ${needle}`,
+      new Promise((resolve) => {
+        const check = (): void => {
+          if (JSON.stringify(entry.last ?? null).includes(needle))
+            resolve({ ms: now() - began, answers: entry.answers - from });
+          else this.waiting.set(tag, check);
+        };
+        check();
+      }),
+    );
   }
 
   /**
@@ -295,7 +346,11 @@ class Device {
 
   async mutate(name: string, args: Args): Promise<{ ms: number; value: unknown }> {
     const began = now();
-    const value = await this.open.mutation(makeFunctionReference<"mutation">(name), args);
+    this.written = name;
+    const value = await this.unstuck(
+      `the call ${name}`,
+      this.open.mutation(makeFunctionReference<"mutation">(name), args),
+    );
     const ms = now() - began;
     const answered: Record<string, number> = {};
     for (const [tag, entry] of this.held)
@@ -309,8 +364,13 @@ class Device {
   async idle(): Promise<{ ms: number }> {
     const began = now();
     const client = this.open;
-    while (client.connectionState().hasInflightRequests)
-      await new Promise((resolve) => setTimeout(resolve, 20));
+    const quiet = Promise.withResolvers<void>();
+    const seen = ({ hasInflightRequests }: { hasInflightRequests: boolean }) => {
+      if (!hasInflightRequests) quiet.resolve();
+    };
+    const stop = client.subscribeToConnectionState(seen);
+    seen(client.connectionState());
+    await this.unstuck("nothing in flight", quiet.promise).finally(stop);
     return { ms: now() - began };
   }
 
@@ -329,14 +389,14 @@ class Device {
     };
     const stop = client.subscribeToConnectionState(seen);
     const began = now();
+    this.written = name;
     await Promise.all(
       list.map((args) => client.mutation(makeFunctionReference<"mutation">(name), args)),
     );
     const local = now() - began;
     called = true;
     seen(client.connectionState());
-    await quiet.promise;
-    stop();
+    await this.unstuck(`the push of ${list.length} ${name} calls`, quiet.promise).finally(stop);
     return { ms: now() - began, local };
   }
 

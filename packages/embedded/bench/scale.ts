@@ -3770,11 +3770,31 @@ const shapesAxis = async (size: number): Promise<void> => {
     }
     return { ms, local, shown, offline };
   };
+  /**
+   * `measure`, its shape's row reported red as not measured where an online device's step never
+   * ends (the device's `STUCK writer` error, which names it and what it waited for); the axis then
+   * ends, since that device takes no further step.
+   */
+  const measured = async (...args: Parameters<typeof measure>): ReturnType<typeof measure> => {
+    try {
+      return await measure(...args);
+    } catch (error) {
+      const [shape, arm] = args;
+      if (String(error).includes("STUCK writer"))
+        report({
+          axis: "shapes",
+          size,
+          operation: `${arm}: ${shape.name}`,
+          red: `not measured, writer stuck: ${String(error).slice(0, 600)}`,
+        });
+      throw error;
+    }
+  };
 
   for (const shape of shapes)
     for (const arm of ["device", "plain", "unreused"] as const) {
       const window = `shapes ${size} ${shape.name} ${arm}`;
-      const { ms, local, offline } = await measure(shape, arm, SAMPLES, window);
+      const { ms, local, offline } = await measured(shape, arm, SAMPLES, window);
       // `local`: from the call until the device committed the write to its store and outbox.
       const committed = spread(local);
       report(
@@ -3804,7 +3824,7 @@ const shapesAxis = async (size: number): Promise<void> => {
   // event: their rewrites of the one field merge (docs/spec/fields/merge.yaml, Both), so the watch
   // shows neither writer's text whole.
   for (const shape of written.filter(({ write }) => (write?.writers ?? 1) === 1)) {
-    const { shown } = await measure(
+    const { shown } = await measured(
       shape,
       "device",
       SAMPLES,
@@ -3821,7 +3841,7 @@ const shapesAxis = async (size: number): Promise<void> => {
   if (written.length > 0) {
     await stamped(true);
     for (const shape of written)
-      await measure(shape, "device", SHAPES_STAMPED, `shapes ${size} ${shape.name} stamped`);
+      await measured(shape, "device", SHAPES_STAMPED, `shapes ${size} ${shape.name} stamped`);
     await stamped(false);
   }
   await plain.close();
