@@ -206,6 +206,7 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
         Some("answers") => paired::answers::run(&args[1..]),
         Some("left") => paired::left::run(&args[1..]),
         Some("parked") => paired::parked::run(&args[1..]),
+        Some("founded") => paired::founded::run(&args[1..]),
         Some("rejoined") => paired::rejoined::run(&args[1..]),
         Some("keyed") => paired::keyed::run(&args[1..]),
         Some("lost") => paired::lost::run(&args[1..]),
