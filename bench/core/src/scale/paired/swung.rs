@@ -6,7 +6,10 @@
 //! call: the row's fields are as they were, and the write paired the reference it set
 //! (docs/spec/fields/lineage.yaml, Inline). Offline, Bob's device and Carol's, which first lists the
 //! rows after that write, ask an index for the rows naming the paired row's `one`, which plain
-//! Convex answers with both. Bob also asks before the write, as the control.
+//! Convex answers with both. Bob also asks before the write, as the control. A plain
+//! `ctx.db.replace` of the plain row by its own fields then drops its pairs: Bob, who held it
+//! paired, and Dave, who first lists it after, ask again, and each names its reference by the id
+//! it holds (docs/spec/fields/lineage.yaml, Inline), so both answer alike.
 
 use std::path::Path;
 use std::process::ExitCode;
@@ -68,7 +71,7 @@ fn missed(world: &mut World, at: usize) -> Result<Vec<&'static str>, String> {
     Ok(MADE.into_iter().filter(|kind| !has(kind)).collect())
 }
 
-fn measured(pack: &str, program: &str, dir: &Path) -> Result<[Vec<&'static str>; 3], String> {
+fn measured(pack: &str, program: &str, dir: &Path) -> Result<[Vec<&'static str>; 5], String> {
     let mut world = World::open(program)?;
     world.alice(pack, dir)?;
     world.call(
@@ -125,8 +128,18 @@ fn measured(pack: &str, program: &str, dir: &Path) -> Result<[Vec<&'static str>;
     world.peers.push(carol);
     world.settle()?;
     let fresh = missed(&mut world, 2)?;
+    world
+        .socket
+        .write("raw:replaced", &serde_json::json!({ "kind": MADE[1] }))?;
+    world.settle()?;
+    let dropped = missed(&mut world, 1)?;
+    let mut dave = Peer::new("dave", 4, Driven::apart(pack, &dir.join("dave"))?);
+    dave.boot()?;
+    world.peers.push(dave);
+    world.settle()?;
+    let unpaired = missed(&mut world, 3)?;
     world.socket.close();
-    Ok([before, after, fresh])
+    Ok([before, after, fresh, dropped, unpaired])
 }
 
 pub(in super::super) fn run(args: &[String]) -> ExitCode {
@@ -142,7 +155,7 @@ pub(in super::super) fn run(args: &[String]) -> ExitCode {
             std::fs::remove_dir_all(&dir).ok();
             measured
         });
-    let [before, after, fresh] = match measured {
+    let [before, after, fresh, dropped, unpaired] = match measured {
         Ok(missed) => missed,
         Err(error) => {
             eprintln!("{RUN}: {error}");
@@ -151,7 +164,9 @@ pub(in super::super) fn run(args: &[String]) -> ExitCode {
     };
     println!(
         "{RUN} {}",
-        serde_json::json!({ "before": before, "after": after, "fresh": fresh })
+        serde_json::json!({
+            "before": before, "after": after, "fresh": fresh, "dropped": dropped, "unpaired": unpaired,
+        })
     );
     let held = bench_trace::exact(
         "",
@@ -167,7 +182,16 @@ pub(in super::super) fn run(args: &[String]) -> ExitCode {
         fresh.len() as u64,
         0,
     );
-    if held && first {
+    let replaced = bench_trace::exact(
+        "",
+        "rows a device held paired before a plain write dropped their pairs, that it answers offline otherwise than one first listing them after",
+        "rows",
+        MADE.iter()
+            .filter(|kind| dropped.contains(kind) != unpaired.contains(kind))
+            .count() as u64,
+        0,
+    );
+    if held && first && replaced {
         ExitCode::SUCCESS
     } else {
         ExitCode::FAILURE

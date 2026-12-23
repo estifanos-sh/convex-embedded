@@ -173,6 +173,20 @@ export const spent = internalMutationGeneric({
   },
 });
 
+/** The `swung` check's plain write: the row of `kind` replaced by its own fields, which drops the
+ * pairs a replicated write gave it and leaves its fields as they were. */
+export const replaced = internalMutationGeneric({
+  args: { kind: v.string() },
+  handler: async (ctx, { kind }) => {
+    const row = await ctx.db
+      .query("pairs")
+      .filter((q) => q.eq(q.field("kind"), kind))
+      .first();
+    if (row !== null) await ctx.db.replace(row._id, { one: row.one, two: row.two, kind });
+    return null;
+  },
+});
+
 /** A row naming the two the first pair names, inserted around the replicated builders: the `late`
  * check's write. */
 export const renamed = internalMutationGeneric({
