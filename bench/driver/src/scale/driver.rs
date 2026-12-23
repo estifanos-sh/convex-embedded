@@ -2041,6 +2041,7 @@ fn held_land(
         part: None,
         owed: false,
         seam: None,
+        journal: None,
     };
     held_record(store, record, members, rows)
 }

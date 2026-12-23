@@ -171,6 +171,8 @@ const entries = {
     get: { kind: "query", placement: "replicated", visibility: "public" },
     list: { kind: "query", placement: "replicated", visibility: "public" },
     newest: { kind: "query", placement: "replicated", visibility: "public" },
+    notice: { kind: "query", placement: "replicated", visibility: "public" },
+    page: { kind: "query", placement: "replicated", visibility: "public" },
     remove: { kind: "mutation", placement: "replicated", visibility: "public" },
     restore: { kind: "mutation", placement: "replicated", visibility: "public" },
     unsaved: { kind: "query", placement: "replicated", visibility: "public" },
@@ -207,9 +209,9 @@ const entries = {
 
 export const embeddedManifest = /* @__PURE__ */ stampManifest(entries, analysis, contexts);
 
-export const moduleGraphHash = "6e46dd2b2012b6ffcc46bc072f031e1e6ba757f05c247cbb3ab2604e6e12a8f1";
+export const moduleGraphHash = "cd152a52b55e7547deac0fa3b889c1b7be556e576a2dce3e86822149633a4ae6";
 
-export const schemaHash = "acf749195082c7d284b8436ca71e52a90df484aee7426549ab420171f57a62ee";
+export const schemaHash = "bdfcef0c80fe985292b17066ae4805e760af0283d5ba7da96096a0e70a064e6a";
 
 // Device-only modules by their specifiers from this module, never as `import()`: a bundler
 // follows a literal `import()` even where nothing calls it, and this module is in the

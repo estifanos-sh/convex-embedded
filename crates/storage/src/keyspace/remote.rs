@@ -718,6 +718,7 @@ impl Keys<'_> {
             .opt_text(page.part.as_deref())
             .flag(page.owed)
             .opt_value(page.seam.as_ref())
+            .opt_text(page.journal.as_deref())
             .into_bytes()
     }
 
@@ -810,6 +811,7 @@ impl Keys<'_> {
             part: values.opt_text()?,
             owed: values.flag()?,
             seam: values.opt_value()?,
+            journal: values.opt_text()?,
         })
     }
 

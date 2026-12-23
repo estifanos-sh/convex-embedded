@@ -186,6 +186,8 @@ pub(crate) struct HeldPage {
     /// docs/spec/sync/remote.yaml, Opened
     currency: Currency,
     seam: Option<Value>,
+    /// docs/spec/queries/pagination.yaml, Journal
+    journal: Option<Box<str>>,
     /// docs/spec/sync/pages.yaml, Unreturned
     slot: Option<Slotted>,
 }
@@ -571,6 +573,7 @@ impl HeldPage {
             switch: Switch::Owed,
             currency: Currency::Unread,
             seam: page.seam,
+            journal: page.journal.map(String::into_boxed_str),
             slot: None,
         }
     }
@@ -648,6 +651,7 @@ impl HeldPage {
             switch: self.switch,
             currency: Currency::Unread,
             seam: self.seam.clone(),
+            journal: self.journal.clone(),
             slot: self.slot,
         }
     }
@@ -1852,6 +1856,7 @@ impl RowsLane {
             if !self.standings.contains_key(key) {
                 self.rehold(key);
             }
+            self.rejournal(session, key);
             self.rouse(session, names, key)?;
             if self.pins.get(key) != Some(&Self::pin(subscription)) {
                 self.repinning.insert(key.clone());
@@ -3128,6 +3133,7 @@ impl RowsLane {
             switch: Switch::Owed,
             currency: Currency::Unread,
             seam: None,
+            journal: None,
             slot: Some(Slotted { slot, sent: None }),
         };
         let mut held = held;
@@ -3373,7 +3379,7 @@ impl RowsLane {
             });
             return self.read_refused(session, names, pulls, result, (then, standing), tick);
         };
-        let taken = self.read(session, names, pulls, (then, read), tick);
+        let taken = self.read(session, names, pulls, (then, read), subscriber, tick);
         if let Some(subscriber) = subscriber {
             self.stand(session, subscriber);
         }
@@ -3401,7 +3407,6 @@ impl RowsLane {
             let (Some(stamp), Some(page)) = (stamp, self.pages.get(&page_id)) else {
                 continue;
             };
-            Self::journaled(session, page, Some(subscriber));
             let Some(Slotted { slot, sent }) = page.slot else {
                 continue;
             };
@@ -3574,7 +3579,7 @@ impl RowsLane {
                             own: false,
                         };
                         let read = self.prepare(session, &then, value.shared())?;
-                        self.read(session, names, pulls, (then, read), tick)?;
+                        self.read(session, names, pulls, (then, read), Some(subscriber), tick)?;
                     }
                     self.stand(session, subscriber);
                 }
@@ -3623,11 +3628,18 @@ impl RowsLane {
         names: &mut dyn Namer,
         pulls: &mut PullLane,
         (then, read): (Then, Read),
+        subscriber: Option<SubscriberId>,
         tick: &mut RemoteTick,
     ) -> RemoteResult<()> {
         match then {
             Then::Open { open, .. } => {
                 let owned = self.opened(names, *open, (read.answers, session.results_ts));
+                // docs/spec/queries/pagination.yaml, Journal
+                for (answer, held) in &owned {
+                    if matches!(answer, PageAnswer::Rows { .. }) {
+                        Self::journaled(session, held, subscriber);
+                    }
+                }
                 self.standing = owned
                     .iter()
                     .map(|(answer, _)| Arc::from(answer.page_id()))
@@ -3845,7 +3857,8 @@ impl RowsLane {
                 Some(pin) => *pin == wanted || (end.is_some() && self.ends_at(&key, end)),
                 None => match end {
                     Some(_) => self.ends_at(&key, end),
-                    None => self.done(&key),
+                    // docs/spec/queries/pagination.yaml, Journal
+                    None => self.done(&key) || session.ops.journal(&key).is_some(),
                 },
             };
             if held {
@@ -5536,7 +5549,7 @@ impl RowsLane {
                 .pages
                 .get(&id)
                 .ok_or_else(|| RemoteError::protocol("a staged page is held"))?;
-            let record = Self::record(&page_id, held);
+            let record = Self::record(session, &page_id, held);
             let lent = held.loan.clone();
             let listed = (!page.members.is_empty()).then(|| key.clone());
             results.extend(self.part(pulls, held, part, listed));
@@ -5580,7 +5593,11 @@ impl RowsLane {
     }
 
     /// docs/spec/sync/remote.yaml, Staged
-    fn record(page_id: &str, held: &HeldPage) -> storage::RemoteHeldPage {
+    fn record(session: &Session, page_id: &str, held: &HeldPage) -> storage::RemoteHeldPage {
+        let journal = held.primary().then(|| {
+            let landed = session.ops.journal(&held.scope);
+            landed.or(held.journal.as_deref()).map(str::to_owned)
+        });
         storage::RemoteHeldPage {
             subscription: Self::key(page_id),
             scope: held.scope.hex(),
@@ -5594,6 +5611,22 @@ impl RowsLane {
             part: held.part.as_deref().map(str::to_owned),
             owed: held.owed,
             seam: held.seam.clone(),
+            journal: journal.flatten(),
+        }
+    }
+
+    /// docs/spec/queries/pagination.yaml, Journal
+    fn rejournal(&mut self, session: &mut Session, key: &Key) {
+        let Some(page) = self
+            .entries
+            .get(&(key.clone(), Box::default()))
+            .and_then(|page_id| self.pages.get_mut(page_id))
+        else {
+            return;
+        };
+        let stored = page.journal.take();
+        if session.ops.journal(key).is_none() {
+            session.ops.journaled(key, stored.as_deref());
         }
     }
 

@@ -436,7 +436,7 @@ impl Watches {
             Cover::Uncovered
         };
         // docs/spec/queries/pagination.yaml, Complete
-        let ends = !standing.own && open && reads.pages.iter().any(|read| !read.pinned);
+        let ends = open && reads.unpinned();
         // docs/spec/queries/watches.yaml, `OwnWrites`, Holds
         let held = match standing.stands {
             Stands::Run if own => return Ok(Served::Run(Run::LOCAL)),
@@ -444,7 +444,7 @@ impl Watches {
                 return Ok(Served::run(true));
             }
             Stands::Run | Stands::Copy => own,
-            Stands::Held => true,
+            Stands::Held => !ends || withheld,
         };
         let answered = self
             .watched

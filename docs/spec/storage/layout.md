@@ -723,7 +723,8 @@ The remote replication state, per identity:
   attempt: the page, the page before it, and the store instance that staged it, none while it
   waits for a repull), each page id as its 32 bytes, then, while the subscription is a held
   page, the scope entry it was opened for, its query and arguments, its position among the
-  entry's pages and its own retained result;
+  entry's pages, its own retained result and its copy's journal (queries/pagination.yaml,
+  Journal);
 - settled rows: `[RemoteSettled][identity][at][table][hosted id]` → nothing: a row an applied
   settlement wrote at the deployment's `at` (microseconds), until a held query lists it or
   every held page has answered at or after `at` without it;

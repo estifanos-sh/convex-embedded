@@ -698,6 +698,8 @@ pub struct RemoteHeldPage {
     /// docs/spec/sync/pages.yaml, Owed
     pub owed: bool,
     pub seam: Option<value::Value>,
+    /// docs/spec/queries/pagination.yaml, Journal
+    pub journal: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq)]

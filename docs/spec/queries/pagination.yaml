@@ -23,8 +23,10 @@ Journal:
     Chunked) and its reconnect, as Convex's client resubscribes with it. A page's copy keeps the
     journal of the answer it landed, written as an answer lands and never before, so an end pins
     online only at landing (runtime/dispatch.yaml, Pinned), and subscribes the watch of a reopened
-    store. It outlives the session that landed it while the page stays watched, as Convex's client
-    holds a query's journal until its last subscriber leaves, across a sign-in as another user too:
+    store, in this process or a later one, until the page lands again: one the deployment refuses
+    leaves the session at once, and the page opens unpinned. It
+    outlives the session that landed it while the page stays watched, as Convex's client holds
+    a query's journal until its last subscriber leaves, across a sign-in as another user too:
     so a page subscribed again over a store reopened or emptied under it (sync/reset.md, Epoch;
     storage/end.md, Reopen), in another partition (sync/auth/partitions.yaml, Answered), or once
     replication starts again, ends where the page after it starts, and a refusal that is no answer

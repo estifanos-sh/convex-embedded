@@ -2569,11 +2569,6 @@ fn paired(pages: &[serde_json::Value], before: &BTreeSet<String>) -> Result<u64,
 /// The parents [`looked`]'s third case files its fills under.
 const PARENTS: usize = 10;
 
-/// [`looked`] at one fill and ten top-level, and one fill under [`PARENTS`] pages: held when the
-/// device resolves each row the list's answer names once, a landed row in its landing, whose
-/// result every later read of that landing takes its id from, and each distinct row the landed
-/// rows' pairs name once in their landing, the lookup that keeps a filed row's lineage
-/// (docs/spec/fields/lineage.yaml, Inline; docs/spec/storage/ids.md, Cost).
 /// A landing of two pages the deployment stored, the first whose pairs file its space under a
 /// lineage of `spaces`, the second whose `parent` names that space's hosted id, its pairs filing it
 /// under `pages`: offline, the second's `parent` reads as the lineage its pairs give and never as
@@ -2680,14 +2675,20 @@ fn crossed(pack: &str, program: &str, dir: &Path) -> bool {
     }
 }
 
+/// [`looked`] at one fill and ten top-level, and one fill under [`PARENTS`] pages: held when the
+/// device resolves each row the list's answer names once, a landed row in its landing, whose
+/// result every later read of that landing takes its id from, the row the page's cursor stands at
+/// once in its run (docs/spec/sync/pages.yaml, Stand), and each distinct row the landed rows' pairs
+/// name once in their landing, the lookup that keeps a filed row's lineage
+/// (docs/spec/fields/lineage.yaml, Inline; docs/spec/storage/ids.md, Cost).
 fn mapped(pack: &str, program: &str, dir: &Path) -> bool {
     let mut pass = true;
     for (fills, parents) in [(1, 0), (10, 0), (1, PARENTS)] {
         match looked(pack, program, dir, (fills, parents)) {
             Ok((rows, lookups, named)) => {
-                let bound = rows as u64 + named;
+                let bound = rows as u64 + 1 + named;
                 let line = format!(
-                    "grown mapped: {lookups} hosted-id lookups landing {} rows under {parents} parents into a page listing {rows}, their pairs naming {named} rows, where one a row the answer names and one a row the pairs name are {bound}",
+                    "grown mapped: {lookups} hosted-id lookups landing {} rows under {parents} parents into a page listing {rows}, their pairs naming {named} rows, where one a row the answer names, one the page's cursor stands at and one a row the pairs name are {bound}",
                     fills * FILL
                 );
                 if lookups <= bound {

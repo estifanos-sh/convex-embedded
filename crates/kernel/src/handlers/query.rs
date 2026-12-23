@@ -75,7 +75,7 @@ pub(crate) fn stood<E>(
     };
     let (mut left, mut right) = (Vec::new(), Vec::new());
     let stands = fields.iter().enumerate().all(|(at, field)| {
-        field == "_creationTime"
+        matches!(field.as_str(), "_creationTime" | "_id")
             || match (current.get(at), key.get(at)) {
                 (None, None) => true,
                 (Some(now), Some(then)) => {
@@ -1323,7 +1323,11 @@ impl Session<'_, '_> {
             }
         }
         stood(cursor.key().unwrap_or_default(), fields, &mut |id| {
-            self.current(&stream.def, id, fields)
+            let filed = match value::RowId::decode(id) {
+                Some(row) => self.mapped(&stream.def.name, row)?,
+                None => None,
+            };
+            self.current(&stream.def, filed.as_deref().unwrap_or(id), fields)
         })
     }
 
