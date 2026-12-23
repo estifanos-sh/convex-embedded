@@ -1,4 +1,5 @@
 import { Value } from "../client/value";
+import { Matched } from "./matched";
 import { record } from "./record";
 import type { Unreturned } from "../../../../docs/spec/sync/pages.yaml";
 import type { Lazy, Returned as Wrote } from "../../../../docs/spec/fields/disclosure.yaml";
@@ -6,7 +7,6 @@ import type { Installed } from "../../../../docs/spec/runtime/shim.yaml";
 
 /** {@link Installed} */
 const KEYS = Object.keys;
-const OWN = Object.hasOwn;
 const LISTED = Array.isArray;
 const PROTOTYPE = Object.getPrototypeOf;
 const OBJECT = Object.prototype;
@@ -17,14 +17,6 @@ export interface Handed {
   readonly name: string;
   readonly fields: Record<string, unknown> | undefined;
   readonly merged: readonly string[];
-}
-
-/** {@link Unreturned} */
-interface Candidate<R> {
-  readonly row: R;
-  readonly fields: Record<string, unknown>;
-  readonly keys: readonly string[];
-  added: boolean;
 }
 
 /** {@link Unreturned} */
@@ -89,32 +81,20 @@ export class Returned<F = never> {
   }
 
   /** {@link Unreturned} {@link Lazy} */
-  returned<R extends Handed>(result: unknown, rows: readonly R[]): R[] {
-    const documents: Record<string, Candidate<R>> = CREATE(null);
-    const revisions: Record<string, Candidate<R>> = CREATE(null);
+  returned<R extends Handed>(result: unknown, rows: readonly R[]): readonly R[] {
+    const matched = this.matched(rows);
+    Returned.#objects(result, (held) => matched.visit(held));
+    return matched.rows;
+  }
+
+  /** {@link Unreturned} {@link Lazy} */
+  matched<R extends Handed>(rows: readonly R[]): Matched<R> {
+    const whole: R[] = [];
     for (let at = 0; at < rows.length; at += 1) {
       const row = rows[at];
-      if (row?.fields === undefined || !this.#merged(row)) continue;
-      const named = OWN(row.fields, "_id") ? documents : revisions;
-      named[row.name] = { row, fields: row.fields, keys: KEYS(row.fields), added: false };
+      if (row !== undefined && this.#merged(row)) whole[whole.length] = row;
     }
-    const returned: R[] = [];
-    const match = (
-      held: Record<string, unknown>,
-      named: Record<string, Candidate<R>>,
-      name: unknown,
-    ): void => {
-      const candidate = typeof name === "string" ? named[name] : undefined;
-      if (candidate !== undefined && !candidate.added && Returned.#whole(held, candidate)) {
-        candidate.added = true;
-        returned[returned.length] = candidate.row;
-      }
-    };
-    Returned.#objects(result, (held) => {
-      match(held, documents, Returned.#own(held, "_id"));
-      match(held, revisions, Returned.#own(held, "revId"));
-    });
-    return returned;
+    return new Matched(whole);
   }
 
   #merged(row: Handed): boolean {
@@ -148,21 +128,5 @@ export class Returned<F = never> {
     if (prototype === null || prototype === OBJECT) return true;
     const constructor: unknown = record(prototype)?.constructor;
     return typeof constructor === "function" && constructor.name === "Object";
-  }
-
-  static #own(this: void, held: Record<string, unknown>, key: string): unknown {
-    return OWN(held, key) ? held[key] : undefined;
-  }
-
-  static #whole(
-    held: Record<string, unknown>,
-    { fields, keys }: { fields: Record<string, unknown>; keys: readonly string[] },
-  ): boolean {
-    for (let at = 0; at < keys.length; at += 1) {
-      const key = keys[at];
-      if (key !== undefined && (!OWN(held, key) || !Value.equal(held[key], fields[key])))
-        return false;
-    }
-    return true;
   }
 }

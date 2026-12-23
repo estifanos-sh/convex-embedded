@@ -674,6 +674,40 @@ pub(crate) fn read(ctx: *mut JSContext, row: JSValue, root: &str) -> JSValue {
     unsafe { sys::JS_NewArrayFrom(ctx, 1, &raw mut value) }
 }
 
+/// docs/spec/sync/pages.yaml, Unreturned
+pub(crate) fn roots(ctx: *mut JSContext, row: JSValue) -> JSValue {
+    let Run::Open(open) = &state(ctx).disclosure.run else {
+        return JSValue::NULL;
+    };
+    let at = row.ptr() as usize;
+    let Some(batch) = open
+        .handed
+        .get(&at)
+        .and_then(|&batch| open.batches.get(batch))
+    else {
+        return JSValue::NULL;
+    };
+    let Some(&place) = batch.places.get(&at) else {
+        return JSValue::NULL;
+    };
+    let mut names: Vec<JSValue> = batch
+        .roots
+        .iter()
+        .flatten()
+        .filter(|unread| unread.rows.contains(&place))
+        .map(|unread| text(ctx, &unread.root))
+        .collect();
+    let Ok(count) = c_int::try_from(names.len()) else {
+        for name in names {
+            // SAFETY: docs/spec/runtime/engine.yaml, Freed
+            unsafe { sys::JS_FreeValue(ctx, name) };
+        }
+        return JSValue::NULL;
+    };
+    // SAFETY: docs/spec/runtime/engine.yaml, Freed
+    unsafe { sys::JS_NewArrayFrom(ctx, count, names.as_mut_ptr()) }
+}
+
 fn unmarked(
     marked: &mut Vec<(Box<str>, Box<str>)>,
     table: &str,

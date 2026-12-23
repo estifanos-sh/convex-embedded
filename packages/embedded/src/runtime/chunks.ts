@@ -41,4 +41,6 @@ export interface NativeShim {
   lazy(object: object, chunk: "streams", names: readonly string[]): void;
   /** {@link Unreturned} */
   read(row: object, root: string): readonly [unknown] | null;
+  /** {@link Unreturned} */
+  roots(row: object): readonly string[] | null;
 }

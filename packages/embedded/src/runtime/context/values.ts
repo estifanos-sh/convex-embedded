@@ -85,9 +85,13 @@ export function argsOf(args: unknown): Record<string, unknown> {
 }
 
 /** {@link Serial} {@link Spelled} */
-export function captured(value: unknown, refused: Refused = "plain"): JSONValue {
+export function captured(
+  value: unknown,
+  refused: Refused = "plain",
+  visit?: (object: Record<string, JSONValue>) => void,
+): JSONValue {
   try {
-    return walked(value);
+    return walked(value, visit);
   } catch (error) {
     if (error instanceof Unwound) throw new Error(error.text(value));
     throw refused === "hosted" ? hosted(error) : error;
@@ -95,7 +99,10 @@ export function captured(value: unknown, refused: Refused = "plain"): JSONValue 
 }
 
 /** {@link Spelled} */
-function walked(value: unknown): JSONValue {
+function walked(
+  value: unknown,
+  visit: ((object: Record<string, JSONValue>) => void) | undefined,
+): JSONValue {
   if (value === undefined) throw new Unwound({ kind: "undefined" });
   if (value === null) return value;
   if (typeof value === "bigint") {
@@ -118,12 +125,12 @@ function walked(value: unknown): JSONValue {
   if (value instanceof CommitTsPlaceholder) return { $commitTs: null };
   if (LISTED(value)) {
     const items: unknown[] = value;
+    const out: JSONValue[] = [];
+    out.length = items.length;
     let at = 0;
     try {
-      return items.map((item, index) => {
-        at = index;
-        return walked(item);
-      });
+      for (; at < out.length; at += 1) if (at in items) out[at] = walked(items[at], visit);
+      return out;
     } catch (error) {
       if (error instanceof Unwound) error.within(`[${at}]`);
       throw error;
@@ -146,12 +153,13 @@ function walked(value: unknown): JSONValue {
       key = entry[0];
       if (entry[1] === undefined) continue;
       validated(key);
-      out[key] = walked(entry[1]);
+      out[key] = walked(entry[1], visit);
     }
   } catch (error) {
     if (error instanceof Unwound) error.within(`.${key}`);
     throw error;
   }
+  visit?.(out);
   return out;
 }
 

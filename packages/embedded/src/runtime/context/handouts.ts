@@ -2,6 +2,7 @@ import type { JSONValue } from "convex/values";
 
 import { record } from "../../lib/record";
 import { type Handed, Returned } from "../../lib/returned";
+import type { NativeShim } from "../chunks";
 import { captured } from "./values";
 import type { Unreturned } from "../../../../../docs/spec/sync/pages.yaml";
 import type { Returned as Wrote } from "../../../../../docs/spec/fields/disclosure.yaml";
@@ -39,6 +40,8 @@ interface Held extends Handed {
 export class Handouts {
   readonly #rows: Held[] = [];
 
+  constructor(private readonly shim: NativeShim) {}
+
   get length(): number {
     return this.#rows.length;
   }
@@ -50,18 +53,20 @@ export class Handouts {
     for (let at = 0; at < rows.length; at += 1) {
       const fields = record(rows[at]);
       if (fields === undefined || typeof fields._id !== "string") continue;
-      const merged: string[] = [];
+      const merged = this.shim.roots(fields) ?? [];
       const accessors: Record<string, unknown> = CREATE(null);
+      if (depth > 0)
+        for (let root = 0; root < merged.length; root += 1) {
+          const name = merged[root];
+          if (name !== undefined) accessors[name] = DESCRIBED(fields, name)?.get;
+        }
       const copied: Record<string, unknown> = {};
       const names = KEYS(fields);
       for (let named = 0; named < names.length; named += 1) {
         const name = names[named];
-        if (name === undefined) continue;
-        const descriptor = DESCRIBED(fields, name);
-        if (descriptor?.get !== undefined) {
-          merged[merged.length] = name;
-          accessors[name] = descriptor.get;
-        } else if (descriptor?.value !== undefined) copied[name] = captured(descriptor.value);
+        if (name === undefined || merged.includes(name)) continue;
+        const value = fields[name];
+        if (value !== undefined) copied[name] = captured(value);
       }
       this.#rows[this.#rows.length] = {
         id: fields._id,
@@ -103,11 +108,11 @@ export class Handouts {
   }
 
   /** {@link Unreturned} {@link Wrote} */
-  returned(
-    result: unknown,
-    read: (row: object, root: string) => readonly [unknown] | null,
-  ): { readonly value: JSONValue; readonly ids: string[] } {
-    const value = captured(result === undefined ? null : result);
+  returned(result: unknown): { readonly value: JSONValue; readonly ids: string[] } {
+    const named: Record<string, JSONValue>[] = [];
+    const value = captured(result === undefined ? null : result, "plain", (object) => {
+      if (OWN(object, "_id") || OWN(object, "revId")) named[named.length] = object;
+    });
     const returned = new Returned<Held>();
     const handed: Held[] = [];
     for (let at = 0; at < this.#rows.length; at += 1) {
@@ -119,14 +124,19 @@ export class Handouts {
         const root = held.merged[merged];
         if (root === undefined) continue;
         if (held.nested) Handouts.#force(held, root);
-        const original = read(held.row, root);
+        const original = this.shim.read(held.row, root);
         if (original === null) continue;
         returned.read(held.name, root);
         if (original[0] !== undefined && !OWN(first.fields, root))
           first.fields[root] = captured(original[0]);
       }
     }
-    const rows = returned.returned(value, handed);
+    const matched = returned.matched(handed);
+    for (let at = 0; at < named.length; at += 1) {
+      const object = named[at];
+      if (object !== undefined) matched.visit(object);
+    }
+    const rows = matched.rows;
     const ids: string[] = [];
     for (let at = 0; at < rows.length; at += 1) {
       const row = rows[at];

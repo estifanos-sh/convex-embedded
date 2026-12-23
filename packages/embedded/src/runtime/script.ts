@@ -36,7 +36,8 @@ export class Script {
     globalThis.__script = {
       run: async (name, args) => {
         const registered = registry.resolve(name);
-        const handouts = registered.kind === "query" ? new Handouts() : undefined;
+        const handouts =
+          registered.kind === "query" ? new Handouts(this.globals.engine.natives.shim) : undefined;
         let ran: unknown;
         try {
           ran = await Promise.resolve(
@@ -64,9 +65,8 @@ export class Script {
 
   /** {@link Unreturned} {@link Spelled} */
   #returned(handouts: Handouts, result: unknown): string {
-    const { port, engine } = this.globals;
-    const { shim } = engine.natives;
-    const { value, ids } = handouts.returned(result, (row, root) => shim.read(row, root));
+    const { value, ids } = handouts.returned(result);
+    const { port } = this.globals;
     port.sync(Op.returned, { ids });
     return STRINGIFY(value);
   }
