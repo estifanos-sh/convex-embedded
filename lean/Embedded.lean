@@ -50,3 +50,4 @@ import Embedded.Chunked
 import Embedded.Mints
 import Embedded.Rode
 import Embedded.Released
+import Embedded.NameOpen
