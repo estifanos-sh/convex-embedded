@@ -137,7 +137,7 @@ export class Replicas {
   ): Promise<boolean> {
     const row = await db
       .query("admissions")
-      .withIndex("by_writer", (q) => q.eq("writer", hex).lt("readyThrough", through))
+      .withIndex("by_writer_and_ready", (q) => q.eq("writer", hex).lt("readyThrough", through))
       .first();
     return row !== null;
   }

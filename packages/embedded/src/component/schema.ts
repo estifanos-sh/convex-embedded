@@ -247,7 +247,9 @@ export default defineSchema({
       ),
     }),
   )
-    .index("by_writer", ["writer", "readyThrough"])
+    .index("by_writer", ["writer"])
+    /** docs/spec/sync/drift.yaml, Diverged */
+    .index("by_writer_and_ready", ["writer", "readyThrough"])
     /** docs/spec/mutations/admission.yaml, Amended */
     .index("by_ended_and_writer", ["ended", "writer"])
     /** docs/spec/fields/ids.yaml, Prefix */
