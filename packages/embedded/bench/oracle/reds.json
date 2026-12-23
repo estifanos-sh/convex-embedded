@@ -10397,5 +10397,53 @@
     "gate": "kept: the frame bodies a device keeps once its creates settled",
     "owner": "spaces-cold (T-01a29998-b77a-7530-a9e1-783a41e62e75)",
     "cause": "a room frame is let go only once every write in it settles (storage/src/store/room/order.rs prune), and a write settles only on landing marks that come with a page holding its row, or the author's Applied release at rows a held page names: pages:create's meta row is held by no page, so each create's frame stays bodied on its author's device, 21 after 20 creates and 201 after 200 (docs/spec/sync/peers.yaml, Released, Frame; principles.Cost)"
+  },
+  {
+    "side": "oracle",
+    "class": "written | device # pages:create:  {\"code\":\"NOT_FOUND\",\"id\":\"#\"}",
+    "steps": [
+      {
+        "op": "rotate"
+      },
+      {
+        "op": "signout",
+        "at": 0
+      },
+      {
+        "op": "draft",
+        "at": 0
+      },
+      {
+        "op": "quiet"
+      }
+    ],
+    "entropy": 82,
+    "owner": "audit (T-01a29208-74ac-72f1-adfb-35f6109292d6)",
+    "cause": "a sealed call made after its store's reset emptied it, while its sign-in settles, runs on the device before its account's members rows land again: the app's member() reads none and throws NOT_FOUND, which the device keeps final (crates/kernel/src/dispatch.rs, decides: a sealed call is never the deployment's) where the deployment holds the membership; only a call the emptying crossed is refused UNHELD (docs/spec/mutations/online.yaml, Crossed). Principle 4: a run that read what nothing vouches for waits online and is refused EMBEDDED_UNHELD offline"
+  },
+  {
+    "side": "planted",
+    "class": "written | device # pages:create:  {\"code\":\"NOT_FOUND\",\"id\":\"#\"}",
+    "steps": [
+      {
+        "op": "rotate"
+      },
+      {
+        "op": "signout",
+        "at": 0
+      },
+      {
+        "op": "quiet"
+      },
+      {
+        "op": "draft",
+        "at": 0
+      },
+      {
+        "op": "quiet"
+      }
+    ],
+    "entropy": 82,
+    "cause": "control of entropy 82's red: the same draft made once the reset's reads landed runs and lands (docs/spec/queries/watches.yaml, Holds)"
   }
 ]
