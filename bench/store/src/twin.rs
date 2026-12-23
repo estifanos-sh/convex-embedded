@@ -2629,6 +2629,104 @@ fn retired() -> bool {
         && text()
         && texts()
         && ties()
+        && cursor()
+}
+
+/// docs/spec/sync/reclaim.yaml, Owners; docs/spec/principles.yaml, Explicit: a writer retired
+/// after another left the retirements a naming began over, while one of them still waits on its
+/// index, is asked for with it.
+fn cursor() -> bool {
+    match unasked() {
+        Ok(0) => {
+            println!(
+                "retired cursor: 0 unnamed retired writers left out of the status a waiting record asks"
+            );
+            true
+        }
+        Ok(count) => {
+            println!(
+                "retired cursor: RED {count} unnamed retired writer(s) left out of the status a waiting record asks"
+            );
+            false
+        }
+        Err(error) => {
+            println!("retired cursor: RED {error}");
+            false
+        }
+    }
+}
+
+/// Retired writers A and B unnamed, the next writer W's record waiting on them; the deployment
+/// unlists A, which wrote nothing it holds, and W retires as C writes: the unnamed retired
+/// writers the waiting record's status leaves out while B still waits.
+fn unasked() -> Out<usize> {
+    let mut field = written([
+        ("twin cursor a".to_owned(), 1),
+        ("twin cursor b".to_owned(), 1),
+        ("twin cursor w".to_owned(), 1),
+    ])?;
+    let counters: Vec<i64> = field.recorded().map(|record| record.counter).collect();
+    let [first, _, waiting] = counters.as_slice() else {
+        return Err("not three records".to_owned());
+    };
+    let waiting = *waiting;
+    field
+        .forget(storage::held::Dot::own(*first))
+        .map_err(held)?;
+    let a = Writer::replica("twin cursor a");
+    if field.owners().unnamed_writers().collect::<Vec<_>>()
+        != [a, Writer::replica("twin cursor b")]
+    {
+        return Err("A and B are not the unnamed retired writers".to_owned());
+    }
+    let mut driver = Held::new(Writer::replica("twin cursor w"));
+    driver.hold(NAME);
+    let mut fields = Fields::new();
+    fields.insert(NAME.to_owned(), field);
+    if driver
+        .named(&mut fields, NAME, waiting)
+        .map_err(|error| error.to_string())?
+    {
+        return Err("W's record goes with A and B unnamed".to_owned());
+    }
+    let unlisted = remote::held::Admission {
+        ready: None,
+        index: None,
+        next: None,
+        sealed: false,
+    };
+    driver.land(
+        &mut fields,
+        Transition {
+            ts: 1,
+            status: vec![(a, NAME.to_owned(), None, unlisted)],
+            ..Transition::default()
+        },
+    )
+    .map_err(|error| format!("the driver's landing: {error}"))?;
+    let field = fields.get_mut(NAME).ok_or("no field")?;
+    if field.owners().retires(a) {
+        return Err("the unlisted writer stays retired".to_owned());
+    }
+    field
+        .write_as(Writer::replica("twin cursor c"))
+        .map_err(held)?;
+    if driver
+        .named(&mut fields, NAME, waiting)
+        .map_err(|error| error.to_string())?
+    {
+        return Err("W's record goes with B unnamed".to_owned());
+    }
+    let asked = driver.wants(NAME).status;
+    let field = fields.get(NAME).ok_or("no field")?;
+    let unnamed: Vec<Writer> = field.owners().unnamed_writers().collect();
+    if unnamed.len() != 2 {
+        return Err(format!("{} unnamed retired writers, not B and W", unnamed.len()));
+    }
+    Ok(unnamed
+        .iter()
+        .filter(|writer| !asked.contains_key(writer))
+        .count())
 }
 
 /// The retired writers one delivery of two records by writers that never retired reads as the
