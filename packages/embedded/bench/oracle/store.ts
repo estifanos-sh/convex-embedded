@@ -94,6 +94,13 @@ export type Read = (
     }
 ) & { readonly by?: string; readonly site?: Site; readonly rewrite?: true };
 
+/** A row's version a commit deleted, or rewrote to `after`: an index whose key fields `after`
+ * changes, or every index where it is gone, keeps the old entry ({@link Versions.tombs}). */
+export interface Tomb {
+  readonly before: Doc;
+  readonly after: Doc | undefined;
+}
+
 /** A document a transaction wrote: as it stood before (none for an insert) and after (none for a
  * delete), and the function that wrote it. */
 export interface Write {
@@ -352,6 +359,25 @@ class Scan implements AsyncIterable<Doc> {
       : [this.#scores.get(doc._id), doc._creationTime];
   }
 
+  /** The dead index entries this range walked: each tomb of the index within its bounds and past
+   * its cursor, up to `until`, the last row it returned, or to its end where it read every row. */
+  #dead(until: Doc | undefined, after: Key | undefined, stop: Key | undefined): void {
+    const tombs = this.txn.versions.tombs?.get(Versions.named(this.table));
+    if (tombs === undefined) return;
+    const fields = this.txn.versions.fields(this.table, this.#index);
+    for (const { before, after: kept } of tombs) {
+      if (kept !== undefined && Scan.compare(fields, before, kept, false) === 0) continue;
+      if (!Scan.within(before, this.#bounds)) continue;
+      if (after !== undefined && !this.#past(before, after)) continue;
+      if (stop !== undefined && this.#past(before, stop)) continue;
+      if (until !== undefined && Scan.compare(fields, before, until, this.#desc) > 0) continue;
+      this.txn.versions.counted.dead += 1;
+      const { deadIn } = this.txn.versions;
+      const table = Versions.named(this.table);
+      deadIn.set(table, (deadIn.get(table) ?? 0) + 1);
+    }
+  }
+
   /** Whether `doc` stands past `key` in the scan's order. */
   #past(doc: Doc, key: Key): boolean {
     if (this.#search === undefined)
@@ -509,6 +535,7 @@ class Scan implements AsyncIterable<Doc> {
     } finally {
       this.txn.versions.open -= 1;
       this.txn.versions.counted.examined += walked.looked;
+      if (search === undefined) this.#dead(done ? undefined : read.until, after, stop);
       if (done) read.until = undefined;
     }
   }
@@ -1335,7 +1362,13 @@ export class Versions implements HostedIds {
   /** Every transaction's index ranges and point reads, as Convex counts `databaseQueries` and the
    * documents a `get` reads, the documents they read, and the documents the ranges looked at to
    * find them (docs/spec/principles.yaml, Cost). */
-  readonly counted = { ranges: 0, gets: 0, read: 0, examined: 0, sited: 0 };
+  readonly counted = { ranges: 0, gets: 0, read: 0, examined: 0, sited: 0, dead: 0 };
+  /** Where set, each commit's deleted rows and moved index keys, as the index entries Convex keeps
+   * until its retention prunes them, which a later range walks past and {@link counted} `dead`
+   * counts: every one stands for the bench's whole run, which retention's minutes outlast. */
+  tombs: Map<string, Tomb[]> | undefined;
+  /** {@link counted} `dead`, by the table whose index kept the entries. */
+  readonly deadIn = new Map<string, number>();
   /** The index ranges begun and not ended, by their reader reaching the end or returning them. */
   open = 0;
   /** The values commits looked at to resolve `db.vars.commitTs` in what they wrote. */
@@ -1806,6 +1839,17 @@ export class Versions implements HostedIds {
     }
     this.#writes.push(txn.writes);
     this.#ops.push(this.op);
+    if (this.tombs !== undefined) {
+      const first = new Map<string, Write>();
+      for (const write of txn.writes) if (!first.has(write.id)) first.set(write.id, write);
+      for (const { table, id, before } of first.values()) {
+        if (before === undefined) continue;
+        const named = Versions.named(table);
+        const held = this.tombs.get(named) ?? [];
+        held.push({ before, after: txn.table(table).get(id) });
+        this.tombs.set(named, held);
+      }
+    }
     for (const { table: key, after } of txn.writes) {
       const table = Versions.named(key);
       this.written.set(
