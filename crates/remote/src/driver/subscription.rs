@@ -330,14 +330,14 @@ impl PullLane {
                 _ => None,
             })
             .collect();
-        let carried: Vec<storage::RemoteMember> = keys
+        let carried: Vec<&storage::RemoteMember> = keys
             .iter()
             .filter_map(|key| match &self.writes.pending.get(key)?.1.write {
                 RemoteWrite::Held { pages, .. } => Some(pages),
                 _ => None,
             })
             .flatten()
-            .flat_map(|page| page.carried.iter().cloned())
+            .flat_map(|page| &page.carried)
             .collect();
         let (outcomes, named) = session.store.step(Partition, |store| {
             let outcomes = store.remote().held().write(&batch);

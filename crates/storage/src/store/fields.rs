@@ -2189,9 +2189,9 @@ impl Txn<'_> {
     }
 
     /// docs/spec/sync/driver.yaml, Follow
-    pub(crate) fn fields_named(
+    pub(crate) fn fields_named<'m>(
         &self,
-        members: &[RemoteMember],
+        members: impl IntoIterator<Item = &'m RemoteMember>,
     ) -> Result<Vec<String>, StorageError> {
         let mut names = Vec::new();
         for member in members {

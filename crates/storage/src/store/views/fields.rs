@@ -125,9 +125,10 @@ impl Fields<'_> {
     /// docs/spec/sync/driver.yaml, Follow
     pub fn named(
         &self,
-        members: &[crate::types::RemoteMember],
+        members: &[&crate::types::RemoteMember],
     ) -> Result<Vec<String>, StorageError> {
-        self.store.read(|txn| txn.fields_named(members))
+        self.store
+            .read(|txn| txn.fields_named(members.iter().copied()))
     }
 
     pub fn disclosers(&self, table: &str, row: &str) -> Result<Vec<String>, StorageError> {
