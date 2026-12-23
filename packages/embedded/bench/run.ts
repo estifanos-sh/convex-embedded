@@ -627,6 +627,12 @@ const rowsOf = (venue: Venue): readonly Row[] => {
       ["scale", "spaced", "undeleted", notes, socket, dir("undeleted")],
       "costs",
     ],
+    [
+      "core waited writer",
+      core,
+      ["scale", "spaced", "waited", notes, socket, dir("waited")],
+      "costs",
+    ],
     ["core rooms down", core, ["scale", "downed", notes, socket, dir("downed")], "costs"],
     ["core reserved reads", core, ["scale", "reserved", notes, socket, dir("reserved")], "costs"],
     ["core known prints", core, ["scale", "known", notes, pack, socket, dir("known")], "costs"],

@@ -211,6 +211,8 @@ const NESTED: &str = "R1: a member's writes to a block a removal the deployment 
 const ARCHIVED: &str = "R2: one refused write over n room rows, a removal of n blocks whose page a co-member locked while its member was away, decodes its written images within 20x of n at 10x the rows, never once a row (mutations/revisions.yaml, Archive; principles.Cost)";
 /// The blocks R2's removal names, at `n` and `10n`.
 const REMOVED: (usize, usize) = (10, 100);
+/// The waited part's verdict text.
+const WAITED: &str = "W1: a member away moves a page after a co-member's page, the order its run reads the co-member's move made away and shown by its frame, and returns alone: it does not push that move before its reconnect's answers land (sync/peers.yaml, Waited, Released)";
 const PLACED: &str = "P1: a member's write to a co-member's block waits for the block's held field, never pushed keyed on a seed while no answer reached it, and lands merged once one does (storage/ids.md, Settled; fields/log.yaml, Unlanded)";
 
 const SWITCHED: &str = "T1: a page row whose only foreign write is a co-member's collaborative field made offline shows the deployment's copy once this end's unchanged answer lands, the co-member still away, and that write again once it lands (sync/peers.yaml, Released; sync/pages.yaml, Rewritten)";
@@ -2321,6 +2323,286 @@ fn discussed(world: &mut World, space: &Value) -> Result<Value, String> {
     within(&mut world.socket, "comments", "space", space)
 }
 
+/// W1, in a fresh world: the room holds three top-level pages and both members watch them as the
+/// demo's sidebar does (`pages:children`). Both go away; Bob moves the first page last
+/// (`pages:move`), his frame placed on Alice's device; Alice moves the second page after the first,
+/// the order her run reads Bob's. She alone returns, her reconnect's query answers held, then Bob.
+/// The fault: her move pushed before those answers land. Errors, never the listed fault: in a
+/// world of its own, where she sets the third page's icon instead (`pages:update`), a run that
+/// reads no cell of his, that write not pushed and committed while they are held; her move not
+/// committed alone once they land; and Bob's move not committed last.
+fn waited(pack: &str, program: &str, dir: &Path) -> Result<Vec<String>, String> {
+    let unread = dir.join("unread");
+    std::fs::create_dir_all(&unread).map_err(|error| format!("{}: {error}", unread.display()))?;
+    let faults = waiting(pack, program, &unread, true)?;
+    if !faults.is_empty() {
+        return Err(faults.join("; "));
+    }
+    let read = dir.join("read");
+    std::fs::create_dir_all(&read).map_err(|error| format!("{}: {error}", read.display()))?;
+    waiting(pack, program, &read, false)
+}
+
+/// One world of [`waited`]: Alice's away write the icon when `iconed`, else the move.
+#[expect(
+    clippy::too_many_lines,
+    reason = "one scenario: both away, his move, her write, her return, his return"
+)]
+fn waiting(pack: &str, program: &str, dir: &Path, iconed: bool) -> Result<Vec<String>, String> {
+    let (mut world, space, _) = space(pack, program, dir, 0)?;
+    let ran = (|| -> Result<Vec<String>, String> {
+        let mut after = within(&mut world.socket, "pages", "space", &space)?;
+        for title in ["first", "second", "third"] {
+            world.call(
+                0,
+                CallKind::Mutation,
+                "pages:create",
+                &object(&[
+                    ("space", space.clone()),
+                    ("parent", Value::Null),
+                    ("after", after),
+                    ("title", Value::String(title.to_owned())),
+                ]),
+            )?;
+            after = within(
+                &mut world.socket,
+                "pages",
+                "text",
+                &Value::String(title.to_owned()),
+            )?;
+        }
+        let titled = |world: &mut World, title: &str| {
+            within(
+                &mut world.socket,
+                "pages",
+                "text",
+                &Value::String(title.to_owned()),
+            )
+        };
+        let [first, second, third] = [
+            titled(&mut world, "first")?,
+            titled(&mut world, "second")?,
+            titled(&mut world, "third")?,
+        ];
+        for peer in &mut world.peers {
+            let provider = peer.provider;
+            peer.driven.published = Some(Vec::new());
+            peer.driven.drive(vec![CoreInput::Watch {
+                watch: LISTED,
+                provider,
+                request: request(
+                    CallKind::Query,
+                    "pages:children",
+                    &paginated(&[("space", space.clone()), ("parent", Value::Null)]),
+                ),
+                hosted: true,
+            }])?;
+        }
+        world.settle()?;
+        let views = |world: &World| {
+            [0, 1].map(|at| {
+                viewed(world, at, LISTED)
+                    .and_then(page_rows)
+                    .map_or_else(Vec::new, |rows| {
+                        rows.iter()
+                            .filter_map(|row| match row.get("text") {
+                                Some(Value::String(text)) if !text.is_empty() => Some(text.clone()),
+                                _ => None,
+                            })
+                            .collect::<Vec<_>>()
+                    })
+            })
+        };
+        let deployed = |world: &mut World| -> Result<Vec<String>, String> {
+            let mut rows: Vec<serde_json::Value> = world
+                .socket
+                .rows("pages")?
+                .into_iter()
+                .filter(|row| Some(row["space"].clone()) == json(&space))
+                .collect();
+            rows.sort_by(|a, b| a["order"].as_str().cmp(&b["order"].as_str()));
+            Ok(rows
+                .iter()
+                .filter_map(|row| row["text"].as_str())
+                .filter(|text| !text.is_empty())
+                .map(str::to_owned)
+                .collect())
+        };
+        let ordered = |world: &mut World| -> Result<[serde_json::Value; 2], String> {
+            let rows = world.socket.rows("pages")?;
+            Ok(["first", "second"].map(|title| {
+                rows.iter()
+                    .find(|row: &&serde_json::Value| row["text"] == title)
+                    .map_or(serde_json::Value::Null, |row| row["order"].clone())
+            }))
+        };
+        let landed = deployed(&mut world)?;
+        let before = ordered(&mut world)?;
+        for at in 0..2 {
+            world.network(at, false)?;
+        }
+        let moved = |id: &Value, after: &Value| {
+            object(&[
+                ("id", id.clone()),
+                ("parent", Value::Null),
+                ("after", after.clone()),
+            ])
+        };
+        world.loaded(1, CallKind::Mutation, "pages:move", &moved(&first, &third))?;
+        world.settle()?;
+        let shown = views(&world);
+        let written = if iconed {
+            world.loaded(
+                0,
+                CallKind::Mutation,
+                "pages:update",
+                &object(&[("id", third), ("icon", Value::String("i".to_owned()))]),
+            )?
+        } else {
+            world.loaded(0, CallKind::Mutation, "pages:move", &moved(&second, &first))?
+        };
+        world.settle()?;
+        let away = views(&world);
+        world.socket.heard = Some(Vec::new());
+        world.socket.hearing = Some(world.peers.first().ok_or("no device")?.session);
+        world.late = Some((0, "query", Vec::new()));
+        let peer = world.peers.first_mut().ok_or("no device")?;
+        peer.online = true;
+        peer.driven
+            .drive(vec![CoreInput::Network { online: true }])?;
+        let mut served = 0;
+        while world.serve(0)? {
+            served += 1;
+            if served > 64 {
+                return Err("alice's reconnect never quieted with its answers held".to_owned());
+            }
+        }
+        let frames: Vec<serde_json::Value> = world
+            .socket
+            .heard
+            .take()
+            .unwrap_or_default()
+            .iter()
+            .filter_map(|text| serde_json::from_str(text).ok())
+            .collect();
+        world.socket.hearing = None;
+        let asked: Vec<&str> = frames
+            .iter()
+            .filter(|frame| frame["type"] == "ModifyQuerySet")
+            .flat_map(|frame| frame["modifications"].as_array().into_iter().flatten())
+            .filter_map(|modification| modification["udfPath"].as_str())
+            .collect();
+        let early = |function: &str| {
+            frames
+                .iter()
+                .filter(|frame| {
+                    frame["type"] == "Mutation"
+                        && frame["udfPath"] == "embedded:push"
+                        && frame["args"][0]["request"]["record"]["n"] == function
+                })
+                .count()
+        };
+        let (early, unread) = (early("pages:move"), early("pages:update"));
+        let holding = ordered(&mut world)?;
+        let icon = world
+            .socket
+            .rows("pages")?
+            .into_iter()
+            .find(|row: &serde_json::Value| row["text"] == "third")
+            .map_or(serde_json::Value::Null, |row| row["icon"].clone());
+        let kept = world.late.take().map_or_else(Vec::new, |(_, _, kept)| kept);
+        let held = kept.len();
+        world
+            .peers
+            .first_mut()
+            .ok_or("no device")?
+            .withheld
+            .extend(kept);
+        world.settle()?;
+        let alone = deployed(&mut world)?;
+        let back = ordered(&mut world)?;
+        let returned = views(&world);
+        world.network(1, true)?;
+        let both = deployed(&mut world)?;
+        let last = ordered(&mut world)?;
+        let ended = views(&world);
+        let revised = world.call(
+            0,
+            CallKind::Query,
+            "rev:list",
+            &paginated(&[("id", second)]),
+        )?;
+        let refused: Vec<String> = page_rows(revised)
+            .unwrap_or_default()
+            .iter()
+            .filter(|row| row.get("status") == Some(&Value::String("rejected".to_owned())))
+            .map(|row| format!("{:?}", row.get("error")))
+            .collect();
+        println!(
+            "waited {}",
+            serde_json::json!({
+                "deployment before": landed,
+                "bob moved first last, alice, bob": shown,
+                "alice's write": if iconed { "icon" } else { "move" },
+                "alice's write answered": written.is_some(),
+                "alice moved second after first, alice, bob": away,
+                "alice back, queries she asked": asked,
+                "alice back, answers held": held,
+                "alice back, move and icon pushes before the answers": [early, unread],
+                "first's and second's order, answers held": holding,
+                "third's icon, answers held": icon,
+                "deployment, alice back": alone,
+                "alice back, alice, bob": returned,
+                "deployment, both back": both,
+                "both back, alice, bob": ended,
+                "alice's rejected revisions of second": refused,
+                "first's and second's order: before, alice back, both back": [before, back, last],
+            })
+        );
+        if landed != ["first", "second", "third"] || shown[0] != ["second", "third", "first"] {
+            return Err(format!(
+                "the scenario never stood: deployment {landed:?}, alice shown {:?}",
+                shown[0]
+            ));
+        }
+        if held == 0 {
+            return Err(
+                "the scenario never stood: alice's reconnect asked no query answer to hold"
+                    .to_owned(),
+            );
+        }
+        if iconed {
+            return if unread == 0 || icon != "i" || holding != before {
+                Err(format!(
+                    "alice's icon, which read no cell of bob's, was not pushed and committed while her reconnect's answers were held: {unread} pushes, third's icon {icon}, first's and second's order {before:?} -> {holding:?}"
+                ))
+            } else {
+                Ok(Vec::new())
+            };
+        }
+        if back[0] != before[0] || back[1] == before[1] {
+            return Err(format!(
+                "alice's move did not commit alone once her answers landed: first's and second's order {before:?} -> {back:?}, {alone:?}"
+            ));
+        }
+        if both != ["second", "third", "first"] || last[0] == back[0] || !refused.is_empty() {
+            return Err(format!(
+                "bob's move did not commit last: the deployment ends {both:?}, first's order {:?} -> {:?}, alice's rejected revisions {refused:?}",
+                back[0], last[0]
+            ));
+        }
+        let mut faults = Vec::new();
+        if early > 0 || holding != before {
+            faults.push(format!(
+                "alice pushed her move before her reconnect's query answers landed: {early} pushes, first's and second's order {before:?} -> {holding:?}"
+            ));
+        }
+        Ok(faults)
+    })();
+    world.socket.close();
+    ran
+}
+
 /// T1 of a count, in a fresh world: both members hold a comment and lose the deployment. Alice's
 /// app is in the background while Bob makes the reactions `made` to it (`comments:react`), so his
 /// link hands her them at once when she is in front again. Alice alone returns, to the answer she
@@ -3257,12 +3539,13 @@ pub(in crate::scale) fn run(args: &[String]) -> ExitCode {
         Some("outside") => Some((outside as Part, OUTSIDE_RED)),
         Some("unnamed") => Some((unnamed as Part, UNNAMED_RED)),
         Some("undeleted") => Some((undeleted as Part, UNDELETED_RED)),
+        Some("waited") => Some((waited as Part, WAITED)),
         _ => None,
     };
     if let Some((part, gate)) = part {
         let (Some(pack), Some(program)) = (args.get(1), args.get(2)) else {
             eprintln!(
-                "usage: bench-core scale spaced two|holder|projection|reopened|reoffline|alone|own|mixed|parked|newer|stayed|seeded|outside|unnamed|undeleted <pack> <socket.mjs> [dir]"
+                "usage: bench-core scale spaced two|holder|projection|reopened|reoffline|alone|own|mixed|parked|newer|stayed|seeded|outside|unnamed|undeleted|waited <pack> <socket.mjs> [dir]"
             );
             return ExitCode::FAILURE;
         };

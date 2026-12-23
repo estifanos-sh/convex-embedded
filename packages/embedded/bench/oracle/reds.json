@@ -9440,5 +9440,12 @@
     "gate": "inserts into a table declaring a v.record keyed by v.id that the deployment refuses",
     "owner": "server-ids (T-01a2a24a-0a56-7061-8f46-a79699173016)",
     "cause": "plain Convex answers the insert. The deployment refuses every write to the table EMBEDDED_DEFINITION, the field left out or not, since compiling the table's ids refuses a record's v.id key as untranslatable (packages/embedded/src/schema/id.ts, Walk), and the device, which accepted the write, takes it back. The refusal goes once a landing translates record keys"
+  },
+  {
+    "side": "scale",
+    "harness": "core waited writer",
+    "gate": "W1: a member away moves a page after a co-member's page, the order its run reads the co-member's move made away and shown by its frame, and returns alone: it does not push that move before its reconnect's answers land (sync/peers.yaml, Waited, Released)",
+    "owner": "watch-state (T-01a29e86-07e3-7309-86c0-7bb238ef65b7)",
+    "cause": "Alice's offline pages:move of the second page after the first reads the first page's order from Bob's offline move, placed by his frame. At her reconnect her core sends the push in the same batch as its ModifyQuerySet, before any answer of that socket lands and with no by-id read of the first page among the queries it asks; Bob is away, so his record is neither admitted nor refused (sync/peers.yaml, Waited). The deployment commits her move against the first page where it stood (second's order a2 -> a1a1) while her reconnect's answers are still held (bench-core scale spaced waited)"
   }
 ]
