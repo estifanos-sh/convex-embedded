@@ -290,7 +290,9 @@ Encoded:
     often as convex-js does and calling an array's own `map`; what each answers is kept as it is
     until the whole value is converted, then the whole is spelled as JSON text once, each answer at
     its own key, and read back as Convex JSON, text that reads as none refused with no message, as
-    Convex's backend answers JSON it cannot read. An
+    Convex's backend answers JSON it cannot read. What it reads is written with no array asked again
+    for its `map` or species, as is a port call's value, which the shim took in Convex's order
+    (mutations/nested.yaml, Serial). An
     array's hole, an index neither it nor its prototypes hold, is null and never read, as Convex
     sends it, and refused in an array longer than Convex admits, since holes cost their array
     nothing. A function, a symbol, an `undefined` element, a class instance or a `BigInt` past 64

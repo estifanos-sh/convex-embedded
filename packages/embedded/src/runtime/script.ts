@@ -5,7 +5,7 @@ import { serialized } from "../lib/error";
 import { Context } from "./context/context";
 import { Handouts } from "./context/handouts";
 import { Op } from "./context/port";
-import { refusal } from "./context/values";
+import { mapped, refusal } from "./context/values";
 import type { Globals } from "./globals/globals";
 import { devtools, DEVTOOLS } from "./devtools";
 import { Keys, KEYS } from "./keys";
@@ -65,16 +65,7 @@ export class Script {
 
   /** {@link Encoded} */
   static #mapped(this: void, list: Value[], root: Value, steps: Steps): unknown {
-    const placed = steps.reduce<Value>((held, step) => {
-      if (typeof step === "string") return { [step]: held };
-      const map = (each: (item: Value, at: number) => unknown) => [each(held, step)];
-      return Object.defineProperty([], "map", { value: map });
-    }, list);
-    if (steps.length > 0) Object.setPrototypeOf(placed, { toJSON: () => root });
-    return steps.reduceRight<unknown>(
-      (held, step) => Reflect.get(Object(held), typeof step === "string" ? step : 0),
-      convexToJson(placed),
-    );
+    return mapped(list, root, steps);
   }
 
   /** {@link Encoded} */

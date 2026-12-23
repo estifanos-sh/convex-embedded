@@ -731,6 +731,14 @@ export const returnsProxyArgumentCaught = mutationGeneric({
     }),
 });
 
+const SPECIES = Object.getOwnPropertyDescriptor(Array, Symbol.species);
+
+/** The builtin `Array[Symbol.species]` back, which `returnsArraySpeciesJoined` replaces in a realm
+ * the device keeps between rows. */
+const builtinSpecies = (): void => {
+  if (SPECIES !== undefined) Object.defineProperty(Array, Symbol.species, SPECIES);
+};
+
 const speciesRead = (reads: string[], throws: boolean): unknown[] =>
   Object.defineProperty([0, 1], "constructor", {
     get: () => {
@@ -751,6 +759,158 @@ export const returnsArraySpeciesArgument = mutationGeneric({
       async () => [await ctx.runMutation(taken, { a: speciesRead(reads, false) }), reads],
     ]);
   },
+});
+
+const objectSpecies = (list: unknown[]): unknown[] =>
+  Object.defineProperty(list, "constructor", {
+    value: {
+      [Symbol.species]: function Species() {
+        return {};
+      },
+    },
+  });
+
+export const returnsArraySpeciesMapped = mutationGeneric({
+  args: {},
+  handler: async (ctx) => {
+    builtinSpecies();
+    const shrunk = [0, 1];
+    Object.defineProperty(shrunk, "constructor", {
+      get: () => {
+        shrunk.length = 1;
+        return Array;
+      },
+    });
+    const jsoned = Object.defineProperty([1], "constructor", {
+      value: {
+        [Symbol.species]: function Species() {
+          return Object.defineProperty([], "toJSON", { value: () => 42 });
+        },
+      },
+    });
+    const taken = makeFunctionReference<"mutation">("runtime:returnsProxyArgumentsTaken");
+    return await each(
+      [
+        { shrunk },
+        { object: objectSpecies([0, 1]) },
+        { nested: objectSpecies([objectSpecies([2]), [3]]) },
+        { bigint: objectSpecies([1n]) },
+        { bytes: objectSpecies([new ArrayBuffer(2)]) },
+        { nan: objectSpecies([Number.NaN]) },
+        { jsoned },
+      ].map((args) => async () => {
+        const answered = await ctx.runMutation(taken, args);
+        return JSON.stringify(answered, (_, held: unknown) =>
+          typeof held === "bigint"
+            ? `${held}n`
+            : held instanceof ArrayBuffer
+              ? `bytes ${held.byteLength}`
+              : Number.isNaN(held)
+                ? "NaN"
+                : held,
+        );
+      }),
+    );
+  },
+});
+
+const speciesCounted = async <T>(run: (count: () => number) => Promise<T>): Promise<T> => {
+  builtinSpecies();
+  const held = Object.getOwnPropertyDescriptor(Array, Symbol.species);
+  let count = 0;
+  Object.defineProperty(Array, Symbol.species, {
+    get: () => {
+      count += 1;
+      return Array;
+    },
+    configurable: true,
+  });
+  try {
+    return await run(() => count);
+  } finally {
+    if (held !== undefined) Object.defineProperty(Array, Symbol.species, held);
+  }
+};
+
+export const returnsArraySpeciesShaped = mutationGeneric({
+  args: {},
+  handler: async (ctx) => {
+    builtinSpecies();
+    const taken = makeFunctionReference<"mutation">("runtime:returnsProxyArgumentsTaken");
+    const holed: unknown[] = [];
+    holed[1] = 2;
+    const observed = Object.defineProperty([{ z: 0, a: 1 }, holed], "constructor", {
+      value: {
+        [Symbol.species]: function Species() {
+          return Object.defineProperty({}, "toJSON", {
+            value(this: Record<number, unknown>) {
+              return [Object.keys(Object(this[0])), 0 in Object(this[1])];
+            },
+          });
+        },
+      },
+    });
+    return await ctx.runMutation(taken, { observed });
+  },
+});
+
+export const returnsArraySpeciesProxied = mutationGeneric({
+  args: {},
+  handler: async (ctx) => {
+    builtinSpecies();
+    const lied = new Proxy([0, 1], {
+      get: (target, key) =>
+        key === "constructor"
+          ? {
+              [Symbol.species]: function Species() {
+                return {};
+              },
+            }
+          : Reflect.get(target, key),
+    });
+    let reads = 0;
+    const lengthed = new Proxy([0], {
+      get: (target, key) => {
+        if (key === "length") return 1n;
+        if (key === "constructor") reads += 1;
+        return Reflect.get(target, key);
+      },
+    });
+    const taken = makeFunctionReference<"mutation">("runtime:returnsProxyArgumentsTaken");
+    const lengths = await ctx.runMutation(taken, { lengthed }).then(
+      (sent) => JSON.stringify(sent),
+      (error: unknown) => (error instanceof Error ? `threw ${error.name}` : "threw"),
+    );
+    return [JSON.stringify(await ctx.runMutation(taken, { lied })), lengths, reads];
+  },
+});
+
+export const returnsArraySpeciesJoined = mutationGeneric({
+  args: {},
+  handler: async () => {
+    Object.defineProperty(Array, Symbol.species, { get: () => Array, configurable: true });
+    return { proxied: new Proxy([1], {}), list: [2, [3]] };
+  },
+});
+
+export const returnsArraySpeciesCounted = mutationGeneric({
+  args: {},
+  handler: async (ctx) =>
+    await speciesCounted(async (count) => {
+      await ctx.db.insert("items", { n: 1, tag: "kept", nested: { b: [1, 2, 3] } });
+      return await ctx.runMutation(
+        makeFunctionReference<"mutation">("runtime:returnsProxyArgumentsTaken"),
+        {
+          a: [1, 2, 3],
+          c: objectSpecies([[4, 5]]),
+          b: {
+            get count() {
+              return count();
+            },
+          },
+        },
+      );
+    }),
 });
 
 export const returnsArraySpecies = mutationGeneric({

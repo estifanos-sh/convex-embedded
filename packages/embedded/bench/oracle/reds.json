@@ -6618,6 +6618,20 @@
   {
     "side": "compat",
     "harness": "runtime gate",
+    "gate": "runtime:returnsArraySpeciesProxied",
+    "owner": "species (T-01a27736-0040-77ec-bfd2-bd8bf33ecf31)",
+    "cause": "a list's fast path is decided by the descriptors of its `map`, `constructor` and `Array[Symbol.species]` and one read of its `map`, the one test both hosts have (V8 offers application code no proxy test), so a proxy whose get trap answers a `constructor` or `length` other than its descriptors show is taken item by item where convex-js maps it through that constructor's species or refuses that length (docs/spec/mutations/nested.yaml, Serial; ruling (a) of T-01a26161-4f3f-73e9-bb87-7b4523bf3ea7)"
+  },
+  {
+    "side": "compat",
+    "harness": "runtime gate",
+    "gate": "runtime:returnsArraySpeciesCounted",
+    "owner": "species (T-01a27736-0040-77ec-bfd2-bd8bf33ecf31)",
+    "cause": "once an application replaces `Array[Symbol.species]`'s getter, every list it hands takes convex-js's `convexToJson`, and the whole call's JSON is read back by convex-js's `jsonToConvex`, whose `map` reads that getter again, so a getter counting its reads sees more than Convex's one a list (docs/spec/mutations/nested.yaml, Serial; ruling (a) of T-01a26161-4f3f-73e9-bb87-7b4523bf3ea7)"
+  },
+  {
+    "side": "compat",
+    "harness": "runtime gate",
     "gate": "runtime:returnsLongDeep",
     "owner": "long-return (T-01a29e68-36cd-76c3-a7b0-162f833e14dc)",
     "cause": "the value encoder (crates/runtime/src/walk.rs, object) refuses a value nested past Convex's 64 levels as it writes it, before the core names the function, so the refusal reads `a value nested deeper than Convex admits`, where Convex's reads `Function ... return value invalid: Value is too nested`"

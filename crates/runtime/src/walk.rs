@@ -353,6 +353,17 @@ pub(crate) struct Realm {
     pub(crate) array: JSValue,
     pub(crate) species: JSAtom,
     pub(crate) array_species: JSValue,
+    pub(crate) pass: Pass,
+}
+
+/// docs/spec/runtime/engine.yaml, Encoded
+#[derive(Clone, Copy)]
+pub(crate) enum Pass {
+    /// A value as the handler handed it, which convex-js converts.
+    Handed,
+    /// A value already taken in Convex's order: the joined whole, or a port call's
+    /// (docs/spec/mutations/nested.yaml, Serial).
+    Captured,
 }
 
 /// docs/spec/runtime/engine.yaml, Encoded
@@ -521,10 +532,9 @@ impl Encoder {
         }
         // SAFETY: docs/spec/runtime/engine.yaml, Freed
         if unsafe { sys::JS_IsArray(value) } {
-            return if Self::mapping(realm, value)? {
-                self.mapped(realm, value, place)
-            } else {
-                self.array(realm, value, depth, place)
+            return match realm.pass {
+                Pass::Handed if Self::mapping(realm, value)? => self.mapped(realm, value, place),
+                Pass::Handed | Pass::Captured => self.array(realm, value, depth, place),
             };
         }
         // SAFETY: docs/spec/runtime/engine.yaml, Freed
@@ -712,6 +722,10 @@ impl Encoder {
             return Err(Unencodable::Kind(""));
         }
         self.out.clear();
+        let realm = Realm {
+            pass: Pass::Captured,
+            ..realm
+        };
         let written = self.value(realm, whole, 0, Place::Root(whole));
         // SAFETY: docs/spec/runtime/engine.yaml, Freed
         unsafe { sys::JS_FreeValue(ctx, whole) };

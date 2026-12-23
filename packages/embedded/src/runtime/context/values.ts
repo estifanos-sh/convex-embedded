@@ -10,11 +10,12 @@ import { fieldRefusal, Value as Values } from "../../client/value";
 import { compare } from "../../lib/compare";
 import { hostedError, inadmissible } from "../../lib/error";
 import { LIMITS } from "../../lib/limits";
-import { record } from "../../lib/record";
+import { data, record } from "../../lib/record";
 import type { Serial } from "../../../../../docs/spec/mutations/nested.yaml";
 import type { Document } from "../../../../../docs/spec/runtime/limits/documents.yaml";
 import type { Stale } from "../../../../../docs/spec/runtime/meta.yaml";
 import type { Checked, Surfaced } from "../../../../../docs/spec/runtime/shim.yaml";
+import type { Encoded } from "../../../../../docs/spec/runtime/engine.yaml";
 
 /** {@link Serial} */
 interface Answer {
@@ -28,6 +29,23 @@ interface Walk {
 }
 
 const VALUES: Walk = { check: convexToJson };
+/** {@link Encoded}: the builtin `Array[Symbol.species]` getter, read before any application runs. */
+const SPECIES = Reflect.getOwnPropertyDescriptor(Array, Symbol.species)?.get;
+
+/** {@link Encoded}: `list` as convex-js converts it at `steps` (innermost first) under `root`, so
+ * its errors name the whole value. */
+export function mapped(list: unknown, root: unknown, steps: readonly (string | number)[]): unknown {
+  const placed = steps.reduce<unknown>((held, step) => {
+    if (typeof step === "string") return { [step]: held };
+    const map = (each: (item: unknown, at: number) => unknown) => [each(held, step)];
+    return Object.defineProperty([], "map", { value: map });
+  }, list);
+  if (steps.length > 0) Object.setPrototypeOf(placed, { toJSON: () => root });
+  return steps.reduceRight<unknown>(
+    (held, step) => Reflect.get(Object(held), typeof step === "string" ? step : 0),
+    VALUES.check(placed),
+  );
+}
 
 /** {@link Checked} */
 export function refusal(value: unknown): Error | undefined {
@@ -70,7 +88,7 @@ class Capture {
     const taken = this.take(value, absent);
     if (this.#answers.length === 0) return taken;
     const sent: JSONValue = JSON.parse(
-      JSON.stringify(this.#embedded(taken, this.#answers.splice(0), 0)),
+      JSON.stringify(this.#embedded(taken, this.#answers.splice(0))),
     );
     const read = jsonToConvex(sent);
     const fields = record(taken);
@@ -115,44 +133,30 @@ class Capture {
     return out;
   }
 
-  /** {@link Serial} */
+  /** {@link Serial}, {@link Encoded} */
   #listed(list: unknown[]): unknown {
-    const map: unknown = Reflect.get(list, "map");
-    if (map === Array.prototype.map) {
-      const mapped = Object(
-        Reflect.apply(Array.prototype.map, list, [
-          (item: unknown, at: number) => this.#under(`[${at}]`, at, item),
-        ]),
-      );
-      return Array.from({ length: list.length }, (_, at) =>
-        at in mapped ? Reflect.get(mapped, at) : null,
-      );
+    if (
+      data(list, "map") === Array.prototype.map &&
+      data(list, "constructor") === Array &&
+      Reflect.getOwnPropertyDescriptor(Array, Symbol.species)?.get === SPECIES &&
+      Reflect.get(list, "map") === Array.prototype.map
+    ) {
+      const out: unknown[] = [];
+      const { length } = list;
+      for (let at = 0; at < length; at += 1)
+        out.push(at in list ? this.#under(`[${at}]`, at, list[at]) : null);
+      return out;
     }
     const steps = [...this.#steps];
-    const answer: unknown = Reflect.apply(Function.prototype.call, map, [
-      list,
-      (item: unknown, at: number) => {
-        const from = this.#answers.length;
-        try {
-          return this.#embedded(
-            this.#under(`[${at}]`, at, item),
-            this.#answers.slice(from),
-            steps.length + 1,
-          );
-        } finally {
-          this.#answers.splice(from);
-        }
-      },
-    ]);
-    this.#answers.push({ steps, answer });
+    this.#answers.push({ steps, answer: mapped(list, this.original, [...steps].reverse()) });
     return null;
   }
 
   /** {@link Serial} */
-  #embedded(value: unknown, answers: readonly Answer[], from: number): unknown {
+  #embedded(value: unknown, answers: readonly Answer[]): unknown {
     const whole: { json: unknown } = { json: VALUES.check(value) };
     for (const { steps, answer } of answers) {
-      const path = ["json", ...steps.slice(from)];
+      const path = ["json", ...steps];
       const last = path.pop() ?? "json";
       const held = path.reduce<unknown>((at, step) => Reflect.get(Object(at), step), whole);
       Reflect.set(Object(held), last, answer);

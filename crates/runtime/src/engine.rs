@@ -14,7 +14,7 @@ use crate::port::{Answered, Effect, Kind, Now, Outcome, Port, Rejected, Run, Run
 use crate::region;
 use crate::spelling::Speller;
 use crate::sys::{self, JSAtom, JSContext, JSMallocFunctions, JSModuleDef, JSRuntime, JSValue};
-use crate::walk::{Builder, Encoder, Realm, Unencodable};
+use crate::walk::{Builder, Encoder, Pass, Realm, Unencodable};
 
 /// docs/spec/runtime/engine.yaml, Warm
 const ENTRY: &CStr = c"__script";
@@ -412,6 +412,7 @@ impl State {
             array: self.array,
             species: self.species,
             array_species: self.array_species,
+            pass: Pass::Handed,
         }
     }
 
@@ -919,7 +920,7 @@ impl Engine {
         if answer.is_exception() {
             return Err(ScriptError::load(self.exception()));
         }
-        let (encoder, written) = encode(ctx, answer);
+        let (encoder, written) = encode(ctx, answer, Pass::Handed);
         // SAFETY: docs/spec/runtime/engine.yaml, Freed
         unsafe { sys::JS_FreeValue(ctx, answer) };
         let bytes = written
@@ -1184,7 +1185,7 @@ impl Engine {
     /// docs/spec/runtime/engine.yaml, Returned
     fn returned(&mut self, run: RunId, value: JSValue) {
         let ctx = self.ctx();
-        let (encoder, written) = encode(ctx, value);
+        let (encoder, written) = encode(ctx, value, Pass::Handed);
         if written == Err(Unencodable::Thrown) {
             state(ctx).encoder = encoder;
             // SAFETY: docs/spec/runtime/engine.yaml, Freed
@@ -1308,7 +1309,7 @@ impl Engine {
             // SAFETY: docs/spec/runtime/engine.yaml, Freed
             unsafe { sys::JS_DupValue(ctx, held) }
         };
-        let data = (!kept.is_undefined()).then(|| encode(ctx, kept));
+        let data = (!kept.is_undefined()).then(|| encode(ctx, kept, Pass::Handed));
         self.forget(run);
         // SAFETY: docs/spec/runtime/engine.yaml, Freed
         unsafe {
@@ -1669,9 +1670,12 @@ pub(crate) fn rebuilt(ctx: *mut JSContext, bytes: &[u8]) -> JSValue {
 }
 
 /// docs/spec/runtime/engine.yaml, Encoded
-fn encode(ctx: *mut JSContext, value: JSValue) -> (Encoder, Result<(), Unencodable>) {
+fn encode(ctx: *mut JSContext, value: JSValue, pass: Pass) -> (Encoder, Result<(), Unencodable>) {
     let state = state(ctx);
-    let realm = state.realm(ctx);
+    let realm = Realm {
+        pass,
+        ..state.realm(ctx)
+    };
     let mut encoder = std::mem::take(&mut state.encoder);
     let written = encoder.encode(realm, value);
     (encoder, written)
@@ -1919,7 +1923,7 @@ fn ported(
     let Some(port) = live(ctx) else {
         return Err(throw(ctx, "the port is called outside a run"));
     };
-    let (encoder, written) = encode(ctx, argument(values, count, 1));
+    let (encoder, written) = encode(ctx, argument(values, count, 1), Pass::Captured);
     if let Err(unencodable) = written {
         state(ctx).encoder = encoder;
         return Err(throw(ctx, unencodable.message()));
