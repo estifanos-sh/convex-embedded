@@ -50,7 +50,8 @@ Nested:
     module's load nor its transport is spend of its own and its `remaining` stays within the room
     its caller had; chunk 0's run records every count its handler, its transport and each call
     beneath it take, in order, as numbers alone, each count the mask of what moved since the one
-    before and those moves, and answers them beside chunk 0 or in its throw, and each run again
+    before and those moves, a run of counts that moved nothing one word however long, so the counts
+    grow only with what the transaction's own limits bound, and answers them beside chunk 0 or in its throw, and each run again
     answers those counts in that order and hands each call beneath it its own, since Convex counts a
     read of an interval its transaction read before as none, a run again asking a count or making a
     call its first run did not refused `EMBEDDED_INVARIANT`, and counts past chunk 0's return

@@ -18,8 +18,20 @@ export type Tape = number[];
 
 /** {@link Nested} */
 type State =
-  | { readonly kind: "recorded"; readonly tape: Tape; last: readonly number[]; past?: number }
-  | { readonly kind: "replayed"; readonly tape: Tape; last: readonly number[]; at: number };
+  | {
+      readonly kind: "recorded";
+      readonly tape: Tape;
+      last: readonly number[];
+      still: boolean;
+      past?: number;
+    }
+  | {
+      readonly kind: "replayed";
+      readonly tape: Tape;
+      last: readonly number[];
+      at: number;
+      left: number;
+    };
 
 /** {@link Nested} */
 export class Readings {
@@ -32,8 +44,8 @@ export class Readings {
         : [...seen.used, ...seen.remaining];
     this.#state =
       replayed === undefined
-        ? { kind: "recorded", tape: [], last }
-        : { kind: "replayed", tape: replayed, last, at: 0 };
+        ? { kind: "recorded", tape: [], last, still: false }
+        : { kind: "replayed", tape: replayed, last, at: 0, left: 0 };
   }
 
   /** {@link Nested} */
@@ -83,9 +95,18 @@ export class Readings {
         mask += 2 ** at;
         deltas.push(delta);
       }
-      state.tape.push(mask, ...deltas);
+      const end = state.tape.length - 1;
+      if (mask !== 0) state.tape.push(mask, ...deltas);
+      else if (!state.still) state.tape.push(0);
+      else
+        state.tape[end] = (state.tape[end] === 0 ? Readings.#RUN + 1 : (state.tape[end] ?? 0)) + 1;
+      state.still = mask === 0;
       state.last = counts;
       return metrics;
+    }
+    if (state.left > 0) {
+      state.left -= 1;
+      return Readings.#answered(metrics, state.last);
     }
     const head = state.tape[state.at];
     if (head === undefined || head < 0)
@@ -94,6 +115,10 @@ export class Readings {
         "a nested query's run again read metrics its first run did not.",
       );
     state.at += 1;
+    if (head > Readings.#RUN) {
+      state.left = head - Readings.#RUN - 1;
+      return Readings.#answered(metrics, state.last);
+    }
     const counts: number[] = [];
     for (let bit = 0; bit < width * 2; bit += 1) {
       let delta = 0;
@@ -105,6 +130,18 @@ export class Readings {
       counts.push((state.last[bit] ?? 0) + delta - moved);
     }
     state.last = counts;
+    return Readings.#answered(metrics, counts);
+  }
+
+  /** {@link Nested} */
+  static readonly #RUN = 2 ** (Limit.METRICS.length * 2);
+
+  static #answered(
+    this: void,
+    metrics: TransactionMetrics,
+    counts: readonly number[],
+  ): TransactionMetrics {
+    const width = Limit.METRICS.length;
     const out = { ...metrics };
     for (const [at, metric] of Limit.METRICS.entries())
       out[metric] = { used: counts[at] ?? 0, remaining: counts[width + at] ?? 0 };
@@ -114,9 +151,12 @@ export class Readings {
   /** {@link Nested} */
   nested(): { readonly tape?: Tape; readonly at: number } {
     const state = this.#state;
-    if (state.kind === "recorded") return { at: state.tape.length };
+    if (state.kind === "recorded") {
+      state.still = false;
+      return { at: state.tape.length };
+    }
     const head = state.tape[state.at];
-    if (head === undefined || head >= 0)
+    if (state.left > 0 || head === undefined || head >= 0)
       throw hostedError(
         "EMBEDDED_INVARIANT",
         "a nested query's run again called a query its first run did not.",
@@ -130,6 +170,7 @@ export class Readings {
   took(child: Tape, at: number): void {
     const state = this.#state;
     if (state.kind !== "recorded") return;
+    state.still = false;
     const after = state.tape.splice(at);
     state.tape.push(-(child.length + 1));
     for (const word of child) state.tape.push(word);
