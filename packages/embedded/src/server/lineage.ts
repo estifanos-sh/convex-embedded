@@ -10,7 +10,6 @@ import { Hex } from "../lib/digest";
 import { Domain } from "../lib/domain";
 import { hashValue } from "../lib/hash";
 import { Pointer } from "../lib/pointer";
-import { LIMITS } from "../lib/limits";
 import { Minted } from "../lib/minted";
 import { record } from "../lib/record";
 import { TableNumber } from "../lib/table";
@@ -321,11 +320,11 @@ export class Lineages {
   }
 
   /** {@link Inline} */
-  static #slot<V>(this: void, tables: Map<string, Map<string, V>>, table: string): Map<string, V> {
-    const held = tables.get(table);
+  static #slot<V>(this: void, slots: Map<string, Map<string, V>>, key: string): Map<string, V> {
+    const held = slots.get(key);
     if (held !== undefined) return held;
     const made = new Map<string, V>();
-    tables.set(table, made);
+    slots.set(key, made);
     return made;
   }
 
@@ -484,11 +483,12 @@ export class Lineages {
     for (const [id, { table, lineage }] of this.#held.inserted)
       if (!taken.has(id)) add(table, id, lineage);
     for (const { table, id, localId } of this.#took) if (!taken.has(id)) add(table, id, localId);
-    for (const [table, ids] of this.#ids) for (const [id, { read }] of ids) add(table, id, read);
-    for (const [table, ids] of this.#ids)
-      for (const [id, { lineage }] of ids) add(table, id, lineage);
-    for (const [table, ids] of this.#ids)
-      for (const [lineage, { hosted }] of ids)
+    for (const [id, tables] of this.#ids)
+      for (const [table, { read }] of tables) add(table, id, read);
+    for (const [id, tables] of this.#ids)
+      for (const [table, { lineage }] of tables) add(table, id, lineage);
+    for (const [lineage, tables] of this.#ids)
+      for (const [table, { hosted }] of tables)
         if (typeof hosted === "string") add(table, hosted, lineage);
     return [...out.values()].flatMap((ids) => [...ids.values()]);
   }
@@ -586,15 +586,17 @@ export class Lineages {
       out.set(table, tabled);
       tabled.set(id, { table, id, lineage });
     };
+    const { replicated } = this.installation;
     for (const id of ids) {
-      const owner = Minted.owner(id);
-      if (owner === undefined && id.length > LIMITS.longestId) continue;
       const hosted = this.#minted.get(id)?.id;
+      const owner = hosted === undefined ? undefined : Minted.owner(id);
       if (owner !== undefined && hosted !== undefined) minted(owner, hosted, id);
-      for (const table of this.installation.replicated) {
+      const inserted = this.#inserted.get(id);
+      if (inserted !== undefined) minted(inserted.table, id, inserted.lineage);
+      for (const [table, { hosted: found }] of this.#ids.get(id) ?? []) {
+        if (!replicated.has(table)) continue;
         const lineage = this.#known(table, id);
         if (lineage !== undefined) minted(table, id, lineage);
-        const found = this.#hosted(table, id);
         if (typeof found === "string") minted(table, found, id);
       }
     }
@@ -614,8 +616,8 @@ export class Lineages {
     }
     const known = this.known(taken);
     const mapped = Lineages.#keyed(known);
-    const selves = [...this.#ids].flatMap(([table, ids]) =>
-      [...ids].flatMap(([id, { lineage }]) =>
+    const selves = [...this.#ids].flatMap(([id, tables]) =>
+      [...tables].flatMap(([table, { lineage }]) =>
         lineage !== null || mapped.get(table)?.has(id) === true ? [] : [{ table, id, lineage: id }],
       ),
     );
@@ -683,31 +685,30 @@ export class Lineages {
   clear(): void {
     this.#inserting = undefined;
     for (const [table, unknown] of this.#unknowns) {
-      const ids = this.#ids.get(table);
-      if (ids === undefined) continue;
       for (const id of unknown) {
-        const known = ids.get(id);
-        if (known === undefined) continue;
+        const tables = this.#ids.get(id);
+        const known = tables?.get(table);
+        if (tables === undefined || known === undefined) continue;
         if (known.hosted === null) delete known.hosted;
         if (known.lineage === null) delete known.lineage;
         if (known.read === undefined && known.lineage === undefined && known.hosted === undefined)
-          ids.delete(id);
+          tables.delete(table);
+        if (tables.size === 0) this.#ids.delete(id);
       }
-      if (ids.size === 0) this.#ids.delete(table);
     }
     this.#unknowns.clear();
   }
 
   #of(table: string, id: string): Known | undefined {
-    return this.#ids.get(table)?.get(id);
+    return this.#ids.get(id)?.get(table);
   }
 
   #at(table: string, id: string): Known {
-    const ids = Lineages.#slot(this.#ids, table);
-    const held = ids.get(id);
+    const tables = Lineages.#slot(this.#ids, id);
+    const held = tables.get(table);
     if (held !== undefined) return held;
     const known: Known = {};
-    ids.set(id, known);
+    tables.set(table, known);
     return known;
   }
 

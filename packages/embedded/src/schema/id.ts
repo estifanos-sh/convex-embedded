@@ -1,7 +1,7 @@
 import { EmbeddedDefinitionError } from "../lib/error";
 import { record } from "../lib/record";
 import type { Kind } from "../sequence/schema";
-import type { Row } from "../../../../docs/spec/fields/lineage.yaml";
+import type { Filed, Row } from "../../../../docs/spec/fields/lineage.yaml";
 import type { Walked } from "../../../../docs/spec/runtime/schema.yaml";
 
 const TERMINAL = new Set([
@@ -38,6 +38,29 @@ export class Walk {
   /** {@link Walked} */
   static compile(validator: unknown, declared?: Kind): Walk {
     return Walk.#shape(validator, "", declared) ?? Walk.#empty;
+  }
+
+  /** {@link Filed} */
+  static tables(this: void, validator: unknown, only?: ReadonlyMap<string, unknown>): string[] {
+    const shape = record(validator);
+    switch (shape?.type) {
+      case "id":
+        return typeof shape.tableName === "string" ? [shape.tableName] : [];
+      case "object":
+        return Object.entries(record(shape.value) ?? {}).flatMap(([name, field]) =>
+          only?.has(name) === false ? [] : Walk.tables(record(field)?.fieldType),
+        );
+      case "array":
+        return Walk.tables(shape.value);
+      case "record":
+        return Walk.tables(record(shape.values)?.fieldType);
+      case "union":
+        return (Array.isArray(shape.value) ? shape.value : []).flatMap((member) =>
+          Walk.tables(member, only),
+        );
+      default:
+        return [];
+    }
   }
 
   static #shape(validator: unknown, path: string, declared: Kind | undefined): Walk | undefined {
@@ -134,22 +157,6 @@ export class Walk {
       if (this.#values === undefined) this.#values = other.#values;
       else this.#values.#merge(other.#values);
     }
-  }
-
-  /** {@link Walked} */
-  tables(name: string): ReadonlySet<string> {
-    const found = new Set<string>();
-    const seen = new Set<Walk>();
-    const visit = (walk: Walk | undefined): void => {
-      if (walk === undefined || seen.has(walk)) return;
-      seen.add(walk);
-      for (const table of walk.#tables) found.add(table);
-      for (const child of walk.#fields.values()) visit(child);
-      visit(walk.#items);
-      visit(walk.#values);
-    };
-    visit(this.#fields.get(name));
-    return found;
   }
 
   /** {@link Walked} */

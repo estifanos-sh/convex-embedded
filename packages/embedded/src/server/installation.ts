@@ -81,8 +81,7 @@ class Derived {
       this.tableNames.flatMap((table) => {
         const fields = this.mergeFields.get(table);
         if (fields === undefined) return [];
-        const walk = this.walks.get(table);
-        return [...fields.keys()].flatMap((field) => [...(walk?.tables(field) ?? [])]);
+        return Walk.tables(this.schema.table(table)?.document, fields);
       }),
     );
     return this.#named;
