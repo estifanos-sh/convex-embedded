@@ -29,63 +29,59 @@ enum Wait {
 
 type Dot = (Writer, u64);
 
+#[derive(Clone)]
+struct Offer {
+    bytes: Vec<u8>,
+    inserted: bool,
+    wait: Option<Wait>,
+}
+
 /// docs/spec/sync/peers.yaml, Released
 #[derive(Default)]
-pub(in crate::store) struct Offers {
-    rows: FxHashMap<Dot, (Vec<u8>, bool)>,
+struct Offers {
+    rows: FxHashMap<Dot, Offer>,
     unshown: BTreeSet<Dot>,
     landing: BTreeSet<Dot>,
     dots: BTreeSet<(Dot, Dot)>,
 }
 
 impl Offers {
-    fn keep(&mut self, dot: Dot, bytes: Vec<u8>, inserted: bool, wait: Option<Wait>) {
-        self.rows.insert(dot, (bytes, inserted));
-        match wait {
+    fn keep(&mut self, dot: Dot, offer: Offer) -> Option<Offer> {
+        let was = self.leave(dot);
+        match offer.wait {
             None => self.unshown.insert(dot),
             Some(Wait::Unlanded) => self.landing.insert(dot),
             Some(Wait::Dot(writer, counter)) => self.dots.insert(((writer, counter), dot)),
         };
+        self.rows.insert(dot, offer);
+        was
+    }
+
+    fn leave(&mut self, dot: Dot) -> Option<Offer> {
+        let offer = self.rows.remove(&dot)?;
+        match offer.wait {
+            None => self.unshown.remove(&dot),
+            Some(Wait::Unlanded) => self.landing.remove(&dot),
+            Some(Wait::Dot(writer, counter)) => self.dots.remove(&((writer, counter), dot)),
+        };
+        Some(offer)
     }
 
     fn waits(&self) -> bool {
         !self.landing.is_empty() || !self.dots.is_empty()
     }
 
-    fn take(&mut self, dots: impl IntoIterator<Item = Dot>) -> Vec<(Vec<u8>, bool)> {
-        dots.into_iter()
-            .filter_map(|dot| self.rows.remove(&dot))
-            .collect()
-    }
-
-    fn shown(&mut self, inserted: bool) -> Vec<(Vec<u8>, bool)> {
-        let unshown = std::mem::take(&mut self.unshown);
-        self.take(unshown)
-            .into_iter()
-            .map(|(bytes, _)| (bytes, inserted))
-            .collect()
-    }
-
-    fn woken(&mut self, (writer, counter): Dot) -> Vec<(Vec<u8>, bool)> {
+    fn woken(&self, (writer, counter): Dot) -> impl Iterator<Item = Dot> {
         let least = Writer([0; sequence::WRITER]);
         let to = counter.saturating_add(1);
-        let mut woken = Vec::new();
-        while let Some(entry) = self
-            .dots
+        self.dots
             .range(((writer, 0), (least, 0))..((writer, to), (least, 0)))
-            .next()
-            .copied()
-        {
-            self.dots.remove(&entry);
-            woken.push(entry.1);
-        }
-        self.take(woken)
+            .map(|(_, dot)| *dot)
     }
 
-    fn answered(&mut self, known: Option<&Frontier>, landed: bool) -> Vec<(Vec<u8>, bool)> {
-        let mut answered = if landed {
-            let landing = std::mem::take(&mut self.landing);
-            self.take(landing)
+    fn answered(&self, known: Option<&Frontier>, landed: bool) -> Vec<Dot> {
+        let mut answered: Vec<Dot> = if landed {
+            self.landing.iter().copied().collect()
         } else {
             Vec::new()
         };
@@ -109,6 +105,82 @@ impl Offers {
                 (writer, u64::MAX),
                 (Writer([u8::MAX; sequence::WRITER]), u64::MAX),
             ));
+        }
+    }
+}
+
+/// docs/spec/sync/peers.yaml, Released; docs/spec/storage/durability.md, Cached
+#[derive(Default)]
+pub(in crate::store) struct Offered {
+    offers: FxHashMap<FieldPlace, Offers>,
+    undone: Vec<(FieldPlace, Dot, Option<Offer>)>,
+}
+
+impl Offered {
+    fn keep(&mut self, place: &FieldPlace, dot: Dot, offer: Offer) {
+        let was = self
+            .offers
+            .entry(place.clone())
+            .or_default()
+            .keep(dot, offer);
+        self.undone.push((place.clone(), dot, was));
+    }
+
+    fn leave(&mut self, place: &FieldPlace, dot: Dot) -> Option<Offer> {
+        let offers = self.offers.get_mut(place)?;
+        let offer = offers.leave(dot)?;
+        if offers.rows.is_empty() {
+            self.offers.remove(place);
+        }
+        self.undone.push((place.clone(), dot, Some(offer.clone())));
+        Some(offer)
+    }
+
+    fn take(&mut self, place: &FieldPlace, dots: Vec<Dot>) -> Vec<(Vec<u8>, bool)> {
+        dots.into_iter()
+            .filter_map(|dot| self.leave(place, dot))
+            .map(|offer| (offer.bytes, offer.inserted))
+            .collect()
+    }
+
+    fn woken(&mut self, place: &FieldPlace, dot: Dot) -> Vec<(Vec<u8>, bool)> {
+        let woken = self
+            .offers
+            .get(place)
+            .map_or_default(|offers| offers.woken(dot).collect());
+        self.take(place, woken)
+    }
+
+    fn shown(&mut self, place: &FieldPlace, inserted: bool) -> Vec<(Vec<u8>, bool)> {
+        let unshown = self
+            .offers
+            .get(place)
+            .map_or_default(|offers| offers.unshown.iter().copied().collect());
+        self.take(place, unshown)
+            .into_iter()
+            .map(|(bytes, _)| (bytes, inserted))
+            .collect()
+    }
+
+    pub(in crate::store) const fn mark(&self) -> usize {
+        self.undone.len()
+    }
+
+    pub(in crate::store) fn committed(&mut self) {
+        self.undone.clear();
+    }
+
+    /// docs/spec/storage/durability.md, Savepoint
+    pub(in crate::store) fn undo(&mut self, to: usize) {
+        for (place, dot, was) in self.undone.drain(to.min(self.undone.len())..).rev() {
+            let offers = self.offers.entry(place.clone()).or_default();
+            match was {
+                Some(offer) => offers.keep(dot, offer),
+                None => offers.leave(dot),
+            };
+            if offers.rows.is_empty() {
+                self.offers.remove(&place);
+            }
         }
     }
 }
@@ -188,9 +260,11 @@ impl Txn<'_> {
             for bytes in *taken {
                 let decoded =
                     Row::decode(bytes).map_err(|_| corrupt("a room frame's field row"))?;
-                if let Some(offers) = self.store().fields.lock().roomed.get_mut(&place) {
-                    offers.rows.remove(&(decoded.writer, decoded.counter));
-                }
+                self.store()
+                    .fields
+                    .lock()
+                    .roomed
+                    .leave(&place, (decoded.writer, decoded.counter));
                 self.driver.keys(&mut |keys| {
                     if keys
                         .field_own_read(at, &decoded.writer, decoded.counter)?
@@ -224,20 +298,24 @@ impl Txn<'_> {
         for (field, rows, taken) in fields {
             let place = (table.to_owned(), row.to_owned(), (*field).to_owned());
             let mut residents = self.store().fields.lock();
-            let offers = residents.roomed.entry(place).or_default();
             for bytes in *taken {
                 let decoded =
                     Row::decode(bytes).map_err(|_| corrupt("a room frame's field row"))?;
-                offers.rows.remove(&(decoded.writer, decoded.counter));
+                residents
+                    .roomed
+                    .leave(&place, (decoded.writer, decoded.counter));
             }
             for bytes in *rows {
                 let decoded =
                     Row::decode(bytes).map_err(|_| corrupt("a room frame's field row"))?;
-                offers.keep(
+                residents.roomed.keep(
+                    &place,
                     (decoded.writer, decoded.counter),
-                    bytes.clone(),
-                    false,
-                    None,
+                    Offer {
+                        bytes: bytes.clone(),
+                        inserted: false,
+                        wait: None,
+                    },
                 );
             }
         }
@@ -251,26 +329,35 @@ impl Txn<'_> {
         offered: Vec<(Vec<u8>, bool)>,
         shown: Option<bool>,
     ) -> Result<bool, StorageError> {
-        let mut offers = self
-            .store()
-            .fields
-            .lock()
-            .roomed
-            .remove(place)
-            .unwrap_or_default();
         let mut work: VecDeque<(Vec<u8>, bool)> = offered.into();
-        if let Some(inserted) = shown {
-            work.extend(offers.shown(inserted));
-        }
-        if offers.waits() {
+        let waits = {
+            let mut residents = self.store().fields.lock();
+            if let Some(inserted) = shown {
+                work.extend(residents.roomed.shown(place, inserted));
+            }
+            residents
+                .roomed
+                .offers
+                .get(place)
+                .filter(|offers| offers.waits())
+                .map(|offers| !offers.landing.is_empty())
+        };
+        if let Some(unlanded) = waits {
             let identity = self.fields_identity();
             let at = at_place(&identity, place);
             let meta = self.driver.keys(&mut |keys| keys.field_meta_read(at))?;
             let landed = match &meta {
                 Some(meta) => meta.landed(),
-                None => !offers.landing.is_empty() && self.fields_held_absent(place)?,
+                None => unlanded && self.fields_held_absent(place)?,
             };
-            work.extend(offers.answered(meta.as_ref().map(|meta| &meta.known), landed));
+            let mut residents = self.store().fields.lock();
+            let known = meta.as_ref().map(|meta| &meta.known);
+            let answered = residents
+                .roomed
+                .offers
+                .get(place)
+                .map_or_default(|offers| offers.answered(known, landed));
+            work.extend(residents.roomed.take(place, answered));
         }
         let mut filed = false;
         while let Some((bytes, inserted)) = work.pop_front() {
@@ -280,18 +367,19 @@ impl Txn<'_> {
                 Judged::Files(mut meta) => {
                     self.fields_hold(place, &mut meta, decoded)?;
                     filed = true;
-                    work.extend(offers.woken(dot));
+                    work.extend(self.store().fields.lock().roomed.woken(place, dot));
                 }
-                Judged::Waits(wait) => offers.keep(dot, bytes, inserted, Some(wait)),
+                Judged::Waits(wait) => self.store().fields.lock().roomed.keep(
+                    place,
+                    dot,
+                    Offer {
+                        bytes,
+                        inserted,
+                        wait: Some(wait),
+                    },
+                ),
                 Judged::Known => {}
             }
-        }
-        if !offers.rows.is_empty() {
-            self.store()
-                .fields
-                .lock()
-                .roomed
-                .insert(place.clone(), offers);
         }
         Ok(filed)
     }
@@ -321,6 +409,7 @@ impl Txn<'_> {
             .fields
             .lock()
             .roomed
+            .offers
             .get(place)
             .is_some_and(Offers::waits);
         if !waits {

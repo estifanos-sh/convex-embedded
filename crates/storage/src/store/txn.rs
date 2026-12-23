@@ -147,13 +147,14 @@ impl<'a> Txn<'a> {
             self.unnamed.borrow().len(),
             self.store().held.lock().mark(),
             self.store().rooms.lock().mark(),
+            self.store().fields.lock().roomed.mark(),
             self.store().replica_id.read(),
         ))
     }
 
     fn unit_end(
         &self,
-        (savepoint, unnamed, held, rooms, replica_id): &Unit,
+        (savepoint, unnamed, held, rooms, waiting, replica_id): &Unit,
         kept: bool,
     ) -> Result<(), StorageError> {
         if kept {
@@ -168,6 +169,7 @@ impl<'a> Txn<'a> {
             self.store().held.lock().undo(Some(*held));
         }
         self.store().rooms.lock().undo(*rooms);
+        self.store().fields.lock().roomed.undo(*waiting);
         Ok(())
     }
 }
@@ -177,6 +179,7 @@ type Unit = (
     Savepoint,
     usize,
     Option<super::held::Mark>,
+    usize,
     usize,
     Option<crate::Replica>,
 );

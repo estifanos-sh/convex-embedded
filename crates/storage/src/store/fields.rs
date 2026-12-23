@@ -32,7 +32,7 @@ pub(crate) struct Residents {
     answering: FxHashSet<Vec<u8>>,
     wanted: FxHashSet<FieldPlace>,
     /// docs/spec/sync/peers.yaml, Released
-    roomed: FxHashMap<FieldPlace, placed::Offers>,
+    pub(super) roomed: placed::Offered,
     changed: FxHashSet<FieldPlace>,
     left: FxHashSet<FieldPlace>,
     /// docs/spec/fields/log.yaml, Unlisted

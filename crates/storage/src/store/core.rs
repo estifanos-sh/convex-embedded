@@ -1055,6 +1055,7 @@ impl Txn<'_> {
         self.store().rowed.write(None);
         self.store().held.lock().undo(None);
         self.store().rooms.lock().undo(0);
+        self.store().fields.lock().roomed.undo(0);
     }
 
     pub(super) fn reset_candidate_projection(
@@ -1249,6 +1250,7 @@ impl Txn<'_> {
         self.driver.commit()?;
         self.store().held.lock().committed();
         self.store().rooms.lock().committed();
+        self.store().fields.lock().roomed.committed();
         if let Some(reading) = unmarked {
             self.store().clock.lock().mark(reading);
         }

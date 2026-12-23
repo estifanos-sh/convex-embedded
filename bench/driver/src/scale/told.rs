@@ -412,6 +412,37 @@ fn seeded(dir: &Path, unread: Unread) -> Result<Told, String> {
     })
 }
 
+/// A co-member's write placed over another writer's the device holds not yet, that writer's then
+/// brought by the field's tail: whether the row shows the co-member's
+/// (docs/spec/sync/peers.yaml, Placed).
+fn awaited(dir: &Path, unread: Unread) -> Result<Told, String> {
+    let store = tails::settled(dir, "awaited", 1)?;
+    let mut deployment = tails::held(Arc::clone(&store), 1, "A")?;
+    let row = crate::fixture::minted("notes", 0);
+    let under = tails::placed_over(&mut deployment, &row)?;
+    tails::woken(&mut deployment, 9)?;
+    let shows = || {
+        let image = store.doc().image("notes", &row);
+        image
+            .map(|image| usize::from(format!("{image:?}").contains("\"m\"")))
+            .map_err(|error| error.to_string())
+    };
+    if shows()? != 0 {
+        return Err("the co-member's write shows before the one under it".to_owned());
+    }
+    let updates = tails::answers(&deployment, &|follow| tails::brings(follow, &under));
+    let set = deployment.version.0;
+    let ran = unread.over(&mut deployment, &|| (), |deployment| {
+        deployment.transition(set, &updates);
+    });
+    deployment.drain()?;
+    Ok(Told {
+        heard: shows()?,
+        kept: 1,
+        ran,
+    })
+}
+
 /// A field nothing followed, written by the device: the tail reads its page then asks naming it
 /// (docs/spec/fields/log.yaml, Followed).
 fn written(dir: &Path, unread: Unread) -> Result<Told, String> {
@@ -1110,7 +1141,13 @@ type Case = (
     fn(&Path, Unread) -> Result<Told, String>,
 );
 
-const CASES: [Case; 29] = [
+const CASES: [Case; 30] = [
+    (
+        "a row brought by a tail, a co-member's write waiting on it",
+        (1, "co-member's writes"),
+        &[1],
+        awaited,
+    ),
     (
         "a push answered reclaimed",
         (1, "fresh writers"),

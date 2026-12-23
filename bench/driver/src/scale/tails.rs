@@ -909,31 +909,7 @@ pub(super) fn opens(deployment: &Deployment, cap: &str) -> usize {
 /// handed to the driver, as the kernel hands them (docs/spec/sync/pages.yaml, Rewritten); or that
 /// frame `taken` back, a verdict naming its record rejected (docs/spec/fields/log.yaml, Spent).
 pub(super) fn placed(deployment: &mut Deployment, row: &str, taken: bool) -> Result<(), String> {
-    let kind = sequence::Kind::List(Box::new(sequence::Kind::Map(vec![(
-        "title".to_owned(),
-        sequence::Kind::List(Box::new(sequence::Kind::Value)),
-    )])));
-    let writer = sequence::Writer([2; sequence::WRITER]);
-    let mut fold = sequence::fold::Fold::new(kind, sequence::fold::Fold::TOP);
-    let frontier = fold.frontier();
-    let mut item = Object::new();
-    item.insert("title", Value::Array(vec![Value::String("m".to_owned())]));
-    let ops = fold
-        .write(
-            None,
-            (&writer, 1),
-            (&writer, 1),
-            &Value::Array(vec![Value::Object(item)]),
-        )
-        .map_err(failed)?;
-    let logged = sequence::fold::Row {
-        writer,
-        counter: 1,
-        stamp: 1,
-        frontier,
-        ops,
-    }
-    .encode();
+    let logged = authored(&mut blank(), 2, &["m"])?.encode();
     let (rows, taken) = if taken {
         (Vec::new(), vec![logged])
     } else {
@@ -941,6 +917,73 @@ pub(super) fn placed(deployment: &mut Deployment, row: &str, taken: bool) -> Res
     };
     let shown = storage::room::Shown::Logged { rows, taken };
     roomed(deployment, row, vec![(FIELD.to_owned(), shown)])
+}
+
+/// An empty fold of the field [`FIELD`].
+fn blank() -> sequence::fold::Fold {
+    let kind = sequence::Kind::List(Box::new(sequence::Kind::Map(vec![(
+        "title".to_owned(),
+        sequence::Kind::List(Box::new(sequence::Kind::Value)),
+    )])));
+    sequence::fold::Fold::new(kind, sequence::fold::Fold::TOP)
+}
+
+/// The first row of the writer `by`, made over `fold`: one item a title.
+fn authored(
+    fold: &mut sequence::fold::Fold,
+    by: u8,
+    titles: &[&str],
+) -> Result<sequence::fold::Row, String> {
+    let writer = sequence::Writer([by; sequence::WRITER]);
+    let frontier = fold.frontier();
+    let items = titles.iter().map(|title| {
+        let mut item = Object::new();
+        item.insert(
+            "title",
+            Value::Array(vec![Value::String((*title).to_owned())]),
+        );
+        Value::Object(item)
+    });
+    let ops = fold
+        .write(
+            None,
+            (&writer, 1),
+            (&writer, 1),
+            &Value::Array(items.collect()),
+        )
+        .map_err(failed)?;
+    Ok(sequence::fold::Row {
+        writer,
+        counter: 1,
+        stamp: 1,
+        frontier,
+        ops,
+    })
+}
+
+/// A co-member's frame placing a row made over another writer's, which the device holds not yet:
+/// that writer's row, as its tail spells it.
+pub(super) fn placed_over(deployment: &mut Deployment, row: &str) -> Result<Vec<u8>, String> {
+    let mut fold = blank();
+    let under = authored(&mut fold, 3, &["u"])?;
+    let over = authored(&mut fold, 2, &["u", "m"])?;
+    let shown = storage::room::Shown::Logged {
+        rows: vec![over.encode()],
+        taken: Vec::new(),
+    };
+    roomed(deployment, row, vec![(FIELD.to_owned(), shown)])?;
+    Ok(sequence::fold::Bases::default().spell(&under))
+}
+
+/// A tail's answer to `follow` bringing one row stamped 1, as [`placed_over`] spells it.
+pub(super) fn brings(follow: &serde_json::Value, spelled: &[u8]) -> serde_json::Value {
+    let mut tail = unread(follow);
+    tail["rows"] = serde_json::json!([
+        { "row": { "$bytes": super::driver::base64(spelled) } }
+    ]);
+    tail["prefix"] = 1.into();
+    tail["cursor"] = serde_json::json!({ "ts": 1, "seq": 0 });
+    tail
 }
 
 /// A room's render of `row` as `cells`, the prints it dropped handed to the driver.
@@ -1269,22 +1312,13 @@ fn brought(dir: &Path, cut: bool) -> Result<(Option<i64>, Option<&'static str>),
         .ok_or("the driver sent no record")?;
     deployment.commit(MERGED);
     deployment.drain()?;
-    let at = 1;
     let mut logged = sequence::fold::Row::decode(&pushed).map_err(|error| error.to_string())?;
-    logged.stamp = at;
+    logged.stamp = 1;
     let mut spelled = sequence::fold::Bases::default().spell(&logged);
     if cut {
         spelled.pop();
     }
-    answer(&mut deployment, &|follow| {
-        let mut tail = unread(follow);
-        tail["rows"] = serde_json::json!([
-            { "row": { "$bytes": super::driver::base64(&spelled) } }
-        ]);
-        tail["prefix"] = 1.into();
-        tail["cursor"] = serde_json::json!({ "ts": at, "seq": 0 });
-        tail
-    })?;
+    answer(&mut deployment, &|follow| brings(follow, &spelled))?;
     let follows = store.fields().follows(&[(TABLE, &row)]).map_err(failed)?;
     let cursor = follows.first().and_then(|follow| follow.cursor);
     Ok((cursor.map(|cursor| cursor.ts), deployment.exit))
