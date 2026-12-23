@@ -1080,7 +1080,7 @@ pub(super) struct Spliced<'s> {
     /// docs/spec/runtime/dispatch.yaml, Localized
     bound: BTreeMap<String, String>,
     /// docs/spec/fields/sealed.yaml, Served
-    urls: BTreeMap<String, String>,
+    urls: BTreeMap<String, Option<String>>,
     ends: BTreeMap<&'static str, Value>,
 }
 
@@ -1107,7 +1107,7 @@ impl<'s> Spliced<'s> {
     }
 
     /// docs/spec/fields/sealed.yaml, Served
-    pub(super) fn localize(&mut self, urls: BTreeMap<String, String>) {
+    pub(super) fn localize(&mut self, urls: BTreeMap<String, Option<String>>) {
         self.urls = urls;
     }
 
@@ -1248,13 +1248,10 @@ impl<'s> Spliced<'s> {
             _ => {}
         }
         match value {
-            Value::String(held) => match self
-                .bound
-                .get(pointer.as_str())
-                .or_else(|| self.urls.get(held))
-            {
-                Some(bound) => text(out, bound),
-                None => value.write(out),
+            Value::String(held) => match (self.bound.get(pointer.as_str()), self.urls.get(held)) {
+                (Some(bound), _) | (None, Some(Some(bound))) => text(out, bound),
+                (None, Some(None)) => Value::Null.write(out),
+                (None, None) => value.write(out),
             },
             Value::Array(items) => {
                 let gone = self.gone.get(pointer.as_str());

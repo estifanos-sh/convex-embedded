@@ -11,8 +11,10 @@ const $reads = new Transports($app, "vaults").reads([
   "attached",
   "called",
   "files",
+  "forgiven",
   "history",
   "holds",
+  "leafed",
   "ledgerCaught",
   "ledgerHeld",
   "ledgerRevisions",
@@ -31,14 +33,17 @@ const $reads = new Transports($app, "vaults").reads([
   "placed",
   "refused",
   "secret",
+  "swapped",
 ]);
 
 export const {
   attached,
   called,
   files,
+  forgiven,
   history,
   holds,
+  leafed,
   ledgerCaught,
   ledgerHeld,
   ledgerRevisions,
@@ -57,4 +62,5 @@ export const {
   placed,
   refused,
   secret,
+  swapped,
 } = $reads;

@@ -3,7 +3,7 @@
 use super::super::Watches;
 use super::super::retained::{Edits, Readback, Stands};
 use super::super::scope::Watch;
-use crate::handlers::{Opened, Reads};
+use crate::handlers::Reads;
 use crate::outbox::Outbox;
 use storage::StorageError;
 use value::Value;
@@ -229,7 +229,12 @@ impl Watches {
             entry.view.cover = Cover::Covered;
         }
         entry.view.healing = untouched(reads);
-        if online && (!landed || (scoped && unheld(&answer) && reads.opened != Opened::Refused)) {
+        // docs/spec/fields/sealed.yaml, Served
+        let escaped = matches!(
+            &answer,
+            binding::CoreAnswer::Threw { failure } if reads.escaped(failure)
+        );
+        if online && (!landed || (scoped && unheld(&answer) && !escaped)) {
             return Shown::Unloaded;
         }
         Shown::Error(answer)
@@ -244,14 +249,15 @@ impl Watches {
         scoped: bool,
         lens: &Lens<'_>,
     ) -> Result<Result<Landed, binding::CoreAnswer>, StorageError> {
-        if !scoped || reads.opened == Opened::Refused {
+        if !scoped {
             return Ok(Ok(Landed::Run(true)));
         }
         let Some(key) = self.scoping(step, watch, lens) else {
             return Ok(Ok(Landed::Run(true)));
         };
         let (own, archived) = self.own(step, watch, reads, (Some(&key), lens))?;
-        let withheld = self.unreturned(step, (watch, reads), (&key, lens), (own, archived))?;
+        let withheld = self.unreturned(step, (watch, reads), (&key, lens), (own, archived))?
+            || !reads.refusals.is_empty();
         if (own || archived) && !withheld && !reads.unpinned() {
             return Ok(Ok(Landed::Run(true)));
         }

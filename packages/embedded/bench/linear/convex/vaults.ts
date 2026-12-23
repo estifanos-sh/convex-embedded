@@ -1,5 +1,5 @@
 import { getAuthUserId } from "@convex-dev/auth/server";
-import { makeFunctionReference } from "convex/server";
+import { makeFunctionReference, paginationOptsValidator } from "convex/server";
 import { ConvexError, type GenericId, type Infer, v } from "convex/values";
 
 import { e } from "@estifanos-sh/convex-embedded/values";
@@ -1183,6 +1183,70 @@ export const linked = replicated.query({
         urls.push(await ctx.storage.getUrl(file));
       } catch (error) {
         if (!caught) throw error;
+        urls.push(null);
+      }
+    return urls;
+  },
+});
+
+/** One page of `linked`'s list, a refused file caught and answered `null`. */
+export const leafed = replicated.query({
+  args: { vault: v.id("vaults"), paginationOpts: paginationOptsValidator },
+  handler: async (ctx, { vault, paginationOpts }) => {
+    const rows = await ctx.db
+      .query("sealedFiles")
+      .withIndex("by_vault", (q) => q.eq("vault", vault))
+      .paginate(paginationOpts);
+    const page = await Promise.all(
+      rows.page.map(async ({ file }) => {
+        try {
+          return await ctx.storage.getUrl(file);
+        } catch {
+          return null;
+        }
+      }),
+    );
+    return { ...rows, page };
+  },
+});
+
+/** `linked`'s list, each refused file's row returned in its URL's place, or quoted by an error, by a
+ * branch the deployment's run never takes: it opens no file and so refuses none
+ * (docs/spec/queries/watches.yaml, Unreturned). */
+export const swapped = replicated.query({
+  args: { vault: v.id("vaults"), thrown: v.boolean() },
+  handler: async (ctx, { vault, thrown }) => {
+    const rows = await ctx.db
+      .query("sealedFiles")
+      .withIndex("by_vault", (q) => q.eq("vault", vault))
+      .take(10);
+    const files = [];
+    for (const row of rows)
+      try {
+        files.push(await ctx.storage.getUrl(row.file));
+      } catch {
+        if (thrown) throw new ConvexError(row);
+        files.push(row);
+      }
+    return files;
+  },
+});
+
+/** `linked`'s list, a refused file caught and answered `null`, any other error thrown, one of a file
+ * still downloading among them (docs/spec/files/reads.yaml, Uninstalled). */
+export const forgiven = replicated.query({
+  args: { vault: v.id("vaults") },
+  handler: async (ctx, { vault }) => {
+    const rows = await ctx.db
+      .query("sealedFiles")
+      .withIndex("by_vault", (q) => q.eq("vault", vault))
+      .take(10);
+    const urls: Array<string | null> = [];
+    for (const { file } of rows)
+      try {
+        urls.push(await ctx.storage.getUrl(file));
+      } catch (error) {
+        if (!(error instanceof ConvexError && error.data.code === "EMBEDDED_SEALED")) throw error;
         urls.push(null);
       }
     return urls;

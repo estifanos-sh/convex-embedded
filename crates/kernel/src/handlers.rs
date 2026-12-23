@@ -219,39 +219,48 @@ pub(crate) struct Reads {
     /// docs/spec/fields/sealed.yaml, Served
     pub(crate) opened: Opened,
     /// docs/spec/fields/sealed.yaml, Served
+    pub(crate) refusals: Vec<Failure>,
+    /// docs/spec/fields/sealed.yaml, Served
     pub(crate) asked: tracker::Copied,
     pub(crate) foreign: bool,
     pub(crate) misses: Vec<String>,
 }
 
 /// docs/spec/fields/sealed.yaml, Served
-#[derive(Clone, Default, PartialEq, Eq)]
+#[derive(Clone, Default)]
 pub(crate) enum Opened {
     #[default]
     Unopened,
-    Named(BTreeMap<String, String>),
+    Named(BTreeMap<String, Option<String>>),
     Unnamed,
-    Refused,
 }
 
 impl Opened {
     /// docs/spec/fields/sealed.yaml, Served
     pub(crate) fn open(&mut self, hosted: Option<&str>, device: &Value) {
         let device = match device {
-            Value::String(device) => Some(device),
+            Value::String(device) => Some(Some(device.clone())),
             _ => None,
         };
-        match (std::mem::take(self), hosted.zip(device)) {
-            (Self::Refused, _) => *self = Self::Refused,
-            (Self::Unnamed, _) | (_, None) => *self = Self::Unnamed,
+        self.name(hosted.zip(device));
+    }
+
+    /// docs/spec/fields/sealed.yaml, Served
+    pub(crate) fn refuse(&mut self, hosted: Option<&str>) {
+        self.name(hosted.map(|hosted| (hosted, None)));
+    }
+
+    fn name(&mut self, named: Option<(&str, Option<String>)>) {
+        *self = match (std::mem::take(self), named) {
+            (Self::Unnamed, _) | (_, None) => Self::Unnamed,
             (Self::Unopened, Some((hosted, device))) => {
-                *self = Self::Named(BTreeMap::from([(hosted.to_owned(), device.clone())]));
+                Self::Named(BTreeMap::from([(hosted.to_owned(), device)]))
             }
             (Self::Named(mut named), Some((hosted, device))) => {
-                named.insert(hosted.to_owned(), device.clone());
-                *self = Self::Named(named);
+                named.insert(hosted.to_owned(), device);
+                Self::Named(named)
             }
-        }
+        };
     }
 }
 
@@ -265,10 +274,21 @@ impl Reads {
             unreturned: false,
             returned: None,
             opened: Opened::Unopened,
+            refusals: Vec::new(),
             asked: tracker::Copied::default(),
             foreign: false,
             misses: Vec::new(),
         }
+    }
+
+    /// docs/spec/fields/sealed.yaml, Served
+    pub(crate) fn escaped(&self, thrown: &Failure) -> bool {
+        self.refusals.iter().any(|met| {
+            met.code == thrown.code
+                && met.refusal == thrown.refusal
+                && met.message == thrown.message
+                && session::thrown_name(met) == thrown.name.as_deref()
+        })
     }
 
     /// docs/spec/queries/pagination.yaml, Unpinned
@@ -885,7 +905,8 @@ fn reads_of(state: &mut State, unreached: bool) -> Reads {
     let mut tracker = std::mem::take(&mut state.tracker);
     let returned = tracker.returned.take();
     let (waiting, foreign, unreturned) = (tracker.waiting, tracker.foreign, tracker.unreturned);
-    let opened = tracker.opened.clone();
+    let opened = std::mem::take(&mut tracker.opened);
+    let refusals = std::mem::take(&mut tracker.refusals);
     let asked = std::mem::take(&mut tracker.asked);
     let (set, pages, misses) = tracker.wire();
     Reads {
@@ -896,6 +917,7 @@ fn reads_of(state: &mut State, unreached: bool) -> Reads {
         unreturned,
         returned,
         opened,
+        refusals,
         asked,
         foreign,
         misses,

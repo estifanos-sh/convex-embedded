@@ -31,7 +31,7 @@ impl Watches {
     ) -> Result<Option<Cache>, StorageError> {
         // docs/spec/fields/sealed.yaml, Served
         let urls = match &reads.opened {
-            Opened::Unnamed | Opened::Refused => return Ok(None),
+            Opened::Unnamed => return Ok(None),
             Opened::Named(urls) => urls.clone(),
             Opened::Unopened => BTreeMap::new(),
         };

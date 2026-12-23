@@ -10245,13 +10245,6 @@
   },
   {
     "side": "scale",
-    "harness": "core tampered file",
-    "gate": "core tampered file a watched list whose handler catches a file's refusal answers what the handler returned, one open before the file came and one opened after",
-    "owner": "sealed files (T-01a2a2f1-ae4a-7012-b8b9-b43f640e819a)",
-    "cause": "a refused opening marks the run Opened::Refused though its handler catches it (crates/kernel/src/handlers/session.rs, file_url), and a run so marked that returns a value has no copy of the deployment's answer to show (crates/kernel/src/watches/hosted/pin.rs, copy), so the watch loads for good, one already open included, where the same call made once answers what its handler returned, the other files, as Convex answers a caught error (docs/spec/principles.yaml, Deterministic)"
-  },
-  {
-    "side": "scale",
     "harness": "core undone run",
     "gate": "runs of a waiting call with a sealed argument, its run taken back by a power cut",
     "owner": "encrypted stage (T-01a2a306-1a69-707a-8959-2b712f89d79a)",
@@ -10423,5 +10416,12 @@
     "gate": "unopened: no answer of a page list hands its app a sealed title as its envelope",
     "owner": "spaces-cold (T-01a29998-b77a-7530-a9e1-783a41e62e75)",
     "cause": "a sealed value whose keys have not loaded is delivered as its envelope: kernel/src/sealer.rs document() counts it unopened unless the device is keying, where docs/spec/fields/sealed.yaml Unkeyed has the read load until the slot answers. A store opened with no deployment never names its device slot (kernel/src/slot.rs, named by the deployment's origin, asked once replication starts), so its keys never load and its unhosted page list answers 3 titles as envelopes; online and offline with its deployment configured every title opens"
+  },
+  {
+    "side": "scale",
+    "harness": "core tampered file",
+    "gate": "core tampered file a list that keeps the deployment's copy names the device's own URL for each sealed file the device holds, one its run no longer opens included",
+    "owner": "sealed files (T-01a2a2f1-ae4a-7012-b8b9-b43f640e819a)",
+    "cause": "a copy's URLs are replaced from the files its own run opened (crates/kernel/src/watches/hosted/pin.rs, copy), and no index finds a held file by its deployment URL, so a file the copy names and the run did not open keeps the URL of its envelope (docs/spec/fields/sealed.yaml, Served)"
   }
 ]

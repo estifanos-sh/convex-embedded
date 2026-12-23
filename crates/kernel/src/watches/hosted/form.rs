@@ -356,8 +356,10 @@ impl Watches {
                 self.failed(watch, reads, answer_of(done), true)
             }
             done => {
+                // docs/spec/fields/sealed.yaml, Served
+                let escaped = matches!(&done, Done::Threw(thrown) if reads.escaped(thrown));
                 let outcome = self.formed(broken, watch, |watches, step| {
-                    watches.landed(step, watch, reads, scoped, lens)
+                    watches.landed(step, watch, reads, scoped && !escaped, lens)
                 });
                 match outcome {
                     Ok(Ok(Landed::Copy(cache))) => self.shown(

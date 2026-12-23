@@ -44,6 +44,15 @@ const PLAIN: u32 = 9_111;
 const SECOND: u32 = 9_112;
 /// Bob's watch of every row that names one file.
 const SHARED: u32 = 9_113;
+/// Bob's watch of a page of the list that catches a refusal.
+const PAGED: u32 = 9_114;
+
+/// Bob's watches of the list that returns a refused file's row, and of the one that throws it.
+const SWAPPED: [u32; 2] = [9_115, 9_116];
+/// The same, opened offline.
+const REOPENED: [u32; 2] = [9_117, 9_118];
+/// Bob's watch of the list that catches a refusal alone.
+const FORGIVEN: u32 = 9_119;
 
 /// Where a sealed file's header names its sender's handle.
 const HANDLE: usize = 10;
@@ -234,46 +243,326 @@ fn refusal(reason: &str) -> Shown {
     Shown::Refused("EMBEDDED_SEALED".to_owned(), reason.to_owned())
 }
 
+/// The lists of Bob's that answer other than `files`: the two that catch a refusal, and the page.
+fn left(world: &World, files: &[Value]) -> u64 {
+    let files = Value::Array(files.to_vec());
+    let page = match shown(world, PAGED) {
+        Shown::Returned(page) => page.get("page").cloned(),
+        _ => None,
+    };
+    let listed = Shown::Returned(files.clone());
+    [CAUGHT, LATE]
+        .into_iter()
+        .filter(|watch| shown(world, *watch) != listed)
+        .count() as u64
+        + u64::from(page != Some(files))
+}
+
 fn listed(pack: &str, program: &str, dir: &Path) -> Result<bool, String> {
-    let (mut world, vault, _) = world(pack, program, dir, Tamper::Suite)?;
-    watch(
-        &mut world,
-        1,
-        LATE,
-        "vaults:linked",
-        &object(&[
-            ("vault", vault.hosted.clone()),
-            ("caught", Value::Boolean(true)),
-        ]),
-    )?;
-    let alone = alone(&mut world, &vault)?;
-    let [thrown, caught, late] = [THROWN, CAUGHT, LATE].map(|watch| shown(&world, watch));
-    world.socket.close();
-    eprintln!("tampered: thrown {thrown:?}, caught {caught:?}, late {late:?}, alone {alone:?}");
+    let (mut world, vault, refused) = world(pack, program, dir, Tamper::Suite)?;
+    let caught = object(&[
+        ("vault", vault.hosted.clone()),
+        ("caught", Value::Boolean(true)),
+    ]);
+    watch(&mut world, 1, LATE, "vaults:linked", &caught)?;
+    let opts = object(&[("numItems", Value::Float64(10.0)), ("cursor", Value::Null)]);
+    let paged = object(&[("vault", vault.hosted.clone()), ("paginationOpts", opts)]);
+    watch(&mut world, 1, PAGED, "vaults:leafed", &paged)?;
+    let files = alone(&mut world, &vault)?;
+    eprintln!(
+        "tampered: {:?}, alone {files:?}",
+        [THROWN, CAUGHT, LATE, PAGED].map(|watch| shown(&world, watch))
+    );
     let others = matches!(
-        alone.as_slice(),
+        files.as_slice(),
         [Value::String(first), Value::Null, Value::String(last)] if first != last
     );
-    let listed = Shown::Returned(Value::Array(alone));
     let whole = exact(
         ITEM,
         "one refused file refuses the whole query that reads its URL, and no query of another file's alone",
         "wrong answers",
-        u64::from(thrown != refusal("unsuited")) + u64::from(!others),
+        u64::from(shown(&world, THROWN) != refusal("unsuited")) + u64::from(!others),
         0,
     );
-    let left = [caught, late]
-        .iter()
-        .filter(|shown| **shown != listed)
-        .count();
-    let settled = exact(
+    let online = exact(
         ITEM,
-        "a watched list whose handler catches a file's refusal answers what the handler returned, one open before the file came and one opened after",
+        "a watched list whose handler catches a file's refusal answers what the handler returned, one open before the file came, one opened after and a page of it",
         "lists left",
-        u64::try_from(left).unwrap_or(u64::MAX),
+        left(&world, &files),
         0,
     );
-    Ok(whole & settled)
+    // his next push carries the rows his lists now read and return none of, so his own write
+    // answers them offline (docs/spec/sync/pages.yaml, Unreturned)
+    swap(&mut world, 1, &vault, 0)?;
+    world.settle()?;
+    world.network(1, false)?;
+    let offline = exact(
+        ITEM,
+        "the same lists offline",
+        "lists left",
+        left(&world, &files),
+        0,
+    );
+    let own = own(&mut world, &vault, &files)?;
+    let rows = object(&[("vault", vault.hosted.clone())]);
+    watch(&mut world, 0, ROWS, "vaults:attached", &rows)?;
+    swap(&mut world, 0, &vault, 1)?;
+    world.settle()?;
+    let files = alone(&mut world, &vault)?;
+    let lists = left(&world, &files);
+    let thrown = shown(&world, THROWN) != Shown::Returned(Value::Array(files.clone()));
+    world.socket.close();
+    eprintln!("tampered: {refused} replaced, alone {files:?}");
+    if files.contains(&Value::Null) {
+        return Err("a file is refused once the altered one is replaced".to_owned());
+    }
+    let mended = exact(
+        ITEM,
+        "each of those lists, and the one that let the refusal out, answers every file once the refused one is replaced",
+        "lists left",
+        lists + u64::from(thrown),
+        0,
+    );
+    Ok(whole & online & offline & own & mended)
+}
+
+/// Device `at` names the vault's first file in its row `to`, in order, in place of its own.
+fn swap(world: &mut World, at: usize, vault: &Vault, to: usize) -> Result<(), String> {
+    let rows = object(&[("vault", vault.hosted.clone())]);
+    let Value::Array(rows) = world.call(at, CallKind::Query, "vaults:attached", &rows)? else {
+        return Err("vaults:attached answered no rows".to_owned());
+    };
+    let of = |at: usize, key: &str| {
+        rows.get(at)
+            .and_then(|row| row.get(key))
+            .cloned()
+            .ok_or("the row lacks a field")
+    };
+    let args = object(&[
+        ("vault", vault.hosted.clone()),
+        ("id", of(to, "_id")?),
+        ("file", of(0, "file")?),
+    ]);
+    world.call(at, CallKind::Mutation, "vaults:rename", &args)?;
+    Ok(())
+}
+
+/// How many answers Bob's watches have published.
+fn heard(world: &World) -> usize {
+    let peer = world.peers.get(1);
+    peer.and_then(|peer| peer.driven.published.as_ref())
+        .map_or(0, Vec::len)
+}
+
+/// The failures Bob's `watches` published past the first `before` answers.
+fn failures(world: &World, before: usize, watches: &[u32]) -> Vec<String> {
+    let peer = world.peers.get(1);
+    peer.and_then(|peer| peer.driven.published.as_ref())
+        .into_iter()
+        .flatten()
+        .skip(before)
+        .filter(|said| watches.iter().any(|watch| said.subscribers.contains(watch)))
+        .filter_map(|said| match &said.answer {
+            Some(CoreAnswer::Threw { failure } | CoreAnswer::Failed { failure }) => {
+                Some(failure.message.clone())
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+/// Bob, offline, names the vault's first file in its last row, whose lists still catch the refusal
+/// of the second, and reconnects: what they answer over his own write, at each step.
+fn own(world: &mut World, vault: &Vault, files: &[Value]) -> Result<bool, String> {
+    let [first, refused, _] = files else {
+        return Err(format!("the vault lists {} files", files.len()));
+    };
+    let files = [first.clone(), refused.clone(), first.clone()];
+    swap(world, 1, vault, 2)?;
+    let mut lists = vec![left(world, &files)];
+    world.network(1, true)?;
+    lists.push(left(world, &files));
+    world.settle()?;
+    lists.push(left(world, &files));
+    eprintln!(
+        "tampered: own {lists:?} {:?}",
+        [CAUGHT, LATE, PAGED].map(|watch| shown(world, watch))
+    );
+    let own = exact(
+        ITEM,
+        "the same lists over the device's own write to a row of theirs, offline, as it reconnects and once it settles",
+        "lists left",
+        lists.iter().sum(),
+        0,
+    );
+    let before = heard(world);
+    filed(world, 1, vault, 4.0)?;
+    world.settle()?;
+    swap(world, 1, vault, 3)?;
+    world.settle()?;
+    let failed = failures(world, before, &[CAUGHT, LATE, PAGED]);
+    let files = alone(world, vault)?;
+    let lists = left(world, &files);
+    eprintln!(
+        "tampered: added, {lists} left, failed {failed:?}, {} files",
+        files.len()
+    );
+    let added = exact(
+        ITEM,
+        "the same lists as the device adds a file and names another in its place, online: no answer is a failure, and the last holds what it named",
+        "answers wrong",
+        failed.len() as u64 + lists + u64::from(files.len() != 4),
+        0,
+    );
+    Ok(own & added)
+}
+
+/// A row of the vault naming a forged file, which another query of Bob's returns, and his queries
+/// that catch its refusal and then return the row, or throw it: the deployment's run, which refuses
+/// no file, returns no row, so neither does his, the refused file's URL null in its answer.
+fn swapped(pack: &str, program: &str, dir: &Path) -> Result<bool, String> {
+    let (mut world, vault, _) = world(pack, program, dir, Tamper::Plain)?;
+    let files = alone(&mut world, &vault)?;
+    let open = |world: &mut World, watches: [u32; 2]| {
+        for (at, thrown) in watches.into_iter().zip([false, true]) {
+            let args = object(&[
+                ("vault", vault.hosted.clone()),
+                ("thrown", Value::Boolean(thrown)),
+            ]);
+            watch(world, 1, at, "vaults:swapped", &args)?;
+        }
+        Ok::<(), String>(())
+    };
+    let wrong = |world: &World, watches: &[u32]| {
+        let shown: Vec<_> = watches.iter().map(|at| shown(world, *at)).collect();
+        eprintln!("tampered: swapped {shown:?}");
+        shown
+            .iter()
+            .filter(|shown| {
+                !matches!(
+                    shown,
+                    Shown::Returned(Value::Array(urls))
+                        if matches!(urls.as_slice(), [first, Value::Null, Value::String(_)]
+                            if files.first() == Some(first))
+                )
+            })
+            .count() as u64
+    };
+    open(&mut world, SWAPPED)?;
+    let online = wrong(&world, &SWAPPED);
+    world.network(1, false)?;
+    open(&mut world, REOPENED)?;
+    let offline = wrong(&world, &[SWAPPED, REOPENED].concat());
+    world.socket.close();
+    let name = "a query that catches a forged file's refusal and then returns the file's row, or throws it, which the deployment's answer withholds, shows that answer, no URL in it for the file";
+    let online = exact(ITEM, name, "watches showing another answer", online, 0);
+    let offline = exact(
+        ITEM,
+        "the same offline, watched before and opened after",
+        "watches showing another answer",
+        offline,
+        0,
+    );
+    Ok(online & offline)
+}
+
+/// No query of Bob's returned a row of the vault but the refused file's: the others came by the
+/// vault's room, their files not. What his page of the list that catches the refusal answers, the
+/// deployment's three files and not the ones his run finds.
+fn partial(pack: &str, program: &str, dir: &Path) -> Result<bool, String> {
+    let mut world = booted(pack, program, dir, &["bob"])?;
+    let vault = opened(&mut world, 1, RUN)?;
+    for n in [0.0, 1.0] {
+        filed(&mut world, 0, &vault, n)?;
+        world.settle()?;
+    }
+    let (id, mut row) = stored(&mut world, Tamper::Plain)?;
+    row["file"] = serde_json::json!(id);
+    row["n"] = serde_json::json!(-1.0);
+    // the first row's tag of the vault's room, by which Bob's device would file the two as one
+    if let Some(embedded) = row["embedded"].as_object_mut() {
+        embedded.remove("room");
+    }
+    world.socket.insert("sealedFiles", &[row])?;
+    let first = object(&[
+        ("vault", vault.hosted.clone()),
+        ("count", Value::Float64(1.0)),
+    ]);
+    watch(&mut world, 1, ROWS, "vaults:attached", &first)?;
+    let opts = object(&[("numItems", Value::Float64(10.0)), ("cursor", Value::Null)]);
+    let paged = object(&[("vault", vault.hosted), ("paginationOpts", opts)]);
+    watch(&mut world, 1, PAGED, "vaults:leafed", &paged)?;
+    let answer = shown(&world, PAGED);
+    world.socket.close();
+    eprintln!("tampered: partial {answer:?}");
+    let page = match &answer {
+        Shown::Returned(page) => page.get("page").and_then(Value::as_array),
+        _ => None,
+    };
+    let whole = matches!(
+        page,
+        Some([Value::Null, Value::String(_), Value::String(_)])
+    );
+    Ok(exact(
+        ITEM,
+        "a page whose handler catches a refusal, on a device that holds the refused file and not the page's others, answers each of them as the deployment's does",
+        "pages answering otherwise",
+        u64::from(!whole),
+        0,
+    ))
+}
+
+/// Bob, offline, names the vault's first file in its last row before a push carried what his list
+/// reads, so the list keeps the deployment's copy, and no run of his opens the last file it names,
+/// which his device holds: how many of its URLs are the deployment's, of an envelope.
+fn unopened(pack: &str, program: &str, dir: &Path) -> Result<bool, String> {
+    let (mut world, vault) = shelved(pack, program, dir)?;
+    let list = object(&[
+        ("vault", vault.hosted.clone()),
+        ("caught", Value::Boolean(false)),
+    ]);
+    watch(&mut world, 1, THROWN, "vaults:linked", &list)?;
+    filed(&mut world, 0, &vault, 2.0)?;
+    world.settle()?;
+    let before = Shown::Returned(Value::Array(alone(&mut world, &vault)?));
+    if shown(&world, THROWN) != before {
+        return Err("bob's list answers not every file".to_owned());
+    }
+    world.network(1, false)?;
+    swap(&mut world, 1, &vault, 2)?;
+    let after = shown(&world, THROWN);
+    world.socket.close();
+    eprintln!("tampered: unopened {after:?}");
+    Ok(exact(
+        ITEM,
+        "a list that keeps the deployment's copy names the device's own URL for each sealed file the device holds, one its run no longer opens included",
+        "lists naming an envelope's URL",
+        u64::from(after != before),
+        0,
+    ))
+}
+
+/// Alice adds a file past the refused one while Bob watches a list that catches a refusal and lets
+/// any other error out: every answer he hears until the file has landed.
+fn awaited(pack: &str, program: &str, dir: &Path) -> Result<bool, String> {
+    let (mut world, vault, _) = world(pack, program, dir, Tamper::Plain)?;
+    let list = object(&[("vault", vault.hosted.clone())]);
+    watch(&mut world, 1, FORGIVEN, "vaults:forgiven", &list)?;
+    let before = heard(&world);
+    filed(&mut world, 0, &vault, 4.0)?;
+    world.settle()?;
+    let failed = failures(&world, before, &[FORGIVEN]);
+    let files = Shown::Returned(Value::Array(alone(&mut world, &vault)?));
+    let answer = shown(&world, FORGIVEN);
+    world.socket.close();
+    eprintln!("tampered: awaited {failed:?}, {answer:?}");
+    Ok(exact(
+        ITEM,
+        "a query that catches one file's refusal and then reads another still downloading loads, no failure shown, and answers once it lands",
+        "answers wrong",
+        failed.len() as u64 + u64::from(answer != files),
+        0,
+    ))
 }
 
 /// Whether Bob's device refuses a call of `name` for the file it names.
@@ -722,6 +1011,10 @@ pub(in super::super) fn run(args: &[String]) -> ExitCode {
     );
     let played = [
         apart(&dir, "listed", |dir| listed(pack, program, dir)),
+        apart(&dir, "swapped", |dir| swapped(pack, program, dir)),
+        apart(&dir, "partial", |dir| partial(pack, program, dir)),
+        apart(&dir, "unopened", |dir| unopened(pack, program, dir)),
+        apart(&dir, "awaited", |dir| awaited(pack, program, dir)),
         apart(&dir, "unsealed", |dir| unsealed(pack, program, dir)),
         apart(&dir, "elsewhere", |dir| elsewhere(pack, program, dir)),
         apart(&dir, "renamed", |dir| renamed(pack, program, dir)),

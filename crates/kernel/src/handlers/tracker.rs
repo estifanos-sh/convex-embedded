@@ -387,6 +387,8 @@ pub(crate) struct Tracker {
     /// docs/spec/runtime/dispatch.yaml, Tracked; docs/spec/fields/sealed.yaml, Served
     pub(crate) opened: super::Opened,
     /// docs/spec/fields/sealed.yaml, Served
+    pub(crate) refusals: Vec<binding::Failure>,
+    /// docs/spec/fields/sealed.yaml, Served
     pub(crate) asked: Copied,
     pub(crate) misses: BTreeSet<String>,
     /// docs/spec/mutations/online.yaml, Crossed

@@ -143,8 +143,12 @@ Served:
     watch whose run read sealed files' URLs answers the copy, once landed, with each string that is
     exactly such a held URL replaced by the device's own for that file, online as offline. A run
     that opened a file whose deployment URL the device does not hold keeps the deployment's last
-    answer until its next lands (queries/watches.yaml, Unreturned), and a run whose opening was
-    refused answers its refusal.
+    answer until its next lands (queries/watches.yaml, Unreturned). A refused opening throws, and a
+    handler may catch it as any error of Convex's. The refusal that ends the run is its answer at
+    once. Past a caught one the run answers where it would stand were the file not sealed
+    (queries/watches.yaml, Online, Unreturned), and the copy answers elsewhere, `null` in the place of
+    each refused file's URL; an error thrown past a caught one gives way to a held copy offline too,
+    since the deployment opens nothing and so never took the branch a refusal opens.
   from:
     [
       File,

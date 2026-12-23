@@ -1924,7 +1924,9 @@ impl<'a, 'e> Session<'a, 'e> {
                 return Err(pending_file(storage_id));
             }
             Err(Unread::Refused(failure)) => {
-                self.state.tracker.opened = super::Opened::Refused;
+                let tracker = &mut self.state.tracker;
+                tracker.opened.refuse(metadata.url.as_deref());
+                tracker.refusals.push(failure.clone());
                 return Err(Box::new(failure));
             }
         };
