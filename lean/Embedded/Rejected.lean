@@ -42,8 +42,10 @@ of a frame, its author, turn and digest (`Key`), never its rows or its predecess
   the log names a `Rejected` of that turn; and once the author departs.
 * **The owed entry is derived, never stored** (`owed_append`, `owed_never_returns`, `order_ends`,
   `gone_ends`, `late_refusal`, `other_refused`, `kept_take`): a kept refused call is owed its
-  `Rejected` while the log holds none of its frame, its author has not departed, and no other
-  digest holds its slot; a kept call owed nothing is decided or refused, typed (`unowed_decided`);
+  `Rejected` while the audience's row stands, the log holds none of its frame, its author has not
+  departed, and no other digest holds its slot (`row_gone_ends`); a kept call owed nothing is
+  decided, refused, typed, or its room gone (`unowed_decided`); a retry after a lost reply orders
+  nothing more (`retry_one`);
   every log entry and every refusal can only move a kept call from owed to not owed, never back,
   in any order, a refusal that lands after its author's removal among them; the author's order
   with its seated key ends it, a departure ends it, and a slot holding another digest refuses it,
@@ -226,6 +228,17 @@ theorem one_reject (l : List Entry) (r : Reach l) (a : Author) (t : Nat) :
 theorem repeat_nothing (l : List Entry) (k : Key) (key : Nat)
     (hr : named l k.author k.turn = true) : append l (.reject k key) = l := by
   simp [append, hr]
+
+/-- A retry after a lost reply orders nothing more: whether or not the first send was ordered,
+sending the same entry again leaves the log as the first left it, so it holds one entry of the
+turn at most (`one_reject`). -/
+theorem retry_one (l : List Entry) (k : Key) (key : Nat) :
+    append (append l (.reject k key)) (.reject k key) = append l (.reject k key) := by
+  rcases append_cases l (.reject k key) with he | ⟨he, g⟩
+  · rw [he, he]
+  · have hn : named (append l (.reject k key)) k.author k.turn = true := by
+      rw [he, named_snoc]; simp [Entry.names]
+    exact repeat_nothing _ _ _ hn
 
 /-- A key the logs do not seat at the frame's author's place writes nothing. -/
 theorem forged_nothing (l : List Entry) (k : Key) (key : Nat)
@@ -801,21 +814,29 @@ theorem owed_append (kept : List Header) (log : List Entry) (e : Entry) (f : Hea
     · rw [gone_mono log e f.author hg] at h; simp at h
   · rw [named_mono log e _ _ hn] at h; simp at h
 
-/-- What reaches the device: a refusal, whose call it keeps, or a log entry, its author's own order
-of a `Rejected` and every device's or account's `Remove` among them, in any order. -/
+/-- What reaches the device: a refusal, whose call it keeps, a log entry, its author's own order
+of a `Rejected` and every device's or account's `Remove` among them, or the audience row's delete,
+which deletes its keyring whole (sync/keys.yaml, Gone), in any order. -/
 inductive Arrival where
   | refuse (f : Header)
   | entry (e : Entry)
+  | gone
 
-/-- The device's side: the refused calls it keeps, with their Held headers, and the log it read.
-Nothing beside them says what is owed. -/
+/-- The device's side: the refused calls it keeps, with their Held headers, the log it read, and
+whether the audience's row stands. Nothing beside them says what is owed. -/
 structure Side where
   kept : List Header
   log : List Entry
+  stands : Bool := true
 
 def Side.take (s : Side) : Arrival → Side
   | .refuse f => { s with kept := s.kept ++ [f] }
   | .entry e => { s with log := append s.log e }
+  | .gone => { s with stands := false }
+
+/-- Whether the device owes kept call `f` its `Rejected`: the audience's row stands and the log
+owes it. Once the row is gone no end can show `f`'s frame, for the room closes with it. -/
+def Side.owed (s : Side) (f : Header) : Bool := s.stands && Rejected.owed s.kept s.log f
 
 def Side.run (s : Side) : List Arrival → Side
   | [] => s
@@ -826,25 +847,32 @@ theorem kept_take (s : Side) (a : Arrival) (f : Header) (hf : f ∈ s.kept) :
     f ∈ (s.take a).kept := by
   cases a <;> simp [Side.take, hf]
 
-/-- An arrival, a refusal or any log entry, never makes a kept call owed again. -/
+/-- An arrival, a refusal, any log entry or the row's delete, never makes a kept call owed again. -/
 theorem owed_take (s : Side) (a : Arrival) (f : Header) (hf : f ∈ s.kept)
-    (h : owed (s.take a).kept (s.take a).log f = true) : owed s.kept s.log f = true := by
+    (h : (s.take a).owed f = true) : s.owed f = true := by
   cases a with
-  | refuse g => simp_all [Side.take, owed_iff]
-  | entry e => exact owed_append s.kept s.log e f h
+  | refuse g => simp_all [Side.take, Side.owed, owed_iff]
+  | entry e =>
+    simp only [Side.take, Side.owed, Bool.and_eq_true] at h ⊢
+    exact ⟨h.1, owed_append s.kept s.log e f h.2⟩
+  | gone => simp [Side.take, Side.owed] at h
 
-/-- Once a kept call is owed nothing, no interleaving of refusals and log entries owes it again. -/
+/-- Once a kept call is owed nothing, no interleaving of refusals, log entries and the row's delete
+owes it again. -/
 theorem owed_never_returns (f : Header) (as : List Arrival) :
-    ∀ s : Side, f ∈ s.kept → owed s.kept s.log f = false →
-      owed (s.run as).kept (s.run as).log f = false := by
+    ∀ s : Side, f ∈ s.kept → s.owed f = false → (s.run as).owed f = false := by
   induction as with
   | nil => intro s _ h; exact h
   | cons a as ih =>
     intro s hf h
     refine ih (s.take a) (kept_take s a f hf) ?_
-    cases hx : owed (s.take a).kept (s.take a).log f
+    cases hx : (s.take a).owed f
     · rfl
     · rw [owed_take s a f hf hx] at h; cases h
+
+/-- The audience row's delete ends every debt of its room. -/
+theorem row_gone_ends (s : Side) (f : Header) : (s.take .gone).owed f = false := by
+  simp [Side.take, Side.owed]
 
 /-- A log that ends the author, its device's `Remove` or its account place's, owes none of its
 calls. -/
@@ -878,13 +906,13 @@ theorem other_refused (kept : List Header) (log : List Entry) (f : Header) (hf :
     refused kept log f = true ∧ owed kept log f = false := by
   simp [refused, owed, hf, ho, hg]
 
-/-- No debt ends without a decision: a kept call owed nothing has its `Rejected` in the log, its
-author departed, or its order refused, typed. -/
-theorem unowed_decided (kept : List Header) (log : List Entry) (f : Header) (hf : f ∈ kept)
-    (ho : owed kept log f = false) :
-    rejectedIn log f = true ∨ goneIn log f.author = true ∨ refused kept log f = true := by
-  cases hr : rejectedIn log f <;> cases hg : goneIn log f.author <;>
-    simp_all [owed, refused]
+/-- No debt ends without a decision: a kept call owed nothing has its audience row gone, its
+`Rejected` in the log, its author departed, or its order refused, typed. -/
+theorem unowed_decided (s : Side) (f : Header) (hf : f ∈ s.kept) (ho : s.owed f = false) :
+    s.stands = false ∨ rejectedIn s.log f = true ∨ goneIn s.log f.author = true ∨
+      refused s.kept s.log f = true := by
+  cases hs : s.stands <;> cases hr : rejectedIn s.log f <;> cases hg : goneIn s.log f.author <;>
+    simp_all [Side.owed, owed, refused]
 
 /-- Two logs that agree on a call's author owe it and refuse it alike. -/
 theorem owed_agree (kept : List Header) (l l' : List Entry) (f : Header)
