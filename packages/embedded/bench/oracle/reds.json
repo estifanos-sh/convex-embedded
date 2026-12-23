@@ -4714,7 +4714,7 @@
     "cause": "the oracle allowed no end to a reaction pending at a corrupt end, whose barrier its unreadable store cannot name (docs/spec/sync/reset.md, Carried; docs/spec/mutations/online.yaml, Offline)"
   },
   {
-    "side": "oracle",
+    "side": "planted",
     "class": "online | device # shows no page # once the world is quiet",
     "steps": [
       {
@@ -4733,7 +4733,7 @@
     ],
     "entropy": 1,
     "owner": "trust (T-01a29993-0724-72f2-a033-e5a854aa645a)",
-    "cause": "a tab signed in to the co-member's account moves the store to that account, so the device's own provider awaits and its open page's view loads while online until that tab leaves; two Convex clients signed in to two accounts each hold a socket and each get answers, so each live provider identity takes a session of its own (Principle 1; docs/spec/sync/auth/claims.yaml, Holder; ruling 2026-12-23, design and model before code); planted before as \"disclosed | device #'s view answered space # as bob's membership, standing in Some(\\\"alice\\\") then Some(\\\"alice\\\")\" (seed 1: a host's stop judges a provider awaiting while another account's tab holds the store offline, and its spaces:get view, refused as unadmitted, fell back to the landed copy of the store's partition, the other account's membership; red until a refused run publishes its refusal (docs/spec/runtime/kernel.yaml, Admitted; principles.yaml, Authorization)), replanted once this class is fixed"
+    "cause": "plant: two accounts open at once on one device take turns, a known limit (docs/spec/runtime/kernel.yaml, Admitted): while a tab signed in to the co-member's account holds the store, the device's own client reports paused account (docs/spec/sync/status.yaml, Paused) and its calls wait in the outbox for their account's turn; the oracle failed the waiting view as lost once its ousted excuse went, and credits the paused wait since rift/ousted-limit"
   },
   {
     "side": "planted",
@@ -4894,7 +4894,7 @@
     "cause": "device 0's keystroke renewed device 1's follow of block-0's held field and its remove left the block in no page, while device 1's own pending keystroke kept the row and its grant, so the renewed follow took the same-grant fast path and stood asked with no page to hand a capability: device 1's watches stalled late and kept showing the block; red on main 2f0294e8 and on the first renewed-unreturned fix, holds here (docs/spec/fields/feeds.yaml, Renewed; docs/spec/queries/watches.yaml, Late)"
   },
   {
-    "side": "oracle",
+    "side": "planted",
     "class": "online | device # shows no page # once the world is quiet",
     "steps": [
       {
@@ -4925,10 +4925,10 @@
     ],
     "entropy": 86,
     "owner": "trust (T-01a29993-0724-72f2-a033-e5a854aa645a)",
-    "cause": "a tab signed in to the co-member's account moves the store to that account, so the device's own provider awaits and its open page's view loads while online until that tab leaves; two Convex clients signed in to two accounts each hold a socket and each get answers, so each live provider identity takes a session of its own (Principle 1; docs/spec/sync/auth/claims.yaml, Holder; ruling 2026-12-23, design and model before code); planted before as \"written | device # comments:react: EMBEDDED_OFFLINE The token provider names an identity this device has not accepted, and no deployment of this build can accept it now.\" (seed 86: a replicated mutation made as a provider a host's stop judged offline, while a tab signed in to another account held the store, is laid and waits for its account's next admission; red without the lay, holds here (docs/spec/runtime/kernel.yaml, Admitted, Gated)), replanted once this class is fixed"
+    "cause": "plant: two accounts open at once on one device take turns, a known limit (docs/spec/runtime/kernel.yaml, Admitted): while a tab signed in to the co-member's account holds the store, the device's own client reports paused account (docs/spec/sync/status.yaml, Paused) and its calls wait in the outbox for their account's turn; the oracle failed the waiting view as lost once its ousted excuse went, and credits the paused wait since rift/ousted-limit"
   },
   {
-    "side": "oracle",
+    "side": "planted",
     "class": "online | device # shows no page # once the world is quiet",
     "steps": [
       {
@@ -4980,7 +4980,7 @@
     ],
     "entropy": 86,
     "owner": "trust (T-01a29993-0724-72f2-a033-e5a854aa645a)",
-    "cause": "a tab signed in to the co-member's account moves the store to that account, so the device's own provider awaits and its open page's view loads while online until that tab leaves; two Convex clients signed in to two accounts each hold a socket and each get answers, so each live provider identity takes a session of its own (Principle 1; docs/spec/sync/auth/claims.yaml, Holder; ruling 2026-12-23, design and model before code); planted before as \"lost | the deployment counts # reactions to a comment of the # made\" (seed 86: a reaction laid as the account a tab's provider named, ready once a start admitted its account and the store's move to that account's partition, is loaded by dispatch already laid while the move's slot read is unanswered; the move's regate re-lays only the blocked, unbound and loading calls, so its frame stays in the partition the store left, and a relaunch before the slot answers recovers only the new partition's outbox; red until the regate re-lays the laid ready calls (docs/spec/runtime/kernel.yaml, Gated, Loaded; docs/spec/storage/outbox.md, Parked)), replanted once this class is fixed"
+    "cause": "plant: two accounts open at once on one device take turns, a known limit (docs/spec/runtime/kernel.yaml, Admitted): while a tab signed in to the co-member's account holds the store, the device's own client reports paused account (docs/spec/sync/status.yaml, Paused) and its calls wait in the outbox for their account's turn; the oracle failed the waiting view as lost once its ousted excuse went, and credits the paused wait since rift/ousted-limit"
   },
   {
     "side": "planted",
@@ -5944,7 +5944,7 @@
     "cause": "a call laid naming no account while its source's token was unread was bound by that read and moved to ready in the turn the token admitted its provider; the regate of the calls the read renamed left ready out, so its frame stayed unnamed and the relaunch ended a bound call signedOut. A regate lays the ready calls too (docs/spec/runtime/kernel.yaml, Gated; docs/spec/storage/outbox.md, Parked)"
   },
   {
-    "side": "oracle",
+    "side": "planted",
     "class": "online | device # shows no page # once the world is quiet",
     "steps": [
       {
@@ -5973,7 +5973,7 @@
     ],
     "entropy": 94,
     "owner": "trust (T-01a29993-0724-72f2-a033-e5a854aa645a)",
-    "cause": "a tab signed in to the co-member's account moves the store to that account, so the device's own provider awaits and its open page's view loads while online until that tab leaves; two Convex clients signed in to two accounts each hold a socket and each get answers, so each live provider identity takes a session of its own (Principle 1; docs/spec/sync/auth/claims.yaml, Holder; ruling 2026-12-23, design and model before code); planted before as \"act | device #: arrive numbered no provider\" (seed 94: the number a second tab's arrival was given waited in the outbox behind the device's own client, which owed its views' answers to the commit its keystrokes made, so the host never heard which provider to sign in; an arrival's number leaves as it settles, as the store's own answers do (docs/spec/runtime/kernel.yaml, Released, Admitted)), replanted once this class is fixed"
+    "cause": "plant: two accounts open at once on one device take turns, a known limit (docs/spec/runtime/kernel.yaml, Admitted): while a tab signed in to the co-member's account holds the store, the device's own client reports paused account (docs/spec/sync/status.yaml, Paused) and its calls wait in the outbox for their account's turn; the oracle failed the waiting view as lost once its ousted excuse went, and credits the paused wait since rift/ousted-limit"
   },
   {
     "side": "planted",
@@ -9014,7 +9014,7 @@
     "cause": "the private space's keyring root is a borne append (_embedded/keyrings:append carried by spaces:create) its device's held keys sent and the reset's session end answered unanswered; retype and visit keep spaces:create unsent behind them, and after the emptying reopen the outbox replays it with empty seals, since production writes Seals::default() (crates/kernel/src/handlers/state.rs, pushed; crates/kernel/src/hosted.rs) and no driver reads them, so no driver is handed the root again and the space's keyring is never filed (docs/spec/storage/outbox.md, Seals; docs/spec/sync/keys.yaml, Borne)"
   },
   {
-    "side": "oracle",
+    "side": "planted",
     "class": "online | device # shows no page # once the world is quiet",
     "steps": [
       {
@@ -9029,10 +9029,10 @@
     ],
     "entropy": 7,
     "owner": "trust (T-01a29993-0724-72f2-a033-e5a854aa645a)",
-    "cause": "a tab signed in to the co-member's account moves the store to that account, so the device's own provider awaits and its open page's view loads while online until that tab leaves; two Convex clients signed in to two accounts each hold a socket and each get answers, so each live provider identity takes a session of its own (Principle 1; docs/spec/sync/auth/claims.yaml, Holder; ruling 2026-12-23, design and model before code)"
+    "cause": "plant: two accounts open at once on one device take turns, a known limit (docs/spec/runtime/kernel.yaml, Admitted): while a tab signed in to the co-member's account holds the store, the device's own client reports paused account (docs/spec/sync/status.yaml, Paused) and its calls wait in the outbox for their account's turn; the oracle failed the waiting view as lost once its ousted excuse went, and credits the paused wait since rift/ousted-limit"
   },
   {
-    "side": "oracle",
+    "side": "planted",
     "class": "online | device # shows no page # once the world is quiet",
     "steps": [
       {
@@ -9047,7 +9047,7 @@
     ],
     "entropy": 8,
     "owner": "trust (T-01a29993-0724-72f2-a033-e5a854aa645a)",
-    "cause": "a tab signed in to the co-member's account moves the store to that account, so the device's own provider awaits and its open page's view loads while online until that tab leaves; two Convex clients signed in to two accounts each hold a socket and each get answers, so each live provider identity takes a session of its own (Principle 1; docs/spec/sync/auth/claims.yaml, Holder; ruling 2026-12-23, design and model before code)"
+    "cause": "plant: two accounts open at once on one device take turns, a known limit (docs/spec/runtime/kernel.yaml, Admitted): while a tab signed in to the co-member's account holds the store, the device's own client reports paused account (docs/spec/sync/status.yaml, Paused) and its calls wait in the outbox for their account's turn; the oracle failed the waiting view as lost once its ousted excuse went, and credits the paused wait since rift/ousted-limit"
   },
   {
     "side": "planted",
