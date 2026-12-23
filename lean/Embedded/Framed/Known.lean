@@ -15,6 +15,11 @@ the record has it on its snapshot, so no row is asked for that a call's transact
 (`known`). The code that reads a row for its lineage names it as it does, and leaves it out
 (`Act.name`).
 
+A handler starts acts together, and two acts whose counts of Convex's fall between each other's count
+the same read twice (`Turns.beside`). So in a function handed a limit, or in a call that was, every read
+of the transaction takes the function's turn, a lineage read and the limit check too, and the acts count
+as if made one after another (`Turns.turned`, `Turns.allows`).
+
 One count is left short. A row one function only named, another then asks for: Convex's count does not
 move, where plain Convex's would. So a call may use one more range than it was handed for each row
 another function of the transaction only named and it, or a call of its own, then gets (`lenient`),
@@ -720,6 +725,286 @@ theorem named_then_got :
       short [.name row 1, .ask row 0] = 1 ∧ short [.name row 1, .ask row 2] = 1 ∧
       short [.name row 0, .ask row 0] = 0 ∧ short [.name row 0, .ask row 1, .ask row 0] = 0 := by
   decide
+
+/-! ## Acts started together
+
+A function counts an act with three calls to Convex: it reads the count, makes the read, and reads the
+count again. A handler starts acts together (`Promise.all`), and Convex takes one call at a time in the
+order they were made, so the calls of one act fall between those of another. Then one act's two counts
+enclose another's read (`beside`). A function handed a limit, or in a call that was, therefore gives
+each act its turn (`packages/embedded/src/server/turn.ts`): the next begins once the one before has
+read its last count and been held to the limit. -/
+
+namespace Turns
+
+/-- One call to Convex of an act, which holds what its first count said. -/
+inductive Syscall where
+  | sample (act : Nat)
+  | read (x : Span)
+  | close (act : Nat)
+
+/-- What acts that take no turn count: each what moved between its own two counts. -/
+def loose : List Syscall → (read : List Span) → (from_ : List (Nat × Nat)) → Nat
+  | [], _, _ => 0
+  | .sample a :: rest, read, from_ => loose rest read ((a, read.length) :: from_)
+  | .read x :: rest, read, from_ => loose rest (merge read x) from_
+  | .close a :: rest, read, from_ =>
+    read.length - ((from_.find? (·.1 = a)).map (·.2)).getD 0 + loose rest read from_
+
+/-- Measured on a local Convex backend, in a call handed exactly the ranges plain Convex counts: two
+rows got together with no turn count four and not two, and one row got twice counts two and not one,
+so both calls were refused. No lineage read is needed for it. -/
+theorem beside :
+    let gets (x y : Span) := loose [.sample 0, .sample 1, .read x, .read y, .close 0, .close 1] [] []
+    let turns (x y : Span) := loose [.sample 0, .read x, .close 0, .sample 1, .read y, .close 1] [] []
+    gets (.row 1) (.row 2) = 4 ∧ turns (.row 1) (.row 2) = 2 ∧
+      gets (.row 1) (.row 1) = 2 ∧ turns (.row 1) (.row 1) = 1 := by decide
+
+/-- What takes a turn: an act, or a nested call, which Convex runs whole as one call of its own and
+whose functions give their acts turns of their own. -/
+inductive Work where
+  | act (a : Act)
+  | call (acts : List Act)
+
+def Work.acts : Work → List Act
+  | .act a => [a]
+  | .call acts => acts
+
+/-- Who holds the turn, and how far it is. -/
+inductive Holder where
+  | none
+  | sampled (a : Act) (from_ : Nat)
+  /-- `own` where this function had read the row only for itself. -/
+  | read (a : Act) (from_ : Nat) (own : Bool)
+  | call (acts : List Act)
+
+structure Turn where
+  count : Count := {}
+  holder : Holder := .none
+  queue : List Work := []
+  /-- The tally each work was held to the limit at, as its turn ended, the last first. -/
+  checked : List Int := []
+
+/-- What happens to a turn: the handler starts work, whenever it likes, or Convex answers one call. -/
+inductive Event where
+  | start (w : Work)
+  | answer
+
+def own (c : Count) : Act → Bool
+  | .ask x f => c.named.contains (x, f)
+  | _ => false
+
+/-- What the two counts of an act tell it to add. -/
+def told (a : Act) (own : Bool) (from_ now : Nat) : Int :=
+  match a with
+  | .name _ _ => 0
+  | _ => if own then 1 else (now : Int) - from_
+
+def Turn.on (t : Turn) : Event → Turn
+  | .start w => { t with queue := t.queue ++ [w] }
+  | .answer =>
+    match t.holder with
+    | .none =>
+      match t.queue with
+      | [] => t
+      | .act a :: rest => { t with holder := .sampled a t.count.read.length, queue := rest }
+      | .call acts :: rest => { t with holder := .call acts, queue := rest }
+    | .sampled a from_ =>
+      { t with count := { t.count.after a with tally := t.count.tally }
+               holder := .read a from_ (own t.count a) }
+    | .read a from_ mine =>
+      let tally := t.count.tally + told a mine from_ t.count.read.length
+      { t with count := { t.count with tally }, holder := .none, checked := tally :: t.checked }
+    | .call acts =>
+      let count := t.count.run acts
+      { t with count, holder := .none, checked := count.tally :: t.checked }
+
+/-- The work a handler started, in the order it did. -/
+def started : List Event → List Work
+  | [] => []
+  | .start w :: rest => w :: started rest
+  | .answer :: rest => started rest
+
+/-- One work after another from count `c`: the count at the end, and the tally as each ended, the last
+first. -/
+def inOrder (c : Count) (works : List Work) : Count × List Int :=
+  works.foldl (fun (c, checked) w => (c.run w.acts, (c.run w.acts).tally :: checked)) (c, [])
+
+theorem inOrder_snoc (c : Count) (works : List Work) (w : Work) :
+    inOrder c (works ++ [w]) =
+      (((inOrder c works).1.run w.acts), ((inOrder c works).1.run w.acts).tally :: (inOrder c works).2) := by
+  simp [inOrder, List.foldl_append]
+
+theorem inOrder_run (c : Count) (works : List Work) :
+    (inOrder c works).1 = c.run (works.flatMap Work.acts) := by
+  suffices h : ∀ (c : Count) (l : List Int),
+      (works.foldl (fun (c, checked) w => (Count.run c w.acts, (Count.run c w.acts).tally :: checked))
+        (c, l)).1 = c.run (works.flatMap Work.acts) from h c []
+  induction works with
+  | nil => intro c l; rfl
+  | cons w rest ih =>
+    intro c l
+    simp only [List.foldl_cons, List.flatMap_cons, ih]
+    simp [Count.run, List.foldl_append]
+
+/-- Where a turn stands: the works done are counted one after another, the holder's own calls stand on
+that count, and the rest wait in the order they were started. -/
+def Turn.Stands (c : Count) (t : Turn) (works : List Work) : Prop :=
+  ∃ done, t.checked = (inOrder c done).2 ∧
+    match t.holder with
+    | .none => works = done ++ t.queue ∧ t.count = (inOrder c done).1
+    | .sampled a from_ => works = done ++ .act a :: t.queue ∧ t.count = (inOrder c done).1 ∧
+        from_ = t.count.read.length
+    | .read a from_ mine => works = done ++ .act a :: t.queue ∧
+        t.count = { (inOrder c done).1.after a with tally := (inOrder c done).1.tally } ∧
+        from_ = (inOrder c done).1.read.length ∧ mine = own (inOrder c done).1 a
+    | .call acts => works = done ++ .call acts :: t.queue ∧ t.count = (inOrder c done).1
+
+theorem told_adds (c : Count) (a : Act) :
+    told a (own c a) c.read.length (merge c.read a.span).length = c.adds a := by
+  cases a <;> simp [told, own, Count.adds, Count.moved, Act.span]
+
+theorem stands {c : Count} {t : Turn} {works : List Work} (h : t.Stands c works) (e : Event) :
+    (t.on e).Stands c (works ++ started [e]) := by
+  obtain ⟨count, holder, queue, checked⟩ := t
+  obtain ⟨done, same, h⟩ := h
+  cases e with
+  | start w =>
+    refine ⟨done, same, ?_⟩
+    cases holder <;> simp_all [Turn.on, started]
+  | answer =>
+    simp only [started, List.append_nil]
+    cases holder with
+    | none =>
+      obtain ⟨all, at_⟩ := h
+      cases queue with
+      | nil => exact ⟨done, same, all, at_⟩
+      | cons w rest => cases w <;> exact ⟨done, same, by simp_all [Turn.on]⟩
+    | sampled a from_ =>
+      obtain ⟨all, at_, sampled⟩ := h
+      simp only at at_ sampled
+      subst at_
+      exact ⟨done, same, all, rfl, sampled, rfl⟩
+    | read a from_ mine =>
+      obtain ⟨all, at_, sampled, was⟩ := h
+      simp only at at_ all same
+      have adds := told_adds (inOrder c done).1 a
+      have now : (inOrder c done).1.tally + told a mine from_ count.read.length =
+          ((inOrder c done).1.after a).tally := by
+        rw [at_, sampled, was]
+        exact congrArg _ adds
+      have tally : count.tally = (inOrder c done).1.tally := by rw [at_]
+      refine ⟨done ++ [.act a], ?_, ?_⟩
+      · simp only [Turn.on, inOrder_snoc, Work.acts, Count.run, List.foldl_cons, List.foldl_nil,
+          tally, now, same]
+      · refine ⟨by simp [Turn.on, all], ?_⟩
+        simp only [Turn.on, inOrder_snoc, Work.acts, Count.run, List.foldl_cons, List.foldl_nil,
+          tally, now]
+        rw [at_]
+    | call acts =>
+      obtain ⟨all, at_⟩ := h
+      simp only at at_ all same
+      subst at_
+      refine ⟨done ++ [.call acts], ?_, ?_⟩
+      · simp [Turn.on, inOrder_snoc, Work.acts, same]
+      · exact ⟨by simp [Turn.on, all], by simp [Turn.on, inOrder_snoc, Work.acts]⟩
+
+def Turn.run (t : Turn) (events : List Event) : Turn := events.foldl .on t
+
+theorem stood {c : Count} (events : List Event) : ∀ {t : Turn} {works : List Work}, t.Stands c works →
+    (t.run events).Stands c (works ++ started events) := by
+  induction events with
+  | nil => intro _ _ h; simpa [started, Turn.run] using h
+  | cons e rest ih =>
+    intro t works h
+    have := ih (stands h e)
+    have split : started (e :: rest) = started [e] ++ started rest := by cases e <;> rfl
+    rwa [split, ← List.append_assoc]
+
+/-- However a handler's starts fall among Convex's answers, a turn left with nothing to do has counted
+its work as if each had been started once the one before had ended, in the order they were started, and
+held each to the limit at that tally. So all proved of acts one after another holds of these. -/
+theorem turned (c : Count) (events : List Event)
+    (idle : (Turn.run { count := c } events).holder = .none)
+    (empty : (Turn.run { count := c } events).queue = []) :
+    (Turn.run { count := c } events).count = c.run ((started events).flatMap Work.acts) ∧
+      (Turn.run { count := c } events).checked = (inOrder c (started events)).2 := by
+  have h : Turn.Stands c { count := c } [] := ⟨[], rfl, rfl, rfl⟩
+  obtain ⟨done, same, h⟩ := stood events h
+  rw [idle, empty] at h
+  simp only [List.nil_append, List.append_nil] at h
+  obtain ⟨all, at_⟩ := h
+  exact ⟨by rw [at_, ← all, inOrder_run], by rw [same, ← all]⟩
+
+/-- Every tally of `works` in order, with the works it was held to the limit after. -/
+theorem checked_after (c : Count) (works : List Work) : ∀ tally ∈ (inOrder c works).2,
+    ∃ done rest, works = done ++ rest ∧ tally = (c.run (done.flatMap Work.acts)).tally := by
+  suffices h : ∀ back : List Work, ∀ tally ∈ (inOrder c back.reverse).2,
+      ∃ done rest, back.reverse = done ++ rest ∧ tally = (c.run (done.flatMap Work.acts)).tally by
+    have := h works.reverse; rwa [List.reverse_reverse] at this
+  intro back
+  induction back with
+  | nil => intro _ mem; simp [inOrder] at mem
+  | cons w back ih =>
+    intro tally mem
+    rw [List.reverse_cons, inOrder_snoc] at mem
+    rcases List.mem_cons.mp mem with here | before
+    · refine ⟨back.reverse ++ [w], [], by simp, ?_⟩
+      rw [here, ← inOrder_run, inOrder_snoc]
+    · obtain ⟨done, rest, all, at_⟩ := ih tally before
+      exact ⟨done, rest ++ [w], by rw [List.reverse_cons, all, List.append_assoc], at_⟩
+
+/-- A call handed a limit, from the count `c` it began at, refuses no act plain Convex lets it make,
+however its acts overlap: each tally it was held to the limit at is no more than plain Convex counts
+for the works started up to there. -/
+theorem allows {c : Count} (kept : Kept c) (right : c.right) (events : List Event)
+    (idle : (Turn.run { count := c } events).holder = .none)
+    (empty : (Turn.run { count := c } events).queue = [])
+    (fair : ∀ w ∈ started events, ∀ a ∈ w.acts, a.fair)
+    (new : ∀ w ∈ started events, ∀ a ∈ w.acts, ∀ n ∈ c.named, a.by_ ≠ n.2) :
+    ∀ tally ∈ (Turn.run { count := c } events).checked, ∃ done rest, started events = done ++ rest ∧
+      tally - c.tally ≤
+        ((c.run (done.flatMap Work.acts)).scanned.length : Int) - c.scanned.length := by
+  intro tally mem
+  rw [(turned c events idle empty).2] at mem
+  obtain ⟨done, rest, all, at_⟩ := checked_after c _ tally mem
+  have inside (a : Act) (mem : a ∈ done.flatMap Work.acts) : ∃ w ∈ started events, a ∈ w.acts := by
+    obtain ⟨w, on, of⟩ := List.mem_flatMap.mp mem
+    exact ⟨w, by rw [all]; exact List.mem_append_left _ on, of⟩
+  refine ⟨done, rest, all, at_ ▸ (lenient kept right (done.flatMap Work.acts) ?_ ?_).1⟩
+  · intro a mem; obtain ⟨w, on, of⟩ := inside a mem; exact fair w on a of
+  · intro a mem; obtain ⟨w, on, of⟩ := inside a mem; exact new w on a of
+
+/-- What a turn has yet to be answered before it is left with nothing. -/
+def Turn.left (t : Turn) : Nat :=
+  3 * t.queue.length + match t.holder with
+    | .none => 0
+    | .sampled _ _ => 2
+    | .read _ _ _ | .call _ => 1
+
+/-- Every answer brings a turn nearer its end, three an act at most, so none waits on another. -/
+theorem nearer (t : Turn) (work : 0 < t.left) : (t.on .answer).left < t.left := by
+  obtain ⟨count, holder, queue, checked⟩ := t
+  cases holder with
+  | none =>
+    cases queue with
+    | nil => simp [Turn.left] at work
+    | cons w rest => cases w <;> simp [Turn.left, Turn.on] <;> omega
+  | _ => simp [Turn.left, Turn.on]
+
+/-- E5's two cases at the limit plain Convex counts, both acts started before any answer: neither act
+is past it, at two rows and two ranges, nor at one row twice and one range. With a lineage read of the
+second row between them the tally is the same, and a range too few still refuses the last. -/
+theorem together :
+    let checks (works : List Work) :=
+      (Turn.run {} (works.map .start ++ List.replicate (3 * works.length) .answer)).checked.reverse
+    let get (r : Nat) := Work.act (.ask (.row r) 0)
+    let name (r : Nat) := Work.act (.name (.row r) 0)
+    checks [get 1, get 2] = [1, 2] ∧ checks [get 1, get 1] = [1, 1] ∧
+      checks [get 1, name 2, get 2] = [1, 1, 2] ∧ checks [name 1, get 1, get 1] = [0, 1, 1] ∧
+      checks [get 1, .call [.ask (.row 2) 1, .ask (.row 1) 1], get 2] = [1, 2, 2] := by decide
+
+end Turns
 
 /-! ## The acts are those of a handler
 
