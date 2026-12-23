@@ -3392,7 +3392,7 @@ export class Growth {
   static async trailing(this: void, print: (line: string) => void): Promise<number> {
     let failed = 0;
     const step = Budget.STEP.bytesWritten ?? 0;
-    for (const run of ["held", "unheld", "beside", "hosted"] as const)
+    for (const run of ["held", "unheld", "beside", "hosted", "logged", "same"] as const)
       for (let at = 0; at < TRAILING; at += 1) {
         const room = step + 3 * LIMITS.documentBytes + (at * LIMITS.documentBytes) / TRAILING;
         const { failure, retired, written } = await new Replay(SEED).trailing(room, run);

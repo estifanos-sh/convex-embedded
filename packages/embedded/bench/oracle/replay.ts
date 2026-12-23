@@ -1568,10 +1568,11 @@ export class Replay {
    * leaving `room` bytes to write: the maps its fold retired, and the bytes the commit wrote. The
    * run is a push that holds both texts (`held`), one that holds neither (`unheld`), one that
    * holds the first alone, then a short one, and writes another row's label of {@link GROWN}
-   * characters (`beside`), or the application's own call (`hosted`). */
+   * characters (`beside`), the application's own call (`hosted`), or its own call writing a
+   * list too, another row's as long (`logged`) or half as long beside the short text (`same`). */
   async trailing(
     room: number,
-    run: "held" | "unheld" | "beside" | "hosted",
+    run: "held" | "unheld" | "beside" | "hosted" | "logged" | "same",
   ): Promise<{ failure?: Failure; retired: number; written: number }> {
     const out = { retired: 0, written: 0 };
     return await this.#quiet(async () => {
@@ -1585,16 +1586,20 @@ export class Replay {
             this.#store.docs("chunkMaps").filter((doc) => doc.field === field).length;
           await this.#outweigh(field, TRAILING);
           const before = maps();
-          const beside = run === "beside" ? await this.#inserted() : undefined;
-          const jot = await this.#jot(key, ["body", NOTE], "x");
+          const beside = run === "beside" || run === "logged" ? await this.#inserted() : undefined;
+          const jot = await this.#jot(key, run === "same" ? [NOTE] : ["body", NOTE], "x");
           const args = {
             ...jot.args,
             key: this.#key(),
             room,
             value: 0,
-            ...(beside === undefined ? {} : { beside: beside.id, label: "l".repeat(GROWN) }),
+            ...(beside === undefined ? {} : { beside: beside.id }),
+            ...(run === "beside" ? { label: "l".repeat(GROWN) } : {}),
+            ...(run === "logged" ? { blocks: [{ t: "b".repeat(GROWN) }] } : {}),
+            ...(run === "same" ? { beside: id, blocks: [{ t: "b".repeat(GROWN / 2) }] } : {}),
           };
-          if (run === "hosted") await this.#registry.mutation("notes:heavy", args);
+          if (run === "hosted" || run === "logged" || run === "same")
+            await this.#registry.mutation("notes:heavy", args);
           else
             await this.#push([
               {
