@@ -43,7 +43,7 @@ pub fn frames(
     for (at, stream) in streams.iter_mut().enumerate() {
         let ours = |table: &str, row: &str, value: Option<&Value>| ours(at, table, row, value);
         let ((), moved) = stream.lend_in(event, |stream, order| {
-            let home = |table: &str, row: &str| {
+            let home = |table: &str, row: &str| -> Result<bool, storage::StorageError> {
                 Ok(match homes.get(&(table, row)) {
                     Some(Home::Copy(copy)) => {
                         !order.departed(table, row) && ours(table, row, Some(copy))?
@@ -52,8 +52,10 @@ pub fn frames(
                     None => true,
                 })
             };
+            let left =
+                |table: &str, row: &str| Ok(homes.contains_key(&(table, row)) && home(table, row)?);
             let named = stream
-                .departing_rows(order, push, (&ours, &home))
+                .departing_rows(order, push, (&ours, &left))
                 .and_then(|mut named| {
                     named.extend(Draft::projected(
                         order,
@@ -465,7 +467,7 @@ impl Draft<'_> {
         &self,
         order: &Order<'_, '_>,
         push: &Push,
-        (ours, home): (&storage::room::Ours<'_>, &Homed<'_>),
+        (ours, left): (&storage::room::Ours<'_>, &Homed<'_>),
     ) -> Result<Vec<Named>, storage::StorageError> {
         let mut named = Vec::new();
         for image in &push.after_images {
@@ -475,9 +477,9 @@ impl Draft<'_> {
                 value,
                 ..
             } = image
-                && order.holding(&self.tables, table, row_id)
+                && self.tables.contains_key(table)
                 && !ours(table, row_id, Some(value))?
-                && home(table, row_id)?
+                && left(table, row_id)?
                 && let Some(departing) = Self::departing(order, table, row_id)
             {
                 named.push(departing);

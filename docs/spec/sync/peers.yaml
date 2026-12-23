@@ -2047,11 +2047,12 @@ Departed:
     (fields/sealed.yaml, Audience). A's ends, once the landing states the move, hold the row as
     withheld (fields/disclosure.yaml, Withheld): their lists skip it, and a `get` loads online and
     is refused `EMBEDDED_UNHELD` offline; the old room learns only that the row left, and a
-    rejection of the move restores it (Released). A row moves out of a room only where the store met
-    it there. A move is its author's word until the deployment answers it: an end withholds from the
-    room a row its own undecided departure left, and another author's departure moves nothing there,
-    so a member claiming a move the deployment never made hides no co-member's edit of the row
-    (`lean/Embedded/RoomStore.lean`, `claim_hides_nothing`, `claim_covers_nothing`). A decided
+    rejection of the move restores it (Released). A row moves out of its room alone (Projected),
+    which is told whether or not a frame of the row still stands there. A move is its author's word
+    until the deployment answers it: an end withholds from the room a row its own undecided
+    departure left, and another author's departure moves nothing there, so a member claiming a move
+    the deployment never made hides no co-member's edit of the row (`lean/Embedded/RoomStore.lean`,
+    `claim_hides_nothing`, `claim_covers_nothing`). A decided
     departure leaves no record of its own, so the row's presence is one function of the undecided
     frames the end holds, whatever order the facts came in (`presence_order_free`,
     `decided_restores`). Of concurrent moves of one row the deployment's order picks one, and each
