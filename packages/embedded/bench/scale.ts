@@ -4327,11 +4327,12 @@ const shapesAxis = async (size: number): Promise<void> => {
 
     /**
      * A typing shape's row on a device: `samples` keystrokes, one every `every` ms whatever is
-     * answered, each the text the writer's own watch shows with one mark more. Red unless the
-     * deployment's text keeps every mark and the writer's own watch showed each within
-     * {@link OWN_MS} of its call: a device's own write reads back at once, online, before the
-     * deployment's copy lands (docs/spec/queries/watches.yaml, OwnWrites), so no keystroke waits
-     * on the network and none is written from a text lacking the one before it.
+     * answered, each the text the writer's own watch shows with one mark more. Two rows, each a
+     * gate of its own: red unless the deployment's text keeps every mark, and red unless the
+     * writer's own watch showed each within {@link OWN_MS} of its call. A device's own write reads
+     * back at once, online, before the deployment's copy lands (docs/spec/queries/watches.yaml,
+     * OwnWrites), so no keystroke waits on the network and none is written from a text lacking
+     * the one before it.
      */
     const typing = async (shape: Shape, every: number, lag: number | undefined): Promise<void> => {
       const window = `shapes ${size} ${shape.name}`;
@@ -4390,19 +4391,25 @@ const shapesAxis = async (size: number): Promise<void> => {
       report({
         axis: "shapes",
         size,
-        operation: `device: ${shape.name}`,
+        operation: `device: ${shape.name}, keystrokes the deployment keeps`,
         ms: spread(own),
-        counted: {
-          keystrokes: SAMPLES,
-          kept,
-          shown: own.length,
-          shownWithinOwnMs: prompt,
-          refused: refused.length,
-        },
-        ...(kept === SAMPLES && prompt === SAMPLES
+        counted: { keystrokes: SAMPLES, kept, refused: refused.length },
+        ...(kept === SAMPLES
           ? {}
           : {
-              red: `of ${SAMPLES} keystrokes the deployment's text keeps ${kept}, and the writer's own watch showed ${own.length}, ${prompt} of them within ${OWN_MS} ms of the call${refused[0] === undefined ? "" : `; ${refused.length} calls failed, the first: ${refused[0]}`}`,
+              red: `of ${SAMPLES} keystrokes the deployment's text keeps ${kept}${refused[0] === undefined ? "" : `; ${refused.length} calls failed, the first: ${refused[0]}`}`,
+            }),
+      });
+      report({
+        axis: "shapes",
+        size,
+        operation: `device: ${shape.name}, keystrokes its own watch shows within ${OWN_MS} ms`,
+        ms: spread(own),
+        counted: { keystrokes: SAMPLES, shown: own.length, shownWithinOwnMs: prompt },
+        ...(prompt === SAMPLES
+          ? {}
+          : {
+              red: `of ${SAMPLES} keystrokes the writer's own watch showed ${own.length}, ${prompt} of them within ${OWN_MS} ms of the call`,
             }),
       });
     };

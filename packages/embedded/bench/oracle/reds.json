@@ -1678,16 +1678,30 @@
   {
     "side": "scale",
     "harness": "enterprise scale",
-    "gate": "shapes device: one writer typing into one text every 200 ms, 40 ms each way from the deployment",
+    "gate": "shapes device: one writer typing into one text every 200 ms, 40 ms each way from the deployment, keystrokes the deployment keeps",
     "owner": "protocol redesign (T-01a2a0bd-8e42-7582-bbac-fd9ca0b8656e)",
-    "cause": "the writer's own push answer puts its field behind (docs/spec/fields/merge.yaml, Behind), and while the chunk read is asked the writer's watch of the row answers nothing (docs/spec/queries/watches.yaml, Late): over 50 keystrokes in 10 s the field is behind 9.8 s, the watch owes 194 runs and reruns 3 times for 50 own writes, and the chunk read asked at each push answer under the page's last capability answers `renew` 53 times and is not asked again when the page answer brings the next (docs/spec/fields/feeds.yaml, Renewed, Reasked), the field caught 113 ms after the last keystroke; every keystroke commits on the device at once and none is forwarded, but each is written from the text the watch shows, so one typed while it is held replaces the marks before it and the deployment keeps 4 of 50 (three runs of three, main b9d968b5, traced in crates/kernel/src/watches.rs, stalled)"
+    "cause": "each keystroke is written from the text the writer's own watch shows, and that watch answers nothing while the field's chunk read is asked (docs/spec/queries/watches.yaml, Late): the read asked at each push answer under the page's last capability answers `renew` 53 times in 10 s and is queued behind the writer's next push when `renew` lands (docs/spec/fields/feeds.yaml, Renewed; docs/spec/sync/driver.yaml, Follow), so the field is behind 9.8 of 10 s, a keystroke typed then replaces the marks before it, and the deployment keeps 4 of 50 (three runs of three, main b9d968b5; 4 and 5 of 50 on main 0d2c231e)"
   },
   {
     "side": "scale",
     "harness": "enterprise scale",
-    "gate": "shapes device: one writer typing into one text every 50 ms",
+    "gate": "shapes device: one writer typing into one text every 200 ms, 40 ms each way from the deployment, keystrokes its own watch shows within 20 ms",
     "owner": "protocol redesign (T-01a2a0bd-8e42-7582-bbac-fd9ca0b8656e)",
-    "cause": "with no lag, at 20 keystrokes a second the writer's watch stops showing its own writes as it does 40 ms from the deployment at 5 a second: the deployment keeps 6, 8 and 9 of 50 in three runs (the last on main 0d2c231e, a keystroke shown up to 12.8 s after its call), and the protocol lane (T-01a291cd-debc-75cf-8d45-9fa9e3ef3f85) saw the text collapse in six runs of six on each of main e0b165d9 and 61a1ff57; untraced at this rate, and read as the same hold, the field behind from each push answer until its chunk read lands (docs/spec/queries/watches.yaml, Late; docs/spec/fields/merge.yaml, Behind), the answers arriving slower than the keystrokes"
+    "cause": "the writer's own push answer puts its field behind (docs/spec/fields/merge.yaml, Behind), and until the chunk read it asks lands his watch of the row answers nothing (docs/spec/queries/watches.yaml, Late), so a keystroke made then shows only when the read answers, a page answer and a read's round trip later: 2 of 50 keystrokes show within 20 ms of their call on main 0d2c231e, every one committed on the device at once and none forwarded (traced in crates/kernel/src/watches.rs, stalled)"
+  },
+  {
+    "side": "scale",
+    "harness": "enterprise scale",
+    "gate": "shapes device: one writer typing into one text every 50 ms, keystrokes the deployment keeps",
+    "owner": "protocol redesign (T-01a2a0bd-8e42-7582-bbac-fd9ca0b8656e)",
+    "cause": "with no lag, at 20 keystrokes a second the deployment folds one keystroke about every 300 ms, so the writer always has a push unanswered and his row's chunk read waits behind the newest (docs/spec/sync/driver.yaml, Follow, queued): traced on main 0d2c231e, it was queued 95 times and no read was asked from 0.3 s until the last push answered at 15.0 s, the device's version unmoved; his watch answers nothing all that time (docs/spec/queries/watches.yaml, Late), and each keystroke is written from the text it shows, so the deployment keeps 6, 8, 8 and 9 of 50 in four runs; the protocol lane (T-01a291cd-debc-75cf-8d45-9fa9e3ef3f85) saw the text collapse in six runs of six on each of main e0b165d9 and 61a1ff57"
+  },
+  {
+    "side": "scale",
+    "harness": "enterprise scale",
+    "gate": "shapes device: one writer typing into one text every 50 ms, keystrokes its own watch shows within 20 ms",
+    "owner": "protocol redesign (T-01a2a0bd-8e42-7582-bbac-fd9ca0b8656e)",
+    "cause": "with no lag, at 20 keystrokes a second the deployment folds one keystroke about every 300 ms, so the writer always has a push unanswered and his row's chunk read waits behind the newest (docs/spec/sync/driver.yaml, Follow, queued): traced on main 0d2c231e, it was queued 95 times and no read was asked from 0.3 s until the last push answered at 15.0 s, the device's version unmoved; his watch answers nothing all that time (docs/spec/queries/watches.yaml, Late), so 7 of 50 keystrokes show within 20 ms of their call and one shows 12.8 s after it"
   },
   {
     "side": "planted",
