@@ -1517,6 +1517,12 @@ Ranked:
     renders in its own transaction, the settle of a deferred one (fields/log.yaml, Hold), the
     fold of a held field; each writes the unit's row anyway, so a mark contends for no document its
     render does not already write, and a deferred record's push, which renders nothing, moves none.
+    The plain unit of a row a record inserts is rendered by the record's run, never its crossing:
+    the run renders it from the record's own frames as the crossing would, the one `UnitRow` over no
+    unit the row held, so the insert stores it where the row's room is known before its id, and the
+    run stores it as it closes where the row does not hold its render (fields/log.yaml, Inserted),
+    and the row is written once, as plain Convex's insert is (principles.Cost); a frame the crossing
+    then refuses refuses the push, so no row keeps a render of a frame it refused.
     The row's plain unit keeps beside its marks the row's epoch at the deployment: the reference
     of the arrival record whose push last moved the row into its room, written by that push's
     render, none for a row no arrival moved there, so the answer states where the row stands in
