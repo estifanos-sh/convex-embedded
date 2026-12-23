@@ -66,6 +66,7 @@ pub(super) mod spelled;
 pub(super) mod stale;
 pub(super) mod stored;
 pub(super) mod tampered;
+pub(super) mod terminal;
 pub(super) mod twice;
 pub(super) mod undone;
 pub(super) mod unopened;

@@ -25,6 +25,8 @@ pub(super) struct Socket {
     input: ChildStdin,
     output: BufReader<ChildStdout>,
     current: u32,
+    /// The sockets cores dialed that the deployment opened.
+    pub(super) connects: u32,
     pub(super) sent: BTreeMap<String, u64>,
     /// The frames the core sent and the deployment answered, in order, kept only for a gate that
     /// reads them.
@@ -123,6 +125,7 @@ impl Socket {
             input,
             output,
             current: 0,
+            connects: 0,
             sent: BTreeMap::new(),
             heard: None,
             hearing: None,
@@ -734,6 +737,7 @@ impl Socket {
     /// Opens the socket `socket` the seated session's core dialed: the input its host hands it.
     pub(super) fn connect(&mut self, socket: u32) -> Result<CoreInput<'static>, String> {
         self.current = socket;
+        self.connects += 1;
         self.stalled.remove(&self.session);
         self.exchange(r#"{"connect":true}"#)?;
         Ok(CoreInput::Connected {
