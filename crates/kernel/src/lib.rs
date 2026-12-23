@@ -183,6 +183,12 @@ pub fn meter_rewound(seated: bool) -> Result<[usize; 2], String> {
     handlers::meter_rewound(seated).map_err(|error| error.to_string())
 }
 
+/// docs/spec/runtime/kernel.yaml, Gauged; docs/spec/fields/lineage.yaml, Filed
+#[cfg(feature = "counters")]
+pub fn meter_thrown() -> Result<[u64; 2], String> {
+    handlers::meter_thrown().map_err(|error| error.to_string())
+}
+
 /// docs/spec/runtime/kernel.yaml, Gauged; docs/spec/runtime/limits/transactions.yaml, Predicted
 #[cfg(feature = "counters")]
 #[derive(Debug, Clone, Copy)]

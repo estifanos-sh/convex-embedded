@@ -59,6 +59,7 @@ impl Limits {
     pub const FIELD_BYTES_WRITTEN: usize = 2_048;
     pub const LINEAGE_BYTES_READ: usize = 512;
     pub const COMPONENT_ROW_BYTES: usize = 256;
+    pub const MINT_BLOCK: usize = 32;
     pub const LOAD_INDEX_RANGES: usize = 12;
     pub const FOLD_INDEX_RANGES: usize = 12;
     pub const BORN_INDEX_RANGES: usize = 5;

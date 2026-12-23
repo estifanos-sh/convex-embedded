@@ -2218,6 +2218,70 @@ export class Replay {
    * `runs_exact`; `lean/Embedded/Insert.lean`, `one_candidate`), so a record of 20 inserts at consecutive counters reads
    * one, one of 20 a counter apart reads 20, and one claiming a filed id at the end of its run is
    * refused. */
+  /** docs/spec/fields/lineage.yaml, Filed: a record of 33 inserts at consecutive counters files two
+   * blocks, of 32 ids and of one, and a later record naming the id at either edge of the split, or
+   * the first block's first, writes the row its insert took (`lean/Embedded/Insert.lean`, `blocks_file`). */
+  async #edges(): Promise<void> {
+    const key = this.#key();
+    this.#counter += 1;
+    const clock = 5 * MINTING * MINTING;
+    const ids = Array.from({ length: 33 }, (_, at) =>
+      Replay.#minted(App.TABLE, REPLICA, clock + at),
+    );
+    await this.#push([
+      {
+        ...this.#sent(
+          "fill",
+          { key, count: 33 },
+          this.#counter,
+          key,
+          false,
+          [],
+          ids.join(","),
+          () => {},
+        ),
+        clock,
+        minted: 33,
+      },
+    ]);
+    const blocks = this.#store.tabled.written["mints"] ?? 0;
+    if (blocks !== 2)
+      this.#fail("touched", `a record of 33 inserts wrote ${blocks} mints blocks, not 2`);
+    for (const at of [0, 31, 32]) {
+      this.#counter += 1;
+      await this.#push([
+        {
+          ...this.#sent(
+            "label",
+            { id: ids[at] ?? "", label: `edge${at}` },
+            this.#counter,
+            this.#key(),
+            false,
+            [],
+            undefined,
+            () => {},
+          ),
+          clock: clock + ids.length,
+        },
+      ]);
+    }
+    const rows = this.#store
+      .docs(this.#store.scoped(App.TABLE))
+      .filter((each) => each.key === key)
+      .sort((a, b) => Number(a._creationTime) - Number(b._creationTime));
+    const labels = rows.map((each) => each.label ?? "");
+    if (
+      labels[0] !== "edge0" ||
+      labels[31] !== "edge31" ||
+      labels[32] !== "edge32" ||
+      labels.filter(Boolean).length !== 3
+    )
+      this.#fail(
+        "touched",
+        `the ids at the edges of a 33-insert split labelled ${JSON.stringify(labels)}`,
+      );
+  }
+
   async minting(): Promise<Failure | undefined> {
     return await this.#quiet(async () => {
       try {
@@ -2249,12 +2313,14 @@ export class Replay {
               },
             ]);
             const ranges = this.#store.tabled.ranged["mints"] ?? 0;
-            if (ranges !== expected)
+            const blocks = this.#store.tabled.written["mints"] ?? 0;
+            if (ranges !== expected || blocks !== expected)
               this.#fail(
                 "touched",
-                `a record of ${MINTING} inserts ${apart} counter(s) apart read ${ranges} mints ranges, not ${expected}`,
+                `a record of ${MINTING} inserts ${apart} counter(s) apart read ${ranges} mints ranges and wrote ${blocks} blocks, not ${expected}`,
               );
           }
+          await this.#edges();
           this.#counter += 1;
           const key = this.#key();
           const clock = 3 * MINTING * MINTING;

@@ -363,9 +363,9 @@ export default defineSchema({
   mints: defineTable({
     table: v.string(),
     prefix: v.string(),
-    counter: v.number(),
-    rowId: v.string(),
-  }).index("by_table_and_prefix_and_counter", ["table", "prefix", "counter"]),
+    last: v.number(),
+    ids: v.array(v.string()),
+  }).index("by_table_and_prefix_and_last", ["table", "prefix", "last"]),
 
   passes: defineTable({ work: workValidator() }),
 

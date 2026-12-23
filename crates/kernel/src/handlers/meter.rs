@@ -390,6 +390,7 @@ pub(crate) struct Mark {
     born: usize,
     sittings: usize,
     placed: usize,
+    blocks: usize,
 }
 
 /// docs/spec/fields/log.yaml, Hold, Snapshot
@@ -555,6 +556,36 @@ fn prefix(id: &str) -> u64 {
     }
 }
 
+/// docs/spec/fields/lineage.yaml, Filed
+fn counted(id: &str) -> Option<(u64, u64)> {
+    match Minted::decode(id)
+        .as_ref()
+        .map(|minted| minted.bits.as_chunks::<8>().0)
+    {
+        Some(&[prefix, counter]) => Some((u64::from_be_bytes(prefix), u64::from_be_bytes(counter))),
+        _ => None,
+    }
+}
+
+/// docs/spec/fields/lineage.yaml, Filed
+const fn block(table: usize) -> usize {
+    Limits::COMPONENT_ROW_BYTES + 2 * table + Limits::MINT_BLOCK * (2 + Limits::LONGEST_ID)
+}
+
+/// docs/spec/fields/lineage.yaml, Filed
+#[derive(Clone, Copy)]
+struct Tail {
+    next: u64,
+    room: usize,
+}
+
+/// docs/spec/fields/lineage.yaml, Filed; docs/spec/runtime/dispatch.yaml, Foreseen
+struct Opened {
+    key: (String, u64),
+    prior: Option<Tail>,
+    cost: [(Metric, usize); 5],
+}
+
 /// docs/spec/runtime/dispatch.yaml, Foreseen
 fn slot<'a, V: Default>(
     map: &'a mut FxHashMap<String, V>,
@@ -578,6 +609,10 @@ fn missing() -> StorageError {
 struct Replay {
     /// docs/spec/runtime/dispatch.yaml, Foreseen
     prefixes: FxHashMap<u64, usize>,
+    /// docs/spec/fields/lineage.yaml, Filed
+    tails: FxHashMap<(String, u64), Tail>,
+    /// docs/spec/fields/lineage.yaml, Filed; docs/spec/runtime/dispatch.yaml, Foreseen
+    blocks: Vec<Opened>,
     /// docs/spec/fields/log.yaml, Born
     born: Born,
     /// docs/spec/sync/keys.yaml, Borne
@@ -814,7 +849,7 @@ impl Meter {
         if Minted::decode(text).is_some() && looked.insert(text.to_owned()) {
             added[0] += 1;
             added[1] += 1;
-            added[2] += Limits::COMPONENT_ROW_BYTES + 2 * table.len();
+            added[2] += block(table.len());
         }
     }
 
@@ -941,24 +976,70 @@ impl Meter {
                 1
             }
         };
+        let mint = block(table.len());
         // docs/spec/fields/lineage.yaml, Filed
-        let mint = Limits::COMPONENT_ROW_BYTES + 2 * table.len();
+        let (opened, started) = match counted(id) {
+            Some((reached, counter)) => {
+                let key = (table.to_owned(), reached);
+                let prior = replay.tails.get(&key).copied();
+                let (opened, started, tail) = match prior {
+                    Some(tail) if tail.next == counter && tail.room > 0 => (
+                        0,
+                        0,
+                        Tail {
+                            next: counter.saturating_add(1),
+                            room: tail.room - 1,
+                        },
+                    ),
+                    Some(tail) if tail.next == counter => (
+                        0,
+                        1,
+                        Tail {
+                            next: counter.saturating_add(1),
+                            room: Limits::MINT_BLOCK - 1,
+                        },
+                    ),
+                    _ => (
+                        1,
+                        1,
+                        Tail {
+                            next: counter.saturating_add(1),
+                            room: Limits::MINT_BLOCK - 1,
+                        },
+                    ),
+                };
+                replay.tails.insert(key.clone(), tail);
+                replay.blocks.push(Opened {
+                    key,
+                    prior,
+                    cost: [
+                        (Metric::DocumentsRead, opened),
+                        (Metric::BytesRead, opened * mint),
+                        (Metric::DatabaseQueries, opened),
+                        (Metric::DocumentsWritten, started),
+                        (Metric::BytesWritten, started * mint),
+                    ],
+                });
+                (opened, started)
+            }
+            None => (1, 1),
+        };
         self.predict(&[
-            (Metric::DocumentsRead, nested + minter),
+            (Metric::DocumentsRead, nested + minter + opened),
             (
                 Metric::BytesRead,
-                nested * size + minter * Limits::COMPONENT_ROW_BYTES,
+                nested * size + minter * Limits::COMPONENT_ROW_BYTES + opened * mint,
             ),
-            (Metric::DatabaseQueries, nested + minter + 1),
+            (Metric::DatabaseQueries, nested + minter + opened),
             (
                 Metric::DocumentsWritten,
-                usize::from(named) * Limits::INSERT_DOCUMENTS_WRITTEN + minter + 1,
+                usize::from(named) * Limits::INSERT_DOCUMENTS_WRITTEN + minter + started,
             ),
             (
                 Metric::BytesWritten,
                 usize::from(named) * (Limits::INSERT_BYTES_WRITTEN + 4 * table.len())
                     + minter * Limits::COMPONENT_ROW_BYTES
-                    + mint,
+                    + started * mint,
             ),
         ])
     }
@@ -1583,6 +1664,45 @@ impl Meter {
         Ok([replay.born.len(), replay.prefixes.len()])
     }
 
+    /// docs/spec/runtime/dispatch.yaml, Harness, Foreseen; docs/spec/fields/lineage.yaml, Filed
+    #[cfg(feature = "counters")]
+    pub(crate) fn thrown() -> Result<[u64; 2], StorageError> {
+        const WRITE: &str = "ceilings:write";
+        let mut replay = Self::new(true);
+        replay.replays(
+            &Value::Null,
+            Held {
+                epoch: true,
+                answered: true,
+            },
+            [0; 5],
+        )?;
+        let id = |counter: u64| {
+            let mut bits = [0; 16];
+            bits[8..].copy_from_slice(&counter.to_be_bytes());
+            Minted {
+                table: "nests",
+                bits,
+            }
+            .text()
+        };
+        for counter in 0..Limits::MINT_BLOCK as u64 {
+            replay.inserted("nests", &id(counter), 64, false)?;
+        }
+        let written = [Metric::DocumentsWritten, Metric::BytesWritten];
+        let before = written.map(|metric| replay.predicted[metric.at()]);
+        let mark = replay.mark();
+        replay.called(WRITE, true, 0, None)?;
+        replay.inserted("nests", &id(Limits::MINT_BLOCK as u64), 64, false)?;
+        replay.returned(WRITE);
+        replay.rewind(mark);
+        let mut stranded = [0; 2];
+        for ((left, metric), was) in stranded.iter_mut().zip(written).zip(before) {
+            *left = replay.predicted[metric.at()].abs_diff(was);
+        }
+        Ok(stranded)
+    }
+
     /// docs/spec/runtime/dispatch.yaml, Foreseen
     pub(crate) const fn replaying(&self) -> bool {
         self.mode.replay().is_some()
@@ -1624,6 +1744,10 @@ impl Meter {
                 .replay()
                 .map_or_default(|replay| replay.sittings.len()),
             placed: self.mode.replay().map_or_default(|replay| replay.placed),
+            blocks: self
+                .mode
+                .replay()
+                .map_or_default(|replay| replay.blocks.len()),
         }
     }
 
@@ -1657,6 +1781,18 @@ impl Meter {
                             replay.prefixes.remove(&reached);
                         }
                     }
+                }
+            }
+            // docs/spec/fields/lineage.yaml, Filed
+            let kept = mark.blocks.min(replay.blocks.len());
+            for opened in replay.blocks.drain(kept..).rev() {
+                match opened.prior {
+                    Some(tail) => replay.tails.insert(opened.key, tail),
+                    None => replay.tails.remove(&opened.key),
+                };
+                for (metric, cost) in opened.cost {
+                    let predicted = &mut self.predicted[metric.at()];
+                    *predicted = predicted.saturating_sub(cost as u64);
                 }
             }
             replay.sittings.truncate(mark.sittings);

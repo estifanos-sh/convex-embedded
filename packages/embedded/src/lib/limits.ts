@@ -55,6 +55,7 @@ export const LIMITS = {
   fieldBytesWritten: 2048,
   lineageBytesRead: 512,
   componentRowBytes: 256,
+  mintBlock: 32,
   loadIndexRanges: 12,
   foldIndexRanges: 12,
   bornIndexRanges: 5,

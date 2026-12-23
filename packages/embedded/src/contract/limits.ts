@@ -78,6 +78,8 @@ export const LIMITS_DECLARATION = {
   fieldBytesWritten: 2048,
   lineageBytesRead: 512,
   componentRowBytes: 256,
+  // docs/spec/fields/lineage.yaml, Filed
+  mintBlock: 32,
   loadIndexRanges: 12,
   foldIndexRanges: 12,
   bornIndexRanges: 5,

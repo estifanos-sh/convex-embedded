@@ -102,7 +102,9 @@ export class Meter {
     const looked =
       minted.length === 0 ? 0 : contexts.fields === 0 ? LIMITS.loadIndexRanges : contexts.fields;
     let mintedBytes = 0;
-    for (const table of minted) mintedBytes += LIMITS.componentRowBytes + 2 * table.length;
+    for (const table of minted)
+      mintedBytes +=
+        LIMITS.componentRowBytes + 2 * table.length + LIMITS.mintBlock * (2 + LIMITS.longestId);
     return Meter.plus(
       {
         documentsRead:

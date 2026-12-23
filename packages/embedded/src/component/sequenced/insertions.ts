@@ -1,4 +1,5 @@
 import { hostedError } from "../../lib/error";
+import { LIMITS } from "../../lib/limits";
 import type { Writer } from "../../sequence/writer";
 import type { MutationCtx } from "../server";
 import { Lineage } from "./lineage";
@@ -10,11 +11,16 @@ const claimRefused = (message: string) => hostedError("EMBEDDED_INVALID_ARGUMENT
 
 interface Claimed {
   readonly table: string;
-  readonly prefix: string;
-  readonly counter: number;
   readonly rowId: string;
   readonly ordinal: number;
   readonly lineage: string;
+}
+
+/** {@link Filed} */
+interface Run {
+  readonly lo: number;
+  hi: number;
+  readonly ids: string[];
 }
 
 /** {@link Filed}; docs/spec/sync/retention.yaml, Lineage */
@@ -36,7 +42,7 @@ export class Insertions extends Lineage {
     /** {@link Prefix} */
     const owned = new Map<string, boolean>([[writer.prefix, true]]);
     const claims: Claimed[] = [];
-    const runs = new Map<string, { table: string; counters: Set<number> }>();
+    const runs = new Map<string, { table: string; took: Map<number, string> }>();
     for (const [ordinal, lineage] of (minted.length === 0 ? [] : minted.split(",")).entries()) {
       const id = ids[ordinal];
       if (id === undefined || id === null || lineage.length === 0) continue;
@@ -51,35 +57,43 @@ export class Insertions extends Lineage {
       if (!owns)
         throw claimRefused(`A replay claims an id under ${parts.random}, no prefix of its root.`);
       const { table, prefix } = parts;
-      const run = runs.get(prefix) ?? { table, counters: new Set<number>() };
-      if (run.counters.has(parts.counter)) throw Insertions.#named(parts.counter, prefix);
-      run.counters.add(parts.counter);
+      const run = runs.get(prefix) ?? { table, took: new Map<number, string>() };
+      if (run.took.has(parts.counter)) throw Insertions.#named(parts.counter, prefix);
+      run.took.set(parts.counter, id);
       runs.set(prefix, run);
-      claims.push({ table, prefix, counter: parts.counter, rowId: id, ordinal, lineage });
+      claims.push({ table, rowId: id, ordinal, lineage });
     }
-    for (const [prefix, { table, counters }] of runs) await this.#unnamed(table, prefix, counters);
-    for (const { table, prefix, counter: claimed, rowId, ordinal, lineage } of claims) {
-      await this.db.insert("mints", { table, prefix, counter: claimed, rowId });
+    for (const [prefix, { table, took }] of runs)
+      for (const { lo, hi, ids: run } of Insertions.#runs(took)) {
+        const found = await this.block(table, prefix, lo, hi);
+        if (found !== null && Lineage.first(found) <= hi)
+          throw Insertions.#named(Math.max(lo, Lineage.first(found)), prefix);
+        for (let at = 0; at < run.length; at += LIMITS.mintBlock) {
+          const block = run.slice(at, at + LIMITS.mintBlock);
+          await this.db.insert("mints", {
+            table,
+            prefix,
+            last: lo + at + block.length - 1,
+            ids: block,
+          });
+        }
+      }
+    for (const { table, rowId, ordinal, lineage } of claims)
       if (filed.has(table))
         await this.db.insert("insertions", { table, rowId, owner, counter, ordinal, lineage });
-    }
   }
 
   /** {@link Filed} */
-  async #unnamed(table: string, prefix: string, counters: ReadonlySet<number>): Promise<void> {
-    const sorted = [...counters].sort((a, b) => a - b);
-    for (let at = 0; at < sorted.length;) {
-      const lo = sorted[at] ?? 0;
-      let hi = lo;
-      for (at += 1; sorted[at] === hi + 1; at += 1) hi += 1;
-      const row = await this.db
-        .query("mints")
-        .withIndex("by_table_and_prefix_and_counter", (q) =>
-          q.eq("table", table).eq("prefix", prefix).gte("counter", lo).lte("counter", hi),
-        )
-        .first();
-      if (row !== null) throw Insertions.#named(row.counter, prefix);
+  static #runs(this: void, took: ReadonlyMap<number, string>): Run[] {
+    const runs: Run[] = [];
+    for (const [counter, id] of [...took].sort(([a], [b]) => a - b)) {
+      const run = runs.at(-1);
+      if (run !== undefined && run.hi + 1 === counter) {
+        run.hi = counter;
+        run.ids.push(id);
+      } else runs.push({ lo: counter, hi: counter, ids: [id] });
     }
+    return runs;
   }
 
   static #named(this: void, counter: number, prefix: string) {

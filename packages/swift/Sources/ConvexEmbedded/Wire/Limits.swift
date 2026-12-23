@@ -56,6 +56,7 @@ extension Wire {
     static let fieldBytesWritten: Int = 2048
     static let lineageBytesRead: Int = 512
     static let componentRowBytes: Int = 256
+    static let mintBlock: Int = 32
     static let loadIndexRanges: Int = 12
     static let foldIndexRanges: Int = 12
     static let bornIndexRanges: Int = 5

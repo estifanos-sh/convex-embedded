@@ -2,6 +2,7 @@ import { Rows } from "../../lib/rows";
 import { type Infer, v, type Value } from "convex/values";
 
 import { Hasher, Hex } from "../../lib/digest";
+import { LIMITS } from "../../lib/limits";
 import { Domain } from "../../lib/domain";
 import { Minted } from "../../lib/minted";
 import { Pointer } from "../../lib/pointer";
@@ -153,25 +154,36 @@ export class Lineage {
     return await Promise.all(
       rows.map(async ({ table, lineage }) => {
         const parts = Lineage.minted(lineage);
-        return parts === undefined
-          ? null
-          : ((await this.mint(table, parts.prefix, parts.counter))?.rowId ?? null);
+        if (parts === undefined) return null;
+        const block = await this.block(table, parts.prefix, parts.counter, parts.counter);
+        if (block === null || Lineage.first(block) > parts.counter) return null;
+        return block.ids[parts.counter - Lineage.first(block)] ?? null;
       }),
     );
   }
 
-  /** {@link Lookup} */
-  protected async mint(
+  /** {@link Filed} */
+  protected async block(
     table: string,
     prefix: string,
-    counter: number,
+    lo: number,
+    hi: number,
   ): Promise<Doc<"mints"> | null> {
     return await this.db
       .query("mints")
-      .withIndex("by_table_and_prefix_and_counter", (q) =>
-        q.eq("table", table).eq("prefix", prefix).eq("counter", counter),
+      .withIndex("by_table_and_prefix_and_last", (q) =>
+        q
+          .eq("table", table)
+          .eq("prefix", prefix)
+          .gte("last", lo)
+          .lte("last", Math.min(hi + LIMITS.mintBlock - 1, Number.MAX_SAFE_INTEGER)),
       )
-      .unique();
+      .first();
+  }
+
+  /** {@link Filed} */
+  protected static first(this: void, block: Doc<"mints">): number {
+    return block.last - block.ids.length + 1;
   }
 
   /** {@link Rendered} */
