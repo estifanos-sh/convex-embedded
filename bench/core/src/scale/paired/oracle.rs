@@ -1799,6 +1799,17 @@ fn signin(
     driven.drive(inputs)
 }
 
+/// A reaction or visit pending as its device's process went ([`Rooms::stood`]): its device, the
+/// id it was laid under, the id it counts, and the mutation id of the forward its core laid it
+/// again as, once one did, minted by the core and so no other call's (docs/spec/storage/outbox.md,
+/// Parked).
+struct Stood {
+    at: usize,
+    laid: String,
+    of: String,
+    forward: Option<String>,
+}
+
 /// How a call left before it settled, so that its device keeps a `rejected` revision of its own
 /// that no refusal of the deployment's names (docs/spec/mutations/revisions.yaml, Called).
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -2123,14 +2134,13 @@ pub(super) struct Rooms {
     /// reaction or visit the deployment decides waits apart with nothing behind it
     /// (docs/spec/runtime/kernel.yaml, Loaded, Admitted).
     unrun: std::collections::BTreeMap<String, u32>,
-    /// Each reaction and visit pending as its device's process went, by device, the id it was laid
-    /// under and the id it counts: one still laid at the end as a gated call bound to an account
-    /// no live provider of its device names stands, waiting for that account (docs/spec/runtime/
-    /// kernel.yaml, Gated), where one the outbox no longer holds, or holds bound to an account
-    /// signed in, is lost unless the deployment refused it: its forward, laid again under an id of
-    /// its own (docs/spec/storage/outbox.md, Parked), is named by its path and the id it counts
-    /// among the refusals since its process went, counted from the deployment's at that point.
-    stood: Vec<(usize, Option<String>, String, &'static str, usize)>,
+    /// Each reaction and visit pending as its device's process went, kept across later
+    /// relaunches: one still laid at the end as a gated call bound to an account no live provider
+    /// of its device names stands, waiting for that account (docs/spec/runtime/kernel.yaml,
+    /// Gated), where one the outbox no longer holds, or holds bound to an account signed in, is
+    /// lost unless the deployment refused its forward, laid again under an id of its own
+    /// (docs/spec/storage/outbox.md, Parked).
+    stood: Vec<Stood>,
     /// Each device's Members sheet: its `members:refused` watch, `members:list` the id after it.
     sheets: [u32; DEVICES],
     /// The role each device's newest change since the last quiet asked for its co-member, who
@@ -4740,38 +4750,49 @@ impl Rooms {
         u32::try_from(waits.count()).unwrap_or(u32::MAX)
     }
 
-    /// The reactions or visits counting `id` that stand at the end ([`Self::stood`]): the exact
-    /// laid id still in its device's outbox, gated and bound to an account no live provider of
-    /// that device names (docs/spec/runtime/kernel.yaml, Gated), or its forward refused by the
-    /// deployment, each refusal counted once (docs/spec/mutations/revisions.yaml, Called).
-    fn standing(&self, id: &str, refused: &[serde_json::Value]) -> Result<u32, String> {
-        let mut standing = 0;
-        let mut forwards: Vec<(usize, &serde_json::Value)> = refused.iter().enumerate().collect();
-        for (at, mutation, of, path, since) in &self.stood {
-            let (true, Some(mutation)) = (of == id, mutation) else {
-                continue;
+    /// Records, for each call of device `at` in [`Self::stood`], the forward its core laid it again
+    /// as, before that core goes (docs/spec/storage/outbox.md, Parked).
+    fn hand(&mut self, at: usize) -> Result<(), String> {
+        let core = &self.world.peer(at)?.driven.core;
+        for stood in self
+            .stood
+            .iter_mut()
+            .filter(|stood| stood.at == at && stood.forward.is_none())
+        {
+            stood.forward = core.handed(&stood.laid);
+        }
+        Ok(())
+    }
+
+    /// The reactions or visits that stand at the end ([`Self::stood`]), by the id they count: the
+    /// exact laid call still in its device's outbox, gated and bound to an account no live provider
+    /// of that device names (docs/spec/runtime/kernel.yaml, Gated), or its own forward refused by
+    /// the deployment (docs/spec/mutations/revisions.yaml, Called).
+    fn standing(&mut self) -> Result<BTreeMap<String, u32>, String> {
+        for at in 0..DEVICES {
+            self.hand(at)?;
+        }
+        let refused: BTreeSet<String> = self
+            .world
+            .socket
+            .refused()?
+            .iter()
+            .filter_map(|forward| forward["mutation"].as_str().map(str::to_owned))
+            .collect();
+        let mut standing = BTreeMap::new();
+        for stood in &self.stood {
+            let held = if let Some(forward) = &stood.forward {
+                refused.contains(forward)
+            } else {
+                let core = &self.world.peer(stood.at)?.driven.core;
+                let laid = core
+                    .outbox_call(&stood.laid)
+                    .map_err(|error| error.to_string())?;
+                matches!(laid, Some(storage::outbox::Queued { gated: Some(Some(account)), .. })
+                    if !core.named_accounts().contains(&account))
             };
-            let target = if *path == "pages:visit" { "page" } else { "id" };
-            if let Some(index) = forwards.iter().position(|(order, forward)| {
-                order >= since
-                    && forward["path"].as_str() == Some(path)
-                    && forward["args"][target].as_str() == Some(id)
-            }) {
-                forwards.swap_remove(index);
-                standing += 1;
-                continue;
-            }
-            let core = &self.world.peer(*at)?.driven.core;
-            let laid = core
-                .outbox_call(mutation)
-                .map_err(|error| error.to_string())?;
-            if let Some(storage::outbox::Queued {
-                gated: Some(Some(account)),
-                ..
-            }) = laid
-                && !core.named_accounts().contains(&account)
-            {
-                standing += 1;
+            if held {
+                *standing.entry(stood.of.clone()).or_default() += 1;
             }
         }
         Ok(standing)
@@ -6393,6 +6414,7 @@ impl Rooms {
                 // anyone before the process went, and it never runs (docs/spec/runtime/kernel.yaml,
                 // Gated).
                 let unnamed = self.end_unread(at, (true, true));
+                self.hand(at)?;
                 let online = self.online(at);
                 let crash = matches!(act, Act::Crash { .. });
                 let empty = matches!(act, Act::Empty { .. });
@@ -6513,7 +6535,6 @@ impl Rooms {
                         .into_iter()
                         .map(|(device, block, typed, saved)| (device, block, None, typed, saved)),
                 );
-                let since = self.world.socket.refused()?.len();
                 let mut behind = false;
                 for Unsettled {
                     at: device,
@@ -6525,15 +6546,15 @@ impl Rooms {
                     match then {
                         _ if *device != at => {}
                         Then::Reacted { comment: id } | Then::Visited { page: id } => {
-                            let path = match then {
-                                Then::Visited { .. } => "pages:visit",
-                                _ => "comments:react",
-                            };
                             if behind {
                                 *self.unrun.entry(id.clone()).or_default() += 1;
-                            } else {
-                                self.stood
-                                    .push((at, mutation.clone(), id.clone(), path, since));
+                            } else if let Some(laid) = mutation {
+                                self.stood.push(Stood {
+                                    at,
+                                    laid: laid.clone(),
+                                    of: id.clone(),
+                                    forward: None,
+                                });
                             }
                         }
                         _ => behind = true,
@@ -8540,7 +8561,7 @@ impl Rooms {
         }
         self.opened()?;
         let blocks = self.world.socket.rows("blocks")?;
-        let refused = self.world.socket.refused()?;
+        let standing = self.standing()?;
         // docs/spec/mutations/online.yaml, Offline; docs/spec/storage/outbox.md, Twice
         for row in self.world.socket.rows("comments")? {
             let Some(&(before, made)) = row["_id"].as_str().and_then(|id| self.reacted.get(id))
@@ -8552,7 +8573,7 @@ impl Rooms {
                 Some(id) => {
                     self.unrun.get(id).copied().unwrap_or_default()
                         + self.waiting(id)
-                        + self.standing(id, &refused)?
+                        + standing.get(id).copied().unwrap_or_default()
                 }
                 None => 0,
             };
@@ -8583,7 +8604,7 @@ impl Rooms {
                 .fold(0.0, |sum, value| sum + value);
             let unrun = self.unrun.get(id).copied().unwrap_or_default()
                 + self.waiting(id)
-                + self.standing(id, &refused)?;
+                + standing.get(id).copied().unwrap_or_default();
             let fewest = f64::from(made) - f64::from(unrun);
             if held > f64::from(made) + 0.5 || held < fewest - 0.5 {
                 self.failed.push((

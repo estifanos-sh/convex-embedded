@@ -288,6 +288,9 @@ pub struct Core {
     panics: bool,
     #[cfg(feature = "counters")]
     unstood: u64,
+    /// docs/spec/storage/outbox.md, Parked
+    #[cfg(feature = "counters")]
+    handed: BTreeMap<String, String>,
     /// docs/spec/runtime/kernel.yaml, Trimmed
     pages: pages::Pages,
 }
@@ -551,6 +554,8 @@ impl Core {
             panics: false,
             #[cfg(feature = "counters")]
             unstood: 0,
+            #[cfg(feature = "counters")]
+            handed: BTreeMap::new(),
             pages: pages::Pages::default(),
             install: install::Install::default(),
             awaiting: BTreeMap::new(),

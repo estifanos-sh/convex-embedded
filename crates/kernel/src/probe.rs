@@ -224,6 +224,13 @@ impl Core {
             .collect()
     }
 
+    /// docs/spec/storage/outbox.md, Parked
+    #[cfg(feature = "counters")]
+    #[must_use]
+    pub fn handed(&self, laid: &str) -> Option<String> {
+        self.handed.get(laid).cloned()
+    }
+
     /// docs/spec/storage/outbox.md, Live, Renames
     #[cfg(feature = "counters")]
     pub fn outbox_call(
