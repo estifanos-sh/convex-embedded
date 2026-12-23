@@ -2912,8 +2912,16 @@ const notes = {
     },
   }),
   heavy: replicated.mutation({
-    args: { key: v.string(), room: v.number(), value: v.number() },
-    handler: async (ctx, { key, room, value }) => {
+    args: {
+      key: v.string(),
+      room: v.number(),
+      value: v.number(),
+      id: v.optional(v.id("notes")),
+      body: v.optional(v.string()),
+      note: v.optional(v.string()),
+    },
+    handler: async (ctx, { key, room, value, id, body, note }) => {
+      if (id !== undefined) await ctx.db.patch("notes", id, { body, note });
       for (
         let left = (await ctx.meta.getTransactionMetrics()).bytesWritten.remaining - room;
         left > PADDED;

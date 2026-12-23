@@ -166,6 +166,10 @@ const ANSWERED = 1_000_000;
 const NAMED = 300;
 /** {@link Replay.crowded}: the pushes that each write every text. */
 const CROWDED = 4;
+/** {@link Replay.trailing}: the re-key maps kept, more than any push there may retire, and the ids its
+ * record mints, past the rows its inserts take. */
+const TRAILING = 12;
+const TRAILING_ROWS = 32;
 /** The inserts of each record {@link Replay.minting} pushes. */
 const MINTING = 20;
 /** The rows one `fill` call of {@link Replay.absorbed} inserts. */
@@ -1264,33 +1268,10 @@ export class Replay {
           await this.#push([await this.#jot(key, named, "seed")]);
           await this.#settle();
           const field = Lineage.ref(App.TABLE, id, named.at(-1) ?? "body");
-          const control = () => {
-            const doc = this.#store.docs("chunkHeads").find((each) => each.field === field);
-            if (doc === undefined || typeof doc.weight !== "number")
-              return this.#fail("threw", `the held text ${field} has no control`);
-            const mapped = record(doc.mapped)?.weight;
-            return {
-              id: doc._id,
-              weight: doc.weight,
-              mapped: typeof mapped === "number" ? mapped : 0,
-            };
-          };
-          const { id: head, weight, mapped } = control();
-          await this.#store.write(async (ctx) => {
-            for (let inc = -1; inc >= -2; inc -= 1)
-              await ctx.db.insert("chunkMaps", {
-                field,
-                inc,
-                version: 1,
-                map: new Uint8Array(weight + OVER).buffer,
-              });
-            await ctx.db.patch("chunkHeads", head, {
-              mapped: { weight: mapped + 2 * (weight + OVER), least: -2 },
-            });
-          });
+          await this.#outweigh(field, 2);
           for (let at = 0; at < CROWDED; at += 1) {
             await this.#push([await this.#jot(key, named, "x", `label ${at}`)]);
-            const now = control();
+            const now = this.#control(field);
             excess.push(now.mapped - now.weight);
             await this.#settle();
           }
@@ -1298,6 +1279,36 @@ export class Replay {
         return { excess };
       } catch (error) {
         if (error instanceof Stop) return { failure: error.failure, excess };
+        throw error;
+      }
+    });
+  }
+
+  /** docs/spec/runtime/limits/transactions.yaml, Ranged: a push writing a text of {@link GROWN}
+   * characters, then a short one of the same row whose {@link TRAILING} re-key maps outweigh it, its
+   * run leaving `room` bytes to write: the maps its fold retired, and the bytes the commit wrote. */
+  async trailing(room: number): Promise<{ failure?: Failure; retired: number; written: number }> {
+    const out = { retired: 0, written: 0 };
+    return await this.#quiet(async () => {
+      try {
+        await this.#guard(async () => {
+          const { key, id } = await this.#grown();
+          await this.#push([await this.#jot(key, [NOTE], "seed")]);
+          await this.#settle();
+          const field = Lineage.ref(App.TABLE, id, NOTE);
+          const maps = () =>
+            this.#store.docs("chunkMaps").filter((doc) => doc.field === field).length;
+          await this.#outweigh(field, TRAILING);
+          const before = maps();
+          const jot = await this.#jot(key, ["body", NOTE], "x");
+          const args = { ...jot.args, key: this.#key(), room, value: 0 };
+          await this.#push([{ ...jot, name: "heavy", args, minted: TRAILING_ROWS }]);
+          out.retired = before - maps();
+          out.written = this.#store.spent?.bytesWritten ?? 0;
+        });
+        return out;
+      } catch (error) {
+        if (error instanceof Stop) return { failure: error.failure, ...out };
         throw error;
       }
     });
@@ -6872,6 +6883,33 @@ export class Replay {
         if (error instanceof Stop) return { failure: error.failure, ...out };
         throw error;
       }
+    });
+  }
+
+  /** The control of the held text `field`: its stored bytes and its re-key maps'. */
+  #control(field: string): { id: string; weight: number; mapped: number } {
+    const doc = this.#store.docs("chunkHeads").find((each) => each.field === field);
+    if (doc === undefined || typeof doc.weight !== "number")
+      return this.#fail("threw", `the held text ${field} has no control`);
+    const mapped = record(doc.mapped)?.weight;
+    return { id: doc._id, weight: doc.weight, mapped: typeof mapped === "number" ? mapped : 0 };
+  }
+
+  /** `count` re-key maps kept for the held text `field`, each {@link OVER} bytes past its stored
+   * bytes. */
+  async #outweigh(field: string, count: number): Promise<void> {
+    const { id, weight, mapped } = this.#control(field);
+    await this.#store.write(async (ctx) => {
+      for (let inc = -1; inc >= -count; inc -= 1)
+        await ctx.db.insert("chunkMaps", {
+          field,
+          inc,
+          version: 1,
+          map: new Uint8Array(weight + OVER).buffer,
+        });
+      await ctx.db.patch("chunkHeads", id, {
+        mapped: { weight: mapped + count * (weight + OVER), least: -count },
+      });
     });
   }
 
