@@ -6759,31 +6759,6 @@
   },
   {
     "side": "oracle",
-    "class": "act | the core never idled",
-    "steps": [
-      {
-        "op": "invite",
-        "at": 1,
-        "sealed": false
-      },
-      {
-        "op": "unslot",
-        "at": 1
-      },
-      {
-        "op": "rotate"
-      },
-      {
-        "op": "quiet"
-      }
-    ],
-    "entropy": 226,
-    "seeds": [226],
-    "owner": "oracle (T-01a29208-74ac)",
-    "cause": "after an unsealed invite and an unslot, a reset leaves the core never idling (docs/spec/sync/reset.md); drawn by the reset tail, not yet traced"
-  },
-  {
-    "side": "oracle",
     "class": "keyed | the deployment holds no keyring of private space \"#\"",
     "steps": [
       {
@@ -7049,5 +7024,55 @@
     "within": 86434,
     "owner": "storage (T-01a2923c-e384-7670-a695-abbf93a42ab4)",
     "cause": "an idle wake's maintenance step over the rich kind's history writes 348,578 bytes in one round, 86,434 past the one lsm::STEP (262,144 bytes) a step may write"
+  },
+  {
+    "side": "oracle",
+    "class": "online | device # shows no page # once the world is quiet",
+    "steps": [
+      {
+        "op": "invite",
+        "at": 1,
+        "sealed": false
+      },
+      {
+        "op": "unslot",
+        "at": 1
+      },
+      {
+        "op": "rotate"
+      },
+      {
+        "op": "quiet"
+      }
+    ],
+    "entropy": 226,
+    "seeds": [226],
+    "owner": "sealing (T-01a29208-8234-7692-980d-dcae0bac257d)",
+    "cause": "an unslot leaves device 1's borne keyless root unsent, its append in flight when the reset ends the session; the emptying reopen keeps no proposal of it, so no later driver sends the root and the page it roots never shows (docs/spec/sync/keys.yaml, Borne; docs/spec/storage/outbox.md, Kept)"
+  },
+  {
+    "side": "planted",
+    "class": "act | the core never idled",
+    "steps": [
+      {
+        "op": "invite",
+        "at": 1,
+        "sealed": false
+      },
+      {
+        "op": "unslot",
+        "at": 1
+      },
+      {
+        "op": "stop",
+        "at": 1
+      },
+      {
+        "op": "quiet"
+      }
+    ],
+    "entropy": 226,
+    "owner": "oracle (T-01a29208-74ac)",
+    "cause": "a host stop ends the session while an unslot's borne append is in flight; the ended client answered each keyring ask it was handed unanswered and the sealer asked it again, so the client owed an answer every turn and never retired; an ended client is handed no ask, and the next driver sends the append, which the quiet check's page shows (docs/spec/sync/remote.yaml, Ended)"
   }
 ]
