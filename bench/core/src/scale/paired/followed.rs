@@ -754,7 +754,7 @@ fn rehanded(pack: &str, program: &str, dir: &Path) -> Result<[usize; 3], String>
         let bob = world.peers.get_mut(1).ok_or("no second device")?;
         world
             .socket
-            .answering(&mut bob.driven, &|kind| kind == "Mutation")?;
+            .answering(&mut bob.driven, &|frame| frame["type"] == "Mutation")?;
         Ok(regranted(world.socket.heard.as_deref().unwrap_or_default()))
     })();
     world.socket.close();

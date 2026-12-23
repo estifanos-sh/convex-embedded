@@ -1,15 +1,40 @@
-//! `founded <notes pack> <pack> <socket> [dir]`: a sealed space created while its creator's keys
+//! `founded <notes pack> <pack> <socket> [dir]`: a private space created while its creator's keys
 //! load (docs/spec/runtime/kernel.yaml, Loaded; docs/spec/fields/sealed.yaml, Unkeyed;
 //! `lean/Embedded/Rode.lean`, Kept).
 //!
 //! - The space, a proposed rule change: today a creation's sealed argument is laid as a stand-in
 //!   while its keys load, since its audience is the row the call inserts (docs/spec/fields/sealed.yaml,
 //!   Laid), so its rerun is refused. Alice's network drops and returns, and before her keys answer again
-//!   she creates a shared space in the notes demo (`spaces:create`), its name sealed: the call
+//!   she creates a private space in the notes demo (`spaces:create`), its name sealed: the call
 //!   parks. Her app is killed and opened again, and her keys land. The deployment holds the space
 //!   once, its keyring orders its first `Key` right after its root, and Alice invites Bob by link, adds him
 //!   (`members:create`), and Bob opens the space and reads its name (docs/spec/sync/keys.yaml,
 //!   Borne, Added; docs/spec/storage/outbox.md, Parked).
+//! - First: a new account's first device, straight after its user signs up, creates a private space
+//!   before its account's root is appended (docs/spec/sync/keys.yaml, Recovery): online, the call
+//!   waits in memory, its caller unanswered, and runs again once the root's append is answered
+//!   (docs/spec/fields/sealed.yaml, Unkeyed): the caller hears the space's id and the deployment
+//!   holds it once, its keyring ordering its first `Key` right after its root.
+//! - Unreached: the same call with the device's link lost before the root's append is answered:
+//!   the wait ends on the socket's event and the caller hears `EMBEDDED_UNHELD`, nothing laid, so
+//!   once the link returns the deployment holds no space of it (docs/spec/fields/sealed.yaml,
+//!   Unkeyed; principles.Events).
+//! - Refused: the First call where the deployment refuses the account root's append: that refusal
+//!   ends the wait, the caller hearing a refusal with its code, and no space lands, so no call
+//!   waits on an append that will never be answered (docs/spec/sync/keys.yaml, Unlocked;
+//!   docs/spec/fields/sealed.yaml, Unkeyed; principles.Events).
+//! - Twice: two first devices of one new user each create a private space before either's
+//!   account root append is answered. A user has one account root for life (docs/spec/sync/keys.yaml,
+//!   Trusted), so the deployment holds one account keyring of the user, the one gated fault.
+//!   Reported, never gated: each space the other device reads only as its envelope, which
+//!   measures what two roots cost.
+//! - Owed: alice adds bob to a private space and unlocks his fingerprint, and her device is killed
+//!   once that unlock is answered and before the Add it owes him lands, her frames answered one at
+//!   a time under her own session: once it reopens, bob opens the space by name
+//!   (docs/spec/sync/keys.yaml, Added; docs/spec/sync/sealer.yaml, Owes).
+//! - Removed: alice's first device owes bob's `Add` when her second device removes it from her
+//!   account (`keys.remove`): once it learns of its removal it appends nothing, and alice's trust
+//!   of bob there is refused (docs/spec/sync/keys.yaml, Leave, Anchored).
 //! - Heard: a second device of Bob's, in the bench application, holds no key of his account, its
 //!   keys `locked` (docs/spec/sync/keys.yaml, Unlocked). It creates a sealed vault (`vaults:create`)
 //!   while its keys load, and goes offline with its app alive: the call waits, its caller
@@ -22,16 +47,26 @@
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-use binding::{CallKind, CallRequest, CoreEffect, CoreInput, Stand};
+use binding::{CallKind, CallRequest, CoreAnswer, CoreEffect, CoreInput, Stand};
 use value::Value;
 
 use super::parked::{booted, text};
 use super::{Driven, Peer, Socket, URL, World, object, paginated, request, token};
 
-const SPACE: &str = "proposed, changing fields/sealed.yaml, Laid: a sealed space created while its creator's keys load, its app killed and opened again, is held once by the deployment once the keys land, its root carrying its first Key, and a member added after opens it (runtime/kernel.yaml, Loaded; sync/keys.yaml, Borne, Added; storage/outbox.md, Parked; principles.NoLoss)";
+const SPACE: &str = "proposed, changing fields/sealed.yaml, Laid: a private space created while its creator's keys load, its app killed and opened again, is held once by the deployment once the keys land, its root carrying its first Key, and a member added after opens it (runtime/kernel.yaml, Loaded; sync/keys.yaml, Borne, Added; storage/outbox.md, Parked; principles.NoLoss)";
+const FIRST: &str = "a private space created on a new account's first device straight after its user signs up, before the account's root is appended, waits in memory while the deployment can answer and runs again once the root's append is answered: its caller hears no answer before then and the space's id after, and the deployment holds the space once, its keyring ordering its first Key right after its root (fields/sealed.yaml, Unkeyed; sync/keys.yaml, Recovery, Borne)";
+const UNREACHED: &str = "the same call with the device's link lost before the account's root append is answered: the caller hears EMBEDDED_UNHELD at the socket's event, nothing laid, and once the link returns the deployment holds no space of it (fields/sealed.yaml, Unkeyed; principles.Events)";
+const REFUSED: &str = "the first call where the deployment refuses the account root's append: that refusal ends the wait, its caller hearing a refusal with its code, and no space lands (sync/keys.yaml, Unlocked; fields/sealed.yaml, Unkeyed; principles.Events)";
+const TWICE: &str = "two first devices of one new user each create a private space before either's account root append is answered: the deployment holds one account keyring of the user, for a user has one root for life (sync/keys.yaml, Trusted, Recovery)";
+const OWED: &str = "alice adds bob to her private space and unlocks his fingerprint, and her device is killed once that unlock is answered and before the Add it owes him lands: once her device reopens the Add lands and bob opens the space by name (sync/keys.yaml, Added, Trusted; sync/sealer.yaml, Owes; lean/Embedded/Rode.lean, owed_ends)";
+const REMOVED: &str = "alice's first device owes bob's Add when her second device removes it from her account: once it learns of its removal it appends nothing, refusing alice's trust of bob (sync/keys.yaml, Leave, Anchored; lean/Embedded/Rode.lean, owed_leaves)";
 const HEARD: &str = "a sealed vault created while its keys load on a device holding no key of its account, locked, which then goes offline with its app alive: the call waits, its caller unanswered, its outbox holding it once with its run, and the device keeps no revision of it, and no vault lands (runtime/kernel.yaml, Loaded; storage/outbox.md, Parked; mutations/revisions.yaml, Called)";
 const HALTED: &str = "proposed, changing fields/sealed.yaml, Laid: the same call with its app killed and opened offline still waits as it waited with the app alive, for a relaunch moves no fact it waits on, its outbox holding it once with its run and its sealed pay as an envelope its rerun can open, never a stand-in, which would lose the pay the user gave (runtime/kernel.yaml, Loaded; storage/outbox.md, Parked; principles.NoLoss)";
 const NAME: &str = "Founded";
+const APPEND: &str = "_embedded/keyrings:append";
+/// The words the bench deployment fails a function with (`packages/embedded/bench/oracle/socket.ts`,
+/// `fail`).
+const INJECTED: &str = "Too many reads in a single function execution";
 const RUN: &str = "founded";
 const MEMBERS: u32 = 15;
 /// Bob's second device, which holds no key of his account.
@@ -90,13 +125,15 @@ fn rows_where(
         .collect())
 }
 
-/// Whether the space's keyring orders its first `Key` right after its root, the generation its
-/// keyring stands keyed under (docs/spec/sync/keys.yaml, Borne): a fault where it does not.
+/// Whether the space's keyring, which names the row by its lineage, orders its first `Key` right
+/// after its root, the generation its keyring stands keyed under (docs/spec/sync/keys.yaml,
+/// Borne): a fault where it does not.
 fn first_key(socket: &mut Socket, space: &serde_json::Value) -> Result<Option<String>, String> {
+    let lineage = &space["embedded"]["lineage"];
     let rings: Vec<serde_json::Value> = socket
         .rows("keyrings")?
         .into_iter()
-        .filter(|ring| ring["table"] == "spaces" && &ring["row"] == space)
+        .filter(|ring| ring["table"] == "spaces" && &ring["row"] == lineage)
         .collect();
     let [ring] = rings.as_slice() else {
         return Ok(Some(format!(
@@ -124,11 +161,87 @@ fn first_key(socket: &mut Socket, space: &serde_json::Value) -> Result<Option<St
     }))
 }
 
+/// `members:create`'s arguments adding bob to `space` as an editor.
+fn member(space: &Value) -> Value {
+    object(&[
+        ("space", space.clone()),
+        ("user", text("bob")),
+        ("name", text("bob")),
+        ("role", text("editor")),
+    ])
+}
+
+/// Alice invites bob to `space` by link and bob unlocks it, alice watching the space's members as
+/// the demo's member list does, and adds him (`members:create`), his `Add` owed until she trusts
+/// him (docs/spec/sync/keys.yaml, Added, Trusted): the `keys.unlock` arguments that trust him.
+fn invited(world: &mut World, space: &Value) -> Result<Value, String> {
+    world.call(
+        0,
+        CallKind::Mutation,
+        "_embedded/keys:invite",
+        &object(&[("audience", space.clone()), ("url", text(URL))]),
+    )?;
+    let link = world
+        .peers
+        .first()
+        .and_then(|alice| alice.shares.last())
+        .and_then(|link| link.split_once('#'))
+        .map(|(_, text)| text.to_owned())
+        .ok_or("no invite link")?;
+    world.call(
+        1,
+        CallKind::Mutation,
+        "_embedded/keys:unlock",
+        &object(&[("value", Value::String(link))]),
+    )?;
+    let alice = world.peers.first_mut().ok_or("no alice")?;
+    let provider = alice.provider;
+    alice.driven.drive(vec![CoreInput::Watch {
+        watch: MEMBERS,
+        provider,
+        request: request(
+            CallKind::Query,
+            "members:list",
+            &paginated(&[("space", space.clone())]),
+        ),
+        hosted: true,
+    }])?;
+    world.settle()?;
+    world.call(0, CallKind::Mutation, "members:create", &member(space))?;
+    let state = world.call(1, CallKind::Query, "_embedded/keys:state", &object(&[]))?;
+    let fingerprint = state
+        .get("fingerprint")
+        .and_then(Value::as_str)
+        .ok_or("bob's keys show no fingerprint")?
+        .to_owned();
+    Ok(object(&[("value", Value::String(fingerprint))]))
+}
+
+/// [`invited`], then `trust` has alice unlock bob's fingerprint with those arguments: the space's
+/// name bob then opens.
+fn joined(
+    world: &mut World,
+    space: &Value,
+    trust: &mut dyn FnMut(&mut World, Value) -> Result<(), String>,
+) -> Result<String, String> {
+    let args = invited(world, space)?;
+    trust(world, args)?;
+    world.settle()?;
+    let got = world.call(
+        1,
+        CallKind::Query,
+        "spaces:get",
+        &object(&[("id", space.clone())]),
+    )?;
+    Ok(got
+        .get("name")
+        .and_then(|row| row.get("name"))
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_owned())
+}
+
 /// The faults of [`SPACE`], none when the space is held once and Bob reads its name.
-#[expect(
-    clippy::too_many_lines,
-    reason = "one scenario: the parked create, its reopen, the invite and the member's open"
-)]
 fn space(pack: &str, program: &str, dir: &Path) -> Result<Vec<String>, String> {
     let mut world = World::on(Socket::serving(program, "notes", 0)?);
     for (user, session) in [("alice", 1), ("bob", 2)] {
@@ -151,7 +264,7 @@ fn space(pack: &str, program: &str, dir: &Path) -> Result<Vec<String>, String> {
         &mut world,
         0,
         "spaces:create",
-        &object(&[("kind", text("shared")), ("name", text(NAME))]),
+        &object(&[("kind", text("private")), ("name", text(NAME))]),
     )?;
     world.relaunched(0, true, &mut |driven| driven.relaunch_crashed(true))?;
     world.settle()?;
@@ -168,80 +281,22 @@ fn space(pack: &str, program: &str, dir: &Path) -> Result<Vec<String>, String> {
             created.len()
         ));
     }
-    let Some(id) = created.first().map(|row| row["_id"].clone()) else {
+    let Some(row) = created.first() else {
         world.socket.close();
         return Ok(faults);
     };
+    let id = row["_id"].clone();
     let names = rows_where(&mut world.socket, "names", "space", &id)?.len();
     if names != 1 {
         faults.push(format!("the space holds {names} names, not one"));
     }
-    faults.extend(first_key(&mut world.socket, &id)?);
+    faults.extend(first_key(&mut world.socket, row)?);
     let space = Value::String(id.as_str().unwrap_or_default().to_owned());
-    let joined = (|| -> Result<String, String> {
-        world.call(
-            0,
-            CallKind::Mutation,
-            "_embedded/keys:invite",
-            &object(&[("audience", space.clone()), ("url", text(URL))]),
-        )?;
-        let link = world
-            .peers
-            .first()
-            .and_then(|alice| alice.shares.last())
-            .and_then(|link| link.split_once('#'))
-            .map(|(_, text)| text.to_owned())
-            .ok_or("no invite link")?;
-        world.call(
-            1,
-            CallKind::Mutation,
-            "_embedded/keys:unlock",
-            &object(&[("value", Value::String(link))]),
-        )?;
-        let alice = world.peers.first_mut().ok_or("no alice")?;
-        let provider = alice.provider;
-        alice.driven.drive(vec![CoreInput::Watch {
-            watch: MEMBERS,
-            provider,
-            request: request(
-                CallKind::Query,
-                "members:list",
-                &paginated(&[("space", space.clone())]),
-            ),
-            hosted: true,
-        }])?;
-        world.settle()?;
-        world.call(
-            0,
-            CallKind::Mutation,
-            "members:create",
-            &object(&[
-                ("space", space.clone()),
-                ("user", text("bob")),
-                ("name", text("bob")),
-                ("role", text("editor")),
-            ]),
-        )?;
-        let state = world.call(1, CallKind::Query, "_embedded/keys:state", &object(&[]))?;
-        let fingerprint = state
-            .get("fingerprint")
-            .and_then(Value::as_str)
-            .ok_or("bob's keys show no fingerprint")?
-            .to_owned();
-        world.call(
-            0,
-            CallKind::Mutation,
-            "_embedded/keys:unlock",
-            &object(&[("value", Value::String(fingerprint))]),
-        )?;
-        world.settle()?;
-        let got = world.call(1, CallKind::Query, "spaces:get", &object(&[("id", space)]))?;
-        Ok(got
-            .get("name")
-            .and_then(Value::as_str)
-            .unwrap_or_default()
-            .to_owned())
-    })();
+    let joined = joined(&mut world, &space, &mut |world, args| {
+        world
+            .call(0, CallKind::Mutation, "_embedded/keys:unlock", &args)
+            .map(drop)
+    });
     match joined {
         Ok(name) if name == NAME => {}
         Ok(name) => faults.push(format!("bob opens the space named {name:?}, not {NAME:?}")),
@@ -249,6 +304,520 @@ fn space(pack: &str, program: &str, dir: &Path) -> Result<Vec<String>, String> {
     }
     world.socket.close();
     Ok(faults)
+}
+
+/// The faults of [`FIRST`], none when the call waits unanswered until its account's root is
+/// appended, then lands once and answers its caller, or of [`UNREACHED`], once the link is lost
+/// before that: none when the caller hears `EMBEDDED_UNHELD` and no space lands.
+#[expect(
+    clippy::too_many_lines,
+    reason = "one scenario: the first create, its held root append, and what its caller and the deployment hold"
+)]
+fn first(pack: &str, program: &str, dir: &Path, unreached: bool) -> Result<Vec<String>, String> {
+    let mut world = World::on(Socket::serving(program, "notes", 0)?);
+    let ran = (|| -> Result<Vec<String>, String> {
+        world.socket.write(
+            "samples:workspace",
+            &serde_json::json!({
+                "user": "alice",
+                "name": "alice",
+                "image": { "storageId": "j1700000000000000000000000001qje", "size": 0 },
+            }),
+        )?;
+        let seeded: Vec<serde_json::Value> = world.socket.rows("spaces")?;
+        let mut alice = Peer::new("alice", 1, Driven::apart(pack, &dir.join("alice"))?);
+        alice.token = token("alice");
+        alice.boot()?;
+        let call = alice.driven.next_call();
+        let stand = Stand::Provider {
+            provider: alice.provider,
+        };
+        alice.driven.drive(vec![CoreInput::Call {
+            call,
+            request: CallRequest {
+                stand,
+                ..request(
+                    CallKind::Mutation,
+                    "spaces:create",
+                    &object(&[("kind", text("private")), ("name", text(NAME))]),
+                )
+            },
+        }])?;
+        let mut faults = Vec::new();
+        if let Some(answer) = alice.driven.settled(call) {
+            faults.push(format!(
+                "spaces:create made before the account's root was appended settles at once: {answer:?}"
+            ));
+        }
+        world.socket.withhold(APPEND);
+        world.peers.push(alice);
+        world.settle()?;
+        if world.socket.withholds() == 0 {
+            faults.push("alice's device sends no root append to hold".to_owned());
+        }
+        let alice = world.peers.first_mut().ok_or("no alice")?;
+        if let Some(answer) = alice.driven.settled(call) {
+            faults.push(format!(
+                "spaces:create answers {answer:?} while the account's root append is unanswered"
+            ));
+        }
+        if unreached {
+            alice.online = false;
+            alice
+                .driven
+                .drive(vec![CoreInput::Network { online: false }])?;
+        } else {
+            world.socket.unwithhold(&mut alice.driven)?;
+        }
+        world.settle()?;
+        let alice = world.peers.first_mut().ok_or("no alice")?;
+        let heard = alice.driven.settled(call);
+        if unreached {
+            if !heard
+                .as_ref()
+                .is_some_and(|answer| format!("{answer:?}").contains("EMBEDDED_UNHELD"))
+            {
+                faults.push(format!(
+                    "spaces:create made before the account's root was appended, its link then lost, answers {heard:?}, not EMBEDDED_UNHELD"
+                ));
+            }
+            alice.online = true;
+            world.socket.unwithhold(&mut alice.driven)?;
+            alice
+                .driven
+                .drive(vec![CoreInput::Network { online: true }])?;
+            world.settle()?;
+            let landed = world
+                .socket
+                .rows("spaces")?
+                .into_iter()
+                .filter(|row| !seeded.iter().any(|sample| sample["_id"] == row["_id"]))
+                .count();
+            if landed != 0 {
+                faults.push(format!(
+                    "the deployment holds {landed} spaces of the refused first create"
+                ));
+            }
+            return Ok(faults);
+        }
+        let returned = match heard {
+            Some(CoreAnswer::Returned { value }) => Value::decode(&value).ok(),
+            Some(answer) => {
+                faults.push(format!(
+                    "spaces:create made before the account's root was appended answers {answer:?}, not the space's id"
+                ));
+                None
+            }
+            None => {
+                faults.push(
+                    "spaces:create made before the account's root was appended is never answered"
+                        .to_owned(),
+                );
+                None
+            }
+        };
+        let created: Vec<serde_json::Value> = world
+            .socket
+            .rows("spaces")?
+            .into_iter()
+            .filter(|row| !seeded.iter().any(|sample| sample["_id"] == row["_id"]))
+            .collect();
+        match created.as_slice() {
+            [space] => {
+                let lineage = space["embedded"]["lineage"].as_str().map(str::to_owned);
+                if returned.as_ref().and_then(Value::as_str) != lineage.as_deref() {
+                    faults.push(format!(
+                        "spaces:create answers {returned:?}, not the lineage {lineage:?} of the space it created"
+                    ));
+                }
+                faults.extend(first_key(&mut world.socket, space)?);
+            }
+            created => faults.push(format!(
+                "the deployment holds {} spaces of the first create, not one",
+                created.len()
+            )),
+        }
+        Ok(faults)
+    })();
+    world.socket.close();
+    ran
+}
+
+/// The faults of [`REFUSED`], none when the caller hears a refusal and no space lands.
+fn refused(pack: &str, program: &str, dir: &Path) -> Result<Vec<String>, String> {
+    let mut world = World::on(Socket::serving(program, "notes", 0)?);
+    let ran = (|| -> Result<Vec<String>, String> {
+        world.socket.write(
+            "samples:workspace",
+            &serde_json::json!({
+                "user": "alice",
+                "name": "alice",
+                "image": { "storageId": "j1700000000000000000000000001qje", "size": 0 },
+            }),
+        )?;
+        let seeded: Vec<serde_json::Value> = world.socket.rows("spaces")?;
+        world.socket.fail(Some(APPEND))?;
+        let mut alice = Peer::new("alice", 1, Driven::apart(pack, &dir.join("alice"))?);
+        alice.token = token("alice");
+        alice.boot()?;
+        let call = alice.driven.next_call();
+        let stand = Stand::Provider {
+            provider: alice.provider,
+        };
+        alice.driven.drive(vec![CoreInput::Call {
+            call,
+            request: CallRequest {
+                stand,
+                ..request(
+                    CallKind::Mutation,
+                    "spaces:create",
+                    &object(&[("kind", text("private")), ("name", text(NAME))]),
+                )
+            },
+        }])?;
+        world.peers.push(alice);
+        world.settle()?;
+        let mut faults = Vec::new();
+        match world.peers.first_mut().ok_or("no alice")?.driven.settled(call) {
+            Some(CoreAnswer::Threw { failure } | CoreAnswer::Failed { failure })
+                if failure.message.contains(INJECTED) => {}
+            Some(answer) => faults.push(format!(
+                "spaces:create waiting on a refused account root append answers {answer:?}, not the deployment's refusal of it"
+            )),
+            None => faults.push(
+                "spaces:create waiting on a refused account root append is never answered"
+                    .to_owned(),
+            ),
+        }
+        world.socket.fail(None)?;
+        world.settle()?;
+        let landed = world
+            .socket
+            .rows("spaces")?
+            .into_iter()
+            .filter(|row| !seeded.iter().any(|sample| sample["_id"] == row["_id"]))
+            .count();
+        if landed != 0 {
+            faults.push(format!(
+                "the deployment holds {landed} spaces of the create whose root append it refused"
+            ));
+        }
+        Ok(faults)
+    })();
+    world.socket.close();
+    ran
+}
+
+/// The faults of [`TWICE`]: the user's account keyrings past one, and each space the other device
+/// cannot open by name, reported to measure what two roots cost.
+fn twice(pack: &str, program: &str, dir: &Path) -> Result<Vec<String>, String> {
+    let mut world = World::on(Socket::serving(program, "notes", 0)?);
+    let ran = (|| -> Result<Vec<String>, String> {
+        world.socket.write(
+            "samples:workspace",
+            &serde_json::json!({
+                "user": "alice",
+                "name": "alice",
+                "image": { "storageId": "j1700000000000000000000000001qje", "size": 0 },
+            }),
+        )?;
+        let mut calls = Vec::new();
+        for session in [1, 2] {
+            let mut alice = Peer::new(
+                "alice",
+                session,
+                Driven::apart(pack, &dir.join(format!("alice-{session}")))?,
+            );
+            alice.token = token("alice");
+            alice.boot()?;
+            let call = alice.driven.next_call();
+            let stand = Stand::Provider {
+                provider: alice.provider,
+            };
+            let name = format!("{NAME} {session}");
+            alice.driven.drive(vec![CoreInput::Call {
+                call,
+                request: CallRequest {
+                    stand,
+                    ..request(
+                        CallKind::Mutation,
+                        "spaces:create",
+                        &object(&[("kind", text("private")), ("name", Value::String(name))]),
+                    )
+                },
+            }])?;
+            calls.push(call);
+            world.peers.push(alice);
+        }
+        world.settle()?;
+        let mut faults = Vec::new();
+        let rings: Vec<String> = world
+            .socket
+            .rows("keyrings")?
+            .into_iter()
+            .filter(|ring| ring["user"] == "alice")
+            .map(|ring| ring["root"].as_str().unwrap_or_default().to_owned())
+            .collect();
+        if rings.len() == 1 {
+            return Ok(faults);
+        }
+        faults.push(format!(
+            "the deployment holds {} account keyrings of alice, roots {rings:?}, not one",
+            rings.len()
+        ));
+        let mut ids = Vec::new();
+        for (at, call) in calls.into_iter().enumerate() {
+            let peer = world.peers.get_mut(at).ok_or("no device")?;
+            match peer.driven.settled(call) {
+                Some(CoreAnswer::Returned { value }) => {
+                    ids.push(Value::decode(&value).map_err(|error| format!("{error:?}"))?);
+                }
+                answer => {
+                    let report = format!("device {at}'s first spaces:create answers {answer:?}");
+                    println!("report founded: {report}");
+                    return Ok(faults);
+                }
+            }
+        }
+        for (at, id) in ids.iter().enumerate() {
+            for reader in [0, 1] {
+                let shown = match world.call(
+                    reader,
+                    CallKind::Query,
+                    "spaces:get",
+                    &object(&[("id", id.clone())]),
+                ) {
+                    Ok(got) => format!("{:?}", got.get("name")),
+                    Err(error) => error,
+                };
+                if !shown.contains(&format!("{NAME} {}", at + 1)) {
+                    let read = if shown.contains("Bytes(") {
+                        "only its sealed envelope"
+                    } else {
+                        shown.as_str()
+                    };
+                    println!(
+                        "report founded: device {reader} reads device {at}'s space name as {read}"
+                    );
+                }
+            }
+        }
+        Ok(faults)
+    })();
+    world.socket.close();
+    ran
+}
+
+/// The faults of [`OWED`], none when bob opens the space once alice's device, killed once her
+/// `keys.unlock` of his fingerprint answered and before his `Add` landed, reopens.
+fn owed(pack: &str, program: &str, dir: &Path) -> Result<Vec<String>, String> {
+    let mut world = World::on(Socket::serving(program, "notes", 0)?);
+    let ran = (|| -> Result<Vec<String>, String> {
+        for (user, session) in [("alice", 1), ("bob", 2)] {
+            let mut peer = Peer::new(user, session, Driven::apart(pack, &dir.join(user))?);
+            peer.token = token(user);
+            peer.boot()?;
+            world.peers.push(peer);
+        }
+        world.settle()?;
+        let id = world.call(
+            0,
+            CallKind::Mutation,
+            "spaces:create",
+            &object(&[("kind", text("private")), ("name", text(NAME))]),
+        )?;
+        world.settle()?;
+        let id = hosted(&mut world, &id)?;
+        let joined = joined(&mut world, &id, &mut |world, args| {
+            let alice = world.peers.first_mut().ok_or("no alice")?;
+            let call = alice.driven.next_call();
+            let stand = Stand::Provider {
+                provider: alice.provider,
+            };
+            alice.driven.drive(vec![CoreInput::Call {
+                call,
+                request: CallRequest {
+                    stand,
+                    ..request(CallKind::Mutation, "_embedded/keys:unlock", &args)
+                },
+            }])?;
+            world.socket.seat(alice.session);
+            let before = entries(&mut world.socket, &id)?;
+            let mut answer = None;
+            let mut added = false;
+            while answer.is_none() && world.socket.step(&mut alice.driven)? {
+                answer = alice.driven.settled(call);
+                added = entries(&mut world.socket, &id)? > before;
+            }
+            match answer {
+                Some(CoreAnswer::Returned { .. }) => {}
+                answer => return Err(format!("alice's keys.unlock answers {answer:?}")),
+            }
+            if added {
+                return Err("alice's Add lands before her keys.unlock answers, so no kill falls between them".to_owned());
+            }
+            world.relaunched(0, true, &mut |driven| driven.relaunch_crashed(true))?;
+            world.settle()
+        });
+        Ok(match joined {
+            Ok(name) if name == NAME => Vec::new(),
+            Ok(name) => vec![format!(
+                "bob opens the space named {name:?}, not {NAME:?}, once alice's device reopens owing his Add"
+            )],
+            Err(error) => vec![format!(
+                "bob never opens the space once alice's device reopens owing his Add: {error}"
+            )],
+        })
+    })();
+    world.socket.close();
+    ran
+}
+
+/// The faults of [`REMOVED`], none when alice's first device, owing bob's `Add` when her second
+/// device removes it, appends nothing once it learns it was removed.
+#[expect(
+    clippy::too_many_lines,
+    reason = "one scenario: the owing device, its linked twin, the removal and what the removed device does"
+)]
+fn removed(pack: &str, program: &str, dir: &Path) -> Result<Vec<String>, String> {
+    let mut world = World::on(Socket::serving(program, "notes", 0)?);
+    let ran = (|| -> Result<Vec<String>, String> {
+        for (user, session) in [("alice", 1), ("bob", 2)] {
+            let mut peer = Peer::new(user, session, Driven::apart(pack, &dir.join(user))?);
+            peer.token = token(user);
+            peer.boot()?;
+            world.peers.push(peer);
+        }
+        world.settle()?;
+        let id = world.call(
+            0,
+            CallKind::Mutation,
+            "spaces:create",
+            &object(&[("kind", text("private")), ("name", text(NAME))]),
+        )?;
+        world.settle()?;
+        let space = hosted(&mut world, &id)?;
+        let trust = invited(&mut world, &space)?;
+        let mut second = Peer::new("alice", 3, Driven::apart(pack, &dir.join("alice-2"))?);
+        second.token = token("alice");
+        second.boot()?;
+        world.peers.push(second);
+        world.settle()?;
+        let state = world.call(2, CallKind::Query, "_embedded/keys:state", &object(&[]))?;
+        let asked = state
+            .get("request")
+            .cloned()
+            .ok_or("alice's second device shows no request")?;
+        world.call(
+            0,
+            CallKind::Mutation,
+            "_embedded/keys:unlock",
+            &object(&[("value", asked)]),
+        )?;
+        world.settle()?;
+        let listed = world.call(2, CallKind::Query, "_embedded/keys:devices", &object(&[]))?;
+        let first = listed
+            .as_array()
+            .and_then(|devices| {
+                devices
+                    .iter()
+                    .find(|device| device.get("current") == Some(&Value::Boolean(false)))
+            })
+            .and_then(|device| device.get("device"))
+            .cloned()
+            .ok_or("alice's second device lists no other device")?;
+        let appended = |world: &mut World| -> Result<u64, String> {
+            Ok(world
+                .socket
+                .handed(1)?
+                .get(APPEND)
+                .copied()
+                .unwrap_or_default())
+        };
+        world.call(
+            2,
+            CallKind::Mutation,
+            "_embedded/keys:remove",
+            &object(&[("device", first)]),
+        )?;
+        world.settle()?;
+        let before = appended(&mut world)?;
+        let mut faults = Vec::new();
+        let state = world.call(0, CallKind::Query, "_embedded/keys:state", &object(&[]))?;
+        let kind = state
+            .get("kind")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        if kind != "locked" {
+            faults.push(format!(
+                "alice's removed device shows its keys {kind:?}, not locked"
+            ));
+        }
+        let alice = world.peers.first_mut().ok_or("no alice")?;
+        let call = alice.driven.next_call();
+        let stand = Stand::Provider {
+            provider: alice.provider,
+        };
+        alice.driven.drive(vec![CoreInput::Call {
+            call,
+            request: CallRequest {
+                stand,
+                ..request(CallKind::Mutation, "_embedded/keys:unlock", &trust)
+            },
+        }])?;
+        world.settle()?;
+        match world
+            .peers
+            .first_mut()
+            .ok_or("no alice")?
+            .driven
+            .settled(call)
+        {
+            Some(CoreAnswer::Threw { .. } | CoreAnswer::Failed { .. }) => {}
+            answer => faults.push(format!(
+                "alice's removed device answers her trust of bob {answer:?}, not a refusal"
+            )),
+        }
+        world.settle()?;
+        let after = appended(&mut world)?;
+        if after != before {
+            faults.push(format!(
+                "alice's removed device appends {} bytes once it learned its removal",
+                after - before
+            ));
+        }
+        Ok(faults)
+    })();
+    world.socket.close();
+    ran
+}
+
+/// The entries the deployment's keyring of the space `space` (its hosted id) holds.
+fn entries(socket: &mut Socket, space: &Value) -> Result<usize, String> {
+    let lineage = socket
+        .rows("spaces")?
+        .into_iter()
+        .find(|row| row["_id"].as_str() == space.as_str())
+        .map(|row| row["embedded"]["lineage"].clone())
+        .ok_or("the deployment holds no such space")?;
+    let ring = socket
+        .rows("keyrings")?
+        .into_iter()
+        .find(|ring| ring["table"] == "spaces" && ring["row"] == lineage)
+        .ok_or("the space has no keyring")?;
+    Ok(rows_where(socket, "entries", "keyring", &ring["_id"])?.len())
+}
+
+/// The deployment's id of the space whose lineage is the id `minted` its creating device returned.
+fn hosted(world: &mut World, minted: &Value) -> Result<Value, String> {
+    let lineage = serde_json::Value::String(minted.as_str().unwrap_or_default().to_owned());
+    world
+        .socket
+        .rows("spaces")?
+        .into_iter()
+        .find(|row| row["embedded"]["lineage"] == lineage)
+        .and_then(|row| row["_id"].as_str().map(|id| Value::String(id.to_owned())))
+        .ok_or_else(|| "the deployment holds no space of the create".to_owned())
 }
 
 /// The faults of [`HEARD`], with the app alive, or of [`HALTED`], once `killed`: none when the
@@ -429,8 +998,14 @@ pub(in super::super) fn run(args: &[String]) -> ExitCode {
         || std::env::temp_dir().join("device-harness").join("founded"),
         PathBuf::from,
     );
-    let cases: [(&str, Case<'_>); 3] = [
+    let cases: [(&str, Case<'_>); 9] = [
         (SPACE, &|at| space(notes, program, at)),
+        (FIRST, &|at| first(notes, program, at, false)),
+        (UNREACHED, &|at| first(notes, program, at, true)),
+        (REFUSED, &|at| refused(notes, program, at)),
+        (TWICE, &|at| twice(notes, program, at)),
+        (OWED, &|at| owed(notes, program, at)),
+        (REMOVED, &|at| removed(notes, program, at)),
         (HEARD, &|at| halted(pack, program, at, false)),
         (HALTED, &|at| halted(pack, program, at, true)),
     ];
@@ -438,6 +1013,12 @@ pub(in super::super) fn run(args: &[String]) -> ExitCode {
     for (gate, case) in cases {
         let at = dir.join(match gate {
             SPACE => "space",
+            FIRST => "first",
+            UNREACHED => "unreached",
+            REFUSED => "refused",
+            TWICE => "twice",
+            OWED => "owed",
+            REMOVED => "removed",
             HEARD => "heard",
             _ => "halted",
         });

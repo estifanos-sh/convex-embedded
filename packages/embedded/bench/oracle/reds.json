@@ -6379,7 +6379,6 @@
     "owner": "sealing (T-01a29208-8234-7692-980d-dcae0bac257d)",
     "cause": "plant: a run's commit lands after the keys hand the session the root calls its run signed (docs/spec/sync/keys.yaml, Borne): after a refused marker write's reopen, supervise stepped the driver before the turn's keys handoff and spaces:create's push went with no carried root, so the space was filed rootless and its page refused"
   },
-
   {
     "side": "replay",
     "check": "ended weighs",
@@ -9828,13 +9827,6 @@
   {
     "side": "scale",
     "harness": "core founded",
-    "gate": "proposed, changing fields/sealed.yaml, Laid: a sealed space created while its creator's keys load, its app killed and opened again, is held once by the deployment once the keys land, its root carrying its first Key, and a member added after opens it (runtime/kernel.yaml, Loaded; sync/keys.yaml, Borne, Added; storage/outbox.md, Parked; principles.NoLoss)",
-    "owner": "kept roots (T-01a29381-9a89-7236-a7cd-1d2092d50a42)",
-    "cause": "proposed rule change: fields/sealed.yaml, Laid lays a creation's sealed argument as a stand-in while its keys load, since its audience is the row the call inserts and names no stored row (crates/kernel/src/sealer.rs, seal_laid), so the parked call's rerun refuses the stand-in EMBEDDED_UNHELD (unlay) and the space is never created; the call is kept as a rejected revision"
-  },
-  {
-    "side": "scale",
-    "harness": "core founded",
     "gate": "proposed, changing fields/sealed.yaml, Laid: the same call with its app killed and opened offline still waits as it waited with the app alive, for a relaunch moves no fact it waits on, its outbox holding it once with its run and its sealed pay as an envelope its rerun can open, never a stand-in, which would lose the pay the user gave (runtime/kernel.yaml, Loaded; storage/outbox.md, Parked; principles.NoLoss)",
     "owner": "kept roots (T-01a29381-9a89-7236-a7cd-1d2092d50a42)",
     "cause": "proposed rule change: fields/sealed.yaml, Laid lays the sealed pay of a call parked while its keys load as a stand-in, since its audience is the row the call inserts (crates/kernel/src/sealer.rs, seal_laid), so the rerun after a relaunch refuses it EMBEDDED_UNHELD (unlay) and keeps a rejected revision whose pay is null: the pay the user gave is lost"
@@ -9866,5 +9858,26 @@
     "gate": "a member reads a text, goes offline and types their own mark into it while another member's mark lands, and once back no open query returns the row: a page they closed merges both marks, a row that left the query is refused and kept as one rejected revision over the other's text, and a note they make next lands, their core reopened meanwhile or not (fields/log.yaml, Unlanded; principles.yaml, NoLoss)",
     "owner": "read cost (T-01a2a0a8-b627-72af-85cf-d0ecd6ca2ec4)",
     "cause": "the follow a waiting record needs is dropped with nothing ending the record's wait: the deployment answers the follow renew, for another member's fold wrote the row past its capability, no subscribed page discloses the row to hand a newer one, and refollow unfollows the row without asking whether a write of this device waits on it (crates/remote/src/driver/held.rs, refollow), so the record is never keyed and every later push waits behind it; red in all 8 cases, the page closed or the row gone from the query, a core reopened stuck again"
+  },
+  {
+    "side": "scale",
+    "harness": "core founded",
+    "gate": "proposed, changing fields/sealed.yaml, Laid: a private space created while its creator's keys load, its app killed and opened again, is held once by the deployment once the keys land, its root carrying its first Key, and a member added after opens it (runtime/kernel.yaml, Loaded; sync/keys.yaml, Borne, Added; storage/outbox.md, Parked; principles.NoLoss)",
+    "owner": "kept roots (T-01a29381-9a89-7236-a7cd-1d2092d50a42)",
+    "cause": "proposed rule change: fields/sealed.yaml, Laid lays a creation's sealed argument as a stand-in while its keys load, since its audience is the row the call inserts and names no stored row (crates/kernel/src/sealer.rs, seal_laid), so the parked call's rerun refuses the stand-in EMBEDDED_UNHELD (unlay) and the space is never created; the call is kept as a rejected revision"
+  },
+  {
+    "side": "scale",
+    "harness": "core founded",
+    "gate": "the same call with the device's link lost before the account's root append is answered: the caller hears EMBEDDED_UNHELD at the socket's event, nothing laid, and once the link returns the deployment holds no space of it (fields/sealed.yaml, Unkeyed; principles.Events)",
+    "owner": "kept roots (T-01a29381-9a89-7236-a7cd-1d2092d50a42)",
+    "cause": "a new account's sealed creation made online waits in memory for its account root's append (fields/sealed.yaml, Unkeyed), but the link's loss does not end that wait: the caller hears nothing, and once the link returns the call runs and the space lands; a kill while offline loses it with its caller unanswered. Unkeyed and sync/keys.yaml, Unlocked refuse it EMBEDDED_UNHELD once the device is unreachable with no keys of its account to come; where the kernel misses the offline event is not yet traced"
+  },
+  {
+    "side": "scale",
+    "harness": "core founded",
+    "gate": "two first devices of one new user each create a private space before either's account root append is answered: the deployment holds one account keyring of the user, for a user has one root for life (sync/keys.yaml, Trusted, Recovery)",
+    "owner": "kept roots (T-01a29381-9a89-7236-a7cd-1d2092d50a42)",
+    "cause": "each first device signs its own account root once find answers none (crates/kernel/src/sealer/keys/answers.rs, advance; roots.rs, root_account) and the deployment's keyrings:append admits an account root whatever roots its user already has, so the user holds two account keyrings, each device a member of its own alone: each reads the other's private space name only as its sealed envelope"
   }
 ]

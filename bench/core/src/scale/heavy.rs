@@ -66,6 +66,12 @@ pub(super) struct Socket {
     /// sends none while it retries a query update that fell out of retention, still answering
     /// every mutation and ping; until that session's socket reopens.
     pub(super) stalled: std::collections::BTreeSet<u32>,
+    /// The frames [`Self::answering`] withheld, by socket, in the order sent, until
+    /// [`Self::unwithhold`] answers them.
+    withheld: Vec<(u32, String)>,
+    /// The function whose mutation frames every round withholds, as a deployment slow to run it,
+    /// until [`Self::unwithhold`].
+    holding: Option<String>,
     /// Where the socket dies once the deployment runs a push that carries a call.
     pub(super) cut: Cut,
 }
@@ -133,6 +139,8 @@ impl Socket {
             breaks: false,
             tampered: 0,
             stalled: std::collections::BTreeSet::new(),
+            withheld: Vec::new(),
+            holding: None,
             cut: Cut::Whole,
         })
     }
@@ -599,12 +607,12 @@ impl Socket {
         forged
     }
 
-    /// Answers as [`Self::answer`] does, but never a frame whose type `withheld` names: the
+    /// Answers as [`Self::answer`] does, but never a frame `withheld` picks: the
     /// deployment has not answered it yet, as a slow one has not.
     pub(super) fn answering(
         &mut self,
         driven: &mut Driven,
-        withheld: &dyn Fn(&str) -> bool,
+        withheld: &dyn Fn(&serde_json::Value) -> bool,
     ) -> Result<usize, String> {
         self.rounds(driven, withheld, None)
     }
@@ -625,10 +633,47 @@ impl Socket {
         Ok(kept)
     }
 
+    /// Withholds every later mutation frame of function `path`, unanswered, as a deployment slow
+    /// to run it, until [`Self::unwithhold`].
+    pub(super) fn withhold(&mut self, path: &str) {
+        self.holding = Some(path.to_owned());
+    }
+
+    /// Whether [`Self::withhold`] holds `frame`.
+    fn holds(&self, frame: &serde_json::Value) -> bool {
+        self.holding
+            .as_deref()
+            .is_some_and(|path| frame["udfPath"] == path)
+    }
+
+    /// The frames withheld so far, still unanswered.
+    pub(super) fn withholds(&self) -> usize {
+        self.withheld.len()
+    }
+
+    /// Stops [`Self::withhold`] and answers the frames withheld, in the order sent, then every
+    /// round they start.
+    pub(super) fn unwithhold(&mut self, driven: &mut Driven) -> Result<(), String> {
+        self.holding = None;
+        let mut replies = Vec::new();
+        for (socket, message) in std::mem::take(&mut self.withheld) {
+            self.reply(
+                CoreEffect::Send { socket, message },
+                &|_| false,
+                None,
+                &mut replies,
+            )?;
+        }
+        if !replies.is_empty() {
+            driven.drive(replies)?;
+        }
+        self.answer(driven).map(drop)
+    }
+
     fn rounds(
         &mut self,
         driven: &mut Driven,
-        withheld: &dyn Fn(&str) -> bool,
+        withheld: &dyn Fn(&serde_json::Value) -> bool,
         mut late: Option<Late<'_>>,
     ) -> Result<usize, String> {
         if self.cut == Cut::Died {
@@ -699,12 +744,12 @@ impl Socket {
     }
 
     /// The inputs the deployment answers `effect` with, a socket the core asked for or a frame it
-    /// sent, added to `replies`; none for a frame whose type `withheld` names. The response to a
+    /// sent, added to `replies`; none for a frame `withheld` picks. The response to a
     /// mutation whose request's kind `late` names goes to its kept responses instead.
     fn reply(
         &mut self,
         effect: CoreEffect,
-        withheld: &dyn Fn(&str) -> bool,
+        withheld: &dyn Fn(&serde_json::Value) -> bool,
         mut late: Option<Late<'_>>,
         replies: &mut Vec<CoreInput<'static>>,
     ) -> Result<(), String> {
@@ -713,7 +758,8 @@ impl Socket {
             CoreEffect::Send { socket, message } if socket == self.current => {
                 let (frame, forged) = self.framed(&message)?;
                 let kind = frame["type"].as_str().unwrap_or("").to_owned();
-                if withheld(&kind) {
+                if withheld(&frame) || self.holds(&frame) {
+                    self.withheld.push((socket, message));
                     return Ok(());
                 }
                 let kinds = frame["modifications"]
