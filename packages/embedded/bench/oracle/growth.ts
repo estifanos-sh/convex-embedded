@@ -1850,11 +1850,45 @@ export class Growth {
       }
       return DocumentSize.measure(await row(), LIMITS.longestId);
     });
-    const overgrown = [nearPaged, nearForwarded, nearHeld].some(
+    // A forwarded call whose mutation id fills its own receipt row, retired with a second forward
+    // owed at its `ready`, so the admission row bookmarks it.
+    const nearNamed = await new Versions().write(async (ctx) => {
+      await ctx.db.insert("admissions", {
+        writer,
+        clock: 0,
+        acked: -1,
+        readyThrough: 0,
+        collection: "idle",
+      });
+      const key = (forwarded: string) => ({ writer, ready: 0, forwarded, part: 0, text: "x" });
+      const id = "m".repeat(
+        LIMITS.documentBytes - 1 - DocumentSize.measure(key(""), LIMITS.longestId),
+      );
+      await ctx.db.insert("receipts", key(id));
+      await ctx.db.insert("receipts", key("short"));
+      try {
+        const { receipts, row }: Awaited<ReturnType<typeof Receipts.open>> = await Reflect.apply(
+          Receipts.open,
+          undefined,
+          [ctx.db, writer],
+        );
+        if (row === null) return -1;
+        const { through, bounds } = await receipts.retire(-1, 0, row);
+        await receipts.kept(row, { acked: 0, retiredThrough: through, ...bounds });
+      } catch {
+        return -1;
+      }
+      const after: Doc<"admissions"> | null = await Reflect.apply(Replicas.row, undefined, [
+        ctx.db,
+        writer,
+      ]);
+      return after === null ? -1 : DocumentSize.measure(after, LIMITS.longestId);
+    });
+    const overgrown = [nearPaged, nearForwarded, nearHeld, nearNamed].some(
       (bytes) => bytes < 0 || bytes > LIMITS.documentBytes,
     );
     print(
-      `growth: ${overgrown ? "RED deployment" : "deployment"} a slot fitted 5 B short of the row's limit as retireAt is lowered from none: admission row ${nearPaged} B as its oldest receipt pages, ${nearForwarded} B as a forward is kept, ${nearHeld} B as a held retiredForwards grows into the reserve and a forward is kept, of ${LIMITS.documentBytes}`,
+      `growth: ${overgrown ? "RED deployment" : "deployment"} a slot fitted 5 B short of the row's limit as retireAt is lowered from none: admission row ${nearPaged} B as its oldest receipt pages, ${nearForwarded} B as a forward is kept, ${nearHeld} B as a held retiredForwards grows into the reserve and a forward is kept, ${nearNamed} B bookmarking a forward whose mutation id fills its receipt row, of ${LIMITS.documentBytes}`,
     );
     const red = stood > 0 || moved > 1 || left > 0 || overgrown;
     print(
