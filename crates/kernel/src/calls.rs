@@ -245,18 +245,18 @@ impl Blocked {
             .insert((provider, waiting.arrival), waiting);
     }
 
-    fn withdraw(&mut self, call: CallId) {
+    fn withdraw(&mut self, call: CallId) -> bool {
         let Some(place) = self.places.get(&call) else {
-            return;
+            return false;
         };
         if self
             .by_provider
             .get(place)
             .is_some_and(|waiting| waiting.request.kind == CallKind::Mutation)
         {
-            return;
+            return false;
         }
-        self.remove(call);
+        self.remove(call).is_some()
     }
 
     fn remove(&mut self, call: CallId) -> Option<Ticket> {
@@ -339,15 +339,12 @@ impl Readied {
         Some(ready)
     }
 
-    fn withdraw(&mut self, call: CallId) {
-        if self
-            .places
+    fn withdraw(&mut self, call: CallId) -> bool {
+        self.places
             .get(&call)
             .and_then(|arrival| self.by_arrival.get(arrival))
             .is_some_and(|ready| ready.request.kind != CallKind::Mutation)
-        {
-            self.remove(call);
-        }
+            && self.remove(call).is_some()
     }
 
     fn take(&mut self, provider: u32) -> Vec<Ready> {
@@ -540,8 +537,9 @@ impl Calls {
             },
             CoreInput::Abandon { call } => {
                 let call = CallId::Made(call);
-                self.blocked.withdraw(call);
-                self.ready.withdraw(call);
+                if self.blocked.withdraw(call) || self.ready.withdraw(call) {
+                    outbox.forget(call);
+                }
             }
             _ => {}
         }

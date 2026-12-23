@@ -1,6 +1,6 @@
 //! docs/spec/runtime/kernel.yaml, Released; docs/spec/queries/watches.yaml, Landed
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use crate::quoted::{Recorded, Told};
 use binding::{CallRequest, CoreAnswer, CoreEffect, HostFailure, Stand, Writer};
@@ -126,7 +126,7 @@ impl Tracked {
 
 /// docs/spec/runtime/kernel.yaml, Released
 #[derive(Default)]
-struct Call {
+pub(crate) struct Call {
     caller: Option<Caller>,
     /// docs/spec/mutations/online.yaml, Offline
     tracked: Option<Tracked>,
@@ -187,6 +187,8 @@ pub struct Outbox {
     stamped: Option<u64>,
     /// docs/spec/runtime/kernel.yaml, Released
     calls: BTreeMap<CallId, Call>,
+    /// docs/spec/principles.yaml, Cost, Explicit
+    tracking: BTreeSet<CallId>,
     /// docs/spec/runtime/kernel.yaml, Released
     owed: BTreeMap<u32, (u64, Vec<Client>)>,
     /// docs/spec/runtime/kernel.yaml, Released
@@ -246,6 +248,18 @@ impl Outbox {
 
     fn record(&mut self, call: CallId) -> &mut Call {
         self.calls.entry(call).or_default()
+    }
+
+    /// docs/spec/mutations/online.yaml, Offline
+    fn tracks(&mut self, call: CallId) -> &mut Option<Tracked> {
+        self.tracking.insert(call);
+        &mut self.record(call).tracked
+    }
+
+    /// docs/spec/runtime/calls.yaml, Call; docs/spec/runtime/kernel.yaml, Released
+    pub(crate) fn forget(&mut self, call: CallId) -> Option<Call> {
+        self.tracking.remove(&call);
+        self.calls.remove(&call)
     }
 
     /// docs/spec/runtime/kernel.yaml, Released
@@ -453,6 +467,7 @@ impl Outbox {
 
     /// docs/spec/runtime/kernel.yaml, Released
     fn delivered(&mut self, call: CallId, answer: CoreAnswer) {
+        self.tracking.remove(&call);
         // docs/spec/fields/sealed.yaml, Quoted
         let (tracked, sealed) = self.calls.get_mut(&call).map_or((None, false), |record| {
             (record.tracked.take(), std::mem::take(&mut record.sealed))
@@ -501,7 +516,7 @@ impl Outbox {
         }
         // docs/spec/mutations/online.yaml, Offline
         if reopened {
-            self.calls.remove(&call);
+            self.forget(call);
             return self.reopened(told.recorded().cloned());
         }
         self.reply(call, told.caller());
@@ -510,8 +525,7 @@ impl Outbox {
     /// docs/spec/runtime/kernel.yaml, Released; docs/spec/storage/outbox.md, Parked
     fn reply(&mut self, call: CallId, answer: CoreAnswer) {
         let client = self
-            .calls
-            .remove(&call)
+            .forget(call)
             .and_then(|record| record.caller)
             .map(Caller::client);
         if let CallId::Made(made) = call {
@@ -548,8 +562,7 @@ impl Outbox {
 
     /// docs/spec/runtime/kernel.yaml, Released
     pub(crate) fn track(&mut self, call: CallId) {
-        self.record(call)
-            .tracked
+        self.tracks(call)
             .get_or_insert(Tracked::Called(storage::Witness::Uncrossed));
     }
 
@@ -557,10 +570,7 @@ impl Outbox {
     pub(crate) fn forward(&mut self, call: CallId, durable: String) {
         if let Some(
             Tracked::Parked { durable: laid, .. } | Tracked::Reparked { durable: laid, .. },
-        ) = self
-            .record(call)
-            .tracked
-            .replace(Tracked::Forwarded(durable))
+        ) = self.tracks(call).replace(Tracked::Forwarded(durable))
         {
             self.given.remove(&laid);
         }
@@ -577,9 +587,9 @@ impl Outbox {
 
     /// docs/spec/storage/outbox.md, Reconcile; docs/spec/storage/outbox.md, Forwarded
     pub(crate) fn durable(&self) -> Vec<&str> {
-        self.calls
-            .values()
-            .filter_map(|record| record.tracked.as_ref()?.durable())
+        self.tracking
+            .iter()
+            .filter_map(|call| self.tracked(*call)?.durable())
             .chain(self.ended.iter().filter_map(|ended| match ended {
                 Ended::Called(_) => None,
                 Ended::Forwarded { durable, .. } => Some(durable.as_str()),
@@ -596,7 +606,7 @@ impl Outbox {
     /// docs/spec/storage/outbox.md, Parked
     pub(crate) fn laid(&mut self, call: CallId, durable: String, laid: Value) {
         let witness = self.witness(call);
-        self.record(call).tracked = Some(Tracked::Parked {
+        *self.tracks(call) = Some(Tracked::Parked {
             durable,
             laid,
             witness,
@@ -606,8 +616,7 @@ impl Outbox {
     /// docs/spec/storage/outbox.md, Crossed; docs/spec/sync/reset.md, Carried
     pub(crate) fn cross(&mut self, call: CallId) {
         match self
-            .record(call)
-            .tracked
+            .tracks(call)
             .get_or_insert(Tracked::Called(storage::Witness::Crossed))
         {
             Tracked::Called(witness)
@@ -684,7 +693,7 @@ impl Outbox {
         laid: Value,
         witness: storage::Witness,
     ) {
-        self.record(call).tracked = Some(Tracked::Reparked {
+        *self.tracks(call) = Some(Tracked::Reparked {
             durable,
             laid,
             witness,
@@ -726,7 +735,7 @@ impl Outbox {
 
     /// docs/spec/mutations/online.yaml, Offline
     pub(crate) fn reopen(&mut self, call: CallId, durable: String) {
-        self.record(call).tracked = Some(Tracked::Reopened(durable));
+        *self.tracks(call) = Some(Tracked::Reopened(durable));
     }
 
     /// docs/spec/runtime/kernel.yaml, Released
@@ -1186,6 +1195,7 @@ impl Outbox {
             .find_map(|(watch, waiting)| (*waiting == call).then_some(*watch))?;
         self.firsts.remove(&watch);
         self.found.remove(&watch);
+        self.forget(call);
         Some(watch)
     }
 

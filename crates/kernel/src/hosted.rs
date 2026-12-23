@@ -239,21 +239,22 @@ impl Rows {
             .flat_map(Row::parked)
     }
 
-    fn abandon(&mut self, call: CallId) {
+    fn abandon(&mut self, call: CallId) -> bool {
         let Some(row) = self.actions.remove(&call) else {
-            return;
+            return false;
         };
         let Some(held) = self.parked.get_mut(&row) else {
-            return;
+            return false;
         };
         #[cfg(feature = "counters")]
         {
             self.visits += 1;
         }
-        held.actions.remove(&call);
+        let withdrawn = held.actions.remove(&call).is_some();
         if held.is_empty() {
             self.parked.remove(&row);
         }
+        withdrawn
     }
 }
 
@@ -706,10 +707,10 @@ impl Hosted {
         self.stirred = true;
     }
 
-    pub(crate) fn abandon(&mut self, call: CallId) {
-        self.waiting.remove(&call);
-        self.sessions.remove(&call);
-        self.awaiting.abandon(call);
+    pub(crate) fn abandon(&mut self, call: CallId) -> bool {
+        self.waiting.remove(&call).is_some()
+            || self.sessions.remove(&call).is_some()
+            || self.awaiting.abandon(call)
     }
 
     /// docs/spec/runtime/kernel.yaml, Sessioned; docs/spec/sync/reset.md, Carried

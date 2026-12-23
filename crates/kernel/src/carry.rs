@@ -130,8 +130,11 @@ impl Core {
     #[inline(never)]
     pub(super) fn order(&mut self, input: CoreInput) {
         if let CoreInput::Abandon { call } = &input {
-            self.hosted.abandon(CallId::Made(*call));
-            if let Some(watch) = self.outbox.abandon(CallId::Made(*call)) {
+            let call = CallId::Made(*call);
+            if self.hosted.abandon(call) {
+                self.outbox.forget(call);
+            }
+            if let Some(watch) = self.outbox.abandon(call) {
                 self.watch(CoreInput::Unwatch { watch });
             }
         }
