@@ -73,7 +73,8 @@
  * `{"documents": table}` how many documents the table holds (`{"frames": [], "documents": n}`); a held
  * text of a row wedged as a fold failing past one record leaves it (`{"wedge": {table, id, name}}`),
  * the stamp's contract rotated so a reset begins (`{"rotate": true}`), the deployment named another
- * from then on (`{"rename": name}`), and every later patch of some
+ * from then on (`{"rename": name}`), every journal it sealed so far unreadable to it
+ * (`{"reseal": true}`), and every later patch of some
  * rows refused as the application's validator refuses a value (`{"refuse": {table, ids}}`,
  * the point read of some rows refused in every later lookup run (`{"unlook": [id]}`),
  * `{"refuse": null}` to stop), and every table kept as `convex export` writes it (`{"snapshot":
@@ -451,6 +452,8 @@ class Socket {
   /** The path every mutation of which fails untyped, run or not, and every query of which fails
    * once its handler returned. */
   #failing: string | undefined;
+  /** The key this deployment seals its journals under; it reads none sealed under another. */
+  #key = 0;
   /** The ids whose point read every later lookup run refuses. */
   #unlooked = new Set<string>();
   /** The limit's code the core's socket closes with at its next mutation, which never runs. */
@@ -662,6 +665,16 @@ class Socket {
     return [];
   }
 
+  #sealed(journal: string | undefined): string | null {
+    return journal === undefined ? null : `${this.#key}|${journal}`;
+  }
+
+  /** The end a journal pins, or none where this deployment cannot read it. */
+  #unsealed(journal: string): string | undefined {
+    const own = `${this.#key}|`;
+    return journal.startsWith(own) ? journal.slice(own.length) : undefined;
+  }
+
   async #run(query: Subscribed): Promise<Record<string, JSONValue>> {
     const request: unknown =
       Reflect.get(Object(query.args), "request") ?? Reflect.get(Object(query.args), "embeddedRead");
@@ -694,7 +707,7 @@ class Socket {
       query.value = text;
       query.kind = kind;
       query.read = { reads: this.#store.queried, at };
-      return { type: "QueryUpdated", value, logLines: [], journal: query.journal ?? null };
+      return { type: "QueryUpdated", value, logLines: [], journal: this.#sealed(query.journal) };
     } catch (error) {
       const data: unknown = Reflect.get(Object(error), "data");
       failed = true;
@@ -704,7 +717,7 @@ class Socket {
         type: "QueryFailed",
         errorMessage: error instanceof Error ? error.message : String(error),
         logLines: [],
-        journal: query.journal ?? null,
+        journal: this.#sealed(query.journal),
         ...(data === undefined ? {} : { errorData: convexToJson(Registry.value(data)) }),
       };
     } finally {
@@ -804,9 +817,24 @@ class Socket {
       const query: Subscribed = {
         udfPath: String(Reflect.get(Object(change), "udfPath")),
         args: jsonToConvex(Array.isArray(args) ? (args[0] ?? {}) : {}),
-        ...(typeof journal === "string" ? { journal } : {}),
       };
       this.#session.queries.set(queryId, query);
+      if (typeof journal === "string") {
+        query.journal = this.#unsealed(journal);
+        // convex-backend `application/src/lib.rs` `read_only_udf_at_ts`: such a query never runs,
+        // fails over an empty read set and is answered no journal.
+        if (query.journal === undefined) {
+          query.read = { reads: [], at: this.#store.now };
+          modifications.push({
+            queryId,
+            type: "QueryFailed",
+            errorMessage: "InvalidCursor: Failed to parse cursor",
+            logLines: [],
+            journal: null,
+          });
+          continue;
+        }
+      }
       modifications.push({ queryId, ...this.#hand(query, await this.#run(query)) });
     }
     const added = new Set(modifications.map((change) => Reflect.get(Object(change), "queryId")));
@@ -1450,6 +1478,11 @@ class Socket {
     this.#registry.deployment = name;
   }
 
+  /** The key journals are sealed under replaced, as a backend whose journal version moved. */
+  reseal(): void {
+    this.#key += 1;
+  }
+
   /** The stamp's contract rotated: the next `contracts:reset` begins a reset of the state. */
   async rotate(): Promise<string[]> {
     await this.#store.write(async (ctx) => {
@@ -1611,6 +1644,11 @@ for await (const line of createInterface({ input: process.stdin })) {
   const renamed: unknown = Reflect.get(Object(asked), "rename");
   if (typeof renamed === "string") {
     socket.rename(renamed);
+    process.stdout.write(`${JSON.stringify({ frames: [] })}\n`);
+    continue;
+  }
+  if (Reflect.get(Object(asked), "reseal") === true) {
+    socket.reseal();
     process.stdout.write(`${JSON.stringify({ frames: [] })}\n`);
     continue;
   }

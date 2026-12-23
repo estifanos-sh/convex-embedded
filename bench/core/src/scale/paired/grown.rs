@@ -832,31 +832,98 @@ enum Ends {
     /// The application signs in as another user, whose partition the store moves to
     /// (docs/spec/sync/auth/partitions.yaml, Answered).
     Switched,
+    /// The process ends, and a fresh one lists the pages offline from the copies its store keeps
+    /// before it is online (docs/spec/queries/pagination.yaml, Complete).
+    Relaunched(Wrote),
 }
 
-/// Three pages of 4 of `watch:paged`, each started at the end of the one before and held as
-/// `usePaginatedQuery` holds them, over a run of 20 rows; one row lands before the first page's
-/// rows, and another while the session ends as each of [`Ends`]: a fault where the pages then do
-/// not list the run's rows in order, once each, each page to the end it answered first, save a first
-/// page met by another deployment, which opens as a new list's does, or where the
-/// first page, closed while replicating and then while stopped before a reset empties the store,
-/// keeps that end once a new list opens it (docs/spec/queries/pagination.yaml, Journal).
-fn tiled(pack: &str, program: &str, dir: &Path) -> Result<Vec<String>, String> {
-    const HELD: [u32; 3] = [7000, 7001, 7002];
-    let listed = Listed::Watched { filtered: false };
-    let reopened = |world: &mut World| opened(world, HELD[0], &listed, &paging(4, Value::Null, 1));
-    let mut faults = Vec::new();
-    for ends in [
-        Ends::Reset,
-        Ends::Corrupt,
-        Ends::Unsynced,
-        Ends::Stopped,
-        Ends::Foreign,
-        Ends::Switched,
-    ] {
-        let mut world = alone(pack, program, "bench", &dir.join(format!("tiled-{ends:?}")))?;
-        world.peers.first_mut().ok_or("no device")?.driven.published = Some(Vec::new());
-        let seed = |from: i32, count: i32| serde_json::json!({ "run": RUN, "count": count, "bytes": 16, "from": from });
+/// The last writer of the rows a relaunched device's pages list.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Wrote {
+    /// Another client.
+    Another,
+    /// The device itself, each write confirmed before its process ended.
+    Confirmed,
+    /// The device itself, its edit of a row of each page still unsent as its process ended.
+    Unsent,
+    /// Another client, the device's edit of a row of each page still unsent as its process ended.
+    Edited,
+    /// As [`Self::Edited`], the first page grown two rows past its 4 and its last the row edited, so
+    /// the page's own 4 leave out that row and one unedited.
+    Passed,
+    /// As [`Self::Unsent`], the fresh process in reach from its start, its edits sent and unanswered
+    /// until the pages stand.
+    Unanswered,
+}
+
+impl Ends {
+    /// The rows the device edited before its process ended, one of each page.
+    const fn edited(self) -> Option<[i32; 3]> {
+        match self {
+            Self::Relaunched(Wrote::Unsent | Wrote::Edited | Wrote::Unanswered) => {
+                Some([11, 15, 19])
+            }
+            Self::Relaunched(Wrote::Passed) => Some([13, 15, 19]),
+            _ => None,
+        }
+    }
+
+    /// How many rows more than one land in the first page before the end.
+    const fn lead(self) -> i32 {
+        if matches!(self, Self::Relaunched(Wrote::Passed)) {
+            1
+        } else {
+            0
+        }
+    }
+}
+
+/// The moment of [`tiled`] before any edit.
+const UNEDITED: &str = "before the end";
+
+/// The row of the second page another client deletes while a relaunched device's process is ended, so
+/// a page unpinned takes the next page's first in its place.
+const GONE: i64 = 16;
+
+/// The `n`s of the rows the pages list with the device's edit in them, in order.
+fn edits(world: &World) -> Vec<i64> {
+    HELD.iter()
+        .filter_map(|watch| answer(world, *watch))
+        .flat_map(|page| {
+            let rows = page.get("page").and_then(Value::as_array);
+            let edited = rows
+                .into_iter()
+                .flatten()
+                .filter(|row| row.get("body").and_then(Value::as_str) == Some("edited"));
+            edited.cloned().collect::<Vec<_>>()
+        })
+        .filter_map(|row| match row.get("n") {
+            #[expect(
+                clippy::cast_possible_truncation,
+                reason = "the seed writes each row's `n` a small whole number"
+            )]
+            Some(Value::Float64(n)) => Some(*n as i64),
+            _ => None,
+        })
+        .collect()
+}
+
+/// The watches holding [`tiled`]'s three pages, in order.
+const HELD: [u32; 3] = [7000, 7001, 7002];
+
+/// What `watch:seed` takes to write `count` rows from `from`.
+fn seeding(from: i32, count: i32) -> serde_json::Value {
+    serde_json::json!({ "run": RUN, "count": count, "bytes": 16, "from": from })
+}
+
+/// Writes rows 10 to 29 as `ends` has them written: by another client, or by the device itself.
+fn sown(world: &mut World, ends: Ends) -> Result<(), String> {
+    if matches!(
+        ends,
+        Ends::Relaunched(Wrote::Another | Wrote::Edited | Wrote::Passed)
+    ) {
+        world.socket.write("watch:seed", &seeding(10, 20))?;
+    } else {
         world.loaded(
             0,
             CallKind::Mutation,
@@ -868,39 +935,160 @@ fn tiled(pack: &str, program: &str, dir: &Path) -> Result<Vec<String>, String> {
                 ("from", Value::Float64(10.0)),
             ]),
         )?;
-        world.settle()?;
-        let mut start = Value::Null;
-        for watch in HELD {
-            opened(&mut world, watch, &listed, &paging(4, start, 1))?;
-            start = continued(&world, watch)?;
+    }
+    Ok(())
+}
+
+/// Opens [`HELD`]'s pages of 4, each at the end of the one before.
+fn paged_through(world: &mut World) -> Result<(), String> {
+    let listed = Listed::Watched { filtered: false };
+    let mut start = Value::Null;
+    for watch in HELD {
+        opened(world, watch, &listed, &paging(4, start, 1))?;
+        start = continued(world, watch)?;
+    }
+    Ok(())
+}
+
+/// Ends the session as `ends` says, row 8 landing meanwhile, and [`GONE`] deleted while a process is
+/// ended, and begins the next, `stands` hearing
+/// each moment between that the pages must tile, and the row the first then starts at.
+fn end(
+    world: &mut World,
+    ends: Ends,
+    stands: &mut dyn FnMut(&World, &str, i64),
+) -> Result<(), String> {
+    let device = driven(world)?;
+    match ends {
+        Ends::Reset | Ends::Switched | Ends::Relaunched(_) => {}
+        Ends::Corrupt => device.corrupted(),
+        Ends::Unsynced => device.unsynced(),
+        Ends::Stopped | Ends::Foreign => device.replicate(false)?,
+    }
+    world
+        .socket
+        .write("watch:seed", &seeding(8 - ends.lead(), 1))?;
+    if matches!(ends, Ends::Relaunched(_)) {
+        let gone = serde_json::json!({ "run": RUN, "n": GONE });
+        world.socket.write("watch:drop", &gone)?;
+    }
+    match ends {
+        Ends::Reset => world.socket.rotate()?,
+        Ends::Corrupt | Ends::Unsynced => driven(world)?.drive(Vec::new())?,
+        Ends::Stopped => driven(world)?.replicate(true)?,
+        Ends::Foreign => {
+            world.socket.rename("another")?;
+            driven(world)?.replicate(true)?;
         }
-        world.socket.write("watch:seed", &seed(9, 1))?;
+        Ends::Switched => switch(world, "bob")?,
+        Ends::Relaunched(wrote) => {
+            if let Some(edited) = ends.edited() {
+                world.network(0, false)?;
+                for n in edited {
+                    let edit = object(&[
+                        ("run", Value::String(RUN.to_owned())),
+                        ("n", Value::Float64(f64::from(n))),
+                        ("body", Value::String("edited".to_owned())),
+                    ]);
+                    world.loaded(0, CallKind::Mutation, "watch:bump", &edit)?;
+                }
+                stands(world, "edited out of reach", 9);
+            }
+            if wrote == Wrote::Unanswered {
+                world.socket.withhold("watch:bump");
+                world.restart_between(0, true, &|_| Ok(()))?;
+                paged_through(world)?;
+                world.settle()?;
+                stands(world, "relaunched in reach", 8);
+                let peer = world.peers.first_mut().ok_or("no device")?;
+                world.socket.seat(peer.session);
+                world.socket.unwithhold(&mut peer.driven)?;
+            } else {
+                world.restart_between(0, false, &|_| Ok(()))?;
+                paged_through(world)?;
+                stands(world, "relaunched offline", 9);
+                world.network(0, true)?;
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Three pages of 4 of `watch:paged`, each started at the end of the one before and held as
+/// `usePaginatedQuery` holds them, over a run of 20 rows; one row lands before the first page's
+/// rows, and another while the session ends as each of [`Ends`]: a fault where the pages then do
+/// not list the run's rows in order, once each, each page to the end it answered first, save a first
+/// page met by another deployment, which opens as a new list's does, or where the
+/// first page, closed while replicating and then while stopped before a reset empties the store,
+/// keeps that end once a new list opens it (docs/spec/queries/pagination.yaml, Journal).
+fn tiled(pack: &str, program: &str, dir: &Path) -> Result<Vec<String>, String> {
+    let whole = Listed::Watched { filtered: false };
+    let reopened = |world: &mut World| opened(world, HELD[0], &whole, &paging(4, Value::Null, 1));
+    let mut faults = Vec::new();
+    for ends in [
+        Ends::Reset,
+        Ends::Corrupt,
+        Ends::Unsynced,
+        Ends::Stopped,
+        Ends::Foreign,
+        Ends::Switched,
+        Ends::Relaunched(Wrote::Another),
+        Ends::Relaunched(Wrote::Confirmed),
+        Ends::Relaunched(Wrote::Unsent),
+        Ends::Relaunched(Wrote::Edited),
+        Ends::Relaunched(Wrote::Passed),
+        Ends::Relaunched(Wrote::Unanswered),
+    ] {
+        let mut world = alone(pack, program, "bench", &dir.join(format!("tiled-{ends:?}")))?;
+        world.peers.first_mut().ok_or("no device")?.driven.published = Some(Vec::new());
+        sown(&mut world, ends)?;
+        world.settle()?;
+        paged_through(&mut world)?;
+        world
+            .socket
+            .write("watch:seed", &seeding(9 - ends.lead(), 1 + ends.lead()))?;
         world.settle()?;
         let mut lists = |world: &World, when: &str, expected: [std::ops::Range<i64>; 3]| {
+            let heard = expected.first().is_some_and(|first| first.start < 9);
+            let gone = heard && matches!(ends, Ends::Relaunched(_));
+            let lead = i64::from(ends.lead());
+            let expected = expected.map(|page| {
+                let end = if page.end < 14 {
+                    page.end - lead
+                } else {
+                    page.end
+                };
+                let start = if page.start < 14 {
+                    page.start - lead
+                } else {
+                    page.start
+                };
+                (start..end)
+                    .filter(|n| !(gone && *n == GONE))
+                    .collect::<Vec<i64>>()
+            });
             let listed = HELD.map(|watch| numbers(world, watch).unwrap_or_default());
-            if listed != expected.map(Vec::from_iter) {
+            let edited: Vec<i64> = ends
+                .edited()
+                .into_iter()
+                .flatten()
+                .map(i64::from)
+                .filter(|n| expected.iter().any(|page| page.contains(n)))
+                .collect();
+            if listed != expected {
                 faults.push(format!("{ends:?}: {when}, the pages listed {listed:?}"));
             }
-        };
-        lists(&world, "before the end", [9..14, 14..18, 18..22]);
-        let device = driven(&mut world)?;
-        match ends {
-            Ends::Reset | Ends::Switched => {}
-            Ends::Corrupt => device.corrupted(),
-            Ends::Unsynced => device.unsynced(),
-            Ends::Stopped | Ends::Foreign => device.replicate(false)?,
-        }
-        world.socket.write("watch:seed", &seed(8, 1))?;
-        match ends {
-            Ends::Reset => world.socket.rotate()?,
-            Ends::Corrupt | Ends::Unsynced => driven(&mut world)?.drive(Vec::new())?,
-            Ends::Stopped => driven(&mut world)?.replicate(true)?,
-            Ends::Foreign => {
-                world.socket.rename("another")?;
-                driven(&mut world)?.replicate(true)?;
+            let shown = edits(world);
+            if when != UNEDITED && shown != edited {
+                faults.push(format!(
+                    "{ends:?}: {when}, the pages showed the edits of {shown:?}, not {edited:?}"
+                ));
             }
-            Ends::Switched => switch(&mut world, "bob")?,
-        }
+        };
+        lists(&world, UNEDITED, [9..14, 14..18, 18..22]);
+        end(&mut world, ends, &mut |world, when, first| {
+            lists(world, when, [first..14, 14..18, 18..22]);
+        })?;
         world.settle()?;
         let first = if matches!(ends, Ends::Foreign) {
             8..12
@@ -919,7 +1107,9 @@ fn tiled(pack: &str, program: &str, dir: &Path) -> Result<Vec<String>, String> {
         let device = driven(&mut world)?;
         device.replicate(false)?;
         device.drive(vec![CoreInput::Unwatch { watch: HELD[0] }])?;
-        world.socket.write("watch:seed", &seed(7, 1))?;
+        world
+            .socket
+            .write("watch:seed", &seeding(7 - ends.lead(), 1))?;
         world.socket.rotate()?;
         driven(&mut world)?.replicate(true)?;
         world.settle()?;
@@ -931,6 +1121,42 @@ fn tiled(pack: &str, program: &str, dir: &Path) -> Result<Vec<String>, String> {
         );
         world.socket.close();
     }
+    Ok(faults)
+}
+
+/// A page of 4 pinned past its 4 by a row landing in it, whose journal the deployment can read no
+/// more once its process ended, relaunched twice: a fault where the second process sends the
+/// journal the deployment refused the first again, so the page answers no row
+/// (docs/spec/queries/pagination.yaml, Journal).
+fn resealed(pack: &str, program: &str, dir: &Path) -> Result<Vec<String>, String> {
+    let mut world = alone(pack, program, "bench", &dir.join("resealed"))?;
+    driven(&mut world)?.published = Some(Vec::new());
+    let seed = |from: i32, count: i32| serde_json::json!({ "run": RUN, "count": count, "bytes": 16, "from": from });
+    world.socket.write("watch:seed", &seed(1, 8))?;
+    let whole = Listed::Watched { filtered: false };
+    let page = paging(4, Value::Null, 1);
+    opened(&mut world, 7300, &whole, &page)?;
+    world.socket.write("watch:seed", &seed(0, 1))?;
+    world.settle()?;
+    let mut faults = Vec::new();
+    let pinned = numbers(&world, 7300);
+    if pinned.as_deref() != Some(&[0, 1, 2, 3, 4]) {
+        faults.push(format!(
+            "the page listed {pinned:?} before its process ended"
+        ));
+    }
+    world.socket.reseal()?;
+    for _ in 0..2 {
+        world.restart_between(0, true, &|_| Ok(()))?;
+        opened(&mut world, 7300, &whole, &page)?;
+    }
+    let listed = numbers(&world, 7300);
+    if listed.as_deref() != Some(&[0, 1, 2, 3]) {
+        faults.push(format!(
+            "relaunched once more after its journal was refused, the page listed {listed:?}, where it opens unpinned"
+        ));
+    }
+    world.socket.close();
     Ok(faults)
 }
 
@@ -2564,6 +2790,7 @@ pub(in crate::scale) fn run(args: &[String]) -> ExitCode {
         ("placed", placed as fn(&str, &str, &Path) -> _),
         ("chained", chained),
         ("tiled", tiled),
+        ("resealed", resealed),
         ("switched", switched),
         ("closed", closed),
         ("withheld", withheld),

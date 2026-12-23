@@ -526,6 +526,12 @@ impl Socket {
             .map(drop)
     }
 
+    /// Leaves every journal the deployment sealed so far unreadable to it, as a backend whose
+    /// journal version moved does.
+    pub(super) fn reseal(&mut self) -> Result<(), String> {
+        self.exchange(r#"{"reseal":true}"#).map(drop)
+    }
+
     /// Keeps every table as `convex export` writes it, which [`Self::restore`] imports.
     pub(super) fn snapshot(&mut self) -> Result<(), String> {
         self.exchange(r#"{"snapshot":true}"#).map(drop)
