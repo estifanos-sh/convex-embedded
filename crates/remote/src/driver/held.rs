@@ -552,6 +552,12 @@ struct Plan<'a> {
 }
 
 impl Watch {
+    /// docs/spec/sync/driver.yaml, Follow; docs/spec/sync/remote.yaml, Counted
+    #[cfg(feature = "counters")]
+    pub(crate) fn follows(&self) -> usize {
+        self.follows.len()
+    }
+
     #[cfg(feature = "counters")]
     pub(crate) fn count(&self) -> usize {
         self.open.len()

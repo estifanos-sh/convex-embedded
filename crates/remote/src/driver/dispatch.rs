@@ -761,6 +761,12 @@ impl PushLane {
         self.taken = Some(0);
     }
 
+    /// docs/spec/sync/driver.yaml, Follow; docs/spec/sync/remote.yaml, Counted
+    #[cfg(feature = "counters")]
+    pub(crate) fn follows(&self) -> usize {
+        self.watch.follows()
+    }
+
     /// docs/spec/runtime/dispatch.yaml, Harness; docs/spec/sync/reclaim.yaml, Sealed
     #[cfg(feature = "counters")]
     pub(crate) fn smuggle(&mut self, id: [u8; 16]) {

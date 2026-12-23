@@ -37,7 +37,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-use binding::{CallKind, CoreAnswer, CoreEffect, CoreInput};
+use binding::{CallKind, CallRequest, CoreAnswer, CoreEffect, CoreInput, Stand};
 use value::Value;
 
 use super::{App, Driven, Peer, Socket, URL, World, object, page_rows, paginated, request, token};
@@ -49,6 +49,18 @@ const TWO: u32 = 12;
 type Part = fn(&str, &str, &Path) -> Result<Vec<String>, String>;
 /// The forwarded part's verdict text.
 const FORWARDED_RED: &str = "a member whose device never held a text field types their own mark into their own paragraph of the text they were shown, after another member's mark landed there: the deployment runs the forwarded call from the base its caller was shown and keeps both marks (fields/hosted.yaml, Write; sync/push.yaml, Forward; principles.yaml, Lost)";
+/// The reopened part's verdict text.
+const REOPENED_RED: &str = "a member whose page was handed a landing before another member's mark landed on their device types their own mark into the text that page shows after their core reopens: the deployment keeps both marks (fields/base.yaml, Restart; principles.yaml, Lost)";
+/// The stayed part's verdict text.
+const STAYED_RED: &str = "a member whose page was handed a landing before another member's mark landed on their device types their own mark into the text that page shows, their core open throughout: the deployment keeps both marks (fields/base.yaml, Landed; principles.yaml, Lost)";
+/// The seeded part's verdict text.
+const SEEDED_RED: &str = "a member reads a text, goes offline, and types their own mark into the text they were shown while another member's mark lands: once back, the deployment and both devices keep both marks (fields/log.yaml, Unlanded; principles.yaml, Lost)";
+/// The outside part's verdict text.
+const OUTSIDE_RED: &str = "a member reads a text, goes offline, and types their own mark into the text they were shown while a plain write outside any device puts another mark into it: once back, the deployment and the member's device keep both marks (fields/log.yaml, Unlanded; principles.yaml, Lost)";
+/// The unnamed part's verdict text.
+const UNNAMED_RED: &str = "a device whose notes, each disclosed by its own watch, were retitled and settled so none wants a name, keeps no follow of any once every watch is dropped, at 10 notes and at 100 (sync/driver.yaml, Follow)";
+/// The unnamed part's first watch, one a note.
+const UNNAMED: u32 = 1_000;
 /// The two part's watch of the block row.
 const TYPED: u32 = 41;
 /// The two part's verdict text.
@@ -718,10 +730,11 @@ fn two(pack: &str, program: &str, dir: &Path) -> Result<Vec<String>, String> {
     Ok(faults)
 }
 
-/// Alice holds a note's text and types her mark into her paragraph, which lands; Bob, whose device
-/// never held the note, types his into his own paragraph of the seed he was shown, so his device
-/// cannot run the call and forwards it to a head that moved past what he saw. The faults, none
-/// when the deployment keeps both marks.
+/// Alice reads a note's text, whose answer discloses no row, and types her mark into her
+/// paragraph, which lands from the head she was shown; Bob, whose device never held the note,
+/// types his into his own paragraph of the seed he was shown, so his device cannot run the call
+/// and forwards it to a head that moved past what he saw. The faults, none when the deployment
+/// keeps both marks.
 fn forwarded(pack: &str, program: &str, dir: &Path) -> Result<Vec<String>, String> {
     let mut world = World::open(program)?;
     for (user, session) in [("alice", 1), ("bob", 2)] {
@@ -775,22 +788,424 @@ fn forwarded(pack: &str, program: &str, dir: &Path) -> Result<Vec<String>, Strin
         .call(1, CallKind::Mutation, "notes:retitle", &retitle(his))
         .map_err(|error| format!("bob's forwarded retitle: {error}"))?;
     world.settle_within(ROUNDS)?;
-    let shown = shown_text(&world, 0)?;
+    let shown = deployed(&mut world, &note)?;
     let missing: Vec<&str> = ["[w0r1]", "[w1r1]"]
         .into_iter()
         .filter(|mark| !shown.contains(mark))
         .collect();
+    let mut faults = parted(&world, &shown, &["alice"]);
     world.socket.close();
-    Ok(if missing.is_empty() {
-        Vec::new()
-    } else {
-        vec![format!(
+    if !missing.is_empty() {
+        faults.push(format!(
             "the deployment's text lacks {missing:?}: {shown:?}"
-        )]
-    })
+        ));
+    }
+    Ok(faults)
 }
 
-/// The text device `at`'s watch of `notes:text` last published.
+/// Whether Alice's core reopens between Bob's landing and her keystroke.
+#[derive(Clone, Copy)]
+enum Kept {
+    Reopened,
+    Stayed,
+}
+
+fn reopened(pack: &str, program: &str, dir: &Path) -> Result<Vec<String>, String> {
+    restarted(pack, program, dir, Kept::Reopened)
+}
+
+fn stayed(pack: &str, program: &str, dir: &Path) -> Result<Vec<String>, String> {
+    restarted(pack, program, dir, Kept::Stayed)
+}
+
+/// Device `at` watches `notes:whole` of `note`, which discloses the row, its answers kept in
+/// `published`.
+fn read_text(world: &mut World, at: usize, note: &Value) -> Result<(), String> {
+    let peer = world.peers.get_mut(at).ok_or("no such device")?;
+    let provider = peer.provider;
+    peer.driven.published = Some(Vec::new());
+    peer.driven.drive(vec![CoreInput::Watch {
+        watch: TYPED,
+        provider,
+        request: request(
+            CallKind::Query,
+            "notes:whole",
+            &object(&[("id", note.clone())]),
+        ),
+        hosted: true,
+    }])
+}
+
+/// Alice and Bob hold a note's text. Alice's page keeps the landing it was handed with the seed,
+/// as a page keeps the last it was handed across a tab's failover; Bob's mark lands on her device,
+/// her core reopens or stays, and she types her mark into the seed she was shown, from that
+/// landing (fields/base.yaml, Restart). The faults, none when the deployment keeps both marks.
+fn restarted(pack: &str, program: &str, dir: &Path, kept: Kept) -> Result<Vec<String>, String> {
+    let mut world = World::open(program)?;
+    for (user, session) in [("alice", 1), ("bob", 2)] {
+        let mut peer = Peer::new(user, session, Driven::apart(pack, &dir.join(user))?);
+        peer.token = token(user);
+        peer.boot()?;
+        world.peers.push(peer);
+    }
+    world.settle_within(ROUNDS)?;
+    let id = world.socket.write("notes:create", &serde_json::json!({}))?;
+    let id = id.as_str().ok_or("the create returned no id")?.to_owned();
+    let seed = (0..4)
+        .map(|k| format!("p{k} {}", "lorem ipsum ".repeat(16).trim_end()))
+        .collect::<Vec<_>>()
+        .join("\n\n");
+    world
+        .socket
+        .write("notes:set", &serde_json::json!({ "id": id, "plain": seed }))?;
+    let note = Value::String(id);
+    for at in 0..2 {
+        read_text(&mut world, at, &note)?;
+    }
+    world.settle_within(ROUNDS)?;
+    let retitle = |title: String| object(&[("id", note.clone()), ("title", Value::String(title))]);
+    let mut outcomes = Vec::new();
+    for (at, by) in [(0, 0), (1, 1)] {
+        let text = shown_text(&world, at)?;
+        let first = marked(&text, by, 0).ok_or("the text has no paragraph to mark")?;
+        let landed = world.peers.get(at).ok_or("no such device")?.driven.landed;
+        outcomes.push(retitled(&mut world, at, &retitle(first), landed)?);
+        world.settle_within(ROUNDS)?;
+    }
+    let shown = shown_text(&world, 0)?;
+    if !shown.contains("[w0r0]") || !shown.contains("[w1r0]") {
+        return Err(format!("the first marks never reached alice: {shown:?}"));
+    }
+    let handed = world.peers.first().ok_or("no alice")?.driven.landed;
+    let his = marked(&shown, 1, 1).ok_or("the text has no paragraph to mark")?;
+    let landed = world.peers.get(1).ok_or("no bob")?.driven.landed;
+    outcomes.push(retitled(&mut world, 1, &retitle(his), landed)?);
+    world.settle_within(ROUNDS)?;
+    if !shown_text(&world, 0)?.contains("[w1r1]") {
+        return Err("bob's mark never reached alice".to_owned());
+    }
+    let later = world.peers.first().ok_or("no alice")?.driven.landed;
+    if handed
+        .zip(later)
+        .is_none_or(|(handed, later)| handed >= later)
+    {
+        return Err(format!(
+            "alice's landing never moved past {handed:?} with bob's mark (her store's last {later:?})"
+        ));
+    }
+    if matches!(kept, Kept::Reopened) {
+        world.restart_between(0, true, &|_| Ok(()))?;
+    }
+    read_text(&mut world, 0, &note)?;
+    world.settle_within(ROUNDS)?;
+    let pushed = world.socket.pushes()?.len();
+    let hers = marked(&shown, 0, 1).ok_or("the text has no paragraph to mark")?;
+    outcomes.push(retitled(&mut world, 0, &retitle(hers), handed)?);
+    world.settle_within(ROUNDS)?;
+    let frames = sent(&mut world, pushed)?;
+    let deployment = deployed(&mut world, &note)?;
+    let missing: Vec<&str> = ["[w0r0]", "[w1r0]", "[w1r1]", "[w0r1]"]
+        .into_iter()
+        .filter(|mark| !deployment.contains(mark))
+        .collect();
+    let parted = parted(&world, &deployment, &["alice", "bob"]);
+    world.socket.close();
+    eprintln!(
+        "{}",
+        serde_json::json!({ "handed": handed, "later": later, "outcomes": outcomes, "last pushes": frames })
+    );
+    let mut faults = parted;
+    if !missing.is_empty() {
+        faults.push(format!(
+            "the deployment's text lacks {missing:?} (alice typed from landing {handed:?}, her store held {later:?}; the calls answered {outcomes:?} at once): {deployment:?}"
+        ));
+    }
+    Ok(faults)
+}
+
+/// Alice and Bob read a note's text; Bob goes offline, Alice's mark lands, and Bob types his own
+/// mark into the text he was shown, so a record keyed on the seed he took reaches a control that
+/// moved past it (fields/log.yaml, Unlanded). The faults, none when the deployment and both devices
+/// keep both marks.
+fn seeded(pack: &str, program: &str, dir: &Path) -> Result<Vec<String>, String> {
+    moved(pack, program, dir, Mover::Member)
+}
+
+fn outside(pack: &str, program: &str, dir: &Path) -> Result<Vec<String>, String> {
+    moved(pack, program, dir, Mover::Outside)
+}
+
+/// Who moves the field while Bob is offline: Alice's device, or a plain write of the whole text
+/// outside any device.
+#[derive(Clone, Copy)]
+enum Mover {
+    Member,
+    Outside,
+}
+
+fn moved(pack: &str, program: &str, dir: &Path, mover: Mover) -> Result<Vec<String>, String> {
+    let mut world = World::open(program)?;
+    for (user, session) in [("alice", 1), ("bob", 2)] {
+        let mut peer = Peer::new(user, session, Driven::apart(pack, &dir.join(user))?);
+        peer.token = token(user);
+        peer.boot()?;
+        world.peers.push(peer);
+    }
+    world.settle_within(ROUNDS)?;
+    let id = world.socket.write("notes:create", &serde_json::json!({}))?;
+    let id = id.as_str().ok_or("the create returned no id")?.to_owned();
+    let seed = (0..4)
+        .map(|k| format!("p{k} {}", "lorem ipsum ".repeat(16).trim_end()))
+        .collect::<Vec<_>>()
+        .join("\n\n");
+    world
+        .socket
+        .write("notes:set", &serde_json::json!({ "id": id, "plain": seed }))?;
+    let note = Value::String(id);
+    for at in 0..2 {
+        read_text(&mut world, at, &note)?;
+    }
+    world.settle_within(ROUNDS)?;
+    let retitle = |title: String| object(&[("id", note.clone()), ("title", Value::String(title))]);
+    let mut outcomes = Vec::new();
+    let shown = shown_text(&world, 1)?;
+    world.network(1, false)?;
+    let hers = marked(&shown, 0, 1).ok_or("the text has no paragraph to mark")?;
+    match mover {
+        Mover::Member => outcomes.push(retitled(&mut world, 0, &retitle(hers), None)?),
+        Mover::Outside => {
+            world.socket.write(
+                "notes:set",
+                &serde_json::json!({ "id": json(&note), "plain": hers }),
+            )?;
+        }
+    }
+    world.settle_within(ROUNDS)?;
+    if !shown_text(&world, 0)?.contains("[w0r1]") {
+        return Err("alice's mark never landed before bob's call".to_owned());
+    }
+    let pushed = world.socket.pushes()?.len();
+    let his = marked(&shown, 1, 1).ok_or("the text has no paragraph to mark")?;
+    let offline = retitled(&mut world, 1, &retitle(his), None)?;
+    if offline != "returned" {
+        return Err(format!(
+            "bob's offline write answered {offline} within its turn"
+        ));
+    }
+    outcomes.push(offline);
+    world.network(1, true)?;
+    world.settle_within(ROUNDS)?;
+    let frames = sent(&mut world, pushed)?;
+    eprintln!(
+        "{}",
+        serde_json::json!({ "outcomes": outcomes, "last pushes": frames })
+    );
+    let deployment = deployed(&mut world, &note)?;
+    let mut faults = parted(&world, &deployment, &["alice", "bob"]);
+    let missing: Vec<&str> = ["[w0r1]", "[w1r1]"]
+        .into_iter()
+        .filter(|mark| !deployment.contains(mark))
+        .collect();
+    if !missing.is_empty() {
+        faults.push(format!(
+            "the deployment's text lacks {missing:?} (the calls answered {outcomes:?} at once): {deployment:?}"
+        ));
+    }
+    world.socket.close();
+    Ok(faults)
+}
+
+/// The follows Alice's driver keeps of `n` notes once each was disclosed by its own watch of
+/// `notes:whole`, retitled and settled so it wants no name, and once every watch is then dropped
+/// (sync/driver.yaml, Follow).
+fn unnamed_at(pack: &str, program: &str, dir: &Path, n: u32) -> Result<(usize, usize), String> {
+    let mut world = World::open(program)?;
+    let mut alice = Peer::new(
+        "alice",
+        1,
+        Driven::apart(pack, &dir.join(format!("alice-{n}")))?,
+    );
+    alice.token = token("alice");
+    alice.boot()?;
+    world.peers.push(alice);
+    world.settle_within(ROUNDS)?;
+    let seed = (0..4)
+        .map(|k| format!("p{k} {}", "lorem ipsum ".repeat(16).trim_end()))
+        .collect::<Vec<_>>()
+        .join("\n\n");
+    let mut notes = Vec::new();
+    for _ in 0..n {
+        let id = world.socket.write("notes:create", &serde_json::json!({}))?;
+        let id = id.as_str().ok_or("the create returned no id")?.to_owned();
+        world
+            .socket
+            .write("notes:set", &serde_json::json!({ "id": id, "plain": seed }))?;
+        notes.push(Value::String(id));
+    }
+    let peer = world.peers.first_mut().ok_or("no alice")?;
+    let provider = peer.provider;
+    let watches = (0..n).map(|at| UNNAMED + at);
+    peer.driven.drive(
+        watches
+            .clone()
+            .zip(&notes)
+            .map(|(watch, note)| CoreInput::Watch {
+                watch,
+                provider,
+                request: request(
+                    CallKind::Query,
+                    "notes:whole",
+                    &object(&[("id", note.clone())]),
+                ),
+                hosted: true,
+            })
+            .collect(),
+    )?;
+    world.settle_within(ROUNDS)?;
+    let typed = marked(&seed, 0, 1).ok_or("the seed has no paragraph to mark")?;
+    for note in &notes {
+        let args = object(&[
+            ("id", note.clone()),
+            ("title", Value::String(typed.clone())),
+        ]);
+        let answered = retitled(&mut world, 0, &args, None)?;
+        if answered != "returned" {
+            return Err(format!("a retitle of a disclosed note answered {answered}"));
+        }
+    }
+    world.settle_within(ROUNDS)?;
+    let held = world.peers.first().ok_or("no alice")?.driven.core.follows();
+    if held != usize::try_from(n).unwrap_or(usize::MAX) {
+        return Err(format!("{held} follows formed of {n} retitled notes"));
+    }
+    let peer = world.peers.first_mut().ok_or("no alice")?;
+    peer.driven
+        .drive(watches.map(|watch| CoreInput::Unwatch { watch }).collect())?;
+    world.settle_within(ROUNDS)?;
+    let dropped = world.peers.first().ok_or("no alice")?.driven.core.follows();
+    world.socket.close();
+    Ok((held, dropped))
+}
+
+/// The faults of [`unnamed_at`] at 10 and 100 notes: none when no follow outlives the watches
+/// that disclosed its row.
+fn unnamed(pack: &str, program: &str, dir: &Path) -> Result<Vec<String>, String> {
+    let mut faults = Vec::new();
+    for n in [10, 100] {
+        let (held, dropped) = unnamed_at(pack, program, dir, n)?;
+        eprintln!(
+            "{}",
+            serde_json::json!({ "notes": n, "follows while watched": held, "follows once dropped": dropped })
+        );
+        if dropped != 0 {
+            faults.push(format!(
+                "{n} notes: {dropped} follows outlive every watch that disclosed their rows ({held} while watched)"
+            ));
+        }
+    }
+    Ok(faults)
+}
+
+/// Device `at` calls `notes:retitle` with `args`, from landing `landed`: what it answered within
+/// the turn that took the call, before any reply came ("waiting" for a call its device forwards).
+fn retitled(
+    world: &mut World,
+    at: usize,
+    args: &Value,
+    landed: Option<i64>,
+) -> Result<String, String> {
+    let peer = world.peers.get_mut(at).ok_or("no such device")?;
+    let provider = peer.provider;
+    let driven = &mut peer.driven;
+    let call = driven.next_call();
+    let typed = CallRequest {
+        stand: Stand::Provider { provider },
+        landed,
+        ..request(CallKind::Mutation, "notes:retitle", args)
+    };
+    driven.drive(vec![CoreInput::Call {
+        call,
+        request: typed,
+    }])?;
+    Ok(driven
+        .settled(call)
+        .map_or_else(|| "waiting".to_owned(), |answer| kind_of(&answer)))
+}
+
+/// What each push since the `from`th sent and answered, by its replica.
+fn sent(world: &mut World, from: usize) -> Result<Vec<serde_json::Value>, String> {
+    Ok(world
+        .socket
+        .pushes()?
+        .split_off(from)
+        .iter()
+        .map(|push| {
+            serde_json::json!({ "replica": push["replica"], "sent": push["sent"], "answered": push["answered"], "components": push["components"] })
+        })
+        .collect())
+}
+
+fn kind_of(answer: &CoreAnswer) -> String {
+    match answer {
+        CoreAnswer::Returned { .. } => "returned".to_owned(),
+        CoreAnswer::Threw { failure } | CoreAnswer::Failed { failure } => failure.message.clone(),
+        _ => "other".to_owned(),
+    }
+}
+
+/// The note's plain text as the deployment stores it.
+fn deployed(world: &mut World, note: &Value) -> Result<String, String> {
+    let id = json(note).ok_or("the note's id is no JSON")?;
+    world
+        .socket
+        .rows("notes")?
+        .into_iter()
+        .find(|row| row["_id"] == id)
+        .and_then(|row| row["plain"].as_str().map(str::to_owned))
+        .ok_or_else(|| "the deployment holds no text of the note".to_owned())
+}
+
+/// A fault for each device, named in `users`, whose watch's latest publication is not the text
+/// `deployment`.
+fn parted(world: &World, deployment: &str, users: &[&str]) -> Vec<String> {
+    users
+        .iter()
+        .enumerate()
+        .filter_map(|(at, user)| {
+            let latest = world
+                .peers
+                .get(at)?
+                .driven
+                .published
+                .as_ref()?
+                .iter()
+                .rev()
+                .find(|publication| publication.subscribers.contains(&TYPED))
+                .map(|publication| &publication.answer);
+            let shown = match latest {
+                Some(Some(CoreAnswer::Returned { value })) => match Value::decode(value).ok() {
+                    Some(Value::String(text)) => Some(text),
+                    Some(Value::Object(note)) => match note.get("plain") {
+                        Some(Value::String(text)) => Some(text.clone()),
+                        _ => None,
+                    },
+                    _ => None,
+                },
+                _ => None,
+            };
+            match shown {
+                Some(shown) if shown == deployment => None,
+                Some(shown) => Some(format!(
+                    "{user}'s device shows {shown:?}, not the deployment's text"
+                )),
+                None => Some(format!("{user}'s device's latest answer is no text")),
+            }
+        })
+        .collect()
+}
+
+/// The text device `at`'s watch of `notes:text`, or the plain text of its `notes:whole`, last
+/// published.
 fn shown_text(world: &World, at: usize) -> Result<String, String> {
     let peer = world.peers.get(at).ok_or("no such device")?;
     peer.driven
@@ -803,6 +1218,10 @@ fn shown_text(world: &World, at: usize) -> Result<String, String> {
         .find_map(|publication| match &publication.answer {
             Some(CoreAnswer::Returned { value }) => match Value::decode(value).ok()? {
                 Value::String(text) => Some(text),
+                Value::Object(note) => match note.get("plain") {
+                    Some(Value::String(text)) => Some(text.clone()),
+                    _ => None,
+                },
                 _ => None,
             },
             _ => None,
@@ -2141,23 +2560,40 @@ pub(in crate::scale) fn run(args: &[String]) -> ExitCode {
     let part = match args.first().map(String::as_str) {
         Some("two") => Some((two as Part, TWO_RED)),
         Some("forwarded") => Some((forwarded as Part, FORWARDED_RED)),
+        Some("reopened") => Some((reopened as Part, REOPENED_RED)),
+        Some("stayed") => Some((stayed as Part, STAYED_RED)),
+        Some("seeded") => Some((seeded as Part, SEEDED_RED)),
+        Some("outside") => Some((outside as Part, OUTSIDE_RED)),
+        Some("unnamed") => Some((unnamed as Part, UNNAMED_RED)),
         _ => None,
     };
     if let Some((part, gate)) = part {
         let (Some(pack), Some(program)) = (args.get(1), args.get(2)) else {
-            eprintln!("usage: bench-core scale spaced two|forwarded <pack> <socket.mjs> [dir]");
+            eprintln!(
+                "usage: bench-core scale spaced two|forwarded|reopened|stayed|seeded|outside|unnamed <pack> <socket.mjs> [dir]"
+            );
             return ExitCode::FAILURE;
         };
-        let made = args.get(3).is_none();
-        let dir = args.get(3).map_or_else(
-            || std::env::temp_dir().join(format!("spaced-part-{}", std::process::id())),
-            PathBuf::from,
-        );
-        let ran = part(pack, program, &dir);
-        if made {
-            std::fs::remove_dir_all(&dir).ok();
-        }
-        let faults = ran.unwrap_or_else(|error| vec![error]);
+        let named = args.first().map_or("part", String::as_str);
+        let dir = args
+            .get(3)
+            .map_or_else(std::env::temp_dir, PathBuf::from)
+            .join(format!("spaced-{named}-{}", std::process::id()));
+        let ran = std::fs::create_dir_all(dir.parent().unwrap_or(&dir))
+            .and_then(|()| std::fs::create_dir(&dir))
+            .map_err(|error| format!("{}: {error}", dir.display()))
+            .and_then(|()| {
+                let ran = part(pack, program, &dir);
+                std::fs::remove_dir_all(&dir).ok();
+                ran
+            });
+        let faults = match ran {
+            Ok(faults) => faults,
+            Err(error) => {
+                eprintln!("spaced {named}: {error}");
+                return ExitCode::FAILURE;
+            }
+        };
         println!(
             "gate {}",
             serde_json::json!({ "gate": gate, "pass": faults.is_empty() })

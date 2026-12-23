@@ -72,6 +72,16 @@ impl Core {
         self.peers.rooms.miswritten = Some([0x5a; 32]);
     }
 
+    /// docs/spec/sync/driver.yaml, Follow; docs/spec/sync/remote.yaml, Counted
+    #[cfg(feature = "counters")]
+    #[must_use]
+    pub fn follows(&self) -> usize {
+        match &self.client {
+            ClientState::Active(client) => client.follows(),
+            ClientState::Idle(_) => 0,
+        }
+    }
+
     /// docs/spec/runtime/dispatch.yaml, Harness; docs/spec/sync/reclaim.yaml, Taken
     #[cfg(feature = "counters")]
     pub fn remint(&mut self) {

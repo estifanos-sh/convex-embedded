@@ -7323,5 +7323,19 @@
     "gate": "a page's first follow answers every row of a page whose every title was written, in bounded steps of one crossing each whose work a row stays within 2x from 300 to 1000 rows (sync/driver.yaml, Follow)",
     "owner": "oracle (T-01a29263-1ba9-7060-acde-0fc6fe676af3)",
     "cause": "a whole page's first follow ran 0 follow runs and 0 crossings at 300 and at 1,000 rows, though all 300 and 1,000 rows are followed; the per-write and retitle parts hold"
+  },
+  {
+    "side": "scale",
+    "harness": "core reopened writer",
+    "gate": "a member whose page was handed a landing before another member's mark landed on their device types their own mark into the text that page shows after their core reopens: the deployment keeps both marks (fields/base.yaml, Restart; principles.yaml, Lost)",
+    "owner": "oracle (T-01a29263-1ba9)",
+    "cause": "after the reopen the field is read in at its last landing, so a landing the page was handed before it names no version the store holds and the declared write is refused unheld (crates/storage/src/store/held.rs, version; docs/spec/fields/base.yaml, Restart); the deployment runs it at head through the hosted write, which diffs the whole text against a head holding the other member's mark and deletes it. Core stayed writer, the same steps without the reopen, keeps both marks"
+  },
+  {
+    "side": "scale",
+    "harness": "core unnamed follows",
+    "gate": "a device whose notes, each disclosed by its own watch, were retitled and settled so none wants a name, keeps no follow of any once every watch is dropped, at 10 notes and at 100 (sync/driver.yaml, Follow)",
+    "owner": "oracle (T-01a29263-1ba9)",
+    "cause": "a row whose last name left keeps its follow, for undisclosed finds a row's disclosers only through its names and answers false with none, and a name that leaves queues nothing (crates/remote/src/driver/held.rs, undisclosed, unfile); 10 and 100 follows outlive every watch at 10 and 100 notes (lean/Embedded/Released.lean, stuck)"
   }
 ]

@@ -886,6 +886,13 @@ impl RemoteDriver {
         self.session.base.looks()
     }
 
+    /// docs/spec/sync/driver.yaml, Follow; docs/spec/sync/remote.yaml, Counted
+    #[cfg(feature = "counters")]
+    #[must_use]
+    pub fn follows(&self) -> usize {
+        self.pushes.follows()
+    }
+
     /// docs/spec/runtime/dispatch.yaml, Harness; docs/spec/sync/reclaim.yaml, Taken
     #[cfg(feature = "counters")]
     pub const fn remint(&mut self) {
