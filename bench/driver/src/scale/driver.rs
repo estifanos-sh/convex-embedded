@@ -5113,29 +5113,37 @@ fn named(dir: &Path) -> Result<bool, String> {
 }
 
 /// A page row's walks over one long array or one wide row, each counted a field: every
-/// container walked once, never once a ref, cap or held field.
+/// container walked once and every placement found by name, never once a ref, cap or held field.
 fn located(n: usize) -> bool {
     let mut held = true;
     let width = |n: usize| u32::try_from(n).unwrap_or(u32::MAX);
-    let decoded: [(&str, Walked); 3] = [
+    let decoded: [(&str, &str, Walked); 4] = [
         (
             "names: a page row's lineages, one ref an item of one long array",
+            "values walked a field",
             |width| remote::pull::Located::new(width).refs(),
         ),
         (
             "names: a page row's capped fields, one cap a field of one wide row",
+            "values walked a field",
             |width| remote::pull::Located::new(width).caps(),
         ),
         (
             "names: a page row's held fields taken, one a field of one wide row",
+            "values walked a field",
             |width| remote::driver::Wide::new(width).taken(),
         ),
+        (
+            "names: a row's held fields placed, one a field of one wide row",
+            "names compared a field",
+            |width| Some(remote::driver::Wide::new(width).placed()),
+        ),
     ];
-    for (gate, walked) in decoded {
+    for (gate, unit, walked) in decoded {
         let (small, large) = (walked(width(10 * n)), walked(width(100 * n)));
         held &= report(
             gate,
-            "values walked a field",
+            unit,
             10 * n,
             small.map_or(-1, |small| i64::try_from(small).unwrap_or(i64::MAX)),
             large.map_or(-1, |large| i64::try_from(large).unwrap_or(i64::MAX)),
@@ -5148,7 +5156,7 @@ fn located(n: usize) -> bool {
     held
 }
 
-/// Values walked a field over a row `width` fields wide.
+/// What one field costs over a row `width` fields wide.
 type Walked = fn(u32) -> Option<u64>;
 
 /// A group of the driver's gates, run against the gates' directory.

@@ -67,8 +67,30 @@ pub(crate) fn rejected(
 }
 
 /// docs/spec/sync/remote.yaml, Transited
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Copy, Debug, Eq)]
 struct Name([u8; 32]);
+
+impl PartialEq for Name {
+    fn eq(&self, other: &Self) -> bool {
+        #[cfg(feature = "counters")]
+        crate::NAMES_COMPARED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        self.0 == other.0
+    }
+}
+
+impl Ord for Name {
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        #[cfg(feature = "counters")]
+        crate::NAMES_COMPARED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        self.0.cmp(&other.0)
+    }
+}
+
+impl PartialOrd for Name {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
 
 impl Name {
     fn decode(text: &str) -> RemoteResult<Self> {
@@ -89,7 +111,6 @@ impl Name {
 /// docs/spec/fields/log.yaml, Unlanded
 struct Placed {
     field: String,
-    name: Name,
     unwritten: u128,
     origin: Option<u128>,
 }
@@ -97,7 +118,7 @@ struct Placed {
 /// docs/spec/fields/merge.yaml, Behind
 #[derive(Default)]
 pub(crate) struct Paged {
-    rows: BTreeMap<String, BTreeMap<String, Vec<Placed>>>,
+    rows: BTreeMap<String, BTreeMap<String, BTreeMap<Name, Placed>>>,
     pages: BTreeMap<Name, Page>,
     /// docs/spec/sync/remote.yaml, Transited
     values: crate::held::Rows,
@@ -110,17 +131,13 @@ pub(crate) struct Paged {
 }
 
 impl Paged {
-    fn place(&mut self, table: &str, row: &str, placed: Placed) {
-        let fields = self
-            .rows
+    fn place(&mut self, (table, row): (&str, &str), name: Name, placed: Placed) {
+        self.rows
             .entry(table.to_owned())
             .or_default()
             .entry(row.to_owned())
-            .or_default();
-        match fields.iter_mut().find(|held| held.name == placed.name) {
-            Some(held) => *held = placed,
-            None => fields.push(placed),
-        }
+            .or_default()
+            .insert(name, placed);
     }
 
     /// docs/spec/sync/driver.yaml, Follow
@@ -162,7 +179,7 @@ impl Paged {
                     .into_iter()
                     .flatten(),
             );
-            for held in placed {
+            for (name, held) in placed {
                 let value = entry(&fields, &held.field);
                 // docs/spec/fields/sealed.yaml, Unindexed
                 if value.is_some_and(|(_, value)| value.first() == Some(&::value::Tag::BYTES)) {
@@ -176,12 +193,12 @@ impl Paged {
                         None => ::value::Value::Null,
                     };
                     self.values
-                        .insert(held.name.owned(), (digest, std::sync::Arc::new(value)));
+                        .insert(name.owned(), (digest, std::sync::Arc::new(value)));
                 }
                 let entry = entry(&embedded, &held.field)
                     .map(|(_, entry)| version(entry))
                     .transpose()?;
-                self.pages.insert(held.name, Page { row: entry, digest });
+                self.pages.insert(*name, Page { row: entry, digest });
                 self.taken += 1;
             }
         }
@@ -200,20 +217,42 @@ impl Wide {
         Self(width)
     }
 
+    fn named(at: u32) -> Name {
+        let mut name = [0; 32];
+        if let Some(head) = name.first_chunk_mut::<4>() {
+            *head = at.to_be_bytes();
+        }
+        Name(name)
+    }
+
+    /// docs/spec/fields/log.yaml, Unlanded
+    #[must_use]
+    pub fn placed(&self) -> u64 {
+        let mut paged = Paged::default();
+        let before = crate::NAMES_COMPARED.load(std::sync::atomic::Ordering::Relaxed);
+        for at in 0..self.0 {
+            let placed = Placed {
+                field: format!("f{at}"),
+                unwritten: 0,
+                origin: None,
+            };
+            paged.place(("t", "r"), Self::named(at), placed);
+        }
+        let compared = crate::NAMES_COMPARED.load(std::sync::atomic::Ordering::Relaxed) - before;
+        compared / u64::from(self.0.max(1))
+    }
+
     /// docs/spec/sync/remote.yaml, Transited
     #[must_use]
     pub fn taken(&self) -> Option<u64> {
         let mut paged = Paged::default();
         let (mut row, mut embedded) = (::value::Object::new(), ::value::Object::new());
         for at in 0..self.0 {
-            let mut name = [0; 32];
-            name[..4].copy_from_slice(&at.to_be_bytes());
             paged.place(
-                "t",
-                "r",
+                ("t", "r"),
+                Self::named(at),
                 Placed {
                     field: format!("f{at}"),
-                    name: Name(name),
                     unwritten: 0,
                     origin: None,
                 },
@@ -1817,11 +1856,10 @@ impl Watch {
                 return Ok(None);
             };
             paged.place(
-                &place.table,
-                &hosted,
+                (&place.table, &hosted),
+                *name,
                 Placed {
                     field: place.name.clone(),
-                    name: *name,
                     unwritten: digest(&unwritten.as_ref().unwrap_or(&Value::Null).encode()),
                     origin,
                 },
