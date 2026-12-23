@@ -40,11 +40,13 @@ of a frame, its author, turn and digest (`Key`), never its rows or its predecess
   `chain_waits`, `fork_waits`): a frame placed after its author's preceding one on a row places
   once every frame of that turn the device holds is decided or placed; where it holds none, once
   the log names a `Rejected` of that turn; and once the author departs.
-* **The owed entry ends only by its own entry** (`order_ends`, `other_refused`, `twice_refused`,
-  `removed_ends`, `dropped_ends`, `kept_stays`): the author's debt of a `Rejected` ends when the log
-  holds that frame's entry, its author, turn and digest, or the author departs; a slot that holds
-  another digest of the author's turn refuses the order, typed, and decides nothing; the refused
-  call stays a `rejected` revision either way.
+* **The owed entry is derived, never stored** (`owed_append`, `owed_never_returns`, `order_ends`,
+  `gone_ends`, `late_refusal`, `other_refused`, `kept_take`): a kept refused call is owed its
+  `Rejected` while the log holds none of its frame, its author's device and account are both
+  still seated, and no other digest holds its slot; every log entry and every refusal can only move
+  a kept call from owed to not owed, never back, in any order, a refusal that lands after its
+  author's removal among them; the author's order with its seated key ends it, a departure ends
+  it, and a slot holding another digest refuses it, typed; the refused call stays kept either way.
 * **A relayer's entries cross before its frame** (`relay_prefix`, `relay_progress`, `grow_keeps`,
   `relay_cost`): a relayer queues a frame only after every entry it held when it chose the frame,
   so the far end places the frame only after them; a frame waits for the entries the far end
@@ -738,143 +740,195 @@ theorem hostile_shows (d : Dev) (f : Header) (bad : Nat → Prop) (acts : List A
   rw [← hd] at this
   exact shows_agree d _ f this
 
-/-! ## The owed entry ends only by its own entry -/
-
-/-- The author's side: the log it reads, the `Rejected` entries it owes, the `rejected` revisions
-it keeps, the orders refused because their slot holds another digest, and its key. -/
-structure Owe where
-  log : List Entry
-  owed : List Header
-  kept : List Header
-  refused : List Header
-  key : Nat
-
-inductive OweEv where
-  /-- The deployment refuses the call that framed `f`: its revision is kept and its entry owed. -/
-  | refuse (f : Header)
-  /-- The author asks the log to order its entry of `f`, with its key. -/
-  | order (f : Header)
-  /-- The audience's log orders an account place's `Remove`, the author's own among them. -/
-  | remove (p : Nat)
-  /-- An account's log orders a device's `Remove`: a restore's successor removing its predecessor
-  (sync/keys.yaml, Slot), or a fork's conviction (sync/peers.yaml, Forked). -/
-  | drop (a : Author)
+/-! ## The owed entry is derived from the log -/
 
 /-- Whether `f`'s slot holds another digest: the log names `f`'s author and turn, never `f`. -/
 def other (log : List Entry) (f : Header) : Bool := named log f.author f.turn && !rejectedIn log f
 
-/-- The debts live over `log`: those whose author has not departed. -/
-def live (log : List Entry) (owed : List Header) : List Header :=
-  owed.filter fun g => !goneIn log g.author
+/-- Whether the log owes kept call `f` its `Rejected`: the device keeps `f`'s refused call, the log
+holds no `Rejected` of `f`, `f`'s author's device and account are both still seated, and no other
+digest holds `f`'s slot. Derived from the kept calls and the log, never stored beside them. -/
+def owed (kept : List Header) (log : List Entry) (f : Header) : Bool :=
+  decide (f ∈ kept) && !rejectedIn log f && !goneIn log f.author && !other log f
 
-def Owe.step (w : Owe) : OweEv → Owe
-  | .refuse f => { w with owed := w.owed ++ [f], kept := w.kept ++ [f] }
-  | .order f =>
-    let log := append w.log (.reject f.key w.key)
-    { w with log := log,
-             owed := w.owed.filter fun g => !rejectedIn log g && !(g = f && other log f),
-             refused := if other log f then w.refused ++ [f] else w.refused }
-  | .remove p =>
-    let log := append w.log (.remove p)
-    { w with log := log, owed := live log w.owed }
-  | .drop a =>
-    let log := append w.log (.drop a)
-    { w with log := log, owed := live log w.owed }
+/-- Whether kept call `f`'s order is refused, typed: another digest holds its slot and its author
+is still seated. -/
+def refused (kept : List Header) (log : List Entry) (f : Header) : Bool :=
+  decide (f ∈ kept) && other log f && !goneIn log f.author
 
-/-- An order with the key the logs seat at `f`'s author's place, into a slot empty or holding `f`'s
-own entry, ends the debt of `f`, whether this order or an earlier one, a lost reply's, wrote it. -/
-theorem order_ends (w : Owe) (f : Header) (hs : seated w.log f.author w.key = true)
-    (hn : named w.log f.author f.turn = true → rejectedIn w.log f = true) :
-    f ∉ (w.step (.order f)).owed := by
-  have hr : rejectedIn (append w.log (.reject f.key w.key)) f = true := by
-    by_cases ha : named w.log f.author f.turn = true
-    · rw [repeat_nothing _ _ _ ha]; exact hn ha
-    · have he : append w.log (.reject f.key w.key) = w.log ++ [.reject f.key w.key] := by
+theorem named_of_rejected (log : List Entry) (f : Header) (h : rejectedIn log f = true) :
+    named log f.author f.turn = true := by
+  simp only [rejectedIn, rejectedKey, named, List.any_eq_true] at h ⊢
+  obtain ⟨e, he, hd⟩ := h
+  refine ⟨e, he, ?_⟩
+  cases e with
+  | reject k _ =>
+    have : k = f.key := by simpa [Entry.decides] using hd
+    subst this
+    simp [Entry.names, Header.key]
+  | _ => simp [Entry.decides] at hd
+
+/-- A kept call is owed exactly while the log names no `Rejected` of its author's turn and has not
+ended its author. -/
+theorem owed_iff (kept : List Header) (log : List Entry) (f : Header) :
+    owed kept log f =
+      (decide (f ∈ kept) && !named log f.author f.turn && !goneIn log f.author) := by
+  have := named_of_rejected log f
+  cases hr : rejectedIn log f <;> cases hn : named log f.author f.turn <;>
+    simp_all [owed, other] <;> cases goneIn log f.author <;> simp
+
+theorem named_mono (l : List Entry) (e : Entry) (a : Author) (t : Nat) (h : named l a t = true) :
+    named (append l e) a t = true := by
+  rcases append_cases l e with he | ⟨he, _⟩
+  · rw [he]; exact h
+  · rw [he, named_snoc, h]; rfl
+
+theorem gone_mono (l : List Entry) (e : Entry) (a : Author) (h : goneIn l a = true) :
+    goneIn (append l e) a = true := by
+  rcases append_cases l e with he | ⟨he, _⟩
+  · rw [he]; exact h
+  · rw [he, gone_snoc, h]; rfl
+
+/-- Every log entry can only move a kept call from owed to not owed, never back. -/
+theorem owed_append (kept : List Header) (log : List Entry) (e : Entry) (f : Header)
+    (h : owed kept (append log e) f = true) : owed kept log f = true := by
+  rw [owed_iff] at h ⊢
+  cases hn : named log f.author f.turn
+  · cases hg : goneIn log f.author
+    · simp_all
+    · rw [gone_mono log e f.author hg] at h; simp at h
+  · rw [named_mono log e _ _ hn] at h; simp at h
+
+/-- What reaches the device: a refusal, whose call it keeps, or a log entry, its author's own order
+of a `Rejected` and every device's or account's `Remove` among them, in any order. -/
+inductive Arrival where
+  | refuse (f : Header)
+  | entry (e : Entry)
+
+/-- The device's side: the refused calls it keeps, with their Held headers, and the log it read.
+Nothing beside them says what is owed. -/
+structure Side where
+  kept : List Header
+  log : List Entry
+
+def Side.take (s : Side) : Arrival → Side
+  | .refuse f => { s with kept := s.kept ++ [f] }
+  | .entry e => { s with log := append s.log e }
+
+def Side.run (s : Side) : List Arrival → Side
+  | [] => s
+  | a :: as => (s.take a).run as
+
+/-- No arrival drops a kept call: its `rejected` revision stays, however its debt ends. -/
+theorem kept_take (s : Side) (a : Arrival) (f : Header) (hf : f ∈ s.kept) :
+    f ∈ (s.take a).kept := by
+  cases a <;> simp [Side.take, hf]
+
+/-- An arrival, a refusal or any log entry, never makes a kept call owed again. -/
+theorem owed_take (s : Side) (a : Arrival) (f : Header) (hf : f ∈ s.kept)
+    (h : owed (s.take a).kept (s.take a).log f = true) : owed s.kept s.log f = true := by
+  cases a with
+  | refuse g => simp_all [Side.take, owed_iff]
+  | entry e => exact owed_append s.kept s.log e f h
+
+/-- Once a kept call is owed nothing, no interleaving of refusals and log entries owes it again. -/
+theorem owed_never_returns (f : Header) (as : List Arrival) :
+    ∀ s : Side, f ∈ s.kept → owed s.kept s.log f = false →
+      owed (s.run as).kept (s.run as).log f = false := by
+  induction as with
+  | nil => intro s _ h; exact h
+  | cons a as ih =>
+    intro s hf h
+    refine ih (s.take a) (kept_take s a f hf) ?_
+    cases hx : owed (s.take a).kept (s.take a).log f
+    · rfl
+    · rw [owed_take s a f hf hx] at h; cases h
+
+/-- A log that ends the author, its device's `Remove` or its account place's, owes none of its
+calls. -/
+theorem gone_ends (kept : List Header) (log : List Entry) (f : Header)
+    (hg : goneIn log f.author = true) : owed kept log f = false := by
+  simp [owed, hg]
+
+/-- A refusal that lands after its author's departure is kept and owed nothing. -/
+theorem late_refusal (s : Side) (f : Header) (hg : goneIn s.log f.author = true) :
+    f ∈ (s.take (.refuse f)).kept ∧ owed (s.take (.refuse f)).kept (s.take (.refuse f)).log f =
+      false := by
+  simp [Side.take, owed, hg]
+
+/-- An order signed with the key the logs seat at `f`'s author's place ends the debt of `f`:
+the slot then names that turn, whether this order or an earlier one, a lost reply's, wrote it. -/
+theorem order_ends (s : Side) (f : Header) (key : Nat) (hs : seated s.log f.author key = true) :
+    owed (s.take (.entry (.reject f.key key))).kept (s.take (.entry (.reject f.key key))).log f =
+      false := by
+  have hn : named (append s.log (.reject f.key key)) f.author f.turn = true := by
+    by_cases ha : named s.log f.author f.turn = true
+    · exact named_mono _ _ _ _ ha
+    · have he : append s.log (.reject f.key key) = s.log ++ [.reject f.key key] := by
         simp [append, hs, ha, Header.key]
-      rw [he]; simp [rejectedIn, rejectedKey_snoc, Entry.decides]
-  simp [Owe.step, hr]
+      rw [he, named_snoc]; simp [Entry.names, Header.key]
+  simp [Side.take, owed_iff, hn]
 
-/-- An order into a slot holding another digest of the author's turn is refused, typed: the debt
-moves to the refused orders and the log decides nothing of `f`. -/
-theorem other_refused (w : Owe) (f : Header) (hn : named w.log f.author f.turn = true)
-    (hr : rejectedIn w.log f = false) :
-    f ∈ (w.step (.order f)).refused ∧ f ∉ (w.step (.order f)).owed ∧
-      rejectedIn (w.step (.order f)).log f = false := by
-  have he : append w.log (.reject f.key w.key) = w.log := repeat_nothing _ _ _ hn
-  have ho : other w.log f = true := by simp [other, hn, hr]
-  simp [Owe.step, he, ho, hr]
+/-- A slot holding another digest of the author's turn refuses the order, typed: the call is owed
+nothing, its revision stays, and the log decides nothing of it. -/
+theorem other_refused (kept : List Header) (log : List Entry) (f : Header) (hf : f ∈ kept)
+    (ho : other log f = true) (hg : goneIn log f.author = false) :
+    refused kept log f = true ∧ owed kept log f = false := by
+  simp [refused, owed, hf, ho, hg]
 
-/-- The ordered `Remove` of the author's account place ends every debt there. -/
-theorem removed_ends (w : Owe) (f : Header) : f ∉ (w.step (.remove f.author.place)).owed := by
-  simp [Owe.step, live, append, gone_snoc, Entry.ends]
-
-/-- The ordered `Remove` of the author's device ends every debt of that author. -/
-theorem dropped_ends (w : Owe) (f : Header) : f ∉ (w.step (.drop f.author)).owed := by
-  simp [Owe.step, live, append, gone_snoc, Entry.ends]
-
-/-- A refused call's `rejected` revision stays, however its debt ends. -/
-theorem kept_stays (w : Owe) (e : OweEv) (f : Header) (hf : f ∈ w.kept) :
-    f ∈ (w.step e).kept := by
-  cases e <;> simp [Owe.step, hf]
-
-/-- An author's order of `f` ends or refuses `f`'s debt alike over two logs that agree on it. -/
-theorem order_agree (w : Owe) (l' : List Entry) (f : Header) (h : Agree w.log l' f.author) :
-    (f ∈ (({ w with log := l' } : Owe).step (.order f)).owed ↔ f ∈ (w.step (.order f)).owed) ∧
-      (f ∈ (({ w with log := l' } : Owe).step (.order f)).refused ↔
-        f ∈ (w.step (.order f)).refused) := by
-  have h2 := h.append_both (.reject f.key w.key)
-  have hr : rejectedIn (append l' (.reject f.key w.key)) f =
-      rejectedIn (append w.log (.reject f.key w.key)) f := h2.decides f.key rfl
-  have ho : other (append l' (.reject f.key w.key)) f =
-      other (append w.log (.reject f.key w.key)) f := by
-    simp only [other, h2.names f.turn, hr]
-  constructor <;> simp [Owe.step, ho, hr]
+/-- Two logs that agree on a call's author owe it and refuse it alike. -/
+theorem owed_agree (kept : List Header) (l l' : List Entry) (f : Header)
+    (h : Agree l l' f.author) :
+    owed kept l' f = owed kept l f ∧ refused kept l' f = refused kept l f := by
+  have hr : rejectedIn l' f = rejectedIn l f := h.decides f.key rfl
+  refine ⟨?_, ?_⟩
+  · rw [owed_iff, owed_iff, h.names, h.gone]
+  · simp only [refused, other, hr, h.names, h.gone]
 
 /-- A hostile member's entries, at any time, neither end nor refuse another author's debt: its
-order of `f` does over the log with them what it does over the log without. -/
-theorem hostile_debt (w : Owe) (f : Header) (bad : Nat → Prop) (acts : List Act) (l : List Entry)
-    (hs : ∀ key, bad key → seated l f.author key = false)
+calls are owed and refused over the log with them as over the log without. -/
+theorem hostile_debt (kept : List Header) (f : Header) (bad : Nat → Prop) (acts : List Act)
+    (l : List Entry) (hs : ∀ key, bad key → seated l f.author key = false)
     (hon : ∀ key, bad key → Act.honest (.seat f.author key) ∉ acts)
-    (hh : ∀ e, Act.hostile e ∈ acts → Signable bad f.author e)
-    (hw : w.log = acts.foldl Act.honestly l) :
-    (f ∈ (({ w with log := acts.foldl Act.order l } : Owe).step (.order f)).owed ↔
-        f ∈ (w.step (.order f)).owed) ∧
-      (f ∈ (({ w with log := acts.foldl Act.order l } : Owe).step (.order f)).refused ↔
-        f ∈ (w.step (.order f)).refused) := by
-  have := hostile_agree_run f.author bad acts l l (Agree.refl l f.author) hs hon hh
-  rw [← hw] at this
-  exact order_agree w _ f this
+    (hh : ∀ e, Act.hostile e ∈ acts → Signable bad f.author e) :
+    owed kept (acts.foldl Act.order l) f = owed kept (acts.foldl Act.honestly l) f ∧
+      refused kept (acts.foldl Act.order l) f = refused kept (acts.foldl Act.honestly l) f :=
+  owed_agree kept _ _ f (hostile_agree_run f.author bad acts l l (Agree.refl l f.author) hs hon hh)
+
+/-- Round 1's history: the author's device is removed before its order is appended. Nothing is
+owed. -/
+theorem unseated_first : owed [fa] [.seat a1 10, .drop a1] fa = false := by decide
 
 /-- Round 2's squat, replayed: a sibling's key orders a `Rejected` in `fa`'s slot under another
-digest; it writes nothing, and `fa`'s author's own order then ends its debt, refusing nothing. -/
+digest; it writes nothing, so `fa` stays owed, and its author's own order then ends the debt. -/
 theorem squat_fails :
-    let w : Owe :=
-      { log := append [.seat a1 10, .seat a2 20] (.reject { fa.key with digest := 99 } 20),
-        owed := [fa], kept := [fa], refused := [], key := 10 }
-    w.log = [.seat a1 10, .seat a2 20] ∧ fa ∉ (w.step (.order fa)).owed ∧
-      (w.step (.order fa)).refused = [] ∧ rejectedIn (w.step (.order fa)).log fa = true := by
-  decide
+    let log := append [.seat a1 10, .seat a2 20] (.reject { fa.key with digest := 99 } 20)
+    owed [fa] log fa = true ∧ owed [fa] (append log (.reject fa.key 10)) fa = false ∧
+      rejectedIn (append log (.reject fa.key 10)) fa = true := by decide
+
+/-- Round 3's history: a restore, the new author `a3` removing its predecessor's device. Nothing is
+owed. -/
+theorem restore_ends :
+    owed [fa] (append (append [.seat a1 10] (.seat a3 30)) (.drop a1)) fa = false := by decide
+
+/-- Round 4's history: a forked device removed by its account's other device (sync/keys.yaml,
+Leave), whose record's refusal lands after (sync/keys.yaml, Slot). The call is kept and owed
+nothing, and no arrival after owes it. -/
+theorem refusal_after_drop :
+    let s : Side := { kept := [], log := [.seat a1 10, .seat a2 20, .drop a1] }
+    (s.take (.refuse fa)).kept = [fa] ∧
+      owed (s.take (.refuse fa)).kept (s.take (.refuse fa)).log fa = false := by decide
 
 /-- The author's own second digest at one turn, a fork, since only its key fills its slot: the
-order of the other frame is refused, typed, its revision kept, and the log keeps deciding only the
-first. The fork's conviction removes the device (sync/peers.yaml, Checked, Forked;
-sync/keys.yaml, Leave), and that ordered `Remove` decides the second frame (`gone_decides`,
-`dropped_ends`). -/
-theorem twice_refused :
-    let w : Owe := { log := [.seat a1 10, .reject fa.key 10], owed := [{ fa with digest := 12 }],
-                     kept := [{ fa with digest := 12 }], refused := [], key := 10 }
-    (w.step (.order { fa with digest := 12 })).refused = [{ fa with digest := 12 }] ∧
-      (w.step (.order { fa with digest := 12 })).owed = [] ∧
-      rejectedIn (w.step (.order { fa with digest := 12 })).log { fa with digest := 12 } =
-        false := by
-  decide
+order of the other frame is refused, typed, and owed nothing. The fork's conviction removes the
+device (sync/peers.yaml, Checked, Forked; sync/keys.yaml, Leave), and that ordered `Remove`
+decides the second frame and ends the refusal (`gone_decides`, `gone_ends`). -/
+def fa' : Header := { fa with digest := 12 }
 
-/-- A restore's debt: the successor appends its predecessor's device `Remove`, which ends the
-predecessor's owed entry of `fa` and keeps its revision. -/
-theorem restore_ends :
-    let w : Owe := { log := [.seat a1 10, .seat a3 30], owed := [fa], kept := [fa], refused := [],
-                     key := 30 }
-    (w.step (.drop a1)).owed = [] ∧ (w.step (.drop a1)).kept = [fa] := by decide
+theorem twice_refused :
+    refused [fa'] [.seat a1 10, .reject fa.key 10] fa' = true ∧
+      owed [fa'] [.seat a1 10, .reject fa.key 10] fa' = false ∧
+      refused [fa'] (append [.seat a1 10, .reject fa.key 10] (.drop a1)) fa' = false := by decide
 
 /-! ## A relayer's entries cross before its frame -/
 
