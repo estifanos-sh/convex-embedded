@@ -45,8 +45,9 @@ of a frame, its author, turn and digest (`Key`), never its rows or its predecess
   `Rejected` while the log holds none of its frame, its author has not departed, and no other
   digest holds its slot; a kept call owed nothing is decided or refused, typed (`unowed_decided`);
   every log entry and every refusal can only move a kept call from owed to not owed, never back,
-  in any order, a refusal that lands after its author's removal among them; the author's order with its seated key ends it, a departure ends
-  it, and a slot holding another digest refuses it, typed; the refused call stays kept either way.
+  in any order, a refusal that lands after its author's removal among them; the author's order
+  with its seated key ends it, a departure ends it, and a slot holding another digest refuses it,
+  typed; the refused call stays kept either way.
 * **A relayer's entries cross before its frame** (`relay_prefix`, `relay_progress`, `grow_keeps`,
   `relay_cost`): a relayer queues a frame only after every entry it held when it chose the frame,
   so the far end places the frame only after them; a frame waits for the entries the far end
