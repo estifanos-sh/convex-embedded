@@ -290,7 +290,11 @@ fn result(full: bool) -> ResultEntry {
             path: "0".to_owned(),
             table: TABLE.to_owned(),
             row_id: ROW.to_owned(),
-            keys: Vec::new(),
+            keys: if full {
+                vec!["key".to_owned()]
+            } else {
+                Vec::new()
+            },
         }],
         page: Some("subscription".to_owned()),
         skeleton_hash: [9; 32],
@@ -374,13 +378,19 @@ fn origin(kind: OriginKind) -> Vec<Origin> {
         OriginKind::PushWritten => vec![
             Origin::PushWritten(crate::types::Writes::default()),
             Origin::PushWritten(crate::types::Writes {
-                images: vec![crate::push::Image::Value {
-                    table: "notes".to_owned(),
-                    row_id: "notes:1".to_owned(),
-                    value: value(),
-                    collaborative: Vec::new(),
-                    creation_time: 1.0,
-                }],
+                images: vec![
+                    crate::push::Image::Value {
+                        table: "notes".to_owned(),
+                        row_id: "notes:1".to_owned(),
+                        value: value(),
+                        collaborative: vec!["body".to_owned()],
+                        creation_time: 1.0,
+                    },
+                    crate::push::Image::Deleted {
+                        table: "notes".to_owned(),
+                        row_id: "notes:2".to_owned(),
+                    },
+                ],
                 unset: vec![crate::push::Unset {
                     image: 0,
                     fields: vec!["tag".to_owned()],
@@ -707,7 +717,7 @@ fn tables_declared() -> Vec<TableDef> {
                 search_indexes: Vec::new(),
                 vector_indexes: Vec::new(),
                 staged_vectors: Vec::new(),
-                scope: None,
+                scope: Some("account".to_owned()),
             },
         })
         .collect()
@@ -770,14 +780,28 @@ fn write(keys: &mut Keys<'_>, table: Table) -> Result<(), StorageError> {
         Table::Book => {
             keys.book_members(
                 IDENTITY,
-                &[(
-                    [9; 32],
-                    crate::Member {
-                        relay: Some("https://relay.example".to_owned()),
-                        index: 1,
-                    },
-                )],
+                &[
+                    (
+                        [9; 32],
+                        crate::Member {
+                            relay: Some("https://relay.example".to_owned()),
+                            index: 1,
+                        },
+                    ),
+                    (
+                        [8; 32],
+                        crate::Member {
+                            relay: None,
+                            index: 2,
+                        },
+                    ),
+                ],
             )?;
+            keys.book_homed(
+                "spaces:1",
+                &[([9; 32], Some("home".to_owned())), ([8; 32], None)],
+            )?;
+            keys.book_relayed(&["https://relay.example".to_owned()])?;
             keys.book_write(
                 &[9; 32],
                 &[
@@ -1304,6 +1328,11 @@ fn field_samples(keys: &mut Keys<'_>) -> Result<(), StorageError> {
         },
         &crate::fields::Meta {
             ground: crate::fields::Ground::Landed,
+            cursor: Some(crate::fields::Cursor { ts: 1, seq: 2 }),
+            round: Some(crate::fields::Round {
+                bound: None,
+                reach: crate::fields::Reach::Reached,
+            }),
             ..crate::fields::Meta::default()
         },
     )?;
@@ -1356,6 +1385,17 @@ fn field_samples(keys: &mut Keys<'_>) -> Result<(), StorageError> {
         },
     )?;
     keys.field_row_write(place, 0, &crate::fields::Logged::Spent(writer, 1))?;
+    keys.field_row_write(
+        place,
+        2,
+        &crate::fields::Logged::Held(sequence::fold::Row {
+            writer,
+            counter: 4,
+            stamp: 3,
+            frontier: sequence::fold::Frontier::new(vec![(writer, 3)]),
+            ops: Vec::new(),
+        }),
+    )?;
     keys.field_row_file(
         place,
         1,
@@ -1415,27 +1455,46 @@ fn field_samples(keys: &mut Keys<'_>) -> Result<(), StorageError> {
             time: 1.0,
         },
     )?;
+    keys.field_was_write(place, 1, (&writer, 2), None)?;
+    keys.field_was_write(
+        place,
+        2,
+        (&writer, 2),
+        Some(&crate::fields::Logged::Spent(writer, 1)),
+    )?;
+    keys.field_typed_write(
+        place,
+        3,
+        &crate::fields::Typed {
+            mutation_id: "typed".to_owned(),
+            offset: 1,
+            digest: "digest".to_owned(),
+        },
+    )?;
     keys.field_owed_write(place, &writer, "replica", 1)?;
     keys.field_shown_write(place, &writer, 1, &value::Value::String("shown".to_owned()))?;
-    keys.field_replica_write(
-        IDENTITY,
-        &crate::fields::Replica {
-            writer: Some(writer),
-            next: 1,
-            clock: 1,
-            reclaimed: None,
-            moved: Some(crate::fields::Move {
-                writer,
-                from: 1,
-                succeeds: writer,
-            }),
-            base: 1,
-            landed: 1,
-            draw: 1,
-            drawn: 1,
-            rows: 1,
-        },
-    )
+    for (identity, reclaimed) in [(IDENTITY, Some(1)), ("unreclaimed", None)] {
+        keys.field_replica_write(
+            identity,
+            &crate::fields::Replica {
+                writer: Some(writer),
+                next: 1,
+                clock: 1,
+                reclaimed,
+                moved: Some(crate::fields::Move {
+                    writer,
+                    from: 1,
+                    succeeds: writer,
+                }),
+                base: 1,
+                landed: 1,
+                draw: 1,
+                drawn: 1,
+                rows: 1,
+            },
+        )?;
+    }
+    Ok(())
 }
 
 fn held_samples(keys: &mut Keys<'_>) -> Result<(), StorageError> {
@@ -1452,6 +1511,7 @@ fn held_samples(keys: &mut Keys<'_>) -> Result<(), StorageError> {
     field.mint(1, None)?;
     field.show(Some(1))?;
     retiring(&mut field)?;
+    branched(&mut field)?;
     let mut flush = field.flush()?;
     retired(&flush)?;
     let map = Map {
@@ -1509,23 +1569,9 @@ fn held_samples(keys: &mut Keys<'_>) -> Result<(), StorageError> {
             .encode(),
         ),
     ));
-    flush.records.push((
-        crate::held::Dot::own(9),
-        Some({
-            let mut record = crate::held::Draft::new(
-                9,
-                crate::held::Mutation::default(),
-                0,
-                0,
-                vec![sequence::chunk::fold::Edited {
-                    address: vec!["body".to_owned()],
-                    ops: Vec::new(),
-                }],
-            );
-            record.stage.mint();
-            record.encode()?
-        }),
-    ));
+    flush
+        .records
+        .push((crate::held::Dot::own(9), Some(drafted()?)));
     flush
         .records
         .push((crate::held::Dot::member(1, 2), Some(placed_sample()?)));
@@ -1566,6 +1612,75 @@ fn retired(flush: &crate::held::Flush) -> Result<(), StorageError> {
     Err(StorageError::Invariant(format!(
         "the held sample retires {retired} owners, not a named framed one and an unnamed unframed one"
     )))
+}
+
+/// docs/spec/storage/layout.md, Samples
+fn branched(field: &mut crate::held::Chars) -> Result<(), StorageError> {
+    field.raw_as(Some(Box::new(value())));
+    (field.token, field.control) = (3, Some(VERSION));
+    (field.own, field.origin) = (Some(2), Some(5));
+    field.images.insert(1, "image".to_owned());
+    let record = field
+        .records
+        .get_mut(&1)
+        .ok_or_else(|| StorageError::Invariant("the held sample holds no record 1".to_owned()))?;
+    record.emptied = crate::held::Emptied::Removed;
+    record.stage.settle(crate::held::Answer::Retracted);
+    let pushed = record.carried();
+    pushed.mutation.push = Some(1);
+    pushed.writer = Some(sequence::Writer([1; sequence::WRITER]));
+    pushed.pair = PAIR;
+    Ok(())
+}
+
+const VERSION: crate::held::Version = crate::held::Version {
+    counter: 2,
+    nonce: 3,
+};
+
+const PAIR: crate::held::Pair = crate::held::Pair {
+    control: Some(VERSION),
+    row: Some(VERSION),
+    seed: Some(6),
+};
+
+/// docs/spec/storage/layout.md, Samples
+fn drafted() -> Result<Vec<u8>, StorageError> {
+    let mut record = crate::held::Draft::new(
+        9,
+        crate::held::Mutation {
+            push: Some(2),
+            ..crate::held::Mutation::default()
+        },
+        0,
+        0,
+        vec![sequence::chunk::fold::Edited {
+            address: vec!["body".to_owned()],
+            ops: Vec::new(),
+        }],
+    );
+    record.stage.mint();
+    record.stage.settle(crate::held::Answer::Retracted);
+    record.emptied = crate::held::Emptied::Written;
+    record.writer = Some(sequence::Writer([4; sequence::WRITER]));
+    record.pair = PAIR;
+    record.room = Some((
+        [5; sequence::chunk::rank::PRINCIPAL],
+        sequence::room::Rank {
+            era: sequence::room::Era {
+                successions: 1,
+                removals: 2,
+            },
+            depth: 3,
+            author: sequence::room::Author {
+                account: 4,
+                device: 5,
+            },
+            turn: 6,
+            op: 0,
+        },
+    ));
+    record.encode()
 }
 
 /// docs/spec/sync/peers.yaml, Ranked

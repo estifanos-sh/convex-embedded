@@ -55,8 +55,8 @@ pub use follow::Answered;
 pub use owners::OWNED;
 pub use owners::{Owners, Retired};
 pub use record::{
-    Anchor, Answer, Delete, Dot, Insert, Mutation, Pair, Phase, Place, Pushed, Record, Stage,
-    Target, Version,
+    Anchor, Answer, Delete, Dot, Emptied, Insert, Mutation, Pair, Phase, Place, Pushed, Record,
+    Stage, Target, Version,
 };
 pub use records::Records;
 pub use runs::Runs;
