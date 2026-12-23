@@ -564,6 +564,172 @@ fn stuck(pack: &str, program: &str, dir: &Path, case: Stuck) -> Result<[u64; 4],
     ])
 }
 
+/// The runs the socket counted of every subscription but the follows.
+fn page_runs(world: &mut World) -> Result<u64, String> {
+    let kinds = world.socket.kinds()?;
+    Ok(kinds.as_object().map_or(0, |kinds| {
+        kinds
+            .iter()
+            .filter(|(kind, _)| *kind != "follow")
+            .map(|(_, held)| held["runs"].as_u64().unwrap_or(0))
+            .sum()
+    }))
+}
+
+/// Alice's list of `count` rows, each's text then removed by her one mutation: whether it and her
+/// read of another row settle, the page runs from the removal until that read settled, and the
+/// rounds the world took to settle each.
+fn listed(pack: &str, program: &str, dir: &Path, count: u32) -> Result<[u64; 4], String> {
+    let mut world = World::open(program)?;
+    world.alice(pack, dir)?;
+    let run = || object(&[("run", Value::String("listed".to_owned()))]);
+    world.call(
+        0,
+        CallKind::Mutation,
+        "borns:seedMany",
+        &object(&[
+            ("run", Value::String("listed".to_owned())),
+            ("count", Value::Float64(f64::from(count))),
+        ]),
+    )?;
+    let other = inserted(&mut world, 0, "other")?;
+    let alice = world.peers.first_mut().ok_or("no device")?;
+    let provider = alice.provider;
+    alice.driven.drive(vec![CoreInput::Watch {
+        watch: 100,
+        provider,
+        request: request(CallKind::Query, "borns:rows", &run()),
+        hosted: true,
+    }])?;
+    world.settle()?;
+    let before = page_runs(&mut world)?;
+    let (unset, removing) = world.loaded_within(
+        0,
+        CallKind::Mutation,
+        "borns:unsetAll",
+        &run(),
+        (super::ROUNDS, &mut |_| Ok(())),
+    )?;
+    let (read, reading) = world.loaded_within(
+        0,
+        CallKind::Query,
+        "borns:row",
+        &object(&[("id", other)]),
+        (super::ROUNDS, &mut |_| Ok(())),
+    )?;
+    let runs = page_runs(&mut world)? - before;
+    world.socket.close();
+    Ok([
+        u64::from(unset.is_some()),
+        u64::from(read.is_some()),
+        runs,
+        (removing + reading) as u64,
+    ])
+}
+
+/// The `core removed follows` gates, each way a page carries the row without the text: whether
+/// every one passed.
+fn gate_follows(pack: &str, program: &str, dir: &Path) -> Result<bool, String> {
+    let mut pass = true;
+    for case in Case::ALL {
+        let at = dir.join("followed");
+        std::fs::remove_dir_all(&at).ok();
+        let counted = followed(pack, program, &at, case);
+        std::fs::remove_dir_all(&at).ok();
+        let [settled, read, device, hosted, histories, decided, undecided] =
+            counted.map_err(|error| format!("{}: {error}", case.name()))?;
+        let name = case.name();
+        for (what, count, bound) in [
+            ("writes that settled", settled, 3),
+            ("her last read that settled", read, 1),
+            ("her read ending as the case says", device, 1),
+            ("deployment rows ending as the case says", hosted, 1),
+            (
+                "rejected revisions the application's run decided",
+                decided,
+                case.rejected(),
+            ),
+            ("revision reads of both devices that settled", histories, 2),
+            ("rejected revisions no run decided", undecided, 0),
+        ] {
+            pass &= bench_trace::exact(
+                "core removed follows",
+                &format!("{what}, {name}"),
+                "calls",
+                count,
+                bound,
+            );
+        }
+    }
+    Ok(pass)
+}
+
+/// The `core stuck follows` gates, each follow no subscribed page hands another capability for:
+/// whether every one passed.
+fn gate_stuck(pack: &str, program: &str, dir: &Path) -> Result<bool, String> {
+    let mut pass = true;
+    for case in Stuck::ALL {
+        let at = dir.join("stuck");
+        std::fs::remove_dir_all(&at).ok();
+        let counted = stuck(pack, program, &at, case);
+        std::fs::remove_dir_all(&at).ok();
+        let [wrote, read, row, shown] =
+            counted.map_err(|error| format!("{}: {error}", case.name()))?;
+        let name = case.name();
+        for (what, count) in [
+            ("her write of another row that settled", wrote),
+            ("her read of another row that settled", read),
+            ("her read of the row that settled", row),
+            ("her read of the row showing what its query returns", shown),
+        ] {
+            pass &= bench_trace::exact(
+                "core stuck follows",
+                &format!("{what}, {name}"),
+                "calls",
+                count,
+                1,
+            );
+        }
+    }
+    Ok(pass)
+}
+
+/// The `core removed list` gates, a field removed from every row of one list: whether every one
+/// passed.
+fn gate_list(pack: &str, program: &str, dir: &Path) -> Result<bool, String> {
+    let mut pass = true;
+    let mut base = None;
+    for count in [10, 100] {
+        let at = dir.join("listed");
+        std::fs::remove_dir_all(&at).ok();
+        let counted = listed(pack, program, &at, count);
+        std::fs::remove_dir_all(&at).ok();
+        let [unset, read, runs, rounds] =
+            counted.map_err(|error| format!("listed {count}: {error}"))?;
+        let (runs_at, rounds_at) = *base.get_or_insert((runs, rounds));
+        for (what, unit, value, bound) in [
+            ("her removal that settled", "calls", unset, 1),
+            ("her read of another row that settled", "calls", read, 1),
+            (
+                "page runs from the removal until her read settled",
+                "runs",
+                runs,
+                runs_at,
+            ),
+            ("rounds until her read settled", "rounds", rounds, rounds_at),
+        ] {
+            pass &= bench_trace::exact(
+                "core removed list",
+                &format!("{what}, {count} rows"),
+                unit,
+                value,
+                bound,
+            );
+        }
+    }
+    Ok(pass)
+}
+
 pub(in super::super) fn run(args: &[String]) -> ExitCode {
     let (Some(pack), Some(program)) = (args.first(), args.get(1)) else {
         eprintln!("usage: bench-core scale removed <pack> <socket> [dir]");
@@ -589,67 +755,13 @@ pub(in super::super) fn run(args: &[String]) -> ExitCode {
             pass &= bench_trace::exact("core removed fields", &name, unit, count, bound);
         }
     }
-    for case in Case::ALL {
-        let at = dir.join("followed");
-        std::fs::remove_dir_all(&at).ok();
-        let counted = followed(pack, program, &at, case);
-        std::fs::remove_dir_all(&at).ok();
-        let [settled, read, device, hosted, histories, decided, undecided] = match counted {
-            Ok(counted) => counted,
+    for gated in [gate_follows, gate_stuck, gate_list] {
+        match gated(pack, program, &dir) {
+            Ok(passed) => pass &= passed,
             Err(error) => {
-                eprintln!("removed: {}: {error}", case.name());
+                eprintln!("removed: {error}");
                 return ExitCode::FAILURE;
             }
-        };
-        let name = case.name();
-        for (what, count, bound) in [
-            ("writes that settled", settled, 3),
-            ("her last read that settled", read, 1),
-            ("her read ending as the case says", device, 1),
-            ("deployment rows ending as the case says", hosted, 1),
-            (
-                "rejected revisions the application's run decided",
-                decided,
-                case.rejected(),
-            ),
-            ("revision reads of both devices that settled", histories, 2),
-            ("rejected revisions no run decided", undecided, 0),
-        ] {
-            pass &= bench_trace::exact(
-                "core removed follows",
-                &format!("{what}, {name}"),
-                "calls",
-                count,
-                bound,
-            );
-        }
-    }
-    for case in Stuck::ALL {
-        let at = dir.join("stuck");
-        std::fs::remove_dir_all(&at).ok();
-        let counted = stuck(pack, program, &at, case);
-        std::fs::remove_dir_all(&at).ok();
-        let [wrote, read, row, shown] = match counted {
-            Ok(counted) => counted,
-            Err(error) => {
-                eprintln!("removed: {}: {error}", case.name());
-                return ExitCode::FAILURE;
-            }
-        };
-        let name = case.name();
-        for (what, count) in [
-            ("her write of another row that settled", wrote),
-            ("her read of another row that settled", read),
-            ("her read of the row that settled", row),
-            ("her read of the row showing what its query returns", shown),
-        ] {
-            pass &= bench_trace::exact(
-                "core stuck follows",
-                &format!("{what}, {name}"),
-                "calls",
-                count,
-                1,
-            );
         }
     }
     if pass {

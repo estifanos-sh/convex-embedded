@@ -181,6 +181,28 @@ export const masked = replicated.query({
   },
 });
 
+/** `count` rows of `run`, each holding its text `seed`. */
+export const seedMany = replicated.mutation({
+  args: { run: v.string(), count: v.number() },
+  handler: async (ctx, { run, count }) => {
+    for (let n = 0; n < count; n += 1) await ctx.db.insert("borns", { run, text: "seed" });
+    return null;
+  },
+});
+
+/** Removes the text of every row of `run`. */
+export const unsetAll = replicated.mutation({
+  args: { run: v.string() },
+  handler: async (ctx, { run }) => {
+    const held = await ctx.db
+      .query("borns")
+      .withIndex("by_run", (q) => q.eq("run", run))
+      .collect();
+    for (const row of held) await ctx.db.patch(row._id, { text: undefined });
+    return null;
+  },
+});
+
 export const rows = replicated.query({
   args: { run: v.string() },
   handler: (ctx, { run }) =>
