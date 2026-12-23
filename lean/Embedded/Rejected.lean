@@ -3,32 +3,44 @@
 
 The model of design (ii) for `docs/spec/sync/peers.yaml` (Released, Room) and
 `docs/spec/sync/keys.yaml`: a room frame its deployment refused is decided by a `Rejected` entry in
-the room's audience log, signed by a device the log seats under the frame's account at the entry's
-own place, which every device reads before it places a frame. Nobody tracks who holds a frame.
+the room's audience log, signed by the key the logs seat at the frame's author's place at the
+entry's own place, which every device reads before it places a frame. Nobody tracks who holds a
+frame.
 
-A frame names its author, the store-level author whose draw only grows (sync/peers.yaml, Stamp),
-and that author's account: two devices of one account are two authors, so their turns may repeat
-and neither decides the other's frames.
+A frame names its author, `(account place, device place)` (sync/peers.yaml, Room): the audience
+log's place of the entry that made its account a member, and its account log's place of the
+device's `Add`. The author's account is the audience log's entry at its account place and its key
+the one that account's log seats at its device place, both read from the logs every end verifies,
+never from the entry. Two devices of one account are two authors, so their turns may repeat and
+neither signs nor decides the other's frames. A `Rejected` holds what it names of a frame, its
+author, turn and digest (`Key`), never its rows or its predecessor.
 
 * **One entry per author and turn** (`one_reject`, `repeat_nothing`, `forged_nothing`,
-  `signed_at_place`, `rejected_kept`, `siblings_ordered`): the log orders at most one `Rejected`
-  for an author's turn; a repeat, after a lost reply or signed by a successor, writes nothing; a
-  key the log does not seat under the frame's account writes nothing; every entry ordered was
-  signed by a key the log seated under that account at its place, so a later succession voids
-  none; two devices of one account refused at one turn both have theirs ordered.
+  `signed_at_place`, `rejected_kept`, `siblings_ordered`, `sibling_cannot_squat`): the log orders
+  at most one `Rejected` for an author's turn; a repeat, after a lost reply, writes nothing; a key
+  the logs do not seat at the author's place writes nothing, a sibling device's among them; every
+  entry ordered was signed by a key the logs seated at its author's place at its own place, so a
+  later unseat voids none; two devices of one account refused at one turn both have theirs ordered.
+* **A hostile member changes nothing of another author's** (`hostile_agree_run`, `hostile_shows`,
+  `hostile_debt`): a seated device that orders any `Rejected` it can sign, at any time, leaves every
+  other author's frames shown as without it on every device, and that author's order of its owed
+  entry ending or refused as without it.
 * **The row wins, whole** (`row_wins`, `whole`, `settled_agree`, `wrong_split`, `no_return`): a
   landed row whose mark covers a frame decides it on every row it writes, applied or not, whatever
   the log says; two devices that read the whole log and landed a row of a settled frame show it
   alike, as the deployment decided it; a frame a device's log decided never shows there again
   unless a landed row applied it.
-* **The ordered `Remove` decides** (`removed_decides`): a frame of an account the log removed shows
-  only as a landed row decides it.
-* **A `Rejected` releases its author's chain** (`rejected_releases`, `chain_released`,
-  `chain_waits`): a frame placed after its author's preceding one on a row places once that one is
-  rejected, as once it is held or decided.
-* **The owed entry ends** (`order_ends`, `removed_ends`, `kept_stays`): the author's debt of a
-  `Rejected` ends when the log names that author's turn or orders its account's `Remove`, and the
-  refused call stays a `rejected` revision either way.
+* **The ordered `Remove` decides** (`removed_decides`): a frame of an account place the log removed
+  shows only as a landed row decides it.
+* **The log releases its author's chain** (`log_releases`, `chain_released`, `chain_unheld`,
+  `chain_waits`): a frame placed after its author's preceding one on a row places once the log
+  names a `Rejected` of that author's turn or removes its place, whether or not the device holds
+  that frame, as once it holds it decided.
+* **The owed entry ends only by its own entry** (`order_ends`, `other_refused`, `removed_ends`,
+  `kept_stays`): the author's debt of a `Rejected` ends when the log holds that frame's entry, its
+  author, turn and digest, or orders its account place's `Remove`; a slot that holds another digest
+  of the author's turn refuses the order, typed, and decides nothing; the refused call stays a
+  `rejected` revision either way.
 * **A relayer's entries cross before its frame** (`relay_prefix`, `relay_progress`, `grow_keeps`,
   `relay_cost`): a relayer queues a frame only after every entry it held when it chose the frame,
   so the far end places the frame only after them; a frame waits for the entries the far end
@@ -37,46 +49,65 @@ and neither decides the other's frames.
 
 namespace Embedded.Rejected
 
-/-- A room frame as an entry names it: its store-level author, that author's account, its turn,
-its digest, the rows it writes, and the turn of its author's preceding frame on those rows. -/
+/-- A room's author (sync/peers.yaml, Room): its account place in the audience log and its device
+place in that account's log. -/
+structure Author where
+  place : Nat
+  device : Nat
+deriving DecidableEq, Repr
+
+/-- What a `Rejected` names of a frame: its author, its turn and its digest. -/
+structure Key where
+  author : Author
+  turn : Nat
+  digest : Nat
+deriving DecidableEq, Repr
+
+/-- A room frame: its author, its turn, its digest, the rows it writes, and the turn of its
+author's preceding frame on those rows. -/
 structure Header where
-  author : Nat
-  account : Nat
+  author : Author
   turn : Nat
   digest : Nat
   rows : List Nat
   prev : Option Nat
 deriving DecidableEq, Repr
 
-/-- An audience log entry: a device key seated or unseated under an account, an account's ordered
-`Remove`, or a `Rejected` of a frame signed by `key`. -/
+def Header.key (h : Header) : Key := ⟨h.author, h.turn, h.digest⟩
+
+/-- A log entry: a device key seated or unseated at an author's place (its account log's `Add` or
+removal), an account place's ordered `Remove`, or a `Rejected` naming a frame, signed by `key`. -/
 inductive Entry where
-  | seat (account key : Nat)
-  | unseat (account key : Nat)
-  | remove (account : Nat)
-  | reject (h : Header) (key : Nat)
+  | seat (author : Author) (key : Nat)
+  | unseat (author : Author) (key : Nat)
+  | remove (place : Nat)
+  | reject (k : Key) (key : Nat)
 deriving DecidableEq, Repr
 
-/-- Whether the log seats `key` under `account` at its end. -/
-def seated (log : List Entry) (account key : Nat) : Bool :=
-  log.foldl (fun s e => match e with
-    | .seat a k => if a = account ∧ k = key then true else s
-    | .unseat a k => if a = account ∧ k = key then false else s
-    | .remove a => if a = account then false else s
-    | .reject _ _ => s) false
+def seatStep (a : Author) (key : Nat) (s : Bool) : Entry → Bool
+  | .seat b k => if b = a ∧ k = key then true else s
+  | .unseat b k => if b = a ∧ k = key then false else s
+  | .remove p => if p = a.place then false else s
+  | .reject _ _ => s
 
-/-- Whether an entry is a `Rejected` of `author`'s turn `turn`. -/
-def Entry.names (e : Entry) (author turn : Nat) : Bool :=
+/-- Whether the logs seat `key` at author `a`'s place at their end. -/
+def seated (log : List Entry) (a : Author) (key : Nat) : Bool := log.foldl (seatStep a key) false
+
+/-- Whether an entry is a `Rejected` of `a`'s turn `turn`, whatever digest it names. -/
+def Entry.names (e : Entry) (a : Author) (turn : Nat) : Bool :=
   match e with
-  | .reject h _ => h.author = author ∧ h.turn = turn
+  | .reject k _ => k.author = a ∧ k.turn = turn
   | _ => false
 
-/-- The deployment orders an entry: a `Rejected` only by a key the log seats under the frame's
-account, and only the first for that author's turn; any other writes nothing. -/
+/-- Whether the log holds a `Rejected` of `a`'s turn `turn`. -/
+def named (log : List Entry) (a : Author) (turn : Nat) : Bool := log.any (·.names a turn)
+
+/-- The deployment orders an entry: a `Rejected` only by the key the logs seat at its author's
+place, and only the first for that author's turn; any other writes nothing. -/
 def append (log : List Entry) (e : Entry) : List Entry :=
   match e with
-  | .reject h k =>
-    if seated log h.account k = true ∧ ¬ log.any (·.names h.author h.turn) then log ++ [e] else log
+  | .reject k key =>
+    if seated log k.author key = true ∧ named log k.author k.turn = false then log ++ [e] else log
   | _ => log ++ [e]
 
 /-- The logs the deployment can order. -/
@@ -84,33 +115,54 @@ inductive Reach : List Entry → Prop where
   | nil : Reach []
   | step (l : List Entry) (e : Entry) : Reach l → Reach (append l e)
 
-/-- Whether the log decides frame `f` by a `Rejected`. -/
-def rejectedIn (log : List Entry) (f : Header) : Bool :=
-  log.any fun e => match e with
-    | .reject h _ => h = f
-    | _ => false
+/-- Whether an entry is the `Rejected` of exactly the frame `k` names. -/
+def Entry.decides (e : Entry) (k : Key) : Bool :=
+  match e with
+  | .reject k' _ => k' = k
+  | _ => false
 
-/-- Whether the log orders `account`'s `Remove`. -/
-def removedIn (log : List Entry) (account : Nat) : Bool := log.contains (.remove account)
+def rejectedKey (log : List Entry) (k : Key) : Bool := log.any (·.decides k)
+
+/-- Whether the log decides frame `f` by a `Rejected` naming its author, turn and digest. -/
+def rejectedIn (log : List Entry) (f : Header) : Bool := rejectedKey log f.key
+
+/-- Whether the log orders account place `place`'s `Remove`. -/
+def removedIn (log : List Entry) (place : Nat) : Bool := log.contains (.remove place)
+
+theorem seated_snoc (l : List Entry) (e : Entry) (a : Author) (key : Nat) :
+    seated (l ++ [e]) a key = seatStep a key (seated l a key) e := by
+  simp [seated, List.foldl_append]
+
+theorem named_snoc (l : List Entry) (e : Entry) (a : Author) (t : Nat) :
+    named (l ++ [e]) a t = (named l a t || e.names a t) := by
+  simp [named]
+
+theorem rejectedKey_snoc (l : List Entry) (e : Entry) (k : Key) :
+    rejectedKey (l ++ [e]) k = (rejectedKey l k || e.decides k) := by
+  simp [rejectedKey]
+
+theorem removed_snoc (l : List Entry) (e : Entry) (p : Nat) :
+    removedIn (l ++ [e]) p = (removedIn l p || decide (Entry.remove p = e)) := by
+  simp [removedIn]
 
 /-! ## One entry per author and turn -/
 
 theorem append_cases (l : List Entry) (e : Entry) :
-    append l e = l ∨ (append l e = l ++ [e] ∧ ∀ h k, e = .reject h k →
-      seated l h.account k = true ∧ l.any (·.names h.author h.turn) = false) := by
+    append l e = l ∨ (append l e = l ++ [e] ∧ ∀ k key, e = .reject k key →
+      seated l k.author key = true ∧ named l k.author k.turn = false) := by
   cases e with
-  | reject h k =>
-    by_cases g : seated l h.account k = true ∧ ¬ l.any (·.names h.author h.turn) = true
+  | reject k key =>
+    by_cases g : seated l k.author key = true ∧ named l k.author k.turn = false
     · refine Or.inr ⟨by simp [append, g], ?_⟩
-      intro h' k' he
+      intro k' key' he
       cases he
-      exact ⟨g.1, by simpa using g.2⟩
+      exact g
     · exact Or.inl (by simp only [append, ite_eq_right_iff]; exact fun hg => absurd hg g)
   | seat a k => exact Or.inr ⟨rfl, fun _ _ he => by cases he⟩
   | unseat a k => exact Or.inr ⟨rfl, fun _ _ he => by cases he⟩
   | remove a => exact Or.inr ⟨rfl, fun _ _ he => by cases he⟩
 
-theorem one_reject (l : List Entry) (r : Reach l) (a t : Nat) :
+theorem one_reject (l : List Entry) (r : Reach l) (a : Author) (t : Nat) :
     (l.filter (·.names a t)).length ≤ 1 := by
   induction r with
   | nil => simp
@@ -121,13 +173,15 @@ theorem one_reject (l : List Entry) (r : Reach l) (a t : Nat) :
       cases hn : e.names a t
       · simp [hn]; exact ih
       · cases e with
-        | reject h k =>
-          have hh : h.author = a ∧ h.turn = t := by simpa [Entry.names] using hn
-          have g' := (g h k rfl).2
+        | reject k key =>
+          have hh : k.author = a ∧ k.turn = t := by simpa [Entry.names] using hn
+          have g' : l.any (·.names a t) = false := by
+            have := (g k key rfl).2
+            rw [hh.1, hh.2] at this
+            exact this
           have h0 : l.filter (·.names a t) = [] := by
             apply List.filter_eq_nil_iff.mpr
             intro x hx hxn
-            rw [hh.1, hh.2] at g'
             have := List.any_eq_false.mp g' x hx
             simp_all
           simp [h0, hn]
@@ -135,15 +189,14 @@ theorem one_reject (l : List Entry) (r : Reach l) (a t : Nat) :
         | unseat _ _ => simp [Entry.names] at hn
         | remove _ => simp [Entry.names] at hn
 
-/-- A repeat for a turn the log already decides writes nothing, whatever key signs it: the
-author's after a lost reply, or its successor's. -/
-theorem repeat_nothing (l : List Entry) (h : Header) (k : Nat)
-    (hr : l.any (·.names h.author h.turn) = true) : append l (.reject h k) = l := by
+/-- A repeat for a turn the log already decides writes nothing, whatever key signs it. -/
+theorem repeat_nothing (l : List Entry) (k : Key) (key : Nat)
+    (hr : named l k.author k.turn = true) : append l (.reject k key) = l := by
   simp [append, hr]
 
-/-- A key the log does not seat under the frame's account writes nothing. -/
-theorem forged_nothing (l : List Entry) (h : Header) (k : Nat)
-    (hs : seated l h.account k = false) : append l (.reject h k) = l := by
+/-- A key the logs do not seat at the frame's author's place writes nothing. -/
+theorem forged_nothing (l : List Entry) (k : Key) (key : Nat)
+    (hs : seated l k.author key = false) : append l (.reject k key) = l := by
   simp [append, hs]
 
 theorem snoc_split {α : Type} (l pre suf : List α) (x e : α) (h : l ++ [e] = pre ++ x :: suf) :
@@ -170,10 +223,10 @@ theorem snoc_split {α : Type} (l pre suf : List α) (x e : α) (h : l ++ [e] = 
       · exact Or.inl ⟨by rw [h1, h.1], h2, h3⟩
       · exact Or.inr ⟨s, h1, by rw [h2, h.1]; rfl⟩
 
-/-- Every `Rejected` the log orders was signed by a key the log seated under the frame's account
-at its own place. -/
-theorem signed_at_place (l : List Entry) (r : Reach l) (pre suf : List Entry) (h : Header)
-    (k : Nat) (hl : l = pre ++ .reject h k :: suf) : seated pre h.account k = true := by
+/-- Every `Rejected` the log orders was signed by the key the logs seated at its author's place at
+its own place. -/
+theorem signed_at_place (l : List Entry) (r : Reach l) (pre suf : List Entry) (k : Key)
+    (key : Nat) (hl : l = pre ++ .reject k key :: suf) : seated pre k.author key = true := by
   induction r generalizing pre suf with
   | nil => simp at hl
   | step l e _ ih =>
@@ -181,15 +234,15 @@ theorem signed_at_place (l : List Entry) (r : Reach l) (pre suf : List Entry) (h
     · rw [he] at hl; exact ih pre suf hl
     · rw [he] at hl
       rcases snoc_split l pre suf _ _ hl with ⟨h1, h2, _⟩ | ⟨s, _, h2⟩
-      · subst h1; exact (g h k h2.symm).1
+      · subst h1; exact (g k key h2.symm).1
       · exact ih pre s h2
 
-/-- Nothing the log orders later, an unseat or a succession among it, takes a decision back. -/
+/-- Nothing the log orders later, an unseat among it, takes a decision back. -/
 theorem rejected_kept (l : List Entry) (e : Entry) (f : Header) (hf : rejectedIn l f = true) :
     rejectedIn (append l e) f = true := by
   rcases append_cases l e with he | ⟨he, _⟩
   · rw [he]; exact hf
-  · rw [he]; simp only [rejectedIn, List.any_append, Bool.or_eq_true] at hf ⊢; exact Or.inl hf
+  · simp only [rejectedIn] at hf ⊢; rw [he, rejectedKey_snoc, hf]; rfl
 
 /-! ## The device rule -/
 
@@ -213,16 +266,18 @@ it, for all of `f`'s rows. -/
 def Dev.row (d : Dev) (f : Header) : Option Bool :=
   (d.landed.find? (hit f)).map fun p => decide (f ∈ p.2)
 
-/-- Whether the device decided frame `f`: a landed row, a `Rejected`, or its account's `Remove`. -/
+/-- Whether the device decided frame `f`: a landed row, its `Rejected`, or its account place's
+`Remove`. -/
 def Dev.decided (d : Dev) (f : Header) : Bool :=
-  (d.row f).isSome || rejectedIn d.log f || removedIn d.log f.account
+  (d.row f).isSome || rejectedIn d.log f || removedIn d.log f.author.place
 
-/-- Whether `author`'s frame at `turn` no longer holds a later frame back on its rows: the device
-holds it and decided it, or holds it and that frame's own predecessor is released in turn. -/
-def Dev.released (d : Dev) : Nat → Nat → Nat → Bool
+/-- Whether `a`'s frame at `turn` no longer holds a later frame back on its rows: the log names a
+`Rejected` of that turn or removes `a`'s account place, held or not; or the device holds it and
+decided it, or holds it and that frame's own predecessor is released in turn. -/
+def Dev.released (d : Dev) : Nat → Author → Nat → Bool
   | 0, _, _ => false
-  | n + 1, a, t => d.held.any fun g => g.author = a ∧ g.turn = t ∧
-      (d.decided g || match g.prev with
+  | n + 1, a, t => named d.log a t || removedIn d.log a.place || d.held.any fun g =>
+      g.author = a ∧ g.turn = t ∧ (d.decided g || match g.prev with
         | none => true
         | some p => d.released n a p)
 
@@ -232,12 +287,14 @@ def Dev.waits (d : Dev) (f : Header) : Bool :=
   | none => false
   | some p => !d.released f.turn f.author p
 
-/-- Whether the device shows frame `f`: a landed row decides it whole; otherwise its account's
-`Remove` or a `Rejected` hides it, and a frame it holds shows once its chain is released. -/
+/-- Whether the device shows frame `f`: a landed row decides it whole; otherwise its account
+place's `Remove` or its `Rejected` hides it, and a frame it holds shows once its chain is
+released. -/
 def Dev.shows (d : Dev) (f : Header) : Bool :=
   match d.row f with
   | some b => b
-  | none => !removedIn d.log f.account && (f ∈ d.held ∧ ¬ rejectedIn d.log f ∧ d.waits f = false)
+  | none =>
+    !removedIn d.log f.author.place && (f ∈ d.held ∧ ¬ rejectedIn d.log f ∧ d.waits f = false)
 
 /-- What the device shows of frame `f` on row `r`. -/
 def Dev.rowShows (d : Dev) (r : Nat) (f : Header) : Bool := r ∈ f.rows ∧ d.shows f
@@ -272,9 +329,9 @@ theorem row_wins (d : Dev) (f : Header) (A : List Header) (hA : ∀ p ∈ d.land
   simp [Dev.shows, row_some d f A hA hl hc, hf]
 
 /-- A frame is settled at the deployment's applied records `A` and log `log` when it was applied,
-or refused with its row's mark past it, its `Rejected` ordered or its account removed. -/
+or refused with its row's mark past it, its `Rejected` ordered or its account place removed. -/
 def settled (A : List Header) (log : List Entry) (f : Header) : Prop :=
-  f ∈ A ∨ covers A f = true ∨ rejectedIn log f = true ∨ removedIn log f.account = true
+  f ∈ A ∨ covers A f = true ∨ rejectedIn log f = true ∨ removedIn log f.author.place = true
 
 /-- A device that read the whole log and landed a row of a settled frame shows it exactly as the
 deployment decided it, so two such devices agree, whatever frames each holds. -/
@@ -304,45 +361,58 @@ theorem no_return (d : Dev) (log : List Entry) (f : Header) (hr : rejectedIn log
     (hp : log <+: d.log) (ha : d.row f ≠ some true) : d.shows f = false := by
   obtain ⟨t, ht⟩ := hp
   have hr' : rejectedIn d.log f = true := by
-    rw [← ht]; simp only [rejectedIn, List.any_append, Bool.or_eq_true] at hr ⊢; exact Or.inl hr
+    rw [← ht]; simp only [rejectedIn, rejectedKey, List.any_append, Bool.or_eq_true] at hr ⊢
+    exact Or.inl hr
   unfold Dev.shows
   cases hrow : d.row f with
   | some b => cases b <;> simp_all
   | none => simp [hr']
 
-/-- A frame of an account the log removed shows only as a landed row decides it. -/
-theorem removed_decides (d : Dev) (f : Header) (hm : removedIn d.log f.account = true)
+/-- A frame of an account place the log removed shows only as a landed row decides it. -/
+theorem removed_decides (d : Dev) (f : Header) (hm : removedIn d.log f.author.place = true)
     (hn : d.row f = none) : d.shows f = false := by
   simp [Dev.shows, hn, hm]
 
-/-- A held frame its log rejects releases its author's chain at its turn. -/
-theorem rejected_releases (d : Dev) (n : Nat) (g : Header) (hg : g ∈ d.held)
-    (hr : rejectedIn d.log g = true) : d.released (n + 1) g.author g.turn = true := by
-  simp only [Dev.released, List.any_eq_true]
-  exact ⟨g, hg, by simp [Dev.decided, hr]⟩
+/-- A `Rejected` of an author's turn in the log releases that author's chain there, whether or not
+the device holds the frame it decides: a relayer never crosses a frame its log decides. -/
+theorem log_releases (d : Dev) (n : Nat) (a : Author) (t : Nat) (h : named d.log a t = true) :
+    d.released (n + 1) a t = true := by
+  simp [Dev.released, h]
 
-/-- Two devices of one account, refused at one turn: both entries are ordered. -/
-def fa : Header := { author := 1, account := 7, turn := 5, digest := 11, rows := [1], prev := none }
-def fb : Header := { author := 2, account := 7, turn := 5, digest := 12, rows := [1], prev := none }
+/-- Two devices of one account, refused at one turn: both entries are ordered, each signed by the
+key seated at its own author's place, and neither key signs the other's. -/
+def a1 : Author := ⟨7, 1⟩
+def a2 : Author := ⟨7, 2⟩
+def fa : Header := { author := a1, turn := 5, digest := 11, rows := [1], prev := none }
+def fb : Header := { author := a2, turn := 5, digest := 12, rows := [1], prev := none }
 
 theorem siblings_ordered :
-    let log := append (append [.seat 7 10, .seat 7 20] (.reject fa 10)) (.reject fb 20)
+    let log := append (append [.seat a1 10, .seat a2 20] (.reject fa.key 10)) (.reject fb.key 20)
     rejectedIn log fa = true ∧ rejectedIn log fb = true := by decide
 
 /-- One device's applied record does not cover its sibling's frame at the same turn. -/
 theorem sibling_uncovered : covers [fa] fb = false := by decide
 
+/-- A sibling's key orders nothing in another author's slot, whatever digest it names. -/
+theorem sibling_cannot_squat :
+    append [.seat a1 10, .seat a2 20] (.reject { fa.key with digest := 99 } 20) =
+      [.seat a1 10, .seat a2 20] := by decide
+
 /-- A frame writing rows 1 and 2, its author's next after a rejected one: once the earlier frame's
-`Rejected` is in the log the later one places; without it the later one waits. -/
-def g0 : Header :=
-  { author := 1, account := 7, turn := 3, digest := 9, rows := [1, 2], prev := none }
-def g1 : Header :=
-  { author := 1, account := 7, turn := 4, digest := 10, rows := [1, 2], prev := some 3 }
+`Rejected` is in the log the later one places, whether or not the device holds the earlier one;
+without it the later one waits. -/
+def g0 : Header := { author := a1, turn := 3, digest := 9, rows := [1, 2], prev := none }
+def g1 : Header := { author := a1, turn := 4, digest := 10, rows := [1, 2], prev := some 3 }
 
 theorem chain_released :
-    ({ log := [.seat 7 10, .reject g0 10], landed := [], held := [g0, g1] } : Dev).shows g1 = true ∧
-      ({ log := [.seat 7 10, .reject g0 10], landed := [], held := [g0, g1] } : Dev).shows g0 =
-        false := by decide
+    ({ log := [.seat a1 10, .reject g0.key 10], landed := [], held := [g0, g1] } : Dev).shows g1 =
+        true ∧
+      ({ log := [.seat a1 10, .reject g0.key 10], landed := [], held := [g0, g1] } : Dev).shows
+        g0 = false := by decide
+
+theorem chain_unheld :
+    ({ log := [.seat a1 10, .reject g0.key 10], landed := [], held := [g1] } : Dev).shows g1 =
+      true := by decide
 
 theorem chain_waits :
     ({ log := [], landed := [], held := [g1] } : Dev).shows g1 = false := by decide
@@ -350,7 +420,7 @@ theorem chain_waits :
 /-- A wrong `Rejected` of an applied frame writing two rows: an offline device that landed neither
 hides it on both, one that landed row 1 shows it on both, and once the first lands row 1 the two
 agree. -/
-def wrong : List Entry := [.seat 7 10, .reject g0 10]
+def wrong : List Entry := [.seat a1 10, .reject g0.key 10]
 
 theorem wrong_split :
     let offline : Dev := { log := wrong, landed := [], held := [g0] }
@@ -358,14 +428,198 @@ theorem wrong_split :
     offline.rowShows 2 g0 = false ∧ online.rowShows 1 g0 = true ∧ online.rowShows 2 g0 = true ∧
       ({ offline with landed := [(1, [g0])] } : Dev).shows g0 = online.shows g0 := by decide
 
-/-! ## The owed entry ends -/
+/-! ## A hostile member changes nothing of another author's -/
+
+/-- Two logs agree on author `a` when they seat the same keys at its place, name the same of its
+turns, decide the same of its frames and remove its account place alike. -/
+structure Agree (l l' : List Entry) (a : Author) : Prop where
+  seats : ∀ key, seated l' a key = seated l a key
+  names : ∀ t, named l' a t = named l a t
+  decides : ∀ k : Key, k.author = a → rejectedKey l' k = rejectedKey l k
+  removes : removedIn l' a.place = removedIn l a.place
+
+theorem Agree.refl (l : List Entry) (a : Author) : Agree l l a :=
+  ⟨fun _ => rfl, fun _ => rfl, fun _ _ => rfl, rfl⟩
+
+theorem Agree.symm {l l' : List Entry} {a : Author} (h : Agree l l' a) : Agree l' l a :=
+  ⟨fun k => (h.seats k).symm, fun t => (h.names t).symm, fun k hk => (h.decides k hk).symm,
+    h.removes.symm⟩
+
+theorem Agree.trans {l l' l'' : List Entry} {a : Author} (h : Agree l l' a) (h' : Agree l' l'' a) :
+    Agree l l'' a :=
+  ⟨fun k => (h'.seats k).trans (h.seats k), fun t => (h'.names t).trans (h.names t),
+    fun k hk => (h'.decides k hk).trans (h.decides k hk), h'.removes.trans h.removes⟩
+
+theorem Agree.snoc {l l' : List Entry} {a : Author} (h : Agree l l' a) (e : Entry) :
+    Agree (l ++ [e]) (l' ++ [e]) a := by
+  refine ⟨fun key => ?_, fun t => ?_, fun k hk => ?_, ?_⟩
+  · rw [seated_snoc, seated_snoc, h.seats]
+  · rw [named_snoc, named_snoc, h.names]
+  · rw [rejectedKey_snoc, rejectedKey_snoc, h.decides k hk]
+  · rw [removed_snoc, removed_snoc, h.removes]
+
+/-- A `Rejected` of another author's frame changes nothing the log holds of `a`'s. -/
+theorem other_agree (l : List Entry) (k : Key) (key : Nat) (a : Author) (hka : k.author ≠ a) :
+    Agree l (l ++ [.reject k key]) a := by
+  refine ⟨fun key' => ?_, fun t => ?_, fun k' hk' => ?_, ?_⟩
+  · rw [seated_snoc]; rfl
+  · rw [named_snoc]; simp [Entry.names, hka]
+  · have hne : k ≠ k' := fun e => hka (by rw [e]; exact hk')
+    rw [rejectedKey_snoc]; simp [Entry.decides, hne]
+  · rw [removed_snoc]; simp
+
+theorem Agree.append_both {l l' : List Entry} {a : Author} (h : Agree l l' a) (e : Entry) :
+    Agree (append l e) (append l' e) a := by
+  cases e with
+  | reject k key =>
+    by_cases hka : k.author = a
+    · have hc : (seated l' k.author key = true ∧ named l' k.author k.turn = false) ↔
+          (seated l k.author key = true ∧ named l k.author k.turn = false) := by
+        rw [hka, h.seats, h.names]
+      by_cases c : seated l k.author key = true ∧ named l k.author k.turn = false
+      · have e1 : append l (.reject k key) = l ++ [.reject k key] := by simp [append, c]
+        have e2 : append l' (.reject k key) = l' ++ [.reject k key] := by
+          simp [append, hc.mpr c]
+        rw [e1, e2]; exact h.snoc _
+      · have e1 : append l (.reject k key) = l := by
+          simp only [append, ite_eq_right_iff]; exact fun g => absurd g c
+        have e2 : append l' (.reject k key) = l' := by
+          simp only [append, ite_eq_right_iff]; exact fun g => absurd (hc.mp g) c
+        rw [e1, e2]; exact h
+    · have g : ∀ m, Agree m (append m (.reject k key)) a := by
+        intro m
+        rcases append_cases m (.reject k key) with he | ⟨he, _⟩
+        · rw [he]; exact Agree.refl m a
+        · rw [he]; exact other_agree m k key a hka
+      exact ((g l).symm.trans h).trans (g l')
+  | seat b key => exact h.snoc _
+  | unseat b key => exact h.snoc _
+  | remove p => exact h.snoc _
+
+/-- A `Rejected` signed by a key the logs do not seat at `a`'s place changes nothing of `a`'s. -/
+theorem hostile_agree (l : List Entry) (a : Author) (k : Key) (key : Nat)
+    (hs : seated l a key = false) : Agree l (append l (.reject k key)) a := by
+  rcases append_cases l (.reject k key) with he | ⟨he, g⟩
+  · rw [he]; exact Agree.refl l a
+  · have hka : k.author ≠ a := fun e => by
+      have := (g k key rfl).1
+      rw [e, hs] at this
+      cases this
+    rw [he]; exact other_agree l k key a hka
+
+theorem unseated_append (l : List Entry) (e : Entry) (a : Author) (key : Nat)
+    (hs : seated l a key = false) (he : e ≠ .seat a key) : seated (append l e) a key = false := by
+  rcases append_cases l e with h | ⟨h, _⟩
+  · rw [h]; exact hs
+  · rw [h, seated_snoc, hs]
+    cases e with
+    | seat b k =>
+      show (if b = a ∧ k = key then true else false) = false
+      split
+      · rename_i g; obtain ⟨rfl, rfl⟩ := g; exact absurd rfl he
+      · rfl
+    | unseat b k => show (if b = a ∧ k = key then false else false) = false; split <;> rfl
+    | remove p => show (if p = a.place then false else false) = false; split <;> rfl
+    | reject _ _ => rfl
+
+/-- What the log orders: an honest entry, or a hostile member's `Rejected`, any it can sign. -/
+inductive Act where
+  | honest (e : Entry)
+  | hostile (k : Key) (key : Nat)
+
+def Act.order (l : List Entry) : Act → List Entry
+  | .honest e => append l e
+  | .hostile k key => append l (.reject k key)
+
+def Act.honestly (l : List Entry) : Act → List Entry
+  | .honest e => append l e
+  | .hostile _ _ => l
+
+/-- A hostile member whose keys are none the logs seat at `a`'s place, interleaving any entries at
+any time, leaves the log agreeing on `a` with the log the honest entries alone order. -/
+theorem hostile_agree_run (a : Author) (bad : Nat → Prop) (acts : List Act) :
+    ∀ l l', Agree l l' a → (∀ key, bad key → seated l a key = false) →
+      (∀ key, bad key → Act.honest (.seat a key) ∉ acts) →
+      (∀ k key, Act.hostile k key ∈ acts → bad key) →
+      Agree (acts.foldl Act.honestly l) (acts.foldl Act.order l') a := by
+  induction acts with
+  | nil => intro l l' h _ _ _; exact h
+  | cons x acts ih =>
+    intro l l' h hs hon hh
+    cases x with
+    | honest e =>
+      refine ih (append l e) (append l' e) (h.append_both e) ?_ ?_ ?_
+      · intro key hb
+        refine unseated_append _ _ _ _ (hs key hb) ?_
+        intro he; subst he; exact hon key hb (by simp)
+      · intro key hb hm; exact hon key hb (by simp [hm])
+      · intro k key hm; exact hh k key (by simp [hm])
+    | hostile k key =>
+      have hb := hh k key (by simp)
+      have h2 : Agree l' (append l' (.reject k key)) a :=
+        hostile_agree l' a k key (by rw [h.seats]; exact hs key hb)
+      refine ih l (append l' (.reject k key)) (h.trans h2) hs ?_ ?_
+      · intro key' hb' hm; exact hon key' hb' (by simp [hm])
+      · intro k' key' hm; exact hh k' key' (by simp [hm])
+
+theorem released_agree (d : Dev) (l' : List Entry) (a : Author) (h : Agree d.log l' a) (n : Nat)
+    (t : Nat) : ({ d with log := l' } : Dev).released n a t = d.released n a t := by
+  induction n generalizing t with
+  | zero => rfl
+  | succ n ih =>
+    have hd : ∀ g : Header, g.author = a →
+        ({ d with log := l' } : Dev).decided g = d.decided g := by
+      intro g hg
+      have hr : rejectedKey l' g.key = rejectedKey d.log g.key := h.decides g.key hg
+      have hm : removedIn l' g.author.place = removedIn d.log g.author.place := by
+        rw [hg]; exact h.removes
+      simp only [Dev.decided, rejectedIn, hr, hm]; rfl
+    simp only [Dev.released]
+    rw [h.names t, h.removes]
+    congr 1
+    congr 1
+    funext g
+    by_cases hg : g.author = a
+    · rw [hd g hg]
+      cases hp : g.prev with
+      | none => rfl
+      | some p => simp only [ih p]
+    · simp [hg]
+
+/-- A device whose log agrees on a frame's author shows that frame as one whose log is the other. -/
+theorem shows_agree (d : Dev) (l' : List Entry) (f : Header) (h : Agree d.log l' f.author) :
+    ({ d with log := l' } : Dev).shows f = d.shows f := by
+  have hw : ({ d with log := l' } : Dev).waits f = d.waits f := by
+    unfold Dev.waits
+    cases f.prev with
+    | none => rfl
+    | some p => simp [released_agree d l' f.author h]
+  have hr : rejectedIn l' f = rejectedIn d.log f := h.decides f.key rfl
+  have hrow : ({ d with log := l' } : Dev).row f = d.row f := rfl
+  unfold Dev.shows
+  rw [hrow, hw]
+  simp only [hr, h.removes]
+
+/-- A hostile member's entries, at any time, change nothing another author's frames show on any
+device. -/
+theorem hostile_shows (d : Dev) (f : Header) (bad : Nat → Prop) (acts : List Act) (l : List Entry)
+    (hs : ∀ key, bad key → seated l f.author key = false)
+    (hon : ∀ key, bad key → Act.honest (.seat f.author key) ∉ acts)
+    (hh : ∀ k key, Act.hostile k key ∈ acts → bad key) (hd : d.log = acts.foldl Act.honestly l) :
+    ({ d with log := acts.foldl Act.order l } : Dev).shows f = d.shows f := by
+  have := hostile_agree_run f.author bad acts l l (Agree.refl l f.author) hs hon hh
+  rw [← hd] at this
+  exact shows_agree d _ f this
+
+/-! ## The owed entry ends only by its own entry -/
 
 /-- The author's side: the log it reads, the `Rejected` entries it owes, the `rejected` revisions
-it keeps, and its current key. -/
+it keeps, the orders refused because their slot holds another digest, and its current key. -/
 structure Owe where
   log : List Entry
   owed : List Header
   kept : List Header
+  refused : List Header
   key : Nat
 
 inductive OweEv where
@@ -373,40 +627,104 @@ inductive OweEv where
   | refuse (f : Header)
   /-- The author asks the log to order its entry of `f`, with its current key. -/
   | order (f : Header)
-  /-- The log orders an account's `Remove`, the author's own among them. -/
-  | remove (a : Nat)
-  /-- A successor key the log seats under the author's account. -/
-  | succeed (a k : Nat)
+  /-- The log orders an account place's `Remove`, the author's own among them. -/
+  | remove (p : Nat)
+  /-- A key the logs seat at an author's place. -/
+  | succeed (a : Author) (k : Nat)
+
+/-- Whether `f`'s slot holds another digest: the log names `f`'s author and turn, never `f`. -/
+def other (log : List Entry) (f : Header) : Bool := named log f.author f.turn && !rejectedIn log f
 
 def Owe.step (w : Owe) : OweEv → Owe
   | .refuse f => { w with owed := w.owed ++ [f], kept := w.kept ++ [f] }
   | .order f =>
-    let log := append w.log (.reject f w.key)
-    { w with log := log, owed := w.owed.filter fun g => !log.any (·.names g.author g.turn) }
-  | .remove a =>
-    { w with log := append w.log (.remove a), owed := w.owed.filter (·.account ≠ a) }
+    let log := append w.log (.reject f.key w.key)
+    { w with log := log,
+             owed := w.owed.filter fun g => !rejectedIn log g && !(g = f && other log f),
+             refused := if other log f then w.refused ++ [f] else w.refused }
+  | .remove p =>
+    { w with log := append w.log (.remove p), owed := w.owed.filter (·.author.place ≠ p) }
   | .succeed a k => { w with log := append w.log (.seat a k), key := k }
 
-/-- An order with a key the log seats ends the debt of that frame, whether this order or an earlier
-one, a lost reply's, wrote its entry. -/
-theorem order_ends (w : Owe) (f : Header) (hs : seated w.log f.account w.key = true) :
+/-- An order with the key the logs seat at `f`'s author's place, into a slot empty or holding `f`'s
+own entry, ends the debt of `f`, whether this order or an earlier one, a lost reply's, wrote it. -/
+theorem order_ends (w : Owe) (f : Header) (hs : seated w.log f.author w.key = true)
+    (hn : named w.log f.author f.turn = true → rejectedIn w.log f = true) :
     f ∉ (w.step (.order f)).owed := by
-  have hn : (append w.log (.reject f w.key)).any (·.names f.author f.turn) = true := by
-    by_cases ha : w.log.any (·.names f.author f.turn) = true
-    · rw [repeat_nothing _ _ _ ha]; exact ha
-    · have he : append w.log (.reject f w.key) = w.log ++ [.reject f w.key] := by
-        simp [append, hs, ha]
-      rw [he]; simp [Entry.names]
-  simp [Owe.step, hn]
+  have hr : rejectedIn (append w.log (.reject f.key w.key)) f = true := by
+    by_cases ha : named w.log f.author f.turn = true
+    · rw [repeat_nothing _ _ _ ha]; exact hn ha
+    · have he : append w.log (.reject f.key w.key) = w.log ++ [.reject f.key w.key] := by
+        simp [append, hs, ha, Header.key]
+      rw [he]; simp [rejectedIn, rejectedKey_snoc, Entry.decides]
+  simp [Owe.step, hr]
 
-/-- The ordered `Remove` of the author's account ends every debt of that account. -/
-theorem removed_ends (w : Owe) (f : Header) : f ∉ (w.step (.remove f.account)).owed := by
+/-- An order into a slot holding another digest of the author's turn is refused, typed: the debt
+moves to the refused orders and the log decides nothing of `f`. -/
+theorem other_refused (w : Owe) (f : Header) (hn : named w.log f.author f.turn = true)
+    (hr : rejectedIn w.log f = false) :
+    f ∈ (w.step (.order f)).refused ∧ f ∉ (w.step (.order f)).owed ∧
+      rejectedIn (w.step (.order f)).log f = false := by
+  have he : append w.log (.reject f.key w.key) = w.log := repeat_nothing _ _ _ hn
+  have ho : other w.log f = true := by simp [other, hn, hr]
+  simp [Owe.step, he, ho, hr]
+
+/-- The ordered `Remove` of the author's account place ends every debt there. -/
+theorem removed_ends (w : Owe) (f : Header) : f ∉ (w.step (.remove f.author.place)).owed := by
   simp [Owe.step]
 
 /-- A refused call's `rejected` revision stays, however its debt ends. -/
 theorem kept_stays (w : Owe) (e : OweEv) (f : Header) (hf : f ∈ w.kept) :
     f ∈ (w.step e).kept := by
   cases e <;> simp [Owe.step, hf]
+
+/-- An author's order of `f` ends or refuses `f`'s debt alike over two logs that agree on it. -/
+theorem order_agree (w : Owe) (l' : List Entry) (f : Header) (h : Agree w.log l' f.author) :
+    (f ∈ (({ w with log := l' } : Owe).step (.order f)).owed ↔ f ∈ (w.step (.order f)).owed) ∧
+      (f ∈ (({ w with log := l' } : Owe).step (.order f)).refused ↔
+        f ∈ (w.step (.order f)).refused) := by
+  have h2 := h.append_both (.reject f.key w.key)
+  have hr : rejectedIn (append l' (.reject f.key w.key)) f =
+      rejectedIn (append w.log (.reject f.key w.key)) f := h2.decides f.key rfl
+  have ho : other (append l' (.reject f.key w.key)) f =
+      other (append w.log (.reject f.key w.key)) f := by
+    simp only [other, h2.names f.turn, hr]
+  constructor <;> simp [Owe.step, ho, hr]
+
+/-- A hostile member's entries, at any time, neither end nor refuse another author's debt: its
+order of `f` does over the log with them what it does over the log without. -/
+theorem hostile_debt (w : Owe) (f : Header) (bad : Nat → Prop) (acts : List Act) (l : List Entry)
+    (hs : ∀ key, bad key → seated l f.author key = false)
+    (hon : ∀ key, bad key → Act.honest (.seat f.author key) ∉ acts)
+    (hh : ∀ k key, Act.hostile k key ∈ acts → bad key) (hw : w.log = acts.foldl Act.honestly l) :
+    (f ∈ (({ w with log := acts.foldl Act.order l } : Owe).step (.order f)).owed ↔
+        f ∈ (w.step (.order f)).owed) ∧
+      (f ∈ (({ w with log := acts.foldl Act.order l } : Owe).step (.order f)).refused ↔
+        f ∈ (w.step (.order f)).refused) := by
+  have := hostile_agree_run f.author bad acts l l (Agree.refl l f.author) hs hon hh
+  rw [← hw] at this
+  exact order_agree w _ f this
+
+/-- Round 2's squat, replayed: a sibling's key orders a `Rejected` in `fa`'s slot under another
+digest; it writes nothing, and `fa`'s author's own order then ends its debt, refusing nothing. -/
+theorem squat_fails :
+    let w : Owe :=
+      { log := append [.seat a1 10, .seat a2 20] (.reject { fa.key with digest := 99 } 20),
+        owed := [fa], kept := [fa], refused := [], key := 10 }
+    w.log = [.seat a1 10, .seat a2 20] ∧ fa ∉ (w.step (.order fa)).owed ∧
+      (w.step (.order fa)).refused = [] ∧ rejectedIn (w.step (.order fa)).log fa = true := by
+  decide
+
+/-- The author's own second digest at one turn: the order of the other frame is refused, and the
+log keeps deciding only the first. -/
+theorem twice_refused :
+    let w : Owe := { log := [.seat a1 10, .reject fa.key 10], owed := [{ fa with digest := 12 }],
+                     kept := [{ fa with digest := 12 }], refused := [], key := 10 }
+    (w.step (.order { fa with digest := 12 })).refused = [{ fa with digest := 12 }] ∧
+      (w.step (.order { fa with digest := 12 })).owed = [] ∧
+      rejectedIn (w.step (.order { fa with digest := 12 })).log { fa with digest := 12 } =
+        false := by
+  decide
 
 /-! ## A relayer's entries cross before its frame -/
 
