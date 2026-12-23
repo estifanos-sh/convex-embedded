@@ -9,6 +9,7 @@ import { Veiled } from "./veiled";
 import type { changeValidator } from "../component/model";
 import type { Installation } from "./installation";
 import type { Answered } from "../../../../docs/spec/sync/push.yaml";
+import type { Added } from "../../../../docs/spec/sync/keys.yaml";
 import type { Inline } from "../../../../docs/spec/fields/lineage.yaml";
 
 export type Change = Infer<ReturnType<typeof changeValidator>>;
@@ -69,20 +70,53 @@ export class Digests {
   }
 
   /** {@link Answered} */
-  change(
+  static #omitted(
+    this: void,
     { mergeFields }: Installation,
+    table: string,
+    row: GenericDocument | null,
+  ): readonly string[] {
+    const merged = mergeFields.get(table);
+    return merged === undefined
+      ? Digests.#NONE
+      : [...merged.keys()].filter((field) => Veiled.decode(row?.[field]) === undefined);
+  }
+
+  /** {@link Answered} */
+  #keyed(
+    rowId: string,
+    row: GenericDocument | null,
+    omitted: readonly string[],
+    refs: Readonly<Record<string, string>> | undefined,
+  ): string {
+    return Digests.#key(this.digest(rowId, Digests.#named(row, refs), omitted), 0);
+  }
+
+  /** {@link Added} */
+  holds(
+    installation: Installation,
+    table: string,
+    rowId: string,
+    row: GenericDocument | null,
+    inserted: boolean,
+    refs: { refs?: Record<string, string> },
+  ): boolean {
+    if (inserted) return this.inserted.has(rowId);
+    const omitted = Digests.#omitted(installation, table, row);
+    return this.#at.has(this.#keyed(rowId, row, omitted, refs.refs));
+  }
+
+  /** {@link Answered} */
+  change(
+    installation: Installation,
     table: string,
     rowId: string,
     row: GenericDocument | null,
     inserted: boolean,
     refs: { refs?: Record<string, string> } = {},
   ): Change | undefined {
-    const merged = mergeFields.get(table);
-    const omitted =
-      merged === undefined
-        ? Digests.#NONE
-        : [...merged.keys()].filter((field) => Veiled.decode(row?.[field]) === undefined);
-    const key = Digests.#key(this.digest(rowId, Digests.#named(row, refs.refs), omitted), 0);
+    const omitted = Digests.#omitted(installation, table, row);
+    const key = this.#keyed(rowId, row, omitted, refs.refs);
     const at = this.#at.get(key);
     if (at === undefined) {
       if (row === null) return { table, rowId };

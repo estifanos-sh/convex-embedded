@@ -314,7 +314,7 @@ export class Recorder extends Capture implements HostedWriter {
         new Set(Object.keys(current ?? {}).filter((field) => !Object.hasOwn(plain, field))),
       );
     }
-    this.move(table, current, patched);
+    this.move(table, id, current, patched);
     await this.#write(table, id, plain, { current, patched });
     this.wrote(table, id, current === null ? undefined : patched);
   }
@@ -441,7 +441,7 @@ export class Recorder extends Capture implements HostedWriter {
       this.ledger.track(table, id, true, true);
     const placed = this.placement(table, id, next, filed ?? embedded);
     if (placed !== undefined) next[EMBEDDED] = placed;
-    this.move(table, current, next);
+    this.move(table, id, current, next);
     await this.writes.replace(table, id, next).catch((error: unknown) => {
       throw limited(error);
     });

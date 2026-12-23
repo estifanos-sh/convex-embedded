@@ -25,6 +25,7 @@ import type { Deferral, HostedRow } from "./batch";
 import type { HostedField } from "../component/chunks";
 import type { Render, Recorder } from "./recorder";
 import type { Installation } from "./installation";
+import { Digests } from "./digests";
 import type { MutationCtx } from "./replicated";
 import { Run } from "./run";
 import { Declared } from "./declared";
@@ -109,11 +110,7 @@ export class Mutation {
   /** {@link Added} */
   async hosted(ctx: Ctx, authored: Record<string, unknown>): Promise<unknown> {
     const { result, capture } = await this.run(ctx, authored);
-    if (capture.touches(this.installation.memberships))
-      throw hostedError(
-        "EMBEDDED_UNHELD",
-        "a membership is inserted, deleted or moved only by a member's device, which signs its keyring",
-      );
+    await capture.decides(new Digests(undefined, new Map(), "", new Map()));
     return result;
   }
 

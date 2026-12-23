@@ -121,7 +121,7 @@ export class Capture implements HostedReader {
   /** {@link Patch} */
   readonly #restores = new Cells();
   /** {@link Added} */
-  #moved = false;
+  readonly #moved = new Rows<true>();
   /** {@link Accessors} */
   readonly #returned = new Returned();
   /** {@link Unreturned} */
@@ -499,20 +499,38 @@ export class Capture implements HostedReader {
   }
 
   /** {@link Added} */
-  touches(tables: ReadonlyMap<string, unknown>): boolean {
-    if (this.#moved) return true;
-    for (const { table, inserted, deleted } of this.ledger.rows())
-      if ((inserted || deleted) && tables.has(table)) return true;
+  async decides(digests: Digests): Promise<void> {
+    if (await this.#decided(digests))
+      throw hostedError(
+        "EMBEDDED_UNHELD",
+        "a membership is inserted, deleted or moved only by a member's device that holds what its run reads, which signs its keyring",
+      );
+  }
+
+  async #decided(digests: Digests): Promise<boolean> {
+    const { memberships } = this.installation;
+    for (const { table, id, inserted, deleted } of this.ledger.rows()) {
+      if (!memberships.has(table) || !(inserted || deleted || this.#moved.has(table, id))) continue;
+      const known = this.inserted.get(id) ?? (await this.known(table, id));
+      if (known === null && inserted) continue;
+      const current = known === null ? null : Capture.bare(known);
+      const refs = known === null ? {} : Embedded.inline({ refs: Embedded.decode(known).refs });
+      if (!digests.holds(this.installation, table, id, current, inserted, refs)) return true;
+    }
     return false;
   }
 
   /** {@link Added} */
-  protected move(table: string, current: GenericDocument | null, next: GenericDocument): void {
+  protected move(
+    table: string,
+    id: string,
+    current: GenericDocument | null,
+    next: GenericDocument,
+  ): void {
     const readers = this.installation.memberships.get(table);
     if (readers === undefined || current === null) return;
-    this.#moved ||= [readers.field, readers.audience].some(
-      (field) => !Object.is(current[field], next[field]),
-    );
+    if ([readers.field, readers.audience].some((field) => !Object.is(current[field], next[field])))
+      this.#moved.set(table, id, true);
   }
 
   /** {@link Seated} */

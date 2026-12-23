@@ -4,19 +4,34 @@ import { ConvexError, type GenericId, type Infer, v } from "convex/values";
 
 import { replicated, revisions, type MutationCtx } from "./_embedded/members";
 import { caller, member } from "./lib/access";
-import { memberRow } from "./lib/rows";
+import { memberRow, readerRow } from "./lib/rows";
 import { roleValidator } from "./schema";
 
-/** A space's members, a page at a time, for any member to read. */
+/**
+ * A space's members, a page at a time, for any member to read, each with its `readers` row, the
+ * keyring membership `remove` deletes, so the device that shows a member holds the row its removal
+ * reads (docs/spec/sync/keys.yaml, Added).
+ */
 export const list = replicated.query({
   args: { space: v.id("spaces"), paginationOpts: paginationOptsValidator },
-  returns: paginationResultValidator(memberRow),
+  returns: paginationResultValidator(
+    v.object({ ...memberRow.fields, reader: v.union(readerRow, v.null()) }),
+  ),
   handler: async (ctx, { space, paginationOpts }) => {
     await member(ctx, space, "viewer");
-    return await ctx.db
+    const listed = await ctx.db
       .query("members")
       .withIndex("by_space_and_user", (q) => q.eq("space", space))
       .paginate(paginationOpts);
+    const page = [];
+    for (const row of listed.page) {
+      const reader = await ctx.db
+        .query("readers")
+        .withIndex("by_space_and_user", (q) => q.eq("space", space).eq("user", row.user))
+        .unique();
+      page.push({ ...row, reader });
+    }
+    return { ...listed, page };
   },
 });
 

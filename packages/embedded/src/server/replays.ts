@@ -279,11 +279,7 @@ export class Replays {
 
   async #forwarded(ctx: Ctx, authored: Record<string, unknown>): Promise<Forwarded> {
     const { result, capture } = await this.mutation.run(ctx, authored);
-    if (capture.touches(this.mutation.installation.memberships))
-      throw hostedError(
-        "EMBEDDED_UNHELD",
-        "a device's call that inserts, deletes or moves a membership runs on the device once it holds what it reads",
-      );
+    await capture.decides(new Digests(undefined, new Map(), "", new Map()));
     const value = result === undefined ? null : result;
     const refused = this.mutation.refusal(value, capture);
     if (refused !== undefined) throw hostedError("EMBEDDED_INVALID_ARGUMENT", refused);
@@ -749,6 +745,7 @@ export class Replays {
       };
     }
     const digests = new Digests(pushed.rows, minted, pushed.randomSeed, placed);
+    await capture.decides(digests);
     const changes = await capture.changes(digests);
     const same = Same.encode(digests.places);
     if (rendering) {

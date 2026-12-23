@@ -46,6 +46,13 @@ export const memberRow = v.object({
   role: roleValidator,
 });
 
+export const readerRow = v.object({
+  _id: v.id("readers"),
+  _creationTime: v.number(),
+  space: v.id("spaces"),
+  user: v.string(),
+});
+
 export const inviteRow = v.object({
   _id: v.id("invites"),
   _creationTime: v.number(),
