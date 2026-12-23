@@ -392,7 +392,18 @@ impl Txn<'_> {
         else {
             return Ok(Vec::new());
         };
-        self.rev_called(mutation_id, (&call.path, call.args), refused)
+        let Some(identity) = self
+            .driver
+            .outbox_read(&mut |outbox| outbox.identity(mutation_id))?
+        else {
+            return Ok(Vec::new());
+        };
+        // docs/spec/mutations/revisions.yaml, Called
+        let standing = self.identity_key.read();
+        self.identity_key.write(identity.as_str().into());
+        let called = self.rev_called(mutation_id, (&call.path, call.args), refused);
+        self.identity_key.write(standing);
+        called
     }
 
     /// docs/spec/mutations/online.yaml, Offline

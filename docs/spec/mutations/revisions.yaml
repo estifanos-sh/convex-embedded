@@ -347,7 +347,10 @@ Called:
     argument laid as a mark (fields/sealed.yaml, Laid) held as what it holds: its envelope's bytes,
     as an answer carries a sealed value apart from its document (fields/sealed.yaml, Delivered), a
     keyless audience's plaintext, or null for a stand-in, so no mark reaches the application. The transaction
-    that settles the call writes it, and no row state beside it, since no row is restored from it.
+    that settles the call writes it, and no row state beside it, since no row is restored from it,
+    in the partition its outbox call was laid in (storage/outbox.md, Parked), whichever the store
+    stands in then: the bound account's once a read named it, else the signed-out partition, so
+    whoever made the call sees its refusal (sync/auth/partitions.yaml, Partition).
     `revisions.calls.list(ctx, paginationOpts)` pages the device's call revisions newest first, and
     `revisions.calls.remove(ctx, revId)` removes one through the one `remove`, which names any
     revision by its `revId` and the subject it must have.

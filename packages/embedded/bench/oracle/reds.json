@@ -7086,7 +7086,7 @@
     "cause": "a page laid naming no account ends signedOut at a relaunch, its source's read lost with the process; only a reopen in place keeps the source (docs/spec/runtime/kernel.yaml, Gated)"
   },
   {
-    "side": "oracle",
+    "side": "planted",
     "class": "lost | the deployment holds # untrashed pages of the # made and # whose app went before they settled",
     "steps": [
       {
@@ -7109,14 +7109,14 @@
         "op": "quiet"
       }
     ],
-    "owner": "reopen-unread (T-01a291c9-fad6-7731-b26b-fd0bb6953449)",
-    "cause": "a signout after the reopen in place files the page's refusal where its maker never sees it, so the page is neither landed nor shown refused (docs/spec/storage/end.md, Reopen)"
+    "owner": "refusal-partition (T-01a291c9-fad6-7731-b26b-fd0bb6953449)",
+    "cause": "a refusal heard after its maker signed out files its rejected revision in the partition its outbox call was laid in, hers, so rev:unsaved lists it once she stands again (docs/spec/mutations/revisions.yaml, Called; docs/spec/storage/outbox.md, Parked)"
   },
   {
-    "side": "oracle",
+    "side": "planted",
     "class": "lost | the deployment holds # untrashed pages of the # made and # whose app went before they settled",
     "owner": "refusal-partition (T-01a291c9-fad6-7731-b26b-fd0bb6953449)",
-    "cause": "a page its maker made signed in, heard indeterminate as its store ended and refused after she signed out, files its rejected revision in the signed-out partition, so once she signs back in rev:unsaved lists no refusal and the page is neither landed nor shown refused (docs/spec/mutations/revisions.yaml, Called)",
+    "cause": "a refusal heard after its maker signed out files its rejected revision in the partition its outbox call was laid in, hers, so rev:unsaved lists it once she stands again (docs/spec/mutations/revisions.yaml, Called; docs/spec/storage/outbox.md, Parked)",
     "steps": [
       {
         "op": "reauth",

@@ -6551,6 +6551,16 @@ impl Outbox {
             .is_some_and(|rows| rows.at.contains_key(id))
     }
 
+    /// docs/spec/mutations/revisions.yaml, Called
+    pub(crate) fn identity(&mut self, id: &str) -> Result<Option<String>, StorageError> {
+        let rows = self.rows()?;
+        Ok(rows
+            .at
+            .get(id)
+            .and_then(|&index| rows.calls[index].as_ref())
+            .map(|call| call.identity.clone()))
+    }
+
     /// docs/spec/storage/outbox.md, Reconcile
     pub fn ids(&mut self, identity: &str) -> Result<Vec<String>, StorageError> {
         Ok(self
