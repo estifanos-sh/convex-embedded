@@ -97,6 +97,22 @@ export const memoPadded = replicated.mutation({
   },
 });
 
+/** Moves each memo into its vault in one call, which only a member of every vault named may
+ * (docs/spec/sync/peers.yaml, Departed). */
+export const moveEach = replicated.mutation({
+  args: { moves: v.array(v.object({ memo: v.id("memos"), vault: v.id("vaults") })) },
+  handler: async (ctx, { moves }) => {
+    for (const { memo, vault } of moves) {
+      const row = await ctx.db.get(memo);
+      if (row === null) throw new ConvexError({ code: "NOT_FOUND", id: memo });
+      await member(ctx, row.vault);
+      await member(ctx, vault);
+      await ctx.db.patch(memo, { vault });
+    }
+    return null;
+  },
+});
+
 /** `vault`'s memos, which only its member may list. */
 export const memos = replicated.query({
   args: { vault: v.id("vaults") },

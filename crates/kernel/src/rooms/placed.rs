@@ -561,6 +561,8 @@ impl Rooms {
             }
             for departure in lost {
                 for (_, stream) in streams.iter_mut() {
+                    #[cfg(feature = "counters")]
+                    VISITED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                     moved.join(
                         stream
                             .withdraw_in(event, &departure, &mut |digest| seed.roomed(digest))?

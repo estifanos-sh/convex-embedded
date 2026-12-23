@@ -55,7 +55,7 @@ const BYTES: usize = 950 * 1024;
 const PAD: usize = 15 * 1024 * 1024 + 512 * 1024;
 
 /// The deployment with Alice booted on it, and the pay her calls seal.
-fn opened(pack: &str, program: &str, dir: &Path) -> Result<(World, Value), String> {
+pub(super) fn opened(pack: &str, program: &str, dir: &Path) -> Result<(World, Value), String> {
     let mut world = World::open(program)?;
     world.alice(pack, dir)?;
     let pay = object(&[
@@ -66,7 +66,7 @@ fn opened(pack: &str, program: &str, dir: &Path) -> Result<(World, Value), Strin
 }
 
 /// Each vault of `count` Alice creates, its `run` of `bytes`, by its deployment id.
-fn vaults(
+pub(super) fn vaults(
     world: &mut World,
     pay: &Value,
     (count, bytes): (usize, usize),
@@ -835,9 +835,13 @@ pub(in super::super) fn run(args: &[String]) -> ExitCode {
 }
 
 /// `member` joins `vault` by Alice's invite, seating herself (`vaults:seat`) once her device holds
-/// the vault (`vaults:named`, as `borne.rs` holds one), Alice confirming her fingerprint, as
+/// the vault (`vaults:named`, as `borne.rs` holds one, `watch` its watch), Alice confirming her fingerprint, as
 /// `spaced.rs` joins Bob to a space.
-fn joined(world: &mut World, member: usize, vault: &str) -> Result<(), String> {
+pub(super) fn joined(
+    world: &mut World,
+    member: usize,
+    (vault, watch): (&str, u32),
+) -> Result<(), String> {
     let invited = world.call(
         0,
         CallKind::Mutation,
@@ -866,7 +870,7 @@ fn joined(world: &mut World, member: usize, vault: &str) -> Result<(), String> {
     let peer = world.peers.get_mut(member).ok_or("no such device")?;
     let provider = peer.provider;
     peer.driven.drive(vec![binding::CoreInput::Watch {
-        watch: 1,
+        watch,
         provider,
         request: super::request(
             CallKind::Query,
@@ -927,8 +931,8 @@ fn moved((pack, program, dir): (&str, &str, &Path)) -> Result<Moved, String> {
     let (Some(a), Some(b)) = (vaults.first().cloned(), vaults.get(1).cloned()) else {
         return Err("fewer than two vaults".to_owned());
     };
-    joined(&mut world, 1, &b)?;
-    joined(&mut world, 2, &a)?;
+    joined(&mut world, 1, (&b, 1))?;
+    joined(&mut world, 2, (&a, 1))?;
     let mut memos = Vec::new();
     for n in 0..2 {
         match world.loaded(
@@ -998,7 +1002,7 @@ type Moved = (Vec<String>, Vec<String>);
 
 /// Whether `vault`'s memos as device `at` lists them (`vaults:memos`) hold `memo`, none while the
 /// list loads, `Err` naming a refusal.
-fn listed(
+pub(super) fn listed(
     world: &mut World,
     at: usize,
     (vault, memo): (&str, &str),

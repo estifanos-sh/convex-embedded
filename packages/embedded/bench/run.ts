@@ -652,6 +652,7 @@ const rowsOf = (venue: Venue): readonly Row[] => {
     ["core mistaken calls", core, ["scale", "mistaken", pack, socket, dir("mistaken")], "costs"],
     ["core reopen forwarded", core, ["scale", "reopened", pack, socket, dir("reopened")], "costs"],
     ["core audience rows", core, ["scale", "audiences", pack, socket, dir("audiences")], "costs"],
+    ["core moved rows", core, ["scale", "moved", pack, socket, dir("moved")], "costs"],
     ["core borne roots", core, ["scale", "borne", pack, socket, dir("borne")], "costs"],
     ["core rewound calls", core, ["scale", "rewound"], "costs"],
     ["core looked rows", core, ["scale", "looked", pack, socket, dir("looked")], "costs"],
