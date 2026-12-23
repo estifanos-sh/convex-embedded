@@ -812,27 +812,22 @@ impl Txn<'_> {
             {
                 notice.remove("_id");
                 notice.remove("_creationTime");
-                self.clear_pending_row(REVISIONS, &row.document_id)?;
-                committed.push(self.commit(
-                    &mut WriteBatch {
-                        doc_writes: vec![DocWrite::encoded(
-                            &def,
-                            &row.document_id,
-                            std::borrow::Cow::Owned(
-                                value::Value::Object(notice.into_iter().collect()).encode(),
-                            ),
-                            now_ms,
-                        )?],
-                        ..WriteBatch::default()
-                    },
-                    &CommitOptions {
-                        source: CommitSource::Remote,
-                        ..CommitOptions::default()
-                    },
-                )?);
+                self.origin_device_take(REVISIONS, &row.document_id)?;
+                let notice = value::Value::Object(notice.into_iter().collect());
+                committed.push(self.rev_returned(&def, &row.document_id, &notice, now_ms)?);
                 continue;
             }
             let head = self.remote_doc_read(REVISIONS, &row.document_id)?;
+            let before = if head.is_none() {
+                self.origin_device_take(REVISIONS, &row.document_id)?
+            } else {
+                None
+            };
+            // docs/spec/mutations/revisions.yaml, Refused
+            if let Some(before) = before.filter(|_| !applied) {
+                committed.push(self.rev_returned(&def, &row.document_id, &before, now_ms)?);
+                continue;
+            }
             if let crate::types::RemoteSettlementOutcome::Applied { committed_at, .. } = outcome {
                 let fresh = head.as_ref().zip(*committed_at);
                 match committed_at {
@@ -889,6 +884,32 @@ impl Txn<'_> {
             )?);
         }
         Ok(committed)
+    }
+
+    /// docs/spec/mutations/revisions.yaml, Refused
+    fn rev_returned(
+        &self,
+        def: &crate::types::TableDef,
+        id: &str,
+        row: &value::Value,
+        now_ms: i64,
+    ) -> Result<CommitResult, StorageError> {
+        self.clear_pending_row(REVISIONS, id)?;
+        self.commit(
+            &mut WriteBatch {
+                doc_writes: vec![DocWrite::encoded(
+                    def,
+                    id,
+                    std::borrow::Cow::Owned(row.encode()),
+                    now_ms,
+                )?],
+                ..WriteBatch::default()
+            },
+            &CommitOptions {
+                source: CommitSource::Remote,
+                ..CommitOptions::default()
+            },
+        )
     }
 
     fn rev_await(&self, row: &RowKey, committed_at: i64, now_ms: i64) -> Result<(), StorageError> {

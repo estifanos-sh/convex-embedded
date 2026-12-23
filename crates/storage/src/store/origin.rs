@@ -225,13 +225,53 @@ impl Txn<'_> {
         } else {
             (Residue::default(), Units::new())
         };
-        let Some(head) = self
-            .remote_doc_read(table, local_id)?
-            .filter(|head| head.held || head.born)
-        else {
-            return Ok(());
+        let Some(head) = self.remote_doc_read(table, local_id)? else {
+            // docs/spec/mutations/revisions.yaml, Refused
+            if table != super::revision::REVISIONS {
+                return Ok(());
+            }
+            let Some(row) = self.doc_image(table, local_id)? else {
+                return Ok(());
+            };
+            return self.origin_write(
+                OriginKind::RemoteProjection,
+                &origin_key(&[table.as_bytes(), local_id.as_bytes()]),
+                &Origin::projection_unheaded(Some(&row), standing, &units),
+            );
         };
+        if !(head.held || head.born) {
+            return Ok(());
+        }
         self.origin_landed_keep(table, local_id, &head, (standing, &units))
+    }
+
+    /// docs/spec/mutations/revisions.yaml, Refused
+    pub(super) fn origin_device_take(
+        &self,
+        table: &str,
+        local_id: &str,
+    ) -> Result<Option<Value>, StorageError> {
+        let key = origin_key(&[table.as_bytes(), local_id.as_bytes()]);
+        let Some(Projection {
+            head: None,
+            row: Some(row),
+            standing,
+            units,
+            ..
+        }) = self.origin_projection_at(&key)?
+        else {
+            return Ok(None);
+        };
+        if standing.stands() || !units.is_empty() {
+            self.origin_write(
+                OriginKind::RemoteProjection,
+                &key,
+                &Origin::projection_unheaded(None, standing, &units),
+            )?;
+        } else {
+            self.origin_delete(OriginKind::RemoteProjection, &key)?;
+        }
+        Ok(Some(row))
     }
 
     /// docs/spec/sync/peers.yaml, Overlaid
@@ -462,8 +502,10 @@ impl Txn<'_> {
             }) => {
                 Origin::projection_payload(&head, row.as_ref(), applied.as_ref(), standing, units)
             }
-            Some(Projection { standing, .. }) => Origin::projection_unheaded(standing, units),
-            None => Origin::projection_unheaded(Residue::default(), units),
+            Some(Projection { row, standing, .. }) => {
+                Origin::projection_unheaded(row.as_ref(), standing, units)
+            }
+            None => Origin::projection_unheaded(None, Residue::default(), units),
         };
         self.origin_write(OriginKind::RemoteProjection, &key, &payload)?;
         if unheld {
@@ -507,11 +549,12 @@ impl Txn<'_> {
                     &units,
                 ),
             )?,
-            Projection { standing, .. } if standing.stands() => self.origin_write(
-                OriginKind::RemoteProjection,
-                &key,
-                &Origin::projection_unheaded(standing, &units),
-            )?,
+            Projection { row, standing, .. } if standing.stands() || row.is_some() => self
+                .origin_write(
+                    OriginKind::RemoteProjection,
+                    &key,
+                    &Origin::projection_unheaded(row.as_ref(), standing, &units),
+                )?,
             Projection { .. } => self.origin_delete(OriginKind::RemoteProjection, &key)?,
         }
         self.origin_rowed_add(-1)?;
@@ -542,16 +585,19 @@ impl Txn<'_> {
                 &key,
                 &Origin::projection_payload(head, row.as_ref(), applied.as_ref(), standing, units),
             )?,
-            Some(Projection { units, .. }) if standing.stands() || !units.is_empty() => self
-                .origin_write(
+            Some(Projection { row, units, .. })
+                if standing.stands() || !units.is_empty() || row.is_some() =>
+            {
+                self.origin_write(
                     OriginKind::RemoteProjection,
                     &key,
-                    &Origin::projection_unheaded(standing, units),
-                )?,
+                    &Origin::projection_unheaded(row.as_ref(), standing, units),
+                )?;
+            }
             None if standing.stands() => self.origin_write(
                 OriginKind::RemoteProjection,
                 &key,
-                &Origin::projection_unheaded(standing, &Units::new()),
+                &Origin::projection_unheaded(None, standing, &Units::new()),
             )?,
             Some(_) => self.origin_delete(OriginKind::RemoteProjection, &key)?,
             None => {}
@@ -719,7 +765,7 @@ impl Txn<'_> {
             } if standing.stands() || !units.is_empty() => self.origin_write(
                 OriginKind::RemoteProjection,
                 &key,
-                &Origin::projection_unheaded(standing, &units),
+                &Origin::projection_unheaded(None, standing, &units),
             ),
             Projection { head: None, .. } => Ok(()),
             Projection { .. } => self.origin_delete(OriginKind::RemoteProjection, &key),
@@ -1028,6 +1074,33 @@ fn encodes(value: &Value, bytes: &[u8], scratch: &mut Vec<u8>) -> bool {
     let mut out = value::Writer::filling(scratch);
     value.write(&mut out);
     out.filled().is_ok_and(|size| size == bytes.len()) && scratch.as_slice() == bytes
+}
+
+/// docs/spec/mutations/revisions.yaml, Refused
+#[cfg(feature = "counters")]
+pub(crate) fn captured(txn: &Txn<'_>) -> Result<usize, StorageError> {
+    let identity = txn.identity_key.read();
+    let records = txn.driver.keys(&mut |keys| {
+        keys.origin_page(
+            keys.generation,
+            (&identity, OriginKind::RemoteProjection as i64, &[]),
+            usize::MAX,
+            usize::MAX,
+        )
+    })?;
+    let revisions = origin_key(&[super::revision::REVISIONS.as_bytes()]);
+    let mut captured = 0;
+    for record in records.iter().filter(|record| {
+        record.identity_key == *identity
+            && record.kind == OriginKind::RemoteProjection as i64
+            && !record.record_key.starts_with(&revisions)
+    }) {
+        captured += usize::from(
+            projected(record)?
+                .is_some_and(|projection| projection.head.is_none() && projection.row.is_some()),
+        );
+    }
+    Ok(captured)
 }
 
 fn projected(record: &OriginRecord) -> Result<Option<Projection>, StorageError> {

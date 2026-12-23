@@ -557,16 +557,16 @@ fn origin(kind: OriginKind) -> Vec<Origin> {
                 },
             })
             .into_iter()
-            .chain([Origin::RemoteProjection {
+            .chain(BRANCHES.map(|full| Origin::RemoteProjection {
                 head: None,
-                row: None,
+                row: full.then(value),
                 applied: None,
                 standing: crate::types::Residue {
                     rowed: Some(crate::types::Rowed::Shown(crate::room::Whose::Foreign)),
                     switched: false,
                 },
                 units: vec![("title".to_owned(), vec![3])],
-            }])
+            }))
             .collect(),
         OriginKind::QueuedBase => vec![Origin::QueuedBase(value())],
         OriginKind::RemovedBase => BRANCHES

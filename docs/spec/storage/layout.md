@@ -543,7 +543,9 @@ Convex tie-breaks by little-endian bits and no program reaches without hand-buil
 A row's server base is the hash of the last projection the store adopted from the deployment, absent
 until an answer confirms a row created locally, which keeps that row from a deletion. The documents
 hold the row the deployment last accepted; while a pending local write stands on the row, the
-row's Origin `RemoteProjection` record holds it instead, and a rejection restores from there. A
+row's Origin `RemoteProjection` record holds it instead, and a rejection restores from there;
+a revision row only its device holds has no head there, only the row (mutations/revisions.yaml,
+Refused). A
 pending write that stood over the row when its base moved leaves the documents' base unset, so a
 later delivery of that base is adopted.
 

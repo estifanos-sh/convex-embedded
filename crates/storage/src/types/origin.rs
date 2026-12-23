@@ -212,10 +212,11 @@ impl Origin {
             } => Self::projection_payload(head, row.as_ref(), applied.as_ref(), *standing, units),
             Self::RemoteProjection {
                 head: None,
+                row,
                 standing,
                 units,
                 ..
-            } => Self::projection_unheaded(*standing, units),
+            } => Self::projection_unheaded(row.as_ref(), *standing, units),
             columns => columns.columns(Record::default()).into_bytes(),
         }
     }
@@ -346,8 +347,19 @@ impl Origin {
     }
 
     #[must_use]
-    pub(crate) fn projection_unheaded(standing: Residue, units: &Units) -> Vec<u8> {
-        units_write(Record::default().int(standing.byte()).flag(false), units).into_bytes()
+    pub(crate) fn projection_unheaded(
+        row: Option<&value::Value>,
+        standing: Residue,
+        units: &Units,
+    ) -> Vec<u8> {
+        units_write(
+            Record::default()
+                .int(standing.byte())
+                .flag(false)
+                .opt_value(row),
+            units,
+        )
+        .into_bytes()
     }
 
     fn projection_record(
@@ -458,7 +470,7 @@ impl Origin {
         if !values.flag()? {
             return Ok(Self::RemoteProjection {
                 head: None,
-                row: None,
+                row: values.opt_value()?,
                 applied: None,
                 standing,
                 units: units_read(values)?,

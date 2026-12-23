@@ -404,7 +404,10 @@ Refused:
     (Kept), so a card dismissed before an emptying comes back once. Removing a refusal its place's
     notice names moves the notice in that transaction to the newest refusal left there, one read of
     the index led by origin and place, or deletes it when none is left; the deployment holds no notice, so settling the run that moved it keeps the run's
-    notice as its device's own.
+    notice as its device's own. A run the deployment refuses leaves no write behind, these rows
+    too: the first run that writes a revision row only its device holds keeps the row as it found
+    it as an accepted row (storage/layout.md, Accepted), which the row's settlement restores when
+    the deployment refused the run and drops either way.
     `revisions.refused.list(ctx, paginationOpts)` pages the notices newest first by the index led
     by origin, each with its place and its newest refusal, so a page costs the notices it returns,
     never the refusals behind them, and a notice whose refusal the application removed lists

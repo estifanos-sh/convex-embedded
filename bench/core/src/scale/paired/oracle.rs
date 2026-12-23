@@ -4742,6 +4742,30 @@ impl Rooms {
         })
     }
 
+    /// A write keeps the row it found beside it only for a row the deployment answered or a
+    /// revision, never for a plain row the deployment's answers withhold (**kept**;
+    /// docs/spec/mutations/revisions.yaml, Refused; principles.Cost).
+    fn captured(&mut self) -> Result<(), String> {
+        for at in 0..DEVICES {
+            let captured = self
+                .world
+                .peer(at)?
+                .driven
+                .core
+                .captured()
+                .map_err(|error| format!("device {at}'s Origin does not read: {error}"))?;
+            if captured != 0 {
+                self.failed.push((
+                    "kept",
+                    format!(
+                        "device {at} keeps {captured} rows it found beside writes of rows no answer holds"
+                    ),
+                ));
+            }
+        }
+        Ok(())
+    }
+
     /// At a settled quiet each removal of a refusal has one outcome, read from the deployment's
     /// answers to its device's seat and from its device's outbox: applied, its refusal gone, a
     /// dismissed card staying dismissed since the notice it cleared names none of the older ones;
@@ -4750,6 +4774,7 @@ impl Rooms {
     /// no removal claims, fails (**kept**; docs/spec/mutations/revisions.yaml, Refused, Kept;
     /// principles.NoLoss).
     fn unrefused(&mut self) -> Result<(), String> {
+        self.captured()?;
         let decided = self.world.socket.decided()?;
         for removal in std::mem::take(&mut self.removals) {
             let Unrefused { at, seat, .. } = removal;

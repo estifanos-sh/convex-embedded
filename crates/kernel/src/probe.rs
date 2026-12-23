@@ -252,6 +252,12 @@ impl Core {
         self.store.maintenance().refused_all()
     }
 
+    /// docs/spec/mutations/revisions.yaml, Refused
+    #[cfg(feature = "counters")]
+    pub fn captured(&self) -> Result<usize, storage::StorageError> {
+        self.store.maintenance().captured()
+    }
+
     /// docs/spec/mutations/revisions.yaml, Called
     #[cfg(feature = "counters")]
     pub fn called_signed_out(
