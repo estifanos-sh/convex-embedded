@@ -3627,13 +3627,32 @@ const absorbAxis = async (size: number): Promise<void> => {
     try {
       await hosted.mutation("blocks:merge", { block: demo.taken, into: demo.kept });
     } catch (error) {
-      refused = String(error).replace(/\s+/g, " ").slice(0, 300);
+      refused = String(error).replace(/\s+/g, " ");
     }
   });
-  await timed(`absorb ${size} plain`, () =>
-    hosted.mutation("plain:absorb", { block: plain.taken, into: plain.kept }),
-  );
+  let convex: string | undefined;
+  await timed(`absorb ${size} plain`, async () => {
+    try {
+      await hosted.mutation("plain:absorb", { block: plain.taken, into: plain.kept });
+    } catch (error) {
+      convex = String(error).replace(/\s+/g, " ");
+    }
+  });
   absorbed.push({ size, refused });
+  const worded = (error: string | undefined) =>
+    /Too many [^.]*\(limit: [^)]*\)/.exec(error ?? "")?.[0];
+  if (worded(convex) !== undefined)
+    report({
+      axis: "absorb",
+      size,
+      operation: "a merge past a Convex limit is refused in the text plain Convex's walk is",
+      counted: { same: worded(refused) === worded(convex) ? 1 : 0 },
+      ...(worded(refused) === worded(convex)
+        ? {}
+        : {
+            red: `refused ${JSON.stringify(worded(refused))}, where Convex refuses ${JSON.stringify(worded(convex))}`,
+          }),
+    });
 };
 
 /** The devices axis's sizes, each with its first change after open timed. */
@@ -3708,7 +3727,7 @@ const absorbedRows = (events: readonly Record<string, unknown>[]): void => {
       ...(refused === undefined
         ? {}
         : {
-            red: `refused after ${merge.user} s of user time and ${merge.reads} reads (${refused}), where plain Convex's walk ran in ${plain.user} s`,
+            red: `refused after ${merge.user} s of user time and ${merge.reads} reads (${refused.slice(0, 300)}), where plain Convex's walk ran in ${plain.user} s`,
           }),
       ...(refused !== undefined
         ? {}
