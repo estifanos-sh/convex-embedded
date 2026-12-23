@@ -437,11 +437,13 @@ export default defineEmbeddedSchema({
     also: v.optional(v.array(v.id("vaults"))),
     named: v.optional(v.array(v.id("ledgers"))),
   }).index("by_vault", ["vault", "n"]),
-  /** The `built` check's pair of rows, each in a field of its own. */
-  pairs: replicatedTable({ one: v.id("nests"), two: v.id("nests") }).index("by_pair", [
-    "one",
-    "two",
-  ]),
+  /** The `built` check's pair of rows, each in a field of its own, and the `late` check's, by who
+   * wrote it. */
+  pairs: replicatedTable({
+    one: v.id("nests"),
+    two: v.id("nests"),
+    kind: v.optional(v.string()),
+  }).index("by_pair", ["one", "two"]),
   /** The `built` check's record keyed by a row's id, left out by every insert, beside a text: no call
    * that leaves this table alone compiles it (docs/spec/runtime/schema.yaml, Analyzed). */
   ballots: replicatedTable({

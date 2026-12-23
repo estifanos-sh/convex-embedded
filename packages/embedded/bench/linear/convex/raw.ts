@@ -165,3 +165,14 @@ export const spent = internalMutationGeneric({
     return null;
   },
 });
+
+/** A row naming the two the first pair names, inserted around the replicated builders: the `late`
+ * check's write. */
+export const renamed = internalMutationGeneric({
+  args: { kind: v.string() },
+  handler: async (ctx, { kind }) => {
+    const pair = await ctx.db.query("pairs").first();
+    if (pair !== null) await ctx.db.insert("pairs", { one: pair.one, two: pair.two, kind });
+    return null;
+  },
+});

@@ -9737,6 +9737,13 @@
   },
   {
     "side": "scale",
+    "harness": "core late names",
+    "gate": "rows named by a plain write, landed before the row they name, that the device misses offline",
+    "owner": "server-ids (T-01a2a24a-0a56-7061-8f46-a79699173016)",
+    "cause": "1 of 1, on the device that made neither row: a row plain ctx.db wrote carries no pairs, so one landed before the row it names keeps that row's hosted id in its v.id field and in the index entry on it, and the row it names then lands under its lineage (docs/spec/storage/ids.md, First). Landing it runs again the queries that read the hosted id (Unnamed) and rewrites neither the field nor the entry, so an index asked by the row's _id misses it for good. Plain Convex answers it. The fix rewrites both as the pair is filed, as a file's upload does (Files)"
+  },
+  {
+    "side": "scale",
     "harness": "core spelled reads",
     "gate": "online reads of a record by a row's `_id`, its key that row's hosted id, apart from the deployment's",
     "owner": "server-ids (T-01a2a24a-0a56-7061-8f46-a79699173016)",

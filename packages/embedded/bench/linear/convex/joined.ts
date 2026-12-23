@@ -186,6 +186,35 @@ export const paired = replicated.mutation({
   },
 });
 
+/** The `late` check's rows naming two others: by the ids it is given, or by those of a row it reads. */
+export const named = replicated.mutation({
+  args: { ...both, kind: v.string() },
+  handler: (ctx, args) => ctx.db.insert("pairs", args),
+});
+
+export const copied = replicated.mutation({
+  args: { from: v.id("pairs"), kind: v.string() },
+  handler: async (ctx, { from, kind }) => {
+    const pair = await ctx.db.get(from);
+    if (pair !== null) await ctx.db.insert("pairs", { one: pair.one, two: pair.two, kind });
+    return null;
+  },
+});
+
+export const kinds = replicated.query({
+  args: {},
+  handler: (ctx) => ctx.db.query("pairs").take(100),
+});
+
+export const naming = replicated.query({
+  args: { one: v.id("nests") },
+  handler: (ctx, { one }) =>
+    ctx.db
+      .query("pairs")
+      .withIndex("by_pair", (q) => q.eq("one", one))
+      .take(100),
+});
+
 export const pairing = replicated.query({ args: both, handler: pairOf });
 
 export const pairs = replicated.query({

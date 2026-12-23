@@ -11,11 +11,14 @@ const $reads = new Transports($app, "joined").reads([
   "beside",
   "counted",
   "held",
+  "kinds",
   "listed",
+  "naming",
   "pairing",
   "pairs",
   "ranked",
   "tallied",
 ]);
 
-export const { beside, counted, held, listed, pairing, pairs, ranked, tallied } = $reads;
+export const { beside, counted, held, kinds, listed, naming, pairing, pairs, ranked, tallied } =
+  $reads;
