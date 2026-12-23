@@ -2,6 +2,7 @@ import { Loads } from "../component/loads";
 import type { EmbeddedSchemaPlacements, StoreTables } from "../schema/define";
 import type { SealedFieldDef, TableDef } from "../storage/types";
 import type { ValidatorJSON } from "convex/values";
+import type { Union } from "../../../../docs/spec/files/hosted.yaml";
 import type { Reserved } from "../../../../docs/spec/runtime/schema.yaml";
 import type { EmbeddedComponent, MergeFields } from "./define";
 import { Lookup } from "./lookup";
@@ -35,6 +36,8 @@ class Derived {
   readonly sealed: ReadonlyMap<string, readonly SealedFieldDef[]>;
   readonly kinds: ReadonlyMap<string, ReadonlyMap<string, Kind>>;
   readonly walks: ReadonlyMap<string, Walk>;
+  /** {@link Union} */
+  readonly filed: ReadonlyMap<string, Walk>;
   #replicated: ReadonlySet<string> | undefined;
   #local: ReadonlySet<string> | undefined;
   #addressed: ReadonlySet<string> | undefined;
@@ -71,6 +74,7 @@ class Derived {
         ? undefined
         : Walk.compile(table.document, { kind: "map", fields: [...(kinds.get(name) ?? [])] });
     });
+    this.filed = new Lookup(names, (name) => this.walks.get(name)?.only("_storage"));
   }
 
   get placements(): EmbeddedSchemaPlacements {
@@ -276,6 +280,11 @@ export class Installation {
 
   get walks(): ReadonlyMap<string, Walk> {
     return this.derived.walks;
+  }
+
+  /** {@link Union} */
+  get filed(): ReadonlyMap<string, Walk> {
+    return this.derived.filed;
   }
 
   /** {@link Filed} */

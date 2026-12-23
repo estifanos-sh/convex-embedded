@@ -266,8 +266,8 @@ export class Answer {
   /** {@link Union} */
   async #stored(row: QueryRow, stored: Map<string, StoredFile | null>): Promise<string[]> {
     const ids = new Set<string>();
-    for (const reference of this.installation.walks.get(row.table)?.references(row.fields) ?? [])
-      if (reference.tables.includes("_storage")) ids.add(reference.id);
+    for (const reference of this.installation.filed.get(row.table)?.references(row.fields) ?? [])
+      ids.add(reference.id);
     const files = [];
     for (const id of [...ids].sort()) {
       const storageId = this.ctx.db.system.normalizeId("_storage", id);
