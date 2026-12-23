@@ -43,13 +43,14 @@ import {
   mkdtempSync,
   readdirSync,
   readFileSync,
+  realpathSync,
   rmSync,
   statSync,
   symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, relative } from "node:path";
+import { isAbsolute, join, relative, resolve, sep } from "node:path";
 import { createInterface } from "node:readline";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
@@ -73,6 +74,19 @@ import { Split } from "./scale/split.ts";
 
 const ROOT = fileURLToPath(new URL("../../../", import.meta.url));
 const CONVEX = join(ROOT, "node_modules/.bin/convex");
+// An addon or pack compiler measured here is this tree's only where it lies in this tree, symlinks
+// resolved: a path elsewhere can name another tree's build, which loads under this tree's contract
+// whenever only the crates' insides differ. Each is handed on as that resolved path, so no search
+// path finds another.
+for (const name of ["CONVEX_EMBEDDED_NATIVE", "CONVEX_EMBEDDED_PACKER"]) {
+  const path = process.env[name];
+  if (path === undefined || path === "") continue;
+  const found = realpathSync(resolve(path));
+  const outside = relative(realpathSync(ROOT), found);
+  if (outside === ".." || outside.startsWith(`..${sep}`) || isAbsolute(outside))
+    throw new Error(`${name} names ${path}, outside ${ROOT}: build it in this tree`);
+  process.env[name] = found;
+}
 
 /** The relying party the deployment takes when `RP_ID` and `RP_ORIGINS` are unset. */
 const ORIGIN = "http://localhost:5173";
